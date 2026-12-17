@@ -1,0 +1,670 @@
+use std::ffi::{c_char, c_int, CStr, CString};
+use std::ptr;
+use std::sync::{Arc, Mutex};
+
+use dovetail_common::{parse_hex_key_32, Value};
+use dovetail_db::{Connection, Database, DatabaseOptions, PreparedStatement, QueryResult};
+use dovetail_wal::SyncMode;
+
+pub const DT_OK: c_int = 0;
+pub const DT_ERR: c_int = 1;
+pub const DT_ROW: c_int = 100;
+pub const DT_DONE: c_int = 101;
+
+pub const DT_TYPE_NULL: c_int = 0;
+pub const DT_TYPE_BOOL: c_int = 1;
+pub const DT_TYPE_INT64: c_int = 2;
+pub const DT_TYPE_DOUBLE: c_int = 3;
+pub const DT_TYPE_TEXT: c_int = 4;
+pub const DT_TYPE_BLOB: c_int = 5;
+pub const DT_TYPE_JSONB: c_int = 6;
+
+static VERSION_CSTR: &[u8] = b"0.1.0\0";
+static EMPTY_CSTR: &[u8] = b"\0";
+
+/// Opaque C handle representing an open DovetailDB session (`Connection` + `Database`).
+pub struct DtDb {
+    db: Arc<Database>,
+    conn: Mutex<Connection>,
+    last_error: Mutex<CString>,
+}
+
+impl DtDb {
+    fn set_error(&self, msg: impl Into<String>) {
+        let cleaned = msg.into().replace('\0', " ");
+        if let Ok(cs) = CString::new(cleaned) {
+            *self.last_error.lock().unwrap() = cs;
+        }
+    }
+
+    fn clear_error(&self) {
+        *self.last_error.lock().unwrap() = CString::new("").unwrap();
+    }
+}
+
+/// Opaque C handle representing a prepared SQL statement and its active result cursor.
+pub struct DtStmt {
+    owner: *mut DtDb,
+    db: Arc<Database>,
+    prepared: PreparedStatement,
+    params: Vec<Value>,
+    result: Option<QueryResult>,
+    col_names_c: Vec<CString>,
+    row_text_cache: Vec<Option<CString>>,
+    cursor: isize,
+}
+
+impl DtStmt {
+    fn ensure_row_cache(&mut self, row_idx: usize) {
+        let Some(ref res) = self.result else {
+            return;
+        };
+        let row = &res.rows[row_idx];
+        self.row_text_cache.clear();
+        self.row_text_cache.reserve(row.len());
+        for val in row {
+            let opt = match val {
+                Value::Text(s) => CString::new(s.replace('\0', " ")).ok(),
+                Value::Jsonb(b) => {
+                    let s = dovetail_json::DjbRef::new(b)
+                        .map(|d| d.to_owned_value(self.db.json_dict()).to_json_string())
+                        .unwrap_or_default();
+                    CString::new(s).ok()
+                }
+                Value::Int64(n) => CString::new(n.to_string()).ok(),
+                Value::Float64(f) => CString::new(f.to_string()).ok(),
+                Value::Bool(b) => CString::new(if *b { "true" } else { "false" }).ok(),
+                _ => None,
+            };
+            self.row_text_cache.push(opt);
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn dt_version() -> *const c_char {
+    VERSION_CSTR.as_ptr() as *const c_char
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn dt_open(path: *const c_char, out_db: *mut *mut DtDb) -> c_int {
+    dt_open_with_options(path, 4096, 1, out_db)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn dt_open_encrypted(
+    path: *const c_char,
+    key_hex: *const c_char,
+    out_db: *mut *mut DtDb,
+) -> c_int {
+    if path.is_null() || key_hex.is_null() || out_db.is_null() {
+        return DT_ERR;
+    }
+    *out_db = ptr::null_mut();
+    let Ok(path_str) = CStr::from_ptr(path).to_str() else {
+        return DT_ERR;
+    };
+    let Ok(hex_str) = CStr::from_ptr(key_hex).to_str() else {
+        return DT_ERR;
+    };
+    let Ok(key) = parse_hex_key_32(hex_str) else {
+        return DT_ERR;
+    };
+    let opts = DatabaseOptions {
+        encryption_key: Some(key),
+        ..DatabaseOptions::default()
+    };
+    match Database::open(path_str, opts) {
+        Ok(db) => {
+            let db_arc = Arc::new(db);
+            let conn = Connection::new(db_arc.clone());
+            let handle = Box::new(DtDb {
+                db: db_arc,
+                conn: Mutex::new(conn),
+                last_error: Mutex::new(CString::new("").unwrap()),
+            });
+            *out_db = Box::into_raw(handle);
+            DT_OK
+        }
+        Err(_) => DT_ERR,
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn dt_open_with_options(
+    path: *const c_char,
+    buffer_pool_pages: usize,
+    sync_full: c_int,
+    out_db: *mut *mut DtDb,
+) -> c_int {
+    if path.is_null() || out_db.is_null() {
+        return DT_ERR;
+    }
+    *out_db = ptr::null_mut();
+    let Ok(path_str) = CStr::from_ptr(path).to_str() else {
+        return DT_ERR;
+    };
+
+    let opts = DatabaseOptions {
+        buffer_pool_pages: buffer_pool_pages.max(64),
+        sync_mode: if sync_full != 0 {
+            SyncMode::Full
+        } else {
+            SyncMode::Normal
+        },
+        ..DatabaseOptions::default()
+    };
+
+    match Database::open(path_str, opts) {
+        Ok(db) => {
+            let db_arc = Arc::new(db);
+            let conn = Connection::new(db_arc.clone());
+            let handle = Box::new(DtDb {
+                db: db_arc,
+                conn: Mutex::new(conn),
+                last_error: Mutex::new(CString::new("").unwrap()),
+            });
+            *out_db = Box::into_raw(handle);
+            DT_OK
+        }
+        Err(_) => DT_ERR,
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn dt_close(db: *mut DtDb) -> c_int {
+    if db.is_null() {
+        return DT_OK;
+    }
+    let handle = Box::from_raw(db);
+    let _ = handle.db.checkpoint();
+    drop(handle);
+    DT_OK
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn dt_checkpoint(db: *mut DtDb) -> c_int {
+    if db.is_null() {
+        return DT_ERR;
+    }
+    let handle = &*db;
+    match handle.db.checkpoint() {
+        Ok(()) => {
+            handle.clear_error();
+            DT_OK
+        }
+        Err(e) => {
+            handle.set_error(e.to_string());
+            DT_ERR
+        }
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn dt_begin(db: *mut DtDb) -> c_int {
+    if db.is_null() {
+        return DT_ERR;
+    }
+    let handle = &*db;
+    match handle.conn.lock().unwrap().begin() {
+        Ok(()) => {
+            handle.clear_error();
+            DT_OK
+        }
+        Err(e) => {
+            handle.set_error(e.to_string());
+            DT_ERR
+        }
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn dt_commit(db: *mut DtDb) -> c_int {
+    if db.is_null() {
+        return DT_ERR;
+    }
+    let handle = &*db;
+    match handle.conn.lock().unwrap().commit() {
+        Ok(()) => {
+            handle.clear_error();
+            DT_OK
+        }
+        Err(e) => {
+            handle.set_error(e.to_string());
+            DT_ERR
+        }
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn dt_rollback(db: *mut DtDb) -> c_int {
+    if db.is_null() {
+        return DT_ERR;
+    }
+    let handle = &*db;
+    match handle.conn.lock().unwrap().rollback() {
+        Ok(()) => {
+            handle.clear_error();
+            DT_OK
+        }
+        Err(e) => {
+            handle.set_error(e.to_string());
+            DT_ERR
+        }
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn dt_last_error(db: *mut DtDb) -> *const c_char {
+    if db.is_null() {
+        return EMPTY_CSTR.as_ptr() as *const c_char;
+    }
+    let handle = &*db;
+    let guard = handle.last_error.lock().unwrap();
+    guard.as_ptr()
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn dt_exec(
+    db: *mut DtDb,
+    sql: *const c_char,
+    out_rows_affected: *mut u64,
+) -> c_int {
+    if db.is_null() || sql.is_null() {
+        return DT_ERR;
+    }
+    let handle = &*db;
+    let Ok(sql_str) = CStr::from_ptr(sql).to_str() else {
+        handle.set_error("Invalid UTF-8 SQL string");
+        return DT_ERR;
+    };
+    match handle.conn.lock().unwrap().execute_sql(sql_str) {
+        Ok(res) => {
+            handle.clear_error();
+            if !out_rows_affected.is_null() {
+                *out_rows_affected = res.rows_affected;
+            }
+            DT_OK
+        }
+        Err(e) => {
+            handle.set_error(e.to_string());
+            DT_ERR
+        }
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn dt_prepare(
+    db: *mut DtDb,
+    sql: *const c_char,
+    out_stmt: *mut *mut DtStmt,
+) -> c_int {
+    if db.is_null() || sql.is_null() || out_stmt.is_null() {
+        return DT_ERR;
+    }
+    *out_stmt = ptr::null_mut();
+    let handle = &*db;
+    let Ok(sql_str) = CStr::from_ptr(sql).to_str() else {
+        handle.set_error("Invalid UTF-8 SQL string");
+        return DT_ERR;
+    };
+    match handle.db.prepare(sql_str) {
+        Ok(prepared) => {
+            handle.clear_error();
+            let stmt = Box::new(DtStmt {
+                owner: db,
+                db: handle.db.clone(),
+                prepared,
+                params: Vec::new(),
+                result: None,
+                col_names_c: Vec::new(),
+                row_text_cache: Vec::new(),
+                cursor: -1,
+            });
+            *out_stmt = Box::into_raw(stmt);
+            DT_OK
+        }
+        Err(e) => {
+            handle.set_error(e.to_string());
+            DT_ERR
+        }
+    }
+}
+
+fn ensure_param_slot(stmt: &mut DtStmt, index_1based: c_int) -> Option<&mut Value> {
+    if index_1based <= 0 {
+        return None;
+    }
+    let idx = (index_1based - 1) as usize;
+    if stmt.params.len() <= idx {
+        stmt.params.resize(idx + 1, Value::Null);
+    }
+    Some(&mut stmt.params[idx])
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn dt_bind_null(stmt: *mut DtStmt, index_1based: c_int) -> c_int {
+    if stmt.is_null() {
+        return DT_ERR;
+    }
+    match ensure_param_slot(&mut *stmt, index_1based) {
+        Some(slot) => {
+            *slot = Value::Null;
+            DT_OK
+        }
+        None => DT_ERR,
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn dt_bind_bool(stmt: *mut DtStmt, index_1based: c_int, val: c_int) -> c_int {
+    if stmt.is_null() {
+        return DT_ERR;
+    }
+    match ensure_param_slot(&mut *stmt, index_1based) {
+        Some(slot) => {
+            *slot = Value::Bool(val != 0);
+            DT_OK
+        }
+        None => DT_ERR,
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn dt_bind_int64(stmt: *mut DtStmt, index_1based: c_int, val: i64) -> c_int {
+    if stmt.is_null() {
+        return DT_ERR;
+    }
+    match ensure_param_slot(&mut *stmt, index_1based) {
+        Some(slot) => {
+            *slot = Value::Int64(val);
+            DT_OK
+        }
+        None => DT_ERR,
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn dt_bind_double(
+    stmt: *mut DtStmt,
+    index_1based: c_int,
+    val: f64,
+) -> c_int {
+    if stmt.is_null() {
+        return DT_ERR;
+    }
+    match ensure_param_slot(&mut *stmt, index_1based) {
+        Some(slot) => {
+            *slot = Value::Float64(val);
+            DT_OK
+        }
+        None => DT_ERR,
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn dt_bind_text(
+    stmt: *mut DtStmt,
+    index_1based: c_int,
+    utf8: *const c_char,
+    len: usize,
+) -> c_int {
+    if stmt.is_null() || utf8.is_null() {
+        return DT_ERR;
+    }
+    let slice = std::slice::from_raw_parts(utf8 as *const u8, len);
+    let Ok(text) = std::str::from_utf8(slice) else {
+        return DT_ERR;
+    };
+    match ensure_param_slot(&mut *stmt, index_1based) {
+        Some(slot) => {
+            *slot = Value::Text(text.to_owned());
+            DT_OK
+        }
+        None => DT_ERR,
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn dt_bind_blob(
+    stmt: *mut DtStmt,
+    index_1based: c_int,
+    data: *const u8,
+    len: usize,
+) -> c_int {
+    if stmt.is_null() || (data.is_null() && len > 0) {
+        return DT_ERR;
+    }
+    let bytes = if len == 0 {
+        Vec::new()
+    } else {
+        std::slice::from_raw_parts(data, len).to_vec()
+    };
+    match ensure_param_slot(&mut *stmt, index_1based) {
+        Some(slot) => {
+            *slot = Value::Blob(bytes);
+            DT_OK
+        }
+        None => DT_ERR,
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn dt_step(stmt: *mut DtStmt) -> c_int {
+    if stmt.is_null() {
+        return DT_ERR;
+    }
+    let s = &mut *stmt;
+    if s.result.is_none() {
+        let exec_res = if !s.owner.is_null() {
+            (*s.owner)
+                .conn
+                .lock()
+                .unwrap()
+                .execute_prepared(&s.prepared, &s.params)
+        } else {
+            s.db.execute_prepared(&s.prepared, &s.params)
+        };
+        match exec_res {
+            Ok(res) => {
+                s.col_names_c = res
+                    .columns
+                    .iter()
+                    .map(|c| CString::new(c.replace('\0', " ")).unwrap())
+                    .collect();
+                s.result = Some(res);
+                s.cursor = -1;
+            }
+            Err(e) => {
+                if !s.owner.is_null() {
+                    (*s.owner).set_error(e.to_string());
+                }
+                return DT_ERR;
+            }
+        }
+    }
+
+    let next_idx = (s.cursor + 1) as usize;
+    let total = s.result.as_ref().map(|r| r.rows.len()).unwrap_or(0);
+    if next_idx < total {
+        s.cursor = next_idx as isize;
+        s.ensure_row_cache(next_idx);
+        DT_ROW
+    } else {
+        s.cursor = total as isize;
+        DT_DONE
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn dt_reset(stmt: *mut DtStmt) -> c_int {
+    if stmt.is_null() {
+        return DT_ERR;
+    }
+    let s = &mut *stmt;
+    s.result = None;
+    s.row_text_cache.clear();
+    s.cursor = -1;
+    DT_OK
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn dt_finalize(stmt: *mut DtStmt) -> c_int {
+    if stmt.is_null() {
+        return DT_OK;
+    }
+    drop(Box::from_raw(stmt));
+    DT_OK
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn dt_column_count(stmt: *mut DtStmt) -> c_int {
+    if stmt.is_null() {
+        return 0;
+    }
+    (*stmt)
+        .result
+        .as_ref()
+        .map(|r| r.columns.len() as c_int)
+        .unwrap_or(0)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn dt_column_name(stmt: *mut DtStmt, col_idx: c_int) -> *const c_char {
+    if stmt.is_null() || col_idx < 0 {
+        return EMPTY_CSTR.as_ptr() as *const c_char;
+    }
+    let s = &*stmt;
+    s.col_names_c
+        .get(col_idx as usize)
+        .map(|c| c.as_ptr())
+        .unwrap_or(EMPTY_CSTR.as_ptr() as *const c_char)
+}
+
+fn current_value(stmt: &DtStmt, col_idx: c_int) -> Option<&Value> {
+    if col_idx < 0 || stmt.cursor < 0 {
+        return None;
+    }
+    let res = stmt.result.as_ref()?;
+    res.rows.get(stmt.cursor as usize)?.get(col_idx as usize)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn dt_column_type(stmt: *mut DtStmt, col_idx: c_int) -> c_int {
+    if stmt.is_null() {
+        return DT_TYPE_NULL;
+    }
+    match current_value(&*stmt, col_idx) {
+        Some(Value::Bool(_)) => DT_TYPE_BOOL,
+        Some(Value::Int64(_)) | Some(Value::Timestamp(_)) => DT_TYPE_INT64,
+        Some(Value::Float64(_)) => DT_TYPE_DOUBLE,
+        Some(Value::Text(_)) => DT_TYPE_TEXT,
+        Some(Value::Blob(_)) => DT_TYPE_BLOB,
+        Some(Value::Jsonb(_)) => DT_TYPE_JSONB,
+        _ => DT_TYPE_NULL,
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn dt_column_is_null(stmt: *mut DtStmt, col_idx: c_int) -> c_int {
+    if stmt.is_null() {
+        return 1;
+    }
+    match current_value(&*stmt, col_idx) {
+        Some(Value::Null) | None => 1,
+        _ => 0,
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn dt_column_int64(stmt: *mut DtStmt, col_idx: c_int) -> i64 {
+    if stmt.is_null() {
+        return 0;
+    }
+    match current_value(&*stmt, col_idx) {
+        Some(Value::Int64(n)) | Some(Value::Timestamp(n)) => *n,
+        Some(Value::Float64(f)) => *f as i64,
+        Some(Value::Bool(b)) => *b as i64,
+        _ => 0,
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn dt_column_double(stmt: *mut DtStmt, col_idx: c_int) -> f64 {
+    if stmt.is_null() {
+        return 0.0;
+    }
+    match current_value(&*stmt, col_idx) {
+        Some(Value::Float64(f)) => *f,
+        Some(Value::Int64(n)) => *n as f64,
+        _ => 0.0,
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn dt_column_text(
+    stmt: *mut DtStmt,
+    col_idx: c_int,
+    out_len: *mut usize,
+) -> *const c_char {
+    if stmt.is_null() || col_idx < 0 {
+        if !out_len.is_null() {
+            *out_len = 0;
+        }
+        return ptr::null();
+    }
+    let s = &*stmt;
+    if let Some(Some(cs)) = s.row_text_cache.get(col_idx as usize) {
+        if !out_len.is_null() {
+            *out_len = cs.as_bytes().len();
+        }
+        cs.as_ptr()
+    } else {
+        if !out_len.is_null() {
+            *out_len = 0;
+        }
+        ptr::null()
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn dt_column_blob(
+    stmt: *mut DtStmt,
+    col_idx: c_int,
+    out_len: *mut usize,
+) -> *const u8 {
+    if stmt.is_null() || col_idx < 0 {
+        if !out_len.is_null() {
+            *out_len = 0;
+        }
+        return ptr::null();
+    }
+    match current_value(&*stmt, col_idx) {
+        Some(Value::Blob(b)) | Some(Value::Jsonb(b)) => {
+            if !out_len.is_null() {
+                *out_len = b.len();
+            }
+            b.as_ptr()
+        }
+        Some(Value::Text(s)) => {
+            if !out_len.is_null() {
+                *out_len = s.len();
+            }
+            s.as_ptr()
+        }
+        _ => {
+            if !out_len.is_null() {
+                *out_len = 0;
+            }
+            ptr::null()
+        }
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn dt_rows_affected(stmt: *mut DtStmt) -> u64 {
+    if stmt.is_null() {
+        return 0;
+    }
+    (*stmt).result.as_ref().map(|r| r.rows_affected).unwrap_or(0)
+}

@@ -1,0 +1,12 @@
+[package]
+name = "dovetail-db"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+dovetail-common = { path = "../dovetail-common" }
+dovetail-storage = { path = "../dovetail-storage" }
+dovetail-wal = { path = "../dovetail-wal" }
+dovetail-txn = { path = "../dovetail-txn" }
+dovetail-json = { path = "../dovetail-json" }
+dovetail-sql = { path = "../dovetail-sql" }

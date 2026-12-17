@@ -1,0 +1,10 @@
+pub mod record;
+pub mod recovery;
+pub mod wal_manager;
+
+pub use record::{WalOpType, WalPayload, WalRecord, WAL_RECORD_HEADER_SIZE};
+pub use recovery::{
+    analyze_wal_for_recovery, analyze_wal_for_recovery_with_key, scan_wal_file,
+    scan_wal_file_with_key, RecoveryPlan, WalScanResult,
+};
+pub use wal_manager::{SyncMode, WalHeader, WalManager, WalStats, DEFAULT_PREALLOC_BYTES};

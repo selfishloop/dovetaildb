@@ -1,0 +1,105 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { open } from "./index.mjs";
+
+function cleanup(base) {
+  for (const suffix of ["", ".dtwal", ".lock"]) {
+    const p = base + suffix;
+    if (fs.existsSync(p)) fs.unlinkSync(p);
+  }
+}
+
+const dbPath = path.join(os.tmpdir(), `dovetail_node_test_${process.pid}.dtdb`);
+const encPath = path.join(os.tmpdir(), `dovetail_node_enc_${process.pid}.dtdb`);
+cleanup(dbPath);
+cleanup(encPath);
+
+// 1. Core SQL, JSONB GIN, LATERAL, CTEs, Buffer BLOB, Transactions
+const db = open(dbPath);
+console.log(`[Node.js] Connected to DovetailDB v${db.version()}`);
+
+db.exec(`
+  CREATE TABLE events (
+    id SERIAL PRIMARY KEY,
+    code TEXT UNIQUE,
+    raw BLOB,
+    meta JSONB
+  )
+`);
+db.exec("CREATE INDEX idx_ev_gin ON events USING GIN (meta)");
+
+const sampleBuf = Buffer.alloc(16384);
+for (let i = 0; i < sampleBuf.length; i++) sampleBuf[i] = i & 0xff;
+
+db.query("INSERT INTO events (code, raw, meta) VALUES ($1, $2, $3)", [
+  "ev_01",
+  sampleBuf,
+  { env: "prod", tags: ["fast", "wal", "napi"] },
+]);
+
+// Rollback test
+let threw = false;
+try {
+  db.transaction(() => {
+    db.query("INSERT INTO events (code, meta) VALUES ($1, $2)", [
+      "rolled_back",
+      { env: "dev", tags: ["tmp"] },
+    ]);
+    throw new Error("intentional rollback");
+  });
+} catch {
+  threw = true;
+}
+assert.equal(threw, true);
+
+// Commit test
+db.transaction(() => {
+  db.query("INSERT INTO events (code, meta) VALUES ($1, $2)", [
+    "ev_02",
+    { env: "prod", tags: ["jsonb"] },
+  ]);
+});
+
+const joined = db.query(`
+  WITH prod_events AS (
+    SELECT id, code, meta FROM events WHERE meta @> '{"env":"prod"}'
+  )
+  SELECT p.code, t.value AS tag
+  FROM prod_events p
+  CROSS JOIN LATERAL jsonb_array_elements_text(p.meta -> 'tags') AS t
+  ORDER BY p.code ASC, tag ASC
+`);
+assert.equal(joined.rows.length, 4);
+assert.deepEqual(joined.objects()[0], { code: "ev_01", tag: "fast" });
+assert.deepEqual(joined.objects()[3], { code: "ev_02", tag: "jsonb" });
+
+const blobRes = db.query("SELECT raw, meta FROM events WHERE code = $1", ["ev_01"]);
+assert.equal(Buffer.compare(blobRes.rows[0][0], sampleBuf), 0);
+assert.equal(blobRes.rows[0][1].env, "prod");
+console.log("  [Node.js] JSONB GIN + LATERAL + 16KB Buffer BLOB + Txn rollback/commit verified!");
+
+db.close();
+
+// 2. ChaCha20-Poly1305 encrypted DB via native Node-API
+const keyHex = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789";
+const wrongHex = "00".repeat(32);
+
+const edb = open(encPath, { encryptionKeyHex: keyHex });
+edb.exec("CREATE TABLE vault (id SERIAL PRIMARY KEY, secret TEXT)");
+edb.query("INSERT INTO vault (secret) VALUES ($1)", ["NODE_NAPI_SECRET_99"]);
+edb.checkpoint();
+edb.close();
+
+assert.throws(() => open(encPath, { encryptionKeyHex: wrongHex }));
+
+const edb2 = open(encPath, { encryptionKeyHex: keyHex });
+const sres = edb2.query("SELECT secret FROM vault");
+assert.equal(sres.rows[0][0], "NODE_NAPI_SECRET_99");
+edb2.close();
+console.log("  [Node.js] ChaCha20-Poly1305 encrypted DB verified!");
+
+cleanup(dbPath);
+cleanup(encPath);
+console.log("Node.js native N-API binding test PASSED!");

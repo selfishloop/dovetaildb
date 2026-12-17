@@ -1,0 +1,65 @@
+pub mod lock_manager;
+pub mod snapshot;
+pub mod version_store;
+
+pub use lock_manager::RowLockManager;
+pub use snapshot::{Snapshot, Timestamp, TxnManager, TxnStatus, VisibilityGuard};
+pub use version_store::{OldVersion, VersionStore};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn snapshot_isolation_visibility_and_gc() {
+        let tm = TxnManager::new(1);
+        let vs = VersionStore::new();
+
+        // T1 inserts row v1 and commits
+        let s1 = tm.begin();
+        let v1_bytes = {
+            let mut b = vec![0u8; 24];
+            b[0..8].copy_from_slice(&s1.txn_id.to_le_bytes());
+            b[16..24].copy_from_slice(&100i64.to_le_bytes());
+            b
+        };
+        tm.commit(s1.txn_id);
+
+        // Reader R1 starts snapshot BEFORE T2 updates the row!
+        let r1 = tm.begin();
+        assert!(tm.is_visible(s1.txn_id, 0, &r1));
+
+        // T2 updates row to v2 (pushes v1 to VersionStore with xmax = T2)
+        let s2 = tm.begin();
+        vs.push_old_version(1, b"k1", s1.txn_id, s2.txn_id, v1_bytes.clone());
+
+        // While T2 is uncommitted:
+        // - R1 cannot see T2's new version, and MUST see v1 from VersionStore!
+        assert!(!tm.is_visible(s2.txn_id, 0, &r1));
+        assert_eq!(vs.find_visible(1, b"k1", &r1, &tm).unwrap()[16..24], 100i64.to_le_bytes());
+        // - T2 sees its own new version, NOT v1!
+        assert!(tm.is_visible(s2.txn_id, 0, &s2));
+        assert!(vs.find_visible(1, b"k1", &s2, &tm).is_none());
+
+        // T2 commits!
+        tm.commit(s2.txn_id);
+
+        // R1 (started before T2 committed) STILL sees v1 (Repeatable Read / Snapshot Isolation!)
+        assert!(!tm.is_visible(s2.txn_id, 0, &r1));
+        assert!(vs.find_visible(1, b"k1", &r1, &tm).is_some());
+
+        // New reader R2 sees T2's committed v2!
+        let r2 = tm.begin();
+        assert!(tm.is_visible(s2.txn_id, 0, &r2));
+        assert!(vs.find_visible(1, b"k1", &r2, &tm).is_none());
+
+        // GC cannot reclaim v1 while R1 is still active
+        assert_eq!(vs.gc(tm.oldest_active_read_ts(), &tm), 0);
+
+        // Once R1 ends, GC reclaims v1 cleanly!
+        tm.commit(r1.txn_id);
+        tm.commit(r2.txn_id);
+        let reclaimed = vs.gc(tm.oldest_active_read_ts(), &tm);
+        assert_eq!(reclaimed, 1);
+    }
+}

@@ -1,0 +1,34 @@
+# Rust build artifacts
+/target/
+Cargo.lock
+
+# Compiled native binaries & MSVC intermediates
+*.dll
+*.lib
+*.exp
+*.pdb
+*.obj
+*.exe
+*.so
+*.dylib
+*.node
+
+# Runtime database & WAL files
+*.dtdb
+*.dtdb.*
+*.dtwal
+*.lock
+*.db
+*.db-wal
+*.db-shm
+
+# Python / Node caches
+__pycache__/
+*.pyc
+node_modules/
+
+# OS / Editor noise
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

@@ -1,0 +1,83 @@
+#ifndef DOVETAIL_H
+#define DOVETAIL_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* Status codes returned by DovetailDB C-ABI functions */
+#define DT_OK   0
+#define DT_ERR  1
+#define DT_ROW  100
+#define DT_DONE 101
+
+/* Column value types returned by dt_column_type() */
+#define DT_TYPE_NULL   0
+#define DT_TYPE_BOOL   1
+#define DT_TYPE_INT64  2
+#define DT_TYPE_DOUBLE 3
+#define DT_TYPE_TEXT   4
+#define DT_TYPE_BLOB   5
+#define DT_TYPE_JSONB  6
+
+/* Opaque database & prepared statement handles */
+typedef struct dt_db dt_db;
+typedef struct dt_stmt dt_stmt;
+
+/* Library version string */
+const char* dt_version(void);
+
+/* Open / close / checkpoint */
+int dt_open(const char* path, dt_db** out_db);
+int dt_open_encrypted(const char* path, const char* key_hex, dt_db** out_db);
+int dt_open_with_options(
+    const char* path,
+    size_t buffer_pool_pages,
+    int sync_full,
+    dt_db** out_db
+);
+int dt_close(dt_db* db);
+int dt_checkpoint(dt_db* db);
+
+/* Last error message (UTF-8 NUL-terminated, valid until next call on `db`) */
+const char* dt_last_error(dt_db* db);
+
+/* Explicit MVCC Snapshot-Isolation transactions on `db` session */
+int dt_begin(dt_db* db);
+int dt_commit(dt_db* db);
+int dt_rollback(dt_db* db);
+
+/* Execute a single DDL/DML SQL statement directly */
+int dt_exec(dt_db* db, const char* sql, uint64_t* out_rows_affected);
+
+/* Prepared statement lifecycle */
+int dt_prepare(dt_db* db, const char* sql, dt_stmt** out_stmt);
+int dt_bind_null(dt_stmt* stmt, int index_1based);
+int dt_bind_bool(dt_stmt* stmt, int index_1based, int val);
+int dt_bind_int64(dt_stmt* stmt, int index_1based, int64_t val);
+int dt_bind_double(dt_stmt* stmt, int index_1based, double val);
+int dt_bind_text(dt_stmt* stmt, int index_1based, const char* utf8, size_t len);
+int dt_bind_blob(dt_stmt* stmt, int index_1based, const uint8_t* data, size_t len);
+int dt_step(dt_stmt* stmt);
+int dt_reset(dt_stmt* stmt);
+int dt_finalize(dt_stmt* stmt);
+
+/* Result row inspection (valid while cursor sits on a DT_ROW) */
+int dt_column_count(dt_stmt* stmt);
+const char* dt_column_name(dt_stmt* stmt, int col_idx);
+int dt_column_type(dt_stmt* stmt, int col_idx);
+int dt_column_is_null(dt_stmt* stmt, int col_idx);
+int64_t dt_column_int64(dt_stmt* stmt, int col_idx);
+double dt_column_double(dt_stmt* stmt, int col_idx);
+const char* dt_column_text(dt_stmt* stmt, int col_idx, size_t* out_len);
+const uint8_t* dt_column_blob(dt_stmt* stmt, int col_idx, size_t* out_len);
+uint64_t dt_rows_affected(dt_stmt* stmt);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* DOVETAIL_H */

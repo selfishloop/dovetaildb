@@ -1,0 +1,272 @@
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{RwLock, RwLockReadGuard};
+
+use dovetail_common::TxnId;
+
+pub type Timestamp = u64;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TxnStatus {
+    Active,
+    Committed(Timestamp),
+    Aborted,
+}
+
+/// Immutable MVCC Snapshot captured at transaction `BEGIN` (or statement start for autocommit).
+#[derive(Debug, Clone, Copy)]
+pub struct Snapshot {
+    pub txn_id: TxnId,
+    pub read_ts: Timestamp,
+}
+
+/// Coordinates Transaction IDs, monotonic Commit Timestamps, active snapshot watermarks,
+/// and MVCC row visibility checks.
+pub struct TxnManager {
+    next_txn_id: AtomicU64,
+    commit_ts: AtomicU64,
+    /// Map of active `txn_id -> read_ts` for GC watermark computation.
+    active_txns: RwLock<HashMap<TxnId, Timestamp>>,
+    /// Map of recent `txn_id -> TxnStatus` (Committed(ts) / Aborted / Active).
+    /// Historical transactions whose commit_ts <= `pruned_watermark` are treated as committed
+    /// at timestamp 0 (visible to every active and future snapshot!).
+    statuses: RwLock<HashMap<TxnId, TxnStatus>>,
+    /// All transactions with `txn_id <= committed_before_watermark` that were NOT aborted are
+    /// guaranteed committed before any currently active snapshot.
+    pruned_watermark: AtomicU64,
+}
+
+impl TxnManager {
+    pub fn new(initial_next_txn_id: TxnId) -> Self {
+        let start = initial_next_txn_id.max(1);
+        Self {
+            next_txn_id: AtomicU64::new(start),
+            commit_ts: AtomicU64::new(1),
+            active_txns: RwLock::new(HashMap::new()),
+            statuses: RwLock::new(HashMap::new()),
+            pruned_watermark: AtomicU64::new(start.saturating_sub(1)),
+        }
+    }
+
+    #[inline]
+    pub fn current_commit_ts(&self) -> Timestamp {
+        self.commit_ts.load(Ordering::Acquire)
+    }
+
+    #[inline]
+    pub fn next_txn_id_hint(&self) -> TxnId {
+        self.next_txn_id.load(Ordering::Acquire)
+    }
+
+    /// Starts a new transaction and captures its Snapshot Isolation `read_ts`.
+    pub fn begin(&self) -> Snapshot {
+        let txn_id = self.next_txn_id.fetch_add(1, Ordering::AcqRel);
+        let read_ts = self.commit_ts.load(Ordering::Acquire);
+        {
+            let mut active = self.active_txns.write().unwrap();
+            active.insert(txn_id, read_ts);
+        }
+        {
+            let mut st = self.statuses.write().unwrap();
+            st.insert(txn_id, TxnStatus::Active);
+        }
+        Snapshot { txn_id, read_ts }
+    }
+
+    /// Lightweight read-only snapshot (for autocommit reads without allocating a full write txn).
+    #[inline]
+    pub fn read_only_snapshot(&self) -> Snapshot {
+        Snapshot {
+            txn_id: 0,
+            read_ts: self.commit_ts.load(Ordering::Acquire),
+        }
+    }
+
+    /// Marks `txn_id` committed with a fresh monotonic CommitTS and removes it from active set.
+    pub fn commit(&self, txn_id: TxnId) -> Timestamp {
+        let ts = self.commit_ts.fetch_add(1, Ordering::AcqRel) + 1;
+        {
+            let mut st = self.statuses.write().unwrap();
+            st.insert(txn_id, TxnStatus::Committed(ts));
+        }
+        {
+            let mut active = self.active_txns.write().unwrap();
+            active.remove(&txn_id);
+        }
+        ts
+    }
+
+    /// Marks `txn_id` aborted and removes it from the active set.
+    pub fn abort(&self, txn_id: TxnId) {
+        {
+            let mut st = self.statuses.write().unwrap();
+            st.insert(txn_id, TxnStatus::Aborted);
+        }
+        {
+            let mut active = self.active_txns.write().unwrap();
+            active.remove(&txn_id);
+        }
+    }
+
+    /// Marks an autocommit transaction committed (used by single-op fast paths like `put_row_i64`).
+    pub fn commit_autocommit(&self) -> (TxnId, Timestamp) {
+        let txn_id = self.next_txn_id.fetch_add(1, Ordering::AcqRel);
+        let ts = self.commit_ts.fetch_add(1, Ordering::AcqRel) + 1;
+        {
+            let mut st = self.statuses.write().unwrap();
+            st.insert(txn_id, TxnStatus::Committed(ts));
+        }
+        (txn_id, ts)
+    }
+
+    /// Returns true if any explicit `BEGIN` transaction is currently in flight.
+    #[inline]
+    pub fn has_active_txns(&self) -> bool {
+        !self.active_txns.read().unwrap().is_empty()
+    }
+
+    /// Returns the minimum `read_ts` across all currently active transactions (or current commit_ts if none).
+    /// Any old row version whose `xmax` committed strictly before this watermark can be safely GC'd.
+    pub fn oldest_active_read_ts(&self) -> Timestamp {
+        let active = self.active_txns.read().unwrap();
+        active
+            .values()
+            .copied()
+            .min()
+            .unwrap_or_else(|| self.commit_ts.load(Ordering::Acquire))
+    }
+
+    /// Resolves commit timestamp of `txn_id` if committed.
+    /// Transactions created before recovery/watermark (`txn_id <= pruned_watermark`) are known committed.
+    #[inline]
+    pub fn commit_ts_of(&self, txn_id: TxnId) -> Option<Timestamp> {
+        if txn_id == 0 {
+            return Some(0);
+        }
+        if txn_id <= self.pruned_watermark.load(Ordering::Acquire) {
+            return Some(0);
+        }
+        let st = self.statuses.read().unwrap();
+        match st.get(&txn_id) {
+            Some(TxnStatus::Committed(ts)) => Some(*ts),
+            Some(TxnStatus::Active) | Some(TxnStatus::Aborted) => None,
+            // Loaded from disk after reopen -> already durably committed before this session!
+            None => Some(0),
+        }
+    }
+
+    #[inline]
+    pub fn status_of(&self, txn_id: TxnId) -> TxnStatus {
+        if txn_id == 0 || txn_id <= self.pruned_watermark.load(Ordering::Acquire) {
+            return TxnStatus::Committed(0);
+        }
+        let st = self.statuses.read().unwrap();
+        st.get(&txn_id).copied().unwrap_or(TxnStatus::Committed(0))
+    }
+
+    /// Core Snapshot Isolation visibility check for a tuple `(xmin, xmax)` under `snapshot`.
+    ///
+    /// A version is visible iff:
+    /// 1. Its creator `xmin` is either `snapshot.txn_id` itself OR committed with `commit_ts <= snapshot.read_ts`.
+    /// 2. Its deleter/updater `xmax` is either `0` (not deleted) OR NOT `snapshot.txn_id` AND
+    ///    (not committed OR `commit_ts > snapshot.read_ts`).
+    #[inline]
+    pub fn is_visible(&self, xmin: TxnId, xmax: TxnId, snapshot: &Snapshot) -> bool {
+        // Step 1: Check creation visibility (xmin)
+        let created_visible = if snapshot.txn_id != 0 && xmin == snapshot.txn_id {
+            true
+        } else {
+            match self.commit_ts_of(xmin) {
+                Some(cts) => cts <= snapshot.read_ts,
+                None => false,
+            }
+        };
+        if !created_visible {
+            return false;
+        }
+
+        // Step 2: Check deletion/replacement visibility (xmax)
+        if xmax == 0 {
+            return true;
+        }
+        if snapshot.txn_id != 0 && xmax == snapshot.txn_id {
+            // Deleted or replaced by our own transaction -> invisible to us!
+            return false;
+        }
+        match self.commit_ts_of(xmax) {
+            // Committed at or before our snapshot -> deleted before we started!
+            Some(cts) => cts > snapshot.read_ts,
+            // Deleting txn is still active or aborted -> still visible to us!
+            None => true,
+        }
+    }
+
+    /// Acquires a single shared read guard over the transaction status table so bulk scans
+    /// can perform 100K+ MVCC visibility checks with ZERO per-row lock acquisitions.
+    #[inline]
+    pub fn visibility_guard(&self) -> VisibilityGuard<'_> {
+        VisibilityGuard {
+            statuses: self.statuses.read().unwrap(),
+            pruned_watermark: self.pruned_watermark.load(Ordering::Acquire),
+        }
+    }
+
+    /// Checks whether a row written by `row_xmin` causes a First-Committer-Wins write-write conflict
+    /// for a writer operating under `snapshot`.
+    #[inline]
+    pub fn has_write_conflict(&self, row_xmin: TxnId, snapshot: &Snapshot) -> bool {
+        if row_xmin == 0 || row_xmin == snapshot.txn_id {
+            return false;
+        }
+        match self.status_of(row_xmin) {
+            TxnStatus::Active => true,
+            TxnStatus::Committed(cts) => cts > snapshot.read_ts,
+            TxnStatus::Aborted => false,
+        }
+    }
+}
+
+/// Lock-amortized MVCC visibility evaluator for high-speed table scans and vectorized batches.
+pub struct VisibilityGuard<'a> {
+    statuses: RwLockReadGuard<'a, HashMap<TxnId, TxnStatus>>,
+    pruned_watermark: u64,
+}
+
+impl<'a> VisibilityGuard<'a> {
+    #[inline]
+    fn commit_ts_of(&self, txn_id: TxnId) -> Option<Timestamp> {
+        if txn_id == 0 || txn_id <= self.pruned_watermark {
+            return Some(0);
+        }
+        match self.statuses.get(&txn_id) {
+            Some(TxnStatus::Committed(ts)) => Some(*ts),
+            Some(TxnStatus::Active) | Some(TxnStatus::Aborted) => None,
+            None => Some(0),
+        }
+    }
+
+    #[inline]
+    pub fn is_visible(&self, xmin: TxnId, xmax: TxnId, snapshot: &Snapshot) -> bool {
+        let created_visible = if snapshot.txn_id != 0 && xmin == snapshot.txn_id {
+            true
+        } else {
+            match self.commit_ts_of(xmin) {
+                Some(cts) => cts <= snapshot.read_ts,
+                None => false,
+            }
+        };
+        if !created_visible {
+            return false;
+        }
+        if xmax == 0 {
+            return true;
+        }
+        if snapshot.txn_id != 0 && xmax == snapshot.txn_id {
+            return false;
+        }
+        match self.commit_ts_of(xmax) {
+            Some(cts) => cts > snapshot.read_ts,
+            None => true,
+        }
+    }
+}

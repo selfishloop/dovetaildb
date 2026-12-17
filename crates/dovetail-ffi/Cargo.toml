@@ -1,0 +1,13 @@
+[package]
+name = "dovetail-ffi"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+dovetail-common = { path = "../dovetail-common" }
+dovetail-json = { path = "../dovetail-json" }
+dovetail-db = { path = "../dovetail-db" }
+dovetail-wal = { path = "../dovetail-wal" }

@@ -1,0 +1,10 @@
+[package]
+name = "dovetail-cli"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+dovetail-common = { path = "../../crates/dovetail-common" }
+dovetail-json = { path = "../../crates/dovetail-json" }
+dovetail-db = { path = "../../crates/dovetail-db" }
+dovetail-wal = { path = "../../crates/dovetail-wal" }
