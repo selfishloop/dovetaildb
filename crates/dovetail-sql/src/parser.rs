@@ -19,6 +19,88 @@ pub fn parse_sql(sql: &str) -> Result<Statement> {
     Ok(stmt)
 }
 
+pub fn parse_expr_sql(sql: &str) -> Result<Expr> {
+    let tokens = tokenize(sql)?;
+    let mut parser = Parser { tokens, pos: 0 };
+    let expr = parser.parse_expr()?;
+    if parser.peek() != &Token::Eof {
+        return Err(DovetailError::InvalidArgument(format!(
+            "Unexpected trailing token {:?} in expression",
+            parser.peek()
+        )));
+    }
+    Ok(expr)
+}
+
+fn tokens_to_sql(tokens: &[Token]) -> String {
+    let mut out = String::new();
+    for (i, tok) in tokens.iter().enumerate() {
+        let piece: String = match tok {
+            Token::Ident(s) => s.clone(),
+            Token::String(s) => format!("'{}'", s.replace('\'', "''")),
+            Token::Int(n) => n.to_string(),
+            Token::Float(f) => f.to_string(),
+            Token::Param(n) => format!("${}", n),
+            Token::LParen => "(".into(),
+            Token::RParen => ")".into(),
+            Token::LBracket => "[".into(),
+            Token::RBracket => "]".into(),
+            Token::Comma => ",".into(),
+            Token::Dot => ".".into(),
+            Token::Semicolon => ";".into(),
+            Token::Eq => "=".into(),
+            Token::Ne => "!=".into(),
+            Token::Lt => "<".into(),
+            Token::Le => "<=".into(),
+            Token::Gt => ">".into(),
+            Token::Ge => ">=".into(),
+            Token::Plus => "+".into(),
+            Token::Minus => "-".into(),
+            Token::Star => "*".into(),
+            Token::Slash => "/".into(),
+            Token::Percent => "%".into(),
+            Token::DoubleColon => "::".into(),
+            Token::Arrow => "->".into(),
+            Token::DoubleArrow => "->>".into(),
+            Token::HashArrow => "#>".into(),
+            Token::HashDoubleArrow => "#>>".into(),
+            Token::HashMinus => "#-".into(),
+            Token::Contains => "@>".into(),
+            Token::ContainedBy => "<@".into(),
+            Token::PathExists => "@?".into(),
+            Token::PathMatch => "@@".into(),
+            Token::Question => "?".into(),
+            Token::QuestionPipe => "?|".into(),
+            Token::QuestionAmp => "?&".into(),
+            Token::Concat => "||".into(),
+            Token::Tilde => "~".into(),
+            Token::TildeStar => "~*".into(),
+            Token::NotTilde => "!~".into(),
+            Token::NotTildeStar => "!~*".into(),
+            Token::Eof => continue,
+        };
+        if i > 0 {
+            let prev = &tokens[i - 1];
+            let no_space = matches!(
+                (prev, tok),
+                (_, Token::Dot)
+                    | (Token::Dot, _)
+                    | (_, Token::Comma)
+                    | (_, Token::RParen)
+                    | (Token::LParen, _)
+                    | (_, Token::DoubleColon)
+                    | (Token::DoubleColon, _)
+                    | (_, Token::Semicolon)
+            );
+            if !no_space {
+                out.push(' ');
+            }
+        }
+        out.push_str(&piece);
+    }
+    out
+}
+
 struct Parser {
     tokens: Vec<Token>,
     pos: usize,
@@ -94,8 +176,62 @@ impl Parser {
 
     fn parse_statement(&mut self) -> Result<Statement> {
         if self.consume_kw("EXPLAIN") {
+            let analyze = self.consume_kw("ANALYZE");
             let inner = self.parse_statement()?;
-            return Ok(Statement::Explain(Box::new(inner)));
+            return Ok(if analyze {
+                Statement::ExplainAnalyze(Box::new(inner))
+            } else {
+                Statement::Explain(Box::new(inner))
+            });
+        }
+        if self.consume_kw("SHOW") {
+            if self.consume_kw("TABLES") {
+                return Ok(Statement::Show(ShowKind::Tables));
+            }
+            if self.consume_kw("VIEWS") {
+                return Ok(Statement::Show(ShowKind::Views));
+            }
+            if self.consume_kw("TRIGGERS") {
+                return Ok(Statement::Show(ShowKind::Triggers));
+            }
+            if self.consume_kw("INDEXES") || self.consume_kw("INDEX") {
+                let tbl = if self.consume_kw("FROM") || self.consume_kw("ON") {
+                    Some(self.expect_ident()?)
+                } else {
+                    None
+                };
+                return Ok(Statement::Show(ShowKind::Indexes(tbl)));
+            }
+            return Err(DovetailError::InvalidArgument(
+                "Expected TABLES, VIEWS, INDEXES, or TRIGGERS after SHOW".into(),
+            ));
+        }
+        if self.consume_kw("DESCRIBE") || self.consume_kw("DESC") {
+            let tbl = self.expect_ident()?;
+            return Ok(Statement::DescribeTable(tbl));
+        }
+        if self.consume_kw("PRAGMA") {
+            let name = self.expect_ident()?.to_ascii_lowercase();
+            let arg = if self.peek() == &Token::LParen {
+                self.advance();
+                let a = match self.advance() {
+                    Token::Ident(s) | Token::String(s) => s,
+                    other => {
+                        return Err(DovetailError::InvalidArgument(format!(
+                            "Expected table name in PRAGMA, got {:?}",
+                            other
+                        )));
+                    }
+                };
+                self.expect_token(Token::RParen)?;
+                Some(a)
+            } else {
+                None
+            };
+            return Ok(Statement::Pragma { name, arg });
+        }
+        if self.consume_kw("COPY") {
+            return self.parse_copy();
         }
         if self.consume_kw("BEGIN") {
             let _ = self.consume_kw("TRANSACTION") || self.consume_kw("IMMEDIATE");
@@ -107,12 +243,30 @@ impl Parser {
         }
         if self.consume_kw("ROLLBACK") {
             let _ = self.consume_kw("TRANSACTION");
+            if self.consume_kw("TO") {
+                let _ = self.consume_kw("SAVEPOINT");
+                let sp = self.expect_ident()?;
+                return Ok(Statement::RollbackToSavepoint(sp));
+            }
             return Ok(Statement::Rollback);
+        }
+        if self.consume_kw("SAVEPOINT") {
+            let sp = self.expect_ident()?;
+            return Ok(Statement::Savepoint(sp));
+        }
+        if self.consume_kw("RELEASE") {
+            let _ = self.consume_kw("SAVEPOINT");
+            let sp = self.expect_ident()?;
+            return Ok(Statement::ReleaseSavepoint(sp));
         }
         if self.consume_kw("CHECKPOINT") {
             return Ok(Statement::Checkpoint);
         }
         if self.consume_kw("VACUUM") {
+            if self.consume_kw("INTO") {
+                let target_expr = self.parse_expr()?;
+                return Ok(Statement::VacuumInto(target_expr));
+            }
             return Ok(Statement::Vacuum);
         }
         if self.consume_kw("ANALYZE") {
@@ -127,20 +281,79 @@ impl Parser {
             return self.parse_select().map(Statement::Select);
         }
         if self.consume_kw("CREATE") {
+            let or_replace = if self.consume_kw("OR") {
+                self.expect_kw("REPLACE")?;
+                true
+            } else {
+                false
+            };
+            let temporary = self.consume_kw("TEMP") || self.consume_kw("TEMPORARY");
+            if self.consume_kw("VIEW") {
+                let name = self.expect_ident()?;
+                self.expect_kw("AS")?;
+                let query = Box::new(self.parse_select()?);
+                return Ok(Statement::CreateView {
+                    name,
+                    or_replace,
+                    query,
+                });
+            }
             if self.consume_kw("TABLE") {
-                return self.parse_create_table();
+                return self.parse_create_table(temporary);
+            }
+            if self.consume_kw("TRIGGER") {
+                return self.parse_create_trigger();
+            }
+            if self.consume_kw("UNIQUE") {
+                self.expect_kw("INDEX")?;
+                return self.parse_create_index(true);
             }
             if self.consume_kw("INDEX") {
-                return self.parse_create_index();
+                return self.parse_create_index(false);
             }
             return Err(DovetailError::InvalidArgument(
-                "Expected TABLE or INDEX after CREATE".into(),
+                "Expected TABLE, VIEW, TRIGGER, or INDEX after CREATE".into(),
             ));
         }
         if self.consume_kw("ALTER") {
             return self.parse_alter_table();
         }
+        if self.consume_kw("TRUNCATE") {
+            let _ = self.consume_kw("TABLE");
+            let name = self.expect_ident()?;
+            return Ok(Statement::TruncateTable { name });
+        }
         if self.consume_kw("DROP") {
+            if self.consume_kw("VIEW") {
+                let if_exists = if self.consume_kw("IF") {
+                    self.expect_kw("EXISTS")?;
+                    true
+                } else {
+                    false
+                };
+                let name = self.expect_ident()?;
+                return Ok(Statement::DropView { name, if_exists });
+            }
+            if self.consume_kw("INDEX") {
+                let if_exists = if self.consume_kw("IF") {
+                    self.expect_kw("EXISTS")?;
+                    true
+                } else {
+                    false
+                };
+                let name = self.expect_ident()?;
+                return Ok(Statement::DropIndex { name, if_exists });
+            }
+            if self.consume_kw("TRIGGER") {
+                let if_exists = if self.consume_kw("IF") {
+                    self.expect_kw("EXISTS")?;
+                    true
+                } else {
+                    false
+                };
+                let name = self.expect_ident()?;
+                return Ok(Statement::DropTrigger { name, if_exists });
+            }
             self.expect_kw("TABLE")?;
             let if_exists = if self.consume_kw("IF") {
                 self.expect_kw("EXISTS")?;
@@ -167,6 +380,93 @@ impl Parser {
         )))
     }
 
+    fn parse_copy(&mut self) -> Result<Statement> {
+        let table_name = self.expect_ident()?;
+        let columns = if self.peek() == &Token::LParen {
+            Some(self.parse_ident_paren_list()?)
+        } else {
+            None
+        };
+        let direction = if self.consume_kw("FROM") {
+            CopyDirection::From
+        } else if self.consume_kw("TO") {
+            CopyDirection::To
+        } else {
+            return Err(DovetailError::InvalidArgument(
+                "Expected FROM or TO in COPY statement".into(),
+            ));
+        };
+        let path = match self.advance() {
+            Token::String(s) => s,
+            other => {
+                return Err(DovetailError::InvalidArgument(format!(
+                    "Expected file path string in COPY, got {:?}",
+                    other
+                )));
+            }
+        };
+        let mut delimiter = ',';
+        let mut header = false;
+        let _ = self.consume_kw("WITH");
+        if self.peek() == &Token::LParen {
+            self.advance();
+            while self.peek() != &Token::RParen && self.peek() != &Token::Eof {
+                if self.consume_kw("FORMAT") {
+                    let _ = self.expect_ident()?; // CSV
+                } else if self.consume_kw("CSV") {
+                    // ok
+                } else if self.consume_kw("HEADER") {
+                    if self.consume_kw("FALSE") {
+                        header = false;
+                    } else {
+                        let _ = self.consume_kw("TRUE");
+                        header = true;
+                    }
+                } else if self.consume_kw("DELIMITER") {
+                    if let Token::String(s) = self.advance() {
+                        if let Some(ch) = s.chars().next() {
+                            delimiter = ch;
+                        }
+                    }
+                } else {
+                    self.advance();
+                }
+                let _ = self.peek() == &Token::Comma && {
+                    self.advance();
+                    true
+                };
+            }
+            self.expect_token(Token::RParen)?;
+        } else {
+            loop {
+                if self.consume_kw("CSV") {
+                    continue;
+                }
+                if self.consume_kw("HEADER") {
+                    header = true;
+                    continue;
+                }
+                if self.consume_kw("DELIMITER") {
+                    if let Token::String(s) = self.advance() {
+                        if let Some(ch) = s.chars().next() {
+                            delimiter = ch;
+                        }
+                    }
+                    continue;
+                }
+                break;
+            }
+        }
+        Ok(Statement::Copy(CopyStmt {
+            table_name,
+            columns,
+            direction,
+            path,
+            delimiter,
+            header,
+        }))
+    }
+
     fn parse_data_type(&mut self) -> Result<(DataType, bool)> {
         let raw = self.expect_ident()?;
         if self.peek() == &Token::LParen {
@@ -176,22 +476,40 @@ impl Parser {
             }
             self.expect_token(Token::RParen)?;
         }
-        match raw.to_ascii_uppercase().as_str() {
-            "SERIAL" | "BIGSERIAL" => Ok((DataType::Int64, true)),
-            "INT" | "INTEGER" | "BIGINT" | "INT64" | "SMALLINT" => Ok((DataType::Int64, false)),
-            "FLOAT" | "DOUBLE" | "REAL" | "NUMERIC" | "DECIMAL" => {
+        let mut is_array = false;
+        while self.peek() == &Token::LBracket && self.peek_next() == &Token::RBracket {
+            self.advance();
+            self.advance();
+            is_array = true;
+        }
+        let (base_dt, is_serial) = match raw.to_ascii_uppercase().as_str() {
+            "SERIAL" | "BIGSERIAL" => (DataType::Int64, true),
+            "INT" | "INTEGER" | "BIGINT" | "INT64" | "SMALLINT" => (DataType::Int64, false),
+            "FLOAT" | "DOUBLE" | "REAL" => {
                 let _ = self.consume_kw("PRECISION");
-                Ok((DataType::Float64, false))
+                (DataType::Float64, false)
             }
-            "BOOL" | "BOOLEAN" => Ok((DataType::Bool, false)),
-            "TIMESTAMP" | "DATETIME" => Ok((DataType::Timestamp, false)),
-            "TEXT" | "VARCHAR" | "CHAR" | "STRING" => Ok((DataType::Text, false)),
-            "BLOB" | "BYTEA" | "BINARY" => Ok((DataType::Blob, false)),
-            "JSON" | "JSONB" => Ok((DataType::Jsonb, false)),
-            other => Err(DovetailError::InvalidSchema(format!(
-                "Unknown SQL data type '{}'",
-                other
-            ))),
+            "NUMERIC" | "DECIMAL" => (DataType::Decimal, false),
+            "BOOL" | "BOOLEAN" => (DataType::Bool, false),
+            "TIMESTAMP" | "DATETIME" => (DataType::Timestamp, false),
+            "DATE" => (DataType::Date, false),
+            "TIME" => (DataType::Time, false),
+            "UUID" => (DataType::Uuid, false),
+            "ARRAY" => (DataType::Array, false),
+            "TEXT" | "VARCHAR" | "CHAR" | "STRING" => (DataType::Text, false),
+            "BLOB" | "BYTEA" | "BINARY" => (DataType::Blob, false),
+            "JSON" | "JSONB" => (DataType::Jsonb, false),
+            other => {
+                return Err(DovetailError::InvalidSchema(format!(
+                    "Unknown SQL data type '{}'",
+                    other
+                )));
+            }
+        };
+        if is_array {
+            Ok((DataType::Array, false))
+        } else {
+            Ok((base_dt, is_serial))
         }
     }
 
@@ -227,7 +545,60 @@ impl Parser {
         }
     }
 
-    fn parse_column_def(&mut self) -> Result<SqlColumnDef> {
+    fn parse_fk_action(&mut self) -> Result<ForeignKeyAction> {
+        if self.consume_kw("CASCADE") {
+            Ok(ForeignKeyAction::Cascade)
+        } else if self.consume_kw("SET") {
+            self.expect_kw("NULL")?;
+            Ok(ForeignKeyAction::SetNull)
+        } else if self.consume_kw("RESTRICT") || self.consume_kw("NO") {
+            let _ = self.consume_kw("ACTION");
+            Ok(ForeignKeyAction::Restrict)
+        } else {
+            Err(DovetailError::InvalidArgument(format!(
+                "Expected CASCADE, SET NULL, RESTRICT, or NO ACTION, got {:?}",
+                self.peek()
+            )))
+        }
+    }
+
+    fn parse_references_clause(&mut self) -> Result<SqlForeignKey> {
+        let ref_table = self.expect_ident()?;
+        self.expect_token(Token::LParen)?;
+        let ref_column = self.expect_ident()?;
+        self.expect_token(Token::RParen)?;
+        let mut on_delete = ForeignKeyAction::Restrict;
+        let mut on_update = ForeignKeyAction::Restrict;
+        while self.consume_kw("ON") {
+            if self.consume_kw("DELETE") {
+                on_delete = self.parse_fk_action()?;
+            } else if self.consume_kw("UPDATE") {
+                on_update = self.parse_fk_action()?;
+            } else {
+                return Err(DovetailError::InvalidArgument(format!(
+                    "Expected DELETE or UPDATE after ON in REFERENCES, got {:?}",
+                    self.peek()
+                )));
+            }
+        }
+        Ok(SqlForeignKey {
+            ref_table,
+            ref_column,
+            on_delete,
+            on_update,
+        })
+    }
+
+    fn parse_check_expr_sql(&mut self) -> Result<String> {
+        self.expect_token(Token::LParen)?;
+        let start = self.pos;
+        let _ = self.parse_expr()?;
+        let end = self.pos;
+        self.expect_token(Token::RParen)?;
+        Ok(tokens_to_sql(&self.tokens[start..end]))
+    }
+
+    fn parse_column_def(&mut self, checks_out: &mut Vec<String>) -> Result<SqlColumnDef> {
         let col_name = self.expect_ident()?;
         let (data_type, is_serial) = self.parse_data_type()?;
         let mut nullable = !is_serial;
@@ -235,6 +606,7 @@ impl Parser {
         let mut unique = false;
         let mut auto_increment = is_serial;
         let mut default_val = None;
+        let mut foreign_key = None;
 
         loop {
             if self.consume_kw("PRIMARY") {
@@ -253,6 +625,10 @@ impl Parser {
                 nullable = false;
             } else if self.consume_kw("DEFAULT") {
                 default_val = Some(self.parse_literal()?);
+            } else if self.consume_kw("CHECK") {
+                checks_out.push(self.parse_check_expr_sql()?);
+            } else if self.consume_kw("REFERENCES") {
+                foreign_key = Some(self.parse_references_clause()?);
             } else {
                 break;
             }
@@ -265,10 +641,26 @@ impl Parser {
             unique,
             auto_increment,
             default_val,
+            foreign_key,
         })
     }
 
-    fn parse_create_table(&mut self) -> Result<Statement> {
+    fn parse_ident_paren_list(&mut self) -> Result<Vec<String>> {
+        self.expect_token(Token::LParen)?;
+        let mut cols = Vec::new();
+        loop {
+            cols.push(self.expect_ident()?);
+            if self.peek() == &Token::Comma {
+                self.advance();
+            } else {
+                break;
+            }
+        }
+        self.expect_token(Token::RParen)?;
+        Ok(cols)
+    }
+
+    fn parse_create_table(&mut self, temporary: bool) -> Result<Statement> {
         let if_not_exists = if self.consume_kw("IF") {
             self.expect_kw("NOT")?;
             self.expect_kw("EXISTS")?;
@@ -277,11 +669,90 @@ impl Parser {
             false
         };
         let name = self.expect_ident()?;
+
+        // CTAS: `CREATE [TEMP] TABLE [IF NOT EXISTS] name AS SELECT ...`
+        if self.consume_kw("AS") {
+            let query = Box::new(self.parse_select()?);
+            return Ok(Statement::CreateTable(CreateTableStmt {
+                name,
+                if_not_exists,
+                temporary,
+                columns: Vec::new(),
+                primary_key_cols: Vec::new(),
+                unique_groups: Vec::new(),
+                checks: Vec::new(),
+                as_query: Some(query),
+            }));
+        }
+
         self.expect_token(Token::LParen)?;
 
-        let mut columns = Vec::new();
+        let mut columns: Vec<SqlColumnDef> = Vec::new();
+        let mut primary_key_cols: Vec<String> = Vec::new();
+        let mut unique_groups: Vec<Vec<String>> = Vec::new();
+        let mut checks: Vec<String> = Vec::new();
         loop {
-            columns.push(self.parse_column_def()?);
+            // Optional table-level constraint: [CONSTRAINT name] FOREIGN KEY / PRIMARY KEY / UNIQUE / CHECK
+            let _ = if self.consume_kw("CONSTRAINT") {
+                Some(self.expect_ident()?)
+            } else {
+                None
+            };
+            if self.consume_kw("FOREIGN") {
+                self.expect_kw("KEY")?;
+                self.expect_token(Token::LParen)?;
+                let fk_col = self.expect_ident()?;
+                self.expect_token(Token::RParen)?;
+                self.expect_kw("REFERENCES")?;
+                let fk = self.parse_references_clause()?;
+                let target = columns
+                    .iter_mut()
+                    .find(|c| c.name.eq_ignore_ascii_case(&fk_col))
+                    .ok_or_else(|| {
+                        DovetailError::InvalidSchema(format!(
+                            "FOREIGN KEY column '{}' not found in table '{}'",
+                            fk_col, name
+                        ))
+                    })?;
+                target.foreign_key = Some(fk);
+            } else if self.consume_kw("PRIMARY") {
+                self.expect_kw("KEY")?;
+                let pk_cols = self.parse_ident_paren_list()?;
+                if pk_cols.len() == 1 {
+                    if let Some(target) = columns
+                        .iter_mut()
+                        .find(|c| c.name.eq_ignore_ascii_case(&pk_cols[0]))
+                    {
+                        target.primary_key = true;
+                        target.nullable = false;
+                    }
+                } else {
+                    for p in &pk_cols {
+                        if let Some(target) =
+                            columns.iter_mut().find(|c| c.name.eq_ignore_ascii_case(p))
+                        {
+                            target.nullable = false;
+                        }
+                    }
+                }
+                primary_key_cols = pk_cols;
+            } else if self.consume_kw("UNIQUE") {
+                let uq_cols = self.parse_ident_paren_list()?;
+                if uq_cols.len() == 1 {
+                    if let Some(target) = columns
+                        .iter_mut()
+                        .find(|c| c.name.eq_ignore_ascii_case(&uq_cols[0]))
+                    {
+                        target.unique = true;
+                    }
+                } else if uq_cols.len() > 1 {
+                    unique_groups.push(uq_cols);
+                }
+            } else if self.consume_kw("CHECK") {
+                checks.push(self.parse_check_expr_sql()?);
+            } else {
+                columns.push(self.parse_column_def(&mut checks)?);
+            }
             if self.peek() == &Token::Comma {
                 self.advance();
             } else {
@@ -293,8 +764,99 @@ impl Parser {
         Ok(Statement::CreateTable(CreateTableStmt {
             name,
             if_not_exists,
+            temporary,
             columns,
+            primary_key_cols,
+            unique_groups,
+            checks,
+            as_query: None,
         }))
+    }
+
+    fn parse_create_trigger(&mut self) -> Result<Statement> {
+        let if_not_exists = if self.consume_kw("IF") {
+            self.expect_kw("NOT")?;
+            self.expect_kw("EXISTS")?;
+            true
+        } else {
+            false
+        };
+        let name = self.expect_ident()?;
+        let timing = if self.consume_kw("BEFORE") {
+            TriggerTiming::Before
+        } else if self.consume_kw("AFTER") {
+            TriggerTiming::After
+        } else {
+            return Err(DovetailError::InvalidArgument(
+                "Expected BEFORE or AFTER in CREATE TRIGGER".into(),
+            ));
+        };
+        let event = if self.consume_kw("INSERT") {
+            TriggerEvent::Insert
+        } else if self.consume_kw("UPDATE") {
+            TriggerEvent::Update
+        } else if self.consume_kw("DELETE") {
+            TriggerEvent::Delete
+        } else {
+            return Err(DovetailError::InvalidArgument(
+                "Expected INSERT, UPDATE, or DELETE in CREATE TRIGGER".into(),
+            ));
+        };
+        self.expect_kw("ON")?;
+        let table_name = self.expect_ident()?;
+        if self.consume_kw("FOR") {
+            self.expect_kw("EACH")?;
+            self.expect_kw("ROW")?;
+        }
+        self.expect_kw("BEGIN")?;
+
+        let mut body_sqls = Vec::new();
+        let mut cur_start = self.pos;
+        let mut case_depth = 0usize;
+        while self.peek() != &Token::Eof {
+            if self.peek_kw("CASE") {
+                case_depth += 1;
+                self.advance();
+                continue;
+            }
+            if self.peek_kw("END") {
+                if case_depth > 0 {
+                    case_depth -= 1;
+                    self.advance();
+                    continue;
+                }
+                if cur_start < self.pos {
+                    let s = tokens_to_sql(&self.tokens[cur_start..self.pos]);
+                    if !s.trim().is_empty() {
+                        body_sqls.push(s);
+                    }
+                }
+                self.advance(); // consume END
+                return Ok(Statement::CreateTrigger(CreateTriggerStmt {
+                    name,
+                    if_not_exists,
+                    timing,
+                    event,
+                    table_name,
+                    body_sqls,
+                }));
+            }
+            if self.peek() == &Token::Semicolon {
+                if cur_start < self.pos {
+                    let s = tokens_to_sql(&self.tokens[cur_start..self.pos]);
+                    if !s.trim().is_empty() {
+                        body_sqls.push(s);
+                    }
+                }
+                self.advance();
+                cur_start = self.pos;
+                continue;
+            }
+            self.advance();
+        }
+        Err(DovetailError::InvalidArgument(
+            "Unterminated CREATE TRIGGER body (missing END)".into(),
+        ))
     }
 
     fn parse_alter_table(&mut self) -> Result<Statement> {
@@ -302,7 +864,8 @@ impl Parser {
         let name = self.expect_ident()?;
         if self.consume_kw("ADD") {
             let _ = self.consume_kw("COLUMN");
-            let col = self.parse_column_def()?;
+            let mut unused_checks = Vec::new();
+            let col = self.parse_column_def(&mut unused_checks)?;
             Ok(Statement::AlterTable {
                 name,
                 op: AlterTableOp::AddColumn(col),
@@ -314,14 +877,32 @@ impl Parser {
                 name,
                 op: AlterTableOp::DropColumn(col_name),
             })
+        } else if self.consume_kw("RENAME") {
+            if self.consume_kw("TO") {
+                let new_name = self.expect_ident()?;
+                Ok(Statement::AlterTable {
+                    name,
+                    op: AlterTableOp::RenameTable(new_name),
+                })
+            } else {
+                let _ = self.consume_kw("COLUMN");
+                let old_name = self.expect_ident()?;
+                self.expect_kw("TO")?;
+                let new_name = self.expect_ident()?;
+                Ok(Statement::AlterTable {
+                    name,
+                    op: AlterTableOp::RenameColumn { old_name, new_name },
+                })
+            }
         } else {
             Err(DovetailError::InvalidArgument(
-                "Expected ADD COLUMN or DROP COLUMN after ALTER TABLE".into(),
+                "Expected ADD COLUMN, DROP COLUMN, RENAME TO, or RENAME COLUMN after ALTER TABLE"
+                    .into(),
             ))
         }
     }
 
-    fn parse_create_index(&mut self) -> Result<Statement> {
+    fn parse_create_index(&mut self, unique: bool) -> Result<Statement> {
         let _ = if self.consume_kw("IF") {
             self.expect_kw("NOT")?;
             self.expect_kw("EXISTS")?;
@@ -388,7 +969,18 @@ impl Parser {
         } else {
             let expr = self.parse_expr()?;
             match expr {
-                Expr::Column { name, .. } => IndexTarget::Column(name),
+                Expr::Column { name, .. } => {
+                    if self.peek() == &Token::Comma {
+                        let mut cols = vec![name];
+                        while self.peek() == &Token::Comma {
+                            self.advance();
+                            cols.push(self.expect_ident()?);
+                        }
+                        IndexTarget::Columns(cols)
+                    } else {
+                        IndexTarget::Column(name)
+                    }
+                }
                 Expr::BinaryOp {
                     left,
                     op: BinaryOp::JsonArrowText | BinaryOp::JsonArrow | BinaryOp::JsonHashText,
@@ -421,11 +1013,24 @@ impl Parser {
         };
         self.expect_token(Token::RParen)?;
 
+        // Optional Partial Index predicate: `WHERE <expr>`
+        let (predicate_sql, predicate) = if self.consume_kw("WHERE") {
+            let start = self.pos;
+            let expr = self.parse_expr()?;
+            let end = self.pos;
+            (Some(tokens_to_sql(&self.tokens[start..end])), Some(expr))
+        } else {
+            (None, None)
+        };
+
         Ok(Statement::CreateIndex(CreateIndexStmt {
             name,
             table_name,
+            unique,
             method,
             target,
+            predicate_sql,
+            predicate,
         }))
     }
 
@@ -456,38 +1061,101 @@ impl Parser {
             None
         };
 
-        self.expect_kw("VALUES")?;
-        let mut values = Vec::new();
-        loop {
-            self.expect_token(Token::LParen)?;
-            let mut row = Vec::new();
+        let source = if self.peek_kw("SELECT") || self.peek_kw("WITH") {
+            InsertSource::Query(Box::new(self.parse_select()?))
+        } else {
+            self.expect_kw("VALUES")?;
+            let mut values = Vec::new();
             loop {
-                row.push(self.parse_expr()?);
+                self.expect_token(Token::LParen)?;
+                let mut row = Vec::new();
+                loop {
+                    row.push(self.parse_expr()?);
+                    if self.peek() == &Token::Comma {
+                        self.advance();
+                    } else {
+                        break;
+                    }
+                }
+                self.expect_token(Token::RParen)?;
+                values.push(row);
                 if self.peek() == &Token::Comma {
                     self.advance();
                 } else {
                     break;
                 }
             }
-            self.expect_token(Token::RParen)?;
-            values.push(row);
-            if self.peek() == &Token::Comma {
+            InsertSource::Values(values)
+        };
+
+        let on_conflict = if self.consume_kw("ON") {
+            self.expect_kw("CONFLICT")?;
+            let mut target_columns = Vec::new();
+            if self.peek() == &Token::LParen {
                 self.advance();
-            } else {
-                break;
+                loop {
+                    target_columns.push(self.expect_ident()?);
+                    if self.peek() == &Token::Comma {
+                        self.advance();
+                    } else {
+                        break;
+                    }
+                }
+                self.expect_token(Token::RParen)?;
             }
-        }
+            self.expect_kw("DO")?;
+            let action = if self.consume_kw("NOTHING") {
+                OnConflictAction::DoNothing
+            } else {
+                self.expect_kw("UPDATE")?;
+                self.expect_kw("SET")?;
+                let mut assigns = Vec::new();
+                loop {
+                    let col = self.expect_ident()?;
+                    self.expect_token(Token::Eq)?;
+                    let expr = self.parse_expr()?;
+                    assigns.push((col, expr));
+                    if self.peek() == &Token::Comma {
+                        self.advance();
+                    } else {
+                        break;
+                    }
+                }
+                OnConflictAction::DoUpdate(assigns)
+            };
+            Some(OnConflictClause {
+                target_columns,
+                action,
+            })
+        } else {
+            None
+        };
+
+        let returning = if self.consume_kw("RETURNING") {
+            Some(self.parse_select_item_list()?)
+        } else {
+            None
+        };
 
         Ok(Statement::Insert(InsertStmt {
             table_name,
             columns,
-            values,
+            source,
             or_replace,
+            on_conflict,
+            returning,
         }))
     }
 
     fn parse_update(&mut self) -> Result<Statement> {
         let table_name = self.expect_ident()?;
+        let alias = if self.consume_kw("AS") {
+            Some(self.expect_ident()?)
+        } else if matches!(self.peek(), Token::Ident(s) if !s.eq_ignore_ascii_case("SET")) {
+            Some(self.expect_ident()?)
+        } else {
+            None
+        };
         self.expect_kw("SET")?;
         let mut assignments = Vec::new();
         loop {
@@ -501,43 +1169,139 @@ impl Parser {
                 break;
             }
         }
+        let (from, joins) = if self.consume_kw("FROM") {
+            let f = self.parse_table_factor()?;
+            let j = self.parse_joins()?;
+            (Some(f), j)
+        } else {
+            (None, Vec::new())
+        };
         let where_clause = if self.consume_kw("WHERE") {
             Some(self.parse_expr()?)
         } else {
             None
         };
+        let returning = if self.consume_kw("RETURNING") {
+            Some(self.parse_select_item_list()?)
+        } else {
+            None
+        };
         Ok(Statement::Update(UpdateStmt {
             table_name,
+            alias,
             assignments,
+            from,
+            joins,
             where_clause,
+            returning,
         }))
     }
 
     fn parse_delete(&mut self) -> Result<Statement> {
         self.expect_kw("FROM")?;
         let table_name = self.expect_ident()?;
+        let alias = if self.consume_kw("AS") {
+            Some(self.expect_ident()?)
+        } else if matches!(self.peek(), Token::Ident(s) if !is_table_alias_boundary(s)) {
+            Some(self.expect_ident()?)
+        } else {
+            None
+        };
+        let (using, joins) = if self.consume_kw("USING") {
+            let u = self.parse_table_factor()?;
+            let j = self.parse_joins()?;
+            (Some(u), j)
+        } else {
+            (None, Vec::new())
+        };
         let where_clause = if self.consume_kw("WHERE") {
             Some(self.parse_expr()?)
         } else {
             None
         };
+        let returning = if self.consume_kw("RETURNING") {
+            Some(self.parse_select_item_list()?)
+        } else {
+            None
+        };
         Ok(Statement::Delete(DeleteStmt {
             table_name,
+            alias,
+            using,
+            joins,
             where_clause,
+            returning,
         }))
     }
 
+    fn parse_select_item_list(&mut self) -> Result<Vec<SelectItem>> {
+        let mut projection = Vec::new();
+        loop {
+            if self.peek() == &Token::Star {
+                self.advance();
+                projection.push(SelectItem::Wildcard);
+            } else if matches!(self.peek(), Token::Ident(_))
+                && self.peek_next() == &Token::Dot
+                && self.tokens.get(self.pos + 2) == Some(&Token::Star)
+            {
+                let tbl = self.expect_ident()?;
+                self.advance(); // .
+                self.advance(); // *
+                projection.push(SelectItem::QualifiedWildcard(tbl));
+            } else {
+                let expr = self.parse_expr()?;
+                let alias = if self.consume_kw("AS") {
+                    Some(self.expect_ident()?)
+                } else if matches!(self.peek(), Token::Ident(s) if !is_select_boundary(s)) {
+                    Some(self.expect_ident()?)
+                } else {
+                    None
+                };
+                projection.push(SelectItem::Expr { expr, alias });
+            }
+
+            if self.peek() == &Token::Comma {
+                self.advance();
+            } else {
+                break;
+            }
+        }
+        Ok(projection)
+    }
+
     fn parse_select(&mut self) -> Result<SelectStmt> {
-        // Optional CTEs: `WITH name AS (SELECT ...), name2 AS (SELECT ...)`
+        // Optional CTEs: `WITH [RECURSIVE] name [(c1, c2)] AS (SELECT ...), ...`
         let mut ctes = Vec::new();
         if self.consume_kw("WITH") {
+            let recursive = self.consume_kw("RECURSIVE");
             loop {
                 let name = self.expect_ident()?;
+                let columns = if self.peek() == &Token::LParen {
+                    self.advance();
+                    let mut cols = Vec::new();
+                    loop {
+                        cols.push(self.expect_ident()?);
+                        if self.peek() == &Token::Comma {
+                            self.advance();
+                        } else {
+                            break;
+                        }
+                    }
+                    self.expect_token(Token::RParen)?;
+                    Some(cols)
+                } else {
+                    None
+                };
                 self.expect_kw("AS")?;
                 self.expect_token(Token::LParen)?;
                 let query = self.parse_select()?;
                 self.expect_token(Token::RParen)?;
-                ctes.push(CteDef { name, query });
+                ctes.push(CteDef {
+                    name,
+                    columns,
+                    query,
+                    recursive,
+                });
                 if self.peek() == &Token::Comma {
                     self.advance();
                 } else {
@@ -587,9 +1351,206 @@ impl Parser {
         Ok(stmt)
     }
 
+    fn parse_joins(&mut self) -> Result<Vec<JoinClause>> {
+        let mut joins = Vec::new();
+        loop {
+            let natural = self.consume_kw("NATURAL");
+            let join_type = if self.consume_kw("INNER") {
+                self.expect_kw("JOIN")?;
+                JoinType::Inner
+            } else if self.consume_kw("LEFT") {
+                let _ = self.consume_kw("OUTER");
+                self.expect_kw("JOIN")?;
+                JoinType::Left
+            } else if self.consume_kw("RIGHT") {
+                let _ = self.consume_kw("OUTER");
+                self.expect_kw("JOIN")?;
+                JoinType::Right
+            } else if self.consume_kw("FULL") {
+                let _ = self.consume_kw("OUTER");
+                self.expect_kw("JOIN")?;
+                JoinType::Full
+            } else if self.consume_kw("CROSS") {
+                self.expect_kw("JOIN")?;
+                JoinType::Cross
+            } else if self.consume_kw("JOIN") {
+                JoinType::Inner
+            } else if !natural && self.peek() == &Token::Comma {
+                self.advance();
+                JoinType::Cross
+            } else if natural {
+                return Err(DovetailError::InvalidArgument(
+                    "Expected JOIN after NATURAL".into(),
+                ));
+            } else {
+                break;
+            };
+
+            let right = self.parse_table_factor()?;
+            let mut on = None;
+            let mut using_cols = Vec::new();
+            if self.consume_kw("ON") {
+                on = Some(self.parse_expr()?);
+            } else if self.consume_kw("USING") {
+                using_cols = self.parse_ident_paren_list()?;
+            }
+            joins.push(JoinClause {
+                join_type,
+                natural,
+                right,
+                on,
+                using_cols,
+            });
+        }
+        Ok(joins)
+    }
+
+    fn parse_group_by_clause(&mut self) -> Result<(Vec<Expr>, Option<Vec<Vec<Expr>>>)> {
+        let mut item_sets: Vec<Vec<Vec<Expr>>> = Vec::new();
+        let mut has_extended = false;
+
+        loop {
+            if self.consume_kw("ROLLUP") {
+                has_extended = true;
+                self.expect_token(Token::LParen)?;
+                let mut exprs = Vec::new();
+                if self.peek() != &Token::RParen {
+                    loop {
+                        exprs.push(self.parse_expr()?);
+                        if self.peek() == &Token::Comma {
+                            self.advance();
+                        } else {
+                            break;
+                        }
+                    }
+                }
+                self.expect_token(Token::RParen)?;
+                let mut sets = Vec::with_capacity(exprs.len() + 1);
+                for len in (0..=exprs.len()).rev() {
+                    sets.push(exprs[..len].to_vec());
+                }
+                item_sets.push(sets);
+            } else if self.consume_kw("CUBE") {
+                has_extended = true;
+                self.expect_token(Token::LParen)?;
+                let mut exprs = Vec::new();
+                if self.peek() != &Token::RParen {
+                    loop {
+                        exprs.push(self.parse_expr()?);
+                        if self.peek() == &Token::Comma {
+                            self.advance();
+                        } else {
+                            break;
+                        }
+                    }
+                }
+                self.expect_token(Token::RParen)?;
+                let n = exprs.len();
+                let mut sets = Vec::with_capacity(1usize << n.min(10));
+                for mask in (0..(1usize << n.min(10))).rev() {
+                    let mut subset = Vec::new();
+                    for (bit, e) in exprs.iter().enumerate() {
+                        if (mask & (1 << (n - 1 - bit))) != 0 {
+                            subset.push(e.clone());
+                        }
+                    }
+                    sets.push(subset);
+                }
+                item_sets.push(sets);
+            } else if self.consume_kw("GROUPING") {
+                self.expect_kw("SETS")?;
+                has_extended = true;
+                self.expect_token(Token::LParen)?;
+                let mut sets = Vec::new();
+                loop {
+                    if self.peek() == &Token::LParen {
+                        self.advance();
+                        let mut subset = Vec::new();
+                        if self.peek() != &Token::RParen {
+                            loop {
+                                subset.push(self.parse_expr()?);
+                                if self.peek() == &Token::Comma {
+                                    self.advance();
+                                } else {
+                                    break;
+                                }
+                            }
+                        }
+                        self.expect_token(Token::RParen)?;
+                        sets.push(subset);
+                    } else {
+                        sets.push(vec![self.parse_expr()?]);
+                    }
+                    if self.peek() == &Token::Comma {
+                        self.advance();
+                    } else {
+                        break;
+                    }
+                }
+                self.expect_token(Token::RParen)?;
+                item_sets.push(sets);
+            } else {
+                let e = self.parse_expr()?;
+                item_sets.push(vec![vec![e]]);
+            }
+
+            if self.peek() == &Token::Comma {
+                self.advance();
+            } else {
+                break;
+            }
+        }
+
+        // Cartesian product across group-by items
+        let mut combined: Vec<Vec<Expr>> = vec![Vec::new()];
+        for sets in item_sets {
+            let mut next = Vec::with_capacity(combined.len() * sets.len());
+            for prefix in &combined {
+                for s in &sets {
+                    let mut row = prefix.clone();
+                    row.extend(s.iter().cloned());
+                    next.push(row);
+                }
+            }
+            combined = next;
+        }
+
+        let mut all_exprs: Vec<Expr> = Vec::new();
+        for set in &combined {
+            for e in set {
+                if !all_exprs.contains(e) {
+                    all_exprs.push(e.clone());
+                }
+            }
+        }
+
+        if has_extended {
+            Ok((all_exprs, Some(combined)))
+        } else {
+            Ok((combined.into_iter().next().unwrap_or_default(), None))
+        }
+    }
+
     fn parse_select_core(&mut self) -> Result<SelectStmt> {
         self.expect_kw("SELECT")?;
-        let distinct = self.consume_kw("DISTINCT");
+        let mut distinct = false;
+        let mut distinct_on = Vec::new();
+        if self.consume_kw("DISTINCT") {
+            if self.consume_kw("ON") {
+                self.expect_token(Token::LParen)?;
+                loop {
+                    distinct_on.push(self.parse_expr()?);
+                    if self.peek() == &Token::Comma {
+                        self.advance();
+                    } else {
+                        break;
+                    }
+                }
+                self.expect_token(Token::RParen)?;
+            } else {
+                distinct = true;
+            }
+        }
 
         // Projection list
         let mut projection = Vec::new();
@@ -629,43 +1590,7 @@ impl Parser {
         let mut joins = Vec::new();
         if self.consume_kw("FROM") {
             from = Some(self.parse_table_factor()?);
-
-            loop {
-                let join_type = if self.consume_kw("INNER") {
-                    self.expect_kw("JOIN")?;
-                    JoinType::Inner
-                } else if self.consume_kw("LEFT") {
-                    let _ = self.consume_kw("OUTER");
-                    self.expect_kw("JOIN")?;
-                    JoinType::Left
-                } else if self.consume_kw("RIGHT") {
-                    let _ = self.consume_kw("OUTER");
-                    self.expect_kw("JOIN")?;
-                    JoinType::Right
-                } else if self.consume_kw("CROSS") {
-                    self.expect_kw("JOIN")?;
-                    JoinType::Cross
-                } else if self.consume_kw("JOIN") {
-                    JoinType::Inner
-                } else if self.peek() == &Token::Comma {
-                    self.advance();
-                    JoinType::Cross
-                } else {
-                    break;
-                };
-
-                let right = self.parse_table_factor()?;
-                let on = if self.consume_kw("ON") {
-                    Some(self.parse_expr()?)
-                } else {
-                    None
-                };
-                joins.push(JoinClause {
-                    join_type,
-                    right,
-                    on,
-                });
-            }
+            joins = self.parse_joins()?;
         }
 
         // WHERE
@@ -675,19 +1600,13 @@ impl Parser {
             None
         };
 
-        // GROUP BY
-        let mut group_by = Vec::new();
-        if self.consume_kw("GROUP") {
+        // GROUP BY (plain, ROLLUP, CUBE, GROUPING SETS)
+        let (group_by, grouping_sets) = if self.consume_kw("GROUP") {
             self.expect_kw("BY")?;
-            loop {
-                group_by.push(self.parse_expr()?);
-                if self.peek() == &Token::Comma {
-                    self.advance();
-                } else {
-                    break;
-                }
-            }
-        }
+            self.parse_group_by_clause()?
+        } else {
+            (Vec::new(), None)
+        };
 
         // HAVING
         let having = if self.consume_kw("HAVING") {
@@ -699,11 +1618,13 @@ impl Parser {
         Ok(SelectStmt {
             ctes: Vec::new(),
             distinct,
+            distinct_on,
             projection,
             from,
             joins,
             where_clause,
             group_by,
+            grouping_sets,
             having,
             set_op: None,
             order_by: Vec::new(),
@@ -732,6 +1653,34 @@ impl Parser {
         Ok(order_by)
     }
 
+    fn parse_window_frame_bound(&mut self) -> Result<WindowFrameBound> {
+        if self.consume_kw("UNBOUNDED") {
+            if self.consume_kw("PRECEDING") {
+                return Ok(WindowFrameBound::UnboundedPreceding);
+            }
+            if self.consume_kw("FOLLOWING") {
+                return Ok(WindowFrameBound::UnboundedFollowing);
+            }
+            return Err(DovetailError::InvalidArgument(
+                "Expected PRECEDING or FOLLOWING after UNBOUNDED".into(),
+            ));
+        }
+        if self.consume_kw("CURRENT") {
+            self.expect_kw("ROW")?;
+            return Ok(WindowFrameBound::CurrentRow);
+        }
+        let n = self.parse_usize_literal("window frame bound")?;
+        if self.consume_kw("PRECEDING") {
+            Ok(WindowFrameBound::Preceding(n))
+        } else if self.consume_kw("FOLLOWING") {
+            Ok(WindowFrameBound::Following(n))
+        } else {
+            Err(DovetailError::InvalidArgument(
+                "Expected PRECEDING or FOLLOWING after window frame offset".into(),
+            ))
+        }
+    }
+
     fn parse_usize_literal(&mut self, clause: &str) -> Result<usize> {
         match self.advance() {
             Token::Int(n) if n >= 0 => Ok(n as usize),
@@ -755,7 +1704,13 @@ impl Parser {
             return Ok(TableFactor::Subquery { query, alias });
         }
 
-        let name = self.expect_ident()?;
+        let mut name = self.expect_ident()?;
+        // Schema-qualified table name (e.g. `information_schema.tables`)
+        if self.peek() == &Token::Dot {
+            self.advance();
+            let sub = self.expect_ident()?;
+            name = format!("{}.{}", name, sub);
+        }
 
         // Table-valued function: `jsonb_each(doc)` / `jsonb_array_elements(o.doc -> 'items') AS item`
         if self.peek() == &Token::LParen {
@@ -946,6 +1901,10 @@ impl Parser {
                 Token::QuestionAmp => BinaryOp::JsonAllKeys,
                 Token::PathExists => BinaryOp::JsonPathExists,
                 Token::PathMatch => BinaryOp::JsonPathMatch,
+                Token::Tilde => BinaryOp::RegexMatch,
+                Token::TildeStar => BinaryOp::RegexIMatch,
+                Token::NotTilde => BinaryOp::RegexNotMatch,
+                Token::NotTildeStar => BinaryOp::RegexNotIMatch,
                 _ => break,
             };
             self.advance();
@@ -1040,13 +1999,28 @@ impl Parser {
 
     fn parse_cast(&mut self) -> Result<Expr> {
         let mut expr = self.parse_unary()?;
-        while self.peek() == &Token::DoubleColon {
-            self.advance();
-            let (dt, _) = self.parse_data_type()?;
-            expr = Expr::Cast {
-                expr: Box::new(expr),
-                data_type: dt,
-            };
+        loop {
+            if self.peek() == &Token::LBracket {
+                self.advance();
+                let idx_expr = self.parse_expr()?;
+                self.expect_token(Token::RBracket)?;
+                expr = Expr::Function {
+                    name: "__array_get".into(),
+                    args: vec![expr, idx_expr],
+                    distinct: false,
+                    filter: None,
+                    over: None,
+                };
+            } else if self.peek() == &Token::DoubleColon {
+                self.advance();
+                let (dt, _) = self.parse_data_type()?;
+                expr = Expr::Cast {
+                    expr: Box::new(expr),
+                    data_type: dt,
+                };
+            } else {
+                break;
+            }
         }
         Ok(expr)
     }
@@ -1111,6 +2085,125 @@ impl Parser {
                 else_expr,
             });
         }
+        if self.consume_kw("CURRENT_TIMESTAMP") {
+            return Ok(Expr::Function {
+                name: "now".into(),
+                args: Vec::new(),
+                distinct: false,
+                filter: None,
+                over: None,
+            });
+        }
+        if self.consume_kw("CURRENT_DATE") {
+            return Ok(Expr::Function {
+                name: "current_date".into(),
+                args: Vec::new(),
+                distinct: false,
+                filter: None,
+                over: None,
+            });
+        }
+        if self.consume_kw("INTERVAL") {
+            let spec = match self.advance() {
+                Token::String(s) => s,
+                other => {
+                    return Err(DovetailError::InvalidArgument(format!(
+                        "Expected string literal after INTERVAL, got {:?}",
+                        other
+                    )));
+                }
+            };
+            return Ok(Expr::Function {
+                name: "__interval".into(),
+                args: vec![Expr::Literal(Literal::String(spec))],
+                distinct: false,
+                filter: None,
+                over: None,
+            });
+        }
+        if self.consume_kw("EXTRACT") {
+            self.expect_token(Token::LParen)?;
+            let field = self.expect_ident()?.to_ascii_lowercase();
+            self.expect_kw("FROM")?;
+            let src = self.parse_expr()?;
+            self.expect_token(Token::RParen)?;
+            return Ok(Expr::Function {
+                name: "extract".into(),
+                args: vec![Expr::Literal(Literal::String(field)), src],
+                distinct: false,
+                filter: None,
+                over: None,
+            });
+        }
+        if self.consume_kw("POSITION") {
+            self.expect_token(Token::LParen)?;
+            let sub = self.parse_concat()?;
+            self.expect_kw("IN")?;
+            let target = self.parse_expr()?;
+            self.expect_token(Token::RParen)?;
+            return Ok(Expr::Function {
+                name: "strpos".into(),
+                args: vec![target, sub],
+                distinct: false,
+                filter: None,
+                over: None,
+            });
+        }
+        if self.peek_kw("ARRAY") && self.peek_next() == &Token::LBracket {
+            self.advance(); // ARRAY
+            self.advance(); // [
+            let mut elems = Vec::new();
+            if self.peek() != &Token::RBracket {
+                loop {
+                    elems.push(self.parse_expr()?);
+                    if self.peek() == &Token::Comma {
+                        self.advance();
+                    } else {
+                        break;
+                    }
+                }
+            }
+            self.expect_token(Token::RBracket)?;
+            return Ok(Expr::Function {
+                name: "__array".into(),
+                args: elems,
+                distinct: false,
+                filter: None,
+                over: None,
+            });
+        }
+        if self.peek_kw("DATE") && matches!(self.peek_next(), Token::String(_)) {
+            self.advance();
+            let Token::String(s) = self.advance() else { unreachable!() };
+            return Ok(Expr::Cast {
+                expr: Box::new(Expr::Literal(Literal::String(s))),
+                data_type: DataType::Date,
+            });
+        }
+        if self.peek_kw("TIME") && matches!(self.peek_next(), Token::String(_)) {
+            self.advance();
+            let Token::String(s) = self.advance() else { unreachable!() };
+            return Ok(Expr::Cast {
+                expr: Box::new(Expr::Literal(Literal::String(s))),
+                data_type: DataType::Time,
+            });
+        }
+        if self.peek_kw("UUID") && matches!(self.peek_next(), Token::String(_)) {
+            self.advance();
+            let Token::String(s) = self.advance() else { unreachable!() };
+            return Ok(Expr::Cast {
+                expr: Box::new(Expr::Literal(Literal::String(s))),
+                data_type: DataType::Uuid,
+            });
+        }
+        if self.peek_kw("DECIMAL") && matches!(self.peek_next(), Token::String(_)) {
+            self.advance();
+            let Token::String(s) = self.advance() else { unreachable!() };
+            return Ok(Expr::Cast {
+                expr: Box::new(Expr::Literal(Literal::String(s))),
+                data_type: DataType::Decimal,
+            });
+        }
         if self.consume_kw("CAST") {
             self.expect_token(Token::LParen)?;
             let expr = self.parse_expr()?;
@@ -1171,10 +2264,66 @@ impl Parser {
                         }
                     }
                     self.expect_token(Token::RParen)?;
+                    let filter = if self.consume_kw("FILTER") {
+                        self.expect_token(Token::LParen)?;
+                        self.expect_kw("WHERE")?;
+                        let cond = self.parse_expr()?;
+                        self.expect_token(Token::RParen)?;
+                        Some(Box::new(cond))
+                    } else {
+                        None
+                    };
+                    let over = if self.consume_kw("OVER") {
+                        self.expect_token(Token::LParen)?;
+                        let mut partition_by = Vec::new();
+                        if self.consume_kw("PARTITION") {
+                            self.expect_kw("BY")?;
+                            loop {
+                                partition_by.push(self.parse_expr()?);
+                                if self.peek() == &Token::Comma {
+                                    self.advance();
+                                } else {
+                                    break;
+                                }
+                            }
+                        }
+                        let order_by = if self.consume_kw("ORDER") {
+                            self.expect_kw("BY")?;
+                            self.parse_order_by_list()?
+                        } else {
+                            Vec::new()
+                        };
+                        let frame = if self.consume_kw("ROWS") || self.consume_kw("RANGE") {
+                            if self.consume_kw("BETWEEN") {
+                                let start = self.parse_window_frame_bound()?;
+                                self.expect_kw("AND")?;
+                                let end = self.parse_window_frame_bound()?;
+                                Some(WindowFrame { start, end })
+                            } else {
+                                let start = self.parse_window_frame_bound()?;
+                                Some(WindowFrame {
+                                    start,
+                                    end: WindowFrameBound::CurrentRow,
+                                })
+                            }
+                        } else {
+                            None
+                        };
+                        self.expect_token(Token::RParen)?;
+                        Some(WindowSpec {
+                            partition_by,
+                            order_by,
+                            frame,
+                        })
+                    } else {
+                        None
+                    };
                     return Ok(Expr::Function {
                         name: name.to_ascii_lowercase(),
                         args,
                         distinct,
+                        filter,
+                        over,
                     });
                 }
 
@@ -1210,6 +2359,8 @@ fn is_select_boundary(s: &str) -> bool {
             | "UNION"
             | "INTERSECT"
             | "EXCEPT"
+            | "ON"
+            | "RETURNING"
     )
 }
 
@@ -1217,11 +2368,14 @@ fn is_table_alias_boundary(s: &str) -> bool {
     matches!(
         s.to_ascii_uppercase().as_str(),
         "ON" | "WHERE"
+            | "USING"
             | "JOIN"
             | "INNER"
             | "LEFT"
             | "RIGHT"
+            | "FULL"
             | "CROSS"
+            | "NATURAL"
             | "GROUP"
             | "HAVING"
             | "ORDER"
@@ -1230,5 +2384,8 @@ fn is_table_alias_boundary(s: &str) -> bool {
             | "UNION"
             | "INTERSECT"
             | "EXCEPT"
+            | "RETURNING"
+            | "SET"
+            | "FROM"
     )
 }

@@ -1,5 +1,5 @@
 use std::cmp::Ordering;
-use std::sync::atomic::{AtomicU32, Ordering as AtomicOrdering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering as AtomicOrdering};
 use std::sync::{Arc, RwLock};
 
 use dovetail_common::{DovetailError, Lsn, PageId, Result, INVALID_PAGE_ID};
@@ -557,7 +557,14 @@ fn internal_split_and_insert(
 pub struct BTree {
     pool: Arc<BufferPool>,
     root_page_id: AtomicU32,
+    /// Packed `(page_id: u32) << 32 | (frame_id: u32)` hint (`0` = unset, `u32::MAX` = unknown frame_id).
+    rightmost_leaf_hint: AtomicU64,
     tree_latch: RwLock<()>,
+}
+
+#[inline]
+fn pack_hint(page_id: PageId, frame_id: u32) -> u64 {
+    ((page_id as u64) << 32) | (frame_id as u64)
 }
 
 impl BTree {
@@ -569,6 +576,7 @@ impl BTree {
         Ok(Self {
             pool,
             root_page_id: AtomicU32::new(root_id),
+            rightmost_leaf_hint: AtomicU64::new(pack_hint(root_id, u32::MAX)),
             tree_latch: RwLock::new(()),
         })
     }
@@ -577,6 +585,7 @@ impl BTree {
         Self {
             pool,
             root_page_id: AtomicU32::new(root_page_id),
+            rightmost_leaf_hint: AtomicU64::new(0),
             tree_latch: RwLock::new(()),
         }
     }
@@ -627,6 +636,205 @@ impl BTree {
 
     pub fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>> {
         self.get_with(key, |v| v.to_vec())
+    }
+
+    /// O(1) Rightmost-Leaf Append Fast Path for monotonically increasing inline keys.
+    /// Returns `Ok(true)` if `key` was proven strictly greater than every key in the B+Tree and
+    /// appended directly to the rightmost leaf (ZERO root/internal traversal, ZERO binary search,
+    /// ZERO MVCC conflict possible since the key did not previously exist!).
+    #[inline]
+    pub fn try_append_rightmost(&self, key: &[u8], value: &[u8], lsn: Lsn) -> Result<bool> {
+        if value.len() > INLINE_VALUE_MAX || key.len() > 2048 {
+            return Ok(false);
+        }
+        let packed = self.rightmost_leaf_hint.load(AtomicOrdering::Relaxed);
+        let hint_pid = (packed >> 32) as PageId;
+        if hint_pid == INVALID_PAGE_ID {
+            return Ok(false);
+        }
+        let hint_fid = packed as u32;
+        let _tree_guard = self.tree_latch.read().unwrap();
+        let mut leaf = if hint_fid != u32::MAX {
+            if let Some(g) = self.pool.try_fetch_frame_write(hint_fid as usize, hint_pid) {
+                g
+            } else {
+                let (fid, g) = self.pool.fetch_page_write_with_fid(hint_pid)?;
+                self.rightmost_leaf_hint
+                    .store(pack_hint(hint_pid, fid as u32), AtomicOrdering::Relaxed);
+                g
+            }
+        } else {
+            let (fid, g) = self.pool.fetch_page_write_with_fid(hint_pid)?;
+            self.rightmost_leaf_hint
+                .store(pack_hint(hint_pid, fid as u32), AtomicOrdering::Relaxed);
+            g
+        };
+        if leaf.page_type() == Some(PageType::BTreeLeaf) && leaf.next_page_id() == INVALID_PAGE_ID {
+            let count = leaf.slot_count() as usize;
+            if count > 0 && key > leaf_key(&leaf, Slot::read(&leaf, LEAF_SLOTS_START, count - 1)) {
+                let tuple_size = 2 + key.len() + value.len();
+                let needed = SLOT_SIZE + tuple_size;
+                if leaf.free_bytes() >= needed {
+                    let new_end = leaf.free_space_end() as usize - tuple_size;
+                    let raw_len = value.len() as u16;
+                    leaf.data[new_end..new_end + 2].copy_from_slice(&raw_len.to_le_bytes());
+                    leaf.data[new_end + 2..new_end + 2 + key.len()].copy_from_slice(key);
+                    leaf.data[new_end + 2 + key.len()..new_end + tuple_size].copy_from_slice(value);
+                    let new_slot = Slot {
+                        offset: new_end as u16,
+                        key_len: key.len() as u16,
+                        hint: key_hint(key),
+                    };
+                    new_slot.write(&mut leaf, LEAF_SLOTS_START, count);
+                    leaf.set_slot_count((count + 1) as u16);
+                    leaf.set_free_space_start((LEAF_SLOTS_START + (count + 1) * SLOT_SIZE) as u16);
+                    leaf.set_free_space_end(new_end as u16);
+                    if lsn > leaf.lsn() {
+                        leaf.set_lsn(lsn);
+                    }
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
+    /// Single-traversal MVCC-friendly upsert:
+    /// - Fast-path O(1) rightmost-leaf append when inserting monotonically increasing keys (ZERO root/internal traversal!).
+    /// - If `key` already exists, invokes `check_old(existing_bytes)?` BEFORE mutating the page and returns `Ok(Some(old_bytes))`.
+    /// - If `key` is new, inserts in a SINGLE leaf lookup and returns `Ok(None)` with ZERO extra `get()` traversal!
+    pub fn upsert_checked<F>(
+        &self,
+        key: &[u8],
+        value: &[u8],
+        lsn: Lsn,
+        mut check_old: F,
+    ) -> Result<Option<Vec<u8>>>
+    where
+        F: FnMut(&[u8]) -> Result<()>,
+    {
+        if key.len() > 2048 {
+            return Err(DovetailError::InvalidArgument(
+                "Key exceeds 2048-byte limit".into(),
+            ));
+        }
+
+        if self.try_append_rightmost(key, value, lsn)? {
+            return Ok(None);
+        }
+
+        let ovf_ptr_buf: [u8; OVERFLOW_PTR_SIZE];
+        let (stored_value, is_overflow): (&[u8], bool) = if value.len() > INLINE_VALUE_MAX {
+            let first_pid = write_overflow_chain(&self.pool, value, lsn)?;
+            ovf_ptr_buf = encode_overflow_ptr(value.len(), first_pid);
+            (&ovf_ptr_buf, true)
+        } else {
+            (value, false)
+        };
+
+        // Fast-path B: Single-traversal optimistic root->leaf lookup + in-place check & upsert
+        {
+            let _tree_guard = self.tree_latch.read().unwrap();
+            let mut page_id = self.root_page_id.load(AtomicOrdering::Acquire);
+            loop {
+                let page = self.pool.fetch_page_read(page_id)?;
+                match page.page_type() {
+                    Some(PageType::BTreeLeaf) => {
+                        drop(page);
+                        let mut leaf = self.pool.fetch_page_write(page_id)?;
+                        let old_bytes_opt: Option<Vec<u8>> = match leaf_search(&leaf, key) {
+                            Ok(idx) => {
+                                let slot = Slot::read(&leaf, LEAF_SLOTS_START, idx);
+                                let (is_ovf, raw_val) = leaf_val_raw(&leaf, slot);
+                                let old_vec = if !is_ovf {
+                                    raw_val.to_vec()
+                                } else {
+                                    let (total_len, first_pid) = decode_overflow_ptr(raw_val);
+                                    read_overflow_chain(&self.pool, first_pid, total_len)?
+                                };
+                                check_old(&old_vec)?;
+                                Some(old_vec)
+                            }
+                            Err(_) => None,
+                        };
+                        let (inserted, replaced_ovf) =
+                            leaf_try_insert(&mut leaf, key, stored_value, is_overflow, true)?;
+                        if inserted {
+                            if lsn > leaf.lsn() {
+                                leaf.set_lsn(lsn);
+                            }
+                            if leaf.next_page_id() == INVALID_PAGE_ID {
+                                self.rightmost_leaf_hint
+                                    .store(pack_hint(page_id, u32::MAX), AtomicOrdering::Relaxed);
+                            }
+                            drop(leaf);
+                            if let Some(old_pid) = replaced_ovf {
+                                let _ = free_overflow_chain(&self.pool, old_pid);
+                            }
+                            return Ok(old_bytes_opt);
+                        }
+                        break; // Leaf needs split -> slow path below
+                    }
+                    Some(PageType::BTreeInternal) => {
+                        page_id = internal_find_child(&page, key);
+                    }
+                    other => {
+                        return Err(DovetailError::Corruption(format!(
+                            "Unexpected page type {:?} in B+Tree page {}",
+                            other, page_id
+                        )));
+                    }
+                }
+            }
+        }
+
+        // Slow path: exclusive tree lock for leaf split
+        let _tree_guard = self.tree_latch.write().unwrap();
+        let old_bytes_opt = self.get_under_lock(key)?;
+        if let Some(ref old_b) = old_bytes_opt {
+            check_old(old_b)?;
+        }
+        let target_rightmost =
+            self.insert_stored_under_write_lock(key, stored_value, is_overflow, lsn, true)?;
+        if let Some(rm_pid) = target_rightmost {
+            self.rightmost_leaf_hint
+                .store(pack_hint(rm_pid, u32::MAX), AtomicOrdering::Relaxed);
+        }
+        Ok(old_bytes_opt)
+    }
+
+    fn get_under_lock(&self, key: &[u8]) -> Result<Option<Vec<u8>>> {
+        let mut page_id = self.root_page_id.load(AtomicOrdering::Acquire);
+        loop {
+            let page = self.pool.fetch_page_read(page_id)?;
+            match page.page_type() {
+                Some(PageType::BTreeLeaf) => {
+                    return match leaf_search(&page, key) {
+                        Ok(idx) => {
+                            let slot = Slot::read(&page, LEAF_SLOTS_START, idx);
+                            let (is_ovf, raw_val) = leaf_val_raw(&page, slot);
+                            if !is_ovf {
+                                Ok(Some(raw_val.to_vec()))
+                            } else {
+                                let (total_len, first_pid) = decode_overflow_ptr(raw_val);
+                                drop(page);
+                                Ok(Some(read_overflow_chain(&self.pool, first_pid, total_len)?))
+                            }
+                        }
+                        Err(_) => Ok(None),
+                    };
+                }
+                Some(PageType::BTreeInternal) => {
+                    page_id = internal_find_child(&page, key);
+                }
+                other => {
+                    return Err(DovetailError::Corruption(format!(
+                        "Unexpected page type {:?} in B+Tree page {}",
+                        other, page_id
+                    )));
+                }
+            }
+        }
     }
 
     /// Inserts or upserts `(key, value)` into the B+Tree, automatically spilling values > 4KB
@@ -687,7 +895,12 @@ impl BTree {
 
         // Slow path: exclusive tree lock to perform split(s) safely up the ancestor stack.
         let _tree_guard = self.tree_latch.write().unwrap();
-        let _ = self.insert_stored_under_write_lock(key, stored_value, is_overflow, lsn, upsert)?;
+        if let Some(rm_pid) =
+            self.insert_stored_under_write_lock(key, stored_value, is_overflow, lsn, upsert)?
+        {
+            self.rightmost_leaf_hint
+                .store(pack_hint(rm_pid, u32::MAX), AtomicOrdering::Relaxed);
+        }
         Ok(())
     }
 
@@ -887,11 +1100,90 @@ impl BTree {
         }
     }
 
+    /// Deletes a batch of 8-byte keys with leaf-latch locality caching (e.g. transaction `ROLLBACK`!).
+    /// Consecutive keys on the same leaf page are deleted under a SINGLE leaf latch without re-traversing
+    /// the B+Tree root/internal pages.
+    pub fn delete_batch_8(&self, keys: &[[u8; 8]], lsn: Lsn) -> Result<usize> {
+        if keys.is_empty() {
+            return Ok(0);
+        }
+        let _tree_guard = self.tree_latch.read().unwrap();
+        let mut deleted_cnt = 0usize;
+        let mut freed_ovfs: Vec<PageId> = Vec::new();
+        let mut cached_leaf: Option<(PageId, crate::buffer_pool::PageWriteGuard<'_>)> = None;
+
+        for k in keys {
+            // Fast path: check if key is already on our currently latched leaf page!
+            if let Some((_, ref mut leaf)) = cached_leaf {
+                let (del, ovf) = leaf_delete(leaf, k);
+                if del {
+                    if lsn > leaf.lsn() {
+                        leaf.set_lsn(lsn);
+                    }
+                    if let Some(pid) = ovf {
+                        freed_ovfs.push(pid);
+                    }
+                    deleted_cnt += 1;
+                    continue;
+                }
+                // Check if key could still belong to this leaf (if not, drop latch and locate target leaf)
+                let cnt = leaf.slot_count() as usize;
+                let in_leaf_bounds = cnt > 0
+                    && k.as_slice() >= leaf_key(leaf, Slot::read(leaf, LEAF_SLOTS_START, 0))
+                    && k.as_slice()
+                        <= leaf_key(leaf, Slot::read(leaf, LEAF_SLOTS_START, cnt - 1));
+                if in_leaf_bounds {
+                    continue; // Key genuinely doesn't exist in tree
+                }
+            }
+            drop(cached_leaf.take());
+
+            let mut page_id = self.root_page_id.load(AtomicOrdering::Acquire);
+            loop {
+                let page = self.pool.fetch_page_read(page_id)?;
+                match page.page_type() {
+                    Some(PageType::BTreeLeaf) => {
+                        drop(page);
+                        let mut leaf = self.pool.fetch_page_write(page_id)?;
+                        let (del, ovf) = leaf_delete(&mut leaf, k);
+                        if del {
+                            if lsn > leaf.lsn() {
+                                leaf.set_lsn(lsn);
+                            }
+                            if let Some(pid) = ovf {
+                                freed_ovfs.push(pid);
+                            }
+                            deleted_cnt += 1;
+                        }
+                        cached_leaf = Some((page_id, leaf));
+                        break;
+                    }
+                    Some(PageType::BTreeInternal) => {
+                        page_id = internal_find_child(&page, k);
+                    }
+                    other => {
+                        return Err(DovetailError::Corruption(format!(
+                            "Unexpected page type {:?} in B+Tree page {}",
+                            other, page_id
+                        )));
+                    }
+                }
+            }
+        }
+        drop(cached_leaf);
+        for ovf_pid in freed_ovfs {
+            let _ = free_overflow_chain(&self.pool, ovf_pid);
+        }
+        Ok(deleted_cnt)
+    }
+
     /// Reclaims fragmented space inside leaves and unlinks completely empty leaf pages back to the
     /// pager's on-disk free list (`VACUUM`), shrinking B+Tree height when appropriate.
     /// Returns the number of reclaimed pages.
     pub fn vacuum_empty_leaves(&self) -> Result<usize> {
         let _tree_guard = self.tree_latch.write().unwrap();
+        self.rightmost_leaf_hint
+            .store(0, AtomicOrdering::Relaxed);
         let root_id = self.root_page_id.load(AtomicOrdering::Acquire);
 
         // Collect all live (key, stored_val, is_ovf) and all currently allocated tree pages.

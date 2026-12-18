@@ -1,7 +1,11 @@
 pub mod expr;
+pub mod functions;
 pub mod hash_join;
 pub mod pipeline;
+pub mod sys;
+pub mod trigger;
 pub mod tvf;
+pub mod window;
 
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
@@ -9,11 +13,12 @@ use std::sync::atomic::Ordering as AtomicOrdering;
 
 use dovetail_common::{ColumnDef, DataType, DovetailError, Result, TableId, Value};
 use dovetail_sql::{
-    parse_sql, AlterTableOp, BinaryOp, CreateIndexStmt, CreateTableStmt, DeleteStmt, Expr,
-    IndexMethod, IndexTarget, InsertStmt, Literal, SelectItem, SelectStmt, SetOpKind, Statement,
-    TableFactor, TableRef, UpdateStmt,
+    parse_sql, parse_sql_batch, split_sql_statements, AlterTableOp, BinaryOp, CreateIndexStmt,
+    CreateTableStmt, DeleteStmt, Expr, IndexMethod, IndexTarget, InsertSource, InsertStmt,
+    Literal, OnConflictAction, SelectItem, SelectStmt, SetOpKind, Statement, TableFactor,
+    TableRef, TriggerEvent, TriggerTiming, UpdateStmt,
 };
-use dovetail_storage::RowView;
+use dovetail_storage::{decode_i64_key, RowView};
 use dovetail_txn::Snapshot;
 
 use crate::exec::expr::{
@@ -44,32 +49,97 @@ impl QueryResult {
     }
 }
 
+/// Merges a sequence of `QueryResult`s from a multi-statement SQL batch into a single summary result.
+/// Returns the last result with columns if the batch ends with a query (or a query followed by `COMMIT`),
+/// otherwise returns `QueryResult::empty(total_rows_affected)`.
+pub(crate) fn merge_batch_results(results: Vec<QueryResult>) -> QueryResult {
+    if results.is_empty() {
+        return QueryResult::empty(0);
+    }
+    let mut total_affected = 0u64;
+    let mut last_with_cols: Option<QueryResult> = None;
+    let mut last_res = QueryResult::empty(0);
+    for r in results {
+        total_affected = total_affected.saturating_add(r.rows_affected);
+        if !r.columns.is_empty() {
+            last_with_cols = Some(r.clone());
+        }
+        last_res = r;
+    }
+    if !last_res.columns.is_empty() {
+        last_res
+    } else if last_res.rows_affected == 0 {
+        if let Some(cols_res) = last_with_cols {
+            cols_res
+        } else {
+            QueryResult::empty(total_affected)
+        }
+    } else {
+        QueryResult::empty(total_affected)
+    }
+}
+
 /// Reusable prepared SQL statement holding the pre-parsed AST (zero re-lexing/re-parsing!).
 #[derive(Debug, Clone)]
 pub struct PreparedStatement {
     pub sql: String,
     pub stmt: Statement,
+    pub(crate) extra_stmts: Vec<(Statement, String)>,
 }
 
 impl Database {
-    /// Parses and prepares a SQL statement once for fast repeated execution with `$1`/`?` bindings.
+    /// Parses and prepares a SQL statement (or multi-statement batch) once for fast repeated execution.
     pub fn prepare(&self, sql: &str) -> Result<PreparedStatement> {
-        let stmt = parse_sql(sql)?;
+        let mut parsed = parse_sql_batch(sql)?;
+        if parsed.is_empty() {
+            return Err(DovetailError::InvalidArgument("Empty SQL statement".into()));
+        }
+        let (first_stmt, first_raw) = parsed.remove(0);
+        let extra_stmts = parsed
+            .into_iter()
+            .map(|(s, r)| (s, r.to_owned()))
+            .collect();
         Ok(PreparedStatement {
-            sql: sql.to_owned(),
-            stmt,
+            sql: first_raw.to_owned(),
+            stmt: first_stmt,
+            extra_stmts,
         })
     }
 
-    /// Parses and executes a SQL statement immediately (autocommit).
+    /// Parses and executes one or more semicolon-separated SQL statements immediately (autocommit).
     pub fn execute_sql(&self, sql: &str) -> Result<QueryResult> {
         self.execute_sql_params(sql, &[])
     }
 
-    /// Parses and executes a parameterized SQL statement with `$1`/`?` bindings.
+    /// Executes a semicolon-separated SQL batch and returns every statement's individual `QueryResult`.
+    pub fn execute_sql_batch(&self, sql: &str) -> Result<Vec<QueryResult>> {
+        let parsed = parse_sql_batch(sql)?;
+        let mut results = Vec::with_capacity(parsed.len());
+        for (stmt, raw) in parsed {
+            results.push(self.execute_statement_with_raw(&stmt, &[], Some(raw))?);
+        }
+        Ok(results)
+    }
+
+    /// Parses and executes one or more semicolon-separated SQL statements with `$1`/`?` bindings.
     pub fn execute_sql_params(&self, sql: &str, params: &[Value]) -> Result<QueryResult> {
-        let stmt = parse_sql(sql)?;
-        self.execute_stmt(&stmt, params)
+        let slices = split_sql_statements(sql);
+        match slices.len() {
+            0 => Ok(QueryResult::empty(0)),
+            1 => {
+                let raw = slices[0];
+                let stmt = parse_sql(raw)?;
+                self.execute_statement_with_raw(&stmt, params, Some(raw))
+            }
+            _ => {
+                let mut results = Vec::with_capacity(slices.len());
+                for raw in slices {
+                    let stmt = parse_sql(raw)?;
+                    results.push(self.execute_statement_with_raw(&stmt, params, Some(raw))?);
+                }
+                Ok(merge_batch_results(results))
+            }
+        }
     }
 
     /// Executes a pre-parsed `PreparedStatement` with parameters (zero lex/parse overhead!).
@@ -78,15 +148,64 @@ impl Database {
         prepared: &PreparedStatement,
         params: &[Value],
     ) -> Result<QueryResult> {
-        self.execute_stmt(&prepared.stmt, params)
+        if prepared.extra_stmts.is_empty() {
+            return self.execute_statement_with_raw(&prepared.stmt, params, Some(&prepared.sql));
+        }
+        let mut results = Vec::with_capacity(1 + prepared.extra_stmts.len());
+        results.push(self.execute_statement_with_raw(
+            &prepared.stmt,
+            params,
+            Some(&prepared.sql),
+        )?);
+        for (stmt, raw) in &prepared.extra_stmts {
+            results.push(self.execute_statement_with_raw(stmt, params, Some(raw))?);
+        }
+        Ok(merge_batch_results(results))
     }
 
     pub fn execute_stmt(&self, stmt: &Statement, params: &[Value]) -> Result<QueryResult> {
+        self.execute_statement_with_raw(stmt, params, None)
+    }
+
+    pub(crate) fn execute_statement_with_raw(
+        &self,
+        stmt: &Statement,
+        params: &[Value],
+        raw_sql: Option<&str>,
+    ) -> Result<QueryResult> {
         match stmt {
-            Statement::CreateTable(ct) => self.exec_create_table(ct),
+            Statement::CreateTable(ct) => self.exec_create_table(ct, params),
             Statement::DropTable { name, if_exists } => self.exec_drop_table(name, *if_exists),
             Statement::AlterTable { name, op } => self.exec_alter_table(name, op),
+            Statement::TruncateTable { name } => {
+                self.truncate_table(name)?;
+                Ok(QueryResult::empty(0))
+            }
             Statement::CreateIndex(ci) => self.exec_create_index(ci),
+            Statement::DropIndex { name, if_exists } => {
+                self.drop_index(name, *if_exists)?;
+                Ok(QueryResult::empty(0))
+            }
+            Statement::CreateView {
+                name,
+                or_replace,
+                query,
+            } => {
+                self.create_view(name, *or_replace, (**query).clone(), raw_sql)?;
+                Ok(QueryResult::empty(0))
+            }
+            Statement::DropView { name, if_exists } => {
+                self.drop_view(name, *if_exists)?;
+                Ok(QueryResult::empty(0))
+            }
+            Statement::CreateTrigger(ct) => {
+                self.create_trigger(ct, raw_sql)?;
+                Ok(QueryResult::empty(0))
+            }
+            Statement::DropTrigger { name, if_exists } => {
+                self.drop_trigger(name, *if_exists)?;
+                Ok(QueryResult::empty(0))
+            }
             Statement::Insert(ins) => self.exec_insert(ins, params),
             Statement::Update(upd) => self.exec_update(upd, params),
             Statement::Delete(del) => self.exec_delete(del, params),
@@ -103,6 +222,27 @@ impl Database {
                     rows_affected: reclaimed as u64,
                 })
             }
+            Statement::VacuumInto(path_expr) => {
+                let empty_layout = RowLayout {
+                    columns: Vec::new(),
+                };
+                let bound = bind_expr(path_expr, &empty_layout, params)?;
+                let val = eval_bound(&bound, &[], &self.json_dict)?;
+                let target_path = match val {
+                    Value::Text(s) => s,
+                    _ => {
+                        return Err(DovetailError::InvalidArgument(
+                            "VACUUM INTO target path must evaluate to a TEXT string".into(),
+                        ));
+                    }
+                };
+                let rows_copied = self.vacuum_into(&target_path)?;
+                Ok(QueryResult {
+                    columns: vec!["backup_path".into(), "rows_backed_up".into()],
+                    rows: vec![vec![Value::Text(target_path), Value::Int64(rows_copied as i64)]],
+                    rows_affected: rows_copied,
+                })
+            }
             Statement::Analyze { table_name } => {
                 let stats = self.analyze(table_name.as_deref())?;
                 Ok(QueryResult {
@@ -114,14 +254,34 @@ impl Database {
                     rows_affected: 0,
                 })
             }
-            Statement::Begin | Statement::Commit | Statement::Rollback => {
-                Ok(QueryResult::empty(0))
-            }
+            Statement::Begin
+            | Statement::Commit
+            | Statement::Rollback
+            | Statement::Savepoint(_)
+            | Statement::RollbackToSavepoint(_)
+            | Statement::ReleaseSavepoint(_) => Ok(QueryResult::empty(0)),
             Statement::Explain(inner) => self.exec_explain(inner, params),
+            Statement::ExplainAnalyze(inner) => {
+                let mut plan = self.exec_explain(inner, params)?;
+                let t0 = std::time::Instant::now();
+                let res = self.execute_statement_with_raw(inner, params, None)?;
+                let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+                plan.rows.push(vec![Value::Text(format!(
+                    "Execution Time: {:.3} ms (actual_rows={}, rows_affected={})",
+                    elapsed_ms,
+                    res.rows.len(),
+                    res.rows_affected
+                ))]);
+                Ok(plan)
+            }
+            Statement::Show(kind) => self.exec_show(kind),
+            Statement::DescribeTable(name) => self.exec_describe_table(name),
+            Statement::Pragma { name, arg } => self.exec_pragma(name, arg.as_deref()),
+            Statement::Copy(cp) => self.exec_copy(cp),
         }
     }
 
-    fn exec_create_table(&self, ct: &CreateTableStmt) -> Result<QueryResult> {
+    fn exec_create_table(&self, ct: &CreateTableStmt, params: &[Value]) -> Result<QueryResult> {
         if self.table_id(&ct.name).is_some() {
             if ct.if_not_exists {
                 return Ok(QueryResult::empty(0));
@@ -131,19 +291,124 @@ impl Database {
                 ct.name
             )));
         }
-        let pk_col = ct
-            .columns
-            .iter()
-            .position(|c| c.primary_key)
-            .unwrap_or(0);
+
+        // CTAS: `CREATE [TEMP] TABLE [IF NOT EXISTS] name AS SELECT ...`
+        if let Some(ref query) = ct.as_query {
+            let res = self.exec_select(query, params)?;
+            if res.columns.is_empty() {
+                return Err(DovetailError::InvalidSchema(
+                    "CREATE TABLE AS SELECT requires at least one output column".into(),
+                ));
+            }
+            let mut cols = Vec::with_capacity(res.columns.len());
+            for (ci, cname) in res.columns.iter().enumerate() {
+                let mut inferred = DataType::Text;
+                for row in &res.rows {
+                    if let Some(dt) = row.get(ci).and_then(|v| v.data_type()) {
+                        inferred = dt;
+                        break;
+                    }
+                }
+                cols.push(ColumnDef::new(cname.clone(), inferred, true));
+            }
+            let num_cols = cols.len();
+            let tid = self.create_table_full(
+                ct.name.clone(),
+                cols,
+                0,
+                None,
+                vec![None; num_cols],
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                true, // synthetic rowid PK works for ANY SELECT shape!
+                ct.temporary,
+            )?;
+            let entry = self.get_table(tid)?;
+            let mut batch = Vec::with_capacity(res.rows.len());
+            for mut row in res.rows {
+                for (ci, col) in entry.schema.columns.iter().enumerate() {
+                    if !matches!(row[ci], Value::Null) && row[ci].data_type() != Some(col.data_type) {
+                        row[ci] = cast_value(row[ci].clone(), col.data_type, &self.json_dict)?;
+                    }
+                }
+                let pk = entry
+                    .constraints
+                    .next_auto_inc
+                    .fetch_add(1, AtomicOrdering::AcqRel) as i64;
+                batch.push((pk, row));
+            }
+            let count = batch.len() as u64;
+            if !batch.is_empty() {
+                self.insert_batch_i64(tid, &batch)?;
+            }
+            return Ok(QueryResult::empty(count));
+        }
+
+        let explicit_single_pk = ct.columns.iter().position(|c| c.primary_key);
+        let is_composite_pk = ct.primary_key_cols.len() > 1;
+        let pk_col = explicit_single_pk.unwrap_or(0);
+        let synthetic_pk = is_composite_pk
+            || match explicit_single_pk {
+                Some(idx) => ct.columns[idx].data_type != DataType::Int64,
+                None => ct
+                    .columns
+                    .first()
+                    .map_or(true, |c| c.data_type != DataType::Int64),
+            };
+
         let auto_inc_col = ct.columns.iter().position(|c| c.auto_increment);
-        let unique_cols: Vec<usize> = ct
+        let mut unique_cols: Vec<usize> = ct
             .columns
             .iter()
             .enumerate()
             .filter(|(_, c)| c.unique && !c.primary_key)
             .map(|(i, _)| i)
             .collect();
+        // Non-i64 single PRIMARY KEY (e.g. TEXT PRIMARY KEY) enforces uniqueness via backing ScalarBTree!
+        if let Some(idx) = explicit_single_pk {
+            if synthetic_pk && !unique_cols.contains(&idx) {
+                unique_cols.push(idx);
+            }
+        }
+
+        // Composite PRIMARY KEY (a, b) + composite UNIQUE (c, d) -> unique_groups
+        let mut unique_groups: Vec<Vec<usize>> = Vec::new();
+        if is_composite_pk {
+            let mut pk_indices = Vec::with_capacity(ct.primary_key_cols.len());
+            for pname in &ct.primary_key_cols {
+                let ci = ct
+                    .columns
+                    .iter()
+                    .position(|c| c.name.eq_ignore_ascii_case(pname))
+                    .ok_or_else(|| {
+                        DovetailError::InvalidSchema(format!(
+                            "PRIMARY KEY column '{}' not found in table '{}'",
+                            pname, ct.name
+                        ))
+                    })?;
+                pk_indices.push(ci);
+            }
+            unique_groups.push(pk_indices);
+        }
+        for grp in &ct.unique_groups {
+            let mut indices = Vec::with_capacity(grp.len());
+            for uname in grp {
+                let ci = ct
+                    .columns
+                    .iter()
+                    .position(|c| c.name.eq_ignore_ascii_case(uname))
+                    .ok_or_else(|| {
+                        DovetailError::InvalidSchema(format!(
+                            "UNIQUE column '{}' not found in table '{}'",
+                            uname, ct.name
+                        ))
+                    })?;
+                indices.push(ci);
+            }
+            unique_groups.push(indices);
+        }
 
         let mut defaults = Vec::with_capacity(ct.columns.len());
         for c in &ct.columns {
@@ -161,18 +426,38 @@ impl Database {
             defaults.push(def_v);
         }
 
+        let foreign_keys: Vec<crate::ForeignKeyDef> = ct
+            .columns
+            .iter()
+            .enumerate()
+            .filter_map(|(i, c)| {
+                c.foreign_key.as_ref().map(|fk| crate::ForeignKeyDef {
+                    col_idx: i,
+                    ref_table: fk.ref_table.clone(),
+                    ref_col: fk.ref_column.clone(),
+                    on_delete: fk.on_delete,
+                    on_update: fk.on_update,
+                })
+            })
+            .collect();
+
         let cols: Vec<ColumnDef> = ct
             .columns
             .iter()
             .map(|c| ColumnDef::new(c.name.clone(), c.data_type, c.nullable))
             .collect();
-        self.create_table_with_constraints(
+        self.create_table_full(
             ct.name.clone(),
             cols,
             pk_col,
             auto_inc_col,
             defaults,
             unique_cols,
+            unique_groups,
+            ct.checks.clone(),
+            foreign_keys,
+            synthetic_pk,
+            ct.temporary,
         )?;
         Ok(QueryResult::empty(0))
     }
@@ -201,6 +486,12 @@ impl Database {
             AlterTableOp::DropColumn(col_name) => {
                 self.alter_table_drop_column(table_name, col_name)?;
             }
+            AlterTableOp::RenameTable(new_name) => {
+                self.alter_table_rename_table(table_name, new_name)?;
+            }
+            AlterTableOp::RenameColumn { old_name, new_name } => {
+                self.alter_table_rename_column(table_name, old_name, new_name)?;
+            }
         }
         Ok(QueryResult::empty(0))
     }
@@ -224,12 +515,18 @@ impl Database {
             DovetailError::InvalidSchema(format!("Table '{}' not found", ci.table_name))
         })?;
         let entry = self.get_table(tid)?;
+        let pred = ci.predicate_sql.clone().zip(ci.predicate.clone());
         match (&ci.method, &ci.target) {
             (IndexMethod::Fts, IndexTarget::Column(col_name)) => {
+                if ci.unique {
+                    return Err(DovetailError::InvalidSchema(
+                        "UNIQUE index is not supported for FTS indexes".into(),
+                    ));
+                }
                 let col_idx = entry.schema.column_index(col_name).ok_or_else(|| {
                     DovetailError::InvalidSchema(format!("Column '{}' not found", col_name))
                 })?;
-                self.create_fts_index(tid, ci.name.clone(), col_idx)?;
+                self.create_fts_index_with_pred(tid, ci.name.clone(), col_idx, pred)?;
             }
             (IndexMethod::Fts, _) => {
                 return Err(DovetailError::InvalidSchema(
@@ -237,29 +534,228 @@ impl Database {
                 ));
             }
             (IndexMethod::Gin, IndexTarget::Column(col_name)) => {
+                if ci.unique {
+                    return Err(DovetailError::InvalidSchema(
+                        "UNIQUE index is not supported for GIN indexes".into(),
+                    ));
+                }
                 let col_idx = entry.schema.column_index(col_name).ok_or_else(|| {
                     DovetailError::InvalidSchema(format!("Column '{}' not found", col_name))
                 })?;
-                self.create_json_gin_index(tid, ci.name.clone(), col_idx)?;
+                self.create_json_gin_index_with_pred(tid, ci.name.clone(), col_idx, pred)?;
             }
             (_, IndexTarget::JsonPathExpr { column, path }) => {
                 let col_idx = entry.schema.column_index(column).ok_or_else(|| {
                     DovetailError::InvalidSchema(format!("Column '{}' not found", column))
                 })?;
-                self.create_json_path_index(tid, ci.name.clone(), col_idx, path)?;
+                self.create_json_path_index_with_pred(
+                    tid,
+                    ci.name.clone(),
+                    col_idx,
+                    path,
+                    pred,
+                    ci.unique,
+                )?;
             }
             (IndexMethod::BTree, IndexTarget::Column(col_name)) => {
                 let col_idx = entry.schema.column_index(col_name).ok_or_else(|| {
                     DovetailError::InvalidSchema(format!("Column '{}' not found", col_name))
                 })?;
                 if entry.schema.columns[col_idx].data_type == DataType::Jsonb {
-                    self.create_json_gin_index(tid, ci.name.clone(), col_idx)?;
+                    if ci.unique {
+                        return Err(DovetailError::InvalidSchema(
+                            "UNIQUE index on raw JSONB requires a path expression".into(),
+                        ));
+                    }
+                    self.create_json_gin_index_with_pred(tid, ci.name.clone(), col_idx, pred)?;
                 } else {
-                    self.create_scalar_index(tid, ci.name.clone(), col_idx)?;
+                    self.create_scalar_index_with_pred(
+                        tid,
+                        ci.name.clone(),
+                        col_idx,
+                        pred,
+                        ci.unique,
+                    )?;
                 }
+            }
+            (_, IndexTarget::Columns(col_names)) => {
+                let mut col_indices = Vec::with_capacity(col_names.len());
+                for cname in col_names {
+                    let col_idx = entry.schema.column_index(cname).ok_or_else(|| {
+                        DovetailError::InvalidSchema(format!("Column '{}' not found", cname))
+                    })?;
+                    col_indices.push(col_idx);
+                }
+                self.create_composite_index_with_pred(
+                    tid,
+                    ci.name.clone(),
+                    col_indices,
+                    pred,
+                    ci.unique,
+                )?;
             }
         }
         Ok(QueryResult::empty(0))
+    }
+
+    /// Detects whether inserting `(pk, row_vals)` conflicts with an existing row on PK, UNIQUE, or Composite PK/UNIQUE.
+    pub(crate) fn find_insert_conflict(
+        &self,
+        entry: &TableEntry,
+        tid: TableId,
+        pk: i64,
+        row_vals: &[Value],
+        snap: &Snapshot,
+    ) -> Result<Option<(i64, Vec<Value>)>> {
+        if !entry.constraints.synthetic_pk {
+            if let Some(existing) = self.get_row_i64_at_snapshot(tid, pk, snap)? {
+                return Ok(Some((pk, existing)));
+            }
+        }
+        let indexes = entry.json_indexes.read().unwrap();
+        for &ucol in &entry.constraints.unique_cols {
+            let val = &row_vals[ucol];
+            if matches!(val, Value::Null) {
+                continue;
+            }
+            let idx_name = format!(
+                "__unique_{}_{}",
+                entry.schema.name, entry.schema.columns[ucol].name
+            );
+            if let Some(idx) = indexes.get(&idx_name) {
+                if !idx.unique {
+                    for existing_pk in idx.lookup_matching_pks_for_values(&entry.schema, row_vals)? {
+                        if let Some(existing) =
+                            self.get_row_i64_at_snapshot(tid, existing_pk, snap)?
+                        {
+                            return Ok(Some((existing_pk, existing)));
+                        }
+                    }
+                }
+            }
+        }
+        for (gi, grp) in entry.constraints.unique_groups.iter().enumerate() {
+            if grp.iter().any(|&ci| matches!(row_vals[ci], Value::Null)) {
+                continue;
+            }
+            let idx_name = format!("__unique_grp_{}_{}", entry.schema.name, gi);
+            if let Some(idx) = indexes.get(&idx_name) {
+                if !idx.unique {
+                    for existing_pk in idx.lookup_matching_pks_for_values(&entry.schema, row_vals)? {
+                        if let Some(existing) =
+                            self.get_row_i64_at_snapshot(tid, existing_pk, snap)?
+                        {
+                            return Ok(Some((existing_pk, existing)));
+                        }
+                    }
+                }
+            }
+        }
+        for idx in indexes.values() {
+            if !idx.unique {
+                continue;
+            }
+            for existing_pk in idx.lookup_matching_pks_for_values(&entry.schema, row_vals)? {
+                if let Some(existing) = self.get_row_i64_at_snapshot(tid, existing_pk, snap)? {
+                    return Ok(Some((existing_pk, existing)));
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    /// Evaluates `ON CONFLICT ... DO UPDATE SET ...` with both existing table columns and `EXCLUDED.<col>`.
+    pub(crate) fn eval_on_conflict_update(
+        &self,
+        entry: &TableEntry,
+        table_name: &str,
+        mut existing_row: Vec<Value>,
+        excluded_row: &[Value],
+        assigns: &[(String, Expr)],
+        params: &[Value],
+    ) -> Result<Vec<Value>> {
+        let mut combined_layout = RowLayout::from_schema(table_name, &entry.schema);
+        for col in &entry.schema.columns {
+            combined_layout
+                .columns
+                .push(("\0excluded".to_string(), col.name.clone()));
+        }
+        let mut combined_row = Vec::with_capacity(existing_row.len() + excluded_row.len());
+        combined_row.extend(existing_row.iter().cloned());
+        combined_row.extend(excluded_row.iter().cloned());
+
+        for (col_name, expr) in assigns {
+            let col_idx = entry.schema.column_index(col_name).ok_or_else(|| {
+                DovetailError::InvalidSchema(format!("Column '{}' not found", col_name))
+            })?;
+            let be = bind_expr(expr, &combined_layout, params)?;
+            let raw = eval_bound(&be, &combined_row, &self.json_dict)?;
+            let dt = entry.schema.columns[col_idx].data_type;
+            existing_row[col_idx] = if matches!(raw, Value::Null) {
+                Value::Null
+            } else if raw.data_type() == Some(dt) {
+                raw
+            } else {
+                cast_value(raw, dt, &self.json_dict)?
+            };
+        }
+        Ok(existing_row)
+    }
+
+    /// Formats a DML (`INSERT`/`UPDATE`/`DELETE`) result, projecting `RETURNING` items when present.
+    pub(crate) fn build_dml_result(
+        &self,
+        table_name: &str,
+        schema: &dovetail_common::TableSchema,
+        affected_rows: &[Vec<Value>],
+        returning: Option<&[SelectItem]>,
+        params: &[Value],
+    ) -> Result<QueryResult> {
+        let affected = affected_rows.len() as u64;
+        let Some(ret_items) = returning else {
+            return Ok(QueryResult::empty(affected));
+        };
+        let layout = RowLayout::from_schema(table_name, schema);
+        let mut out_cols = Vec::new();
+        let mut bound_projs = Vec::new();
+        for item in ret_items {
+            match item {
+                SelectItem::Wildcard => {
+                    for (idx, (ta, cname)) in layout.columns.iter().enumerate() {
+                        if ta.starts_with('\0') {
+                            continue;
+                        }
+                        out_cols.push(cname.clone());
+                        bound_projs.push(BoundExpr::Column(idx));
+                    }
+                }
+                SelectItem::QualifiedWildcard(tbl) => {
+                    for (idx, (ta, cname)) in layout.columns.iter().enumerate() {
+                        if ta.eq_ignore_ascii_case(tbl) {
+                            out_cols.push(cname.clone());
+                            bound_projs.push(BoundExpr::Column(idx));
+                        }
+                    }
+                }
+                SelectItem::Expr { expr, alias } => {
+                    out_cols.push(alias.clone().unwrap_or_else(|| expr_default_name(expr)));
+                    bound_projs.push(bind_expr(expr, &layout, params)?);
+                }
+            }
+        }
+        let mut out_rows = Vec::with_capacity(affected_rows.len());
+        for row in affected_rows {
+            let mut proj = Vec::with_capacity(bound_projs.len());
+            for bp in &bound_projs {
+                proj.push(eval_bound(bp, row, &self.json_dict)?);
+            }
+            out_rows.push(proj);
+        }
+        Ok(QueryResult {
+            columns: out_cols,
+            rows: out_rows,
+            rows_affected: affected,
+        })
     }
 
     fn exec_insert(&self, ins: &InsertStmt, params: &[Value]) -> Result<QueryResult> {
@@ -271,6 +767,7 @@ impl Database {
         let empty_layout = RowLayout {
             columns: Vec::new(),
         };
+        let snap = self.txn_mgr.read_only_snapshot();
 
         let col_map: Option<Vec<usize>> = match &ins.columns {
             Some(names) => {
@@ -286,16 +783,168 @@ impl Database {
             None => None,
         };
 
-        let mut batch: Vec<(i64, Vec<Value>)> = Vec::with_capacity(ins.values.len());
-        for row_exprs in &ins.values {
-            // Seed row with column DEFAULTs first (NULL where no default specified)
+        let raw_rows: Vec<Vec<Value>> = match &ins.source {
+            InsertSource::Values(expr_rows) => {
+                let mut out = Vec::with_capacity(expr_rows.len());
+                for row_exprs in expr_rows {
+                    let mut vals = Vec::with_capacity(row_exprs.len());
+                    for e in row_exprs {
+                        let bound = bind_expr(e, &empty_layout, params)?;
+                        vals.push(eval_bound(&bound, &[], &self.json_dict)?);
+                    }
+                    out.push(vals);
+                }
+                out
+            }
+            InsertSource::Query(q) => self.exec_select_at_snapshot(q, params, &snap)?.rows,
+        };
+
+        // If ON CONFLICT is specified, execute row-by-row so intra-statement conflicts also resolve cleanly!
+        if let Some(ref conflict) = ins.on_conflict {
+            let mut affected_rows = Vec::with_capacity(raw_rows.len());
+            for src_vals in raw_rows {
+                let mut row_vals: Vec<Value> = entry
+                    .constraints
+                    .defaults
+                    .iter()
+                    .map(|d| d.clone().unwrap_or(Value::Null))
+                    .collect();
+                for (pos, raw_val) in src_vals.into_iter().enumerate() {
+                    let target_col = match &col_map {
+                        Some(m) => *m.get(pos).ok_or_else(|| {
+                            DovetailError::InvalidArgument("Too many VALUES in INSERT".into())
+                        })?,
+                        None => pos,
+                    };
+                    if target_col >= schema.columns.len() {
+                        return Err(DovetailError::InvalidArgument(
+                            "Too many VALUES in INSERT".into(),
+                        ));
+                    }
+                    let target_dt = schema.columns[target_col].data_type;
+                    row_vals[target_col] = if matches!(raw_val, Value::Null) {
+                        Value::Null
+                    } else if raw_val.data_type() == Some(target_dt) {
+                        raw_val
+                    } else {
+                        cast_value(raw_val, target_dt, &self.json_dict)?
+                    };
+                }
+                if let Some(ai_col) = entry.constraints.auto_inc_col {
+                    if matches!(row_vals[ai_col], Value::Null) {
+                        let next_id = entry
+                            .constraints
+                            .next_auto_inc
+                            .fetch_add(1, AtomicOrdering::AcqRel) as i64;
+                        row_vals[ai_col] = Value::Int64(next_id);
+                    } else if let Value::Int64(explicit_id) = row_vals[ai_col] {
+                        if explicit_id >= 0 {
+                            entry
+                                .constraints
+                                .next_auto_inc
+                                .fetch_max((explicit_id as u64) + 1, AtomicOrdering::AcqRel);
+                        }
+                    }
+                }
+                let pk = if entry.constraints.synthetic_pk {
+                    entry
+                        .constraints
+                        .next_auto_inc
+                        .fetch_add(1, AtomicOrdering::AcqRel) as i64
+                } else {
+                    match row_vals[schema.primary_key_col] {
+                        Value::Int64(id) => id,
+                        _ => {
+                            return Err(DovetailError::InvalidArgument(
+                                "Primary key must be an integer (BIGINT/INTEGER)".into(),
+                            ));
+                        }
+                    }
+                };
+                let cur_snap = self.txn_mgr.read_only_snapshot();
+                if let Some((conflict_pk, existing_row)) =
+                    self.find_insert_conflict(&entry, tid, pk, &row_vals, &cur_snap)?
+                {
+                    match &conflict.action {
+                        OnConflictAction::DoNothing => continue,
+                        OnConflictAction::DoUpdate(assigns) => {
+                            let updated = self.eval_on_conflict_update(
+                                &entry,
+                                &ins.table_name,
+                                existing_row.clone(),
+                                &row_vals,
+                                assigns,
+                                params,
+                            )?;
+                            self.enforce_check_constraints(&entry, &updated)?;
+                            self.enforce_unique_constraints(&entry, conflict_pk, &updated)?;
+                            self.enforce_foreign_keys_on_write(&entry, &updated, &cur_snap)?;
+                            trigger::fire_triggers(
+                                self,
+                                &ins.table_name,
+                                schema,
+                                TriggerTiming::Before,
+                                TriggerEvent::Update,
+                                Some(&existing_row),
+                                Some(&updated),
+                            )?;
+                            self.put_row_i64(tid, conflict_pk, &updated)?;
+                            trigger::fire_triggers(
+                                self,
+                                &ins.table_name,
+                                schema,
+                                TriggerTiming::After,
+                                TriggerEvent::Update,
+                                Some(&existing_row),
+                                Some(&updated),
+                            )?;
+                            affected_rows.push(updated);
+                            continue;
+                        }
+                    }
+                }
+                self.enforce_check_constraints(&entry, &row_vals)?;
+                self.enforce_unique_constraints(&entry, pk, &row_vals)?;
+                self.enforce_foreign_keys_on_write(&entry, &row_vals, &cur_snap)?;
+                trigger::fire_triggers(
+                    self,
+                    &ins.table_name,
+                    schema,
+                    TriggerTiming::Before,
+                    TriggerEvent::Insert,
+                    None,
+                    Some(&row_vals),
+                )?;
+                self.put_row_i64(tid, pk, &row_vals)?;
+                trigger::fire_triggers(
+                    self,
+                    &ins.table_name,
+                    schema,
+                    TriggerTiming::After,
+                    TriggerEvent::Insert,
+                    None,
+                    Some(&row_vals),
+                )?;
+                affected_rows.push(row_vals);
+            }
+            return self.build_dml_result(
+                &ins.table_name,
+                schema,
+                &affected_rows,
+                ins.returning.as_deref(),
+                params,
+            );
+        }
+
+        let mut batch: Vec<(i64, Vec<Value>)> = Vec::with_capacity(raw_rows.len());
+        for src_vals in raw_rows {
             let mut row_vals: Vec<Value> = entry
                 .constraints
                 .defaults
                 .iter()
                 .map(|d| d.clone().unwrap_or(Value::Null))
                 .collect();
-            for (pos, e) in row_exprs.iter().enumerate() {
+            for (pos, raw_val) in src_vals.into_iter().enumerate() {
                 let target_col = match &col_map {
                     Some(m) => *m.get(pos).ok_or_else(|| {
                         DovetailError::InvalidArgument("Too many VALUES in INSERT".into())
@@ -307,8 +956,6 @@ impl Database {
                         "Too many VALUES in INSERT".into(),
                     ));
                 }
-                let bound = bind_expr(e, &empty_layout, params)?;
-                let raw_val = eval_bound(&bound, &[], &self.json_dict)?;
                 let target_dt = schema.columns[target_col].data_type;
                 let coerced = if matches!(raw_val, Value::Null) {
                     Value::Null
@@ -320,7 +967,6 @@ impl Database {
                 row_vals[target_col] = coerced;
             }
 
-            // Populate SERIAL / AUTO_INCREMENT column automatically if omitted or NULL!
             if let Some(ai_col) = entry.constraints.auto_inc_col {
                 if matches!(row_vals[ai_col], Value::Null) {
                     let next_id = entry
@@ -339,20 +985,28 @@ impl Database {
                 }
             }
 
-            let pk = match row_vals[schema.primary_key_col] {
-                Value::Int64(id) => id,
-                _ => {
-                    return Err(DovetailError::InvalidArgument(
-                        "Primary key must be an integer (BIGINT/INTEGER)".into(),
-                    ));
+            let pk = if entry.constraints.synthetic_pk {
+                entry
+                    .constraints
+                    .next_auto_inc
+                    .fetch_add(1, AtomicOrdering::AcqRel) as i64
+            } else {
+                match row_vals[schema.primary_key_col] {
+                    Value::Int64(id) => id,
+                    _ => {
+                        return Err(DovetailError::InvalidArgument(
+                            "Primary key must be an integer (BIGINT/INTEGER)".into(),
+                        ));
+                    }
                 }
             };
+            self.enforce_check_constraints(&entry, &row_vals)?;
             self.enforce_unique_constraints(&entry, pk, &row_vals)?;
+            self.enforce_foreign_keys_on_write(&entry, &row_vals, &snap)?;
             batch.push((pk, row_vals));
         }
 
-        // Also detect duplicate UNIQUE values within the same multi-row INSERT batch!
-        if !entry.constraints.unique_cols.is_empty() && batch.len() > 1 {
+        if batch.len() > 1 {
             for &ucol in &entry.constraints.unique_cols {
                 let mut seen = HashSet::with_capacity(batch.len());
                 for (_, row) in &batch {
@@ -363,15 +1017,118 @@ impl Database {
                     }
                 }
             }
+            for grp in &entry.constraints.unique_groups {
+                let mut seen = HashSet::with_capacity(batch.len());
+                for (_, row) in &batch {
+                    if grp.iter().any(|&ci| matches!(row[ci], Value::Null)) {
+                        continue;
+                    }
+                    let tup = HashKey::Tuple(
+                        grp.iter()
+                            .map(|&ci| HashKey::from_value(&row[ci]))
+                            .collect(),
+                    );
+                    if !seen.insert(tup) {
+                        return Err(DovetailError::DuplicateKey);
+                    }
+                }
+            }
+            let indexes = entry.json_indexes.read().unwrap();
+            for idx in indexes.values() {
+                if !idx.unique {
+                    continue;
+                }
+                let mut seen = HashSet::with_capacity(batch.len());
+                for (_, row) in &batch {
+                    if !idx.values_match_predicate(schema, row)? {
+                        continue;
+                    }
+                    let key_opt = match &idx.kind {
+                        crate::JsonIndexKind::ScalarBTree => {
+                            let v = &row[idx.json_col_idx];
+                            if matches!(v, Value::Null) {
+                                None
+                            } else {
+                                Some(HashKey::from_value(v))
+                            }
+                        }
+                        crate::JsonIndexKind::CompositeBTree { col_indices } => {
+                            if col_indices.iter().any(|&ci| matches!(row[ci], Value::Null)) {
+                                None
+                            } else {
+                                Some(HashKey::Tuple(
+                                    col_indices
+                                        .iter()
+                                        .map(|&ci| HashKey::from_value(&row[ci]))
+                                        .collect(),
+                                ))
+                            }
+                        }
+                        crate::JsonIndexKind::PathExpression { compiled_path, .. } => {
+                            if let Value::Jsonb(ref bytes) = row[idx.json_col_idx] {
+                                dovetail_json::DjbRef::new(bytes)
+                                    .ok()
+                                    .and_then(|d| d.extract_compiled_path(compiled_path))
+                                    .and_then(|t| match t.tag() {
+                                        dovetail_json::DjbTag::String => {
+                                            Some(HashKey::Text(t.as_str().unwrap().to_owned()))
+                                        }
+                                        dovetail_json::DjbTag::Int64 => {
+                                            Some(HashKey::Int(t.as_i64().unwrap()))
+                                        }
+                                        _ => None,
+                                    })
+                            } else {
+                                None
+                            }
+                        }
+                        _ => None,
+                    };
+                    if let Some(k) = key_opt {
+                        if !seen.insert(k) {
+                            return Err(DovetailError::DuplicateKey);
+                        }
+                    }
+                }
+            }
         }
 
-        let affected = batch.len() as u64;
+        for (_, row_vals) in &batch {
+            trigger::fire_triggers(
+                self,
+                &ins.table_name,
+                schema,
+                TriggerTiming::Before,
+                TriggerEvent::Insert,
+                None,
+                Some(row_vals),
+            )?;
+        }
+
         if batch.len() == 1 {
             self.put_row_i64(tid, batch[0].0, &batch[0].1)?;
-        } else {
+        } else if !batch.is_empty() {
             self.insert_batch_i64(tid, &batch)?;
         }
-        Ok(QueryResult::empty(affected))
+        let inserted_rows: Vec<Vec<Value>> = batch.into_iter().map(|(_, r)| r).collect();
+        for row_vals in &inserted_rows {
+            trigger::fire_triggers(
+                self,
+                &ins.table_name,
+                schema,
+                TriggerTiming::After,
+                TriggerEvent::Insert,
+                None,
+                Some(row_vals),
+            )?;
+        }
+        self.build_dml_result(
+            &ins.table_name,
+            schema,
+            &inserted_rows,
+            ins.returning.as_deref(),
+            params,
+        )
     }
 
     fn exec_update(&self, upd: &UpdateStmt, params: &[Value]) -> Result<QueryResult> {
@@ -379,32 +1136,128 @@ impl Database {
             DovetailError::InvalidSchema(format!("Table '{}' not found", upd.table_name))
         })?;
         let entry = self.get_table(tid)?;
-        let layout = RowLayout::from_schema(&upd.table_name, &entry.schema);
+        let target_alias = upd.alias.as_deref().unwrap_or(&upd.table_name);
+        let target_width = entry.schema.columns.len();
         let snap = self.txn_mgr.read_only_snapshot();
 
-        let matched = self.scan_table_rows_with_filter(
-            tid,
-            &entry,
-            &layout,
-            upd.where_clause.as_ref(),
-            params,
-            &snap,
-        )?;
+        // Pairs of (old_pk, old_target_row, full_eval_row) and eval_layout
+        let (eval_layout, eval_rows): (RowLayout, Vec<(i64, Vec<Value>, Vec<Value>)>) =
+            if let Some(ref from_factor) = upd.from {
+                // Multi-table `UPDATE tbl [alias] SET ... FROM other [JOIN ...] WHERE ...`
+                let target_layout = RowLayout::from_schema(target_alias, &entry.schema);
+                let all_target = self.scan_table_rows_with_pk_and_filter(
+                    tid,
+                    &entry,
+                    &target_layout,
+                    None,
+                    params,
+                    &snap,
+                )?;
+                // Prepend hidden `\0__upd_pk` slot at index 0 so we recover exact PK after join!
+                let mut cur_layout = RowLayout {
+                    columns: Vec::with_capacity(1 + target_width),
+                };
+                cur_layout
+                    .columns
+                    .push(("\0__upd_pk".to_string(), "__pk".to_string()));
+                cur_layout.columns.extend(target_layout.columns.clone());
+                let mut cur_rows: Vec<Vec<Value>> = all_target
+                    .into_iter()
+                    .map(|(pk, row)| {
+                        let mut v = Vec::with_capacity(1 + target_width);
+                        v.push(Value::Int64(pk));
+                        v.extend(row);
+                        v
+                    })
+                    .collect();
+
+                let empty_ctes = HashMap::new();
+                let (f_layout, f_rows, _) =
+                    self.load_table_factor(from_factor, Vec::new(), params, &snap, &empty_ctes)?;
+                let (next_l, next_r) = execute_join(
+                    dovetail_sql::JoinType::Cross,
+                    &cur_layout,
+                    cur_rows,
+                    &f_layout,
+                    f_rows,
+                    None,
+                    params,
+                    &self.json_dict,
+                )?;
+                cur_layout = next_l;
+                cur_rows = next_r;
+                for join in &upd.joins {
+                    let (r_layout, r_rows, _) = self.load_table_factor(
+                        &join.right,
+                        Vec::new(),
+                        params,
+                        &snap,
+                        &empty_ctes,
+                    )?;
+                    let (nl, nr) = self.apply_join_clause(
+                        join,
+                        cur_layout,
+                        cur_rows,
+                        r_layout,
+                        r_rows,
+                        params,
+                    )?;
+                    cur_layout = nl;
+                    cur_rows = nr;
+                }
+                if let Some(ref w) = upd.where_clause {
+                    let bw = bind_expr(w, &cur_layout, params)?;
+                    cur_rows.retain(|r| {
+                        matches!(eval_bound(&bw, r, &self.json_dict), Ok(v) if is_truthy(&v))
+                    });
+                }
+                let mut seen_pks = HashSet::new();
+                let mut pairs = Vec::new();
+                for full_row in cur_rows {
+                    let Value::Int64(pk) = full_row[0] else {
+                        continue;
+                    };
+                    if seen_pks.insert(pk) {
+                        let old_target = full_row[1..=target_width].to_vec();
+                        pairs.push((pk, old_target, full_row));
+                    }
+                }
+                (cur_layout, pairs)
+            } else {
+                let layout = RowLayout::from_schema(target_alias, &entry.schema);
+                let matched = self.scan_table_rows_with_pk_and_filter(
+                    tid,
+                    &entry,
+                    &layout,
+                    upd.where_clause.as_ref(),
+                    params,
+                    &snap,
+                )?;
+                let pairs = matched
+                    .into_iter()
+                    .map(|(pk, r)| {
+                        let r_clone = r.clone();
+                        (pk, r, r_clone)
+                    })
+                    .collect();
+                (layout, pairs)
+            };
 
         let mut bound_assigns = Vec::with_capacity(upd.assignments.len());
         for (col_name, expr) in &upd.assignments {
             let col_idx = entry.schema.column_index(col_name).ok_or_else(|| {
                 DovetailError::InvalidSchema(format!("Column '{}' not found", col_name))
             })?;
-            let be = bind_expr(expr, &layout, params)?;
+            let be = bind_expr(expr, &eval_layout, params)?;
             bound_assigns.push((col_idx, entry.schema.columns[col_idx].data_type, be));
         }
 
-        let mut updated_batch = Vec::with_capacity(matched.len());
-        for mut row in matched {
+        let mut updated_rows = Vec::with_capacity(eval_rows.len());
+        for (old_pk, old_row, eval_row) in eval_rows {
+            let mut new_row = old_row.clone();
             for (col_idx, dt, be) in &bound_assigns {
-                let raw = eval_bound(be, &row, &self.json_dict)?;
-                row[*col_idx] = if matches!(raw, Value::Null) {
+                let raw = eval_bound(be, &eval_row, &self.json_dict)?;
+                new_row[*col_idx] = if matches!(raw, Value::Null) {
                     Value::Null
                 } else if raw.data_type() == Some(*dt) {
                     raw
@@ -412,19 +1265,61 @@ impl Database {
                     cast_value(raw, *dt, &self.json_dict)?
                 };
             }
-            let pk = match row[entry.schema.primary_key_col] {
-                Value::Int64(id) => id,
-                _ => continue,
+            let new_pk = if entry.constraints.synthetic_pk {
+                old_pk
+            } else {
+                match new_row[entry.schema.primary_key_col] {
+                    Value::Int64(id) => id,
+                    _ => continue,
+                }
             };
-            self.enforce_unique_constraints(&entry, pk, &row)?;
-            updated_batch.push((pk, row));
+            self.enforce_check_constraints(&entry, &new_row)?;
+            self.enforce_unique_constraints(&entry, old_pk, &new_row)?;
+            if new_pk != old_pk {
+                if self.get_row_i64_at_snapshot(tid, new_pk, &snap)?.is_some() {
+                    return Err(DovetailError::DuplicateKey);
+                }
+            }
+            self.enforce_foreign_keys_on_write(&entry, &new_row, &snap)?;
+            trigger::fire_triggers(
+                self,
+                &upd.table_name,
+                &entry.schema,
+                TriggerTiming::Before,
+                TriggerEvent::Update,
+                Some(&old_row),
+                Some(&new_row),
+            )?;
+            self.enforce_foreign_keys_on_update(
+                &upd.table_name,
+                &entry.schema,
+                &old_row,
+                &new_row,
+                &snap,
+            )?;
+            if new_pk != old_pk {
+                self.delete_row_i64(tid, old_pk)?;
+            }
+            self.put_row_i64(tid, new_pk, &new_row)?;
+            trigger::fire_triggers(
+                self,
+                &upd.table_name,
+                &entry.schema,
+                TriggerTiming::After,
+                TriggerEvent::Update,
+                Some(&old_row),
+                Some(&new_row),
+            )?;
+            updated_rows.push(new_row);
         }
 
-        let affected = updated_batch.len() as u64;
-        if !updated_batch.is_empty() {
-            self.insert_batch_i64(tid, &updated_batch)?;
-        }
-        Ok(QueryResult::empty(affected))
+        self.build_dml_result(
+            &upd.table_name,
+            &entry.schema,
+            &updated_rows,
+            upd.returning.as_deref(),
+            params,
+        )
     }
 
     fn exec_delete(&self, del: &DeleteStmt, params: &[Value]) -> Result<QueryResult> {
@@ -432,27 +1327,234 @@ impl Database {
             DovetailError::InvalidSchema(format!("Table '{}' not found", del.table_name))
         })?;
         let entry = self.get_table(tid)?;
-        let layout = RowLayout::from_schema(&del.table_name, &entry.schema);
+        let target_alias = del.alias.as_deref().unwrap_or(&del.table_name);
+        let target_width = entry.schema.columns.len();
         let snap = self.txn_mgr.read_only_snapshot();
 
-        let matched = self.scan_table_rows_with_filter(
-            tid,
-            &entry,
-            &layout,
-            del.where_clause.as_ref(),
-            params,
-            &snap,
-        )?;
+        let matched: Vec<(i64, Vec<Value>)> = if let Some(ref using_factor) = del.using {
+            // Multi-table `DELETE FROM tbl [alias] USING other [JOIN ...] WHERE ...`
+            let target_layout = RowLayout::from_schema(target_alias, &entry.schema);
+            let all_target = self.scan_table_rows_with_pk_and_filter(
+                tid,
+                &entry,
+                &target_layout,
+                None,
+                params,
+                &snap,
+            )?;
+            let mut cur_layout = RowLayout {
+                columns: Vec::with_capacity(1 + target_width),
+            };
+            cur_layout
+                .columns
+                .push(("\0__del_pk".to_string(), "__pk".to_string()));
+            cur_layout.columns.extend(target_layout.columns.clone());
+            let mut cur_rows: Vec<Vec<Value>> = all_target
+                .into_iter()
+                .map(|(pk, row)| {
+                    let mut v = Vec::with_capacity(1 + target_width);
+                    v.push(Value::Int64(pk));
+                    v.extend(row);
+                    v
+                })
+                .collect();
 
-        let mut deleted = 0u64;
-        for row in matched {
-            if let Value::Int64(pk) = row[entry.schema.primary_key_col] {
-                if self.delete_row_i64(tid, pk)? {
-                    deleted += 1;
+            let empty_ctes = HashMap::new();
+            let (u_layout, u_rows, _) =
+                self.load_table_factor(using_factor, Vec::new(), params, &snap, &empty_ctes)?;
+            let (next_l, next_r) = execute_join(
+                dovetail_sql::JoinType::Cross,
+                &cur_layout,
+                cur_rows,
+                &u_layout,
+                u_rows,
+                None,
+                params,
+                &self.json_dict,
+            )?;
+            cur_layout = next_l;
+            cur_rows = next_r;
+            for join in &del.joins {
+                let (r_layout, r_rows, _) =
+                    self.load_table_factor(&join.right, Vec::new(), params, &snap, &empty_ctes)?;
+                let (nl, nr) = self.apply_join_clause(
+                    join,
+                    cur_layout,
+                    cur_rows,
+                    r_layout,
+                    r_rows,
+                    params,
+                )?;
+                cur_layout = nl;
+                cur_rows = nr;
+            }
+            if let Some(ref w) = del.where_clause {
+                let bw = bind_expr(w, &cur_layout, params)?;
+                cur_rows.retain(|r| {
+                    matches!(eval_bound(&bw, r, &self.json_dict), Ok(v) if is_truthy(&v))
+                });
+            }
+            let mut seen_pks = HashSet::new();
+            let mut out = Vec::new();
+            for full_row in cur_rows {
+                if let Value::Int64(pk) = full_row[0] {
+                    if seen_pks.insert(pk) {
+                        out.push((pk, full_row[1..=target_width].to_vec()));
+                    }
                 }
             }
+            out
+        } else {
+            let layout = RowLayout::from_schema(target_alias, &entry.schema);
+            self.scan_table_rows_with_pk_and_filter(
+                tid,
+                &entry,
+                &layout,
+                del.where_clause.as_ref(),
+                params,
+                &snap,
+            )?
+        };
+
+        let mut deleted_rows = Vec::new();
+        for (pk, row) in matched {
+            self.enforce_foreign_keys_on_delete(&del.table_name, &entry.schema, &row, &snap)?;
+            trigger::fire_triggers(
+                self,
+                &del.table_name,
+                &entry.schema,
+                TriggerTiming::Before,
+                TriggerEvent::Delete,
+                Some(&row),
+                None,
+            )?;
+            if self.delete_row_i64(tid, pk)? {
+                trigger::fire_triggers(
+                    self,
+                    &del.table_name,
+                    &entry.schema,
+                    TriggerTiming::After,
+                    TriggerEvent::Delete,
+                    Some(&row),
+                    None,
+                )?;
+                deleted_rows.push(row);
+            }
         }
-        Ok(QueryResult::empty(deleted))
+        self.build_dml_result(
+            &del.table_name,
+            &entry.schema,
+            &deleted_rows,
+            del.returning.as_deref(),
+            params,
+        )
+    }
+
+    /// Executes a `JoinClause` supporting `ON`, `USING (...)`, `NATURAL JOIN`, and `FULL OUTER JOIN`.
+    pub(crate) fn apply_join_clause(
+        &self,
+        join: &dovetail_sql::JoinClause,
+        cur_layout: RowLayout,
+        cur_rows: Vec<Vec<Value>>,
+        r_layout: RowLayout,
+        r_rows: Vec<Vec<Value>>,
+        params: &[Value],
+    ) -> Result<(RowLayout, Vec<Vec<Value>>)> {
+        let mut merged_cols: Vec<String> = Vec::new();
+        let effective_on: Option<Expr> = if join.natural || !join.using_cols.is_empty() {
+            let common_names: Vec<String> = if join.natural {
+                let mut names = Vec::new();
+                for (lta, lname) in &cur_layout.columns {
+                    if lta.starts_with('\0') {
+                        continue;
+                    }
+                    if r_layout
+                        .columns
+                        .iter()
+                        .any(|(rta, rname)| !rta.starts_with('\0') && rname.eq_ignore_ascii_case(lname))
+                        && !names.iter().any(|n: &String| n.eq_ignore_ascii_case(lname))
+                    {
+                        names.push(lname.clone());
+                    }
+                }
+                names
+            } else {
+                join.using_cols.clone()
+            };
+
+            let mut eqs: Vec<Expr> = Vec::with_capacity(common_names.len());
+            for cname in &common_names {
+                let l_col = cur_layout
+                    .columns
+                    .iter()
+                    .find(|(ta, cn)| !ta.starts_with('\0') && cn.eq_ignore_ascii_case(cname))
+                    .ok_or_else(|| {
+                        DovetailError::InvalidArgument(format!(
+                            "JOIN USING/NATURAL column '{}' not found on left side",
+                            cname
+                        ))
+                    })?;
+                let r_col = r_layout
+                    .columns
+                    .iter()
+                    .find(|(ta, cn)| !ta.starts_with('\0') && cn.eq_ignore_ascii_case(cname))
+                    .ok_or_else(|| {
+                        DovetailError::InvalidArgument(format!(
+                            "JOIN USING/NATURAL column '{}' not found on right side",
+                            cname
+                        ))
+                    })?;
+                eqs.push(Expr::BinaryOp {
+                    left: Box::new(Expr::Column {
+                        table: Some(l_col.0.clone()),
+                        name: l_col.1.clone(),
+                    }),
+                    op: BinaryOp::Eq,
+                    right: Box::new(Expr::Column {
+                        table: Some(r_col.0.clone()),
+                        name: r_col.1.clone(),
+                    }),
+                });
+                merged_cols.push(cname.clone());
+            }
+            combine_and(eqs)
+        } else {
+            join.on.clone()
+        };
+
+        let left_width = cur_layout.columns.len();
+        let (mut next_layout, mut next_rows) = execute_join(
+            join.join_type,
+            &cur_layout,
+            cur_rows,
+            &r_layout,
+            r_rows,
+            effective_on.as_ref(),
+            params,
+            &self.json_dict,
+        )?;
+
+        // PostgreSQL/SQLite NATURAL & USING semantics: coalesce merged key into left column and hide duplicate right column!
+        for cname in &merged_cols {
+            let l_idx = next_layout.columns[..left_width]
+                .iter()
+                .position(|(ta, cn)| !ta.starts_with('\0') && cn.eq_ignore_ascii_case(cname));
+            let r_idx = next_layout.columns[left_width..]
+                .iter()
+                .position(|(ta, cn)| !ta.starts_with('\0') && cn.eq_ignore_ascii_case(cname))
+                .map(|p| left_width + p);
+            if let (Some(li), Some(ri)) = (l_idx, r_idx) {
+                for row in &mut next_rows {
+                    if matches!(row[li], Value::Null) && !matches!(row[ri], Value::Null) {
+                        row[li] = row[ri].clone();
+                    }
+                }
+                // Prefix right duplicate table alias with '\0' so SELECT * and unqualified col name resolve cleanly!
+                next_layout.columns[ri].0 = format!("\0{}", next_layout.columns[ri].0);
+            }
+        }
+
+        Ok((next_layout, next_rows))
     }
 
     fn exec_explain(&self, inner: &Statement, params: &[Value]) -> Result<QueryResult> {
@@ -485,6 +1587,8 @@ impl Database {
                                 } else {
                                     format!("TableScan({})", name)
                                 }
+                            } else if self.get_view(name).is_some() {
+                                format!("ViewScan({})", name)
                             } else {
                                 format!("CTEScan({})", name)
                             }
@@ -519,6 +1623,9 @@ impl Database {
                 if !sel.group_by.is_empty() || has_aggregates(&sel.projection) {
                     lines.push("-> HashAggregate (FxHash)".into());
                 }
+                if window::has_window_functions(&sel.projection) {
+                    lines.push("-> WindowAggregate (Partition/Order)".into());
+                }
                 if let Some(ref sop) = sel.set_op {
                     lines.push(format!("-> SetOp({:?}, all={})", sop.op, sop.all));
                 }
@@ -552,28 +1659,80 @@ impl Database {
             if let Some(pk) = try_extract_pk_eq(w, entry, from.effective_name(), params) {
                 return format!("OLTP Fast-Path PK B+Tree PointLookup({} id={})", tbl_name, pk);
             }
+            if let Some((idx_name, vals)) =
+                try_match_composite_btree_index(w, entry, from.effective_name(), params)
+            {
+                let is_partial = entry
+                    .json_indexes
+                    .read()
+                    .unwrap()
+                    .get(&idx_name)
+                    .map_or(false, |i| i.predicate.is_some());
+                let tag = if is_partial { "Partial " } else { "" };
+                return format!(
+                    "{}Composite B+Tree IndexScan({}.{} [{} prefix cols])",
+                    tag,
+                    tbl_name,
+                    idx_name,
+                    vals.len()
+                );
+            }
             if let Some((idx_name, q)) =
                 try_match_scalar_btree_index(w, entry, from.effective_name(), params)
             {
-                return format!("Scalar B+Tree IndexScan({}.{} [{:?}])", tbl_name, idx_name, q);
+                let is_partial = entry
+                    .json_indexes
+                    .read()
+                    .unwrap()
+                    .get(&idx_name)
+                    .map_or(false, |i| i.predicate.is_some());
+                let tag = if is_partial { "Partial " } else { "" };
+                return format!(
+                    "{}Scalar B+Tree IndexScan({}.{} [{:?}])",
+                    tag, tbl_name, idx_name, q
+                );
             }
             if let Some((idx_name, val)) =
                 try_match_json_expr_index(w, entry, from.effective_name(), params)
             {
+                let is_partial = entry
+                    .json_indexes
+                    .read()
+                    .unwrap()
+                    .get(&idx_name)
+                    .map_or(false, |i| i.predicate.is_some());
+                let tag = if is_partial { "Partial " } else { "" };
                 return format!(
-                    "JSON Expression B+Tree IndexScan({}.{} = '{}')",
-                    tbl_name, idx_name, val
+                    "{}JSON Expression B+Tree IndexScan({}.{} = '{}')",
+                    tag, tbl_name, idx_name, val
                 );
             }
             if let Some((idx_name, _)) =
                 try_match_json_gin_index(w, entry, from.effective_name(), params)
             {
-                return format!("JSON GIN Inverted Path IndexScan({}.{})", tbl_name, idx_name);
+                let is_partial = entry
+                    .json_indexes
+                    .read()
+                    .unwrap()
+                    .get(&idx_name)
+                    .map_or(false, |i| i.predicate.is_some());
+                let tag = if is_partial { "Partial " } else { "" };
+                return format!(
+                    "{}JSON GIN Inverted Path IndexScan({}.{})",
+                    tag, tbl_name, idx_name
+                );
             }
             if let Some((idx_name, _, _)) =
                 try_match_fts_index(w, entry, from.effective_name(), params)
             {
-                return format!("FTS Inverted IndexScan({}.{})", tbl_name, idx_name);
+                let is_partial = entry
+                    .json_indexes
+                    .read()
+                    .unwrap()
+                    .get(&idx_name)
+                    .map_or(false, |i| i.predicate.is_some());
+                let tag = if is_partial { "Partial " } else { "" };
+                return format!("{}FTS Inverted IndexScan({}.{})", tag, tbl_name, idx_name);
             }
         }
         format!("MVCC Leaf Scan({})", tbl_name)
@@ -596,6 +1755,7 @@ impl Database {
             || sel.distinct
             || sel.having.is_some()
             || has_aggregates(&sel.projection)
+            || window::has_window_functions(&sel.projection)
             || sel.order_by.len() != 1
             || !sel.order_by[0].desc
         {
@@ -724,14 +1884,85 @@ impl Database {
         snap: &Snapshot,
         outer_ctes: &HashMap<String, QueryResult>,
     ) -> Result<QueryResult> {
-        // 1. Materialize any CTEs (`WITH ...`) sequentially so later CTEs can reference earlier ones!
+        // 1. Materialize any CTEs (`WITH [RECURSIVE] ...`) sequentially so later CTEs can reference earlier ones!
         let mut ctes = outer_ctes.clone();
         for cte in &sel.ctes {
-            let res = self.exec_select_with_ctes(&cte.query, params, snap, &ctes)?;
+            let mut res = if cte.recursive {
+                if let Some(ref sop) = cte.query.set_op {
+                    let mut base_stmt = cte.query.clone();
+                    base_stmt.set_op = None;
+                    let mut base_res =
+                        self.exec_select_with_ctes(&base_stmt, params, snap, &ctes)?;
+                    if let Some(ref col_aliases) = cte.columns {
+                        for (i, ca) in col_aliases.iter().enumerate() {
+                            if i < base_res.columns.len() {
+                                base_res.columns[i] = ca.clone();
+                            }
+                        }
+                    }
+                    let cols = base_res.columns.clone();
+                    let mut all_rows = base_res.rows.clone();
+                    let mut seen: HashSet<HashKey> = HashSet::new();
+                    if !sop.all {
+                        all_rows.retain(|r| {
+                            seen.insert(HashKey::Tuple(
+                                r.iter().map(HashKey::from_value).collect(),
+                            ))
+                        });
+                    }
+                    let mut working_rows = all_rows.clone();
+                    let cte_key = cte.name.to_ascii_lowercase();
+                    for _iter in 0..10_000 {
+                        if working_rows.is_empty() {
+                            break;
+                        }
+                        let mut step_ctes = ctes.clone();
+                        step_ctes.insert(
+                            cte_key.clone(),
+                            QueryResult {
+                                columns: cols.clone(),
+                                rows: working_rows,
+                                rows_affected: 0,
+                            },
+                        );
+                        let step_res =
+                            self.exec_select_with_ctes(&sop.right, params, snap, &step_ctes)?;
+                        let mut next_working = Vec::new();
+                        for r in step_res.rows {
+                            if sop.all
+                                || seen.insert(HashKey::Tuple(
+                                    r.iter().map(HashKey::from_value).collect(),
+                                ))
+                            {
+                                all_rows.push(r.clone());
+                                next_working.push(r);
+                            }
+                        }
+                        working_rows = next_working;
+                    }
+                    QueryResult {
+                        columns: cols,
+                        rows: all_rows,
+                        rows_affected: 0,
+                    }
+                } else {
+                    self.exec_select_with_ctes(&cte.query, params, snap, &ctes)?
+                }
+            } else {
+                self.exec_select_with_ctes(&cte.query, params, snap, &ctes)?
+            };
+            if let Some(ref col_aliases) = cte.columns {
+                for (i, ca) in col_aliases.iter().enumerate() {
+                    if i < res.columns.len() {
+                        res.columns[i] = ca.clone();
+                    }
+                }
+            }
             ctes.insert(cte.name.to_ascii_lowercase(), res);
         }
 
         // 2. Projection-only query without FROM (e.g. `SELECT 1 + 2, jsonb('{"a":1}') ->> 'a'`)
+        let mut source_for_order: Option<(RowLayout, Vec<Vec<Value>>)> = None;
         let (out_cols, mut out_rows) = if let Some(from_ref) = &sel.from {
             // Fast Path A: Zero-allocation Pipelined Streaming Star-Join + Hash-Aggregate (HyPer/DuckDB style)!
             if ctes.is_empty() && sel.set_op.is_none() {
@@ -890,15 +2121,13 @@ impl Database {
                 )?;
                 remaining_where.extend(unpushed);
 
-                let (next_layout, next_rows) = execute_join(
-                    join.join_type,
-                    &cur_layout,
+                let (next_layout, next_rows) = self.apply_join_clause(
+                    join,
+                    cur_layout,
                     cur_rows,
-                    &r_layout,
+                    r_layout,
                     r_rows,
-                    join.on.as_ref(),
                     params,
-                    &self.json_dict,
                 )?;
                 cur_layout = next_layout;
                 cur_rows = next_rows;
@@ -943,13 +2172,21 @@ impl Database {
                 }
             }
 
-            // Aggregation / GROUP BY vs Normal Projection
-            let is_agg = !sel.group_by.is_empty() || has_aggregates(&sel.projection);
-            if is_agg {
+            // Aggregation / GROUP BY (incl. ROLLUP/CUBE/GROUPING SETS) vs Window Functions vs Normal Projection
+            let is_agg = !sel.group_by.is_empty()
+                || sel.grouping_sets.is_some()
+                || has_aggregates(&sel.projection);
+            let proj_res = if is_agg {
                 self.exec_hash_aggregate(sel, &cur_layout, &cur_rows, params)?
+            } else if window::has_window_functions(&sel.projection) {
+                window::exec_window_projection(self, sel, &cur_layout, &cur_rows, params)?
             } else {
                 self.exec_projection_with_subqueries(sel, &cur_layout, &cur_rows, params, snap, &ctes)?
+            };
+            if !is_agg && !sel.distinct && sel.set_op.is_none() && !sel.order_by.is_empty() {
+                source_for_order = Some((cur_layout, cur_rows));
             }
+            proj_res
         } else {
             let empty_layout = RowLayout {
                 columns: Vec::new(),
@@ -1048,35 +2285,50 @@ impl Database {
             }
         }
 
-        // ORDER BY
+        // ORDER BY (supports projected aliases, ordinal positions, AND non-projected source columns!)
+        let orig_col_len = out_cols.len();
         if !sel.order_by.is_empty() {
             let mut sort_specs: Vec<(usize, bool)> = Vec::with_capacity(sel.order_by.len());
             for ob in &sel.order_by {
-                let idx = match &ob.expr {
+                let maybe_idx = match &ob.expr {
                     Expr::Column { table: None, name } => out_cols
                         .iter()
-                        .position(|c| c.eq_ignore_ascii_case(name))
-                        .ok_or_else(|| {
-                            DovetailError::InvalidArgument(format!(
-                                "ORDER BY column '{}' must appear in SELECT projection",
-                                name
-                            ))
-                        })?,
+                        .position(|c| c.eq_ignore_ascii_case(name)),
                     Expr::Column {
                         table: Some(_),
                         name,
                     } => out_cols
                         .iter()
-                        .position(|c| c.eq_ignore_ascii_case(name))
-                        .unwrap_or(0),
-                    Expr::Literal(Literal::Int(pos)) if *pos >= 1 => (*pos as usize) - 1,
+                        .position(|c| c.eq_ignore_ascii_case(name)),
+                    Expr::Literal(Literal::Int(pos)) if *pos >= 1 => Some((*pos as usize) - 1),
                     other => {
                         let name = expr_default_name(other);
                         out_cols
                             .iter()
                             .position(|c| c.eq_ignore_ascii_case(&name))
-                            .unwrap_or(0)
                     }
+                };
+                let idx = if let Some(i) = maybe_idx {
+                    i
+                } else if let Some((ref src_layout, ref src_rows)) = source_for_order {
+                    if src_rows.len() == out_rows.len() {
+                        let bound = bind_expr(&ob.expr, src_layout, params)?;
+                        let extra_idx = out_rows.first().map_or(orig_col_len, |r| r.len());
+                        for (out_r, src_r) in out_rows.iter_mut().zip(src_rows.iter()) {
+                            out_r.push(eval_bound(&bound, src_r, &self.json_dict)?);
+                        }
+                        extra_idx
+                    } else {
+                        return Err(DovetailError::InvalidArgument(format!(
+                            "ORDER BY expression {:?} must appear in SELECT projection",
+                            ob.expr
+                        )));
+                    }
+                } else {
+                    return Err(DovetailError::InvalidArgument(format!(
+                        "ORDER BY expression {:?} must appear in SELECT projection",
+                        ob.expr
+                    )));
                 };
                 sort_specs.push((idx, ob.desc));
             }
@@ -1089,6 +2341,48 @@ impl Database {
                 }
                 Ordering::Equal
             });
+            for r in &mut out_rows {
+                r.truncate(orig_col_len);
+            }
+        }
+
+        // PostgreSQL `DISTINCT ON (expr1, ...)`: keeps ONLY the first row per distinct key AFTER ORDER BY!
+        if !sel.distinct_on.is_empty() {
+            let out_layout = RowLayout {
+                columns: out_cols
+                    .iter()
+                    .map(|c| (String::new(), c.clone()))
+                    .collect(),
+            };
+            let mut bound_on = Vec::with_capacity(sel.distinct_on.len());
+            for de in &sel.distinct_on {
+                // Strip any table qualifier if resolving against projected output columns
+                let de_norm = match de {
+                    Expr::Column { table: Some(_), name } => Expr::Column {
+                        table: None,
+                        name: name.clone(),
+                    },
+                    other => other.clone(),
+                };
+                bound_on.push(bind_expr(&de_norm, &out_layout, params)?);
+            }
+            let mut seen: HashSet<HashKey> = HashSet::with_capacity(out_rows.len());
+            let mut kept = Vec::with_capacity(out_rows.len());
+            for row in out_rows {
+                let key = if bound_on.len() == 1 {
+                    HashKey::from_value(&eval_bound(&bound_on[0], &row, &self.json_dict)?)
+                } else {
+                    let mut parts = Vec::with_capacity(bound_on.len());
+                    for bo in &bound_on {
+                        parts.push(HashKey::from_value(&eval_bound(bo, &row, &self.json_dict)?));
+                    }
+                    HashKey::Tuple(parts)
+                };
+                if seen.insert(key) {
+                    kept.push(row);
+                }
+            }
+            out_rows = kept;
         }
 
         // OFFSET & LIMIT
@@ -1112,7 +2406,7 @@ impl Database {
 
     /// Loads any `TableFactor` (physical table, CTE, derived subquery, or standalone JSON TVF)
     /// and pushes down single-table non-subquery predicates when possible.
-    fn load_table_factor(
+    pub(crate) fn load_table_factor(
         &self,
         factor: &TableFactor,
         where_conjuncts: Vec<Expr>,
@@ -1141,6 +2435,42 @@ impl Database {
                         });
                     }
                     return Ok((layout, rows, rest));
+                }
+
+                if let Some(view_stmt) = self.get_view(name) {
+                    let view_res = self.exec_select_with_ctes(&view_stmt, params, snap, ctes)?;
+                    let layout = RowLayout {
+                        columns: view_res
+                            .columns
+                            .iter()
+                            .map(|c| (alias.to_owned(), c.clone()))
+                            .collect(),
+                    };
+                    let (pushed, rest) =
+                        partition_pushdown_predicates(where_conjuncts, &layout, params);
+                    let mut rows = view_res.rows;
+                    if let Some(pw) = pushed {
+                        let b = bind_expr(&pw, &layout, params)?;
+                        rows.retain(|r| {
+                            matches!(eval_bound(&b, r, &self.json_dict), Ok(v) if is_truthy(&v))
+                        });
+                    }
+                    return Ok((layout, rows, rest));
+                }
+
+                if let Some((mut sys_layout, mut sys_rows)) = self.query_system_catalog(name) {
+                    for (ta, _) in &mut sys_layout.columns {
+                        *ta = alias.to_owned();
+                    }
+                    let (pushed, rest) =
+                        partition_pushdown_predicates(where_conjuncts, &sys_layout, params);
+                    if let Some(pw) = pushed {
+                        let b = bind_expr(&pw, &sys_layout, params)?;
+                        sys_rows.retain(|r| {
+                            matches!(eval_bound(&b, r, &self.json_dict), Ok(v) if is_truthy(&v))
+                        });
+                    }
+                    return Ok((sys_layout, sys_rows, rest));
                 }
 
                 let tid = self.table_id(name).ok_or_else(|| {
@@ -1237,7 +2567,10 @@ impl Database {
         for item in &sel.projection {
             match item {
                 SelectItem::Wildcard => {
-                    for (idx, (_, cname)) in layout.columns.iter().enumerate() {
+                    for (idx, (ta, cname)) in layout.columns.iter().enumerate() {
+                        if ta.starts_with('\0') {
+                            continue;
+                        }
                         out_cols.push(cname.clone());
                         bound_projs.push(BoundExpr::Column(idx));
                     }
@@ -1270,6 +2603,94 @@ impl Database {
         Ok((out_cols, out_rows))
     }
 
+    /// Scans a table returning `(real_btree_pk_i64, row_values)` pairs — works identically for both
+    /// standard i64-PK tables AND `synthetic_pk` (composite PK / TEXT PK / CTAS) tables!
+    pub(crate) fn scan_table_rows_with_pk_and_filter(
+        &self,
+        tid: TableId,
+        entry: &TableEntry,
+        layout: &RowLayout,
+        where_expr: Option<&Expr>,
+        params: &[Value],
+        snap: &Snapshot,
+    ) -> Result<Vec<(i64, Vec<Value>)>> {
+        let alias = layout
+            .columns
+            .first()
+            .map(|(a, _)| a.as_str())
+            .unwrap_or(&entry.schema.name);
+
+        if let Some(w) = where_expr {
+            if let Some(pk) = try_extract_pk_eq(w, entry, alias, params) {
+                let bound = bind_expr(w, layout, params)?;
+                if let Some(row) = self.get_row_i64_at_snapshot(tid, pk, snap)? {
+                    if is_truthy(&eval_bound(&bound, &row, &self.json_dict)?) {
+                        return Ok(vec![(pk, row)]);
+                    }
+                }
+                return Ok(Vec::new());
+            }
+        }
+
+        let bound_filter = match where_expr {
+            Some(w) => Some(bind_expr(w, layout, params)?),
+            None => None,
+        };
+        let vis = self.txn_mgr.visibility_guard();
+        let schema = &entry.schema;
+        let mut out = Vec::new();
+        let mut fallback_keys: Vec<Vec<u8>> = Vec::new();
+
+        entry.tree.scan_range(None, None, |k, bytes| {
+            if k.len() == 8 {
+                if let Ok(view) = RowView::new(bytes, schema) {
+                    if vis.is_visible(view.xmin(), view.xmax(), snap) {
+                        let row = view.decode_all();
+                        let pass = match &bound_filter {
+                            Some(bf) => matches!(
+                                eval_bound(bf, &row, &self.json_dict),
+                                Ok(v) if is_truthy(&v)
+                            ),
+                            None => true,
+                        };
+                        if pass {
+                            let mut pk_be = [0u8; 8];
+                            pk_be.copy_from_slice(k);
+                            out.push((decode_i64_key(&pk_be), row));
+                        }
+                    } else {
+                        fallback_keys.push(k.to_vec());
+                    }
+                }
+            }
+            true
+        })?;
+        drop(vis);
+
+        for k in fallback_keys {
+            if k.len() == 8 {
+                if let Some(old_bytes) =
+                    self.version_store
+                        .find_visible(tid, &k, snap, &self.txn_mgr)
+                {
+                    if let Ok(view) = RowView::new(&old_bytes, schema) {
+                        let row = view.decode_all();
+                        let pass = match &bound_filter {
+                            Some(bf) => is_truthy(&eval_bound(bf, &row, &self.json_dict)?),
+                            None => true,
+                        };
+                        if pass {
+                            let mut pk_be = [0u8; 8];
+                            pk_be.copy_from_slice(&k);
+                            out.push((decode_i64_key(&pk_be), row));
+                        }
+                    }
+                }
+            }
+        }
+        Ok(out)
+    }
+
     /// Scans a single table using OLTP PK Fast-Path, Scalar B+Tree Index, JSON Expression Index, GIN Index, or MVCC Leaf Scan!
     pub(crate) fn scan_table_rows_with_filter(
         &self,
@@ -1296,6 +2717,26 @@ impl Database {
                     }
                 }
                 return Ok(Vec::new());
+            }
+
+            // 1b. Multi-Column Composite B+Tree Index Scan (matches full key or leading prefix)!
+            if let Some((idx_name, prefix_vals)) =
+                try_match_composite_btree_index(w, entry, alias, params)
+            {
+                let idx_opt = entry.json_indexes.read().unwrap().get(&idx_name).cloned();
+                if let Some(idx) = idx_opt {
+                    let pks = idx.lookup_composite_prefix(&prefix_vals)?;
+                    let bound = bind_expr(w, layout, params)?;
+                    let mut rows = Vec::with_capacity(pks.len());
+                    for pk in pks {
+                        if let Some(row) = self.get_row_i64_at_snapshot(tid, pk, snap)? {
+                            if is_truthy(&eval_bound(&bound, &row, &self.json_dict)?) {
+                                rows.push(row);
+                            }
+                        }
+                    }
+                    return Ok(rows);
+                }
             }
 
             // 2. General Scalar B+Tree Secondary Index Scan (`=`, `BETWEEN`, `>=`, `<=`, `>`, `<`)!
@@ -1488,8 +2929,48 @@ impl Database {
         rows: &[Vec<Value>],
         params: &[Value],
     ) -> Result<(Vec<String>, Vec<Vec<Value>>)> {
-        let mut bound_groups = Vec::with_capacity(sel.group_by.len());
-        for g in &sel.group_by {
+        if let Some(ref sets) = sel.grouping_sets {
+            let mut out_cols = Vec::new();
+            for item in &sel.projection {
+                if let SelectItem::Expr { expr, alias } = item {
+                    out_cols.push(alias.clone().unwrap_or_else(|| expr_default_name(expr)));
+                }
+            }
+            let mut combined_rows = Vec::new();
+            for active_set in sets {
+                let nulled_exprs: Vec<Expr> = sel
+                    .group_by
+                    .iter()
+                    .filter(|e| !active_set.contains(e))
+                    .cloned()
+                    .collect();
+                let (_, set_rows) = self.exec_single_grouping_set(
+                    sel,
+                    active_set,
+                    &nulled_exprs,
+                    layout,
+                    rows,
+                    params,
+                )?;
+                combined_rows.extend(set_rows);
+            }
+            return Ok((out_cols, combined_rows));
+        }
+
+        self.exec_single_grouping_set(sel, &sel.group_by, &[], layout, rows, params)
+    }
+
+    fn exec_single_grouping_set(
+        &self,
+        sel: &SelectStmt,
+        active_groups: &[Expr],
+        nulled_exprs: &[Expr],
+        layout: &RowLayout,
+        rows: &[Vec<Value>],
+        params: &[Value],
+    ) -> Result<(Vec<String>, Vec<Vec<Value>>)> {
+        let mut bound_groups = Vec::with_capacity(active_groups.len());
+        for g in active_groups {
             bound_groups.push(bind_expr(g, layout, params)?);
         }
 
@@ -1545,10 +3026,20 @@ impl Database {
 
             let bucket = &mut group_list[b_idx];
             for (spec, acc) in agg_specs.iter().zip(&mut bucket.accs) {
+                if let Some(ref f_bound) = spec.filter {
+                    if !is_truthy(&eval_bound(f_bound, row, &self.json_dict)?) {
+                        continue;
+                    }
+                }
                 let val = match &spec.arg {
                     Some(b_arg) => eval_bound(b_arg, row, &self.json_dict)?,
                     None => Value::Int64(1), // COUNT(*)
                 };
+                if let Some(ref sep_bound) = spec.sep_arg {
+                    if let Value::Text(sep) = eval_bound(sep_bound, row, &self.json_dict)? {
+                        acc.set_separator(sep);
+                    }
+                }
                 acc.update(&val);
             }
         }
@@ -1574,7 +3065,11 @@ impl Database {
 
         let mut out_rows = Vec::with_capacity(group_list.len());
         for bucket in &group_list {
-            let agg_vals: Vec<Value> = bucket.accs.iter().map(AggAcc::finalize).collect();
+            let agg_vals: Vec<Value> = bucket
+                .accs
+                .iter()
+                .map(|a| a.finalize_with_dict(&self.json_dict))
+                .collect();
             if let Some(having) = &sel.having {
                 let hv = eval_agg_expr(
                     having,
@@ -1582,6 +3077,7 @@ impl Database {
                     &bucket.sample_row,
                     &agg_specs,
                     &agg_vals,
+                    nulled_exprs,
                     params,
                     &self.json_dict,
                 )?;
@@ -1598,6 +3094,7 @@ impl Database {
                         &bucket.sample_row,
                         &agg_specs,
                         &agg_vals,
+                        nulled_exprs,
                         params,
                         &self.json_dict,
                     )?);
@@ -1621,6 +3118,8 @@ pub(crate) enum AggKind {
     Avg,
     Min,
     Max,
+    StringAgg,
+    JsonbAgg,
 }
 
 struct AggSpec {
@@ -1628,6 +3127,8 @@ struct AggSpec {
     kind: AggKind,
     distinct: bool,
     arg: Option<BoundExpr>,
+    sep_arg: Option<BoundExpr>,
+    filter: Option<BoundExpr>,
 }
 
 pub(crate) struct AggAcc {
@@ -1637,10 +3138,19 @@ pub(crate) struct AggAcc {
 
 enum AggAccInner {
     Count(i64),
-    Sum { int_sum: i64, float_sum: f64, is_float: bool, has_val: bool },
+    Sum {
+        int_sum: i64,
+        float_sum: f64,
+        dec_sum: dovetail_common::Decimal,
+        is_float: bool,
+        is_dec: bool,
+        has_val: bool,
+    },
     Avg { sum: f64, count: u64 },
     Min(Option<Value>),
     Max(Option<Value>),
+    StringAgg { parts: Vec<String>, sep: String },
+    JsonbAgg(Vec<Value>),
 }
 
 impl AggAcc {
@@ -1650,12 +3160,19 @@ impl AggAcc {
             AggKind::Sum => AggAccInner::Sum {
                 int_sum: 0,
                 float_sum: 0.0,
+                dec_sum: dovetail_common::Decimal::from_i64(0),
                 is_float: false,
+                is_dec: false,
                 has_val: false,
             },
             AggKind::Avg => AggAccInner::Avg { sum: 0.0, count: 0 },
             AggKind::Min => AggAccInner::Min(None),
             AggKind::Max => AggAccInner::Max(None),
+            AggKind::StringAgg => AggAccInner::StringAgg {
+                parts: Vec::new(),
+                sep: ",".to_string(),
+            },
+            AggKind::JsonbAgg => AggAccInner::JsonbAgg(Vec::new()),
         };
         Self {
             inner,
@@ -1663,9 +3180,15 @@ impl AggAcc {
         }
     }
 
+    pub(crate) fn set_separator(&mut self, sep: String) {
+        if let AggAccInner::StringAgg { sep: s, .. } = &mut self.inner {
+            *s = sep;
+        }
+    }
+
     #[inline]
     pub(crate) fn update(&mut self, v: &Value) {
-        if matches!(v, Value::Null) {
+        if matches!(v, Value::Null) && !matches!(self.inner, AggAccInner::JsonbAgg(_)) {
             return;
         }
         if let Some(ref mut seen) = self.seen {
@@ -1678,13 +3201,19 @@ impl AggAcc {
             AggAccInner::Sum {
                 int_sum,
                 float_sum,
+                dec_sum,
                 is_float,
+                is_dec,
                 has_val,
             } => {
                 *has_val = true;
                 match v {
                     Value::Int64(n) => {
-                        if *is_float {
+                        if *is_dec {
+                            if let Ok(s) = dec_sum.checked_add(dovetail_common::Decimal::from_i64(*n)) {
+                                *dec_sum = s;
+                            }
+                        } else if *is_float {
                             *float_sum += *n as f64;
                         } else {
                             *int_sum += *n;
@@ -1692,10 +3221,24 @@ impl AggAcc {
                     }
                     Value::Float64(f) => {
                         if !*is_float {
-                            *float_sum = *int_sum as f64;
+                            *float_sum = if *is_dec { dec_sum.to_f64() } else { *int_sum as f64 };
                             *is_float = true;
+                            *is_dec = false;
                         }
                         *float_sum += *f;
+                    }
+                    Value::Decimal(d) => {
+                        if !*is_dec && !*is_float {
+                            *dec_sum = dovetail_common::Decimal::from_i64(*int_sum);
+                            *is_dec = true;
+                        }
+                        if *is_dec {
+                            if let Ok(s) = dec_sum.checked_add(*d) {
+                                *dec_sum = s;
+                            }
+                        } else {
+                            *float_sum += d.to_f64();
+                        }
                     }
                     _ => {}
                 }
@@ -1707,6 +3250,10 @@ impl AggAcc {
                 }
                 Value::Float64(f) => {
                     *sum += *f;
+                    *count += 1;
+                }
+                Value::Decimal(d) => {
+                    *sum += d.to_f64();
                     *count += 1;
                 }
                 _ => {}
@@ -1727,20 +3274,45 @@ impl AggAcc {
                     }
                 }
             },
+            AggAccInner::StringAgg { parts, .. } => {
+                parts.push(match v {
+                    Value::Text(s) => s.clone(),
+                    Value::Int64(n) => n.to_string(),
+                    Value::Float64(f) => f.to_string(),
+                    Value::Bool(b) => b.to_string(),
+                    Value::Timestamp(t) => t.to_string(),
+                    Value::Decimal(d) => d.to_string(),
+                    Value::Date(d) => dovetail_common::format_date_days(*d),
+                    Value::Time(t) => dovetail_common::format_time_micros(*t),
+                    Value::Uuid(u) => dovetail_common::format_uuid(u),
+                    _ => format!("{:?}", v),
+                });
+            }
+            AggAccInner::JsonbAgg(items) => {
+                items.push(v.clone());
+            }
         }
     }
 
     pub(crate) fn finalize(&self) -> Value {
+        self.finalize_with_dict(&dovetail_json::JsonKeyDict::new())
+    }
+
+    pub(crate) fn finalize_with_dict(&self, dict: &dovetail_json::JsonKeyDict) -> Value {
         match &self.inner {
             AggAccInner::Count(c) => Value::Int64(*c),
             AggAccInner::Sum {
                 int_sum,
                 float_sum,
+                dec_sum,
                 is_float,
+                is_dec,
                 has_val,
             } => {
                 if !*has_val {
                     Value::Null
+                } else if *is_dec {
+                    Value::Decimal(*dec_sum)
                 } else if *is_float {
                     Value::Float64(*float_sum)
                 } else {
@@ -1755,6 +3327,22 @@ impl AggAcc {
                 }
             }
             AggAccInner::Min(v) | AggAccInner::Max(v) => v.clone().unwrap_or(Value::Null),
+            AggAccInner::StringAgg { parts, sep } => {
+                if parts.is_empty() {
+                    Value::Null
+                } else {
+                    Value::Text(parts.join(sep))
+                }
+            }
+            AggAccInner::JsonbAgg(items) => {
+                if items.is_empty() {
+                    return Value::Null;
+                }
+                match crate::exec::expr::sql_values_to_djb_array(items, dict) {
+                    Ok(bytes) => Value::Jsonb(bytes),
+                    Err(_) => Value::Null,
+                }
+            }
         }
     }
 }
@@ -1766,6 +3354,8 @@ pub(crate) fn agg_kind_of(name: &str) -> Option<AggKind> {
         "avg" => Some(AggKind::Avg),
         "min" => Some(AggKind::Min),
         "max" => Some(AggKind::Max),
+        "string_agg" | "group_concat" => Some(AggKind::StringAgg),
+        "jsonb_agg" | "json_agg" | "array_agg" => Some(AggKind::JsonbAgg),
         _ => None,
     }
 }
@@ -1779,7 +3369,12 @@ pub(crate) fn has_aggregates(items: &[SelectItem]) -> bool {
 
 fn expr_contains_agg(e: &Expr) -> bool {
     match e {
-        Expr::Function { name, args, .. } => {
+        Expr::Function {
+            name, args, over, ..
+        } => {
+            if over.is_some() {
+                return false; // Window functions (`SUM(...) OVER (...)`) are NOT GROUP BY aggregates!
+            }
             agg_kind_of(name).is_some() || args.iter().any(expr_contains_agg)
         }
         Expr::BinaryOp { left, right, .. } => expr_contains_agg(left) || expr_contains_agg(right),
@@ -1801,24 +3396,39 @@ fn collect_agg_specs(
             name,
             args,
             distinct,
+            filter,
+            over,
         } => {
-            if let Some(kind) = agg_kind_of(name) {
-                if !out.iter().any(|s| s.ast_key == *e) {
-                    let arg = if args.len() == 1
-                        && !matches!(&args[0], Expr::Column { table: None, name } if name == "*")
-                    {
-                        Some(bind_expr(&args[0], layout, params)?)
-                    } else {
-                        None
-                    };
-                    out.push(AggSpec {
-                        ast_key: e.clone(),
-                        kind,
-                        distinct: *distinct,
-                        arg,
-                    });
+            if over.is_none() {
+                if let Some(kind) = agg_kind_of(name) {
+                    if !out.iter().any(|s| s.ast_key == *e) {
+                        let arg = if !args.is_empty()
+                            && !matches!(&args[0], Expr::Column { table: None, name } if name == "*")
+                        {
+                            Some(bind_expr(&args[0], layout, params)?)
+                        } else {
+                            None
+                        };
+                        let sep_arg = if kind == AggKind::StringAgg && args.len() >= 2 {
+                            Some(bind_expr(&args[1], layout, params)?)
+                        } else {
+                            None
+                        };
+                        let bound_filter = match filter {
+                            Some(fe) => Some(bind_expr(fe, layout, params)?),
+                            None => None,
+                        };
+                        out.push(AggSpec {
+                            ast_key: e.clone(),
+                            kind,
+                            distinct: *distinct,
+                            arg,
+                            sep_arg,
+                            filter: bound_filter,
+                        });
+                    }
+                    return Ok(());
                 }
-                return Ok(());
             }
             for a in args {
                 collect_agg_specs(a, layout, params, out)?;
@@ -1836,22 +3446,45 @@ fn collect_agg_specs(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn eval_agg_expr(
     e: &Expr,
     layout: &RowLayout,
     sample_row: &[Value],
     specs: &[AggSpec],
     agg_vals: &[Value],
+    nulled_exprs: &[Expr],
     params: &[Value],
     dict: &dovetail_json::JsonKeyDict,
 ) -> Result<Value> {
     if let Some(pos) = specs.iter().position(|s| s.ast_key == *e) {
         return Ok(agg_vals[pos].clone());
     }
+    if nulled_exprs.iter().any(|ne| ne == e) {
+        return Ok(Value::Null);
+    }
     match e {
         Expr::BinaryOp { left, op, right } => {
-            let lv = eval_agg_expr(left, layout, sample_row, specs, agg_vals, params, dict)?;
-            let rv = eval_agg_expr(right, layout, sample_row, specs, agg_vals, params, dict)?;
+            let lv = eval_agg_expr(
+                left,
+                layout,
+                sample_row,
+                specs,
+                agg_vals,
+                nulled_exprs,
+                params,
+                dict,
+            )?;
+            let rv = eval_agg_expr(
+                right,
+                layout,
+                sample_row,
+                specs,
+                agg_vals,
+                nulled_exprs,
+                params,
+                dict,
+            )?;
             let b = BoundExpr::Binary {
                 left: Box::new(BoundExpr::Literal(lv)),
                 op: *op,
@@ -1860,7 +3493,16 @@ fn eval_agg_expr(
             eval_bound(&b, &[], dict)
         }
         Expr::Cast { expr, data_type } => {
-            let v = eval_agg_expr(expr, layout, sample_row, specs, agg_vals, params, dict)?;
+            let v = eval_agg_expr(
+                expr,
+                layout,
+                sample_row,
+                specs,
+                agg_vals,
+                nulled_exprs,
+                params,
+                dict,
+            )?;
             cast_value(v, *data_type, dict)
         }
         _ => {
@@ -1959,10 +3601,13 @@ fn try_extract_pk_eq(
     alias: &str,
     params: &[Value],
 ) -> Option<i64> {
+    if entry.constraints.synthetic_pk {
+        return None;
+    }
     let pk_name = &entry.schema.columns[entry.schema.primary_key_col].name;
     let mut conjuncts = Vec::new();
     flatten_and(w, &mut conjuncts);
-    for c in conjuncts {
+    for &c in &conjuncts {
         if let Expr::BinaryOp {
             left,
             op: BinaryOp::Eq,
@@ -2003,6 +3648,166 @@ fn eval_const_bool(e: &Expr, params: &[Value]) -> Option<bool> {
     }
 }
 
+/// Returns true if a partial index's `WHERE` predicate is implied by the query's `WHERE` conjuncts.
+fn partial_index_matches_query(
+    idx: &crate::JsonIndex,
+    query_conjuncts: &[&Expr],
+    alias: &str,
+) -> bool {
+    let Some((_, ref pred_ast, _)) = idx.predicate else {
+        return true;
+    };
+    let mut pred_conjuncts = Vec::new();
+    flatten_and(pred_ast, &mut pred_conjuncts);
+    pred_conjuncts.iter().all(|pc| {
+        query_conjuncts
+            .iter()
+            .any(|qc| expr_equiv_ignore_alias(pc, qc, alias))
+    })
+}
+
+fn expr_equiv_ignore_alias(a: &Expr, b: &Expr, alias: &str) -> bool {
+    match (a, b) {
+        (
+            Expr::Column { table: ta, name: na },
+            Expr::Column { table: tb, name: nb },
+        ) => {
+            if !na.eq_ignore_ascii_case(nb) {
+                return false;
+            }
+            match (ta, tb) {
+                (None, None) => true,
+                (Some(t), None) | (None, Some(t)) => t.eq_ignore_ascii_case(alias),
+                (Some(t1), Some(t2)) => t1.eq_ignore_ascii_case(t2),
+            }
+        }
+        (
+            Expr::BinaryOp {
+                left: la,
+                op: oa,
+                right: ra,
+            },
+            Expr::BinaryOp {
+                left: lb,
+                op: ob,
+                right: rb,
+            },
+        ) => {
+            oa == ob
+                && expr_equiv_ignore_alias(la, lb, alias)
+                && expr_equiv_ignore_alias(ra, rb, alias)
+        }
+        (
+            Expr::UnaryOp { op: oa, expr: ea },
+            Expr::UnaryOp { op: ob, expr: eb },
+        ) => oa == ob && expr_equiv_ignore_alias(ea, eb, alias),
+        (
+            Expr::IsNull {
+                expr: ea,
+                negated: na,
+            },
+            Expr::IsNull {
+                expr: eb,
+                negated: nb,
+            },
+        ) => na == nb && expr_equiv_ignore_alias(ea, eb, alias),
+        _ => a == b,
+    }
+}
+
+fn eval_const_typed(e: &Expr, dt: DataType, params: &[Value]) -> Option<Value> {
+    let empty_layout = RowLayout {
+        columns: Vec::new(),
+    };
+    let bound = bind_expr(e, &empty_layout, params).ok()?;
+    let empty_dict = dovetail_json::JsonKeyDict::new();
+    let v = eval_bound(&bound, &[], &empty_dict).ok()?;
+    if matches!(v, Value::Null) {
+        return None;
+    }
+    if v.data_type() == Some(dt) {
+        Some(v)
+    } else {
+        cast_value(v, dt, &empty_dict).ok()
+    }
+}
+
+/// Matches a Multi-Column Composite B+Tree index using the leftmost-prefix rule:
+/// picks the composite index whose leading columns have the longest contiguous `col = const` match!
+fn try_match_composite_btree_index(
+    w: &Expr,
+    entry: &TableEntry,
+    alias: &str,
+    params: &[Value],
+) -> Option<(String, Vec<Value>)> {
+    let indexes = entry.json_indexes.read().unwrap();
+    if indexes.is_empty() {
+        return None;
+    }
+    let mut conjuncts = Vec::new();
+    flatten_and(w, &mut conjuncts);
+
+    let mut best: Option<(String, Vec<Value>)> = None;
+    for idx in indexes.values() {
+        let crate::JsonIndexKind::CompositeBTree { col_indices } = &idx.kind else {
+            continue;
+        };
+        if !partial_index_matches_query(idx, &conjuncts, alias) {
+            continue;
+        }
+        let mut matched_vals: Vec<Value> = Vec::new();
+        for &ci in col_indices {
+            let col_def = &entry.schema.columns[ci];
+            let col_name = col_def.name.as_str();
+            let mut found: Option<Value> = None;
+            for &c in &conjuncts {
+                if let Expr::BinaryOp {
+                    left,
+                    op: BinaryOp::Eq,
+                    right,
+                } = c
+                {
+                    let rhs_expr = if matches_col(left, alias, col_name) {
+                        right.as_ref()
+                    } else if matches_col(right, alias, col_name) {
+                        left.as_ref()
+                    } else {
+                        continue;
+                    };
+                    found = match col_def.data_type {
+                        DataType::Text => eval_const_str(rhs_expr, params).map(Value::Text),
+                        DataType::Int64 | DataType::Timestamp => {
+                            eval_const_i64(rhs_expr, params).map(Value::Int64)
+                        }
+                        DataType::Bool => eval_const_bool(rhs_expr, params).map(Value::Bool),
+                        DataType::Date | DataType::Time | DataType::Uuid | DataType::Decimal => {
+                            eval_const_typed(rhs_expr, col_def.data_type, params)
+                        }
+                        _ => None,
+                    };
+                    if found.is_some() {
+                        break;
+                    }
+                }
+            }
+            if let Some(v) = found {
+                matched_vals.push(v);
+            } else {
+                break; // Leftmost-prefix rule stops at the first unmatched column
+            }
+        }
+        // Only prefer Composite index when matching >= 2 prefix cols (or >= 1 if no single-col match)
+        if !matched_vals.is_empty()
+            && best
+                .as_ref()
+                .map_or(true, |(_, bv)| matched_vals.len() > bv.len())
+        {
+            best = Some((idx.name.clone(), matched_vals));
+        }
+    }
+    best
+}
+
 fn try_match_scalar_btree_index(
     w: &Expr,
     entry: &TableEntry,
@@ -2019,6 +3824,9 @@ fn try_match_scalar_btree_index(
     // Pass 1: exact equality match on any ScalarBTree index (highest selectivity!)
     for idx in indexes.values() {
         if !matches!(idx.kind, crate::JsonIndexKind::ScalarBTree) {
+            continue;
+        }
+        if !partial_index_matches_query(idx, &conjuncts, alias) {
             continue;
         }
         let col_def = &entry.schema.columns[idx.json_col_idx];
@@ -2053,6 +3861,40 @@ fn try_match_scalar_btree_index(
                             return Some((idx.name.clone(), ScalarIndexQuery::EqBool(b)));
                         }
                     }
+                    DataType::Date => {
+                        if let Some(Value::Date(d)) =
+                            eval_const_typed(rhs_expr, DataType::Date, params)
+                        {
+                            return Some((idx.name.clone(), ScalarIndexQuery::EqI64(d as i64)));
+                        }
+                    }
+                    DataType::Time => {
+                        if let Some(Value::Time(t)) =
+                            eval_const_typed(rhs_expr, DataType::Time, params)
+                        {
+                            return Some((idx.name.clone(), ScalarIndexQuery::EqI64(t)));
+                        }
+                    }
+                    DataType::Uuid => {
+                        if let Some(Value::Uuid(u)) =
+                            eval_const_typed(rhs_expr, DataType::Uuid, params)
+                        {
+                            return Some((
+                                idx.name.clone(),
+                                ScalarIndexQuery::EqStr(dovetail_common::format_uuid(&u)),
+                            ));
+                        }
+                    }
+                    DataType::Decimal => {
+                        if let Some(Value::Decimal(d)) =
+                            eval_const_typed(rhs_expr, DataType::Decimal, params)
+                        {
+                            return Some((
+                                idx.name.clone(),
+                                ScalarIndexQuery::EqStr(d.normalize().to_string()),
+                            ));
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -2062,6 +3904,9 @@ fn try_match_scalar_btree_index(
     // Pass 2: range match (`BETWEEN`, `>=`, `>`, `<=`, `<`) on an Int64/Timestamp ScalarBTree index!
     for idx in indexes.values() {
         if !matches!(idx.kind, crate::JsonIndexKind::ScalarBTree) {
+            continue;
+        }
+        if !partial_index_matches_query(idx, &conjuncts, alias) {
             continue;
         }
         let col_def = &entry.schema.columns[idx.json_col_idx];
@@ -2127,7 +3972,7 @@ pub(crate) fn try_match_json_expr_index(
     }
     let mut conjuncts = Vec::new();
     flatten_and(w, &mut conjuncts);
-    for c in conjuncts {
+    for &c in &conjuncts {
         if let Expr::BinaryOp {
             left,
             op: BinaryOp::Eq,
@@ -2145,6 +3990,9 @@ pub(crate) fn try_match_json_expr_index(
             {
                 if let Some(path_str) = eval_const_str(path_expr, params) {
                     for idx in indexes.values() {
+                        if !partial_index_matches_query(idx, &conjuncts, alias) {
+                            continue;
+                        }
                         if let crate::JsonIndexKind::PathExpression { path_str: idx_p, .. } =
                             &idx.kind
                         {
@@ -2178,7 +4026,7 @@ pub(crate) fn try_match_json_gin_index(
     }
     let mut conjuncts = Vec::new();
     flatten_and(w, &mut conjuncts);
-    for c in conjuncts {
+    for &c in &conjuncts {
         if let Expr::BinaryOp { left, op, right } = c {
             let kind = match op {
                 BinaryOp::JsonContains => eval_const_str(right, params).map(GinQueryKind::Contains),
@@ -2189,6 +4037,9 @@ pub(crate) fn try_match_json_gin_index(
             };
             if let Some(q) = kind {
                 for idx in indexes.values() {
+                    if !partial_index_matches_query(idx, &conjuncts, alias) {
+                        continue;
+                    }
                     if matches!(idx.kind, crate::JsonIndexKind::Gin) {
                         let col_name = &entry.schema.columns[idx.json_col_idx].name;
                         if matches_col(left, alias, col_name) {
@@ -2217,7 +4068,7 @@ pub(crate) fn try_match_fts_index(
     let mut conjuncts = Vec::new();
     flatten_and(w, &mut conjuncts);
     let has_extra = conjuncts.len() > 1;
-    for c in conjuncts {
+    for &c in &conjuncts {
         let matched_pair: Option<(&Expr, String)> = match c {
             Expr::BinaryOp {
                 left,
@@ -2233,6 +4084,9 @@ pub(crate) fn try_match_fts_index(
         };
         if let Some((col_expr, query_str)) = matched_pair {
             for idx in indexes.values() {
+                if !partial_index_matches_query(idx, &conjuncts, alias) {
+                    continue;
+                }
                 if matches!(idx.kind, crate::JsonIndexKind::Fts) {
                     let col_name = &entry.schema.columns[idx.json_col_idx].name;
                     if matches_col(col_expr, alias, col_name) {
@@ -2260,6 +4114,9 @@ fn try_match_pk_inlj(
     else {
         return None;
     };
+    if right_entry.constraints.synthetic_pk {
+        return None;
+    }
     let pk_col = right_entry.schema.primary_key_col;
     if right_entry.schema.columns[pk_col].data_type != DataType::Int64 {
         return None;

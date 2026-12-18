@@ -1,33 +1,51 @@
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::Ordering as AtomicOrdering;
 use std::sync::Arc;
 
-use dovetail_common::{DovetailError, Result, TableId, Value};
-use dovetail_sql::{parse_sql, DeleteStmt, InsertStmt, Statement, UpdateStmt};
-use dovetail_storage::{encode_i64_key, encode_row};
+use dovetail_common::{DovetailError, Result, TableId, TableSchema, Value};
+use dovetail_sql::{
+    parse_sql, parse_sql_batch, split_sql_statements, DeleteStmt, Expr, InsertSource, InsertStmt,
+    Literal, Statement, TriggerEvent, TriggerTiming, UpdateStmt,
+};
+use dovetail_storage::{decode_i64_key, encode_i64_key, encode_row, RowView};
 use dovetail_txn::Snapshot;
-use dovetail_wal::WalPayload;
 
-use crate::exec::expr::{bind_expr, cast_value, eval_bound, RowLayout};
-use crate::{Database, PreparedStatement, QueryResult};
+use crate::exec::expr::{bind_expr, cast_value, eval_bound, is_truthy, RowLayout};
+use crate::exec::hash_join::execute_join;
+use crate::exec::trigger;
+use crate::{Database, ForeignKeyDef, PreparedStatement, QueryResult, TableEntry};
 
 enum SessionUndo {
     DeleteInserted {
         table_id: TableId,
-        key: Vec<u8>,
+        key: [u8; 8],
     },
     RestorePrevious {
         table_id: TableId,
-        key: Vec<u8>,
+        key: [u8; 8],
         prev_bytes: Vec<u8>,
         pushed_to_version_store: bool,
     },
 }
 
+#[derive(Clone, Copy)]
+struct SessionWalEntry {
+    table_id: TableId,
+    key: [u8; 8],
+    start: u32,
+    end: u32,
+    is_delete: bool,
+}
+
 struct ActiveSessionTxn {
     snapshot: Snapshot,
-    locked_keys: Vec<(TableId, Vec<u8>)>,
+    locked_keys: Vec<(TableId, [u8; 8])>,
+    locked_shard_mask: u64,
     undo_log: Vec<SessionUndo>,
-    wal_ops: Vec<WalPayload>,
+    wal_entries: Vec<SessionWalEntry>,
+    wal_arena: Vec<u8>,
+    savepoints: Vec<(String, usize, usize, usize)>, // (name, undo_log_len, wal_entries_len, wal_arena_len)
+    last_table: Option<(String, TableId, Arc<TableEntry>, bool)>, // (name, tid, entry, has_indexes)
 }
 
 /// Stateful SQL Session / Connection supporting explicit SQL `BEGIN`, `COMMIT`, `ROLLBACK`
@@ -35,11 +53,18 @@ struct ActiveSessionTxn {
 pub struct Connection {
     db: Arc<Database>,
     active: Option<ActiveSessionTxn>,
+    scratch_row_buf: Vec<u8>,
+    scratch_row_vals: Vec<Value>,
 }
 
 impl Connection {
     pub fn new(db: Arc<Database>) -> Self {
-        Self { db, active: None }
+        Self {
+            db,
+            active: None,
+            scratch_row_buf: Vec::with_capacity(256),
+            scratch_row_vals: Vec::with_capacity(16),
+        }
     }
 
     pub fn database(&self) -> &Arc<Database> {
@@ -61,28 +86,128 @@ impl Connection {
         self.active = Some(ActiveSessionTxn {
             snapshot,
             locked_keys: Vec::new(),
+            locked_shard_mask: 0,
             undo_log: Vec::new(),
-            wal_ops: Vec::new(),
+            wal_entries: Vec::new(),
+            wal_arena: Vec::new(),
+            savepoints: Vec::new(),
+            last_table: None,
         });
         Ok(())
     }
 
-    /// Atomically commits the active transaction via Group Commit WAL (`COMMIT`).
+    /// Creates a named savepoint inside the active transaction (`SAVEPOINT name`).
+    pub fn savepoint(&mut self, name: &str) -> Result<()> {
+        let Some(ref mut tx) = self.active else {
+            return Err(DovetailError::TxnAborted(
+                "SAVEPOINT requires an active transaction".into(),
+            ));
+        };
+        tx.savepoints
+            .retain(|(n, _, _, _)| !n.eq_ignore_ascii_case(name));
+        tx.savepoints.push((
+            name.to_owned(),
+            tx.undo_log.len(),
+            tx.wal_entries.len(),
+            tx.wal_arena.len(),
+        ));
+        Ok(())
+    }
+
+    /// Releases a named savepoint (`RELEASE SAVEPOINT name`).
+    pub fn release_savepoint(&mut self, name: &str) -> Result<()> {
+        let Some(ref mut tx) = self.active else {
+            return Err(DovetailError::TxnAborted(
+                "RELEASE SAVEPOINT requires an active transaction".into(),
+            ));
+        };
+        let pos = tx
+            .savepoints
+            .iter()
+            .rposition(|(n, _, _, _)| n.eq_ignore_ascii_case(name))
+            .ok_or_else(|| {
+                DovetailError::InvalidArgument(format!("Savepoint '{}' does not exist", name))
+            })?;
+        tx.savepoints.truncate(pos);
+        Ok(())
+    }
+
+    /// Rolls back uncommitted mutations back to `SAVEPOINT name` while keeping the outer transaction active!
+    pub fn rollback_to_savepoint(&mut self, name: &str) -> Result<()> {
+        let (target_undo_len, target_wal_len, target_arena_len, sp_idx) = {
+            let Some(ref tx) = self.active else {
+                return Err(DovetailError::TxnAborted(
+                    "ROLLBACK TO SAVEPOINT requires an active transaction".into(),
+                ));
+            };
+            let pos = tx
+                .savepoints
+                .iter()
+                .rposition(|(n, _, _, _)| n.eq_ignore_ascii_case(name))
+                .ok_or_else(|| {
+                    DovetailError::InvalidArgument(format!("Savepoint '{}' does not exist", name))
+                })?;
+            let (_, ulen, wlen, alen) = tx.savepoints[pos];
+            (ulen, wlen, alen, pos)
+        };
+        let cur_lsn = self.db.wal.current_lsn();
+        let tx = self.active.as_mut().unwrap();
+        let txn_id = tx.snapshot.txn_id;
+        Self::apply_undo_entries(&self.db, &mut tx.undo_log, target_undo_len, txn_id, cur_lsn);
+        tx.wal_entries.truncate(target_wal_len);
+        tx.wal_arena.truncate(target_arena_len);
+        // Keep the named savepoint itself alive (PostgreSQL standard), discard nested savepoints after it
+        tx.savepoints.truncate(sp_idx + 1);
+        Ok(())
+    }
+
+    /// Atomically commits the active transaction via streaming Group Commit WAL (`COMMIT`).
     pub fn commit(&mut self) -> Result<()> {
         let Some(tx) = self.active.take() else {
             return Err(DovetailError::TxnAborted("No active transaction to commit".into()));
         };
-        if !tx.wal_ops.is_empty() {
+        if !tx.wal_entries.is_empty() {
             self.db.flush_json_dict_if_dirty()?;
+            let txn_id = tx.snapshot.txn_id;
+            let entries = &tx.wal_entries;
+            let arena = &tx.wal_arena;
             let _ = self
                 .db
                 .wal
-                .append_batch_and_commit(tx.snapshot.txn_id, &tx.wal_ops)?;
+                .commit_streaming_batch(txn_id, entries.len(), |first_lsn, out| {
+                    let mut cur_lsn = first_lsn;
+                    let mut prev_lsn = 0u64;
+                    for e in entries {
+                        if e.is_delete {
+                            dovetail_wal::WalRecord::encode_delete_row_into(
+                                cur_lsn,
+                                txn_id,
+                                prev_lsn,
+                                e.table_id,
+                                &e.key,
+                                out,
+                            );
+                        } else {
+                            dovetail_wal::WalRecord::encode_put_row_into(
+                                cur_lsn,
+                                txn_id,
+                                prev_lsn,
+                                e.table_id,
+                                &e.key,
+                                &arena[e.start as usize..e.end as usize],
+                                out,
+                            );
+                        }
+                        prev_lsn = cur_lsn;
+                        cur_lsn += 1;
+                    }
+                    Ok(())
+                })?;
         }
         self.db.txn_mgr.commit(tx.snapshot.txn_id);
         self.db
             .lock_mgr
-            .release_all(tx.snapshot.txn_id, &tx.locked_keys);
+            .release_all_8(tx.snapshot.txn_id, &tx.locked_keys, tx.locked_shard_mask);
 
         if !tx.undo_log.is_empty() {
             let wm = self.db.txn_mgr.oldest_active_read_ts();
@@ -101,28 +226,78 @@ impl Connection {
         Ok(())
     }
 
-    fn rollback_state(&self, tx: &mut ActiveSessionTxn) {
-        let cur_lsn = self.db.wal.current_lsn();
-        while let Some(entry) = tx.undo_log.pop() {
+    fn apply_undo_entries(
+        db: &Database,
+        undo_log: &mut Vec<SessionUndo>,
+        target_len: usize,
+        txn_id: u64,
+        cur_lsn: u64,
+    ) {
+        let mut cached_tbl: Option<(TableId, Arc<TableEntry>, bool)> = None;
+        let mut del_batch_tid: Option<TableId> = None;
+        let mut del_batch_keys: Vec<[u8; 8]> = Vec::new();
+
+        let flush_del_batch = |cached: &Option<(TableId, Arc<TableEntry>, bool)>,
+                               batch_tid: &mut Option<TableId>,
+                               batch_keys: &mut Vec<[u8; 8]>| {
+            if batch_keys.is_empty() {
+                return;
+            }
+            if let Some(tid) = batch_tid.take() {
+                if let Some((ctid, ref tbl, _)) = cached {
+                    if *ctid == tid {
+                        let _ = tbl.tree.delete_batch_8(batch_keys, cur_lsn);
+                    } else if let Ok(t) = db.get_table(tid) {
+                        let _ = t.tree.delete_batch_8(batch_keys, cur_lsn);
+                    }
+                } else if let Ok(t) = db.get_table(tid) {
+                    let _ = t.tree.delete_batch_8(batch_keys, cur_lsn);
+                }
+            }
+            batch_keys.clear();
+        };
+
+        while undo_log.len() > target_len {
+            let Some(entry) = undo_log.pop() else {
+                break;
+            };
             match entry {
                 SessionUndo::DeleteInserted { table_id, key } => {
-                    if let Ok(tbl) = self.db.get_table(table_id) {
+                    let need_load = cached_tbl
+                        .as_ref()
+                        .map_or(true, |(ctid, _, _)| *ctid != table_id);
+                    if need_load {
+                        flush_del_batch(&cached_tbl, &mut del_batch_tid, &mut del_batch_keys);
+                        if let Ok(tbl) = db.get_table(table_id) {
+                            let has_idxs = !tbl.json_indexes.read().unwrap().is_empty();
+                            cached_tbl = Some((table_id, tbl, has_idxs));
+                        } else {
+                            cached_tbl = None;
+                            continue;
+                        }
+                    }
+                    let (_, ref tbl, has_idxs) = cached_tbl.as_ref().unwrap();
+                    if !*has_idxs {
+                        // Fast path: batch-delete consecutive keys on same leaf page without tree.get()!
+                        if del_batch_tid != Some(table_id) {
+                            flush_del_batch(&cached_tbl, &mut del_batch_tid, &mut del_batch_keys);
+                            del_batch_tid = Some(table_id);
+                        }
+                        del_batch_keys.push(key);
+                    } else {
+                        flush_del_batch(&cached_tbl, &mut del_batch_tid, &mut del_batch_keys);
                         let cur_row = tbl.tree.get(&key).ok().flatten();
                         let _ = tbl.tree.delete(&key, cur_lsn);
-                        if key.len() == 8 {
-                            if let Some(ref cb) = cur_row {
-                                let mut pk_be = [0u8; 8];
-                                pk_be.copy_from_slice(&key);
-                                let idxs = tbl
-                                    .json_indexes
-                                    .read()
-                                    .unwrap()
-                                    .values()
-                                    .cloned()
-                                    .collect::<Vec<_>>();
-                                for idx in idxs {
-                                    let _ = idx.unindex_row(&tbl.schema, &pk_be, cb, cur_lsn);
-                                }
+                        if let Some(ref cb) = cur_row {
+                            let idxs = tbl
+                                .json_indexes
+                                .read()
+                                .unwrap()
+                                .values()
+                                .cloned()
+                                .collect::<Vec<_>>();
+                            for idx in idxs {
+                                let _ = idx.unindex_row(&tbl.schema, &key, cb, cur_lsn);
                             }
                         }
                     }
@@ -133,41 +308,56 @@ impl Connection {
                     prev_bytes,
                     pushed_to_version_store,
                 } => {
+                    flush_del_batch(&cached_tbl, &mut del_batch_tid, &mut del_batch_keys);
                     if pushed_to_version_store {
-                        let _ = self.db.version_store.pop_version_by_xmax(
-                            table_id,
-                            &key,
-                            tx.snapshot.txn_id,
-                        );
+                        let _ = db.version_store.pop_version_by_xmax(table_id, &key, txn_id);
                     }
-                    if let Ok(tbl) = self.db.get_table(table_id) {
+                    let need_load = cached_tbl
+                        .as_ref()
+                        .map_or(true, |(ctid, _, _)| *ctid != table_id);
+                    if need_load {
+                        if let Ok(tbl) = db.get_table(table_id) {
+                            let has_idxs = !tbl.json_indexes.read().unwrap().is_empty();
+                            cached_tbl = Some((table_id, tbl, has_idxs));
+                        } else {
+                            cached_tbl = None;
+                            continue;
+                        }
+                    }
+                    let (_, ref tbl, has_idxs) = cached_tbl.as_ref().unwrap();
+                    if !*has_idxs {
+                        let _ = tbl.tree.insert(&key, &prev_bytes, cur_lsn, true);
+                    } else {
                         let cur_row = tbl.tree.get(&key).ok().flatten();
                         let _ = tbl.tree.insert(&key, &prev_bytes, cur_lsn, true);
-                        if key.len() == 8 {
-                            let mut pk_be = [0u8; 8];
-                            pk_be.copy_from_slice(&key);
-                            let idxs = tbl
-                                .json_indexes
-                                .read()
-                                .unwrap()
-                                .values()
-                                .cloned()
-                                .collect::<Vec<_>>();
-                            for idx in idxs {
-                                if let Some(ref cb) = cur_row {
-                                    let _ = idx.unindex_row(&tbl.schema, &pk_be, cb, cur_lsn);
-                                }
-                                let _ = idx.index_row(&tbl.schema, &pk_be, &prev_bytes, cur_lsn);
+                        let idxs = tbl
+                            .json_indexes
+                            .read()
+                            .unwrap()
+                            .values()
+                            .cloned()
+                            .collect::<Vec<_>>();
+                        for idx in idxs {
+                            if let Some(ref cb) = cur_row {
+                                let _ = idx.unindex_row(&tbl.schema, &key, cb, cur_lsn);
                             }
+                            let _ = idx.index_row(&tbl.schema, &key, &prev_bytes, cur_lsn);
                         }
                     }
                 }
             }
         }
-        self.db.txn_mgr.abort(tx.snapshot.txn_id);
+        flush_del_batch(&cached_tbl, &mut del_batch_tid, &mut del_batch_keys);
+    }
+
+    fn rollback_state(&self, tx: &mut ActiveSessionTxn) {
+        let cur_lsn = self.db.wal.current_lsn();
+        let txn_id = tx.snapshot.txn_id;
+        Self::apply_undo_entries(&self.db, &mut tx.undo_log, 0, txn_id, cur_lsn);
+        self.db.txn_mgr.abort(txn_id);
         self.db
             .lock_mgr
-            .release_all(tx.snapshot.txn_id, &tx.locked_keys);
+            .release_all_8(txn_id, &tx.locked_keys, tx.locked_shard_mask);
     }
 
     pub fn prepare(&self, sql: &str) -> Result<PreparedStatement> {
@@ -178,9 +368,35 @@ impl Connection {
         self.execute_sql_params(sql, &[])
     }
 
+    /// Executes a semicolon-separated SQL batch sequentially on this stateful connection
+    /// (supporting `BEGIN; ...; SAVEPOINT ...; SELECT ...; COMMIT;`) and returns every `QueryResult`.
+    pub fn execute_sql_batch(&mut self, sql: &str) -> Result<Vec<QueryResult>> {
+        let parsed = parse_sql_batch(sql)?;
+        let mut results = Vec::with_capacity(parsed.len());
+        for (stmt, raw) in parsed {
+            results.push(self.execute_stmt_with_raw(&stmt, &[], Some(raw))?);
+        }
+        Ok(results)
+    }
+
     pub fn execute_sql_params(&mut self, sql: &str, params: &[Value]) -> Result<QueryResult> {
-        let stmt = parse_sql(sql)?;
-        self.execute_stmt(&stmt, params)
+        let slices = split_sql_statements(sql);
+        match slices.len() {
+            0 => Ok(QueryResult::empty(0)),
+            1 => {
+                let raw = slices[0];
+                let stmt = parse_sql(raw)?;
+                self.execute_stmt_with_raw(&stmt, params, Some(raw))
+            }
+            _ => {
+                let mut results = Vec::with_capacity(slices.len());
+                for raw in slices {
+                    let stmt = parse_sql(raw)?;
+                    results.push(self.execute_stmt_with_raw(&stmt, params, Some(raw))?);
+                }
+                Ok(crate::exec::merge_batch_results(results))
+            }
+        }
     }
 
     pub fn execute_prepared(
@@ -188,7 +404,42 @@ impl Connection {
         prepared: &PreparedStatement,
         params: &[Value],
     ) -> Result<QueryResult> {
-        self.execute_stmt(&prepared.stmt, params)
+        if prepared.extra_stmts.is_empty() {
+            return self.execute_stmt_with_raw(&prepared.stmt, params, Some(&prepared.sql));
+        }
+        let mut results = Vec::with_capacity(1 + prepared.extra_stmts.len());
+        results.push(self.execute_stmt_with_raw(
+            &prepared.stmt,
+            params,
+            Some(&prepared.sql),
+        )?);
+        for (stmt, raw) in &prepared.extra_stmts {
+            results.push(self.execute_stmt_with_raw(stmt, params, Some(raw))?);
+        }
+        Ok(crate::exec::merge_batch_results(results))
+    }
+
+    fn execute_stmt_with_raw(
+        &mut self,
+        stmt: &Statement,
+        params: &[Value],
+        raw_sql: Option<&str>,
+    ) -> Result<QueryResult> {
+        if let Statement::CreateView {
+            ref name,
+            or_replace,
+            ref query,
+        } = stmt
+        {
+            self.db
+                .create_view(name, *or_replace, (**query).clone(), raw_sql)?;
+            return Ok(QueryResult::empty(0));
+        }
+        if let Statement::CreateTrigger(ref ct) = stmt {
+            self.db.create_trigger(ct, raw_sql)?;
+            return Ok(QueryResult::empty(0));
+        }
+        self.execute_stmt(stmt, params)
     }
 
     pub fn execute_stmt(&mut self, stmt: &Statement, params: &[Value]) -> Result<QueryResult> {
@@ -203,6 +454,18 @@ impl Connection {
             }
             Statement::Rollback => {
                 self.rollback()?;
+                return Ok(QueryResult::empty(0));
+            }
+            Statement::Savepoint(name) => {
+                self.savepoint(name)?;
+                return Ok(QueryResult::empty(0));
+            }
+            Statement::RollbackToSavepoint(name) => {
+                self.rollback_to_savepoint(name)?;
+                return Ok(QueryResult::empty(0));
+            }
+            Statement::ReleaseSavepoint(name) => {
+                self.release_savepoint(name)?;
                 return Ok(QueryResult::empty(0));
             }
             _ => {}
@@ -222,103 +485,137 @@ impl Connection {
             Statement::Insert(ins) => self.exec_insert_in_txn(ins, params),
             Statement::Update(upd) => self.exec_update_in_txn(upd, params),
             Statement::Delete(del) => self.exec_delete_in_txn(del, params),
-            other => self.db.execute_stmt(other, params),
+            Statement::VacuumInto(_) => Err(DovetailError::TxnAborted(
+                "VACUUM INTO cannot run inside an active transaction".into(),
+            )),
+            other => {
+                if let Some(ref mut tx) = self.active {
+                    tx.last_table = None;
+                }
+                self.db.execute_stmt(other, params)
+            }
         }
     }
 
     fn put_row_in_active_txn(&mut self, table_id: TableId, pk: i64, values: &[Value]) -> Result<()> {
-        self.db.ensure_writable()?;
         let entry = self.db.get_table(table_id)?;
+        let has_indexes = !entry.json_indexes.read().unwrap().is_empty();
+        self.put_row_in_active_txn_entry(table_id, &entry, has_indexes, pk, values)
+    }
+
+    fn put_row_in_active_txn_entry(
+        &mut self,
+        table_id: TableId,
+        entry: &TableEntry,
+        has_indexes: bool,
+        pk: i64,
+        values: &[Value],
+    ) -> Result<()> {
+        self.db.ensure_writable()?;
         let key = encode_i64_key(pk);
-        let key_vec = key.to_vec();
         let snap = self.active.as_ref().unwrap().snapshot;
 
-        self.db.lock_mgr.try_lock(table_id, &key, snap.txn_id)?;
-        self.active
-            .as_mut()
-            .unwrap()
-            .locked_keys
-            .push((table_id, key_vec.clone()));
+        if let Some(shard) = self.db.lock_mgr.try_lock_8(table_id, key, snap.txn_id)? {
+            let tx = self.active.as_mut().unwrap();
+            tx.locked_keys.push((table_id, key));
+            tx.locked_shard_mask |= 1u64 << shard;
+        }
 
-        let existing = entry.tree.get(&key)?;
-        let prev_for_unindex = existing.clone();
-        if let Some(prev_bytes) = existing {
+        // Encode into reusable scratch buffer (ZERO per-row heap allocation!)
+        encode_row(&entry.schema, snap.txn_id, 0, values, &mut self.scratch_row_buf)?;
+
+        let cur_lsn = self.db.wal.current_lsn();
+        // Fast-path A: O(1) rightmost-leaf append! Key is guaranteed new, so skip visibility_guard
+        // AND root-to-leaf traversal completely!
+        let mut pushed_vs = false;
+        let prev_opt = if entry
+            .tree
+            .try_append_rightmost(&key, &self.scratch_row_buf, cur_lsn)?
+        {
+            None
+        } else {
+            let old_root = entry.tree.root_page_id();
+            let db = &self.db;
+            // Acquire statuses read guard BEFORE latching any B+Tree page to match the global
+            // lock order (`statuses` -> `tree_latch` -> `page_latch`) and prevent SRWLock inversion.
+            let vis = db.txn_mgr.visibility_guard();
+            let prev = entry
+                .tree
+                .upsert_checked(&key, &self.scratch_row_buf, cur_lsn, |prev_bytes| {
+                    if prev_bytes.len() >= 16 {
+                        let prev_xmin = u64::from_le_bytes(prev_bytes[0..8].try_into().unwrap());
+                        let prev_xmax = u64::from_le_bytes(prev_bytes[8..16].try_into().unwrap());
+                        if vis.has_write_conflict(prev_xmin, &snap)
+                            || (prev_xmax != 0 && vis.has_write_conflict(prev_xmax, &snap))
+                        {
+                            return Err(DovetailError::TxnAborted(
+                                "Snapshot Isolation write-write conflict (First-Committer-Wins)"
+                                    .into(),
+                            ));
+                        }
+                        // Publish old version into VersionStore BEFORE overwriting B+Tree leaf so
+                        // concurrent snapshot readers NEVER observe a gap between B+Tree and VersionStore!
+                        if !pushed_vs && prev_xmin != snap.txn_id && prev_xmax == 0 {
+                            db.version_store.push_old_version(
+                                table_id,
+                                &key,
+                                prev_xmin,
+                                snap.txn_id,
+                                prev_bytes.to_vec(),
+                            );
+                            pushed_vs = true;
+                        }
+                    }
+                    Ok(())
+                })?;
+            drop(vis);
+            let new_root = entry.tree.root_page_id();
+            if new_root != old_root {
+                self.db.persist_table_root(entry, new_root, cur_lsn)?;
+            }
+            prev
+        };
+
+        if has_indexes {
+            let idxs = entry
+                .json_indexes
+                .read()
+                .unwrap()
+                .values()
+                .cloned()
+                .collect::<Vec<_>>();
+            for idx in idxs {
+                if let Some(ref old_b) = prev_opt {
+                    idx.unindex_row(&entry.schema, &key, old_b, cur_lsn)?;
+                }
+                idx.index_row(&entry.schema, &key, &self.scratch_row_buf, cur_lsn)?;
+            }
+        }
+
+        let tx = self.active.as_mut().unwrap();
+        if let Some(prev_bytes) = prev_opt {
             if prev_bytes.len() >= 16 {
-                let prev_xmin = u64::from_le_bytes(prev_bytes[0..8].try_into().unwrap());
-                let prev_xmax = u64::from_le_bytes(prev_bytes[8..16].try_into().unwrap());
-                if self.db.txn_mgr.has_write_conflict(prev_xmin, &snap)
-                    || (prev_xmax != 0 && self.db.txn_mgr.has_write_conflict(prev_xmax, &snap))
-                {
-                    return Err(DovetailError::TxnAborted(
-                        "Snapshot Isolation write-write conflict (First-Committer-Wins)".into(),
-                    ));
-                }
-                let push_vs = prev_xmin != snap.txn_id && prev_xmax == 0;
-                if push_vs {
-                    self.db.version_store.push_old_version(
-                        table_id,
-                        &key,
-                        prev_xmin,
-                        snap.txn_id,
-                        prev_bytes.clone(),
-                    );
-                }
-                self.active
-                    .as_mut()
-                    .unwrap()
-                    .undo_log
-                    .push(SessionUndo::RestorePrevious {
-                        table_id,
-                        key: key_vec.clone(),
-                        prev_bytes,
-                        pushed_to_version_store: push_vs,
-                    });
+                tx.undo_log.push(SessionUndo::RestorePrevious {
+                    table_id,
+                    key,
+                    prev_bytes,
+                    pushed_to_version_store: pushed_vs,
+                });
             }
         } else {
-            self.active
-                .as_mut()
-                .unwrap()
-                .undo_log
-                .push(SessionUndo::DeleteInserted {
-                    table_id,
-                    key: key_vec.clone(),
-                });
+            tx.undo_log.push(SessionUndo::DeleteInserted { table_id, key });
         }
 
-        let mut row_buf = Vec::with_capacity(entry.schema.payload_arena_offset + 64);
-        encode_row(&entry.schema, snap.txn_id, 0, values, &mut row_buf)?;
-
-        let old_root = entry.tree.root_page_id();
-        let cur_lsn = self.db.wal.current_lsn();
-        entry.tree.insert(&key, &row_buf, cur_lsn, true)?;
-        let new_root = entry.tree.root_page_id();
-        if new_root != old_root {
-            self.db.persist_table_root(&entry, new_root, cur_lsn)?;
-        }
-
-        let idxs = entry
-            .json_indexes
-            .read()
-            .unwrap()
-            .values()
-            .cloned()
-            .collect::<Vec<_>>();
-        for idx in idxs {
-            if let Some(ref old_b) = prev_for_unindex {
-                idx.unindex_row(&entry.schema, &key, old_b, cur_lsn)?;
-            }
-            idx.index_row(&entry.schema, &key, &row_buf, cur_lsn)?;
-        }
-
-        self.active
-            .as_mut()
-            .unwrap()
-            .wal_ops
-            .push(WalPayload::PutRow {
-                table_id,
-                key: key_vec,
-                value: row_buf,
-            });
+        let start = tx.wal_arena.len() as u32;
+        tx.wal_arena.extend_from_slice(&self.scratch_row_buf);
+        let end = tx.wal_arena.len() as u32;
+        tx.wal_entries.push(SessionWalEntry {
+            table_id,
+            key,
+            start,
+            end,
+            is_delete: false,
+        });
         Ok(())
     }
 
@@ -326,15 +623,13 @@ impl Connection {
         self.db.ensure_writable()?;
         let entry = self.db.get_table(table_id)?;
         let key = encode_i64_key(pk);
-        let key_vec = key.to_vec();
         let snap = self.active.as_ref().unwrap().snapshot;
 
-        self.db.lock_mgr.try_lock(table_id, &key, snap.txn_id)?;
-        self.active
-            .as_mut()
-            .unwrap()
-            .locked_keys
-            .push((table_id, key_vec.clone()));
+        if let Some(shard) = self.db.lock_mgr.try_lock_8(table_id, key, snap.txn_id)? {
+            let tx = self.active.as_mut().unwrap();
+            tx.locked_keys.push((table_id, key));
+            tx.locked_shard_mask |= 1u64 << shard;
+        }
 
         let Some(existing) = entry.tree.get(&key)? else {
             return Ok(false);
@@ -359,46 +654,154 @@ impl Connection {
         tombstoned[8..16].copy_from_slice(&snap.txn_id.to_le_bytes());
 
         let cur_lsn = self.db.wal.current_lsn();
-        let prev_for_unindex = existing.clone();
-        self.active
-            .as_mut()
-            .unwrap()
-            .undo_log
-            .push(SessionUndo::RestorePrevious {
-                table_id,
-                key: key_vec.clone(),
-                prev_bytes: existing,
-                pushed_to_version_store: false,
-            });
-
+        let has_indexes = !entry.json_indexes.read().unwrap().is_empty();
         entry.tree.insert(&key, &tombstoned, cur_lsn, true)?;
-        let idxs = entry
-            .json_indexes
-            .read()
-            .unwrap()
-            .values()
-            .cloned()
-            .collect::<Vec<_>>();
-        for idx in idxs {
-            idx.unindex_row(&entry.schema, &key, &prev_for_unindex, cur_lsn)?;
+        if has_indexes {
+            let idxs = entry
+                .json_indexes
+                .read()
+                .unwrap()
+                .values()
+                .cloned()
+                .collect::<Vec<_>>();
+            for idx in idxs {
+                idx.unindex_row(&entry.schema, &key, &existing, cur_lsn)?;
+            }
         }
-        self.active
-            .as_mut()
-            .unwrap()
-            .wal_ops
-            .push(WalPayload::DeleteRow {
-                table_id,
-                key: key_vec,
-            });
+        let tx = self.active.as_mut().unwrap();
+        tx.undo_log.push(SessionUndo::RestorePrevious {
+            table_id,
+            key,
+            prev_bytes: existing,
+            pushed_to_version_store: false,
+        });
+        tx.wal_entries.push(SessionWalEntry {
+            table_id,
+            key,
+            start: 0,
+            end: 0,
+            is_delete: true,
+        });
         Ok(true)
     }
 
     fn exec_insert_in_txn(&mut self, ins: &InsertStmt, params: &[Value]) -> Result<QueryResult> {
-        let tid = self.db.table_id(&ins.table_name).ok_or_else(|| {
-            DovetailError::InvalidSchema(format!("Table '{}' not found", ins.table_name))
-        })?;
-        let entry = self.db.get_table(tid)?;
+        let (tid, entry, has_indexes) = {
+            let cached = self
+                .active
+                .as_ref()
+                .and_then(|tx| tx.last_table.as_ref())
+                .filter(|(n, _, _, _)| n == &ins.table_name)
+                .map(|(_, tid, e, hi)| (*tid, e.clone(), *hi));
+            if let Some(hit) = cached {
+                hit
+            } else {
+                let tid = self.db.table_id(&ins.table_name).ok_or_else(|| {
+                    DovetailError::InvalidSchema(format!("Table '{}' not found", ins.table_name))
+                })?;
+                let entry = self.db.get_table(tid)?;
+                let hi = !entry.json_indexes.read().unwrap().is_empty();
+                if let Some(ref mut tx) = self.active {
+                    tx.last_table = Some((ins.table_name.clone(), tid, entry.clone(), hi));
+                }
+                (tid, entry, hi)
+            }
+        };
         let schema = &entry.schema;
+
+        // Ultra-fast zero-allocation path for simple single-row `INSERT INTO tbl VALUES ($1, $2, ...)`!
+        if !has_indexes
+            && ins.columns.is_none()
+            && ins.on_conflict.is_none()
+            && ins.returning.is_none()
+            && !entry.constraints.synthetic_pk
+            && entry.constraints.auto_inc_col.is_none()
+            && entry.constraints.check_exprs.is_empty()
+            && entry.constraints.foreign_keys.is_empty()
+            && entry.constraints.unique_cols.is_empty()
+            && entry.constraints.unique_groups.is_empty()
+            && self.db.trigger_count.load(AtomicOrdering::Acquire) == 0
+        {
+            if let InsertSource::Values(expr_rows) = &ins.source {
+                if expr_rows.len() == 1 && expr_rows[0].len() == schema.columns.len() {
+                    let row_exprs = &expr_rows[0];
+                    // Fast-path 1: direct 1:1 `VALUES ($1, $2, ..., $N)` with exact parameter types
+                    // -> ZERO Value::Text String cloning and ZERO Vec<Value> copying!
+                    if params.len() >= row_exprs.len()
+                        && row_exprs.iter().enumerate().all(|(ci, e)| {
+                            matches!(e, Expr::Param(p) if *p == ci + 1)
+                                && (matches!(params[ci], Value::Null)
+                                    || params[ci].data_type()
+                                        == Some(schema.columns[ci].data_type))
+                        })
+                    {
+                        let pk = match params[schema.primary_key_col] {
+                            Value::Int64(id) => id,
+                            _ => {
+                                return Err(DovetailError::InvalidArgument(
+                                    "Primary key must be an integer".into(),
+                                ));
+                            }
+                        };
+                        self.put_row_in_active_txn_entry(
+                            tid,
+                            &entry,
+                            false,
+                            pk,
+                            &params[..row_exprs.len()],
+                        )?;
+                        return Ok(QueryResult::empty(1));
+                    }
+
+                    // Fast-path 2: mix of Params & Literals (reuses scratch_row_vals)
+                    let mut fast_ok = true;
+                    let mut vals = std::mem::take(&mut self.scratch_row_vals);
+                    vals.clear();
+                    for (ci, e) in row_exprs.iter().enumerate() {
+                        let target_dt = schema.columns[ci].data_type;
+                        let raw_val = match e {
+                            Expr::Param(idx) if *idx >= 1 && *idx <= params.len() => {
+                                params[*idx - 1].clone()
+                            }
+                            Expr::Literal(Literal::Null) => Value::Null,
+                            Expr::Literal(Literal::Bool(b)) => Value::Bool(*b),
+                            Expr::Literal(Literal::Int(n)) => Value::Int64(*n),
+                            Expr::Literal(Literal::Float(f)) => Value::Float64(*f),
+                            Expr::Literal(Literal::String(s)) => Value::Text(s.clone()),
+                            _ => {
+                                fast_ok = false;
+                                break;
+                            }
+                        };
+                        let coerced = if matches!(raw_val, Value::Null) {
+                            Value::Null
+                        } else if raw_val.data_type() == Some(target_dt) {
+                            raw_val
+                        } else {
+                            cast_value(raw_val, target_dt, self.db.json_dict())?
+                        };
+                        vals.push(coerced);
+                    }
+                    if fast_ok {
+                        let pk = match vals[schema.primary_key_col] {
+                            Value::Int64(id) => id,
+                            _ => {
+                                self.scratch_row_vals = vals;
+                                return Err(DovetailError::InvalidArgument(
+                                    "Primary key must be an integer".into(),
+                                ));
+                            }
+                        };
+                        let res = self.put_row_in_active_txn_entry(tid, &entry, false, pk, &vals);
+                        self.scratch_row_vals = vals;
+                        res?;
+                        return Ok(QueryResult::empty(1));
+                    }
+                    self.scratch_row_vals = vals;
+                }
+            }
+        }
+
         let empty_layout = RowLayout {
             columns: Vec::new(),
         };
@@ -417,15 +820,32 @@ impl Connection {
             None => None,
         };
 
-        let mut count = 0u64;
-        for row_exprs in &ins.values {
+        let snap = self.active.as_ref().unwrap().snapshot;
+        let raw_rows: Vec<Vec<Value>> = match &ins.source {
+            InsertSource::Values(expr_rows) => {
+                let mut out = Vec::with_capacity(expr_rows.len());
+                for row_exprs in expr_rows {
+                    let mut vals = Vec::with_capacity(row_exprs.len());
+                    for e in row_exprs {
+                        let bound = bind_expr(e, &empty_layout, params)?;
+                        vals.push(eval_bound(&bound, &[], self.db.json_dict())?);
+                    }
+                    out.push(vals);
+                }
+                out
+            }
+            InsertSource::Query(q) => self.db.exec_select_at_snapshot(q, params, &snap)?.rows,
+        };
+
+        let mut affected_rows: Vec<Vec<Value>> = Vec::new();
+        for src_vals in raw_rows {
             let mut row_vals: Vec<Value> = entry
                 .constraints
                 .defaults
                 .iter()
                 .map(|d| d.clone().unwrap_or(Value::Null))
                 .collect();
-            for (pos, e) in row_exprs.iter().enumerate() {
+            for (pos, raw_val) in src_vals.into_iter().enumerate() {
                 let target_col = match &col_map {
                     Some(m) => *m.get(pos).ok_or_else(|| {
                         DovetailError::InvalidArgument("Too many VALUES in INSERT".into())
@@ -437,8 +857,6 @@ impl Connection {
                         "Too many VALUES in INSERT".into(),
                     ));
                 }
-                let bound = bind_expr(e, &empty_layout, params)?;
-                let raw_val = eval_bound(&bound, &[], self.db.json_dict())?;
                 let target_dt = schema.columns[target_col].data_type;
                 row_vals[target_col] = if matches!(raw_val, Value::Null) {
                     Value::Null
@@ -465,19 +883,310 @@ impl Connection {
                     }
                 }
             }
-            let pk = match row_vals[schema.primary_key_col] {
-                Value::Int64(id) => id,
-                _ => {
-                    return Err(DovetailError::InvalidArgument(
-                        "Primary key must be an integer".into(),
-                    ));
+            let pk = if entry.constraints.synthetic_pk {
+                entry
+                    .constraints
+                    .next_auto_inc
+                    .fetch_add(1, AtomicOrdering::AcqRel) as i64
+            } else {
+                match row_vals[schema.primary_key_col] {
+                    Value::Int64(id) => id,
+                    _ => {
+                        return Err(DovetailError::InvalidArgument(
+                            "Primary key must be an integer".into(),
+                        ));
+                    }
                 }
             };
+            if let Some(ref conflict) = ins.on_conflict {
+                if let Some((conflict_pk, existing_row)) =
+                    self.db.find_insert_conflict(&entry, tid, pk, &row_vals, &snap)?
+                {
+                    match &conflict.action {
+                        dovetail_sql::OnConflictAction::DoNothing => continue,
+                        dovetail_sql::OnConflictAction::DoUpdate(assigns) => {
+                            let updated = self.db.eval_on_conflict_update(
+                                &entry,
+                                &ins.table_name,
+                                existing_row.clone(),
+                                &row_vals,
+                                assigns,
+                                params,
+                            )?;
+                            self.db.enforce_check_constraints(&entry, &updated)?;
+                            self.db
+                                .enforce_unique_constraints(&entry, conflict_pk, &updated)?;
+                            self.db
+                                .enforce_foreign_keys_on_write(&entry, &updated, &snap)?;
+                            trigger::fire_triggers_in_conn(
+                                self,
+                                &ins.table_name,
+                                schema,
+                                TriggerTiming::Before,
+                                TriggerEvent::Update,
+                                Some(&existing_row),
+                                Some(&updated),
+                            )?;
+                            self.enforce_foreign_keys_on_update_in_txn(
+                                &ins.table_name,
+                                schema,
+                                &existing_row,
+                                &updated,
+                                &snap,
+                            )?;
+                            self.put_row_in_active_txn(tid, conflict_pk, &updated)?;
+                            trigger::fire_triggers_in_conn(
+                                self,
+                                &ins.table_name,
+                                schema,
+                                TriggerTiming::After,
+                                TriggerEvent::Update,
+                                Some(&existing_row),
+                                Some(&updated),
+                            )?;
+                            affected_rows.push(updated);
+                            continue;
+                        }
+                    }
+                }
+            }
+            self.db.enforce_check_constraints(&entry, &row_vals)?;
             self.db.enforce_unique_constraints(&entry, pk, &row_vals)?;
+            self.db
+                .enforce_foreign_keys_on_write(&entry, &row_vals, &snap)?;
+            trigger::fire_triggers_in_conn(
+                self,
+                &ins.table_name,
+                schema,
+                TriggerTiming::Before,
+                TriggerEvent::Insert,
+                None,
+                Some(&row_vals),
+            )?;
             self.put_row_in_active_txn(tid, pk, &row_vals)?;
-            count += 1;
+            trigger::fire_triggers_in_conn(
+                self,
+                &ins.table_name,
+                schema,
+                TriggerTiming::After,
+                TriggerEvent::Insert,
+                None,
+                Some(&row_vals),
+            )?;
+            affected_rows.push(row_vals);
         }
-        Ok(QueryResult::empty(count))
+        self.db.build_dml_result(
+            &ins.table_name,
+            &entry.schema,
+            &affected_rows,
+            ins.returning.as_deref(),
+            params,
+        )
+    }
+
+    fn enforce_foreign_keys_on_update_in_txn(
+        &mut self,
+        parent_table_name: &str,
+        parent_schema: &TableSchema,
+        old_row: &[Value],
+        new_row: &[Value],
+        snap: &Snapshot,
+    ) -> Result<()> {
+        if !self.db.has_foreign_keys.load(AtomicOrdering::Acquire) {
+            return Ok(());
+        }
+        let all_tables = self.db.all_tables();
+        let mut actions: Vec<(Arc<TableEntry>, ForeignKeyDef, Value, Vec<(i64, Vec<Value>)>)> =
+            Vec::new();
+
+        for child in &all_tables {
+            if child.constraints.foreign_keys.is_empty() {
+                continue;
+            }
+            for fk in &child.constraints.foreign_keys {
+                if !fk.ref_table.eq_ignore_ascii_case(parent_table_name) {
+                    continue;
+                }
+                let Some(pcol) = parent_schema.column_index(&fk.ref_col) else {
+                    continue;
+                };
+                let old_val = &old_row[pcol];
+                let new_val = &new_row[pcol];
+                if matches!(old_val, Value::Null)
+                    || crate::exec::expr::compare_values(old_val, new_val)
+                        == Some(std::cmp::Ordering::Equal)
+                {
+                    continue;
+                }
+
+                let vis = self.db.txn_mgr.visibility_guard();
+                let mut matching_children: Vec<(i64, Vec<Value>)> = Vec::new();
+                child.tree.scan_range(None, None, |k, bytes| {
+                    if k.len() == 8 {
+                        if let Ok(view) = RowView::new(bytes, &child.schema) {
+                            if vis.is_visible(view.xmin(), view.xmax(), snap) {
+                                let crow = view.decode_all();
+                                if crate::exec::expr::compare_values(&crow[fk.col_idx], old_val)
+                                    == Some(std::cmp::Ordering::Equal)
+                                {
+                                    let mut pk_be = [0u8; 8];
+                                    pk_be.copy_from_slice(k);
+                                    let cpk = decode_i64_key(&pk_be);
+                                    matching_children.push((cpk, crow));
+                                }
+                            }
+                        }
+                    }
+                    true
+                })?;
+                drop(vis);
+
+                if matching_children.is_empty() {
+                    continue;
+                }
+                if fk.on_update == dovetail_sql::ForeignKeyAction::Restrict {
+                    return Err(DovetailError::InvalidArgument(format!(
+                        "Foreign key ON UPDATE RESTRICT violation: '{}.{}' still references '{}'",
+                        child.schema.name,
+                        child.schema.columns[fk.col_idx].name,
+                        parent_table_name
+                    )));
+                }
+                actions.push((
+                    child.clone(),
+                    fk.clone(),
+                    new_val.clone(),
+                    matching_children,
+                ));
+            }
+        }
+
+        for (child, fk, new_val, matching_children) in actions {
+            let ctid = child.schema.table_id;
+            for (cpk, old_crow) in matching_children {
+                let mut new_crow = old_crow.clone();
+                new_crow[fk.col_idx] = match fk.on_update {
+                    dovetail_sql::ForeignKeyAction::Cascade => new_val.clone(),
+                    dovetail_sql::ForeignKeyAction::SetNull => Value::Null,
+                    dovetail_sql::ForeignKeyAction::Restrict => unreachable!(),
+                };
+                self.enforce_foreign_keys_on_update_in_txn(
+                    &child.schema.name,
+                    &child.schema,
+                    &old_crow,
+                    &new_crow,
+                    snap,
+                )?;
+                self.put_row_in_active_txn(ctid, cpk, &new_crow)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn enforce_foreign_keys_on_delete_in_txn(
+        &mut self,
+        parent_table_name: &str,
+        parent_schema: &TableSchema,
+        deleted_row: &[Value],
+        snap: &Snapshot,
+    ) -> Result<()> {
+        if !self.db.has_foreign_keys.load(AtomicOrdering::Acquire) {
+            return Ok(());
+        }
+        let all_tables = self.db.all_tables();
+        let mut actions: Vec<(Arc<TableEntry>, ForeignKeyDef, Vec<(i64, Vec<Value>)>)> = Vec::new();
+
+        for child in &all_tables {
+            if child.constraints.foreign_keys.is_empty() {
+                continue;
+            }
+            for fk in &child.constraints.foreign_keys {
+                if !fk.ref_table.eq_ignore_ascii_case(parent_table_name) {
+                    continue;
+                }
+                let Some(pcol) = parent_schema.column_index(&fk.ref_col) else {
+                    continue;
+                };
+                let target_val = &deleted_row[pcol];
+                if matches!(target_val, Value::Null) {
+                    continue;
+                }
+
+                let vis = self.db.txn_mgr.visibility_guard();
+                let mut matching_children: Vec<(i64, Vec<Value>)> = Vec::new();
+                child.tree.scan_range(None, None, |k, bytes| {
+                    if k.len() == 8 {
+                        if let Ok(view) = RowView::new(bytes, &child.schema) {
+                            if vis.is_visible(view.xmin(), view.xmax(), snap) {
+                                let crow = view.decode_all();
+                                if crate::exec::expr::compare_values(&crow[fk.col_idx], target_val)
+                                    == Some(std::cmp::Ordering::Equal)
+                                {
+                                    let mut pk_be = [0u8; 8];
+                                    pk_be.copy_from_slice(k);
+                                    let cpk = decode_i64_key(&pk_be);
+                                    matching_children.push((cpk, crow));
+                                }
+                            }
+                        }
+                    }
+                    true
+                })?;
+                drop(vis);
+
+                if matching_children.is_empty() {
+                    continue;
+                }
+                if fk.on_delete == dovetail_sql::ForeignKeyAction::Restrict {
+                    return Err(DovetailError::InvalidArgument(format!(
+                        "Foreign key RESTRICT violation: '{}.{}' still references '{}'",
+                        child.schema.name,
+                        child.schema.columns[fk.col_idx].name,
+                        parent_table_name
+                    )));
+                }
+                actions.push((child.clone(), fk.clone(), matching_children));
+            }
+        }
+
+        for (child, fk, matching_children) in &actions {
+            if fk.on_delete == dovetail_sql::ForeignKeyAction::Cascade {
+                for (_, crow) in matching_children {
+                    self.db.check_fk_restrict_recursive(
+                        &all_tables,
+                        &child.schema.name,
+                        &child.schema,
+                        crow,
+                        snap,
+                    )?;
+                }
+            }
+        }
+
+        for (child, fk, matching_children) in actions {
+            let ctid = child.schema.table_id;
+            match fk.on_delete {
+                dovetail_sql::ForeignKeyAction::Restrict => unreachable!(),
+                dovetail_sql::ForeignKeyAction::Cascade => {
+                    for (cpk, crow) in matching_children {
+                        self.enforce_foreign_keys_on_delete_in_txn(
+                            &child.schema.name,
+                            &child.schema,
+                            &crow,
+                            snap,
+                        )?;
+                        self.delete_row_in_active_txn(ctid, cpk)?;
+                    }
+                }
+                dovetail_sql::ForeignKeyAction::SetNull => {
+                    for (cpk, mut crow) in matching_children {
+                        crow[fk.col_idx] = Value::Null;
+                        self.put_row_in_active_txn(ctid, cpk, &crow)?;
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     fn exec_update_in_txn(&mut self, upd: &UpdateStmt, params: &[Value]) -> Result<QueryResult> {
@@ -485,32 +1194,130 @@ impl Connection {
             DovetailError::InvalidSchema(format!("Table '{}' not found", upd.table_name))
         })?;
         let entry = self.db.get_table(tid)?;
-        let layout = RowLayout::from_schema(&upd.table_name, &entry.schema);
+        let target_alias = upd.alias.as_deref().unwrap_or(&upd.table_name);
+        let target_width = entry.schema.columns.len();
         let snap = self.active.as_ref().unwrap().snapshot;
 
-        let matched = self.db.scan_table_rows_with_filter(
-            tid,
-            &entry,
-            &layout,
-            upd.where_clause.as_ref(),
-            params,
-            &snap,
-        )?;
+        let (eval_layout, eval_rows): (RowLayout, Vec<(i64, Vec<Value>, Vec<Value>)>) =
+            if let Some(ref from_factor) = upd.from {
+                let target_layout = RowLayout::from_schema(target_alias, &entry.schema);
+                let all_target = self.db.scan_table_rows_with_pk_and_filter(
+                    tid,
+                    &entry,
+                    &target_layout,
+                    None,
+                    params,
+                    &snap,
+                )?;
+                let mut cur_layout = RowLayout {
+                    columns: Vec::with_capacity(1 + target_width),
+                };
+                cur_layout
+                    .columns
+                    .push(("\0__upd_pk".to_string(), "__pk".to_string()));
+                cur_layout.columns.extend(target_layout.columns.clone());
+                let mut cur_rows: Vec<Vec<Value>> = all_target
+                    .into_iter()
+                    .map(|(pk, row)| {
+                        let mut v = Vec::with_capacity(1 + target_width);
+                        v.push(Value::Int64(pk));
+                        v.extend(row);
+                        v
+                    })
+                    .collect();
+
+                let empty_ctes = HashMap::new();
+                let (f_layout, f_rows, _) = self.db.load_table_factor(
+                    from_factor,
+                    Vec::new(),
+                    params,
+                    &snap,
+                    &empty_ctes,
+                )?;
+                let (next_l, next_r) = execute_join(
+                    dovetail_sql::JoinType::Cross,
+                    &cur_layout,
+                    cur_rows,
+                    &f_layout,
+                    f_rows,
+                    None,
+                    params,
+                    self.db.json_dict(),
+                )?;
+                cur_layout = next_l;
+                cur_rows = next_r;
+                for join in &upd.joins {
+                    let (r_layout, r_rows, _) = self.db.load_table_factor(
+                        &join.right,
+                        Vec::new(),
+                        params,
+                        &snap,
+                        &empty_ctes,
+                    )?;
+                    let (nl, nr) = self.db.apply_join_clause(
+                        join,
+                        cur_layout,
+                        cur_rows,
+                        r_layout,
+                        r_rows,
+                        params,
+                    )?;
+                    cur_layout = nl;
+                    cur_rows = nr;
+                }
+                if let Some(ref w) = upd.where_clause {
+                    let bw = bind_expr(w, &cur_layout, params)?;
+                    cur_rows.retain(|r| {
+                        matches!(eval_bound(&bw, r, self.db.json_dict()), Ok(v) if is_truthy(&v))
+                    });
+                }
+                let mut seen_pks = HashSet::new();
+                let mut pairs = Vec::new();
+                for full_row in cur_rows {
+                    let Value::Int64(pk) = full_row[0] else {
+                        continue;
+                    };
+                    if seen_pks.insert(pk) {
+                        let old_target = full_row[1..=target_width].to_vec();
+                        pairs.push((pk, old_target, full_row));
+                    }
+                }
+                (cur_layout, pairs)
+            } else {
+                let layout = RowLayout::from_schema(target_alias, &entry.schema);
+                let matched = self.db.scan_table_rows_with_pk_and_filter(
+                    tid,
+                    &entry,
+                    &layout,
+                    upd.where_clause.as_ref(),
+                    params,
+                    &snap,
+                )?;
+                let pairs = matched
+                    .into_iter()
+                    .map(|(pk, r)| {
+                        let r_clone = r.clone();
+                        (pk, r, r_clone)
+                    })
+                    .collect();
+                (layout, pairs)
+            };
 
         let mut bound_assigns = Vec::with_capacity(upd.assignments.len());
         for (col_name, expr) in &upd.assignments {
             let col_idx = entry.schema.column_index(col_name).ok_or_else(|| {
                 DovetailError::InvalidSchema(format!("Column '{}' not found", col_name))
             })?;
-            let be = bind_expr(expr, &layout, params)?;
+            let be = bind_expr(expr, &eval_layout, params)?;
             bound_assigns.push((col_idx, entry.schema.columns[col_idx].data_type, be));
         }
 
-        let mut affected = 0u64;
-        for mut row in matched {
+        let mut updated_rows = Vec::with_capacity(eval_rows.len());
+        for (old_pk, old_row, eval_row) in eval_rows {
+            let mut new_row = old_row.clone();
             for (col_idx, dt, be) in &bound_assigns {
-                let raw = eval_bound(be, &row, self.db.json_dict())?;
-                row[*col_idx] = if matches!(raw, Value::Null) {
+                let raw = eval_bound(be, &eval_row, self.db.json_dict())?;
+                new_row[*col_idx] = if matches!(raw, Value::Null) {
                     Value::Null
                 } else if raw.data_type() == Some(*dt) {
                     raw
@@ -518,13 +1325,62 @@ impl Connection {
                     cast_value(raw, *dt, self.db.json_dict())?
                 };
             }
-            if let Value::Int64(pk) = row[entry.schema.primary_key_col] {
-                self.db.enforce_unique_constraints(&entry, pk, &row)?;
-                self.put_row_in_active_txn(tid, pk, &row)?;
-                affected += 1;
+            let new_pk = if entry.constraints.synthetic_pk {
+                old_pk
+            } else {
+                match new_row[entry.schema.primary_key_col] {
+                    Value::Int64(id) => id,
+                    _ => continue,
+                }
+            };
+            self.db.enforce_check_constraints(&entry, &new_row)?;
+            self.db
+                .enforce_unique_constraints(&entry, old_pk, &new_row)?;
+            if new_pk != old_pk {
+                if self.db.get_row_i64_at_snapshot(tid, new_pk, &snap)?.is_some() {
+                    return Err(DovetailError::DuplicateKey);
+                }
             }
+            self.db
+                .enforce_foreign_keys_on_write(&entry, &new_row, &snap)?;
+            trigger::fire_triggers_in_conn(
+                self,
+                &upd.table_name,
+                &entry.schema,
+                TriggerTiming::Before,
+                TriggerEvent::Update,
+                Some(&old_row),
+                Some(&new_row),
+            )?;
+            self.enforce_foreign_keys_on_update_in_txn(
+                &upd.table_name,
+                &entry.schema,
+                &old_row,
+                &new_row,
+                &snap,
+            )?;
+            if new_pk != old_pk {
+                self.delete_row_in_active_txn(tid, old_pk)?;
+            }
+            self.put_row_in_active_txn(tid, new_pk, &new_row)?;
+            trigger::fire_triggers_in_conn(
+                self,
+                &upd.table_name,
+                &entry.schema,
+                TriggerTiming::After,
+                TriggerEvent::Update,
+                Some(&old_row),
+                Some(&new_row),
+            )?;
+            updated_rows.push(new_row);
         }
-        Ok(QueryResult::empty(affected))
+        self.db.build_dml_result(
+            &upd.table_name,
+            &entry.schema,
+            &updated_rows,
+            upd.returning.as_deref(),
+            params,
+        )
     }
 
     fn exec_delete_in_txn(&mut self, del: &DeleteStmt, params: &[Value]) -> Result<QueryResult> {
@@ -532,27 +1388,141 @@ impl Connection {
             DovetailError::InvalidSchema(format!("Table '{}' not found", del.table_name))
         })?;
         let entry = self.db.get_table(tid)?;
-        let layout = RowLayout::from_schema(&del.table_name, &entry.schema);
+        let target_alias = del.alias.as_deref().unwrap_or(&del.table_name);
+        let target_width = entry.schema.columns.len();
         let snap = self.active.as_ref().unwrap().snapshot;
 
-        let matched = self.db.scan_table_rows_with_filter(
-            tid,
-            &entry,
-            &layout,
-            del.where_clause.as_ref(),
-            params,
-            &snap,
-        )?;
+        let matched: Vec<(i64, Vec<Value>)> = if let Some(ref using_factor) = del.using {
+            let target_layout = RowLayout::from_schema(target_alias, &entry.schema);
+            let all_target = self.db.scan_table_rows_with_pk_and_filter(
+                tid,
+                &entry,
+                &target_layout,
+                None,
+                params,
+                &snap,
+            )?;
+            let mut cur_layout = RowLayout {
+                columns: Vec::with_capacity(1 + target_width),
+            };
+            cur_layout
+                .columns
+                .push(("\0__del_pk".to_string(), "__pk".to_string()));
+            cur_layout.columns.extend(target_layout.columns.clone());
+            let mut cur_rows: Vec<Vec<Value>> = all_target
+                .into_iter()
+                .map(|(pk, row)| {
+                    let mut v = Vec::with_capacity(1 + target_width);
+                    v.push(Value::Int64(pk));
+                    v.extend(row);
+                    v
+                })
+                .collect();
 
-        let mut deleted = 0u64;
-        for row in matched {
-            if let Value::Int64(pk) = row[entry.schema.primary_key_col] {
-                if self.delete_row_in_active_txn(tid, pk)? {
-                    deleted += 1;
+            let empty_ctes = HashMap::new();
+            let (u_layout, u_rows, _) = self.db.load_table_factor(
+                using_factor,
+                Vec::new(),
+                params,
+                &snap,
+                &empty_ctes,
+            )?;
+            let (next_l, next_r) = execute_join(
+                dovetail_sql::JoinType::Cross,
+                &cur_layout,
+                cur_rows,
+                &u_layout,
+                u_rows,
+                None,
+                params,
+                self.db.json_dict(),
+            )?;
+            cur_layout = next_l;
+            cur_rows = next_r;
+            for join in &del.joins {
+                let (r_layout, r_rows, _) = self.db.load_table_factor(
+                    &join.right,
+                    Vec::new(),
+                    params,
+                    &snap,
+                    &empty_ctes,
+                )?;
+                let (nl, nr) = self.db.apply_join_clause(
+                    join,
+                    cur_layout,
+                    cur_rows,
+                    r_layout,
+                    r_rows,
+                    params,
+                )?;
+                cur_layout = nl;
+                cur_rows = nr;
+            }
+            if let Some(ref w) = del.where_clause {
+                let bw = bind_expr(w, &cur_layout, params)?;
+                cur_rows.retain(|r| {
+                    matches!(eval_bound(&bw, r, self.db.json_dict()), Ok(v) if is_truthy(&v))
+                });
+            }
+            let mut seen_pks = HashSet::new();
+            let mut out = Vec::new();
+            for full_row in cur_rows {
+                if let Value::Int64(pk) = full_row[0] {
+                    if seen_pks.insert(pk) {
+                        out.push((pk, full_row[1..=target_width].to_vec()));
+                    }
                 }
             }
+            out
+        } else {
+            let layout = RowLayout::from_schema(target_alias, &entry.schema);
+            self.db.scan_table_rows_with_pk_and_filter(
+                tid,
+                &entry,
+                &layout,
+                del.where_clause.as_ref(),
+                params,
+                &snap,
+            )?
+        };
+
+        let mut deleted_rows = Vec::new();
+        for (pk, row) in matched {
+            self.enforce_foreign_keys_on_delete_in_txn(
+                &del.table_name,
+                &entry.schema,
+                &row,
+                &snap,
+            )?;
+            trigger::fire_triggers_in_conn(
+                self,
+                &del.table_name,
+                &entry.schema,
+                TriggerTiming::Before,
+                TriggerEvent::Delete,
+                Some(&row),
+                None,
+            )?;
+            if self.delete_row_in_active_txn(tid, pk)? {
+                trigger::fire_triggers_in_conn(
+                    self,
+                    &del.table_name,
+                    &entry.schema,
+                    TriggerTiming::After,
+                    TriggerEvent::Delete,
+                    Some(&row),
+                    None,
+                )?;
+                deleted_rows.push(row);
+            }
         }
-        Ok(QueryResult::empty(deleted))
+        self.db.build_dml_result(
+            &del.table_name,
+            &entry.schema,
+            &deleted_rows,
+            del.returning.as_deref(),
+            params,
+        )
     }
 }
 

@@ -12,6 +12,8 @@ pub enum Token {
     // Punctuation
     LParen,
     RParen,
+    LBracket,
+    RBracket,
     Comma,
     Dot,
     Semicolon,
@@ -44,6 +46,10 @@ pub enum Token {
     QuestionPipe,   // ?|
     QuestionAmp,    // ?&
     Concat,         // ||
+    Tilde,          // ~
+    TildeStar,      // ~*
+    NotTilde,       // !~
+    NotTildeStar,   // !~*
 
     Eof,
 }
@@ -67,12 +73,28 @@ pub fn tokenize(sql: &str) -> Result<Vec<Token>> {
                     i += 1;
                 }
             }
+            // Block comment /* ... */
+            b'/' if bytes.get(i + 1) == Some(&b'*') => {
+                i += 2;
+                while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                    i += 1;
+                }
+                i = (i + 2).min(bytes.len());
+            }
             b'(' => {
                 tokens.push(Token::LParen);
                 i += 1;
             }
             b')' => {
                 tokens.push(Token::RParen);
+                i += 1;
+            }
+            b'[' => {
+                tokens.push(Token::LBracket);
+                i += 1;
+            }
+            b']' => {
+                tokens.push(Token::RBracket);
                 i += 1;
             }
             b',' => {
@@ -110,6 +132,24 @@ pub fn tokenize(sql: &str) -> Result<Vec<Token>> {
             b'!' if bytes.get(i + 1) == Some(&b'=') => {
                 tokens.push(Token::Ne);
                 i += 2;
+            }
+            b'!' if bytes.get(i + 1) == Some(&b'~') => {
+                if bytes.get(i + 2) == Some(&b'*') {
+                    tokens.push(Token::NotTildeStar);
+                    i += 3;
+                } else {
+                    tokens.push(Token::NotTilde);
+                    i += 2;
+                }
+            }
+            b'~' => {
+                if bytes.get(i + 1) == Some(&b'*') {
+                    tokens.push(Token::TildeStar);
+                    i += 2;
+                } else {
+                    tokens.push(Token::Tilde);
+                    i += 1;
+                }
             }
             b':' if bytes.get(i + 1) == Some(&b':') => {
                 tokens.push(Token::DoubleColon);

@@ -74,6 +74,11 @@ impl JsonKeyDict {
         self.len() == 0
     }
 
+    /// Returns a snapshot of all interned JSON keys in exact `KeyId` (`0..len`) order.
+    pub fn all_keys_in_order(&self) -> Vec<String> {
+        self.inner.read().unwrap().id_to_str.clone()
+    }
+
     /// Serializes the full dictionary for catalog persistence.
     pub fn encode(&self) -> Vec<u8> {
         let r = self.inner.read().unwrap();

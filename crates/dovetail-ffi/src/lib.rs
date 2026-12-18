@@ -65,14 +65,18 @@ impl DtStmt {
         for val in row {
             let opt = match val {
                 Value::Text(s) => CString::new(s.replace('\0', " ")).ok(),
-                Value::Jsonb(b) => {
+                Value::Jsonb(b) | Value::Array(b) => {
                     let s = dovetail_json::DjbRef::new(b)
                         .map(|d| d.to_owned_value(self.db.json_dict()).to_json_string())
                         .unwrap_or_default();
                     CString::new(s).ok()
                 }
-                Value::Int64(n) => CString::new(n.to_string()).ok(),
+                Value::Int64(n) | Value::Timestamp(n) => CString::new(n.to_string()).ok(),
                 Value::Float64(f) => CString::new(f.to_string()).ok(),
+                Value::Decimal(d) => CString::new(d.to_string()).ok(),
+                Value::Date(d) => CString::new(dovetail_common::format_date_days(*d)).ok(),
+                Value::Time(t) => CString::new(dovetail_common::format_time_micros(*t)).ok(),
+                Value::Uuid(u) => CString::new(dovetail_common::format_uuid(u)).ok(),
                 Value::Bool(b) => CString::new(if *b { "true" } else { "false" }).ok(),
                 _ => None,
             };
@@ -558,9 +562,13 @@ pub unsafe extern "C" fn dt_column_type(stmt: *mut DtStmt, col_idx: c_int) -> c_
         Some(Value::Bool(_)) => DT_TYPE_BOOL,
         Some(Value::Int64(_)) | Some(Value::Timestamp(_)) => DT_TYPE_INT64,
         Some(Value::Float64(_)) => DT_TYPE_DOUBLE,
-        Some(Value::Text(_)) => DT_TYPE_TEXT,
+        Some(Value::Text(_))
+        | Some(Value::Decimal(_))
+        | Some(Value::Date(_))
+        | Some(Value::Time(_))
+        | Some(Value::Uuid(_)) => DT_TYPE_TEXT,
         Some(Value::Blob(_)) => DT_TYPE_BLOB,
-        Some(Value::Jsonb(_)) => DT_TYPE_JSONB,
+        Some(Value::Jsonb(_)) | Some(Value::Array(_)) => DT_TYPE_JSONB,
         _ => DT_TYPE_NULL,
     }
 }
@@ -582,7 +590,8 @@ pub unsafe extern "C" fn dt_column_int64(stmt: *mut DtStmt, col_idx: c_int) -> i
         return 0;
     }
     match current_value(&*stmt, col_idx) {
-        Some(Value::Int64(n)) | Some(Value::Timestamp(n)) => *n,
+        Some(Value::Int64(n)) | Some(Value::Timestamp(n)) | Some(Value::Time(n)) => *n,
+        Some(Value::Date(d)) => *d as i64,
         Some(Value::Float64(f)) => *f as i64,
         Some(Value::Bool(b)) => *b as i64,
         _ => 0,
@@ -596,6 +605,7 @@ pub unsafe extern "C" fn dt_column_double(stmt: *mut DtStmt, col_idx: c_int) -> 
     }
     match current_value(&*stmt, col_idx) {
         Some(Value::Float64(f)) => *f,
+        Some(Value::Decimal(d)) => d.to_f64(),
         Some(Value::Int64(n)) => *n as f64,
         _ => 0.0,
     }
@@ -640,11 +650,17 @@ pub unsafe extern "C" fn dt_column_blob(
         return ptr::null();
     }
     match current_value(&*stmt, col_idx) {
-        Some(Value::Blob(b)) | Some(Value::Jsonb(b)) => {
+        Some(Value::Blob(b)) | Some(Value::Jsonb(b)) | Some(Value::Array(b)) => {
             if !out_len.is_null() {
                 *out_len = b.len();
             }
             b.as_ptr()
+        }
+        Some(Value::Uuid(u)) => {
+            if !out_len.is_null() {
+                *out_len = 16;
+            }
+            u.as_ptr()
         }
         Some(Value::Text(s)) => {
             if !out_len.is_null() {

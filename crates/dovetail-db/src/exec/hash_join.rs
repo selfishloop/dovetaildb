@@ -51,6 +51,7 @@ pub enum HashKey {
     Bool(bool),
     Int(i64),
     FloatBits(u64),
+    Decimal(dovetail_common::Decimal),
     Text(String),
     Bytes(Vec<u8>),
     Tuple(Vec<HashKey>),
@@ -62,10 +63,13 @@ impl HashKey {
         match v {
             Value::Null => HashKey::Null,
             Value::Bool(b) => HashKey::Bool(*b),
-            Value::Int64(n) | Value::Timestamp(n) => HashKey::Int(*n),
+            Value::Int64(n) | Value::Timestamp(n) | Value::Time(n) => HashKey::Int(*n),
+            Value::Date(d) => HashKey::Int(*d as i64),
             Value::Float64(f) => HashKey::FloatBits(if *f == 0.0 { 0.0f64.to_bits() } else { f.to_bits() }),
+            Value::Decimal(d) => HashKey::Decimal(d.normalize()),
             Value::Text(s) => HashKey::Text(s.clone()),
-            Value::Blob(b) | Value::Jsonb(b) => HashKey::Bytes(b.clone()),
+            Value::Uuid(u) => HashKey::Bytes(u.to_vec()),
+            Value::Blob(b) | Value::Jsonb(b) | Value::Array(b) => HashKey::Bytes(b.clone()),
         }
     }
 
@@ -266,7 +270,7 @@ pub fn execute_join(
     };
 
     let mut out = Vec::new();
-    let mut right_matched = if join_type == JoinType::Right {
+    let mut right_matched = if matches!(join_type, JoinType::Right | JoinType::Full) {
         vec![false; right_rows.len()]
     } else {
         Vec::new()
@@ -284,13 +288,13 @@ pub fn execute_join(
             };
             if pass {
                 any_match = true;
-                if join_type == JoinType::Right {
+                if matches!(join_type, JoinType::Right | JoinType::Full) {
                     right_matched[ri] = true;
                 }
                 out.push(combined);
             }
         }
-        if !any_match && join_type == JoinType::Left {
+        if !any_match && matches!(join_type, JoinType::Left | JoinType::Full) {
             let mut combined = Vec::with_capacity(left_width + right_width);
             combined.extend(lrow.iter().cloned());
             combined.resize(left_width + right_width, Value::Null);
@@ -298,7 +302,7 @@ pub fn execute_join(
         }
     }
 
-    if join_type == JoinType::Right {
+    if matches!(join_type, JoinType::Right | JoinType::Full) {
         for (ri, rrow) in right_rows.iter().enumerate() {
             if !right_matched[ri] {
                 let mut combined = vec![Value::Null; left_width];
@@ -368,7 +372,7 @@ fn execute_i64_hash_join(
     // For INNER JOIN, always build on the smaller relation!
     let build_right = match join_type {
         JoinType::Inner => right_rows.len() <= left_rows.len(),
-        JoinType::Left => true,
+        JoinType::Left | JoinType::Full => true,
         JoinType::Right => false,
         JoinType::Cross => true,
     };
@@ -380,6 +384,11 @@ fn execute_i64_hash_join(
         let mut bloom = JoinBloomFilter::with_capacity(right_rows.len());
         let mut map: FxHashMap<i64, JoinBucket> =
             FxHashMap::with_capacity_and_hasher(right_rows.len(), Default::default());
+        let mut right_matched = if join_type == JoinType::Full {
+            vec![false; right_rows.len()]
+        } else {
+            Vec::new()
+        };
 
         for (ri, rrow) in right_rows.iter().enumerate() {
             if let Value::Int64(k) = rrow[r_col] {
@@ -407,16 +416,29 @@ fn execute_i64_hash_join(
                                 }
                             }
                             matched = true;
+                            if join_type == JoinType::Full {
+                                right_matched[ri as usize] = true;
+                            }
                             out.push(combined);
                         }
                     }
                 }
             }
-            if !matched && join_type == JoinType::Left {
+            if !matched && matches!(join_type, JoinType::Left | JoinType::Full) {
                 let mut combined = Vec::with_capacity(left_width + right_width);
                 combined.extend(lrow.iter().cloned());
                 combined.resize(left_width + right_width, Value::Null);
                 out.push(combined);
+            }
+        }
+
+        if join_type == JoinType::Full {
+            for (ri, rrow) in right_rows.iter().enumerate() {
+                if !right_matched[ri] {
+                    let mut combined = vec![Value::Null; left_width];
+                    combined.extend(rrow.iter().cloned());
+                    out.push(combined);
+                }
             }
         }
     } else {
@@ -482,7 +504,7 @@ fn execute_generic_hash_join(
 ) -> Result<(RowLayout, Vec<Vec<Value>>)> {
     let build_right = match join_type {
         JoinType::Inner => right_rows.len() <= left_rows.len(),
-        JoinType::Left => true,
+        JoinType::Left | JoinType::Full => true,
         JoinType::Right => false,
         JoinType::Cross => true,
     };
@@ -493,6 +515,11 @@ fn execute_generic_hash_join(
         let mut bloom = JoinBloomFilter::with_capacity(right_rows.len());
         let mut map: FxHashMap<HashKey, Vec<usize>> =
             FxHashMap::with_capacity_and_hasher(right_rows.len(), Default::default());
+        let mut right_matched = if join_type == JoinType::Full {
+            vec![false; right_rows.len()]
+        } else {
+            Vec::new()
+        };
 
         for (ri, rrow) in right_rows.iter().enumerate() {
             let kv = eval_bound(right_key_expr, rrow, dict)?;
@@ -521,16 +548,29 @@ fn execute_generic_hash_join(
                                 }
                             }
                             matched = true;
+                            if join_type == JoinType::Full {
+                                right_matched[ri] = true;
+                            }
                             out.push(combined);
                         }
                     }
                 }
             }
-            if !matched && join_type == JoinType::Left {
+            if !matched && matches!(join_type, JoinType::Left | JoinType::Full) {
                 let mut combined = Vec::with_capacity(left_width + right_width);
                 combined.extend(lrow.iter().cloned());
                 combined.resize(left_width + right_width, Value::Null);
                 out.push(combined);
+            }
+        }
+
+        if join_type == JoinType::Full {
+            for (ri, rrow) in right_rows.iter().enumerate() {
+                if !right_matched[ri] {
+                    let mut combined = vec![Value::Null; left_width];
+                    combined.extend(rrow.iter().cloned());
+                    out.push(combined);
+                }
             }
         }
     } else {

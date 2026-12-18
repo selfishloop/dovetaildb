@@ -1,7 +1,10 @@
 use std::cmp::Ordering;
 use std::collections::HashSet;
 
-use dovetail_common::{DataType, DovetailError, Result, TableSchema, Value};
+use dovetail_common::{
+    format_date_days, format_time_micros, format_uuid, parse_date_str, parse_time_str,
+    parse_uuid_str, DataType, Decimal, DovetailError, Result, TableSchema, Value,
+};
 use dovetail_json::{
     jsonb_array_length, jsonb_insert, jsonb_pretty, jsonb_set, jsonb_strip_nulls, jsonb_typeof,
     op_all_keys_exist, op_any_key_exists, op_arrow_idx, op_arrow_key, op_arrow_text_idx,
@@ -40,13 +43,19 @@ impl RowLayout {
         if let Some(t) = table {
             self.columns
                 .iter()
-                .position(|(ta, cn)| ta.eq_ignore_ascii_case(t) && cn.eq_ignore_ascii_case(name))
+                .position(|(ta, cn)| {
+                    let ta_clean = ta.strip_prefix('\0').unwrap_or(ta.as_str());
+                    ta_clean.eq_ignore_ascii_case(t) && cn.eq_ignore_ascii_case(name)
+                })
                 .ok_or_else(|| {
                     DovetailError::InvalidArgument(format!("Column '{}.{}' not found", t, name))
                 })
         } else {
             let mut found = None;
-            for (idx, (_, cn)) in self.columns.iter().enumerate() {
+            for (idx, (ta, cn)) in self.columns.iter().enumerate() {
+                if ta.starts_with('\0') {
+                    continue;
+                }
                 if cn.eq_ignore_ascii_case(name) {
                     if found.is_some() {
                         return Err(DovetailError::InvalidArgument(format!(
@@ -263,6 +272,7 @@ pub fn eval_bound(expr: &BoundExpr, row: &[Value], dict: &JsonKeyDict) -> Result
                     Value::Null => Ok(Value::Null),
                     Value::Int64(n) => Ok(Value::Int64(-n)),
                     Value::Float64(f) => Ok(Value::Float64(-f)),
+                    Value::Decimal(d) => Ok(Value::Decimal(d.neg())),
                     _ => Err(DovetailError::TypeMismatch {
                         expected: "NUMBER".into(),
                         actual: format!("{:?}", v.data_type()),
@@ -484,8 +494,32 @@ fn eval_binary_values(lv: Value, op: BinaryOp, rv: Value, dict: &JsonKeyDict) ->
             (Value::Float64(a), Value::Float64(b)) => Ok(Value::Float64(a + b)),
             (Value::Int64(a), Value::Float64(b)) => Ok(Value::Float64(a as f64 + b)),
             (Value::Float64(a), Value::Int64(b)) => Ok(Value::Float64(a + b as f64)),
+            (Value::Decimal(a), Value::Decimal(b)) => Ok(Value::Decimal(a.checked_add(b)?)),
+            (Value::Decimal(a), Value::Int64(b)) => {
+                Ok(Value::Decimal(a.checked_add(Decimal::from_i64(b))?))
+            }
+            (Value::Int64(a), Value::Decimal(b)) => {
+                Ok(Value::Decimal(Decimal::from_i64(a).checked_add(b)?))
+            }
+            (Value::Decimal(a), Value::Float64(b)) => {
+                Ok(Value::Decimal(a.checked_add(Decimal::from_f64(b)?)?))
+            }
+            (Value::Float64(a), Value::Decimal(b)) => {
+                Ok(Value::Decimal(Decimal::from_f64(a)?.checked_add(b)?))
+            }
+            (Value::Timestamp(t), Value::Int64(d)) | (Value::Int64(d), Value::Timestamp(t)) => {
+                Ok(Value::Timestamp(t.wrapping_add(d)))
+            }
+            (Value::Date(d), Value::Int64(days)) | (Value::Int64(days), Value::Date(d)) => {
+                Ok(Value::Date(d.wrapping_add(days as i32)))
+            }
+            (Value::Time(t), Value::Int64(secs)) | (Value::Int64(secs), Value::Time(t)) => {
+                Ok(Value::Time(
+                    (t + secs.saturating_mul(1_000_000)).rem_euclid(86_400 * 1_000_000),
+                ))
+            }
             _ => Err(DovetailError::TypeMismatch {
-                expected: "NUMBER".into(),
+                expected: "NUMBER, DECIMAL, DATE, or TIMESTAMP".into(),
                 actual: "non-numeric".into(),
             }),
         },
@@ -494,6 +528,24 @@ fn eval_binary_values(lv: Value, op: BinaryOp, rv: Value, dict: &JsonKeyDict) ->
             (Value::Float64(a), Value::Float64(b)) => Ok(Value::Float64(a - b)),
             (Value::Int64(a), Value::Float64(b)) => Ok(Value::Float64(a as f64 - b)),
             (Value::Float64(a), Value::Int64(b)) => Ok(Value::Float64(a - b as f64)),
+            (Value::Decimal(a), Value::Decimal(b)) => Ok(Value::Decimal(a.checked_sub(b)?)),
+            (Value::Decimal(a), Value::Int64(b)) => {
+                Ok(Value::Decimal(a.checked_sub(Decimal::from_i64(b))?))
+            }
+            (Value::Int64(a), Value::Decimal(b)) => {
+                Ok(Value::Decimal(Decimal::from_i64(a).checked_sub(b)?))
+            }
+            (Value::Decimal(a), Value::Float64(b)) => {
+                Ok(Value::Decimal(a.checked_sub(Decimal::from_f64(b)?)?))
+            }
+            (Value::Float64(a), Value::Decimal(b)) => {
+                Ok(Value::Decimal(Decimal::from_f64(a)?.checked_sub(b)?))
+            }
+            (Value::Timestamp(t), Value::Int64(d)) => Ok(Value::Timestamp(t.wrapping_sub(d))),
+            (Value::Timestamp(a), Value::Timestamp(b)) => Ok(Value::Int64(a.wrapping_sub(b))),
+            (Value::Date(d), Value::Int64(days)) => Ok(Value::Date(d.wrapping_sub(days as i32))),
+            (Value::Date(a), Value::Date(b)) => Ok(Value::Int64((a as i64) - (b as i64))),
+            (Value::Time(a), Value::Time(b)) => Ok(Value::Int64((a - b) / 1_000_000)),
             // PostgreSQL JSONB `-` operator (delete key or array index!)
             (Value::Jsonb(b), Value::Text(k)) => {
                 let doc = DjbRef::new(&b)?;
@@ -504,7 +556,7 @@ fn eval_binary_values(lv: Value, op: BinaryOp, rv: Value, dict: &JsonKeyDict) ->
                 Ok(Value::Jsonb(op_delete_index(doc, idx as isize, dict)))
             }
             _ => Err(DovetailError::TypeMismatch {
-                expected: "NUMBER or JSONB".into(),
+                expected: "NUMBER, DECIMAL, DATE, TIMESTAMP, or JSONB".into(),
                 actual: "incompatible".into(),
             }),
         },
@@ -513,8 +565,21 @@ fn eval_binary_values(lv: Value, op: BinaryOp, rv: Value, dict: &JsonKeyDict) ->
             (Value::Float64(a), Value::Float64(b)) => Ok(Value::Float64(a * b)),
             (Value::Int64(a), Value::Float64(b)) => Ok(Value::Float64(a as f64 * b)),
             (Value::Float64(a), Value::Int64(b)) => Ok(Value::Float64(a * b as f64)),
+            (Value::Decimal(a), Value::Decimal(b)) => Ok(Value::Decimal(a.checked_mul(b)?)),
+            (Value::Decimal(a), Value::Int64(b)) => {
+                Ok(Value::Decimal(a.checked_mul(Decimal::from_i64(b))?))
+            }
+            (Value::Int64(a), Value::Decimal(b)) => {
+                Ok(Value::Decimal(Decimal::from_i64(a).checked_mul(b)?))
+            }
+            (Value::Decimal(a), Value::Float64(b)) => {
+                Ok(Value::Decimal(a.checked_mul(Decimal::from_f64(b)?)?))
+            }
+            (Value::Float64(a), Value::Decimal(b)) => {
+                Ok(Value::Decimal(Decimal::from_f64(a)?.checked_mul(b)?))
+            }
             _ => Err(DovetailError::TypeMismatch {
-                expected: "NUMBER".into(),
+                expected: "NUMBER or DECIMAL".into(),
                 actual: "non-numeric".into(),
             }),
         },
@@ -526,8 +591,21 @@ fn eval_binary_values(lv: Value, op: BinaryOp, rv: Value, dict: &JsonKeyDict) ->
             (Value::Float64(a), Value::Float64(b)) => Ok(Value::Float64(a / b)),
             (Value::Int64(a), Value::Float64(b)) => Ok(Value::Float64(a as f64 / b)),
             (Value::Float64(a), Value::Int64(b)) => Ok(Value::Float64(a / b as f64)),
+            (Value::Decimal(a), Value::Decimal(b)) => Ok(Value::Decimal(a.checked_div(b)?)),
+            (Value::Decimal(a), Value::Int64(b)) => {
+                Ok(Value::Decimal(a.checked_div(Decimal::from_i64(b))?))
+            }
+            (Value::Int64(a), Value::Decimal(b)) => {
+                Ok(Value::Decimal(Decimal::from_i64(a).checked_div(b)?))
+            }
+            (Value::Decimal(a), Value::Float64(b)) => {
+                Ok(Value::Decimal(a.checked_div(Decimal::from_f64(b)?)?))
+            }
+            (Value::Float64(a), Value::Decimal(b)) => {
+                Ok(Value::Decimal(Decimal::from_f64(a)?.checked_div(b)?))
+            }
             _ => Err(DovetailError::TypeMismatch {
-                expected: "NUMBER".into(),
+                expected: "NUMBER or DECIMAL".into(),
                 actual: "non-numeric".into(),
             }),
         },
@@ -553,8 +631,15 @@ fn eval_binary_values(lv: Value, op: BinaryOp, rv: Value, dict: &JsonKeyDict) ->
                 let rb = parse_json_to_djb(&b, dict)?;
                 Ok(Value::Jsonb(op_concat(DjbRef::new(&a)?, DjbRef::new(&rb)?, dict)))
             }
+            (Value::Array(a), Value::Array(b)) => {
+                Ok(Value::Array(op_concat(DjbRef::new(&a)?, DjbRef::new(&b)?, dict)))
+            }
+            (Value::Array(a), other) => {
+                let elem_arr = sql_values_to_djb_array(&[other], dict)?;
+                Ok(Value::Array(op_concat(DjbRef::new(&a)?, DjbRef::new(&elem_arr)?, dict)))
+            }
             _ => Err(DovetailError::TypeMismatch {
-                expected: "TEXT or JSONB".into(),
+                expected: "TEXT, JSONB, or ARRAY".into(),
                 actual: "incompatible".into(),
             }),
         },
@@ -702,6 +787,21 @@ fn eval_binary_values(lv: Value, op: BinaryOp, rv: Value, dict: &JsonKeyDict) ->
             };
             Ok(Value::Bool(op_path_match(DjbRef::new(&lb)?, &path_str, dict)?))
         }
+        BinaryOp::RegexMatch
+        | BinaryOp::RegexIMatch
+        | BinaryOp::RegexNotMatch
+        | BinaryOp::RegexNotIMatch => {
+            if matches!(lv, Value::Null) || matches!(rv, Value::Null) {
+                return Ok(Value::Null);
+            }
+            let (Value::Text(t), Value::Text(p)) = (lv, rv) else {
+                return Ok(Value::Bool(false));
+            };
+            let ci = matches!(op, BinaryOp::RegexIMatch | BinaryOp::RegexNotIMatch);
+            let neg = matches!(op, BinaryOp::RegexNotMatch | BinaryOp::RegexNotIMatch);
+            let m = crate::exec::functions::regex_match(&t, &p, ci)?;
+            Ok(Value::Bool(if neg { !m } else { m }))
+        }
         BinaryOp::And | BinaryOp::Or => unreachable!(),
     }
 }
@@ -767,6 +867,70 @@ fn eval_scalar_function(
             }
             Ok(Value::Null)
         }
+        "nullif" => {
+            if vals.len() != 2 {
+                return Err(DovetailError::InvalidArgument(
+                    "NULLIF(a, b) takes 2 arguments".into(),
+                ));
+            }
+            if compare_values(&vals[0], &vals[1]) == Some(Ordering::Equal) {
+                Ok(Value::Null)
+            } else {
+                Ok(vals[0].clone())
+            }
+        }
+        "trim" => match vals.first() {
+            Some(Value::Text(s)) => Ok(Value::Text(s.trim().to_owned())),
+            Some(Value::Null) => Ok(Value::Null),
+            _ => Err(DovetailError::InvalidArgument("TRIM expects TEXT".into())),
+        },
+        "substr" | "substring" => {
+            if vals.len() < 2 || vals.len() > 3 {
+                return Err(DovetailError::InvalidArgument(
+                    "SUBSTR(text, start [, len]) takes 2 or 3 arguments".into(),
+                ));
+            }
+            match (&vals[0], &vals[1]) {
+                (Value::Null, _) | (_, Value::Null) => Ok(Value::Null),
+                (Value::Text(s), Value::Int64(start_1)) => {
+                    let chars: Vec<char> = s.chars().collect();
+                    let start0 = (*start_1).max(1) as usize - 1;
+                    if start0 >= chars.len() {
+                        return Ok(Value::Text(String::new()));
+                    }
+                    let take = if vals.len() == 3 {
+                        match vals[2] {
+                            Value::Int64(l) if l >= 0 => l as usize,
+                            Value::Null => return Ok(Value::Null),
+                            _ => 0,
+                        }
+                    } else {
+                        chars.len() - start0
+                    };
+                    let end = (start0 + take).min(chars.len());
+                    Ok(Value::Text(chars[start0..end].iter().collect()))
+                }
+                _ => Err(DovetailError::InvalidArgument(
+                    "SUBSTR expects (TEXT, INT [, INT])".into(),
+                )),
+            }
+        }
+        "replace" => {
+            if vals.len() != 3 {
+                return Err(DovetailError::InvalidArgument(
+                    "REPLACE(text, from, to) takes 3 arguments".into(),
+                ));
+            }
+            match (&vals[0], &vals[1], &vals[2]) {
+                (Value::Text(s), Value::Text(from), Value::Text(to)) => {
+                    Ok(Value::Text(s.replace(from.as_str(), to.as_str())))
+                }
+                (Value::Null, _, _) | (_, Value::Null, _) | (_, _, Value::Null) => Ok(Value::Null),
+                _ => Err(DovetailError::InvalidArgument(
+                    "REPLACE expects 3 TEXT arguments".into(),
+                )),
+            }
+        }
         "lower" => match vals.first() {
             Some(Value::Text(s)) => Ok(Value::Text(s.to_lowercase())),
             Some(Value::Null) => Ok(Value::Null),
@@ -779,13 +943,18 @@ fn eval_scalar_function(
         },
         "length" => match vals.first() {
             Some(Value::Text(s)) => Ok(Value::Int64(s.chars().count() as i64)),
+            Some(Value::Uuid(_)) => Ok(Value::Int64(36)),
+            Some(Value::Array(b)) => Ok(jsonb_array_length(DjbRef::new(b)?)
+                .map(|n| Value::Int64(n as i64))
+                .unwrap_or(Value::Null)),
             Some(Value::Blob(b)) | Some(Value::Jsonb(b)) => Ok(Value::Int64(b.len() as i64)),
             Some(Value::Null) => Ok(Value::Null),
-            _ => Err(DovetailError::InvalidArgument("LENGTH expects TEXT/BLOB".into())),
+            _ => Err(DovetailError::InvalidArgument("LENGTH expects TEXT/BLOB/UUID/ARRAY".into())),
         },
         "abs" => match vals.first() {
             Some(Value::Int64(n)) => Ok(Value::Int64(n.abs())),
             Some(Value::Float64(f)) => Ok(Value::Float64(f.abs())),
+            Some(Value::Decimal(d)) => Ok(Value::Decimal(d.abs())),
             Some(Value::Null) => Ok(Value::Null),
             _ => Err(DovetailError::InvalidArgument("ABS expects NUMBER".into())),
         },
@@ -904,6 +1073,523 @@ fn eval_scalar_function(
                 dict,
             )))
         }
+
+        // ---------- Date / Time & Interval Functions ----------
+        "now" | "current_timestamp" => {
+            Ok(Value::Timestamp(crate::exec::functions::now_unix_secs()))
+        }
+        "current_date" => {
+            let secs = crate::exec::functions::now_unix_secs();
+            let day_secs = crate::exec::functions::date_trunc_secs("day", secs)?;
+            Ok(Value::Timestamp(day_secs))
+        }
+        "__interval" => match vals.first() {
+            Some(Value::Text(spec)) => Ok(Value::Int64(
+                crate::exec::functions::parse_interval_secs(spec)?,
+            )),
+            _ => Err(DovetailError::InvalidArgument("INTERVAL expects TEXT".into())),
+        },
+        "to_timestamp" | "timestamp" | "date" => match vals.first() {
+            Some(v) => match crate::exec::functions::value_to_unix_secs(v)? {
+                Some(s) => {
+                    if name == "date" {
+                        Ok(Value::Text(crate::exec::functions::format_iso_date(s)))
+                    } else {
+                        Ok(Value::Timestamp(s))
+                    }
+                }
+                None => Ok(Value::Null),
+            },
+            None => Ok(Value::Null),
+        },
+        "to_char" | "format_timestamp" => match vals.first() {
+            Some(v) => match crate::exec::functions::value_to_unix_secs(v)? {
+                Some(s) => Ok(Value::Text(crate::exec::functions::format_iso_timestamp(s))),
+                None => Ok(Value::Null),
+            },
+            None => Ok(Value::Null),
+        },
+        "date_trunc" => {
+            if vals.len() != 2 {
+                return Err(DovetailError::InvalidArgument(
+                    "DATE_TRUNC(unit, ts) takes 2 arguments".into(),
+                ));
+            }
+            let Value::Text(ref unit) = vals[0] else {
+                return Ok(Value::Null);
+            };
+            match crate::exec::functions::value_to_unix_secs(&vals[1])? {
+                Some(s) => Ok(Value::Timestamp(crate::exec::functions::date_trunc_secs(
+                    unit, s,
+                )?)),
+                None => Ok(Value::Null),
+            }
+        }
+        "extract" | "date_part" => {
+            if vals.len() != 2 {
+                return Err(DovetailError::InvalidArgument(
+                    "EXTRACT(field FROM ts) takes 2 arguments".into(),
+                ));
+            }
+            let Value::Text(ref field) = vals[0] else {
+                return Ok(Value::Null);
+            };
+            match crate::exec::functions::value_to_unix_secs(&vals[1])? {
+                Some(s) => Ok(Value::Int64(crate::exec::functions::extract_field(
+                    field, s,
+                )?)),
+                None => Ok(Value::Null),
+            }
+        }
+        "age" => {
+            if vals.is_empty() || vals.len() > 2 {
+                return Err(DovetailError::InvalidArgument(
+                    "AGE(ts1 [, ts2]) takes 1 or 2 arguments".into(),
+                ));
+            }
+            let Some(t1) = crate::exec::functions::value_to_unix_secs(&vals[0])? else {
+                return Ok(Value::Null);
+            };
+            let t2 = if vals.len() == 2 {
+                match crate::exec::functions::value_to_unix_secs(&vals[1])? {
+                    Some(v) => v,
+                    None => return Ok(Value::Null),
+                }
+            } else {
+                crate::exec::functions::now_unix_secs()
+            };
+            Ok(Value::Int64(t1 - t2))
+        }
+
+        // ---------- String Functions ----------
+        "concat" => {
+            let mut out = String::new();
+            for v in vals {
+                match v {
+                    Value::Null => {} // PostgreSQL CONCAT skips NULLs!
+                    Value::Text(s) => out.push_str(&s),
+                    Value::Int64(n) => out.push_str(&n.to_string()),
+                    Value::Float64(f) => out.push_str(&f.to_string()),
+                    Value::Decimal(d) => out.push_str(&d.to_string()),
+                    Value::Bool(b) => out.push_str(&b.to_string()),
+                    Value::Timestamp(t) => {
+                        out.push_str(&crate::exec::functions::format_iso_timestamp(t))
+                    }
+                    Value::Date(d) => out.push_str(&format_date_days(d)),
+                    Value::Time(t) => out.push_str(&format_time_micros(t)),
+                    Value::Uuid(u) => out.push_str(&format_uuid(&u)),
+                    Value::Jsonb(b) | Value::Array(b) => {
+                        if let Ok(r) = DjbRef::new(&b) {
+                            out.push_str(&r.to_owned_value(dict).to_json_string());
+                        }
+                    }
+                    Value::Blob(b) => out.push_str(&format!("<{} bytes>", b.len())),
+                }
+            }
+            Ok(Value::Text(out))
+        }
+        "concat_ws" => {
+            if vals.is_empty() {
+                return Err(DovetailError::InvalidArgument(
+                    "CONCAT_WS(sep, ...) requires at least 1 argument".into(),
+                ));
+            }
+            let Value::Text(ref sep) = vals[0] else {
+                return Ok(Value::Null);
+            };
+            let mut parts = Vec::new();
+            for v in &vals[1..] {
+                match v {
+                    Value::Null => {}
+                    Value::Text(s) => parts.push(s.clone()),
+                    Value::Int64(n) => parts.push(n.to_string()),
+                    Value::Float64(f) => parts.push(f.to_string()),
+                    Value::Decimal(d) => parts.push(d.to_string()),
+                    Value::Bool(b) => parts.push(b.to_string()),
+                    Value::Timestamp(t) => {
+                        parts.push(crate::exec::functions::format_iso_timestamp(*t))
+                    }
+                    Value::Date(d) => parts.push(format_date_days(*d)),
+                    Value::Time(t) => parts.push(format_time_micros(*t)),
+                    Value::Uuid(u) => parts.push(format_uuid(u)),
+                    _ => {}
+                }
+            }
+            Ok(Value::Text(parts.join(sep)))
+        }
+        "ltrim" => match vals.first() {
+            Some(Value::Text(s)) => {
+                if let Some(Value::Text(chars)) = vals.get(1) {
+                    Ok(Value::Text(
+                        s.trim_start_matches(|c| chars.contains(c)).to_owned(),
+                    ))
+                } else {
+                    Ok(Value::Text(s.trim_start().to_owned()))
+                }
+            }
+            Some(Value::Null) => Ok(Value::Null),
+            _ => Err(DovetailError::InvalidArgument("LTRIM expects TEXT".into())),
+        },
+        "rtrim" => match vals.first() {
+            Some(Value::Text(s)) => {
+                if let Some(Value::Text(chars)) = vals.get(1) {
+                    Ok(Value::Text(
+                        s.trim_end_matches(|c| chars.contains(c)).to_owned(),
+                    ))
+                } else {
+                    Ok(Value::Text(s.trim_end().to_owned()))
+                }
+            }
+            Some(Value::Null) => Ok(Value::Null),
+            _ => Err(DovetailError::InvalidArgument("RTRIM expects TEXT".into())),
+        },
+        "left" | "right" => {
+            if vals.len() != 2 {
+                return Err(DovetailError::InvalidArgument(format!(
+                    "{}(text, n) takes 2 arguments",
+                    name.to_uppercase()
+                )));
+            }
+            match (&vals[0], &vals[1]) {
+                (Value::Null, _) | (_, Value::Null) => Ok(Value::Null),
+                (Value::Text(s), Value::Int64(n)) => {
+                    let chars: Vec<char> = s.chars().collect();
+                    let k = (*n).max(0) as usize;
+                    let slice = if name == "left" {
+                        &chars[..k.min(chars.len())]
+                    } else {
+                        let start = chars.len().saturating_sub(k);
+                        &chars[start..]
+                    };
+                    Ok(Value::Text(slice.iter().collect()))
+                }
+                _ => Err(DovetailError::InvalidArgument("LEFT/RIGHT expects (TEXT, INT)".into())),
+            }
+        }
+        "reverse" => match vals.first() {
+            Some(Value::Text(s)) => Ok(Value::Text(s.chars().rev().collect())),
+            Some(Value::Null) => Ok(Value::Null),
+            _ => Err(DovetailError::InvalidArgument("REVERSE expects TEXT".into())),
+        },
+        "repeat" => {
+            if vals.len() != 2 {
+                return Err(DovetailError::InvalidArgument(
+                    "REPEAT(text, n) takes 2 arguments".into(),
+                ));
+            }
+            match (&vals[0], &vals[1]) {
+                (Value::Null, _) | (_, Value::Null) => Ok(Value::Null),
+                (Value::Text(s), Value::Int64(n)) => {
+                    Ok(Value::Text(s.repeat((*n).clamp(0, 100_000) as usize)))
+                }
+                _ => Err(DovetailError::InvalidArgument("REPEAT expects (TEXT, INT)".into())),
+            }
+        }
+        "strpos" | "instr" => {
+            if vals.len() != 2 {
+                return Err(DovetailError::InvalidArgument(
+                    "STRPOS(text, sub) takes 2 arguments".into(),
+                ));
+            }
+            match (&vals[0], &vals[1]) {
+                (Value::Null, _) | (_, Value::Null) => Ok(Value::Null),
+                (Value::Text(hay), Value::Text(needle)) => {
+                    let pos = hay
+                        .find(needle.as_str())
+                        .map(|byte_idx| hay[..byte_idx].chars().count() as i64 + 1)
+                        .unwrap_or(0);
+                    Ok(Value::Int64(pos))
+                }
+                _ => Err(DovetailError::InvalidArgument("STRPOS expects (TEXT, TEXT)".into())),
+            }
+        }
+        "split_part" => {
+            if vals.len() != 3 {
+                return Err(DovetailError::InvalidArgument(
+                    "SPLIT_PART(text, delim, field) takes 3 arguments".into(),
+                ));
+            }
+            match (&vals[0], &vals[1], &vals[2]) {
+                (Value::Null, _, _) | (_, Value::Null, _) | (_, _, Value::Null) => Ok(Value::Null),
+                (Value::Text(s), Value::Text(d), Value::Int64(field)) => {
+                    if *field <= 0 {
+                        return Ok(Value::Text(String::new()));
+                    }
+                    let part = s
+                        .split(d.as_str())
+                        .nth((*field as usize) - 1)
+                        .unwrap_or("");
+                    Ok(Value::Text(part.to_owned()))
+                }
+                _ => Err(DovetailError::InvalidArgument(
+                    "SPLIT_PART expects (TEXT, TEXT, INT)".into(),
+                )),
+            }
+        }
+        "lpad" | "rpad" => {
+            if vals.len() < 2 || vals.len() > 3 {
+                return Err(DovetailError::InvalidArgument(
+                    "LPAD/RPAD(text, len [, fill]) takes 2 or 3 arguments".into(),
+                ));
+            }
+            match (&vals[0], &vals[1]) {
+                (Value::Null, _) | (_, Value::Null) => Ok(Value::Null),
+                (Value::Text(s), Value::Int64(target_len)) => {
+                    let fill = match vals.get(2) {
+                        Some(Value::Text(f)) if !f.is_empty() => f.clone(),
+                        Some(Value::Null) => return Ok(Value::Null),
+                        _ => " ".to_string(),
+                    };
+                    let tlen = (*target_len).max(0) as usize;
+                    let chars: Vec<char> = s.chars().collect();
+                    if chars.len() >= tlen {
+                        return Ok(Value::Text(chars[..tlen].iter().collect()));
+                    }
+                    let need = tlen - chars.len();
+                    let fill_chars: Vec<char> = fill.chars().collect();
+                    let pad: String = (0..need)
+                        .map(|i| fill_chars[i % fill_chars.len()])
+                        .collect();
+                    if name == "lpad" {
+                        Ok(Value::Text(format!("{}{}", pad, s)))
+                    } else {
+                        Ok(Value::Text(format!("{}{}", s, pad)))
+                    }
+                }
+                _ => Err(DovetailError::InvalidArgument(
+                    "LPAD/RPAD expects (TEXT, INT [, TEXT])".into(),
+                )),
+            }
+        }
+
+        // ---------- Math, Random & UUID Functions ----------
+        "round" => match vals.first() {
+            Some(Value::Null) | None => Ok(Value::Null),
+            Some(Value::Int64(n)) => Ok(Value::Int64(*n)),
+            Some(Value::Decimal(d)) => {
+                let digits = match vals.get(1) {
+                    Some(Value::Int64(s)) if *s >= 0 => (*s).min(28) as u8,
+                    _ => 0,
+                };
+                Ok(Value::Decimal(d.rescale(digits)?))
+            }
+            Some(Value::Float64(f)) => {
+                let digits = match vals.get(1) {
+                    Some(Value::Int64(d)) => *d as i32,
+                    _ => 0,
+                };
+                if digits == 0 {
+                    Ok(Value::Float64(f.round()))
+                } else {
+                    let factor = 10f64.powi(digits);
+                    Ok(Value::Float64((f * factor).round() / factor))
+                }
+            }
+            _ => Err(DovetailError::InvalidArgument("ROUND expects NUMBER".into())),
+        },
+        "floor" => match vals.first() {
+            Some(Value::Null) | None => Ok(Value::Null),
+            Some(Value::Int64(n)) => Ok(Value::Int64(*n)),
+            Some(Value::Float64(f)) => Ok(Value::Float64(f.floor())),
+            _ => Err(DovetailError::InvalidArgument("FLOOR expects NUMBER".into())),
+        },
+        "ceil" | "ceiling" => match vals.first() {
+            Some(Value::Null) | None => Ok(Value::Null),
+            Some(Value::Int64(n)) => Ok(Value::Int64(*n)),
+            Some(Value::Float64(f)) => Ok(Value::Float64(f.ceil())),
+            _ => Err(DovetailError::InvalidArgument("CEIL expects NUMBER".into())),
+        },
+        "power" | "pow" => {
+            if vals.len() != 2 {
+                return Err(DovetailError::InvalidArgument(
+                    "POWER(base, exp) takes 2 arguments".into(),
+                ));
+            }
+            let as_f = |v: &Value| -> Option<f64> {
+                match v {
+                    Value::Int64(n) => Some(*n as f64),
+                    Value::Float64(f) => Some(*f),
+                    _ => None,
+                }
+            };
+            if matches!(vals[0], Value::Null) || matches!(vals[1], Value::Null) {
+                return Ok(Value::Null);
+            }
+            match (as_f(&vals[0]), as_f(&vals[1])) {
+                (Some(a), Some(b)) => Ok(Value::Float64(a.powf(b))),
+                _ => Err(DovetailError::InvalidArgument("POWER expects 2 NUMBERs".into())),
+            }
+        }
+        "sqrt" => match vals.first() {
+            Some(Value::Null) | None => Ok(Value::Null),
+            Some(Value::Int64(n)) => Ok(Value::Float64((*n as f64).sqrt())),
+            Some(Value::Float64(f)) => Ok(Value::Float64(f.sqrt())),
+            _ => Err(DovetailError::InvalidArgument("SQRT expects NUMBER".into())),
+        },
+        "mod" => {
+            if vals.len() != 2 {
+                return Err(DovetailError::InvalidArgument("MOD(a, b) takes 2 arguments".into()));
+            }
+            match (&vals[0], &vals[1]) {
+                (Value::Null, _) | (_, Value::Null) => Ok(Value::Null),
+                (_, Value::Int64(0)) => Err(DovetailError::InvalidArgument("Modulo by zero".into())),
+                (Value::Int64(a), Value::Int64(b)) => Ok(Value::Int64(a % b)),
+                (Value::Float64(a), Value::Float64(b)) => Ok(Value::Float64(a % b)),
+                (Value::Int64(a), Value::Float64(b)) => Ok(Value::Float64((*a as f64) % b)),
+                (Value::Float64(a), Value::Int64(b)) => Ok(Value::Float64(a % (*b as f64))),
+                _ => Err(DovetailError::InvalidArgument("MOD expects 2 NUMBERs".into())),
+            }
+        }
+        "ln" => match vals.first() {
+            Some(Value::Null) | None => Ok(Value::Null),
+            Some(Value::Int64(n)) => Ok(Value::Float64((*n as f64).ln())),
+            Some(Value::Float64(f)) => Ok(Value::Float64(f.ln())),
+            _ => Err(DovetailError::InvalidArgument("LN expects NUMBER".into())),
+        },
+        "log" | "log10" => match vals.first() {
+            Some(Value::Null) | None => Ok(Value::Null),
+            Some(Value::Int64(n)) => Ok(Value::Float64((*n as f64).log10())),
+            Some(Value::Float64(f)) => Ok(Value::Float64(f.log10())),
+            _ => Err(DovetailError::InvalidArgument("LOG expects NUMBER".into())),
+        },
+        "sign" => match vals.first() {
+            Some(Value::Null) | None => Ok(Value::Null),
+            Some(Value::Int64(n)) => Ok(Value::Int64(n.signum())),
+            Some(Value::Float64(f)) => Ok(Value::Float64(if *f == 0.0 {
+                0.0
+            } else {
+                f.signum()
+            })),
+            _ => Err(DovetailError::InvalidArgument("SIGN expects NUMBER".into())),
+        },
+        "greatest" | "least" => {
+            let mut best: Option<Value> = None;
+            let want = if name == "greatest" {
+                Ordering::Greater
+            } else {
+                Ordering::Less
+            };
+            for v in vals {
+                if matches!(v, Value::Null) {
+                    continue;
+                }
+                if best
+                    .as_ref()
+                    .map_or(true, |b| compare_values(&v, b) == Some(want))
+                {
+                    best = Some(v);
+                }
+            }
+            Ok(best.unwrap_or(Value::Null))
+        }
+        "random" => {
+            let r = (crate::exec::functions::next_random_u64() >> 11) as f64
+                / ((1u64 << 53) as f64);
+            Ok(Value::Float64(r))
+        }
+        "gen_random_uuid" => Ok(Value::Uuid(crate::exec::functions::gen_random_uuid_bytes())),
+        "uuid" => match vals.first() {
+            None => Ok(Value::Uuid(crate::exec::functions::gen_random_uuid_bytes())),
+            Some(Value::Null) => Ok(Value::Null),
+            Some(Value::Uuid(u)) => Ok(Value::Uuid(*u)),
+            Some(Value::Text(s)) => Ok(Value::Uuid(parse_uuid_str(s)?)),
+            _ => Err(DovetailError::InvalidArgument("UUID() expects TEXT".into())),
+        },
+        "decimal" | "numeric" => match vals.first() {
+            None | Some(Value::Null) => Ok(Value::Null),
+            Some(v) => cast_value(v.clone(), DataType::Decimal, dict),
+        },
+        "__array" => Ok(Value::Array(sql_values_to_djb_array(&vals, dict)?)),
+        "__array_get" => {
+            if vals.len() != 2 {
+                return Err(DovetailError::InvalidArgument("Array subscript expects 2 args".into()));
+            }
+            match (&vals[0], &vals[1]) {
+                (Value::Null, _) | (_, Value::Null) => Ok(Value::Null),
+                (Value::Array(b) | Value::Jsonb(b), Value::Int64(idx_1)) => {
+                    if *idx_1 <= 0 {
+                        return Ok(Value::Null);
+                    }
+                    let doc = DjbRef::new(b)?;
+                    Ok(op_arrow_idx(doc, (*idx_1 - 1) as isize)
+                        .map(djb_ref_to_sql_value)
+                        .unwrap_or(Value::Null))
+                }
+                _ => Ok(Value::Null),
+            }
+        }
+        "array_length" | "cardinality" => match vals.first() {
+            Some(Value::Null) | None => Ok(Value::Null),
+            Some(Value::Array(b) | Value::Jsonb(b)) => Ok(jsonb_array_length(DjbRef::new(b)?)
+                .map(|n| Value::Int64(n as i64))
+                .unwrap_or(Value::Null)),
+            _ => Ok(Value::Null),
+        },
+        "array_append" => {
+            if vals.len() != 2 {
+                return Err(DovetailError::InvalidArgument(
+                    "ARRAY_APPEND(arr, elem) takes 2 arguments".into(),
+                ));
+            }
+            match &vals[0] {
+                Value::Null => Ok(Value::Array(sql_values_to_djb_array(&vals[1..2], dict)?)),
+                Value::Array(b) | Value::Jsonb(b) => {
+                    let elem = sql_values_to_djb_array(&vals[1..2], dict)?;
+                    Ok(Value::Array(op_concat(DjbRef::new(b)?, DjbRef::new(&elem)?, dict)))
+                }
+                _ => Err(DovetailError::InvalidArgument("ARRAY_APPEND expects ARRAY".into())),
+            }
+        }
+        "array_cat" => {
+            if vals.len() != 2 {
+                return Err(DovetailError::InvalidArgument(
+                    "ARRAY_CAT(a, b) takes 2 arguments".into(),
+                ));
+            }
+            match (&vals[0], &vals[1]) {
+                (Value::Null, Value::Array(b)) | (Value::Array(b), Value::Null) => {
+                    Ok(Value::Array(b.clone()))
+                }
+                (Value::Array(a) | Value::Jsonb(a), Value::Array(b) | Value::Jsonb(b)) => {
+                    Ok(Value::Array(op_concat(DjbRef::new(a)?, DjbRef::new(b)?, dict)))
+                }
+                _ => Ok(Value::Null),
+            }
+        }
+        "array_contains" => {
+            if vals.len() != 2 {
+                return Err(DovetailError::InvalidArgument(
+                    "ARRAY_CONTAINS(arr, elem) takes 2 arguments".into(),
+                ));
+            }
+            match &vals[0] {
+                Value::Null => Ok(Value::Null),
+                Value::Array(b) | Value::Jsonb(b) => {
+                    let elems = dovetail_json::jsonb_array_elements(DjbRef::new(b)?)?;
+                    let found = elems.into_iter().any(|el| {
+                        let sv = djb_ref_to_sql_value(el);
+                        compare_values(&sv, &vals[1]) == Some(Ordering::Equal)
+                    });
+                    Ok(Value::Bool(found))
+                }
+                _ => Ok(Value::Bool(false)),
+            }
+        }
+        "regexp_match" | "regexp_like" => {
+            if vals.len() < 2 {
+                return Err(DovetailError::InvalidArgument(
+                    "REGEXP_LIKE(text, pattern [, flags]) takes 2 or 3 arguments".into(),
+                ));
+            }
+            match (&vals[0], &vals[1]) {
+                (Value::Null, _) | (_, Value::Null) => Ok(Value::Null),
+                (Value::Text(t), Value::Text(p)) => {
+                    let ci = matches!(vals.get(2), Some(Value::Text(f)) if f.contains('i'));
+                    Ok(Value::Bool(crate::exec::functions::regex_match(t, p, ci)?))
+                }
+                _ => Ok(Value::Bool(false)),
+            }
+        }
         other => Err(DovetailError::InvalidArgument(format!(
             "Unknown SQL scalar function '{}'",
             other
@@ -924,14 +1610,74 @@ pub fn cast_value(v: Value, dt: DataType, dict: &JsonKeyDict) -> Result<Value> {
             .map(Value::Int64)
             .map_err(|_| DovetailError::InvalidArgument(format!("Cannot cast '{}' to BIGINT", s))),
         (Value::Bool(b), DataType::Int64) => Ok(Value::Int64(b as i64)),
+        (Value::Decimal(d), DataType::Int64) => Ok(Value::Int64(d.to_i64())),
 
         (Value::Float64(f), DataType::Float64) => Ok(Value::Float64(f)),
         (Value::Int64(n), DataType::Float64) => Ok(Value::Float64(n as f64)),
+        (Value::Decimal(d), DataType::Float64) => Ok(Value::Float64(d.to_f64())),
         (Value::Text(s), DataType::Float64) => s
             .trim()
             .parse::<f64>()
             .map(Value::Float64)
             .map_err(|_| DovetailError::InvalidArgument(format!("Cannot cast '{}' to DOUBLE", s))),
+
+        (Value::Decimal(d), DataType::Decimal) => Ok(Value::Decimal(d)),
+        (Value::Int64(n), DataType::Decimal) => Ok(Value::Decimal(Decimal::from_i64(n))),
+        (Value::Float64(f), DataType::Decimal) => Ok(Value::Decimal(Decimal::from_f64(f)?)),
+        (Value::Text(s), DataType::Decimal) => Ok(Value::Decimal(Decimal::parse_str(&s)?)),
+
+        (Value::Date(d), DataType::Date) => Ok(Value::Date(d)),
+        (Value::Timestamp(ts), DataType::Date) => Ok(Value::Date(ts.div_euclid(86_400) as i32)),
+        (Value::Text(s), DataType::Date) => Ok(Value::Date(parse_date_str(&s)?)),
+
+        (Value::Time(t), DataType::Time) => Ok(Value::Time(t)),
+        (Value::Text(s), DataType::Time) => Ok(Value::Time(parse_time_str(&s)?)),
+
+        (Value::Uuid(u), DataType::Uuid) => Ok(Value::Uuid(u)),
+        (Value::Text(s), DataType::Uuid) => Ok(Value::Uuid(parse_uuid_str(&s)?)),
+        (Value::Blob(b), DataType::Uuid) if b.len() == 16 => {
+            let mut u = [0u8; 16];
+            u.copy_from_slice(&b);
+            Ok(Value::Uuid(u))
+        }
+
+        (Value::Array(b), DataType::Array) | (Value::Jsonb(b), DataType::Array) => {
+            Ok(Value::Array(b))
+        }
+        (Value::Text(s), DataType::Array) => {
+            let trimmed = s.trim();
+            let json_s = if trimmed.starts_with('[') {
+                trimmed.to_owned()
+            } else if trimmed.starts_with('{') && trimmed.ends_with('}') {
+                // PostgreSQL `{a,b,c}` array literal -> JSON array
+                let inner = &trimmed[1..trimmed.len() - 1];
+                if inner.trim().is_empty() {
+                    "[]".to_owned()
+                } else {
+                    let parts: Vec<String> = inner
+                        .split(',')
+                        .map(|p| {
+                            let pt = p.trim();
+                            if pt.parse::<i64>().is_ok()
+                                || pt.parse::<f64>().is_ok()
+                                || pt == "true"
+                                || pt == "false"
+                                || pt == "null"
+                                || (pt.starts_with('"') && pt.ends_with('"'))
+                            {
+                                pt.to_owned()
+                            } else {
+                                format!("\"{}\"", pt.replace('"', "\\\""))
+                            }
+                        })
+                        .collect();
+                    format!("[{}]", parts.join(","))
+                }
+            } else {
+                format!("[{}]", trimmed)
+            };
+            Ok(Value::Array(parse_json_to_djb(&json_s, dict)?))
+        }
 
         (Value::Bool(b), DataType::Bool) => Ok(Value::Bool(b)),
         (Value::Text(s), DataType::Bool) => match s.trim().to_ascii_lowercase().as_str() {
@@ -947,18 +1693,32 @@ pub fn cast_value(v: Value, dt: DataType, dict: &JsonKeyDict) -> Result<Value> {
         (Value::Text(s), DataType::Text) => Ok(Value::Text(s)),
         (Value::Int64(n), DataType::Text) => Ok(Value::Text(n.to_string())),
         (Value::Float64(f), DataType::Text) => Ok(Value::Text(f.to_string())),
+        (Value::Decimal(d), DataType::Text) => Ok(Value::Text(d.to_string())),
         (Value::Bool(b), DataType::Text) => Ok(Value::Text(b.to_string())),
-        (Value::Jsonb(b), DataType::Text) => {
+        (Value::Timestamp(t), DataType::Text) => {
+            Ok(Value::Text(crate::exec::functions::format_iso_timestamp(t)))
+        }
+        (Value::Date(d), DataType::Text) => Ok(Value::Text(format_date_days(d))),
+        (Value::Time(t), DataType::Text) => Ok(Value::Text(format_time_micros(t))),
+        (Value::Uuid(u), DataType::Text) => Ok(Value::Text(format_uuid(&u))),
+        (Value::Jsonb(b), DataType::Text) | (Value::Array(b), DataType::Text) => {
             let doc = DjbRef::new(&b)?;
             Ok(Value::Text(doc.to_owned_value(dict).to_json_string()))
         }
 
-        (Value::Jsonb(b), DataType::Jsonb) => Ok(Value::Jsonb(b)),
+        (Value::Jsonb(b), DataType::Jsonb) | (Value::Array(b), DataType::Jsonb) => {
+            Ok(Value::Jsonb(b))
+        }
         (Value::Text(s), DataType::Jsonb) => Ok(Value::Jsonb(parse_json_to_djb(&s, dict)?)),
 
         (Value::Blob(b), DataType::Blob) => Ok(Value::Blob(b)),
+        (Value::Uuid(u), DataType::Blob) => Ok(Value::Blob(u.to_vec())),
         (Value::Int64(n), DataType::Timestamp) => Ok(Value::Timestamp(n)),
         (Value::Timestamp(n), DataType::Timestamp) => Ok(Value::Timestamp(n)),
+        (Value::Date(d), DataType::Timestamp) => Ok(Value::Timestamp((d as i64) * 86_400)),
+        (Value::Text(s), DataType::Timestamp) => Ok(Value::Timestamp(
+            crate::exec::functions::parse_timestamp_str(&s)?,
+        )),
         (val, target) => Err(DovetailError::TypeMismatch {
             expected: target.to_string(),
             actual: format!("{:?}", val.data_type()),
@@ -974,14 +1734,114 @@ pub fn compare_values(a: &Value, b: &Value) -> Option<Ordering> {
         (Value::Bool(x), Value::Bool(y)) => Some(x.cmp(y)),
         (Value::Int64(x), Value::Int64(y)) => Some(x.cmp(y)),
         (Value::Timestamp(x), Value::Timestamp(y)) => Some(x.cmp(y)),
+        (Value::Timestamp(x), Value::Int64(y)) | (Value::Int64(x), Value::Timestamp(y)) => {
+            Some(x.cmp(y))
+        }
+        (Value::Timestamp(x), Value::Text(s)) => {
+            crate::exec::functions::parse_timestamp_str(s).ok().map(|y| x.cmp(&y))
+        }
+        (Value::Text(s), Value::Timestamp(y)) => {
+            crate::exec::functions::parse_timestamp_str(s).ok().map(|x| x.cmp(y))
+        }
         (Value::Float64(x), Value::Float64(y)) => x.partial_cmp(y),
         (Value::Int64(x), Value::Float64(y)) => (*x as f64).partial_cmp(y),
         (Value::Float64(x), Value::Int64(y)) => x.partial_cmp(&(*y as f64)),
+        (Value::Decimal(x), Value::Decimal(y)) => Some(x.cmp_exact(*y)),
+        (Value::Decimal(x), Value::Int64(y)) => Some(x.cmp_exact(Decimal::from_i64(*y))),
+        (Value::Int64(x), Value::Decimal(y)) => Some(Decimal::from_i64(*x).cmp_exact(*y)),
+        (Value::Decimal(x), Value::Float64(y)) => {
+            Decimal::from_f64(*y).ok().map(|dy| x.cmp_exact(dy))
+        }
+        (Value::Float64(x), Value::Decimal(y)) => {
+            Decimal::from_f64(*x).ok().map(|dx| dx.cmp_exact(*y))
+        }
+        (Value::Date(x), Value::Date(y)) => Some(x.cmp(y)),
+        (Value::Date(x), Value::Text(s)) => parse_date_str(s).ok().map(|y| x.cmp(&y)),
+        (Value::Text(s), Value::Date(y)) => parse_date_str(s).ok().map(|x| x.cmp(y)),
+        (Value::Date(x), Value::Timestamp(y)) => Some(((*x as i64) * 86_400).cmp(y)),
+        (Value::Timestamp(x), Value::Date(y)) => Some(x.cmp(&((*y as i64) * 86_400))),
+        (Value::Time(x), Value::Time(y)) => Some(x.cmp(y)),
+        (Value::Time(x), Value::Text(s)) => parse_time_str(s).ok().map(|y| x.cmp(&y)),
+        (Value::Text(s), Value::Time(y)) => parse_time_str(s).ok().map(|x| x.cmp(y)),
+        (Value::Uuid(x), Value::Uuid(y)) => Some(x.cmp(y)),
+        (Value::Uuid(x), Value::Text(s)) => parse_uuid_str(s).ok().map(|y| x.cmp(&y)),
+        (Value::Text(s), Value::Uuid(y)) => parse_uuid_str(s).ok().map(|x| x.cmp(y)),
         (Value::Text(x), Value::Text(y)) => Some(x.cmp(y)),
         (Value::Blob(x), Value::Blob(y)) => Some(x.cmp(y)),
         (Value::Jsonb(x), Value::Jsonb(y)) => Some(x.cmp(y)),
+        (Value::Array(x), Value::Array(y)) => Some(x.cmp(y)),
         _ => None,
     }
+}
+
+pub(crate) fn djb_ref_to_sql_value(v: DjbRef<'_>) -> Value {
+    match v.tag() {
+        dovetail_json::DjbTag::Null => Value::Null,
+        dovetail_json::DjbTag::False => Value::Bool(false),
+        dovetail_json::DjbTag::True => Value::Bool(true),
+        dovetail_json::DjbTag::Int64 => Value::Int64(v.as_i64().unwrap_or(0)),
+        dovetail_json::DjbTag::Float64 => Value::Float64(v.as_f64().unwrap_or(0.0)),
+        dovetail_json::DjbTag::String => Value::Text(v.as_str().unwrap_or("").to_owned()),
+        dovetail_json::DjbTag::Array => Value::Array(v.as_bytes().to_vec()),
+        dovetail_json::DjbTag::Object => Value::Jsonb(v.as_bytes().to_vec()),
+    }
+}
+
+pub(crate) fn sql_values_to_djb_array(vals: &[Value], dict: &JsonKeyDict) -> Result<Vec<u8>> {
+    let mut json_str = String::from("[");
+    for (i, v) in vals.iter().enumerate() {
+        if i > 0 {
+            json_str.push(',');
+        }
+        match v {
+            Value::Null => json_str.push_str("null"),
+            Value::Bool(b) => json_str.push_str(if *b { "true" } else { "false" }),
+            Value::Int64(n) | Value::Timestamp(n) => json_str.push_str(&n.to_string()),
+            Value::Float64(f) => json_str.push_str(&f.to_string()),
+            Value::Decimal(d) => json_str.push_str(&d.to_string()),
+            Value::Date(d) => {
+                json_str.push('"');
+                json_str.push_str(&format_date_days(*d));
+                json_str.push('"');
+            }
+            Value::Time(t) => {
+                json_str.push('"');
+                json_str.push_str(&format_time_micros(*t));
+                json_str.push('"');
+            }
+            Value::Uuid(u) => {
+                json_str.push('"');
+                json_str.push_str(&format_uuid(u));
+                json_str.push('"');
+            }
+            Value::Text(s) => {
+                json_str.push('"');
+                for ch in s.chars() {
+                    match ch {
+                        '"' => json_str.push_str("\\\""),
+                        '\\' => json_str.push_str("\\\\"),
+                        '\n' => json_str.push_str("\\n"),
+                        '\r' => json_str.push_str("\\r"),
+                        '\t' => json_str.push_str("\\t"),
+                        other => json_str.push(other),
+                    }
+                }
+                json_str.push('"');
+            }
+            Value::Jsonb(b) | Value::Array(b) => {
+                if let Ok(r) = DjbRef::new(b) {
+                    json_str.push_str(&r.to_owned_value(dict).to_json_string());
+                } else {
+                    json_str.push_str("null");
+                }
+            }
+            Value::Blob(b) => {
+                json_str.push_str(&format!("\"<{} bytes>\"", b.len()));
+            }
+        }
+    }
+    json_str.push(']');
+    parse_json_to_djb(&json_str, dict)
 }
 
 fn sql_like_match(text: &str, pattern: &str) -> bool {

@@ -12,9 +12,13 @@ fn format_value(val: &Value, dict: &JsonKeyDict) -> String {
         Value::Bool(b) => b.to_string(),
         Value::Int64(n) | Value::Timestamp(n) => n.to_string(),
         Value::Float64(f) => format!("{:.4}", f),
+        Value::Decimal(d) => d.to_string(),
+        Value::Date(d) => dovetail_common::format_date_days(*d),
+        Value::Time(t) => dovetail_common::format_time_micros(*t),
+        Value::Uuid(u) => dovetail_common::format_uuid(u),
         Value::Text(s) => s.clone(),
         Value::Blob(b) => format!("<blob {}B>", b.len()),
-        Value::Jsonb(b) => DjbRef::new(b)
+        Value::Jsonb(b) | Value::Array(b) => DjbRef::new(b)
             .map(|d| d.to_owned_value(dict).to_json_string())
             .unwrap_or_else(|_| "<invalid djb>".into()),
     }
@@ -163,14 +167,21 @@ fn main() {
         }
 
         let t0 = Instant::now();
-        match conn.execute_sql(&query) {
-            Ok(res) => {
+        match conn.execute_sql_batch(&query) {
+            Ok(results) => {
                 let elapsed_ms = t0.elapsed().as_secs_f64() * 1e3;
-                if !res.columns.is_empty() {
-                    print_table(&res, db.json_dict());
-                    println!("({} rows, {:.2} ms)\n", res.rows.len(), elapsed_ms);
+                if results.is_empty() {
+                    println!("OK (0.00 ms)\n");
                 } else {
-                    println!("OK ({} rows affected, {:.2} ms)\n", res.rows_affected, elapsed_ms);
+                    for res in &results {
+                        if !res.columns.is_empty() {
+                            print_table(res, db.json_dict());
+                            println!("({} rows)\n", res.rows.len());
+                        } else {
+                            println!("OK ({} rows affected)\n", res.rows_affected);
+                        }
+                    }
+                    println!("[{} statement(s), {:.2} ms]\n", results.len(), elapsed_ms);
                 }
             }
             Err(e) => eprintln!("Error: {}\n", e),

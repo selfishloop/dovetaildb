@@ -11,7 +11,28 @@ pub enum Statement {
         name: String,
         op: AlterTableOp,
     },
+    TruncateTable {
+        name: String,
+    },
     CreateIndex(CreateIndexStmt),
+    DropIndex {
+        name: String,
+        if_exists: bool,
+    },
+    CreateView {
+        name: String,
+        or_replace: bool,
+        query: Box<SelectStmt>,
+    },
+    DropView {
+        name: String,
+        if_exists: bool,
+    },
+    CreateTrigger(CreateTriggerStmt),
+    DropTrigger {
+        name: String,
+        if_exists: bool,
+    },
     Insert(InsertStmt),
     Update(UpdateStmt),
     Delete(DeleteStmt),
@@ -19,25 +40,109 @@ pub enum Statement {
     Begin,
     Commit,
     Rollback,
+    Savepoint(String),
+    RollbackToSavepoint(String),
+    ReleaseSavepoint(String),
     Checkpoint,
     Vacuum,
+    VacuumInto(Expr),
     Analyze {
         table_name: Option<String>,
     },
     Explain(Box<Statement>),
+    ExplainAnalyze(Box<Statement>),
+    Show(ShowKind),
+    DescribeTable(String),
+    Pragma {
+        name: String,
+        arg: Option<String>,
+    },
+    Copy(CopyStmt),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ShowKind {
+    Tables,
+    Views,
+    Indexes(Option<String>),
+    Triggers,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CopyDirection {
+    From,
+    To,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct CopyStmt {
+    pub table_name: String,
+    pub columns: Option<Vec<String>>,
+    pub direction: CopyDirection,
+    pub path: String,
+    pub delimiter: char,
+    pub header: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum AlterTableOp {
     AddColumn(SqlColumnDef),
     DropColumn(String),
+    RenameTable(String),
+    RenameColumn {
+        old_name: String,
+        new_name: String,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TriggerTiming {
+    Before,
+    After,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TriggerEvent {
+    Insert,
+    Update,
+    Delete,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct CreateTriggerStmt {
+    pub name: String,
+    pub if_not_exists: bool,
+    pub timing: TriggerTiming,
+    pub event: TriggerEvent,
+    pub table_name: String,
+    pub body_sqls: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct CreateTableStmt {
     pub name: String,
     pub if_not_exists: bool,
+    pub temporary: bool,
     pub columns: Vec<SqlColumnDef>,
+    pub primary_key_cols: Vec<String>,
+    pub unique_groups: Vec<Vec<String>>,
+    pub checks: Vec<String>,
+    pub as_query: Option<Box<SelectStmt>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ForeignKeyAction {
+    Restrict,
+    Cascade,
+    SetNull,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct SqlForeignKey {
+    pub ref_table: String,
+    pub ref_column: String,
+    pub on_delete: ForeignKeyAction,
+    pub on_update: ForeignKeyAction,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -49,6 +154,7 @@ pub struct SqlColumnDef {
     pub unique: bool,
     pub auto_increment: bool,
     pub default_val: Option<Literal>,
+    pub foreign_key: Option<SqlForeignKey>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -62,41 +168,75 @@ pub enum IndexMethod {
 pub struct CreateIndexStmt {
     pub name: String,
     pub table_name: String,
+    pub unique: bool,
     pub method: IndexMethod,
     pub target: IndexTarget,
+    pub predicate_sql: Option<String>,
+    pub predicate: Option<Expr>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum IndexTarget {
     Column(String),
+    Columns(Vec<String>),
     JsonPathExpr { column: String, path: String },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum InsertSource {
+    Values(Vec<Vec<Expr>>),
+    Query(Box<SelectStmt>),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum OnConflictAction {
+    DoNothing,
+    DoUpdate(Vec<(String, Expr)>),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct OnConflictClause {
+    pub target_columns: Vec<String>,
+    pub action: OnConflictAction,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct InsertStmt {
     pub table_name: String,
     pub columns: Option<Vec<String>>,
-    pub values: Vec<Vec<Expr>>,
+    pub source: InsertSource,
     pub or_replace: bool,
+    pub on_conflict: Option<OnConflictClause>,
+    pub returning: Option<Vec<SelectItem>>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct UpdateStmt {
     pub table_name: String,
+    pub alias: Option<String>,
     pub assignments: Vec<(String, Expr)>,
+    pub from: Option<TableRef>,
+    pub joins: Vec<JoinClause>,
     pub where_clause: Option<Expr>,
+    pub returning: Option<Vec<SelectItem>>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct DeleteStmt {
     pub table_name: String,
+    pub alias: Option<String>,
+    pub using: Option<TableRef>,
+    pub joins: Vec<JoinClause>,
     pub where_clause: Option<Expr>,
+    pub returning: Option<Vec<SelectItem>>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct CteDef {
     pub name: String,
+    pub columns: Option<Vec<String>>,
     pub query: SelectStmt,
+    pub recursive: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -117,11 +257,13 @@ pub struct SetOperation {
 pub struct SelectStmt {
     pub ctes: Vec<CteDef>,
     pub distinct: bool,
+    pub distinct_on: Vec<Expr>,
     pub projection: Vec<SelectItem>,
     pub from: Option<TableRef>,
     pub joins: Vec<JoinClause>,
     pub where_clause: Option<Expr>,
     pub group_by: Vec<Expr>,
+    pub grouping_sets: Option<Vec<Vec<Expr>>>,
     pub having: Option<Expr>,
     pub set_op: Option<SetOperation>,
     pub order_by: Vec<OrderByExpr>,
@@ -178,20 +320,45 @@ pub enum JoinType {
     Inner,
     Left,
     Right,
+    Full,
     Cross,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct JoinClause {
     pub join_type: JoinType,
+    pub natural: bool,
     pub right: TableFactor,
     pub on: Option<Expr>,
+    pub using_cols: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct OrderByExpr {
     pub expr: Expr,
     pub desc: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WindowFrameBound {
+    UnboundedPreceding,
+    Preceding(usize),
+    CurrentRow,
+    Following(usize),
+    UnboundedFollowing,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WindowFrame {
+    pub start: WindowFrameBound,
+    pub end: WindowFrameBound,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct WindowSpec {
+    pub partition_by: Vec<Expr>,
+    pub order_by: Vec<OrderByExpr>,
+    pub frame: Option<WindowFrame>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -235,6 +402,11 @@ pub enum BinaryOp {
     JsonDeletePath,  // #-
     JsonPathExists,  // @?
     JsonPathMatch,   // @@
+    // Regex operators
+    RegexMatch,      // ~
+    RegexIMatch,     // ~*
+    RegexNotMatch,   // !~
+    RegexNotIMatch,  // !~*
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -299,6 +471,8 @@ pub enum Expr {
         name: String,
         args: Vec<Expr>,
         distinct: bool,
+        filter: Option<Box<Expr>>,
+        over: Option<WindowSpec>,
     },
     Case {
         operand: Option<Box<Expr>>,

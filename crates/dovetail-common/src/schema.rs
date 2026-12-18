@@ -86,10 +86,10 @@ impl TableSchema {
             columns.len()
         ];
 
-        // Pass 1: 8-byte fixed columns
+        // Pass 1: 8-byte & 16-byte fixed columns (Int64, Float64, Timestamp, Time, Decimal, Uuid)
         for (idx, col) in columns.iter().enumerate() {
             if let Some(size) = col.data_type.fixed_size() {
-                if size == 8 {
+                if size >= 8 {
                     cursor = align_up(cursor, 8);
                     storage_slots[idx] = ColumnStorage::Fixed {
                         offset: cursor,
@@ -99,10 +99,23 @@ impl TableSchema {
                 }
             }
         }
-        // Pass 2: smaller fixed columns (e.g. Bool)
+        // Pass 2: 4-byte fixed columns (Date)
         for (idx, col) in columns.iter().enumerate() {
             if let Some(size) = col.data_type.fixed_size() {
-                if size < 8 {
+                if size == 4 {
+                    cursor = align_up(cursor, 4);
+                    storage_slots[idx] = ColumnStorage::Fixed {
+                        offset: cursor,
+                        size,
+                    };
+                    cursor += size;
+                }
+            }
+        }
+        // Pass 3: 1-byte fixed columns (Bool)
+        for (idx, col) in columns.iter().enumerate() {
+            if let Some(size) = col.data_type.fixed_size() {
+                if size < 4 {
                     storage_slots[idx] = ColumnStorage::Fixed {
                         offset: cursor,
                         size,

@@ -27,7 +27,8 @@ pub fn eval_json_tvf(
         "jsonb_array_elements"
         | "jsonb_array_elements_text"
         | "json_array_elements"
-        | "json_array_elements_text" => vec!["value".into()],
+        | "json_array_elements_text"
+        | "unnest" => vec!["value".into()],
         other => {
             return Err(DovetailError::InvalidArgument(format!(
                 "Unknown table-valued function '{}'",
@@ -42,14 +43,14 @@ pub fn eval_json_tvf(
 
     let owned_bytes;
     let djb_bytes: &[u8] = match arg_val {
-        Value::Jsonb(b) => b.as_slice(),
+        Value::Jsonb(b) | Value::Array(b) => b.as_slice(),
         Value::Text(s) => {
             owned_bytes = parse_json_to_djb(s, dict)?;
             &owned_bytes
         }
         _ => {
             return Err(DovetailError::TypeMismatch {
-                expected: "JSONB".into(),
+                expected: "JSONB or ARRAY".into(),
                 actual: format!("{:?}", arg_val.data_type()),
             });
         }
@@ -80,6 +81,10 @@ pub fn eval_json_tvf(
                 .map(|v| vec![v.map(Value::Text).unwrap_or(Value::Null)])
                 .collect()
         }
+        "unnest" => jsonb_array_elements(doc)?
+            .into_iter()
+            .map(|v| vec![crate::exec::expr::djb_ref_to_sql_value(v)])
+            .collect(),
         _ => unreachable!(),
     };
 

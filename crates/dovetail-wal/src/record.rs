@@ -128,6 +128,37 @@ impl WalRecord {
         out[start..start + 4].copy_from_slice(&crc.to_le_bytes());
     }
 
+    /// Zero-allocation fast encoder for DeleteRow directly from borrowed slices.
+    #[inline]
+    pub fn encode_delete_row_into(
+        lsn: Lsn,
+        txn_id: TxnId,
+        prev_lsn: Lsn,
+        table_id: TableId,
+        key: &[u8],
+        out: &mut Vec<u8>,
+    ) {
+        let payload_len = 4 + 2 + key.len();
+        let total_len = WAL_RECORD_HEADER_SIZE + payload_len;
+        let start = out.len();
+        out.reserve(total_len);
+
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&(total_len as u32).to_le_bytes());
+        out.extend_from_slice(&lsn.to_le_bytes());
+        out.extend_from_slice(&txn_id.to_le_bytes());
+        out.extend_from_slice(&prev_lsn.to_le_bytes());
+        out.push(WalOpType::DeleteRow as u8);
+        out.extend_from_slice(&[0u8; 3]);
+
+        out.extend_from_slice(&table_id.to_le_bytes());
+        out.extend_from_slice(&(key.len() as u16).to_le_bytes());
+        out.extend_from_slice(key);
+
+        let crc = crc32c(&out[start + 4..start + total_len]);
+        out[start..start + 4].copy_from_slice(&crc.to_le_bytes());
+    }
+
     /// Zero-allocation fast encoder for CommitTxn.
     #[inline]
     pub fn encode_commit_into(lsn: Lsn, txn_id: TxnId, prev_lsn: Lsn, out: &mut Vec<u8>) {

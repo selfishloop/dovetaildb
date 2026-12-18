@@ -1,5 +1,7 @@
 use std::fmt;
 
+use crate::decimal::Decimal;
+
 pub type PageId = u32;
 pub type Lsn = u64;
 pub type TxnId = u64;
@@ -16,10 +18,15 @@ pub enum DataType {
     Bool = 1,
     Int64 = 2,
     Float64 = 3,
-    Timestamp = 4, // microseconds since Unix epoch (i64)
+    Timestamp = 4, // Unix epoch seconds (i64)
     Text = 5,
     Blob = 6,
-    Jsonb = 7, // Dovetail JSON Binary (DJB)
+    Jsonb = 7,   // Dovetail JSON Binary (DJB)
+    Decimal = 8, // 16-byte fixed exact fixed-point decimal (35 digits)
+    Date = 9,    // 4-byte fixed days since 1970-01-01 (i32)
+    Time = 10,   // 8-byte fixed microseconds since midnight (i64)
+    Uuid = 11,   // 16-byte fixed RFC 4122 UUID
+    Array = 12,  // Varlen compact DJB binary array
 }
 
 impl DataType {
@@ -28,8 +35,10 @@ impl DataType {
     pub const fn fixed_size(self) -> Option<usize> {
         match self {
             DataType::Bool => Some(1),
-            DataType::Int64 | DataType::Float64 | DataType::Timestamp => Some(8),
-            DataType::Text | DataType::Blob | DataType::Jsonb => None,
+            DataType::Date => Some(4),
+            DataType::Int64 | DataType::Float64 | DataType::Timestamp | DataType::Time => Some(8),
+            DataType::Decimal | DataType::Uuid => Some(16),
+            DataType::Text | DataType::Blob | DataType::Jsonb | DataType::Array => None,
         }
     }
 
@@ -37,8 +46,14 @@ impl DataType {
     pub const fn alignment(self) -> usize {
         match self {
             DataType::Bool => 1,
-            DataType::Int64 | DataType::Float64 | DataType::Timestamp => 8,
-            DataType::Text | DataType::Blob | DataType::Jsonb => 8,
+            DataType::Date => 4,
+            DataType::Int64
+            | DataType::Float64
+            | DataType::Timestamp
+            | DataType::Time
+            | DataType::Decimal
+            | DataType::Uuid => 8,
+            DataType::Text | DataType::Blob | DataType::Jsonb | DataType::Array => 8,
         }
     }
 
@@ -56,6 +71,11 @@ impl DataType {
             5 => Some(DataType::Text),
             6 => Some(DataType::Blob),
             7 => Some(DataType::Jsonb),
+            8 => Some(DataType::Decimal),
+            9 => Some(DataType::Date),
+            10 => Some(DataType::Time),
+            11 => Some(DataType::Uuid),
+            12 => Some(DataType::Array),
             _ => None,
         }
     }
@@ -71,6 +91,11 @@ impl fmt::Display for DataType {
             DataType::Text => write!(f, "TEXT"),
             DataType::Blob => write!(f, "BLOB"),
             DataType::Jsonb => write!(f, "JSONB"),
+            DataType::Decimal => write!(f, "DECIMAL"),
+            DataType::Date => write!(f, "DATE"),
+            DataType::Time => write!(f, "TIME"),
+            DataType::Uuid => write!(f, "UUID"),
+            DataType::Array => write!(f, "ARRAY"),
         }
     }
 }
@@ -86,6 +111,11 @@ pub enum Value {
     Text(String),
     Blob(Vec<u8>),
     Jsonb(Vec<u8>),
+    Decimal(Decimal),
+    Date(i32),
+    Time(i64),
+    Uuid([u8; 16]),
+    Array(Vec<u8>),
 }
 
 impl Value {
@@ -99,6 +129,11 @@ impl Value {
             Value::Text(_) => Some(DataType::Text),
             Value::Blob(_) => Some(DataType::Blob),
             Value::Jsonb(_) => Some(DataType::Jsonb),
+            Value::Decimal(_) => Some(DataType::Decimal),
+            Value::Date(_) => Some(DataType::Date),
+            Value::Time(_) => Some(DataType::Time),
+            Value::Uuid(_) => Some(DataType::Uuid),
+            Value::Array(_) => Some(DataType::Array),
         }
     }
 
@@ -113,6 +148,11 @@ impl Value {
             Value::Text(s) => ValueRef::Text(s.as_str()),
             Value::Blob(b) => ValueRef::Blob(b.as_slice()),
             Value::Jsonb(b) => ValueRef::Jsonb(b.as_slice()),
+            Value::Decimal(d) => ValueRef::Decimal(*d),
+            Value::Date(d) => ValueRef::Date(*d),
+            Value::Time(t) => ValueRef::Time(*t),
+            Value::Uuid(u) => ValueRef::Uuid(*u),
+            Value::Array(b) => ValueRef::Array(b.as_slice()),
         }
     }
 }
@@ -128,6 +168,11 @@ pub enum ValueRef<'a> {
     Text(&'a str),
     Blob(&'a [u8]),
     Jsonb(&'a [u8]),
+    Decimal(Decimal),
+    Date(i32),
+    Time(i64),
+    Uuid([u8; 16]),
+    Array(&'a [u8]),
 }
 
 impl<'a> ValueRef<'a> {
@@ -141,6 +186,11 @@ impl<'a> ValueRef<'a> {
             ValueRef::Text(s) => Value::Text(s.to_owned()),
             ValueRef::Blob(b) => Value::Blob(b.to_vec()),
             ValueRef::Jsonb(b) => Value::Jsonb(b.to_vec()),
+            ValueRef::Decimal(d) => Value::Decimal(d),
+            ValueRef::Date(d) => Value::Date(d),
+            ValueRef::Time(t) => Value::Time(t),
+            ValueRef::Uuid(u) => Value::Uuid(u),
+            ValueRef::Array(b) => Value::Array(b.to_vec()),
         }
     }
 }

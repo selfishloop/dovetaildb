@@ -33,16 +33,23 @@ pub fn try_exec_pipelined_star_join_agg(
 ) -> Result<Option<QueryResult>> {
     if sel.joins.is_empty()
         || sel.distinct
+        || !sel.distinct_on.is_empty()
+        || sel.grouping_sets.is_some()
         || sel.having.is_some()
         || !sel.ctes.is_empty()
         || sel.set_op.is_some()
+        || crate::exec::window::has_window_functions(&sel.projection)
     {
         return Ok(None);
     }
     if sel.group_by.is_empty() && !has_aggregates(&sel.projection) {
         return Ok(None);
     }
-    if !sel.joins.iter().all(|j| j.join_type == JoinType::Inner) {
+    if !sel
+        .joins
+        .iter()
+        .all(|j| j.join_type == JoinType::Inner && !j.natural && j.using_cols.is_empty())
+    {
         return Ok(None);
     }
     if let Some(ref w) = sel.where_clause {
@@ -225,6 +232,8 @@ pub fn try_exec_pipelined_star_join_agg(
             name,
             args,
             distinct,
+            filter: None,
+            over: None,
         } = expr
         {
             if *distinct {
@@ -233,6 +242,9 @@ pub fn try_exec_pipelined_star_join_agg(
             let Some(kind) = agg_kind_of(name) else {
                 return Ok(None);
             };
+            if matches!(kind, AggKind::StringAgg | AggKind::JsonbAgg) {
+                return Ok(None);
+            }
             let arg_src = if args.len() == 1
                 && !matches!(&args[0], Expr::Column { table: None, name } if name == "*")
             {

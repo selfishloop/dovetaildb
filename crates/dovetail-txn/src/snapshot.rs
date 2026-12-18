@@ -58,64 +58,54 @@ impl TxnManager {
         self.next_txn_id.load(Ordering::Acquire)
     }
 
-    /// Starts a new transaction and captures its Snapshot Isolation `read_ts`.
+    /// Starts a new transaction and atomically captures its Snapshot Isolation `read_ts`
+    /// while registering both `active_txns` and `statuses` so GC can never reclaim versions
+    /// needed by this snapshot and `read_ts` never observes a half-committed transaction.
     pub fn begin(&self) -> Snapshot {
+        let mut active = self.active_txns.write().unwrap();
+        let mut st = self.statuses.write().unwrap();
         let txn_id = self.next_txn_id.fetch_add(1, Ordering::AcqRel);
         let read_ts = self.commit_ts.load(Ordering::Acquire);
-        {
-            let mut active = self.active_txns.write().unwrap();
-            active.insert(txn_id, read_ts);
-        }
-        {
-            let mut st = self.statuses.write().unwrap();
-            st.insert(txn_id, TxnStatus::Active);
-        }
+        st.insert(txn_id, TxnStatus::Active);
+        active.insert(txn_id, read_ts);
         Snapshot { txn_id, read_ts }
     }
 
     /// Lightweight read-only snapshot (for autocommit reads without allocating a full write txn).
     #[inline]
     pub fn read_only_snapshot(&self) -> Snapshot {
+        let _st = self.statuses.read().unwrap();
         Snapshot {
             txn_id: 0,
             read_ts: self.commit_ts.load(Ordering::Acquire),
         }
     }
 
-    /// Marks `txn_id` committed with a fresh monotonic CommitTS and removes it from active set.
+    /// Atomically assigns a fresh monotonic CommitTS, publishes `Committed(ts)`, and removes
+    /// `txn_id` from `active_txns` under consistent lock order (`active_txns` -> `statuses`).
     pub fn commit(&self, txn_id: TxnId) -> Timestamp {
+        let mut active = self.active_txns.write().unwrap();
+        let mut st = self.statuses.write().unwrap();
         let ts = self.commit_ts.fetch_add(1, Ordering::AcqRel) + 1;
-        {
-            let mut st = self.statuses.write().unwrap();
-            st.insert(txn_id, TxnStatus::Committed(ts));
-        }
-        {
-            let mut active = self.active_txns.write().unwrap();
-            active.remove(&txn_id);
-        }
+        st.insert(txn_id, TxnStatus::Committed(ts));
+        active.remove(&txn_id);
         ts
     }
 
-    /// Marks `txn_id` aborted and removes it from the active set.
+    /// Marks `txn_id` aborted and removes it from the active set atomically.
     pub fn abort(&self, txn_id: TxnId) {
-        {
-            let mut st = self.statuses.write().unwrap();
-            st.insert(txn_id, TxnStatus::Aborted);
-        }
-        {
-            let mut active = self.active_txns.write().unwrap();
-            active.remove(&txn_id);
-        }
+        let mut active = self.active_txns.write().unwrap();
+        let mut st = self.statuses.write().unwrap();
+        st.insert(txn_id, TxnStatus::Aborted);
+        active.remove(&txn_id);
     }
 
     /// Marks an autocommit transaction committed (used by single-op fast paths like `put_row_i64`).
     pub fn commit_autocommit(&self) -> (TxnId, Timestamp) {
+        let mut st = self.statuses.write().unwrap();
         let txn_id = self.next_txn_id.fetch_add(1, Ordering::AcqRel);
         let ts = self.commit_ts.fetch_add(1, Ordering::AcqRel) + 1;
-        {
-            let mut st = self.statuses.write().unwrap();
-            st.insert(txn_id, TxnStatus::Committed(ts));
-        }
+        st.insert(txn_id, TxnStatus::Committed(ts));
         (txn_id, ts)
     }
 
@@ -242,6 +232,21 @@ impl<'a> VisibilityGuard<'a> {
             Some(TxnStatus::Committed(ts)) => Some(*ts),
             Some(TxnStatus::Active) | Some(TxnStatus::Aborted) => None,
             None => Some(0),
+        }
+    }
+
+    #[inline]
+    pub fn has_write_conflict(&self, row_xmin: TxnId, snapshot: &Snapshot) -> bool {
+        if row_xmin == 0 || row_xmin == snapshot.txn_id {
+            return false;
+        }
+        if row_xmin <= self.pruned_watermark {
+            return false;
+        }
+        match self.statuses.get(&row_xmin).copied().unwrap_or(TxnStatus::Committed(0)) {
+            TxnStatus::Active => true,
+            TxnStatus::Committed(cts) => cts > snapshot.read_ts,
+            TxnStatus::Aborted => false,
         }
     }
 

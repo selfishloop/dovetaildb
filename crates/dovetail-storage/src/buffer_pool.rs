@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::hash::{BuildHasherDefault, Hasher};
 use std::ops::{Deref, DerefMut};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
@@ -9,6 +10,28 @@ use crate::page::{Page, PageType};
 use crate::pager::Pager;
 
 const PAGE_TABLE_SHARDS: usize = 64;
+
+#[derive(Default)]
+struct PageIdHasher(u64);
+
+impl Hasher for PageIdHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = (self.0.rotate_left(5) ^ (b as u64)).wrapping_mul(0x517C_C1B7_2722_0A95);
+        }
+    }
+    #[inline]
+    fn write_u32(&mut self, i: u32) {
+        self.0 = (i as u64).wrapping_mul(0x517C_C1B7_2722_0A95);
+    }
+}
+
+type PageTableMap = HashMap<PageId, usize, BuildHasherDefault<PageIdHasher>>;
 
 #[inline]
 fn shard_index(page_id: PageId) -> usize {
@@ -173,7 +196,7 @@ impl S3FifoState {
 pub struct BufferPool {
     pager: Arc<Pager>,
     frames: Vec<BufferFrame>,
-    page_table: Vec<RwLock<HashMap<PageId, usize>>>,
+    page_table: Vec<RwLock<PageTableMap>>,
     evictor: Mutex<S3FifoState>,
     pending_frees: Mutex<Vec<PageId>>,
     hits: AtomicU64,
@@ -258,7 +281,7 @@ impl BufferPool {
         }
         let mut page_table = Vec::with_capacity(PAGE_TABLE_SHARDS);
         for _ in 0..PAGE_TABLE_SHARDS {
-            page_table.push(RwLock::new(HashMap::new()));
+            page_table.push(RwLock::new(PageTableMap::default()));
         }
         Self {
             pager,
@@ -380,6 +403,41 @@ impl BufferPool {
         let frame = &self.frames[fid];
         let guard = frame.page.write().unwrap();
         Ok(PageWriteGuard { frame, guard })
+    }
+
+    /// Direct O(1) frame-index write latch when caller caches `(page_id, frame_id)`.
+    /// Verifies `frame.page_id == expected_page_id` under pin + write lock so eviction is 100% safe;
+    /// returns `None` on cache miss / eviction so caller falls back to `fetch_page_write`.
+    #[inline]
+    pub fn try_fetch_frame_write(
+        &self,
+        frame_id: usize,
+        expected_page_id: PageId,
+    ) -> Option<PageWriteGuard<'_>> {
+        let frame = self.frames.get(frame_id)?;
+        if frame.page_id.load(Ordering::Acquire) != expected_page_id {
+            return None;
+        }
+        frame.pin_count.fetch_add(1, Ordering::AcqRel);
+        if frame.page_id.load(Ordering::Acquire) != expected_page_id {
+            frame.pin_count.fetch_sub(1, Ordering::Release);
+            return None;
+        }
+        let guard = frame.page.write().unwrap();
+        if frame.page_id.load(Ordering::Acquire) != expected_page_id {
+            drop(guard);
+            frame.pin_count.fetch_sub(1, Ordering::Release);
+            return None;
+        }
+        Some(PageWriteGuard { frame, guard })
+    }
+
+    /// Fetches a page with exclusive write latch and also returns its `frame_id` for O(1) hint caching.
+    pub fn fetch_page_write_with_fid(&self, page_id: PageId) -> Result<(usize, PageWriteGuard<'_>)> {
+        let fid = self.pin_page(page_id)?;
+        let frame = &self.frames[fid];
+        let guard = frame.page.write().unwrap();
+        Ok((fid, PageWriteGuard { frame, guard }))
     }
 
     /// Allocates a brand new page directly in the buffer pool WITHOUT any disk read!

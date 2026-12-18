@@ -1,6 +1,6 @@
 use dovetail_common::{
-    ColumnStorage, DataType, DovetailError, GermanHeader, Result, TableSchema, TxnId, Value,
-    ValueRef, GERMAN_INLINE_MAX,
+    ColumnStorage, DataType, Decimal, DovetailError, GermanHeader, Result, TableSchema, TxnId,
+    Value, ValueRef, GERMAN_INLINE_MAX,
 };
 
 /// Order-preserving 8-byte big-endian key encoding for signed `i64`.
@@ -73,6 +73,18 @@ pub fn encode_row(
             (ColumnStorage::Fixed { offset, .. }, DataType::Timestamp, Value::Timestamp(v)) => {
                 out[offset..offset + 8].copy_from_slice(&v.to_le_bytes());
             }
+            (ColumnStorage::Fixed { offset, .. }, DataType::Decimal, Value::Decimal(d)) => {
+                out[offset..offset + 16].copy_from_slice(&d.to_bytes_16());
+            }
+            (ColumnStorage::Fixed { offset, .. }, DataType::Date, Value::Date(d)) => {
+                out[offset..offset + 4].copy_from_slice(&d.to_le_bytes());
+            }
+            (ColumnStorage::Fixed { offset, .. }, DataType::Time, Value::Time(t)) => {
+                out[offset..offset + 8].copy_from_slice(&t.to_le_bytes());
+            }
+            (ColumnStorage::Fixed { offset, .. }, DataType::Uuid, Value::Uuid(u)) => {
+                out[offset..offset + 16].copy_from_slice(u);
+            }
             (ColumnStorage::Varlen { header_offset }, DataType::Text, Value::Text(s)) => {
                 write_varlen(out, header_offset, s.as_bytes());
             }
@@ -80,6 +92,9 @@ pub fn encode_row(
                 write_varlen(out, header_offset, b.as_slice());
             }
             (ColumnStorage::Varlen { header_offset }, DataType::Jsonb, Value::Jsonb(b)) => {
+                write_varlen(out, header_offset, b.as_slice());
+            }
+            (ColumnStorage::Varlen { header_offset }, DataType::Array, Value::Array(b)) => {
                 write_varlen(out, header_offset, b.as_slice());
             }
             (_, expected, actual) => {
@@ -239,6 +254,24 @@ impl<'a> RowView<'a> {
                     self.data[offset..offset + 8].try_into().unwrap(),
                 ))
             }
+            (DataType::Decimal, ColumnStorage::Fixed { offset, .. }) => {
+                ValueRef::Decimal(Decimal::from_bytes_16(&self.data[offset..offset + 16]))
+            }
+            (DataType::Date, ColumnStorage::Fixed { offset, .. }) => {
+                ValueRef::Date(i32::from_le_bytes(
+                    self.data[offset..offset + 4].try_into().unwrap(),
+                ))
+            }
+            (DataType::Time, ColumnStorage::Fixed { offset, .. }) => {
+                ValueRef::Time(i64::from_le_bytes(
+                    self.data[offset..offset + 8].try_into().unwrap(),
+                ))
+            }
+            (DataType::Uuid, ColumnStorage::Fixed { offset, .. }) => {
+                let mut u = [0u8; 16];
+                u.copy_from_slice(&self.data[offset..offset + 16]);
+                ValueRef::Uuid(u)
+            }
             (DataType::Text, ColumnStorage::Varlen { header_offset }) => {
                 let bytes = GermanHeader::resolve(self.data, header_offset);
                 ValueRef::Text(std::str::from_utf8(bytes).unwrap_or(""))
@@ -248,6 +281,9 @@ impl<'a> RowView<'a> {
             }
             (DataType::Jsonb, ColumnStorage::Varlen { header_offset }) => {
                 ValueRef::Jsonb(GermanHeader::resolve(self.data, header_offset))
+            }
+            (DataType::Array, ColumnStorage::Varlen { header_offset }) => {
+                ValueRef::Array(GermanHeader::resolve(self.data, header_offset))
             }
             _ => ValueRef::Null,
         }

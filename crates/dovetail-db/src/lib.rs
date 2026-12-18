@@ -29,6 +29,8 @@ pub use json_index::{JsonIndex, JsonIndexKind, SecondaryIndex};
 pub use txn::Transaction;
 
 const JSON_DICT_CATALOG_KEY: [u8; 4] = u32::MAX.to_be_bytes();
+const VIEW_CATALOG_PREFIX: [u8; 2] = [0xFE, 0x02];
+const TRIGGER_CATALOG_PREFIX: [u8; 2] = [0xFE, 0x03];
 
 #[derive(Debug, Clone)]
 pub struct DatabaseOptions {
@@ -62,11 +64,34 @@ impl Default for DatabaseOptions {
     }
 }
 
+#[derive(Debug, Clone)]
+pub(crate) struct ForeignKeyDef {
+    pub(crate) col_idx: usize,
+    pub(crate) ref_table: String,
+    pub(crate) ref_col: String,
+    pub(crate) on_delete: dovetail_sql::ForeignKeyAction,
+    pub(crate) on_update: dovetail_sql::ForeignKeyAction,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct TriggerDef {
+    pub(crate) name: String,
+    pub(crate) timing: dovetail_sql::TriggerTiming,
+    pub(crate) event: dovetail_sql::TriggerEvent,
+    pub(crate) table_name: String,
+    pub(crate) body_sqls: Vec<String>,
+}
+
 pub(crate) struct TableConstraints {
     pub(crate) auto_inc_col: Option<usize>,
     pub(crate) next_auto_inc: AtomicU64,
     pub(crate) defaults: Vec<Option<Value>>,
     pub(crate) unique_cols: Vec<usize>,
+    pub(crate) unique_groups: Vec<Vec<usize>>,
+    pub(crate) check_exprs: Vec<String>,
+    pub(crate) foreign_keys: Vec<ForeignKeyDef>,
+    pub(crate) synthetic_pk: bool,
+    pub(crate) temporary: bool,
     pub(crate) stats_row_count: AtomicU64,
 }
 
@@ -77,6 +102,11 @@ impl TableConstraints {
             next_auto_inc: AtomicU64::new(1),
             defaults: vec![None; num_cols],
             unique_cols: Vec::new(),
+            unique_groups: Vec::new(),
+            check_exprs: Vec::new(),
+            foreign_keys: Vec::new(),
+            synthetic_pk: false,
+            temporary: false,
             stats_row_count: AtomicU64::new(0),
         }
     }
@@ -90,6 +120,10 @@ pub(crate) struct TableEntry {
 }
 
 const CATALOG_CONSTRAINTS_MAGIC: u8 = 0xC0;
+const CATALOG_FKS_MAGIC: u8 = 0xC1;
+const CATALOG_CHECKS_MAGIC: u8 = 0xC2;
+const CATALOG_UNIQUE_GROUPS_MAGIC: u8 = 0xC3;
+const CATALOG_SYNTHETIC_PK_MAGIC: u8 = 0xC4;
 
 fn encode_default_val(val: &Option<Value>, out: &mut Vec<u8>) {
     match val {
@@ -124,6 +158,27 @@ fn encode_default_val(val: &Option<Value>, out: &mut Vec<u8>) {
         }
         Some(Value::Jsonb(b)) => {
             out.push(8);
+            out.extend_from_slice(&(b.len() as u32).to_le_bytes());
+            out.extend_from_slice(b);
+        }
+        Some(Value::Decimal(d)) => {
+            out.push(9);
+            out.extend_from_slice(&d.to_bytes_16());
+        }
+        Some(Value::Date(d)) => {
+            out.push(10);
+            out.extend_from_slice(&d.to_le_bytes());
+        }
+        Some(Value::Time(t)) => {
+            out.push(11);
+            out.extend_from_slice(&t.to_le_bytes());
+        }
+        Some(Value::Uuid(u)) => {
+            out.push(12);
+            out.extend_from_slice(u);
+        }
+        Some(Value::Array(b)) => {
+            out.push(13);
             out.extend_from_slice(&(b.len() as u32).to_le_bytes());
             out.extend_from_slice(b);
         }
@@ -171,7 +226,7 @@ fn decode_default_val(buf: &[u8], pos: &mut usize) -> Result<Option<Value>> {
             *pos += 8;
             Ok(Some(Value::Timestamp(t)))
         }
-        6 | 7 | 8 => {
+        6 | 7 | 8 | 13 => {
             if *pos + 4 > buf.len() {
                 return Err(DovetailError::Corruption("Truncated varlen default".into()));
             }
@@ -189,8 +244,43 @@ fn decode_default_val(buf: &[u8], pos: &mut usize) -> Result<Option<Value>> {
                     Ok(Some(Value::Text(s)))
                 }
                 7 => Ok(Some(Value::Blob(bytes))),
-                _ => Ok(Some(Value::Jsonb(bytes))),
+                8 => Ok(Some(Value::Jsonb(bytes))),
+                _ => Ok(Some(Value::Array(bytes))),
             }
+        }
+        9 => {
+            if *pos + 16 > buf.len() {
+                return Err(DovetailError::Corruption("Truncated decimal default".into()));
+            }
+            let mut b = [0u8; 16];
+            b.copy_from_slice(&buf[*pos..*pos + 16]);
+            *pos += 16;
+            Ok(Some(Value::Decimal(dovetail_common::Decimal::from_bytes_16(&b))))
+        }
+        10 => {
+            if *pos + 4 > buf.len() {
+                return Err(DovetailError::Corruption("Truncated date default".into()));
+            }
+            let d = i32::from_le_bytes(buf[*pos..*pos + 4].try_into().unwrap());
+            *pos += 4;
+            Ok(Some(Value::Date(d)))
+        }
+        11 => {
+            if *pos + 8 > buf.len() {
+                return Err(DovetailError::Corruption("Truncated time default".into()));
+            }
+            let t = i64::from_le_bytes(buf[*pos..*pos + 8].try_into().unwrap());
+            *pos += 8;
+            Ok(Some(Value::Time(t)))
+        }
+        12 => {
+            if *pos + 16 > buf.len() {
+                return Err(DovetailError::Corruption("Truncated uuid default".into()));
+            }
+            let mut u = [0u8; 16];
+            u.copy_from_slice(&buf[*pos..*pos + 16]);
+            *pos += 16;
+            Ok(Some(Value::Uuid(u)))
         }
         _ => Err(DovetailError::Corruption("Unknown default value tag".into())),
     }
@@ -232,6 +322,53 @@ fn encode_catalog_entry(
     out.extend_from_slice(&(constraints.defaults.len() as u16).to_le_bytes());
     for d in &constraints.defaults {
         encode_default_val(d, &mut out);
+    }
+    if !constraints.foreign_keys.is_empty() {
+        out.push(CATALOG_FKS_MAGIC);
+        out.extend_from_slice(&(constraints.foreign_keys.len() as u16).to_le_bytes());
+        for fk in &constraints.foreign_keys {
+            out.extend_from_slice(&(fk.col_idx as u16).to_le_bytes());
+            let rtb = fk.ref_table.as_bytes();
+            out.extend_from_slice(&(rtb.len() as u16).to_le_bytes());
+            out.extend_from_slice(rtb);
+            let rcb = fk.ref_col.as_bytes();
+            out.extend_from_slice(&(rcb.len() as u16).to_le_bytes());
+            out.extend_from_slice(rcb);
+            let del_bits = match fk.on_delete {
+                dovetail_sql::ForeignKeyAction::Restrict => 0u8,
+                dovetail_sql::ForeignKeyAction::Cascade => 1u8,
+                dovetail_sql::ForeignKeyAction::SetNull => 2u8,
+            };
+            let upd_bits = match fk.on_update {
+                dovetail_sql::ForeignKeyAction::Restrict => 0u8,
+                dovetail_sql::ForeignKeyAction::Cascade => 1u8,
+                dovetail_sql::ForeignKeyAction::SetNull => 2u8,
+            };
+            out.push((del_bits & 0x0F) | ((upd_bits & 0x0F) << 4));
+        }
+    }
+    if !constraints.check_exprs.is_empty() {
+        out.push(CATALOG_CHECKS_MAGIC);
+        out.extend_from_slice(&(constraints.check_exprs.len() as u16).to_le_bytes());
+        for chk in &constraints.check_exprs {
+            let b = chk.as_bytes();
+            out.extend_from_slice(&(b.len() as u16).to_le_bytes());
+            out.extend_from_slice(b);
+        }
+    }
+    if !constraints.unique_groups.is_empty() {
+        out.push(CATALOG_UNIQUE_GROUPS_MAGIC);
+        out.extend_from_slice(&(constraints.unique_groups.len() as u16).to_le_bytes());
+        for grp in &constraints.unique_groups {
+            out.extend_from_slice(&(grp.len() as u16).to_le_bytes());
+            for &ci in grp {
+                out.extend_from_slice(&(ci as u16).to_le_bytes());
+            }
+        }
+    }
+    if constraints.synthetic_pk {
+        out.push(CATALOG_SYNTHETIC_PK_MAGIC);
+        out.push(1u8);
     }
     out
 }
@@ -313,11 +450,101 @@ fn decode_catalog_entry(buf: &[u8]) -> Result<(TableSchema, PageId, TableConstra
             defaults.push(decode_default_val(buf, &mut pos)?);
         }
         defaults.resize(col_count, None);
+        let mut foreign_keys = Vec::new();
+        if pos < buf.len() && buf[pos] == CATALOG_FKS_MAGIC {
+            pos += 1;
+            need(pos, 2)?;
+            let fk_cnt = u16::from_le_bytes(buf[pos..pos + 2].try_into().unwrap()) as usize;
+            pos += 2;
+            for _ in 0..fk_cnt {
+                need(pos, 4)?;
+                let col_idx = u16::from_le_bytes(buf[pos..pos + 2].try_into().unwrap()) as usize;
+                let rt_len = u16::from_le_bytes(buf[pos + 2..pos + 4].try_into().unwrap()) as usize;
+                pos += 4;
+                need(pos, rt_len + 2)?;
+                let ref_table = std::str::from_utf8(&buf[pos..pos + rt_len])
+                    .map_err(|_| DovetailError::Corruption("Invalid FK ref_table".into()))?
+                    .to_owned();
+                pos += rt_len;
+                let rc_len = u16::from_le_bytes(buf[pos..pos + 2].try_into().unwrap()) as usize;
+                pos += 2;
+                need(pos, rc_len + 1)?;
+                let ref_col = std::str::from_utf8(&buf[pos..pos + rc_len])
+                    .map_err(|_| DovetailError::Corruption("Invalid FK ref_col".into()))?
+                    .to_owned();
+                pos += rc_len;
+                let act = buf[pos];
+                let on_delete = match act & 0x0F {
+                    1 => dovetail_sql::ForeignKeyAction::Cascade,
+                    2 => dovetail_sql::ForeignKeyAction::SetNull,
+                    _ => dovetail_sql::ForeignKeyAction::Restrict,
+                };
+                let on_update = match (act >> 4) & 0x0F {
+                    1 => dovetail_sql::ForeignKeyAction::Cascade,
+                    2 => dovetail_sql::ForeignKeyAction::SetNull,
+                    _ => dovetail_sql::ForeignKeyAction::Restrict,
+                };
+                pos += 1;
+                foreign_keys.push(ForeignKeyDef {
+                    col_idx,
+                    ref_table,
+                    ref_col,
+                    on_delete,
+                    on_update,
+                });
+            }
+        }
+        let mut check_exprs = Vec::new();
+        if pos < buf.len() && buf[pos] == CATALOG_CHECKS_MAGIC {
+            pos += 1;
+            need(pos, 2)?;
+            let cnt = u16::from_le_bytes(buf[pos..pos + 2].try_into().unwrap()) as usize;
+            pos += 2;
+            for _ in 0..cnt {
+                need(pos, 2)?;
+                let len = u16::from_le_bytes(buf[pos..pos + 2].try_into().unwrap()) as usize;
+                pos += 2;
+                need(pos, len)?;
+                let s = std::str::from_utf8(&buf[pos..pos + len])
+                    .map_err(|_| DovetailError::Corruption("Invalid CHECK expr UTF-8".into()))?
+                    .to_owned();
+                pos += len;
+                check_exprs.push(s);
+            }
+        }
+        let mut unique_groups = Vec::new();
+        if pos < buf.len() && buf[pos] == CATALOG_UNIQUE_GROUPS_MAGIC {
+            pos += 1;
+            need(pos, 2)?;
+            let gcnt = u16::from_le_bytes(buf[pos..pos + 2].try_into().unwrap()) as usize;
+            pos += 2;
+            for _ in 0..gcnt {
+                need(pos, 2)?;
+                let clen = u16::from_le_bytes(buf[pos..pos + 2].try_into().unwrap()) as usize;
+                pos += 2;
+                need(pos, clen * 2)?;
+                let mut grp = Vec::with_capacity(clen);
+                for _ in 0..clen {
+                    grp.push(u16::from_le_bytes(buf[pos..pos + 2].try_into().unwrap()) as usize);
+                    pos += 2;
+                }
+                unique_groups.push(grp);
+            }
+        }
+        let mut synthetic_pk = false;
+        if pos + 2 <= buf.len() && buf[pos] == CATALOG_SYNTHETIC_PK_MAGIC {
+            synthetic_pk = buf[pos + 1] != 0;
+        }
         TableConstraints {
             auto_inc_col,
             next_auto_inc: AtomicU64::new(next_auto_inc),
             defaults,
             unique_cols,
+            unique_groups,
+            check_exprs,
+            foreign_keys,
+            synthetic_pk,
+            temporary: false,
             stats_row_count: AtomicU64::new(stats_row_count),
         }
     } else {
@@ -337,12 +564,18 @@ fn wal_path_for(db_path: &Path) -> PathBuf {
 pub struct Database {
     _file_lock: Option<FileLock>,
     read_only: bool,
+    encryption_key: Option<[u8; 32]>,
     pager: Arc<Pager>,
     pool: Arc<BufferPool>,
     pub(crate) wal: Arc<WalManager>,
     catalog_tree: Arc<BTree>,
     tables_by_id: RwLock<HashMap<TableId, Arc<TableEntry>>>,
     table_ids_by_name: RwLock<HashMap<String, TableId>>,
+    views: RwLock<HashMap<String, dovetail_sql::SelectStmt>>,
+    triggers: RwLock<HashMap<String, TriggerDef>>,
+    pub(crate) trigger_count: AtomicUsize,
+    pub(crate) has_foreign_keys: std::sync::atomic::AtomicBool,
+    pub(crate) trigger_depth: AtomicUsize,
     pub(crate) txn_mgr: TxnManager,
     pub(crate) lock_mgr: RowLockManager,
     pub(crate) version_store: VersionStore,
@@ -396,10 +629,41 @@ impl Database {
         let mut table_ids_by_name = HashMap::new();
         let mut loaded_dict: Option<JsonKeyDict> = None;
         let mut persisted_indexes: Vec<json_index::PersistedIndexMeta> = Vec::new();
+        let mut loaded_views: HashMap<String, dovetail_sql::SelectStmt> = HashMap::new();
+        let mut loaded_triggers: HashMap<String, TriggerDef> = HashMap::new();
         catalog_tree.scan_range(None, None, |k, v| {
             if k == JSON_DICT_CATALOG_KEY {
                 if let Ok(d) = JsonKeyDict::decode(v) {
                     loaded_dict = Some(d);
+                }
+                return true;
+            }
+            if k.starts_with(&VIEW_CATALOG_PREFIX) {
+                if let (Ok(vname), Ok(sql_str)) = (std::str::from_utf8(&k[2..]), std::str::from_utf8(v)) {
+                    if let Ok(dovetail_sql::Statement::CreateView { query, .. }) =
+                        dovetail_sql::parse_sql(sql_str)
+                    {
+                        loaded_views.insert(vname.to_ascii_lowercase(), *query);
+                    }
+                }
+                return true;
+            }
+            if k.starts_with(&TRIGGER_CATALOG_PREFIX) {
+                if let Ok(sql_str) = std::str::from_utf8(v) {
+                    if let Ok(dovetail_sql::Statement::CreateTrigger(ct)) =
+                        dovetail_sql::parse_sql(sql_str)
+                    {
+                        loaded_triggers.insert(
+                            ct.name.to_ascii_lowercase(),
+                            TriggerDef {
+                                name: ct.name,
+                                timing: ct.timing,
+                                event: ct.event,
+                                table_name: ct.table_name,
+                                body_sqls: ct.body_sqls,
+                            },
+                        );
+                    }
                 }
                 return true;
             }
@@ -441,13 +705,31 @@ impl Database {
                     }
                     3 => JsonIndexKind::Gin,
                     4 => JsonIndexKind::Fts,
+                    5 => {
+                        let col_indices: Vec<usize> = imeta
+                            .path_str
+                            .split(',')
+                            .filter_map(|s| s.trim().parse::<usize>().ok())
+                            .collect();
+                        if col_indices.is_empty() {
+                            continue;
+                        }
+                        JsonIndexKind::CompositeBTree { col_indices }
+                    }
                     _ => continue,
                 };
+                let predicate = imeta.predicate_sql.and_then(|ps| {
+                    dovetail_sql::parse_expr_sql(&ps)
+                        .ok()
+                        .map(|ast| (ps, ast, json_dict.clone()))
+                });
                 let idx = Arc::new(JsonIndex {
                     name: imeta.name.clone(),
                     json_col_idx: imeta.col_idx,
                     kind,
                     tree: Arc::new(BTree::open(pool.clone(), imeta.root_page_id)),
+                    predicate,
+                    unique: imeta.unique,
                 });
                 entry.json_indexes.write().unwrap().insert(imeta.name, idx);
             }
@@ -577,16 +859,26 @@ impl Database {
         };
 
         let initial_dict_len = json_dict.len();
+        let initial_trigger_count = loaded_triggers.len();
+        let initial_has_fks = tables_by_id
+            .values()
+            .any(|e| !e.constraints.foreign_keys.is_empty());
 
         Ok(Self {
             _file_lock: file_lock,
             read_only: opts.read_only,
+            encryption_key: opts.encryption_key,
             pager,
             pool,
             wal,
             catalog_tree,
             tables_by_id: RwLock::new(tables_by_id),
             table_ids_by_name: RwLock::new(table_ids_by_name),
+            views: RwLock::new(loaded_views),
+            triggers: RwLock::new(loaded_triggers),
+            trigger_count: AtomicUsize::new(initial_trigger_count),
+            has_foreign_keys: std::sync::atomic::AtomicBool::new(initial_has_fks),
+            trigger_depth: AtomicUsize::new(0),
             txn_mgr: TxnManager::new(max_recovered_txn.max(1)),
             lock_mgr: RowLockManager::new(),
             version_store: VersionStore::new(),
@@ -679,8 +971,10 @@ impl Database {
         Ok(table_id)
     }
 
-    /// Creates a table with full SQL constraints (`AUTO_INCREMENT`/`SERIAL`, `DEFAULT`, `UNIQUE`).
-    pub(crate) fn create_table_with_constraints(
+    /// Creates a table with full SQL constraints (`AUTO_INCREMENT`/`SERIAL`, `DEFAULT`, `UNIQUE`,
+    /// composite `PRIMARY KEY`/`UNIQUE`, `CHECK`, `FOREIGN KEY`, `TEMP`, synthetic rowid PK).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn create_table_full(
         &self,
         name: impl Into<String>,
         columns: Vec<ColumnDef>,
@@ -688,64 +982,705 @@ impl Database {
         auto_inc_col: Option<usize>,
         defaults: Vec<Option<Value>>,
         unique_cols: Vec<usize>,
+        unique_groups: Vec<Vec<usize>>,
+        check_exprs: Vec<String>,
+        foreign_keys: Vec<ForeignKeyDef>,
+        synthetic_pk: bool,
+        temporary: bool,
     ) -> Result<TableId> {
-        let tid = self.create_table(name, columns, primary_key_col)?;
-        // Replace entry with populated constraints (release read guard before taking write lock!)
-        let old_opt = self.tables_by_id.read().unwrap().get(&tid).cloned();
-        if let Some(old) = old_opt {
-            let new_entry = Arc::new(TableEntry {
-                schema: old.schema.clone(),
-                tree: old.tree.clone(),
-                json_indexes: RwLock::new(HashMap::new()),
-                constraints: TableConstraints {
-                    auto_inc_col,
-                    next_auto_inc: AtomicU64::new(1),
-                    defaults,
-                    unique_cols: unique_cols.clone(),
-                    stats_row_count: AtomicU64::new(0),
-                },
-            });
+        self.ensure_writable()?;
+        let name = name.into();
+        if self.table_ids_by_name.read().unwrap().contains_key(&name) {
+            return Err(DovetailError::InvalidSchema(format!(
+                "Table '{}' already exists",
+                name
+            )));
+        }
+
+        let mut table_id = 0u32;
+        if temporary {
+            // Allocate an ephemeral table_id in high range so it never collides with persisted tables
+            let map = self.tables_by_id.read().unwrap();
+            let mut candidate = 0x8000_0000u32;
+            while map.contains_key(&candidate) {
+                candidate += 1;
+            }
+            table_id = candidate;
+        } else {
+            self.pager.update_meta(|m| {
+                table_id = m.next_table_id;
+                m.next_table_id += 1;
+            })?;
+        }
+
+        let schema = Arc::new(TableSchema::new(
+            table_id,
+            name.clone(),
+            columns,
+            primary_key_col,
+        )?);
+        let tree = Arc::new(BTree::create(self.pool.clone())?);
+        let root_id = tree.root_page_id();
+
+        let has_fks = !foreign_keys.is_empty();
+        let constraints = TableConstraints {
+            auto_inc_col,
+            next_auto_inc: AtomicU64::new(1),
+            defaults,
+            unique_cols: unique_cols.clone(),
+            unique_groups: unique_groups.clone(),
+            check_exprs,
+            foreign_keys,
+            synthetic_pk,
+            temporary,
+            stats_row_count: AtomicU64::new(0),
+        };
+        if has_fks {
+            self.has_foreign_keys.store(true, Ordering::Release);
+        }
+        let entry = Arc::new(TableEntry {
+            schema,
+            tree,
+            json_indexes: RwLock::new(HashMap::new()),
+            constraints,
+        });
+        if !temporary {
             let lsn = self.wal.current_lsn();
-            self.persist_table_root(&new_entry, new_entry.tree.root_page_id(), lsn)?;
+            self.persist_table_root(&entry, root_id, lsn)?;
             self.pool.flush_all()?;
-            self.tables_by_id.write().unwrap().insert(tid, new_entry);
         }
-        // Automatically create a backing ScalarBTree index for every UNIQUE column!
+        self.tables_by_id.write().unwrap().insert(table_id, entry);
+        self.table_ids_by_name
+            .write()
+            .unwrap()
+            .insert(name.clone(), table_id);
+
+        // Automatically create backing ScalarBTree indexes for single-col UNIQUE constraints
         for ucol in unique_cols {
-            let entry = self.get_table(tid)?;
-            let idx_name = format!("__unique_{}_{}", entry.schema.name, entry.schema.columns[ucol].name);
-            self.create_scalar_index(tid, idx_name, ucol)?;
+            let entry = self.get_table(table_id)?;
+            let idx_name = format!(
+                "__unique_{}_{}",
+                entry.schema.name, entry.schema.columns[ucol].name
+            );
+            self.create_scalar_index_with_pred(table_id, idx_name, ucol, None, true)?;
         }
-        Ok(tid)
+        // Automatically create backing CompositeBTree indexes for composite UNIQUE / PRIMARY KEY groups
+        for (gi, grp) in unique_groups.into_iter().enumerate() {
+            let entry = self.get_table(table_id)?;
+            let idx_name = format!("__unique_grp_{}_{}", entry.schema.name, gi);
+            self.create_composite_index_with_pred(table_id, idx_name, grp, None, true)?;
+        }
+        Ok(table_id)
     }
 
-    /// Enforces `UNIQUE` constraints on a row before inserting/updating.
+    /// Persists a `CREATE TRIGGER` definition in both memory and on-disk catalog.
+    pub(crate) fn create_trigger(
+        &self,
+        ct: &dovetail_sql::CreateTriggerStmt,
+        raw_sql: Option<&str>,
+    ) -> Result<()> {
+        self.ensure_writable()?;
+        let lower = ct.name.to_ascii_lowercase();
+        if self.triggers.read().unwrap().contains_key(&lower) {
+            if ct.if_not_exists {
+                return Ok(());
+            }
+            return Err(DovetailError::InvalidSchema(format!(
+                "Trigger '{}' already exists",
+                ct.name
+            )));
+        }
+        if self.table_id(&ct.table_name).is_none() {
+            return Err(DovetailError::InvalidSchema(format!(
+                "Table '{}' not found for trigger '{}'",
+                ct.table_name, ct.name
+            )));
+        }
+        // Validate every trigger body statement up front!
+        for body_sql in &ct.body_sqls {
+            let _ = dovetail_sql::parse_sql(body_sql)?;
+        }
+        let def = TriggerDef {
+            name: ct.name.clone(),
+            timing: ct.timing,
+            event: ct.event,
+            table_name: ct.table_name.clone(),
+            body_sqls: ct.body_sqls.clone(),
+        };
+        {
+            let mut trgs = self.triggers.write().unwrap();
+            trgs.insert(lower.clone(), def);
+            self.trigger_count.store(trgs.len(), Ordering::Release);
+        }
+        if let Some(sql) = raw_sql {
+            let mut key = Vec::with_capacity(2 + lower.len());
+            key.extend_from_slice(&TRIGGER_CATALOG_PREFIX);
+            key.extend_from_slice(lower.as_bytes());
+            let lsn = self.wal.current_lsn();
+            self.catalog_tree.insert(&key, sql.as_bytes(), lsn, true)?;
+            let cat_root = self.catalog_tree.root_page_id();
+            self.pager.update_meta(|m| m.catalog_root_page = cat_root)?;
+            self.pool.flush_all()?;
+        }
+        Ok(())
+    }
+
+    /// Drops a persisted trigger by name.
+    pub(crate) fn drop_trigger(&self, name: &str, if_exists: bool) -> Result<()> {
+        self.ensure_writable()?;
+        let lower = name.to_ascii_lowercase();
+        let existed = {
+            let mut trgs = self.triggers.write().unwrap();
+            let ex = trgs.remove(&lower).is_some();
+            self.trigger_count.store(trgs.len(), Ordering::Release);
+            ex
+        };
+        if !existed {
+            if if_exists {
+                return Ok(());
+            }
+            return Err(DovetailError::InvalidSchema(format!(
+                "Trigger '{}' does not exist",
+                name
+            )));
+        }
+        let mut key = Vec::with_capacity(2 + lower.len());
+        key.extend_from_slice(&TRIGGER_CATALOG_PREFIX);
+        key.extend_from_slice(lower.as_bytes());
+        let lsn = self.wal.current_lsn();
+        let _ = self.catalog_tree.delete(&key, lsn)?;
+        let cat_root = self.catalog_tree.root_page_id();
+        self.pager.update_meta(|m| m.catalog_root_page = cat_root)?;
+        self.pool.flush_all()?;
+        Ok(())
+    }
+
+    pub(crate) fn triggers_for(
+        &self,
+        table_name: &str,
+        timing: dovetail_sql::TriggerTiming,
+        event: dovetail_sql::TriggerEvent,
+    ) -> Vec<TriggerDef> {
+        let mut out: Vec<TriggerDef> = self
+            .triggers
+            .read()
+            .unwrap()
+            .values()
+            .filter(|t| {
+                t.timing == timing
+                    && t.event == event
+                    && t.table_name.eq_ignore_ascii_case(table_name)
+            })
+            .cloned()
+            .collect();
+        out.sort_by(|a, b| a.name.cmp(&b.name));
+        out
+    }
+
+    /// Persists a `CREATE [OR REPLACE] VIEW` definition in both memory and on-disk catalog.
+    pub(crate) fn create_view(
+        &self,
+        name: &str,
+        or_replace: bool,
+        query: dovetail_sql::SelectStmt,
+        raw_sql: Option<&str>,
+    ) -> Result<()> {
+        self.ensure_writable()?;
+        let lower = name.to_ascii_lowercase();
+        if !or_replace && self.views.read().unwrap().contains_key(&lower) {
+            return Err(DovetailError::InvalidSchema(format!(
+                "View '{}' already exists",
+                name
+            )));
+        }
+        self.views.write().unwrap().insert(lower.clone(), query);
+        if let Some(sql) = raw_sql {
+            let mut key = Vec::with_capacity(2 + lower.len());
+            key.extend_from_slice(&VIEW_CATALOG_PREFIX);
+            key.extend_from_slice(lower.as_bytes());
+            let lsn = self.wal.current_lsn();
+            self.catalog_tree.insert(&key, sql.as_bytes(), lsn, true)?;
+            let cat_root = self.catalog_tree.root_page_id();
+            self.pager.update_meta(|m| m.catalog_root_page = cat_root)?;
+            self.pool.flush_all()?;
+        }
+        Ok(())
+    }
+
+    /// Drops a persisted view by name.
+    pub(crate) fn drop_view(&self, name: &str, if_exists: bool) -> Result<()> {
+        self.ensure_writable()?;
+        let lower = name.to_ascii_lowercase();
+        let existed = self.views.write().unwrap().remove(&lower).is_some();
+        if !existed {
+            if if_exists {
+                return Ok(());
+            }
+            return Err(DovetailError::InvalidSchema(format!(
+                "View '{}' does not exist",
+                name
+            )));
+        }
+        let mut key = Vec::with_capacity(2 + lower.len());
+        key.extend_from_slice(&VIEW_CATALOG_PREFIX);
+        key.extend_from_slice(lower.as_bytes());
+        let lsn = self.wal.current_lsn();
+        let _ = self.catalog_tree.delete(&key, lsn)?;
+        let cat_root = self.catalog_tree.root_page_id();
+        self.pager.update_meta(|m| m.catalog_root_page = cat_root)?;
+        self.pool.flush_all()?;
+        Ok(())
+    }
+
+    pub(crate) fn get_view(&self, name: &str) -> Option<dovetail_sql::SelectStmt> {
+        self.views
+            .read()
+            .unwrap()
+            .get(&name.to_ascii_lowercase())
+            .cloned()
+    }
+
+    /// Enforces all `FOREIGN KEY` constraints on a child row before `INSERT`/`UPDATE`.
+    pub(crate) fn enforce_foreign_keys_on_write(
+        &self,
+        entry: &TableEntry,
+        values: &[Value],
+        snap: &Snapshot,
+    ) -> Result<()> {
+        if entry.constraints.foreign_keys.is_empty() {
+            return Ok(());
+        }
+        for fk in &entry.constraints.foreign_keys {
+            let val = &values[fk.col_idx];
+            if matches!(val, Value::Null) {
+                continue; // SQL standard: NULL satisfies FK
+            }
+            let parent_tid = self.table_id(&fk.ref_table).ok_or_else(|| {
+                DovetailError::InvalidSchema(format!(
+                    "Foreign key referenced table '{}' does not exist",
+                    fk.ref_table
+                ))
+            })?;
+            let parent = self.get_table(parent_tid)?;
+            let ref_col_idx = parent.schema.column_index(&fk.ref_col).ok_or_else(|| {
+                DovetailError::InvalidSchema(format!(
+                    "Foreign key referenced column '{}.{}' does not exist",
+                    fk.ref_table, fk.ref_col
+                ))
+            })?;
+            // Fast path: parent referenced column is its i64 Primary Key!
+            let exists = if ref_col_idx == parent.schema.primary_key_col {
+                if let Value::Int64(pk) = val {
+                    self.get_row_i64_at_snapshot(parent_tid, *pk, snap)?.is_some()
+                } else {
+                    false
+                }
+            } else {
+                let vis = self.txn_mgr.visibility_guard();
+                let mut found = false;
+                parent.tree.scan_range(None, None, |_k, bytes| {
+                    if let Ok(view) = RowView::new(bytes, &parent.schema) {
+                        if vis.is_visible(view.xmin(), view.xmax(), snap) {
+                            let row = view.decode_all();
+                            if crate::exec::expr::compare_values(&row[ref_col_idx], val)
+                                == Some(std::cmp::Ordering::Equal)
+                            {
+                                found = true;
+                                return false;
+                            }
+                        }
+                    }
+                    true
+                })?;
+                found
+            };
+            if !exists {
+                return Err(DovetailError::InvalidArgument(format!(
+                    "Foreign key violation on '{}.{}' referencing '{}.{}'",
+                    entry.schema.name,
+                    entry.schema.columns[fk.col_idx].name,
+                    fk.ref_table,
+                    fk.ref_col
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// Enforces `ON DELETE RESTRICT / CASCADE / SET NULL` across all child tables referencing `parent_table_name`.
+    /// Two-phase execution ensures ALL `RESTRICT` constraints (including across cascading grandchildren)
+    /// are validated BEFORE any `CASCADE` delete or `SET NULL` mutation occurs!
+    pub(crate) fn enforce_foreign_keys_on_delete(
+        &self,
+        parent_table_name: &str,
+        parent_schema: &TableSchema,
+        deleted_row: &[Value],
+        snap: &Snapshot,
+    ) -> Result<()> {
+        if !self.has_foreign_keys.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        let all_tables: Vec<Arc<TableEntry>> = self
+            .tables_by_id
+            .read()
+            .unwrap()
+            .values()
+            .cloned()
+            .collect();
+
+        let mut actions: Vec<(Arc<TableEntry>, ForeignKeyDef, Vec<(i64, Vec<Value>)>)> = Vec::new();
+
+        for child in &all_tables {
+            if child.constraints.foreign_keys.is_empty() {
+                continue;
+            }
+            for fk in &child.constraints.foreign_keys {
+                if !fk.ref_table.eq_ignore_ascii_case(parent_table_name) {
+                    continue;
+                }
+                let Some(pcol) = parent_schema.column_index(&fk.ref_col) else {
+                    continue;
+                };
+                let target_val = &deleted_row[pcol];
+                if matches!(target_val, Value::Null) {
+                    continue;
+                }
+
+                // Collect matching child rows referencing `target_val`
+                let vis = self.txn_mgr.visibility_guard();
+                let mut matching_children: Vec<(i64, Vec<Value>)> = Vec::new();
+                child.tree.scan_range(None, None, |_k, bytes| {
+                    if let Ok(view) = RowView::new(bytes, &child.schema) {
+                        if vis.is_visible(view.xmin(), view.xmax(), snap) {
+                            let crow = view.decode_all();
+                            if crate::exec::expr::compare_values(&crow[fk.col_idx], target_val)
+                                == Some(std::cmp::Ordering::Equal)
+                            {
+                                if let Value::Int64(cpk) = crow[child.schema.primary_key_col] {
+                                    matching_children.push((cpk, crow));
+                                }
+                            }
+                        }
+                    }
+                    true
+                })?;
+                drop(vis);
+
+                if matching_children.is_empty() {
+                    continue;
+                }
+                if fk.on_delete == dovetail_sql::ForeignKeyAction::Restrict {
+                    return Err(DovetailError::InvalidArgument(format!(
+                        "Foreign key RESTRICT violation: '{}.{}' still references '{}'",
+                        child.schema.name,
+                        child.schema.columns[fk.col_idx].name,
+                        parent_table_name
+                    )));
+                }
+                actions.push((child.clone(), fk.clone(), matching_children));
+            }
+        }
+
+        // Phase 1b: Recursively verify no grandchild RESTRICT violation before mutating anything!
+        for (child, fk, matching_children) in &actions {
+            if fk.on_delete == dovetail_sql::ForeignKeyAction::Cascade {
+                for (_, crow) in matching_children {
+                    self.check_fk_restrict_recursive(&all_tables, &child.schema.name, &child.schema, crow, snap)?;
+                }
+            }
+        }
+
+        // Phase 2: All RESTRICT checks passed — safe to apply CASCADE deletes and SET NULL updates!
+        for (child, fk, matching_children) in actions {
+            match fk.on_delete {
+                dovetail_sql::ForeignKeyAction::Restrict => unreachable!(),
+                dovetail_sql::ForeignKeyAction::Cascade => {
+                    let ctid = child.schema.table_id;
+                    for (cpk, crow) in matching_children {
+                        self.enforce_foreign_keys_on_delete(
+                            &child.schema.name,
+                            &child.schema,
+                            &crow,
+                            snap,
+                        )?;
+                        self.delete_row_i64(ctid, cpk)?;
+                    }
+                }
+                dovetail_sql::ForeignKeyAction::SetNull => {
+                    let ctid = child.schema.table_id;
+                    for (cpk, mut crow) in matching_children {
+                        crow[fk.col_idx] = Value::Null;
+                        self.put_row_i64(ctid, cpk, &crow)?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn check_fk_restrict_recursive(
+        &self,
+        all_tables: &[Arc<TableEntry>],
+        parent_table_name: &str,
+        parent_schema: &TableSchema,
+        deleted_row: &[Value],
+        snap: &Snapshot,
+    ) -> Result<()> {
+        for child in all_tables {
+            for fk in &child.constraints.foreign_keys {
+                if !fk.ref_table.eq_ignore_ascii_case(parent_table_name) {
+                    continue;
+                }
+                let Some(pcol) = parent_schema.column_index(&fk.ref_col) else {
+                    continue;
+                };
+                let target_val = &deleted_row[pcol];
+                if matches!(target_val, Value::Null) {
+                    continue;
+                }
+                let vis = self.txn_mgr.visibility_guard();
+                let mut matching: Vec<Vec<Value>> = Vec::new();
+                child.tree.scan_range(None, None, |_k, bytes| {
+                    if let Ok(view) = RowView::new(bytes, &child.schema) {
+                        if vis.is_visible(view.xmin(), view.xmax(), snap) {
+                            let crow = view.decode_all();
+                            if crate::exec::expr::compare_values(&crow[fk.col_idx], target_val)
+                                == Some(std::cmp::Ordering::Equal)
+                            {
+                                matching.push(crow);
+                            }
+                        }
+                    }
+                    true
+                })?;
+                drop(vis);
+                if matching.is_empty() {
+                    continue;
+                }
+                match fk.on_delete {
+                    dovetail_sql::ForeignKeyAction::Restrict => {
+                        return Err(DovetailError::InvalidArgument(format!(
+                            "Foreign key RESTRICT violation: '{}.{}' still references '{}'",
+                            child.schema.name,
+                            child.schema.columns[fk.col_idx].name,
+                            parent_table_name
+                        )));
+                    }
+                    dovetail_sql::ForeignKeyAction::Cascade => {
+                        for crow in &matching {
+                            self.check_fk_restrict_recursive(
+                                all_tables,
+                                &child.schema.name,
+                                &child.schema,
+                                crow,
+                                snap,
+                            )?;
+                        }
+                    }
+                    dovetail_sql::ForeignKeyAction::SetNull => {}
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Enforces all `CHECK (...)` constraints on a row before `INSERT` or `UPDATE`.
+    /// Per SQL standard, a CHECK expression that evaluates to NULL passes; only FALSE rejects the row.
+    pub(crate) fn enforce_check_constraints(
+        &self,
+        entry: &TableEntry,
+        values: &[Value],
+    ) -> Result<()> {
+        if entry.constraints.check_exprs.is_empty() {
+            return Ok(());
+        }
+        let layout = crate::exec::expr::RowLayout::from_schema(&entry.schema.name, &entry.schema);
+        for chk_sql in &entry.constraints.check_exprs {
+            let expr = dovetail_sql::parse_expr_sql(chk_sql)?;
+            let bound = crate::exec::expr::bind_expr(&expr, &layout, &[])?;
+            let res = crate::exec::expr::eval_bound(&bound, values, &self.json_dict)?;
+            if !matches!(res, Value::Null) && !crate::exec::expr::is_truthy(&res) {
+                return Err(DovetailError::InvalidArgument(format!(
+                    "CHECK constraint violation on table '{}': ({})",
+                    entry.schema.name, chk_sql
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// Enforces `ON UPDATE RESTRICT / CASCADE / SET NULL` when a referenced parent column value changes.
+    pub(crate) fn enforce_foreign_keys_on_update(
+        &self,
+        parent_table_name: &str,
+        parent_schema: &TableSchema,
+        old_row: &[Value],
+        new_row: &[Value],
+        snap: &Snapshot,
+    ) -> Result<()> {
+        if !self.has_foreign_keys.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        let all_tables: Vec<Arc<TableEntry>> = self
+            .tables_by_id
+            .read()
+            .unwrap()
+            .values()
+            .cloned()
+            .collect();
+
+        let mut actions: Vec<(Arc<TableEntry>, ForeignKeyDef, Value, Vec<(i64, Vec<Value>)>)> =
+            Vec::new();
+
+        for child in &all_tables {
+            if child.constraints.foreign_keys.is_empty() {
+                continue;
+            }
+            for fk in &child.constraints.foreign_keys {
+                if !fk.ref_table.eq_ignore_ascii_case(parent_table_name) {
+                    continue;
+                }
+                let Some(pcol) = parent_schema.column_index(&fk.ref_col) else {
+                    continue;
+                };
+                let old_val = &old_row[pcol];
+                let new_val = &new_row[pcol];
+                if matches!(old_val, Value::Null)
+                    || crate::exec::expr::compare_values(old_val, new_val)
+                        == Some(std::cmp::Ordering::Equal)
+                {
+                    continue;
+                }
+
+                let vis = self.txn_mgr.visibility_guard();
+                let mut matching_children: Vec<(i64, Vec<Value>)> = Vec::new();
+                child.tree.scan_range(None, None, |k, bytes| {
+                    if k.len() == 8 {
+                        if let Ok(view) = RowView::new(bytes, &child.schema) {
+                            if vis.is_visible(view.xmin(), view.xmax(), snap) {
+                                let crow = view.decode_all();
+                                if crate::exec::expr::compare_values(&crow[fk.col_idx], old_val)
+                                    == Some(std::cmp::Ordering::Equal)
+                                {
+                                    let mut pk_be = [0u8; 8];
+                                    pk_be.copy_from_slice(k);
+                                    let cpk = dovetail_storage::decode_i64_key(&pk_be);
+                                    matching_children.push((cpk, crow));
+                                }
+                            }
+                        }
+                    }
+                    true
+                })?;
+                drop(vis);
+
+                if matching_children.is_empty() {
+                    continue;
+                }
+                if fk.on_update == dovetail_sql::ForeignKeyAction::Restrict {
+                    return Err(DovetailError::InvalidArgument(format!(
+                        "Foreign key ON UPDATE RESTRICT violation: '{}.{}' still references '{}'",
+                        child.schema.name,
+                        child.schema.columns[fk.col_idx].name,
+                        parent_table_name
+                    )));
+                }
+                actions.push((child.clone(), fk.clone(), new_val.clone(), matching_children));
+            }
+        }
+
+        // Phase 2: apply CASCADE / SET NULL updates
+        for (child, fk, new_val, matching_children) in actions {
+            let ctid = child.schema.table_id;
+            for (cpk, old_crow) in matching_children {
+                let mut new_crow = old_crow.clone();
+                new_crow[fk.col_idx] = match fk.on_update {
+                    dovetail_sql::ForeignKeyAction::Cascade => new_val.clone(),
+                    dovetail_sql::ForeignKeyAction::SetNull => Value::Null,
+                    dovetail_sql::ForeignKeyAction::Restrict => unreachable!(),
+                };
+                self.enforce_foreign_keys_on_update(
+                    &child.schema.name,
+                    &child.schema,
+                    &old_crow,
+                    &new_crow,
+                    snap,
+                )?;
+                self.put_row_i64(ctid, cpk, &new_crow)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Enforces single-column `UNIQUE`, multi-column composite `PRIMARY KEY` / `UNIQUE (a, b)`,
+    /// AND explicit `CREATE UNIQUE INDEX` (including composite, expression, and partial unique indexes).
     pub(crate) fn enforce_unique_constraints(
         &self,
         entry: &TableEntry,
         pk: i64,
         values: &[Value],
     ) -> Result<()> {
-        if entry.constraints.unique_cols.is_empty() {
+        let indexes = entry.json_indexes.read().unwrap();
+        let has_explicit_unique = indexes.values().any(|idx| idx.unique);
+        if entry.constraints.unique_cols.is_empty()
+            && entry.constraints.unique_groups.is_empty()
+            && !has_explicit_unique
+        {
             return Ok(());
         }
-        let indexes = entry.json_indexes.read().unwrap();
+        // 1. Validate NOT NULL on composite PK/UNIQUE groups and check any legacy non-flagged unique_cols/groups
         for &ucol in &entry.constraints.unique_cols {
             let val = &values[ucol];
             if matches!(val, Value::Null) {
                 continue; // SQL standard: NULLs do not violate UNIQUE
             }
-            let idx_name = format!("__unique_{}_{}", entry.schema.name, entry.schema.columns[ucol].name);
+            let idx_name = format!(
+                "__unique_{}_{}",
+                entry.schema.name, entry.schema.columns[ucol].name
+            );
             if let Some(idx) = indexes.get(&idx_name) {
-                let hits = match val {
-                    Value::Text(s) => idx.lookup_expr_str(s)?,
-                    Value::Int64(n) | Value::Timestamp(n) => idx.lookup_expr_i64(*n)?,
-                    Value::Bool(b) => idx.lookup_bool(*b)?,
-                    _ => Vec::new(),
-                };
-                if hits.iter().any(|&existing_pk| existing_pk != pk) {
-                    return Err(DovetailError::DuplicateKey);
+                if !idx.unique {
+                    let hits = idx.lookup_matching_pks_for_values(&entry.schema, values)?;
+                    if hits.iter().any(|&existing_pk| existing_pk != pk) {
+                        return Err(DovetailError::DuplicateKey);
+                    }
                 }
+            }
+        }
+        for (gi, grp) in entry.constraints.unique_groups.iter().enumerate() {
+            let mut has_null = false;
+            for &ci in grp {
+                if matches!(values[ci], Value::Null) {
+                    if !entry.schema.columns[ci].nullable {
+                        return Err(DovetailError::InvalidArgument(format!(
+                            "NOT NULL constraint failed on '{}.{}'",
+                            entry.schema.name, entry.schema.columns[ci].name
+                        )));
+                    }
+                    has_null = true;
+                }
+            }
+            if has_null {
+                continue; // SQL standard: NULL tuple in UNIQUE does not collide
+            }
+            let idx_name = format!("__unique_grp_{}_{}", entry.schema.name, gi);
+            if let Some(idx) = indexes.get(&idx_name) {
+                if !idx.unique {
+                    let hits = idx.lookup_matching_pks_for_values(&entry.schema, values)?;
+                    if hits.iter().any(|&existing_pk| existing_pk != pk) {
+                        return Err(DovetailError::DuplicateKey);
+                    }
+                }
+            }
+        }
+        // 2. Enforce ALL unique secondary indexes (including CREATE UNIQUE INDEX & partial unique indexes)
+        for idx in indexes.values() {
+            if !idx.unique {
+                continue;
+            }
+            let hits = idx.lookup_matching_pks_for_values(&entry.schema, values)?;
+            if hits.iter().any(|&existing_pk| existing_pk != pk) {
+                return Err(DovetailError::DuplicateKey);
             }
         }
         Ok(())
@@ -824,6 +1759,11 @@ impl Database {
                 ),
                 defaults: new_defaults,
                 unique_cols: new_uniques,
+                unique_groups: old_entry.constraints.unique_groups.clone(),
+                check_exprs: old_entry.constraints.check_exprs.clone(),
+                foreign_keys: old_entry.constraints.foreign_keys.clone(),
+                synthetic_pk: old_entry.constraints.synthetic_pk,
+                temporary: old_entry.constraints.temporary,
                 stats_row_count: AtomicU64::new(rewritten.len() as u64),
             },
         });
@@ -834,7 +1774,7 @@ impl Database {
                 "__unique_{}_{}",
                 table_name, new_schema.columns[new_col_idx].name
             );
-            self.create_scalar_index(tid, idx_name, new_col_idx)?;
+            self.create_scalar_index_with_pred(tid, idx_name, new_col_idx, None, true)?;
         }
         self.checkpoint()?;
         Ok(())
@@ -931,6 +1871,30 @@ impl Database {
             }
         }
 
+        let new_fks: Vec<ForeignKeyDef> = old_entry
+            .constraints
+            .foreign_keys
+            .iter()
+            .filter(|fk| fk.col_idx != drop_idx)
+            .map(|fk| {
+                let mut f = fk.clone();
+                if f.col_idx > drop_idx {
+                    f.col_idx -= 1;
+                }
+                f
+            })
+            .collect();
+        let new_unique_groups: Vec<Vec<usize>> = old_entry
+            .constraints
+            .unique_groups
+            .iter()
+            .filter(|grp| !grp.contains(&drop_idx))
+            .map(|grp| {
+                grp.iter()
+                    .map(|&c| if c > drop_idx { c - 1 } else { c })
+                    .collect()
+            })
+            .collect();
         let new_entry = Arc::new(TableEntry {
             schema: new_schema,
             tree: old_entry.tree.clone(),
@@ -942,12 +1906,368 @@ impl Database {
                 ),
                 defaults: new_defaults,
                 unique_cols: new_uniques,
+                unique_groups: new_unique_groups,
+                check_exprs: old_entry.constraints.check_exprs.clone(),
+                foreign_keys: new_fks,
+                synthetic_pk: old_entry.constraints.synthetic_pk,
+                temporary: old_entry.constraints.temporary,
                 stats_row_count: AtomicU64::new(rewritten.len() as u64),
             },
         });
         self.persist_table_root(&new_entry, new_entry.tree.root_page_id(), lsn)?;
         self.tables_by_id.write().unwrap().insert(tid, new_entry);
         self.checkpoint()?;
+        Ok(())
+    }
+
+    /// `ALTER TABLE old_name RENAME TO new_name`: renames table in memory, catalog, unique index names, and child FKs.
+    pub(crate) fn alter_table_rename_table(&self, old_name: &str, new_name: &str) -> Result<()> {
+        self.ensure_writable()?;
+        let tid = self.table_id(old_name).ok_or_else(|| {
+            DovetailError::InvalidSchema(format!("Table '{}' not found", old_name))
+        })?;
+        if self.table_ids_by_name.read().unwrap().contains_key(new_name) {
+            return Err(DovetailError::InvalidSchema(format!(
+                "Table '{}' already exists",
+                new_name
+            )));
+        }
+        let old_entry = self.get_table(tid)?;
+        let new_schema = Arc::new(TableSchema::new(
+            tid,
+            new_name.to_owned(),
+            old_entry.schema.columns.clone(),
+            old_entry.schema.primary_key_col,
+        )?);
+        let lsn = self.wal.current_lsn();
+
+        // Rename internal __unique_<old>_* indexes so enforce_unique_constraints keeps matching!
+        let old_idxs: Vec<(String, Arc<JsonIndex>)> = old_entry
+            .json_indexes
+            .read()
+            .unwrap()
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        let mut new_idxs = HashMap::with_capacity(old_idxs.len());
+        let old_uq_prefix = format!("__unique_{}_", old_name);
+        let new_uq_prefix = format!("__unique_{}_", new_name);
+        let old_grp_prefix = format!("__unique_grp_{}_", old_name);
+        let new_grp_prefix = format!("__unique_grp_{}_", new_name);
+        for (iname, idx) in old_idxs {
+            let renamed = if let Some(rest) = iname.strip_prefix(&old_uq_prefix) {
+                Some(format!("{}{}", new_uq_prefix, rest))
+            } else {
+                iname
+                    .strip_prefix(&old_grp_prefix)
+                    .map(|rest| format!("{}{}", new_grp_prefix, rest))
+            };
+            if let Some(new_iname) = renamed {
+                if !old_entry.constraints.temporary {
+                    let old_ik = json_index::index_catalog_key(tid, &iname);
+                    let _ = self.catalog_tree.delete(&old_ik, lsn)?;
+                }
+                let cloned_kind = match &idx.kind {
+                    JsonIndexKind::ScalarBTree => JsonIndexKind::ScalarBTree,
+                    JsonIndexKind::PathExpression {
+                        path_str,
+                        compiled_path,
+                    } => JsonIndexKind::PathExpression {
+                        path_str: path_str.clone(),
+                        compiled_path: compiled_path.clone(),
+                    },
+                    JsonIndexKind::Gin => JsonIndexKind::Gin,
+                    JsonIndexKind::Fts => JsonIndexKind::Fts,
+                    JsonIndexKind::CompositeBTree { col_indices } => {
+                        JsonIndexKind::CompositeBTree {
+                            col_indices: col_indices.clone(),
+                        }
+                    }
+                };
+                let new_idx = Arc::new(JsonIndex {
+                    name: new_iname.clone(),
+                    json_col_idx: idx.json_col_idx,
+                    kind: cloned_kind,
+                    tree: idx.tree.clone(),
+                    predicate: idx.predicate.clone(),
+                    unique: idx.unique,
+                });
+                if !old_entry.constraints.temporary {
+                    self.persist_index_entry(tid, &new_idx)?;
+                }
+                new_idxs.insert(new_iname, new_idx);
+            } else {
+                new_idxs.insert(iname, idx);
+            }
+        }
+
+        let new_entry = Arc::new(TableEntry {
+            schema: new_schema,
+            tree: old_entry.tree.clone(),
+            json_indexes: RwLock::new(new_idxs),
+            constraints: TableConstraints {
+                auto_inc_col: old_entry.constraints.auto_inc_col,
+                next_auto_inc: AtomicU64::new(
+                    old_entry.constraints.next_auto_inc.load(Ordering::Acquire),
+                ),
+                defaults: old_entry.constraints.defaults.clone(),
+                unique_cols: old_entry.constraints.unique_cols.clone(),
+                unique_groups: old_entry.constraints.unique_groups.clone(),
+                check_exprs: old_entry.constraints.check_exprs.clone(),
+                foreign_keys: old_entry.constraints.foreign_keys.clone(),
+                synthetic_pk: old_entry.constraints.synthetic_pk,
+                temporary: old_entry.constraints.temporary,
+                stats_row_count: AtomicU64::new(
+                    old_entry.constraints.stats_row_count.load(Ordering::Acquire),
+                ),
+            },
+        });
+        if !new_entry.constraints.temporary {
+            self.persist_table_root(&new_entry, new_entry.tree.root_page_id(), lsn)?;
+        }
+        self.tables_by_id.write().unwrap().insert(tid, new_entry);
+        {
+            let mut names = self.table_ids_by_name.write().unwrap();
+            names.remove(old_name);
+            names.insert(new_name.to_owned(), tid);
+        }
+        if !old_entry.constraints.temporary {
+            self.checkpoint()?;
+        }
+        Ok(())
+    }
+
+    /// `ALTER TABLE tbl RENAME [COLUMN] old_col TO new_col`: renames a column in-place without rewriting row payloads!
+    pub(crate) fn alter_table_rename_column(
+        &self,
+        table_name: &str,
+        old_col: &str,
+        new_col: &str,
+    ) -> Result<()> {
+        self.ensure_writable()?;
+        let tid = self.table_id(table_name).ok_or_else(|| {
+            DovetailError::InvalidSchema(format!("Table '{}' not found", table_name))
+        })?;
+        let old_entry = self.get_table(tid)?;
+        let col_idx = old_entry.schema.column_index(old_col).ok_or_else(|| {
+            DovetailError::InvalidSchema(format!("Column '{}' not found on '{}'", old_col, table_name))
+        })?;
+        if old_entry.schema.column_index(new_col).is_some() {
+            return Err(DovetailError::InvalidSchema(format!(
+                "Column '{}' already exists on '{}'",
+                new_col, table_name
+            )));
+        }
+
+        let mut new_cols = old_entry.schema.columns.clone();
+        new_cols[col_idx].name = new_col.to_owned();
+        let new_schema = Arc::new(TableSchema::new(
+            tid,
+            old_entry.schema.name.clone(),
+            new_cols,
+            old_entry.schema.primary_key_col,
+        )?);
+        let lsn = self.wal.current_lsn();
+
+        // Rename internal __unique_<tbl>_<old_col> if present
+        let old_uq_name = format!("__unique_{}_{}", table_name, old_col);
+        let new_uq_name = format!("__unique_{}_{}", table_name, new_col);
+        let mut new_idxs = old_entry.json_indexes.read().unwrap().clone();
+        if let Some(old_idx) = new_idxs.remove(&old_uq_name) {
+            if !old_entry.constraints.temporary {
+                let _ = self
+                    .catalog_tree
+                    .delete(&json_index::index_catalog_key(tid, &old_uq_name), lsn)?;
+            }
+            let renamed_idx = Arc::new(JsonIndex {
+                name: new_uq_name.clone(),
+                json_col_idx: old_idx.json_col_idx,
+                kind: JsonIndexKind::ScalarBTree,
+                tree: old_idx.tree.clone(),
+                predicate: old_idx.predicate.clone(),
+                unique: old_idx.unique,
+            });
+            if !old_entry.constraints.temporary {
+                self.persist_index_entry(tid, &renamed_idx)?;
+            }
+            new_idxs.insert(new_uq_name, renamed_idx);
+        }
+
+        let new_entry = Arc::new(TableEntry {
+            schema: new_schema,
+            tree: old_entry.tree.clone(),
+            json_indexes: RwLock::new(new_idxs),
+            constraints: TableConstraints {
+                auto_inc_col: old_entry.constraints.auto_inc_col,
+                next_auto_inc: AtomicU64::new(
+                    old_entry.constraints.next_auto_inc.load(Ordering::Acquire),
+                ),
+                defaults: old_entry.constraints.defaults.clone(),
+                unique_cols: old_entry.constraints.unique_cols.clone(),
+                unique_groups: old_entry.constraints.unique_groups.clone(),
+                check_exprs: old_entry.constraints.check_exprs.clone(),
+                foreign_keys: old_entry.constraints.foreign_keys.clone(),
+                synthetic_pk: old_entry.constraints.synthetic_pk,
+                temporary: old_entry.constraints.temporary,
+                stats_row_count: AtomicU64::new(
+                    old_entry.constraints.stats_row_count.load(Ordering::Acquire),
+                ),
+            },
+        });
+        if !new_entry.constraints.temporary {
+            self.persist_table_root(&new_entry, new_entry.tree.root_page_id(), lsn)?;
+        }
+        self.tables_by_id.write().unwrap().insert(tid, new_entry);
+        if !old_entry.constraints.temporary {
+            self.checkpoint()?;
+        }
+        Ok(())
+    }
+
+    /// `DROP INDEX [IF EXISTS] idx_name`: removes secondary index from its table and on-disk catalog.
+    pub(crate) fn drop_index(&self, index_name: &str, if_exists: bool) -> Result<()> {
+        self.ensure_writable()?;
+        let tables: Vec<Arc<TableEntry>> = self
+            .tables_by_id
+            .read()
+            .unwrap()
+            .values()
+            .cloned()
+            .collect();
+        for entry in tables {
+            let removed = entry.json_indexes.write().unwrap().remove(index_name);
+            if removed.is_some() {
+                if !entry.constraints.temporary {
+                    let lsn = self.wal.current_lsn();
+                    let ik = json_index::index_catalog_key(entry.schema.table_id, index_name);
+                    let _ = self.catalog_tree.delete(&ik, lsn)?;
+                    let cat_root = self.catalog_tree.root_page_id();
+                    self.pager.update_meta(|m| m.catalog_root_page = cat_root)?;
+                    self.pool.flush_all()?;
+                }
+                return Ok(());
+            }
+        }
+        if if_exists {
+            return Ok(());
+        }
+        Err(DovetailError::InvalidSchema(format!(
+            "Index '{}' does not exist",
+            index_name
+        )))
+    }
+
+    /// `TRUNCATE [TABLE] tbl_name`: resets table B+Tree and all secondary indexes atomically!
+    pub(crate) fn truncate_table(&self, table_name: &str) -> Result<()> {
+        self.ensure_writable()?;
+        let tid = self.table_id(table_name).ok_or_else(|| {
+            DovetailError::InvalidSchema(format!("Table '{}' not found", table_name))
+        })?;
+        let old_entry = self.get_table(tid)?;
+
+        // Check if any child table has non-empty referencing rows under RESTRICT
+        let all_tables: Vec<Arc<TableEntry>> = self
+            .tables_by_id
+            .read()
+            .unwrap()
+            .values()
+            .cloned()
+            .collect();
+        let snap = self.txn_mgr.read_only_snapshot();
+        for child in &all_tables {
+            if child.schema.table_id == tid {
+                continue;
+            }
+            for fk in &child.constraints.foreign_keys {
+                if fk.ref_table.eq_ignore_ascii_case(table_name) {
+                    let vis = self.txn_mgr.visibility_guard();
+                    let mut has_ref = false;
+                    child.tree.scan_range(None, None, |_k, bytes| {
+                        if let Ok(view) = RowView::new(bytes, &child.schema) {
+                            if vis.is_visible(view.xmin(), view.xmax(), &snap)
+                                && !view.is_null(fk.col_idx)
+                            {
+                                has_ref = true;
+                                return false;
+                            }
+                        }
+                        true
+                    })?;
+                    if has_ref {
+                        return Err(DovetailError::InvalidArgument(format!(
+                            "Cannot TRUNCATE table '{}': referenced by foreign key in '{}'",
+                            table_name, child.schema.name
+                        )));
+                    }
+                }
+            }
+        }
+
+        let new_tree = Arc::new(BTree::create(self.pool.clone())?);
+        let lsn = self.wal.current_lsn();
+        let old_idxs: Vec<(String, Arc<JsonIndex>)> = old_entry
+            .json_indexes
+            .read()
+            .unwrap()
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        let mut new_idxs = HashMap::with_capacity(old_idxs.len());
+        for (iname, idx) in old_idxs {
+            let fresh_tree = Arc::new(BTree::create(self.pool.clone())?);
+            let cloned_kind = match &idx.kind {
+                JsonIndexKind::ScalarBTree => JsonIndexKind::ScalarBTree,
+                JsonIndexKind::PathExpression {
+                    path_str,
+                    compiled_path,
+                } => JsonIndexKind::PathExpression {
+                    path_str: path_str.clone(),
+                    compiled_path: compiled_path.clone(),
+                },
+                JsonIndexKind::Gin => JsonIndexKind::Gin,
+                JsonIndexKind::Fts => JsonIndexKind::Fts,
+                JsonIndexKind::CompositeBTree { col_indices } => JsonIndexKind::CompositeBTree {
+                    col_indices: col_indices.clone(),
+                },
+            };
+            let fresh_idx = Arc::new(JsonIndex {
+                name: iname.clone(),
+                json_col_idx: idx.json_col_idx,
+                kind: cloned_kind,
+                tree: fresh_tree,
+                predicate: idx.predicate.clone(),
+                unique: idx.unique,
+            });
+            if !old_entry.constraints.temporary {
+                self.persist_index_entry(tid, &fresh_idx)?;
+            }
+            new_idxs.insert(iname, fresh_idx);
+        }
+
+        let new_entry = Arc::new(TableEntry {
+            schema: old_entry.schema.clone(),
+            tree: new_tree.clone(),
+            json_indexes: RwLock::new(new_idxs),
+            constraints: TableConstraints {
+                auto_inc_col: old_entry.constraints.auto_inc_col,
+                next_auto_inc: AtomicU64::new(1),
+                defaults: old_entry.constraints.defaults.clone(),
+                unique_cols: old_entry.constraints.unique_cols.clone(),
+                unique_groups: old_entry.constraints.unique_groups.clone(),
+                check_exprs: old_entry.constraints.check_exprs.clone(),
+                foreign_keys: old_entry.constraints.foreign_keys.clone(),
+                synthetic_pk: old_entry.constraints.synthetic_pk,
+                temporary: old_entry.constraints.temporary,
+                stats_row_count: AtomicU64::new(0),
+            },
+        });
+        if !new_entry.constraints.temporary {
+            self.persist_table_root(&new_entry, new_tree.root_page_id(), lsn)?;
+        }
+        self.tables_by_id.write().unwrap().insert(tid, new_entry);
+        if !old_entry.constraints.temporary {
+            self.checkpoint()?;
+        }
         Ok(())
     }
 
@@ -995,6 +2315,15 @@ impl Database {
 
     pub fn table_id(&self, name: &str) -> Option<TableId> {
         self.table_ids_by_name.read().unwrap().get(name).copied()
+    }
+
+    pub(crate) fn all_tables(&self) -> Vec<Arc<TableEntry>> {
+        self.tables_by_id
+            .read()
+            .unwrap()
+            .values()
+            .cloned()
+            .collect()
     }
 
     pub fn list_tables(&self) -> Vec<String> {
@@ -1385,6 +2714,9 @@ impl Database {
         new_root: PageId,
         lsn: u64,
     ) -> Result<()> {
+        if entry.constraints.temporary {
+            return Ok(());
+        }
         let encoded = encode_catalog_entry(&entry.schema, new_root, &entry.constraints);
         self.catalog_tree
             .insert(&entry.schema.table_id.to_be_bytes(), &encoded, lsn, true)?;
@@ -1405,6 +2737,17 @@ impl Database {
         index_name: impl Into<String>,
         col_idx: usize,
     ) -> Result<()> {
+        self.create_scalar_index_with_pred(table_id, index_name, col_idx, None, false)
+    }
+
+    pub(crate) fn create_scalar_index_with_pred(
+        &self,
+        table_id: TableId,
+        index_name: impl Into<String>,
+        col_idx: usize,
+        predicate: Option<(String, dovetail_sql::Expr)>,
+        unique: bool,
+    ) -> Result<()> {
         self.ensure_writable()?;
         let entry = self.get_table(table_id)?;
         let name = index_name.into();
@@ -1414,9 +2757,13 @@ impl Database {
             json_col_idx: col_idx,
             kind: JsonIndexKind::ScalarBTree,
             tree,
+            predicate: predicate.map(|(s, e)| (s, e, self.json_dict.clone())),
+            unique,
         });
         self.backfill_json_index(&entry, &idx)?;
-        self.persist_index_entry(table_id, &idx)?;
+        if !entry.constraints.temporary {
+            self.persist_index_entry(table_id, &idx)?;
+        }
         entry.json_indexes.write().unwrap().insert(name, idx);
         Ok(())
     }
@@ -1429,6 +2776,25 @@ impl Database {
         index_name: impl Into<String>,
         json_col_idx: usize,
         json_path: &str,
+    ) -> Result<()> {
+        self.create_json_path_index_with_pred(
+            table_id,
+            index_name,
+            json_col_idx,
+            json_path,
+            None,
+            false,
+        )
+    }
+
+    pub(crate) fn create_json_path_index_with_pred(
+        &self,
+        table_id: TableId,
+        index_name: impl Into<String>,
+        json_col_idx: usize,
+        json_path: &str,
+        predicate: Option<(String, dovetail_sql::Expr)>,
+        unique: bool,
     ) -> Result<()> {
         self.ensure_writable()?;
         let entry = self.get_table(table_id)?;
@@ -1443,9 +2809,13 @@ impl Database {
                 compiled_path,
             },
             tree,
+            predicate: predicate.map(|(s, e)| (s, e, self.json_dict.clone())),
+            unique,
         });
         self.backfill_json_index(&entry, &idx)?;
-        self.persist_index_entry(table_id, &idx)?;
+        if !entry.constraints.temporary {
+            self.persist_index_entry(table_id, &idx)?;
+        }
         entry.json_indexes.write().unwrap().insert(name, idx);
         Ok(())
     }
@@ -1458,6 +2828,16 @@ impl Database {
         index_name: impl Into<String>,
         json_col_idx: usize,
     ) -> Result<()> {
+        self.create_json_gin_index_with_pred(table_id, index_name, json_col_idx, None)
+    }
+
+    pub(crate) fn create_json_gin_index_with_pred(
+        &self,
+        table_id: TableId,
+        index_name: impl Into<String>,
+        json_col_idx: usize,
+        predicate: Option<(String, dovetail_sql::Expr)>,
+    ) -> Result<()> {
         self.ensure_writable()?;
         let entry = self.get_table(table_id)?;
         let name = index_name.into();
@@ -1467,9 +2847,58 @@ impl Database {
             json_col_idx,
             kind: JsonIndexKind::Gin,
             tree,
+            predicate: predicate.map(|(s, e)| (s, e, self.json_dict.clone())),
+            unique: false,
         });
         self.backfill_json_index(&entry, &idx)?;
-        self.persist_index_entry(table_id, &idx)?;
+        if !entry.constraints.temporary {
+            self.persist_index_entry(table_id, &idx)?;
+        }
+        entry.json_indexes.write().unwrap().insert(name, idx);
+        Ok(())
+    }
+
+    /// Creates a persistent multi-column Composite B+Tree index (e.g. `CREATE INDEX idx ON t (a, b)`)
+    /// supporting exact lookups on any leading column prefix (`a = ?`, `a = ? AND b = ?`).
+    pub fn create_composite_index(
+        &self,
+        table_id: TableId,
+        index_name: impl Into<String>,
+        col_indices: Vec<usize>,
+    ) -> Result<()> {
+        self.create_composite_index_with_pred(table_id, index_name, col_indices, None, false)
+    }
+
+    pub(crate) fn create_composite_index_with_pred(
+        &self,
+        table_id: TableId,
+        index_name: impl Into<String>,
+        col_indices: Vec<usize>,
+        predicate: Option<(String, dovetail_sql::Expr)>,
+        unique: bool,
+    ) -> Result<()> {
+        self.ensure_writable()?;
+        if col_indices.is_empty() {
+            return Err(DovetailError::InvalidSchema(
+                "Composite index requires at least 1 column".into(),
+            ));
+        }
+        let entry = self.get_table(table_id)?;
+        let name = index_name.into();
+        let tree = Arc::new(BTree::create(self.pool.clone())?);
+        let first_col = col_indices[0];
+        let idx = Arc::new(JsonIndex {
+            name: name.clone(),
+            json_col_idx: first_col,
+            kind: JsonIndexKind::CompositeBTree { col_indices },
+            tree,
+            predicate: predicate.map(|(s, e)| (s, e, self.json_dict.clone())),
+            unique,
+        });
+        self.backfill_json_index(&entry, &idx)?;
+        if !entry.constraints.temporary {
+            self.persist_index_entry(table_id, &idx)?;
+        }
         entry.json_indexes.write().unwrap().insert(name, idx);
         Ok(())
     }
@@ -1481,6 +2910,16 @@ impl Database {
         table_id: TableId,
         index_name: impl Into<String>,
         text_col_idx: usize,
+    ) -> Result<()> {
+        self.create_fts_index_with_pred(table_id, index_name, text_col_idx, None)
+    }
+
+    pub(crate) fn create_fts_index_with_pred(
+        &self,
+        table_id: TableId,
+        index_name: impl Into<String>,
+        text_col_idx: usize,
+        predicate: Option<(String, dovetail_sql::Expr)>,
     ) -> Result<()> {
         self.ensure_writable()?;
         let entry = self.get_table(table_id)?;
@@ -1496,9 +2935,13 @@ impl Database {
             json_col_idx: text_col_idx,
             kind: JsonIndexKind::Fts,
             tree,
+            predicate: predicate.map(|(s, e)| (s, e, self.json_dict.clone())),
+            unique: false,
         });
         self.backfill_json_index(&entry, &idx)?;
-        self.persist_index_entry(table_id, &idx)?;
+        if !entry.constraints.temporary {
+            self.persist_index_entry(table_id, &idx)?;
+        }
         entry.json_indexes.write().unwrap().insert(name, idx);
         Ok(())
     }
@@ -1835,6 +3278,224 @@ impl Database {
         Ok(total_reclaimed)
     }
 
+    /// Online hot snapshot backup (`VACUUM INTO '<target_path>'`): creates a consistent,
+    /// compacted, self-contained single-file `.dtdb` backup at a point-in-time MVCC snapshot
+    /// while the live database remains open and active (works even in read-only mode!).
+    /// Preserves all tables, constraints, `SERIAL` counters, secondary/unique/partial/GIN/FTS indexes,
+    /// views, triggers, JSON key dictionary, and AEAD encryption key. Returns total rows backed up.
+    pub fn vacuum_into(&self, target_path: impl AsRef<Path>) -> Result<u64> {
+        let target = target_path.as_ref();
+        if target.as_os_str().is_empty() {
+            return Err(DovetailError::InvalidArgument(
+                "VACUUM INTO target path cannot be empty".into(),
+            ));
+        }
+        if target.exists() {
+            return Err(DovetailError::InvalidArgument(format!(
+                "VACUUM INTO target '{}' already exists",
+                target.display()
+            )));
+        }
+
+        // Capture a single consistent MVCC snapshot across ALL tables!
+        let snap = self.txn_mgr.read_only_snapshot();
+
+        let backup_opts = DatabaseOptions {
+            buffer_pool_pages: 1024,
+            sync_mode: SyncMode::Normal,
+            wal_prealloc_bytes: 1024 * 1024,
+            wal_checkpoint_threshold_bytes: 0,
+            file_locking: true,
+            read_only: false,
+            encryption_key: self.encryption_key,
+        };
+        let backup = Database::open(target, backup_opts)?;
+        let backup_res: Result<u64> = (|| {
+            // 1. Copy JsonKeyDict in exact KeyId order so all DJB JSONB & ARRAY bytes remain bit-for-bit valid!
+            for k in self.json_dict.all_keys_in_order() {
+                backup.json_dict.intern(&k);
+            }
+            backup.flush_json_dict_if_dirty()?;
+
+            // 2. Copy all non-temporary tables (sorted by table_id) + rows at `&snap` + secondary indexes
+            let mut tables: Vec<Arc<TableEntry>> = self
+                .all_tables()
+                .into_iter()
+                .filter(|e| !e.constraints.temporary)
+                .collect();
+            tables.sort_by_key(|e| e.schema.table_id);
+
+            let mut total_rows = 0u64;
+            for entry in &tables {
+                let src_tid = entry.schema.table_id;
+                let dst_tid = backup.create_table_full(
+                    entry.schema.name.clone(),
+                    entry.schema.columns.clone(),
+                    entry.schema.primary_key_col,
+                    entry.constraints.auto_inc_col,
+                    entry.constraints.defaults.clone(),
+                    entry.constraints.unique_cols.clone(),
+                    entry.constraints.unique_groups.clone(),
+                    entry.constraints.check_exprs.clone(),
+                    entry.constraints.foreign_keys.clone(),
+                    entry.constraints.synthetic_pk,
+                    false,
+                )?;
+
+                // Scan all MVCC-visible rows at the consistent snapshot (incl. VersionStore fallback!)
+                let layout =
+                    crate::exec::expr::RowLayout::from_schema(&entry.schema.name, &entry.schema);
+                let mut rows = self.scan_table_rows_with_pk_and_filter(
+                    src_tid,
+                    entry,
+                    &layout,
+                    None,
+                    &[],
+                    &snap,
+                )?;
+                rows.sort_by_key(|(pk, _)| *pk);
+                let row_cnt = rows.len() as u64;
+                if !rows.is_empty() {
+                    backup.insert_batch_i64(dst_tid, &rows)?;
+                }
+                total_rows += row_cnt;
+
+                // Preserve exact SERIAL / synthetic_pk counter and row stats
+                let dst_entry = backup.get_table(dst_tid)?;
+                let next_ai = entry.constraints.next_auto_inc.load(Ordering::Acquire);
+                dst_entry
+                    .constraints
+                    .next_auto_inc
+                    .store(next_ai, Ordering::Release);
+                dst_entry
+                    .constraints
+                    .stats_row_count
+                    .store(row_cnt, Ordering::Release);
+
+                // Recreate all user-defined secondary indexes (skipping auto-created __unique_* indexes)
+                let src_idxs: Vec<Arc<JsonIndex>> = entry
+                    .json_indexes
+                    .read()
+                    .unwrap()
+                    .values()
+                    .cloned()
+                    .collect();
+                for idx in src_idxs {
+                    if dst_entry
+                        .json_indexes
+                        .read()
+                        .unwrap()
+                        .contains_key(&idx.name)
+                    {
+                        continue;
+                    }
+                    let pred = idx
+                        .predicate
+                        .as_ref()
+                        .map(|(ps, ast, _)| (ps.clone(), ast.clone()));
+                    match &idx.kind {
+                        JsonIndexKind::ScalarBTree => {
+                            backup.create_scalar_index_with_pred(
+                                dst_tid,
+                                idx.name.clone(),
+                                idx.json_col_idx,
+                                pred,
+                                idx.unique,
+                            )?;
+                        }
+                        JsonIndexKind::CompositeBTree { col_indices } => {
+                            backup.create_composite_index_with_pred(
+                                dst_tid,
+                                idx.name.clone(),
+                                col_indices.clone(),
+                                pred,
+                                idx.unique,
+                            )?;
+                        }
+                        JsonIndexKind::PathExpression { path_str, .. } => {
+                            backup.create_json_path_index_with_pred(
+                                dst_tid,
+                                idx.name.clone(),
+                                idx.json_col_idx,
+                                path_str,
+                                pred,
+                                idx.unique,
+                            )?;
+                        }
+                        JsonIndexKind::Gin => {
+                            backup.create_json_gin_index_with_pred(
+                                dst_tid,
+                                idx.name.clone(),
+                                idx.json_col_idx,
+                                pred,
+                            )?;
+                        }
+                        JsonIndexKind::Fts => {
+                            backup.create_fts_index_with_pred(
+                                dst_tid,
+                                idx.name.clone(),
+                                idx.json_col_idx,
+                                pred,
+                            )?;
+                        }
+                    }
+                }
+            }
+
+            // 3. Copy all persisted VIEWs and TRIGGERs from catalog
+            let mut persisted_views: Vec<(String, String)> = Vec::new();
+            let mut persisted_triggers: Vec<String> = Vec::new();
+            self.catalog_tree.scan_range(None, None, |k, v| {
+                if k.starts_with(&VIEW_CATALOG_PREFIX) {
+                    if let (Ok(vn), Ok(sql_s)) =
+                        (std::str::from_utf8(&k[2..]), std::str::from_utf8(v))
+                    {
+                        persisted_views.push((vn.to_owned(), sql_s.to_owned()));
+                    }
+                } else if k.starts_with(&TRIGGER_CATALOG_PREFIX) {
+                    if let Ok(sql_s) = std::str::from_utf8(v) {
+                        persisted_triggers.push(sql_s.to_owned());
+                    }
+                }
+                true
+            })?;
+
+            for (vname, sql_s) in persisted_views {
+                if let Ok(dovetail_sql::Statement::CreateView { query, .. }) =
+                    dovetail_sql::parse_sql(&sql_s)
+                {
+                    backup.create_view(&vname, true, *query, Some(&sql_s))?;
+                }
+            }
+            for sql_s in persisted_triggers {
+                if let Ok(dovetail_sql::Statement::CreateTrigger(ct)) =
+                    dovetail_sql::parse_sql(&sql_s)
+                {
+                    backup.create_trigger(&ct, Some(&sql_s))?;
+                }
+            }
+
+            // 4. Flush everything durably into the single `.dtdb` file & recycle WAL
+            backup.checkpoint()?;
+            Ok(total_rows)
+        })();
+
+        // Always release file handles & lock before cleaning up auxiliary files
+        drop(backup);
+        let b_wal = wal_path_for(target);
+        let b_lock = FileLock::lock_path_for(target);
+        let _ = std::fs::remove_file(&b_wal);
+        let _ = std::fs::remove_file(&b_lock);
+
+        match backup_res {
+            Ok(rows) => Ok(rows),
+            Err(e) => {
+                let _ = std::fs::remove_file(target);
+                Err(e)
+            }
+        }
+    }
+
     /// Checkpoints all dirty buffer pool pages to `.dtdb`, updates meta header & index catalog, and recycles the WAL.
     pub fn checkpoint(&self) -> Result<()> {
         self.ensure_writable()?;
@@ -1846,6 +3507,9 @@ impl Database {
         let ckpt_lsn = self.wal.current_lsn();
         let tables = self.tables_by_id.read().unwrap();
         for entry in tables.values() {
+            if entry.constraints.temporary {
+                continue;
+            }
             let encoded = encode_catalog_entry(
                 &entry.schema,
                 entry.tree.root_page_id(),
@@ -2907,5 +4571,1855 @@ mod tests {
         let _ = std::fs::remove_file(&db_path);
         let _ = std::fs::remove_file(&wal_path);
         let _ = std::fs::remove_file(&lock_path);
+    }
+
+    #[test]
+    fn grup4_upsert_returning_windows_recursive_views_savepoints_composite_fk() {
+        let db_path = std::env::temp_dir().join("dovetail_grup4_parity.dtdb");
+        let wal_path = wal_path_for(&db_path);
+        let lock_path = db_path.with_extension("dtlock");
+        let _ = std::fs::remove_file(&db_path);
+        let _ = std::fs::remove_file(&wal_path);
+        let _ = std::fs::remove_file(&lock_path);
+
+        {
+            let db = Arc::new(Database::open(&db_path, DatabaseOptions::default()).unwrap());
+
+            // 1. RETURNING on INSERT / UPDATE / DELETE + INSERT ... SELECT + ON CONFLICT (UPSERT)
+            db.execute_sql(
+                "CREATE TABLE accounts (
+                    id SERIAL PRIMARY KEY,
+                    email TEXT UNIQUE,
+                    score BIGINT DEFAULT 0
+                )",
+            )
+            .unwrap();
+
+            let r_ins = db
+                .execute_sql(
+                    "INSERT INTO accounts (email, score)
+                     VALUES ('alice@dt.io', 100), ('bob@dt.io', 50)
+                     RETURNING id, email, score",
+                )
+                .unwrap();
+            assert_eq!(r_ins.rows_affected, 2);
+            assert_eq!(r_ins.columns, vec!["id", "email", "score"]);
+            assert_eq!(
+                r_ins.rows,
+                vec![
+                    vec![Value::Int64(1), Value::Text("alice@dt.io".into()), Value::Int64(100)],
+                    vec![Value::Int64(2), Value::Text("bob@dt.io".into()), Value::Int64(50)],
+                ]
+            );
+
+            // ON CONFLICT DO NOTHING (PK conflict + UNIQUE email conflict)
+            let r_nothing = db
+                .execute_sql(
+                    "INSERT INTO accounts (id, email, score)
+                     VALUES (1, 'dup@dt.io', 999), (99, 'bob@dt.io', 999), (3, 'carol@dt.io', 75)
+                     ON CONFLICT DO NOTHING
+                     RETURNING id, email",
+                )
+                .unwrap();
+            assert_eq!(r_nothing.rows_affected, 1);
+            assert_eq!(
+                r_nothing.rows,
+                vec![vec![Value::Int64(3), Value::Text("carol@dt.io".into())]]
+            );
+
+            // ON CONFLICT (email) DO UPDATE SET score = score + EXCLUDED.score RETURNING ...
+            let r_upsert = db
+                .execute_sql(
+                    "INSERT INTO accounts (id, email, score)
+                     VALUES (100, 'alice@dt.io', 40), (4, 'dave@dt.io', 20)
+                     ON CONFLICT (email) DO UPDATE SET score = score + EXCLUDED.score
+                     RETURNING id, email, score",
+                )
+                .unwrap();
+            assert_eq!(r_upsert.rows_affected, 2);
+            assert_eq!(
+                r_upsert.rows,
+                vec![
+                    vec![Value::Int64(1), Value::Text("alice@dt.io".into()), Value::Int64(140)],
+                    vec![Value::Int64(4), Value::Text("dave@dt.io".into()), Value::Int64(20)],
+                ]
+            );
+
+            // UPDATE ... RETURNING & DELETE ... RETURNING
+            let r_upd = db
+                .execute_sql("UPDATE accounts SET score = score + 10 WHERE id = 2 RETURNING id, score")
+                .unwrap();
+            assert_eq!(r_upd.rows, vec![vec![Value::Int64(2), Value::Int64(60)]]);
+
+            let r_del = db
+                .execute_sql("DELETE FROM accounts WHERE id = 4 RETURNING id, email")
+                .unwrap();
+            assert_eq!(
+                r_del.rows,
+                vec![vec![Value::Int64(4), Value::Text("dave@dt.io".into())]]
+            );
+
+            // INSERT INTO ... SELECT ...
+            db.execute_sql("CREATE TABLE high_scorers (id BIGINT PRIMARY KEY, email TEXT, score BIGINT)")
+                .unwrap();
+            let r_isel = db
+                .execute_sql(
+                    "INSERT INTO high_scorers (id, email, score)
+                     SELECT id, email, score FROM accounts WHERE score >= 70
+                     RETURNING id, score",
+                )
+                .unwrap();
+            assert_eq!(r_isel.rows_affected, 2);
+            assert_eq!(r_isel.rows.len(), 2);
+
+            // 2. Window Functions + Bonus Scalar Functions (NULLIF, TRIM, SUBSTR, REPLACE)
+            db.execute_sql(
+                "CREATE TABLE staff (
+                    id BIGINT PRIMARY KEY,
+                    name TEXT,
+                    dept TEXT,
+                    role TEXT,
+                    salary BIGINT
+                )",
+            )
+            .unwrap();
+            db.execute_sql(
+                "INSERT INTO staff VALUES
+                 (1, '  Alice  ', 'eng', 'lead', 200),
+                 (2, 'Bob', 'eng', 'senior', 150),
+                 (3, 'Carol', 'eng', 'senior', 150),
+                 (4, 'Dave', 'sales', 'lead', 180),
+                 (5, 'Eve', 'sales', 'rep', 120)",
+            )
+            .unwrap();
+
+            let win = db
+                .execute_sql(
+                    "SELECT id, dept, salary,
+                            ROW_NUMBER() OVER (PARTITION BY dept ORDER BY salary DESC, id ASC) AS rn,
+                            RANK() OVER (PARTITION BY dept ORDER BY salary DESC) AS rnk,
+                            DENSE_RANK() OVER (PARTITION BY dept ORDER BY salary DESC) AS drnk,
+                            LAG(salary, 1, 0) OVER (PARTITION BY dept ORDER BY salary DESC, id ASC) AS prev_sal,
+                            LEAD(salary) OVER (PARTITION BY dept ORDER BY salary DESC, id ASC) AS next_sal,
+                            SUM(salary) OVER (PARTITION BY dept ORDER BY salary DESC, id ASC) AS run_sum,
+                            SUM(salary) OVER (PARTITION BY dept) AS dept_total,
+                            salary - LAG(salary, 1, salary) OVER (PARTITION BY dept ORDER BY salary DESC, id ASC) AS diff
+                     FROM staff
+                     ORDER BY dept ASC, rn ASC",
+                )
+                .unwrap();
+            assert_eq!(win.rows.len(), 5);
+            // eng: Alice (200, rn=1, rnk=1, drnk=1, prev=0, next=150, run=200, tot=500, diff=0)
+            assert_eq!(
+                win.rows[0],
+                vec![
+                    Value::Int64(1),
+                    Value::Text("eng".into()),
+                    Value::Int64(200),
+                    Value::Int64(1),
+                    Value::Int64(1),
+                    Value::Int64(1),
+                    Value::Int64(0),
+                    Value::Int64(150),
+                    Value::Int64(200),
+                    Value::Int64(500),
+                    Value::Int64(0),
+                ]
+            );
+            // eng: Bob (150, rn=2, rnk=2, drnk=2, prev=200, next=150, run=350, tot=500, diff=-50)
+            assert_eq!(
+                win.rows[1],
+                vec![
+                    Value::Int64(2),
+                    Value::Text("eng".into()),
+                    Value::Int64(150),
+                    Value::Int64(2),
+                    Value::Int64(2),
+                    Value::Int64(2),
+                    Value::Int64(200),
+                    Value::Int64(150),
+                    Value::Int64(350),
+                    Value::Int64(500),
+                    Value::Int64(-50),
+                ]
+            );
+            // eng: Carol (150, rn=3, rnk=2, drnk=2, prev=150, next=NULL, run=500, tot=500, diff=0)
+            assert_eq!(
+                win.rows[2],
+                vec![
+                    Value::Int64(3),
+                    Value::Text("eng".into()),
+                    Value::Int64(150),
+                    Value::Int64(3),
+                    Value::Int64(2),
+                    Value::Int64(2),
+                    Value::Int64(150),
+                    Value::Null,
+                    Value::Int64(500),
+                    Value::Int64(500),
+                    Value::Int64(0),
+                ]
+            );
+
+            // Bonus scalar functions
+            let sc = db
+                .execute_sql(
+                    "SELECT TRIM(name), SUBSTR(TRIM(name), 1, 3), REPLACE(dept, 'eng', 'engineering'), NULLIF(salary, 200)
+                     FROM staff WHERE id = 1",
+                )
+                .unwrap();
+            assert_eq!(
+                sc.rows,
+                vec![vec![
+                    Value::Text("Alice".into()),
+                    Value::Text("Ali".into()),
+                    Value::Text("engineering".into()),
+                    Value::Null,
+                ]]
+            );
+
+            // 3. WITH RECURSIVE (counter 1..5 AND org-chart tree traversal!)
+            let rec_cnt = db
+                .execute_sql(
+                    "WITH RECURSIVE cnt(n) AS (
+                         SELECT 1
+                         UNION ALL
+                         SELECT n + 1 FROM cnt WHERE n < 5
+                     )
+                     SELECT n FROM cnt ORDER BY n ASC",
+                )
+                .unwrap();
+            assert_eq!(
+                rec_cnt.rows,
+                vec![
+                    vec![Value::Int64(1)],
+                    vec![Value::Int64(2)],
+                    vec![Value::Int64(3)],
+                    vec![Value::Int64(4)],
+                    vec![Value::Int64(5)],
+                ]
+            );
+
+            db.execute_sql("CREATE TABLE categories (id BIGINT PRIMARY KEY, parent_id BIGINT, label TEXT)")
+                .unwrap();
+            db.execute_sql(
+                "INSERT INTO categories VALUES
+                 (1, NULL, 'Root'),
+                 (2, 1, 'DB'),
+                 (3, 2, 'SQL'),
+                 (4, 2, 'JSONB'),
+                 (5, 3, 'Window')",
+            )
+            .unwrap();
+            let rec_tree = db
+                .execute_sql(
+                    "WITH RECURSIVE sub(id, label, depth) AS (
+                         SELECT id, label, 0 FROM categories WHERE id = 1
+                         UNION ALL
+                         SELECT c.id, c.label, s.depth + 1
+                         FROM categories c
+                         INNER JOIN sub s ON c.parent_id = s.id
+                     )
+                     SELECT id, label, depth FROM sub ORDER BY id ASC",
+                )
+                .unwrap();
+            assert_eq!(
+                rec_tree.rows,
+                vec![
+                    vec![Value::Int64(1), Value::Text("Root".into()), Value::Int64(0)],
+                    vec![Value::Int64(2), Value::Text("DB".into()), Value::Int64(1)],
+                    vec![Value::Int64(3), Value::Text("SQL".into()), Value::Int64(2)],
+                    vec![Value::Int64(4), Value::Text("JSONB".into()), Value::Int64(2)],
+                    vec![Value::Int64(5), Value::Text("Window".into()), Value::Int64(3)],
+                ]
+            );
+
+            // 4. Composite Multi-Column B+Tree Index (2-col full match AND 1-col leftmost prefix!)
+            db.execute_sql("CREATE INDEX idx_dept_role ON staff (dept, role)")
+                .unwrap();
+            let exp_2col = db
+                .execute_sql("EXPLAIN SELECT id FROM staff WHERE dept = 'eng' AND role = 'senior'")
+                .unwrap();
+            assert!(
+                format!("{:?}", exp_2col.rows).contains("Composite B+Tree IndexScan")
+                    && format!("{:?}", exp_2col.rows).contains("2 prefix cols"),
+                "Unexpected EXPLAIN: {:?}",
+                exp_2col.rows
+            );
+            let res_2col = db
+                .execute_sql("SELECT id FROM staff WHERE dept = 'eng' AND role = 'senior' ORDER BY id ASC")
+                .unwrap();
+            assert_eq!(res_2col.rows, vec![vec![Value::Int64(2)], vec![Value::Int64(3)]]);
+
+            let exp_1col = db
+                .execute_sql("EXPLAIN SELECT id FROM staff WHERE dept = 'sales'")
+                .unwrap();
+            assert!(
+                format!("{:?}", exp_1col.rows).contains("Composite B+Tree IndexScan")
+                    && format!("{:?}", exp_1col.rows).contains("1 prefix cols"),
+                "Unexpected 1-col prefix EXPLAIN: {:?}",
+                exp_1col.rows
+            );
+            let res_1col = db
+                .execute_sql("SELECT id FROM staff WHERE dept = 'sales' ORDER BY id ASC")
+                .unwrap();
+            assert_eq!(res_1col.rows, vec![vec![Value::Int64(4)], vec![Value::Int64(5)]]);
+
+            // 5. Persistent Views (CREATE / OR REPLACE / query / EXPLAIN / DROP)
+            db.execute_sql("CREATE VIEW eng_staff AS SELECT id, salary FROM staff WHERE dept = 'eng'")
+                .unwrap();
+            let v1 = db.execute_sql("SELECT id, salary FROM eng_staff ORDER BY id ASC").unwrap();
+            assert_eq!(v1.rows.len(), 3);
+
+            db.execute_sql(
+                "CREATE OR REPLACE VIEW eng_staff AS SELECT id, salary FROM staff WHERE dept = 'eng' AND salary >= 160",
+            )
+            .unwrap();
+            let v2 = db.execute_sql("SELECT id, salary FROM eng_staff").unwrap();
+            assert_eq!(v2.rows, vec![vec![Value::Int64(1), Value::Int64(200)]]);
+            let v_exp = db.execute_sql("EXPLAIN SELECT * FROM eng_staff").unwrap();
+            assert!(format!("{:?}", v_exp.rows).contains("ViewScan(eng_staff)"));
+
+            // 6. SAVEPOINT / ROLLBACK TO SAVEPOINT / RELEASE SAVEPOINT on Connection
+            {
+                let mut conn = Connection::new(db.clone());
+                conn.execute_sql("BEGIN").unwrap();
+                conn.execute_sql("INSERT INTO staff VALUES (10, 'Frank', 'ops', 'lead', 170)").unwrap();
+                conn.execute_sql("SAVEPOINT sp1").unwrap();
+                conn.execute_sql("INSERT INTO staff VALUES (11, 'Grace', 'ops', 'rep', 110)").unwrap();
+                conn.execute_sql("UPDATE staff SET salary = 999 WHERE id = 10").unwrap();
+                conn.execute_sql("SAVEPOINT sp2").unwrap();
+                conn.execute_sql("DELETE FROM staff WHERE id = 10").unwrap();
+                // Rollback sp2 -> id=10 comes back with salary=999
+                conn.execute_sql("ROLLBACK TO SAVEPOINT sp2").unwrap();
+                let mid = conn.execute_sql("SELECT salary FROM staff WHERE id = 10").unwrap();
+                assert_eq!(mid.rows, vec![vec![Value::Int64(999)]]);
+                // Rollback sp1 -> id=11 vanishes (including composite index entry!) and id=10 reverts to 170
+                conn.execute_sql("ROLLBACK TO SAVEPOINT sp1").unwrap();
+                conn.execute_sql("INSERT INTO staff VALUES (12, 'Heidi', 'ops', 'rep', 130)").unwrap();
+                conn.execute_sql("RELEASE SAVEPOINT sp1").unwrap();
+                conn.execute_sql("COMMIT").unwrap();
+            }
+            let ops = db
+                .execute_sql("SELECT id, salary FROM staff WHERE dept = 'ops' ORDER BY id ASC")
+                .unwrap();
+            assert_eq!(
+                ops.rows,
+                vec![
+                    vec![Value::Int64(10), Value::Int64(170)],
+                    vec![Value::Int64(12), Value::Int64(130)],
+                ]
+            );
+
+            // 7. Foreign Keys: RESTRICT, CASCADE, SET NULL
+            db.execute_sql("CREATE TABLE teams (id BIGINT PRIMARY KEY, title TEXT)")
+                .unwrap();
+            db.execute_sql(
+                "CREATE TABLE members (
+                    id BIGINT PRIMARY KEY,
+                    team_id BIGINT REFERENCES teams(id) ON DELETE CASCADE
+                )",
+            )
+            .unwrap();
+            db.execute_sql(
+                "CREATE TABLE tasks (
+                    id BIGINT PRIMARY KEY,
+                    team_id BIGINT REFERENCES teams(id) ON DELETE SET NULL
+                )",
+            )
+            .unwrap();
+            db.execute_sql(
+                "CREATE TABLE budgets (
+                    id BIGINT PRIMARY KEY,
+                    team_id BIGINT REFERENCES teams(id) ON DELETE RESTRICT
+                )",
+            )
+            .unwrap();
+
+            db.execute_sql("INSERT INTO teams VALUES (1, 'Core'), (2, 'Growth')").unwrap();
+            // Invalid parent FK -> MUST fail!
+            assert!(db.execute_sql("INSERT INTO members VALUES (1, 999)").is_err());
+
+            db.execute_sql("INSERT INTO members VALUES (1, 1), (2, 2)").unwrap();
+            db.execute_sql("INSERT INTO tasks VALUES (1, 1), (2, 2)").unwrap();
+            db.execute_sql("INSERT INTO budgets VALUES (1, 1)").unwrap();
+
+            // Team 1 has a RESTRICT child in budgets -> DELETE MUST fail!
+            assert!(db.execute_sql("DELETE FROM teams WHERE id = 1").is_err());
+
+            // Team 2 has CASCADE in members + SET NULL in tasks -> DELETE succeeds!
+            db.execute_sql("DELETE FROM teams WHERE id = 2").unwrap();
+            let rem_members = db.execute_sql("SELECT id FROM members ORDER BY id ASC").unwrap();
+            assert_eq!(rem_members.rows, vec![vec![Value::Int64(1)]]);
+            let t2 = db.execute_sql("SELECT id, team_id FROM tasks WHERE id = 2").unwrap();
+            assert_eq!(t2.rows, vec![vec![Value::Int64(2), Value::Null]]);
+
+            db.checkpoint().unwrap();
+        }
+
+        // 8. Reopen DB from disk -> Views, Composite Indexes, and Foreign Keys MUST persist!
+        {
+            let db = Database::open(&db_path, DatabaseOptions::default()).unwrap();
+
+            // View persisted
+            let v = db.execute_sql("SELECT id, salary FROM eng_staff").unwrap();
+            assert_eq!(v.rows, vec![vec![Value::Int64(1), Value::Int64(200)]]);
+            db.execute_sql("DROP VIEW eng_staff").unwrap();
+            assert!(db.execute_sql("SELECT * FROM eng_staff").is_err());
+            db.execute_sql("DROP VIEW IF EXISTS eng_staff").unwrap();
+
+            // Composite index persisted
+            let exp = db
+                .execute_sql("EXPLAIN SELECT id FROM staff WHERE dept = 'eng' AND role = 'senior'")
+                .unwrap();
+            assert!(format!("{:?}", exp.rows).contains("Composite B+Tree IndexScan"));
+            let res = db
+                .execute_sql("SELECT id FROM staff WHERE dept = 'eng' AND role = 'senior' ORDER BY id ASC")
+                .unwrap();
+            assert_eq!(res.rows, vec![vec![Value::Int64(2)], vec![Value::Int64(3)]]);
+
+            // Foreign keys persisted (inserting invalid team_id & deleting restricted team 1 still blocked!)
+            assert!(db.execute_sql("INSERT INTO members VALUES (99, 777)").is_err());
+            assert!(db.execute_sql("DELETE FROM teams WHERE id = 1").is_err());
+        }
+
+        let _ = std::fs::remove_file(&db_path);
+        let _ = std::fs::remove_file(&wal_path);
+        let _ = std::fs::remove_file(&lock_path);
+    }
+
+    #[test]
+    fn grup5_ddl_constraints_triggers_partial_idx_and_advanced_joins_queries() {
+        let db_path = std::env::temp_dir().join("dovetail_grup5_ddl_joins.dtdb");
+        let wal_path = wal_path_for(&db_path);
+        let lock_path = db_path.with_extension("dtlock");
+        let _ = std::fs::remove_file(&db_path);
+        let _ = std::fs::remove_file(&wal_path);
+        let _ = std::fs::remove_file(&lock_path);
+
+        {
+            let db = Database::open(&db_path, DatabaseOptions::default()).unwrap();
+
+            // 1. CHECK constraints (inline + table-level)
+            db.execute_sql(
+                "CREATE TABLE products (
+                    id BIGINT PRIMARY KEY,
+                    name TEXT,
+                    min_price BIGINT CHECK (min_price >= 0),
+                    max_price BIGINT,
+                    CHECK (max_price >= min_price)
+                )",
+            )
+            .unwrap();
+            db.execute_sql("INSERT INTO products VALUES (1, 'Widget', 10, 50)").unwrap();
+            // Inline CHECK violation
+            assert!(db.execute_sql("INSERT INTO products VALUES (2, 'Bad', -5, 10)").is_err());
+            // Table-level CHECK violation
+            assert!(db.execute_sql("INSERT INTO products VALUES (3, 'Bad2', 100, 50)").is_err());
+            // UPDATE CHECK violation
+            assert!(db.execute_sql("UPDATE products SET max_price = 5 WHERE id = 1").is_err());
+            // SQL standard: NULL satisfies CHECK
+            db.execute_sql("INSERT INTO products VALUES (4, 'NullMax', 10, NULL)").unwrap();
+
+            // 2. Composite PRIMARY KEY (a, b) + Composite UNIQUE (c, d)
+            db.execute_sql(
+                "CREATE TABLE enrollments (
+                    student_id BIGINT,
+                    course_id BIGINT,
+                    term TEXT,
+                    seat INT,
+                    grade INT DEFAULT 0,
+                    PRIMARY KEY (student_id, course_id),
+                    UNIQUE (term, seat)
+                )",
+            )
+            .unwrap();
+            db.execute_sql("INSERT INTO enrollments VALUES (1, 101, 'Fall', 1, 80)").unwrap();
+            db.execute_sql("INSERT INTO enrollments VALUES (1, 102, 'Fall', 2, 90)").unwrap();
+            // Duplicate composite PK -> rejected
+            assert!(
+                db.execute_sql("INSERT INTO enrollments VALUES (1, 101, 'Spring', 1, 70)")
+                    .is_err()
+            );
+            // Duplicate composite UNIQUE (term, seat) -> rejected
+            assert!(
+                db.execute_sql("INSERT INTO enrollments VALUES (2, 101, 'Fall', 1, 70)")
+                    .is_err()
+            );
+            // ON CONFLICT DO UPDATE on composite PK works!
+            db.execute_sql(
+                "INSERT INTO enrollments VALUES (1, 101, 'Fall', 1, 95)
+                 ON CONFLICT DO UPDATE SET grade = EXCLUDED.grade",
+            )
+            .unwrap();
+            let g = db
+                .execute_sql("SELECT grade FROM enrollments WHERE student_id = 1 AND course_id = 101")
+                .unwrap();
+            assert_eq!(g.rows, vec![vec![Value::Int64(95)]]);
+            // UPDATE & DELETE on synthetic-PK composite-PK table work!
+            db.execute_sql("UPDATE enrollments SET grade = 99 WHERE student_id = 1 AND course_id = 102")
+                .unwrap();
+            db.execute_sql("DELETE FROM enrollments WHERE student_id = 1 AND course_id = 102")
+                .unwrap();
+            assert_eq!(
+                db.execute_sql("SELECT COUNT(*) FROM enrollments").unwrap().rows,
+                vec![vec![Value::Int64(1)]]
+            );
+
+            // 3. ON UPDATE CASCADE / SET NULL / RESTRICT on Foreign Keys
+            db.execute_sql("CREATE TABLE orgs (id BIGINT PRIMARY KEY, name TEXT)")
+                .unwrap();
+            db.execute_sql(
+                "CREATE TABLE org_members (
+                    id BIGINT PRIMARY KEY,
+                    org_id BIGINT REFERENCES orgs(id) ON UPDATE CASCADE ON DELETE CASCADE
+                )",
+            )
+            .unwrap();
+            db.execute_sql(
+                "CREATE TABLE org_notes (
+                    id BIGINT PRIMARY KEY,
+                    org_id BIGINT REFERENCES orgs(id) ON UPDATE SET NULL
+                )",
+            )
+            .unwrap();
+            db.execute_sql(
+                "CREATE TABLE org_locks (
+                    id BIGINT PRIMARY KEY,
+                    org_id BIGINT REFERENCES orgs(id) ON UPDATE RESTRICT
+                )",
+            )
+            .unwrap();
+            db.execute_sql("INSERT INTO orgs VALUES (1, 'Alpha'), (2, 'Beta')").unwrap();
+            db.execute_sql("INSERT INTO org_members VALUES (10, 1), (20, 2)").unwrap();
+            db.execute_sql("INSERT INTO org_notes VALUES (10, 1), (20, 2)").unwrap();
+            db.execute_sql("INSERT INTO org_locks VALUES (10, 2)").unwrap();
+
+            // Org 2 has ON UPDATE RESTRICT in org_locks -> updating its PK fails!
+            assert!(db.execute_sql("UPDATE orgs SET id = 200 WHERE id = 2").is_err());
+            // Org 1 cascades to org_members (1 -> 100) and SET NULLs org_notes!
+            db.execute_sql("UPDATE orgs SET id = 100 WHERE id = 1").unwrap();
+            assert_eq!(
+                db.execute_sql("SELECT org_id FROM org_members WHERE id = 10").unwrap().rows,
+                vec![vec![Value::Int64(100)]]
+            );
+            assert_eq!(
+                db.execute_sql("SELECT org_id FROM org_notes WHERE id = 10").unwrap().rows,
+                vec![vec![Value::Null]]
+            );
+
+            // 4. CREATE TRIGGER (BEFORE/AFTER INSERT/UPDATE/DELETE) + DROP TRIGGER
+            db.execute_sql(
+                "CREATE TABLE audit_log (id SERIAL PRIMARY KEY, kind TEXT, ref_id BIGINT, detail BIGINT)",
+            )
+            .unwrap();
+            db.execute_sql("CREATE TABLE wallets (id BIGINT PRIMARY KEY, balance BIGINT)")
+                .unwrap();
+            db.execute_sql(
+                "CREATE TRIGGER trg_wallet_ins AFTER INSERT ON wallets FOR EACH ROW
+                 BEGIN
+                     INSERT INTO audit_log (kind, ref_id, detail) VALUES ('INS', NEW.id, NEW.balance);
+                 END",
+            )
+            .unwrap();
+            db.execute_sql(
+                "CREATE TRIGGER trg_wallet_upd AFTER UPDATE ON wallets FOR EACH ROW
+                 BEGIN
+                     INSERT INTO audit_log (kind, ref_id, detail) VALUES ('UPD', NEW.id, NEW.balance - OLD.balance);
+                 END",
+            )
+            .unwrap();
+            db.execute_sql(
+                "CREATE TRIGGER trg_wallet_del BEFORE DELETE ON wallets FOR EACH ROW
+                 BEGIN
+                     INSERT INTO audit_log (kind, ref_id, detail) VALUES ('DEL', OLD.id, OLD.balance);
+                 END",
+            )
+            .unwrap();
+
+            db.execute_sql("INSERT INTO wallets VALUES (1, 100)").unwrap();
+            db.execute_sql("UPDATE wallets SET balance = 175 WHERE id = 1").unwrap();
+            db.execute_sql("DELETE FROM wallets WHERE id = 1").unwrap();
+
+            let audit = db
+                .execute_sql("SELECT kind, ref_id, detail FROM audit_log ORDER BY id ASC")
+                .unwrap();
+            assert_eq!(
+                audit.rows,
+                vec![
+                    vec![Value::Text("INS".into()), Value::Int64(1), Value::Int64(100)],
+                    vec![Value::Text("UPD".into()), Value::Int64(1), Value::Int64(75)],
+                    vec![Value::Text("DEL".into()), Value::Int64(1), Value::Int64(175)],
+                ]
+            );
+
+            // 5. Partial Index + DROP INDEX
+            db.execute_sql(
+                "CREATE TABLE users_p (id BIGINT PRIMARY KEY, email TEXT, active BOOL)",
+            )
+            .unwrap();
+            db.execute_sql(
+                "INSERT INTO users_p VALUES
+                 (1, 'a@dt.io', TRUE),
+                 (2, 'b@dt.io', FALSE),
+                 (3, 'c@dt.io', TRUE)",
+            )
+            .unwrap();
+            db.execute_sql("CREATE INDEX idx_active_email ON users_p (email) WHERE active = TRUE")
+                .unwrap();
+
+            // Query matching partial predicate MUST use Partial Index!
+            let exp_partial = db
+                .execute_sql("EXPLAIN SELECT id FROM users_p WHERE active = TRUE AND email = 'a@dt.io'")
+                .unwrap();
+            assert!(
+                format!("{:?}", exp_partial.rows).contains("Partial Scalar B+Tree IndexScan"),
+                "Expected Partial IndexScan, got {:?}",
+                exp_partial.rows
+            );
+            let res_p = db
+                .execute_sql("SELECT id FROM users_p WHERE active = TRUE AND email = 'a@dt.io'")
+                .unwrap();
+            assert_eq!(res_p.rows, vec![vec![Value::Int64(1)]]);
+
+            // Query WITHOUT `active = TRUE` MUST NOT use partial index (must still find inactive row 2)!
+            let exp_full = db
+                .execute_sql("EXPLAIN SELECT id FROM users_p WHERE email = 'b@dt.io'")
+                .unwrap();
+            assert!(
+                !format!("{:?}", exp_full.rows).contains("Partial"),
+                "Should NOT use partial index without predicate: {:?}",
+                exp_full.rows
+            );
+            let res_inactive = db
+                .execute_sql("SELECT id FROM users_p WHERE email = 'b@dt.io'")
+                .unwrap();
+            assert_eq!(res_inactive.rows, vec![vec![Value::Int64(2)]]);
+
+            // 6. ALTER TABLE RENAME TABLE + RENAME COLUMN + TRUNCATE TABLE + CTAS + CREATE TEMP TABLE
+            db.execute_sql("CREATE TABLE scratch_t (id SERIAL PRIMARY KEY, old_col TEXT)")
+                .unwrap();
+            db.execute_sql("CREATE INDEX idx_scratch_col ON scratch_t (old_col)")
+                .unwrap();
+            db.execute_sql("INSERT INTO scratch_t (old_col) VALUES ('hello'), ('world')")
+                .unwrap();
+            db.execute_sql("ALTER TABLE scratch_t RENAME COLUMN old_col TO new_col")
+                .unwrap();
+            db.execute_sql("ALTER TABLE scratch_t RENAME TO renamed_t")
+                .unwrap();
+            let ren = db
+                .execute_sql("SELECT id, new_col FROM renamed_t ORDER BY id ASC")
+                .unwrap();
+            assert_eq!(
+                ren.rows,
+                vec![
+                    vec![Value::Int64(1), Value::Text("hello".into())],
+                    vec![Value::Int64(2), Value::Text("world".into())],
+                ]
+            );
+            // DROP INDEX works
+            db.execute_sql("DROP INDEX idx_scratch_col").unwrap();
+            db.execute_sql("DROP INDEX IF EXISTS idx_scratch_col").unwrap();
+            let exp_after_drop = db
+                .execute_sql("EXPLAIN SELECT id FROM renamed_t WHERE new_col = 'hello'")
+                .unwrap();
+            assert!(format!("{:?}", exp_after_drop.rows).contains("MVCC Leaf Scan"));
+
+            // TRUNCATE TABLE resets rows & SERIAL counter
+            db.execute_sql("TRUNCATE TABLE renamed_t").unwrap();
+            assert_eq!(
+                db.execute_sql("SELECT COUNT(*) FROM renamed_t").unwrap().rows,
+                vec![vec![Value::Int64(0)]]
+            );
+            db.execute_sql("INSERT INTO renamed_t (new_col) VALUES ('fresh')").unwrap();
+            assert_eq!(
+                db.execute_sql("SELECT id, new_col FROM renamed_t").unwrap().rows,
+                vec![vec![Value::Int64(1), Value::Text("fresh".into())]]
+            );
+
+            // CREATE TEMP TABLE (ephemeral across reopen)
+            db.execute_sql("CREATE TEMP TABLE tmp_stage (k TEXT, v BIGINT)")
+                .unwrap();
+            db.execute_sql("INSERT INTO tmp_stage VALUES ('x', 42)").unwrap();
+            assert_eq!(
+                db.execute_sql("SELECT k, v FROM tmp_stage").unwrap().rows,
+                vec![vec![Value::Text("x".into()), Value::Int64(42)]]
+            );
+
+            // 7. JOIN & Query Pack: FULL OUTER, NATURAL, USING, UPDATE FROM, DELETE USING, DISTINCT ON, ROLLUP/CUBE/GROUPING SETS, FILTER
+            db.execute_sql("CREATE TABLE depts (dept_id BIGINT PRIMARY KEY, dname TEXT)")
+                .unwrap();
+            db.execute_sql(
+                "CREATE TABLE emps (id BIGINT PRIMARY KEY, dept_id BIGINT, role TEXT, name TEXT, sal BIGINT)",
+            )
+            .unwrap();
+            db.execute_sql("INSERT INTO depts VALUES (1, 'Eng'), (2, 'Sales'), (3, 'HR')")
+                .unwrap();
+            db.execute_sql(
+                "INSERT INTO emps VALUES
+                 (1, 1, 'lead', 'Alice', 200),
+                 (2, 1, 'dev', 'Bob', 150),
+                 (3, 2, 'rep', 'Carol', 120),
+                 (4, 99, 'ext', 'Ghost', 80)",
+            )
+            .unwrap();
+
+            // CTAS with non-i64 first column!
+            db.execute_sql(
+                "CREATE TABLE dept_summary AS
+                 SELECT d.dname, COUNT(*) AS cnt, SUM(e.sal) AS total_sal
+                 FROM depts d INNER JOIN emps e ON d.dept_id = e.dept_id
+                 GROUP BY d.dname",
+            )
+            .unwrap();
+            let ctas_res = db
+                .execute_sql("SELECT dname, cnt, total_sal FROM dept_summary ORDER BY dname ASC")
+                .unwrap();
+            assert_eq!(
+                ctas_res.rows,
+                vec![
+                    vec![Value::Text("Eng".into()), Value::Int64(2), Value::Int64(350)],
+                    vec![Value::Text("Sales".into()), Value::Int64(1), Value::Int64(120)],
+                ]
+            );
+
+            // FULL OUTER JOIN USING (dept_id) -> includes HR (no emps) AND Ghost (dept 99 not in depts), coalesced dept_id!
+            let full_j = db
+                .execute_sql(
+                    "SELECT dept_id, dname, name
+                     FROM depts
+                     FULL OUTER JOIN emps USING (dept_id)
+                     ORDER BY dept_id ASC, name ASC",
+                )
+                .unwrap();
+            assert_eq!(full_j.rows.len(), 5);
+            assert_eq!(
+                full_j.rows[3],
+                vec![Value::Int64(3), Value::Text("HR".into()), Value::Null]
+            );
+            assert_eq!(
+                full_j.rows[4],
+                vec![Value::Int64(99), Value::Null, Value::Text("Ghost".into())]
+            );
+
+            // NATURAL JOIN -> automatically joins on `dept_id` and `SELECT *` emits `dept_id` ONCE!
+            let nat_j = db
+                .execute_sql("SELECT * FROM depts NATURAL JOIN emps ORDER BY id ASC")
+                .unwrap();
+            assert_eq!(nat_j.columns, vec!["dept_id", "dname", "id", "role", "name", "sal"]);
+            assert_eq!(nat_j.rows.len(), 3);
+
+            // DISTINCT ON (dept_id) -> top earner per department!
+            let dist_on = db
+                .execute_sql(
+                    "SELECT DISTINCT ON (dept_id) dept_id, name, sal
+                     FROM emps
+                     ORDER BY dept_id ASC, sal DESC",
+                )
+                .unwrap();
+            assert_eq!(
+                dist_on.rows,
+                vec![
+                    vec![Value::Int64(1), Value::Text("Alice".into()), Value::Int64(200)],
+                    vec![Value::Int64(2), Value::Text("Carol".into()), Value::Int64(120)],
+                    vec![Value::Int64(99), Value::Text("Ghost".into()), Value::Int64(80)],
+                ]
+            );
+
+            // AGG(...) FILTER (WHERE ...)
+            let filt = db
+                .execute_sql(
+                    "SELECT COUNT(*) AS all_cnt,
+                            COUNT(*) FILTER (WHERE sal >= 150) AS high_cnt,
+                            SUM(sal) FILTER (WHERE dept_id = 1) AS eng_sal
+                     FROM emps",
+                )
+                .unwrap();
+            assert_eq!(
+                filt.rows,
+                vec![vec![Value::Int64(4), Value::Int64(2), Value::Int64(350)]]
+            );
+
+            // GROUP BY ROLLUP(dept_id, role)
+            let rollup = db
+                .execute_sql(
+                    "SELECT dept_id, role, SUM(sal) AS s
+                     FROM emps
+                     WHERE dept_id IN (1, 2)
+                     GROUP BY ROLLUP (dept_id, role)",
+                )
+                .unwrap();
+            // 3 detail rows + 2 dept subtotals + 1 grand total = 6 rows!
+            assert_eq!(rollup.rows.len(), 6);
+            assert!(rollup
+                .rows
+                .contains(&vec![Value::Null, Value::Null, Value::Int64(470)]));
+            assert!(rollup
+                .rows
+                .contains(&vec![Value::Int64(1), Value::Null, Value::Int64(350)]));
+
+            // GROUP BY CUBE(dept_id, role) -> includes (NULL, 'lead', 200) etc.
+            let cube = db
+                .execute_sql(
+                    "SELECT dept_id, role, SUM(sal) AS s
+                     FROM emps
+                     WHERE dept_id IN (1, 2)
+                     GROUP BY CUBE (dept_id, role)",
+                )
+                .unwrap();
+            // 3 detail + 2 dept + 3 role + 1 grand total = 9 rows!
+            assert_eq!(cube.rows.len(), 9);
+            assert!(cube
+                .rows
+                .contains(&vec![Value::Null, Value::Text("lead".into()), Value::Int64(200)]));
+
+            // GROUP BY GROUPING SETS ((dept_id), ())
+            let gsets = db
+                .execute_sql(
+                    "SELECT dept_id, SUM(sal) AS s
+                     FROM emps
+                     WHERE dept_id IN (1, 2)
+                     GROUP BY GROUPING SETS ((dept_id), ())",
+                )
+                .unwrap();
+            assert_eq!(gsets.rows.len(), 3);
+            assert!(gsets.rows.contains(&vec![Value::Null, Value::Int64(470)]));
+
+            // UPDATE ... FROM ... RETURNING
+            db.execute_sql("CREATE TABLE raises (dept_id BIGINT PRIMARY KEY, bonus BIGINT)")
+                .unwrap();
+            db.execute_sql("INSERT INTO raises VALUES (1, 50), (2, 30)").unwrap();
+            let u_from = db
+                .execute_sql(
+                    "UPDATE emps e SET sal = e.sal + r.bonus
+                     FROM raises r
+                     WHERE e.dept_id = r.dept_id
+                     RETURNING id, sal",
+                )
+                .unwrap();
+            assert_eq!(u_from.rows_affected, 3);
+            assert_eq!(
+                db.execute_sql("SELECT sal FROM emps WHERE id = 1").unwrap().rows,
+                vec![vec![Value::Int64(250)]]
+            );
+
+            // DELETE ... USING ... RETURNING
+            db.execute_sql("CREATE TABLE remove_depts (dept_id BIGINT PRIMARY KEY)")
+                .unwrap();
+            db.execute_sql("INSERT INTO remove_depts VALUES (99)").unwrap();
+            let d_using = db
+                .execute_sql(
+                    "DELETE FROM emps e USING remove_depts rd WHERE e.dept_id = rd.dept_id RETURNING id, name",
+                )
+                .unwrap();
+            assert_eq!(
+                d_using.rows,
+                vec![vec![Value::Int64(4), Value::Text("Ghost".into())]]
+            );
+
+            db.checkpoint().unwrap();
+        }
+
+        // 8. Reopen from disk -> verify persistence of CHECK, Composite PK/UNIQUE, ON UPDATE FK,
+        //    Partial Index, Triggers, Renamed Table/Column, CTAS table, and disappearance of TEMP table!
+        {
+            let db = Database::open(&db_path, DatabaseOptions::default()).unwrap();
+
+            // TEMP table MUST NOT survive reopen!
+            assert!(db.execute_sql("SELECT * FROM tmp_stage").is_err());
+
+            // CHECK persisted
+            assert!(db.execute_sql("INSERT INTO products VALUES (99, 'Fail', -1, 10)").is_err());
+
+            // Composite PK & UNIQUE persisted
+            assert!(
+                db.execute_sql("INSERT INTO enrollments VALUES (1, 101, 'Winter', 9, 50)")
+                    .is_err()
+            );
+
+            // ON UPDATE CASCADE persisted
+            db.execute_sql("UPDATE orgs SET id = 500 WHERE id = 100").unwrap();
+            assert_eq!(
+                db.execute_sql("SELECT org_id FROM org_members WHERE id = 10").unwrap().rows,
+                vec![vec![Value::Int64(500)]]
+            );
+
+            // Trigger persisted and still fires, then stops after DROP TRIGGER!
+            db.execute_sql("INSERT INTO wallets VALUES (2, 333)").unwrap();
+            let last_a = db
+                .execute_sql("SELECT kind, ref_id, detail FROM audit_log ORDER BY id DESC LIMIT 1")
+                .unwrap();
+            assert_eq!(
+                last_a.rows,
+                vec![vec![Value::Text("INS".into()), Value::Int64(2), Value::Int64(333)]]
+            );
+            db.execute_sql("DROP TRIGGER trg_wallet_ins").unwrap();
+            db.execute_sql("DROP TRIGGER IF EXISTS trg_wallet_ins").unwrap();
+            db.execute_sql("INSERT INTO wallets VALUES (3, 444)").unwrap();
+            assert_eq!(
+                db.execute_sql("SELECT COUNT(*) FROM audit_log WHERE ref_id = 3")
+                    .unwrap()
+                    .rows,
+                vec![vec![Value::Int64(0)]]
+            );
+
+            // Partial Index persisted
+            let exp = db
+                .execute_sql("EXPLAIN SELECT id FROM users_p WHERE active = TRUE AND email = 'c@dt.io'")
+                .unwrap();
+            assert!(format!("{:?}", exp.rows).contains("Partial Scalar B+Tree IndexScan"));
+            assert_eq!(
+                db.execute_sql("SELECT id FROM users_p WHERE active = TRUE AND email = 'c@dt.io'")
+                    .unwrap()
+                    .rows,
+                vec![vec![Value::Int64(3)]]
+            );
+
+            // Renamed table + renamed column + CTAS table persisted
+            assert_eq!(
+                db.execute_sql("SELECT new_col FROM renamed_t").unwrap().rows,
+                vec![vec![Value::Text("fresh".into())]]
+            );
+            assert_eq!(
+                db.execute_sql("SELECT COUNT(*) FROM dept_summary").unwrap().rows,
+                vec![vec![Value::Int64(2)]]
+            );
+        }
+
+        let _ = std::fs::remove_file(&db_path);
+        let _ = std::fs::remove_file(&wal_path);
+        let _ = std::fs::remove_file(&lock_path);
+    }
+
+    #[test]
+    fn grup6_window_frames_string_json_agg_datetime_math_regex_sys_and_copy() {
+        let db_path = std::env::temp_dir().join("dovetail_grup6_parity.dtdb");
+        let wal_path = wal_path_for(&db_path);
+        let lock_path = db_path.with_extension("dtlock");
+        let csv_path = std::env::temp_dir().join("dovetail_grup6_export.csv");
+        let _ = std::fs::remove_file(&db_path);
+        let _ = std::fs::remove_file(&wal_path);
+        let _ = std::fs::remove_file(&lock_path);
+        let _ = std::fs::remove_file(&csv_path);
+
+        let db = Database::open(&db_path, DatabaseOptions::default()).unwrap();
+
+        // 1. Window Frames (`ROWS BETWEEN ... AND ...`) + NTILE + PERCENT_RANK + CUME_DIST + NTH_VALUE
+        db.execute_sql("CREATE TABLE metrics (id BIGINT PRIMARY KEY, grp TEXT, val BIGINT)")
+            .unwrap();
+        db.execute_sql(
+            "INSERT INTO metrics VALUES
+             (1, 'a', 10), (2, 'a', 20), (3, 'a', 30), (4, 'a', 40), (5, 'a', 50)",
+        )
+        .unwrap();
+
+        let wf = db
+            .execute_sql(
+                "SELECT id,
+                        SUM(val) OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING) AS slide_sum,
+                        AVG(val) OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) AS mov2_avg,
+                        LAST_VALUE(val) OVER (ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS part_last,
+                        NTH_VALUE(val, 2) OVER (ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS second_v,
+                        NTILE(2) OVER (ORDER BY id) AS tile,
+                        PERCENT_RANK() OVER (ORDER BY id) AS prank,
+                        CUME_DIST() OVER (ORDER BY id) AS cdist
+                 FROM metrics
+                 ORDER BY id ASC",
+            )
+            .unwrap();
+        assert_eq!(wf.rows.len(), 5);
+        // id=1: slide_sum=10+20=30, mov2_avg=10.0, part_last=50, second_v=20, tile=1, prank=0.0, cdist=0.2
+        assert_eq!(
+            wf.rows[0],
+            vec![
+                Value::Int64(1),
+                Value::Int64(30),
+                Value::Float64(10.0),
+                Value::Int64(50),
+                Value::Int64(20),
+                Value::Int64(1),
+                Value::Float64(0.0),
+                Value::Float64(0.2),
+            ]
+        );
+        // id=3: slide_sum=20+30+40=90, mov2_avg=25.0, part_last=50, second_v=20, tile=1, prank=0.5, cdist=0.6
+        assert_eq!(
+            wf.rows[2],
+            vec![
+                Value::Int64(3),
+                Value::Int64(90),
+                Value::Float64(25.0),
+                Value::Int64(50),
+                Value::Int64(20),
+                Value::Int64(1),
+                Value::Float64(0.5),
+                Value::Float64(0.6),
+            ]
+        );
+        // id=5: slide_sum=40+50=90, tile=2, prank=1.0, cdist=1.0
+        assert_eq!(wf.rows[4][1], Value::Int64(90));
+        assert_eq!(wf.rows[4][5], Value::Int64(2));
+        assert_eq!(wf.rows[4][6], Value::Float64(1.0));
+        assert_eq!(wf.rows[4][7], Value::Float64(1.0));
+
+        // 2. STRING_AGG, GROUP_CONCAT, JSONB_AGG, ARRAY_AGG
+        db.execute_sql("CREATE TABLE tags (id BIGINT PRIMARY KEY, cat TEXT, tag TEXT)")
+            .unwrap();
+        db.execute_sql(
+            "INSERT INTO tags VALUES
+             (1, 'db', 'rust'), (2, 'db', 'wal'), (3, 'db', 'rust'), (4, 'ui', 'tauri')",
+        )
+        .unwrap();
+        let aggs = db
+            .execute_sql(
+                "SELECT cat,
+                        STRING_AGG(DISTINCT tag, '|') AS uniq_tags,
+                        GROUP_CONCAT(tag) AS all_tags,
+                        JSONB_AGG(tag) AS j_tags,
+                        ARRAY_AGG(DISTINCT tag) AS a_tags
+                 FROM tags
+                 GROUP BY cat
+                 ORDER BY cat ASC",
+            )
+            .unwrap();
+        assert_eq!(aggs.rows.len(), 2);
+        assert_eq!(aggs.rows[0][0], Value::Text("db".into()));
+        assert_eq!(aggs.rows[0][1], Value::Text("rust|wal".into()));
+        assert_eq!(aggs.rows[0][2], Value::Text("rust,wal,rust".into()));
+        // JSONB_AGG & ARRAY_AGG produce true DJB JSON arrays queryable with JSONB functions!
+        let jlen = db
+            .execute_sql(
+                "SELECT jsonb_array_length(j_tags), jsonb_array_length(a_tags)
+                 FROM (SELECT JSONB_AGG(tag) AS j_tags, ARRAY_AGG(DISTINCT tag) AS a_tags FROM tags WHERE cat = 'db') sub",
+            )
+            .unwrap();
+        assert_eq!(jlen.rows, vec![vec![Value::Int64(3), Value::Int64(2)]]);
+
+        // 3. Date/Time (`NOW()`, `CURRENT_TIMESTAMP`, `DATE_TRUNC`, `EXTRACT`, `INTERVAL`, `TO_CHAR`)
+        let dt = db
+            .execute_sql(
+                "SELECT EXTRACT(YEAR FROM TIMESTAMP('2026-12-18 14:35:22')),
+                        EXTRACT(MONTH FROM TIMESTAMP('2026-12-18 14:35:22')),
+                        EXTRACT(DAY FROM TIMESTAMP('2026-12-18 14:35:22')),
+                        TO_CHAR(DATE_TRUNC('month', TIMESTAMP('2026-12-18 14:35:22'))),
+                        TO_CHAR(TIMESTAMP('2026-12-18 10:00:00') + INTERVAL '2 days 3 hours'),
+                        NOW() > 1700000000",
+            )
+            .unwrap();
+        assert_eq!(
+            dt.rows,
+            vec![vec![
+                Value::Int64(2026),
+                Value::Int64(12),
+                Value::Int64(18),
+                Value::Text("2026-12-01 00:00:00".into()),
+                Value::Text("2026-12-20 13:00:00".into()),
+                Value::Bool(true),
+            ]]
+        );
+
+        // 4. Regex (`~`, `~*`, `!~`, `!~*`), String (`CONCAT`, `CONCAT_WS`, `LEFT`, `RIGHT`, `REVERSE`, `REPEAT`, `SPLIT_PART`, `LPAD`, `POSITION`), Math & UUID
+        let fns = db
+            .execute_sql(
+                "SELECT 'DovetailDB' ~ '^Dove.*DB$',
+                        'DovetailDB' ~* 'dovetail',
+                        'abc123' !~ '^[a-z]+$',
+                        CONCAT('Hello', NULL, ' ', 2026),
+                        CONCAT_WS('-', 'a', NULL, 'b', 'c'),
+                        LEFT('Dovetail', 4),
+                        RIGHT('Dovetail', 4),
+                        REVERSE('rust'),
+                        SPLIT_PART('a/b/c', '/', 2),
+                        LPAD('7', 3, '0'),
+                        POSITION('tail' IN 'Dovetail'),
+                        ROUND(3.14159, 2),
+                        FLOOR(3.9),
+                        CEIL(3.1),
+                        POWER(2, 10),
+                        SQRT(81),
+                        MOD(17, 5),
+                        GREATEST(10, 42, 7),
+                        LEAST(10, 42, 7),
+                        LENGTH(GEN_RANDOM_UUID()),
+                        RANDOM() >= 0.0 AND RANDOM() < 1.0",
+            )
+            .unwrap();
+        assert_eq!(
+            fns.rows,
+            vec![vec![
+                Value::Bool(true),
+                Value::Bool(true),
+                Value::Bool(true),
+                Value::Text("Hello 2026".into()),
+                Value::Text("a-b-c".into()),
+                Value::Text("Dove".into()),
+                Value::Text("tail".into()),
+                Value::Text("tsur".into()),
+                Value::Text("b".into()),
+                Value::Text("007".into()),
+                Value::Int64(5),
+                Value::Float64(3.14),
+                Value::Float64(3.0),
+                Value::Float64(4.0),
+                Value::Float64(1024.0),
+                Value::Float64(9.0),
+                Value::Int64(2),
+                Value::Int64(42),
+                Value::Int64(7),
+                Value::Int64(36),
+                Value::Bool(true),
+            ]]
+        );
+
+        // 5. System Catalogs (`SHOW`, `DESCRIBE`, `PRAGMA`, `information_schema.*`, `sqlite_master`, `EXPLAIN ANALYZE`)
+        db.execute_sql("CREATE INDEX idx_tags_cat ON tags (cat)").unwrap();
+        db.execute_sql("CREATE VIEW v_db_tags AS SELECT tag FROM tags WHERE cat = 'db'")
+            .unwrap();
+
+        let show_t = db.execute_sql("SHOW TABLES").unwrap();
+        assert!(show_t.rows.contains(&vec![Value::Text("metrics".into())]));
+        assert!(show_t.rows.contains(&vec![Value::Text("tags".into())]));
+
+        let show_v = db.execute_sql("SHOW VIEWS").unwrap();
+        assert_eq!(show_v.rows, vec![vec![Value::Text("v_db_tags".into())]]);
+
+        let show_i = db.execute_sql("SHOW INDEXES FROM tags").unwrap();
+        assert_eq!(show_i.rows.len(), 1);
+        assert_eq!(show_i.rows[0][1], Value::Text("idx_tags_cat".into()));
+
+        let desc_t = db.execute_sql("DESCRIBE tags").unwrap();
+        assert_eq!(desc_t.rows.len(), 3);
+        let pragma_ti = db.execute_sql("PRAGMA table_info(tags)").unwrap();
+        assert_eq!(pragma_ti.rows.len(), 3);
+        let pragma_jm = db.execute_sql("PRAGMA journal_mode").unwrap();
+        assert_eq!(pragma_jm.rows, vec![vec![Value::Text("wal".into())]]);
+
+        let info_t = db
+            .execute_sql("SELECT table_name, table_type FROM information_schema.tables ORDER BY table_name ASC")
+            .unwrap();
+        assert!(info_t
+            .rows
+            .contains(&vec![Value::Text("tags".into()), Value::Text("BASE TABLE".into())]));
+        assert!(info_t
+            .rows
+            .contains(&vec![Value::Text("v_db_tags".into()), Value::Text("VIEW".into())]));
+
+        let info_c = db
+            .execute_sql("SELECT column_name, data_type FROM information_schema.columns WHERE table_name = 'tags' ORDER BY ordinal_position ASC")
+            .unwrap();
+        assert_eq!(info_c.rows.len(), 3);
+        assert_eq!(info_c.rows[0][0], Value::Text("id".into()));
+
+        let sq_m = db
+            .execute_sql("SELECT type, name FROM sqlite_master WHERE tbl_name = 'tags' ORDER BY type ASC")
+            .unwrap();
+        assert_eq!(
+            sq_m.rows,
+            vec![
+                vec![Value::Text("index".into()), Value::Text("idx_tags_cat".into())],
+                vec![Value::Text("table".into()), Value::Text("tags".into())],
+            ]
+        );
+
+        let exp_an = db
+            .execute_sql("EXPLAIN ANALYZE SELECT id FROM tags WHERE cat = 'db'")
+            .unwrap();
+        let exp_text = format!("{:?}", exp_an.rows);
+        assert!(
+            exp_text.contains("Scalar B+Tree IndexScan")
+                && exp_text.contains("Execution Time:")
+                && exp_text.contains("actual_rows=3"),
+            "Unexpected EXPLAIN ANALYZE output: {}",
+            exp_text
+        );
+
+        // 6. COPY TO / COPY FROM CSV (roundtrip with quotes & commas & HEADER)
+        db.execute_sql("CREATE TABLE people (id BIGINT PRIMARY KEY, name TEXT, score DOUBLE)")
+            .unwrap();
+        db.execute_sql(
+            "INSERT INTO people VALUES (1, 'Ada, Lovelace', 99.5), (2, 'Grace \"COBOL\" Hopper', 100.0)",
+        )
+        .unwrap();
+        let csv_str = csv_path.to_string_lossy().replace('\\', "/");
+        let export_res = db
+            .execute_sql(&format!(
+                "COPY people TO '{}' WITH (FORMAT CSV, HEADER TRUE)",
+                csv_str
+            ))
+            .unwrap();
+        assert_eq!(export_res.rows_affected, 2);
+
+        db.execute_sql("CREATE TABLE people_copy (id BIGINT PRIMARY KEY, name TEXT, score DOUBLE)")
+            .unwrap();
+        let import_res = db
+            .execute_sql(&format!(
+                "COPY people_copy FROM '{}' CSV HEADER",
+                csv_str
+            ))
+            .unwrap();
+        assert_eq!(import_res.rows_affected, 2);
+
+        let copied = db
+            .execute_sql("SELECT id, name, score FROM people_copy ORDER BY id ASC")
+            .unwrap();
+        assert_eq!(
+            copied.rows,
+            vec![
+                vec![Value::Int64(1), Value::Text("Ada, Lovelace".into()), Value::Float64(99.5)],
+                vec![Value::Int64(2), Value::Text("Grace \"COBOL\" Hopper".into()), Value::Float64(100.0)],
+            ]
+        );
+
+        drop(db);
+        let _ = std::fs::remove_file(&db_path);
+        let _ = std::fs::remove_file(&wal_path);
+        let _ = std::fs::remove_file(&lock_path);
+        let _ = std::fs::remove_file(&csv_path);
+    }
+
+    #[test]
+    fn grup2_polish_decimal_date_time_uuid_array_unique_index_and_connection_txn_parity() {
+        let mut db_path = std::env::temp_dir();
+        db_path.push("dovetail_grup2_polish_test.dtdb");
+        let wal_path = wal_path_for(&db_path);
+        let lock_path = dovetail_storage::FileLock::lock_path_for(&db_path);
+        let _ = std::fs::remove_file(&db_path);
+        let _ = std::fs::remove_file(&wal_path);
+        let _ = std::fs::remove_file(&lock_path);
+
+        let db = Arc::new(Database::open(&db_path, DatabaseOptions::default()).unwrap());
+
+        // --------------------------------------------------------------------
+        // 1. Exact Fixed-Point DECIMAL(p, s) — zero floating-point drift!
+        // --------------------------------------------------------------------
+        let exact = db
+            .execute_sql("SELECT DECIMAL '0.1' + DECIMAL '0.2' = DECIMAL '0.3', DECIMAL '19.99' * 3")
+            .unwrap();
+        assert_eq!(exact.rows[0][0], Value::Bool(true));
+        assert_eq!(
+            exact.rows[0][1],
+            Value::Decimal(dovetail_common::Decimal::parse_str("59.97").unwrap())
+        );
+
+        db.execute_sql(
+            "CREATE TABLE ledger (
+                id BIGINT PRIMARY KEY,
+                amount DECIMAL(18, 4),
+                d DATE,
+                t TIME,
+                uid UUID,
+                tags TEXT[],
+                scores INT[]
+            )",
+        )
+        .unwrap();
+        db.execute_sql(
+            "INSERT INTO ledger VALUES
+                (1, DECIMAL '0.10', DATE '2026-06-15', TIME '09:30:00', UUID '550e8400-e29b-41d4-a716-446655440000', ARRAY['rust', 'db'], ARRAY[10, 20, 30]),
+                (2, DECIMAL '0.20', DATE '2026-06-20', TIME '14:45:12.500000', GEN_RANDOM_UUID(), ARRAY['sql', 'wal'], ARRAY[40, 50]),
+                (3, DECIMAL '0.30', DATE '2026-06-25', TIME '23:59:59', UUID '11111111-2222-4333-8444-555555555555', ARRAY['acid'], ARRAY[60])",
+        )
+        .unwrap();
+
+        // Exact DECIMAL SUM + Window running SUM!
+        let sum_res = db
+            .execute_sql("SELECT SUM(amount) FROM ledger")
+            .unwrap();
+        assert_eq!(
+            sum_res.rows[0][0],
+            Value::Decimal(dovetail_common::Decimal::parse_str("0.60").unwrap())
+        );
+        let win_sum = db
+            .execute_sql("SELECT id, SUM(amount) OVER (ORDER BY id ASC) AS running FROM ledger ORDER BY id ASC")
+            .unwrap();
+        assert_eq!(
+            win_sum.rows[1][1],
+            Value::Decimal(dovetail_common::Decimal::parse_str("0.30").unwrap())
+        );
+        assert_eq!(
+            win_sum.rows[2][1],
+            Value::Decimal(dovetail_common::Decimal::parse_str("0.60").unwrap())
+        );
+
+        // --------------------------------------------------------------------
+        // 2. Binary DATE, TIME, UUID, ARRAY + subscript + UNNEST + B+Tree indexes
+        // --------------------------------------------------------------------
+        let typed = db
+            .execute_sql(
+                "SELECT d, t, uid, tags[1], scores[2], ARRAY_LENGTH(tags), CARDINALITY(scores),
+                        ARRAY_CONTAINS(tags, 'db'), DATE '2026-06-20' - d, d + 5
+                 FROM ledger WHERE id = 1",
+            )
+            .unwrap();
+        assert_eq!(
+            typed.rows[0][0],
+            Value::Date(dovetail_common::parse_date_str("2026-06-15").unwrap())
+        );
+        assert_eq!(
+            typed.rows[0][1],
+            Value::Time(dovetail_common::parse_time_str("09:30:00").unwrap())
+        );
+        assert_eq!(
+            typed.rows[0][2],
+            Value::Uuid(dovetail_common::parse_uuid_str("550e8400-e29b-41d4-a716-446655440000").unwrap())
+        );
+        assert_eq!(typed.rows[0][3], Value::Text("rust".into()));
+        assert_eq!(typed.rows[0][4], Value::Int64(20));
+        assert_eq!(typed.rows[0][5], Value::Int64(2));
+        assert_eq!(typed.rows[0][6], Value::Int64(3));
+        assert_eq!(typed.rows[0][7], Value::Bool(true));
+        assert_eq!(typed.rows[0][8], Value::Int64(5));
+        assert_eq!(
+            typed.rows[0][9],
+            Value::Date(dovetail_common::parse_date_str("2026-06-20").unwrap())
+        );
+
+        // ARRAY_APPEND, ARRAY_CAT, standalone UNNEST & LATERAL UNNEST
+        let arr_ops = db
+            .execute_sql("SELECT ARRAY_LENGTH(ARRAY_APPEND(ARRAY[1, 2], 3)), ARRAY_LENGTH(ARRAY_CAT(ARRAY[1], ARRAY[2, 3]))")
+            .unwrap();
+        assert_eq!(arr_ops.rows[0], vec![Value::Int64(3), Value::Int64(3)]);
+
+        let unnest_standalone = db
+            .execute_sql("SELECT value FROM UNNEST(ARRAY[10, 20, 30])")
+            .unwrap();
+        assert_eq!(
+            unnest_standalone.rows,
+            vec![vec![Value::Int64(10)], vec![Value::Int64(20)], vec![Value::Int64(30)]]
+        );
+
+        let unnest_join = db
+            .execute_sql("SELECT l.id, u.value FROM ledger l JOIN UNNEST(l.tags) AS u ON TRUE WHERE l.id = 1")
+            .unwrap();
+        assert_eq!(
+            unnest_join.rows,
+            vec![
+                vec![Value::Int64(1), Value::Text("rust".into())],
+                vec![Value::Int64(1), Value::Text("db".into())],
+            ]
+        );
+
+        // Scalar B+Tree index on DATE, UUID, DECIMAL
+        db.execute_sql("CREATE INDEX idx_ledger_d ON ledger (d)").unwrap();
+        db.execute_sql("CREATE UNIQUE INDEX idx_ledger_uid ON ledger (uid)").unwrap();
+        db.execute_sql("CREATE INDEX idx_ledger_amt ON ledger (amount)").unwrap();
+
+        let by_date = db
+            .execute_sql("SELECT id FROM ledger WHERE d = DATE '2026-06-20'")
+            .unwrap();
+        assert_eq!(by_date.rows, vec![vec![Value::Int64(2)]]);
+        let by_uid = db
+            .execute_sql("SELECT id FROM ledger WHERE uid = UUID '550e8400-e29b-41d4-a716-446655440000'")
+            .unwrap();
+        assert_eq!(by_uid.rows, vec![vec![Value::Int64(1)]]);
+        let by_dec = db
+            .execute_sql("SELECT id FROM ledger WHERE amount = DECIMAL '0.2'")
+            .unwrap();
+        assert_eq!(by_dec.rows, vec![vec![Value::Int64(2)]]);
+
+        // --------------------------------------------------------------------
+        // 3. CREATE UNIQUE INDEX Enforcement (backfill, single, composite, partial, ON CONFLICT)
+        // --------------------------------------------------------------------
+        db.execute_sql(
+            "CREATE TABLE accounts (
+                id BIGINT PRIMARY KEY,
+                tenant_id BIGINT,
+                email TEXT,
+                slug TEXT,
+                active BOOL,
+                score BIGINT
+            )",
+        )
+        .unwrap();
+        db.execute_sql(
+            "INSERT INTO accounts VALUES
+                (1, 10, 'alice@x.io', 'main', TRUE, 100),
+                (2, 10, 'alice@x.io', 'old', FALSE, 50),
+                (3, 20, 'bob@x.io', 'old', FALSE, 60)",
+        )
+        .unwrap();
+
+        // Backfill on non-partial duplicate email MUST fail!
+        assert!(db
+            .execute_sql("CREATE UNIQUE INDEX idx_email_all ON accounts (email)")
+            .is_err());
+
+        // Partial UNIQUE index WHERE active = TRUE MUST succeed (only id=1 has active=TRUE)!
+        db.execute_sql("CREATE UNIQUE INDEX idx_email_active ON accounts (email) WHERE active = TRUE")
+            .unwrap();
+
+        // Duplicate email with active = FALSE is ALLOWED!
+        db.execute_sql("INSERT INTO accounts VALUES (4, 10, 'alice@x.io', 'archived', FALSE, 10)")
+            .unwrap();
+        // Duplicate email with active = TRUE MUST FAIL!
+        assert!(db
+            .execute_sql("INSERT INTO accounts VALUES (5, 10, 'alice@x.io', 'dup', TRUE, 20)")
+            .is_err());
+        // UPDATE promoting inactive duplicate to active = TRUE MUST FAIL!
+        assert!(db
+            .execute_sql("UPDATE accounts SET active = TRUE WHERE id = 2")
+            .is_err());
+        // ON CONFLICT DO UPDATE resolves against partial CREATE UNIQUE INDEX!
+        db.execute_sql(
+            "INSERT INTO accounts VALUES (99, 10, 'alice@x.io', 'upserted', TRUE, 999)
+             ON CONFLICT (email) DO UPDATE SET score = EXCLUDED.score",
+        )
+        .unwrap();
+        let upserted = db
+            .execute_sql("SELECT id, score FROM accounts WHERE id = 1")
+            .unwrap();
+        assert_eq!(upserted.rows, vec![vec![Value::Int64(1), Value::Int64(999)]]);
+
+        // Composite UNIQUE index allows NULL tuples, rejects duplicate non-NULL tuples!
+        db.execute_sql("CREATE UNIQUE INDEX idx_tenant_slug ON accounts (tenant_id, slug)")
+            .unwrap();
+        db.execute_sql("INSERT INTO accounts VALUES (6, 10, 'n1@x.io', NULL, FALSE, 1)")
+            .unwrap();
+        db.execute_sql("INSERT INTO accounts VALUES (7, 10, 'n2@x.io', NULL, FALSE, 2)")
+            .unwrap();
+        assert!(db
+            .execute_sql("INSERT INTO accounts VALUES (8, 10, 'dup_slug@x.io', 'main', FALSE, 3)")
+            .is_err());
+
+        // --------------------------------------------------------------------
+        // 4. Connection Explicit Transaction Full DML Parity (CHECK, UNIQUE INDEX,
+        //    synthetic_pk, ON UPDATE CASCADE, UPDATE FROM, DELETE USING, Trigger + SAVEPOINT!)
+        // --------------------------------------------------------------------
+        db.execute_sql(
+            "CREATE TABLE depts (
+                id BIGINT PRIMARY KEY CHECK (id > 0),
+                name TEXT
+            )",
+        )
+        .unwrap();
+        db.execute_sql(
+            "CREATE TABLE emps (
+                id BIGINT PRIMARY KEY,
+                dept_id BIGINT REFERENCES depts(id) ON UPDATE CASCADE ON DELETE CASCADE,
+                salary BIGINT CHECK (salary >= 0)
+            )",
+        )
+        .unwrap();
+        db.execute_sql("CREATE TABLE bonuses (emp_id BIGINT PRIMARY KEY, delta BIGINT)")
+            .unwrap();
+        db.execute_sql("CREATE TABLE txn_audit (id SERIAL PRIMARY KEY, kind TEXT, ref_id BIGINT)")
+            .unwrap();
+        db.execute_sql(
+            "CREATE TABLE pair_items (k1 TEXT, k2 BIGINT, qty BIGINT CHECK (qty > 0), PRIMARY KEY (k1, k2))",
+        )
+        .unwrap();
+        db.execute_sql(
+            "CREATE TRIGGER trg_emp_ins AFTER INSERT ON emps FOR EACH ROW
+             BEGIN
+                 INSERT INTO txn_audit (kind, ref_id) VALUES ('emp_ins', NEW.id);
+             END",
+        )
+        .unwrap();
+
+        db.execute_sql("INSERT INTO depts VALUES (10, 'Eng')").unwrap();
+        db.execute_sql("INSERT INTO bonuses VALUES (1, 500)").unwrap();
+
+        let mut conn = Connection::new(db.clone());
+        conn.execute_sql("BEGIN").unwrap();
+
+        // CHECK constraint enforced inside explicit transaction
+        assert!(conn
+            .execute_sql("INSERT INTO emps VALUES (1, 10, -50)")
+            .is_err());
+        // Valid insert fires AFTER INSERT trigger inside same transaction!
+        conn.execute_sql("INSERT INTO emps VALUES (1, 10, 1000)")
+            .unwrap();
+        let audit_in_txn = conn
+            .execute_sql("SELECT kind, ref_id FROM txn_audit")
+            .unwrap();
+        assert_eq!(
+            audit_in_txn.rows,
+            vec![vec![Value::Text("emp_ins".into()), Value::Int64(1)]]
+        );
+
+        // Composite PK (synthetic_pk) INSERT + UPDATE inside explicit transaction!
+        conn.execute_sql("INSERT INTO pair_items VALUES ('bolt', 1, 5)")
+            .unwrap();
+        assert!(conn
+            .execute_sql("INSERT INTO pair_items VALUES ('bolt', 1, 9)")
+            .is_err()); // Duplicate composite PK rejected in txn!
+        conn.execute_sql("UPDATE pair_items SET qty = 12 WHERE k1 = 'bolt' AND k2 = 1")
+            .unwrap();
+
+        // UPDATE ... FROM inside explicit transaction!
+        conn.execute_sql(
+            "UPDATE emps SET salary = emps.salary + b.delta FROM bonuses b WHERE emps.id = b.emp_id",
+        )
+        .unwrap();
+        assert_eq!(
+            conn.execute_sql("SELECT salary FROM emps WHERE id = 1").unwrap().rows,
+            vec![vec![Value::Int64(1500)]]
+        );
+
+        // SAVEPOINT + ON UPDATE CASCADE + Trigger rollback atomicity!
+        conn.execute_sql("SAVEPOINT sp_cascade").unwrap();
+        conn.execute_sql("UPDATE depts SET id = 20 WHERE id = 10")
+            .unwrap();
+        assert_eq!(
+            conn.execute_sql("SELECT dept_id FROM emps WHERE id = 1").unwrap().rows,
+            vec![vec![Value::Int64(20)]]
+        );
+        conn.execute_sql("INSERT INTO emps VALUES (2, 20, 2000)")
+            .unwrap();
+        assert_eq!(
+            conn.execute_sql("SELECT COUNT(*) FROM txn_audit").unwrap().rows,
+            vec![vec![Value::Int64(2)]]
+        );
+
+        // ROLLBACK TO SAVEPOINT must undo BOTH ON UPDATE CASCADE AND the trigger's audit row!
+        conn.execute_sql("ROLLBACK TO SAVEPOINT sp_cascade").unwrap();
+        assert_eq!(
+            conn.execute_sql("SELECT dept_id FROM emps WHERE id = 1").unwrap().rows,
+            vec![vec![Value::Int64(10)]]
+        );
+        assert_eq!(
+            conn.execute_sql("SELECT COUNT(*) FROM txn_audit").unwrap().rows,
+            vec![vec![Value::Int64(1)]]
+        );
+
+        // DELETE ... USING inside explicit transaction!
+        conn.execute_sql("INSERT INTO emps VALUES (3, 10, 700)").unwrap();
+        conn.execute_sql("INSERT INTO bonuses VALUES (3, 0)").unwrap();
+        conn.execute_sql("DELETE FROM emps USING bonuses b WHERE emps.id = b.emp_id AND b.delta = 0")
+            .unwrap();
+        assert_eq!(
+            conn.execute_sql("SELECT id FROM emps ORDER BY id ASC").unwrap().rows,
+            vec![vec![Value::Int64(1)]]
+        );
+
+        conn.execute_sql("COMMIT").unwrap();
+        drop(conn);
+
+        // --------------------------------------------------------------------
+        // 5. Persistence across full database reopen (DECIMAL, DATE, TIME, UUID, ARRAY, UNIQUE INDEX!)
+        // --------------------------------------------------------------------
+        db.checkpoint().unwrap();
+        drop(db);
+
+        let db2 = Database::open(&db_path, DatabaseOptions::default()).unwrap();
+        let r_reopen = db2
+            .execute_sql("SELECT amount, d, t, uid, tags[2] FROM ledger WHERE id = 1")
+            .unwrap();
+        assert_eq!(
+            r_reopen.rows[0],
+            vec![
+                Value::Decimal(dovetail_common::Decimal::parse_str("0.10").unwrap()),
+                Value::Date(dovetail_common::parse_date_str("2026-06-15").unwrap()),
+                Value::Time(dovetail_common::parse_time_str("09:30:00").unwrap()),
+                Value::Uuid(dovetail_common::parse_uuid_str("550e8400-e29b-41d4-a716-446655440000").unwrap()),
+                Value::Text("db".into()),
+            ]
+        );
+        // Persisted partial UNIQUE INDEX still enforces uniqueness after reopen!
+        assert!(db2
+            .execute_sql("INSERT INTO accounts VALUES (50, 10, 'alice@x.io', 'after_reopen', TRUE, 1)")
+            .is_err());
+        // Persisted transactional commit survived reopen!
+        assert_eq!(
+            db2.execute_sql("SELECT salary FROM emps WHERE id = 1").unwrap().rows,
+            vec![vec![Value::Int64(1500)]]
+        );
+        assert_eq!(
+            db2.execute_sql("SELECT qty FROM pair_items WHERE k1 = 'bolt' AND k2 = 1").unwrap().rows,
+            vec![vec![Value::Int64(12)]]
+        );
+
+        drop(db2);
+        let _ = std::fs::remove_file(&db_path);
+        let _ = std::fs::remove_file(&wal_path);
+        let _ = std::fs::remove_file(&lock_path);
+    }
+
+    #[test]
+    fn multi_statement_batch_execute_for_database_connection_triggers_and_prepared() {
+        let mut db_path = std::env::temp_dir();
+        db_path.push("dovetail_batch_exec_test.dtdb");
+        let wal_path = wal_path_for(&db_path);
+        let lock_path = dovetail_storage::FileLock::lock_path_for(&db_path);
+        let _ = std::fs::remove_file(&db_path);
+        let _ = std::fs::remove_file(&wal_path);
+        let _ = std::fs::remove_file(&lock_path);
+
+        let db = Arc::new(Database::open(&db_path, DatabaseOptions::default()).unwrap());
+
+        // 1. Empty / comment-only input returns empty result without error
+        let empty = db.execute_sql("  ;;; -- comment only\n /* block; */ ").unwrap();
+        assert_eq!(empty.rows_affected, 0);
+        assert!(empty.columns.is_empty());
+
+        // 2. Single execute_sql call with DDL + Trigger (BEGIN..END with internal `;` & CASE..END) + View + DML + SELECT!
+        let res = db
+            .execute_sql(
+                r#"
+                -- schema setup
+                CREATE TABLE tasks (id BIGINT PRIMARY KEY, title TEXT, priority INT);
+                CREATE TABLE task_log (id SERIAL PRIMARY KEY, msg TEXT);
+                CREATE VIEW high_tasks AS SELECT id, title FROM tasks WHERE priority >= 5;
+                CREATE TRIGGER trg_task_ins AFTER INSERT ON tasks FOR EACH ROW
+                BEGIN
+                    INSERT INTO task_log (msg) VALUES (
+                        CASE WHEN NEW.priority >= 5 THEN 'high;prio' ELSE 'normal;prio' END
+                    );
+                END;
+                INSERT INTO tasks VALUES (1, 'build;engine', 10), (2, 'write''s;docs', 2);
+                SELECT id, title FROM high_tasks ORDER BY id ASC;
+                "#,
+            )
+            .unwrap();
+        assert_eq!(res.columns, vec!["id", "title"]);
+        assert_eq!(
+            res.rows,
+            vec![vec![Value::Int64(1), Value::Text("build;engine".into())]]
+        );
+
+        // 3. execute_sql_batch returns every individual QueryResult (e.g. for multi-tab Studio results!)
+        let batch_res = db
+            .execute_sql_batch(
+                "SELECT COUNT(*) FROM tasks; SELECT msg FROM task_log ORDER BY id ASC;",
+            )
+            .unwrap();
+        assert_eq!(batch_res.len(), 2);
+        assert_eq!(batch_res[0].rows, vec![vec![Value::Int64(2)]]);
+        assert_eq!(
+            batch_res[1].rows,
+            vec![
+                vec![Value::Text("high;prio".into())],
+                vec![Value::Text("normal;prio".into())],
+            ]
+        );
+
+        // 4. Stateful Connection multi-statement transaction + SAVEPOINT + SELECT + COMMIT in ONE call!
+        let mut conn = Connection::new(db.clone());
+        let txn_res = conn
+            .execute_sql(
+                r#"
+                BEGIN;
+                INSERT INTO tasks VALUES (3, 'keep;me', 8);
+                SAVEPOINT sp1;
+                INSERT INTO tasks VALUES (4, 'drop;me', 9);
+                ROLLBACK TO SAVEPOINT sp1;
+                SELECT id, title FROM tasks WHERE id >= 3 ORDER BY id ASC;
+                COMMIT;
+                "#,
+            )
+            .unwrap();
+        assert!(!conn.in_transaction());
+        // COMMIT follows SELECT with empty result, so the SELECT result is surfaced!
+        assert_eq!(
+            txn_res.rows,
+            vec![vec![Value::Int64(3), Value::Text("keep;me".into())]]
+        );
+
+        // 5. PreparedStatement multi-statement batch + cumulative rows_affected!
+        let prep = conn
+            .prepare("INSERT INTO tasks VALUES (10, 'p1', 1); INSERT INTO tasks VALUES (11, 'p2', 1);")
+            .unwrap();
+        let prep_res = conn.execute_prepared(&prep, &[]).unwrap();
+        assert_eq!(prep_res.rows_affected, 2);
+
+        drop(conn);
+        db.checkpoint().unwrap();
+        drop(db);
+
+        // 6. Trigger and View created inside a batch persist cleanly across reopen!
+        let db2 = Database::open(&db_path, DatabaseOptions::default()).unwrap();
+        db2.execute_sql("INSERT INTO tasks VALUES (20, 'after;reopen', 7)")
+            .unwrap();
+        let high_after = db2
+            .execute_sql("SELECT id FROM high_tasks ORDER BY id ASC")
+            .unwrap();
+        assert_eq!(
+            high_after.rows,
+            vec![
+                vec![Value::Int64(1)],
+                vec![Value::Int64(3)],
+                vec![Value::Int64(20)],
+            ]
+        );
+        let log_cnt = db2
+            .execute_sql("SELECT COUNT(*) FROM task_log")
+            .unwrap();
+        assert_eq!(log_cnt.rows, vec![vec![Value::Int64(6)]]);
+
+        drop(db2);
+        let _ = std::fs::remove_file(&db_path);
+        let _ = std::fs::remove_file(&wal_path);
+        let _ = std::fs::remove_file(&lock_path);
+    }
+
+    #[test]
+    fn vacuum_into_hot_online_snapshot_backup_full_catalog_and_encrypted() {
+        let tmp = std::env::temp_dir();
+        let src_path = tmp.join("dovetail_vinto_src.dtdb");
+        let dst_path = tmp.join("dovetail_vinto_backup.dtdb");
+        let enc_src = tmp.join("dovetail_vinto_enc_src.dtdb");
+        let enc_dst = tmp.join("dovetail_vinto_enc_backup.dtdb");
+        for p in [&src_path, &dst_path, &enc_src, &enc_dst] {
+            let _ = std::fs::remove_file(p);
+            let _ = std::fs::remove_file(wal_path_for(p));
+            let _ = std::fs::remove_file(dovetail_storage::FileLock::lock_path_for(p));
+        }
+
+        // 1. Populate live database with rich types, JSONB, FTS, Partial UNIQUE Index, View, Trigger, Temp table
+        let db = Arc::new(Database::open(&src_path, DatabaseOptions::default()).unwrap());
+        db.execute_sql(
+            r#"
+            CREATE TABLE articles (
+                id SERIAL PRIMARY KEY,
+                title TEXT,
+                price DECIMAL(10, 2),
+                published DATE,
+                doc JSONB,
+                tags TEXT[],
+                active BOOL
+            );
+            CREATE TABLE audit_bak (id SERIAL PRIMARY KEY, ref_id BIGINT);
+            CREATE TEMP TABLE ephemeral_scratch (id BIGINT PRIMARY KEY);
+            INSERT INTO ephemeral_scratch VALUES (1);
+            CREATE UNIQUE INDEX idx_art_title_active ON articles (title) WHERE active = TRUE;
+            CREATE INDEX idx_art_fts ON articles USING FTS (title);
+            CREATE VIEW active_articles AS SELECT id, title, price FROM articles WHERE active = TRUE;
+            CREATE TRIGGER trg_art_ins AFTER INSERT ON articles FOR EACH ROW
+            BEGIN
+                INSERT INTO audit_bak (ref_id) VALUES (NEW.id);
+            END;
+            INSERT INTO articles (title, price, published, doc, tags, active) VALUES
+                ('Rust Embedded Database', DECIMAL '49.99', DATE '2026-06-15', '{"city":"Istanbul"}', ARRAY['rust','db'], TRUE),
+                ('Archive Draft', DECIMAL '10.00', DATE '2026-01-01', '{"city":"Ankara"}', ARRAY['draft'], FALSE);
+            "#,
+        )
+        .unwrap();
+
+        // 2. Open an uncommitted transaction on live DB (must NOT leak into hot snapshot backup!)
+        let mut live_conn = Connection::new(db.clone());
+        live_conn.execute_sql("BEGIN").unwrap();
+        live_conn
+            .execute_sql("UPDATE articles SET price = DECIMAL '999.99' WHERE id = 1")
+            .unwrap();
+        // VACUUM INTO inside active transaction must be rejected
+        assert!(live_conn
+            .execute_sql(&format!(
+                "VACUUM INTO '{}'",
+                dst_path.to_string_lossy().replace('\\', "/")
+            ))
+            .is_err());
+
+        // 3. Run hot VACUUM INTO from live Database while source DB + active txn are STILL OPEN!
+        let v_res = db
+            .execute_sql_params(
+                "VACUUM INTO $1",
+                &[Value::Text(dst_path.to_string_lossy().into_owned())],
+            )
+            .unwrap();
+        assert_eq!(v_res.rows_affected, 4); // 2 articles + 2 audit_bak rows (temp table excluded!)
+
+        // Target must be a single clean .dtdb file with NO stray .dtwal or .lock!
+        assert!(dst_path.exists());
+        assert!(!wal_path_for(&dst_path).exists());
+        assert!(!dovetail_storage::FileLock::lock_path_for(&dst_path).exists());
+
+        // Overwriting an existing backup file must fail safely
+        assert!(db.vacuum_into(&dst_path).is_err());
+
+        // 4. Open backup independently WHILE live DB is still open & verify EVERYTHING!
+        let bak = Database::open(&dst_path, DatabaseOptions::default()).unwrap();
+        // Temp table was NOT backed up
+        assert!(bak.table_id("ephemeral_scratch").is_none());
+        // Uncommitted price=999.99 did NOT leak into backup — snapshot has exact committed 49.99!
+        let r = bak
+            .execute_sql("SELECT title, price, published, doc->>'$.city', tags[1] FROM articles WHERE id = 1")
+            .unwrap();
+        assert_eq!(
+            r.rows[0],
+            vec![
+                Value::Text("Rust Embedded Database".into()),
+                Value::Decimal(dovetail_common::Decimal::parse_str("49.99").unwrap()),
+                Value::Date(dovetail_common::parse_date_str("2026-06-15").unwrap()),
+                Value::Text("Istanbul".into()),
+                Value::Text("rust".into()),
+            ]
+        );
+        // FTS index works in backup!
+        let fts_r = bak
+            .execute_sql("SELECT id FROM articles WHERE title @@ 'embedded'")
+            .unwrap();
+        assert_eq!(fts_r.rows, vec![vec![Value::Int64(1)]]);
+        // View works in backup!
+        let view_r = bak.execute_sql("SELECT id FROM active_articles").unwrap();
+        assert_eq!(view_r.rows, vec![vec![Value::Int64(1)]]);
+        // Partial UNIQUE index works in backup!
+        assert!(bak
+            .execute_sql(
+                "INSERT INTO articles (title, price, published, doc, tags, active)
+                 VALUES ('Rust Embedded Database', DECIMAL '1.00', DATE '2026-06-16', '{}', ARRAY['x'], TRUE)"
+            )
+            .is_err());
+        // Trigger + SERIAL continuation work in backup!
+        // (Note: the rejected UNIQUE insert above consumed SERIAL id=3, so this insert gets id=4)
+        bak.execute_sql(
+            "INSERT INTO articles (title, price, published, doc, tags, active)
+             VALUES ('New Post In Backup', DECIMAL '5.00', DATE '2026-06-17', '{}', ARRAY['new'], TRUE)",
+        )
+        .unwrap();
+        let audit_r = bak
+            .execute_sql("SELECT ref_id FROM audit_bak ORDER BY id ASC")
+            .unwrap();
+        assert_eq!(
+            audit_r.rows,
+            vec![
+                vec![Value::Int64(1)],
+                vec![Value::Int64(2)],
+                vec![Value::Int64(4)],
+            ]
+        );
+
+        drop(bak);
+        live_conn.execute_sql("ROLLBACK").unwrap();
+        drop(live_conn);
+        drop(db);
+
+        // 5. Encrypted Database hot backup preserves AEAD encryption!
+        let key = [0x42u8; 32];
+        let enc_db = Database::open(
+            &enc_src,
+            DatabaseOptions {
+                encryption_key: Some(key),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        enc_db
+            .execute_sql("CREATE TABLE secrets (id BIGINT PRIMARY KEY, val TEXT); INSERT INTO secrets VALUES (1, 'top-secret');")
+            .unwrap();
+        enc_db.vacuum_into(&enc_dst).unwrap();
+        drop(enc_db);
+
+        // Opening encrypted backup without key MUST fail!
+        assert!(Database::open(&enc_dst, DatabaseOptions::default()).is_err());
+        // Opening with correct key succeeds with exact data!
+        let enc_bak = Database::open(
+            &enc_dst,
+            DatabaseOptions {
+                encryption_key: Some(key),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            enc_bak.execute_sql("SELECT val FROM secrets WHERE id = 1").unwrap().rows,
+            vec![vec![Value::Text("top-secret".into())]]
+        );
+        drop(enc_bak);
+
+        for p in [&src_path, &dst_path, &enc_src, &enc_dst] {
+            let _ = std::fs::remove_file(p);
+            let _ = std::fs::remove_file(wal_path_for(p));
+            let _ = std::fs::remove_file(dovetail_storage::FileLock::lock_path_for(p));
+        }
     }
 }
