@@ -88,20 +88,41 @@ This report documents the reproducible, head-to-head release benchmarks comparin
 
 ## 5. Full-Text Search (Okapi BM25) vs SQLite FTS5 (`bench_fts_vs_sqlite`)
 
-**Dataset:** `50,000` documents | **Cache:** `64 MiB`
+**Dataset:** `50,000` documents | **Cache:** `64 MiB` | **Result:** **6 / 6 wins** over SQLite FTS5
 
 ![JSONB, SQL JOINs and FTS5 Latency Comparison](assets/bench_json_sql_fts.png)
 
 | FTS Benchmark (50K Docs) | DovetailDB FTS | SQLite FTS5 | Speedup |
 | :--- | ---: | ---: | ---: |
-| 1. Build Full-Text Inverted Index (50K docs) | 230.93 ms | **218.76 ms** | 0.95× *(parity)* |
-| 2. Multi-Term `AND` Search (`'rust wal'`) | **0.05 ms** | 0.23 ms | **4.33× faster** |
-| 3. Prefix + Term (`'dovetail* istanbul'`) | **0.02 ms** | 0.16 ms | **6.80× faster** |
-| 4a. Top-20 BM25 Ranked (Direct Corpus Index) | **0.08 ms** | 1.42 ms | **18.38× faster** |
-| 4b. Top-20 BM25 Ranked (Prepared SQL) | **0.04 ms** | 1.42 ms | **32.26× faster** |
-| 5. Exact Phrase Search (`'"group commit"'`) | 0.12 ms | **0.09 ms** | 0.79× *(both ~0.1 ms)* |
+| 1. Build Full-Text Inverted Index (50K docs) | **166.99 ms** | 203.19 ms | **1.22× faster** |
+| 2. Multi-Term `AND` Search (`'rust wal'`) | **0.11 ms** | 0.22 ms | **1.94× faster** |
+| 3. Prefix + Term (`'dovetail* istanbul'`) | **0.04 ms** | 0.17 ms | **4.18× faster** |
+| 4a. Top-20 BM25 Ranked (Direct Corpus Index) | **0.05 ms** | 1.54 ms | **30.67× faster** |
+| 4b. Top-20 BM25 Ranked (Prepared SQL) | **0.06 ms** | 1.54 ms | **27.62× faster** |
+| 5. Exact Phrase Search (`'"group commit"'`) | **0.02 ms** | 0.12 ms | **6.66× faster** |
 
 - **Equivalence Verified:** `'rust wal'` = `1,500`; `'dovetail* istanbul'` = `500`; Top-20 = `20`; `'"group commit"'` = `500`.
+
+---
+
+## 6. Isolated-Process RAM & On-Disk Footprint (`bench_footprint_vs_sqlite`)
+
+Each engine runs in its own fresh OS child process (`64 MiB` cache limit) measured via Win32 `K32GetProcessMemoryInfo` (`PeakWorkingSetSize` and live `WorkingSetSize`) alongside post-checkpoint and `VACUUM INTO` file sizes.
+
+![Isolated-Process RAM and On-Disk Footprint](assets/bench_footprint.png)
+
+| Scenario | DT `.dtdb` | SQ `.db` | DT Peak RSS | SQ Peak RSS | DT Live RSS | SQ Live RSS |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| S1: Tiny DB (100 rows, 64 MiB cap) | `48.0 KiB` | `8.0 KiB` | **4.89 MiB** | 5.30 MiB | **4.78 MiB** | 5.22 MiB |
+| S2: OLTP 100K Rows + Scalar Index | `16.03 MiB` | `7.04 MiB` | `31.20 MiB` | `22.52 MiB` | `21.95 MiB` | `14.42 MiB` |
+| S3a: 50K JSONB (Apples-to-Apples, No GIN) | `9.17 MiB` | `6.99 MiB` | `23.89 MiB` | `22.21 MiB` | `15.45 MiB` | `14.58 MiB` |
+| S3b: 50K JSONB (+GIN vs SQLite No-GIN) | `14.95 MiB` | `6.99 MiB` | `52.02 MiB` | `22.20 MiB` | `22.06 MiB` | `14.59 MiB` |
+| S4: 50K Docs Full-Text (FTS vs FTS5) | `10.83 MiB` | `10.52 MiB` | `34.21 MiB` | `30.57 MiB` | **18.14 MiB** | 18.88 MiB |
+| S5: 5K Medium Docs (~2 KiB ea, ~10 MiB raw) | **848.0 KiB** *(11.8× smaller)* | `9.80 MiB` | **16.97 MiB** | 28.64 MiB | **7.44 MiB** | 17.95 MiB |
+| S6: 1K Large Docs (~16 KiB ea, ~16 MiB raw) | **336.0 KiB** *(47.7× smaller)* | `15.64 MiB` | **15.44 MiB** | 42.05 MiB | **6.25 MiB** | 24.73 MiB |
+
+- **Why S2 is ~8–9 MiB larger than SQLite:** Every DovetailDB row stores a 16-byte MVCC `(xmin, xmax)` header (enabling lock-free multi-writer Snapshot Isolation), fixed 8-byte columns for O(1) offset reads, and 16-byte Umbra-style German String headers — trading ~70 B/row for **3×–7×** OLTP query speed.
+- **Why S5 & S6 are 11.8×–47.7× smaller (and use 2.4×–4.0× less RAM):** DovetailDB's inline LZ block compressor automatically compresses rows `>= 1 KiB` (saving >= 20%) directly inside B+Tree leaves, avoiding 16 KiB overflow pages and shrinking both disk and BufferPool RAM.
 
 ---
 
@@ -113,4 +134,5 @@ cargo run --release -p dovetail-db --example bench_txn_vs_sqlite
 cargo run --release -p dovetail-db --example bench_mvcc_json_vs_sqlite
 cargo run --release -p dovetail-db --example bench_sql_joins_vs_sqlite
 cargo run --release -p dovetail-db --example bench_fts_vs_sqlite
+cargo run --release -p dovetail-db --example bench_footprint_vs_sqlite
 ```

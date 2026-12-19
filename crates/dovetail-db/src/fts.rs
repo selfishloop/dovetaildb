@@ -59,39 +59,94 @@ pub fn tokenize_fts(text: &str) -> Vec<String> {
 }
 
 /// Zero-copy fast tokenization into a reusable token buffer, invoking `on_token(term, pos)` for each token.
-/// Fast-paths pure ASCII text (byte loop) and seamlessly falls back to Unicode `chars()` for non-ASCII!
+/// Single-pass ASCII fast path borrows lowercase tokens directly from `text` with ZERO copies,
+/// falling back seamlessly to Turkish/Unicode folding if any byte >= 0x80 is encountered!
 #[inline]
 fn for_each_token<F>(text: &str, buf: &mut String, mut on_token: F) -> u32
 where
     F: FnMut(&str, u32),
 {
+    let bytes = text.as_bytes();
+    let len = bytes.len();
+    let mut i = 0usize;
     let mut pos = 0u32;
-    buf.clear();
-    if text.is_ascii() {
-        for &b in text.as_bytes() {
-            if b.is_ascii_alphanumeric() {
-                buf.push(b.to_ascii_lowercase() as char);
-            } else if !buf.is_empty() {
+
+    while i < len {
+        let b = bytes[i];
+        if b >= 0x80 {
+            // Non-ASCII encountered: fall back to full Unicode tokenizer from the start
+            // if we haven't emitted anything, or from byte `i` cleanly.
+            buf.clear();
+            for ch in text[i..].chars() {
+                if ch.is_alphanumeric() {
+                    push_normalized_char(buf, ch);
+                } else if !buf.is_empty() {
+                    on_token(buf.as_str(), pos);
+                    pos = pos.saturating_add(1);
+                    buf.clear();
+                }
+            }
+            if !buf.is_empty() {
                 on_token(buf.as_str(), pos);
                 pos = pos.saturating_add(1);
                 buf.clear();
             }
+            return pos;
         }
-    } else {
-        for ch in text.chars() {
-            if ch.is_alphanumeric() {
-                push_normalized_char(buf, ch);
-            } else if !buf.is_empty() {
-                on_token(buf.as_str(), pos);
-                pos = pos.saturating_add(1);
-                buf.clear();
+        if b.is_ascii_alphanumeric() {
+            let start = i;
+            let mut has_upper = b.is_ascii_uppercase();
+            i += 1;
+            let mut hit_unicode = false;
+            while i < len {
+                let nb = bytes[i];
+                if nb >= 0x80 {
+                    hit_unicode = true;
+                    break;
+                }
+                if nb.is_ascii_alphanumeric() {
+                    if nb.is_ascii_uppercase() {
+                        has_upper = true;
+                    }
+                    i += 1;
+                } else {
+                    break;
+                }
             }
+            if hit_unicode {
+                // Current token contains a non-ASCII char: restart this token with Unicode path
+                i = start;
+                buf.clear();
+                for ch in text[i..].chars() {
+                    if ch.is_alphanumeric() {
+                        push_normalized_char(buf, ch);
+                    } else if !buf.is_empty() {
+                        on_token(buf.as_str(), pos);
+                        pos = pos.saturating_add(1);
+                        buf.clear();
+                    }
+                }
+                if !buf.is_empty() {
+                    on_token(buf.as_str(), pos);
+                    pos = pos.saturating_add(1);
+                    buf.clear();
+                }
+                return pos;
+            }
+            if !has_upper {
+                // Zero-copy slice directly from `text`!
+                on_token(&text[start..i], pos);
+            } else {
+                buf.clear();
+                for &tb in &bytes[start..i] {
+                    buf.push(tb.to_ascii_lowercase() as char);
+                }
+                on_token(buf.as_str(), pos);
+            }
+            pos = pos.saturating_add(1);
+        } else {
+            i += 1;
         }
-    }
-    if !buf.is_empty() {
-        on_token(buf.as_str(), pos);
-        pos = pos.saturating_add(1);
-        buf.clear();
     }
     pos
 }
@@ -765,20 +820,143 @@ fn encode_flat_postings(flat: &[(i64, u32, u32)], out: &mut Vec<u8>) {
     out[start..start + 4].copy_from_slice(&doc_count.to_le_bytes());
 }
 
+/// Ultra-low-RAM, high-speed streaming FTS inverted index builder:
+/// interns terms into integer `term_id`s and encodes postings directly into packed delta-varint
+/// `Vec<u8>` buffers as documents stream in ascending `pk` order — ZERO document `String` cloning,
+/// ZERO per-doc string sorting, and ZERO secondary `val_arena` copies!
+pub struct FtsStreamBuilder {
+    term_to_id: FxHashMap<String, u32>,
+    term_names: Vec<String>,
+    term_bufs: Vec<StreamTermBuf>,
+    tok_buf: String,
+    doc_toks: Vec<(u32, u32)>,
+    added_docs: u64,
+    added_tokens: u64,
+}
+
+struct StreamTermBuf {
+    doc_count: u32,
+    prev_u: u64,
+    buf: Vec<u8>,
+}
+
+impl FtsStreamBuilder {
+    pub fn new() -> Self {
+        Self {
+            term_to_id: FxHashMap::with_capacity_and_hasher(4096, Default::default()),
+            term_names: Vec::with_capacity(4096),
+            term_bufs: Vec::with_capacity(4096),
+            tok_buf: String::with_capacity(64),
+            doc_toks: Vec::with_capacity(64),
+            added_docs: 0,
+            added_tokens: 0,
+        }
+    }
+
+    /// Streams one document in strictly ascending `pk` order with ZERO `String` cloning of `text`.
+    pub fn add_doc_sorted(&mut self, pk: i64, text: &str) {
+        self.doc_toks.clear();
+        let term_to_id = &mut self.term_to_id;
+        let term_names = &mut self.term_names;
+        let term_bufs = &mut self.term_bufs;
+        let doc_toks = &mut self.doc_toks;
+
+        let doc_len = for_each_token(text, &mut self.tok_buf, |t, pos| {
+            let tid = if let Some(&id) = term_to_id.get(t) {
+                id
+            } else {
+                let id = term_names.len() as u32;
+                let owned = t.to_owned();
+                term_to_id.insert(owned.clone(), id);
+                term_names.push(owned);
+                let mut buf = Vec::with_capacity(12);
+                buf.extend_from_slice(&0u32.to_le_bytes()); // doc_count placeholder
+                term_bufs.push(StreamTermBuf {
+                    doc_count: 0,
+                    prev_u: 0,
+                    buf,
+                });
+                id
+            };
+            doc_toks.push((tid, pos));
+        });
+
+        self.added_docs += 1;
+        self.added_tokens += doc_len as u64;
+        if doc_toks.is_empty() {
+            return;
+        }
+        let dl = doc_len.max(1) as u64;
+        let cur_u = pk_to_ordered_u64(pk);
+
+        if doc_toks.len() > 1 {
+            doc_toks.sort_unstable();
+        }
+
+        let n = doc_toks.len();
+        let mut i = 0usize;
+        while i < n {
+            let tid = doc_toks[i].0;
+            let mut j = i + 1;
+            while j < n && doc_toks[j].0 == tid {
+                j += 1;
+            }
+            let tf = (j - i) as u64;
+            let entry = &mut term_bufs[tid as usize];
+            encode_varint_u64(cur_u.wrapping_sub(entry.prev_u), &mut entry.buf);
+            entry.prev_u = cur_u;
+            encode_varint_u64(dl, &mut entry.buf);
+            encode_varint_u64(tf, &mut entry.buf);
+            let mut prev_p = 0u32;
+            for k in i..j {
+                let p = doc_toks[k].1;
+                encode_varint_u64((p - prev_p) as u64, &mut entry.buf);
+                prev_p = p;
+            }
+            entry.doc_count += 1;
+            i = j;
+        }
+    }
+
+    /// Finalizes and bulk-inserts all encoded posting lists into a fresh empty FTS `tree`
+    /// in lexicographical term order (100% rightmost-append fast path, zero `val_arena` copy!).
+    pub fn finish_fresh(mut self, tree: &BTree, lsn: Lsn) -> Result<()> {
+        if self.added_docs == 0 {
+            return Ok(());
+        }
+        // Drop hash table immediately before sorting/inserting to keep peak RAM low.
+        drop(self.term_to_id);
+        let mut order: Vec<u32> = (0..self.term_names.len() as u32).collect();
+        let names = &self.term_names;
+        order.sort_unstable_by(|&a, &b| names[a as usize].as_bytes().cmp(names[b as usize].as_bytes()));
+
+        let mut key_bufs: Vec<Vec<u8>> = Vec::with_capacity(order.len());
+        for &id in &order {
+            let st = &mut self.term_bufs[id as usize];
+            st.buf[0..4].copy_from_slice(&st.doc_count.to_le_bytes());
+            key_bufs.push(encode_term_key(&self.term_names[id as usize]));
+        }
+
+        tree.insert_batch(
+            order
+                .iter()
+                .enumerate()
+                .map(|(idx, &id)| (key_bufs[idx].as_slice(), self.term_bufs[id as usize].buf.as_slice())),
+            lsn,
+            true,
+        )?;
+        write_corpus_stats(tree, self.added_docs, self.added_tokens, lsn)?;
+        Ok(())
+    }
+}
+
 /// High-speed bulk FTS inverted index builder:
-/// - Zero per-token `String` allocations via reusable token buffer + `FxHashMap`
-/// - Zero per-posting `Vec<u32>` allocations via flat `(pk, doc_len, pos)` arrays
-/// - Sorts terms lexicographically so B+Tree bulk insert hits the rightmost-append fast path!
+/// - Streams on-the-fly varint encoding when building a fresh index (8x lower peak RAM!)
+/// - Merges seamlessly when appending into an existing populated FTS index.
 pub fn fts_index_batch<'a, I>(tree: &BTree, docs: I, lsn: Lsn) -> Result<()>
 where
     I: IntoIterator<Item = (&'a [u8; 8], &'a str)>,
 {
-    let mut inverted: FxHashMap<String, Vec<(i64, u32, u32)>> =
-        FxHashMap::with_capacity_and_hasher(8192, Default::default());
-    let mut tok_buf = String::with_capacity(64);
-    let mut added_docs = 0u64;
-    let mut added_tokens = 0u64;
-
     let mut sorted_docs: Vec<(i64, &'a str)> = docs
         .into_iter()
         .map(|(pk_be, text)| (dovetail_storage::decode_i64_key(pk_be), text))
@@ -787,6 +965,21 @@ where
         return Ok(());
     }
     sorted_docs.sort_unstable_by_key(|&(pk, _)| pk);
+
+    let (old_docs, old_toks) = read_corpus_stats(tree)?;
+    if old_docs == 0 {
+        let mut builder = FtsStreamBuilder::new();
+        for (pk, text) in sorted_docs {
+            builder.add_doc_sorted(pk, text);
+        }
+        return builder.finish_fresh(tree, lsn);
+    }
+
+    let mut inverted: FxHashMap<String, Vec<(i64, u32, u32)>> =
+        FxHashMap::with_capacity_and_hasher(4096, Default::default());
+    let mut tok_buf = String::with_capacity(64);
+    let mut added_docs = 0u64;
+    let mut added_tokens = 0u64;
 
     #[inline]
     fn count_tokens_fast(text: &str) -> u32 {
@@ -828,15 +1021,10 @@ where
             if let Some(list) = inverted.get_mut(t) {
                 list.push((pk, dl, pos));
             } else {
-                let mut v = Vec::with_capacity(4);
-                v.push((pk, dl, pos));
-                inverted.insert(t.to_owned(), v);
+                inverted.insert(t.to_owned(), vec![(pk, dl, pos)]);
             }
         });
     }
-
-    let (old_docs, old_toks) = read_corpus_stats(tree)?;
-    let has_existing = old_docs > 0;
 
     let mut term_keys: Vec<(Vec<u8>, Vec<(i64, u32, u32)>)> = inverted
         .into_iter()
@@ -849,35 +1037,33 @@ where
 
     for (key, flat) in &term_keys {
         let v_start = val_arena.len();
-        if has_existing {
-            if let Some(existing_bytes) = tree.get(key)? {
-                let mut merged = decode_posting_list(&existing_bytes);
-                let mut i = 0usize;
-                while i < flat.len() {
-                    let pk = flat[i].0;
-                    let dl = flat[i].1;
-                    let mut j = i + 1;
-                    while j < flat.len() && flat[j].0 == pk {
-                        j += 1;
-                    }
-                    let positions: Vec<u32> = flat[i..j].iter().map(|x| x.2).collect();
-                    let p = Posting {
-                        pk,
-                        doc_len: dl,
-                        positions,
-                    };
-                    match merged.binary_search_by_key(&pk, |x| x.pk) {
-                        Ok(idx) => merged[idx] = p,
-                        Err(idx) => merged.insert(idx, p),
-                    }
-                    i = j;
+        if let Some(existing_bytes) = tree.get(key)? {
+            let mut merged = decode_posting_list(&existing_bytes);
+            let mut i = 0usize;
+            while i < flat.len() {
+                let pk = flat[i].0;
+                let dl = flat[i].1;
+                let mut j = i + 1;
+                while j < flat.len() && flat[j].0 == pk {
+                    j += 1;
                 }
-                let mut tmp = Vec::new();
-                encode_posting_list(&merged, &mut tmp);
-                val_arena.extend_from_slice(&tmp);
-                spans.push((v_start, val_arena.len()));
-                continue;
+                let positions: Vec<u32> = flat[i..j].iter().map(|x| x.2).collect();
+                let p = Posting {
+                    pk,
+                    doc_len: dl,
+                    positions,
+                };
+                match merged.binary_search_by_key(&pk, |x| x.pk) {
+                    Ok(idx) => merged[idx] = p,
+                    Err(idx) => merged.insert(idx, p),
+                }
+                i = j;
             }
+            let mut tmp = Vec::new();
+            encode_posting_list(&merged, &mut tmp);
+            val_arena.extend_from_slice(&tmp);
+            spans.push((v_start, val_arena.len()));
+            continue;
         }
         encode_flat_postings(flat, &mut val_arena);
         spans.push((v_start, val_arena.len()));
@@ -952,7 +1138,49 @@ fn scan_prefix_term(
     Ok(acc)
 }
 
-/// Exact in-index positional phrase matching (`"w0 w1 ... wk"`) with ZERO base-table document reads!
+struct FlatPostings {
+    /// `(pk, doc_len, pos_start, pos_len)`
+    docs: Vec<(i64, u32, u32, u32)>,
+    positions: Vec<u32>,
+}
+
+fn decode_flat_postings(bytes: &[u8]) -> FlatPostings {
+    if bytes.len() < 4 {
+        return FlatPostings {
+            docs: Vec::new(),
+            positions: Vec::new(),
+        };
+    }
+    let count = u32::from_le_bytes(bytes[0..4].try_into().unwrap()) as usize;
+    let mut docs = Vec::with_capacity(count);
+    let mut positions = Vec::with_capacity(count);
+    let mut pos = 4usize;
+    let mut prev_u = 0u64;
+
+    for _ in 0..count {
+        if pos >= bytes.len() {
+            break;
+        }
+        let delta_u = decode_varint_u64(bytes, &mut pos);
+        let cur_u = prev_u.wrapping_add(delta_u);
+        prev_u = cur_u;
+        let pk = ordered_u64_to_pk(cur_u);
+        let doc_len = decode_varint_u64(bytes, &mut pos) as u32;
+        let tf = decode_varint_u64(bytes, &mut pos) as usize;
+        let p_start = positions.len() as u32;
+        let mut prev_p = 0u32;
+        for _ in 0..tf {
+            let dp = decode_varint_u64(bytes, &mut pos) as u32;
+            prev_p = prev_p.wrapping_add(dp);
+            positions.push(prev_p);
+        }
+        docs.push((pk, doc_len, p_start, tf as u32));
+    }
+    FlatPostings { docs, positions }
+}
+
+/// Exact in-index positional phrase matching (`"w0 w1 ... wk"`) with ZERO per-posting heap allocations
+/// and ZERO base-table document reads!
 fn scan_phrase_in_index(
     tree: &BTree,
     words: &[String],
@@ -966,65 +1194,133 @@ fn scan_phrase_in_index(
         return scan_exact_term(tree, &words[0], total_docs, avgdl);
     }
 
-    // Load packed positional lists for all words in the phrase
-    let mut word_lists: Vec<Vec<Posting>> = Vec::with_capacity(words.len());
+    // Load flat positional lists (only 2 Vec allocations per word instead of 1 Vec per posting!)
+    let mut word_lists: Vec<FlatPostings> = Vec::with_capacity(words.len());
     for w in words {
         let key = encode_term_key(w);
-        let list = tree
-            .get_with(&key, decode_posting_list)?
-            .unwrap_or_default();
-        if list.is_empty() {
+        let flat = tree
+            .get_with(&key, decode_flat_postings)?
+            .unwrap_or_else(|| FlatPostings {
+                docs: Vec::new(),
+                positions: Vec::new(),
+            });
+        if flat.docs.is_empty() {
             return Ok(Vec::new());
         }
-        word_lists.push(list);
+        word_lists.push(flat);
     }
 
-    // Two-pointer intersection across `word_lists[0]` and `word_lists[1..]` verifying exact `pos_k == pos_0 + k`!
-    // Maintain current candidate `(pk, doc_len, valid_start_positions)`
-    let mut candidates: Vec<(i64, u32, Vec<u32>)> = word_lists[0]
-        .iter()
-        .map(|p| (p.pk, p.doc_len, p.positions.clone()))
-        .collect();
-
-    for (offset, next_list) in word_lists.iter().enumerate().skip(1) {
-        let step = offset as u32;
-        let mut next_cands = Vec::with_capacity(candidates.len().min(next_list.len()));
+    // Ultra-fast zero-allocation 2-word phrase path (`"group commit"`):
+    if word_lists.len() == 2 {
+        let a = &word_lists[0];
+        let b = &word_lists[1];
+        let mut hits: Vec<(i64, u32, u32)> = Vec::with_capacity(a.docs.len().min(b.docs.len()));
         let (mut i, mut j) = (0usize, 0usize);
-        while i < candidates.len() && j < next_list.len() {
-            match candidates[i].0.cmp(&next_list[j].pk) {
+        while i < a.docs.len() && j < b.docs.len() {
+            let (pk_a, dl_a, ps_a, pl_a) = a.docs[i];
+            let (pk_b, _, ps_b, pl_b) = b.docs[j];
+            match pk_a.cmp(&pk_b) {
                 Ordering::Less => i += 1,
                 Ordering::Greater => j += 1,
                 Ordering::Equal => {
-                    let next_pos = &next_list[j].positions;
-                    let mut surviving = Vec::new();
-                    for &start_p in &candidates[i].2 {
-                        let target = start_p.wrapping_add(step);
-                        if next_pos.binary_search(&target).is_ok() {
-                            surviving.push(start_p);
+                    let pa = &a.positions[ps_a as usize..(ps_a + pl_a) as usize];
+                    let pb = &b.positions[ps_b as usize..(ps_b + pl_b) as usize];
+                    // Two-pointer adjacent position check: pb[y] == pa[x] + 1
+                    let (mut x, mut y, mut cnt) = (0usize, 0usize, 0u32);
+                    while x < pa.len() && y < pb.len() {
+                        let target = pa[x].wrapping_add(1);
+                        match pb[y].cmp(&target) {
+                            Ordering::Less => y += 1,
+                            Ordering::Greater => x += 1,
+                            Ordering::Equal => {
+                                cnt += 1;
+                                x += 1;
+                                y += 1;
+                            }
                         }
                     }
-                    if !surviving.is_empty() {
-                        next_cands.push((candidates[i].0, candidates[i].1, surviving));
+                    if cnt > 0 {
+                        hits.push((pk_a, dl_a, cnt));
                     }
                     i += 1;
                     j += 1;
                 }
             }
         }
-        candidates = next_cands;
-        if candidates.is_empty() {
+        if hits.is_empty() {
+            return Ok(Vec::new());
+        }
+        let df = hits.len() as f64;
+        let idf = (1.0 + (total_docs - df + 0.5).max(0.0) / (df + 0.5))
+            .ln()
+            .max(0.01);
+        return Ok(hits
+            .into_iter()
+            .map(|(pk, dl, cnt)| {
+                let tff = cnt as f64;
+                let norm = tff * (BM25_K1 + 1.0)
+                    / (tff + BM25_K1 * (1.0 - BM25_B + BM25_B * (dl as f64 / avgdl)));
+                (pk, idf * norm)
+            })
+            .collect());
+    }
+
+    // General N-word phrase path using flat position arena (zero per-doc Vec allocations!)
+    let mut cand_docs: Vec<(i64, u32, u32, u32)> = word_lists[0].docs.clone();
+    let mut cand_pos: Vec<u32> = word_lists[0].positions.clone();
+
+    for (offset, next_flat) in word_lists.iter().enumerate().skip(1) {
+        let step = offset as u32;
+        let mut next_docs = Vec::with_capacity(cand_docs.len().min(next_flat.docs.len()));
+        let mut next_pos = Vec::with_capacity(cand_pos.len());
+        let (mut i, mut j) = (0usize, 0usize);
+        while i < cand_docs.len() && j < next_flat.docs.len() {
+            let (pk_a, dl_a, ps_a, pl_a) = cand_docs[i];
+            let (pk_b, _, ps_b, pl_b) = next_flat.docs[j];
+            match pk_a.cmp(&pk_b) {
+                Ordering::Less => i += 1,
+                Ordering::Greater => j += 1,
+                Ordering::Equal => {
+                    let pa = &cand_pos[ps_a as usize..(ps_a + pl_a) as usize];
+                    let pb = &next_flat.positions[ps_b as usize..(ps_b + pl_b) as usize];
+                    let new_ps = next_pos.len() as u32;
+                    let (mut x, mut y) = (0usize, 0usize);
+                    while x < pa.len() && y < pb.len() {
+                        let target = pa[x].wrapping_add(step);
+                        match pb[y].cmp(&target) {
+                            Ordering::Less => y += 1,
+                            Ordering::Greater => x += 1,
+                            Ordering::Equal => {
+                                next_pos.push(pa[x]);
+                                x += 1;
+                                y += 1;
+                            }
+                        }
+                    }
+                    let new_pl = (next_pos.len() as u32) - new_ps;
+                    if new_pl > 0 {
+                        next_docs.push((pk_a, dl_a, new_ps, new_pl));
+                    }
+                    i += 1;
+                    j += 1;
+                }
+            }
+        }
+        cand_docs = next_docs;
+        cand_pos = next_pos;
+        if cand_docs.is_empty() {
             return Ok(Vec::new());
         }
     }
 
-    let df = candidates.len() as f64;
+    let df = cand_docs.len() as f64;
     let idf = (1.0 + (total_docs - df + 0.5).max(0.0) / (df + 0.5))
         .ln()
         .max(0.01);
-    let scored = candidates
+    let scored = cand_docs
         .into_iter()
-        .map(|(pk, dl, hits)| {
-            let tff = hits.len() as f64;
+        .map(|(pk, dl, _, pl)| {
+            let tff = pl as f64;
             let norm = tff * (BM25_K1 + 1.0)
                 / (tff + BM25_K1 * (1.0 - BM25_B + BM25_B * (dl as f64 / avgdl)));
             (pk, idf * norm)

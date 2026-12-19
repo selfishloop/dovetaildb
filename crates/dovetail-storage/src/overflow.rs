@@ -9,15 +9,26 @@ use crate::page::{PageType, PAGE_HEADER_SIZE, PAGE_SIZE};
 pub const OVERFLOW_PAGE_PAYLOAD: usize = PAGE_SIZE - PAGE_HEADER_SIZE;
 
 /// Values larger than this threshold (4 KB) are stored out-of-line in chained Overflow pages
-/// so B+Tree leaves stay dense and support arbitrarily large JSON/TEXT/BLOB values (MBs+).
+/// (unless LZ compression shrinks them <= 4 KB to fit inline inside the leaf).
 pub const INLINE_VALUE_MAX: usize = 4096;
+
+/// Values >= 1 KB are opportunistically LZ-compressed inline if compression saves >= 20%,
+/// shrinking disk & BufferPool RAM for medium JSON/TEXT rows with zero overhead on <1 KB OLTP rows.
+pub const INLINE_COMPRESS_THRESHOLD: usize = 1024;
 
 /// Size of the inline overflow pointer stored inside a B+Tree leaf tuple:
 /// `[ total_len: u32 | first_page_id: u32 ]` (8 bytes).
 pub const OVERFLOW_PTR_SIZE: usize = 8;
 
-/// High bit of the 16-bit `val_len` field in a B+Tree leaf tuple indicates an Overflow pointer!
+/// High bit (bit 15) of the 16-bit `val_len` field in a B+Tree leaf tuple indicates an Overflow pointer!
 pub const OVERFLOW_LEN_FLAG: u16 = 0x8000;
+
+/// Bit 14 of the 16-bit `val_len` field indicates an inline LZ-compressed value stored directly
+/// inside the B+Tree leaf (used when a >4KB value compresses down to <= 4KB, avoiding a 16KB overflow page!).
+pub const INLINE_COMPRESSED_FLAG: u16 = 0x4000;
+
+/// Mask extracting the raw stored byte length from a leaf tuple's 16-bit `val_len` header.
+pub const LEAF_VAL_LEN_MASK: u16 = 0x3FFF;
 
 /// Page flag on the first overflow page indicating the payload is LZ-compressed.
 const OVERFLOW_FLAG_COMPRESSED: u8 = 0x01;
@@ -26,15 +37,33 @@ const OVERFLOW_FLAG_COMPRESSED: u8 = 0x01;
 /// the `first_page_id` of the chain. Automatically applies fast LZ block compression when
 /// it meaningfully shrinks the payload (e.g. large JSON/TEXT documents).
 pub fn write_overflow_chain(pool: &BufferPool, bytes: &[u8], lsn: Lsn) -> Result<PageId> {
+    let compressed = lz_compress(bytes);
+    write_overflow_chain_with_compressed(pool, bytes, Some(&compressed), lsn)
+}
+
+/// Same as `write_overflow_chain`, reusing an already-computed LZ buffer to avoid double compression.
+pub fn write_overflow_chain_with_compressed(
+    pool: &BufferPool,
+    bytes: &[u8],
+    precompressed: Option<&[u8]>,
+    lsn: Lsn,
+) -> Result<PageId> {
     if bytes.is_empty() {
         return Err(DovetailError::InvalidArgument(
             "Cannot create empty overflow chain".into(),
         ));
     }
 
-    let compressed = lz_compress(bytes);
+    let owned_comp;
+    let compressed: &[u8] = match precompressed {
+        Some(c) => c,
+        None => {
+            owned_comp = lz_compress(bytes);
+            &owned_comp
+        }
+    };
     let (payload, is_compressed): (&[u8], bool) = if compressed.len() + 64 < bytes.len() {
-        (&compressed, true)
+        (compressed, true)
     } else {
         (bytes, false)
     };

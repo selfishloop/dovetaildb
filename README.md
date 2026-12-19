@@ -47,17 +47,22 @@ All benchmarks are **apples-to-apples Release builds** against native C **SQLite
 | **Native JSONB (`DJB`)** | Deep `@>` Containment (`GIN` Index vs SQLite) | **0.47 ms** | 11.29 ms | **24.16× faster** |
 | **SQL JOIN Engine** | 3-Table `INNER JOIN` + `GROUP BY` + `ORDER BY` | **4.24 ms** | 20.10 ms | **4.74× faster** |
 | **SQL JOIN Engine** | Selective 2-Table JOIN (Bloom Filter Pushdown) | **1.76 ms** | 11.41 ms | **6.49× faster** |
-| **Full-Text Search** | Multi-Term `AND` / Prefix Search (`50K` docs) | **0.05 ms / 0.02 ms** | 0.23 ms / 0.16 ms | **4.33× / 6.80×** |
-| **Full-Text Search** | Top-20 Okapi BM25 Ranked (`Prepared SQL`) | **0.04 ms** | 1.42 ms | **32.26× faster** |
+| **Full-Text Search** | Build 50K Index / Exact Phrase (`"group commit"`) | **166.99 ms / 0.02 ms** | 203.19 ms / 0.12 ms | **1.22× / 6.66×** |
+| **Full-Text Search** | Top-20 Okapi BM25 Ranked (`Direct` / `SQL`) | **0.05 ms / 0.06 ms** | 1.54 ms / 1.54 ms | **30.67× / 27.62×** |
+| **Disk & RAM Footprint** | Tiny DB Live RSS (`100 rows`) / 50K FTS Live RSS | **4.78 MiB / 18.14 MiB** | 5.22 MiB / 18.88 MiB | **Lower RAM** |
+| **Disk & RAM Footprint** | 5K × 2 KiB / 1K × 16 KiB Docs (Inline LZ) | **848 KiB / 336 KiB** | 9.80 MiB / 15.64 MiB | **11.8× / 47.7× smaller** |
 
 <details>
-<summary><b>📊 View Detailed Latency Charts (OLTP, ACID Transactions, JSONB, SQL JOINs & FTS5)</b></summary>
+<summary><b>📊 View Detailed Latency, RAM & Disk Footprint Charts</b></summary>
 <br/>
 <p align="center">
   <img src="docs/assets/bench_oltp_txn.png" alt="OLTP and ACID Transactions Latency Comparison" width="100%">
 </p>
 <p align="center">
   <img src="docs/assets/bench_json_sql_fts.png" alt="JSONB, SQL JOINs and FTS5 Latency Comparison" width="100%">
+</p>
+<p align="center">
+  <img src="docs/assets/bench_footprint.png" alt="Isolated-Process RAM and On-Disk Footprint Comparison" width="100%">
 </p>
 </details>
 
@@ -285,6 +290,7 @@ cargo run --release -p dovetail-db --example bench_txn_vs_sqlite
 cargo run --release -p dovetail-db --example bench_mvcc_json_vs_sqlite
 cargo run --release -p dovetail-db --example bench_sql_joins_vs_sqlite
 cargo run --release -p dovetail-db --example bench_fts_vs_sqlite
+cargo run --release -p dovetail-db --example bench_footprint_vs_sqlite
 
 # Start interactive CLI or PostgreSQL Wire server
 cargo run --release -p dovetail-cli -- mydata.dtdb

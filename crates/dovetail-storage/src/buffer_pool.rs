@@ -55,7 +55,8 @@ struct BufferFrame {
     /// NO-STEAL guard: if equal to `BufferPool::committed_epoch` while `active_write_txns > 0`,
     /// this dirty page holds uncommitted modifications and MUST NOT be evicted or flushed to `.dtdb`.
     uncommitted_epoch: AtomicU64,
-    page: RwLock<Page>,
+    /// Lazily heap-allocated 16KB page buffer (avoids reserving 64 MiB upfront for small databases).
+    page: RwLock<Option<Box<Page>>>,
 }
 
 impl BufferFrame {
@@ -68,7 +69,7 @@ impl BufferFrame {
             queue: AtomicU8::new(QUEUE_NONE),
             version: AtomicU64::new(0),
             uncommitted_epoch: AtomicU64::new(0),
-            page: RwLock::new(Page::new()),
+            page: RwLock::new(None),
         }
     }
 
@@ -233,7 +234,7 @@ pub struct BufferPoolStats {
 
 pub struct PageReadGuard<'a> {
     frame: &'a BufferFrame,
-    guard: RwLockReadGuard<'a, Page>,
+    guard: RwLockReadGuard<'a, Option<Box<Page>>>,
 }
 
 impl<'a> PageReadGuard<'a> {
@@ -247,7 +248,9 @@ impl<'a> Deref for PageReadGuard<'a> {
     type Target = Page;
     #[inline]
     fn deref(&self) -> &Self::Target {
-        &self.guard
+        self.guard
+            .as_deref()
+            .expect("pinned BufferFrame must hold an initialized Page")
     }
 }
 
@@ -259,7 +262,7 @@ impl<'a> Drop for PageReadGuard<'a> {
 
 pub struct PageWriteGuard<'a> {
     frame: &'a BufferFrame,
-    guard: RwLockWriteGuard<'a, Page>,
+    guard: RwLockWriteGuard<'a, Option<Box<Page>>>,
 }
 
 impl<'a> PageWriteGuard<'a> {
@@ -273,7 +276,9 @@ impl<'a> Deref for PageWriteGuard<'a> {
     type Target = Page;
     #[inline]
     fn deref(&self) -> &Self::Target {
-        &self.guard
+        self.guard
+            .as_deref()
+            .expect("pinned BufferFrame must hold an initialized Page")
     }
 }
 
@@ -281,7 +286,9 @@ impl<'a> DerefMut for PageWriteGuard<'a> {
     #[inline]
     fn deref_mut(&mut self) -> &mut Self::Target {
         self.frame.dirty.store(true, Ordering::Release);
-        &mut self.guard
+        self.guard
+            .as_deref_mut()
+            .expect("pinned BufferFrame must hold an initialized Page")
     }
 }
 
@@ -451,16 +458,18 @@ impl BufferPool {
 
             if frame.dirty.load(Ordering::Acquire) {
                 let mut page_guard = frame.page.write().unwrap();
-                self.pager
-                    .write_page_doublewritten(old_pid, &mut page_guard)?;
+                if let Some(page) = page_guard.as_deref_mut() {
+                    self.pager.write_page_doublewritten(old_pid, page)?;
+                }
                 frame.dirty.store(false, Ordering::Release);
             }
         }
 
-        // Load requested page from disk into the frame.
+        // Load requested page from disk into the lazily-allocated frame.
         {
             let mut page_guard = frame.page.write().unwrap();
-            if let Err(e) = self.pager.read_page(page_id, &mut page_guard) {
+            let page = page_guard.get_or_insert_with(|| Box::new(Page::new()));
+            if let Err(e) = self.pager.read_page(page_id, page) {
                 frame.page_id.store(INVALID_PAGE_ID, Ordering::Release);
                 frame.pin_count.fetch_sub(1, Ordering::Release);
                 evictor.free_frames.push(fid);
@@ -552,15 +561,17 @@ impl BufferPool {
                 self.page_table[old_shard].write().unwrap().remove(&old_pid);
                 if frame.dirty.load(Ordering::Acquire) {
                     let mut page_guard = frame.page.write().unwrap();
-                    self.pager
-                        .write_page_doublewritten(old_pid, &mut page_guard)?;
+                    if let Some(page) = page_guard.as_deref_mut() {
+                        self.pager.write_page_doublewritten(old_pid, page)?;
+                    }
                     frame.dirty.store(false, Ordering::Release);
                 }
             }
 
             {
                 let mut page_guard = frame.page.write().unwrap();
-                page_guard.init(page_id, page_type);
+                let page = page_guard.get_or_insert_with(|| Box::new(Page::new()));
+                page.init(page_id, page_type);
             }
             frame.page_id.store(page_id, Ordering::Release);
             frame.dirty.store(true, Ordering::Release);
@@ -636,7 +647,9 @@ impl BufferPool {
                 if frame.page_id.load(Ordering::Acquire) == page_id
                     && frame.dirty.load(Ordering::Acquire)
                 {
-                    self.pager.write_page_doublewritten(page_id, &mut page)?;
+                    if let Some(p) = page.as_deref_mut() {
+                        self.pager.write_page_doublewritten(page_id, p)?;
+                    }
                     frame.dirty.store(false, Ordering::Release);
                 }
             }
@@ -644,13 +657,14 @@ impl BufferPool {
         Ok(())
     }
 
-    /// Flushes all committed dirty resident pages atomically through the Doublewrite Buffer
-    /// (`.dtdwb`), updates the alternating A/B Meta Page slot, and fsyncs `.dtdb`.
-    /// Respects NO-STEAL: any dirty page belonging to an active uncommitted write transaction
-    /// is skipped and remains resident in RAM until commit/rollback.
+    /// Flushes all committed dirty resident pages atomically in bounded chunks (~2 MiB per batch)
+    /// through the Doublewrite Buffer (`.dtdwb`), updates the alternating A/B Meta Page slot,
+    /// and fsyncs `.dtdb`. Respects NO-STEAL: any dirty page belonging to an active uncommitted
+    /// write transaction is skipped and remains resident in RAM until commit/rollback.
     pub fn flush_all(&self) -> Result<()> {
+        const DWB_CHUNK_PAGES: usize = 128; // ~2 MiB peak flush buffer
         let uncommitted_ep = self.current_uncommitted_epoch();
-        let mut prepared = Vec::new();
+        let mut prepared = Vec::with_capacity(DWB_CHUNK_PAGES);
         for frame in &self.frames {
             let pid = frame.page_id.load(Ordering::Acquire);
             if pid == INVALID_PAGE_ID || !frame.dirty.load(Ordering::Acquire) {
@@ -670,9 +684,16 @@ impl BufferPool {
                         continue;
                     }
                 }
-                let item = self.pager.prepare_disk_frame(pid, &mut page)?;
-                frame.dirty.store(false, Ordering::Release);
-                prepared.push(item);
+                if let Some(p) = page.as_deref_mut() {
+                    let item = self.pager.prepare_disk_frame(pid, p)?;
+                    frame.dirty.store(false, Ordering::Release);
+                    prepared.push(item);
+                }
+            }
+            drop(page);
+            if prepared.len() >= DWB_CHUNK_PAGES {
+                self.pager.write_prepared_doublewritten(&prepared)?;
+                prepared.clear();
             }
         }
         if !prepared.is_empty() {

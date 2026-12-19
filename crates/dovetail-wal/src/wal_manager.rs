@@ -10,8 +10,9 @@ use crate::record::{WalPayload, WalRecord};
 
 pub const WAL_HEADER_SIZE: usize = 64;
 const WAL_MAGIC: &[u8; 8] = b"DTWAL001";
-/// Default pre-allocated WAL segment size (16 MiB) to eliminate NTFS file-growth stalls on commit.
-pub const DEFAULT_PREALLOC_BYTES: u64 = 16 * 1024 * 1024;
+/// Default pre-allocated WAL segment size (256 KiB): avoids tiny 4KB-by-4KB OS growth stalls
+/// while keeping small databases compact (high-throughput workloads can raise via `DatabaseOptions`).
+pub const DEFAULT_PREALLOC_BYTES: u64 = 256 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SyncMode {
@@ -68,6 +69,7 @@ struct WalDiskState {
     file: Option<File>,
     write_pos: u64,
     prealloc_size: u64,
+    initial_prealloc_size: u64,
     header: WalHeader,
 }
 
@@ -127,6 +129,7 @@ impl WalManager {
                 file: None,
                 write_pos: WAL_HEADER_SIZE as u64,
                 prealloc_size: 0,
+                initial_prealloc_size: 0,
                 header: WalHeader {
                     epoch: 1,
                     base_lsn: start_lsn,
@@ -202,7 +205,8 @@ impl WalManager {
             disk: Mutex::new(WalDiskState {
                 file: Some(file),
                 write_pos,
-                prealloc_size,
+                prealloc_size: prealloc_size.max(file_len),
+                initial_prealloc_size: prealloc_size,
                 header,
             }),
         })
@@ -371,10 +375,11 @@ impl WalManager {
         };
         let needed_end = disk.write_pos + to_write.len() as u64 + 8;
         if needed_end > disk.prealloc_size {
-            // Grow in large pre-allocated chunks (2x or +16MB) to avoid frequent metadata updates.
-            let new_size = (needed_end + DEFAULT_PREALLOC_BYTES).max(disk.prealloc_size * 2);
-            file.set_len(new_size)?;
-            disk.prealloc_size = new_size;
+            // Grow linearly in 1 MiB steps (avoids exponential 2x bloat while minimizing OS metadata updates).
+            const GROW_STEP: u64 = 1024 * 1024;
+            let rounded = ((needed_end + GROW_STEP - 1) / GROW_STEP) * GROW_STEP;
+            file.set_len(rounded)?;
+            disk.prealloc_size = rounded;
         }
 
         let write_pos = disk.write_pos;
@@ -397,7 +402,8 @@ impl WalManager {
         if cur > 0 {
             self.flush_to_lsn(cur)?;
         }
-        let mut disk = self.disk.lock().unwrap();
+        let mut disk_guard = self.disk.lock().unwrap();
+        let disk = &mut *disk_guard;
         disk.header.epoch += 1;
         disk.header.checkpoint_lsn = checkpoint_lsn;
         disk.header.base_lsn = self.next_lsn.load(Ordering::Acquire);
@@ -410,6 +416,10 @@ impl WalManager {
         file.seek(SeekFrom::Start(0))?;
         file.write_all(&encoded_hdr)?;
         file.write_all(&[0u8; 8])?;
+        if disk.prealloc_size > disk.initial_prealloc_size && disk.initial_prealloc_size >= 64 * 1024 {
+            file.set_len(disk.initial_prealloc_size)?;
+            disk.prealloc_size = disk.initial_prealloc_size;
+        }
         file.sync_data()?;
         disk.write_pos = WAL_HEADER_SIZE as u64;
         Ok(())

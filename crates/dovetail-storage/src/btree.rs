@@ -2,12 +2,15 @@ use std::cmp::Ordering;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering as AtomicOrdering};
 use std::sync::{Arc, RwLock};
 
-use dovetail_common::{DovetailError, Lsn, PageId, Result, INVALID_PAGE_ID};
+use dovetail_common::{
+    lz_compress, lz_decompress, DovetailError, Lsn, PageId, Result, INVALID_PAGE_ID,
+};
 
 use crate::buffer_pool::BufferPool;
 use crate::overflow::{
     decode_overflow_ptr, encode_overflow_ptr, free_overflow_chain, read_overflow_chain,
-    write_overflow_chain, INLINE_VALUE_MAX, OVERFLOW_LEN_FLAG, OVERFLOW_PTR_SIZE,
+    write_overflow_chain_with_compressed, INLINE_COMPRESSED_FLAG, INLINE_COMPRESS_THRESHOLD,
+    INLINE_VALUE_MAX, LEAF_VAL_LEN_MASK, OVERFLOW_LEN_FLAG, OVERFLOW_PTR_SIZE,
 };
 use crate::page::{Page, PageType, PAGE_HEADER_SIZE, PAGE_SIZE};
 
@@ -58,7 +61,32 @@ impl Slot {
 
 // ---------- Leaf Page Helpers ----------
 // Leaf tuple at `slot.offset`: [ raw_val_len: u16 | key_bytes (key_len) | stored_val_bytes ]
-// If `raw_val_len & OVERFLOW_LEN_FLAG != 0`, `stored_val_bytes` is an 8-byte Overflow pointer!
+// Bit 15 (`OVERFLOW_LEN_FLAG`): `stored_val_bytes` is an 8-byte Overflow pointer.
+// Bit 14 (`INLINE_COMPRESSED_FLAG`): `stored_val_bytes` is inline LZ-compressed bytes.
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum LeafValKind {
+    Inline,
+    InlineCompressed,
+    Overflow,
+}
+
+enum PreparedVal<'a> {
+    Inline(&'a [u8]),
+    InlineCompressed(Vec<u8>),
+    Overflow([u8; OVERFLOW_PTR_SIZE]),
+}
+
+impl<'a> PreparedVal<'a> {
+    #[inline]
+    fn as_parts(&self) -> (&[u8], LeafValKind) {
+        match self {
+            PreparedVal::Inline(b) => (b, LeafValKind::Inline),
+            PreparedVal::InlineCompressed(v) => (v.as_slice(), LeafValKind::InlineCompressed),
+            PreparedVal::Overflow(ptr) => (ptr.as_slice(), LeafValKind::Overflow),
+        }
+    }
+}
 
 #[inline]
 fn leaf_raw_val_len(page: &Page, slot: Slot) -> u16 {
@@ -71,7 +99,7 @@ fn leaf_stored_val_len(raw_val_len: u16) -> usize {
     if (raw_val_len & OVERFLOW_LEN_FLAG) != 0 {
         OVERFLOW_PTR_SIZE
     } else {
-        raw_val_len as usize
+        (raw_val_len & LEAF_VAL_LEN_MASK) as usize
     }
 }
 
@@ -82,13 +110,19 @@ fn leaf_key(page: &Page, slot: Slot) -> &[u8] {
 }
 
 #[inline]
-fn leaf_val_raw(page: &Page, slot: Slot) -> (bool, &[u8]) {
+fn leaf_val_raw(page: &Page, slot: Slot) -> (LeafValKind, &[u8]) {
     let off = slot.offset as usize;
     let raw = u16::from_le_bytes(page.data[off..off + 2].try_into().unwrap());
-    let is_overflow = (raw & OVERFLOW_LEN_FLAG) != 0;
+    let kind = if (raw & OVERFLOW_LEN_FLAG) != 0 {
+        LeafValKind::Overflow
+    } else if (raw & INLINE_COMPRESSED_FLAG) != 0 {
+        LeafValKind::InlineCompressed
+    } else {
+        LeafValKind::Inline
+    };
     let stored_len = leaf_stored_val_len(raw);
     let start = off + 2 + slot.key_len as usize;
-    (is_overflow, &page.data[start..start + stored_len])
+    (kind, &page.data[start..start + stored_len])
 }
 
 /// Binary search on a leaf page using 4-byte prefix hints first.
@@ -154,19 +188,19 @@ fn leaf_live_bytes(page: &Page) -> usize {
     total
 }
 
-/// Attempts to insert/update a key-value pair on a leaf page (inline or 8-byte overflow pointer).
+/// Attempts to insert/update a key-value pair on a leaf page (inline, inline-LZ, or 8-byte overflow pointer).
 /// Returns `Ok((inserted_bool, Option<replaced_overflow_first_page_id>))`.
 fn leaf_try_insert(
     page: &mut Page,
     key: &[u8],
     stored_value: &[u8],
-    is_overflow: bool,
+    kind: LeafValKind,
     upsert: bool,
 ) -> Result<(bool, Option<PageId>)> {
-    let raw_len_field: u16 = if is_overflow {
-        OVERFLOW_LEN_FLAG | (stored_value.len() as u16)
-    } else {
-        stored_value.len() as u16
+    let raw_len_field: u16 = match kind {
+        LeafValKind::Overflow => OVERFLOW_LEN_FLAG | (stored_value.len() as u16),
+        LeafValKind::InlineCompressed => INLINE_COMPRESSED_FLAG | (stored_value.len() as u16),
+        LeafValKind::Inline => stored_value.len() as u16,
     };
     let tuple_size = 2 + key.len() + stored_value.len();
     match leaf_search(page, key) {
@@ -176,8 +210,8 @@ fn leaf_try_insert(
             }
             let mut slot = Slot::read(page, LEAF_SLOTS_START, idx);
             let off = slot.offset as usize;
-            let (old_ovf, old_val_slice) = leaf_val_raw(page, slot);
-            let old_ovf_pid = if old_ovf {
+            let (old_kind, old_val_slice) = leaf_val_raw(page, slot);
+            let old_ovf_pid = if old_kind == LeafValKind::Overflow {
                 Some(decode_overflow_ptr(old_val_slice).1)
             } else {
                 None
@@ -252,8 +286,8 @@ fn leaf_try_insert(
 fn leaf_delete(page: &mut Page, key: &[u8]) -> (bool, Option<PageId>) {
     if let Ok(idx) = leaf_search(page, key) {
         let slot = Slot::read(page, LEAF_SLOTS_START, idx);
-        let (is_ovf, val_slice) = leaf_val_raw(page, slot);
-        let ovf_pid = if is_ovf {
+        let (kind, val_slice) = leaf_val_raw(page, slot);
+        let ovf_pid = if kind == LeafValKind::Overflow {
             Some(decode_overflow_ptr(val_slice).1)
         } else {
             None
@@ -273,14 +307,14 @@ fn leaf_delete(page: &mut Page, key: &[u8]) -> (bool, Option<PageId>) {
     }
 }
 
-/// Splits a full leaf page into `left` and `right`, inserting `(key, stored_value, is_overflow)`.
+/// Splits a full leaf page into `left` and `right`, inserting `(key, stored_value, kind)`.
 /// Returns `(separator_key, Option<replaced_overflow_first_page_id>)`.
 fn leaf_split_and_insert(
     left: &mut Page,
     right: &mut Page,
     key: &[u8],
     stored_value: &[u8],
-    is_overflow: bool,
+    kind: LeafValKind,
     upsert: bool,
 ) -> Result<(Vec<u8>, Option<PageId>)> {
     let count = left.slot_count() as usize;
@@ -304,7 +338,7 @@ fn leaf_split_and_insert(
             right.set_lsn(lsn);
             right.set_prev_page_id(left_id);
             right.set_next_page_id(INVALID_PAGE_ID);
-            let (ok, _) = leaf_try_insert(right, key, stored_value, is_overflow, true)?;
+            let (ok, _) = leaf_try_insert(right, key, stored_value, kind, true)?;
             if !ok {
                 return Err(DovetailError::PageFull { page_id: right_id });
             }
@@ -313,11 +347,11 @@ fn leaf_split_and_insert(
     }
 
     // General split: materialize sorted entries + new entry and split 50/50 by byte weight.
-    let mut entries: Vec<(Vec<u8>, Vec<u8>, bool)> = Vec::with_capacity(count + 1);
+    let mut entries: Vec<(Vec<u8>, Vec<u8>, LeafValKind)> = Vec::with_capacity(count + 1);
     for idx in 0..count {
         let slot = Slot::read(left, LEAF_SLOTS_START, idx);
-        let (ovf, val_bytes) = leaf_val_raw(left, slot);
-        entries.push((leaf_key(left, slot).to_vec(), val_bytes.to_vec(), ovf));
+        let (ekind, val_bytes) = leaf_val_raw(left, slot);
+        entries.push((leaf_key(left, slot).to_vec(), val_bytes.to_vec(), ekind));
     }
 
     let mut replaced_ovf_pid = None;
@@ -326,14 +360,14 @@ fn leaf_split_and_insert(
             if !upsert {
                 return Err(DovetailError::DuplicateKey);
             }
-            if entries[pos].2 {
+            if entries[pos].2 == LeafValKind::Overflow {
                 replaced_ovf_pid = Some(decode_overflow_ptr(&entries[pos].1).1);
             }
             entries[pos].1 = stored_value.to_vec();
-            entries[pos].2 = is_overflow;
+            entries[pos].2 = kind;
         }
         Err(pos) => {
-            entries.insert(pos, (key.to_vec(), stored_value.to_vec(), is_overflow));
+            entries.insert(pos, (key.to_vec(), stored_value.to_vec(), kind));
         }
     }
 
@@ -595,8 +629,38 @@ impl BTree {
         self.root_page_id.load(AtomicOrdering::Acquire)
     }
 
+    /// Prepares a value for leaf storage:
+    /// - `< 1KB`: stored directly inline (zero compression overhead on hot OLTP rows)
+    /// - `1KB..=4KB`: opportunistically LZ-compressed inline if compression saves >= 20%
+    /// - `> 4KB`: LZ-compressed first; if compressed payload fits `<= 4KB`, stored INLINE right
+    ///   inside the B+Tree leaf (saving an entire 16KB Overflow page + extra disk read!),
+    ///   otherwise spilled to chained `PageType::Overflow` pages.
+    fn prepare_leaf_value<'a>(&self, value: &'a [u8], lsn: Lsn) -> Result<PreparedVal<'a>> {
+        if value.len() < INLINE_COMPRESS_THRESHOLD {
+            return Ok(PreparedVal::Inline(value));
+        }
+        let compressed = lz_compress(value);
+        if value.len() <= INLINE_VALUE_MAX {
+            // Only compress medium rows when savings are at least 20%.
+            if compressed.len() + (value.len() / 5) <= value.len() {
+                return Ok(PreparedVal::InlineCompressed(compressed));
+            }
+            return Ok(PreparedVal::Inline(value));
+        }
+        if compressed.len() <= INLINE_VALUE_MAX {
+            return Ok(PreparedVal::InlineCompressed(compressed));
+        }
+        let first_pid =
+            write_overflow_chain_with_compressed(&self.pool, value, Some(&compressed), lsn)?;
+        Ok(PreparedVal::Overflow(encode_overflow_ptr(
+            value.len(),
+            first_pid,
+        )))
+    }
+
     /// Zero-allocation OLTP Fast-Path lookup: passes the borrowed value slice directly to `f`
-    /// for inline rows (<= 4KB), or transparently reassembles chained Overflow pages for huge rows!
+    /// for inline rows (<= 4KB), transparently LZ-decompresses inline-compressed values, or
+    /// reassembles chained Overflow pages for huge incompressible rows!
     pub fn get_with<R>(&self, key: &[u8], f: impl FnOnce(&[u8]) -> R) -> Result<Option<R>> {
         let _tree_guard = self.tree_latch.read().unwrap();
         let mut page_id = self.root_page_id.load(AtomicOrdering::Acquire);
@@ -607,15 +671,21 @@ impl BTree {
                     return match leaf_search(&page, key) {
                         Ok(idx) => {
                             let slot = Slot::read(&page, LEAF_SLOTS_START, idx);
-                            let (is_ovf, raw_val) = leaf_val_raw(&page, slot);
-                            if !is_ovf {
-                                Ok(Some(f(raw_val)))
-                            } else {
-                                let (total_len, first_pid) = decode_overflow_ptr(raw_val);
-                                drop(page);
-                                let assembled =
-                                    read_overflow_chain(&self.pool, first_pid, total_len)?;
-                                Ok(Some(f(&assembled)))
+                            let (kind, raw_val) = leaf_val_raw(&page, slot);
+                            match kind {
+                                LeafValKind::Inline => Ok(Some(f(raw_val))),
+                                LeafValKind::InlineCompressed => {
+                                    let decomp = lz_decompress(raw_val)?;
+                                    drop(page);
+                                    Ok(Some(f(&decomp)))
+                                }
+                                LeafValKind::Overflow => {
+                                    let (total_len, first_pid) = decode_overflow_ptr(raw_val);
+                                    drop(page);
+                                    let assembled =
+                                        read_overflow_chain(&self.pool, first_pid, total_len)?;
+                                    Ok(Some(f(&assembled)))
+                                }
                             }
                         }
                         Err(_) => Ok(None),
@@ -644,7 +714,7 @@ impl BTree {
     /// ZERO MVCC conflict possible since the key did not previously exist!).
     #[inline]
     pub fn try_append_rightmost(&self, key: &[u8], value: &[u8], lsn: Lsn) -> Result<bool> {
-        if value.len() > INLINE_VALUE_MAX || key.len() > 2048 {
+        if value.len() >= INLINE_COMPRESS_THRESHOLD || key.len() > 2048 {
             return Ok(false);
         }
         let packed = self.rightmost_leaf_hint.load(AtomicOrdering::Relaxed);
@@ -723,14 +793,8 @@ impl BTree {
             return Ok(None);
         }
 
-        let ovf_ptr_buf: [u8; OVERFLOW_PTR_SIZE];
-        let (stored_value, is_overflow): (&[u8], bool) = if value.len() > INLINE_VALUE_MAX {
-            let first_pid = write_overflow_chain(&self.pool, value, lsn)?;
-            ovf_ptr_buf = encode_overflow_ptr(value.len(), first_pid);
-            (&ovf_ptr_buf, true)
-        } else {
-            (value, false)
-        };
+        let prepared = self.prepare_leaf_value(value, lsn)?;
+        let (stored_value, val_kind) = prepared.as_parts();
 
         // Fast-path B: Single-traversal optimistic root->leaf lookup + in-place check & upsert
         {
@@ -745,12 +809,14 @@ impl BTree {
                         let old_bytes_opt: Option<Vec<u8>> = match leaf_search(&leaf, key) {
                             Ok(idx) => {
                                 let slot = Slot::read(&leaf, LEAF_SLOTS_START, idx);
-                                let (is_ovf, raw_val) = leaf_val_raw(&leaf, slot);
-                                let old_vec = if !is_ovf {
-                                    raw_val.to_vec()
-                                } else {
-                                    let (total_len, first_pid) = decode_overflow_ptr(raw_val);
-                                    read_overflow_chain(&self.pool, first_pid, total_len)?
+                                let (old_kind, raw_val) = leaf_val_raw(&leaf, slot);
+                                let old_vec = match old_kind {
+                                    LeafValKind::Inline => raw_val.to_vec(),
+                                    LeafValKind::InlineCompressed => lz_decompress(raw_val)?,
+                                    LeafValKind::Overflow => {
+                                        let (total_len, first_pid) = decode_overflow_ptr(raw_val);
+                                        read_overflow_chain(&self.pool, first_pid, total_len)?
+                                    }
                                 };
                                 check_old(&old_vec)?;
                                 Some(old_vec)
@@ -758,7 +824,7 @@ impl BTree {
                             Err(_) => None,
                         };
                         let (inserted, replaced_ovf) =
-                            leaf_try_insert(&mut leaf, key, stored_value, is_overflow, true)?;
+                            leaf_try_insert(&mut leaf, key, stored_value, val_kind, true)?;
                         if inserted {
                             if lsn > leaf.lsn() {
                                 leaf.set_lsn(lsn);
@@ -795,7 +861,7 @@ impl BTree {
             check_old(old_b)?;
         }
         let target_rightmost =
-            self.insert_stored_under_write_lock(key, stored_value, is_overflow, lsn, true)?;
+            self.insert_stored_under_write_lock(key, stored_value, val_kind, lsn, true)?;
         if let Some(rm_pid) = target_rightmost {
             self.rightmost_leaf_hint
                 .store(pack_hint(rm_pid, u32::MAX), AtomicOrdering::Relaxed);
@@ -812,13 +878,15 @@ impl BTree {
                     return match leaf_search(&page, key) {
                         Ok(idx) => {
                             let slot = Slot::read(&page, LEAF_SLOTS_START, idx);
-                            let (is_ovf, raw_val) = leaf_val_raw(&page, slot);
-                            if !is_ovf {
-                                Ok(Some(raw_val.to_vec()))
-                            } else {
-                                let (total_len, first_pid) = decode_overflow_ptr(raw_val);
-                                drop(page);
-                                Ok(Some(read_overflow_chain(&self.pool, first_pid, total_len)?))
+                            let (kind, raw_val) = leaf_val_raw(&page, slot);
+                            match kind {
+                                LeafValKind::Inline => Ok(Some(raw_val.to_vec())),
+                                LeafValKind::InlineCompressed => Ok(Some(lz_decompress(raw_val)?)),
+                                LeafValKind::Overflow => {
+                                    let (total_len, first_pid) = decode_overflow_ptr(raw_val);
+                                    drop(page);
+                                    Ok(Some(read_overflow_chain(&self.pool, first_pid, total_len)?))
+                                }
                             }
                         }
                         Err(_) => Ok(None),
@@ -846,14 +914,8 @@ impl BTree {
             ));
         }
 
-        let ovf_ptr_buf: [u8; OVERFLOW_PTR_SIZE];
-        let (stored_value, is_overflow): (&[u8], bool) = if value.len() > INLINE_VALUE_MAX {
-            let first_pid = write_overflow_chain(&self.pool, value, lsn)?;
-            ovf_ptr_buf = encode_overflow_ptr(value.len(), first_pid);
-            (&ovf_ptr_buf, true)
-        } else {
-            (value, false)
-        };
+        let prepared = self.prepare_leaf_value(value, lsn)?;
+        let (stored_value, val_kind) = prepared.as_parts();
 
         // Optimistic fast path: shared tree lock + per-leaf write latch (parallel across distinct leaves!)
         {
@@ -866,7 +928,7 @@ impl BTree {
                         drop(page);
                         let mut leaf = self.pool.fetch_page_write(page_id)?;
                         let (inserted, replaced_ovf) =
-                            leaf_try_insert(&mut leaf, key, stored_value, is_overflow, upsert)?;
+                            leaf_try_insert(&mut leaf, key, stored_value, val_kind, upsert)?;
                         if inserted {
                             if lsn > leaf.lsn() {
                                 leaf.set_lsn(lsn);
@@ -896,7 +958,7 @@ impl BTree {
         // Slow path: exclusive tree lock to perform split(s) safely up the ancestor stack.
         let _tree_guard = self.tree_latch.write().unwrap();
         if let Some(rm_pid) =
-            self.insert_stored_under_write_lock(key, stored_value, is_overflow, lsn, upsert)?
+            self.insert_stored_under_write_lock(key, stored_value, val_kind, lsn, upsert)?
         {
             self.rightmost_leaf_hint
                 .store(pack_hint(rm_pid, u32::MAX), AtomicOrdering::Relaxed);
@@ -904,7 +966,7 @@ impl BTree {
         Ok(())
     }
 
-    /// High-throughput batch insert with cached rightmost-leaf fast path + automatic overflow support.
+    /// High-throughput batch insert with cached rightmost-leaf fast path + inline LZ & overflow support.
     pub fn insert_batch<'a, I>(&self, items: I, lsn: Lsn, upsert: bool) -> Result<()>
     where
         I: IntoIterator<Item = (&'a [u8], &'a [u8])>,
@@ -919,21 +981,15 @@ impl BTree {
                 ));
             }
 
-            let ovf_ptr_buf: [u8; OVERFLOW_PTR_SIZE];
-            let (stored_value, is_overflow): (&[u8], bool) = if value.len() > INLINE_VALUE_MAX {
-                let first_pid = write_overflow_chain(&self.pool, value, lsn)?;
-                ovf_ptr_buf = encode_overflow_ptr(value.len(), first_pid);
-                (&ovf_ptr_buf, true)
-            } else {
-                (value, false)
-            };
+            let prepared = self.prepare_leaf_value(value, lsn)?;
+            let (stored_value, val_kind) = prepared.as_parts();
 
             if let Some((leaf_id, ref mut last_key)) = cached_rightmost_leaf {
                 if key > last_key.as_slice() {
                     let mut leaf = self.pool.fetch_page_write(leaf_id)?;
                     if leaf.next_page_id() == INVALID_PAGE_ID {
                         let (ok, replaced_ovf) =
-                            leaf_try_insert(&mut leaf, key, stored_value, is_overflow, upsert)?;
+                            leaf_try_insert(&mut leaf, key, stored_value, val_kind, upsert)?;
                         if ok {
                             if lsn > leaf.lsn() {
                                 leaf.set_lsn(lsn);
@@ -951,7 +1007,7 @@ impl BTree {
             }
 
             let target_leaf =
-                self.insert_stored_under_write_lock(key, stored_value, is_overflow, lsn, upsert)?;
+                self.insert_stored_under_write_lock(key, stored_value, val_kind, lsn, upsert)?;
             if let Some(leaf_id) = target_leaf {
                 cached_rightmost_leaf = Some((leaf_id, key.to_vec()));
             } else {
@@ -966,7 +1022,7 @@ impl BTree {
         &self,
         key: &[u8],
         stored_value: &[u8],
-        is_overflow: bool,
+        val_kind: LeafValKind,
         lsn: Lsn,
         upsert: bool,
     ) -> Result<Option<PageId>> {
@@ -992,7 +1048,7 @@ impl BTree {
         let leaf_id = path.pop().unwrap();
         let mut leaf = self.pool.fetch_page_write(leaf_id)?;
         let (ok, replaced_ovf) =
-            leaf_try_insert(&mut leaf, key, stored_value, is_overflow, upsert)?;
+            leaf_try_insert(&mut leaf, key, stored_value, val_kind, upsert)?;
         if ok {
             if lsn > leaf.lsn() {
                 leaf.set_lsn(lsn);
@@ -1008,7 +1064,7 @@ impl BTree {
         let old_next = leaf.next_page_id();
         let (right_id, mut right_leaf) = self.pool.new_page(PageType::BTreeLeaf)?;
         let (mut promoted_key, split_replaced_ovf) =
-            leaf_split_and_insert(&mut leaf, &mut right_leaf, key, stored_value, is_overflow, upsert)?;
+            leaf_split_and_insert(&mut leaf, &mut right_leaf, key, stored_value, val_kind, upsert)?;
         if lsn > leaf.lsn() {
             leaf.set_lsn(lsn);
         }
@@ -1202,8 +1258,8 @@ impl BTree {
             return Ok(0);
         }
 
-        // Rebuild a densely packed B+Tree preserving existing overflow pointers (ZERO overflow re-copy!)
-        let mut entries: Vec<(Vec<u8>, Vec<u8>, bool)> = Vec::new();
+        // Rebuild a densely packed B+Tree preserving existing inline-LZ & overflow pointers (ZERO re-copy!)
+        let mut entries: Vec<(Vec<u8>, Vec<u8>, LeafValKind)> = Vec::new();
         let mut leaf_pid = root_id;
         loop {
             let page = self.pool.fetch_page_read(leaf_pid)?;
@@ -1218,8 +1274,8 @@ impl BTree {
             let cnt = page.slot_count() as usize;
             for idx in 0..cnt {
                 let slot = Slot::read(&page, LEAF_SLOTS_START, idx);
-                let (ovf, raw) = leaf_val_raw(&page, slot);
-                entries.push((leaf_key(&page, slot).to_vec(), raw.to_vec(), ovf));
+                let (vkind, raw) = leaf_val_raw(&page, slot);
+                entries.push((leaf_key(&page, slot).to_vec(), raw.to_vec(), vkind));
             }
             leaf_pid = page.next_page_id();
         }
@@ -1232,8 +1288,8 @@ impl BTree {
         let old_page_count = old_pages.len();
         self.root_page_id.store(new_root, AtomicOrdering::Release);
 
-        for (k, stored_val, is_ovf) in &entries {
-            let _ = self.insert_stored_under_write_lock(k, stored_val, *is_ovf, 0, true)?;
+        for (k, stored_val, vkind) in &entries {
+            let _ = self.insert_stored_under_write_lock(k, stored_val, *vkind, 0, true)?;
         }
 
         // Free all previous internal & leaf pages back to the pager free list!
@@ -1340,13 +1396,18 @@ impl BTree {
                         return Ok(());
                     }
                 }
-                let (is_ovf, raw_val) = leaf_val_raw(&page, slot);
-                let keep_going = if !is_ovf {
-                    visitor(k, raw_val)
-                } else {
-                    let (total_len, first_pid) = decode_overflow_ptr(raw_val);
-                    let assembled = read_overflow_chain(&self.pool, first_pid, total_len)?;
-                    visitor(k, &assembled)
+                let (vkind, raw_val) = leaf_val_raw(&page, slot);
+                let keep_going = match vkind {
+                    LeafValKind::Inline => visitor(k, raw_val),
+                    LeafValKind::InlineCompressed => {
+                        let decomp = lz_decompress(raw_val)?;
+                        visitor(k, &decomp)
+                    }
+                    LeafValKind::Overflow => {
+                        let (total_len, first_pid) = decode_overflow_ptr(raw_val);
+                        let assembled = read_overflow_chain(&self.pool, first_pid, total_len)?;
+                        visitor(k, &assembled)
+                    }
                 };
                 if !keep_going {
                     return Ok(());
@@ -1815,8 +1876,17 @@ mod tests {
         let pool = Arc::new(BufferPool::new(pager.clone(), 128));
         let tree = BTree::create(pool.clone()).unwrap();
 
-        // Insert a 100 KB and a 250 KB value (spanning ~7 and ~16 overflow pages!) alongside inline rows
-        let big1: Vec<u8> = (0..100_000usize).map(|i| ((i * 31) & 0xFF) as u8).collect();
+        // Insert a 100 KB incompressible value (genuinely spanning ~7 overflow pages!) and a 250 KB
+        // repetitive value (compressed inline/overflow) alongside inline rows!
+        let mut s: u64 = 0x9E37_79B9_7F4A_7C15;
+        let big1: Vec<u8> = (0..100_000usize)
+            .map(|_| {
+                s ^= s << 13;
+                s ^= s >> 7;
+                s ^= s << 17;
+                (s & 0xFF) as u8
+            })
+            .collect();
         let big2: Vec<u8> = (0..250_000usize).map(|i| ((i * 17 + 5) & 0xFF) as u8).collect();
         tree.insert(&encode_i64_key(1), &big1, 1, false).unwrap();
         tree.insert(&encode_i64_key(2), b"small_inline", 2, false).unwrap();

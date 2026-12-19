@@ -88,13 +88,110 @@ pub fn encode_f64_idx_key(val: f64, pk_be: &[u8; 8]) -> [u8; 17] {
     k
 }
 
-/// Encodes a B+Tree key for a GIN inverted posting entry: `[ token_bytes | 0x00 | pk_be(8) ]`.
-pub fn encode_gin_posting_key(token: &[u8], pk_be: &[u8; 8]) -> Vec<u8> {
-    let mut k = Vec::with_capacity(token.len() + 1 + 8);
+/// Tag byte for packed 512-PK delta-varint GIN posting buckets.
+/// Key layout: `[ 0x01 | token_bytes | 0x00 | bucket_hi_be(7) ]`
+/// Value layout: unsigned LEB128 varint stream `[ first_off, delta_1, delta_2, ... ]` (offsets in 0..512).
+const GIN_BUCKET_TAG: u8 = 0x01;
+
+#[inline]
+fn pk_to_ordered_u64(pk: i64) -> u64 {
+    (pk as u64) ^ (1u64 << 63)
+}
+
+#[inline]
+fn ordered_u64_to_pk(ord: u64) -> i64 {
+    (ord ^ (1u64 << 63)) as i64
+}
+
+#[inline]
+fn encode_gin_bucket_key(token: &[u8], bucket_hi: u64) -> Vec<u8> {
+    let hi_be = bucket_hi.to_be_bytes(); // top byte is always 0 (55-bit bucket id)
+    let mut k = Vec::with_capacity(1 + token.len() + 1 + 7);
+    k.push(GIN_BUCKET_TAG);
     k.extend_from_slice(token);
     k.push(0x00);
-    k.extend_from_slice(pk_be);
+    k.extend_from_slice(&hi_be[1..8]);
     k
+}
+
+#[inline]
+fn decode_bucket_hi_7(bytes: &[u8]) -> u64 {
+    let mut b = [0u8; 8];
+    b[1..8].copy_from_slice(bytes);
+    u64::from_be_bytes(b)
+}
+
+#[inline]
+fn push_varint_u16(mut v: u16, out: &mut Vec<u8>) {
+    while v >= 0x80 {
+        out.push(((v as u8) & 0x7F) | 0x80);
+        v >>= 7;
+    }
+    out.push(v as u8);
+}
+
+#[inline]
+fn read_varint_u16(bytes: &[u8], pos: &mut usize) -> Option<u16> {
+    let mut res = 0u16;
+    let mut shift = 0u32;
+    while *pos < bytes.len() {
+        let b = bytes[*pos];
+        *pos += 1;
+        res |= ((b & 0x7F) as u16) << shift;
+        if (b & 0x80) == 0 {
+            return Some(res);
+        }
+        shift += 7;
+        if shift >= 16 {
+            return None;
+        }
+    }
+    None
+}
+
+fn encode_gin_bucket_offsets(sorted_offsets: &[u16], out: &mut Vec<u8>) {
+    out.clear();
+    if sorted_offsets.is_empty() {
+        return;
+    }
+    let mut prev = sorted_offsets[0];
+    push_varint_u16(prev, out);
+    for &off in &sorted_offsets[1..] {
+        push_varint_u16(off - prev, out);
+        prev = off;
+    }
+}
+
+fn decode_gin_bucket_offsets(bytes: &[u8], out: &mut Vec<u16>) {
+    out.clear();
+    let mut pos = 0usize;
+    let Some(mut cur) = read_varint_u16(bytes, &mut pos) else {
+        return;
+    };
+    out.push(cur);
+    while pos < bytes.len() {
+        let Some(delta) = read_varint_u16(bytes, &mut pos) else {
+            break;
+        };
+        cur = cur.saturating_add(delta);
+        out.push(cur);
+    }
+}
+
+fn decode_gin_bucket_pks(bucket_hi: u64, bytes: &[u8], out: &mut Vec<i64>) {
+    let base = bucket_hi << 9;
+    let mut pos = 0usize;
+    let Some(mut cur) = read_varint_u16(bytes, &mut pos) else {
+        return;
+    };
+    out.push(ordered_u64_to_pk(base | (cur as u64)));
+    while pos < bytes.len() {
+        let Some(delta) = read_varint_u16(bytes, &mut pos) else {
+            break;
+        };
+        cur = cur.saturating_add(delta);
+        out.push(ordered_u64_to_pk(base | (cur as u64)));
+    }
 }
 
 fn prefix_upper_bound(prefix: &[u8]) -> Option<Vec<u8>> {
@@ -383,13 +480,7 @@ impl JsonIndex {
                 }
             }
             JsonIndexKind::Gin => {
-                let Some(djb_bytes) = view.get_bytes(self.json_col_idx) else {
-                    return Ok(());
-                };
-                let doc = DjbRef::new(djb_bytes)?;
-                for tok in extract_gin_doc_tokens(doc) {
-                    out.push(encode_gin_posting_key(&tok, pk_be));
-                }
+                // GIN handles delta-varint packed 512-PK posting buckets directly in index_row/unindex_row/index_batch.
             }
             JsonIndexKind::Fts => {
                 // FTS handles posting keys + (tf, doc_len) values directly in index_row/unindex_row/index_batch.
@@ -492,6 +583,37 @@ impl JsonIndex {
             }
             return Ok(());
         }
+        if matches!(self.kind, JsonIndexKind::Gin) {
+            if !self.row_matches_predicate(schema, row_bytes)? {
+                return Ok(());
+            }
+            let view = RowView::new(row_bytes, schema)?;
+            let Some(djb_bytes) = view.get_bytes(self.json_col_idx) else {
+                return Ok(());
+            };
+            let doc = DjbRef::new(djb_bytes)?;
+            let mut tokens = extract_gin_doc_tokens(doc);
+            tokens.sort_unstable();
+            tokens.dedup();
+            let ord = pk_to_ordered_u64(decode_i64_key(pk_be));
+            let bucket_hi = ord >> 9;
+            let off = (ord & 0x1FF) as u16;
+            let mut offsets = Vec::with_capacity(32);
+            let mut encoded = Vec::with_capacity(64);
+            for tok in tokens {
+                let bkey = encode_gin_bucket_key(&tok, bucket_hi);
+                offsets.clear();
+                if let Some(existing) = self.tree.get(&bkey)? {
+                    decode_gin_bucket_offsets(&existing, &mut offsets);
+                }
+                if let Err(pos) = offsets.binary_search(&off) {
+                    offsets.insert(pos, off);
+                    encode_gin_bucket_offsets(&offsets, &mut encoded);
+                    self.tree.insert(&bkey, &encoded, lsn, true)?;
+                }
+            }
+            return Ok(());
+        }
         let mut keys = Vec::new();
         self.extract_keys_for_row(schema, pk_be, row_bytes, &mut keys)?;
         for k in keys {
@@ -520,6 +642,40 @@ impl JsonIndex {
             }
             return Ok(());
         }
+        if matches!(self.kind, JsonIndexKind::Gin) {
+            if !self.row_matches_predicate(schema, old_row_bytes)? {
+                return Ok(());
+            }
+            let view = RowView::new(old_row_bytes, schema)?;
+            let Some(djb_bytes) = view.get_bytes(self.json_col_idx) else {
+                return Ok(());
+            };
+            let doc = DjbRef::new(djb_bytes)?;
+            let mut tokens = extract_gin_doc_tokens(doc);
+            tokens.sort_unstable();
+            tokens.dedup();
+            let ord = pk_to_ordered_u64(decode_i64_key(pk_be));
+            let bucket_hi = ord >> 9;
+            let off = (ord & 0x1FF) as u16;
+            let mut offsets = Vec::with_capacity(32);
+            let mut encoded = Vec::with_capacity(64);
+            for tok in tokens {
+                let bkey = encode_gin_bucket_key(&tok, bucket_hi);
+                if let Some(existing) = self.tree.get(&bkey)? {
+                    decode_gin_bucket_offsets(&existing, &mut offsets);
+                    if let Ok(pos) = offsets.binary_search(&off) {
+                        offsets.remove(pos);
+                        if offsets.is_empty() {
+                            let _ = self.tree.delete(&bkey, lsn)?;
+                        } else {
+                            encode_gin_bucket_offsets(&offsets, &mut encoded);
+                            self.tree.insert(&bkey, &encoded, lsn, true)?;
+                        }
+                    }
+                }
+            }
+            return Ok(());
+        }
         let mut keys = Vec::new();
         self.extract_keys_for_row(schema, pk_be, old_row_bytes, &mut keys)?;
         for k in keys {
@@ -530,6 +686,19 @@ impl JsonIndex {
 
     /// High-speed batch indexing for bulk loads (sorts keys first so rightmost-append applies!).
     pub fn index_batch<'a, I>(&self, schema: &'a TableSchema, rows: I, lsn: u64) -> Result<()>
+    where
+        I: IntoIterator<Item = (&'a [u8; 8], &'a [u8])>,
+    {
+        self.index_batch_inner(schema, rows, lsn, false)
+    }
+
+    fn index_batch_inner<'a, I>(
+        &self,
+        schema: &'a TableSchema,
+        rows: I,
+        lsn: u64,
+        is_fresh_empty: bool,
+    ) -> Result<()>
     where
         I: IntoIterator<Item = (&'a [u8; 8], &'a [u8])>,
     {
@@ -548,6 +717,25 @@ impl JsonIndex {
             }
             return crate::fts::fts_index_batch(&self.tree, docs, lsn);
         }
+        if matches!(self.kind, JsonIndexKind::Gin) {
+            let mut by_token: std::collections::HashMap<Vec<u8>, Vec<u64>> =
+                std::collections::HashMap::new();
+            for (pk_be, row_bytes) in rows {
+                if !self.row_matches_predicate(schema, row_bytes)? {
+                    continue;
+                }
+                let view = RowView::new(row_bytes, schema)?;
+                let Some(djb_bytes) = view.get_bytes(self.json_col_idx) else {
+                    continue;
+                };
+                let doc = DjbRef::new(djb_bytes)?;
+                let ord = pk_to_ordered_u64(decode_i64_key(pk_be));
+                for tok in extract_gin_doc_tokens(doc) {
+                    by_token.entry(tok).or_default().push(ord);
+                }
+            }
+            return self.flush_gin_token_map(by_token, lsn, is_fresh_empty);
+        }
         let mut keys_to_insert: Vec<(Vec<u8>, bool)> = Vec::new();
         let mut row_keys: Vec<Vec<u8>> = Vec::new();
         for (pk_be, row_bytes) in rows {
@@ -564,6 +752,92 @@ impl JsonIndex {
                 keys_to_insert.push((k, has_null));
             }
         }
+        self.insert_sorted_keys(keys_to_insert, lsn)
+    }
+
+    pub(crate) fn flush_gin_token_map(
+        &self,
+        by_token: std::collections::HashMap<Vec<u8>, Vec<u64>>,
+        lsn: u64,
+        is_fresh_empty: bool,
+    ) -> Result<()> {
+        if by_token.is_empty() {
+            return Ok(());
+        }
+        let mut sorted_tokens: Vec<(Vec<u8>, Vec<u64>)> = by_token.into_iter().collect();
+        sorted_tokens.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+
+        // Pack into flat key/value arenas in strict ascending B+Tree key order -> 100% rightmost-append!
+        let mut key_arena: Vec<u8> = Vec::with_capacity(64 * 1024);
+        let mut val_arena: Vec<u8> = Vec::with_capacity(64 * 1024);
+        let mut spans: Vec<(usize, usize, usize, usize)> = Vec::with_capacity(4096);
+        let mut offsets: Vec<u16> = Vec::with_capacity(512);
+        let mut enc_buf: Vec<u8> = Vec::with_capacity(512);
+
+        for (tok, mut ords) in sorted_tokens {
+            ords.sort_unstable();
+            ords.dedup();
+            let mut i = 0usize;
+            while i < ords.len() {
+                let b_hi = ords[i] >> 9;
+                offsets.clear();
+                while i < ords.len() && (ords[i] >> 9) == b_hi {
+                    offsets.push((ords[i] & 0x1FF) as u16);
+                    i += 1;
+                }
+                let bkey = encode_gin_bucket_key(&tok, b_hi);
+                if !is_fresh_empty {
+                    if let Some(existing) = self.tree.get(&bkey)? {
+                        let mut merged = Vec::with_capacity(offsets.len() + 32);
+                        decode_gin_bucket_offsets(&existing, &mut merged);
+                        merged.extend_from_slice(&offsets);
+                        merged.sort_unstable();
+                        merged.dedup();
+                        offsets.clear();
+                        offsets.extend_from_slice(&merged);
+                    }
+                }
+                encode_gin_bucket_offsets(&offsets, &mut enc_buf);
+                let ks = key_arena.len();
+                key_arena.extend_from_slice(&bkey);
+                let ke = key_arena.len();
+                let vs = val_arena.len();
+                val_arena.extend_from_slice(&enc_buf);
+                let ve = val_arena.len();
+                spans.push((ks, ke, vs, ve));
+
+                // Flush in bounded chunks (~8K buckets) to keep peak RAM flat!
+                if spans.len() >= 8192 {
+                    self.tree.insert_batch(
+                        spans
+                            .iter()
+                            .map(|&(ks, ke, vs, ve)| (&key_arena[ks..ke], &val_arena[vs..ve])),
+                        lsn,
+                        true,
+                    )?;
+                    spans.clear();
+                    key_arena.clear();
+                    val_arena.clear();
+                }
+            }
+        }
+        if !spans.is_empty() {
+            self.tree.insert_batch(
+                spans
+                    .iter()
+                    .map(|&(ks, ke, vs, ve)| (&key_arena[ks..ke], &val_arena[vs..ve])),
+                lsn,
+                true,
+            )?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn insert_sorted_keys(
+        &self,
+        mut keys_to_insert: Vec<(Vec<u8>, bool)>,
+        lsn: u64,
+    ) -> Result<()> {
         keys_to_insert.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         keys_to_insert.dedup_by(|a, b| a.0 == b.0);
         if self.unique {
@@ -587,6 +861,168 @@ impl JsonIndex {
             true,
         )?;
         Ok(())
+    }
+
+    /// Streams a brand-new index backfill directly from `table_tree` with ZERO full-row byte cloning!
+    pub(crate) fn backfill_streaming<F>(
+        &self,
+        table_tree: &BTree,
+        schema: &TableSchema,
+        is_visible: F,
+        lsn: u64,
+    ) -> Result<()>
+    where
+        F: Fn(u64, u64) -> bool,
+    {
+        match &self.kind {
+            JsonIndexKind::ScalarBTree
+                if !self.unique
+                    && self.predicate.is_none()
+                    && matches!(
+                        schema.columns[self.json_col_idx].data_type,
+                        DataType::Int64 | DataType::Timestamp | DataType::Time | DataType::Date | DataType::Float64
+                    ) =>
+            {
+                // Ultra-low-RAM flat 17-byte array backfill (ZERO per-row heap allocation!)
+                let mut flat_keys: Vec<[u8; 17]> = Vec::new();
+                let dtype = schema.columns[self.json_col_idx].data_type;
+                let col_idx = self.json_col_idx;
+                table_tree.scan_range(None, None, |k, bytes| {
+                    if k.len() == 8 {
+                        if let Ok(view) = RowView::new(bytes, schema) {
+                            if is_visible(view.xmin(), view.xmax()) && !view.is_null(col_idx) {
+                                let mut pk_be = [0u8; 8];
+                                pk_be.copy_from_slice(k);
+                                match dtype {
+                                    DataType::Int64 | DataType::Timestamp | DataType::Time => {
+                                        if let Some(v) = view.get_i64(col_idx) {
+                                            flat_keys.push(encode_expr_i64_key(v, &pk_be));
+                                        }
+                                    }
+                                    DataType::Date => {
+                                        if let dovetail_common::ValueRef::Date(d) = view.get_value(col_idx) {
+                                            flat_keys.push(encode_expr_i64_key(d as i64, &pk_be));
+                                        }
+                                    }
+                                    DataType::Float64 => {
+                                        if let Some(f) = view.get_f64(col_idx) {
+                                            flat_keys.push(encode_f64_idx_key(f, &pk_be));
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                    }
+                    true
+                })?;
+                flat_keys.sort_unstable();
+                flat_keys.dedup();
+                self.tree
+                    .insert_batch(flat_keys.iter().map(|k| (k.as_slice(), &[][..])), lsn, true)?;
+                Ok(())
+            }
+            JsonIndexKind::Gin => {
+                let mut by_token: std::collections::HashMap<Vec<u8>, Vec<u64>> =
+                    std::collections::HashMap::new();
+                let col_idx = self.json_col_idx;
+                let mut err_opt: Option<DovetailError> = None;
+                table_tree.scan_range(None, None, |k, bytes| {
+                    if k.len() == 8 {
+                        if let Ok(view) = RowView::new(bytes, schema) {
+                            if is_visible(view.xmin(), view.xmax()) {
+                                match self.row_matches_predicate(schema, bytes) {
+                                    Ok(true) => {
+                                        if let Some(djb_bytes) = view.get_bytes(col_idx) {
+                                            if let Ok(doc) = DjbRef::new(djb_bytes) {
+                                                let mut pk_be = [0u8; 8];
+                                                pk_be.copy_from_slice(k);
+                                                let ord = pk_to_ordered_u64(decode_i64_key(&pk_be));
+                                                for tok in extract_gin_doc_tokens(doc) {
+                                                    by_token.entry(tok).or_default().push(ord);
+                                                }
+                                            }
+                                        }
+                                    }
+                                    Ok(false) => {}
+                                    Err(e) => {
+                                        err_opt = Some(e);
+                                        return false;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    true
+                })?;
+                if let Some(e) = err_opt {
+                    return Err(e);
+                }
+                self.flush_gin_token_map(by_token, lsn, true)
+            }
+            JsonIndexKind::Fts => {
+                // Zero-copy on-the-fly streaming varint FTS builder (no String cloning!)
+                let mut builder = crate::fts::FtsStreamBuilder::new();
+                let col_idx = self.json_col_idx;
+                table_tree.scan_range(None, None, |k, bytes| {
+                    if k.len() == 8 {
+                        if let Ok(view) = RowView::new(bytes, schema) {
+                            if is_visible(view.xmin(), view.xmax())
+                                && !view.is_null(col_idx)
+                                && self.row_matches_predicate(schema, bytes).unwrap_or(false)
+                            {
+                                if let Some(text) = view.get_str(col_idx) {
+                                    let pk = decode_i64_key(k);
+                                    builder.add_doc_sorted(pk, text);
+                                }
+                            }
+                        }
+                    }
+                    true
+                })?;
+                builder.finish_fresh(&self.tree, lsn)
+            }
+            _ => {
+                let mut keys_to_insert: Vec<(Vec<u8>, bool)> = Vec::new();
+                let mut row_keys: Vec<Vec<u8>> = Vec::new();
+                let mut err_opt: Option<DovetailError> = None;
+                table_tree.scan_range(None, None, |k, bytes| {
+                    if k.len() == 8 {
+                        if let Ok(view) = RowView::new(bytes, schema) {
+                            if is_visible(view.xmin(), view.xmax()) {
+                                let mut pk_be = [0u8; 8];
+                                pk_be.copy_from_slice(k);
+                                row_keys.clear();
+                                match self.extract_keys_for_row(schema, &pk_be, bytes, &mut row_keys) {
+                                    Ok(()) => {
+                                        let has_null = if let JsonIndexKind::CompositeBTree {
+                                            ref col_indices,
+                                        } = self.kind
+                                        {
+                                            col_indices.iter().any(|&ci| view.is_null(ci))
+                                        } else {
+                                            false
+                                        };
+                                        for rk in row_keys.drain(..) {
+                                            keys_to_insert.push((rk, has_null));
+                                        }
+                                    }
+                                    Err(e) => {
+                                        err_opt = Some(e);
+                                        return false;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    true
+                })?;
+                if let Some(e) = err_opt {
+                    return Err(e);
+                }
+                self.insert_sorted_keys(keys_to_insert, lsn)
+            }
+        }
     }
 
     /// O(log N) Full-Text Search inverted index lookup returning `(pk, bm25_score)` pairs sorted by `pk`.
@@ -757,16 +1193,18 @@ impl JsonIndex {
     }
 
     fn scan_gin_token(&self, token: &[u8]) -> Result<Vec<i64>> {
-        let mut prefix = Vec::with_capacity(token.len() + 1);
+        let mut prefix = Vec::with_capacity(1 + token.len() + 1);
+        prefix.push(GIN_BUCKET_TAG);
         prefix.extend_from_slice(token);
         prefix.push(0x00);
         let upper = prefix_upper_bound(&prefix);
 
         let mut pks = Vec::new();
         self.tree
-            .scan_range(Some(&prefix), upper.as_deref(), |k, _| {
-                if k.len() == prefix.len() + 8 && k.starts_with(&prefix) {
-                    pks.push(decode_i64_key(&k[prefix.len()..]));
+            .scan_range(Some(&prefix), upper.as_deref(), |k, v| {
+                if k.len() == prefix.len() + 7 && k.starts_with(&prefix) {
+                    let b_hi = decode_bucket_hi_7(&k[prefix.len()..]);
+                    decode_gin_bucket_pks(b_hi, v, &mut pks);
                 }
                 true
             })?;

@@ -3050,27 +3050,13 @@ impl Database {
     fn backfill_json_index(&self, entry: &TableEntry, idx: &JsonIndex) -> Result<()> {
         let snap = self.txn_mgr.read_only_snapshot();
         let vis = self.txn_mgr.visibility_guard();
-        let mut rows: Vec<([u8; 8], Vec<u8>)> = Vec::new();
-        entry.tree.scan_range(None, None, |k, bytes| {
-            if k.len() == 8 {
-                if let Ok(view) = RowView::new(bytes, &entry.schema) {
-                    if vis.is_visible(view.xmin(), view.xmax(), &snap) {
-                        let mut pk_be = [0u8; 8];
-                        pk_be.copy_from_slice(k);
-                        rows.push((pk_be, bytes.to_vec()));
-                    }
-                }
-            }
-            true
-        })?;
-        drop(vis);
         let lsn = self.wal.current_lsn();
-        idx.index_batch(
+        idx.backfill_streaming(
+            &entry.tree,
             &entry.schema,
-            rows.iter().map(|(k, v)| (k, v.as_slice())),
+            |xmin, xmax| vis.is_visible(xmin, xmax, &snap),
             lsn,
-        )?;
-        Ok(())
+        )
     }
 
     /// O(log N) lookup using a JSON Path Expression B+Tree index for `doc->>'$.path' = target`.
@@ -3327,9 +3313,9 @@ impl Database {
         let snap = self.txn_mgr.read_only_snapshot();
 
         let backup_opts = DatabaseOptions {
-            buffer_pool_pages: 1024,
+            buffer_pool_pages: 256,
             sync_mode: SyncMode::Normal,
-            wal_prealloc_bytes: 1024 * 1024,
+            wal_prealloc_bytes: 256 * 1024,
             wal_checkpoint_threshold_bytes: 0,
             file_locking: true,
             read_only: false,
@@ -3368,21 +3354,71 @@ impl Database {
                     false,
                 )?;
 
-                // Scan all MVCC-visible rows at the consistent snapshot (incl. VersionStore fallback!)
-                let layout =
-                    crate::exec::expr::RowLayout::from_schema(&entry.schema.name, &entry.schema);
-                let mut rows = self.scan_table_rows_with_pk_and_filter(
-                    src_tid,
-                    entry,
-                    &layout,
-                    None,
-                    &[],
-                    &snap,
-                )?;
-                rows.sort_by_key(|(pk, _)| *pk);
-                let row_cnt = rows.len() as u64;
-                if !rows.is_empty() {
-                    backup.insert_batch_i64(dst_tid, &rows)?;
+                // Stream MVCC-visible rows at `&snap` in bounded chunks (<= 4,096 rows AND <= 2 MiB)
+                // keeping peak RAM tiny even on 16KB+ large-document tables!
+                const VACUUM_CHUNK_ROWS: usize = 4096;
+                const VACUUM_CHUNK_BYTES: usize = 2 * 1024 * 1024;
+                let mut row_cnt = 0u64;
+                let mut chunk: Vec<(i64, Vec<Value>)> = Vec::with_capacity(256);
+                let mut chunk_bytes = 0usize;
+                let mut fallback_keys: Vec<Vec<u8>> = Vec::new();
+                let mut flush_err: Option<DovetailError> = None;
+
+                {
+                    let vis = self.txn_mgr.visibility_guard();
+                    entry.tree.scan_range(None, None, |k, bytes| {
+                        if k.len() != 8 {
+                            return true;
+                        }
+                        if let Ok(view) = RowView::new(bytes, &entry.schema) {
+                            if vis.is_visible(view.xmin(), view.xmax(), &snap) {
+                                let pk = dovetail_storage::decode_i64_key(k);
+                                chunk_bytes += bytes.len();
+                                chunk.push((pk, view.decode_all()));
+                                row_cnt += 1;
+                                if chunk.len() >= VACUUM_CHUNK_ROWS || chunk_bytes >= VACUUM_CHUNK_BYTES {
+                                    if let Err(e) = backup.insert_batch_i64(dst_tid, &chunk) {
+                                        flush_err = Some(e);
+                                        return false;
+                                    }
+                                    chunk.clear();
+                                    chunk_bytes = 0;
+                                }
+                            } else {
+                                fallback_keys.push(k.to_vec());
+                            }
+                        }
+                        true
+                    })?;
+                }
+                if let Some(e) = flush_err {
+                    return Err(e);
+                }
+                if !chunk.is_empty() {
+                    backup.insert_batch_i64(dst_tid, &chunk)?;
+                    chunk.clear();
+                    chunk_bytes = 0;
+                }
+                for fk in fallback_keys {
+                    if let Some(old_bytes) =
+                        self.version_store
+                            .find_visible(src_tid, &fk, &snap, &self.txn_mgr)
+                    {
+                        if let Ok(view) = RowView::new(&old_bytes, &entry.schema) {
+                            let pk = dovetail_storage::decode_i64_key(&fk);
+                            chunk_bytes += old_bytes.len();
+                            chunk.push((pk, view.decode_all()));
+                            row_cnt += 1;
+                            if chunk.len() >= VACUUM_CHUNK_ROWS || chunk_bytes >= VACUUM_CHUNK_BYTES {
+                                backup.insert_batch_i64(dst_tid, &chunk)?;
+                                chunk.clear();
+                                chunk_bytes = 0;
+                            }
+                        }
+                    }
+                }
+                if !chunk.is_empty() {
+                    backup.insert_batch_i64(dst_tid, &chunk)?;
                 }
                 total_rows += row_cnt;
 
