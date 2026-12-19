@@ -3,7 +3,7 @@ use std::ptr;
 use std::sync::{Arc, Mutex};
 
 use dovetail_common::{parse_hex_key_32, Value};
-use dovetail_db::{Connection, Database, DatabaseOptions, PreparedStatement, QueryResult};
+use dovetail_db::{Connection, Database, DatabaseOptions, PreparedStatement, SqlRowCursor};
 use dovetail_wal::SyncMode;
 
 pub const DT_OK: c_int = 0;
@@ -42,28 +42,29 @@ impl DtDb {
     }
 }
 
-/// Opaque C handle representing a prepared SQL statement and its active result cursor.
+/// Opaque C handle representing a prepared SQL statement and its active streaming result cursor.
 pub struct DtStmt {
     owner: *mut DtDb,
     db: Arc<Database>,
     prepared: PreparedStatement,
     params: Vec<Value>,
-    result: Option<QueryResult>,
+    cursor: Option<SqlRowCursor>,
+    current_row: Option<Vec<Value>>,
     col_names_c: Vec<CString>,
     row_text_cache: Vec<Option<CString>>,
-    cursor: isize,
 }
 
 impl DtStmt {
-    fn ensure_row_cache(&mut self, row_idx: usize) {
-        let Some(ref res) = self.result else {
-            return;
-        };
-        let row = &res.rows[row_idx];
-        self.row_text_cache.clear();
-        self.row_text_cache.reserve(row.len());
-        for val in row {
-            let opt = match val {
+    fn format_col_text(&mut self, col_idx: usize) -> Option<&CString> {
+        let row = self.current_row.as_ref()?;
+        if col_idx >= row.len() {
+            return None;
+        }
+        if self.row_text_cache.len() < row.len() {
+            self.row_text_cache.resize(row.len(), None);
+        }
+        if self.row_text_cache[col_idx].is_none() {
+            let opt = match &row[col_idx] {
                 Value::Text(s) => CString::new(s.replace('\0', " ")).ok(),
                 Value::Jsonb(b) | Value::Array(b) => {
                     let s = dovetail_json::DjbRef::new(b)
@@ -80,8 +81,9 @@ impl DtStmt {
                 Value::Bool(b) => CString::new(if *b { "true" } else { "false" }).ok(),
                 _ => None,
             };
-            self.row_text_cache.push(opt);
+            self.row_text_cache[col_idx] = opt;
         }
+        self.row_text_cache[col_idx].as_ref()
     }
 }
 
@@ -320,10 +322,10 @@ pub unsafe extern "C" fn dt_prepare(
                 db: handle.db.clone(),
                 prepared,
                 params: Vec::new(),
-                result: None,
+                cursor: None,
+                current_row: None,
                 col_names_c: Vec::new(),
                 row_text_cache: Vec::new(),
-                cursor: -1,
             });
             *out_stmt = Box::into_raw(stmt);
             DT_OK
@@ -459,25 +461,27 @@ pub unsafe extern "C" fn dt_step(stmt: *mut DtStmt) -> c_int {
         return DT_ERR;
     }
     let s = &mut *stmt;
-    if s.result.is_none() {
-        let exec_res = if !s.owner.is_null() {
+    if s.cursor.is_none() {
+        let cur_res = if !s.owner.is_null() {
             (*s.owner)
                 .conn
                 .lock()
                 .unwrap()
-                .execute_prepared(&s.prepared, &s.params)
+                .open_prepared_cursor(&s.prepared, &s.params)
         } else {
-            s.db.execute_prepared(&s.prepared, &s.params)
+            Database::open_prepared_cursor_arc(s.db.clone(), &s.prepared, &s.params)
         };
-        match exec_res {
-            Ok(res) => {
-                s.col_names_c = res
-                    .columns
-                    .iter()
-                    .map(|c| CString::new(c.replace('\0', " ")).unwrap())
-                    .collect();
-                s.result = Some(res);
-                s.cursor = -1;
+        match cur_res {
+            Ok(cur) => {
+                if s.col_names_c.len() != cur.columns().len() {
+                    s.col_names_c = cur
+                        .columns()
+                        .iter()
+                        .map(|c| CString::new(c.replace('\0', " ")).unwrap())
+                        .collect();
+                }
+                s.cursor = Some(cur);
+                s.current_row = None;
             }
             Err(e) => {
                 if !s.owner.is_null() {
@@ -488,15 +492,30 @@ pub unsafe extern "C" fn dt_step(stmt: *mut DtStmt) -> c_int {
         }
     }
 
-    let next_idx = (s.cursor + 1) as usize;
-    let total = s.result.as_ref().map(|r| r.rows.len()).unwrap_or(0);
-    if next_idx < total {
-        s.cursor = next_idx as isize;
-        s.ensure_row_cache(next_idx);
-        DT_ROW
-    } else {
-        s.cursor = total as isize;
-        DT_DONE
+    let Some(ref mut cur) = s.cursor else {
+        return DT_DONE;
+    };
+    match cur.next_row() {
+        Ok(Some(row)) => {
+            s.current_row = Some(row);
+            for slot in &mut s.row_text_cache {
+                *slot = None;
+            }
+            DT_ROW
+        }
+        Ok(None) => {
+            s.current_row = None;
+            s.row_text_cache.clear();
+            DT_DONE
+        }
+        Err(e) => {
+            s.current_row = None;
+            s.row_text_cache.clear();
+            if !s.owner.is_null() {
+                (*s.owner).set_error(e.to_string());
+            }
+            DT_ERR
+        }
     }
 }
 
@@ -506,9 +525,9 @@ pub unsafe extern "C" fn dt_reset(stmt: *mut DtStmt) -> c_int {
         return DT_ERR;
     }
     let s = &mut *stmt;
-    s.result = None;
+    s.cursor = None;
+    s.current_row = None;
     s.row_text_cache.clear();
-    s.cursor = -1;
     DT_OK
 }
 
@@ -527,9 +546,9 @@ pub unsafe extern "C" fn dt_column_count(stmt: *mut DtStmt) -> c_int {
         return 0;
     }
     (*stmt)
-        .result
+        .cursor
         .as_ref()
-        .map(|r| r.columns.len() as c_int)
+        .map(|c| c.columns().len() as c_int)
         .unwrap_or(0)
 }
 
@@ -546,11 +565,10 @@ pub unsafe extern "C" fn dt_column_name(stmt: *mut DtStmt, col_idx: c_int) -> *c
 }
 
 fn current_value(stmt: &DtStmt, col_idx: c_int) -> Option<&Value> {
-    if col_idx < 0 || stmt.cursor < 0 {
+    if col_idx < 0 {
         return None;
     }
-    let res = stmt.result.as_ref()?;
-    res.rows.get(stmt.cursor as usize)?.get(col_idx as usize)
+    stmt.current_row.as_ref()?.get(col_idx as usize)
 }
 
 #[no_mangle]
@@ -623,8 +641,8 @@ pub unsafe extern "C" fn dt_column_text(
         }
         return ptr::null();
     }
-    let s = &*stmt;
-    if let Some(Some(cs)) = s.row_text_cache.get(col_idx as usize) {
+    let s = &mut *stmt;
+    if let Some(cs) = s.format_col_text(col_idx as usize) {
         if !out_len.is_null() {
             *out_len = cs.as_bytes().len();
         }
@@ -682,5 +700,9 @@ pub unsafe extern "C" fn dt_rows_affected(stmt: *mut DtStmt) -> u64 {
     if stmt.is_null() {
         return 0;
     }
-    (*stmt).result.as_ref().map(|r| r.rows_affected).unwrap_or(0)
+    (*stmt)
+        .cursor
+        .as_ref()
+        .map(|c| c.rows_affected())
+        .unwrap_or(0)
 }

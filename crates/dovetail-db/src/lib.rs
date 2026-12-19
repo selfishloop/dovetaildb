@@ -24,6 +24,7 @@ use dovetail_wal::{
 };
 
 pub use connection::Connection;
+pub use exec::stream::SqlRowCursor;
 pub use exec::{PreparedStatement, QueryResult};
 pub use json_index::{JsonIndex, JsonIndexKind, SecondaryIndex};
 pub use txn::Transaction;
@@ -2424,11 +2425,27 @@ impl Database {
 
             let idxs: Vec<Arc<JsonIndex>> =
                 entry.json_indexes.read().unwrap().values().cloned().collect();
-            let old_row = if !idxs.is_empty() {
+            let need_mvcc_old = self.txn_mgr.has_active_txns();
+            let old_row = if !idxs.is_empty() || need_mvcc_old {
                 entry.tree.get(&key)?
             } else {
                 None
             };
+            if need_mvcc_old {
+                if let Some(ref old_b) = old_row {
+                    if let Ok(ov) = RowView::new(old_b, &entry.schema) {
+                        if ov.xmax() == 0 {
+                            self.version_store.push_old_version(
+                                table_id,
+                                &key,
+                                ov.xmin(),
+                                txn_id,
+                                old_b.clone(),
+                            );
+                        }
+                    }
+                }
+            }
 
             let old_root = entry.tree.root_page_id();
             entry.tree.insert(&key, &row_buf, lsn, true)?;
@@ -2562,11 +2579,27 @@ impl Database {
 
             let idxs: Vec<Arc<JsonIndex>> =
                 entry.json_indexes.read().unwrap().values().cloned().collect();
-            let old_row = if !idxs.is_empty() {
+            let need_mvcc_old = self.txn_mgr.has_active_txns();
+            let old_row = if !idxs.is_empty() || need_mvcc_old {
                 entry.tree.get(&key)?
             } else {
                 None
             };
+            if need_mvcc_old {
+                if let Some(ref old_b) = old_row {
+                    if let Ok(ov) = RowView::new(old_b, &entry.schema) {
+                        if ov.xmax() == 0 {
+                            self.version_store.push_old_version(
+                                table_id,
+                                &key,
+                                ov.xmin(),
+                                txn_id,
+                                old_b.clone(),
+                            );
+                        }
+                    }
+                }
+            }
 
             let deleted = entry.tree.delete(&key, lsn)?;
             if deleted {

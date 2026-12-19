@@ -479,6 +479,60 @@ impl Connection {
         Ok(crate::exec::merge_batch_results(results))
     }
 
+    /// Opens a pull-based `SqlRowCursor` that streams single-table scans leaf-by-leaf in bounded O(1)
+    /// memory (preserving this connection's active MVCC snapshot when inside `BEGIN ... COMMIT`).
+    pub fn open_prepared_cursor(
+        &mut self,
+        prepared: &PreparedStatement,
+        params: &[Value],
+    ) -> Result<crate::SqlRowCursor> {
+        if prepared.extra_stmts.is_empty() && prepared.fast_pk_select.is_none() {
+            if let Statement::Select(ref sel) = prepared.stmt {
+                let (snap, owned_reader_txn) = match &self.active {
+                    Some(tx) => (tx.snapshot, None),
+                    None => {
+                        let s = self.db.txn_mgr.begin();
+                        (s, Some(s.txn_id))
+                    }
+                };
+                match crate::exec::stream::BTreeStreamState::try_prepare(
+                    &self.db,
+                    sel,
+                    params,
+                    &snap,
+                ) {
+                    Ok(Some((cols, state))) => {
+                        return Ok(crate::SqlRowCursor::from_stream(
+                            self.db.clone(),
+                            cols,
+                            state,
+                            owned_reader_txn,
+                        ));
+                    }
+                    Ok(None) => {
+                        if let Some(tid) = owned_reader_txn {
+                            self.db.txn_mgr.abort(tid);
+                        }
+                    }
+                    Err(e) => {
+                        if let Some(tid) = owned_reader_txn {
+                            self.db.txn_mgr.abort(tid);
+                        }
+                        return Err(e);
+                    }
+                }
+            }
+        }
+        let res = self.execute_prepared(prepared, params)?;
+        Ok(crate::SqlRowCursor::from_result(res))
+    }
+
+    /// Parses and opens a pull-based streaming `SqlRowCursor` on this connection.
+    pub fn open_cursor(&mut self, sql: &str, params: &[Value]) -> Result<crate::SqlRowCursor> {
+        let prepared = self.db.prepare(sql)?;
+        self.open_prepared_cursor(&prepared, params)
+    }
+
     fn execute_stmt_with_raw(
         &mut self,
         stmt: &Statement,

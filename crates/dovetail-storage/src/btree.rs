@@ -588,6 +588,26 @@ fn internal_split_and_insert(
 /// - Reads and non-splitting leaf mutations take a shared `tree_latch.read()`, so multi-core reads
 ///   and inserts into distinct leaf pages proceed in parallel via per-page latches!
 /// - Only page splits (~0.5% of inserts on 16KB pages) acquire `tree_latch.write()` briefly.
+/// Resumable state for `BTree::scan_next_chunk` (holds zero page latches between chunks).
+#[derive(Debug, Clone)]
+pub struct BTreeScanCursor {
+    pub prev_page_id: PageId,
+    pub next_page_hint: PageId,
+    pub last_key: Option<Vec<u8>>,
+    pub done: bool,
+}
+
+impl Default for BTreeScanCursor {
+    fn default() -> Self {
+        Self {
+            prev_page_id: INVALID_PAGE_ID,
+            next_page_hint: INVALID_PAGE_ID,
+            last_key: None,
+            done: false,
+        }
+    }
+}
+
 pub struct BTree {
     pool: Arc<BufferPool>,
     root_page_id: AtomicU32,
@@ -1414,6 +1434,135 @@ impl BTree {
                 }
             }
             page_id = page.next_page_id();
+        }
+        Ok(())
+    }
+
+    /// Resumable, latch-free-between-chunks leaf scanner for streaming large result sets
+    /// in bounded memory (~1-4 leaf pages per call, O(1) sibling advancement, split-safe).
+    pub fn scan_next_chunk<F>(
+        &self,
+        cursor: &mut BTreeScanCursor,
+        max_leaves: usize,
+        mut visitor: F,
+    ) -> Result<()>
+    where
+        F: FnMut(&[u8], &[u8]) -> bool,
+    {
+        if cursor.done {
+            return Ok(());
+        }
+        let _tree_guard = self.tree_latch.read().unwrap();
+        let leaves_budget = max_leaves.max(1);
+
+        // 1. Locate starting leaf (O(1) hint when sibling link is unchanged; seek fallback on split).
+        let mut page_id = INVALID_PAGE_ID;
+        let mut need_key_skip = false;
+        if cursor.next_page_hint != INVALID_PAGE_ID {
+            let candidate = self.pool.fetch_page_read(cursor.next_page_hint)?;
+            if candidate.page_type() == Some(PageType::BTreeLeaf)
+                && candidate.prev_page_id() == cursor.prev_page_id
+            {
+                page_id = cursor.next_page_hint;
+            }
+        }
+        if page_id == INVALID_PAGE_ID {
+            let mut pid = self.root_page_id.load(AtomicOrdering::Acquire);
+            loop {
+                let page = self.pool.fetch_page_read(pid)?;
+                match page.page_type() {
+                    Some(PageType::BTreeLeaf) => {
+                        page_id = pid;
+                        break;
+                    }
+                    Some(PageType::BTreeInternal) => {
+                        pid = match cursor.last_key.as_deref() {
+                            Some(k) => internal_find_child(&page, k),
+                            None => internal_leftmost(&page),
+                        };
+                    }
+                    other => {
+                        return Err(DovetailError::Corruption(format!(
+                            "Unexpected page type {:?} in B+Tree page {}",
+                            other, pid
+                        )));
+                    }
+                }
+            }
+            need_key_skip = cursor.last_key.is_some();
+        }
+
+        // 2. Scan up to `leaves_budget` leaf pages without buffering the whole table.
+        let mut leaves_read = 0usize;
+        while page_id != INVALID_PAGE_ID && leaves_read < leaves_budget {
+            let page = self.pool.fetch_page_read(page_id)?;
+            let count = page.slot_count() as usize;
+            let start_idx = if need_key_skip {
+                need_key_skip = false;
+                match cursor.last_key.as_deref() {
+                    Some(lk) => match leaf_search(&page, lk) {
+                        Ok(i) => i + 1, // strictly greater than last_key
+                        Err(i) => i,
+                    },
+                    None => 0,
+                }
+            } else {
+                0
+            };
+
+            let mut stopped_early = false;
+            for idx in start_idx..count {
+                let slot = Slot::read(&page, LEAF_SLOTS_START, idx);
+                let k = leaf_key(&page, slot);
+                if let Some(lk) = cursor.last_key.as_deref() {
+                    if k <= lk {
+                        continue;
+                    }
+                }
+                let (vkind, raw_val) = leaf_val_raw(&page, slot);
+                let keep_going = match vkind {
+                    LeafValKind::Inline => visitor(k, raw_val),
+                    LeafValKind::InlineCompressed => {
+                        let decomp = lz_decompress(raw_val)?;
+                        visitor(k, &decomp)
+                    }
+                    LeafValKind::Overflow => {
+                        let (total_len, first_pid) = decode_overflow_ptr(raw_val);
+                        let assembled = read_overflow_chain(&self.pool, first_pid, total_len)?;
+                        visitor(k, &assembled)
+                    }
+                };
+                match &mut cursor.last_key {
+                    Some(buf) => {
+                        buf.clear();
+                        buf.extend_from_slice(k);
+                    }
+                    None => {
+                        cursor.last_key = Some(k.to_vec());
+                    }
+                }
+                if !keep_going {
+                    stopped_early = true;
+                    break;
+                }
+            }
+
+            if stopped_early {
+                // Next call will seek strictly after `cursor.last_key`.
+                cursor.next_page_hint = INVALID_PAGE_ID;
+                cursor.prev_page_id = INVALID_PAGE_ID;
+                return Ok(());
+            }
+
+            let next_pid = page.next_page_id();
+            cursor.prev_page_id = page_id;
+            cursor.next_page_hint = next_pid;
+            page_id = next_pid;
+            leaves_read += 1;
+        }
+
+        if page_id == INVALID_PAGE_ID {
+            cursor.done = true;
         }
         Ok(())
     }

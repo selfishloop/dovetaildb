@@ -4,7 +4,7 @@ use std::net::TcpStream;
 use std::sync::Arc;
 
 use dovetail_common::{DovetailError, Value};
-use dovetail_db::{Connection, Database, PreparedStatement, QueryResult};
+use dovetail_db::{Connection, Database, PreparedStatement, QueryResult, SqlRowCursor};
 use dovetail_sql::{parse_sql, split_sql_statements, Statement};
 
 use crate::wire::{
@@ -45,11 +45,24 @@ enum PortalKind {
     },
 }
 
+enum PortalSource {
+    Streaming {
+        cursor: SqlRowCursor,
+        peeked: Option<Vec<Value>>,
+        rows_sent: usize,
+        stmt: Option<Statement>,
+        done: bool,
+    },
+    Materialized {
+        rows: Vec<Vec<Value>>,
+        next_idx: usize,
+        command_tag: String,
+    },
+}
+
 struct PortalCursor {
     cols: Vec<PgColumnDesc>,
-    rows: Vec<Vec<Value>>,
-    next_idx: usize,
-    command_tag: String,
+    source: PortalSource,
 }
 
 enum CompatOutcome {
@@ -483,16 +496,55 @@ impl PgSession {
                 }
             };
 
-            match self.conn.execute_sql(raw) {
-                Ok(res) => {
-                    if !res.columns.is_empty() {
-                        let cols = build_column_descs(&res, Some(&stmt), &[]);
+            match self.conn.open_cursor(raw, &[]) {
+                Ok(mut cur) => {
+                    let mut row_count = 0usize;
+                    if !cur.columns().is_empty() {
+                        let first_row = match cur.next_row() {
+                            Ok(r) => r,
+                            Err(e) => {
+                                if self.conn.in_transaction() {
+                                    self.in_failed_txn = true;
+                                }
+                                write_error_response(writer, sqlstate_for_error(&e), &e.to_string())?;
+                                break;
+                            }
+                        };
+                        let cols = build_column_descs_streaming(
+                            &self.db,
+                            cur.columns(),
+                            first_row.as_deref(),
+                            Some(&stmt),
+                            &[],
+                        );
                         write_row_description(writer, &cols)?;
-                        for row in &res.rows {
-                            write_data_row(writer, row, &cols, self.db.json_dict())?;
+                        if let Some(r0) = first_row {
+                            write_data_row(writer, &r0, &cols, self.db.json_dict())?;
+                            row_count += 1;
+                        }
+                        let mut stream_err = None;
+                        loop {
+                            match cur.next_row() {
+                                Ok(Some(row)) => {
+                                    write_data_row(writer, &row, &cols, self.db.json_dict())?;
+                                    row_count += 1;
+                                }
+                                Ok(None) => break,
+                                Err(e) => {
+                                    stream_err = Some(e);
+                                    break;
+                                }
+                            }
+                        }
+                        if let Some(e) = stream_err {
+                            if self.conn.in_transaction() {
+                                self.in_failed_txn = true;
+                            }
+                            write_error_response(writer, sqlstate_for_error(&e), &e.to_string())?;
+                            break;
                         }
                     }
-                    let tag = command_tag_for(Some(&stmt), res.rows.len(), res.rows_affected);
+                    let tag = command_tag_for(Some(&stmt), row_count, cur.rows_affected());
                     write_command_complete(writer, &tag)?;
                 }
                 Err(e) => {
@@ -709,23 +761,33 @@ impl PgSession {
                         PortalKind::Dovetail { prepared, params }
                             if is_read_only_stmt(&prepared.stmt) =>
                         {
-                            match self.conn.execute_prepared(prepared, params) {
-                                Ok(res) => {
-                                    let cols = build_column_descs(
-                                        &res,
+                            match self.conn.open_prepared_cursor(prepared, params) {
+                                Ok(mut cur) => {
+                                    let first_row = match cur.next_row() {
+                                        Ok(r) => r,
+                                        Err(e) => {
+                                            self.fail_extended_query(writer, &e)?;
+                                            self.portals.insert(name, portal);
+                                            return Ok(());
+                                        }
+                                    };
+                                    let cols = build_column_descs_streaming(
+                                        &self.db,
+                                        cur.columns(),
+                                        first_row.as_deref(),
                                         Some(&prepared.stmt),
                                         &portal.result_formats,
                                     );
-                                    let tag = command_tag_for(
-                                        Some(&prepared.stmt),
-                                        res.rows.len(),
-                                        res.rows_affected,
-                                    );
+                                    let done = first_row.is_none();
                                     portal.cached = Some(PortalCursor {
                                         cols,
-                                        rows: res.rows,
-                                        next_idx: 0,
-                                        command_tag: tag,
+                                        source: PortalSource::Streaming {
+                                            cursor: cur,
+                                            peeked: first_row,
+                                            rows_sent: 0,
+                                            stmt: Some(prepared.stmt.clone()),
+                                            done,
+                                        },
                                     });
                                 }
                                 Err(e) => {
@@ -744,9 +806,11 @@ impl PgSession {
                                 let cols = build_column_descs(&res, None, &portal.result_formats);
                                 portal.cached = Some(PortalCursor {
                                     cols,
-                                    rows: res.rows,
-                                    next_idx: 0,
-                                    command_tag: tag,
+                                    source: PortalSource::Materialized {
+                                        rows: res.rows,
+                                        next_idx: 0,
+                                        command_tag: tag,
+                                    },
                                 });
                             }
                         }
@@ -837,9 +901,11 @@ impl PgSession {
                                 let cols = build_column_descs(&res, None, &portal.result_formats);
                                 portal.cached = Some(PortalCursor {
                                     cols,
-                                    rows: res.rows,
-                                    next_idx: 0,
-                                    command_tag: tag,
+                                    source: PortalSource::Materialized {
+                                        rows: res.rows,
+                                        next_idx: 0,
+                                        command_tag: tag,
+                                    },
                                 });
                             }
                         }
@@ -875,20 +941,33 @@ impl PgSession {
                         return Ok(());
                     }
 
-                    match self.conn.execute_prepared(prepared, params) {
-                        Ok(res) => {
-                            let cols =
-                                build_column_descs(&res, Some(&prepared.stmt), &portal.result_formats);
-                            let tag = command_tag_for(
+                    match self.conn.open_prepared_cursor(prepared, params) {
+                        Ok(mut cur) => {
+                            let first_row = match cur.next_row() {
+                                Ok(r) => r,
+                                Err(e) => {
+                                    self.fail_extended_query(writer, &e)?;
+                                    self.portals.insert(portal_name, portal);
+                                    return Ok(());
+                                }
+                            };
+                            let cols = build_column_descs_streaming(
+                                &self.db,
+                                cur.columns(),
+                                first_row.as_deref(),
                                 Some(&prepared.stmt),
-                                res.rows.len(),
-                                res.rows_affected,
+                                &portal.result_formats,
                             );
+                            let done = first_row.is_none();
                             portal.cached = Some(PortalCursor {
                                 cols,
-                                rows: res.rows,
-                                next_idx: 0,
-                                command_tag: tag,
+                                source: PortalSource::Streaming {
+                                    cursor: cur,
+                                    peeked: first_row,
+                                    rows_sent: 0,
+                                    stmt: Some(prepared.stmt.clone()),
+                                    done,
+                                },
                             });
                         }
                         Err(e) => {
@@ -902,20 +981,85 @@ impl PgSession {
         }
 
         if let Some(ref mut cur) = portal.cached {
-            let total = cur.rows.len();
-            let end_idx = if max_rows == 0 {
-                total
-            } else {
-                (cur.next_idx + max_rows).min(total)
-            };
-            for row in &cur.rows[cur.next_idx..end_idx] {
-                write_data_row(writer, row, &cur.cols, self.db.json_dict())?;
-            }
-            cur.next_idx = end_idx;
-            if cur.next_idx < total {
-                write_portal_suspended(writer)?;
-            } else {
-                write_command_complete(writer, &cur.command_tag)?;
+            match &mut cur.source {
+                PortalSource::Materialized {
+                    rows,
+                    next_idx,
+                    command_tag,
+                } => {
+                    let total = rows.len();
+                    let end_idx = if max_rows == 0 {
+                        total
+                    } else {
+                        (*next_idx + max_rows).min(total)
+                    };
+                    for row in &rows[*next_idx..end_idx] {
+                        write_data_row(writer, row, &cur.cols, self.db.json_dict())?;
+                    }
+                    *next_idx = end_idx;
+                    if *next_idx < total {
+                        write_portal_suspended(writer)?;
+                    } else {
+                        write_command_complete(writer, command_tag)?;
+                    }
+                }
+                PortalSource::Streaming {
+                    cursor,
+                    peeked,
+                    rows_sent,
+                    stmt,
+                    done,
+                } => {
+                    let mut batch_sent = 0usize;
+                    let mut stream_err = None;
+                    while max_rows == 0 || batch_sent < max_rows {
+                        let next_opt = if let Some(r) = peeked.take() {
+                            Some(r)
+                        } else if *done {
+                            None
+                        } else {
+                            match cursor.next_row() {
+                                Ok(Some(r)) => Some(r),
+                                Ok(None) => {
+                                    *done = true;
+                                    None
+                                }
+                                Err(e) => {
+                                    stream_err = Some(e);
+                                    None
+                                }
+                            }
+                        };
+                        let Some(row) = next_opt else {
+                            break;
+                        };
+                        write_data_row(writer, &row, &cur.cols, self.db.json_dict())?;
+                        *rows_sent += 1;
+                        batch_sent += 1;
+                    }
+                    if let Some(e) = stream_err {
+                        self.fail_extended_query(writer, &e)?;
+                        self.portals.insert(portal_name, portal);
+                        return Ok(());
+                    }
+                    if !*done && peeked.is_none() {
+                        match cursor.next_row() {
+                            Ok(Some(r)) => *peeked = Some(r),
+                            Ok(None) => *done = true,
+                            Err(e) => {
+                                self.fail_extended_query(writer, &e)?;
+                                self.portals.insert(portal_name, portal);
+                                return Ok(());
+                            }
+                        }
+                    }
+                    if peeked.is_some() {
+                        write_portal_suspended(writer)?;
+                    } else {
+                        let tag = command_tag_for(stmt.as_ref(), *rows_sent, cursor.rows_affected());
+                        write_command_complete(writer, &tag)?;
+                    }
+                }
             }
         }
         self.portals.insert(portal_name, portal);
@@ -958,6 +1102,54 @@ impl PgSession {
         }
         write_error_response(writer, sqlstate_for_error(err), &err.to_string())
     }
+}
+
+fn build_column_descs_streaming(
+    db: &Database,
+    col_names: &[String],
+    first_row: Option<&[Value]>,
+    stmt: Option<&Statement>,
+    requested_formats: &[i16],
+) -> Vec<PgColumnDesc> {
+    let inferred = stmt.and_then(|s| infer_statement_columns(db, s, requested_formats));
+    let mut descs = Vec::with_capacity(col_names.len());
+    for (i, col_name) in col_names.iter().enumerate() {
+        let mut oid = OID_TEXT;
+        let mut size = -1i16;
+        let mut resolved = false;
+        if let Some(row) = first_row {
+            if let Some(v) = row.get(i) {
+                if !matches!(v, Value::Null) {
+                    let (o, s) = pg_type_info_for_value(v);
+                    oid = o;
+                    size = s;
+                    resolved = true;
+                }
+            }
+        }
+        if !resolved {
+            if let Some(ref inf) = inferred {
+                if let Some(ic) = inf.get(i) {
+                    oid = ic.type_oid;
+                    size = ic.type_size;
+                }
+            }
+        }
+        let fmt = if requested_formats.is_empty() {
+            0
+        } else if requested_formats.len() == 1 {
+            requested_formats[0]
+        } else {
+            *requested_formats.get(i).unwrap_or(&0)
+        };
+        descs.push(PgColumnDesc {
+            name: col_name.clone(),
+            type_oid: oid,
+            type_size: size,
+            format_code: fmt,
+        });
+    }
+    descs
 }
 
 fn build_column_descs(

@@ -2,6 +2,7 @@ pub mod expr;
 pub mod functions;
 pub mod hash_join;
 pub mod pipeline;
+pub mod stream;
 pub mod sys;
 pub mod trigger;
 pub mod tvf;
@@ -2217,6 +2218,18 @@ impl Database {
                 if let Some(fts_res) = self.try_exec_fts_topk_fastpath(sel, from_ref, params, snap)? {
                     return Ok(fts_res);
                 }
+                // Fast Path C: Zero-materialization streaming single-table aggregates & GROUP BY!
+                if let Some(agg_res) =
+                    stream::try_exec_streaming_single_table_agg(self, sel, params, snap)?
+                {
+                    return Ok(agg_res);
+                }
+                // Fast Path D: Streaming LIMIT/OFFSET early-stop (avoids scanning & buffering full table!)
+                if let Some(lim_res) =
+                    stream::try_exec_streaming_limit_select(self, sel, params, snap)?
+                {
+                    return Ok(lim_res);
+                }
             }
 
             // Split WHERE conjuncts for Predicate Pushdown onto individual tables BEFORE joining!
@@ -3866,7 +3879,7 @@ fn matches_col(e: &Expr, alias: &str, col_name: &str) -> bool {
     }
 }
 
-fn try_extract_pk_eq(
+pub(crate) fn try_extract_pk_eq(
     w: &Expr,
     entry: &TableEntry,
     alias: &str,
@@ -3901,7 +3914,7 @@ fn try_extract_pk_eq(
 }
 
 #[derive(Debug)]
-enum ScalarIndexQuery {
+pub(crate) enum ScalarIndexQuery {
     EqStr(String),
     EqI64(i64),
     EqBool(bool),
@@ -4005,7 +4018,7 @@ fn eval_const_typed(e: &Expr, dt: DataType, params: &[Value]) -> Option<Value> {
 
 /// Matches a Multi-Column Composite B+Tree index using the leftmost-prefix rule:
 /// picks the composite index whose leading columns have the longest contiguous `col = const` match!
-fn try_match_composite_btree_index(
+pub(crate) fn try_match_composite_btree_index(
     w: &Expr,
     entry: &TableEntry,
     alias: &str,
@@ -4079,7 +4092,7 @@ fn try_match_composite_btree_index(
     best
 }
 
-fn try_match_scalar_btree_index(
+pub(crate) fn try_match_scalar_btree_index(
     w: &Expr,
     entry: &TableEntry,
     alias: &str,

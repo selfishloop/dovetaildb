@@ -155,8 +155,11 @@ impl S3FifoState {
         }
 
         let max_probes = (frames.len() * 4).max(16);
+        let mut small_skips = 0usize;
         for _ in 0..max_probes {
-            let prefer_small = self.small.len() >= self.small_target || self.main.is_empty();
+            let prefer_small = (self.small.len() >= self.small_target
+                && small_skips < self.small.len())
+                || self.main.is_empty();
             if prefer_small {
                 if let Some(fid) = self.small.pop_front() {
                     let frame = &frames[fid];
@@ -167,8 +170,10 @@ impl S3FifoState {
                     if frame.pin_count.load(Ordering::Acquire) > 0 || is_uncommitted {
                         // Pinned or uncommitted (NO-STEAL): rotate back to tail of small
                         self.small.push_back(fid);
+                        small_skips += 1;
                         continue;
                     }
+                    small_skips = 0;
                     let freq = frame.freq.load(Ordering::Relaxed);
                     if freq > 0 {
                         // Promote to main!
@@ -457,11 +462,7 @@ impl BufferPool {
             drop(old_map);
 
             if frame.dirty.load(Ordering::Acquire) {
-                let mut page_guard = frame.page.write().unwrap();
-                if let Some(page) = page_guard.as_deref_mut() {
-                    self.pager.write_page_doublewritten(old_pid, page)?;
-                }
-                frame.dirty.store(false, Ordering::Release);
+                self.flush_victim_and_cold_dirty_batch(&evictor, fid, old_pid)?;
             }
         }
 
@@ -560,11 +561,7 @@ impl BufferPool {
                 let old_shard = shard_index(old_pid);
                 self.page_table[old_shard].write().unwrap().remove(&old_pid);
                 if frame.dirty.load(Ordering::Acquire) {
-                    let mut page_guard = frame.page.write().unwrap();
-                    if let Some(page) = page_guard.as_deref_mut() {
-                        self.pager.write_page_doublewritten(old_pid, page)?;
-                    }
-                    frame.dirty.store(false, Ordering::Release);
+                    self.flush_victim_and_cold_dirty_batch(&evictor, fid, old_pid)?;
                 }
             }
 
@@ -629,6 +626,108 @@ impl BufferPool {
             }
         }
         self.pager.free_page(page_id)
+    }
+
+    /// Flushes an evicted dirty victim together with up to a bounded batch of the coldest
+    /// unpinned committed dirty pages from S3-FIFO in a single `DoublewriteStream` cycle.
+    ///
+    /// Preserves full doublewrite torn-page safety, NO-STEAL semantics, and <= 2 MiB transient
+    /// flush memory while amortizing NTFS/POSIX `.dtdwb` create+fsync+delete overhead by ~250-1000x
+    /// when write working sets exceed the buffer pool capacity.
+    fn flush_victim_and_cold_dirty_batch(
+        &self,
+        evictor: &S3FifoState,
+        victim_fid: usize,
+        victim_pid: PageId,
+    ) -> Result<()> {
+        const DWB_CHUNK_PAGES: usize = 128; // <= 2 MiB transient flush RAM
+        let batch_target = (self.frames.len() / 4).clamp(64, 1024);
+        let uncommitted_ep = self.current_uncommitted_epoch();
+
+        let mut prepared = Vec::with_capacity(DWB_CHUNK_PAGES);
+        let mut dwb_stream = self.pager.begin_doublewrite_stream()?;
+
+        // 1. Always include the evicted victim (already unmapped from page_table & exclusively pinned).
+        {
+            let vframe = &self.frames[victim_fid];
+            let mut page_guard = vframe.page.write().unwrap();
+            if let Some(page) = page_guard.as_deref_mut() {
+                prepared.push(self.pager.prepare_disk_frame(victim_pid, page)?);
+            }
+        }
+
+        // 2. Coalesce coldest unpinned committed dirty pages from the eviction queues.
+        let mut flushed_siblings: Vec<(usize, PageId, u64)> =
+            Vec::with_capacity(batch_target.saturating_sub(1));
+        let mut total_queued = prepared.len();
+
+        for &sib_fid in evictor.small.iter().chain(evictor.main.iter()) {
+            if total_queued >= batch_target {
+                break;
+            }
+            if sib_fid == victim_fid {
+                continue;
+            }
+            let frame = &self.frames[sib_fid];
+            if frame.pin_count.load(Ordering::Acquire) > 0
+                || !frame.dirty.load(Ordering::Acquire)
+            {
+                continue;
+            }
+            let pid = frame.page_id.load(Ordering::Acquire);
+            if pid == INVALID_PAGE_ID {
+                continue;
+            }
+            if let Some(ep) = uncommitted_ep {
+                if frame.uncommitted_epoch.load(Ordering::Acquire) == ep {
+                    continue;
+                }
+            }
+            // Non-blocking write lock so we never deadlock with concurrent page latches.
+            let Ok(mut page_guard) = frame.page.try_write() else {
+                continue;
+            };
+            if frame.page_id.load(Ordering::Acquire) != pid
+                || !frame.dirty.load(Ordering::Acquire)
+            {
+                continue;
+            }
+            let ver = frame.version.load(Ordering::Acquire);
+            if let Some(page) = page_guard.as_deref_mut() {
+                prepared.push(self.pager.prepare_disk_frame(pid, page)?);
+                flushed_siblings.push((sib_fid, pid, ver));
+                total_queued += 1;
+            }
+            drop(page_guard);
+
+            if prepared.len() >= DWB_CHUNK_PAGES {
+                dwb_stream.push_chunk(&prepared)?;
+                prepared.clear();
+            }
+        }
+
+        if !prepared.is_empty() {
+            dwb_stream.push_chunk(&prepared)?;
+            prepared.clear();
+        }
+        dwb_stream.commit()?;
+
+        // 3. Durable on disk -> clear dirty bits (race-free via try_read + version check).
+        self.frames[victim_fid]
+            .dirty
+            .store(false, Ordering::Release);
+        for (sib_fid, pid, ver) in flushed_siblings {
+            let frame = &self.frames[sib_fid];
+            if let Ok(_rg) = frame.page.try_read() {
+                if frame.page_id.load(Ordering::Acquire) == pid
+                    && frame.version.load(Ordering::Acquire) == ver
+                {
+                    frame.dirty.store(false, Ordering::Release);
+                }
+            }
+        }
+
+        Ok(())
     }
 
     /// Flushes a single dirty page to disk through the Doublewrite Buffer if resident.
