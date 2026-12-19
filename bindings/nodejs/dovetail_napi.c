@@ -19,6 +19,9 @@
 #include <windows.h>
 #define DT_NAPI_EXPORT __declspec(dllexport)
 #else
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
 #include <dlfcn.h>
 #define DT_NAPI_EXPORT __attribute__((visibility("default")))
 #endif

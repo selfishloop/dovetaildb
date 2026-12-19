@@ -1,0 +1,89 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test-and-bindings:
+    name: Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo build
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run full Rust workspace test suite
+        run: cargo test --workspace
+
+      - name: Build optimized release artifacts
+        run: cargo build --release --workspace
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Test Python C-ABI binding
+        run: python bindings/python/test_dovetaildb.py
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Build & test Node.js N-API addon (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          cc -O2 -shared -fPIC -I include bindings/nodejs/dovetail_napi.c \
+            -L target/release -ldovetail_ffi -ldl \
+            -Wl,-rpath,'$ORIGIN/../../target/release' \
+            -o bindings/nodejs/dovetail_node.node
+          node bindings/nodejs/test.mjs
+
+      - name: Build & test Node.js N-API addon (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          cc -O2 -shared -fPIC -I include bindings/nodejs/dovetail_napi.c \
+            -L target/release -ldovetail_ffi \
+            -Wl,-rpath,@loader_path/../../target/release \
+            -undefined dynamic_lookup \
+            -o bindings/nodejs/dovetail_node.node
+          node bindings/nodejs/test.mjs
+
+      - name: Setup MSVC Developer Environment (Windows)
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Build & test Node.js N-API addon (Windows)
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: |
+          cl.exe /nologo /O2 /LD /I include bindings\nodejs\dovetail_napi.c /Fe:bindings\nodejs\dovetail_node.node target\release\dovetail_ffi.dll.lib
+          set PATH=%CD%\target\release;%PATH%
+          node bindings\nodejs\test.mjs
+
+      - name: Smoke test CLI & PG Wire binaries
+        shell: bash
+        run: |
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            ./target/release/dovetail-pgwire.exe --help
+          else
+            ./target/release/dovetail-pgwire --help
+          fi

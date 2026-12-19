@@ -1,0 +1,121 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag name (e.g. v0.1.0)"
+        required: true
+        default: "v0.1.0"
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: Build (${{ matrix.target_name }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target_name: x86_64-windows
+            archive_ext: zip
+          - os: ubuntu-latest
+            target_name: x86_64-linux
+            archive_ext: tar.gz
+          - os: macos-latest
+            target_name: aarch64-macos
+            archive_ext: tar.gz
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo build
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run workspace tests before packaging
+        run: cargo test --workspace
+
+      - name: Build release workspace
+        run: cargo build --release --workspace
+
+      - name: Package Windows release archive
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $tag = if ("${{ github.event.inputs.tag }}") { "${{ github.event.inputs.tag }}" } else { "${{ github.ref_name }}" }
+          $dir = "dist/dovetaildb-$tag-${{ matrix.target_name }}"
+          New-Item -ItemType Directory -Force -Path "$dir/include", "$dir/bindings/python", "$dir/bindings/nodejs" | Out-Null
+          Copy-Item target/release/dovetail-cli.exe "$dir/"
+          Copy-Item target/release/dovetail-pgwire.exe "$dir/"
+          Copy-Item target/release/dovetail_ffi.dll "$dir/"
+          Copy-Item target/release/dovetail_ffi.dll.lib "$dir/"
+          Copy-Item include/dovetail.h "$dir/include/"
+          Copy-Item bindings/python/dovetaildb.py "$dir/bindings/python/"
+          Copy-Item bindings/nodejs/dovetail_napi.c, bindings/nodejs/index.mjs "$dir/bindings/nodejs/"
+          Copy-Item README.md "$dir/"
+          Compress-Archive -Path "$dir" -DestinationPath "dist/dovetaildb-$tag-${{ matrix.target_name }}.zip"
+
+      - name: Package Unix release archive
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          TAG="${{ github.event.inputs.tag }}"
+          if [ -z "$TAG" ]; then TAG="${{ github.ref_name }}"; fi
+          DIR="dist/dovetaildb-${TAG}-${{ matrix.target_name }}"
+          mkdir -p "$DIR/include" "$DIR/bindings/python" "$DIR/bindings/nodejs"
+          cp target/release/dovetail-cli "$DIR/"
+          cp target/release/dovetail-pgwire "$DIR/"
+          if [ "${{ runner.os }}" = "macOS" ]; then
+            cp target/release/libdovetail_ffi.dylib "$DIR/"
+          else
+            cp target/release/libdovetail_ffi.so "$DIR/"
+          fi
+          cp include/dovetail.h "$DIR/include/"
+          cp bindings/python/dovetaildb.py "$DIR/bindings/python/"
+          cp bindings/nodejs/dovetail_napi.c bindings/nodejs/index.mjs "$DIR/bindings/nodejs/"
+          cp README.md "$DIR/"
+          tar -czf "dist/dovetaildb-${TAG}-${{ matrix.target_name }}.tar.gz" -C dist "dovetaildb-${TAG}-${{ matrix.target_name }}"
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dovetaildb-${{ matrix.target_name }}
+          path: |
+            dist/*.zip
+            dist/*.tar.gz
+
+  publish:
+    name: Publish GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all platform archives
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Generate SHA-256 checksums
+        working-directory: artifacts
+        run: sha256sum * > SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.event.inputs.tag || github.ref_name }}
+          name: DovetailDB ${{ github.event.inputs.tag || github.ref_name }}
+          generate_release_notes: true
+          files: artifacts/*

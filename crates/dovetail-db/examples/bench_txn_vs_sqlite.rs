@@ -1,3 +1,4 @@
+#![cfg_attr(not(windows), allow(unused_imports, dead_code))]
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -178,6 +179,12 @@ fn print_row(name: &str, dt: Duration, sq: Duration, ops: u64, unit: &str) {
     );
 }
 
+#[cfg(not(windows))]
+fn main() {
+    println!("bench_txn_vs_sqlite loads sqlite3.dll on Windows.");
+}
+
+#[cfg(windows)]
 fn main() {
     let tmp = std::env::temp_dir();
     let dt_full_path = tmp.join("bench_txn_dt_full.dtdb");

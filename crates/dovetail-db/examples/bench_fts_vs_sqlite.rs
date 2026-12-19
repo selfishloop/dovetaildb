@@ -1,3 +1,4 @@
+#![cfg_attr(not(windows), allow(unused_imports, dead_code))]
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::time::Instant;
 
