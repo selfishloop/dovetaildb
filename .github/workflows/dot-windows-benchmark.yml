@@ -1,0 +1,99 @@
+name: Windows DovetailDB v0.1.1 benchmark
+on:
+  push:
+    branches: ['dot/windows-benchmark-v0.1.1']
+    paths: ['.github/workflows/dot-windows-benchmark.yml']
+permissions:
+  contents: read
+jobs:
+  benchmark:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: '1.100.1'
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build and verify SQLite 3.49.1 x64
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $work = Join-Path $env:RUNNER_TEMP 'dovetail-sqlite-3490100'
+          New-Item -ItemType Directory -Path $work -Force | Out-Null
+          $zip = Join-Path $work 'sqlite.zip'
+          Invoke-WebRequest 'https://www.sqlite.org/2025/sqlite-amalgamation-3490100.zip' -OutFile $zip
+          Expand-Archive $zip -DestinationPath $work
+          Push-Location $work
+          try {
+            & cl.exe /nologo /O2 /LD /DSQLITE_ENABLE_FTS5 /DSQLITE_ENABLE_COLUMN_METADATA '/DSQLITE_API=__declspec(dllexport)' 'sqlite-amalgamation-3490100\sqlite3.c' /link /OUT:sqlite3.dll
+            if ($LASTEXITCODE -ne 0) { throw "SQLite build failed: $LASTEXITCODE" }
+            $dll = (Resolve-Path 'sqlite3.dll').Path
+            python -c "import ctypes,sys; s=ctypes.CDLL(sys.argv[1]); s.sqlite3_libversion.restype=ctypes.c_char_p; v=s.sqlite3_libversion(); f=s.sqlite3_compileoption_used; f.argtypes=[ctypes.c_char_p]; print(v, 'FTS5:', f(b'ENABLE_FTS5')); assert v==b'3.49.1' and f(b'ENABLE_FTS5')" $dll
+            if ($LASTEXITCODE -ne 0) { throw 'SQLite version or FTS5 check failed' }
+            "DOVETAIL_SQLITE_DLL=$dll" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          } finally { Pop-Location }
+      - name: Adapt only the SQLite DLL path
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $cases = 'bench_vs_sqlite','bench_txn_vs_sqlite','bench_mvcc_json_vs_sqlite','bench_sql_joins_vs_sqlite','bench_fts_vs_sqlite','bench_footprint_vs_sqlite'
+          $pattern = 'let dll = r"[^"\r\n]*sqlite3\.dll";'
+          $replacement = 'let dll = &std::env::var("DOVETAIL_SQLITE_DLL").expect("DOVETAIL_SQLITE_DLL");'
+          foreach ($name in $cases) {
+            $file = Join-Path 'crates/dovetail-db/examples' "$name.rs"
+            $s = Get-Content -Path $file -Raw
+            if ([regex]::Matches($s, $pattern).Count -ne 1) { throw "Unexpected loader code in $file" }
+            [IO.File]::WriteAllText((Resolve-Path $file).Path, [regex]::Replace($s, $pattern, $replacement))
+          }
+          git diff --stat
+      - name: Build native benchmark examples
+        run: |
+          rustc --version
+          cargo build --release -p dovetail-db --examples
+      - name: Run all six benchmarks three times
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $cases = 'bench_vs_sqlite','bench_txn_vs_sqlite','bench_mvcc_json_vs_sqlite','bench_sql_joins_vs_sqlite','bench_fts_vs_sqlite','bench_footprint_vs_sqlite'
+          $out = New-Item -Path 'windows-bench-results' -ItemType Directory -Force
+          Get-CimInstance Win32_OperatingSystem | Select-Object Caption,Version | Format-List | Out-File (Join-Path $out.FullName 'environment.txt')
+          Get-CimInstance Win32_Processor | Select-Object Name,NumberOfLogicalProcessors | Format-List | Out-File (Join-Path $out.FullName 'environment.txt') -Append
+          Get-Volume | Select-Object DriveLetter,FileSystem,DriveType | Format-Table | Out-File (Join-Path $out.FullName 'environment.txt') -Append
+          $errors = 0
+          foreach ($round in 1..3) {
+            foreach ($name in $cases) {
+              $temp = Join-Path $env:RUNNER_TEMP "dovetail-bench-$round-$name"
+              New-Item -Path $temp -ItemType Directory -Force | Out-Null
+              $originalTemp = $env:TEMP
+              $originalTmp = $env:TMP
+              $env:TEMP = $temp
+              $env:TMP = $temp
+              try {
+                $log = Join-Path $out.FullName "$round-$name.txt"
+                $exe = (Resolve-Path "target/release/examples/$name.exe").Path
+                Write-Host "=== Round $round $name ==="
+                & $exe 2>&1 | Tee-Object -FilePath $log
+                $code = $LASTEXITCODE
+                $loaded = (Get-Content $log -Raw) -notmatch '(?i)Could not load native sqlite3|Could not load sqlite3|DovetailDB numbers only'
+                "$round $name exit=$code SQLiteLoaded=$loaded" | Tee-Object -FilePath (Join-Path $out.FullName 'status.txt') -Append
+                if (($code -ne 0) -or (-not $loaded)) { $errors++ }
+              } finally { $env:TEMP = $originalTemp; $env:TMP = $originalTmp }
+            }
+          }
+          if ($errors) { throw "$errors benchmark runs failed" }
+      - name: Upload benchmark logs to this private workflow
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dovetail-windows-bench-logs
+          path: windows-bench-results/
+          if-no-files-found: ignore
+          retention-days: 7
