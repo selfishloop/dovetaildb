@@ -5,7 +5,7 @@ use std::path::Path;
 
 use dovetail_common::{Lsn, Result, TxnId};
 
-use crate::record::{WalPayload, WalRecord, WAL_RECORD_HEADER_SIZE};
+use crate::record::{BorrowedWalPayload, WalOpType, WalPayload, WalRecord, WAL_RECORD_HEADER_SIZE};
 use crate::wal_manager::{WalHeader, WAL_HEADER_SIZE};
 
 #[derive(Debug)]
@@ -169,68 +169,29 @@ pub struct StreamingRecoverySummary {
     pub checkpoint_lsn: Lsn,
     pub max_lsn: Lsn,
     pub max_txn_id: TxnId,
+    pub valid_end_offset: u64,
     pub replayed_records: usize,
 }
 
-/// Bounded-RAM (< 1 MiB) 2-pass streaming ARIES-lite WAL recovery with optional ChaCha20-Poly1305 decryption.
-///
-/// - Pass 1 streams `.dtwal` through a single reusable buffer to collect committed/aborted `TxnId`s
-///   and `valid_end_offset` without keeping `PutRow` payloads in memory.
-/// - Pass 2 streams committed redo records (`lsn > effective_checkpoint`) directly into `on_redo`.
-pub fn replay_wal_streaming_with_key<F>(
-    wal_path: impl AsRef<Path>,
-    db_checkpoint_lsn: Lsn,
+/// Zero-materialization WAL tail finder: returns `(valid_end_offset, max_lsn)` using a single
+/// bounded 256 KiB stream buffer (never allocates a `Vec<WalRecord>`!).
+pub fn scan_wal_tail_with_key(
+    file: &mut File,
+    base_lsn: Lsn,
     key: Option<&[u8; 32]>,
-    mut on_redo: F,
-) -> Result<StreamingRecoverySummary>
-where
-    F: FnMut(WalRecord) -> Result<()>,
-{
-    let path = wal_path.as_ref();
-    if !path.exists() {
-        return Ok(StreamingRecoverySummary {
-            checkpoint_lsn: db_checkpoint_lsn,
-            max_lsn: db_checkpoint_lsn,
-            max_txn_id: 0,
-            replayed_records: 0,
-        });
-    }
-
-    let mut file = File::open(path)?;
+) -> Result<(u64, Lsn)> {
     let file_len = file.metadata()?.len();
-    if file_len < WAL_HEADER_SIZE as u64 {
-        return Ok(StreamingRecoverySummary {
-            checkpoint_lsn: db_checkpoint_lsn,
-            max_lsn: db_checkpoint_lsn,
-            max_txn_id: 0,
-            replayed_records: 0,
-        });
+    if file_len <= WAL_HEADER_SIZE as u64 {
+        return Ok((WAL_HEADER_SIZE as u64, base_lsn.saturating_sub(1)));
     }
-
-    let mut hdr_buf = [0u8; WAL_HEADER_SIZE];
-    file.read_exact(&mut hdr_buf)?;
-    let hdr = WalHeader::decode(&hdr_buf)?;
-    let effective_checkpoint = db_checkpoint_lsn.max(hdr.checkpoint_lsn);
-    if file_len == WAL_HEADER_SIZE as u64 {
-        return Ok(StreamingRecoverySummary {
-            checkpoint_lsn: effective_checkpoint,
-            max_lsn: effective_checkpoint,
-            max_txn_id: 0,
-            replayed_records: 0,
-        });
-    }
-
+    file.seek(SeekFrom::Start(WAL_HEADER_SIZE as u64))?;
     let mut reader = BufReader::with_capacity(256 * 1024, file);
     let mut rec_buf: Vec<u8> = Vec::with_capacity(4096);
-    let mut committed_txns: HashSet<TxnId> = HashSet::new();
-    let mut aborted_txns: HashSet<TxnId> = HashSet::new();
-    let mut min_lsn = hdr.base_lsn.max(1);
-    let mut max_lsn = hdr.base_lsn.saturating_sub(1);
-    let mut max_txn_id: TxnId = 0;
+    let mut min_lsn = base_lsn.max(1);
+    let mut max_lsn = base_lsn.saturating_sub(1);
     let mut valid_bytes = 0u64;
     let remaining_total = file_len - WAL_HEADER_SIZE as u64;
 
-    // Pass 1: Analysis (bounded RAM — payloads decoded into reusable buffer and dropped immediately!)
     while valid_bytes + (WAL_RECORD_HEADER_SIZE as u64) <= remaining_total {
         let mut prefix = [0u8; 8];
         if reader.read_exact(&mut prefix).is_err() {
@@ -248,25 +209,152 @@ where
         if reader.read_exact(&mut rec_buf[8..total_len]).is_err() {
             break;
         }
-        match WalRecord::decode_with_key(&rec_buf[..total_len], min_lsn, key)? {
-            Some((rec, consumed)) => {
-                max_lsn = rec.lsn;
-                min_lsn = rec.lsn + 1;
-                if rec.txn_id > max_txn_id {
-                    max_txn_id = rec.txn_id;
+        if key.is_none() {
+            match WalRecord::verify_header_plaintext(&rec_buf[..total_len], min_lsn)? {
+                Some((lsn, _, _, consumed)) => {
+                    max_lsn = lsn;
+                    min_lsn = lsn + 1;
+                    valid_bytes += consumed as u64;
                 }
-                match rec.payload {
-                    WalPayload::CommitTxn => {
-                        committed_txns.insert(rec.txn_id);
-                    }
-                    WalPayload::AbortTxn => {
-                        aborted_txns.insert(rec.txn_id);
-                    }
-                    _ => {}
-                }
-                valid_bytes += consumed as u64;
+                None => break,
             }
-            None => break,
+        } else {
+            match WalRecord::decode_with_key(&rec_buf[..total_len], min_lsn, key)? {
+                Some((rec, consumed)) => {
+                    max_lsn = rec.lsn;
+                    min_lsn = rec.lsn + 1;
+                    valid_bytes += consumed as u64;
+                }
+                None => break,
+            }
+        }
+    }
+    Ok((WAL_HEADER_SIZE as u64 + valid_bytes, max_lsn))
+}
+
+/// Zero-allocation, bounded-RAM (< 1 MiB) 2-pass streaming ARIES-lite WAL recovery with optional
+/// ChaCha20-Poly1305 decryption.
+///
+/// - Pass 1 validates headers & CRC32C in-place (zero `Vec<u8>` payload allocations for plaintext WAL)
+///   and collects committed/aborted `TxnId`s and `valid_end_offset`.
+/// - Pass 2 streams committed redo records (`lsn > effective_checkpoint`) as borrowed slices directly
+///   into `on_redo` without recomputing CRC32C on already-verified plaintext records!
+pub fn replay_wal_streaming_borrowed_with_key<F>(
+    wal_path: impl AsRef<Path>,
+    db_checkpoint_lsn: Lsn,
+    key: Option<&[u8; 32]>,
+    mut on_redo: F,
+) -> Result<StreamingRecoverySummary>
+where
+    F: FnMut(Lsn, TxnId, BorrowedWalPayload<'_>) -> Result<()>,
+{
+    let path = wal_path.as_ref();
+    if !path.exists() {
+        return Ok(StreamingRecoverySummary {
+            checkpoint_lsn: db_checkpoint_lsn,
+            max_lsn: db_checkpoint_lsn,
+            max_txn_id: 0,
+            valid_end_offset: WAL_HEADER_SIZE as u64,
+            replayed_records: 0,
+        });
+    }
+
+    let mut file = File::open(path)?;
+    let file_len = file.metadata()?.len();
+    if file_len < WAL_HEADER_SIZE as u64 {
+        return Ok(StreamingRecoverySummary {
+            checkpoint_lsn: db_checkpoint_lsn,
+            max_lsn: db_checkpoint_lsn,
+            max_txn_id: 0,
+            valid_end_offset: WAL_HEADER_SIZE as u64,
+            replayed_records: 0,
+        });
+    }
+
+    let mut hdr_buf = [0u8; WAL_HEADER_SIZE];
+    file.read_exact(&mut hdr_buf)?;
+    let hdr = WalHeader::decode(&hdr_buf)?;
+    let effective_checkpoint = db_checkpoint_lsn.max(hdr.checkpoint_lsn);
+    if file_len == WAL_HEADER_SIZE as u64 {
+        return Ok(StreamingRecoverySummary {
+            checkpoint_lsn: effective_checkpoint,
+            max_lsn: effective_checkpoint,
+            max_txn_id: 0,
+            valid_end_offset: WAL_HEADER_SIZE as u64,
+            replayed_records: 0,
+        });
+    }
+
+    let mut reader = BufReader::with_capacity(256 * 1024, file);
+    let mut rec_buf: Vec<u8> = Vec::with_capacity(4096);
+    let mut committed_txns: HashSet<TxnId> = HashSet::new();
+    let mut aborted_txns: HashSet<TxnId> = HashSet::new();
+    let mut min_lsn = hdr.base_lsn.max(1);
+    let mut max_lsn = hdr.base_lsn.saturating_sub(1);
+    let mut max_txn_id: TxnId = 0;
+    let mut valid_bytes = 0u64;
+    let remaining_total = file_len - WAL_HEADER_SIZE as u64;
+
+    // Pass 1: Analysis (zero payload allocations on plaintext!)
+    while valid_bytes + (WAL_RECORD_HEADER_SIZE as u64) <= remaining_total {
+        let mut prefix = [0u8; 8];
+        if reader.read_exact(&mut prefix).is_err() {
+            break;
+        }
+        let total_len = u32::from_le_bytes(prefix[4..8].try_into().unwrap()) as usize;
+        if total_len < WAL_RECORD_HEADER_SIZE
+            || (valid_bytes + total_len as u64) > remaining_total
+            || total_len > 64 * 1024 * 1024
+        {
+            break;
+        }
+        rec_buf.resize(total_len, 0);
+        rec_buf[0..8].copy_from_slice(&prefix);
+        if reader.read_exact(&mut rec_buf[8..total_len]).is_err() {
+            break;
+        }
+        if key.is_none() {
+            match WalRecord::verify_header_plaintext(&rec_buf[..total_len], min_lsn)? {
+                Some((lsn, txn_id, op_type, consumed)) => {
+                    max_lsn = lsn;
+                    min_lsn = lsn + 1;
+                    if txn_id > max_txn_id {
+                        max_txn_id = txn_id;
+                    }
+                    match op_type {
+                        WalOpType::CommitTxn => {
+                            committed_txns.insert(txn_id);
+                        }
+                        WalOpType::AbortTxn => {
+                            aborted_txns.insert(txn_id);
+                        }
+                        _ => {}
+                    }
+                    valid_bytes += consumed as u64;
+                }
+                None => break,
+            }
+        } else {
+            match WalRecord::decode_with_key(&rec_buf[..total_len], min_lsn, key)? {
+                Some((rec, consumed)) => {
+                    max_lsn = rec.lsn;
+                    min_lsn = rec.lsn + 1;
+                    if rec.txn_id > max_txn_id {
+                        max_txn_id = rec.txn_id;
+                    }
+                    match rec.payload {
+                        WalPayload::CommitTxn => {
+                            committed_txns.insert(rec.txn_id);
+                        }
+                        WalPayload::AbortTxn => {
+                            aborted_txns.insert(rec.txn_id);
+                        }
+                        _ => {}
+                    }
+                    valid_bytes += consumed as u64;
+                }
+                None => break,
+            }
         }
     }
 
@@ -287,18 +375,53 @@ where
             reader.read_exact(&mut rec_buf[8..total_len])?;
             pos += total_len as u64;
 
-            if let Some((rec, _)) = WalRecord::decode_with_key(&rec_buf[..total_len], min_lsn2, key)? {
+            if key.is_none() {
+                if let Some((lsn, txn_id, payload)) =
+                    WalRecord::decode_borrowed_redo_unchecked(&rec_buf[..total_len])
+                {
+                    if lsn > effective_checkpoint
+                        && committed_txns.contains(&txn_id)
+                        && !aborted_txns.contains(&txn_id)
+                    {
+                        on_redo(lsn, txn_id, payload)?;
+                        replayed += 1;
+                    }
+                }
+            } else if let Some((rec, _)) =
+                WalRecord::decode_with_key(&rec_buf[..total_len], min_lsn2, key)?
+            {
                 min_lsn2 = rec.lsn + 1;
                 if rec.lsn > effective_checkpoint
                     && committed_txns.contains(&rec.txn_id)
                     && !aborted_txns.contains(&rec.txn_id)
-                    && matches!(
-                        rec.payload,
-                        WalPayload::PutRow { .. } | WalPayload::DeleteRow { .. }
-                    )
                 {
-                    on_redo(rec)?;
-                    replayed += 1;
+                    match rec.payload {
+                        WalPayload::PutRow {
+                            table_id,
+                            ref key,
+                            ref value,
+                        } => {
+                            on_redo(
+                                rec.lsn,
+                                rec.txn_id,
+                                BorrowedWalPayload::PutRow {
+                                    table_id,
+                                    key,
+                                    value,
+                                },
+                            )?;
+                            replayed += 1;
+                        }
+                        WalPayload::DeleteRow { table_id, ref key } => {
+                            on_redo(
+                                rec.lsn,
+                                rec.txn_id,
+                                BorrowedWalPayload::DeleteRow { table_id, key },
+                            )?;
+                            replayed += 1;
+                        }
+                        _ => {}
+                    }
                 }
             } else {
                 break;
@@ -310,7 +433,43 @@ where
         checkpoint_lsn: effective_checkpoint,
         max_lsn: max_lsn.max(effective_checkpoint),
         max_txn_id,
+        valid_end_offset: WAL_HEADER_SIZE as u64 + valid_bytes,
         replayed_records: replayed,
+    })
+}
+
+/// Bounded-RAM (< 1 MiB) 2-pass streaming ARIES-lite WAL recovery with optional ChaCha20-Poly1305 decryption.
+pub fn replay_wal_streaming_with_key<F>(
+    wal_path: impl AsRef<Path>,
+    db_checkpoint_lsn: Lsn,
+    key: Option<&[u8; 32]>,
+    mut on_redo: F,
+) -> Result<StreamingRecoverySummary>
+where
+    F: FnMut(WalRecord) -> Result<()>,
+{
+    replay_wal_streaming_borrowed_with_key(wal_path, db_checkpoint_lsn, key, |lsn, txn_id, p| {
+        let payload = match p {
+            BorrowedWalPayload::PutRow {
+                table_id,
+                key,
+                value,
+            } => WalPayload::PutRow {
+                table_id,
+                key: key.to_vec(),
+                value: value.to_vec(),
+            },
+            BorrowedWalPayload::DeleteRow { table_id, key } => WalPayload::DeleteRow {
+                table_id,
+                key: key.to_vec(),
+            },
+        };
+        on_redo(WalRecord {
+            lsn,
+            txn_id,
+            prev_lsn: 0,
+            payload,
+        })
     })
 }
 

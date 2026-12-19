@@ -456,7 +456,7 @@ impl Connection {
                             self.put_row_in_active_txn_entry(
                                 ins_plan.table_id,
                                 &ins_plan.entry.0,
-                                false,
+                                ins_plan.has_indexes,
                                 pk,
                                 params,
                             )?;
@@ -473,6 +473,25 @@ impl Connection {
                         && !self.db.has_foreign_keys.load(AtomicOrdering::Acquire)
                     {
                         if let Some(Value::Int64(pk)) = params.get(upd_plan.pk_param_idx) {
+                            // Ultra-fast zero-decode in-place fixed Int64 column patch!
+                            if let Some(ref patches) = upd_plan.fixed_i64_patches {
+                                let all_i64_or_null = patches.iter().all(|&(_, _, pidx)| {
+                                    matches!(
+                                        params.get(pidx),
+                                        Some(Value::Int64(_)) | Some(Value::Null)
+                                    )
+                                });
+                                if all_i64_or_null {
+                                    let updated = self.patch_fixed_i64_in_active_txn_entry(
+                                        upd_plan.table_id,
+                                        &upd_plan.entry.0,
+                                        *pk,
+                                        patches,
+                                        params,
+                                    )?;
+                                    return Ok(QueryResult::empty(if updated { 1 } else { 0 }));
+                                }
+                            }
                             let types_ok = upd_plan.assigns.iter().all(|&(_, dt, pidx)| {
                                 params.get(pidx).map_or(false, |v| {
                                     matches!(v, Value::Null) || v.data_type() == Some(dt)
@@ -650,6 +669,236 @@ impl Connection {
         }
     }
 
+    /// Zero-decode in-place fixed-Int64 column UPDATE inside an active explicit transaction:
+    /// copies raw row bytes into `scratch_row_buf`, patches `xmin` + null bitmap + 8-byte fixed offset(s)
+    /// without decoding any untouched TEXT/JSONB columns, and writes back in a single `upsert_checked`!
+    fn patch_fixed_i64_in_active_txn_entry(
+        &mut self,
+        table_id: TableId,
+        entry: &TableEntry,
+        pk: i64,
+        patches: &[(usize, usize, usize)], // (col_idx, fixed_offset, param_idx)
+        params: &[Value],
+    ) -> Result<bool> {
+        self.db.ensure_writable()?;
+        let key = encode_i64_key(pk);
+        let snap = self.active.as_ref().unwrap().snapshot;
+        let schema = &entry.schema;
+
+        // Validate NOT NULL upfront before latching/modifying any page.
+        for &(ci, _, pidx) in patches {
+            if matches!(params[pidx], Value::Null) && !schema.layouts[ci].nullable {
+                return Err(DovetailError::InvalidArgument(format!(
+                    "NULL value not allowed in NOT NULL column '{}'",
+                    schema.columns[ci].name
+                )));
+            }
+        }
+
+        if let Some(shard) = self.db.lock_mgr.try_lock_8(table_id, key, snap.txn_id)? {
+            let tx = self.active.as_mut().unwrap();
+            tx.locked_keys.push((table_id, key));
+            tx.locked_shard_mask |= 1u64 << shard;
+        }
+        {
+            let tx = self.active.as_mut().unwrap();
+            if !tx.has_written {
+                tx.has_written = true;
+                self.db.pool.begin_write_txn();
+            }
+        }
+
+        // Ultra-fast single-traversal in-place leaf patch (ZERO second traversal, ZERO cell reallocation!)
+        let cur_lsn = self.db.wal.current_lsn();
+        {
+            let db = &self.db;
+            let vis = db.txn_mgr.visibility_guard();
+            let mut pushed_vs = false;
+            let scratch = &mut self.scratch_row_buf;
+            let in_place = entry.tree.update_inline_in_place(&key, cur_lsn, |row_bytes| {
+                if row_bytes.len() < schema.payload_arena_offset {
+                    return Ok(None);
+                }
+                let prev_xmin = u64::from_le_bytes(row_bytes[0..8].try_into().unwrap());
+                let prev_xmax = u64::from_le_bytes(row_bytes[8..16].try_into().unwrap());
+                if vis.has_write_conflict(prev_xmin, &snap)
+                    || (prev_xmax != 0 && vis.has_write_conflict(prev_xmax, &snap))
+                {
+                    return Err(DovetailError::TxnAborted(
+                        "Snapshot Isolation write-write conflict (First-Committer-Wins)".into(),
+                    ));
+                }
+                if !vis.is_visible(prev_xmin, prev_xmax, &snap) {
+                    return Ok(None);
+                }
+                let prev_vec = row_bytes.to_vec();
+                if prev_xmin != snap.txn_id && prev_xmax == 0 {
+                    db.version_store.push_old_version(
+                        table_id,
+                        &key,
+                        prev_xmin,
+                        snap.txn_id,
+                        prev_vec.clone(),
+                    );
+                    pushed_vs = true;
+                }
+                row_bytes[0..8].copy_from_slice(&snap.txn_id.to_le_bytes());
+                row_bytes[8..16].copy_from_slice(&0u64.to_le_bytes());
+                for &(ci, offset, pidx) in patches {
+                    let byte_idx = schema.null_bitmap_offset + (ci >> 3);
+                    let mask = 1u8 << (ci & 7);
+                    match &params[pidx] {
+                        Value::Int64(v) => {
+                            row_bytes[byte_idx] &= !mask;
+                            row_bytes[offset..offset + 8].copy_from_slice(&v.to_le_bytes());
+                        }
+                        Value::Null => {
+                            row_bytes[byte_idx] |= mask;
+                        }
+                        _ => unreachable!(),
+                    }
+                }
+                scratch.clear();
+                scratch.extend_from_slice(row_bytes);
+                Ok(Some(prev_vec))
+            })?;
+            drop(vis);
+            if let Some(prev_bytes) = in_place {
+                let tx = self.active.as_mut().unwrap();
+                tx.undo_log.push(SessionUndo::RestorePrevious {
+                    table_id,
+                    key,
+                    prev_bytes,
+                    pushed_to_version_store: pushed_vs,
+                });
+                let start = tx.wal_arena.len() as u32;
+                tx.wal_arena.extend_from_slice(&self.scratch_row_buf);
+                let end = tx.wal_arena.len() as u32;
+                tx.wal_entries.push(SessionWalEntry {
+                    table_id,
+                    key,
+                    start,
+                    end,
+                    is_delete: false,
+                });
+                return Ok(true);
+            }
+        }
+
+        // Fallback path for compressed/overflow rows or historical VersionStore rows
+        let found = {
+            let vis = self.db.txn_mgr.visibility_guard();
+            let mut copied = false;
+            let in_tree = entry.tree.get_with(&key, |bytes| {
+                if let Ok(view) = RowView::new(bytes, schema) {
+                    if vis.is_visible(view.xmin(), view.xmax(), &snap) {
+                        self.scratch_row_buf.clear();
+                        self.scratch_row_buf.extend_from_slice(bytes);
+                        copied = true;
+                        return true;
+                    }
+                }
+                false
+            })?;
+            drop(vis);
+            if in_tree == Some(true) && copied {
+                true
+            } else if let Some(old_b) = self
+                .db
+                .version_store
+                .find_visible(table_id, &key, &snap, &self.db.txn_mgr)
+            {
+                self.scratch_row_buf.clear();
+                self.scratch_row_buf.extend_from_slice(&old_b);
+                true
+            } else {
+                false
+            }
+        };
+        if !found {
+            return Ok(false);
+        }
+
+        self.scratch_row_buf[0..8].copy_from_slice(&snap.txn_id.to_le_bytes());
+        self.scratch_row_buf[8..16].copy_from_slice(&0u64.to_le_bytes());
+        for &(ci, offset, pidx) in patches {
+            let byte_idx = schema.null_bitmap_offset + (ci >> 3);
+            let mask = 1u8 << (ci & 7);
+            match &params[pidx] {
+                Value::Int64(v) => {
+                    self.scratch_row_buf[byte_idx] &= !mask;
+                    self.scratch_row_buf[offset..offset + 8].copy_from_slice(&v.to_le_bytes());
+                }
+                Value::Null => {
+                    self.scratch_row_buf[byte_idx] |= mask;
+                }
+                _ => unreachable!(),
+            }
+        }
+
+        let old_root = entry.tree.root_page_id();
+        let db = &self.db;
+        let vis = db.txn_mgr.visibility_guard();
+        let mut pushed_vs = false;
+        let prev_opt = entry
+            .tree
+            .upsert_checked(&key, &self.scratch_row_buf, cur_lsn, |prev_bytes| {
+                if prev_bytes.len() >= 16 {
+                    let prev_xmin = u64::from_le_bytes(prev_bytes[0..8].try_into().unwrap());
+                    let prev_xmax = u64::from_le_bytes(prev_bytes[8..16].try_into().unwrap());
+                    if vis.has_write_conflict(prev_xmin, &snap)
+                        || (prev_xmax != 0 && vis.has_write_conflict(prev_xmax, &snap))
+                    {
+                        return Err(DovetailError::TxnAborted(
+                            "Snapshot Isolation write-write conflict (First-Committer-Wins)".into(),
+                        ));
+                    }
+                    if !pushed_vs && prev_xmin != snap.txn_id && prev_xmax == 0 {
+                        db.version_store.push_old_version(
+                            table_id,
+                            &key,
+                            prev_xmin,
+                            snap.txn_id,
+                            prev_bytes.to_vec(),
+                        );
+                        pushed_vs = true;
+                    }
+                }
+                Ok(())
+            })?;
+        drop(vis);
+        let new_root = entry.tree.root_page_id();
+        if new_root != old_root {
+            self.db.persist_table_root(entry, new_root, cur_lsn)?;
+        }
+
+        let tx = self.active.as_mut().unwrap();
+        match prev_opt {
+            Some(prev_bytes) => {
+                tx.undo_log.push(SessionUndo::RestorePrevious {
+                    table_id,
+                    key,
+                    prev_bytes,
+                    pushed_to_version_store: pushed_vs,
+                });
+            }
+            None => {
+                tx.undo_log.push(SessionUndo::DeleteInserted { table_id, key });
+            }
+        }
+        let start = tx.wal_arena.len() as u32;
+        tx.wal_arena.extend_from_slice(&self.scratch_row_buf);
+        let end = tx.wal_arena.len() as u32;
+        tx.wal_entries.push(SessionWalEntry {
+            table_id,
+            key,
+            start,
+            end,
+            is_delete: false,
+        });
+        Ok(true)
+    }
+
     fn put_row_in_active_txn(&mut self, table_id: TableId, pk: i64, values: &[Value]) -> Result<()> {
         let entry = self.db.get_table(table_id)?;
         let has_indexes = !entry.json_indexes.read().unwrap().is_empty();
@@ -739,14 +988,8 @@ impl Connection {
         };
 
         if has_indexes {
-            let idxs = entry
-                .json_indexes
-                .read()
-                .unwrap()
-                .values()
-                .cloned()
-                .collect::<Vec<_>>();
-            for idx in idxs {
+            let idxs_guard = entry.json_indexes.read().unwrap();
+            for idx in idxs_guard.values() {
                 if let Some(ref old_b) = prev_opt {
                     idx.unindex_row(&entry.schema, &key, old_b, cur_lsn)?;
                 }

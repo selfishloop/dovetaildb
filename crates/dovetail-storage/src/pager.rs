@@ -641,6 +641,25 @@ impl Pager {
         self.write_prepared_doublewritten(&[prepared])
     }
 
+    /// Writes prepared CRC32C/AEAD frames directly to `.dtdb` without intermediate doublewrite `fsync`.
+    /// Used ONLY for buffer-pool eviction under `SyncMode::Normal` (where durability fsync happens at
+    /// `checkpoint()`, matching SQLite `WAL + synchronous=NORMAL`).
+    pub fn write_prepared_direct(&self, frames: &[(PageId, u64, Vec<u8>)]) -> Result<()> {
+        if frames.is_empty() {
+            return Ok(());
+        }
+        let _dwb = self.dwb_lock.lock().unwrap();
+        for (pid, offset, payload) in frames {
+            if *pid == 0 || *offset < PAGE_SIZE as u64 {
+                return Err(DovetailError::InvalidArgument(
+                    "Invalid page 0 target in direct batch write".into(),
+                ));
+            }
+            write_all_at(&self.file, payload, *offset)?;
+        }
+        Ok(())
+    }
+
     /// Updates the page's CRC32C checksum, encrypts with ChaCha20-Poly1305 if enabled,
     /// and writes it via positional I/O.
     pub fn write_page(&self, page_id: PageId, page: &mut Page) -> Result<()> {

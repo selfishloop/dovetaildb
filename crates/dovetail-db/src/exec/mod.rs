@@ -106,7 +106,7 @@ pub(crate) struct FastPkSelectPlan {
 }
 
 /// Precompiled zero-allocation plan for simple 1:1 parameterized inserts:
-/// `INSERT INTO tbl VALUES ($1, $2, ..., $N)` on index-free, constraint-free tables.
+/// `INSERT INTO tbl VALUES ($1, $2, ..., $N)` on constraint-free tables (supports secondary indexes!).
 #[derive(Debug, Clone)]
 pub(crate) struct FastInsertPlan {
     pub(crate) ddl_epoch: u64,
@@ -114,6 +114,7 @@ pub(crate) struct FastInsertPlan {
     pub(crate) entry: CachedTableEntry,
     pub(crate) pk_col_idx: usize,
     pub(crate) col_types: Vec<DataType>,
+    pub(crate) has_indexes: bool,
 }
 
 /// Precompiled zero-allocation plan for simple parameterized PK updates:
@@ -125,6 +126,9 @@ pub(crate) struct FastPkUpdatePlan {
     pub(crate) entry: CachedTableEntry,
     pub(crate) pk_param_idx: usize,
     pub(crate) assigns: Vec<(usize, DataType, usize)>, // (col_idx, target_dt, param_idx)
+    /// When Some, every assigned column is a fixed-width Int64 at `(col_idx, byte_offset, param_idx)`
+    /// allowing zero-decode in-place row patching!
+    pub(crate) fixed_i64_patches: Option<Vec<(usize, usize, usize)>>,
 }
 
 /// Reusable prepared SQL statement holding the pre-parsed AST (zero re-lexing/re-parsing!).
@@ -293,8 +297,14 @@ impl Database {
         if row_exprs.len() != entry.schema.columns.len() {
             return None;
         }
-        if !entry.json_indexes.read().unwrap().is_empty()
-            || entry.constraints.synthetic_pk
+        let idxs_guard = entry.json_indexes.read().unwrap();
+        let has_indexes = !idxs_guard.is_empty();
+        // Unique indexes need uniqueness checks -> keep on general path; non-unique indexes use fast path!
+        if idxs_guard.values().any(|idx| idx.unique) {
+            return None;
+        }
+        drop(idxs_guard);
+        if entry.constraints.synthetic_pk
             || entry.constraints.auto_inc_col.is_some()
             || !entry.constraints.check_exprs.is_empty()
             || !entry.constraints.foreign_keys.is_empty()
@@ -322,6 +332,7 @@ impl Database {
             entry: CachedTableEntry(entry.clone()),
             pk_col_idx: entry.schema.primary_key_col,
             col_types,
+            has_indexes,
         })
     }
 
@@ -387,12 +398,31 @@ impl Database {
         if assigns.is_empty() {
             return None;
         }
+        let mut fixed_patches = Vec::with_capacity(assigns.len());
+        let mut all_fixed_i64 = true;
+        for &(ci, dt, pidx) in &assigns {
+            if dt == DataType::Int64 {
+                if let dovetail_common::ColumnStorage::Fixed { offset, .. } =
+                    entry.schema.layouts[ci].storage
+                {
+                    fixed_patches.push((ci, offset, pidx));
+                    continue;
+                }
+            }
+            all_fixed_i64 = false;
+            break;
+        }
         Some(FastPkUpdatePlan {
             ddl_epoch,
             table_id: tid,
             entry: CachedTableEntry(entry),
             pk_param_idx,
             assigns,
+            fixed_i64_patches: if all_fixed_i64 {
+                Some(fixed_patches)
+            } else {
+                None
+            },
         })
     }
 
@@ -1700,6 +1730,62 @@ impl Database {
         let target_alias = del.alias.as_deref().unwrap_or(&del.table_name);
         let target_width = entry.schema.columns.len();
         let snap = self.txn_mgr.read_only_snapshot();
+
+        // Zero-decode fast path for single-table bulk DELETE when no triggers, FKs, or RETURNING!
+        if del.using.is_none()
+            && del.returning.is_none()
+            && self.trigger_count.load(AtomicOrdering::Acquire) == 0
+            && !self.has_foreign_keys.load(AtomicOrdering::Acquire)
+            && entry.constraints.foreign_keys.is_empty()
+        {
+            let layout = RowLayout::from_schema(target_alias, &entry.schema);
+            if let Some(w) = del.where_clause.as_ref() {
+                if let Some((start_k, end_k, exact_match)) =
+                    try_extract_pk_range(w, &entry, target_alias, params)
+                {
+                    if exact_match {
+                        let vis = self.txn_mgr.visibility_guard();
+                        let schema = &entry.schema;
+                        let mut pks: Vec<i64> = Vec::new();
+                        let mut fallback_keys: Vec<Vec<u8>> = Vec::new();
+                        entry.tree.scan_range(
+                            start_k.as_ref().map(|k| k.as_slice()),
+                            end_k.as_ref().map(|k| k.as_slice()),
+                            |k, bytes| {
+                                if k.len() == 8 {
+                                    if let Ok(view) = RowView::new(bytes, schema) {
+                                        if vis.is_visible(view.xmin(), view.xmax(), &snap) {
+                                            let mut pk_be = [0u8; 8];
+                                            pk_be.copy_from_slice(k);
+                                            pks.push(decode_i64_key(&pk_be));
+                                        } else {
+                                            fallback_keys.push(k.to_vec());
+                                        }
+                                    }
+                                }
+                                true
+                            },
+                        )?;
+                        drop(vis);
+                        for k in fallback_keys {
+                            if k.len() == 8
+                                && self
+                                    .version_store
+                                    .find_visible(tid, &k, &snap, &self.txn_mgr)
+                                    .is_some()
+                            {
+                                let mut pk_be = [0u8; 8];
+                                pk_be.copy_from_slice(&k);
+                                pks.push(decode_i64_key(&pk_be));
+                            }
+                        }
+                        let deleted = self.delete_batch_i64(tid, &pks)?;
+                        return Ok(QueryResult::empty(deleted as u64));
+                    }
+                }
+            }
+            let _ = layout;
+        }
 
         let matched: Vec<(i64, Vec<Value>)> = if let Some(ref using_factor) = del.using {
             // Multi-table `DELETE FROM tbl [alias] USING other [JOIN ...] WHERE ...`
@@ -3072,39 +3158,53 @@ impl Database {
             }
         }
 
-        let bound_filter = match where_expr {
-            Some(w) => Some(bind_expr(w, layout, params)?),
-            None => None,
+        let pk_range = where_expr.and_then(|w| try_extract_pk_range(w, entry, alias, params));
+        let (start_k, end_k, skip_filter) = match pk_range {
+            Some((s, e, exact)) => (s, e, exact),
+            None => (None, None, false),
+        };
+
+        let bound_filter = if skip_filter {
+            None
+        } else {
+            match where_expr {
+                Some(w) => Some(bind_expr(w, layout, params)?),
+                None => None,
+            }
         };
         let vis = self.txn_mgr.visibility_guard();
         let schema = &entry.schema;
         let mut out = Vec::new();
         let mut fallback_keys: Vec<Vec<u8>> = Vec::new();
 
-        entry.tree.scan_range(None, None, |k, bytes| {
-            if k.len() == 8 {
-                if let Ok(view) = RowView::new(bytes, schema) {
-                    if vis.is_visible(view.xmin(), view.xmax(), snap) {
-                        let row = view.decode_all();
-                        let pass = match &bound_filter {
-                            Some(bf) => matches!(
-                                eval_bound(bf, &row, &self.json_dict),
-                                Ok(v) if is_truthy(&v)
-                            ),
-                            None => true,
-                        };
-                        if pass {
-                            let mut pk_be = [0u8; 8];
-                            pk_be.copy_from_slice(k);
-                            out.push((decode_i64_key(&pk_be), row));
+        entry.tree.scan_range(
+            start_k.as_ref().map(|k| k.as_slice()),
+            end_k.as_ref().map(|k| k.as_slice()),
+            |k, bytes| {
+                if k.len() == 8 {
+                    if let Ok(view) = RowView::new(bytes, schema) {
+                        if vis.is_visible(view.xmin(), view.xmax(), snap) {
+                            let row = view.decode_all();
+                            let pass = match &bound_filter {
+                                Some(bf) => matches!(
+                                    eval_bound(bf, &row, &self.json_dict),
+                                    Ok(v) if is_truthy(&v)
+                                ),
+                                None => true,
+                            };
+                            if pass {
+                                let mut pk_be = [0u8; 8];
+                                pk_be.copy_from_slice(k);
+                                out.push((decode_i64_key(&pk_be), row));
+                            }
+                        } else {
+                            fallback_keys.push(k.to_vec());
                         }
-                    } else {
-                        fallback_keys.push(k.to_vec());
                     }
                 }
-            }
-            true
-        })?;
+                true
+            },
+        )?;
         drop(vis);
 
         for k in fallback_keys {
@@ -4032,6 +4132,92 @@ fn matches_col(e: &Expr, alias: &str, col_name: &str) -> bool {
             name,
         } => t.eq_ignore_ascii_case(alias) && name.eq_ignore_ascii_case(col_name),
         _ => false,
+    }
+}
+
+/// Extracts B+Tree key bounds `(start_inclusive, end_exclusive, exact_predicate)` for simple
+/// PK range predicates (`pk <= N`, `pk < N`, `pk >= N`, `pk > N`, `pk BETWEEN A AND B`).
+pub(crate) fn try_extract_pk_range(
+    expr: &Expr,
+    entry: &TableEntry,
+    alias: &str,
+    params: &[Value],
+) -> Option<(Option<[u8; 8]>, Option<[u8; 8]>, bool)> {
+    if entry.constraints.synthetic_pk {
+        return None;
+    }
+    let pk_col = &entry.schema.columns[entry.schema.primary_key_col];
+    if pk_col.data_type != DataType::Int64 {
+        return None;
+    }
+    let pk_name = &pk_col.name;
+    let is_pk = |e: &Expr| match e {
+        Expr::Column { table: None, name } => name.eq_ignore_ascii_case(pk_name),
+        Expr::Column {
+            table: Some(t),
+            name,
+        } => {
+            (t.eq_ignore_ascii_case(alias) || t.eq_ignore_ascii_case(&entry.schema.name))
+                && name.eq_ignore_ascii_case(pk_name)
+        }
+        _ => false,
+    };
+    let const_i64 = |e: &Expr| -> Option<i64> {
+        match e {
+            Expr::Literal(Literal::Int(v)) => Some(*v),
+            Expr::Param(p) if *p >= 1 => match params.get(*p - 1) {
+                Some(Value::Int64(v)) => Some(*v),
+                _ => None,
+            },
+            _ => None,
+        }
+    };
+    match expr {
+        Expr::BinaryOp { left, op, right } => {
+            let (cmp_op, bound) = if is_pk(left) {
+                (*op, const_i64(right)?)
+            } else if is_pk(right) {
+                let flipped = match op {
+                    BinaryOp::Lt => BinaryOp::Gt,
+                    BinaryOp::Le => BinaryOp::Ge,
+                    BinaryOp::Gt => BinaryOp::Lt,
+                    BinaryOp::Ge => BinaryOp::Le,
+                    _ => return None,
+                };
+                (flipped, const_i64(left)?)
+            } else {
+                return None;
+            };
+            match cmp_op {
+                BinaryOp::Ge => Some((Some(dovetail_storage::encode_i64_key(bound)), None, true)),
+                BinaryOp::Gt => {
+                    let next = bound.checked_add(1)?;
+                    Some((Some(dovetail_storage::encode_i64_key(next)), None, true))
+                }
+                BinaryOp::Lt => Some((None, Some(dovetail_storage::encode_i64_key(bound)), true)),
+                BinaryOp::Le => {
+                    let next = bound.checked_add(1)?;
+                    Some((None, Some(dovetail_storage::encode_i64_key(next)), true))
+                }
+                _ => None,
+            }
+        }
+        Expr::Between {
+            expr: inner,
+            low,
+            high,
+            negated: false,
+        } if is_pk(inner) => {
+            let lo = const_i64(low)?;
+            let hi = const_i64(high)?;
+            let hi_next = hi.checked_add(1)?;
+            Some((
+                Some(dovetail_storage::encode_i64_key(lo)),
+                Some(dovetail_storage::encode_i64_key(hi_next)),
+                true,
+            ))
+        }
+        _ => None,
     }
 }
 

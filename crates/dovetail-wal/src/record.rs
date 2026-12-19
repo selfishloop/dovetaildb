@@ -50,6 +50,19 @@ pub struct WalRecord {
     pub payload: WalPayload,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BorrowedWalPayload<'a> {
+    PutRow {
+        table_id: TableId,
+        key: &'a [u8],
+        value: &'a [u8],
+    },
+    DeleteRow {
+        table_id: TableId,
+        key: &'a [u8],
+    },
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WalPayload {
     BeginTxn,
@@ -376,5 +389,103 @@ impl WalRecord {
             },
             total_len,
         )))
+    }
+
+    /// Zero-allocation plaintext header + CRC32C validator for Pass 1 recovery & tail scans.
+    /// Returns `Ok(Some((lsn, txn_id, op_type, total_len)))` on valid record, `Ok(None)` at torn/stale tail.
+    #[inline]
+    pub fn verify_header_plaintext(
+        buf: &[u8],
+        min_expected_lsn: Lsn,
+    ) -> Result<Option<(Lsn, TxnId, WalOpType, usize)>> {
+        if buf.len() < WAL_RECORD_HEADER_SIZE {
+            return Ok(None);
+        }
+        let stored_crc = u32::from_le_bytes(buf[0..4].try_into().unwrap());
+        let total_len = u32::from_le_bytes(buf[4..8].try_into().unwrap()) as usize;
+        if total_len == 0 || total_len < WAL_RECORD_HEADER_SIZE || total_len > buf.len() {
+            return Ok(None);
+        }
+        if stored_crc != crc32c(&buf[4..total_len]) {
+            return Ok(None);
+        }
+        let lsn = u64::from_le_bytes(buf[8..16].try_into().unwrap());
+        if lsn < min_expected_lsn {
+            return Ok(None);
+        }
+        let txn_id = u64::from_le_bytes(buf[16..24].try_into().unwrap());
+        let op_type = WalOpType::from_u8(buf[32]).ok_or_else(|| {
+            DovetailError::WalError(format!("Unknown WAL op_type {}", buf[32]))
+        })?;
+        let p = &buf[WAL_RECORD_HEADER_SIZE..total_len];
+        match op_type {
+            WalOpType::PutRow => {
+                if p.len() < 10 {
+                    return Err(DovetailError::WalError("Truncated PutRow payload".into()));
+                }
+                let key_len = u16::from_le_bytes(p[4..6].try_into().unwrap()) as usize;
+                let val_len = u32::from_le_bytes(p[6..10].try_into().unwrap()) as usize;
+                if p.len() < 10 + key_len + val_len {
+                    return Err(DovetailError::WalError("PutRow length overflow".into()));
+                }
+            }
+            WalOpType::DeleteRow => {
+                if p.len() < 6 {
+                    return Err(DovetailError::WalError("Truncated DeleteRow payload".into()));
+                }
+                let key_len = u16::from_le_bytes(p[4..6].try_into().unwrap()) as usize;
+                if p.len() < 6 + key_len {
+                    return Err(DovetailError::WalError("DeleteRow length overflow".into()));
+                }
+            }
+            WalOpType::Checkpoint => {
+                if p.len() < 8 {
+                    return Err(DovetailError::WalError("Truncated Checkpoint payload".into()));
+                }
+            }
+            WalOpType::BeginTxn | WalOpType::CommitTxn | WalOpType::AbortTxn => {}
+        }
+        Ok(Some((lsn, txn_id, op_type, total_len)))
+    }
+
+    /// Zero-allocation borrowed redo decoder for Pass 2 plaintext records whose CRC32C and payload
+    /// bounds were ALREADY verified in Pass 1 (`verify_header_plaintext`).
+    #[inline]
+    pub fn decode_borrowed_redo_unchecked(
+        buf: &[u8],
+    ) -> Option<(Lsn, TxnId, BorrowedWalPayload<'_>)> {
+        if buf.len() < WAL_RECORD_HEADER_SIZE {
+            return None;
+        }
+        let lsn = u64::from_le_bytes(buf[8..16].try_into().unwrap());
+        let txn_id = u64::from_le_bytes(buf[16..24].try_into().unwrap());
+        let p = &buf[WAL_RECORD_HEADER_SIZE..];
+        match buf[32] {
+            4 => {
+                // PutRow
+                let table_id = u32::from_le_bytes(p[0..4].try_into().unwrap());
+                let key_len = u16::from_le_bytes(p[4..6].try_into().unwrap()) as usize;
+                let val_len = u32::from_le_bytes(p[6..10].try_into().unwrap()) as usize;
+                let key = &p[10..10 + key_len];
+                let value = &p[10 + key_len..10 + key_len + val_len];
+                Some((
+                    lsn,
+                    txn_id,
+                    BorrowedWalPayload::PutRow {
+                        table_id,
+                        key,
+                        value,
+                    },
+                ))
+            }
+            5 => {
+                // DeleteRow
+                let table_id = u32::from_le_bytes(p[0..4].try_into().unwrap());
+                let key_len = u16::from_le_bytes(p[4..6].try_into().unwrap()) as usize;
+                let key = &p[6..6 + key_len];
+                Some((lsn, txn_id, BorrowedWalPayload::DeleteRow { table_id, key }))
+            }
+            _ => None,
+        }
     }
 }

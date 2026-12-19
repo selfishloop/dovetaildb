@@ -794,6 +794,64 @@ impl BTree {
         Ok(false)
     }
 
+    /// Single-traversal in-place fixed-size update for inline (uncompressed, non-overflow) rows.
+    ///
+    /// - Traverses root->leaf ONCE under `tree_latch.read()`.
+    /// - If `key` exists AND is stored as uncompressed `LeafValKind::Inline`, invokes `check_and_mutate`:
+    ///   - Returning `Ok(Some(res))` writes the mutated bytes in-place (zero cell relocation/splitting!),
+    ///     updates the leaf LSN, and returns `Ok(Some(res))`.
+    ///   - Returning `Ok(None)` leaves the page clean and tells caller to fall back.
+    /// - Returns `Ok(None)` if key is absent or stored compressed/overflow.
+    pub fn update_inline_in_place<T, F>(
+        &self,
+        key: &[u8],
+        lsn: Lsn,
+        mut check_and_mutate: F,
+    ) -> Result<Option<T>>
+    where
+        F: FnMut(&mut [u8]) -> Result<Option<T>>,
+    {
+        let _tree_guard = self.tree_latch.read().unwrap();
+        let mut page_id = self.root_page_id.load(AtomicOrdering::Acquire);
+        loop {
+            let page = self.pool.fetch_page_read(page_id)?;
+            match page.page_type() {
+                Some(PageType::BTreeLeaf) => {
+                    drop(page);
+                    let mut leaf = self.pool.fetch_page_write(page_id)?;
+                    let Ok(idx) = leaf_search(&leaf, key) else {
+                        return Ok(None);
+                    };
+                    let slot = Slot::read(&leaf, LEAF_SLOTS_START, idx);
+                    let off = slot.offset as usize;
+                    let raw = u16::from_le_bytes(leaf.data[off..off + 2].try_into().unwrap());
+                    if (raw & (OVERFLOW_LEN_FLAG | INLINE_COMPRESSED_FLAG)) != 0 {
+                        return Ok(None);
+                    }
+                    let stored_len = leaf_stored_val_len(raw);
+                    let start = off + 2 + slot.key_len as usize;
+                    let res = check_and_mutate(&mut leaf.data[start..start + stored_len])?;
+                    if let Some(val) = res {
+                        if lsn > leaf.lsn() {
+                            leaf.set_lsn(lsn);
+                        }
+                        return Ok(Some(val));
+                    }
+                    return Ok(None);
+                }
+                Some(PageType::BTreeInternal) => {
+                    page_id = internal_find_child(&page, key);
+                }
+                other => {
+                    return Err(DovetailError::Corruption(format!(
+                        "Unexpected page type {:?} in B+Tree page {}",
+                        other, page_id
+                    )));
+                }
+            }
+        }
+    }
+
     /// Single-traversal MVCC-friendly upsert:
     /// - Fast-path O(1) rightmost-leaf append when inserting monotonically increasing keys (ZERO root/internal traversal!).
     /// - If `key` already exists, invokes `check_old(existing_bytes)?` BEFORE mutating the page and returns `Ok(Some(old_bytes))`.

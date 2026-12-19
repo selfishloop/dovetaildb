@@ -1,4 +1,5 @@
 use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::RwLock;
 
 use dovetail_common::{TableId, TxnId};
@@ -16,6 +17,25 @@ fn version_shard(table_id: TableId, key: &[u8]) -> usize {
     (h as usize) & (VERSION_SHARDS - 1)
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum VersionKey {
+    Key8(TableId, [u8; 8]),
+    Var(TableId, Vec<u8>),
+}
+
+impl VersionKey {
+    #[inline]
+    fn from_slice(table_id: TableId, key: &[u8]) -> Self {
+        if key.len() == 8 {
+            let mut arr = [0u8; 8];
+            arr.copy_from_slice(key);
+            VersionKey::Key8(table_id, arr)
+        } else {
+            VersionKey::Var(table_id, key.to_vec())
+        }
+    }
+}
+
 /// Historical row version stored out-of-line in RAM (HyPer / Umbra style) so the B+Tree always
 /// keeps the latest version in-place for zero-overhead fast-path reads.
 #[derive(Debug, Clone)]
@@ -29,7 +49,9 @@ pub struct OldVersion {
 
 /// Sharded in-memory MVCC version chain store with watermark-based garbage collection.
 pub struct VersionStore {
-    shards: Vec<RwLock<HashMap<(TableId, Vec<u8>), VecDeque<OldVersion>>>>,
+    shards: Vec<RwLock<HashMap<VersionKey, VecDeque<OldVersion>>>>,
+    total_versions: AtomicUsize,
+    last_gc_watermark: AtomicU64,
 }
 
 impl Default for VersionStore {
@@ -44,7 +66,11 @@ impl VersionStore {
         for _ in 0..VERSION_SHARDS {
             shards.push(RwLock::new(HashMap::new()));
         }
-        Self { shards }
+        Self {
+            shards,
+            total_versions: AtomicUsize::new(0),
+            last_gc_watermark: AtomicU64::new(0),
+        }
     }
 
     /// Prepends a superseded row version onto the head (newest-first) of the key's version chain.
@@ -60,13 +86,15 @@ impl VersionStore {
             row_bytes[8..16].copy_from_slice(&xmax.to_le_bytes());
         }
         let shard = version_shard(table_id, key);
+        let lk = VersionKey::from_slice(table_id, key);
         let mut map = self.shards[shard].write().unwrap();
-        let chain = map.entry((table_id, key.to_vec())).or_default();
+        let chain = map.entry(lk).or_default();
         chain.push_front(OldVersion {
             xmin,
             xmax,
             row_bytes,
         });
+        self.total_versions.fetch_add(1, Ordering::Relaxed);
     }
 
     /// Removes the most recent version pushed by `aborted_txn_id` (used during `ROLLBACK`).
@@ -77,8 +105,8 @@ impl VersionStore {
         aborted_txn_id: TxnId,
     ) -> Option<OldVersion> {
         let shard = version_shard(table_id, key);
+        let lk = VersionKey::from_slice(table_id, key);
         let mut map = self.shards[shard].write().unwrap();
-        let lk = (table_id, key.to_vec());
         let popped = if let Some(chain) = map.get_mut(&lk) {
             if let Some(pos) = chain.iter().position(|v| v.xmax == aborted_txn_id) {
                 chain.remove(pos)
@@ -93,6 +121,9 @@ impl VersionStore {
                 map.remove(&lk);
             }
         }
+        if popped.is_some() {
+            self.total_versions.fetch_sub(1, Ordering::Relaxed);
+        }
         popped
     }
 
@@ -104,9 +135,13 @@ impl VersionStore {
         snapshot: &Snapshot,
         txn_mgr: &TxnManager,
     ) -> Option<Vec<u8>> {
+        if self.total_versions.load(Ordering::Relaxed) == 0 {
+            return None;
+        }
         let shard = version_shard(table_id, key);
+        let lk = VersionKey::from_slice(table_id, key);
         let map = self.shards[shard].read().unwrap();
-        let chain = map.get(&(table_id, key.to_vec()))?;
+        let chain = map.get(&lk)?;
         for v in chain {
             if txn_mgr.is_visible(v.xmin, v.xmax, snapshot) {
                 return Some(v.row_bytes.clone());
@@ -118,22 +153,35 @@ impl VersionStore {
     /// Garbage-collects all historical versions whose `xmax` committed strictly before `oldest_active_read_ts`.
     /// Returns the number of reclaimed versions.
     pub fn gc(&self, oldest_active_read_ts: Timestamp, txn_mgr: &TxnManager) -> usize {
+        if self.total_versions.load(Ordering::Relaxed) == 0 {
+            return 0;
+        }
+        let prev_wm = self.last_gc_watermark.load(Ordering::Acquire);
+        if oldest_active_read_ts <= prev_wm {
+            return 0;
+        }
         let mut reclaimed = 0usize;
         for shard in &self.shards {
             let mut map = shard.write().unwrap();
+            if map.is_empty() {
+                continue;
+            }
             map.retain(|_, chain| {
                 let before = chain.len();
-                chain.retain(|v| {
-                    match txn_mgr.commit_ts_of(v.xmax) {
-                        // Version was superseded before every active snapshot -> safe to drop!
-                        Some(cts) if cts < oldest_active_read_ts => false,
-                        _ => true,
-                    }
+                chain.retain(|v| match txn_mgr.commit_ts_of(v.xmax) {
+                    // Version was superseded before every active snapshot -> safe to drop!
+                    Some(cts) if cts < oldest_active_read_ts => false,
+                    _ => true,
                 });
                 reclaimed += before - chain.len();
                 !chain.is_empty()
             });
         }
+        if reclaimed > 0 {
+            self.total_versions.fetch_sub(reclaimed, Ordering::Relaxed);
+        }
+        self.last_gc_watermark
+            .fetch_max(oldest_active_read_ts, Ordering::Release);
         reclaimed
     }
 }

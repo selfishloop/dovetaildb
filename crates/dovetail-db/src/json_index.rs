@@ -614,6 +614,18 @@ impl JsonIndex {
             }
             return Ok(());
         }
+        // Zero-allocation fast path for non-predicate ScalarBTree Int64/Timestamp indexes!
+        if matches!(self.kind, JsonIndexKind::ScalarBTree) && self.predicate.is_none() {
+            let dt = schema.columns[self.json_col_idx].data_type;
+            if matches!(dt, DataType::Int64 | DataType::Timestamp) {
+                let view = RowView::new(row_bytes, schema)?;
+                if let Some(v) = view.get_i64(self.json_col_idx) {
+                    let k = encode_expr_i64_key(v, pk_be);
+                    self.tree.insert(&k, &[], lsn, true)?;
+                }
+                return Ok(());
+            }
+        }
         let mut keys = Vec::new();
         self.extract_keys_for_row(schema, pk_be, row_bytes, &mut keys)?;
         for k in keys {
@@ -675,6 +687,18 @@ impl JsonIndex {
                 }
             }
             return Ok(());
+        }
+        // Zero-allocation fast path for non-predicate ScalarBTree Int64/Timestamp indexes!
+        if matches!(self.kind, JsonIndexKind::ScalarBTree) && self.predicate.is_none() {
+            let dt = schema.columns[self.json_col_idx].data_type;
+            if matches!(dt, DataType::Int64 | DataType::Timestamp) {
+                let view = RowView::new(old_row_bytes, schema)?;
+                if let Some(v) = view.get_i64(self.json_col_idx) {
+                    let k = encode_expr_i64_key(v, pk_be);
+                    let _ = self.tree.delete(&k, lsn)?;
+                }
+                return Ok(());
+            }
         }
         let mut keys = Vec::new();
         self.extract_keys_for_row(schema, pk_be, old_row_bytes, &mut keys)?;

@@ -1,11 +1,80 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::{File, OpenOptions};
 use std::hash::{BuildHasherDefault, Hasher};
-use std::io::{Read, Seek, SeekFrom, Write};
 use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
+
+#[cfg(unix)]
+fn spill_write_all_at(file: &File, mut buf: &[u8], mut offset: u64) -> std::io::Result<()> {
+    use std::os::unix::fs::FileExt;
+    while !buf.is_empty() {
+        let n = file.write_at(buf, offset)?;
+        if n == 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::WriteZero,
+                "failed to write spill page",
+            ));
+        }
+        buf = &buf[n..];
+        offset += n as u64;
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn spill_write_all_at(file: &File, mut buf: &[u8], mut offset: u64) -> std::io::Result<()> {
+    use std::os::windows::fs::FileExt;
+    while !buf.is_empty() {
+        let n = file.seek_write(buf, offset)?;
+        if n == 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::WriteZero,
+                "failed to write spill page",
+            ));
+        }
+        buf = &buf[n..];
+        offset += n as u64;
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn spill_read_exact_at(file: &File, mut buf: &mut [u8], mut offset: u64) -> std::io::Result<()> {
+    use std::os::unix::fs::FileExt;
+    while !buf.is_empty() {
+        let n = file.read_at(buf, offset)?;
+        if n == 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                "unexpected EOF reading spill page",
+            ));
+        }
+        let tmp = buf;
+        buf = &mut tmp[n..];
+        offset += n as u64;
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn spill_read_exact_at(file: &File, mut buf: &mut [u8], mut offset: u64) -> std::io::Result<()> {
+    use std::os::windows::fs::FileExt;
+    while !buf.is_empty() {
+        let n = file.seek_read(buf, offset)?;
+        if n == 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                "unexpected EOF reading spill page",
+            ));
+        }
+        let tmp = buf;
+        buf = &mut tmp[n..];
+        offset += n as u64;
+    }
+    Ok(())
+}
 
 use dovetail_common::{DovetailError, PageId, Result, INVALID_PAGE_ID};
 
@@ -141,8 +210,7 @@ impl UncommittedSpillStore {
         };
         let offset = slot * (PAGE_SIZE as u64);
         let f = self.ensure_file()?;
-        f.seek(SeekFrom::Start(offset))?;
-        f.write_all(&page.data)?;
+        spill_write_all_at(f, &page.data, offset)?;
         self.slots.insert(pid, (slot, epoch));
         Ok(())
     }
@@ -153,9 +221,8 @@ impl UncommittedSpillStore {
             return Ok(None);
         };
         let offset = slot * (PAGE_SIZE as u64);
-        if let Some(ref mut f) = self.file {
-            f.seek(SeekFrom::Start(offset))?;
-            f.read_exact(&mut page.data)?;
+        if let Some(ref f) = self.file {
+            spill_read_exact_at(f, &mut page.data, offset)?;
         }
         self.free_slots.push(slot);
         if self.slots.is_empty() {
@@ -225,25 +292,56 @@ impl S3FifoState {
     }
 
     /// Fallback victim selector used ONLY when every resident frame is uncommitted-dirty or pinned:
-    /// selects an unpinned uncommitted frame to spill safely into `<db>.dtspill` (never `.dtdb`).
+    /// selects a cold unpinned uncommitted frame to spill safely into `<db>.dtspill` (never `.dtdb`),
+    /// respecting S3-FIFO frequency counters so hot B+Tree root/internal nodes stay resident in RAM!
     fn select_unpinned_for_spill(&mut self, frames: &[BufferFrame]) -> Option<usize> {
-        let total = self.small.len() + self.main.len();
-        for _ in 0..self.small.len() {
-            if let Some(fid) = self.small.pop_front() {
-                if frames[fid].pin_count.load(Ordering::Acquire) == 0 {
-                    frames[fid].queue.store(QUEUE_NONE, Ordering::Relaxed);
-                    return Some(fid);
-                }
-                self.small.push_back(fid);
+        let max_probes = ((self.small.len() + self.main.len()) * 4).max(16);
+        let mut small_skips = 0usize;
+        let mut main_skips = 0usize;
+        for _ in 0..max_probes {
+            if small_skips >= self.small.len() && main_skips >= self.main.len() {
+                break;
             }
-        }
-        for _ in 0..total.max(self.main.len()) {
-            if let Some(fid) = self.main.pop_front() {
-                if frames[fid].pin_count.load(Ordering::Acquire) == 0 {
-                    frames[fid].queue.store(QUEUE_NONE, Ordering::Relaxed);
+            let prefer_small = (self.small.len() >= self.small_target
+                && small_skips < self.small.len())
+                || self.main.is_empty();
+            if prefer_small {
+                if let Some(fid) = self.small.pop_front() {
+                    let frame = &frames[fid];
+                    if frame.pin_count.load(Ordering::Acquire) > 0 {
+                        self.small.push_back(fid);
+                        small_skips += 1;
+                        continue;
+                    }
+                    small_skips = 0;
+                    let freq = frame.freq.load(Ordering::Relaxed);
+                    if freq > 0 {
+                        frame.freq.store(0, Ordering::Relaxed);
+                        frame.queue.store(QUEUE_MAIN, Ordering::Relaxed);
+                        self.main.push_back(fid);
+                    } else {
+                        frame.queue.store(QUEUE_NONE, Ordering::Relaxed);
+                        return Some(fid);
+                    }
+                }
+            } else if let Some(fid) = self.main.pop_front() {
+                let frame = &frames[fid];
+                if frame.pin_count.load(Ordering::Acquire) > 0 {
+                    self.main.push_back(fid);
+                    main_skips += 1;
+                    continue;
+                }
+                main_skips = 0;
+                let freq = frame.freq.load(Ordering::Relaxed);
+                if freq > 0 {
+                    frame.freq.store(freq - 1, Ordering::Relaxed);
+                    self.main.push_back(fid);
+                } else {
+                    frame.queue.store(QUEUE_NONE, Ordering::Relaxed);
                     return Some(fid);
                 }
-                self.main.push_back(fid);
+            } else {
+                break;
             }
         }
         None
@@ -288,10 +386,14 @@ impl S3FifoState {
 
         let max_probes = (frames.len() * 4).max(16);
         let mut small_skips = 0usize;
+        let mut main_skips = 0usize;
         for _ in 0..max_probes {
+            if small_skips >= self.small.len() && main_skips >= self.main.len() {
+                break;
+            }
             let prefer_small = (self.small.len() >= self.small_target
                 && small_skips < self.small.len())
-                || self.main.is_empty();
+                || (self.main.is_empty() && small_skips < self.small.len());
             if prefer_small {
                 if let Some(fid) = self.small.pop_front() {
                     let frame = &frames[fid];
@@ -322,23 +424,27 @@ impl S3FifoState {
                         return Some(fid);
                     }
                 }
-            } else if let Some(fid) = self.main.pop_front() {
-                let frame = &frames[fid];
-                let is_uncommitted = uncommitted_epoch.map_or(false, |ep| {
-                    frame.dirty.load(Ordering::Acquire)
-                        && frame.uncommitted_epoch.load(Ordering::Acquire) == ep
-                });
-                if frame.pin_count.load(Ordering::Acquire) > 0 || is_uncommitted {
-                    self.main.push_back(fid);
-                    continue;
-                }
-                let freq = frame.freq.load(Ordering::Relaxed);
-                if freq > 0 {
-                    frame.freq.store(freq - 1, Ordering::Relaxed);
-                    self.main.push_back(fid);
-                } else {
-                    frame.queue.store(QUEUE_NONE, Ordering::Relaxed);
-                    return Some(fid);
+            } else if main_skips < self.main.len() {
+                if let Some(fid) = self.main.pop_front() {
+                    let frame = &frames[fid];
+                    let is_uncommitted = uncommitted_epoch.map_or(false, |ep| {
+                        frame.dirty.load(Ordering::Acquire)
+                            && frame.uncommitted_epoch.load(Ordering::Acquire) == ep
+                    });
+                    if frame.pin_count.load(Ordering::Acquire) > 0 || is_uncommitted {
+                        self.main.push_back(fid);
+                        main_skips += 1;
+                        continue;
+                    }
+                    main_skips = 0;
+                    let freq = frame.freq.load(Ordering::Relaxed);
+                    if freq > 0 {
+                        frame.freq.store(freq - 1, Ordering::Relaxed);
+                        self.main.push_back(fid);
+                    } else {
+                        frame.queue.store(QUEUE_NONE, Ordering::Relaxed);
+                        return Some(fid);
+                    }
                 }
             } else {
                 break;
@@ -358,6 +464,9 @@ pub struct BufferPool {
     active_write_txns: AtomicUsize,
     /// Monotonic epoch bumped whenever `active_write_txns` drops back to 0.
     committed_epoch: AtomicU64,
+    /// When true (`SyncMode::Full`), dirty evictions flush via DoublewriteStream + 2x fsync.
+    /// When false (`SyncMode::Normal`), dirty evictions write directly to OS cache and defer fsync to `checkpoint()`.
+    sync_on_evict: AtomicBool,
     hits: AtomicU64,
     misses: AtomicU64,
 }
@@ -457,9 +566,16 @@ impl BufferPool {
             pending_frees: Mutex::new(Vec::new()),
             active_write_txns: AtomicUsize::new(0),
             committed_epoch: AtomicU64::new(1),
+            sync_on_evict: AtomicBool::new(true),
             hits: AtomicU64::new(0),
             misses: AtomicU64::new(0),
         }
+    }
+
+    /// Configures whether dirty-page evictions perform full doublewrite + fsync (`true` for `SyncMode::Full`)
+    /// or write directly to OS page cache with fsync deferred to `checkpoint()` (`false` for `SyncMode::Normal`).
+    pub fn set_sync_on_evict(&self, sync: bool) {
+        self.sync_on_evict.store(sync, Ordering::Release);
     }
 
     /// Marks the start of an explicit uncommitted write transaction (enables NO-STEAL protection).
@@ -826,11 +942,16 @@ impl BufferPool {
         victim_pid: PageId,
     ) -> Result<()> {
         const DWB_CHUNK_PAGES: usize = 128; // <= 2 MiB transient flush RAM
-        let batch_target = (self.frames.len() / 4).clamp(64, 1024);
+        let batch_target = (self.frames.len() / 2).clamp(128, 1024);
         let uncommitted_ep = self.current_uncommitted_epoch();
+        let use_doublewrite = self.sync_on_evict.load(Ordering::Acquire);
 
         let mut prepared = Vec::with_capacity(DWB_CHUNK_PAGES);
-        let mut dwb_stream = self.pager.begin_doublewrite_stream()?;
+        let mut dwb_stream = if use_doublewrite {
+            Some(self.pager.begin_doublewrite_stream()?)
+        } else {
+            None
+        };
 
         // 1. Always include the evicted victim (already unmapped from page_table & exclusively pinned).
         {
@@ -886,16 +1007,26 @@ impl BufferPool {
             drop(page_guard);
 
             if prepared.len() >= DWB_CHUNK_PAGES {
-                dwb_stream.push_chunk(&prepared)?;
+                if let Some(ref mut stream) = dwb_stream {
+                    stream.push_chunk(&prepared)?;
+                } else {
+                    self.pager.write_prepared_direct(&prepared)?;
+                }
                 prepared.clear();
             }
         }
 
         if !prepared.is_empty() {
-            dwb_stream.push_chunk(&prepared)?;
+            if let Some(ref mut stream) = dwb_stream {
+                stream.push_chunk(&prepared)?;
+            } else {
+                self.pager.write_prepared_direct(&prepared)?;
+            }
             prepared.clear();
         }
-        dwb_stream.commit()?;
+        if let Some(stream) = dwb_stream {
+            stream.commit()?;
+        }
 
         // 3. Durable on disk -> clear dirty bits (race-free via try_read + version check).
         self.frames[victim_fid]

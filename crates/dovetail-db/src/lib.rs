@@ -19,8 +19,8 @@ use dovetail_json::{
 use dovetail_storage::{encode_i64_key, encode_row, BTree, BufferPool, FileLock, Pager, RowView};
 use dovetail_txn::{RowLockManager, Snapshot, TxnManager, VersionStore};
 use dovetail_wal::{
-    replay_wal_streaming_with_key, SyncMode, WalManager, WalPayload, WalStats,
-    DEFAULT_PREALLOC_BYTES,
+    replay_wal_streaming_borrowed_with_key, BorrowedWalPayload, SyncMode, WalManager, WalPayload,
+    WalStats, DEFAULT_PREALLOC_BYTES,
 };
 
 pub use connection::Connection;
@@ -611,6 +611,7 @@ impl Database {
             opts.read_only,
         )?);
         let pool = Arc::new(BufferPool::new(pager.clone(), opts.buffer_pool_pages));
+        pool.set_sync_on_evict(opts.sync_mode == SyncMode::Full);
         let meta = pager.meta_snapshot();
 
         // Load or create system catalog B+Tree
@@ -740,145 +741,158 @@ impl Database {
             }
         }
 
-        // ARIES-lite Bounded-RAM Streaming Crash Recovery: replay committed WAL records in batches!
+        // ARIES-lite Bounded-RAM Zero-Alloc Streaming Crash Recovery: replay committed WAL records in batches!
         const REDO_BATCH_CAP: usize = 4096;
+        let table_has_idxs: HashMap<TableId, bool> = tables_by_id
+            .iter()
+            .map(|(&tid, e)| (tid, !e.json_indexes.read().unwrap().is_empty()))
+            .collect();
         let mut max_recovered_txn = meta.next_txn_id;
         let mut pending_tid: Option<TableId> = None;
         let mut pending_lsn: u64 = 0;
-        let mut pending_puts: Vec<(Vec<u8>, Vec<u8>)> = Vec::with_capacity(REDO_BATCH_CAP);
+        let mut pending_arena: Vec<u8> = Vec::with_capacity(512 * 1024);
+        let mut pending_ranges: Vec<(u32, u32, u32, u32)> = Vec::with_capacity(REDO_BATCH_CAP);
 
         let flush_pending_puts = |pending_tid: &mut Option<TableId>,
                                   pending_lsn: u64,
-                                  pending_puts: &mut Vec<(Vec<u8>, Vec<u8>)>,
+                                  pending_arena: &mut Vec<u8>,
+                                  pending_ranges: &mut Vec<(u32, u32, u32, u32)>,
                                   tables_by_id: &HashMap<TableId, Arc<TableEntry>>|
          -> Result<()> {
             if let Some(tid) = pending_tid.take() {
-                if !pending_puts.is_empty() {
+                if !pending_ranges.is_empty() {
                     if let Some(entry) = tables_by_id.get(&tid) {
+                        let arena = pending_arena.as_slice();
                         entry.tree.insert_batch(
-                            pending_puts.iter().map(|(k, v)| (k.as_slice(), v.as_slice())),
+                            pending_ranges.iter().map(|&(ks, ke, vs, ve)| {
+                                (&arena[ks as usize..ke as usize], &arena[vs as usize..ve as usize])
+                            }),
                             pending_lsn,
                             true,
                         )?;
                     }
-                    pending_puts.clear();
+                    pending_ranges.clear();
+                    pending_arena.clear();
                 }
             }
             Ok(())
         };
 
-        let summary = replay_wal_streaming_with_key(
+        let summary = replay_wal_streaming_borrowed_with_key(
             &wal_path,
             meta.checkpoint_lsn,
             opts.encryption_key.as_ref(),
-            |rec| {
-                if rec.txn_id >= max_recovered_txn {
-                    max_recovered_txn = rec.txn_id + 1;
+            |lsn, txn_id, payload| {
+                if txn_id >= max_recovered_txn {
+                    max_recovered_txn = txn_id + 1;
                 }
-                match rec.payload {
-                    WalPayload::PutRow {
+                match payload {
+                    BorrowedWalPayload::PutRow {
                         table_id,
                         key,
                         value,
                     } => {
                         if let Some(entry) = tables_by_id.get(&table_id) {
-                            let has_idxs = !entry.json_indexes.read().unwrap().is_empty();
+                            let has_idxs = *table_has_idxs.get(&table_id).unwrap_or(&false);
                             if !has_idxs {
                                 if pending_tid != Some(table_id)
-                                    || pending_puts.len() >= REDO_BATCH_CAP
+                                    || pending_ranges.len() >= REDO_BATCH_CAP
                                 {
                                     flush_pending_puts(
                                         &mut pending_tid,
                                         pending_lsn,
-                                        &mut pending_puts,
+                                        &mut pending_arena,
+                                        &mut pending_ranges,
                                         &tables_by_id,
                                     )?;
                                     pending_tid = Some(table_id);
                                 }
-                                pending_lsn = rec.lsn;
-                                pending_puts.push((key, value));
+                                pending_lsn = lsn;
+                                let ks = pending_arena.len() as u32;
+                                pending_arena.extend_from_slice(key);
+                                let ke = pending_arena.len() as u32;
+                                pending_arena.extend_from_slice(value);
+                                let ve = pending_arena.len() as u32;
+                                pending_ranges.push((ks, ke, ke, ve));
                             } else {
                                 flush_pending_puts(
                                     &mut pending_tid,
                                     pending_lsn,
-                                    &mut pending_puts,
+                                    &mut pending_arena,
+                                    &mut pending_ranges,
                                     &tables_by_id,
                                 )?;
-                                let old_row = entry.tree.get(&key)?;
-                                entry.tree.insert(&key, &value, rec.lsn, true)?;
+                                let old_row = entry.tree.get(key)?;
+                                entry.tree.insert(key, value, lsn, true)?;
                                 if key.len() == 8 {
                                     let mut pk_be = [0u8; 8];
-                                    pk_be.copy_from_slice(&key);
-                                    let idxs: Vec<Arc<JsonIndex>> = entry
-                                        .json_indexes
-                                        .read()
-                                        .unwrap()
-                                        .values()
-                                        .cloned()
-                                        .collect();
-                                    for idx in idxs {
+                                    pk_be.copy_from_slice(key);
+                                    let idxs = entry.json_indexes.read().unwrap();
+                                    for idx in idxs.values() {
                                         if let Some(ref old_b) = old_row {
                                             let _ = idx.unindex_row(
                                                 &entry.schema,
                                                 &pk_be,
                                                 old_b,
-                                                rec.lsn,
+                                                lsn,
                                             );
                                         }
                                         let _ = idx.index_row(
                                             &entry.schema,
                                             &pk_be,
-                                            &value,
-                                            rec.lsn,
+                                            value,
+                                            lsn,
                                         );
                                     }
                                 }
                             }
                         }
                     }
-                    WalPayload::DeleteRow { table_id, key } => {
+                    BorrowedWalPayload::DeleteRow { table_id, key } => {
                         flush_pending_puts(
                             &mut pending_tid,
                             pending_lsn,
-                            &mut pending_puts,
+                            &mut pending_arena,
+                            &mut pending_ranges,
                             &tables_by_id,
                         )?;
                         if let Some(entry) = tables_by_id.get(&table_id) {
-                            let has_idxs = !entry.json_indexes.read().unwrap().is_empty();
+                            let has_idxs = *table_has_idxs.get(&table_id).unwrap_or(&false);
                             let old_row = if has_idxs {
-                                entry.tree.get(&key)?
+                                entry.tree.get(key)?
                             } else {
                                 None
                             };
-                            let _ = entry.tree.delete(&key, rec.lsn)?;
+                            let _ = entry.tree.delete(key, lsn)?;
                             if has_idxs && key.len() == 8 {
                                 if let Some(ref old_b) = old_row {
                                     let mut pk_be = [0u8; 8];
-                                    pk_be.copy_from_slice(&key);
-                                    let idxs: Vec<Arc<JsonIndex>> = entry
-                                        .json_indexes
-                                        .read()
-                                        .unwrap()
-                                        .values()
-                                        .cloned()
-                                        .collect();
-                                    for idx in idxs {
-                                        let _ =
-                                            idx.unindex_row(&entry.schema, &pk_be, old_b, rec.lsn);
+                                    pk_be.copy_from_slice(key);
+                                    let idxs = entry.json_indexes.read().unwrap();
+                                    for idx in idxs.values() {
+                                        let _ = idx.unindex_row(&entry.schema, &pk_be, old_b, lsn);
                                     }
                                 }
                             }
                         }
                     }
-                    _ => {}
                 }
                 Ok(())
             },
         )?;
-        flush_pending_puts(&mut pending_tid, pending_lsn, &mut pending_puts, &tables_by_id)?;
+        flush_pending_puts(
+            &mut pending_tid,
+            pending_lsn,
+            &mut pending_arena,
+            &mut pending_ranges,
+            &tables_by_id,
+        )?;
         if summary.max_txn_id >= max_recovered_txn {
             max_recovered_txn = summary.max_txn_id + 1;
         }
+        // Keep `.dtwal` intact on disk after streaming replay instead of blocking `open()` on a full
+        // doublewrite checkpoint (matches SQLite's lazy WAL recovery; idempotent on repeated crash,
+        // and persisted atomically on the next `checkpoint()` or auto-checkpoint!).
         if summary.replayed_records > 0 && !opts.read_only {
             for (tid, entry) in &tables_by_id {
                 let encoded = encode_catalog_entry(
@@ -894,12 +908,6 @@ impl Database {
                     catalog_tree.insert(&ik, &iv, summary.max_lsn, true)?;
                 }
             }
-            let cat_root = catalog_tree.root_page_id();
-            pager.update_meta(|m| {
-                m.catalog_root_page = cat_root;
-                m.next_txn_id = m.next_txn_id.max(max_recovered_txn);
-            })?;
-            pool.flush_all()?;
         }
 
         // Synchronize SERIAL / AUTO_INCREMENT counters above max existing key (even after uncheckpointed crashes!)
@@ -931,12 +939,18 @@ impl Database {
         let wal = if opts.read_only {
             Arc::new(WalManager::open_read_only(&wal_path, initial_lsn))
         } else {
-            Arc::new(WalManager::open_with_key(
+            let known_tail = if wal_path.exists() {
+                Some((summary.valid_end_offset, summary.max_lsn))
+            } else {
+                None
+            };
+            Arc::new(WalManager::open_with_key_and_tail(
                 &wal_path,
                 opts.sync_mode,
                 initial_lsn,
                 opts.wal_prealloc_bytes,
                 opts.encryption_key,
+                known_tail,
             )?)
         };
 
@@ -3703,7 +3717,7 @@ impl Database {
         let snap = self.txn_mgr.read_only_snapshot();
 
         let backup_opts = DatabaseOptions {
-            buffer_pool_pages: 256,
+            buffer_pool_pages: 1024, // 16 MiB pool avoids eviction thrashing during VACUUM compaction
             sync_mode: SyncMode::Normal,
             wal_prealloc_bytes: 256 * 1024,
             wal_checkpoint_threshold_bytes: 0,
@@ -3727,6 +3741,10 @@ impl Database {
                 .collect();
             tables.sort_by_key(|e| e.schema.table_id);
 
+            let (freeze_txn_id, _) = backup.txn_mgr.commit_autocommit();
+            let freeze_xmin_le = freeze_txn_id.to_le_bytes();
+            let freeze_xmax_le = 0u64.to_le_bytes();
+
             let mut total_rows = 0u64;
             for entry in &tables {
                 let src_tid = entry.schema.table_id;
@@ -3743,40 +3761,65 @@ impl Database {
                     entry.constraints.synthetic_pk,
                     false,
                 )?;
+                let dst_entry = backup.get_table(dst_tid)?;
+                let old_dst_root = dst_entry.tree.root_page_id();
 
-                // Stream MVCC-visible rows at `&snap` in bounded chunks (<= 4,096 rows AND <= 2 MiB)
-                // keeping peak RAM tiny even on 16KB+ large-document tables!
+                // Zero-decode, zero-temp-WAL raw byte streaming into `dst_entry.tree` in bounded chunks
+                // (<= 4,096 rows AND <= 2 MiB), stamping frozen `xmin = freeze_txn_id, xmax = 0`.
                 const VACUUM_CHUNK_ROWS: usize = 4096;
                 const VACUUM_CHUNK_BYTES: usize = 2 * 1024 * 1024;
                 let mut row_cnt = 0u64;
-                let mut chunk: Vec<(i64, Vec<Value>)> = Vec::with_capacity(256);
-                let mut chunk_bytes = 0usize;
+                let mut raw_arena: Vec<u8> = Vec::with_capacity(256 * 1024);
+                let mut raw_ranges: Vec<([u8; 8], u32, u32)> = Vec::with_capacity(256);
                 let mut fallback_keys: Vec<Vec<u8>> = Vec::new();
                 let mut flush_err: Option<DovetailError> = None;
+
+                let flush_raw = |arena: &mut Vec<u8>, ranges: &mut Vec<([u8; 8], u32, u32)>| -> Result<()> {
+                    if ranges.is_empty() {
+                        return Ok(());
+                    }
+                    let buf = arena.as_slice();
+                    dst_entry.tree.insert_batch(
+                        ranges
+                            .iter()
+                            .map(|(k, s, e)| (k.as_slice(), &buf[*s as usize..*e as usize])),
+                        1,
+                        true,
+                    )?;
+                    ranges.clear();
+                    arena.clear();
+                    Ok(())
+                };
 
                 {
                     let vis = self.txn_mgr.visibility_guard();
                     entry.tree.scan_range(None, None, |k, bytes| {
-                        if k.len() != 8 {
+                        if k.len() != 8 || bytes.len() < 16 {
                             return true;
                         }
-                        if let Ok(view) = RowView::new(bytes, &entry.schema) {
-                            if vis.is_visible(view.xmin(), view.xmax(), &snap) {
-                                let pk = dovetail_storage::decode_i64_key(k);
-                                chunk_bytes += bytes.len();
-                                chunk.push((pk, view.decode_all()));
-                                row_cnt += 1;
-                                if chunk.len() >= VACUUM_CHUNK_ROWS || chunk_bytes >= VACUUM_CHUNK_BYTES {
-                                    if let Err(e) = backup.insert_batch_i64(dst_tid, &chunk) {
-                                        flush_err = Some(e);
-                                        return false;
-                                    }
-                                    chunk.clear();
-                                    chunk_bytes = 0;
+                        let xmin = u64::from_le_bytes(bytes[0..8].try_into().unwrap());
+                        let xmax = u64::from_le_bytes(bytes[8..16].try_into().unwrap());
+                        if vis.is_visible(xmin, xmax, &snap) {
+                            let mut kb = [0u8; 8];
+                            kb.copy_from_slice(k);
+                            let s = raw_arena.len() as u32;
+                            raw_arena.extend_from_slice(bytes);
+                            let e = raw_arena.len() as u32;
+                            raw_arena[s as usize..s as usize + 8].copy_from_slice(&freeze_xmin_le);
+                            raw_arena[s as usize + 8..s as usize + 16]
+                                .copy_from_slice(&freeze_xmax_le);
+                            raw_ranges.push((kb, s, e));
+                            row_cnt += 1;
+                            if raw_ranges.len() >= VACUUM_CHUNK_ROWS
+                                || raw_arena.len() >= VACUUM_CHUNK_BYTES
+                            {
+                                if let Err(err) = flush_raw(&mut raw_arena, &mut raw_ranges) {
+                                    flush_err = Some(err);
+                                    return false;
                                 }
-                            } else {
-                                fallback_keys.push(k.to_vec());
                             }
+                        } else {
+                            fallback_keys.push(k.to_vec());
                         }
                         true
                     })?;
@@ -3784,36 +3827,43 @@ impl Database {
                 if let Some(e) = flush_err {
                     return Err(e);
                 }
-                if !chunk.is_empty() {
-                    backup.insert_batch_i64(dst_tid, &chunk)?;
-                    chunk.clear();
-                    chunk_bytes = 0;
-                }
+                flush_raw(&mut raw_arena, &mut raw_ranges)?;
+
                 for fk in fallback_keys {
-                    if let Some(old_bytes) =
-                        self.version_store
-                            .find_visible(src_tid, &fk, &snap, &self.txn_mgr)
-                    {
-                        if let Ok(view) = RowView::new(&old_bytes, &entry.schema) {
-                            let pk = dovetail_storage::decode_i64_key(&fk);
-                            chunk_bytes += old_bytes.len();
-                            chunk.push((pk, view.decode_all()));
-                            row_cnt += 1;
-                            if chunk.len() >= VACUUM_CHUNK_ROWS || chunk_bytes >= VACUUM_CHUNK_BYTES {
-                                backup.insert_batch_i64(dst_tid, &chunk)?;
-                                chunk.clear();
-                                chunk_bytes = 0;
+                    if fk.len() == 8 {
+                        if let Some(old_bytes) =
+                            self.version_store
+                                .find_visible(src_tid, &fk, &snap, &self.txn_mgr)
+                        {
+                            if old_bytes.len() >= 16 {
+                                let mut kb = [0u8; 8];
+                                kb.copy_from_slice(&fk);
+                                let s = raw_arena.len() as u32;
+                                raw_arena.extend_from_slice(&old_bytes);
+                                let e = raw_arena.len() as u32;
+                                raw_arena[s as usize..s as usize + 8]
+                                    .copy_from_slice(&freeze_xmin_le);
+                                raw_arena[s as usize + 8..s as usize + 16]
+                                    .copy_from_slice(&freeze_xmax_le);
+                                raw_ranges.push((kb, s, e));
+                                row_cnt += 1;
+                                if raw_ranges.len() >= VACUUM_CHUNK_ROWS
+                                    || raw_arena.len() >= VACUUM_CHUNK_BYTES
+                                {
+                                    flush_raw(&mut raw_arena, &mut raw_ranges)?;
+                                }
                             }
                         }
                     }
                 }
-                if !chunk.is_empty() {
-                    backup.insert_batch_i64(dst_tid, &chunk)?;
+                flush_raw(&mut raw_arena, &mut raw_ranges)?;
+                let new_dst_root = dst_entry.tree.root_page_id();
+                if new_dst_root != old_dst_root {
+                    backup.persist_table_root(&dst_entry, new_dst_root, 1)?;
                 }
                 total_rows += row_cnt;
 
                 // Preserve exact SERIAL / synthetic_pk counter and row stats
-                let dst_entry = backup.get_table(dst_tid)?;
                 let next_ai = entry.constraints.next_auto_inc.load(Ordering::Acquire);
                 dst_entry
                     .constraints
@@ -3823,6 +3873,18 @@ impl Database {
                     .constraints
                     .stats_row_count
                     .store(row_cnt, Ordering::Release);
+
+                // Backfill any auto-created __unique_* indexes on `dst_entry` since we bulk-loaded raw rows!
+                let auto_idxs: Vec<Arc<JsonIndex>> = dst_entry
+                    .json_indexes
+                    .read()
+                    .unwrap()
+                    .values()
+                    .cloned()
+                    .collect();
+                for aidx in auto_idxs {
+                    backup.backfill_json_index(&dst_entry, &aidx)?;
+                }
 
                 // Recreate all user-defined secondary indexes (skipping auto-created __unique_* indexes)
                 let src_idxs: Vec<Arc<JsonIndex>> = entry

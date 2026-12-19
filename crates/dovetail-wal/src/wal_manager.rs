@@ -146,6 +146,19 @@ impl WalManager {
         prealloc_bytes: u64,
         encryption_key: Option<[u8; 32]>,
     ) -> Result<Self> {
+        Self::open_with_key_and_tail(path, sync_mode, initial_next_lsn, prealloc_bytes, encryption_key, None)
+    }
+
+    /// Opens the WAL using an already-scanned `(valid_end_offset, max_lsn)` from crash recovery
+    /// so `.dtwal` is NEVER scanned twice on startup!
+    pub fn open_with_key_and_tail(
+        path: impl AsRef<Path>,
+        sync_mode: SyncMode,
+        initial_next_lsn: Lsn,
+        prealloc_bytes: u64,
+        encryption_key: Option<[u8; 32]>,
+        known_tail: Option<(u64, Lsn)>,
+    ) -> Result<Self> {
         let path = path.as_ref().to_path_buf();
         let prealloc_size = prealloc_bytes.max(64 * 1024);
 
@@ -176,14 +189,16 @@ impl WalManager {
             file.read_exact(&mut hdr_buf)?;
             let hdr = WalHeader::decode(&hdr_buf)?;
 
-            // Scan valid tail to resume appending right after the last valid record.
-            let scan = crate::recovery::scan_wal_file_with_key(
-                &mut file,
-                hdr.base_lsn,
-                encryption_key.as_ref(),
-            )?;
-            let next_lsn = scan.max_lsn.saturating_add(1).max(initial_next_lsn).max(hdr.base_lsn);
-            (hdr, scan.valid_end_offset, next_lsn)
+            let (valid_end_offset, max_lsn) = match known_tail {
+                Some(t) => t,
+                None => crate::recovery::scan_wal_tail_with_key(
+                    &mut file,
+                    hdr.base_lsn,
+                    encryption_key.as_ref(),
+                )?,
+            };
+            let next_lsn = max_lsn.saturating_add(1).max(initial_next_lsn).max(hdr.base_lsn);
+            (hdr, valid_end_offset, next_lsn)
         };
 
         let flushed = start_lsn.saturating_sub(1);
