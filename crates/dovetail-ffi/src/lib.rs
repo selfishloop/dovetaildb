@@ -19,7 +19,7 @@ pub const DT_TYPE_TEXT: c_int = 4;
 pub const DT_TYPE_BLOB: c_int = 5;
 pub const DT_TYPE_JSONB: c_int = 6;
 
-static VERSION_CSTR: &[u8] = b"0.1.0\0";
+static VERSION_CSTR: &[u8] = concat!(env!("CARGO_PKG_VERSION"), "\0").as_bytes();
 static EMPTY_CSTR: &[u8] = b"\0";
 
 /// Opaque C handle representing an open DovetailDB session (`Connection` + `Database`).

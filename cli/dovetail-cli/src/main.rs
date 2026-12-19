@@ -83,7 +83,10 @@ fn main() {
     };
     let mut conn = Connection::new(db.clone());
 
-    println!("DovetailDB v0.1.0 — Embedded SQL + WAL/MVCC + Native JSONB Engine");
+    println!(
+        "DovetailDB v{} — Embedded SQL + WAL/MVCC + Native JSONB Engine",
+        env!("CARGO_PKG_VERSION")
+    );
     println!("Database: {} | Type '.help' for commands, '.quit' to exit.\n", db_path);
 
     let stdin = io::stdin();

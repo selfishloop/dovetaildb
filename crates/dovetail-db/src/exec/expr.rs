@@ -1489,7 +1489,7 @@ fn eval_scalar_function(
         }
         "gen_random_uuid" => Ok(Value::Uuid(crate::exec::functions::gen_random_uuid_bytes())),
         "version" => Ok(Value::Text(
-            "PostgreSQL 15.0 (DovetailDB 0.1.0)".into(),
+            concat!("PostgreSQL 15.0 (DovetailDB ", env!("CARGO_PKG_VERSION"), ")").into(),
         )),
         "current_database" => Ok(Value::Text("dovetail".into())),
         "current_schema" => Ok(Value::Text("public".into())),

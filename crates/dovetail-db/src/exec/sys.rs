@@ -226,7 +226,7 @@ impl Database {
             "pg_catalog.pg_settings" | "pg_settings" => {
                 let cols = vec!["name", "setting", "category"];
                 let rows = vec![
-                    vec![Value::Text("server_version".into()), Value::Text("15.0 (DovetailDB 0.1.0)".into()), Value::Text("Preset Options".into())],
+                    vec![Value::Text("server_version".into()), Value::Text(concat!("15.0 (DovetailDB ", env!("CARGO_PKG_VERSION"), ")").into()), Value::Text("Preset Options".into())],
                     vec![Value::Text("server_encoding".into()), Value::Text("UTF8".into()), Value::Text("Client Connection Defaults".into())],
                     vec![Value::Text("client_encoding".into()), Value::Text("UTF8".into()), Value::Text("Client Connection Defaults".into())],
                     vec![Value::Text("TimeZone".into()), Value::Text("UTC".into()), Value::Text("Client Connection Defaults".into())],
@@ -441,7 +441,7 @@ impl Database {
             }),
             "version" => Ok(QueryResult {
                 columns: vec!["version".into()],
-                rows: vec![vec![Value::Text("DovetailDB 0.1.0".into())]],
+                rows: vec![vec![Value::Text(concat!("DovetailDB ", env!("CARGO_PKG_VERSION")).into())]],
                 rows_affected: 0,
             }),
             "integrity_check" => {

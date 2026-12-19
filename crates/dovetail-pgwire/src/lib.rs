@@ -21,7 +21,7 @@ pub struct PgServerConfig {
     pub username: String,
     /// Optional cleartext password (`None` = trust local connections without password prompt).
     pub password: Option<String>,
-    /// Reported `server_version` parameter (default: `"15.0 (DovetailDB 0.1.0)"`).
+    /// Reported `server_version` parameter (default: `"15.0 (DovetailDB <CARGO_PKG_VERSION>)"`).
     pub server_version: String,
 }
 
@@ -32,7 +32,7 @@ impl Default for PgServerConfig {
             port: 5432,
             username: "postgres".into(),
             password: None,
-            server_version: "15.0 (DovetailDB 0.1.0)".into(),
+            server_version: concat!("15.0 (DovetailDB ", env!("CARGO_PKG_VERSION"), ")").into(),
         }
     }
 }
