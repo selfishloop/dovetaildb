@@ -17,6 +17,7 @@ fn print_usage() {
     println!("  --password <PASS>         Optional cleartext password (default: trust local)");
     println!("  --encryption-key <HEX64>  Optional 64-hex-char ChaCha20-Poly1305 AEAD key");
     println!("  --read-only               Open database in shared read-only mode");
+    println!("  --log-queries             Log incoming SQL queries and errors to stderr");
     println!("  -h, --help                Show this help message");
     println!();
     println!("EXAMPLES:");
@@ -94,6 +95,9 @@ fn main() {
             }
             "--read-only" => {
                 db_opts.read_only = true;
+            }
+            "--log-queries" => {
+                cfg.log_queries = true;
             }
             flag if flag.starts_with('-') => {
                 eprintln!("Unknown option '{}'. Use --help.", flag);

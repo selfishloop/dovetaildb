@@ -14,7 +14,7 @@ use crate::wire::{
     write_close_complete, write_command_complete, write_data_row, write_empty_query_response,
     write_error_response, write_no_data, write_parameter_description, write_parameter_status,
     write_parse_complete, write_portal_suspended, write_ready_for_query, write_row_description,
-    PgColumnDesc, StartupPacket, OID_TEXT,
+    PgColumnDesc, StartupPacket, OID_INT8, OID_TEXT,
 };
 use crate::PgServerConfig;
 
@@ -82,6 +82,7 @@ pub fn handle_client(stream: TcpStream, db: Arc<Database>, config: Arc<PgServerC
 
     let mut gucs: HashMap<String, String> = HashMap::new();
     gucs.insert("server_version".into(), config.server_version.clone());
+    gucs.insert("server_version_num".into(), "150000".into());
     gucs.insert("server_encoding".into(), "UTF8".into());
     gucs.insert("client_encoding".into(), "UTF8".into());
     gucs.insert("datestyle".into(), "ISO, MDY".into());
@@ -90,8 +91,15 @@ pub fn handle_client(stream: TcpStream, db: Arc<Database>, config: Arc<PgServerC
     gucs.insert("standard_conforming_strings".into(), "on".into());
     gucs.insert("is_superuser".into(), "on".into());
     gucs.insert("transaction_isolation".into(), "repeatable read".into());
+    gucs.insert("default_transaction_isolation".into(), "repeatable read".into());
+    gucs.insert("transaction_read_only".into(), "off".into());
+    gucs.insert("default_transaction_read_only".into(), "off".into());
     gucs.insert("search_path".into(), "\"$user\", public".into());
     gucs.insert("max_identifier_length".into(), "63".into());
+    gucs.insert("max_index_keys".into(), "32".into());
+    gucs.insert("bytea_output".into(), "hex".into());
+    gucs.insert("lc_collate".into(), "C.UTF-8".into());
+    gucs.insert("lc_ctype".into(), "C.UTF-8".into());
     gucs.insert("extra_float_digits".into(), "1".into());
     gucs.insert("application_name".into(), String::new());
 
@@ -166,6 +174,8 @@ pub fn handle_client(stream: TcpStream, db: Arc<Database>, config: Arc<PgServerC
         portals: HashMap::new(),
         in_failed_txn: false,
         skip_until_sync: false,
+        log_queries: config.log_queries,
+        conn_id,
     };
 
     loop {
@@ -218,6 +228,8 @@ struct PgSession {
     portals: HashMap<String, StoredPortal>,
     in_failed_txn: bool,
     skip_until_sync: bool,
+    log_queries: bool,
+    conn_id: i32,
 }
 
 impl PgSession {
@@ -268,6 +280,25 @@ impl PgSession {
                     let val = unquote_guc(enc);
                     self.gucs.insert("client_encoding".into(), val.clone());
                     write_parameter_status(writer, "client_encoding", &val)?;
+                } else if let Some(ch) = strip_leading_kw(rest, "CHARACTERISTICS") {
+                    let ch_up = ch.to_ascii_uppercase();
+                    if ch_up.contains("READ ONLY") {
+                        self.gucs.insert("transaction_read_only".into(), "on".into());
+                        self.gucs.insert("default_transaction_read_only".into(), "on".into());
+                    } else if ch_up.contains("READ WRITE") {
+                        self.gucs.insert("transaction_read_only".into(), "off".into());
+                        self.gucs.insert("default_transaction_read_only".into(), "off".into());
+                    }
+                    if let Some(pos) = ch_up.find("ISOLATION LEVEL") {
+                        let lvl = ch[pos + "ISOLATION LEVEL".len()..]
+                            .trim()
+                            .trim_end_matches(';')
+                            .to_ascii_lowercase();
+                        if !lvl.is_empty() {
+                            self.gucs.insert("transaction_isolation".into(), lvl.clone());
+                            self.gucs.insert("default_transaction_isolation".into(), lvl);
+                        }
+                    }
                 } else if let Some(eq_pos) = rest.find('=') {
                     let k = rest[..eq_pos].trim().to_ascii_lowercase();
                     let v = unquote_guc(&rest[eq_pos + 1..]);
@@ -341,15 +372,22 @@ impl PgSession {
                         format!("SELECT {}", cnt),
                     )));
                 }
-                let key = arg.to_ascii_lowercase();
+                let raw_key = arg.trim_end_matches(';').trim().to_ascii_lowercase();
+                let norm_key = match raw_key.as_str() {
+                    "transaction isolation level" => "transaction_isolation".to_owned(),
+                    "transaction read only" => "transaction_read_only".to_owned(),
+                    "time zone" => "timezone".to_owned(),
+                    other => other.replace(' ', "_"),
+                };
                 let val = self
                     .gucs
-                    .get(&key)
+                    .get(&norm_key)
+                    .or_else(|| self.gucs.get(&raw_key))
                     .cloned()
-                    .unwrap_or_else(|| "on".into());
+                    .unwrap_or_default();
                 Ok(Some(CompatOutcome::Query(
                     QueryResult {
-                        columns: vec![key],
+                        columns: vec![norm_key],
                         rows: vec![vec![Value::Text(val)]],
                         rows_affected: 0,
                     },
@@ -384,6 +422,9 @@ impl PgSession {
     fn handle_simple_query<W: Write>(&mut self, body: &[u8], writer: &mut W) -> io::Result<()> {
         let mut pos = 0usize;
         let query_sql = read_cstr(body, &mut pos)?;
+        if self.log_queries {
+            eprintln!("[pgwire #{}] Q: {}", self.conn_id, query_sql.trim());
+        }
         let stmts = split_sql_statements(&query_sql);
         if stmts.is_empty() {
             write_empty_query_response(writer)?;
@@ -476,6 +517,9 @@ impl PgSession {
         let mut pos = 0usize;
         let stmt_name = read_cstr(body, &mut pos)?;
         let query = read_cstr(body, &mut pos)?;
+        if self.log_queries {
+            eprintln!("[pgwire #{}] P({}): {}", self.conn_id, stmt_name, query.trim());
+        }
         let num_param_types = read_i16(body, &mut pos)?.max(0) as usize;
         let mut param_oids = Vec::with_capacity(num_param_types);
         for _ in 0..num_param_types {
@@ -490,10 +534,16 @@ impl PgSession {
         } else {
             match self.conn.prepare(&query) {
                 Ok(prep) => {
-                    // Infer parameter count from `$N` placeholders if client omitted param OIDs
+                    // Infer parameter count & missing OIDs from `$N` AST usage (e.g. `relnamespace = $1` -> INT8)
                     let max_p = count_max_param(&prep.stmt);
                     if param_oids.len() < max_p {
-                        param_oids.resize(max_p, OID_TEXT);
+                        param_oids.resize(max_p, 0);
+                    }
+                    infer_param_oids(&self.db, &prep.stmt, &mut param_oids);
+                    for oid in &mut param_oids {
+                        if *oid == 0 {
+                            *oid = OID_TEXT;
+                        }
                     }
                     ParsedKind::Dovetail(prep)
                 }
@@ -643,7 +693,7 @@ impl PgSession {
                 Ok(())
             }
             b'P' => {
-                let Some(portal) = self.portals.get(&name) else {
+                let Some(mut portal) = self.portals.remove(&name) else {
                     let err = DovetailError::InvalidArgument(format!(
                         "Portal '{}' does not exist",
                         name
@@ -651,12 +701,65 @@ impl PgSession {
                     self.fail_extended_query(writer, &err)?;
                     return Ok(());
                 };
+                // For read-only portals (SELECT/SHOW/DESCRIBE/PRAGMA/EXPLAIN), populate the cursor
+                // once here so `RowDescription` matches `DataRow` 100% accurately (essential for
+                // JDBC/DBeaver queries like `SELECT c.oid, c.* FROM pg_catalog.pg_class c`).
+                if portal.cached.is_none() && !self.in_failed_txn {
+                    match &portal.kind {
+                        PortalKind::Dovetail { prepared, params }
+                            if is_read_only_stmt(&prepared.stmt) =>
+                        {
+                            match self.conn.execute_prepared(prepared, params) {
+                                Ok(res) => {
+                                    let cols = build_column_descs(
+                                        &res,
+                                        Some(&prepared.stmt),
+                                        &portal.result_formats,
+                                    );
+                                    let tag = command_tag_for(
+                                        Some(&prepared.stmt),
+                                        res.rows.len(),
+                                        res.rows_affected,
+                                    );
+                                    portal.cached = Some(PortalCursor {
+                                        cols,
+                                        rows: res.rows,
+                                        next_idx: 0,
+                                        command_tag: tag,
+                                    });
+                                }
+                                Err(e) => {
+                                    self.fail_extended_query(writer, &e)?;
+                                    self.portals.insert(name, portal);
+                                    return Ok(());
+                                }
+                            }
+                        }
+                        PortalKind::SessionCompat(raw)
+                            if raw.trim_start().to_ascii_uppercase().starts_with("SHOW") =>
+                        {
+                            if let Some(CompatOutcome::Query(res, tag)) =
+                                self.try_exec_session_compat(raw, writer)?
+                            {
+                                let cols = build_column_descs(&res, None, &portal.result_formats);
+                                portal.cached = Some(PortalCursor {
+                                    cols,
+                                    rows: res.rows,
+                                    next_idx: 0,
+                                    command_tag: tag,
+                                });
+                            }
+                        }
+                        _ => {}
+                    }
+                }
                 if let Some(ref cur) = portal.cached {
                     if !cur.cols.is_empty() {
                         write_row_description(writer, &cur.cols)?;
                     } else {
                         write_no_data(writer)?;
                     }
+                    self.portals.insert(name, portal);
                     return Ok(());
                 }
                 match &portal.kind {
@@ -680,6 +783,7 @@ impl PgSession {
                     }
                     _ => write_no_data(writer)?,
                 }
+                self.portals.insert(name, portal);
                 Ok(())
             }
             _ => {
@@ -849,6 +953,9 @@ impl PgSession {
             self.in_failed_txn = true;
         }
         self.skip_until_sync = true;
+        if self.log_queries {
+            eprintln!("[pgwire #{}] ERR [{}]: {}", self.conn_id, sqlstate_for_error(err), err);
+        }
         write_error_response(writer, sqlstate_for_error(err), &err.to_string())
     }
 }
@@ -1178,6 +1285,172 @@ fn count_max_param(stmt: &Statement) -> usize {
         _ => {}
     }
     m
+}
+
+fn is_read_only_stmt(stmt: &Statement) -> bool {
+    matches!(
+        stmt,
+        Statement::Select(_)
+            | Statement::Show(_)
+            | Statement::DescribeTable(_)
+            | Statement::Pragma { .. }
+            | Statement::Explain(_)
+    )
+}
+
+fn is_pg_int_column_name(col: &str) -> bool {
+    matches!(
+        col.to_ascii_lowercase().as_str(),
+        "oid"
+            | "relnamespace"
+            | "relowner"
+            | "relam"
+            | "reltablespace"
+            | "reltype"
+            | "attrelid"
+            | "atttypid"
+            | "attnum"
+            | "conrelid"
+            | "confrelid"
+            | "connamespace"
+            | "conindid"
+            | "indexrelid"
+            | "indrelid"
+            | "objoid"
+            | "classoid"
+            | "objsubid"
+            | "adrelid"
+            | "adnum"
+            | "tgrelid"
+            | "pronamespace"
+            | "typnamespace"
+            | "typrelid"
+            | "typelem"
+            | "defaclnamespace"
+            | "inhrelid"
+            | "inhparent"
+            | "nspowner"
+            | "datdba"
+            | "encoding"
+            | "contoencoding"
+    )
+}
+
+fn infer_param_oids(db: &Database, stmt: &Statement, param_oids: &mut [i32]) {
+    fn col_oid(col_name: &str, schema: Option<&dovetail_common::TableSchema>) -> Option<i32> {
+        if let Some(s) = schema {
+            if let Some(idx) = s.column_index(col_name) {
+                return Some(pg_type_info_for_datatype(s.columns[idx].data_type).0);
+            }
+        }
+        if is_pg_int_column_name(col_name) {
+            return Some(OID_INT8);
+        }
+        None
+    }
+    fn walk_expr(
+        e: &dovetail_sql::Expr,
+        schema: Option<&dovetail_common::TableSchema>,
+        param_oids: &mut [i32],
+    ) {
+        match e {
+            dovetail_sql::Expr::BinaryOp { left, right, .. } => {
+                if let (
+                    dovetail_sql::Expr::Column { name, .. },
+                    dovetail_sql::Expr::Param(p),
+                )
+                | (
+                    dovetail_sql::Expr::Param(p),
+                    dovetail_sql::Expr::Column { name, .. },
+                ) = (left.as_ref(), right.as_ref())
+                {
+                    if *p >= 1 && *p <= param_oids.len() && param_oids[*p - 1] == 0 {
+                        if let Some(oid) = col_oid(name, schema) {
+                            param_oids[*p - 1] = oid;
+                        }
+                    }
+                }
+                walk_expr(left, schema, param_oids);
+                walk_expr(right, schema, param_oids);
+            }
+            dovetail_sql::Expr::UnaryOp { expr, .. }
+            | dovetail_sql::Expr::Cast { expr, .. }
+            | dovetail_sql::Expr::IsNull { expr, .. } => walk_expr(expr, schema, param_oids),
+            dovetail_sql::Expr::Between {
+                expr, low, high, ..
+            } => {
+                walk_expr(expr, schema, param_oids);
+                walk_expr(low, schema, param_oids);
+                walk_expr(high, schema, param_oids);
+            }
+            dovetail_sql::Expr::Function { args, filter, .. } => {
+                for a in args {
+                    walk_expr(a, schema, param_oids);
+                }
+                if let Some(f) = filter {
+                    walk_expr(f, schema, param_oids);
+                }
+            }
+            dovetail_sql::Expr::InList { expr, list, .. } => {
+                if let dovetail_sql::Expr::Column { name, .. } = expr.as_ref() {
+                    if let Some(oid) = col_oid(name, schema) {
+                        for item in list {
+                            if let dovetail_sql::Expr::Param(p) = item {
+                                if *p >= 1 && *p <= param_oids.len() && param_oids[*p - 1] == 0 {
+                                    param_oids[*p - 1] = oid;
+                                }
+                            }
+                        }
+                    }
+                }
+                walk_expr(expr, schema, param_oids);
+                for x in list {
+                    walk_expr(x, schema, param_oids);
+                }
+            }
+            _ => {}
+        }
+    }
+    fn walk_select(db: &Database, sel: &dovetail_sql::SelectStmt, param_oids: &mut [i32]) {
+        let schema = sel
+            .from
+            .as_ref()
+            .and_then(|f| f.table_name())
+            .and_then(|tn| db.table_schema(tn));
+        let s_ref = schema.as_deref();
+        if let Some(ref w) = sel.where_clause {
+            walk_expr(w, s_ref, param_oids);
+        }
+        if let Some(ref h) = sel.having {
+            walk_expr(h, s_ref, param_oids);
+        }
+        for j in &sel.joins {
+            if let Some(ref on) = j.on {
+                walk_expr(on, s_ref, param_oids);
+            }
+        }
+        if let Some(ref sop) = sel.set_op {
+            walk_select(db, &sop.right, param_oids);
+        }
+    }
+    match stmt {
+        Statement::Select(s) => walk_select(db, s, param_oids),
+        Statement::Update(upd) => {
+            let schema = db.table_schema(&upd.table_name);
+            let s_ref = schema.as_deref();
+            if let Some(ref w) = upd.where_clause {
+                walk_expr(w, s_ref, param_oids);
+            }
+        }
+        Statement::Delete(del) => {
+            let schema = db.table_schema(&del.table_name);
+            let s_ref = schema.as_deref();
+            if let Some(ref w) = del.where_clause {
+                walk_expr(w, s_ref, param_oids);
+            }
+        }
+        _ => {}
+    }
 }
 
 fn strip_leading_kw<'a>(s: &'a str, kw: &str) -> Option<&'a str> {

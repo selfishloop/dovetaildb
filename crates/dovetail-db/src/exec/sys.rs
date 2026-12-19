@@ -8,6 +8,7 @@ use dovetail_sql::{CopyDirection, CopyStmt, ShowKind};
 
 use crate::exec::expr::{cast_value, RowLayout};
 use crate::exec::functions::format_iso_timestamp;
+use crate::json_index::JsonIndexKind;
 use crate::{Database, QueryResult};
 
 impl Database {
@@ -105,87 +106,322 @@ impl Database {
                 Some((make_layout(&lower, &cols), rows))
             }
             "pg_catalog.pg_namespace" | "pg_namespace" => {
-                let cols = vec!["oid", "nspname", "nspowner"];
+                let cols = vec!["oid", "nspname", "nspowner", "nspacl"];
                 let rows = vec![
-                    vec![Value::Int64(11), Value::Text("pg_catalog".into()), Value::Int64(10)],
-                    vec![Value::Int64(2200), Value::Text("public".into()), Value::Int64(10)],
-                    vec![Value::Int64(13000), Value::Text("information_schema".into()), Value::Int64(10)],
+                    vec![Value::Int64(11), Value::Text("pg_catalog".into()), Value::Int64(10), Value::Null],
+                    vec![Value::Int64(2200), Value::Text("public".into()), Value::Int64(10), Value::Null],
+                    vec![Value::Int64(13000), Value::Text("information_schema".into()), Value::Int64(10), Value::Null],
                 ];
                 Some((make_layout(&lower, &cols), rows))
             }
             "pg_catalog.pg_database" | "pg_database" => {
-                let cols = vec!["oid", "datname", "datdba", "encoding", "datallowconn", "datistemplate"];
+                let cols = vec![
+                    "oid",
+                    "datname",
+                    "datdba",
+                    "encoding",
+                    "datcollate",
+                    "datctype",
+                    "datistemplate",
+                    "datallowconn",
+                    "datconnlimit",
+                    "dattablespace",
+                    "datacl",
+                ];
                 let rows = vec![vec![
                     Value::Int64(16384),
                     Value::Text("dovetail".into()),
                     Value::Int64(10),
                     Value::Int64(6),
-                    Value::Bool(true),
+                    Value::Text("C.UTF-8".into()),
+                    Value::Text("C.UTF-8".into()),
                     Value::Bool(false),
+                    Value::Bool(true),
+                    Value::Int64(-1),
+                    Value::Int64(1663),
+                    Value::Null,
                 ]];
                 Some((make_layout(&lower, &cols), rows))
             }
             "pg_catalog.pg_class" | "pg_class" => {
-                let cols = vec!["oid", "relname", "relnamespace", "relkind", "reltuples", "relhasindex"];
+                let cols = vec![
+                    "oid",
+                    "relname",
+                    "relnamespace",
+                    "reltype",
+                    "reloftype",
+                    "relowner",
+                    "relam",
+                    "relfilenode",
+                    "reltablespace",
+                    "relpages",
+                    "reltuples",
+                    "relallvisible",
+                    "reltoastrelid",
+                    "relhasindex",
+                    "relisshared",
+                    "relpersistence",
+                    "relkind",
+                    "relnatts",
+                    "relchecks",
+                    "relhasrules",
+                    "relhastriggers",
+                    "relhassubclass",
+                    "relrowsecurity",
+                    "relforcerowsecurity",
+                    "relispopulated",
+                    "relreplident",
+                    "relispartition",
+                    "relpartbound",
+                    "reloptions",
+                    "relacl",
+                ];
                 let mut rows = Vec::new();
+                let trigs_guard = self.triggers.read().unwrap();
                 for tname in self.list_tables() {
                     if let Some(tid) = self.table_id(&tname) {
                         if let Ok(entry) = self.get_table(tid) {
-                            let has_idx = !entry.json_indexes.read().unwrap().is_empty();
+                            let idxs = entry.json_indexes.read().unwrap();
+                            let has_pk = !entry.constraints.synthetic_pk;
+                            let has_idx = has_pk || !idxs.is_empty();
                             let rcnt = entry.constraints.stats_row_count.load(AtomicOrdering::Acquire) as f64;
+                            let natts = entry.schema.columns.len() as i64;
+                            let nchecks = entry.constraints.check_exprs.len() as i64;
+                            let has_trigs = trigs_guard.values().any(|tr| tr.table_name == tname);
+                            let rel_oid = 20000 + tid as i64;
+                            let persistence = if entry.constraints.temporary { "t" } else { "p" };
                             rows.push(vec![
-                                Value::Int64(20000 + tid as i64),
-                                Value::Text(tname),
+                                Value::Int64(rel_oid),
+                                Value::Text(tname.clone()),
                                 Value::Int64(2200),
-                                Value::Text("r".into()),
+                                Value::Int64(0),
+                                Value::Int64(0),
+                                Value::Int64(10),
+                                Value::Int64(2),
+                                Value::Int64(rel_oid),
+                                Value::Int64(1663),
+                                Value::Int64(1),
                                 Value::Float64(rcnt),
+                                Value::Int64(0),
+                                Value::Int64(0),
                                 Value::Bool(has_idx),
+                                Value::Bool(false),
+                                Value::Text(persistence.into()),
+                                Value::Text("r".into()),
+                                Value::Int64(natts),
+                                Value::Int64(nchecks),
+                                Value::Bool(false),
+                                Value::Bool(has_trigs),
+                                Value::Bool(false),
+                                Value::Bool(false),
+                                Value::Bool(false),
+                                Value::Bool(true),
+                                Value::Text("d".into()),
+                                Value::Bool(false),
+                                Value::Null,
+                                Value::Null,
+                                Value::Null,
                             ]);
+
+                            // Emit primary-key index class entry (`relkind = 'i'`)
+                            if has_pk {
+                                let pk_idx_oid = 60000 + (tid as i64) * 100;
+                                rows.push(vec![
+                                    Value::Int64(pk_idx_oid),
+                                    Value::Text(format!("{}_pkey", tname)),
+                                    Value::Int64(2200),
+                                    Value::Int64(0),
+                                    Value::Int64(0),
+                                    Value::Int64(10),
+                                    Value::Int64(403), // btree
+                                    Value::Int64(pk_idx_oid),
+                                    Value::Int64(1663),
+                                    Value::Int64(1),
+                                    Value::Float64(rcnt),
+                                    Value::Int64(0),
+                                    Value::Int64(0),
+                                    Value::Bool(false),
+                                    Value::Bool(false),
+                                    Value::Text(persistence.into()),
+                                    Value::Text("i".into()),
+                                    Value::Int64(1),
+                                    Value::Int64(0),
+                                    Value::Bool(false),
+                                    Value::Bool(false),
+                                    Value::Bool(false),
+                                    Value::Bool(false),
+                                    Value::Bool(false),
+                                    Value::Bool(true),
+                                    Value::Text("n".into()),
+                                    Value::Bool(false),
+                                    Value::Null,
+                                    Value::Null,
+                                    Value::Null,
+                                ]);
+                            }
+
+                            // Emit secondary/GIN/FTS index class entries (`relkind = 'i'`)
+                            let mut idx_names: Vec<String> = idxs.keys().cloned().collect();
+                            idx_names.sort();
+                            for (seq, iname) in idx_names.iter().enumerate() {
+                                let idx_oid = 60000 + (tid as i64) * 100 + (seq as i64) + 1;
+                                let relam = match idxs.get(iname).map(|i| &i.kind) {
+                                    Some(JsonIndexKind::Gin | JsonIndexKind::Fts) => 2742, // gin
+                                    _ => 403, // btree
+                                };
+                                rows.push(vec![
+                                    Value::Int64(idx_oid),
+                                    Value::Text(iname.clone()),
+                                    Value::Int64(2200),
+                                    Value::Int64(0),
+                                    Value::Int64(0),
+                                    Value::Int64(10),
+                                    Value::Int64(relam),
+                                    Value::Int64(idx_oid),
+                                    Value::Int64(1663),
+                                    Value::Int64(1),
+                                    Value::Float64(rcnt),
+                                    Value::Int64(0),
+                                    Value::Int64(0),
+                                    Value::Bool(false),
+                                    Value::Bool(false),
+                                    Value::Text(persistence.into()),
+                                    Value::Text("i".into()),
+                                    Value::Int64(1),
+                                    Value::Int64(0),
+                                    Value::Bool(false),
+                                    Value::Bool(false),
+                                    Value::Bool(false),
+                                    Value::Bool(false),
+                                    Value::Bool(false),
+                                    Value::Bool(true),
+                                    Value::Text("n".into()),
+                                    Value::Bool(false),
+                                    Value::Null,
+                                    Value::Null,
+                                    Value::Null,
+                                ]);
+                            }
                         }
                     }
                 }
+                drop(trigs_guard);
                 let mut vnames: Vec<String> = self.views.read().unwrap().keys().cloned().collect();
                 vnames.sort();
                 for (vi, vn) in vnames.into_iter().enumerate() {
+                    let v_oid = 50000 + vi as i64;
                     rows.push(vec![
-                        Value::Int64(50000 + vi as i64),
+                        Value::Int64(v_oid),
                         Value::Text(vn),
                         Value::Int64(2200),
-                        Value::Text("v".into()),
+                        Value::Int64(0),
+                        Value::Int64(0),
+                        Value::Int64(10),
+                        Value::Int64(0),
+                        Value::Int64(v_oid),
+                        Value::Int64(1663),
+                        Value::Int64(0),
                         Value::Float64(0.0),
+                        Value::Int64(0),
+                        Value::Int64(0),
                         Value::Bool(false),
+                        Value::Bool(false),
+                        Value::Text("p".into()),
+                        Value::Text("v".into()),
+                        Value::Int64(0),
+                        Value::Int64(0),
+                        Value::Bool(false),
+                        Value::Bool(false),
+                        Value::Bool(false),
+                        Value::Bool(false),
+                        Value::Bool(false),
+                        Value::Bool(true),
+                        Value::Text("n".into()),
+                        Value::Bool(false),
+                        Value::Null,
+                        Value::Null,
+                        Value::Null,
                     ]);
                 }
                 Some((make_layout(&lower, &cols), rows))
             }
             "pg_catalog.pg_attribute" | "pg_attribute" => {
-                let cols = vec!["attrelid", "attname", "atttypid", "attnum", "attnotnull", "attisdropped"];
+                let cols = vec![
+                    "attrelid",
+                    "attname",
+                    "atttypid",
+                    "attstattarget",
+                    "attlen",
+                    "attnum",
+                    "attndims",
+                    "attcacheoff",
+                    "atttypmod",
+                    "attbyval",
+                    "attalign",
+                    "attstorage",
+                    "attnotnull",
+                    "atthasdef",
+                    "atthasmissing",
+                    "attidentity",
+                    "attgenerated",
+                    "attisdropped",
+                    "attislocal",
+                    "attinhcount",
+                    "attcollation",
+                    "attacl",
+                    "attoptions",
+                ];
                 let mut rows = Vec::new();
                 for tname in self.list_tables() {
                     if let Some(tid) = self.table_id(&tname) {
-                        if let Some(schema) = self.table_schema(&tname) {
-                            for (i, col) in schema.columns.iter().enumerate() {
-                                let pg_oid: i64 = match col.data_type {
-                                    DataType::Bool => 16,
-                                    DataType::Int64 => 20,
-                                    DataType::Float64 => 701,
-                                    DataType::Timestamp => 1114,
-                                    DataType::Text => 25,
-                                    DataType::Blob => 17,
-                                    DataType::Jsonb => 3802,
-                                    DataType::Decimal => 1700,
-                                    DataType::Date => 1082,
-                                    DataType::Time => 1083,
-                                    DataType::Uuid => 2950,
-                                    DataType::Array => 1009,
+                        if let Ok(entry) = self.get_table(tid) {
+                            let rel_oid = 20000 + tid as i64;
+                            for (i, col) in entry.schema.columns.iter().enumerate() {
+                                let (pg_oid, attlen, attbyval): (i64, i64, bool) = match col.data_type {
+                                    DataType::Bool => (16, 1, true),
+                                    DataType::Int64 => (20, 8, true),
+                                    DataType::Float64 => (701, 8, true),
+                                    DataType::Timestamp => (1114, 8, true),
+                                    DataType::Text => (25, -1, false),
+                                    DataType::Blob => (17, -1, false),
+                                    DataType::Jsonb => (3802, -1, false),
+                                    DataType::Decimal => (1700, -1, false),
+                                    DataType::Date => (1082, 4, true),
+                                    DataType::Time => (1083, 8, true),
+                                    DataType::Uuid => (2950, 16, false),
+                                    DataType::Array => (1009, -1, false),
                                 };
+                                let has_def = entry
+                                    .constraints
+                                    .defaults
+                                    .get(i)
+                                    .and_then(|d| d.as_ref())
+                                    .is_some();
+                                let is_identity = entry.constraints.auto_inc_col == Some(i);
                                 rows.push(vec![
-                                    Value::Int64(20000 + tid as i64),
+                                    Value::Int64(rel_oid),
                                     Value::Text(col.name.clone()),
                                     Value::Int64(pg_oid),
+                                    Value::Int64(-1),
+                                    Value::Int64(attlen),
                                     Value::Int64((i + 1) as i64),
+                                    Value::Int64(if col.data_type == DataType::Array { 1 } else { 0 }),
+                                    Value::Int64(-1),
+                                    Value::Int64(-1),
+                                    Value::Bool(attbyval),
+                                    Value::Text("d".into()),
+                                    Value::Text(if attlen < 0 { "x" } else { "p" }.into()),
                                     Value::Bool(!col.nullable),
+                                    Value::Bool(has_def),
                                     Value::Bool(false),
+                                    Value::Text(if is_identity { "d" } else { "" }.into()),
+                                    Value::Text(String::new()),
+                                    Value::Bool(false),
+                                    Value::Bool(true),
+                                    Value::Int64(0),
+                                    Value::Int64(0),
+                                    Value::Null,
+                                    Value::Null,
                                 ]);
                             }
                         }
@@ -193,47 +429,701 @@ impl Database {
                 }
                 Some((make_layout(&lower, &cols), rows))
             }
-            "pg_catalog.pg_type" | "pg_type" => {
-                let cols = vec!["oid", "typname", "typnamespace", "typtype"];
-                let types = [
-                    (16i64, "bool"),
-                    (17, "bytea"),
-                    (20, "int8"),
-                    (23, "int4"),
-                    (25, "text"),
-                    (701, "float8"),
-                    (1009, "_text"),
-                    (1082, "date"),
-                    (1083, "time"),
-                    (1114, "timestamp"),
-                    (1700, "numeric"),
-                    (2950, "uuid"),
-                    (3802, "jsonb"),
+            "pg_catalog.pg_attrdef" | "pg_attrdef" => {
+                let cols = vec!["oid", "adrelid", "adnum", "adbin"];
+                let mut rows = Vec::new();
+                let mut def_oid = 90000i64;
+                for tname in self.list_tables() {
+                    if let Some(tid) = self.table_id(&tname) {
+                        if let Ok(entry) = self.get_table(tid) {
+                            let rel_oid = 20000 + tid as i64;
+                            for (i, dopt) in entry.constraints.defaults.iter().enumerate() {
+                                if let Some(val) = dopt {
+                                    def_oid += 1;
+                                    rows.push(vec![
+                                        Value::Int64(def_oid),
+                                        Value::Int64(rel_oid),
+                                        Value::Int64((i + 1) as i64),
+                                        Value::Text(format!("{:?}", val)),
+                                    ]);
+                                }
+                            }
+                        }
+                    }
+                }
+                Some((make_layout(&lower, &cols), rows))
+            }
+            "pg_catalog.pg_constraint" | "pg_constraint" => {
+                let cols = vec![
+                    "oid",
+                    "conname",
+                    "connamespace",
+                    "contype",
+                    "condeferrable",
+                    "condeferred",
+                    "convalidated",
+                    "conrelid",
+                    "contypid",
+                    "conindid",
+                    "conparentid",
+                    "confrelid",
+                    "confupdtype",
+                    "confdeltype",
+                    "confmatchtype",
+                    "conislocal",
+                    "coninhcount",
+                    "connoinherit",
+                    "conkey",
+                    "confkey",
+                    "conbin",
                 ];
-                let rows = types
+                let mut rows = Vec::new();
+                for tname in self.list_tables() {
+                    if let Some(tid) = self.table_id(&tname) {
+                        if let Ok(entry) = self.get_table(tid) {
+                            let rel_oid = 20000 + tid as i64;
+                            let mut seq = 0i64;
+
+                            // Primary Key constraint
+                            if !entry.constraints.synthetic_pk {
+                                seq += 1;
+                                let pk_idx_oid = 60000 + (tid as i64) * 100;
+                                let pk_att = (entry.schema.primary_key_col + 1) as i64;
+                                rows.push(vec![
+                                    Value::Int64(70000 + (tid as i64) * 100 + seq),
+                                    Value::Text(format!("{}_pkey", tname)),
+                                    Value::Int64(2200),
+                                    Value::Text("p".into()),
+                                    Value::Bool(false),
+                                    Value::Bool(false),
+                                    Value::Bool(true),
+                                    Value::Int64(rel_oid),
+                                    Value::Int64(0),
+                                    Value::Int64(pk_idx_oid),
+                                    Value::Int64(0),
+                                    Value::Int64(0),
+                                    Value::Text(" ".into()),
+                                    Value::Text(" ".into()),
+                                    Value::Text(" ".into()),
+                                    Value::Bool(true),
+                                    Value::Int64(0),
+                                    Value::Bool(true),
+                                    Value::Text(format!("{{{}}}", pk_att)),
+                                    Value::Null,
+                                    Value::Null,
+                                ]);
+                            }
+
+                            // Single-column UNIQUE constraints
+                            for &ucol in &entry.constraints.unique_cols {
+                                seq += 1;
+                                let cname = entry
+                                    .schema
+                                    .columns
+                                    .get(ucol)
+                                    .map(|c| c.name.as_str())
+                                    .unwrap_or("col");
+                                rows.push(vec![
+                                    Value::Int64(70000 + (tid as i64) * 100 + seq),
+                                    Value::Text(format!("{}_{}_key", tname, cname)),
+                                    Value::Int64(2200),
+                                    Value::Text("u".into()),
+                                    Value::Bool(false),
+                                    Value::Bool(false),
+                                    Value::Bool(true),
+                                    Value::Int64(rel_oid),
+                                    Value::Int64(0),
+                                    Value::Int64(0),
+                                    Value::Int64(0),
+                                    Value::Int64(0),
+                                    Value::Text(" ".into()),
+                                    Value::Text(" ".into()),
+                                    Value::Text(" ".into()),
+                                    Value::Bool(true),
+                                    Value::Int64(0),
+                                    Value::Bool(true),
+                                    Value::Text(format!("{{{}}}", ucol + 1)),
+                                    Value::Null,
+                                    Value::Null,
+                                ]);
+                            }
+
+                            // Foreign Keys
+                            for fk in &entry.constraints.foreign_keys {
+                                seq += 1;
+                                let ref_oid = self
+                                    .table_id(&fk.ref_table)
+                                    .map(|rtid| 20000 + rtid as i64)
+                                    .unwrap_or(0);
+                                let ref_att = self
+                                    .table_schema(&fk.ref_table)
+                                    .and_then(|s| s.column_index(&fk.ref_col))
+                                    .map(|i| i + 1)
+                                    .unwrap_or(1);
+                                let cname = entry
+                                    .schema
+                                    .columns
+                                    .get(fk.col_idx)
+                                    .map(|c| c.name.as_str())
+                                    .unwrap_or("col");
+                                rows.push(vec![
+                                    Value::Int64(70000 + (tid as i64) * 100 + seq),
+                                    Value::Text(format!("{}_{}_fkey", tname, cname)),
+                                    Value::Int64(2200),
+                                    Value::Text("f".into()),
+                                    Value::Bool(false),
+                                    Value::Bool(false),
+                                    Value::Bool(true),
+                                    Value::Int64(rel_oid),
+                                    Value::Int64(0),
+                                    Value::Int64(0),
+                                    Value::Int64(0),
+                                    Value::Int64(ref_oid),
+                                    Value::Text("a".into()),
+                                    Value::Text("a".into()),
+                                    Value::Text("s".into()),
+                                    Value::Bool(true),
+                                    Value::Int64(0),
+                                    Value::Bool(true),
+                                    Value::Text(format!("{{{}}}", fk.col_idx + 1)),
+                                    Value::Text(format!("{{{}}}", ref_att)),
+                                    Value::Null,
+                                ]);
+                            }
+
+                            // CHECK constraints
+                            for (ci, chk) in entry.constraints.check_exprs.iter().enumerate() {
+                                seq += 1;
+                                rows.push(vec![
+                                    Value::Int64(70000 + (tid as i64) * 100 + seq),
+                                    Value::Text(format!("{}_check_{}", tname, ci + 1)),
+                                    Value::Int64(2200),
+                                    Value::Text("c".into()),
+                                    Value::Bool(false),
+                                    Value::Bool(false),
+                                    Value::Bool(true),
+                                    Value::Int64(rel_oid),
+                                    Value::Int64(0),
+                                    Value::Int64(0),
+                                    Value::Int64(0),
+                                    Value::Int64(0),
+                                    Value::Text(" ".into()),
+                                    Value::Text(" ".into()),
+                                    Value::Text(" ".into()),
+                                    Value::Bool(true),
+                                    Value::Int64(0),
+                                    Value::Bool(true),
+                                    Value::Null,
+                                    Value::Null,
+                                    Value::Text(chk.clone()),
+                                ]);
+                            }
+                        }
+                    }
+                }
+                Some((make_layout(&lower, &cols), rows))
+            }
+            "pg_catalog.pg_index" | "pg_index" => {
+                let cols = vec![
+                    "indexrelid",
+                    "indrelid",
+                    "indnatts",
+                    "indnkeyatts",
+                    "indisunique",
+                    "indisprimary",
+                    "indisexclusion",
+                    "indimmediate",
+                    "indisclustered",
+                    "indisvalid",
+                    "indcheckxmin",
+                    "indisready",
+                    "indislive",
+                    "indisreplident",
+                    "indkey",
+                    "indcollation",
+                    "indclass",
+                    "indoption",
+                    "indexprs",
+                    "indpred",
+                ];
+                let mut rows = Vec::new();
+                for tname in self.list_tables() {
+                    if let Some(tid) = self.table_id(&tname) {
+                        if let Ok(entry) = self.get_table(tid) {
+                            let rel_oid = 20000 + tid as i64;
+                            if !entry.constraints.synthetic_pk {
+                                let pk_idx_oid = 60000 + (tid as i64) * 100;
+                                let pk_att = (entry.schema.primary_key_col + 1).to_string();
+                                rows.push(vec![
+                                    Value::Int64(pk_idx_oid),
+                                    Value::Int64(rel_oid),
+                                    Value::Int64(1),
+                                    Value::Int64(1),
+                                    Value::Bool(true),
+                                    Value::Bool(true),
+                                    Value::Bool(false),
+                                    Value::Bool(true),
+                                    Value::Bool(false),
+                                    Value::Bool(true),
+                                    Value::Bool(false),
+                                    Value::Bool(true),
+                                    Value::Bool(true),
+                                    Value::Bool(false),
+                                    Value::Text(pk_att),
+                                    Value::Text("0".into()),
+                                    Value::Text("0".into()),
+                                    Value::Text("0".into()),
+                                    Value::Null,
+                                    Value::Null,
+                                ]);
+                            }
+                            let idxs = entry.json_indexes.read().unwrap();
+                            let mut idx_names: Vec<String> = idxs.keys().cloned().collect();
+                            idx_names.sort();
+                            for (seq, iname) in idx_names.iter().enumerate() {
+                                if let Some(idx) = idxs.get(iname) {
+                                    let idx_oid = 60000 + (tid as i64) * 100 + (seq as i64) + 1;
+                                    let (natts, indkey) = match &idx.kind {
+                                        JsonIndexKind::CompositeBTree { col_indices } => {
+                                            let ks: Vec<String> = col_indices
+                                                .iter()
+                                                .map(|c| (c + 1).to_string())
+                                                .collect();
+                                            (col_indices.len() as i64, ks.join(" "))
+                                        }
+                                        _ => (1, (idx.json_col_idx + 1).to_string()),
+                                    };
+                                    let pred = idx
+                                        .predicate
+                                        .as_ref()
+                                        .map(|(s, _, _)| Value::Text(s.clone()))
+                                        .unwrap_or(Value::Null);
+                                    rows.push(vec![
+                                        Value::Int64(idx_oid),
+                                        Value::Int64(rel_oid),
+                                        Value::Int64(natts),
+                                        Value::Int64(natts),
+                                        Value::Bool(idx.unique),
+                                        Value::Bool(false),
+                                        Value::Bool(false),
+                                        Value::Bool(true),
+                                        Value::Bool(false),
+                                        Value::Bool(true),
+                                        Value::Bool(false),
+                                        Value::Bool(true),
+                                        Value::Bool(true),
+                                        Value::Bool(false),
+                                        Value::Text(indkey),
+                                        Value::Text("0".into()),
+                                        Value::Text("0".into()),
+                                        Value::Text("0".into()),
+                                        Value::Null,
+                                        pred,
+                                    ]);
+                                }
+                            }
+                        }
+                    }
+                }
+                Some((make_layout(&lower, &cols), rows))
+            }
+            "pg_catalog.pg_type" | "pg_type" => {
+                let cols = vec![
+                    "oid",
+                    "typname",
+                    "typnamespace",
+                    "typowner",
+                    "typlen",
+                    "typbyval",
+                    "typtype",
+                    "typcategory",
+                    "typispreferred",
+                    "typisdefined",
+                    "typdelim",
+                    "typrelid",
+                    "typelem",
+                    "typarray",
+                    "typinput",
+                    "typoutput",
+                    "typbasetype",
+                    "typtypmod",
+                    "typndims",
+                    "typnotnull",
+                    "typdefault",
+                ];
+                // (oid, name, typlen, typbyval, typcategory, typelem, typarray)
+                let types: [(i64, &str, i64, bool, &str, i64, i64); 22] = [
+                    (16, "bool", 1, true, "B", 0, 1000),
+                    (17, "bytea", -1, false, "U", 0, 1001),
+                    (18, "char", 1, true, "S", 0, 1002),
+                    (19, "name", 64, false, "S", 18, 1003),
+                    (20, "int8", 8, true, "N", 0, 1016),
+                    (21, "int2", 2, true, "N", 0, 1005),
+                    (23, "int4", 4, true, "N", 0, 1007),
+                    (25, "text", -1, false, "S", 0, 1009),
+                    (26, "oid", 4, true, "N", 0, 1028),
+                    (114, "json", -1, false, "U", 0, 199),
+                    (700, "float4", 4, true, "N", 0, 1021),
+                    (701, "float8", 8, true, "N", 0, 1022),
+                    (1009, "_text", -1, false, "A", 25, 0),
+                    (1042, "bpchar", -1, false, "S", 0, 1014),
+                    (1043, "varchar", -1, false, "S", 0, 1015),
+                    (1082, "date", 4, true, "D", 0, 1182),
+                    (1083, "time", 8, true, "D", 0, 1183),
+                    (1114, "timestamp", 8, true, "D", 0, 1115),
+                    (1184, "timestamptz", 8, true, "D", 0, 1185),
+                    (1700, "numeric", -1, false, "N", 0, 1231),
+                    (2205, "regclass", 4, true, "N", 0, 2210),
+                    (2950, "uuid", 16, false, "U", 0, 2951),
+                ];
+                let mut rows: Vec<Vec<Value>> = types
                     .into_iter()
-                    .map(|(oid, name)| {
+                    .map(|(oid, name, len, byval, cat, elem, arr)| {
                         vec![
                             Value::Int64(oid),
                             Value::Text(name.into()),
                             Value::Int64(11),
+                            Value::Int64(10),
+                            Value::Int64(len),
+                            Value::Bool(byval),
                             Value::Text("b".into()),
+                            Value::Text(cat.into()),
+                            Value::Bool(false),
+                            Value::Bool(true),
+                            Value::Text(",".into()),
+                            Value::Int64(0),
+                            Value::Int64(elem),
+                            Value::Int64(arr),
+                            Value::Text(format!("{}_in", name)),
+                            Value::Text(format!("{}_out", name)),
+                            Value::Int64(0),
+                            Value::Int64(-1),
+                            Value::Int64(0),
+                            Value::Bool(false),
+                            Value::Null,
                         ]
                     })
                     .collect();
+                rows.push(vec![
+                    Value::Int64(3802),
+                    Value::Text("jsonb".into()),
+                    Value::Int64(11),
+                    Value::Int64(10),
+                    Value::Int64(-1),
+                    Value::Bool(false),
+                    Value::Text("b".into()),
+                    Value::Text("U".into()),
+                    Value::Bool(false),
+                    Value::Bool(true),
+                    Value::Text(",".into()),
+                    Value::Int64(0),
+                    Value::Int64(0),
+                    Value::Int64(3807),
+                    Value::Text("jsonb_in".into()),
+                    Value::Text("jsonb_out".into()),
+                    Value::Int64(0),
+                    Value::Int64(-1),
+                    Value::Int64(0),
+                    Value::Bool(false),
+                    Value::Null,
+                ]);
                 Some((make_layout(&lower, &cols), rows))
             }
             "pg_catalog.pg_settings" | "pg_settings" => {
                 let cols = vec!["name", "setting", "category"];
                 let rows = vec![
                     vec![Value::Text("server_version".into()), Value::Text(concat!("15.0 (DovetailDB ", env!("CARGO_PKG_VERSION"), ")").into()), Value::Text("Preset Options".into())],
+                    vec![Value::Text("server_version_num".into()), Value::Text("150000".into()), Value::Text("Preset Options".into())],
+                    vec![Value::Text("max_index_keys".into()), Value::Text("32".into()), Value::Text("Preset Options".into())],
+                    vec![Value::Text("max_identifier_length".into()), Value::Text("63".into()), Value::Text("Preset Options".into())],
+                    vec![Value::Text("integer_datetimes".into()), Value::Text("on".into()), Value::Text("Preset Options".into())],
                     vec![Value::Text("server_encoding".into()), Value::Text("UTF8".into()), Value::Text("Client Connection Defaults".into())],
                     vec![Value::Text("client_encoding".into()), Value::Text("UTF8".into()), Value::Text("Client Connection Defaults".into())],
                     vec![Value::Text("TimeZone".into()), Value::Text("UTC".into()), Value::Text("Client Connection Defaults".into())],
                     vec![Value::Text("DateStyle".into()), Value::Text("ISO, MDY".into()), Value::Text("Client Connection Defaults".into())],
+                    vec![Value::Text("bytea_output".into()), Value::Text("hex".into()), Value::Text("Client Connection Defaults".into())],
                     vec![Value::Text("standard_conforming_strings".into()), Value::Text("on".into()), Value::Text("Version and Platform Compatibility".into())],
                     vec![Value::Text("transaction_isolation".into()), Value::Text("repeatable read".into()), Value::Text("Client Connection Defaults".into())],
+                    vec![Value::Text("default_transaction_isolation".into()), Value::Text("repeatable read".into()), Value::Text("Client Connection Defaults".into())],
+                    vec![Value::Text("transaction_read_only".into()), Value::Text("off".into()), Value::Text("Client Connection Defaults".into())],
+                    vec![Value::Text("default_transaction_read_only".into()), Value::Text("off".into()), Value::Text("Client Connection Defaults".into())],
                 ];
+                Some((make_layout(&lower, &cols), rows))
+            }
+            "pg_catalog.pg_roles" | "pg_roles" | "pg_catalog.pg_authid" | "pg_authid" | "pg_catalog.pg_user" | "pg_user" => {
+                let cols = vec![
+                    "oid",
+                    "rolname",
+                    "rolsuper",
+                    "rolinherit",
+                    "rolcreaterole",
+                    "rolcreatedb",
+                    "rolcanlogin",
+                    "rolreplication",
+                    "rolbypassrls",
+                    "rolconnlimit",
+                    "rolvaliduntil",
+                ];
+                let rows = vec![vec![
+                    Value::Int64(10),
+                    Value::Text("postgres".into()),
+                    Value::Bool(true),
+                    Value::Bool(true),
+                    Value::Bool(true),
+                    Value::Bool(true),
+                    Value::Bool(true),
+                    Value::Bool(false),
+                    Value::Bool(true),
+                    Value::Int64(-1),
+                    Value::Null,
+                ]];
+                Some((make_layout(&lower, &cols), rows))
+            }
+            "pg_catalog.pg_tablespace" | "pg_tablespace" => {
+                let cols = vec!["oid", "spcname", "spcowner", "spcacl", "spcoptions"];
+                let rows = vec![
+                    vec![Value::Int64(1663), Value::Text("pg_default".into()), Value::Int64(10), Value::Null, Value::Null],
+                    vec![Value::Int64(1664), Value::Text("pg_global".into()), Value::Int64(10), Value::Null, Value::Null],
+                ];
+                Some((make_layout(&lower, &cols), rows))
+            }
+            "pg_catalog.pg_conversion" | "pg_conversion" => {
+                let cols = vec!["oid", "conname", "connamespace", "conowner", "conforencoding", "contoencoding", "condefault"];
+                let rows = vec![vec![
+                    Value::Int64(1),
+                    Value::Text("utf8_to_utf8".into()),
+                    Value::Int64(11),
+                    Value::Int64(10),
+                    Value::Int64(6),
+                    Value::Int64(6),
+                    Value::Bool(true),
+                ]];
+                Some((make_layout(&lower, &cols), rows))
+            }
+            "pg_catalog.pg_am" | "pg_am" => {
+                let cols = vec!["oid", "amname", "amhandler", "amtype"];
+                let rows = vec![
+                    vec![Value::Int64(2), Value::Text("heap".into()), Value::Text("heap_tableam_handler".into()), Value::Text("t".into())],
+                    vec![Value::Int64(403), Value::Text("btree".into()), Value::Text("bthandler".into()), Value::Text("i".into())],
+                    vec![Value::Int64(405), Value::Text("hash".into()), Value::Text("hashhandler".into()), Value::Text("i".into())],
+                    vec![Value::Int64(2742), Value::Text("gin".into()), Value::Text("ginhandler".into()), Value::Text("i".into())],
+                ];
+                Some((make_layout(&lower, &cols), rows))
+            }
+            "pg_catalog.pg_language" | "pg_language" => {
+                let cols = vec!["oid", "lanname", "lanowner", "lanispl", "lanpltrusted", "lanacl"];
+                let rows = vec![
+                    vec![Value::Int64(12), Value::Text("internal".into()), Value::Int64(10), Value::Bool(false), Value::Bool(false), Value::Null],
+                    vec![Value::Int64(14), Value::Text("sql".into()), Value::Int64(10), Value::Bool(false), Value::Bool(true), Value::Null],
+                ];
+                Some((make_layout(&lower, &cols), rows))
+            }
+            "pg_catalog.pg_collation" | "pg_collation" => {
+                let cols = vec!["oid", "collname", "collnamespace", "collowner", "collprovider", "collencoding", "collcollate", "collctype"];
+                let rows = vec![
+                    vec![Value::Int64(100), Value::Text("default".into()), Value::Int64(11), Value::Int64(10), Value::Text("d".into()), Value::Int64(-1), Value::Text("C.UTF-8".into()), Value::Text("C.UTF-8".into())],
+                    vec![Value::Int64(950), Value::Text("C".into()), Value::Int64(11), Value::Int64(10), Value::Text("c".into()), Value::Int64(-1), Value::Text("C".into()), Value::Text("C".into())],
+                ];
+                Some((make_layout(&lower, &cols), rows))
+            }
+            "pg_catalog.pg_description" | "pg_description" => {
+                let cols = vec!["objoid", "classoid", "objsubid", "description"];
+                Some((make_layout(&lower, &cols), Vec::new()))
+            }
+            "pg_catalog.pg_shdescription" | "pg_shdescription" => {
+                let cols = vec!["objoid", "classoid", "description"];
+                Some((make_layout(&lower, &cols), Vec::new()))
+            }
+            "pg_catalog.pg_trigger" | "pg_trigger" => {
+                let cols = vec!["oid", "tgrelid", "tgparentid", "tgname", "tgfoid", "tgtype", "tgenabled", "tgisinternal", "tgconstrrelid", "tgconstrindid", "tgconstraint", "tgdeferrable", "tginitdeferred", "tgnargs", "tgattr", "tgargs", "tgqual"];
+                let mut trigs: Vec<_> = self.triggers.read().unwrap().values().cloned().collect();
+                trigs.sort_by(|a, b| a.name.cmp(&b.name));
+                let rows = trigs
+                    .into_iter()
+                    .enumerate()
+                    .map(|(idx, t)| {
+                        let rel_oid = self.table_id(&t.table_name).map(|id| 20000 + id as i64).unwrap_or(0);
+                        vec![
+                            Value::Int64(80000 + idx as i64),
+                            Value::Int64(rel_oid),
+                            Value::Int64(0),
+                            Value::Text(t.name),
+                            Value::Int64(0),
+                            Value::Int64(1),
+                            Value::Text("O".into()),
+                            Value::Bool(false),
+                            Value::Int64(0),
+                            Value::Int64(0),
+                            Value::Int64(0),
+                            Value::Bool(false),
+                            Value::Bool(false),
+                            Value::Int64(0),
+                            Value::Text(String::new()),
+                            Value::Null,
+                            Value::Null,
+                        ]
+                    })
+                    .collect();
+                Some((make_layout(&lower, &cols), rows))
+            }
+            "pg_catalog.pg_views" | "pg_views" => {
+                let cols = vec!["schemaname", "viewname", "viewowner", "definition"];
+                let views_guard = self.views.read().unwrap();
+                let mut vnames: Vec<String> = views_guard.keys().cloned().collect();
+                vnames.sort();
+                let rows = vnames
+                    .into_iter()
+                    .map(|vn| {
+                        let def = views_guard
+                            .get(&vn)
+                            .map(|s| format!("{:?}", s))
+                            .unwrap_or_default();
+                        vec![
+                            Value::Text("public".into()),
+                            Value::Text(vn),
+                            Value::Text("postgres".into()),
+                            Value::Text(def),
+                        ]
+                    })
+                    .collect();
+                Some((make_layout(&lower, &cols), rows))
+            }
+            "pg_catalog.pg_inherits" | "pg_inherits" => {
+                let cols = vec!["inhrelid", "inhparent", "inhseqno", "inhdetachpending"];
+                Some((make_layout(&lower, &cols), Vec::new()))
+            }
+            "pg_catalog.pg_default_acl" | "pg_default_acl" => {
+                let cols = vec!["oid", "defaclrole", "defaclnamespace", "defaclobjtype", "defaclacl"];
+                Some((make_layout(&lower, &cols), Vec::new()))
+            }
+            "pg_catalog.pg_proc" | "pg_proc" => {
+                let cols = vec![
+                    "oid", "proname", "pronamespace", "proowner", "prolang", "procost",
+                    "prorows", "provariadic", "prokind", "prosecdef", "proleakproof",
+                    "proisstrict", "proretset", "provolatile", "proparallel", "pronargs",
+                    "pronargdefaults", "prorettype", "proargtypes", "proallargtypes",
+                    "proargmodes", "proargnames", "proargdefaults", "prosrc", "probin", "proacl",
+                ];
+                Some((make_layout(&lower, &cols), Vec::new()))
+            }
+            "pg_catalog.pg_extension" | "pg_extension" => {
+                let cols = vec!["oid", "extname", "extowner", "extnamespace", "extrelocatable", "extversion", "extconfig", "extcondition"];
+                Some((make_layout(&lower, &cols), Vec::new()))
+            }
+            "pg_catalog.pg_enum" | "pg_enum" => {
+                let cols = vec!["oid", "enumtypid", "enumsortorder", "enumlabel"];
+                Some((make_layout(&lower, &cols), Vec::new()))
+            }
+            "pg_catalog.pg_sequences" | "pg_sequences" => {
+                let cols = vec!["schemaname", "sequencename", "sequenceowner", "data_type", "start_value", "min_value", "max_value", "increment_by", "cycle", "cache_size", "last_value"];
+                Some((make_layout(&lower, &cols), Vec::new()))
+            }
+            "pg_catalog.pg_matviews" | "pg_matviews" => {
+                let cols = vec!["schemaname", "matviewname", "matviewowner", "tablespace", "hasindexes", "ispopulated", "definition"];
+                Some((make_layout(&lower, &cols), Vec::new()))
+            }
+            "pg_catalog.pg_rules" | "pg_rules" | "pg_catalog.pg_rewrite" | "pg_rewrite" => {
+                let cols = vec!["oid", "rulename", "ev_class", "schemaname", "tablename", "definition"];
+                Some((make_layout(&lower, &cols), Vec::new()))
+            }
+            "pg_catalog.pg_depend" | "pg_depend" => {
+                let cols = vec!["classid", "objid", "objsubid", "refclassid", "refobjid", "refobjsubid", "deptype"];
+                Some((make_layout(&lower, &cols), Vec::new()))
+            }
+            "pg_catalog.pg_opclass" | "pg_opclass" => {
+                let cols = vec!["oid", "opcmethod", "opcname", "opcnamespace", "opcowner", "opcfamily", "opcintype", "opcdefault", "opckeytype"];
+                Some((make_layout(&lower, &cols), Vec::new()))
+            }
+            "pg_catalog.pg_operator" | "pg_operator" => {
+                let cols = vec!["oid", "oprname", "oprnamespace", "oprowner", "oprkind", "oprleft", "oprright", "oprresult"];
+                Some((make_layout(&lower, &cols), Vec::new()))
+            }
+            "pg_catalog.pg_cast" | "pg_cast" => {
+                let cols = vec!["oid", "castsource", "casttarget", "castfunc", "castcontext", "castmethod"];
+                Some((make_layout(&lower, &cols), Vec::new()))
+            }
+            "pg_catalog.pg_aggregate" | "pg_aggregate" => {
+                let cols = vec!["aggfnoid", "aggkind", "aggnumdirectargs", "aggtransfn", "aggfinalfn"];
+                Some((make_layout(&lower, &cols), Vec::new()))
+            }
+            "pg_catalog.pg_foreign_server" | "pg_foreign_server" => {
+                let cols = vec!["oid", "srvname", "srvowner", "srvfdw", "srvtype", "srvversion", "srvacl", "srvoptions"];
+                Some((make_layout(&lower, &cols), Vec::new()))
+            }
+            "pg_catalog.pg_foreign_data_wrapper" | "pg_foreign_data_wrapper" => {
+                let cols = vec!["oid", "fdwname", "fdwowner", "fdwhandler", "fdwvalidator", "fdwacl", "fdwoptions"];
+                Some((make_layout(&lower, &cols), Vec::new()))
+            }
+            "pg_catalog.pg_policy" | "pg_policy" => {
+                let cols = vec!["oid", "polname", "polrelid", "polcmd", "polpermissive", "polroles", "polqual", "polwithcheck"];
+                Some((make_layout(&lower, &cols), Vec::new()))
+            }
+            "pg_catalog.pg_publication" | "pg_publication" => {
+                let cols = vec!["oid", "pubname", "pubowner", "puballtables", "pubinsert", "pubupdate", "pubdelete", "pubtruncate"];
+                Some((make_layout(&lower, &cols), Vec::new()))
+            }
+            "pg_catalog.pg_subscription" | "pg_subscription" => {
+                let cols = vec!["oid", "subdbid", "subname", "subowner", "subenabled", "subconninfo", "subslotname"];
+                Some((make_layout(&lower, &cols), Vec::new()))
+            }
+            "pg_catalog.pg_event_trigger" | "pg_event_trigger" => {
+                let cols = vec!["oid", "evtname", "evtevent", "evtowner", "evtfoid", "evtenabled", "evttags"];
+                Some((make_layout(&lower, &cols), Vec::new()))
+            }
+            "pg_catalog.pg_range" | "pg_range" => {
+                let cols = vec!["rngtypid", "rngsubtype", "rngmultitypid", "rngcollation", "rngsubopc"];
+                Some((make_layout(&lower, &cols), Vec::new()))
+            }
+            "pg_catalog.pg_ts_config" | "pg_ts_config" => {
+                let cols = vec!["oid", "cfgname", "cfgnamespace", "cfgowner", "cfgparser"];
+                Some((make_layout(&lower, &cols), Vec::new()))
+            }
+            "pg_catalog.pg_ts_dict" | "pg_ts_dict" => {
+                let cols = vec!["oid", "dictname", "dictnamespace", "dictowner", "dicttemplate", "dictinitoption"];
+                Some((make_layout(&lower, &cols), Vec::new()))
+            }
+            "pg_catalog.pg_ts_parser" | "pg_ts_parser" => {
+                let cols = vec!["oid", "prsname", "prsnamespace", "prsstart", "prstoken", "prsend", "prsheadline", "prslextype"];
+                Some((make_layout(&lower, &cols), Vec::new()))
+            }
+            "pg_catalog.pg_ts_template" | "pg_ts_template" => {
+                let cols = vec!["oid", "tmplname", "tmplnamespace", "tmplinit", "tmpllexize"];
+                Some((make_layout(&lower, &cols), Vec::new()))
+            }
+            "pg_catalog.pg_stat_user_tables" | "pg_stat_user_tables" | "pg_catalog.pg_stat_all_tables" | "pg_stat_all_tables" => {
+                let cols = vec!["relid", "schemaname", "relname", "seq_scan", "seq_tup_read", "idx_scan", "idx_tup_fetch", "n_live_tup", "n_dead_tup"];
+                let mut rows = Vec::new();
+                for tname in self.list_tables() {
+                    if let Some(tid) = self.table_id(&tname) {
+                        if let Ok(entry) = self.get_table(tid) {
+                            let rcnt = entry.constraints.stats_row_count.load(AtomicOrdering::Acquire) as i64;
+                            rows.push(vec![
+                                Value::Int64(20000 + tid as i64),
+                                Value::Text("public".into()),
+                                Value::Text(tname),
+                                Value::Int64(0),
+                                Value::Int64(0),
+                                Value::Int64(0),
+                                Value::Int64(0),
+                                Value::Int64(rcnt),
+                                Value::Int64(0),
+                            ]);
+                        }
+                    }
+                }
+                Some((make_layout(&lower, &cols), rows))
+            }
+            "pg_catalog.pg_stat_activity" | "pg_stat_activity" => {
+                let cols = vec!["datid", "datname", "pid", "usename", "application_name", "state", "query"];
+                let rows = vec![vec![
+                    Value::Int64(16384),
+                    Value::Text("dovetail".into()),
+                    Value::Int64(std::process::id() as i64),
+                    Value::Text("postgres".into()),
+                    Value::Text("DovetailDB".into()),
+                    Value::Text("active".into()),
+                    Value::Text(String::new()),
+                ]];
                 Some((make_layout(&lower, &cols), rows))
             }
             "sqlite_master" | "sqlite_schema" => {

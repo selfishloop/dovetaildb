@@ -22,7 +22,8 @@ use dovetail_storage::{decode_i64_key, RowView};
 use dovetail_txn::Snapshot;
 
 use crate::exec::expr::{
-    bind_expr, cast_value, compare_values, eval_bound, is_truthy, BoundExpr, RowLayout,
+    bind_expr, cast_value, compare_order_by_values, compare_values, eval_bound, is_truthy,
+    BoundExpr, RowLayout,
 };
 use crate::exec::hash_join::{execute_join, flatten_and, FxHashMap, HashKey};
 use crate::exec::tvf::{
@@ -1758,6 +1759,7 @@ impl Database {
             || window::has_window_functions(&sel.projection)
             || sel.order_by.len() != 1
             || !sel.order_by[0].desc
+            || sel.order_by[0].nulls_first == Some(true)
         {
             return Ok(None);
         }
@@ -2288,7 +2290,8 @@ impl Database {
         // ORDER BY (supports projected aliases, ordinal positions, AND non-projected source columns!)
         let orig_col_len = out_cols.len();
         if !sel.order_by.is_empty() {
-            let mut sort_specs: Vec<(usize, bool)> = Vec::with_capacity(sel.order_by.len());
+            let mut sort_specs: Vec<(usize, bool, Option<bool>)> =
+                Vec::with_capacity(sel.order_by.len());
             for ob in &sel.order_by {
                 let maybe_idx = match &ob.expr {
                     Expr::Column { table: None, name } => out_cols
@@ -2330,13 +2333,13 @@ impl Database {
                         ob.expr
                     )));
                 };
-                sort_specs.push((idx, ob.desc));
+                sort_specs.push((idx, ob.desc, ob.nulls_first));
             }
             out_rows.sort_by(|a, b| {
-                for &(idx, desc) in &sort_specs {
-                    let ord = compare_values(&a[idx], &b[idx]).unwrap_or(Ordering::Equal);
+                for &(idx, desc, nulls_first) in &sort_specs {
+                    let ord = compare_order_by_values(&a[idx], &b[idx], desc, nulls_first);
                     if ord != Ordering::Equal {
-                        return if desc { ord.reverse() } else { ord };
+                        return ord;
                     }
                 }
                 Ordering::Equal
@@ -2513,25 +2516,39 @@ impl Database {
             TableFactor::TableFunction {
                 name, args, alias, ..
             } => {
-                if args.len() != 1 {
-                    return Err(DovetailError::InvalidArgument(format!(
-                        "Table-valued function '{}' expects 1 argument",
-                        name
-                    )));
-                }
-                let empty_layout = RowLayout {
-                    columns: Vec::new(),
-                };
-                let bound_arg = bind_expr_with_subqueries(
-                    self,
-                    &args[0],
-                    &empty_layout,
-                    params,
-                    snap,
-                    ctes,
-                )?;
-                let arg_val = eval_bound(&bound_arg, &[], &self.json_dict)?;
-                let (cols, mut rows) = eval_json_tvf(name, &arg_val, &self.json_dict)?;
+                let (cols, mut rows) =
+                    if name == "pg_get_keywords" || name == "pg_catalog.pg_get_keywords" {
+                        (
+                            vec![
+                                "word".into(),
+                                "catcode".into(),
+                                "catdesc".into(),
+                                "barelabel".into(),
+                                "baredesc".into(),
+                            ],
+                            Vec::new(),
+                        )
+                    } else {
+                        if args.len() != 1 {
+                            return Err(DovetailError::InvalidArgument(format!(
+                                "Table-valued function '{}' expects 1 argument",
+                                name
+                            )));
+                        }
+                        let empty_layout = RowLayout {
+                            columns: Vec::new(),
+                        };
+                        let bound_arg = bind_expr_with_subqueries(
+                            self,
+                            &args[0],
+                            &empty_layout,
+                            params,
+                            snap,
+                            ctes,
+                        )?;
+                        let arg_val = eval_bound(&bound_arg, &[], &self.json_dict)?;
+                        eval_json_tvf(name, &arg_val, &self.json_dict)?
+                    };
                 let eff_alias = alias.as_deref().unwrap_or(name);
                 let layout = RowLayout {
                     columns: cols
@@ -2561,8 +2578,12 @@ impl Database {
         snap: &Snapshot,
         ctes: &HashMap<String, QueryResult>,
     ) -> Result<(Vec<String>, Vec<Vec<Value>>)> {
+        enum ProjItem<'a> {
+            Bound(BoundExpr),
+            Correlated(&'a Expr),
+        }
         let mut out_cols = Vec::new();
-        let mut bound_projs: Vec<BoundExpr> = Vec::new();
+        let mut bound_projs: Vec<ProjItem<'_>> = Vec::new();
 
         for item in &sel.projection {
             match item {
@@ -2572,22 +2593,26 @@ impl Database {
                             continue;
                         }
                         out_cols.push(cname.clone());
-                        bound_projs.push(BoundExpr::Column(idx));
+                        bound_projs.push(ProjItem::Bound(BoundExpr::Column(idx)));
                     }
                 }
                 SelectItem::QualifiedWildcard(tbl) => {
                     for (idx, (ta, cname)) in layout.columns.iter().enumerate() {
                         if ta.eq_ignore_ascii_case(tbl) {
                             out_cols.push(cname.clone());
-                            bound_projs.push(BoundExpr::Column(idx));
+                            bound_projs.push(ProjItem::Bound(BoundExpr::Column(idx)));
                         }
                     }
                 }
                 SelectItem::Expr { expr, alias } => {
                     out_cols.push(alias.clone().unwrap_or_else(|| expr_default_name(expr)));
-                    bound_projs.push(bind_expr_with_subqueries(
-                        self, expr, layout, params, snap, ctes,
-                    )?);
+                    if has_correlated_subquery(expr, layout) {
+                        bound_projs.push(ProjItem::Correlated(expr));
+                    } else {
+                        bound_projs.push(ProjItem::Bound(bind_expr_with_subqueries(
+                            self, expr, layout, params, snap, ctes,
+                        )?));
+                    }
                 }
             }
         }
@@ -2596,7 +2621,13 @@ impl Database {
         for row in rows {
             let mut projected = Vec::with_capacity(bound_projs.len());
             for bp in &bound_projs {
-                projected.push(eval_bound(bp, row, &self.json_dict)?);
+                let val = match bp {
+                    ProjItem::Bound(b) => eval_bound(b, row, &self.json_dict)?,
+                    ProjItem::Correlated(e) => eval_expr_with_correlated_subqueries(
+                        self, e, layout, row, params, snap, ctes,
+                    )?,
+                };
+                projected.push(val);
             }
             out_rows.push(projected);
         }

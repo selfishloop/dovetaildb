@@ -294,14 +294,23 @@ pub fn eval_bound(expr: &BoundExpr, row: &[Value], dict: &JsonKeyDict) -> Result
                 return Ok(Value::Null);
             }
             let mut found = false;
+            let mut has_null = false;
             for item in list {
                 let rhs = eval_bound(item, row, dict)?;
-                if compare_values(&lhs, &rhs) == Some(Ordering::Equal) {
+                if matches!(rhs, Value::Null) {
+                    has_null = true;
+                } else if compare_values(&lhs, &rhs) == Some(Ordering::Equal) {
                     found = true;
                     break;
                 }
             }
-            Ok(Value::Bool(if *negated { !found } else { found }))
+            if found {
+                Ok(Value::Bool(!*negated))
+            } else if has_null {
+                Ok(Value::Null)
+            } else {
+                Ok(Value::Bool(*negated))
+            }
         }
         BoundExpr::InHashSet {
             expr,
@@ -1493,13 +1502,78 @@ fn eval_scalar_function(
         )),
         "current_database" => Ok(Value::Text("dovetail".into())),
         "current_schema" => Ok(Value::Text("public".into())),
-        "current_schemas" => Ok(Value::Array(sql_values_to_djb_array(
-            &[Value::Text("public".into())],
-            dict,
-        )?)),
+        "current_schemas" => {
+            let include_implicit = matches!(vals.first(), Some(Value::Bool(true)));
+            let schemas = if include_implicit {
+                vec![Value::Text("pg_catalog".into()), Value::Text("public".into())]
+            } else {
+                vec![Value::Text("public".into())]
+            };
+            Ok(Value::Array(sql_values_to_djb_array(&schemas, dict)?))
+        }
         "current_user" | "session_user" => Ok(Value::Text("postgres".into())),
+        "current_setting" => {
+            let key = match vals.first() {
+                Some(Value::Text(s)) => s.trim().to_ascii_lowercase(),
+                _ => String::new(),
+            };
+            let val = match key.as_str() {
+                "server_version" => concat!("15.0 (DovetailDB ", env!("CARGO_PKG_VERSION"), ")"),
+                "server_version_num" => "150000",
+                "server_encoding" | "client_encoding" => "UTF8",
+                "standard_conforming_strings" | "integer_datetimes" | "is_superuser" => "on",
+                "transaction_read_only" | "default_transaction_read_only" => "off",
+                "transaction_isolation" | "default_transaction_isolation" => "repeatable read",
+                "timezone" => "UTC",
+                "datestyle" => "ISO, MDY",
+                "search_path" => "\"$user\", public",
+                "max_index_keys" => "32",
+                "max_identifier_length" => "63",
+                "bytea_output" => "hex",
+                "lc_collate" | "lc_ctype" => "C.UTF-8",
+                _ => "",
+            };
+            Ok(Value::Text(val.into()))
+        }
+        "set_config" => Ok(vals.get(1).cloned().unwrap_or(Value::Null)),
         "pg_backend_pid" => Ok(Value::Int64(std::process::id() as i64)),
+        "pg_is_in_recovery" => Ok(Value::Bool(false)),
+        "txid_current" | "pg_current_xact_id" => Ok(Value::Int64(1)),
         "pg_encoding_to_char" => Ok(Value::Text("UTF8".into())),
+        "pg_get_userbyid" => Ok(Value::Text("postgres".into())),
+        "pg_table_is_visible"
+        | "pg_function_is_visible"
+        | "pg_type_is_visible"
+        | "pg_opclass_is_visible"
+        | "pg_operator_is_visible"
+        | "pg_collation_is_visible"
+        | "has_schema_privilege"
+        | "has_table_privilege"
+        | "has_database_privilege"
+        | "has_any_column_privilege"
+        | "has_function_privilege"
+        | "has_tablespace_privilege"
+        | "pg_has_role" => Ok(Value::Bool(true)),
+        "pg_database_size"
+        | "pg_total_relation_size"
+        | "pg_relation_size"
+        | "pg_table_size"
+        | "pg_indexes_size"
+        | "pg_stat_get_numscans" => Ok(Value::Int64(0)),
+        "pg_get_expr" => match vals.first() {
+            Some(Value::Text(s)) => Ok(Value::Text(s.clone())),
+            _ => Ok(Value::Null),
+        },
+        "pg_get_partkeydef"
+        | "pg_get_serial_sequence"
+        | "obj_description"
+        | "col_description"
+        | "shobj_description" => Ok(Value::Null),
+        "pg_get_indexdef"
+        | "pg_get_viewdef"
+        | "pg_get_constraintdef"
+        | "pg_get_triggerdef"
+        | "pg_tablespace_location" => Ok(Value::Text(String::new())),
         "format_type" => {
             let oid = match vals.first() {
                 Some(Value::Int64(n)) => *n,
@@ -1508,17 +1582,25 @@ fn eval_scalar_function(
             let tname = match oid {
                 16 => "boolean",
                 17 => "bytea",
+                18 => "\"char\"",
+                19 => "name",
                 20 => "bigint",
                 21 => "smallint",
                 23 => "integer",
                 25 => "text",
+                26 => "oid",
+                114 => "json",
                 700 => "real",
                 701 => "double precision",
                 1009 => "text[]",
+                1042 => "character",
+                1043 => "character varying",
                 1082 => "date",
                 1083 => "time without time zone",
                 1114 => "timestamp without time zone",
+                1184 => "timestamp with time zone",
                 1700 => "numeric",
+                2205 => "regclass",
                 2950 => "uuid",
                 3802 => "jsonb",
                 _ => "text",
@@ -1641,11 +1723,19 @@ pub fn cast_value(v: Value, dt: DataType, dict: &JsonKeyDict) -> Result<Value> {
     match (v, dt) {
         (Value::Int64(n), DataType::Int64) => Ok(Value::Int64(n)),
         (Value::Float64(f), DataType::Int64) => Ok(Value::Int64(f as i64)),
-        (Value::Text(s), DataType::Int64) => s
-            .trim()
-            .parse::<i64>()
-            .map(Value::Int64)
-            .map_err(|_| DovetailError::InvalidArgument(format!("Cannot cast '{}' to BIGINT", s))),
+        (Value::Text(s), DataType::Int64) => {
+            let trimmed = s.trim();
+            if let Ok(n) = trimmed.parse::<i64>() {
+                Ok(Value::Int64(n))
+            } else if let Some(oid) = pg_regclass_oid(trimmed) {
+                Ok(Value::Int64(oid))
+            } else {
+                Err(DovetailError::InvalidArgument(format!(
+                    "Cannot cast '{}' to BIGINT",
+                    s
+                )))
+            }
+        }
         (Value::Bool(b), DataType::Int64) => Ok(Value::Int64(b as i64)),
         (Value::Decimal(d), DataType::Int64) => Ok(Value::Int64(d.to_i64())),
 
@@ -1760,6 +1850,42 @@ pub fn cast_value(v: Value, dt: DataType, dict: &JsonKeyDict) -> Result<Value> {
             expected: target.to_string(),
             actual: format!("{:?}", val.data_type()),
         }),
+    }
+}
+
+/// Compares two values for `ORDER BY` respecting `ASC`/`DESC` and `NULLS FIRST`/`NULLS LAST`.
+/// Default when `nulls_first` is `None`: `ASC` places `NULL` first, `DESC` places `NULL` last.
+#[inline]
+pub fn compare_order_by_values(
+    a: &Value,
+    b: &Value,
+    desc: bool,
+    nulls_first: Option<bool>,
+) -> Ordering {
+    match (a, b) {
+        (Value::Null, Value::Null) => Ordering::Equal,
+        (Value::Null, _) => {
+            if nulls_first.unwrap_or(!desc) {
+                Ordering::Less
+            } else {
+                Ordering::Greater
+            }
+        }
+        (_, Value::Null) => {
+            if nulls_first.unwrap_or(!desc) {
+                Ordering::Greater
+            } else {
+                Ordering::Less
+            }
+        }
+        _ => {
+            let ord = compare_values(a, b).unwrap_or(Ordering::Equal);
+            if desc {
+                ord.reverse()
+            } else {
+                ord
+            }
+        }
     }
 }
 
@@ -1907,4 +2033,34 @@ fn sql_like_match(text: &str, pattern: &str) -> bool {
         pi += 1;
     }
     pi == p.len()
+}
+
+fn pg_regclass_oid(name: &str) -> Option<i64> {
+    let clean = name
+        .trim()
+        .trim_matches('"')
+        .to_ascii_lowercase();
+    let bare = clean.strip_prefix("pg_catalog.").unwrap_or(&clean);
+    match bare {
+        "pg_class" => Some(1259),
+        "pg_namespace" => Some(2615),
+        "pg_constraint" => Some(2606),
+        "pg_type" => Some(1247),
+        "pg_proc" => Some(1255),
+        "pg_trigger" => Some(2620),
+        "pg_database" => Some(1262),
+        "pg_attrdef" => Some(2604),
+        "pg_index" => Some(2610),
+        "pg_roles" | "pg_authid" => Some(1260),
+        "pg_tablespace" => Some(1213),
+        "pg_extension" => Some(3079),
+        "pg_language" => Some(2612),
+        "pg_collation" => Some(3456),
+        "pg_am" => Some(2601),
+        "pg_conversion" => Some(2607),
+        "pg_rewrite" => Some(2618),
+        "pg_operator" => Some(2617),
+        "pg_opclass" => Some(2616),
+        _ => None,
+    }
 }

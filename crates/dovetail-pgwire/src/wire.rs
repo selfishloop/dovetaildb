@@ -16,19 +16,24 @@ pub const PG_CANCEL_REQUEST_CODE: u32 = 80877102;
 // Standard PostgreSQL Type OIDs
 pub const OID_BOOL: i32 = 16;
 pub const OID_BYTEA: i32 = 17;
+pub const OID_CHAR: i32 = 18;
+pub const OID_NAME: i32 = 19;
 pub const OID_INT8: i32 = 20;
 pub const OID_INT2: i32 = 21;
 pub const OID_INT4: i32 = 23;
 pub const OID_TEXT: i32 = 25;
+pub const OID_OID: i32 = 26;
 pub const OID_FLOAT4: i32 = 700;
 pub const OID_FLOAT8: i32 = 701;
 pub const OID_TEXT_ARRAY: i32 = 1009;
+pub const OID_BPCHAR: i32 = 1042;
 pub const OID_VARCHAR: i32 = 1043;
 pub const OID_DATE: i32 = 1082;
 pub const OID_TIME: i32 = 1083;
 pub const OID_TIMESTAMP: i32 = 1114;
 pub const OID_TIMESTAMPTZ: i32 = 1184;
 pub const OID_NUMERIC: i32 = 1700;
+pub const OID_REGCLASS: i32 = 2205;
 pub const OID_UUID: i32 = 2950;
 pub const OID_JSON: i32 = 114;
 pub const OID_JSONB: i32 = 3802;
@@ -578,7 +583,7 @@ pub fn decode_pg_param(
             OID_INT2 if raw.len() == 2 => {
                 Ok(Value::Int64(i16::from_be_bytes(raw.try_into().unwrap()) as i64))
             }
-            OID_INT4 if raw.len() == 4 => {
+            OID_INT4 | OID_OID | OID_REGCLASS if raw.len() == 4 => {
                 Ok(Value::Int64(i32::from_be_bytes(raw.try_into().unwrap()) as i64))
             }
             OID_INT8 if raw.len() == 8 => {
@@ -617,7 +622,7 @@ pub fn decode_pg_param(
                     .map_err(|_| DovetailError::InvalidArgument("Invalid UTF-8 JSONB param".into()))?;
                 Ok(Value::Jsonb(dovetail_json::parse_json_to_djb(s, dict)?))
             }
-            OID_TEXT | OID_VARCHAR => {
+            OID_TEXT | OID_VARCHAR | OID_NAME | OID_CHAR | OID_BPCHAR => {
                 let s = std::str::from_utf8(raw)
                     .map_err(|_| DovetailError::InvalidArgument("Invalid UTF-8 text param".into()))?;
                 Ok(Value::Text(s.to_owned()))
@@ -637,7 +642,7 @@ pub fn decode_pg_param(
             );
             Ok(Value::Bool(b))
         }
-        OID_INT2 | OID_INT4 | OID_INT8 => {
+        OID_INT2 | OID_INT4 | OID_INT8 | OID_OID | OID_REGCLASS => {
             let n = s.trim().parse::<i64>().map_err(|_| {
                 DovetailError::InvalidArgument(format!("Invalid integer parameter '{}'", s))
             })?;

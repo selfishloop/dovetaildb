@@ -6,7 +6,9 @@ use dovetail_sql::{BinaryOp, Expr, JoinType, Literal, SelectItem, SelectStmt};
 use dovetail_storage::RowView;
 use dovetail_txn::Snapshot;
 
-use crate::exec::expr::{bind_expr, compare_values, eval_bound, is_truthy, BoundExpr, RowLayout};
+use crate::exec::expr::{
+    bind_expr, compare_order_by_values, eval_bound, is_truthy, BoundExpr, RowLayout,
+};
 use crate::exec::hash_join::{flatten_and, FxHashMap, JoinBloomFilter};
 use crate::exec::{
     agg_kind_of, expr_default_name, has_aggregates, partition_pushdown_predicates, AggAcc, AggKind,
@@ -574,13 +576,13 @@ pub fn try_exec_pipelined_star_join_agg(
                 Expr::Literal(Literal::Int(p)) if *p >= 1 => (*p as usize) - 1,
                 _ => 0,
             };
-            sort_specs.push((idx, ob.desc));
+            sort_specs.push((idx, ob.desc, ob.nulls_first));
         }
         out_rows.sort_by(|a, b| {
-            for &(idx, desc) in &sort_specs {
-                let ord = compare_values(&a[idx], &b[idx]).unwrap_or(Ordering::Equal);
+            for &(idx, desc, nulls_first) in &sort_specs {
+                let ord = compare_order_by_values(&a[idx], &b[idx], desc, nulls_first);
                 if ord != Ordering::Equal {
-                    return if desc { ord.reverse() } else { ord };
+                    return ord;
                 }
             }
             Ordering::Equal

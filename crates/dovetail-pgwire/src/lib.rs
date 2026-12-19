@@ -23,6 +23,8 @@ pub struct PgServerConfig {
     pub password: Option<String>,
     /// Reported `server_version` parameter (default: `"15.0 (DovetailDB <CARGO_PKG_VERSION>)"`).
     pub server_version: String,
+    /// Log incoming client SQL statements & errors to stderr for live debugging.
+    pub log_queries: bool,
 }
 
 impl Default for PgServerConfig {
@@ -33,6 +35,7 @@ impl Default for PgServerConfig {
             username: "postgres".into(),
             password: None,
             server_version: concat!("15.0 (DovetailDB ", env!("CARGO_PKG_VERSION"), ")").into(),
+            log_queries: false,
         }
     }
 }
@@ -325,7 +328,10 @@ mod tests {
         let (msgs, _) = read_until_ready(&mut client);
         assert_eq!(
             decode_text_rows(&msgs),
-            vec![vec![Some("orders".into()), Some("r".into())]]
+            vec![
+                vec![Some("orders".into()), Some("r".into())],
+                vec![Some("orders_pkey".into()), Some("i".into())],
+            ]
         );
 
         // 3. Extended Query Protocol: Parse + Bind (binary INT8 + text TEXT) + Describe + Execute (with max_rows=1 cursor!) + Sync
@@ -464,5 +470,92 @@ mod tests {
         let _ = std::fs::remove_file(&db_path);
         let _ = std::fs::remove_file(format!("{}.dtwal", db_path.display()));
         let _ = std::fs::remove_file(format!("{}.lock", db_path.display()));
+    }
+
+    #[test]
+    fn dbeaver_jdbc_and_psql_introspection_compatibility() {
+        let db_path = std::env::temp_dir().join("dovetail_pgwire_dbeaver_compat.dtdb");
+        let _ = std::fs::remove_file(&db_path);
+        let _ = std::fs::remove_file(format!("{}.dtwal", db_path.display()));
+        let _ = std::fs::remove_file(format!("{}.lock", db_path.display()));
+        let _ = std::fs::remove_file(format!("{}.dtdwb", db_path.display()));
+
+        let db = Arc::new(Database::open(&db_path, DatabaseOptions::default()).unwrap());
+        let cfg = PgServerConfig {
+            host: "127.0.0.1".into(),
+            port: 0,
+            username: "postgres".into(),
+            password: None,
+            ..Default::default()
+        };
+        let server = PgWireServer::bind(db.clone(), cfg).unwrap();
+        let mut handle = server.spawn_background().unwrap();
+        let addr = handle.local_addr();
+
+        let mut c = TcpStream::connect(addr).unwrap();
+        assert_eq!(send_ssl_request(&mut c), b'N');
+        send_startup(&mut c, "postgres", "dovetail");
+        let (_, ready) = read_until_ready(&mut c);
+        assert_eq!(ready, b'I');
+
+        // Seed schema using `public.` schema qualifier
+        send_simple_query(
+            &mut c,
+            r#"
+            CREATE TABLE public.users (id BIGINT PRIMARY KEY, name TEXT NOT NULL, profile JSONB);
+            CREATE INDEX idx_users_gin ON public.users USING GIN (profile);
+            CREATE VIEW public.active_users AS SELECT id, name FROM public.users;
+            INSERT INTO public.users VALUES (1, 'Ada', '{"tier":1}'), (2, 'Grace', '{"tier":2}');
+            "#,
+        );
+        let (msgs, st) = read_until_ready(&mut c);
+        assert_eq!(st, b'I');
+        assert!(!msgs.iter().any(|(t, _)| *t == b'E'));
+
+        // Critical JDBC + DBeaver + psql queries
+        let probes = [
+            "SHOW transaction_read_only;",
+            "SHOW TRANSACTION ISOLATION LEVEL;",
+            "SELECT setting FROM pg_catalog.pg_settings WHERE name='max_index_keys';",
+            "SELECT t.typlen FROM pg_catalog.pg_type t, pg_catalog.pg_namespace n WHERE t.typnamespace=n.oid AND t.typname='name' AND n.nspname='pg_catalog';",
+            "SELECT nspname FROM pg_catalog.pg_namespace WHERE nspname <> 'pg_toast' AND (nspname !~ '^pg_temp_' OR nspname = (pg_catalog.current_schemas(true))[1]);",
+            "SELECT n.oid,n.*,d.description FROM pg_catalog.pg_namespace n LEFT OUTER JOIN pg_catalog.pg_description d ON d.objoid=n.oid AND d.objsubid=0 AND d.classoid='pg_namespace'::regclass;",
+            "SELECT c.oid,c.*,d.description,pg_catalog.pg_get_expr(c.relpartbound, c.oid) as partition_expr, pg_catalog.pg_get_partkeydef(c.oid) as partition_key FROM pg_catalog.pg_class c LEFT OUTER JOIN pg_catalog.pg_description d ON d.objoid=c.oid AND d.objsubid=0 AND d.classoid='pg_class'::regclass WHERE c.relnamespace=2200;",
+            "SELECT c.relname,a.*,pg_catalog.pg_get_expr(ad.adbin, ad.adrelid, true) as def_value,dsc.description FROM pg_catalog.pg_attribute a INNER JOIN pg_catalog.pg_class c ON (a.attrelid=c.oid) LEFT OUTER JOIN pg_catalog.pg_attrdef ad ON (a.attrelid=ad.adrelid AND a.attnum = ad.adnum) LEFT OUTER JOIN pg_catalog.pg_description dsc ON (c.oid=dsc.objoid AND a.attnum = dsc.objsubid) WHERE NOT a.attisdropped AND c.relkind not in ('i','I','c') AND c.relnamespace=2200 ORDER BY a.attnum;",
+            "SELECT a.attname, pg_catalog.format_type(a.atttypid, a.atttypmod), (SELECT pg_catalog.pg_get_expr(d.adbin, d.adrelid, true) FROM pg_catalog.pg_attrdef d WHERE d.adrelid = a.attrelid AND d.adnum = a.attnum AND a.atthasdef), a.attnotnull FROM pg_catalog.pg_attribute a WHERE a.attrelid = (SELECT oid FROM pg_catalog.pg_class WHERE relname = 'users') AND a.attnum > 0 AND NOT a.attisdropped ORDER BY a.attnum;",
+            "SELECT x.* FROM public.users x ORDER BY x.id LIMIT 200;",
+            "UPDATE public.users SET name = 'Ada Lovelace' WHERE id = 1;",
+            "SELECT t.oid, t.*, pg_tablespace_location(t.oid) loc FROM pg_catalog.pg_tablespace t ORDER BY t.oid;",
+            "SELECT string_agg(word, ',') FROM pg_catalog.pg_get_keywords() WHERE word <> ALL ('{select,from}'::text[]);",
+        ];
+        for sql in probes {
+            send_simple_query(&mut c, sql);
+            let (m, s) = read_until_ready(&mut c);
+            assert_eq!(s, b'I', "Query failed state: {}", sql);
+            assert!(
+                !m.iter().any(|(t, _)| *t == b'E'),
+                "Query returned PG Error: {} -> {:?}",
+                sql,
+                m.iter()
+                    .filter(|(t, _)| *t == b'E')
+                    .map(|(_, b)| String::from_utf8_lossy(b).into_owned())
+                    .collect::<Vec<_>>()
+            );
+        }
+
+        // Verify `SHOW transaction_read_only` specifically reports `off`
+        send_simple_query(&mut c, "SHOW transaction_read_only;");
+        let (m, _) = read_until_ready(&mut c);
+        assert_eq!(decode_text_rows(&m), vec![vec![Some("off".into())]]);
+
+        send_msg(&mut c, b'X', &[]);
+        drop(c);
+        handle.stop();
+        drop(db);
+
+        let _ = std::fs::remove_file(&db_path);
+        let _ = std::fs::remove_file(format!("{}.dtwal", db_path.display()));
+        let _ = std::fs::remove_file(format!("{}.lock", db_path.display()));
+        let _ = std::fs::remove_file(format!("{}.dtdwb", db_path.display()));
     }
 }

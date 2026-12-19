@@ -337,6 +337,8 @@ pub struct JoinClause {
 pub struct OrderByExpr {
     pub expr: Expr,
     pub desc: bool,
+    /// `Some(true)` = `NULLS FIRST`, `Some(false)` = `NULLS LAST`, `None` = default (`ASC` -> first, `DESC` -> last).
+    pub nulls_first: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

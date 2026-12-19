@@ -67,12 +67,50 @@ fn print_table(res: &QueryResult, dict: &JsonKeyDict) {
     println!("{}", sep);
 }
 
+fn print_cli_help() {
+    println!(
+        "DovetailDB v{} — Embedded SQL + WAL/MVCC + Native JSONB Engine",
+        env!("CARGO_PKG_VERSION")
+    );
+    println!();
+    println!("USAGE:");
+    println!("  dovetail-cli [OPTIONS] [database.dtdb]");
+    println!();
+    println!("OPTIONS:");
+    println!("  -h, --help       Show this help message and exit");
+    println!("  -V, --version    Show version information and exit");
+    println!();
+    println!("INTERACTIVE COMMANDS:");
+    println!("  .help            Show interactive REPL commands");
+    println!("  .tables          List all tables");
+    println!("  .schema [tbl]    Show table schema");
+    println!("  .checkpoint      Flush WAL to main database file");
+    println!("  .quit / .exit    Exit the shell");
+}
+
 fn main() {
-    let args: Vec<String> = std::env::args().collect();
-    let db_path = args
-        .get(1)
-        .map(|s| s.as_str())
-        .unwrap_or("dovetail.dtdb");
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut db_path: Option<String> = None;
+    for arg in &args {
+        match arg.as_str() {
+            "-h" | "--help" => {
+                print_cli_help();
+                return;
+            }
+            "-V" | "--version" => {
+                println!("dovetail-cli {}", env!("CARGO_PKG_VERSION"));
+                return;
+            }
+            flag if flag.starts_with('-') => {
+                eprintln!("Unknown option '{}'. Run with --help for usage.", flag);
+                std::process::exit(2);
+            }
+            positional => {
+                db_path = Some(positional.to_owned());
+            }
+        }
+    }
+    let db_path = db_path.as_deref().unwrap_or("dovetail.dtdb");
 
     let db = match Database::open(db_path, DatabaseOptions::default()) {
         Ok(d) => Arc::new(d),

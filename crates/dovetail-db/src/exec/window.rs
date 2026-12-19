@@ -3,7 +3,9 @@ use std::cmp::Ordering;
 use dovetail_common::{DovetailError, Result, Value};
 use dovetail_sql::{Expr, SelectItem, SelectStmt, WindowFrame, WindowFrameBound, WindowSpec};
 
-use crate::exec::expr::{bind_expr, compare_values, eval_bound, RowLayout};
+use crate::exec::expr::{
+    bind_expr, compare_order_by_values, compare_values, eval_bound, RowLayout,
+};
 use crate::exec::hash_join::{FxHashMap, HashKey};
 use crate::Database;
 
@@ -214,7 +216,7 @@ fn eval_single_window(
     // 2. Bind `ORDER BY` expressions once
     let mut bound_ob = Vec::with_capacity(call.over.order_by.len());
     for ob in &call.over.order_by {
-        bound_ob.push((bind_expr(&ob.expr, layout, params)?, ob.desc));
+        bound_ob.push((bind_expr(&ob.expr, layout, params)?, ob.desc, ob.nulls_first));
     }
 
     // 3. Bind argument expressions once (handling `*` in `COUNT(*)`)
@@ -237,16 +239,16 @@ fn eval_single_window(
             let mut keyed: Vec<(usize, Vec<Value>)> = Vec::with_capacity(part.len());
             for &ridx in part.iter() {
                 let mut ks = Vec::with_capacity(bound_ob.len());
-                for (be, _) in &bound_ob {
+                for (be, _, _) in &bound_ob {
                     ks.push(eval_bound(be, &rows[ridx], &db.json_dict)?);
                 }
                 keyed.push((ridx, ks));
             }
             keyed.sort_by(|a, b| {
-                for (i, (_, desc)) in bound_ob.iter().enumerate() {
-                    let ord = compare_values(&a.1[i], &b.1[i]).unwrap_or(Ordering::Equal);
+                for (i, (_, desc, nulls_first)) in bound_ob.iter().enumerate() {
+                    let ord = compare_order_by_values(&a.1[i], &b.1[i], *desc, *nulls_first);
                     if ord != Ordering::Equal {
-                        return if *desc { ord.reverse() } else { ord };
+                        return ord;
                     }
                 }
                 Ordering::Equal

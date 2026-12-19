@@ -174,6 +174,21 @@ impl Parser {
         }
     }
 
+    /// Parses an optionally schema-qualified table/view/index name.
+    /// Strips default `public.` / `main.` schema qualifiers while preserving `pg_catalog.*` and `information_schema.*`.
+    fn expect_table_name(&mut self) -> Result<String> {
+        let name = self.expect_ident()?;
+        if self.peek() == &Token::Dot {
+            self.advance();
+            let sub = self.expect_ident()?;
+            if name.eq_ignore_ascii_case("public") || name.eq_ignore_ascii_case("main") {
+                return Ok(sub);
+            }
+            return Ok(format!("{}.{}", name, sub));
+        }
+        Ok(name)
+    }
+
     fn parse_statement(&mut self) -> Result<Statement> {
         if self.consume_kw("EXPLAIN") {
             let analyze = self.consume_kw("ANALYZE");
@@ -318,7 +333,7 @@ impl Parser {
             };
             let temporary = self.consume_kw("TEMP") || self.consume_kw("TEMPORARY");
             if self.consume_kw("VIEW") {
-                let name = self.expect_ident()?;
+                let name = self.expect_table_name()?;
                 self.expect_kw("AS")?;
                 let query = Box::new(self.parse_select()?);
                 return Ok(Statement::CreateView {
@@ -349,7 +364,7 @@ impl Parser {
         }
         if self.consume_kw("TRUNCATE") {
             let _ = self.consume_kw("TABLE");
-            let name = self.expect_ident()?;
+            let name = self.expect_table_name()?;
             return Ok(Statement::TruncateTable { name });
         }
         if self.consume_kw("DROP") {
@@ -360,7 +375,7 @@ impl Parser {
                 } else {
                     false
                 };
-                let name = self.expect_ident()?;
+                let name = self.expect_table_name()?;
                 return Ok(Statement::DropView { name, if_exists });
             }
             if self.consume_kw("INDEX") {
@@ -370,7 +385,7 @@ impl Parser {
                 } else {
                     false
                 };
-                let name = self.expect_ident()?;
+                let name = self.expect_table_name()?;
                 return Ok(Statement::DropIndex { name, if_exists });
             }
             if self.consume_kw("TRIGGER") {
@@ -380,7 +395,7 @@ impl Parser {
                 } else {
                     false
                 };
-                let name = self.expect_ident()?;
+                let name = self.expect_table_name()?;
                 return Ok(Statement::DropTrigger { name, if_exists });
             }
             self.expect_kw("TABLE")?;
@@ -390,7 +405,7 @@ impl Parser {
             } else {
                 false
             };
-            let name = self.expect_ident()?;
+            let name = self.expect_table_name()?;
             return Ok(Statement::DropTable { name, if_exists });
         }
         if self.consume_kw("INSERT") {
@@ -410,7 +425,7 @@ impl Parser {
     }
 
     fn parse_copy(&mut self) -> Result<Statement> {
-        let table_name = self.expect_ident()?;
+        let table_name = self.expect_table_name()?;
         let columns = if self.peek() == &Token::LParen {
             Some(self.parse_ident_paren_list()?)
         } else {
@@ -497,13 +512,32 @@ impl Parser {
     }
 
     fn parse_data_type(&mut self) -> Result<(DataType, bool)> {
-        let raw = self.expect_ident()?;
+        let mut raw = self.expect_ident()?;
+        // Support schema-qualified PostgreSQL types such as `pg_catalog.int4` or `pg_catalog.regclass`
+        if self.peek() == &Token::Dot {
+            self.advance();
+            raw = self.expect_ident()?;
+        }
+        // Handle `CHARACTER VARYING` / `DOUBLE PRECISION`
+        if raw.eq_ignore_ascii_case("CHARACTER") {
+            let _ = self.consume_kw("VARYING");
+        } else if raw.eq_ignore_ascii_case("DOUBLE") {
+            let _ = self.consume_kw("PRECISION");
+        }
         if self.peek() == &Token::LParen {
             self.advance();
             while self.peek() != &Token::RParen && self.peek() != &Token::Eof {
                 self.advance();
             }
             self.expect_token(Token::RParen)?;
+        }
+        // Handle `TIMESTAMP/TIME [WITH | WITHOUT] TIME ZONE`
+        if (raw.eq_ignore_ascii_case("TIMESTAMP") || raw.eq_ignore_ascii_case("TIME"))
+            && (self.peek_kw("WITH") || self.peek_kw("WITHOUT"))
+        {
+            self.advance();
+            let _ = self.consume_kw("TIME");
+            let _ = self.consume_kw("ZONE");
         }
         let mut is_array = false;
         while self.peek() == &Token::LBracket && self.peek_next() == &Token::RBracket {
@@ -512,20 +546,25 @@ impl Parser {
             is_array = true;
         }
         let (base_dt, is_serial) = match raw.to_ascii_uppercase().as_str() {
-            "SERIAL" | "BIGSERIAL" => (DataType::Int64, true),
-            "INT" | "INTEGER" | "BIGINT" | "INT64" | "SMALLINT" => (DataType::Int64, false),
-            "FLOAT" | "DOUBLE" | "REAL" => {
+            "SERIAL" | "BIGSERIAL" | "SMALLSERIAL" => (DataType::Int64, true),
+            "INT" | "INTEGER" | "BIGINT" | "INT64" | "SMALLINT" | "INT2" | "INT4" | "INT8"
+            | "OID" | "REGCLASS" | "REGTYPE" | "REGPROC" | "REGPROCEDURE" | "REGROLE"
+            | "REGNAMESPACE" | "XID" | "CID" => (DataType::Int64, false),
+            "FLOAT" | "DOUBLE" | "REAL" | "FLOAT4" | "FLOAT8" => {
                 let _ = self.consume_kw("PRECISION");
                 (DataType::Float64, false)
             }
             "NUMERIC" | "DECIMAL" => (DataType::Decimal, false),
             "BOOL" | "BOOLEAN" => (DataType::Bool, false),
-            "TIMESTAMP" | "DATETIME" => (DataType::Timestamp, false),
+            "TIMESTAMP" | "TIMESTAMPTZ" | "DATETIME" => (DataType::Timestamp, false),
             "DATE" => (DataType::Date, false),
-            "TIME" => (DataType::Time, false),
+            "TIME" | "TIMETZ" => (DataType::Time, false),
             "UUID" => (DataType::Uuid, false),
-            "ARRAY" => (DataType::Array, false),
-            "TEXT" | "VARCHAR" | "CHAR" | "STRING" => (DataType::Text, false),
+            "ARRAY" | "INT2VECTOR" | "OIDVECTOR" | "ANYARRAY" => (DataType::Array, false),
+            "TEXT" | "VARCHAR" | "CHAR" | "CHARACTER" | "BPCHAR" | "STRING" | "NAME"
+            | "ACLITEM" | "PG_NODE_TREE" | "TID" | "ANYELEMENT" | "RECORD" | "VOID" => {
+                (DataType::Text, false)
+            }
             "BLOB" | "BYTEA" | "BINARY" => (DataType::Blob, false),
             "JSON" | "JSONB" => (DataType::Jsonb, false),
             other => {
@@ -697,7 +736,7 @@ impl Parser {
         } else {
             false
         };
-        let name = self.expect_ident()?;
+        let name = self.expect_table_name()?;
 
         // CTAS: `CREATE [TEMP] TABLE [IF NOT EXISTS] name AS SELECT ...`
         if self.consume_kw("AS") {
@@ -890,7 +929,7 @@ impl Parser {
 
     fn parse_alter_table(&mut self) -> Result<Statement> {
         self.expect_kw("TABLE")?;
-        let name = self.expect_ident()?;
+        let name = self.expect_table_name()?;
         if self.consume_kw("ADD") {
             let _ = self.consume_kw("COLUMN");
             let mut unused_checks = Vec::new();
@@ -939,9 +978,9 @@ impl Parser {
         } else {
             false
         };
-        let name = self.expect_ident()?;
+        let name = self.expect_table_name()?;
         self.expect_kw("ON")?;
-        let table_name = self.expect_ident()?;
+        let table_name = self.expect_table_name()?;
 
         let method = if self.consume_kw("USING") {
             let m = self.expect_ident()?;
@@ -1071,7 +1110,7 @@ impl Parser {
             false
         };
         self.expect_kw("INTO")?;
-        let table_name = self.expect_ident()?;
+        let table_name = self.expect_table_name()?;
 
         let columns = if self.peek() == &Token::LParen {
             self.advance();
@@ -1177,7 +1216,7 @@ impl Parser {
     }
 
     fn parse_update(&mut self) -> Result<Statement> {
-        let table_name = self.expect_ident()?;
+        let table_name = self.expect_table_name()?;
         let alias = if self.consume_kw("AS") {
             Some(self.expect_ident()?)
         } else if matches!(self.peek(), Token::Ident(s) if !s.eq_ignore_ascii_case("SET")) {
@@ -1228,7 +1267,7 @@ impl Parser {
 
     fn parse_delete(&mut self) -> Result<Statement> {
         self.expect_kw("FROM")?;
-        let table_name = self.expect_ident()?;
+        let table_name = self.expect_table_name()?;
         let alias = if self.consume_kw("AS") {
             Some(self.expect_ident()?)
         } else if matches!(self.peek(), Token::Ident(s) if !is_table_alias_boundary(s)) {
@@ -1672,7 +1711,24 @@ impl Parser {
                 let _ = self.consume_kw("ASC");
                 false
             };
-            order_by.push(OrderByExpr { expr, desc });
+            let nulls_first = if self.consume_kw("NULLS") {
+                if self.consume_kw("FIRST") {
+                    Some(true)
+                } else if self.consume_kw("LAST") {
+                    Some(false)
+                } else {
+                    return Err(DovetailError::InvalidArgument(
+                        "Expected FIRST or LAST after NULLS in ORDER BY".into(),
+                    ));
+                }
+            } else {
+                None
+            };
+            order_by.push(OrderByExpr {
+                expr,
+                desc,
+                nulls_first,
+            });
             if self.peek() == &Token::Comma {
                 self.advance();
             } else {
@@ -1733,13 +1789,7 @@ impl Parser {
             return Ok(TableFactor::Subquery { query, alias });
         }
 
-        let mut name = self.expect_ident()?;
-        // Schema-qualified table name (e.g. `information_schema.tables`)
-        if self.peek() == &Token::Dot {
-            self.advance();
-            let sub = self.expect_ident()?;
-            name = format!("{}.{}", name, sub);
-        }
+        let name = self.expect_table_name()?;
 
         // Table-valued function: `jsonb_each(doc)` / `jsonb_array_elements(o.doc -> 'items') AS item`
         if self.peek() == &Token::LParen {
@@ -2299,94 +2349,16 @@ impl Parser {
             }
             Token::Ident(name) => {
                 if self.peek() == &Token::LParen {
-                    self.advance();
-                    let distinct = self.consume_kw("DISTINCT");
-                    let mut args = Vec::new();
-                    if self.peek() != &Token::RParen {
-                        loop {
-                            if self.peek() == &Token::Star {
-                                self.advance();
-                                args.push(Expr::Column {
-                                    table: None,
-                                    name: "*".into(),
-                                });
-                            } else {
-                                args.push(self.parse_expr()?);
-                            }
-                            if self.peek() == &Token::Comma {
-                                self.advance();
-                            } else {
-                                break;
-                            }
-                        }
-                    }
-                    self.expect_token(Token::RParen)?;
-                    let filter = if self.consume_kw("FILTER") {
-                        self.expect_token(Token::LParen)?;
-                        self.expect_kw("WHERE")?;
-                        let cond = self.parse_expr()?;
-                        self.expect_token(Token::RParen)?;
-                        Some(Box::new(cond))
-                    } else {
-                        None
-                    };
-                    let over = if self.consume_kw("OVER") {
-                        self.expect_token(Token::LParen)?;
-                        let mut partition_by = Vec::new();
-                        if self.consume_kw("PARTITION") {
-                            self.expect_kw("BY")?;
-                            loop {
-                                partition_by.push(self.parse_expr()?);
-                                if self.peek() == &Token::Comma {
-                                    self.advance();
-                                } else {
-                                    break;
-                                }
-                            }
-                        }
-                        let order_by = if self.consume_kw("ORDER") {
-                            self.expect_kw("BY")?;
-                            self.parse_order_by_list()?
-                        } else {
-                            Vec::new()
-                        };
-                        let frame = if self.consume_kw("ROWS") || self.consume_kw("RANGE") {
-                            if self.consume_kw("BETWEEN") {
-                                let start = self.parse_window_frame_bound()?;
-                                self.expect_kw("AND")?;
-                                let end = self.parse_window_frame_bound()?;
-                                Some(WindowFrame { start, end })
-                            } else {
-                                let start = self.parse_window_frame_bound()?;
-                                Some(WindowFrame {
-                                    start,
-                                    end: WindowFrameBound::CurrentRow,
-                                })
-                            }
-                        } else {
-                            None
-                        };
-                        self.expect_token(Token::RParen)?;
-                        Some(WindowSpec {
-                            partition_by,
-                            order_by,
-                            frame,
-                        })
-                    } else {
-                        None
-                    };
-                    return Ok(Expr::Function {
-                        name: name.to_ascii_lowercase(),
-                        args,
-                        distinct,
-                        filter,
-                        over,
-                    });
+                    return self.parse_function_call(name);
                 }
 
                 if self.peek() == &Token::Dot {
                     self.advance();
                     let col = self.expect_ident()?;
+                    if self.peek() == &Token::LParen {
+                        // Schema-qualified function call (e.g., `pg_catalog.format_type(...)`)
+                        return self.parse_function_call(col);
+                    }
                     return Ok(Expr::Column {
                         table: Some(name),
                         name: col,
@@ -2400,6 +2372,92 @@ impl Parser {
                 other
             ))),
         }
+    }
+
+    fn parse_function_call(&mut self, name: String) -> Result<Expr> {
+        self.expect_token(Token::LParen)?;
+        let distinct = self.consume_kw("DISTINCT");
+        let mut args = Vec::new();
+        if self.peek() != &Token::RParen {
+            loop {
+                if self.peek() == &Token::Star {
+                    self.advance();
+                    args.push(Expr::Column {
+                        table: None,
+                        name: "*".into(),
+                    });
+                } else {
+                    args.push(self.parse_expr()?);
+                }
+                if self.peek() == &Token::Comma {
+                    self.advance();
+                } else {
+                    break;
+                }
+            }
+        }
+        self.expect_token(Token::RParen)?;
+        let filter = if self.consume_kw("FILTER") {
+            self.expect_token(Token::LParen)?;
+            self.expect_kw("WHERE")?;
+            let cond = self.parse_expr()?;
+            self.expect_token(Token::RParen)?;
+            Some(Box::new(cond))
+        } else {
+            None
+        };
+        let over = if self.consume_kw("OVER") {
+            self.expect_token(Token::LParen)?;
+            let mut partition_by = Vec::new();
+            if self.consume_kw("PARTITION") {
+                self.expect_kw("BY")?;
+                loop {
+                    partition_by.push(self.parse_expr()?);
+                    if self.peek() == &Token::Comma {
+                        self.advance();
+                    } else {
+                        break;
+                    }
+                }
+            }
+            let order_by = if self.consume_kw("ORDER") {
+                self.expect_kw("BY")?;
+                self.parse_order_by_list()?
+            } else {
+                Vec::new()
+            };
+            let frame = if self.consume_kw("ROWS") || self.consume_kw("RANGE") {
+                if self.consume_kw("BETWEEN") {
+                    let start = self.parse_window_frame_bound()?;
+                    self.expect_kw("AND")?;
+                    let end = self.parse_window_frame_bound()?;
+                    Some(WindowFrame { start, end })
+                } else {
+                    let start = self.parse_window_frame_bound()?;
+                    Some(WindowFrame {
+                        start,
+                        end: WindowFrameBound::CurrentRow,
+                    })
+                }
+            } else {
+                None
+            };
+            self.expect_token(Token::RParen)?;
+            Some(WindowSpec {
+                partition_by,
+                order_by,
+                frame,
+            })
+        } else {
+            None
+        };
+        Ok(Expr::Function {
+            name: name.to_ascii_lowercase(),
+            args,
+            distinct,
+            filter,
+            over,
+        })
     }
 }
 
