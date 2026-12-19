@@ -574,6 +574,7 @@ pub struct Database {
     views: RwLock<HashMap<String, dovetail_sql::SelectStmt>>,
     triggers: RwLock<HashMap<String, TriggerDef>>,
     pub(crate) trigger_count: AtomicUsize,
+    pub(crate) ddl_epoch: AtomicU64,
     pub(crate) has_foreign_keys: std::sync::atomic::AtomicBool,
     pub(crate) trigger_depth: AtomicUsize,
     pub(crate) txn_mgr: TxnManager,
@@ -880,6 +881,7 @@ impl Database {
             views: RwLock::new(loaded_views),
             triggers: RwLock::new(loaded_triggers),
             trigger_count: AtomicUsize::new(initial_trigger_count),
+            ddl_epoch: AtomicU64::new(1),
             has_foreign_keys: std::sync::atomic::AtomicBool::new(initial_has_fks),
             trigger_depth: AtomicUsize::new(0),
             txn_mgr: TxnManager::new(max_recovered_txn.max(1)),
@@ -895,6 +897,11 @@ impl Database {
 
     pub fn is_read_only(&self) -> bool {
         self.read_only
+    }
+
+    #[inline]
+    pub(crate) fn bump_ddl_epoch(&self) {
+        self.ddl_epoch.fetch_add(1, Ordering::Release);
     }
 
     #[inline]
@@ -2141,6 +2148,7 @@ impl Database {
         for entry in tables {
             let removed = entry.json_indexes.write().unwrap().remove(index_name);
             if removed.is_some() {
+                self.bump_ddl_epoch();
                 if !entry.constraints.temporary {
                     let lsn = self.wal.current_lsn();
                     let ik = json_index::index_catalog_key(entry.schema.table_id, index_name);
@@ -2164,6 +2172,7 @@ impl Database {
     /// `TRUNCATE [TABLE] tbl_name`: resets table B+Tree and all secondary indexes atomically!
     pub(crate) fn truncate_table(&self, table_name: &str) -> Result<()> {
         self.ensure_writable()?;
+        self.bump_ddl_epoch();
         let tid = self.table_id(table_name).ok_or_else(|| {
             DovetailError::InvalidSchema(format!("Table '{}' not found", table_name))
         })?;
@@ -2353,6 +2362,7 @@ impl Database {
 
     pub(crate) fn drop_table(&self, table_id: TableId, name: &str) -> Result<()> {
         self.ensure_writable()?;
+        self.bump_ddl_epoch();
         let removed = self.tables_by_id.write().unwrap().remove(&table_id);
         self.table_ids_by_name.write().unwrap().remove(name);
         let lsn = self.wal.current_lsn();
@@ -2572,6 +2582,52 @@ impl Database {
         Ok(deleted)
     }
 
+    pub(crate) fn get_projected_row_i64_at_snapshot(
+        &self,
+        table_id: TableId,
+        entry: &TableEntry,
+        pk: i64,
+        proj_cols: &[usize],
+        snapshot: &Snapshot,
+    ) -> Result<Option<Vec<Value>>> {
+        let key = encode_i64_key(pk);
+        let vis = self.txn_mgr.visibility_guard();
+
+        let fast_res = entry.tree.get_with(&key, |bytes| {
+            let view = RowView::new(bytes, &entry.schema).ok()?;
+            if vis.is_visible(view.xmin(), view.xmax(), snapshot) {
+                let mut vals = Vec::with_capacity(proj_cols.len());
+                for &ci in proj_cols {
+                    vals.push(view.get_value(ci).to_owned());
+                }
+                Some(Some(vals))
+            } else {
+                Some(None)
+            }
+        })?;
+        drop(vis);
+
+        match fast_res {
+            Some(Some(Some(vals))) => Ok(Some(vals)),
+            Some(Some(None)) | None => {
+                if let Some(old_bytes) = self
+                    .version_store
+                    .find_visible(table_id, &key, snapshot, &self.txn_mgr)
+                {
+                    let view = RowView::new(&old_bytes, &entry.schema)?;
+                    let mut vals = Vec::with_capacity(proj_cols.len());
+                    for &ci in proj_cols {
+                        vals.push(view.get_value(ci).to_owned());
+                    }
+                    Ok(Some(vals))
+                } else {
+                    Ok(None)
+                }
+            }
+            Some(None) => Ok(None),
+        }
+    }
+
     pub(crate) fn get_row_i64_at_snapshot(
         &self,
         table_id: TableId,
@@ -2789,6 +2845,7 @@ impl Database {
             self.persist_index_entry(table_id, &idx)?;
         }
         entry.json_indexes.write().unwrap().insert(name, idx);
+        self.bump_ddl_epoch();
         Ok(())
     }
 
@@ -2841,6 +2898,7 @@ impl Database {
             self.persist_index_entry(table_id, &idx)?;
         }
         entry.json_indexes.write().unwrap().insert(name, idx);
+        self.bump_ddl_epoch();
         Ok(())
     }
 
@@ -2879,6 +2937,7 @@ impl Database {
             self.persist_index_entry(table_id, &idx)?;
         }
         entry.json_indexes.write().unwrap().insert(name, idx);
+        self.bump_ddl_epoch();
         Ok(())
     }
 
@@ -2924,6 +2983,7 @@ impl Database {
             self.persist_index_entry(table_id, &idx)?;
         }
         entry.json_indexes.write().unwrap().insert(name, idx);
+        self.bump_ddl_epoch();
         Ok(())
     }
 
@@ -2967,6 +3027,7 @@ impl Database {
             self.persist_index_entry(table_id, &idx)?;
         }
         entry.json_indexes.write().unwrap().insert(name, idx);
+        self.bump_ddl_epoch();
         Ok(())
     }
 

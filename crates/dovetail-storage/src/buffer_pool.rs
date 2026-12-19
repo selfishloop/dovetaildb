@@ -665,6 +665,7 @@ impl BufferPool {
         const DWB_CHUNK_PAGES: usize = 128; // ~2 MiB peak flush buffer
         let uncommitted_ep = self.current_uncommitted_epoch();
         let mut prepared = Vec::with_capacity(DWB_CHUNK_PAGES);
+        let mut dwb_stream: Option<crate::pager::DoublewriteStream<'_>> = None;
         for frame in &self.frames {
             let pid = frame.page_id.load(Ordering::Acquire);
             if pid == INVALID_PAGE_ID || !frame.dirty.load(Ordering::Acquire) {
@@ -692,11 +693,20 @@ impl BufferPool {
             }
             drop(page);
             if prepared.len() >= DWB_CHUNK_PAGES {
-                self.pager.write_prepared_doublewritten(&prepared)?;
+                if dwb_stream.is_none() {
+                    dwb_stream = Some(self.pager.begin_doublewrite_stream()?);
+                }
+                dwb_stream.as_mut().unwrap().push_chunk(&prepared)?;
                 prepared.clear();
             }
         }
-        if !prepared.is_empty() {
+        if let Some(mut stream) = dwb_stream {
+            if !prepared.is_empty() {
+                stream.push_chunk(&prepared)?;
+                prepared.clear();
+            }
+            stream.commit()?;
+        } else if !prepared.is_empty() {
             self.pager.write_prepared_doublewritten(&prepared)?;
         }
         self.pager.flush_meta()?;

@@ -10,6 +10,7 @@ pub mod window;
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::Ordering as AtomicOrdering;
+use std::sync::Arc;
 
 use dovetail_common::{ColumnDef, DataType, DovetailError, Result, TableId, Value};
 use dovetail_sql::{
@@ -80,12 +81,48 @@ pub(crate) fn merge_batch_results(results: Vec<QueryResult>) -> QueryResult {
     }
 }
 
+#[derive(Clone)]
+pub(crate) struct CachedTableEntry(pub(crate) Arc<TableEntry>);
+
+impl std::fmt::Debug for CachedTableEntry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("CachedTableEntry")
+            .field(&self.0.schema.name)
+            .finish()
+    }
+}
+
+/// Precompiled zero-allocation plan for prepared PK point reads:
+/// `SELECT <cols|*> FROM tbl [alias] WHERE <pk_col> = $N [LIMIT >= 1]`
+#[derive(Debug, Clone)]
+pub(crate) struct FastPkSelectPlan {
+    pub(crate) ddl_epoch: u64,
+    pub(crate) table_id: TableId,
+    pub(crate) entry: CachedTableEntry,
+    pub(crate) pk_param_idx: usize,
+    pub(crate) proj_col_indices: Vec<usize>,
+    pub(crate) out_columns: Vec<String>,
+}
+
+/// Precompiled zero-allocation plan for simple 1:1 parameterized inserts:
+/// `INSERT INTO tbl VALUES ($1, $2, ..., $N)` on index-free, constraint-free tables.
+#[derive(Debug, Clone)]
+pub(crate) struct FastInsertPlan {
+    pub(crate) ddl_epoch: u64,
+    pub(crate) table_id: TableId,
+    pub(crate) entry: CachedTableEntry,
+    pub(crate) pk_col_idx: usize,
+    pub(crate) col_types: Vec<DataType>,
+}
+
 /// Reusable prepared SQL statement holding the pre-parsed AST (zero re-lexing/re-parsing!).
 #[derive(Debug, Clone)]
 pub struct PreparedStatement {
     pub sql: String,
     pub stmt: Statement,
     pub(crate) extra_stmts: Vec<(Statement, String)>,
+    pub(crate) fast_pk_select: Option<FastPkSelectPlan>,
+    pub(crate) fast_insert: Option<FastInsertPlan>,
 }
 
 impl Database {
@@ -96,15 +133,211 @@ impl Database {
             return Err(DovetailError::InvalidArgument("Empty SQL statement".into()));
         }
         let (first_stmt, first_raw) = parsed.remove(0);
-        let extra_stmts = parsed
+        let extra_stmts: Vec<(Statement, String)> = parsed
             .into_iter()
             .map(|(s, r)| (s, r.to_owned()))
             .collect();
+        let (fast_pk_select, fast_insert) = if extra_stmts.is_empty() {
+            (
+                self.try_compile_fast_pk_select(&first_stmt),
+                self.try_compile_fast_insert(&first_stmt),
+            )
+        } else {
+            (None, None)
+        };
         Ok(PreparedStatement {
             sql: first_raw.to_owned(),
             stmt: first_stmt,
             extra_stmts,
+            fast_pk_select,
+            fast_insert,
         })
+    }
+
+    fn try_compile_fast_pk_select(&self, stmt: &Statement) -> Option<FastPkSelectPlan> {
+        let Statement::Select(sel) = stmt else {
+            return None;
+        };
+        if !sel.ctes.is_empty()
+            || sel.distinct
+            || !sel.distinct_on.is_empty()
+            || !sel.joins.is_empty()
+            || !sel.group_by.is_empty()
+            || sel.grouping_sets.is_some()
+            || sel.having.is_some()
+            || sel.set_op.is_some()
+            || sel.offset.unwrap_or(0) > 0
+            || sel.limit == Some(0)
+        {
+            return None;
+        }
+        let Some(TableFactor::Table { name, alias }) = sel.from.as_ref() else {
+            return None;
+        };
+        let ddl_epoch = self.ddl_epoch.load(AtomicOrdering::Acquire);
+        let tid = self.table_id(name)?;
+        let entry = self.get_table(tid).ok()?;
+        if entry.constraints.synthetic_pk {
+            return None;
+        }
+        let eff_alias = alias.as_deref().unwrap_or(name.as_str());
+        let pk_col_name = &entry.schema.columns[entry.schema.primary_key_col].name;
+
+        // WHERE must be strictly `<pk_col> = $N` (or `$N = <pk_col>`)
+        let Expr::BinaryOp {
+            left,
+            op: BinaryOp::Eq,
+            right,
+        } = sel.where_clause.as_ref()?
+        else {
+            return None;
+        };
+        let col_matches_pk = |e: &Expr| match e {
+            Expr::Column { table: None, name: cn } => cn.eq_ignore_ascii_case(pk_col_name),
+            Expr::Column {
+                table: Some(t),
+                name: cn,
+            } => (t.eq_ignore_ascii_case(eff_alias) || t.eq_ignore_ascii_case(name))
+                && cn.eq_ignore_ascii_case(pk_col_name),
+            _ => false,
+        };
+        let pk_param_idx = match (left.as_ref(), right.as_ref()) {
+            (c, Expr::Param(p)) | (Expr::Param(p), c) if *p >= 1 && col_matches_pk(c) => *p - 1,
+            _ => return None,
+        };
+
+        // Resolve projection strictly to direct column indices (zero expression evaluation needed!)
+        let mut proj_col_indices = Vec::new();
+        let mut out_columns = Vec::new();
+        for item in &sel.projection {
+            match item {
+                SelectItem::Wildcard => {
+                    for (ci, col) in entry.schema.columns.iter().enumerate() {
+                        proj_col_indices.push(ci);
+                        out_columns.push(col.name.clone());
+                    }
+                }
+                SelectItem::QualifiedWildcard(q)
+                    if q.eq_ignore_ascii_case(eff_alias) || q.eq_ignore_ascii_case(name) =>
+                {
+                    for (ci, col) in entry.schema.columns.iter().enumerate() {
+                        proj_col_indices.push(ci);
+                        out_columns.push(col.name.clone());
+                    }
+                }
+                SelectItem::Expr {
+                    expr: Expr::Column { table, name: cn },
+                    alias: col_alias,
+                } => {
+                    if let Some(t) = table {
+                        if !t.eq_ignore_ascii_case(eff_alias) && !t.eq_ignore_ascii_case(name) {
+                            return None;
+                        }
+                    }
+                    let ci = entry.schema.column_index(cn)?;
+                    proj_col_indices.push(ci);
+                    out_columns.push(
+                        col_alias
+                            .clone()
+                            .unwrap_or_else(|| entry.schema.columns[ci].name.clone()),
+                    );
+                }
+                _ => return None,
+            }
+        }
+        if proj_col_indices.is_empty() {
+            return None;
+        }
+        Some(FastPkSelectPlan {
+            ddl_epoch,
+            table_id: tid,
+            entry: CachedTableEntry(entry),
+            pk_param_idx,
+            proj_col_indices,
+            out_columns,
+        })
+    }
+
+    fn try_compile_fast_insert(&self, stmt: &Statement) -> Option<FastInsertPlan> {
+        let Statement::Insert(ins) = stmt else {
+            return None;
+        };
+        if ins.columns.is_some() || ins.on_conflict.is_some() || ins.returning.is_some() {
+            return None;
+        }
+        let InsertSource::Values(expr_rows) = &ins.source else {
+            return None;
+        };
+        if expr_rows.len() != 1 {
+            return None;
+        }
+        let ddl_epoch = self.ddl_epoch.load(AtomicOrdering::Acquire);
+        let tid = self.table_id(&ins.table_name)?;
+        let entry = self.get_table(tid).ok()?;
+        let row_exprs = &expr_rows[0];
+        if row_exprs.len() != entry.schema.columns.len() {
+            return None;
+        }
+        if !entry.json_indexes.read().unwrap().is_empty()
+            || entry.constraints.synthetic_pk
+            || entry.constraints.auto_inc_col.is_some()
+            || !entry.constraints.check_exprs.is_empty()
+            || !entry.constraints.foreign_keys.is_empty()
+            || !entry.constraints.unique_cols.is_empty()
+            || !entry.constraints.unique_groups.is_empty()
+        {
+            return None;
+        }
+        if !row_exprs
+            .iter()
+            .enumerate()
+            .all(|(ci, e)| matches!(e, Expr::Param(p) if *p == ci + 1))
+        {
+            return None;
+        }
+        let col_types = entry
+            .schema
+            .columns
+            .iter()
+            .map(|c| c.data_type)
+            .collect();
+        Some(FastInsertPlan {
+            ddl_epoch,
+            table_id: tid,
+            entry: CachedTableEntry(entry.clone()),
+            pk_col_idx: entry.schema.primary_key_col,
+            col_types,
+        })
+    }
+
+    #[inline]
+    pub(crate) fn exec_fast_pk_select(
+        &self,
+        plan: &FastPkSelectPlan,
+        params: &[Value],
+        snap: &Snapshot,
+    ) -> Result<Option<QueryResult>> {
+        if self.ddl_epoch.load(AtomicOrdering::Acquire) != plan.ddl_epoch {
+            return Ok(None);
+        }
+        let Some(Value::Int64(pk)) = params.get(plan.pk_param_idx) else {
+            return Ok(None);
+        };
+        let row_opt = self.get_projected_row_i64_at_snapshot(
+            plan.table_id,
+            &plan.entry.0,
+            *pk,
+            &plan.proj_col_indices,
+            snap,
+        )?;
+        Ok(Some(QueryResult {
+            columns: plan.out_columns.clone(),
+            rows: match row_opt {
+                Some(r) => vec![r],
+                None => Vec::new(),
+            },
+            rows_affected: 0,
+        }))
     }
 
     /// Parses and executes one or more semicolon-separated SQL statements immediately (autocommit).
@@ -150,6 +383,12 @@ impl Database {
         params: &[Value],
     ) -> Result<QueryResult> {
         if prepared.extra_stmts.is_empty() {
+            if let Some(ref pk_plan) = prepared.fast_pk_select {
+                let snap = self.txn_mgr.read_only_snapshot();
+                if let Some(res) = self.exec_fast_pk_select(pk_plan, params, &snap)? {
+                    return Ok(res);
+                }
+            }
             return self.execute_statement_with_raw(&prepared.stmt, params, Some(&prepared.sql));
         }
         let mut results = Vec::with_capacity(1 + prepared.extra_stmts.len());
@@ -464,6 +703,7 @@ impl Database {
     }
 
     fn exec_alter_table(&self, table_name: &str, op: &AlterTableOp) -> Result<QueryResult> {
+        self.bump_ddl_epoch();
         match op {
             AlterTableOp::AddColumn(col) => {
                 let def_v = match &col.default_val {

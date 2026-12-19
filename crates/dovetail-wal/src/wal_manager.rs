@@ -345,6 +345,10 @@ impl WalManager {
 
             let mut g_post = self.group_state.lock().unwrap();
             g_post.flush_in_progress = false;
+            if g_post.staging.is_empty() && batch.capacity() <= 4 * 1024 * 1024 {
+                batch.clear();
+                g_post.staging = batch;
+            }
             if io_res.is_ok() {
                 if batch_max_lsn > g_post.flushed_lsn {
                     g_post.flushed_lsn = batch_max_lsn;

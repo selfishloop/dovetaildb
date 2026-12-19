@@ -181,6 +181,8 @@ impl Connection {
                 .db
                 .wal
                 .commit_streaming_batch(txn_id, entries.len(), |first_lsn, out| {
+                    // Pre-reserve exact WAL staging capacity (eliminates ~15 Vec reallocs on 10K batches!)
+                    out.reserve(arena.len() + entries.len() * 56 + 64);
                     let mut cur_lsn = first_lsn;
                     let mut prev_lsn = 0u64;
                     for e in entries {
@@ -430,6 +432,39 @@ impl Connection {
         params: &[Value],
     ) -> Result<QueryResult> {
         if prepared.extra_stmts.is_empty() {
+            // Fast Path 1: Precompiled PK point-read (zero planner/layout/AST-clone/unused-col-decode!)
+            if let Some(ref pk_plan) = prepared.fast_pk_select {
+                let snap = match &self.active {
+                    Some(tx) => tx.snapshot,
+                    None => self.db.txn_mgr.read_only_snapshot(),
+                };
+                if let Some(res) = self.db.exec_fast_pk_select(pk_plan, params, &snap)? {
+                    return Ok(res);
+                }
+            }
+            // Fast Path 2: Precompiled 1:1 parameterized INSERT inside active explicit transaction
+            if self.active.is_some() {
+                if let Some(ref ins_plan) = prepared.fast_insert {
+                    if self.db.ddl_epoch.load(AtomicOrdering::Acquire) == ins_plan.ddl_epoch
+                        && self.db.trigger_count.load(AtomicOrdering::Acquire) == 0
+                        && params.len() == ins_plan.col_types.len()
+                        && params.iter().zip(ins_plan.col_types.iter()).all(|(v, &dt)| {
+                            matches!(v, Value::Null) || v.data_type() == Some(dt)
+                        })
+                    {
+                        if let Value::Int64(pk) = params[ins_plan.pk_col_idx] {
+                            self.put_row_in_active_txn_entry(
+                                ins_plan.table_id,
+                                &ins_plan.entry.0,
+                                false,
+                                pk,
+                                params,
+                            )?;
+                            return Ok(QueryResult::empty(1));
+                        }
+                    }
+                }
+            }
             return self.execute_stmt_with_raw(&prepared.stmt, params, Some(&prepared.sql));
         }
         let mut results = Vec::with_capacity(1 + prepared.extra_stmts.len());

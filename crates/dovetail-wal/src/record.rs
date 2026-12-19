@@ -110,17 +110,18 @@ impl WalRecord {
         let start = out.len();
         out.reserve(total_len);
 
-        out.extend_from_slice(&0u32.to_le_bytes());
-        out.extend_from_slice(&(total_len as u32).to_le_bytes());
-        out.extend_from_slice(&lsn.to_le_bytes());
-        out.extend_from_slice(&txn_id.to_le_bytes());
-        out.extend_from_slice(&prev_lsn.to_le_bytes());
-        out.push(WalOpType::PutRow as u8);
-        out.extend_from_slice(&[0u8; 3]);
+        // Build the fixed 46-byte header on the stack (1 extend instead of 10 bounds checks)
+        let mut hdr = [0u8; WAL_RECORD_HEADER_SIZE + 10];
+        hdr[4..8].copy_from_slice(&(total_len as u32).to_le_bytes());
+        hdr[8..16].copy_from_slice(&lsn.to_le_bytes());
+        hdr[16..24].copy_from_slice(&txn_id.to_le_bytes());
+        hdr[24..32].copy_from_slice(&prev_lsn.to_le_bytes());
+        hdr[32] = WalOpType::PutRow as u8;
+        hdr[36..40].copy_from_slice(&table_id.to_le_bytes());
+        hdr[40..42].copy_from_slice(&(key.len() as u16).to_le_bytes());
+        hdr[42..46].copy_from_slice(&(value.len() as u32).to_le_bytes());
 
-        out.extend_from_slice(&table_id.to_le_bytes());
-        out.extend_from_slice(&(key.len() as u16).to_le_bytes());
-        out.extend_from_slice(&(value.len() as u32).to_le_bytes());
+        out.extend_from_slice(&hdr);
         out.extend_from_slice(key);
         out.extend_from_slice(value);
 

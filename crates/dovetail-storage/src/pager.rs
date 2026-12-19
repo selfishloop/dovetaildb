@@ -1,8 +1,8 @@
 use std::fs::{File, OpenOptions};
-use std::io::Write;
+use std::io::{BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 
 use dovetail_common::{
     aead_poly1305_tag, chacha20_poly1305_decrypt_in_place, chacha20_poly1305_encrypt_in_place,
@@ -612,6 +612,29 @@ impl Pager {
         Ok(())
     }
 
+    /// Opens a streaming Doublewrite Buffer session that keeps peak RAM bounded (<= 2 MiB)
+    /// while performing ONLY ONE `.dtdwb` create/sync, ONE `.dtdb` sync, and ONE `.dtdwb` delete
+    /// across the entire dirty-page flush. Preserves byte-for-byte identical `.dtdwb` format.
+    pub fn begin_doublewrite_stream(&self) -> Result<DoublewriteStream<'_>> {
+        let guard = self.dwb_lock.lock().unwrap();
+        let dwb_path = Self::doublewrite_path_for(&self.path);
+        let mut dwb_file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&dwb_path)?;
+        dwb_file.write_all(&[0u8; DWB_HEADER_LEN])?;
+        Ok(DoublewriteStream {
+            pager: self,
+            _guard: guard,
+            dwb_path,
+            dwb_file: Some(dwb_file),
+            total_count: 0,
+            stage_buf: Vec::new(),
+        })
+    }
+
     /// Writes a single page through the Doublewrite Buffer (used for safe dirty eviction).
     pub fn write_page_doublewritten(&self, page_id: PageId, page: &mut Page) -> Result<()> {
         let prepared = self.prepare_disk_frame(page_id, page)?;
@@ -684,5 +707,94 @@ impl Pager {
     pub fn sync(&self) -> Result<()> {
         self.file.sync_data()?;
         Ok(())
+    }
+}
+
+/// Streaming Doublewrite Buffer batch writer keeping RAM bounded (<= 2 MiB) while issuing
+/// only ONE `.dtdwb` create/sync, ONE `.dtdb` sync, and ONE `.dtdwb` delete per flush.
+pub struct DoublewriteStream<'a> {
+    pager: &'a Pager,
+    _guard: MutexGuard<'a, ()>,
+    dwb_path: PathBuf,
+    dwb_file: Option<File>,
+    total_count: u32,
+    stage_buf: Vec<u8>,
+}
+
+impl<'a> DoublewriteStream<'a> {
+    pub fn push_chunk(&mut self, frames: &[(PageId, u64, Vec<u8>)]) -> Result<()> {
+        if frames.is_empty() {
+            return Ok(());
+        }
+        let total_payload_bytes: usize = frames.iter().map(|(_, _, p)| p.len()).sum();
+        let need = frames.len() * DWB_RECORD_HDR_LEN + total_payload_bytes;
+        self.stage_buf.clear();
+        self.stage_buf.reserve(need);
+
+        for (pid, offset, payload) in frames {
+            if *pid == 0 || *offset < PAGE_SIZE as u64 {
+                return Err(DovetailError::InvalidArgument(
+                    "Invalid page 0 target in doublewrite batch".into(),
+                ));
+            }
+            self.stage_buf.extend_from_slice(&pid.to_le_bytes());
+            self.stage_buf.extend_from_slice(&offset.to_le_bytes());
+            self.stage_buf.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+            self.stage_buf.extend_from_slice(&crc32c(payload).to_le_bytes());
+            self.stage_buf.extend_from_slice(payload);
+        }
+        let f = self.dwb_file.as_mut().unwrap();
+        f.write_all(&self.stage_buf)?;
+        self.total_count = self.total_count.saturating_add(frames.len() as u32);
+        Ok(())
+    }
+
+    pub fn commit(mut self) -> Result<()> {
+        let mut dwb_file = match self.dwb_file.take() {
+            Some(f) => f,
+            None => return Ok(()),
+        };
+        if self.total_count == 0 {
+            drop(dwb_file);
+            let _ = std::fs::remove_file(&self.dwb_path);
+            return Ok(());
+        }
+        // Finalize `.dtdwb` with footer + real 16-byte header and ONE fsync!
+        dwb_file.write_all(DWB_FOOTER)?;
+        let mut hdr = [0u8; DWB_HEADER_LEN];
+        hdr[0..8].copy_from_slice(DWB_MAGIC);
+        hdr[8..12].copy_from_slice(&self.total_count.to_le_bytes());
+        let hdr_crc = crc32c(&hdr[0..12]);
+        hdr[12..16].copy_from_slice(&hdr_crc.to_le_bytes());
+        dwb_file.seek(SeekFrom::Start(0))?;
+        dwb_file.write_all(&hdr)?;
+        dwb_file.sync_data()?;
+
+        // Stream verified records from `.dtdwb` into `.dtdb` with bounded RAM, then ONE fsync!
+        dwb_file.seek(SeekFrom::Start(DWB_HEADER_LEN as u64))?;
+        let mut reader = BufReader::with_capacity(256 * 1024, dwb_file);
+        let mut rec_hdr = [0u8; DWB_RECORD_HDR_LEN];
+        let mut payload = Vec::with_capacity(ENCRYPTED_PAGE_DISK_SIZE);
+        for _ in 0..self.total_count {
+            reader.read_exact(&mut rec_hdr)?;
+            let offset = u64::from_le_bytes(rec_hdr[4..12].try_into().unwrap());
+            let plen = u32::from_le_bytes(rec_hdr[12..16].try_into().unwrap()) as usize;
+            payload.resize(plen, 0);
+            reader.read_exact(&mut payload)?;
+            write_all_at(&self.pager.file, &payload, offset)?;
+        }
+        drop(reader);
+        self.pager.file.sync_data()?;
+        let _ = std::fs::remove_file(&self.dwb_path);
+        Ok(())
+    }
+}
+
+impl Drop for DoublewriteStream<'_> {
+    fn drop(&mut self) {
+        if self.dwb_file.take().is_some() {
+            // Uncommitted partial stream (no valid header/footer) — clean up cleanly.
+            let _ = std::fs::remove_file(&self.dwb_path);
+        }
     }
 }

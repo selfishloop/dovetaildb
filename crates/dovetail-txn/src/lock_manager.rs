@@ -52,11 +52,27 @@ fn lock_shard(table_id: TableId, key: &[u8]) -> usize {
     (h as usize) & (LOCK_SHARDS - 1)
 }
 
+struct FastShard {
+    map: FastLockMap,
+    sole_owner: Option<TxnId>,
+    mixed: bool,
+}
+
+impl FastShard {
+    fn new() -> Self {
+        Self {
+            map: FastLockMap::default(),
+            sole_owner: None,
+            mixed: false,
+        }
+    }
+}
+
 /// Sharded fine-grained exclusive row lock manager (No-Wait First-Committer-Wins -> deadlock-free!).
 /// Readers NEVER acquire row locks; only concurrent writers modifying the exact same `(table_id, key)` contend.
 /// Optimized with zero-allocation 8-byte key fast shards (covering 100% of i64 primary keys).
 pub struct RowLockManager {
-    fast_shards: Vec<Mutex<FastLockMap>>,
+    fast_shards: Vec<Mutex<FastShard>>,
     shards: Vec<Mutex<HashMap<(TableId, Vec<u8>), TxnId>>>,
 }
 
@@ -71,7 +87,7 @@ impl RowLockManager {
         let mut fast_shards = Vec::with_capacity(LOCK_SHARDS);
         let mut shards = Vec::with_capacity(LOCK_SHARDS);
         for _ in 0..LOCK_SHARDS {
-            fast_shards.push(Mutex::new(FastLockMap::default()));
+            fast_shards.push(Mutex::new(FastShard::new()));
             shards.push(Mutex::new(HashMap::new()));
         }
         Self {
@@ -84,24 +100,37 @@ impl RowLockManager {
     /// Returns `Ok(Some(shard_idx))` if newly acquired, `Ok(None)` if already held by `txn_id`.
     #[inline]
     pub fn try_lock_8(&self, table_id: TableId, key: [u8; 8], txn_id: TxnId) -> Result<Option<usize>> {
+        use std::collections::hash_map::Entry;
         let k = u64::from_be_bytes(key);
         let shard = lock_shard_u64(table_id, k);
-        let mut map = self.fast_shards[shard].lock().unwrap();
-        match map.get(&(table_id, k)) {
-            Some(&holder) if holder == txn_id => Ok(None),
-            Some(&holder) => Err(DovetailError::TxnAborted(format!(
-                "Write-write lock conflict on table {} (held by txn {}, requested by txn {})",
-                table_id, holder, txn_id
-            ))),
-            None => {
-                map.insert((table_id, k), txn_id);
+        let mut st = self.fast_shards[shard].lock().unwrap();
+        match st.map.entry((table_id, k)) {
+            Entry::Occupied(e) => {
+                let holder = *e.get();
+                if holder == txn_id {
+                    Ok(None)
+                } else {
+                    Err(DovetailError::TxnAborted(format!(
+                        "Write-write lock conflict on table {} (held by txn {}, requested by txn {})",
+                        table_id, holder, txn_id
+                    )))
+                }
+            }
+            Entry::Vacant(e) => {
+                e.insert(txn_id);
+                if st.sole_owner.is_none() && !st.mixed {
+                    st.sole_owner = Some(txn_id);
+                } else if st.sole_owner != Some(txn_id) {
+                    st.sole_owner = None;
+                    st.mixed = true;
+                }
                 Ok(Some(shard))
             }
         }
     }
 
     /// Zero-allocation batch release for 8-byte `[u8; 8]` keys.
-    /// When `keys.len() >= 128`, switches to shard-masked bulk `retain` (at most 64 mutex locks total!).
+    /// When `keys.len() >= 128`, switches to shard-masked O(1) clear (when uncontended) or bulk `retain`.
     pub fn release_all_8(&self, txn_id: TxnId, keys: &[(TableId, [u8; 8])], shard_mask: u64) {
         if keys.is_empty() {
             return;
@@ -111,17 +140,30 @@ impl RowLockManager {
             while mask != 0 {
                 let shard = mask.trailing_zeros() as usize;
                 mask &= mask - 1;
-                let mut map = self.fast_shards[shard].lock().unwrap();
-                map.retain(|_, holder| *holder != txn_id);
+                let mut st = self.fast_shards[shard].lock().unwrap();
+                if !st.mixed && st.sole_owner == Some(txn_id) {
+                    st.map.clear();
+                    st.sole_owner = None;
+                } else {
+                    st.map.retain(|_, holder| *holder != txn_id);
+                    if st.map.is_empty() {
+                        st.sole_owner = None;
+                        st.mixed = false;
+                    }
+                }
             }
             return;
         }
         for &(table_id, key) in keys {
             let k = u64::from_be_bytes(key);
             let shard = lock_shard_u64(table_id, k);
-            let mut map = self.fast_shards[shard].lock().unwrap();
-            if map.get(&(table_id, k)) == Some(&txn_id) {
-                map.remove(&(table_id, k));
+            let mut st = self.fast_shards[shard].lock().unwrap();
+            if st.map.get(&(table_id, k)) == Some(&txn_id) {
+                st.map.remove(&(table_id, k));
+                if st.map.is_empty() {
+                    st.sole_owner = None;
+                    st.mixed = false;
+                }
             }
         }
     }
@@ -157,9 +199,13 @@ impl RowLockManager {
             if key.len() == 8 {
                 let k = u64::from_be_bytes(key.as_slice().try_into().unwrap());
                 let shard = lock_shard_u64(*table_id, k);
-                let mut map = self.fast_shards[shard].lock().unwrap();
-                if map.get(&(*table_id, k)) == Some(&txn_id) {
-                    map.remove(&(*table_id, k));
+                let mut st = self.fast_shards[shard].lock().unwrap();
+                if st.map.get(&(*table_id, k)) == Some(&txn_id) {
+                    st.map.remove(&(*table_id, k));
+                    if st.map.is_empty() {
+                        st.sole_owner = None;
+                        st.mixed = false;
+                    }
                 }
                 continue;
             }
