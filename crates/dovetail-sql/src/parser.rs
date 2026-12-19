@@ -233,16 +233,45 @@ impl Parser {
         if self.consume_kw("COPY") {
             return self.parse_copy();
         }
-        if self.consume_kw("BEGIN") {
-            let _ = self.consume_kw("TRANSACTION") || self.consume_kw("IMMEDIATE");
+        if self.consume_kw("BEGIN") || (self.consume_kw("START") && self.expect_kw("TRANSACTION").is_ok()) {
+            let _ = self.consume_kw("TRANSACTION")
+                || self.consume_kw("WORK")
+                || self.consume_kw("IMMEDIATE")
+                || self.consume_kw("DEFERRED")
+                || self.consume_kw("EXCLUSIVE");
+            // Consume optional PostgreSQL transaction modes (ISOLATION LEVEL ..., READ WRITE / READ ONLY)
+            loop {
+                if self.consume_kw("ISOLATION") {
+                    let _ = self.consume_kw("LEVEL");
+                    if self.consume_kw("READ") {
+                        let _ = self.consume_kw("COMMITTED") || self.consume_kw("UNCOMMITTED");
+                    } else if self.consume_kw("REPEATABLE") {
+                        let _ = self.consume_kw("READ");
+                    } else {
+                        let _ = self.consume_kw("SERIALIZABLE");
+                    }
+                    if self.peek() == &Token::Comma {
+                        self.advance();
+                    }
+                    continue;
+                }
+                if self.consume_kw("READ") {
+                    let _ = self.consume_kw("WRITE") || self.consume_kw("ONLY");
+                    if self.peek() == &Token::Comma {
+                        self.advance();
+                    }
+                    continue;
+                }
+                break;
+            }
             return Ok(Statement::Begin);
         }
-        if self.consume_kw("COMMIT") {
-            let _ = self.consume_kw("TRANSACTION");
+        if self.consume_kw("COMMIT") || self.consume_kw("END") {
+            let _ = self.consume_kw("TRANSACTION") || self.consume_kw("WORK");
             return Ok(Statement::Commit);
         }
-        if self.consume_kw("ROLLBACK") {
-            let _ = self.consume_kw("TRANSACTION");
+        if self.consume_kw("ROLLBACK") || self.consume_kw("ABORT") {
+            let _ = self.consume_kw("TRANSACTION") || self.consume_kw("WORK");
             if self.consume_kw("TO") {
                 let _ = self.consume_kw("SAVEPOINT");
                 let sp = self.expect_ident()?;
@@ -2097,6 +2126,34 @@ impl Parser {
         if self.consume_kw("CURRENT_DATE") {
             return Ok(Expr::Function {
                 name: "current_date".into(),
+                args: Vec::new(),
+                distinct: false,
+                filter: None,
+                over: None,
+            });
+        }
+        if self.consume_kw("CURRENT_USER") {
+            return Ok(Expr::Function {
+                name: "current_user".into(),
+                args: Vec::new(),
+                distinct: false,
+                filter: None,
+                over: None,
+            });
+        }
+        if self.consume_kw("SESSION_USER") {
+            return Ok(Expr::Function {
+                name: "session_user".into(),
+                args: Vec::new(),
+                distinct: false,
+                filter: None,
+                over: None,
+            });
+        }
+        if self.peek_kw("CURRENT_SCHEMA") && self.peek_next() != &Token::LParen {
+            self.advance();
+            return Ok(Expr::Function {
+                name: "current_schema".into(),
                 args: Vec::new(),
                 distinct: false,
                 filter: None,

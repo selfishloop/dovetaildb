@@ -566,7 +566,7 @@ pub struct Database {
     read_only: bool,
     encryption_key: Option<[u8; 32]>,
     pager: Arc<Pager>,
-    pool: Arc<BufferPool>,
+    pub(crate) pool: Arc<BufferPool>,
     pub(crate) wal: Arc<WalManager>,
     catalog_tree: Arc<BTree>,
     tables_by_id: RwLock<HashMap<TableId, Arc<TableEntry>>>,
@@ -583,6 +583,9 @@ pub struct Database {
     persisted_dict_len: AtomicUsize,
     auto_checkpoint_threshold: u64,
     checkpoint_lock: std::sync::Mutex<()>,
+    /// Atomic checkpoint barrier: WAL commits hold `.read()`, checkpoint holds `.write()`
+    /// so no concurrent commit can race between `pool.flush_all()` and `wal.reset_after_checkpoint()`.
+    pub(crate) checkpoint_gate: RwLock<()>,
 }
 
 impl Database {
@@ -886,6 +889,7 @@ impl Database {
             persisted_dict_len: AtomicUsize::new(initial_dict_len),
             auto_checkpoint_threshold: opts.wal_checkpoint_threshold_bytes,
             checkpoint_lock: std::sync::Mutex::new(()),
+            checkpoint_gate: RwLock::new(()),
         })
     }
 
@@ -2365,6 +2369,11 @@ impl Database {
                 let ik = json_index::index_catalog_key(table_id, &iname);
                 let _ = self.catalog_tree.delete(&ik, lsn)?;
             }
+            if !entry.constraints.temporary {
+                let cat_root = self.catalog_tree.root_page_id();
+                self.pager.update_meta(|m| m.catalog_root_page = cat_root)?;
+                self.pool.flush_all()?;
+            }
         }
         Ok(())
     }
@@ -2391,36 +2400,40 @@ impl Database {
         // Ensure any newly interned JSON key IDs are durable on disk before WAL commit!
         self.flush_json_dict_if_dirty()?;
 
-        // Write-Ahead: log compact physiological record & commit via Group Commit BEFORE page mutation!
-        let lsn = self.wal.append_batch_and_commit(
-            txn_id,
-            &[WalPayload::PutRow {
-                table_id,
-                key: key.to_vec(),
-                value: row_buf.clone(),
-            }],
-        )?;
+        {
+            let _ckpt_guard = self.checkpoint_gate.read().unwrap();
+            // Write-Ahead: log compact physiological record & commit via Group Commit BEFORE page mutation!
+            let lsn = self.wal.append_batch_and_commit(
+                txn_id,
+                &[WalPayload::PutRow {
+                    table_id,
+                    key: key.to_vec(),
+                    value: row_buf.clone(),
+                }],
+            )?;
 
-        let idxs: Vec<Arc<JsonIndex>> = entry.json_indexes.read().unwrap().values().cloned().collect();
-        let old_row = if !idxs.is_empty() {
-            entry.tree.get(&key)?
-        } else {
-            None
-        };
+            let idxs: Vec<Arc<JsonIndex>> =
+                entry.json_indexes.read().unwrap().values().cloned().collect();
+            let old_row = if !idxs.is_empty() {
+                entry.tree.get(&key)?
+            } else {
+                None
+            };
 
-        let old_root = entry.tree.root_page_id();
-        entry.tree.insert(&key, &row_buf, lsn, true)?;
-        let new_root = entry.tree.root_page_id();
-        if new_root != old_root {
-            self.persist_table_root(&entry, new_root, lsn)?;
-        }
-
-        // Maintain any secondary indexes (cleaning stale entries if overwriting an existing row!)
-        for idx in idxs {
-            if let Some(ref old_b) = old_row {
-                idx.unindex_row(&entry.schema, &key, old_b, lsn)?;
+            let old_root = entry.tree.root_page_id();
+            entry.tree.insert(&key, &row_buf, lsn, true)?;
+            let new_root = entry.tree.root_page_id();
+            if new_root != old_root {
+                self.persist_table_root(&entry, new_root, lsn)?;
             }
-            idx.index_row(&entry.schema, &key, &row_buf, lsn)?;
+
+            // Maintain any secondary indexes (cleaning stale entries if overwriting an existing row!)
+            for idx in idxs {
+                if let Some(ref old_b) = old_row {
+                    idx.unindex_row(&entry.schema, &key, old_b, lsn)?;
+                }
+                idx.index_row(&entry.schema, &key, &row_buf, lsn)?;
+            }
         }
         self.maybe_auto_checkpoint();
         Ok(())
@@ -2452,63 +2465,69 @@ impl Database {
 
         self.flush_json_dict_if_dirty()?;
 
-        let lsn = self
-            .wal
-            .commit_streaming_batch(txn_id, row_spans.len(), |first_lsn, out| {
-                let mut cur_lsn = first_lsn;
-                let mut prev_lsn = 0u64;
-                for (key, start, end) in &row_spans {
-                    dovetail_wal::WalRecord::encode_put_row_into(
-                        cur_lsn,
-                        txn_id,
-                        prev_lsn,
-                        table_id,
-                        key,
-                        &row_arena[*start..*end],
-                        out,
-                    );
-                    prev_lsn = cur_lsn;
-                    cur_lsn += 1;
-                }
-                Ok(())
-            })?;
+        {
+            let _ckpt_guard = self.checkpoint_gate.read().unwrap();
+            let lsn = self.wal.commit_streaming_batch(
+                txn_id,
+                row_spans.len(),
+                |first_lsn, out| {
+                    let mut cur_lsn = first_lsn;
+                    let mut prev_lsn = 0u64;
+                    for (key, start, end) in &row_spans {
+                        dovetail_wal::WalRecord::encode_put_row_into(
+                            cur_lsn,
+                            txn_id,
+                            prev_lsn,
+                            table_id,
+                            key,
+                            &row_arena[*start..*end],
+                            out,
+                        );
+                        prev_lsn = cur_lsn;
+                        cur_lsn += 1;
+                    }
+                    Ok(())
+                },
+            )?;
 
-        // If secondary indexes exist, capture any overwritten old rows so stale index keys are removed!
-        let idxs: Vec<Arc<JsonIndex>> = entry.json_indexes.read().unwrap().values().cloned().collect();
-        let mut overwritten_old: Vec<([u8; 8], Vec<u8>)> = Vec::new();
-        if !idxs.is_empty() {
-            for (k, _, _) in &row_spans {
-                if let Some(old_b) = entry.tree.get(k)? {
-                    overwritten_old.push((*k, old_b));
+            // If secondary indexes exist, capture any overwritten old rows so stale index keys are removed!
+            let idxs: Vec<Arc<JsonIndex>> =
+                entry.json_indexes.read().unwrap().values().cloned().collect();
+            let mut overwritten_old: Vec<([u8; 8], Vec<u8>)> = Vec::new();
+            if !idxs.is_empty() {
+                for (k, _, _) in &row_spans {
+                    if let Some(old_b) = entry.tree.get(k)? {
+                        overwritten_old.push((*k, old_b));
+                    }
                 }
             }
-        }
 
-        let old_root = entry.tree.root_page_id();
-        entry.tree.insert_batch(
-            row_spans
-                .iter()
-                .map(|(k, s, e)| (k.as_slice(), &row_arena[*s..*e])),
-            lsn,
-            true,
-        )?;
-        let new_root = entry.tree.root_page_id();
-        if new_root != old_root {
-            self.persist_table_root(&entry, new_root, lsn)?;
-        }
-
-        // Batch-maintain secondary Scalar / JSON Expression / GIN indexes
-        for idx in idxs {
-            for (k, old_b) in &overwritten_old {
-                idx.unindex_row(&entry.schema, k, old_b, lsn)?;
-            }
-            idx.index_batch(
-                &entry.schema,
+            let old_root = entry.tree.root_page_id();
+            entry.tree.insert_batch(
                 row_spans
                     .iter()
-                    .map(|(k, s, e)| (k, &row_arena[*s..*e])),
+                    .map(|(k, s, e)| (k.as_slice(), &row_arena[*s..*e])),
                 lsn,
+                true,
             )?;
+            let new_root = entry.tree.root_page_id();
+            if new_root != old_root {
+                self.persist_table_root(&entry, new_root, lsn)?;
+            }
+
+            // Batch-maintain secondary Scalar / JSON Expression / GIN indexes
+            for idx in idxs {
+                for (k, old_b) in &overwritten_old {
+                    idx.unindex_row(&entry.schema, k, old_b, lsn)?;
+                }
+                idx.index_batch(
+                    &entry.schema,
+                    row_spans
+                        .iter()
+                        .map(|(k, s, e)| (k, &row_arena[*s..*e])),
+                    lsn,
+                )?;
+            }
         }
         self.maybe_auto_checkpoint();
         Ok(())
@@ -2521,29 +2540,34 @@ impl Database {
         let (txn_id, _commit_ts) = self.txn_mgr.commit_autocommit();
         let key = encode_i64_key(pk);
 
-        let lsn = self.wal.append_batch_and_commit(
-            txn_id,
-            &[WalPayload::DeleteRow {
-                table_id,
-                key: key.to_vec(),
-            }],
-        )?;
+        let deleted = {
+            let _ckpt_guard = self.checkpoint_gate.read().unwrap();
+            let lsn = self.wal.append_batch_and_commit(
+                txn_id,
+                &[WalPayload::DeleteRow {
+                    table_id,
+                    key: key.to_vec(),
+                }],
+            )?;
 
-        let idxs: Vec<Arc<JsonIndex>> = entry.json_indexes.read().unwrap().values().cloned().collect();
-        let old_row = if !idxs.is_empty() {
-            entry.tree.get(&key)?
-        } else {
-            None
-        };
+            let idxs: Vec<Arc<JsonIndex>> =
+                entry.json_indexes.read().unwrap().values().cloned().collect();
+            let old_row = if !idxs.is_empty() {
+                entry.tree.get(&key)?
+            } else {
+                None
+            };
 
-        let deleted = entry.tree.delete(&key, lsn)?;
-        if deleted {
-            if let Some(ref old_b) = old_row {
-                for idx in idxs {
-                    idx.unindex_row(&entry.schema, &key, old_b, lsn)?;
+            let deleted = entry.tree.delete(&key, lsn)?;
+            if deleted {
+                if let Some(ref old_b) = old_row {
+                    for idx in idxs {
+                        idx.unindex_row(&entry.schema, &key, old_b, lsn)?;
+                    }
                 }
             }
-        }
+            deleted
+        };
         self.maybe_auto_checkpoint();
         Ok(deleted)
     }
@@ -3236,12 +3260,14 @@ impl Database {
 
     /// Opportunistically triggers an automatic checkpoint when WAL bytes exceed `wal_checkpoint_threshold_bytes`.
     pub(crate) fn maybe_auto_checkpoint(&self) {
-        if self.auto_checkpoint_threshold == 0 {
+        if self.auto_checkpoint_threshold == 0 || self.pool.has_active_write_txns() {
             return;
         }
         if self.wal.stats().wal_bytes_written >= self.auto_checkpoint_threshold {
             if let Ok(_guard) = self.checkpoint_lock.try_lock() {
-                if self.wal.stats().wal_bytes_written >= self.auto_checkpoint_threshold {
+                if !self.pool.has_active_write_txns()
+                    && self.wal.stats().wal_bytes_written >= self.auto_checkpoint_threshold
+                {
                     let _ = self.checkpoint_inner();
                 }
             }
@@ -3484,8 +3510,10 @@ impl Database {
         drop(backup);
         let b_wal = wal_path_for(target);
         let b_lock = FileLock::lock_path_for(target);
+        let b_dwb = Pager::doublewrite_path_for(target);
         let _ = std::fs::remove_file(&b_wal);
         let _ = std::fs::remove_file(&b_lock);
+        let _ = std::fs::remove_file(&b_dwb);
 
         match backup_res {
             Ok(rows) => Ok(rows),
@@ -3504,6 +3532,11 @@ impl Database {
     }
 
     fn checkpoint_inner(&self) -> Result<()> {
+        // Hold exclusive checkpoint_gate so NO concurrent commit can race between
+        // pool.flush_all() and wal.reset_after_checkpoint().
+        let _gate = self.checkpoint_gate.write().unwrap();
+
+        let has_uncommitted = self.pool.has_active_write_txns();
         let ckpt_lsn = self.wal.current_lsn();
         let tables = self.tables_by_id.read().unwrap();
         for entry in tables.values() {
@@ -3538,7 +3571,18 @@ impl Database {
 
         let cat_root = self.catalog_tree.root_page_id();
         let next_txn = self.txn_mgr.next_txn_id_hint();
+        // Flush committed dirty pages atomically via Doublewrite Buffer (skips uncommitted NO-STEAL frames!)
         self.pool.flush_all()?;
+        if has_uncommitted {
+            // Active explicit write transactions still hold dirty pages in RAM:
+            // keep checkpoint_lsn and WAL untouched so nothing can be lost on crash.
+            self.pager.update_meta(|m| {
+                m.catalog_root_page = cat_root;
+                m.next_txn_id = next_txn;
+            })?;
+            self.pager.sync()?;
+            return Ok(());
+        }
         self.pager.update_meta(|m| {
             m.catalog_root_page = cat_root;
             m.checkpoint_lsn = ckpt_lsn;
@@ -3552,6 +3596,77 @@ impl Database {
 
     pub fn wal_stats(&self) -> WalStats {
         self.wal.stats()
+    }
+
+    /// Returns the currently active A/B meta slot offset (0 or 8192) inside Page 0.
+    pub fn active_meta_slot_offset(&self) -> u64 {
+        self.pager.active_meta_slot_offset()
+    }
+
+    /// Runs a comprehensive structural, CRC32C/AEAD, key-ordering, leaf-chain, overflow-chain,
+    /// and row-decoding integrity audit across Page 0, the system catalog, every table, and every
+    /// secondary index (`PRAGMA integrity_check` / `PRAGMA quick_check`).
+    /// Returns `vec!["ok".into()]` if zero errors are found, or a list of exact diagnostics.
+    pub fn verify_integrity(&self, quick: bool) -> Vec<String> {
+        let mut errors = Vec::new();
+
+        // 1. Verify Page 0 A/B Meta Page on disk
+        if let Err(e) = self.pager.verify_meta_on_disk() {
+            errors.push(format!("meta page 0 corruption: {}", e));
+        }
+
+        // 2. Verify system catalog B+Tree
+        errors.extend(self.catalog_tree.verify_integrity("catalog", !quick));
+
+        // 3. Verify every persisted table B+Tree, row encoding, and secondary index B+Tree
+        let mut tables: Vec<Arc<TableEntry>> = self
+            .all_tables()
+            .into_iter()
+            .filter(|e| !e.constraints.temporary)
+            .collect();
+        tables.sort_by(|a, b| a.schema.name.cmp(&b.schema.name));
+
+        for entry in tables {
+            let tlabel = format!("table '{}'", entry.schema.name);
+            let tree_errs = entry.tree.verify_integrity(&tlabel, !quick);
+            let tree_ok = tree_errs.is_empty();
+            errors.extend(tree_errs);
+
+            if !quick && tree_ok {
+                let mut row_err_count = 0usize;
+                if let Err(e) = entry.tree.scan_range(None, None, |_k, bytes| {
+                    if let Err(re) = RowView::new(bytes, &entry.schema) {
+                        errors.push(format!("{}: corrupt row encoding: {}", tlabel, re));
+                        row_err_count += 1;
+                        if row_err_count >= 16 {
+                            return false;
+                        }
+                    }
+                    true
+                }) {
+                    errors.push(format!("{}: row scan error: {}", tlabel, e));
+                }
+            }
+
+            let mut idxs: Vec<Arc<JsonIndex>> = entry
+                .json_indexes
+                .read()
+                .unwrap()
+                .values()
+                .cloned()
+                .collect();
+            idxs.sort_by(|a, b| a.name.cmp(&b.name));
+            for idx in idxs {
+                let ilabel = format!("index '{}.{}'", entry.schema.name, idx.name);
+                errors.extend(idx.tree.verify_integrity(&ilabel, !quick));
+            }
+        }
+
+        if errors.is_empty() {
+            vec!["ok".to_owned()]
+        } else {
+            errors
+        }
     }
 }
 

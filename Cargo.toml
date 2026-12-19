@@ -9,6 +9,7 @@ members = [
     "crates/dovetail-sql",
     "crates/dovetail-db",
     "crates/dovetail-ffi",
+    "crates/dovetail-pgwire",
     "cli/dovetail-cli",
 ]
 

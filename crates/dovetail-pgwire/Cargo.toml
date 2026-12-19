@@ -1,0 +1,11 @@
+[package]
+name = "dovetail-pgwire"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+dovetail-common = { path = "../dovetail-common" }
+dovetail-json = { path = "../dovetail-json" }
+dovetail-sql = { path = "../dovetail-sql" }
+dovetail-wal = { path = "../dovetail-wal" }
+dovetail-db = { path = "../dovetail-db" }

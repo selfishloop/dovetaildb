@@ -4,8 +4,9 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use dovetail_common::{parse_hex_key_32, Value};
+use dovetail_common::{crc32c, parse_hex_key_32, Value};
 use dovetail_db::{Connection, Database, DatabaseOptions};
+use dovetail_storage::{Pager, PAGE_SIZE};
 use dovetail_wal::SyncMode;
 
 fn wal_path_for(db_path: &Path) -> PathBuf {
@@ -24,6 +25,7 @@ fn cleanup(db_path: &Path) {
     let _ = std::fs::remove_file(db_path);
     let _ = std::fs::remove_file(wal_path_for(db_path));
     let _ = std::fs::remove_file(lock_path_for(db_path));
+    let _ = std::fs::remove_file(Pager::doublewrite_path_for(db_path));
 }
 
 struct XorShift64(u64);
@@ -554,5 +556,307 @@ fn persisted_serial_default_unique_and_read_only_shared_readers() {
     let rw = Database::open(&db_path, DatabaseOptions::default()).unwrap();
     assert!(!rw.is_read_only());
     drop(rw);
+    cleanup(&db_path);
+}
+
+#[test]
+fn torn_meta_page_ab_slot_recovery() {
+    let mut db_path = std::env::temp_dir();
+    db_path.push(format!("dovetail_torn_meta_{}.dtdb", std::process::id()));
+    cleanup(&db_path);
+
+    let active_slot_offset: u64;
+    {
+        let db = Database::open(&db_path, DatabaseOptions::default()).unwrap();
+        db.execute_sql("CREATE TABLE items (id BIGINT PRIMARY KEY, val TEXT NOT NULL)")
+            .unwrap();
+        for i in 1..=200i64 {
+            db.execute_sql(&format!("INSERT INTO items VALUES ({}, 'v_{}')", i, i))
+                .unwrap();
+        }
+        db.checkpoint().unwrap();
+        // Perform a second checkpoint so BOTH Slot A and Slot B hold up-to-date catalog/table state,
+        // then append 50 more committed rows in WAL!
+        db.checkpoint().unwrap();
+        active_slot_offset = db.active_meta_slot_offset();
+        for i in 201..=250i64 {
+            db.execute_sql(&format!("INSERT INTO items VALUES ({}, 'v_{}')", i, i))
+                .unwrap();
+        }
+    }
+
+    // Simulate power failure tearing the active 8KB meta slot halfway through!
+    {
+        let mut f = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&db_path)
+            .unwrap();
+        f.seek(SeekFrom::Start(active_slot_offset)).unwrap();
+        f.write_all(&[0xDE; 4096]).unwrap();
+        f.sync_all().unwrap();
+    }
+
+    // Reopen MUST seamlessly fall back to the surviving A/B slot + replay WAL -> all 250 rows intact!
+    {
+        let db = Database::open(&db_path, DatabaseOptions::default()).unwrap();
+        let cnt = db
+            .execute_sql("SELECT COUNT(*) FROM items")
+            .unwrap()
+            .rows[0][0]
+            .clone();
+        assert_eq!(cnt, Value::Int64(250));
+        let check = db.execute_sql("PRAGMA integrity_check").unwrap();
+        assert_eq!(check.rows, vec![vec![Value::Text("ok".into())]]);
+    }
+
+    cleanup(&db_path);
+}
+
+#[test]
+fn torn_16kb_data_page_recovered_via_doublewrite_buffer() {
+    let mut db_path = std::env::temp_dir();
+    db_path.push(format!("dovetail_torn_dwb_{}.dtdb", std::process::id()));
+    cleanup(&db_path);
+
+    {
+        let db = Database::open(&db_path, DatabaseOptions::default()).unwrap();
+        db.execute_sql("CREATE TABLE docs (id BIGINT PRIMARY KEY, payload TEXT NOT NULL)")
+            .unwrap();
+        db.execute_sql("CREATE INDEX idx_payload ON docs (payload)")
+            .unwrap();
+        for i in 1..=250i64 {
+            db.execute_sql(&format!(
+                "INSERT INTO docs VALUES ({}, 'payload_record_{:06}_{}')",
+                i,
+                i,
+                "X".repeat(64)
+            ))
+            .unwrap();
+        }
+        db.checkpoint().unwrap();
+        assert!(
+            !Pager::doublewrite_path_for(&db_path).exists(),
+            "Clean checkpoint must remove .dtdwb file"
+        );
+    }
+
+    // Read healthy Page 2 bytes, write a completed .dtdwb containing Page 2, then TEAR Page 2 in .dtdb!
+    let target_pid: u32 = 2;
+    let target_offset = (target_pid as u64) * (PAGE_SIZE as u64);
+    let mut healthy_page = vec![0u8; PAGE_SIZE];
+    {
+        let mut f = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&db_path)
+            .unwrap();
+        f.seek(SeekFrom::Start(target_offset)).unwrap();
+        f.read_exact(&mut healthy_page).unwrap();
+
+        // Write valid .dtdwb file with DWB_DONE footer (simulating crash after .dtdwb fsync, mid-.dtdb write)
+        let mut dwb = Vec::new();
+        dwb.extend_from_slice(b"DTDWB001");
+        dwb.extend_from_slice(&1u32.to_le_bytes());
+        let hdr_crc = crc32c(&dwb[0..12]);
+        dwb.extend_from_slice(&hdr_crc.to_le_bytes());
+        dwb.extend_from_slice(&target_pid.to_le_bytes());
+        dwb.extend_from_slice(&target_offset.to_le_bytes());
+        dwb.extend_from_slice(&(PAGE_SIZE as u32).to_le_bytes());
+        dwb.extend_from_slice(&crc32c(&healthy_page).to_le_bytes());
+        dwb.extend_from_slice(&healthy_page);
+        dwb.extend_from_slice(b"DWB_DONE");
+        std::fs::write(Pager::doublewrite_path_for(&db_path), &dwb).unwrap();
+
+        // Tear the second half (8KB) of Page 2 in .dtdb with zeros!
+        f.seek(SeekFrom::Start(target_offset + (PAGE_SIZE as u64 / 2)))
+            .unwrap();
+        f.write_all(&vec![0u8; PAGE_SIZE / 2]).unwrap();
+        f.sync_all().unwrap();
+    }
+
+    // Reopen MUST heal Page 2 from .dtdwb, delete .dtdwb, and pass PRAGMA integrity_check!
+    {
+        let db = Database::open(&db_path, DatabaseOptions::default()).unwrap();
+        assert!(
+            !Pager::doublewrite_path_for(&db_path).exists(),
+            ".dtdwb must be removed after recovery"
+        );
+        assert_eq!(
+            db.execute_sql("SELECT COUNT(*) FROM docs").unwrap().rows[0][0],
+            Value::Int64(250)
+        );
+        let check = db.execute_sql("PRAGMA integrity_check").unwrap();
+        assert_eq!(check.rows, vec![vec![Value::Text("ok".into())]]);
+    }
+
+    // Also verify a truncated/incomplete .dtdwb (crash BEFORE DWB_DONE) is safely discarded!
+    std::fs::write(Pager::doublewrite_path_for(&db_path), b"DTDWB001\x01\x00\x00\x00TRUNCATED")
+        .unwrap();
+    {
+        let db = Database::open(&db_path, DatabaseOptions::default()).unwrap();
+        assert!(!Pager::doublewrite_path_for(&db_path).exists());
+        assert_eq!(
+            db.execute_sql("SELECT COUNT(*) FROM docs").unwrap().rows[0][0],
+            Value::Int64(250)
+        );
+    }
+
+    cleanup(&db_path);
+}
+
+#[test]
+fn no_steal_uncommitted_crash_never_leaks_dirty_pages() {
+    let mut db_path = std::env::temp_dir();
+    db_path.push(format!("dovetail_nosteal_live_{}.dtdb", std::process::id()));
+    let mut crash_path = std::env::temp_dir();
+    crash_path.push(format!("dovetail_nosteal_crash_{}.dtdb", std::process::id()));
+    cleanup(&db_path);
+    cleanup(&crash_path);
+
+    let db = Arc::new(
+        Database::open(
+            &db_path,
+            DatabaseOptions {
+                buffer_pool_pages: 32, // Tiny pool to maximize eviction pressure
+                ..DatabaseOptions::default()
+            },
+        )
+        .unwrap(),
+    );
+    db.execute_sql("CREATE TABLE ledger (id BIGINT PRIMARY KEY, bal BIGINT NOT NULL, note TEXT)")
+        .unwrap();
+    for i in 1..=100i64 {
+        db.execute_sql(&format!(
+            "INSERT INTO ledger VALUES ({}, 1000, 'committed_{}')",
+            i, i
+        ))
+        .unwrap();
+    }
+    db.checkpoint().unwrap();
+
+    // Open explicit transaction, modify existing rows & insert new rows WITHOUT committing!
+    let mut conn = Connection::new(db.clone());
+    conn.execute_sql("BEGIN").unwrap();
+    for i in 1..=20i64 {
+        conn.execute_sql(&format!(
+            "UPDATE ledger SET bal = 999999, note = 'UNCOMMITTED' WHERE id = {}",
+            i
+        ))
+        .unwrap();
+    }
+    for i in 101..=130i64 {
+        conn.execute_sql(&format!(
+            "INSERT INTO ledger VALUES ({}, 777777, 'GHOST_ROW')",
+            i
+        ))
+        .unwrap();
+    }
+
+    // Even if a checkpoint triggers WHILE this uncommitted transaction is active, NO-STEAL
+    // must keep uncommitted dirty pages off disk!
+    db.checkpoint().unwrap();
+
+    // Simulate instantaneous power loss (SIGKILL — Connection::drop NEVER runs!) by copying
+    // the live on-disk .dtdb and .dtwal files right now while `conn` is still open.
+    std::fs::copy(&db_path, &crash_path).unwrap();
+    if wal_path_for(&db_path).exists() {
+        std::fs::copy(wal_path_for(&db_path), wal_path_for(&crash_path)).unwrap();
+    }
+
+    // Reopen the power-cut snapshot: ZERO uncommitted changes and ZERO ghost rows!
+    {
+        let recovered = Database::open(&crash_path, DatabaseOptions::default()).unwrap();
+        let check = recovered.execute_sql("PRAGMA integrity_check").unwrap();
+        assert_eq!(check.rows, vec![vec![Value::Text("ok".into())]]);
+
+        let cnt = recovered
+            .execute_sql("SELECT COUNT(*), SUM(bal) FROM ledger")
+            .unwrap();
+        assert_eq!(cnt.rows[0][0], Value::Int64(100));
+        assert_eq!(cnt.rows[0][1], Value::Int64(100_000));
+
+        let ghosts = recovered
+            .execute_sql("SELECT COUNT(*) FROM ledger WHERE id > 100 OR bal = 999999")
+            .unwrap();
+        assert_eq!(ghosts.rows[0][0], Value::Int64(0));
+    }
+
+    conn.execute_sql("ROLLBACK").unwrap();
+    drop(conn);
+    drop(db);
+    cleanup(&db_path);
+    cleanup(&crash_path);
+}
+
+#[test]
+fn pragma_integrity_check_detects_silent_disk_bit_flip() {
+    let mut db_path = std::env::temp_dir();
+    db_path.push(format!("dovetail_integrity_bitflip_{}.dtdb", std::process::id()));
+    cleanup(&db_path);
+
+    let big_text = "INTEGRITY_OVERFLOW_PAYLOAD_".repeat(900); // ~24KB -> exercises overflow chain!
+    {
+        let db = Database::open(&db_path, DatabaseOptions::default()).unwrap();
+        db.execute_sql("CREATE TABLE files (id BIGINT PRIMARY KEY, name TEXT, body TEXT)")
+            .unwrap();
+        db.execute_sql("CREATE INDEX idx_files_name ON files (name)")
+            .unwrap();
+        db.execute_sql(&format!(
+            "INSERT INTO files VALUES (1, 'alpha', '{}'), (2, 'beta', 'inline')",
+            big_text
+        ))
+        .unwrap();
+        db.checkpoint().unwrap();
+
+        // Healthy DB -> both integrity_check and quick_check return "ok"
+        assert_eq!(
+            db.execute_sql("PRAGMA integrity_check").unwrap().rows,
+            vec![vec![Value::Text("ok".into())]]
+        );
+        assert_eq!(
+            db.execute_sql("PRAGMA quick_check").unwrap().rows,
+            vec![vec![Value::Text("ok".into())]]
+        );
+
+        // Flip 1 single bit in Page 2 on disk WHILE the DB is still open & cached warm in RAM!
+        {
+            let mut f = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&db_path)
+                .unwrap();
+            let pos = (2 * PAGE_SIZE + 512) as u64;
+            let mut b = [0u8; 1];
+            f.seek(SeekFrom::Start(pos)).unwrap();
+            f.read_exact(&mut b).unwrap();
+            b[0] ^= 0x01;
+            f.seek(SeekFrom::Start(pos)).unwrap();
+            f.write_all(&b).unwrap();
+            f.sync_all().unwrap();
+        }
+
+        // PRAGMA integrity_check MUST detect the silent disk bit-flip immediately without panicking!
+        let live_res = db.execute_sql("PRAGMA integrity_check").unwrap();
+        assert_ne!(
+            live_res.rows,
+            vec![vec![Value::Text("ok".into())]],
+            "Live PRAGMA integrity_check must detect silent disk bit-flip"
+        );
+        let msg = format!("{:?}", live_res.rows);
+        assert!(
+            msg.contains("CRC32C") || msg.contains("Checksum") || msg.contains("checksum"),
+            "Expected checksum diagnostic, got: {}",
+            msg
+        );
+    }
+
+    // Reopening and checking again must also report corruption cleanly without panicking!
+    {
+        let db = Database::open(&db_path, DatabaseOptions::default()).unwrap();
+        let res = db.execute_sql("PRAGMA integrity_check").unwrap();
+        assert_ne!(res.rows, vec![vec![Value::Text("ok".into())]]);
+    }
+
     cleanup(&db_path);
 }

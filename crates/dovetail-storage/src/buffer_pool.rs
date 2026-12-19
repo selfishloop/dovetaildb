@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{BuildHasherDefault, Hasher};
 use std::ops::{Deref, DerefMut};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use dovetail_common::{DovetailError, PageId, Result, INVALID_PAGE_ID};
@@ -52,6 +52,9 @@ struct BufferFrame {
     queue: AtomicU8,
     /// Monotonically increasing version for Optimistic Lock Coupling (OLC) readers.
     version: AtomicU64,
+    /// NO-STEAL guard: if equal to `BufferPool::committed_epoch` while `active_write_txns > 0`,
+    /// this dirty page holds uncommitted modifications and MUST NOT be evicted or flushed to `.dtdb`.
+    uncommitted_epoch: AtomicU64,
     page: RwLock<Page>,
 }
 
@@ -64,6 +67,7 @@ impl BufferFrame {
             freq: AtomicU8::new(0),
             queue: AtomicU8::new(QUEUE_NONE),
             version: AtomicU64::new(0),
+            uncommitted_epoch: AtomicU64::new(0),
             page: RwLock::new(Page::new()),
         }
     }
@@ -138,8 +142,13 @@ impl S3FifoState {
         }
     }
 
-    /// Selects a victim frame with pin_count == 0 using S3-FIFO rules.
-    fn select_victim(&mut self, frames: &[BufferFrame]) -> Option<usize> {
+    /// Selects a victim frame with pin_count == 0 using S3-FIFO rules,
+    /// enforcing NO-STEAL by never evicting a dirty page modified in the active uncommitted epoch.
+    fn select_victim(
+        &mut self,
+        frames: &[BufferFrame],
+        uncommitted_epoch: Option<u64>,
+    ) -> Option<usize> {
         if let Some(free) = self.free_frames.pop() {
             return Some(free);
         }
@@ -150,8 +159,12 @@ impl S3FifoState {
             if prefer_small {
                 if let Some(fid) = self.small.pop_front() {
                     let frame = &frames[fid];
-                    if frame.pin_count.load(Ordering::Acquire) > 0 {
-                        // Pinned: rotate back to tail of small
+                    let is_uncommitted = uncommitted_epoch.map_or(false, |ep| {
+                        frame.dirty.load(Ordering::Acquire)
+                            && frame.uncommitted_epoch.load(Ordering::Acquire) == ep
+                    });
+                    if frame.pin_count.load(Ordering::Acquire) > 0 || is_uncommitted {
+                        // Pinned or uncommitted (NO-STEAL): rotate back to tail of small
                         self.small.push_back(fid);
                         continue;
                     }
@@ -173,7 +186,11 @@ impl S3FifoState {
                 }
             } else if let Some(fid) = self.main.pop_front() {
                 let frame = &frames[fid];
-                if frame.pin_count.load(Ordering::Acquire) > 0 {
+                let is_uncommitted = uncommitted_epoch.map_or(false, |ep| {
+                    frame.dirty.load(Ordering::Acquire)
+                        && frame.uncommitted_epoch.load(Ordering::Acquire) == ep
+                });
+                if frame.pin_count.load(Ordering::Acquire) > 0 || is_uncommitted {
                     self.main.push_back(fid);
                     continue;
                 }
@@ -199,6 +216,10 @@ pub struct BufferPool {
     page_table: Vec<RwLock<PageTableMap>>,
     evictor: Mutex<S3FifoState>,
     pending_frees: Mutex<Vec<PageId>>,
+    /// NO-STEAL tracking: number of explicit uncommitted write transactions currently open.
+    active_write_txns: AtomicUsize,
+    /// Monotonic epoch bumped whenever `active_write_txns` drops back to 0.
+    committed_epoch: AtomicU64,
     hits: AtomicU64,
     misses: AtomicU64,
 }
@@ -289,8 +310,54 @@ impl BufferPool {
             page_table,
             evictor: Mutex::new(S3FifoState::new(capacity)),
             pending_frees: Mutex::new(Vec::new()),
+            active_write_txns: AtomicUsize::new(0),
+            committed_epoch: AtomicU64::new(1),
             hits: AtomicU64::new(0),
             misses: AtomicU64::new(0),
+        }
+    }
+
+    /// Marks the start of an explicit uncommitted write transaction (enables NO-STEAL protection).
+    #[inline]
+    pub fn begin_write_txn(&self) {
+        self.active_write_txns.fetch_add(1, Ordering::AcqRel);
+    }
+
+    /// Marks the end (commit or rollback) of an explicit write transaction.
+    /// When the last active write transaction finishes, bumps `committed_epoch` so all dirty
+    /// pages become eligible for checkpointing and eviction.
+    #[inline]
+    pub fn end_write_txn(&self) {
+        let prev = self.active_write_txns.fetch_sub(1, Ordering::AcqRel);
+        debug_assert!(
+            prev > 0,
+            "BufferPool::end_write_txn called without matching begin_write_txn"
+        );
+        if prev == 1 {
+            self.committed_epoch.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+
+    /// Returns true if any explicit uncommitted write transaction is currently active.
+    #[inline]
+    pub fn has_active_write_txns(&self) -> bool {
+        self.active_write_txns.load(Ordering::Acquire) > 0
+    }
+
+    #[inline]
+    fn current_uncommitted_epoch(&self) -> Option<u64> {
+        if self.active_write_txns.load(Ordering::Acquire) > 0 {
+            Some(self.committed_epoch.load(Ordering::Acquire))
+        } else {
+            None
+        }
+    }
+
+    #[inline]
+    fn mark_uncommitted_if_active(&self, frame: &BufferFrame) {
+        if self.active_write_txns.load(Ordering::Acquire) > 0 {
+            let ep = self.committed_epoch.load(Ordering::Acquire);
+            frame.uncommitted_epoch.store(ep, Ordering::Release);
         }
     }
 
@@ -304,6 +371,27 @@ impl BufferPool {
             hits: self.hits.load(Ordering::Relaxed),
             misses: self.misses.load(Ordering::Relaxed),
         }
+    }
+
+    /// If `page_id` is NOT dirty in RAM, re-reads it directly from `.dtdb` on disk to detect
+    /// silent bit-rot or tampering (CRC32C + ChaCha20-Poly1305 AEAD), even when cached warm in RAM.
+    pub fn verify_page_on_disk_if_clean(&self, page_id: PageId) -> Result<()> {
+        let shard = shard_index(page_id);
+        let is_dirty = {
+            let map = self.page_table[shard].read().unwrap();
+            if let Some(&fid) = map.get(&page_id) {
+                let frame = &self.frames[fid];
+                frame.page_id.load(Ordering::Acquire) == page_id
+                    && frame.dirty.load(Ordering::Acquire)
+            } else {
+                false
+            }
+        };
+        if is_dirty {
+            return Ok(());
+        }
+        let mut tmp = Page::new();
+        self.pager.read_page(page_id, &mut tmp)
     }
 
     /// Pins a page in the buffer pool (loading from disk on cache miss) and returns its frame id.
@@ -347,7 +435,7 @@ impl BufferPool {
         }
 
         let fid = evictor
-            .select_victim(&self.frames)
+            .select_victim(&self.frames, self.current_uncommitted_epoch())
             .ok_or(DovetailError::BufferPoolFull)?;
 
         let frame = &self.frames[fid];
@@ -361,9 +449,11 @@ impl BufferPool {
             old_map.remove(&old_pid);
             drop(old_map);
 
-            if frame.dirty.swap(false, Ordering::AcqRel) {
+            if frame.dirty.load(Ordering::Acquire) {
                 let mut page_guard = frame.page.write().unwrap();
-                self.pager.write_page(old_pid, &mut page_guard)?;
+                self.pager
+                    .write_page_doublewritten(old_pid, &mut page_guard)?;
+                frame.dirty.store(false, Ordering::Release);
             }
         }
 
@@ -402,6 +492,7 @@ impl BufferPool {
         let fid = self.pin_page(page_id)?;
         let frame = &self.frames[fid];
         let guard = frame.page.write().unwrap();
+        self.mark_uncommitted_if_active(frame);
         Ok(PageWriteGuard { frame, guard })
     }
 
@@ -429,6 +520,7 @@ impl BufferPool {
             frame.pin_count.fetch_sub(1, Ordering::Release);
             return None;
         }
+        self.mark_uncommitted_if_active(frame);
         Some(PageWriteGuard { frame, guard })
     }
 
@@ -437,6 +529,7 @@ impl BufferPool {
         let fid = self.pin_page(page_id)?;
         let frame = &self.frames[fid];
         let guard = frame.page.write().unwrap();
+        self.mark_uncommitted_if_active(frame);
         Ok((fid, PageWriteGuard { frame, guard }))
     }
 
@@ -448,7 +541,7 @@ impl BufferPool {
         let fid = {
             let mut evictor = self.evictor.lock().unwrap();
             let fid = evictor
-                .select_victim(&self.frames)
+                .select_victim(&self.frames, self.current_uncommitted_epoch())
                 .ok_or(DovetailError::BufferPoolFull)?;
             let frame = &self.frames[fid];
             frame.pin_count.fetch_add(1, Ordering::AcqRel);
@@ -457,9 +550,11 @@ impl BufferPool {
             if old_pid != INVALID_PAGE_ID {
                 let old_shard = shard_index(old_pid);
                 self.page_table[old_shard].write().unwrap().remove(&old_pid);
-                if frame.dirty.swap(false, Ordering::AcqRel) {
+                if frame.dirty.load(Ordering::Acquire) {
                     let mut page_guard = frame.page.write().unwrap();
-                    self.pager.write_page(old_pid, &mut page_guard)?;
+                    self.pager
+                        .write_page_doublewritten(old_pid, &mut page_guard)?;
+                    frame.dirty.store(false, Ordering::Release);
                 }
             }
 
@@ -469,6 +564,7 @@ impl BufferPool {
             }
             frame.page_id.store(page_id, Ordering::Release);
             frame.dirty.store(true, Ordering::Release);
+            self.mark_uncommitted_if_active(frame);
             frame.version.fetch_add(1, Ordering::Release);
             evictor.admit(fid, page_id, &self.frames);
 
@@ -524,7 +620,7 @@ impl BufferPool {
         self.pager.free_page(page_id)
     }
 
-    /// Flushes a single dirty page to disk if resident in the buffer pool.
+    /// Flushes a single dirty page to disk through the Doublewrite Buffer if resident.
     pub fn flush_page(&self, page_id: PageId) -> Result<()> {
         let shard = shard_index(page_id);
         let fid = {
@@ -534,27 +630,53 @@ impl BufferPool {
         if let Some(fid) = fid {
             let frame = &self.frames[fid];
             if frame.page_id.load(Ordering::Acquire) == page_id
-                && frame.dirty.swap(false, Ordering::AcqRel)
+                && frame.dirty.load(Ordering::Acquire)
             {
                 let mut page = frame.page.write().unwrap();
-                if frame.page_id.load(Ordering::Acquire) == page_id {
-                    self.pager.write_page(page_id, &mut page)?;
+                if frame.page_id.load(Ordering::Acquire) == page_id
+                    && frame.dirty.load(Ordering::Acquire)
+                {
+                    self.pager.write_page_doublewritten(page_id, &mut page)?;
+                    frame.dirty.store(false, Ordering::Release);
                 }
             }
         }
         Ok(())
     }
 
-    /// Flushes all dirty resident pages and fsyncs the data file (used at checkpoint/close).
+    /// Flushes all committed dirty resident pages atomically through the Doublewrite Buffer
+    /// (`.dtdwb`), updates the alternating A/B Meta Page slot, and fsyncs `.dtdb`.
+    /// Respects NO-STEAL: any dirty page belonging to an active uncommitted write transaction
+    /// is skipped and remains resident in RAM until commit/rollback.
     pub fn flush_all(&self) -> Result<()> {
+        let uncommitted_ep = self.current_uncommitted_epoch();
+        let mut prepared = Vec::new();
         for frame in &self.frames {
             let pid = frame.page_id.load(Ordering::Acquire);
-            if pid != INVALID_PAGE_ID && frame.dirty.swap(false, Ordering::AcqRel) {
-                let mut page = frame.page.write().unwrap();
-                if frame.page_id.load(Ordering::Acquire) == pid {
-                    self.pager.write_page(pid, &mut page)?;
+            if pid == INVALID_PAGE_ID || !frame.dirty.load(Ordering::Acquire) {
+                continue;
+            }
+            if let Some(ep) = uncommitted_ep {
+                if frame.uncommitted_epoch.load(Ordering::Acquire) == ep {
+                    continue;
                 }
             }
+            let mut page = frame.page.write().unwrap();
+            if frame.page_id.load(Ordering::Acquire) == pid
+                && frame.dirty.load(Ordering::Acquire)
+            {
+                if let Some(ep) = uncommitted_ep {
+                    if frame.uncommitted_epoch.load(Ordering::Acquire) == ep {
+                        continue;
+                    }
+                }
+                let item = self.pager.prepare_disk_frame(pid, &mut page)?;
+                frame.dirty.store(false, Ordering::Release);
+                prepared.push(item);
+            }
+        }
+        if !prepared.is_empty() {
+            self.pager.write_prepared_doublewritten(&prepared)?;
         }
         self.pager.flush_meta()?;
         self.pager.sync()?;

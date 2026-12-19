@@ -17,6 +17,7 @@ Cargo.lock
 *.dtdb
 *.dtdb.*
 *.dtwal
+*.dtdwb
 *.lock
 *.db
 *.db-wal

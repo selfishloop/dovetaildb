@@ -1356,6 +1356,377 @@ impl BTree {
         }
         Ok(())
     }
+
+    /// Verifies structural and cryptographic/CRC32C integrity of this B+Tree:
+    /// - Page-level CRC32C + AEAD verification on disk (for clean pages) & page_id consistency
+    /// - Cycle freedom across all internal & leaf nodes
+    /// - Slot bounds & 4-byte key prefix hint consistency
+    /// - Strict ascending key order within every node AND across separator bounds
+    /// - Doubly-linked leaf sibling chain (`next_page_id` / `prev_page_id`) exact match
+    /// - Overflow page chain verification when `check_overflows` is true
+    /// Returns a list of human-readable corruption diagnostics (empty = healthy).
+    pub fn verify_integrity(&self, label: &str, check_overflows: bool) -> Vec<String> {
+        let _tree_guard = self.tree_latch.read().unwrap();
+        let root_id = self.root_page_id.load(AtomicOrdering::Acquire);
+        let mut errors = Vec::new();
+        let mut visited = std::collections::HashSet::new();
+        let mut leaves = Vec::new();
+        let max_pages = self.pool.pager().meta_snapshot().page_count;
+
+        self.verify_node(
+            label,
+            root_id,
+            None,
+            None,
+            max_pages,
+            check_overflows,
+            &mut visited,
+            &mut leaves,
+            &mut errors,
+        );
+
+        // Verify leaf doubly-linked sibling chain matches tree traversal order
+        if !leaves.is_empty() && errors.is_empty() {
+            let mut chain_pid = leaves[0];
+            let mut prev_expected = INVALID_PAGE_ID;
+            let mut idx = 0usize;
+            let mut chain_seen = std::collections::HashSet::new();
+            while chain_pid != INVALID_PAGE_ID {
+                if !chain_seen.insert(chain_pid) {
+                    errors.push(format!(
+                        "{}: cycle detected in leaf sibling chain at page {}",
+                        label, chain_pid
+                    ));
+                    break;
+                }
+                if idx >= leaves.len() || leaves[idx] != chain_pid {
+                    errors.push(format!(
+                        "{}: leaf sibling chain mismatch at position {} (got page {}, expected {:?})",
+                        label,
+                        idx,
+                        chain_pid,
+                        leaves.get(idx)
+                    ));
+                    break;
+                }
+                match self.pool.fetch_page_read(chain_pid) {
+                    Ok(page) => {
+                        if page.prev_page_id() != prev_expected {
+                            errors.push(format!(
+                                "{}: leaf page {} prev_page_id mismatch (stored {}, expected {})",
+                                label,
+                                chain_pid,
+                                page.prev_page_id(),
+                                prev_expected
+                            ));
+                        }
+                        prev_expected = chain_pid;
+                        chain_pid = page.next_page_id();
+                    }
+                    Err(e) => {
+                        errors.push(format!(
+                            "{}: failed reading leaf page {} in sibling chain: {}",
+                            label, chain_pid, e
+                        ));
+                        break;
+                    }
+                }
+                idx += 1;
+            }
+            if idx != leaves.len() && errors.is_empty() {
+                errors.push(format!(
+                    "{}: leaf sibling chain ended early after {} of {} leaves",
+                    label,
+                    idx,
+                    leaves.len()
+                ));
+            }
+        }
+
+        errors
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn verify_node(
+        &self,
+        label: &str,
+        pid: PageId,
+        min_bound: Option<&[u8]>,
+        max_bound: Option<&[u8]>,
+        max_pages: u32,
+        check_overflows: bool,
+        visited: &mut std::collections::HashSet<PageId>,
+        leaves: &mut Vec<PageId>,
+        errors: &mut Vec<String>,
+    ) {
+        if pid == INVALID_PAGE_ID || pid >= max_pages {
+            errors.push(format!(
+                "{}: page id {} out of valid range (1..{})",
+                label, pid, max_pages
+            ));
+            return;
+        }
+        if !visited.insert(pid) {
+            errors.push(format!(
+                "{}: duplicate reference or cycle at page {}",
+                label, pid
+            ));
+            return;
+        }
+        if let Err(e) = self.pool.verify_page_on_disk_if_clean(pid) {
+            errors.push(format!(
+                "{}: page {} failed on-disk CRC32C/AEAD verification: {}",
+                label, pid, e
+            ));
+            return;
+        }
+        let page = match self.pool.fetch_page_read(pid) {
+            Ok(p) => p,
+            Err(e) => {
+                errors.push(format!("{}: failed to read page {}: {}", label, pid, e));
+                return;
+            }
+        };
+        if page.page_id() != pid {
+            errors.push(format!(
+                "{}: page {} header reports mismatched page_id {}",
+                label,
+                pid,
+                page.page_id()
+            ));
+            return;
+        }
+
+        match page.page_type() {
+            Some(PageType::BTreeLeaf) => {
+                leaves.push(pid);
+                let count = page.slot_count() as usize;
+                let dir_end = LEAF_SLOTS_START + count * SLOT_SIZE;
+                if dir_end > PAGE_SIZE {
+                    errors.push(format!(
+                        "{}: leaf page {} has invalid slot_count {}",
+                        label, pid, count
+                    ));
+                    return;
+                }
+                let mut prev_key: Option<Vec<u8>> = None;
+                let mut overflow_checks: Vec<(PageId, usize)> = Vec::new();
+                for i in 0..count {
+                    let slot = Slot::read(&page, LEAF_SLOTS_START, i);
+                    let off = slot.offset as usize;
+                    let klen = slot.key_len as usize;
+                    if off < dir_end || off + 2 + klen > PAGE_SIZE {
+                        errors.push(format!(
+                            "{}: leaf page {} slot {} out-of-bounds offset={} key_len={}",
+                            label, pid, i, off, klen
+                        ));
+                        return;
+                    }
+                    let raw_vlen = leaf_raw_val_len(&page, slot);
+                    let is_ovf = (raw_vlen & OVERFLOW_LEN_FLAG) != 0;
+                    let stored_len = leaf_stored_val_len(raw_vlen);
+                    if off + 2 + klen + stored_len > PAGE_SIZE {
+                        errors.push(format!(
+                            "{}: leaf page {} slot {} value exceeds page bounds",
+                            label, pid, i
+                        ));
+                        return;
+                    }
+                    let k = leaf_key(&page, slot);
+                    if slot.hint != key_hint(k) {
+                        errors.push(format!(
+                            "{}: leaf page {} slot {} key prefix hint mismatch",
+                            label, pid, i
+                        ));
+                    }
+                    if let Some(ref pk) = prev_key {
+                        if k <= pk.as_slice() {
+                            errors.push(format!(
+                                "{}: leaf page {} slot {} keys out of strict ascending order",
+                                label, pid, i
+                            ));
+                        }
+                    }
+                    if let Some(lo) = min_bound {
+                        if k < lo {
+                            errors.push(format!(
+                                "{}: leaf page {} slot {} key violates parent lower bound",
+                                label, pid, i
+                            ));
+                        }
+                    }
+                    if let Some(hi) = max_bound {
+                        if k >= hi {
+                            errors.push(format!(
+                                "{}: leaf page {} slot {} key violates parent upper bound",
+                                label, pid, i
+                            ));
+                        }
+                    }
+                    if check_overflows && is_ovf {
+                        let (_, raw_ptr) = leaf_val_raw(&page, slot);
+                        let (total_len, first_ovf) = decode_overflow_ptr(raw_ptr);
+                        overflow_checks.push((first_ovf, total_len));
+                    }
+                    prev_key = Some(k.to_vec());
+                }
+                drop(page);
+                for (first_ovf, total_len) in overflow_checks {
+                    if let Err(e) = self.verify_overflow_chain_integrity(
+                        first_ovf,
+                        total_len,
+                        max_pages,
+                        visited,
+                    ) {
+                        errors.push(format!(
+                            "{}: leaf page {} broken overflow chain starting at page {}: {}",
+                            label, pid, first_ovf, e
+                        ));
+                    }
+                }
+            }
+            Some(PageType::BTreeInternal) => {
+                let count = page.slot_count() as usize;
+                let dir_end = INTERNAL_SLOTS_START + count * SLOT_SIZE;
+                if dir_end > PAGE_SIZE {
+                    errors.push(format!(
+                        "{}: internal page {} has invalid slot_count {}",
+                        label, pid, count
+                    ));
+                    return;
+                }
+                let leftmost = internal_leftmost(&page);
+                let mut sep_keys: Vec<Vec<u8>> = Vec::with_capacity(count);
+                let mut children: Vec<PageId> = Vec::with_capacity(count + 1);
+                children.push(leftmost);
+                for i in 0..count {
+                    let slot = Slot::read(&page, INTERNAL_SLOTS_START, i);
+                    let off = slot.offset as usize;
+                    let klen = slot.key_len as usize;
+                    if off < dir_end || off + 4 + klen > PAGE_SIZE {
+                        errors.push(format!(
+                            "{}: internal page {} slot {} out-of-bounds offset={} key_len={}",
+                            label, pid, i, off, klen
+                        ));
+                        return;
+                    }
+                    let k = internal_key(&page, slot);
+                    if slot.hint != key_hint(k) {
+                        errors.push(format!(
+                            "{}: internal page {} slot {} key prefix hint mismatch",
+                            label, pid, i
+                        ));
+                    }
+                    if let Some(prev) = sep_keys.last() {
+                        if k <= prev.as_slice() {
+                            errors.push(format!(
+                                "{}: internal page {} separator keys not strictly ascending",
+                                label, pid
+                            ));
+                        }
+                    }
+                    if let Some(lo) = min_bound {
+                        if k < lo {
+                            errors.push(format!(
+                                "{}: internal page {} separator violates parent lower bound",
+                                label, pid
+                            ));
+                        }
+                    }
+                    if let Some(hi) = max_bound {
+                        if k >= hi {
+                            errors.push(format!(
+                                "{}: internal page {} separator violates parent upper bound",
+                                label, pid
+                            ));
+                        }
+                    }
+                    sep_keys.push(k.to_vec());
+                    children.push(internal_child(&page, slot));
+                }
+                drop(page);
+
+                for (ci, &child_pid) in children.iter().enumerate() {
+                    let child_lo = if ci == 0 {
+                        min_bound
+                    } else {
+                        Some(sep_keys[ci - 1].as_slice())
+                    };
+                    let child_hi = if ci < sep_keys.len() {
+                        Some(sep_keys[ci].as_slice())
+                    } else {
+                        max_bound
+                    };
+                    self.verify_node(
+                        label,
+                        child_pid,
+                        child_lo,
+                        child_hi,
+                        max_pages,
+                        check_overflows,
+                        visited,
+                        leaves,
+                        errors,
+                    );
+                }
+            }
+            other => {
+                errors.push(format!(
+                    "{}: unexpected page type {:?} on page {}",
+                    label, other, pid
+                ));
+            }
+        }
+    }
+
+    fn verify_overflow_chain_integrity(
+        &self,
+        first_pid: PageId,
+        expected_len: usize,
+        max_pages: u32,
+        visited: &mut std::collections::HashSet<PageId>,
+    ) -> Result<()> {
+        let mut cur = first_pid;
+        let mut hops = 0usize;
+        while cur != INVALID_PAGE_ID {
+            if cur >= max_pages {
+                return Err(DovetailError::Corruption(format!(
+                    "overflow page {} out of range (page_count={})",
+                    cur, max_pages
+                )));
+            }
+            if !visited.insert(cur) {
+                return Err(DovetailError::Corruption(format!(
+                    "cycle or duplicate overflow page {}",
+                    cur
+                )));
+            }
+            self.pool.verify_page_on_disk_if_clean(cur)?;
+            let page = self.pool.fetch_page_read(cur)?;
+            if page.page_type() != Some(PageType::Overflow) {
+                return Err(DovetailError::Corruption(format!(
+                    "expected Overflow page type on page {}, found {:?}",
+                    cur,
+                    page.page_type()
+                )));
+            }
+            cur = page.next_page_id();
+            hops += 1;
+            if hops > max_pages as usize {
+                return Err(DovetailError::Corruption("overflow chain too long".into()));
+            }
+        }
+        // Also verify full reassembly matches exact expected length
+        let data = read_overflow_chain(&self.pool, first_pid, expected_len)?;
+        if data.len() != expected_len {
+            return Err(DovetailError::Corruption(format!(
+                "overflow chain length mismatch: got {}, expected {}",
+                data.len(),
+                expected_len
+            )));
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]

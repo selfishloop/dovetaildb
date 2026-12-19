@@ -46,6 +46,7 @@ struct ActiveSessionTxn {
     wal_arena: Vec<u8>,
     savepoints: Vec<(String, usize, usize, usize)>, // (name, undo_log_len, wal_entries_len, wal_arena_len)
     last_table: Option<(String, TableId, Arc<TableEntry>, bool)>, // (name, tid, entry, has_indexes)
+    has_written: bool,
 }
 
 /// Stateful SQL Session / Connection supporting explicit SQL `BEGIN`, `COMMIT`, `ROLLBACK`
@@ -92,6 +93,7 @@ impl Connection {
             wal_arena: Vec::new(),
             savepoints: Vec::new(),
             last_table: None,
+            has_written: false,
         });
         Ok(())
     }
@@ -163,15 +165,19 @@ impl Connection {
 
     /// Atomically commits the active transaction via streaming Group Commit WAL (`COMMIT`).
     pub fn commit(&mut self) -> Result<()> {
-        let Some(tx) = self.active.take() else {
+        let Some(mut tx) = self.active.take() else {
             return Err(DovetailError::TxnAborted("No active transaction to commit".into()));
         };
         if !tx.wal_entries.is_empty() {
-            self.db.flush_json_dict_if_dirty()?;
+            if let Err(e) = self.db.flush_json_dict_if_dirty() {
+                self.rollback_state(&mut tx);
+                return Err(e);
+            }
+            let _ckpt_guard = self.db.checkpoint_gate.read().unwrap();
             let txn_id = tx.snapshot.txn_id;
             let entries = &tx.wal_entries;
             let arena = &tx.wal_arena;
-            let _ = self
+            let wal_res = self
                 .db
                 .wal
                 .commit_streaming_batch(txn_id, entries.len(), |first_lsn, out| {
@@ -202,9 +208,24 @@ impl Connection {
                         cur_lsn += 1;
                     }
                     Ok(())
-                })?;
+                });
+            if let Err(e) = wal_res {
+                drop(_ckpt_guard);
+                self.rollback_state(&mut tx);
+                return Err(e);
+            }
+            self.db.txn_mgr.commit(tx.snapshot.txn_id);
+            if tx.has_written {
+                tx.has_written = false;
+                self.db.pool.end_write_txn();
+            }
+        } else {
+            self.db.txn_mgr.commit(tx.snapshot.txn_id);
+            if tx.has_written {
+                tx.has_written = false;
+                self.db.pool.end_write_txn();
+            }
         }
-        self.db.txn_mgr.commit(tx.snapshot.txn_id);
         self.db
             .lock_mgr
             .release_all_8(tx.snapshot.txn_id, &tx.locked_keys, tx.locked_shard_mask);
@@ -358,6 +379,10 @@ impl Connection {
         self.db
             .lock_mgr
             .release_all_8(txn_id, &tx.locked_keys, tx.locked_shard_mask);
+        if tx.has_written {
+            tx.has_written = false;
+            self.db.pool.end_write_txn();
+        }
     }
 
     pub fn prepare(&self, sql: &str) -> Result<PreparedStatement> {
@@ -521,6 +546,15 @@ impl Connection {
             tx.locked_shard_mask |= 1u64 << shard;
         }
 
+        // Enable NO-STEAL protection before dirtying any B+Tree page in this explicit txn.
+        {
+            let tx = self.active.as_mut().unwrap();
+            if !tx.has_written {
+                tx.has_written = true;
+                self.db.pool.begin_write_txn();
+            }
+        }
+
         // Encode into reusable scratch buffer (ZERO per-row heap allocation!)
         encode_row(&entry.schema, snap.txn_id, 0, values, &mut self.scratch_row_buf)?;
 
@@ -631,6 +665,15 @@ impl Connection {
             tx.locked_shard_mask |= 1u64 << shard;
         }
 
+        // Enable NO-STEAL protection before dirtying any B+Tree page in this explicit txn.
+        {
+            let tx = self.active.as_mut().unwrap();
+            if !tx.has_written {
+                tx.has_written = true;
+                self.db.pool.begin_write_txn();
+            }
+        }
+
         let Some(existing) = entry.tree.get(&key)? else {
             return Ok(false);
         };
@@ -652,6 +695,15 @@ impl Connection {
 
         let mut tombstoned = existing.clone();
         tombstoned[8..16].copy_from_slice(&snap.txn_id.to_le_bytes());
+
+        // Enable NO-STEAL protection before dirtying any B+Tree page in this explicit txn.
+        {
+            let tx = self.active.as_mut().unwrap();
+            if !tx.has_written {
+                tx.has_written = true;
+                self.db.pool.begin_write_txn();
+            }
+        }
 
         let cur_lsn = self.db.wal.current_lsn();
         let has_indexes = !entry.json_indexes.read().unwrap().is_empty();

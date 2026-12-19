@@ -1488,6 +1488,43 @@ fn eval_scalar_function(
             Ok(Value::Float64(r))
         }
         "gen_random_uuid" => Ok(Value::Uuid(crate::exec::functions::gen_random_uuid_bytes())),
+        "version" => Ok(Value::Text(
+            "PostgreSQL 15.0 (DovetailDB 0.1.0)".into(),
+        )),
+        "current_database" => Ok(Value::Text("dovetail".into())),
+        "current_schema" => Ok(Value::Text("public".into())),
+        "current_schemas" => Ok(Value::Array(sql_values_to_djb_array(
+            &[Value::Text("public".into())],
+            dict,
+        )?)),
+        "current_user" | "session_user" => Ok(Value::Text("postgres".into())),
+        "pg_backend_pid" => Ok(Value::Int64(std::process::id() as i64)),
+        "pg_encoding_to_char" => Ok(Value::Text("UTF8".into())),
+        "format_type" => {
+            let oid = match vals.first() {
+                Some(Value::Int64(n)) => *n,
+                _ => 25,
+            };
+            let tname = match oid {
+                16 => "boolean",
+                17 => "bytea",
+                20 => "bigint",
+                21 => "smallint",
+                23 => "integer",
+                25 => "text",
+                700 => "real",
+                701 => "double precision",
+                1009 => "text[]",
+                1082 => "date",
+                1083 => "time without time zone",
+                1114 => "timestamp without time zone",
+                1700 => "numeric",
+                2950 => "uuid",
+                3802 => "jsonb",
+                _ => "text",
+            };
+            Ok(Value::Text(tname.into()))
+        }
         "uuid" => match vals.first() {
             None => Ok(Value::Uuid(crate::exec::functions::gen_random_uuid_bytes())),
             Some(Value::Null) => Ok(Value::Null),

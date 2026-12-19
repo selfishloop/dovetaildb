@@ -104,6 +104,138 @@ impl Database {
                     .collect();
                 Some((make_layout(&lower, &cols), rows))
             }
+            "pg_catalog.pg_namespace" | "pg_namespace" => {
+                let cols = vec!["oid", "nspname", "nspowner"];
+                let rows = vec![
+                    vec![Value::Int64(11), Value::Text("pg_catalog".into()), Value::Int64(10)],
+                    vec![Value::Int64(2200), Value::Text("public".into()), Value::Int64(10)],
+                    vec![Value::Int64(13000), Value::Text("information_schema".into()), Value::Int64(10)],
+                ];
+                Some((make_layout(&lower, &cols), rows))
+            }
+            "pg_catalog.pg_database" | "pg_database" => {
+                let cols = vec!["oid", "datname", "datdba", "encoding", "datallowconn", "datistemplate"];
+                let rows = vec![vec![
+                    Value::Int64(16384),
+                    Value::Text("dovetail".into()),
+                    Value::Int64(10),
+                    Value::Int64(6),
+                    Value::Bool(true),
+                    Value::Bool(false),
+                ]];
+                Some((make_layout(&lower, &cols), rows))
+            }
+            "pg_catalog.pg_class" | "pg_class" => {
+                let cols = vec!["oid", "relname", "relnamespace", "relkind", "reltuples", "relhasindex"];
+                let mut rows = Vec::new();
+                for tname in self.list_tables() {
+                    if let Some(tid) = self.table_id(&tname) {
+                        if let Ok(entry) = self.get_table(tid) {
+                            let has_idx = !entry.json_indexes.read().unwrap().is_empty();
+                            let rcnt = entry.constraints.stats_row_count.load(AtomicOrdering::Acquire) as f64;
+                            rows.push(vec![
+                                Value::Int64(20000 + tid as i64),
+                                Value::Text(tname),
+                                Value::Int64(2200),
+                                Value::Text("r".into()),
+                                Value::Float64(rcnt),
+                                Value::Bool(has_idx),
+                            ]);
+                        }
+                    }
+                }
+                let mut vnames: Vec<String> = self.views.read().unwrap().keys().cloned().collect();
+                vnames.sort();
+                for (vi, vn) in vnames.into_iter().enumerate() {
+                    rows.push(vec![
+                        Value::Int64(50000 + vi as i64),
+                        Value::Text(vn),
+                        Value::Int64(2200),
+                        Value::Text("v".into()),
+                        Value::Float64(0.0),
+                        Value::Bool(false),
+                    ]);
+                }
+                Some((make_layout(&lower, &cols), rows))
+            }
+            "pg_catalog.pg_attribute" | "pg_attribute" => {
+                let cols = vec!["attrelid", "attname", "atttypid", "attnum", "attnotnull", "attisdropped"];
+                let mut rows = Vec::new();
+                for tname in self.list_tables() {
+                    if let Some(tid) = self.table_id(&tname) {
+                        if let Some(schema) = self.table_schema(&tname) {
+                            for (i, col) in schema.columns.iter().enumerate() {
+                                let pg_oid: i64 = match col.data_type {
+                                    DataType::Bool => 16,
+                                    DataType::Int64 => 20,
+                                    DataType::Float64 => 701,
+                                    DataType::Timestamp => 1114,
+                                    DataType::Text => 25,
+                                    DataType::Blob => 17,
+                                    DataType::Jsonb => 3802,
+                                    DataType::Decimal => 1700,
+                                    DataType::Date => 1082,
+                                    DataType::Time => 1083,
+                                    DataType::Uuid => 2950,
+                                    DataType::Array => 1009,
+                                };
+                                rows.push(vec![
+                                    Value::Int64(20000 + tid as i64),
+                                    Value::Text(col.name.clone()),
+                                    Value::Int64(pg_oid),
+                                    Value::Int64((i + 1) as i64),
+                                    Value::Bool(!col.nullable),
+                                    Value::Bool(false),
+                                ]);
+                            }
+                        }
+                    }
+                }
+                Some((make_layout(&lower, &cols), rows))
+            }
+            "pg_catalog.pg_type" | "pg_type" => {
+                let cols = vec!["oid", "typname", "typnamespace", "typtype"];
+                let types = [
+                    (16i64, "bool"),
+                    (17, "bytea"),
+                    (20, "int8"),
+                    (23, "int4"),
+                    (25, "text"),
+                    (701, "float8"),
+                    (1009, "_text"),
+                    (1082, "date"),
+                    (1083, "time"),
+                    (1114, "timestamp"),
+                    (1700, "numeric"),
+                    (2950, "uuid"),
+                    (3802, "jsonb"),
+                ];
+                let rows = types
+                    .into_iter()
+                    .map(|(oid, name)| {
+                        vec![
+                            Value::Int64(oid),
+                            Value::Text(name.into()),
+                            Value::Int64(11),
+                            Value::Text("b".into()),
+                        ]
+                    })
+                    .collect();
+                Some((make_layout(&lower, &cols), rows))
+            }
+            "pg_catalog.pg_settings" | "pg_settings" => {
+                let cols = vec!["name", "setting", "category"];
+                let rows = vec![
+                    vec![Value::Text("server_version".into()), Value::Text("15.0 (DovetailDB 0.1.0)".into()), Value::Text("Preset Options".into())],
+                    vec![Value::Text("server_encoding".into()), Value::Text("UTF8".into()), Value::Text("Client Connection Defaults".into())],
+                    vec![Value::Text("client_encoding".into()), Value::Text("UTF8".into()), Value::Text("Client Connection Defaults".into())],
+                    vec![Value::Text("TimeZone".into()), Value::Text("UTC".into()), Value::Text("Client Connection Defaults".into())],
+                    vec![Value::Text("DateStyle".into()), Value::Text("ISO, MDY".into()), Value::Text("Client Connection Defaults".into())],
+                    vec![Value::Text("standard_conforming_strings".into()), Value::Text("on".into()), Value::Text("Version and Platform Compatibility".into())],
+                    vec![Value::Text("transaction_isolation".into()), Value::Text("repeatable read".into()), Value::Text("Client Connection Defaults".into())],
+                ];
+                Some((make_layout(&lower, &cols), rows))
+            }
             "sqlite_master" | "sqlite_schema" => {
                 let cols = vec!["type", "name", "tbl_name"];
                 let mut rows = Vec::new();
@@ -312,6 +444,22 @@ impl Database {
                 rows: vec![vec![Value::Text("DovetailDB 0.1.0".into())]],
                 rows_affected: 0,
             }),
+            "integrity_check" => {
+                let msgs = self.verify_integrity(false);
+                Ok(QueryResult {
+                    columns: vec!["integrity_check".into()],
+                    rows: msgs.into_iter().map(|m| vec![Value::Text(m)]).collect(),
+                    rows_affected: 0,
+                })
+            }
+            "quick_check" => {
+                let msgs = self.verify_integrity(true);
+                Ok(QueryResult {
+                    columns: vec!["quick_check".into()],
+                    rows: msgs.into_iter().map(|m| vec![Value::Text(m)]).collect(),
+                    rows_affected: 0,
+                })
+            }
             other => Err(DovetailError::InvalidArgument(format!(
                 "Unsupported PRAGMA '{}'",
                 other

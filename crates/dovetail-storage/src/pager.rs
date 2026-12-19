@@ -1,19 +1,29 @@
 use std::fs::{File, OpenOptions};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
 use dovetail_common::{
     aead_poly1305_tag, chacha20_poly1305_decrypt_in_place, chacha20_poly1305_encrypt_in_place,
-    DovetailError, Lsn, PageId, Result, TableId, TxnId,
+    crc32c, DovetailError, Lsn, PageId, Result, TableId, TxnId,
 };
 
 use crate::page::{Page, PageType, PAGE_SIZE};
 
 const MAGIC: &[u8; 8] = b"DOVETAIL";
-const FORMAT_VERSION: u32 = 1;
+const FORMAT_VERSION_V1: u32 = 1;
+const FORMAT_VERSION_V2: u32 = 2;
+/// Page 0 (16KB) is divided into two independent 8KB A/B meta slots so a power failure
+/// mid-write to the active slot leaves the previous valid meta generation intact.
+pub const META_SLOT_SIZE: usize = PAGE_SIZE / 2;
 /// Encrypted on-disk frame size for pages >= 1: 12B nonce + 16384B ciphertext + 16B Poly1305 tag.
 const ENCRYPTED_PAGE_DISK_SIZE: usize = 12 + PAGE_SIZE + 16;
+
+const DWB_MAGIC: &[u8; 8] = b"DTDWB001";
+const DWB_FOOTER: &[u8; 8] = b"DWB_DONE";
+const DWB_HEADER_LEN: usize = 16; // 8B magic + 4B count + 4B hdr_crc32c
+const DWB_RECORD_HDR_LEN: usize = 20; // 4B page_id + 8B offset + 4B len + 4B payload_crc32c
 
 #[derive(Debug, Clone)]
 pub struct MetaHeader {
@@ -25,6 +35,8 @@ pub struct MetaHeader {
     pub next_table_id: TableId,
     pub encrypted: bool,
     pub nonce_counter: u64,
+    /// Monotonic generation counter for A/B double-buffered Page 0 slots.
+    pub meta_gen: u64,
 }
 
 impl Default for MetaHeader {
@@ -38,34 +50,101 @@ impl Default for MetaHeader {
             next_table_id: 1,
             encrypted: false,
             nonce_counter: 1,
+            meta_gen: 1,
         }
     }
 }
 
 impl MetaHeader {
-    fn encode_into(&self, page: &mut Page, key: Option<&[u8; 32]>) {
-        page.data.fill(0);
-        page.data[4..12].copy_from_slice(MAGIC);
-        page.data[12..16].copy_from_slice(&FORMAT_VERSION.to_le_bytes());
-        page.data[16..20].copy_from_slice(&(PAGE_SIZE as u32).to_le_bytes());
-        page.data[20..24].copy_from_slice(&self.page_count.to_le_bytes());
-        page.data[24..28].copy_from_slice(&self.free_list_head.to_le_bytes());
-        page.data[28..32].copy_from_slice(&self.catalog_root_page.to_le_bytes());
-        page.data[32..40].copy_from_slice(&self.checkpoint_lsn.to_le_bytes());
-        page.data[40..48].copy_from_slice(&self.next_txn_id.to_le_bytes());
-        page.data[48..52].copy_from_slice(&self.next_table_id.to_le_bytes());
-        page.data[52] = self.encrypted as u8;
-        page.data[53..61].copy_from_slice(&self.nonce_counter.to_le_bytes());
+    fn encode_slot(&self, key: Option<&[u8; 32]>) -> [u8; META_SLOT_SIZE] {
+        let mut slot = [0u8; META_SLOT_SIZE];
+        slot[4..12].copy_from_slice(MAGIC);
+        slot[12..16].copy_from_slice(&FORMAT_VERSION_V2.to_le_bytes());
+        slot[16..20].copy_from_slice(&(PAGE_SIZE as u32).to_le_bytes());
+        slot[20..24].copy_from_slice(&self.page_count.to_le_bytes());
+        slot[24..28].copy_from_slice(&self.free_list_head.to_le_bytes());
+        slot[28..32].copy_from_slice(&self.catalog_root_page.to_le_bytes());
+        slot[32..40].copy_from_slice(&self.checkpoint_lsn.to_le_bytes());
+        slot[40..48].copy_from_slice(&self.next_txn_id.to_le_bytes());
+        slot[48..52].copy_from_slice(&self.next_table_id.to_le_bytes());
+        slot[52] = self.encrypted as u8;
+        slot[53..61].copy_from_slice(&self.nonce_counter.to_le_bytes());
         if self.encrypted {
             if let Some(k) = key {
-                let tag = aead_poly1305_tag(k, &[0u8; 12], &page.data[4..61], b"DOVETAIL-KEY-CHECK");
-                page.data[61..77].copy_from_slice(&tag);
+                let tag = aead_poly1305_tag(k, &[0u8; 12], &slot[4..61], b"DOVETAIL-KEY-CHECK");
+                slot[61..77].copy_from_slice(&tag);
             }
         }
-        page.update_checksum();
+        slot[77..85].copy_from_slice(&self.meta_gen.to_le_bytes());
+        let sum = crc32c(&slot[4..]);
+        slot[0..4].copy_from_slice(&sum.to_le_bytes());
+        slot
     }
 
-    fn decode(page: &Page, key: Option<&[u8; 32]>) -> Result<Self> {
+    fn verify_key_slice(slice: &[u8], encrypted: bool, key: Option<&[u8; 32]>) -> Result<()> {
+        match (encrypted, key) {
+            (true, None) => Err(DovetailError::Corruption(
+                "Database is encrypted; encryption_key is required".into(),
+            )),
+            (false, Some(_)) => Err(DovetailError::InvalidArgument(
+                "Database is not encrypted, but an encryption_key was provided".into(),
+            )),
+            (true, Some(k)) => {
+                let expected_tag =
+                    aead_poly1305_tag(k, &[0u8; 12], &slice[4..61], b"DOVETAIL-KEY-CHECK");
+                if !dovetail_common::crypto::constant_time_eq_16(
+                    &expected_tag,
+                    slice[61..77].try_into().unwrap(),
+                ) {
+                    return Err(DovetailError::Corruption(
+                        "Invalid encryption key (key verification tag mismatch)".into(),
+                    ));
+                }
+                Ok(())
+            }
+            (false, None) => Ok(()),
+        }
+    }
+
+    /// Attempts to decode an 8KB v2 A/B meta slot (integrity only; key verified separately).
+    fn decode_v2_slot_raw(slot: &[u8]) -> Option<Self> {
+        if slot.len() != META_SLOT_SIZE {
+            return None;
+        }
+        let stored_crc = u32::from_le_bytes(slot[0..4].try_into().ok()?);
+        let computed_crc = crc32c(&slot[4..]);
+        if stored_crc != computed_crc {
+            return None;
+        }
+        if &slot[4..12] != MAGIC {
+            return None;
+        }
+        let version = u32::from_le_bytes(slot[12..16].try_into().ok()?);
+        if version != FORMAT_VERSION_V2 {
+            return None;
+        }
+        let page_size = u32::from_le_bytes(slot[16..20].try_into().ok()?) as usize;
+        if page_size != PAGE_SIZE {
+            return None;
+        }
+        let encrypted = slot[52] != 0;
+        let nonce_counter = u64::from_le_bytes(slot[53..61].try_into().ok()?).max(1);
+        let meta_gen = u64::from_le_bytes(slot[77..85].try_into().ok()?);
+        Some(Self {
+            page_count: u32::from_le_bytes(slot[20..24].try_into().ok()?),
+            free_list_head: u32::from_le_bytes(slot[24..28].try_into().ok()?),
+            catalog_root_page: u32::from_le_bytes(slot[28..32].try_into().ok()?),
+            checkpoint_lsn: u64::from_le_bytes(slot[32..40].try_into().ok()?),
+            next_txn_id: u64::from_le_bytes(slot[40..48].try_into().ok()?),
+            next_table_id: u32::from_le_bytes(slot[48..52].try_into().ok()?),
+            encrypted,
+            nonce_counter,
+            meta_gen,
+        })
+    }
+
+    /// Legacy v1 16KB meta page decoder for full backward compatibility.
+    fn decode_v1(page: &Page, key: Option<&[u8; 32]>) -> Result<Self> {
         page.verify_checksum()?;
         if &page.data[4..12] != MAGIC {
             return Err(DovetailError::Corruption(
@@ -73,7 +152,7 @@ impl MetaHeader {
             ));
         }
         let version = u32::from_le_bytes(page.data[12..16].try_into().unwrap());
-        if version != FORMAT_VERSION {
+        if version != FORMAT_VERSION_V1 {
             return Err(DovetailError::Corruption(format!(
                 "Unsupported format version: {}",
                 version
@@ -88,31 +167,7 @@ impl MetaHeader {
         }
         let encrypted = page.data[52] != 0;
         let nonce_counter = u64::from_le_bytes(page.data[53..61].try_into().unwrap()).max(1);
-        match (encrypted, key) {
-            (true, None) => {
-                return Err(DovetailError::Corruption(
-                    "Database is encrypted; encryption_key is required".into(),
-                ));
-            }
-            (false, Some(_)) => {
-                return Err(DovetailError::InvalidArgument(
-                    "Database is not encrypted, but an encryption_key was provided".into(),
-                ));
-            }
-            (true, Some(k)) => {
-                let expected_tag =
-                    aead_poly1305_tag(k, &[0u8; 12], &page.data[4..61], b"DOVETAIL-KEY-CHECK");
-                if !dovetail_common::crypto::constant_time_eq_16(
-                    &expected_tag,
-                    page.data[61..77].try_into().unwrap(),
-                ) {
-                    return Err(DovetailError::Corruption(
-                        "Invalid encryption key (key verification tag mismatch)".into(),
-                    ));
-                }
-            }
-            (false, None) => {}
-        }
+        Self::verify_key_slice(&page.data, encrypted, key)?;
         Ok(Self {
             page_count: u32::from_le_bytes(page.data[20..24].try_into().unwrap()),
             free_list_head: u32::from_le_bytes(page.data[24..28].try_into().unwrap()),
@@ -122,7 +177,36 @@ impl MetaHeader {
             next_table_id: u32::from_le_bytes(page.data[48..52].try_into().unwrap()),
             encrypted,
             nonce_counter,
+            meta_gen: 1,
         })
+    }
+
+    fn decode(page: &Page, key: Option<&[u8; 32]>) -> Result<Self> {
+        let slot_a = &page.data[0..META_SLOT_SIZE];
+        let slot_b = &page.data[META_SLOT_SIZE..PAGE_SIZE];
+        let parsed_a = Self::decode_v2_slot_raw(slot_a);
+        let parsed_b = Self::decode_v2_slot_raw(slot_b);
+
+        let winner = match (parsed_a, parsed_b) {
+            (Some(a), Some(b)) => {
+                if b.meta_gen >= a.meta_gen {
+                    Some((b, slot_b))
+                } else {
+                    Some((a, slot_a))
+                }
+            }
+            (Some(a), None) => Some((a, slot_a)),
+            (None, Some(b)) => Some((b, slot_b)),
+            (None, None) => None,
+        };
+
+        if let Some((meta, raw_slot)) = winner {
+            Self::verify_key_slice(raw_slot, meta.encrypted, key)?;
+            return Ok(meta);
+        }
+
+        // Fallback to legacy v1 16KB meta page.
+        Self::decode_v1(page, key)
     }
 }
 
@@ -176,16 +260,25 @@ fn write_all_at(file: &File, mut buf: &[u8], mut offset: u64) -> Result<()> {
 }
 
 /// 16KB File-backed Pager supporting concurrent lock-free positional page reads and writes,
-/// with optional transparent ChaCha20-Poly1305 AEAD encryption at rest.
+/// double-buffered A/B meta page slots, InnoDB-style Doublewrite Buffer (`.dtdwb`) torn-page
+/// protection, and optional transparent ChaCha20-Poly1305 AEAD encryption at rest.
 pub struct Pager {
     path: PathBuf,
     file: File,
     meta: Mutex<MetaHeader>,
+    dwb_lock: Mutex<()>,
     encryption_key: Option<[u8; 32]>,
     nonce_gen: AtomicU64,
 }
 
 impl Pager {
+    /// Returns the Doublewrite Buffer companion path (`<db>.dtdwb`) for a database file.
+    pub fn doublewrite_path_for(db_path: &Path) -> PathBuf {
+        let mut s = db_path.as_os_str().to_os_string();
+        s.push(".dtdwb");
+        PathBuf::from(s)
+    }
+
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         Self::open_with_key(path, None)
     }
@@ -213,6 +306,12 @@ impl Pager {
                 .open(&path)?
         };
 
+        // Replay any complete Doublewrite Buffer before touching Page 0 or any data page,
+        // repairing any 16KB torn pages left by a power loss mid-flush.
+        if !read_only {
+            let _ = Self::recover_doublewrite(&path, &file)?;
+        }
+
         let file_len = file.metadata()?.len();
         let meta = if file_len == 0 {
             if read_only {
@@ -222,9 +321,14 @@ impl Pager {
             }
             let mut meta = MetaHeader::default();
             meta.encrypted = encryption_key.is_some();
-            let mut page = Page::new();
-            meta.encode_into(&mut page, encryption_key.as_ref());
-            write_all_at(&file, &page.data, 0)?;
+            meta.meta_gen = 1;
+            let slot = meta.encode_slot(encryption_key.as_ref());
+            // Initialize both Slot A (0..8192) and Slot B (8192..16384) with gen=1
+            // so even the very first subsequent update has a valid surviving backup slot.
+            let mut full_meta = [0u8; PAGE_SIZE];
+            full_meta[0..META_SLOT_SIZE].copy_from_slice(&slot);
+            full_meta[META_SLOT_SIZE..PAGE_SIZE].copy_from_slice(&slot);
+            write_all_at(&file, &full_meta, 0)?;
             file.sync_data()?;
             meta
         } else {
@@ -245,13 +349,116 @@ impl Pager {
             path,
             file,
             meta: Mutex::new(meta),
+            dwb_lock: Mutex::new(()),
             encryption_key,
             nonce_gen: AtomicU64::new(initial_nonce),
         })
     }
 
+    /// Replays a complete, checksum-verified `.dtdwb` file into `db_file` on startup.
+    /// If `.dtdwb` is truncated or lacks `DWB_DONE`, `.dtdb` was never touched so we simply
+    /// remove the incomplete `.dtdwb` file and return `Ok(0)`.
+    fn recover_doublewrite(db_path: &Path, db_file: &File) -> Result<usize> {
+        let dwb_path = Self::doublewrite_path_for(db_path);
+        if !dwb_path.exists() {
+            return Ok(0);
+        }
+        let data = match std::fs::read(&dwb_path) {
+            Ok(d) => d,
+            Err(_) => {
+                let _ = std::fs::remove_file(&dwb_path);
+                return Ok(0);
+            }
+        };
+
+        let valid_records = Self::parse_valid_dwb(&data);
+        match valid_records {
+            Some(records) => {
+                for (offset, payload) in &records {
+                    write_all_at(db_file, payload, *offset)?;
+                }
+                if !records.is_empty() {
+                    db_file.sync_data()?;
+                }
+                let _ = std::fs::remove_file(&dwb_path);
+                Ok(records.len())
+            }
+            None => {
+                // Incomplete/truncated DWB: crash occurred before DWB_DONE was synced,
+                // so the main .dtdb file was never written to. Safe to discard.
+                let _ = std::fs::remove_file(&dwb_path);
+                Ok(0)
+            }
+        }
+    }
+
+    fn parse_valid_dwb(data: &[u8]) -> Option<Vec<(u64, &[u8])>> {
+        if data.len() < DWB_HEADER_LEN + DWB_FOOTER.len() {
+            return None;
+        }
+        if &data[0..8] != DWB_MAGIC {
+            return None;
+        }
+        let hdr_crc = u32::from_le_bytes(data[12..16].try_into().ok()?);
+        if crc32c(&data[0..12]) != hdr_crc {
+            return None;
+        }
+        let footer_start = data.len() - DWB_FOOTER.len();
+        if &data[footer_start..] != DWB_FOOTER {
+            return None;
+        }
+        let count = u32::from_le_bytes(data[8..12].try_into().ok()?) as usize;
+        let mut cursor = DWB_HEADER_LEN;
+        let mut out = Vec::with_capacity(count);
+        for _ in 0..count {
+            if cursor + DWB_RECORD_HDR_LEN > footer_start {
+                return None;
+            }
+            let pid = u32::from_le_bytes(data[cursor..cursor + 4].try_into().ok()?);
+            let offset = u64::from_le_bytes(data[cursor + 4..cursor + 12].try_into().ok()?);
+            let payload_len =
+                u32::from_le_bytes(data[cursor + 12..cursor + 16].try_into().ok()?) as usize;
+            let stored_crc = u32::from_le_bytes(data[cursor + 16..cursor + 20].try_into().ok()?);
+            cursor += DWB_RECORD_HDR_LEN;
+
+            if pid == 0
+                || offset < PAGE_SIZE as u64
+                || (payload_len != PAGE_SIZE && payload_len != ENCRYPTED_PAGE_DISK_SIZE)
+                || cursor + payload_len > footer_start
+            {
+                return None;
+            }
+            let payload = &data[cursor..cursor + payload_len];
+            if crc32c(payload) != stored_crc {
+                return None;
+            }
+            out.push((offset, payload));
+            cursor += payload_len;
+        }
+        if cursor != footer_start {
+            return None;
+        }
+        Some(out)
+    }
+
+    /// Writes the next monotonic A/B meta slot into Page 0 without touching the previous slot.
+    fn write_meta_slot_locked(&self, meta: &mut MetaHeader) -> Result<()> {
+        meta.meta_gen = meta.meta_gen.saturating_add(1);
+        meta.nonce_counter = self.nonce_gen.load(Ordering::Acquire);
+        let slot = meta.encode_slot(self.encryption_key.as_ref());
+        let slot_offset = (meta.meta_gen & 1) * (META_SLOT_SIZE as u64);
+        write_all_at(&self.file, &slot, slot_offset)?;
+        Ok(())
+    }
+
+    /// Returns the byte offset (0 or 8192) of the currently active A/B meta slot in Page 0.
+    pub fn active_meta_slot_offset(&self) -> u64 {
+        let meta = self.meta.lock().unwrap();
+        (meta.meta_gen & 1) * (META_SLOT_SIZE as u64)
+    }
+
     #[inline]
-    fn page_disk_offset(&self, page_id: PageId) -> u64 {
+    pub fn page_disk_offset(&self, page_id: PageId) -> u64 {
         if self.encryption_key.is_some() {
             (PAGE_SIZE as u64) + ((page_id - 1) as u64) * (ENCRYPTED_PAGE_DISK_SIZE as u64)
         } else {
@@ -277,10 +484,7 @@ impl Pager {
     {
         let mut meta = self.meta.lock().unwrap();
         f(&mut meta);
-        meta.nonce_counter = self.nonce_gen.load(Ordering::Acquire);
-        let mut page = Page::new();
-        meta.encode_into(&mut page, self.encryption_key.as_ref());
-        write_all_at(&self.file, &page.data, 0)?;
+        self.write_meta_slot_locked(&mut meta)?;
         Ok(())
     }
 
@@ -317,9 +521,13 @@ impl Pager {
         Ok(())
     }
 
-    /// Updates the page's CRC32C checksum, encrypts with ChaCha20-Poly1305 if enabled,
-    /// and writes it via positional I/O.
-    pub fn write_page(&self, page_id: PageId, page: &mut Page) -> Result<()> {
+    /// Prepares a checksummed (and optionally AEAD-encrypted) on-disk page image ready for
+    /// writing either directly or through the Doublewrite Buffer.
+    pub fn prepare_disk_frame(
+        &self,
+        page_id: PageId,
+        page: &mut Page,
+    ) -> Result<(PageId, u64, Vec<u8>)> {
         if page_id == 0 {
             return Err(DovetailError::InvalidArgument(
                 "Cannot overwrite page 0 via write_page; use update_meta".into(),
@@ -343,10 +551,78 @@ impl Pager {
                 &mut disk[12..12 + PAGE_SIZE],
             );
             disk[12 + PAGE_SIZE..ENCRYPTED_PAGE_DISK_SIZE].copy_from_slice(&tag);
-            write_all_at(&self.file, &disk, offset)?;
+            Ok((page_id, offset, disk))
         } else {
-            write_all_at(&self.file, &page.data, offset)?;
+            Ok((page_id, offset, page.data.to_vec()))
         }
+    }
+
+    /// Atomically persists a batch of prepared page frames through the Doublewrite Buffer (`.dtdwb`):
+    /// 1. Write all complete frames + `DWB_DONE` footer to `.dtdwb` and `fsync` it.
+    /// 2. Write all frames to `.dtdb` at their exact offsets and `fsync` `.dtdb`.
+    /// 3. Delete `.dtdwb`.
+    /// A crash at any point either leaves `.dtdb` untouched or replays the complete `.dtdwb` on reopen.
+    pub fn write_prepared_doublewritten(&self, frames: &[(PageId, u64, Vec<u8>)]) -> Result<()> {
+        if frames.is_empty() {
+            return Ok(());
+        }
+        let _dwb_guard = self.dwb_lock.lock().unwrap();
+        let dwb_path = Self::doublewrite_path_for(&self.path);
+
+        let total_payload_bytes: usize = frames.iter().map(|(_, _, p)| p.len()).sum();
+        let total_len = DWB_HEADER_LEN
+            + frames.len() * DWB_RECORD_HDR_LEN
+            + total_payload_bytes
+            + DWB_FOOTER.len();
+        let mut buf = Vec::with_capacity(total_len);
+        buf.extend_from_slice(DWB_MAGIC);
+        buf.extend_from_slice(&(frames.len() as u32).to_le_bytes());
+        let hdr_crc = crc32c(&buf[0..12]);
+        buf.extend_from_slice(&hdr_crc.to_le_bytes());
+
+        for (pid, offset, payload) in frames {
+            if *pid == 0 || *offset < PAGE_SIZE as u64 {
+                return Err(DovetailError::InvalidArgument(
+                    "Invalid page 0 target in doublewrite batch".into(),
+                ));
+            }
+            buf.extend_from_slice(&pid.to_le_bytes());
+            buf.extend_from_slice(&offset.to_le_bytes());
+            buf.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+            buf.extend_from_slice(&crc32c(payload).to_le_bytes());
+            buf.extend_from_slice(payload);
+        }
+        buf.extend_from_slice(DWB_FOOTER);
+
+        {
+            let mut dwb_file = OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .open(&dwb_path)?;
+            dwb_file.write_all(&buf)?;
+            dwb_file.sync_data()?;
+        }
+
+        for (_, offset, payload) in frames {
+            write_all_at(&self.file, payload, *offset)?;
+        }
+        self.file.sync_data()?;
+        let _ = std::fs::remove_file(&dwb_path);
+        Ok(())
+    }
+
+    /// Writes a single page through the Doublewrite Buffer (used for safe dirty eviction).
+    pub fn write_page_doublewritten(&self, page_id: PageId, page: &mut Page) -> Result<()> {
+        let prepared = self.prepare_disk_frame(page_id, page)?;
+        self.write_prepared_doublewritten(&[prepared])
+    }
+
+    /// Updates the page's CRC32C checksum, encrypts with ChaCha20-Poly1305 if enabled,
+    /// and writes it via positional I/O.
+    pub fn write_page(&self, page_id: PageId, page: &mut Page) -> Result<()> {
+        let (_, offset, payload) = self.prepare_disk_frame(page_id, page)?;
+        write_all_at(&self.file, &payload, offset)?;
         Ok(())
     }
 
@@ -371,13 +647,10 @@ impl Pager {
         Ok(new_id)
     }
 
-    /// Persists the current MetaHeader to Page 0.
+    /// Persists the current MetaHeader to the next alternating A/B slot in Page 0.
     pub fn flush_meta(&self) -> Result<()> {
         let mut meta = self.meta.lock().unwrap();
-        meta.nonce_counter = self.nonce_gen.load(Ordering::Acquire);
-        let mut meta_page = Page::new();
-        meta.encode_into(&mut meta_page, self.encryption_key.as_ref());
-        write_all_at(&self.file, &meta_page.data, 0)?;
+        self.write_meta_slot_locked(&mut meta)?;
         Ok(())
     }
 
@@ -395,10 +668,16 @@ impl Pager {
         self.write_page(page_id, &mut page)?;
 
         meta.free_list_head = page_id;
-        meta.nonce_counter = self.nonce_gen.load(Ordering::Acquire);
-        let mut meta_page = Page::new();
-        meta.encode_into(&mut meta_page, self.encryption_key.as_ref());
-        write_all_at(&self.file, &meta_page.data, 0)?;
+        self.write_meta_slot_locked(&mut meta)?;
+        Ok(())
+    }
+
+    /// Re-reads Page 0 directly from disk and verifies that at least one A/B meta slot
+    /// passes CRC32C, magic, version, and (if encrypted) AEAD key verification.
+    pub fn verify_meta_on_disk(&self) -> Result<()> {
+        let mut page = Page::new();
+        read_exact_at(&self.file, &mut page.data, 0)?;
+        let _ = MetaHeader::decode(&page, self.encryption_key.as_ref())?;
         Ok(())
     }
 

@@ -1,0 +1,468 @@
+pub mod session;
+pub mod wire;
+
+use std::io;
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::Arc;
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
+use dovetail_db::Database;
+
+/// Configuration for DovetailDB's zero-dependency PostgreSQL Wire Protocol v3.0 server.
+#[derive(Debug, Clone)]
+pub struct PgServerConfig {
+    /// Local bind address (default: `"127.0.0.1"`).
+    pub host: String,
+    /// TCP port to listen on (default: `5432`; pass `0` for OS-assigned ephemeral port).
+    pub port: u16,
+    /// Expected PostgreSQL username (default: `"postgres"`).
+    pub username: String,
+    /// Optional cleartext password (`None` = trust local connections without password prompt).
+    pub password: Option<String>,
+    /// Reported `server_version` parameter (default: `"15.0 (DovetailDB 0.1.0)"`).
+    pub server_version: String,
+}
+
+impl Default for PgServerConfig {
+    fn default() -> Self {
+        Self {
+            host: "127.0.0.1".into(),
+            port: 5432,
+            username: "postgres".into(),
+            password: None,
+            server_version: "15.0 (DovetailDB 0.1.0)".into(),
+        }
+    }
+}
+
+/// Multi-threaded PostgreSQL Wire Protocol v3.0 TCP Server backed by an embedded `Database`.
+pub struct PgWireServer {
+    listener: TcpListener,
+    db: Arc<Database>,
+    config: Arc<PgServerConfig>,
+    shutdown: Arc<AtomicBool>,
+    next_conn_id: Arc<AtomicI32>,
+}
+
+/// Background server handle supporting clean shutdown on demand or on `Drop`.
+pub struct PgServerHandle {
+    addr: SocketAddr,
+    shutdown: Arc<AtomicBool>,
+    join: Option<JoinHandle<()>>,
+}
+
+impl PgServerHandle {
+    pub fn local_addr(&self) -> SocketAddr {
+        self.addr
+    }
+
+    /// Signals the accept loop to stop and wakes it with a local connect probe.
+    pub fn stop(&mut self) {
+        if !self.shutdown.swap(true, Ordering::AcqRel) {
+            let _ = TcpStream::connect(self.addr);
+        }
+        if let Some(j) = self.join.take() {
+            let _ = j.join();
+        }
+    }
+}
+
+impl Drop for PgServerHandle {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+impl PgWireServer {
+    /// Binds the TCP listener on `config.host:config.port`.
+    pub fn bind(db: Arc<Database>, config: PgServerConfig) -> io::Result<Self> {
+        let addr_str = format!("{}:{}", config.host, config.port);
+        let listener = TcpListener::bind(&addr_str)?;
+        Ok(Self {
+            listener,
+            db,
+            config: Arc::new(config),
+            shutdown: Arc::new(AtomicBool::new(false)),
+            next_conn_id: Arc::new(AtomicI32::new(1000)),
+        })
+    }
+
+    pub fn local_addr(&self) -> io::Result<SocketAddr> {
+        self.listener.local_addr()
+    }
+
+    /// Runs the accept loop on the current thread, spawning one OS thread per client connection.
+    pub fn serve(&self) -> io::Result<()> {
+        let _ = self.listener.set_nonblocking(false);
+        for incoming in self.listener.incoming() {
+            if self.shutdown.load(Ordering::Acquire) {
+                break;
+            }
+            match incoming {
+                Ok(stream) => {
+                    if self.shutdown.load(Ordering::Acquire) {
+                        break;
+                    }
+                    let db = self.db.clone();
+                    let cfg = self.config.clone();
+                    let cid = self.next_conn_id.fetch_add(1, Ordering::AcqRel);
+                    thread::spawn(move || {
+                        session::handle_client(stream, db, cfg, cid);
+                    });
+                }
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                Err(e) => {
+                    if self.shutdown.load(Ordering::Acquire) {
+                        break;
+                    }
+                    return Err(e);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Starts the accept loop on a dedicated background thread and returns a stoppable handle.
+    pub fn spawn_background(self) -> io::Result<PgServerHandle> {
+        let addr = self.listener.local_addr()?;
+        let shutdown = self.shutdown.clone();
+        let join = thread::spawn(move || {
+            let _ = self.serve();
+        });
+        Ok(PgServerHandle {
+            addr,
+            shutdown,
+            join: Some(join),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use dovetail_db::DatabaseOptions;
+
+    use crate::wire::{
+        read_cstr, read_frontend_message, read_i16, read_i32, OID_INT8, OID_TEXT,
+        PG_PROTOCOL_V3, PG_SSL_REQUEST_CODE,
+    };
+
+    fn send_ssl_request(s: &mut TcpStream) -> u8 {
+        let mut buf = [0u8; 8];
+        buf[0..4].copy_from_slice(&8u32.to_be_bytes());
+        buf[4..8].copy_from_slice(&PG_SSL_REQUEST_CODE.to_be_bytes());
+        s.write_all(&buf).unwrap();
+        let mut resp = [0u8; 1];
+        s.read_exact(&mut resp).unwrap();
+        resp[0]
+    }
+
+    fn send_startup(s: &mut TcpStream, user: &str, db: &str) {
+        let mut body = Vec::new();
+        body.extend_from_slice(&PG_PROTOCOL_V3.to_be_bytes());
+        body.extend_from_slice(b"user\0");
+        body.extend_from_slice(user.as_bytes());
+        body.push(0);
+        body.extend_from_slice(b"database\0");
+        body.extend_from_slice(db.as_bytes());
+        body.push(0);
+        body.push(0);
+        let len = (body.len() + 4) as u32;
+        s.write_all(&len.to_be_bytes()).unwrap();
+        s.write_all(&body).unwrap();
+    }
+
+    fn send_msg(s: &mut TcpStream, tag: u8, payload: &[u8]) {
+        let len = (payload.len() + 4) as u32;
+        s.write_all(&[tag]).unwrap();
+        s.write_all(&len.to_be_bytes()).unwrap();
+        s.write_all(payload).unwrap();
+    }
+
+    fn send_simple_query(s: &mut TcpStream, sql: &str) {
+        let mut p = sql.as_bytes().to_vec();
+        p.push(0);
+        send_msg(s, b'Q', &p);
+    }
+
+    fn read_until_ready(s: &mut TcpStream) -> (Vec<(u8, Vec<u8>)>, u8) {
+        let mut msgs = Vec::new();
+        loop {
+            let (tag, body) = read_frontend_message(s).unwrap().expect("unexpected EOF");
+            if tag == b'Z' {
+                return (msgs, body[0]);
+            }
+            msgs.push((tag, body));
+        }
+    }
+
+    fn decode_text_rows(msgs: &[(u8, Vec<u8>)]) -> Vec<Vec<Option<String>>> {
+        let mut rows = Vec::new();
+        for (tag, body) in msgs {
+            if *tag == b'D' {
+                let mut pos = 0usize;
+                let ncols = read_i16(body, &mut pos).unwrap() as usize;
+                let mut row = Vec::with_capacity(ncols);
+                for _ in 0..ncols {
+                    let len = read_i32(body, &mut pos).unwrap();
+                    if len < 0 {
+                        row.push(None);
+                    } else {
+                        let ulen = len as usize;
+                        row.push(Some(
+                            String::from_utf8_lossy(&body[pos..pos + ulen]).into_owned(),
+                        ));
+                        pos += ulen;
+                    }
+                }
+                rows.push(row);
+            }
+        }
+        rows
+    }
+
+    #[test]
+    fn pgwire_v3_end_to_end_simple_extended_auth_txns_and_catalog() {
+        let db_path = std::env::temp_dir().join("dovetail_pgwire_e2e.dtdb");
+        let _ = std::fs::remove_file(&db_path);
+        let _ = std::fs::remove_file(format!("{}.dtwal", db_path.display()));
+        let _ = std::fs::remove_file(format!("{}.lock", db_path.display()));
+
+        let db = Arc::new(Database::open(&db_path, DatabaseOptions::default()).unwrap());
+        let cfg = PgServerConfig {
+            host: "127.0.0.1".into(),
+            port: 0,
+            username: "postgres".into(),
+            password: Some("s3cret".into()),
+            ..Default::default()
+        };
+        let server = PgWireServer::bind(db.clone(), cfg).unwrap();
+        let mut handle = server.spawn_background().unwrap();
+        let addr = handle.local_addr();
+
+        // 1. Bad password must be rejected with SQLSTATE 28P01
+        {
+            let mut c = TcpStream::connect(addr).unwrap();
+            assert_eq!(send_ssl_request(&mut c), b'N');
+            send_startup(&mut c, "postgres", "dovetail");
+            let (tag, body) = read_frontend_message(&mut c).unwrap().unwrap();
+            assert_eq!(tag, b'R');
+            assert_eq!(i32::from_be_bytes(body[0..4].try_into().unwrap()), 3); // Cleartext
+            send_msg(&mut c, b'p', b"wrong_pw\0");
+            let (etag, ebody) = read_frontend_message(&mut c).unwrap().unwrap();
+            assert_eq!(etag, b'E');
+            let err_str = String::from_utf8_lossy(&ebody);
+            assert!(err_str.contains("28P01"), "Expected 28P01, got {}", err_str);
+        }
+
+        // 2. Successful SSL decline + Auth + ParameterStatus + Simple Query (batch, types, GUC, pg_catalog)
+        let mut client = TcpStream::connect(addr).unwrap();
+        assert_eq!(send_ssl_request(&mut client), b'N');
+        send_startup(&mut client, "postgres", "dovetail");
+        let (rtag, _) = read_frontend_message(&mut client).unwrap().unwrap();
+        assert_eq!(rtag, b'R');
+        send_msg(&mut client, b'p', b"s3cret\0");
+        let (startup_msgs, ready) = read_until_ready(&mut client);
+        assert_eq!(ready, b'I');
+        assert!(startup_msgs.iter().any(|(t, b)| *t == b'R' && b == &0i32.to_be_bytes()));
+        assert!(startup_msgs.iter().any(|(t, _)| *t == b'S'));
+        assert!(startup_msgs.iter().any(|(t, _)| *t == b'K'));
+
+        // Driver startup GUCs: SET / SHOW / version()
+        send_simple_query(
+            &mut client,
+            "SET application_name = 'DBeaver'; SET TimeZone = 'UTC'; SHOW application_name; SELECT version(), current_database(), current_schema();",
+        );
+        let (msgs, state) = read_until_ready(&mut client);
+        assert_eq!(state, b'I');
+        let rows = decode_text_rows(&msgs);
+        assert_eq!(rows[0], vec![Some("DBeaver".into())]);
+        assert!(rows[1][0].as_deref().unwrap().contains("DovetailDB"));
+        assert_eq!(rows[1][1], Some("dovetail".into()));
+        assert_eq!(rows[1][2], Some("public".into()));
+
+        // DDL + Rich types (DECIMAL, DATE, TIME, UUID, JSONB, ARRAY)
+        send_simple_query(
+            &mut client,
+            r#"
+            CREATE TABLE orders (
+                id BIGINT PRIMARY KEY,
+                customer TEXT,
+                total DECIMAL(12, 2),
+                d DATE,
+                uid UUID,
+                meta JSONB,
+                tags TEXT[]
+            );
+            INSERT INTO orders VALUES
+                (1, 'Ada', DECIMAL '19.95', DATE '2026-06-15', UUID '550e8400-e29b-41d4-a716-446655440000', '{"vip":true}', ARRAY['fast','rust']),
+                (2, 'Grace', DECIMAL '42.05', DATE '2026-06-16', UUID '11111111-2222-4333-8444-555555555555', '{"vip":false}', ARRAY['sql']);
+            SELECT id, customer, total, d, uid, meta, tags FROM orders ORDER BY id ASC;
+            "#,
+        );
+        let (msgs, state) = read_until_ready(&mut client);
+        assert_eq!(state, b'I');
+        let rows = decode_text_rows(&msgs);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0][0], Some("1".into()));
+        assert_eq!(rows[0][1], Some("Ada".into()));
+        assert_eq!(rows[0][2], Some("19.95".into()));
+        assert_eq!(rows[0][3], Some("2026-06-15".into()));
+        assert_eq!(rows[0][4], Some("550e8400-e29b-41d4-a716-446655440000".into()));
+        assert_eq!(rows[0][5], Some("{\"vip\":true}".into()));
+        assert_eq!(rows[0][6], Some("{fast,rust}".into()));
+
+        // pg_catalog metadata queries used by DBeaver / DataGrip / psql
+        send_simple_query(
+            &mut client,
+            "SELECT relname, relkind FROM pg_catalog.pg_class WHERE relnamespace = 2200 ORDER BY relname ASC;",
+        );
+        let (msgs, _) = read_until_ready(&mut client);
+        assert_eq!(
+            decode_text_rows(&msgs),
+            vec![vec![Some("orders".into()), Some("r".into())]]
+        );
+
+        // 3. Extended Query Protocol: Parse + Bind (binary INT8 + text TEXT) + Describe + Execute (with max_rows=1 cursor!) + Sync
+        {
+            // Parse statement `s1`: SELECT id, customer FROM orders WHERE id >= $1 ORDER BY id ASC
+            let mut p_body = Vec::new();
+            p_body.extend_from_slice(b"s1\0");
+            p_body.extend_from_slice(b"SELECT id, customer FROM orders WHERE id >= $1 ORDER BY id ASC\0");
+            p_body.extend_from_slice(&1i16.to_be_bytes());
+            p_body.extend_from_slice(&OID_INT8.to_be_bytes());
+            send_msg(&mut client, b'P', &p_body);
+
+            // Describe statement `s1`
+            send_msg(&mut client, b'D', b"Ss1\0");
+
+            // Bind portal `p1` with binary INT8 param = 1, text results
+            let mut b_body = Vec::new();
+            b_body.extend_from_slice(b"p1\0");
+            b_body.extend_from_slice(b"s1\0");
+            b_body.extend_from_slice(&1i16.to_be_bytes());
+            b_body.extend_from_slice(&1i16.to_be_bytes()); // param 1 format = binary
+            b_body.extend_from_slice(&1i16.to_be_bytes()); // 1 param
+            b_body.extend_from_slice(&8i32.to_be_bytes());
+            b_body.extend_from_slice(&1i64.to_be_bytes());
+            b_body.extend_from_slice(&0i16.to_be_bytes()); // default text result format
+            send_msg(&mut client, b'B', &b_body);
+
+            // Execute `p1` with max_rows = 1 -> expects 1 DataRow + PortalSuspended ('s')!
+            let mut e1 = Vec::new();
+            e1.extend_from_slice(b"p1\0");
+            e1.extend_from_slice(&1i32.to_be_bytes());
+            send_msg(&mut client, b'E', &e1);
+            send_msg(&mut client, b'S', &[]);
+
+            let (msgs1, state1) = read_until_ready(&mut client);
+            assert_eq!(state1, b'I');
+            assert!(msgs1.iter().any(|(t, _)| *t == b'1')); // ParseComplete
+            assert!(msgs1.iter().any(|(t, _)| *t == b't')); // ParameterDescription
+            assert!(msgs1.iter().any(|(t, _)| *t == b'T')); // RowDescription
+            assert!(msgs1.iter().any(|(t, _)| *t == b'2')); // BindComplete
+            assert!(msgs1.iter().any(|(t, _)| *t == b's')); // PortalSuspended!
+            assert_eq!(
+                decode_text_rows(&msgs1),
+                vec![vec![Some("1".into()), Some("Ada".into())]]
+            );
+
+            // Fetch remaining row from portal `p1` -> expects 2nd DataRow + CommandComplete ('C')!
+            let mut e2 = Vec::new();
+            e2.extend_from_slice(b"p1\0");
+            e2.extend_from_slice(&10i32.to_be_bytes());
+            send_msg(&mut client, b'E', &e2);
+            send_msg(&mut client, b'C', b"Pp1\0");
+            send_msg(&mut client, b'C', b"Ss1\0");
+            send_msg(&mut client, b'S', &[]);
+
+            let (msgs2, _) = read_until_ready(&mut client);
+            assert_eq!(
+                decode_text_rows(&msgs2),
+                vec![vec![Some("2".into()), Some("Grace".into())]]
+            );
+            assert!(msgs2.iter().any(|(t, b)| {
+                let mut pos = 0;
+                *t == b'C' && read_cstr(b, &mut pos).ok().as_deref() == Some("SELECT 2")
+            }));
+            assert_eq!(msgs2.iter().filter(|(t, _)| *t == b'3').count(), 2); // 2x CloseComplete
+        }
+
+        // 4. Extended Query INSERT with text params & binary result retrieval
+        {
+            let mut p_body = Vec::new();
+            p_body.extend_from_slice(b"ins1\0");
+            p_body.extend_from_slice(b"INSERT INTO orders (id, customer, total) VALUES ($1, $2, $3) RETURNING id\0");
+            p_body.extend_from_slice(&2i16.to_be_bytes());
+            p_body.extend_from_slice(&OID_INT8.to_be_bytes());
+            p_body.extend_from_slice(&OID_TEXT.to_be_bytes());
+            send_msg(&mut client, b'P', &p_body);
+
+            let mut b_body = Vec::new();
+            b_body.extend_from_slice(b"\0");
+            b_body.extend_from_slice(b"ins1\0");
+            b_body.extend_from_slice(&0i16.to_be_bytes()); // all text params
+            b_body.extend_from_slice(&3i16.to_be_bytes());
+            b_body.extend_from_slice(&1i32.to_be_bytes());
+            b_body.extend_from_slice(b"3");
+            b_body.extend_from_slice(&4i32.to_be_bytes());
+            b_body.extend_from_slice(b"Alan");
+            b_body.extend_from_slice(&5i32.to_be_bytes());
+            b_body.extend_from_slice(b"12.50");
+            b_body.extend_from_slice(&1i16.to_be_bytes());
+            b_body.extend_from_slice(&1i16.to_be_bytes()); // binary result format!
+            send_msg(&mut client, b'B', &b_body);
+
+            let mut e_body = Vec::new();
+            e_body.extend_from_slice(b"\0");
+            e_body.extend_from_slice(&0i32.to_be_bytes());
+            send_msg(&mut client, b'E', &e_body);
+            send_msg(&mut client, b'S', &[]);
+
+            let (msgs, _) = read_until_ready(&mut client);
+            let data_msg = msgs.iter().find(|(t, _)| *t == b'D').expect("missing binary DataRow");
+            let mut pos = 0;
+            assert_eq!(read_i16(&data_msg.1, &mut pos).unwrap(), 1);
+            assert_eq!(read_i32(&data_msg.1, &mut pos).unwrap(), 8);
+            assert_eq!(
+                i64::from_be_bytes(data_msg.1[pos..pos + 8].try_into().unwrap()),
+                3
+            );
+        }
+
+        // 5. Transaction state machine: BEGIN -> 'T', error -> 'E' (25P02 until ROLLBACK) -> 'I'
+        send_simple_query(&mut client, "BEGIN ISOLATION LEVEL REPEATABLE READ;");
+        let (_, st) = read_until_ready(&mut client);
+        assert_eq!(st, b'T');
+
+        send_simple_query(&mut client, "SELECT * FROM no_such_table;");
+        let (err_msgs, st_err) = read_until_ready(&mut client);
+        assert_eq!(st_err, b'E');
+        assert!(err_msgs.iter().any(|(t, b)| *t == b'E' && String::from_utf8_lossy(b).contains("42P01")));
+
+        // Subsequent command in failed txn gets 25P02
+        send_simple_query(&mut client, "SELECT 1;");
+        let (aborted_msgs, st_still_err) = read_until_ready(&mut client);
+        assert_eq!(st_still_err, b'E');
+        assert!(aborted_msgs.iter().any(|(t, b)| *t == b'E' && String::from_utf8_lossy(b).contains("25P02")));
+
+        send_simple_query(&mut client, "ROLLBACK;");
+        let (_, st_idle) = read_until_ready(&mut client);
+        assert_eq!(st_idle, b'I');
+
+        // Clean Terminate
+        send_msg(&mut client, b'X', &[]);
+        drop(client);
+        handle.stop();
+        drop(db);
+
+        let _ = std::fs::remove_file(&db_path);
+        let _ = std::fs::remove_file(format!("{}.dtwal", db_path.display()));
+        let _ = std::fs::remove_file(format!("{}.lock", db_path.display()));
+    }
+}

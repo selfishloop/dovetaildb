@@ -29,6 +29,7 @@ pub struct Transaction<'a> {
     locked_keys: Vec<(TableId, Vec<u8>)>,
     undo_log: Vec<UndoEntry>,
     wal_ops: Vec<WalPayload>,
+    has_written: bool,
     finished: bool,
 }
 
@@ -40,6 +41,7 @@ impl<'a> Transaction<'a> {
             locked_keys: Vec::new(),
             undo_log: Vec::new(),
             wal_ops: Vec::new(),
+            has_written: false,
             finished: false,
         }
     }
@@ -121,6 +123,11 @@ impl<'a> Transaction<'a> {
         let mut row_buf = Vec::with_capacity(entry.schema.payload_arena_offset + 64);
         encode_row(&entry.schema, self.snapshot.txn_id, 0, values, &mut row_buf)?;
 
+        if !self.has_written {
+            self.has_written = true;
+            self.db.pool.begin_write_txn();
+        }
+
         let old_root = entry.tree.root_page_id();
         let cur_lsn = self.db.wal.current_lsn();
         entry.tree.insert(&key, &row_buf, cur_lsn, true)?;
@@ -196,6 +203,10 @@ impl<'a> Transaction<'a> {
             pushed_to_version_store: false,
         });
 
+        if !self.has_written {
+            self.has_written = true;
+            self.db.pool.begin_write_txn();
+        }
         let cur_lsn = self.db.wal.current_lsn();
         entry.tree.insert(&key, &tombstoned, cur_lsn, true)?;
         self.wal_ops.push(WalPayload::DeleteRow {
@@ -246,15 +257,32 @@ impl<'a> Transaction<'a> {
     pub fn commit(mut self) -> Result<()> {
         self.ensure_active()?;
         if !self.wal_ops.is_empty() {
-            self.db.flush_json_dict_if_dirty()?;
-            let commit_lsn = self
+            if let Err(e) = self.db.flush_json_dict_if_dirty() {
+                self.rollback_inner();
+                return Err(e);
+            }
+            let _ckpt_guard = self.db.checkpoint_gate.read().unwrap();
+            let wal_res = self
                 .db
                 .wal
-                .append_batch_and_commit(self.snapshot.txn_id, &self.wal_ops)?;
-            // Stamp updated root pages if needed (already persisted on split)
-            let _ = commit_lsn;
+                .append_batch_and_commit(self.snapshot.txn_id, &self.wal_ops);
+            if let Err(e) = wal_res {
+                drop(_ckpt_guard);
+                self.rollback_inner();
+                return Err(e);
+            }
+            self.db.txn_mgr.commit(self.snapshot.txn_id);
+            if self.has_written {
+                self.has_written = false;
+                self.db.pool.end_write_txn();
+            }
+        } else {
+            self.db.txn_mgr.commit(self.snapshot.txn_id);
+            if self.has_written {
+                self.has_written = false;
+                self.db.pool.end_write_txn();
+            }
         }
-        self.db.txn_mgr.commit(self.snapshot.txn_id);
         self.db
             .lock_mgr
             .release_all(self.snapshot.txn_id, &self.locked_keys);
@@ -265,6 +293,7 @@ impl<'a> Transaction<'a> {
             let watermark = self.db.txn_mgr.oldest_active_read_ts();
             let _ = self.db.version_store.gc(watermark, &self.db.txn_mgr);
         }
+        self.db.maybe_auto_checkpoint();
         Ok(())
     }
 
@@ -347,6 +376,10 @@ impl<'a> Transaction<'a> {
         self.db
             .lock_mgr
             .release_all(self.snapshot.txn_id, &self.locked_keys);
+        if self.has_written {
+            self.has_written = false;
+            self.db.pool.end_write_txn();
+        }
         self.finished = true;
     }
 }
