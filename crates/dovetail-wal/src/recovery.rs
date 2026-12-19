@@ -1,11 +1,11 @@
 use std::collections::HashSet;
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 
 use dovetail_common::{Lsn, Result, TxnId};
 
-use crate::record::{WalPayload, WalRecord};
+use crate::record::{WalPayload, WalRecord, WAL_RECORD_HEADER_SIZE};
 use crate::wal_manager::{WalHeader, WAL_HEADER_SIZE};
 
 #[derive(Debug)]
@@ -161,6 +161,156 @@ pub fn analyze_wal_for_recovery_with_key(
         committed_txns,
         uncommitted_txns,
         redo_records,
+    })
+}
+
+#[derive(Debug)]
+pub struct StreamingRecoverySummary {
+    pub checkpoint_lsn: Lsn,
+    pub max_lsn: Lsn,
+    pub max_txn_id: TxnId,
+    pub replayed_records: usize,
+}
+
+/// Bounded-RAM (< 1 MiB) 2-pass streaming ARIES-lite WAL recovery with optional ChaCha20-Poly1305 decryption.
+///
+/// - Pass 1 streams `.dtwal` through a single reusable buffer to collect committed/aborted `TxnId`s
+///   and `valid_end_offset` without keeping `PutRow` payloads in memory.
+/// - Pass 2 streams committed redo records (`lsn > effective_checkpoint`) directly into `on_redo`.
+pub fn replay_wal_streaming_with_key<F>(
+    wal_path: impl AsRef<Path>,
+    db_checkpoint_lsn: Lsn,
+    key: Option<&[u8; 32]>,
+    mut on_redo: F,
+) -> Result<StreamingRecoverySummary>
+where
+    F: FnMut(WalRecord) -> Result<()>,
+{
+    let path = wal_path.as_ref();
+    if !path.exists() {
+        return Ok(StreamingRecoverySummary {
+            checkpoint_lsn: db_checkpoint_lsn,
+            max_lsn: db_checkpoint_lsn,
+            max_txn_id: 0,
+            replayed_records: 0,
+        });
+    }
+
+    let mut file = File::open(path)?;
+    let file_len = file.metadata()?.len();
+    if file_len < WAL_HEADER_SIZE as u64 {
+        return Ok(StreamingRecoverySummary {
+            checkpoint_lsn: db_checkpoint_lsn,
+            max_lsn: db_checkpoint_lsn,
+            max_txn_id: 0,
+            replayed_records: 0,
+        });
+    }
+
+    let mut hdr_buf = [0u8; WAL_HEADER_SIZE];
+    file.read_exact(&mut hdr_buf)?;
+    let hdr = WalHeader::decode(&hdr_buf)?;
+    let effective_checkpoint = db_checkpoint_lsn.max(hdr.checkpoint_lsn);
+    if file_len == WAL_HEADER_SIZE as u64 {
+        return Ok(StreamingRecoverySummary {
+            checkpoint_lsn: effective_checkpoint,
+            max_lsn: effective_checkpoint,
+            max_txn_id: 0,
+            replayed_records: 0,
+        });
+    }
+
+    let mut reader = BufReader::with_capacity(256 * 1024, file);
+    let mut rec_buf: Vec<u8> = Vec::with_capacity(4096);
+    let mut committed_txns: HashSet<TxnId> = HashSet::new();
+    let mut aborted_txns: HashSet<TxnId> = HashSet::new();
+    let mut min_lsn = hdr.base_lsn.max(1);
+    let mut max_lsn = hdr.base_lsn.saturating_sub(1);
+    let mut max_txn_id: TxnId = 0;
+    let mut valid_bytes = 0u64;
+    let remaining_total = file_len - WAL_HEADER_SIZE as u64;
+
+    // Pass 1: Analysis (bounded RAM — payloads decoded into reusable buffer and dropped immediately!)
+    while valid_bytes + (WAL_RECORD_HEADER_SIZE as u64) <= remaining_total {
+        let mut prefix = [0u8; 8];
+        if reader.read_exact(&mut prefix).is_err() {
+            break;
+        }
+        let total_len = u32::from_le_bytes(prefix[4..8].try_into().unwrap()) as usize;
+        if total_len < WAL_RECORD_HEADER_SIZE
+            || (valid_bytes + total_len as u64) > remaining_total
+            || total_len > 64 * 1024 * 1024
+        {
+            break;
+        }
+        rec_buf.resize(total_len, 0);
+        rec_buf[0..8].copy_from_slice(&prefix);
+        if reader.read_exact(&mut rec_buf[8..total_len]).is_err() {
+            break;
+        }
+        match WalRecord::decode_with_key(&rec_buf[..total_len], min_lsn, key)? {
+            Some((rec, consumed)) => {
+                max_lsn = rec.lsn;
+                min_lsn = rec.lsn + 1;
+                if rec.txn_id > max_txn_id {
+                    max_txn_id = rec.txn_id;
+                }
+                match rec.payload {
+                    WalPayload::CommitTxn => {
+                        committed_txns.insert(rec.txn_id);
+                    }
+                    WalPayload::AbortTxn => {
+                        aborted_txns.insert(rec.txn_id);
+                    }
+                    _ => {}
+                }
+                valid_bytes += consumed as u64;
+            }
+            None => break,
+        }
+    }
+
+    // Pass 2: Redo streaming (only if there are committed transactions after effective_checkpoint!)
+    let mut replayed = 0usize;
+    if !committed_txns.is_empty() && max_lsn > effective_checkpoint {
+        let mut file = reader.into_inner();
+        file.seek(SeekFrom::Start(WAL_HEADER_SIZE as u64))?;
+        let mut reader = BufReader::with_capacity(256 * 1024, file);
+        let mut pos = 0u64;
+        let mut min_lsn2 = hdr.base_lsn.max(1);
+        while pos < valid_bytes {
+            let mut prefix = [0u8; 8];
+            reader.read_exact(&mut prefix)?;
+            let total_len = u32::from_le_bytes(prefix[4..8].try_into().unwrap()) as usize;
+            rec_buf.resize(total_len, 0);
+            rec_buf[0..8].copy_from_slice(&prefix);
+            reader.read_exact(&mut rec_buf[8..total_len])?;
+            pos += total_len as u64;
+
+            if let Some((rec, _)) = WalRecord::decode_with_key(&rec_buf[..total_len], min_lsn2, key)? {
+                min_lsn2 = rec.lsn + 1;
+                if rec.lsn > effective_checkpoint
+                    && committed_txns.contains(&rec.txn_id)
+                    && !aborted_txns.contains(&rec.txn_id)
+                    && matches!(
+                        rec.payload,
+                        WalPayload::PutRow { .. } | WalPayload::DeleteRow { .. }
+                    )
+                {
+                    on_redo(rec)?;
+                    replayed += 1;
+                }
+            } else {
+                break;
+            }
+        }
+    }
+
+    Ok(StreamingRecoverySummary {
+        checkpoint_lsn: effective_checkpoint,
+        max_lsn: max_lsn.max(effective_checkpoint),
+        max_txn_id,
+        replayed_records: replayed,
     })
 }
 

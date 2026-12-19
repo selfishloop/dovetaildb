@@ -428,4 +428,33 @@ impl WalManager {
         disk.write_pos = WAL_HEADER_SIZE as u64;
         Ok(())
     }
+
+    /// Resets the WAL after a full `VACUUM` and truncates the `.dtwal` file to minimal size (72 bytes)
+    /// so total on-disk footprint shrinks immediately (matching SQLite `VACUUM` + `wal_checkpoint(TRUNCATE)`).
+    pub fn reset_and_truncate(&self, checkpoint_lsn: Lsn) -> Result<()> {
+        let cur = self.current_lsn();
+        if cur > 0 {
+            self.flush_to_lsn(cur)?;
+        }
+        let mut disk_guard = self.disk.lock().unwrap();
+        let disk = &mut *disk_guard;
+        disk.header.epoch += 1;
+        disk.header.checkpoint_lsn = checkpoint_lsn;
+        disk.header.base_lsn = self.next_lsn.load(Ordering::Acquire);
+        let encoded_hdr = disk.header.encode();
+        let Some(ref mut file) = disk.file else {
+            return Err(DovetailError::InvalidArgument(
+                "Database is opened in read-only mode".into(),
+            ));
+        };
+        file.seek(SeekFrom::Start(0))?;
+        file.write_all(&encoded_hdr)?;
+        file.write_all(&[0u8; 8])?;
+        let min_len = (WAL_HEADER_SIZE + 8) as u64;
+        file.set_len(min_len)?;
+        disk.prealloc_size = min_len;
+        file.sync_data()?;
+        disk.write_pos = WAL_HEADER_SIZE as u64;
+        Ok(())
+    }
 }

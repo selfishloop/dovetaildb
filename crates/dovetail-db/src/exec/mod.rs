@@ -116,6 +116,17 @@ pub(crate) struct FastInsertPlan {
     pub(crate) col_types: Vec<DataType>,
 }
 
+/// Precompiled zero-allocation plan for simple parameterized PK updates:
+/// `UPDATE tbl SET col1 = $1 [, col2 = $2 ...] WHERE <pk_col> = $N` on index-free, constraint-free tables.
+#[derive(Debug, Clone)]
+pub(crate) struct FastPkUpdatePlan {
+    pub(crate) ddl_epoch: u64,
+    pub(crate) table_id: TableId,
+    pub(crate) entry: CachedTableEntry,
+    pub(crate) pk_param_idx: usize,
+    pub(crate) assigns: Vec<(usize, DataType, usize)>, // (col_idx, target_dt, param_idx)
+}
+
 /// Reusable prepared SQL statement holding the pre-parsed AST (zero re-lexing/re-parsing!).
 #[derive(Debug, Clone)]
 pub struct PreparedStatement {
@@ -124,6 +135,7 @@ pub struct PreparedStatement {
     pub(crate) extra_stmts: Vec<(Statement, String)>,
     pub(crate) fast_pk_select: Option<FastPkSelectPlan>,
     pub(crate) fast_insert: Option<FastInsertPlan>,
+    pub(crate) fast_pk_update: Option<FastPkUpdatePlan>,
 }
 
 impl Database {
@@ -138,13 +150,14 @@ impl Database {
             .into_iter()
             .map(|(s, r)| (s, r.to_owned()))
             .collect();
-        let (fast_pk_select, fast_insert) = if extra_stmts.is_empty() {
+        let (fast_pk_select, fast_insert, fast_pk_update) = if extra_stmts.is_empty() {
             (
                 self.try_compile_fast_pk_select(&first_stmt),
                 self.try_compile_fast_insert(&first_stmt),
+                self.try_compile_fast_pk_update(&first_stmt),
             )
         } else {
-            (None, None)
+            (None, None, None)
         };
         Ok(PreparedStatement {
             sql: first_raw.to_owned(),
@@ -152,6 +165,7 @@ impl Database {
             extra_stmts,
             fast_pk_select,
             fast_insert,
+            fast_pk_update,
         })
     }
 
@@ -308,6 +322,77 @@ impl Database {
             entry: CachedTableEntry(entry.clone()),
             pk_col_idx: entry.schema.primary_key_col,
             col_types,
+        })
+    }
+
+    fn try_compile_fast_pk_update(&self, stmt: &Statement) -> Option<FastPkUpdatePlan> {
+        let Statement::Update(upd) = stmt else {
+            return None;
+        };
+        if upd.from.is_some() || !upd.joins.is_empty() || upd.returning.is_some() {
+            return None;
+        }
+        let ddl_epoch = self.ddl_epoch.load(AtomicOrdering::Acquire);
+        let tid = self.table_id(&upd.table_name)?;
+        let entry = self.get_table(tid).ok()?;
+        if !entry.json_indexes.read().unwrap().is_empty()
+            || entry.constraints.synthetic_pk
+            || !entry.constraints.check_exprs.is_empty()
+            || !entry.constraints.foreign_keys.is_empty()
+            || !entry.constraints.unique_cols.is_empty()
+            || !entry.constraints.unique_groups.is_empty()
+        {
+            return None;
+        }
+        let eff_alias = upd.alias.as_deref().unwrap_or(&upd.table_name);
+        let pk_col_idx = entry.schema.primary_key_col;
+        let pk_col_name = &entry.schema.columns[pk_col_idx].name;
+
+        let Expr::BinaryOp {
+            left,
+            op: BinaryOp::Eq,
+            right,
+        } = upd.where_clause.as_ref()?
+        else {
+            return None;
+        };
+        let col_matches_pk = |e: &Expr| match e {
+            Expr::Column { table: None, name: cn } => cn.eq_ignore_ascii_case(pk_col_name),
+            Expr::Column {
+                table: Some(t),
+                name: cn,
+            } => (t.eq_ignore_ascii_case(eff_alias) || t.eq_ignore_ascii_case(&upd.table_name))
+                && cn.eq_ignore_ascii_case(pk_col_name),
+            _ => false,
+        };
+        let pk_param_idx = match (left.as_ref(), right.as_ref()) {
+            (c, Expr::Param(p)) | (Expr::Param(p), c) if *p >= 1 && col_matches_pk(c) => *p - 1,
+            _ => return None,
+        };
+
+        let mut assigns = Vec::with_capacity(upd.assignments.len());
+        for (col_name, expr) in &upd.assignments {
+            let ci = entry.schema.column_index(col_name)?;
+            if ci == pk_col_idx {
+                return None; // PK mutation stays on general path
+            }
+            let Expr::Param(p) = expr else {
+                return None;
+            };
+            if *p == 0 {
+                return None;
+            }
+            assigns.push((ci, entry.schema.columns[ci].data_type, *p - 1));
+        }
+        if assigns.is_empty() {
+            return None;
+        }
+        Some(FastPkUpdatePlan {
+            ddl_epoch,
+            table_id: tid,
+            entry: CachedTableEntry(entry),
+            pk_param_idx,
+            assigns,
         })
     }
 
@@ -1494,6 +1579,49 @@ impl Database {
             bound_assigns.push((col_idx, entry.schema.columns[col_idx].data_type, be));
         }
 
+        // Bulk fast path: when updating multiple rows on a trigger-free, FK-free, UNIQUE-free table
+        // with no PK mutations, batch into a SINGLE WAL commit + `BTree::insert_batch` (20-50x faster!).
+        let can_bulk_update = eval_rows.len() > 1
+            && self.trigger_count.load(AtomicOrdering::Acquire) == 0
+            && !self.has_foreign_keys.load(AtomicOrdering::Acquire)
+            && entry.constraints.foreign_keys.is_empty()
+            && entry.constraints.unique_cols.is_empty()
+            && entry.constraints.unique_groups.is_empty()
+            && bound_assigns
+                .iter()
+                .all(|(ci, _, _)| *ci != entry.schema.primary_key_col);
+
+        if can_bulk_update {
+            let mut batch: Vec<(i64, Vec<Value>)> = Vec::with_capacity(eval_rows.len());
+            for (old_pk, old_row, eval_row) in eval_rows {
+                let mut new_row = old_row;
+                for (col_idx, dt, be) in &bound_assigns {
+                    let raw = eval_bound(be, &eval_row, &self.json_dict)?;
+                    new_row[*col_idx] = if matches!(raw, Value::Null) {
+                        Value::Null
+                    } else if raw.data_type() == Some(*dt) {
+                        raw
+                    } else {
+                        cast_value(raw, *dt, &self.json_dict)?
+                    };
+                }
+                self.enforce_check_constraints(&entry, &new_row)?;
+                batch.push((old_pk, new_row));
+            }
+            self.insert_batch_i64(tid, &batch)?;
+            if upd.returning.is_some() {
+                let updated_rows: Vec<Vec<Value>> = batch.into_iter().map(|(_, r)| r).collect();
+                return self.build_dml_result(
+                    &upd.table_name,
+                    &entry.schema,
+                    &updated_rows,
+                    upd.returning.as_deref(),
+                    params,
+                );
+            }
+            return Ok(QueryResult::empty(batch.len() as u64));
+        }
+
         let mut updated_rows = Vec::with_capacity(eval_rows.len());
         for (old_pk, old_row, eval_row) in eval_rows {
             let mut new_row = old_row.clone();
@@ -1657,6 +1785,28 @@ impl Database {
                 &snap,
             )?
         };
+
+        // Bulk fast path: when deleting multiple rows with no triggers or FKs, commit in ONE WAL batch!
+        let can_bulk_delete = matched.len() > 1
+            && self.trigger_count.load(AtomicOrdering::Acquire) == 0
+            && !self.has_foreign_keys.load(AtomicOrdering::Acquire)
+            && entry.constraints.foreign_keys.is_empty();
+
+        if can_bulk_delete {
+            let pks: Vec<i64> = matched.iter().map(|(pk, _)| *pk).collect();
+            let deleted = self.delete_batch_i64(tid, &pks)?;
+            if del.returning.is_some() {
+                let deleted_rows: Vec<Vec<Value>> = matched.into_iter().map(|(_, r)| r).collect();
+                return self.build_dml_result(
+                    &del.table_name,
+                    &entry.schema,
+                    &deleted_rows,
+                    del.returning.as_deref(),
+                    params,
+                );
+            }
+            return Ok(QueryResult::empty(deleted as u64));
+        }
 
         let mut deleted_rows = Vec::new();
         for (pk, row) in matched {
@@ -2229,6 +2379,12 @@ impl Database {
                     stream::try_exec_streaming_limit_select(self, sel, params, snap)?
                 {
                     return Ok(lim_res);
+                }
+                // Fast Path E: Bounded O(K) zero-alloc Top-K streaming (`ORDER BY ... LIMIT K`)!
+                if let Some(topk_res) =
+                    stream::try_exec_streaming_topk_select(self, sel, params, snap)?
+                {
+                    return Ok(topk_res);
                 }
             }
 

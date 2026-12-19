@@ -465,6 +465,45 @@ impl Connection {
                     }
                 }
             }
+            // Fast Path 3: Precompiled parameterized PK UPDATE inside active explicit transaction
+            if self.active.is_some() {
+                if let Some(ref upd_plan) = prepared.fast_pk_update {
+                    if self.db.ddl_epoch.load(AtomicOrdering::Acquire) == upd_plan.ddl_epoch
+                        && self.db.trigger_count.load(AtomicOrdering::Acquire) == 0
+                        && !self.db.has_foreign_keys.load(AtomicOrdering::Acquire)
+                    {
+                        if let Some(Value::Int64(pk)) = params.get(upd_plan.pk_param_idx) {
+                            let types_ok = upd_plan.assigns.iter().all(|&(_, dt, pidx)| {
+                                params.get(pidx).map_or(false, |v| {
+                                    matches!(v, Value::Null) || v.data_type() == Some(dt)
+                                })
+                            });
+                            if types_ok {
+                                let snap = self.active.as_ref().unwrap().snapshot;
+                                if let Some(mut row) = self.db.get_row_i64_at_snapshot(
+                                    upd_plan.table_id,
+                                    *pk,
+                                    &snap,
+                                )? {
+                                    for &(ci, _, pidx) in &upd_plan.assigns {
+                                        row[ci] = params[pidx].clone();
+                                    }
+                                    self.put_row_in_active_txn_entry(
+                                        upd_plan.table_id,
+                                        &upd_plan.entry.0,
+                                        false,
+                                        *pk,
+                                        &row,
+                                    )?;
+                                    return Ok(QueryResult::empty(1));
+                                } else {
+                                    return Ok(QueryResult::empty(0));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             return self.execute_stmt_with_raw(&prepared.stmt, params, Some(&prepared.sql));
         }
         let mut results = Vec::with_capacity(1 + prepared.extra_stmts.len());

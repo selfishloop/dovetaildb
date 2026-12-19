@@ -19,7 +19,7 @@ use dovetail_json::{
 use dovetail_storage::{encode_i64_key, encode_row, BTree, BufferPool, FileLock, Pager, RowView};
 use dovetail_txn::{RowLockManager, Snapshot, TxnManager, VersionStore};
 use dovetail_wal::{
-    analyze_wal_for_recovery_with_key, SyncMode, WalManager, WalPayload, WalStats,
+    replay_wal_streaming_with_key, SyncMode, WalManager, WalPayload, WalStats,
     DEFAULT_PREALLOC_BYTES,
 };
 
@@ -740,49 +740,121 @@ impl Database {
             }
         }
 
-        // ARIES-lite Crash Recovery: replay all committed WAL records since last checkpoint!
-        let plan = analyze_wal_for_recovery_with_key(
+        // ARIES-lite Bounded-RAM Streaming Crash Recovery: replay committed WAL records in batches!
+        const REDO_BATCH_CAP: usize = 4096;
+        let mut max_recovered_txn = meta.next_txn_id;
+        let mut pending_tid: Option<TableId> = None;
+        let mut pending_lsn: u64 = 0;
+        let mut pending_puts: Vec<(Vec<u8>, Vec<u8>)> = Vec::with_capacity(REDO_BATCH_CAP);
+
+        let flush_pending_puts = |pending_tid: &mut Option<TableId>,
+                                  pending_lsn: u64,
+                                  pending_puts: &mut Vec<(Vec<u8>, Vec<u8>)>,
+                                  tables_by_id: &HashMap<TableId, Arc<TableEntry>>|
+         -> Result<()> {
+            if let Some(tid) = pending_tid.take() {
+                if !pending_puts.is_empty() {
+                    if let Some(entry) = tables_by_id.get(&tid) {
+                        entry.tree.insert_batch(
+                            pending_puts.iter().map(|(k, v)| (k.as_slice(), v.as_slice())),
+                            pending_lsn,
+                            true,
+                        )?;
+                    }
+                    pending_puts.clear();
+                }
+            }
+            Ok(())
+        };
+
+        let summary = replay_wal_streaming_with_key(
             &wal_path,
             meta.checkpoint_lsn,
             opts.encryption_key.as_ref(),
-        )?;
-        let mut max_recovered_txn = meta.next_txn_id;
-        if !plan.redo_records.is_empty() {
-            for rec in &plan.redo_records {
+            |rec| {
                 if rec.txn_id >= max_recovered_txn {
                     max_recovered_txn = rec.txn_id + 1;
                 }
-                match &rec.payload {
+                match rec.payload {
                     WalPayload::PutRow {
                         table_id,
                         key,
                         value,
                     } => {
-                        if let Some(entry) = tables_by_id.get(table_id) {
-                            let old_row = entry.tree.get(key)?;
-                            entry.tree.insert(key, value, rec.lsn, true)?;
-                            if key.len() == 8 {
-                                let mut pk_be = [0u8; 8];
-                                pk_be.copy_from_slice(key);
-                                let idxs: Vec<Arc<JsonIndex>> =
-                                    entry.json_indexes.read().unwrap().values().cloned().collect();
-                                for idx in idxs {
-                                    if let Some(ref old_b) = old_row {
-                                        let _ = idx.unindex_row(&entry.schema, &pk_be, old_b, rec.lsn);
+                        if let Some(entry) = tables_by_id.get(&table_id) {
+                            let has_idxs = !entry.json_indexes.read().unwrap().is_empty();
+                            if !has_idxs {
+                                if pending_tid != Some(table_id)
+                                    || pending_puts.len() >= REDO_BATCH_CAP
+                                {
+                                    flush_pending_puts(
+                                        &mut pending_tid,
+                                        pending_lsn,
+                                        &mut pending_puts,
+                                        &tables_by_id,
+                                    )?;
+                                    pending_tid = Some(table_id);
+                                }
+                                pending_lsn = rec.lsn;
+                                pending_puts.push((key, value));
+                            } else {
+                                flush_pending_puts(
+                                    &mut pending_tid,
+                                    pending_lsn,
+                                    &mut pending_puts,
+                                    &tables_by_id,
+                                )?;
+                                let old_row = entry.tree.get(&key)?;
+                                entry.tree.insert(&key, &value, rec.lsn, true)?;
+                                if key.len() == 8 {
+                                    let mut pk_be = [0u8; 8];
+                                    pk_be.copy_from_slice(&key);
+                                    let idxs: Vec<Arc<JsonIndex>> = entry
+                                        .json_indexes
+                                        .read()
+                                        .unwrap()
+                                        .values()
+                                        .cloned()
+                                        .collect();
+                                    for idx in idxs {
+                                        if let Some(ref old_b) = old_row {
+                                            let _ = idx.unindex_row(
+                                                &entry.schema,
+                                                &pk_be,
+                                                old_b,
+                                                rec.lsn,
+                                            );
+                                        }
+                                        let _ = idx.index_row(
+                                            &entry.schema,
+                                            &pk_be,
+                                            &value,
+                                            rec.lsn,
+                                        );
                                     }
-                                    let _ = idx.index_row(&entry.schema, &pk_be, value, rec.lsn);
                                 }
                             }
                         }
                     }
                     WalPayload::DeleteRow { table_id, key } => {
-                        if let Some(entry) = tables_by_id.get(table_id) {
-                            let old_row = entry.tree.get(key)?;
-                            let _ = entry.tree.delete(key, rec.lsn)?;
-                            if key.len() == 8 {
+                        flush_pending_puts(
+                            &mut pending_tid,
+                            pending_lsn,
+                            &mut pending_puts,
+                            &tables_by_id,
+                        )?;
+                        if let Some(entry) = tables_by_id.get(&table_id) {
+                            let has_idxs = !entry.json_indexes.read().unwrap().is_empty();
+                            let old_row = if has_idxs {
+                                entry.tree.get(&key)?
+                            } else {
+                                None
+                            };
+                            let _ = entry.tree.delete(&key, rec.lsn)?;
+                            if has_idxs && key.len() == 8 {
                                 if let Some(ref old_b) = old_row {
                                     let mut pk_be = [0u8; 8];
-                                    pk_be.copy_from_slice(key);
+                                    pk_be.copy_from_slice(&key);
                                     let idxs: Vec<Arc<JsonIndex>> = entry
                                         .json_indexes
                                         .read()
@@ -800,29 +872,34 @@ impl Database {
                     }
                     _ => {}
                 }
-            }
-            if !opts.read_only {
-                for (tid, entry) in &tables_by_id {
-                    let encoded = encode_catalog_entry(
-                        &entry.schema,
-                        entry.tree.root_page_id(),
-                        &entry.constraints,
-                    );
-                    catalog_tree.insert(&tid.to_be_bytes(), &encoded, plan.max_lsn, true)?;
-                    let idxs = entry.json_indexes.read().unwrap();
-                    for idx in idxs.values() {
-                        let ik = json_index::index_catalog_key(*tid, &idx.name);
-                        let iv = json_index::encode_index_catalog_entry(*tid, idx);
-                        catalog_tree.insert(&ik, &iv, plan.max_lsn, true)?;
-                    }
+                Ok(())
+            },
+        )?;
+        flush_pending_puts(&mut pending_tid, pending_lsn, &mut pending_puts, &tables_by_id)?;
+        if summary.max_txn_id >= max_recovered_txn {
+            max_recovered_txn = summary.max_txn_id + 1;
+        }
+        if summary.replayed_records > 0 && !opts.read_only {
+            for (tid, entry) in &tables_by_id {
+                let encoded = encode_catalog_entry(
+                    &entry.schema,
+                    entry.tree.root_page_id(),
+                    &entry.constraints,
+                );
+                catalog_tree.insert(&tid.to_be_bytes(), &encoded, summary.max_lsn, true)?;
+                let idxs = entry.json_indexes.read().unwrap();
+                for idx in idxs.values() {
+                    let ik = json_index::index_catalog_key(*tid, &idx.name);
+                    let iv = json_index::encode_index_catalog_entry(*tid, idx);
+                    catalog_tree.insert(&ik, &iv, summary.max_lsn, true)?;
                 }
-                let cat_root = catalog_tree.root_page_id();
-                pager.update_meta(|m| {
-                    m.catalog_root_page = cat_root;
-                    m.next_txn_id = m.next_txn_id.max(max_recovered_txn);
-                })?;
-                pool.flush_all()?;
             }
+            let cat_root = catalog_tree.root_page_id();
+            pager.update_meta(|m| {
+                m.catalog_root_page = cat_root;
+                m.next_txn_id = m.next_txn_id.max(max_recovered_txn);
+            })?;
+            pool.flush_all()?;
         }
 
         // Synchronize SERIAL / AUTO_INCREMENT counters above max existing key (even after uncheckpointed crashes!)
@@ -850,7 +927,7 @@ impl Database {
             }
         }
 
-        let initial_lsn = plan.max_lsn.saturating_add(1).max(1);
+        let initial_lsn = summary.max_lsn.saturating_add(1).max(1);
         let wal = if opts.read_only {
             Arc::new(WalManager::open_read_only(&wal_path, initial_lsn))
         } else {
@@ -2615,6 +2692,76 @@ impl Database {
         Ok(deleted)
     }
 
+    /// High-throughput atomic batch delete by primary key: 1 streaming WAL commit + 1 `BTree::delete_batch_8`.
+    pub fn delete_batch_i64(&self, table_id: TableId, pks: &[i64]) -> Result<usize> {
+        self.ensure_writable()?;
+        if pks.is_empty() {
+            return Ok(0);
+        }
+        let entry = self.get_table(table_id)?;
+        let (txn_id, _commit_ts) = self.txn_mgr.commit_autocommit();
+        let keys: Vec<[u8; 8]> = pks.iter().map(|&pk| encode_i64_key(pk)).collect();
+
+        let deleted = {
+            let _ckpt_guard = self.checkpoint_gate.read().unwrap();
+            let lsn = self.wal.commit_streaming_batch(
+                txn_id,
+                keys.len(),
+                |first_lsn, out| {
+                    let mut cur_lsn = first_lsn;
+                    let mut prev_lsn = 0u64;
+                    for key in &keys {
+                        dovetail_wal::WalRecord::encode_delete_row_into(
+                            cur_lsn, txn_id, prev_lsn, table_id, key, out,
+                        );
+                        prev_lsn = cur_lsn;
+                        cur_lsn += 1;
+                    }
+                    Ok(())
+                },
+            )?;
+
+            let idxs: Vec<Arc<JsonIndex>> =
+                entry.json_indexes.read().unwrap().values().cloned().collect();
+            let need_mvcc_old = self.txn_mgr.has_active_txns();
+            let mut old_rows: Vec<([u8; 8], Vec<u8>)> = Vec::new();
+            if !idxs.is_empty() || need_mvcc_old {
+                for &k in &keys {
+                    if let Some(old_b) = entry.tree.get(&k)? {
+                        if need_mvcc_old {
+                            if let Ok(ov) = RowView::new(&old_b, &entry.schema) {
+                                if ov.xmax() == 0 {
+                                    self.version_store.push_old_version(
+                                        table_id,
+                                        &k,
+                                        ov.xmin(),
+                                        txn_id,
+                                        old_b.clone(),
+                                    );
+                                }
+                            }
+                        }
+                        if !idxs.is_empty() {
+                            old_rows.push((k, old_b));
+                        }
+                    }
+                }
+            }
+
+            let count = entry.tree.delete_batch_8(&keys, lsn)?;
+            if !idxs.is_empty() {
+                for idx in idxs {
+                    for (k, old_b) in &old_rows {
+                        idx.unindex_row(&entry.schema, k, old_b, lsn)?;
+                    }
+                }
+            }
+            count
+        };
+        self.maybe_auto_checkpoint();
+        Ok(deleted)
+    }
+
     pub(crate) fn get_projected_row_i64_at_snapshot(
         &self,
         table_id: TableId,
@@ -3356,32 +3503,181 @@ impl Database {
 
     /// Reclaims empty B+Tree leaf pages across all tables and secondary indexes back to the free list (`VACUUM`),
     /// then checkpoints the compacted state. Returns total pages reclaimed.
+    /// Reclaims fragmented space across all tables & indexes and physically compacts + shrinks
+    /// both `.dtdb` and `.dtwal` on disk (matching SQLite `VACUUM` semantics!).
     pub fn vacuum(&self) -> Result<usize> {
         self.ensure_writable()?;
         let _guard = self.checkpoint_lock.lock().unwrap();
-        let mut total_reclaimed = 0usize;
-        let tables: Vec<Arc<TableEntry>> = self
-            .tables_by_id
-            .read()
-            .unwrap()
-            .values()
-            .cloned()
-            .collect();
-        for entry in tables {
-            total_reclaimed += entry.tree.vacuum_empty_leaves()?;
-            let idxs: Vec<Arc<JsonIndex>> = entry
-                .json_indexes
+
+        // If another explicit transaction is currently active, run non-disruptive online leaf cleanup.
+        if self.txn_mgr.has_active_txns() {
+            let mut total_reclaimed = 0usize;
+            let tables: Vec<Arc<TableEntry>> = self
+                .tables_by_id
                 .read()
                 .unwrap()
                 .values()
                 .cloned()
                 .collect();
-            for idx in idxs {
-                total_reclaimed += idx.tree.vacuum_empty_leaves()?;
+            for entry in tables {
+                total_reclaimed += entry.tree.vacuum_empty_leaves()?;
+                let idxs: Vec<Arc<JsonIndex>> = entry
+                    .json_indexes
+                    .read()
+                    .unwrap()
+                    .values()
+                    .cloned()
+                    .collect();
+                for idx in idxs {
+                    total_reclaimed += idx.tree.vacuum_empty_leaves()?;
+                }
             }
+            self.checkpoint_inner()?;
+            return Ok(total_reclaimed);
         }
-        self.checkpoint_inner()?;
-        Ok(total_reclaimed)
+
+        // Full physical compaction: rebuild cleanly into a sibling temp file via `vacuum_into`,
+        // then replace `.dtdb` in-place (with `set_len` shrink!), reload catalog, and truncate `.dtwal`!
+        let old_pages = self.pager.meta_snapshot().page_count as usize;
+        let mut tmp_s = self.pager.path().as_os_str().to_os_string();
+        tmp_s.push(format!(".vac_{}.tmp", std::process::id()));
+        let tmp_path = PathBuf::from(tmp_s);
+        for s in ["", ".dtwal", ".dtdwb", ".lock", ".dtspill"] {
+            let _ = std::fs::remove_file(format!("{}{}", tmp_path.display(), s));
+        }
+
+        // Preserve any TEMP tables across physical swap
+        let temp_tables: Vec<(TableId, String, Arc<TableEntry>)> = self
+            .tables_by_id
+            .read()
+            .unwrap()
+            .iter()
+            .filter(|(_, e)| e.constraints.temporary)
+            .map(|(&tid, e)| (tid, e.schema.name.clone(), e.clone()))
+            .collect();
+
+        // If there are TEMP tables, stay on safe in-place leaf vacuum so temp pages remain valid.
+        if !temp_tables.is_empty() {
+            let mut total_reclaimed = 0usize;
+            let tables: Vec<Arc<TableEntry>> = self
+                .tables_by_id
+                .read()
+                .unwrap()
+                .values()
+                .cloned()
+                .collect();
+            for entry in tables {
+                total_reclaimed += entry.tree.vacuum_empty_leaves()?;
+            }
+            self.checkpoint_inner()?;
+            return Ok(total_reclaimed);
+        }
+
+        let vacuum_res = self.vacuum_into(&tmp_path);
+        if let Err(e) = vacuum_res {
+            for s in ["", ".dtwal", ".dtdwb", ".lock", ".dtspill"] {
+                let _ = std::fs::remove_file(format!("{}{}", tmp_path.display(), s));
+            }
+            return Err(e);
+        }
+
+        let new_pages = {
+            let _ckpt_w = self.checkpoint_gate.write().unwrap();
+            let new_meta = self.pager.replace_with_compacted_file(&tmp_path)?;
+            self.pool.invalidate_all_clean();
+            self.catalog_tree.set_root_page_id(new_meta.catalog_root_page);
+
+            // Reload table entries & secondary indexes from the newly compacted catalog B+Tree!
+            let mut new_by_id: HashMap<TableId, Arc<TableEntry>> = HashMap::new();
+            let mut new_by_name: HashMap<String, TableId> = HashMap::new();
+            let mut persisted_indexes: Vec<json_index::PersistedIndexMeta> = Vec::new();
+            self.catalog_tree.scan_range(None, None, |k, v| {
+                if k == JSON_DICT_CATALOG_KEY
+                    || k.starts_with(&VIEW_CATALOG_PREFIX)
+                    || k.starts_with(&TRIGGER_CATALOG_PREFIX)
+                {
+                    return true;
+                }
+                if k.starts_with(&json_index::INDEX_CATALOG_PREFIX) {
+                    if let Ok(im) = json_index::decode_index_catalog_entry(v) {
+                        persisted_indexes.push(im);
+                    }
+                    return true;
+                }
+                if let Ok((schema, root_id, constraints)) = decode_catalog_entry(v) {
+                    let tid = schema.table_id;
+                    let tname = schema.name.clone();
+                    let tree = Arc::new(BTree::open(self.pool.clone(), root_id));
+                    let entry = Arc::new(TableEntry {
+                        schema: Arc::new(schema),
+                        tree,
+                        json_indexes: RwLock::new(HashMap::new()),
+                        constraints,
+                    });
+                    new_by_id.insert(tid, entry);
+                    new_by_name.insert(tname, tid);
+                }
+                true
+            })?;
+
+            for imeta in persisted_indexes {
+                if let Some(entry) = new_by_id.get(&imeta.table_id) {
+                    let kind = match imeta.kind_tag {
+                        1 => JsonIndexKind::ScalarBTree,
+                        2 => {
+                            let compiled_path = json_index::compile_or_intern_json_path(
+                                &imeta.path_str,
+                                &self.json_dict,
+                            );
+                            JsonIndexKind::PathExpression {
+                                path_str: imeta.path_str,
+                                compiled_path,
+                            }
+                        }
+                        3 => JsonIndexKind::Gin,
+                        4 => JsonIndexKind::Fts,
+                        5 => {
+                            let col_indices: Vec<usize> = imeta
+                                .path_str
+                                .split(',')
+                                .filter_map(|s| s.trim().parse::<usize>().ok())
+                                .collect();
+                            if col_indices.is_empty() {
+                                continue;
+                            }
+                            JsonIndexKind::CompositeBTree { col_indices }
+                        }
+                        _ => continue,
+                    };
+                    let predicate = imeta.predicate_sql.and_then(|ps| {
+                        dovetail_sql::parse_expr_sql(&ps)
+                            .ok()
+                            .map(|ast| (ps, ast, self.json_dict.clone()))
+                    });
+                    let idx = Arc::new(JsonIndex {
+                        name: imeta.name.clone(),
+                        json_col_idx: imeta.col_idx,
+                        kind,
+                        tree: Arc::new(BTree::open(self.pool.clone(), imeta.root_page_id)),
+                        predicate,
+                        unique: imeta.unique,
+                    });
+                    entry.json_indexes.write().unwrap().insert(imeta.name, idx);
+                }
+            }
+
+            *self.tables_by_id.write().unwrap() = new_by_id;
+            *self.table_ids_by_name.write().unwrap() = new_by_name;
+            self.ddl_epoch.fetch_add(1, Ordering::Release);
+            self.wal.reset_and_truncate(new_meta.checkpoint_lsn)?;
+            new_meta.page_count as usize
+        };
+
+        for s in ["", ".dtwal", ".dtdwb", ".lock", ".dtspill"] {
+            let _ = std::fs::remove_file(format!("{}{}", tmp_path.display(), s));
+        }
+
+        Ok(old_pages.saturating_sub(new_pages))
     }
 
     /// Online hot snapshot backup (`VACUUM INTO '<target_path>'`): creates a consistent,

@@ -1,12 +1,15 @@
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::fs::{File, OpenOptions};
 use std::hash::{BuildHasherDefault, Hasher};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::ops::{Deref, DerefMut};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use dovetail_common::{DovetailError, PageId, Result, INVALID_PAGE_ID};
 
-use crate::page::{Page, PageType};
+use crate::page::{Page, PageType, PAGE_SIZE};
 use crate::pager::Pager;
 
 const PAGE_TABLE_SHARDS: usize = 64;
@@ -83,6 +86,108 @@ impl BufferFrame {
     }
 }
 
+/// Private temporary spill file (`<db>.dtspill`) for uncommitted dirty pages when a single
+/// explicit transaction dirties more pages than `buffer_pool_pages`.
+///
+/// Preserves strict NO-STEAL on `.dtdb` (zero uncommitted bytes ever reach `.dtdb` before COMMIT)
+/// while keeping RAM strictly bounded and eliminating `BufferPoolFull` errors on large transactions!
+struct UncommittedSpillStore {
+    path: PathBuf,
+    file: Option<File>,
+    /// `page_id -> (slot_idx, uncommitted_epoch)`
+    slots: HashMap<PageId, (u64, u64)>,
+    free_slots: Vec<u64>,
+    next_slot: u64,
+}
+
+impl UncommittedSpillStore {
+    fn new(db_path: &Path) -> Self {
+        let mut s = db_path.as_os_str().to_os_string();
+        s.push(".dtspill");
+        let path = PathBuf::from(s);
+        // Crash recovery: discard any orphaned spill file from a crashed process.
+        let _ = std::fs::remove_file(&path);
+        Self {
+            path,
+            file: None,
+            slots: HashMap::new(),
+            free_slots: Vec::new(),
+            next_slot: 0,
+        }
+    }
+
+    fn ensure_file(&mut self) -> Result<&mut File> {
+        if self.file.is_none() {
+            let f = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .open(&self.path)?;
+            self.file = Some(f);
+        }
+        Ok(self.file.as_mut().unwrap())
+    }
+
+    fn spill_page(&mut self, pid: PageId, epoch: u64, page: &Page) -> Result<()> {
+        let slot = if let Some((existing_slot, _)) = self.slots.get(&pid).copied() {
+            existing_slot
+        } else if let Some(reused) = self.free_slots.pop() {
+            reused
+        } else {
+            let s = self.next_slot;
+            self.next_slot += 1;
+            s
+        };
+        let offset = slot * (PAGE_SIZE as u64);
+        let f = self.ensure_file()?;
+        f.seek(SeekFrom::Start(offset))?;
+        f.write_all(&page.data)?;
+        self.slots.insert(pid, (slot, epoch));
+        Ok(())
+    }
+
+    /// Reads and removes a spilled page from `.dtspill` if present, returning `Some(spill_epoch)`.
+    fn take_page(&mut self, pid: PageId, page: &mut Page) -> Result<Option<u64>> {
+        let Some((slot, epoch)) = self.slots.remove(&pid) else {
+            return Ok(None);
+        };
+        let offset = slot * (PAGE_SIZE as u64);
+        if let Some(ref mut f) = self.file {
+            f.seek(SeekFrom::Start(offset))?;
+            f.read_exact(&mut page.data)?;
+        }
+        self.free_slots.push(slot);
+        if self.slots.is_empty() {
+            self.reset_file();
+        }
+        Ok(Some(epoch))
+    }
+
+    fn remove_if_present(&mut self, pid: PageId) {
+        if let Some((slot, _)) = self.slots.remove(&pid) {
+            self.free_slots.push(slot);
+            if self.slots.is_empty() {
+                self.reset_file();
+            }
+        }
+    }
+
+    fn reset_file(&mut self) {
+        self.file = None;
+        self.slots.clear();
+        self.free_slots.clear();
+        self.next_slot = 0;
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+impl Drop for UncommittedSpillStore {
+    fn drop(&mut self) {
+        self.reset_file();
+    }
+}
+
 /// Scan-resistant S3-FIFO Eviction State (SOSP '23).
 ///
 /// - `small` (10% of frames): newly admitted pages enter here. One-hit scan pages are evicted
@@ -96,10 +201,11 @@ struct S3FifoState {
     ghost_set: HashSet<PageId>,
     small_target: usize,
     ghost_capacity: usize,
+    spill: UncommittedSpillStore,
 }
 
 impl S3FifoState {
-    fn new(capacity: usize) -> Self {
+    fn new(capacity: usize, db_path: &Path) -> Self {
         let small_target = (capacity / 10).max(1);
         let ghost_capacity = capacity.max(16);
         let mut free_frames = Vec::with_capacity(capacity);
@@ -114,7 +220,33 @@ impl S3FifoState {
             ghost_set: HashSet::with_capacity(ghost_capacity),
             small_target,
             ghost_capacity,
+            spill: UncommittedSpillStore::new(db_path),
         }
+    }
+
+    /// Fallback victim selector used ONLY when every resident frame is uncommitted-dirty or pinned:
+    /// selects an unpinned uncommitted frame to spill safely into `<db>.dtspill` (never `.dtdb`).
+    fn select_unpinned_for_spill(&mut self, frames: &[BufferFrame]) -> Option<usize> {
+        let total = self.small.len() + self.main.len();
+        for _ in 0..self.small.len() {
+            if let Some(fid) = self.small.pop_front() {
+                if frames[fid].pin_count.load(Ordering::Acquire) == 0 {
+                    frames[fid].queue.store(QUEUE_NONE, Ordering::Relaxed);
+                    return Some(fid);
+                }
+                self.small.push_back(fid);
+            }
+        }
+        for _ in 0..total.max(self.main.len()) {
+            if let Some(fid) = self.main.pop_front() {
+                if frames[fid].pin_count.load(Ordering::Acquire) == 0 {
+                    frames[fid].queue.store(QUEUE_NONE, Ordering::Relaxed);
+                    return Some(fid);
+                }
+                self.main.push_back(fid);
+            }
+        }
+        None
     }
 
     fn record_ghost(&mut self, page_id: PageId) {
@@ -316,11 +448,12 @@ impl BufferPool {
         for _ in 0..PAGE_TABLE_SHARDS {
             page_table.push(RwLock::new(PageTableMap::default()));
         }
+        let spill_base = pager.path().to_path_buf();
         Self {
             pager,
             frames,
             page_table,
-            evictor: Mutex::new(S3FifoState::new(capacity)),
+            evictor: Mutex::new(S3FifoState::new(capacity, &spill_base)),
             pending_frees: Mutex::new(Vec::new()),
             active_write_txns: AtomicUsize::new(0),
             committed_epoch: AtomicU64::new(1),
@@ -446,9 +579,16 @@ impl BufferPool {
             }
         }
 
-        let fid = evictor
-            .select_victim(&self.frames, self.current_uncommitted_epoch())
-            .ok_or(DovetailError::BufferPoolFull)?;
+        let uncommitted_ep = self.current_uncommitted_epoch();
+        let (fid, spilled_victim) = match evictor.select_victim(&self.frames, uncommitted_ep) {
+            Some(f) => (f, false),
+            None => (
+                evictor
+                    .select_unpinned_for_spill(&self.frames)
+                    .ok_or(DovetailError::BufferPoolFull)?,
+                true,
+            ),
+        };
 
         let frame = &self.frames[fid];
         // Pin immediately so no concurrent thread can touch this victim.
@@ -462,24 +602,51 @@ impl BufferPool {
             drop(old_map);
 
             if frame.dirty.load(Ordering::Acquire) {
-                self.flush_victim_and_cold_dirty_batch(&evictor, fid, old_pid)?;
+                let old_ep = frame.uncommitted_epoch.load(Ordering::Acquire);
+                let is_uncommitted = uncommitted_ep.map_or(false, |ep| old_ep == ep);
+                if spilled_victim || is_uncommitted {
+                    let page_guard = frame.page.read().unwrap();
+                    if let Some(page) = page_guard.as_deref() {
+                        evictor.spill.spill_page(old_pid, old_ep, page)?;
+                    }
+                    frame.dirty.store(false, Ordering::Release);
+                } else {
+                    self.flush_victim_and_cold_dirty_batch(&evictor, fid, old_pid)?;
+                }
             }
         }
 
-        // Load requested page from disk into the lazily-allocated frame.
-        {
+        // Load requested page from private spill store (if spilled) or `.dtdb` on disk.
+        let restored_spill_epoch = {
             let mut page_guard = frame.page.write().unwrap();
             let page = page_guard.get_or_insert_with(|| Box::new(Page::new()));
-            if let Err(e) = self.pager.read_page(page_id, page) {
-                frame.page_id.store(INVALID_PAGE_ID, Ordering::Release);
-                frame.pin_count.fetch_sub(1, Ordering::Release);
-                evictor.free_frames.push(fid);
-                return Err(e);
+            match evictor.spill.take_page(page_id, page) {
+                Ok(Some(ep)) => Some(ep),
+                Ok(None) => {
+                    if let Err(e) = self.pager.read_page(page_id, page) {
+                        frame.page_id.store(INVALID_PAGE_ID, Ordering::Release);
+                        frame.pin_count.fetch_sub(1, Ordering::Release);
+                        evictor.free_frames.push(fid);
+                        return Err(e);
+                    }
+                    None
+                }
+                Err(e) => {
+                    frame.page_id.store(INVALID_PAGE_ID, Ordering::Release);
+                    frame.pin_count.fetch_sub(1, Ordering::Release);
+                    evictor.free_frames.push(fid);
+                    return Err(e);
+                }
             }
-        }
+        };
 
         frame.page_id.store(page_id, Ordering::Release);
-        frame.dirty.store(false, Ordering::Release);
+        if let Some(ep) = restored_spill_epoch {
+            frame.dirty.store(true, Ordering::Release);
+            frame.uncommitted_epoch.store(ep, Ordering::Release);
+        } else {
+            frame.dirty.store(false, Ordering::Release);
+        }
         frame.version.fetch_add(1, Ordering::Release);
         evictor.admit(fid, page_id, &self.frames);
 
@@ -550,9 +717,16 @@ impl BufferPool {
 
         let fid = {
             let mut evictor = self.evictor.lock().unwrap();
-            let fid = evictor
-                .select_victim(&self.frames, self.current_uncommitted_epoch())
-                .ok_or(DovetailError::BufferPoolFull)?;
+            let uncommitted_ep = self.current_uncommitted_epoch();
+            let (fid, spilled_victim) = match evictor.select_victim(&self.frames, uncommitted_ep) {
+                Some(f) => (f, false),
+                None => (
+                    evictor
+                        .select_unpinned_for_spill(&self.frames)
+                        .ok_or(DovetailError::BufferPoolFull)?,
+                    true,
+                ),
+            };
             let frame = &self.frames[fid];
             frame.pin_count.fetch_add(1, Ordering::AcqRel);
 
@@ -561,7 +735,17 @@ impl BufferPool {
                 let old_shard = shard_index(old_pid);
                 self.page_table[old_shard].write().unwrap().remove(&old_pid);
                 if frame.dirty.load(Ordering::Acquire) {
-                    self.flush_victim_and_cold_dirty_batch(&evictor, fid, old_pid)?;
+                    let old_ep = frame.uncommitted_epoch.load(Ordering::Acquire);
+                    let is_uncommitted = uncommitted_ep.map_or(false, |ep| old_ep == ep);
+                    if spilled_victim || is_uncommitted {
+                        let page_guard = frame.page.read().unwrap();
+                        if let Some(page) = page_guard.as_deref() {
+                            evictor.spill.spill_page(old_pid, old_ep, page)?;
+                        }
+                        frame.dirty.store(false, Ordering::Release);
+                    } else {
+                        self.flush_victim_and_cold_dirty_batch(&evictor, fid, old_pid)?;
+                    }
                 }
             }
 
@@ -625,6 +809,7 @@ impl BufferPool {
                 frame.page_id.store(INVALID_PAGE_ID, Ordering::Release);
             }
         }
+        self.evictor.lock().unwrap().spill.remove_if_present(page_id);
         self.pager.free_page(page_id)
     }
 
@@ -799,6 +984,31 @@ impl BufferPool {
                 prepared.clear();
             }
         }
+        // Also drain any committed spilled pages from `.dtspill` into the same DoublewriteStream!
+        {
+            let mut evictor = self.evictor.lock().unwrap();
+            let spill_pids: Vec<PageId> = evictor
+                .spill
+                .slots
+                .iter()
+                .filter(|(_, &(_, ep))| uncommitted_ep.map_or(true, |ue| ep != ue))
+                .map(|(&pid, _)| pid)
+                .collect();
+            let mut tmp_page = Page::new();
+            for pid in spill_pids {
+                if evictor.spill.take_page(pid, &mut tmp_page)?.is_some() {
+                    let item = self.pager.prepare_disk_frame(pid, &mut tmp_page)?;
+                    prepared.push(item);
+                    if prepared.len() >= DWB_CHUNK_PAGES {
+                        if dwb_stream.is_none() {
+                            dwb_stream = Some(self.pager.begin_doublewrite_stream()?);
+                        }
+                        dwb_stream.as_mut().unwrap().push_chunk(&prepared)?;
+                        prepared.clear();
+                    }
+                }
+            }
+        }
         if let Some(mut stream) = dwb_stream {
             if !prepared.is_empty() {
                 stream.push_chunk(&prepared)?;
@@ -811,6 +1021,30 @@ impl BufferPool {
         self.pager.flush_meta()?;
         self.pager.sync()?;
         Ok(())
+    }
+
+    /// Invalidates all cached frames in the buffer pool (caller must hold exclusive checkpoint/vacuum gate
+    /// and guarantee no pages are pinned). Used after `Pager::replace_with_compacted_file`.
+    pub fn invalidate_all_clean(&self) {
+        let mut evictor = self.evictor.lock().unwrap();
+        for shard in &self.page_table {
+            shard.write().unwrap().clear();
+        }
+        evictor.small.clear();
+        evictor.main.clear();
+        evictor.ghost_order.clear();
+        evictor.ghost_set.clear();
+        evictor.free_frames.clear();
+        evictor.spill.reset_file();
+        for (fid, frame) in self.frames.iter().enumerate().rev() {
+            frame.page_id.store(INVALID_PAGE_ID, Ordering::Release);
+            frame.dirty.store(false, Ordering::Release);
+            frame.freq.store(0, Ordering::Relaxed);
+            frame.queue.store(QUEUE_NONE, Ordering::Relaxed);
+            frame.version.fetch_add(1, Ordering::Release);
+            evictor.free_frames.push(fid);
+        }
+        self.pending_frees.lock().unwrap().clear();
     }
 }
 

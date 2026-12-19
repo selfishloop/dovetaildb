@@ -10,10 +10,14 @@ fn temp_db(name: &str) -> std::path::PathBuf {
         name,
         std::process::id()
     ));
-    for s in ["", ".dtwal", ".dtdwb", ".lock"] {
-        let _ = std::fs::remove_file(format!("{}{}", p.display(), s));
-    }
+    cleanup(&p);
     p
+}
+
+fn cleanup(path: &std::path::Path) {
+    for s in ["", ".dtwal", ".dtdwb", ".lock", ".dtspill"] {
+        let _ = std::fs::remove_file(format!("{}{}", path.display(), s));
+    }
 }
 
 #[test]
@@ -32,14 +36,12 @@ fn streaming_cursor_mvcc_limit_offset_and_early_stop() {
     }
     conn.commit().unwrap();
 
-    // 1. Streaming cursor must activate on full scan & ORDER BY pk ASC
     let mut cur = conn
         .open_cursor("SELECT id, val FROM t ORDER BY id ASC", &[])
         .unwrap();
     assert!(cur.is_streaming(), "expected B+Tree streaming cursor");
     assert_eq!(cur.columns(), &["id", "val"]);
 
-    // Read first 10 rows, then concurrently update row 500 in another transaction -> cursor must see old snapshot!
     let mut seen = Vec::new();
     for _ in 0..10 {
         let r = cur.next_row().unwrap().unwrap();
@@ -52,15 +54,13 @@ fn streaming_cursor_mvcc_limit_offset_and_early_stop() {
     }
     assert_eq!(seen.len(), 500);
     assert_eq!(seen[0], (Value::Int64(1), Value::Int64(10)));
-    assert_eq!(seen[499], (Value::Int64(500), Value::Int64(5000))); // snapshot isolated!
+    assert_eq!(seen[499], (Value::Int64(500), Value::Int64(5000)));
 
-    // Fresh query sees updated row 500
     let fresh = db
         .execute_sql("SELECT val FROM t WHERE id = 500")
         .unwrap();
     assert_eq!(fresh.rows[0][0], Value::Int64(999999));
 
-    // 2. LIMIT / OFFSET pushdown through execute_sql
     let lim = db
         .execute_sql("SELECT id, grp FROM t WHERE val >= 100 ORDER BY id ASC LIMIT 5 OFFSET 3")
         .unwrap();
@@ -68,12 +68,10 @@ fn streaming_cursor_mvcc_limit_offset_and_early_stop() {
     assert_eq!(lim.rows[0][0], Value::Int64(13));
     assert_eq!(lim.rows[4][0], Value::Int64(17));
 
-    // 3. LIMIT 0 returns 0 rows
     let zero = db.execute_sql("SELECT * FROM t LIMIT 0").unwrap();
     assert_eq!(zero.rows.len(), 0);
     assert_eq!(zero.columns, vec!["id", "grp", "val"]);
 
-    // 4. execute_sql_stream early stop
     let mut count = 0usize;
     let (cols, _) = db
         .execute_sql_stream("SELECT id FROM t WHERE id >= 100", &[], |_row| {
@@ -86,9 +84,7 @@ fn streaming_cursor_mvcc_limit_offset_and_early_stop() {
 
     drop(conn);
     drop(db);
-    for s in ["", ".dtwal", ".dtdwb", ".lock"] {
-        let _ = std::fs::remove_file(format!("{}{}", path.display(), s));
-    }
+    cleanup(&path);
 }
 
 #[test]
@@ -98,7 +94,6 @@ fn streaming_single_table_aggregates_and_empty_table_semantics() {
     db.execute_sql("CREATE TABLE m (id BIGINT PRIMARY KEY, k BIGINT, v BIGINT)")
         .unwrap();
 
-    // Empty table: ungrouped aggregate returns 1 row [0, NULL, NULL, NULL, NULL]
     let empty_agg = db
         .execute_sql("SELECT COUNT(*), COUNT(v), SUM(v), MIN(v), MAX(v), AVG(v) FROM m")
         .unwrap();
@@ -115,13 +110,11 @@ fn streaming_single_table_aggregates_and_empty_table_semantics() {
         ]
     );
 
-    // Empty table: GROUP BY returns 0 rows
     let empty_gb = db
         .execute_sql("SELECT k, COUNT(*) FROM m GROUP BY k")
         .unwrap();
     assert_eq!(empty_gb.rows.len(), 0);
 
-    // Populate with NULLs and values
     db.execute_sql(
         "INSERT INTO m VALUES (1, 10, 5), (2, 10, NULL), (3, 20, 15), (4, NULL, 100), (5, 20, 25)",
     )
@@ -146,7 +139,6 @@ fn streaming_single_table_aggregates_and_empty_table_semantics() {
         .unwrap();
     assert_eq!(filt.rows[0], vec![Value::Int64(3), Value::Int64(140)]);
 
-    // GROUP BY + ORDER BY NULLS FIRST / LAST
     let gb_first = db
         .execute_sql("SELECT k, COUNT(*), SUM(v) FROM m GROUP BY k ORDER BY k ASC NULLS FIRST")
         .unwrap();
@@ -172,20 +164,18 @@ fn streaming_single_table_aggregates_and_empty_table_semantics() {
     );
 
     drop(db);
-    for s in ["", ".dtwal", ".dtdwb", ".lock"] {
-        let _ = std::fs::remove_file(format!("{}{}", path.display(), s));
-    }
+    cleanup(&path);
 }
 
 #[test]
 fn batch_dirty_eviction_tiny_pool_durability_and_reopen() {
     let path = temp_db("tiny_pool_evict");
     let total_rows = 8_000i64;
-    let payload = "x".repeat(180); // ~240 bytes/row -> ~2 MiB (> 16-page 256 KiB pool!)
+    let payload = "x".repeat(180);
 
     {
         let opts = DatabaseOptions {
-            buffer_pool_pages: 16, // 256 KiB pool -> forces many batch dirty evictions!
+            buffer_pool_pages: 16,
             sync_mode: SyncMode::Normal,
             wal_checkpoint_threshold_bytes: 0,
             ..DatabaseOptions::default()
@@ -215,7 +205,6 @@ fn batch_dirty_eviction_tiny_pool_durability_and_reopen() {
         db.checkpoint().unwrap();
     }
 
-    // Reopen fresh with tiny pool and verify EVERY row + integrity_check!
     {
         let opts = DatabaseOptions {
             buffer_pool_pages: 16,
@@ -243,7 +232,161 @@ fn batch_dirty_eviction_tiny_pool_durability_and_reopen() {
         assert_eq!(streamed, total_rows);
     }
 
-    for s in ["", ".dtwal", ".dtdwb", ".lock"] {
-        let _ = std::fs::remove_file(format!("{}{}", path.display(), s));
+    cleanup(&path);
+}
+
+#[test]
+fn streaming_topk_order_by_limit_offset_and_nulls() {
+    let path = temp_db("topk_stream");
+    let db = Database::open(&path, DatabaseOptions::default()).unwrap();
+    db.execute_sql("CREATE TABLE scores (id BIGINT PRIMARY KEY, score BIGINT, label TEXT)")
+        .unwrap();
+    let tid = db.table_id("scores").unwrap();
+    let mut batch = Vec::new();
+    for i in 1..=2_000i64 {
+        let sc = if i % 100 == 0 {
+            Value::Null
+        } else {
+            Value::Int64((i * 73) % 500)
+        };
+        batch.push((i, vec![Value::Int64(i), sc, Value::Text(format!("row_{}", i))]));
     }
+    db.insert_batch_i64(tid, &batch).unwrap();
+
+    let top = db
+        .execute_sql(
+            "SELECT id, score, label FROM scores ORDER BY score DESC NULLS LAST, id ASC LIMIT 10 OFFSET 2",
+        )
+        .unwrap();
+    assert_eq!(top.rows.len(), 10);
+    for w in top.rows.windows(2) {
+        let (Value::Int64(id1), Value::Int64(s1)) = (&w[0][0], &w[0][1]) else {
+            panic!("expected non-null top rows");
+        };
+        let (Value::Int64(id2), Value::Int64(s2)) = (&w[1][0], &w[1][1]) else {
+            panic!("expected non-null top rows");
+        };
+        assert!(s1 > s2 || (s1 == s2 && id1 < id2));
+    }
+
+    let nf = db
+        .execute_sql("SELECT id, score FROM scores ORDER BY score DESC NULLS FIRST, id ASC LIMIT 5")
+        .unwrap();
+    assert_eq!(nf.rows.len(), 5);
+    for (idx, r) in nf.rows.iter().enumerate() {
+        assert_eq!(r[1], Value::Null);
+        assert_eq!(r[0], Value::Int64(((idx + 1) * 100) as i64));
+    }
+
+    drop(db);
+    cleanup(&path);
+}
+
+#[test]
+fn uncommitted_spill_large_txn_tiny_pool_and_rollback() {
+    let path = temp_db("nosteal_spill");
+    let total = 3_000i64;
+    let pad = "s".repeat(200);
+
+    {
+        let opts = DatabaseOptions {
+            buffer_pool_pages: 16,
+            sync_mode: SyncMode::Normal,
+            wal_checkpoint_threshold_bytes: 0,
+            ..DatabaseOptions::default()
+        };
+        let db = Arc::new(Database::open(&path, opts).unwrap());
+        let mut conn = Connection::new(db.clone());
+        conn.execute_sql("CREATE TABLE spill_t (id BIGINT PRIMARY KEY, body TEXT)")
+            .unwrap();
+        let ins = db.prepare("INSERT INTO spill_t VALUES ($1, $2)").unwrap();
+
+        conn.begin().unwrap();
+        for i in 1..=1_500i64 {
+            let k = ((i * 7919) % 100_000) + 1;
+            conn.execute_prepared(&ins, &[Value::Int64(k), Value::Text(format!("{}_{}", k, pad))])
+                .unwrap();
+        }
+        conn.rollback().unwrap();
+        assert_eq!(
+            conn.execute_sql("SELECT COUNT(*) FROM spill_t").unwrap().rows[0][0],
+            Value::Int64(0)
+        );
+
+        conn.begin().unwrap();
+        for i in 1..=total {
+            let k = 1 + ((i - 1) * 1009) % total;
+            conn.execute_prepared(&ins, &[Value::Int64(k), Value::Text(format!("ok_{}_{}", k, pad))])
+                .unwrap();
+        }
+        conn.commit().unwrap();
+        db.checkpoint().unwrap();
+    }
+
+    {
+        let db = Database::open(&path, DatabaseOptions::default()).unwrap();
+        assert_eq!(
+            db.execute_sql("PRAGMA integrity_check").unwrap().rows[0][0],
+            Value::Text("ok".into())
+        );
+        assert_eq!(
+            db.execute_sql("SELECT COUNT(*) FROM spill_t").unwrap().rows[0][0],
+            Value::Int64(total)
+        );
+    }
+
+    cleanup(&path);
+}
+
+#[test]
+fn vacuum_physically_shrinks_file_and_preserves_data() {
+    let path = temp_db("vacuum_shrink");
+    let pad = "v".repeat(200);
+    {
+        let opts = DatabaseOptions {
+            buffer_pool_pages: 512,
+            sync_mode: SyncMode::Normal,
+            wal_checkpoint_threshold_bytes: 0,
+            ..DatabaseOptions::default()
+        };
+        let db = Database::open(&path, opts).unwrap();
+        db.execute_sql("CREATE TABLE vt (id BIGINT PRIMARY KEY, tag BIGINT, body TEXT)")
+            .unwrap();
+        db.execute_sql("CREATE INDEX idx_vtag ON vt(tag)").unwrap();
+        let tid = db.table_id("vt").unwrap();
+        let batch: Vec<(i64, Vec<Value>)> = (1..=15_000i64)
+            .map(|i| (i, vec![Value::Int64(i), Value::Int64(i % 100), Value::Text(format!("{}_{}", i, pad))]))
+            .collect();
+        db.insert_batch_i64(tid, &batch).unwrap();
+        db.execute_sql("DELETE FROM vt WHERE id > 3000").unwrap();
+        db.checkpoint().unwrap();
+
+        let pre_len = std::fs::metadata(&path).unwrap().len();
+        db.execute_sql("VACUUM").unwrap();
+        let post_len = std::fs::metadata(&path).unwrap().len();
+        assert!(
+            post_len < pre_len / 2,
+            "expected VACUUM to shrink .dtdb by >50%, pre={} post={}",
+            pre_len,
+            post_len
+        );
+    }
+
+    {
+        let db = Database::open(&path, DatabaseOptions::default()).unwrap();
+        assert_eq!(
+            db.execute_sql("PRAGMA integrity_check").unwrap().rows[0][0],
+            Value::Text("ok".into())
+        );
+        assert_eq!(
+            db.execute_sql("SELECT COUNT(*) FROM vt").unwrap().rows[0][0],
+            Value::Int64(3_000)
+        );
+        assert_eq!(
+            db.execute_sql("SELECT COUNT(*) FROM vt WHERE tag = 42").unwrap().rows[0][0],
+            Value::Int64(30)
+        );
+    }
+
+    cleanup(&path);
 }

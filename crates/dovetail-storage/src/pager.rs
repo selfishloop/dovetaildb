@@ -708,6 +708,39 @@ impl Pager {
         self.file.sync_data()?;
         Ok(())
     }
+
+    /// Replaces the open `.dtdb` file contents in-place from a freshly compacted database file,
+    /// truncates `.dtdb` to the new smaller size (`set_len`), fsyncs, and reloads `MetaHeader`.
+    /// Works seamlessly on both Windows (where open files cannot be unlinked/renamed over) and Linux!
+    pub fn replace_with_compacted_file(&self, compacted_path: &Path) -> Result<MetaHeader> {
+        let _dwb = self.dwb_lock.lock().unwrap();
+        let mut src = OpenOptions::new().read(true).open(compacted_path)?;
+        let new_len = src.metadata()?.len();
+        if new_len < PAGE_SIZE as u64 {
+            return Err(DovetailError::Corruption(
+                "Compacted database file is smaller than 1 page".into(),
+            ));
+        }
+
+        let mut buf = vec![0u8; 256 * 1024]; // 256 KiB streaming copy buffer
+        let mut offset = 0u64;
+        loop {
+            let n = src.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            write_all_at(&self.file, &buf[..n], offset)?;
+            offset += n as u64;
+        }
+        self.file.set_len(new_len)?;
+        self.file.sync_data()?;
+
+        let mut page0 = Page::new();
+        read_exact_at(&self.file, &mut page0.data, 0)?;
+        let new_meta = MetaHeader::decode(&page0, self.encryption_key.as_ref())?;
+        *self.meta.lock().unwrap() = new_meta.clone();
+        Ok(new_meta)
+    }
 }
 
 /// Streaming Doublewrite Buffer batch writer keeping RAM bounded (<= 2 MiB) while issuing

@@ -649,6 +649,11 @@ impl BTree {
         self.root_page_id.load(AtomicOrdering::Acquire)
     }
 
+    pub fn set_root_page_id(&self, new_root: PageId) {
+        let _guard = self.tree_latch.write().unwrap();
+        self.root_page_id.store(new_root, AtomicOrdering::Release);
+    }
+
     /// Prepares a value for leaf storage:
     /// - `< 1KB`: stored directly inline (zero compression overhead on hot OLTP rows)
     /// - `1KB..=4KB`: opportunistically LZ-compressed inline if compression saves >= 20%
