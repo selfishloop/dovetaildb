@@ -2,7 +2,7 @@ name: Windows DovetailDB v0.1.1 benchmark
 on:
   push:
     branches: ['dot/windows-benchmark-v0.1.1']
-    paths: ['.github/workflows/dot-windows-benchmark.yml']
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
