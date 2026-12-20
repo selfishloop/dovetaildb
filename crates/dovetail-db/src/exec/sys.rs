@@ -96,8 +96,8 @@ impl Database {
                     .into_iter()
                     .map(|t| {
                         vec![
-                            Value::Text(t.name),
-                            Value::Text(t.table_name),
+                            Value::Text(t.name.clone()),
+                            Value::Text(t.table_name.clone()),
                             Value::Text(format!("{:?}", t.timing).to_ascii_uppercase()),
                             Value::Text(format!("{:?}", t.event).to_ascii_uppercase()),
                         ]
@@ -947,7 +947,7 @@ impl Database {
                             Value::Int64(80000 + idx as i64),
                             Value::Int64(rel_oid),
                             Value::Int64(0),
-                            Value::Text(t.name),
+                            Value::Text(t.name.clone()),
                             Value::Int64(0),
                             Value::Int64(1),
                             Value::Text("O".into()),
@@ -1170,8 +1170,8 @@ impl Database {
                 for t in trigs {
                     rows.push(vec![
                         Value::Text("trigger".into()),
-                        Value::Text(t.name),
-                        Value::Text(t.table_name),
+                        Value::Text(t.name.clone()),
+                        Value::Text(t.table_name.clone()),
                     ]);
                 }
                 Some((make_layout(&lower, &cols), rows))
@@ -1210,8 +1210,8 @@ impl Database {
                     .into_iter()
                     .map(|t| {
                         vec![
-                            Value::Text(t.name),
-                            Value::Text(t.table_name),
+                            Value::Text(t.name.clone()),
+                            Value::Text(t.table_name.clone()),
                             Value::Text(format!("{:?}", t.timing).to_ascii_uppercase()),
                             Value::Text(format!("{:?}", t.event).to_ascii_uppercase()),
                         ]

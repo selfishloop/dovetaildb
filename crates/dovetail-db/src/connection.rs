@@ -479,7 +479,7 @@ impl Connection {
             if self.active.is_some() {
                 if let Some(ref ins_plan) = prepared.fast_insert {
                     if self.db.ddl_epoch.load(AtomicOrdering::Acquire) == ins_plan.ddl_epoch
-                        && self.db.trigger_count.load(AtomicOrdering::Acquire) == 0
+                        && !ins_plan.entry.0.has_triggers.load(AtomicOrdering::Acquire)
                         && params.len() == ins_plan.col_types.len()
                         && params.iter().zip(ins_plan.col_types.iter()).all(|(v, &dt)| {
                             matches!(v, Value::Null) || v.data_type() == Some(dt)
@@ -502,7 +502,7 @@ impl Connection {
             if self.active.is_some() {
                 if let Some(ref upd_plan) = prepared.fast_pk_update {
                     if self.db.ddl_epoch.load(AtomicOrdering::Acquire) == upd_plan.ddl_epoch
-                        && self.db.trigger_count.load(AtomicOrdering::Acquire) == 0
+                        && !upd_plan.entry.0.has_triggers.load(AtomicOrdering::Acquire)
                         && !self.db.has_foreign_keys.load(AtomicOrdering::Acquire)
                     {
                         if let Some(Value::Int64(pk)) = params.get(upd_plan.pk_param_idx) {

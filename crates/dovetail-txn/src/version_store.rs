@@ -73,6 +73,16 @@ impl VersionStore {
         }
     }
 
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.total_versions.load(Ordering::Relaxed)
+    }
+
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
     /// Prepends a superseded row version onto the head (newest-first) of the key's version chain.
     pub fn push_old_version(
         &self,

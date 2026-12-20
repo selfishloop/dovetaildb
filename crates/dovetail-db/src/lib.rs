@@ -77,13 +77,14 @@ pub(crate) struct ForeignKeyDef {
     pub(crate) on_update: dovetail_sql::ForeignKeyAction,
 }
 
-#[derive(Debug, Clone)]
 pub(crate) struct TriggerDef {
     pub(crate) name: String,
     pub(crate) timing: dovetail_sql::TriggerTiming,
     pub(crate) event: dovetail_sql::TriggerEvent,
     pub(crate) table_name: String,
     pub(crate) body_sqls: Vec<String>,
+    pub(crate) compiled_cache:
+        RwLock<Option<(u64, Vec<crate::exec::trigger::CompiledTriggerBody>)>>,
 }
 
 pub(crate) struct TableConstraints {
@@ -121,6 +122,9 @@ pub(crate) struct TableEntry {
     pub(crate) tree: Arc<BTree>,
     pub(crate) json_indexes: RwLock<HashMap<String, Arc<JsonIndex>>>,
     pub(crate) constraints: TableConstraints,
+    pub(crate) compiled_checks:
+        std::sync::OnceLock<Vec<(String, crate::exec::expr::BoundExpr)>>,
+    pub(crate) has_triggers: std::sync::atomic::AtomicBool,
 }
 
 const CATALOG_CONSTRAINTS_MAGIC: u8 = 0xC0;
@@ -576,7 +580,7 @@ pub struct Database {
     tables_by_id: RwLock<HashMap<TableId, Arc<TableEntry>>>,
     table_ids_by_name: RwLock<HashMap<String, TableId>>,
     views: RwLock<HashMap<String, dovetail_sql::SelectStmt>>,
-    triggers: RwLock<HashMap<String, TriggerDef>>,
+    triggers: RwLock<HashMap<String, Arc<TriggerDef>>>,
     pub(crate) trigger_count: AtomicUsize,
     pub(crate) ddl_epoch: AtomicU64,
     pub(crate) has_foreign_keys: std::sync::atomic::AtomicBool,
@@ -639,7 +643,7 @@ impl Database {
         let mut loaded_dict: Option<JsonKeyDict> = None;
         let mut persisted_indexes: Vec<json_index::PersistedIndexMeta> = Vec::new();
         let mut loaded_views: HashMap<String, dovetail_sql::SelectStmt> = HashMap::new();
-        let mut loaded_triggers: HashMap<String, TriggerDef> = HashMap::new();
+        let mut loaded_triggers: HashMap<String, Arc<TriggerDef>> = HashMap::new();
         catalog_tree.scan_range(None, None, |k, v| {
             if k == JSON_DICT_CATALOG_KEY {
                 if let Ok(d) = JsonKeyDict::decode(v) {
@@ -664,13 +668,14 @@ impl Database {
                     {
                         loaded_triggers.insert(
                             ct.name.to_ascii_lowercase(),
-                            TriggerDef {
+                            Arc::new(TriggerDef {
                                 name: ct.name,
                                 timing: ct.timing,
                                 event: ct.event,
                                 table_name: ct.table_name,
                                 body_sqls: ct.body_sqls,
-                            },
+                                compiled_cache: RwLock::new(None),
+                            }),
                         );
                     }
                 }
@@ -691,6 +696,8 @@ impl Database {
                     tree,
                     json_indexes: RwLock::new(HashMap::new()),
                     constraints,
+                    compiled_checks: std::sync::OnceLock::new(),
+                    has_triggers: std::sync::atomic::AtomicBool::new(false),
                 });
                 tables_by_id.insert(tid, entry);
                 table_ids_by_name.insert(tname, tid);
@@ -959,6 +966,13 @@ impl Database {
 
         let initial_dict_len = json_dict.len();
         let initial_trigger_count = loaded_triggers.len();
+        for trig in loaded_triggers.values() {
+            if let Some(&tid) = table_ids_by_name.get(&trig.table_name.to_ascii_lowercase()) {
+                if let Some(te) = tables_by_id.get(&tid) {
+                    te.has_triggers.store(true, Ordering::Release);
+                }
+            }
+        }
         let initial_has_fks = tables_by_id
             .values()
             .any(|e| !e.constraints.foreign_keys.is_empty());
@@ -1070,6 +1084,8 @@ impl Database {
             tree,
             json_indexes: RwLock::new(HashMap::new()),
             constraints,
+            compiled_checks: std::sync::OnceLock::new(),
+            has_triggers: std::sync::atomic::AtomicBool::new(false),
         });
         self.tables_by_id.write().unwrap().insert(table_id, entry);
         self.table_ids_by_name.write().unwrap().insert(name, table_id);
@@ -1149,6 +1165,8 @@ impl Database {
             tree,
             json_indexes: RwLock::new(HashMap::new()),
             constraints,
+            compiled_checks: std::sync::OnceLock::new(),
+            has_triggers: std::sync::atomic::AtomicBool::new(false),
         });
         if !temporary {
             let lsn = self.wal.current_lsn();
@@ -1206,17 +1224,23 @@ impl Database {
         for body_sql in &ct.body_sqls {
             let _ = dovetail_sql::parse_sql(body_sql)?;
         }
-        let def = TriggerDef {
+        let def = Arc::new(TriggerDef {
             name: ct.name.clone(),
             timing: ct.timing,
             event: ct.event,
             table_name: ct.table_name.clone(),
             body_sqls: ct.body_sqls.clone(),
-        };
+            compiled_cache: RwLock::new(None),
+        });
         {
             let mut trgs = self.triggers.write().unwrap();
             trgs.insert(lower.clone(), def);
             self.trigger_count.store(trgs.len(), Ordering::Release);
+        }
+        if let Some(tid) = self.table_id(&ct.table_name) {
+            if let Ok(te) = self.get_table(tid) {
+                te.has_triggers.store(true, Ordering::Release);
+            }
         }
         if let Some(sql) = raw_sql {
             let mut key = Vec::with_capacity(2 + lower.len());
@@ -1235,13 +1259,26 @@ impl Database {
     pub(crate) fn drop_trigger(&self, name: &str, if_exists: bool) -> Result<()> {
         self.ensure_writable()?;
         let lower = name.to_ascii_lowercase();
-        let existed = {
+        let removed_tbl = {
             let mut trgs = self.triggers.write().unwrap();
-            let ex = trgs.remove(&lower).is_some();
+            let rem = trgs.remove(&lower);
             self.trigger_count.store(trgs.len(), Ordering::Release);
-            ex
+            rem.map(|t| {
+                let still_has = trgs
+                    .values()
+                    .any(|o| o.table_name.eq_ignore_ascii_case(&t.table_name));
+                (t.table_name.clone(), still_has)
+            })
         };
-        if !existed {
+        if let Some((tname, still_has)) = removed_tbl {
+            if !still_has {
+                if let Some(tid) = self.table_id(&tname) {
+                    if let Ok(te) = self.get_table(tid) {
+                        te.has_triggers.store(false, Ordering::Release);
+                    }
+                }
+            }
+        } else {
             if if_exists {
                 return Ok(());
             }
@@ -1266,8 +1303,8 @@ impl Database {
         table_name: &str,
         timing: dovetail_sql::TriggerTiming,
         event: dovetail_sql::TriggerEvent,
-    ) -> Vec<TriggerDef> {
-        let mut out: Vec<TriggerDef> = self
+    ) -> Vec<Arc<TriggerDef>> {
+        let mut out: Vec<Arc<TriggerDef>> = self
             .triggers
             .read()
             .unwrap()
@@ -1635,6 +1672,7 @@ impl Database {
 
     /// Enforces all `CHECK (...)` constraints on a row before `INSERT` or `UPDATE`.
     /// Per SQL standard, a CHECK expression that evaluates to NULL passes; only FALSE rejects the row.
+    /// Compiled `BoundExpr` ASTs are cached once on `TableEntry` (zero SQL parsing or `RowLayout` per row!).
     pub(crate) fn enforce_check_constraints(
         &self,
         entry: &TableEntry,
@@ -1643,11 +1681,22 @@ impl Database {
         if entry.constraints.check_exprs.is_empty() {
             return Ok(());
         }
-        let layout = crate::exec::expr::RowLayout::from_schema(&entry.schema.name, &entry.schema);
-        for chk_sql in &entry.constraints.check_exprs {
-            let expr = dovetail_sql::parse_expr_sql(chk_sql)?;
-            let bound = crate::exec::expr::bind_expr(&expr, &layout, &[])?;
-            let res = crate::exec::expr::eval_bound(&bound, values, &self.json_dict)?;
+        let compiled = if let Some(cached) = entry.compiled_checks.get() {
+            cached
+        } else {
+            let layout =
+                crate::exec::expr::RowLayout::from_schema(&entry.schema.name, &entry.schema);
+            let mut built = Vec::with_capacity(entry.constraints.check_exprs.len());
+            for chk_sql in &entry.constraints.check_exprs {
+                let expr = dovetail_sql::parse_expr_sql(chk_sql)?;
+                let bound = crate::exec::expr::bind_expr(&expr, &layout, &[])?;
+                built.push((chk_sql.clone(), bound));
+            }
+            let _ = entry.compiled_checks.set(built);
+            entry.compiled_checks.get().unwrap()
+        };
+        for (chk_sql, bound) in compiled {
+            let res = crate::exec::expr::eval_bound(bound, values, &self.json_dict)?;
             if !matches!(res, Value::Null) && !crate::exec::expr::is_truthy(&res) {
                 return Err(DovetailError::InvalidArgument(format!(
                     "CHECK constraint violation on table '{}': ({})",
@@ -1915,6 +1964,10 @@ impl Database {
                 temporary: old_entry.constraints.temporary,
                 stats_row_count: AtomicU64::new(rewritten.len() as u64),
             },
+            compiled_checks: std::sync::OnceLock::new(),
+            has_triggers: std::sync::atomic::AtomicBool::new(
+                old_entry.has_triggers.load(Ordering::Acquire),
+            ),
         });
         self.persist_table_root(&new_entry, new_entry.tree.root_page_id(), lsn)?;
         self.tables_by_id.write().unwrap().insert(tid, new_entry);
@@ -2062,6 +2115,10 @@ impl Database {
                 temporary: old_entry.constraints.temporary,
                 stats_row_count: AtomicU64::new(rewritten.len() as u64),
             },
+            compiled_checks: std::sync::OnceLock::new(),
+            has_triggers: std::sync::atomic::AtomicBool::new(
+                old_entry.has_triggers.load(Ordering::Acquire),
+            ),
         });
         self.persist_table_root(&new_entry, new_entry.tree.root_page_id(), lsn)?;
         self.tables_by_id.write().unwrap().insert(tid, new_entry);
@@ -2170,6 +2227,10 @@ impl Database {
                     old_entry.constraints.stats_row_count.load(Ordering::Acquire),
                 ),
             },
+            compiled_checks: std::sync::OnceLock::new(),
+            has_triggers: std::sync::atomic::AtomicBool::new(
+                old_entry.has_triggers.load(Ordering::Acquire),
+            ),
         });
         if !new_entry.constraints.temporary {
             self.persist_table_root(&new_entry, new_entry.tree.root_page_id(), lsn)?;
@@ -2262,6 +2323,10 @@ impl Database {
                     old_entry.constraints.stats_row_count.load(Ordering::Acquire),
                 ),
             },
+            compiled_checks: std::sync::OnceLock::new(),
+            has_triggers: std::sync::atomic::AtomicBool::new(
+                old_entry.has_triggers.load(Ordering::Acquire),
+            ),
         });
         if !new_entry.constraints.temporary {
             self.persist_table_root(&new_entry, new_entry.tree.root_page_id(), lsn)?;
@@ -2411,6 +2476,10 @@ impl Database {
                 temporary: old_entry.constraints.temporary,
                 stats_row_count: AtomicU64::new(0),
             },
+            compiled_checks: std::sync::OnceLock::new(),
+            has_triggers: std::sync::atomic::AtomicBool::new(
+                old_entry.has_triggers.load(Ordering::Acquire),
+            ),
         });
         if !new_entry.constraints.temporary {
             self.persist_table_root(&new_entry, new_tree.root_page_id(), lsn)?;
@@ -3743,12 +3812,25 @@ impl Database {
                         tree,
                         json_indexes: RwLock::new(HashMap::new()),
                         constraints,
+                        compiled_checks: std::sync::OnceLock::new(),
+                        has_triggers: std::sync::atomic::AtomicBool::new(false),
                     });
                     new_by_id.insert(tid, entry);
                     new_by_name.insert(tname, tid);
                 }
                 true
             })?;
+
+            {
+                let trgs = self.triggers.read().unwrap();
+                for trig in trgs.values() {
+                    if let Some(&tid) = new_by_name.get(&trig.table_name.to_ascii_lowercase()) {
+                        if let Some(te) = new_by_id.get(&tid) {
+                            te.has_triggers.store(true, Ordering::Release);
+                        }
+                    }
+                }
+            }
 
             for imeta in persisted_indexes {
                 if let Some(entry) = new_by_id.get(&imeta.table_id) {

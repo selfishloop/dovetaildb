@@ -14,8 +14,8 @@ use crate::exec::hash_join::{FxHashMap, HashKey};
 use crate::exec::{
     agg_kind_of, expr_default_name, has_aggregates, try_extract_pk_eq,
     try_match_composite_btree_index, try_match_fts_index, try_match_json_expr_index,
-    try_match_json_gin_index, try_match_scalar_btree_index, AggAcc, AggKind, PreparedStatement,
-    QueryResult,
+    try_match_json_gin_index, try_match_scalar_btree_index, where_covered_by_i64_range, AggAcc,
+    AggKind, PreparedStatement, QueryResult,
 };
 use crate::{Database, TableEntry};
 
@@ -23,16 +23,44 @@ use crate::{Database, TableEntry};
 // Helper predicates & detectors
 // ============================================================================
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum FastRowPred {
     I64Cmp { col: usize, op: BinaryOp, rhs: i64 },
+    /// Zero-copy binary DJB `@>` containment against a pre-parsed literal needle!
+    JsonContains { col: usize, needle_djb: Arc<Vec<u8>> },
 }
 
 impl FastRowPred {
-    fn from_bound(bf: &BoundExpr, entry: &TableEntry) -> Option<Self> {
+    fn from_bound(
+        bf: &BoundExpr,
+        entry: &TableEntry,
+        dict: &dovetail_json::JsonKeyDict,
+    ) -> Option<Self> {
         let BoundExpr::Binary { left, op, right } = bf else {
             return None;
         };
+        if *op == BinaryOp::JsonContains {
+            if let (BoundExpr::Column(c), BoundExpr::Literal(lit)) =
+                (left.as_ref(), right.as_ref())
+            {
+                if matches!(
+                    entry.schema.columns[*c].data_type,
+                    DataType::Jsonb | DataType::Array
+                ) {
+                    let needle = match lit {
+                        Value::Jsonb(b) | Value::Array(b) => b.clone(),
+                        Value::Text(s) => dovetail_json::parse_json_to_djb(s, dict).ok()?,
+                        _ => return None,
+                    };
+                    dovetail_json::DjbRef::new(&needle).ok()?;
+                    return Some(FastRowPred::JsonContains {
+                        col: *c,
+                        needle_djb: Arc::new(needle),
+                    });
+                }
+            }
+            return None;
+        }
         if !matches!(
             op,
             BinaryOp::Eq
@@ -76,19 +104,31 @@ impl FastRowPred {
 
     #[inline]
     fn eval_view(&self, view: &RowView<'_>) -> bool {
-        match *self {
-            FastRowPred::I64Cmp { col, op, rhs } => match view.get_i64(col) {
+        match self {
+            FastRowPred::I64Cmp { col, op, rhs } => match view.get_i64(*col) {
                 Some(lhs) => match op {
-                    BinaryOp::Eq => lhs == rhs,
-                    BinaryOp::Ne => lhs != rhs,
-                    BinaryOp::Lt => lhs < rhs,
-                    BinaryOp::Le => lhs <= rhs,
-                    BinaryOp::Gt => lhs > rhs,
-                    BinaryOp::Ge => lhs >= rhs,
+                    BinaryOp::Eq => lhs == *rhs,
+                    BinaryOp::Ne => lhs != *rhs,
+                    BinaryOp::Lt => lhs < *rhs,
+                    BinaryOp::Le => lhs <= *rhs,
+                    BinaryOp::Gt => lhs > *rhs,
+                    BinaryOp::Ge => lhs >= *rhs,
                     _ => false,
                 },
                 None => false,
             },
+            FastRowPred::JsonContains { col, needle_djb } => {
+                let Some(lb) = view.get_bytes(*col) else {
+                    return false;
+                };
+                let (Ok(ld), Ok(rd)) = (
+                    dovetail_json::DjbRef::new(lb),
+                    dovetail_json::DjbRef::new(needle_djb.as_slice()),
+                ) else {
+                    return false;
+                };
+                dovetail_json::op_contains(ld, rd)
+            }
         }
     }
 }
@@ -251,7 +291,7 @@ impl BTreeStreamState {
         };
         let fast_pred = bound_filter
             .as_ref()
-            .and_then(|bf| FastRowPred::from_bound(bf, &entry));
+            .and_then(|bf| FastRowPred::from_bound(bf, &entry, &db.json_dict));
 
         // Try direct column projection first (fast path for `SELECT *` and `SELECT a, b`).
         let mut out_cols = Vec::new();
@@ -353,7 +393,7 @@ impl BTreeStreamState {
 
     #[inline]
     fn project_from_view(
-        fast_pred: Option<FastRowPred>,
+        fast_pred: Option<&FastRowPred>,
         bound_filter: Option<&BoundExpr>,
         projection: &StreamProjection,
         view: &RowView<'_>,
@@ -451,7 +491,7 @@ impl BTreeStreamState {
                 let vis = db.txn_mgr.visibility_guard();
                 let snap = &self.snapshot;
                 let tree = self.entry.tree.clone();
-                let fast_pred = self.fast_pred;
+                let fast_pred = self.fast_pred.as_ref();
                 let bound_filter = self.bound_filter.as_ref();
                 let projection = &self.projection;
                 let btree_cursor = &mut self.btree_cursor;
@@ -510,7 +550,7 @@ impl BTreeStreamState {
                         ) {
                             if let Ok(view) = RowView::new(&old_bytes, &schema) {
                                 Self::project_from_view(
-                                    self.fast_pred,
+                                    self.fast_pred.as_ref(),
                                     self.bound_filter.as_ref(),
                                     &self.projection,
                                     &view,
@@ -854,7 +894,7 @@ pub(crate) fn try_exec_streaming_topk_select(
     };
     let fast_pred = bound_filter
         .as_ref()
-        .and_then(|bf| FastRowPred::from_bound(bf, &entry));
+        .and_then(|bf| FastRowPred::from_bound(bf, &entry, &db.json_dict));
 
     // Resolve projection (direct columns fast path or bound expressions)
     let mut out_cols = Vec::new();
@@ -965,7 +1005,7 @@ pub(crate) fn try_exec_streaming_topk_select(
             let consider_view = |view: &RowView<'_>,
                                  heap: &mut BinaryHeap<FastTopKItem>,
                                  seq: &mut u64| {
-                if let Some(fp) = fast_pred {
+                if let Some(ref fp) = fast_pred {
                     if !fp.eval_view(view) {
                         return;
                     }
@@ -1240,6 +1280,160 @@ pub(crate) fn try_exec_streaming_single_table_agg(
     let entry = db.get_table(tid)?;
     let eff_alias = alias.as_deref().unwrap_or(name.as_str());
 
+    // ---- Ultra-fast Covering Index-Only Scan for pure Int64 ScalarBTree range aggregates ----
+    // Safe when zero active write txns & empty VersionStore (PostgreSQL Visibility-Map equivalent):
+    // every entry `[0x01][val_be: 8B][pk_be: 8B]` in the non-partial ScalarBTree is committed & live!
+    if sel.group_by.is_empty()
+        && sel.having.is_none()
+        && sel.order_by.is_empty()
+        && !db.txn_mgr.has_active_txns()
+        && db.version_store.is_empty()
+    {
+        if let Some(ref w) = sel.where_clause {
+            if !expr_has_subquery(w) {
+                let candidate_idx = {
+                    let idxs = entry.json_indexes.read().unwrap();
+                    idxs.values()
+                        .find_map(|idx| {
+                            if !matches!(idx.kind, crate::JsonIndexKind::ScalarBTree)
+                                || idx.predicate.is_some()
+                            {
+                                return None;
+                            }
+                            let col_def = &entry.schema.columns[idx.json_col_idx];
+                            if !matches!(col_def.data_type, DataType::Int64 | DataType::Timestamp) {
+                                return None;
+                            }
+                            let (lo, hi) =
+                                where_covered_by_i64_range(w, eff_alias, &col_def.name, params)?;
+                            Some((idx.clone(), idx.json_col_idx, lo, hi))
+                        })
+                };
+                if let Some((idx, idx_col, lo, hi)) = candidate_idx {
+                    let layout = RowLayout::from_schema(eff_alias, &entry.schema);
+                    let mut out_cols = Vec::with_capacity(sel.projection.len());
+                    let mut specs = Vec::with_capacity(sel.projection.len());
+                    let mut all_covered = true;
+                    for item in &sel.projection {
+                        let SelectItem::Expr { expr, alias } = item else {
+                            all_covered = false;
+                            break;
+                        };
+                        let Expr::Function {
+                            name: fname,
+                            args,
+                            distinct: false,
+                            filter: None,
+                            over: None,
+                        } = expr
+                        else {
+                            all_covered = false;
+                            break;
+                        };
+                        let Some(kind) = agg_kind_of(fname) else {
+                            all_covered = false;
+                            break;
+                        };
+                        let spec = if kind == AggKind::Count
+                            && args.len() == 1
+                            && matches!(&args[0], Expr::Column { table: None, name } if name == "*")
+                        {
+                            Some(FastNumAggSpec::CountStar)
+                        } else if args.len() == 1 {
+                            if let Expr::Column { table, name: cn } = &args[0] {
+                                if layout.resolve(table.as_deref(), cn).ok() == Some(idx_col) {
+                                    match kind {
+                                        AggKind::Count => Some(FastNumAggSpec::CountCol(idx_col)),
+                                        AggKind::Sum => Some(FastNumAggSpec::SumI64(idx_col)),
+                                        AggKind::Avg => Some(FastNumAggSpec::AvgI64(idx_col)),
+                                        AggKind::Min => Some(FastNumAggSpec::MinI64(idx_col)),
+                                        AggKind::Max => Some(FastNumAggSpec::MaxI64(idx_col)),
+                                        _ => None,
+                                    }
+                                } else {
+                                    None
+                                }
+                            } else {
+                                None
+                            }
+                        } else {
+                            None
+                        };
+                        let Some(s) = spec else {
+                            all_covered = false;
+                            break;
+                        };
+                        out_cols.push(alias.clone().unwrap_or_else(|| expr_default_name(expr)));
+                        specs.push(s);
+                    }
+                    if all_covered && !specs.is_empty() {
+                        let mut accs: Vec<FastNumAcc> =
+                            specs.iter().map(|&s| FastNumAcc::from_spec(s)).collect();
+                        let empty_range = match (lo, hi) {
+                            (Some(a), Some(b)) => a > b,
+                            _ => false,
+                        };
+                        if !empty_range {
+                            idx.scan_range_i64_values(lo, hi, |val, _pk| {
+                                for (acc, &spec) in accs.iter_mut().zip(specs.iter()) {
+                                    match (acc, spec) {
+                                        (FastNumAcc::Count(c), FastNumAggSpec::CountStar)
+                                        | (FastNumAcc::Count(c), FastNumAggSpec::CountCol(_)) => {
+                                            *c += 1;
+                                        }
+                                        (
+                                            FastNumAcc::SumI64 { sum, has_val },
+                                            FastNumAggSpec::SumI64(_),
+                                        ) => {
+                                            *sum = sum.wrapping_add(val);
+                                            *has_val = true;
+                                        }
+                                        (
+                                            FastNumAcc::Avg { sum, count },
+                                            FastNumAggSpec::AvgI64(_),
+                                        ) => {
+                                            *sum += val as f64;
+                                            *count += 1;
+                                        }
+                                        (FastNumAcc::MinI64(cur), FastNumAggSpec::MinI64(_)) => {
+                                            *cur = Some(match *cur {
+                                                Some(old) if old <= val => old,
+                                                _ => val,
+                                            });
+                                        }
+                                        (FastNumAcc::MaxI64(cur), FastNumAggSpec::MaxI64(_)) => {
+                                            *cur = Some(match *cur {
+                                                Some(old) if old >= val => old,
+                                                _ => val,
+                                            });
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                            })?;
+                        }
+                        let mut out_rows = vec![accs.iter().map(FastNumAcc::finalize).collect()];
+                        if let Some(off) = sel.offset {
+                            if off >= out_rows.len() {
+                                out_rows.clear();
+                            } else {
+                                out_rows.drain(0..off);
+                            }
+                        }
+                        if let Some(lim) = sel.limit {
+                            out_rows.truncate(lim);
+                        }
+                        return Ok(Some(QueryResult {
+                            columns: out_cols,
+                            rows: out_rows,
+                            rows_affected: 0,
+                        }));
+                    }
+                }
+            }
+        }
+    }
+
     if let Some(ref w) = sel.where_clause {
         if expr_has_subquery(w) || where_has_index_fastpath(w, &entry, eff_alias, params) {
             return Ok(None);
@@ -1265,7 +1459,7 @@ pub(crate) fn try_exec_streaming_single_table_agg(
     };
     let fast_pred = bound_filter
         .as_ref()
-        .and_then(|bf| FastRowPred::from_bound(bf, &entry));
+        .and_then(|bf| FastRowPred::from_bound(bf, &entry, &db.json_dict));
 
     // ---- Ultra-fast zero-allocation path: ungrouped numeric aggregates directly on RowView! ----
     if sel.group_by.is_empty()
@@ -1343,7 +1537,7 @@ pub(crate) fn try_exec_streaming_single_table_agg(
                 entry.tree.scan_range(None, None, |k, bytes| {
                     if let Ok(view) = RowView::new(bytes, schema) {
                         if vis.is_visible(view.xmin(), view.xmax(), snap) {
-                            if fast_pred.map_or(true, |fp| fp.eval_view(&view)) {
+                            if fast_pred.as_ref().map_or(true, |fp| fp.eval_view(&view)) {
                                 for (acc, &spec) in accs.iter_mut().zip(specs.iter()) {
                                     acc.update_view(spec, &view);
                                 }
@@ -1361,7 +1555,7 @@ pub(crate) fn try_exec_streaming_single_table_agg(
                         .find_visible(tid, &k, snap, &db.txn_mgr)
                 {
                     if let Ok(view) = RowView::new(&old_bytes, schema) {
-                        if fast_pred.map_or(true, |fp| fp.eval_view(&view)) {
+                        if fast_pred.as_ref().map_or(true, |fp| fp.eval_view(&view)) {
                             for (acc, &spec) in accs.iter_mut().zip(specs.iter()) {
                                 acc.update_view(spec, &view);
                             }
@@ -1535,7 +1729,7 @@ pub(crate) fn try_exec_streaming_single_table_agg(
                                 Vec<FastNumAcc>,
                             >,
                                                     null_group: &mut Option<Vec<FastNumAcc>>| {
-                                if !fast_pred.map_or(true, |fp| fp.eval_view(view)) {
+                                if !fast_pred.as_ref().map_or(true, |fp| fp.eval_view(view)) {
                                     return;
                                 }
                                 let accs: &mut Vec<FastNumAcc> = match view.get_str(gcol) {
@@ -1614,7 +1808,7 @@ pub(crate) fn try_exec_streaming_single_table_agg(
                                 Option<i64>,
                                 Vec<FastNumAcc>,
                             >| {
-                                if !fast_pred.map_or(true, |fp| fp.eval_view(view)) {
+                                if !fast_pred.as_ref().map_or(true, |fp| fp.eval_view(view)) {
                                     return;
                                 }
                                 let key = view.get_i64(gcol);
@@ -1876,7 +2070,7 @@ pub(crate) fn try_exec_streaming_single_table_agg(
         entry.tree.scan_range(None, None, |k, bytes| {
             if let Ok(view) = RowView::new(bytes, schema) {
                 if vis.is_visible(view.xmin(), view.xmax(), snap) {
-                    if let Some(fp) = fast_pred {
+                    if let Some(ref fp) = fast_pred {
                         if !fp.eval_view(&view) {
                             return true;
                         }
@@ -1900,7 +2094,7 @@ pub(crate) fn try_exec_streaming_single_table_agg(
     for k in fallback_keys {
         if let Some(old_bytes) = db.version_store.find_visible(tid, &k, snap, &db.txn_mgr) {
             if let Ok(view) = RowView::new(&old_bytes, schema) {
-                if let Some(fp) = fast_pred {
+                if let Some(ref fp) = fast_pred {
                     if !fp.eval_view(&view) {
                         continue;
                     }
@@ -2105,7 +2299,7 @@ impl Database {
                                 return Ok((cols, 0));
                             }
                             let schema = &state.entry.schema;
-                            let fast_pred = state.fast_pred;
+                            let fast_pred = state.fast_pred.as_ref();
                             let mut offset_rem = state.offset_remaining;
                             let mut limit_rem = state.limit_remaining;
                             let ncols = proj_cols.len();

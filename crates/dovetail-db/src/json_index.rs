@@ -1184,6 +1184,44 @@ impl JsonIndex {
         Ok(pks)
     }
 
+    /// Zero-allocation O(log N + K) covering scan over an Int64/Timestamp ScalarBTree index,
+    /// invoking `f(col_val, pk)` directly from each 17-byte index key `[0x01][val_be: 8][pk_be: 8]`.
+    pub fn scan_range_i64_values<F: FnMut(i64, i64)>(
+        &self,
+        min_inclusive: Option<i64>,
+        max_inclusive: Option<i64>,
+        mut f: F,
+    ) -> Result<()> {
+        let mut start = [0u8; 17];
+        start[0] = 0x01;
+        if let Some(lo) = min_inclusive {
+            start[1..9].copy_from_slice(&encode_i64_key(lo));
+        }
+        let end_exclusive: [u8; 17] = match max_inclusive {
+            Some(hi) if hi < i64::MAX => {
+                let mut e = [0u8; 17];
+                e[0] = 0x01;
+                e[1..9].copy_from_slice(&encode_i64_key(hi + 1));
+                e
+            }
+            _ => {
+                let mut e = [0u8; 17];
+                e[0] = 0x02;
+                e
+            }
+        };
+        self.tree
+            .scan_range(Some(&start), Some(&end_exclusive), |k, _| {
+                if k.len() == 17 && k[0] == 0x01 {
+                    let val = decode_i64_key(&k[1..9]);
+                    let pk = decode_i64_key(&k[9..17]);
+                    f(val, pk);
+                }
+                true
+            })?;
+        Ok(())
+    }
+
     /// O(log N) lookup for `col = target_bool` on a ScalarBTree BOOL index.
     pub fn lookup_bool(&self, target: bool) -> Result<Vec<i64>> {
         let prefix = [0x03u8, target as u8];

@@ -173,6 +173,20 @@ impl Database {
         })
     }
 
+    pub(crate) fn prepare_from_stmt(&self, stmt: Statement, raw_sql: String) -> PreparedStatement {
+        let fast_pk_select = self.try_compile_fast_pk_select(&stmt);
+        let fast_insert = self.try_compile_fast_insert(&stmt);
+        let fast_pk_update = self.try_compile_fast_pk_update(&stmt);
+        PreparedStatement {
+            sql: raw_sql,
+            stmt,
+            extra_stmts: Vec::new(),
+            fast_pk_select,
+            fast_insert,
+            fast_pk_update,
+        }
+    }
+
     fn try_compile_fast_pk_select(&self, stmt: &Statement) -> Option<FastPkSelectPlan> {
         let Statement::Select(sel) = stmt else {
             return None;
@@ -281,7 +295,7 @@ impl Database {
         let Statement::Insert(ins) = stmt else {
             return None;
         };
-        if ins.columns.is_some() || ins.on_conflict.is_some() || ins.returning.is_some() {
+        if ins.on_conflict.is_some() || ins.returning.is_some() {
             return None;
         }
         let InsertSource::Values(expr_rows) = &ins.source else {
@@ -293,6 +307,16 @@ impl Database {
         let ddl_epoch = self.ddl_epoch.load(AtomicOrdering::Acquire);
         let tid = self.table_id(&ins.table_name)?;
         let entry = self.get_table(tid).ok()?;
+        if let Some(ref cols) = ins.columns {
+            if cols.len() != entry.schema.columns.len()
+                || !cols
+                    .iter()
+                    .zip(entry.schema.columns.iter())
+                    .all(|(cn, sc)| cn.eq_ignore_ascii_case(&sc.name))
+            {
+                return None;
+            }
+        }
         let row_exprs = &expr_rows[0];
         if row_exprs.len() != entry.schema.columns.len() {
             return None;
@@ -3285,12 +3309,15 @@ impl Database {
             {
                 let idx_opt = entry.json_indexes.read().unwrap().get(&idx_name).cloned();
                 if let Some(idx) = idx_opt {
-                    let pks = match scalar_q {
+                    let mut pks = match scalar_q {
                         ScalarIndexQuery::EqStr(s) => idx.lookup_expr_str(&s)?,
                         ScalarIndexQuery::EqI64(n) => idx.lookup_expr_i64(n)?,
                         ScalarIndexQuery::EqBool(b) => idx.lookup_bool(b)?,
                         ScalarIndexQuery::RangeI64(lo, hi) => idx.range_scan_i64(lo, hi)?,
                     };
+                    if pks.len() > 1 {
+                        pks.sort_unstable();
+                    }
                     let bound = bind_expr(w, layout, params)?;
                     let mut rows = Vec::with_capacity(pks.len());
                     for pk in pks {
@@ -4432,6 +4459,85 @@ pub(crate) fn try_match_composite_btree_index(
         }
     }
     best
+}
+
+/// Returns `Some((min_inclusive, max_inclusive))` ONLY when EVERY conjunct in `w` is an exact
+/// equality or range predicate on `col_name` (Int64/Timestamp), guaranteeing a covering index-only
+/// scan needs zero residual predicate checks!
+pub(crate) fn where_covered_by_i64_range(
+    w: &Expr,
+    alias: &str,
+    col_name: &str,
+    params: &[Value],
+) -> Option<(Option<i64>, Option<i64>)> {
+    let mut conjuncts = Vec::new();
+    flatten_and(w, &mut conjuncts);
+    if conjuncts.is_empty() {
+        return None;
+    }
+    let mut min_inc: Option<i64> = None;
+    let mut max_inc: Option<i64> = None;
+    for &c in &conjuncts {
+        match c {
+            Expr::Between {
+                expr,
+                low,
+                high,
+                negated: false,
+            } if matches_col(expr, alias, col_name) => {
+                let lo = eval_const_i64(low, params)?;
+                let hi = eval_const_i64(high, params)?;
+                min_inc = Some(min_inc.map_or(lo, |cur| cur.max(lo)));
+                max_inc = Some(max_inc.map_or(hi, |cur| cur.min(hi)));
+            }
+            Expr::BinaryOp { left, op, right } => {
+                let (eff_op, val) = if matches_col(left, alias, col_name) {
+                    (*op, eval_const_i64(right, params)?)
+                } else if matches_col(right, alias, col_name) {
+                    let flipped = match op {
+                        BinaryOp::Lt => BinaryOp::Gt,
+                        BinaryOp::Le => BinaryOp::Ge,
+                        BinaryOp::Gt => BinaryOp::Lt,
+                        BinaryOp::Ge => BinaryOp::Le,
+                        BinaryOp::Eq => BinaryOp::Eq,
+                        _ => return None,
+                    };
+                    (flipped, eval_const_i64(left, params)?)
+                } else {
+                    return None;
+                };
+                match eff_op {
+                    BinaryOp::Eq => {
+                        min_inc = Some(min_inc.map_or(val, |cur| cur.max(val)));
+                        max_inc = Some(max_inc.map_or(val, |cur| cur.min(val)));
+                    }
+                    BinaryOp::Ge => {
+                        min_inc = Some(min_inc.map_or(val, |cur| cur.max(val)));
+                    }
+                    BinaryOp::Gt => {
+                        if val == i64::MAX {
+                            return Some((Some(1), Some(0)));
+                        }
+                        let lo = val + 1;
+                        min_inc = Some(min_inc.map_or(lo, |cur| cur.max(lo)));
+                    }
+                    BinaryOp::Le => {
+                        max_inc = Some(max_inc.map_or(val, |cur| cur.min(val)));
+                    }
+                    BinaryOp::Lt => {
+                        if val == i64::MIN {
+                            return Some((Some(1), Some(0)));
+                        }
+                        let hi = val - 1;
+                        max_inc = Some(max_inc.map_or(hi, |cur| cur.min(hi)));
+                    }
+                    _ => return None,
+                }
+            }
+            _ => return None,
+        }
+    }
+    Some((min_inc, max_inc))
 }
 
 pub(crate) fn try_match_scalar_btree_index(
