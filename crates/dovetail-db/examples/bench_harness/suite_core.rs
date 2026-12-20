@@ -1,14 +1,16 @@
-use std::ffi::{c_char, c_int};
+use std::ffi::{c_char, c_int, CString};
 use std::path::Path;
-use std::sync::{Arc, Barrier};
+use std::sync::{Arc, Barrier, Mutex};
 use std::time::Instant;
 
 use dovetail_common::Value;
 use dovetail_db::{Connection, Database, DatabaseOptions};
 use dovetail_wal::SyncMode;
 
+use crate::dovetail_ffi_loader::{DovetailCApi, DT_DONE, DT_OK, DT_ROW};
 use crate::platform::{
-    cleanup_db, current_process_memory, percentiles_ms, total_db_disk_bytes, Rng64, WorkerResult,
+    cleanup_db, current_process_memory, harness_p99_scale, harness_sqlite_cache_equal_total,
+    harness_sqlite_writer_app_mutex, percentiles_ms, total_db_disk_bytes, Rng64, WorkerResult,
 };
 use crate::sqlite_ffi::{SqliteApi, SQLITE_DONE, SQLITE_ROW, SQLITE_TRANSIENT};
 
@@ -57,15 +59,22 @@ fn make_json_doc(i: i64) -> String {
 }
 
 pub fn run(scenario: &str, engine: &str, db_path: &Path) -> WorkerResult {
+    let p99_scale = harness_p99_scale();
     match (scenario, engine) {
         ("core_pk_read_10k", "dovetail") => pk_read_10k_dt(db_path),
         ("core_pk_read_10k", "sqlite") => pk_read_10k_sq(db_path),
+        ("core_pk_read_10k_cabi", "dovetail") => pk_read_10k_dt_cabi(db_path),
+        ("core_pk_read_10k_cabi", "sqlite") => pk_read_10k_sq(db_path),
         ("core_insert_10k_txn", "dovetail") => insert_10k_txn_dt(db_path),
         ("core_insert_10k_txn", "sqlite") => insert_10k_txn_sq(db_path),
-        ("core_commit_1w", "dovetail") => commit_durable_dt(db_path, 1, 400),
-        ("core_commit_1w", "sqlite") => commit_durable_sq(db_path, 1, 400),
-        ("core_commit_8w", "dovetail") => commit_durable_dt(db_path, 8, 50),
-        ("core_commit_8w", "sqlite") => commit_durable_sq(db_path, 8, 50),
+        ("core_commit_1w", "dovetail") => commit_durable_dt(db_path, 1, 400 * p99_scale),
+        ("core_commit_1w", "sqlite") => commit_durable_sq(db_path, 1, 400 * p99_scale, false),
+        ("core_commit_8w", "dovetail") => commit_durable_dt(db_path, 8, 50 * p99_scale),
+        ("core_commit_8w", "sqlite") => {
+            commit_durable_sq(db_path, 8, 50 * p99_scale, harness_sqlite_writer_app_mutex())
+        }
+        ("core_commit_8w_appmutex", "dovetail") => commit_durable_dt(db_path, 8, 50 * p99_scale),
+        ("core_commit_8w_appmutex", "sqlite") => commit_durable_sq(db_path, 8, 50 * p99_scale, true),
         ("core_join_3table", "dovetail") => join_3table_dt(db_path),
         ("core_join_3table", "sqlite") => join_3table_sq(db_path),
         ("core_jsonb_50k", "dovetail") => jsonb_50k_dt(db_path),
@@ -73,6 +82,78 @@ pub fn run(scenario: &str, engine: &str, db_path: &Path) -> WorkerResult {
         ("core_fts_50k", "dovetail") => fts_50k_dt(db_path),
         ("core_fts_50k", "sqlite") => fts_50k_sq(db_path),
         _ => panic!("unknown core scenario/engine: {}/{}", scenario, engine),
+    }
+}
+
+// ---- 1b. 10K Prepared SQL PK Point Reads via C-ABI (`dovetail_ffi.dll/.so` vs `sqlite3.dll/.so`) ----
+
+fn pk_read_10k_dt_cabi(db_path: &Path) -> WorkerResult {
+    cleanup_db(db_path);
+    let api = DovetailCApi::load_default()
+        .expect("dovetail_ffi shared library not found (build with `cargo build --release -p dovetail-ffi`)");
+    let p_cstr = CString::new(db_path.to_string_lossy().as_ref()).unwrap();
+    unsafe {
+        let mut db = std::ptr::null_mut();
+        assert_eq!((api.open_with_options)(p_cstr.as_ptr(), 4096, 0, &mut db), DT_OK);
+        api.exec_sql(
+            db,
+            "CREATE TABLE kv (id BIGINT PRIMARY KEY, score BIGINT NOT NULL, status TEXT NOT NULL)",
+        );
+        let ins = api.prepare_sql(db, "INSERT INTO kv VALUES ($1, $2, $3)");
+        let c_active = CString::new("ACTIVE").unwrap();
+        let c_paused = CString::new("PAUSED").unwrap();
+        api.exec_sql(db, "BEGIN");
+        for i in 1..=10_000i64 {
+            assert_eq!((api.bind_int64)(ins, 1, i), DT_OK);
+            assert_eq!((api.bind_int64)(ins, 2, (i * 73) % 10000), DT_OK);
+            let s = if i % 2 == 0 { &c_active } else { &c_paused };
+            assert_eq!((api.bind_text)(ins, 3, s.as_ptr(), s.as_bytes().len()), DT_OK);
+            assert_eq!((api.step)(ins), DT_DONE);
+            assert_eq!((api.reset)(ins), DT_OK);
+        }
+        api.exec_sql(db, "COMMIT");
+        (api.finalize)(ins);
+
+        let sel = api.prepare_sql(db, "SELECT id, score, status FROM kv WHERE id = $1");
+        let mut rng = Rng64::new(0x51A1_1000);
+        let keys: Vec<i64> = (0..10_000)
+            .map(|_| 1 + (rng.range_u64(10_000) as i64))
+            .collect();
+
+        let mut sum = 0i64;
+        let mut tbytes = 0u64;
+        let t0 = Instant::now();
+        for &k in &keys {
+            assert_eq!((api.bind_int64)(sel, 1, k), DT_OK);
+            assert_eq!((api.step)(sel), DT_ROW);
+            let _id = (api.column_int64)(sel, 0);
+            sum += (api.column_int64)(sel, 1);
+            let mut col_len: usize = 0;
+            let p = (api.column_text)(sel, 2, &mut col_len);
+            if !p.is_null() {
+                tbytes += col_len as u64;
+            }
+            assert_eq!((api.step)(sel), DT_DONE);
+            assert_eq!((api.reset)(sel), DT_OK);
+        }
+        let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        let (live, peak, _) = current_process_memory();
+        let disk = total_db_disk_bytes(db_path);
+        (api.finalize)(sel);
+        (api.close)(db);
+        cleanup_db(db_path);
+        WorkerResult {
+            elapsed_ms,
+            aux_ms: 0.0,
+            ops: 10_000,
+            p50_ms: 0.0,
+            p95_ms: 0.0,
+            p99_ms: 0.0,
+            disk_bytes: disk,
+            live_rss_bytes: live,
+            peak_rss_bytes: peak,
+            note: format!("C-ABI sum={} tb={}", sum, tbytes),
+        }
     }
 }
 
@@ -367,6 +448,9 @@ fn commit_durable_dt(db_path: &Path, writers: usize, txns_per_writer: usize) -> 
         all_lats.extend(h.join().unwrap());
     }
     let (p50, p95, p99) = percentiles_ms(&mut all_lats);
+    let (_, wal_pre, _) = db.io_stats();
+    let wal_syncs = wal_pre.sync_calls.max(1);
+    let commits_per_sync = total as f64 / wal_syncs as f64;
     let (live, peak, _) = current_process_memory();
 
     let t_close = Instant::now();
@@ -400,18 +484,32 @@ fn commit_durable_dt(db_path: &Path, writers: usize, txns_per_writer: usize) -> 
         disk_bytes: disk,
         live_rss_bytes: live,
         peak_rss_bytes: peak,
-        note: format!("ckpt={:.1}ms verified={}", aux_ms, total),
+        note: format!(
+            "syncs={} ({:.1}tx/s) p99={:.2}ms ckpt={:.1}ms ok={}",
+            wal_syncs, commits_per_sync, p99, aux_ms, total
+        ),
     }
 }
 
-fn commit_durable_sq(db_path: &Path, writers: usize, txns_per_writer: usize) -> WorkerResult {
+fn commit_durable_sq(
+    db_path: &Path,
+    writers: usize,
+    txns_per_writer: usize,
+    use_app_mutex: bool,
+) -> WorkerResult {
     cleanup_db(db_path);
     let total = (writers * txns_per_writer) as i64;
     let api = Arc::new(SqliteApi::load_default().expect("sqlite3 library not found"));
     let path_str = db_path.to_string_lossy().to_string();
+    let equal_total = harness_sqlite_cache_equal_total();
+    let per_conn_kib = if equal_total && writers > 1 {
+        (65536 / writers as i64).max(1024)
+    } else {
+        65536
+    };
 
     unsafe {
-        let setup = api.open_wal(&path_str, true, 65536, 8192);
+        let setup = api.open_wal(&path_str, true, per_conn_kib, 8192);
         api.exec_sql(
             setup,
             "CREATE TABLE log (id INTEGER PRIMARY KEY, worker INTEGER, payload TEXT);",
@@ -422,6 +520,11 @@ fn commit_durable_sq(db_path: &Path, writers: usize, txns_per_writer: usize) -> 
     let start_barrier = Arc::new(Barrier::new(writers + 1));
     let done_barrier = Arc::new(Barrier::new(writers + 1));
     let close_barrier = Arc::new(Barrier::new(writers + 1));
+    let app_writer_lock: Option<Arc<Mutex<()>>> = if use_app_mutex {
+        Some(Arc::new(Mutex::new(())))
+    } else {
+        None
+    };
 
     let mut handles = Vec::with_capacity(writers);
     for w in 0..writers {
@@ -430,8 +533,9 @@ fn commit_durable_sq(db_path: &Path, writers: usize, txns_per_writer: usize) -> 
         let sb = start_barrier.clone();
         let db_end = done_barrier.clone();
         let cb = close_barrier.clone();
+        let wlock = app_writer_lock.clone();
         handles.push(std::thread::spawn(move || unsafe {
-            let conn = api_c.open_wal(&p_c, true, 65536, 8192);
+            let conn = api_c.open_wal(&p_c, true, per_conn_kib, 8192);
             let ins = api_c.prepare(conn, "INSERT INTO log VALUES (?1, ?2, ?3);");
             let mut lats = Vec::with_capacity(txns_per_writer);
             let base = (w * txns_per_writer) as i64;
@@ -440,6 +544,7 @@ fn commit_durable_sq(db_path: &Path, writers: usize, txns_per_writer: usize) -> 
                 let id = base + j as i64 + 1;
                 let pl = format!("w{}_txn_{}", w, j);
                 let t0 = Instant::now();
+                let _wl = wlock.as_ref().map(|m| m.lock().unwrap());
                 api_c.exec_sql(conn, "BEGIN IMMEDIATE;");
                 (api_c.bind_int64)(ins, 1, id);
                 (api_c.bind_int64)(ins, 2, w as i64);
@@ -453,6 +558,7 @@ fn commit_durable_sq(db_path: &Path, writers: usize, txns_per_writer: usize) -> 
                 assert_eq!((api_c.step)(ins), SQLITE_DONE);
                 (api_c.reset)(ins);
                 api_c.exec_sql(conn, "COMMIT;");
+                drop(_wl);
                 lats.push(t0.elapsed().as_secs_f64() * 1000.0);
             }
             db_end.wait();
@@ -476,7 +582,7 @@ fn commit_durable_sq(db_path: &Path, writers: usize, txns_per_writer: usize) -> 
         all_lats.extend(h.join().unwrap());
     }
     unsafe {
-        let ck = api.open_wal(&path_str, true, 65536, 8192);
+        let ck = api.open_wal(&path_str, true, per_conn_kib, 8192);
         api.exec_sql(ck, "PRAGMA wal_checkpoint(TRUNCATE);");
         (api.close)(ck);
     }
@@ -485,7 +591,7 @@ fn commit_durable_sq(db_path: &Path, writers: usize, txns_per_writer: usize) -> 
 
     // Reopen verification
     unsafe {
-        let db2 = api.open_wal(&path_str, true, 65536, 8192);
+        let db2 = api.open_wal(&path_str, true, per_conn_kib, 8192);
         let s2 = api.prepare(db2, "SELECT COUNT(*), SUM(id), SUM(worker) FROM log;");
         assert_eq!((api.step)(s2), SQLITE_ROW);
         let exp_id_sum = total * (total + 1) / 2;
@@ -509,7 +615,14 @@ fn commit_durable_sq(db_path: &Path, writers: usize, txns_per_writer: usize) -> 
         disk_bytes: disk,
         live_rss_bytes: live,
         peak_rss_bytes: peak,
-        note: format!("ckpt={:.1}ms verified={}", aux_ms, total),
+        note: format!(
+            "{} cache={}KiB/c p99={:.2}ms ckpt={:.1}ms ok={}",
+            if use_app_mutex { "app-mutex" } else { "busy-to" },
+            per_conn_kib,
+            p99,
+            aux_ms,
+            total
+        ),
     }
 }
 
@@ -551,6 +664,7 @@ fn join_3table_dt(db_path: &Path) -> WorkerResult {
         .unwrap();
     }
     conn.commit().unwrap();
+    conn.execute_sql("ANALYZE").unwrap();
 
     let sql = "SELECT u.tier, p.cat, COUNT(*), SUM(o.qty) \
                FROM orders o \
@@ -638,6 +752,7 @@ fn join_3table_sq(db_path: &Path) -> WorkerResult {
             (api.reset)(io);
         }
         api.exec_sql(db, "COMMIT;");
+        api.exec_sql(db, "ANALYZE;");
         (api.finalize)(iu);
         (api.finalize)(ip);
         (api.finalize)(io);

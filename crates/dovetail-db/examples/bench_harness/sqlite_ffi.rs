@@ -167,6 +167,40 @@ impl SqliteApi {
         }
     }
 
+    pub fn compile_options(&self) -> Vec<String> {
+        unsafe {
+            let cpath = CString::new(":memory:").unwrap();
+            let mut db: *mut Sqlite3 = std::ptr::null_mut();
+            if (self.open)(cpath.as_ptr(), &mut db) != SQLITE_OK {
+                return Vec::new();
+            }
+            let stmt = self.prepare(db, "PRAGMA compile_options;");
+            let mut opts = Vec::new();
+            while (self.step)(stmt) == SQLITE_ROW {
+                let p = (self.column_text)(stmt, 0);
+                if !p.is_null() {
+                    opts.push(CStr::from_ptr(p as *const c_char).to_string_lossy().into_owned());
+                }
+            }
+            (self.finalize)(stmt);
+            (self.close)(db);
+            opts
+        }
+    }
+
+    pub unsafe fn verify_integrity_ok(&self, db: *mut Sqlite3) {
+        let stmt = self.prepare(db, "PRAGMA integrity_check;");
+        assert_eq!((self.step)(stmt), SQLITE_ROW);
+        let p = (self.column_text)(stmt, 0);
+        let res = if !p.is_null() {
+            CStr::from_ptr(p as *const c_char).to_string_lossy().into_owned()
+        } else {
+            String::new()
+        };
+        (self.finalize)(stmt);
+        assert_eq!(res, "ok", "SQLite PRAGMA integrity_check failed: {}", res);
+    }
+
     pub unsafe fn exec_sql(&self, db: *mut Sqlite3, sql: &str) {
         let csql = CString::new(sql).unwrap();
         for attempt in 0..200 {
@@ -203,10 +237,14 @@ impl SqliteApi {
         cache_kib: i64,
         wal_autocheckpoint_pages: i64,
     ) -> *mut Sqlite3 {
+        let page_size = crate::platform::harness_sqlite_page_size();
         let cpath = CString::new(path).unwrap();
         let mut db: *mut Sqlite3 = std::ptr::null_mut();
         assert_eq!((self.open)(cpath.as_ptr(), &mut db), SQLITE_OK);
         (self.busy_timeout)(db, 60_000);
+        if page_size != 4096 {
+            self.exec_sql(db, &format!("PRAGMA page_size={};", page_size));
+        }
         self.exec_sql(db, "PRAGMA journal_mode=WAL;");
         self.exec_sql(
             db,

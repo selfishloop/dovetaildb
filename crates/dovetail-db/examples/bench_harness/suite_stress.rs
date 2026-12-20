@@ -1,6 +1,6 @@
 use std::ffi::{c_char, c_int};
 use std::path::Path;
-use std::sync::{Arc, Barrier};
+use std::sync::{Arc, Barrier, Mutex};
 use std::time::Instant;
 
 use dovetail_common::Value;
@@ -8,7 +8,8 @@ use dovetail_db::{Connection, Database, DatabaseOptions};
 use dovetail_wal::SyncMode;
 
 use crate::platform::{
-    cleanup_db, current_process_memory, mib_u64, mib_usize, percentiles_ms, total_db_disk_bytes,
+    cleanup_db, current_process_memory, harness_p99_scale, harness_sqlite_cache_equal_total,
+    harness_sqlite_writer_app_mutex, mib_u64, mib_usize, percentiles_ms, total_db_disk_bytes,
     Rng64, WorkerResult,
 };
 use crate::sqlite_ffi::{SqliteApi, SQLITE_DONE, SQLITE_ROW, SQLITE_TRANSIENT};
@@ -96,6 +97,7 @@ fn random_pk_250k_dt(db_path: &Path) -> WorkerResult {
     let aux_ms = tr.elapsed().as_secs_f64() * 1000.0;
     let (live, peak, _) = current_process_memory();
     let disk = total_db_disk_bytes(db_path);
+    assert_eq!(db.verify_integrity(false), vec!["ok".to_string()]);
     drop(conn);
     drop(db);
     cleanup_db(db_path);
@@ -238,6 +240,7 @@ fn churn_vacuum_dt(db_path: &Path) -> WorkerResult {
     let chk = conn.execute_sql("SELECT COUNT(*) FROM churn").unwrap();
     assert_eq!(chk.rows[0][0], Value::Int64(100_000));
     let (live, peak, _) = current_process_memory();
+    assert_eq!(db.verify_integrity(false), vec!["ok".to_string()]);
     drop(conn);
     drop(db);
     cleanup_db(db_path);
@@ -347,8 +350,9 @@ fn ycsb_mixed_8r4w_dt(db_path: &Path) -> WorkerResult {
     const INIT_ROWS: i64 = 20_000;
     const READERS: usize = 8;
     const WRITERS: usize = 4;
-    const READS_PER_THREAD: usize = 500;
-    const WRITES_PER_THREAD: usize = 50;
+    let p99_scale = harness_p99_scale();
+    let reads_per_thread: usize = 500 * p99_scale;
+    let writes_per_thread: usize = 50 * p99_scale;
 
     let db = Arc::new(Database::open(db_path, dt_opts(4096, true, 32 * 1024 * 1024)).unwrap());
     {
@@ -378,9 +382,9 @@ fn ycsb_mixed_8r4w_dt(db_path: &Path) -> WorkerResult {
         r_handles.push(std::thread::spawn(move || {
             let mut conn = Connection::new(db_c);
             let mut rng = Rng64::new(0x1000 + r as u64);
-            let mut lats = Vec::with_capacity(READS_PER_THREAD);
+            let mut lats = Vec::with_capacity(reads_per_thread);
             sb.wait();
-            for _ in 0..READS_PER_THREAD {
+            for _ in 0..reads_per_thread {
                 let k = rng.skewed_id(INIT_ROWS);
                 let t0 = Instant::now();
                 let res = conn.execute_prepared(&sp, &[Value::Int64(k)]).unwrap();
@@ -400,9 +404,9 @@ fn ycsb_mixed_8r4w_dt(db_path: &Path) -> WorkerResult {
         let eb = done_b.clone();
         w_handles.push(std::thread::spawn(move || {
             let mut conn = Connection::new(db_c);
-            let mut lats = Vec::with_capacity(WRITES_PER_THREAD);
+            let mut lats = Vec::with_capacity(writes_per_thread);
             sb.wait();
-            for j in 0..WRITES_PER_THREAD {
+            for j in 0..writes_per_thread {
                 // Disjoint writer hot keys so we measure storage concurrency rather than app-level conflict aborts
                 let k = 1 + ((w * 500 + j) as i64) % INIT_ROWS;
                 let t0 = Instant::now();
@@ -432,23 +436,28 @@ fn ycsb_mixed_8r4w_dt(db_path: &Path) -> WorkerResult {
     }
     let (_, _, r_p99) = percentiles_ms(&mut r_lats);
     let (w_p50, w_p95, w_p99) = percentiles_ms(&mut w_lats);
+    let (_, wio, _) = db.io_stats();
     let (live, peak, _) = current_process_memory();
     db.checkpoint().unwrap();
     let disk = total_db_disk_bytes(db_path);
+    assert_eq!(db.verify_integrity(false), vec!["ok".to_string()]);
     drop(db);
     cleanup_db(db_path);
 
     WorkerResult {
         elapsed_ms,
         aux_ms: r_p99,
-        ops: (READERS * READS_PER_THREAD + WRITERS * WRITES_PER_THREAD) as u64,
+        ops: (READERS * reads_per_thread + WRITERS * writes_per_thread) as u64,
         p50_ms: w_p50,
         p95_ms: w_p95,
         p99_ms: w_p99,
         disk_bytes: disk,
         live_rss_bytes: live,
         peak_rss_bytes: peak,
-        note: format!("r_p99={:.2}ms w_p99={:.2}ms", r_p99, w_p99),
+        note: format!(
+            "r_p99={:.2}ms w_p99={:.2}ms syncs={}",
+            r_p99, w_p99, wio.sync_calls
+        ),
     }
 }
 
@@ -457,13 +466,21 @@ fn ycsb_mixed_8r4w_sq(db_path: &Path) -> WorkerResult {
     const INIT_ROWS: i64 = 20_000;
     const READERS: usize = 8;
     const WRITERS: usize = 4;
-    const READS_PER_THREAD: usize = 500;
-    const WRITES_PER_THREAD: usize = 50;
+    let p99_scale = harness_p99_scale();
+    let reads_per_thread: usize = 500 * p99_scale;
+    let writes_per_thread: usize = 50 * p99_scale;
+    let total_conns = (READERS + WRITERS) as i64;
+    let per_conn_kib = if harness_sqlite_cache_equal_total() {
+        (65536 / total_conns).max(1024)
+    } else {
+        65536
+    };
+    let use_app_mutex = harness_sqlite_writer_app_mutex();
 
     let api = Arc::new(SqliteApi::load_default().expect("sqlite3 library not found"));
     let p_str = db_path.to_string_lossy().to_string();
     unsafe {
-        let setup = api.open_wal(&p_str, true, 65536, 8192);
+        let setup = api.open_wal(&p_str, true, per_conn_kib, 8192);
         api.exec_sql(setup, "CREATE TABLE acc (id INTEGER PRIMARY KEY, bal INTEGER NOT NULL, tag TEXT);");
         let ins = api.prepare(setup, "INSERT INTO acc VALUES (?1, ?2, ?3);");
         api.exec_sql(setup, "BEGIN;");
@@ -481,6 +498,11 @@ fn ycsb_mixed_8r4w_sq(db_path: &Path) -> WorkerResult {
 
     let start_b = Arc::new(Barrier::new(READERS + WRITERS + 1));
     let done_b = Arc::new(Barrier::new(READERS + WRITERS + 1));
+    let app_wlock: Option<Arc<Mutex<()>>> = if use_app_mutex {
+        Some(Arc::new(Mutex::new(())))
+    } else {
+        None
+    };
 
     let mut r_handles = Vec::new();
     for r in 0..READERS {
@@ -489,12 +511,12 @@ fn ycsb_mixed_8r4w_sq(db_path: &Path) -> WorkerResult {
         let sb = start_b.clone();
         let eb = done_b.clone();
         r_handles.push(std::thread::spawn(move || unsafe {
-            let conn = api_c.open_wal(&pc, true, 65536, 8192);
+            let conn = api_c.open_wal(&pc, true, per_conn_kib, 8192);
             let sel = api_c.prepare(conn, "SELECT id, bal, tag FROM acc WHERE id = ?1;");
             let mut rng = Rng64::new(0x1000 + r as u64);
-            let mut lats = Vec::with_capacity(READS_PER_THREAD);
+            let mut lats = Vec::with_capacity(reads_per_thread);
             sb.wait();
-            for _ in 0..READS_PER_THREAD {
+            for _ in 0..reads_per_thread {
                 let k = rng.skewed_id(INIT_ROWS);
                 let t0 = Instant::now();
                 (api_c.bind_int64)(sel, 1, k);
@@ -518,20 +540,23 @@ fn ycsb_mixed_8r4w_sq(db_path: &Path) -> WorkerResult {
         let pc = p_str.clone();
         let sb = start_b.clone();
         let eb = done_b.clone();
+        let wl = app_wlock.clone();
         w_handles.push(std::thread::spawn(move || unsafe {
-            let conn = api_c.open_wal(&pc, true, 65536, 8192);
+            let conn = api_c.open_wal(&pc, true, per_conn_kib, 8192);
             let upd = api_c.prepare(conn, "UPDATE acc SET bal = ?1 WHERE id = ?2;");
-            let mut lats = Vec::with_capacity(WRITES_PER_THREAD);
+            let mut lats = Vec::with_capacity(writes_per_thread);
             sb.wait();
-            for j in 0..WRITES_PER_THREAD {
+            for j in 0..writes_per_thread {
                 let k = 1 + ((w * 500 + j) as i64) % INIT_ROWS;
                 let t0 = Instant::now();
+                let _g = wl.as_ref().map(|m| m.lock().unwrap());
                 api_c.exec_sql(conn, "BEGIN IMMEDIATE;");
                 (api_c.bind_int64)(upd, 1, 1000 + j as i64);
                 (api_c.bind_int64)(upd, 2, k);
                 assert_eq!((api_c.step)(upd), SQLITE_DONE);
                 (api_c.reset)(upd);
                 api_c.exec_sql(conn, "COMMIT;");
+                drop(_g);
                 lats.push(t0.elapsed().as_secs_f64() * 1000.0);
             }
             eb.wait();
@@ -558,19 +583,27 @@ fn ycsb_mixed_8r4w_sq(db_path: &Path) -> WorkerResult {
     let (w_p50, w_p95, w_p99) = percentiles_ms(&mut w_lats);
     let (live, peak, _) = current_process_memory();
     let disk = total_db_disk_bytes(db_path);
+    unsafe {
+        let ck = api.open_wal(&p_str, true, per_conn_kib, 8192);
+        api.verify_integrity_ok(ck);
+        (api.close)(ck);
+    }
     cleanup_db(db_path);
 
     WorkerResult {
         elapsed_ms,
         aux_ms: r_p99,
-        ops: (READERS * READS_PER_THREAD + WRITERS * WRITES_PER_THREAD) as u64,
+        ops: (READERS * reads_per_thread + WRITERS * writes_per_thread) as u64,
         p50_ms: w_p50,
         p95_ms: w_p95,
         p99_ms: w_p99,
         disk_bytes: disk,
         live_rss_bytes: live,
         peak_rss_bytes: peak,
-        note: format!("r_p99={:.2}ms w_p99={:.2}ms", r_p99, w_p99),
+        note: format!(
+            "r_p99={:.2}ms w_p99={:.2}ms cache={}KiB/c",
+            r_p99, w_p99, per_conn_kib
+        ),
     }
 }
 
@@ -627,6 +660,7 @@ fn long_snapshot_gc_dt(db_path: &Path) -> WorkerResult {
     let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
     let (live, peak, _) = current_process_memory();
     let disk = total_db_disk_bytes(db_path);
+    assert_eq!(db.verify_integrity(false), vec!["ok".to_string()]);
     drop(reader);
     drop(writer);
     drop(db);
@@ -770,6 +804,7 @@ fn secondary_idx_100k_dt(db_path: &Path) -> WorkerResult {
     db.checkpoint().unwrap();
     let (live, peak, _) = current_process_memory();
     let disk = total_db_disk_bytes(db_path);
+    assert_eq!(db.verify_integrity(false), vec!["ok".to_string()]);
     drop(conn);
     drop(db);
     cleanup_db(db_path);
@@ -904,6 +939,7 @@ fn wal_recovery_dt(db_path: &Path) -> WorkerResult {
     assert_eq!(cnt.rows[0][0], Value::Int64(100_000));
     let (live, peak, _) = current_process_memory();
     let disk = total_db_disk_bytes(&snap_copy);
+    assert_eq!(db2.verify_integrity(false), vec!["ok".to_string()]);
     drop(db2);
     cleanup_db(db_path);
     cleanup_db(&snap_copy);
@@ -1043,6 +1079,7 @@ fn overflow_blobs_dt(db_path: &Path) -> WorkerResult {
     assert_eq!(cnt, 250);
     assert!(total_len > 250 * 60_000);
     let (live, peak, _) = current_process_memory();
+    assert_eq!(db.verify_integrity(false), vec!["ok".to_string()]);
     drop(conn);
     drop(db);
     cleanup_db(db_path);

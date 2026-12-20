@@ -124,7 +124,7 @@ pub fn current_process_memory() -> (usize, usize, usize) {
 
 pub fn total_db_disk_bytes(base: &Path) -> u64 {
     let mut total = 0u64;
-    for suffix in ["", ".dtwal", ".dtdwb", ".lock", "-wal", "-shm", "-journal"] {
+    for suffix in ["", ".dtwal", ".dtdwb", ".dtspill", ".lock", "-wal", "-shm", "-journal"] {
         let p = PathBuf::from(format!("{}{}", base.display(), suffix));
         if let Ok(m) = std::fs::metadata(&p) {
             total += m.len();
@@ -134,9 +134,36 @@ pub fn total_db_disk_bytes(base: &Path) -> u64 {
 }
 
 pub fn cleanup_db(base: &Path) {
-    for suffix in ["", ".dtwal", ".dtdwb", ".lock", "-wal", "-shm", "-journal"] {
+    for suffix in ["", ".dtwal", ".dtdwb", ".dtspill", ".lock", "-wal", "-shm", "-journal"] {
         let _ = std::fs::remove_file(format!("{}{}", base.display(), suffix));
     }
+}
+
+pub fn harness_p99_scale() -> usize {
+    std::env::var("HARNESS_P99_SCALE")
+        .ok()
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(1)
+        .max(1)
+}
+
+pub fn harness_sqlite_page_size() -> usize {
+    std::env::var("HARNESS_SQLITE_PAGE_SIZE")
+        .ok()
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(4096)
+}
+
+pub fn harness_sqlite_cache_equal_total() -> bool {
+    std::env::var("HARNESS_SQLITE_CACHE_MODE")
+        .map(|s| s != "per-conn")
+        .unwrap_or(true)
+}
+
+pub fn harness_sqlite_writer_app_mutex() -> bool {
+    std::env::var("HARNESS_SQLITE_WRITER_MODE")
+        .map(|s| s == "app-mutex")
+        .unwrap_or(false)
 }
 
 pub fn mib_usize(b: usize) -> f64 {
@@ -225,4 +252,22 @@ pub fn median_f64(mut vals: Vec<f64>) -> f64 {
     } else {
         (vals[mid - 1] + vals[mid]) / 2.0
     }
+}
+
+/// Returns `(p25, median, p75)` for dispersion/IQR reporting across multi-round runs.
+pub fn iqr_f64(mut vals: Vec<f64>) -> (f64, f64, f64) {
+    if vals.is_empty() {
+        return (0.0, 0.0, 0.0);
+    }
+    vals.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let at = |pct: f64| -> f64 {
+        let idx = (((vals.len() - 1) as f64) * pct).round() as usize;
+        vals[idx.min(vals.len() - 1)]
+    };
+    let med = if vals.len() % 2 == 1 {
+        vals[vals.len() / 2]
+    } else {
+        (vals[vals.len() / 2 - 1] + vals[vals.len() / 2]) / 2.0
+    };
+    (at(0.25), med, at(0.75))
 }

@@ -94,8 +94,14 @@ pub fn run(scenario: &str, engine: &str, db_path: &Path) -> WorkerResult {
             }
             db.checkpoint().unwrap();
             let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+            let (pio, wio, _) = db.io_stats();
             let (live, peak, _) = current_process_memory();
             let disk = total_db_disk_bytes(db_path);
+            let logical_bytes = (ROW_COUNT as f64) * 82.0; // 3x8B ints + 6B + 52B text
+            let total_written =
+                (pio.bytes_written + pio.dwb_bytes_written + wio.total_wal_bytes_written) as f64;
+            let wa = total_written / logical_bytes;
+            let sa = (disk as f64) / logical_bytes;
             drop(conn);
             drop(db);
             WorkerResult {
@@ -108,7 +114,7 @@ pub fn run(scenario: &str, engine: &str, db_path: &Path) -> WorkerResult {
                 disk_bytes: disk,
                 live_rss_bytes: live,
                 peak_rss_bytes: peak,
-                note: "WAL+NORMAL 64MiB".into(),
+                note: format!("WA={:.2}x SA={:.2}x syncs={}", wa, sa, pio.sync_calls + wio.sync_calls),
             }
         }
 
@@ -186,6 +192,14 @@ pub fn run(scenario: &str, engine: &str, db_path: &Path) -> WorkerResult {
             assert_eq!(rows, ROW_COUNT as u64);
             assert_eq!(nsum, exp_num);
             assert_eq!(tb, exp_tb);
+            let (pio, _, bp) = db.io_stats();
+            let logical_bytes = (ROW_COUNT as f64) * 82.0;
+            let ra = (pio.bytes_read as f64) / logical_bytes;
+            let hit_pct = if bp.hits + bp.misses > 0 {
+                (bp.hits as f64) * 100.0 / ((bp.hits + bp.misses) as f64)
+            } else {
+                0.0
+            };
             let (live, peak, _) = current_process_memory();
             let disk = total_db_disk_bytes(db_path);
             drop(db);
@@ -199,7 +213,7 @@ pub fn run(scenario: &str, engine: &str, db_path: &Path) -> WorkerResult {
                 disk_bytes: disk,
                 live_rss_bytes: live,
                 peak_rss_bytes: peak,
-                note: "5-col stream".into(),
+                note: format!("RA={:.2}x hit={:.1}% OS:warm-unflushed", ra, hit_pct),
             }
         }
 
@@ -244,7 +258,7 @@ pub fn run(scenario: &str, engine: &str, db_path: &Path) -> WorkerResult {
                     disk_bytes: disk,
                     live_rss_bytes: live,
                     peak_rss_bytes: peak,
-                    note: "5-col step".into(),
+                    note: "5-col step OS:warm-unflushed".into(),
                 }
             }
         }

@@ -80,6 +80,8 @@ pub struct WalStats {
     pub flushes_count: u64,
     pub batches_merged: u64,
     pub wal_bytes_written: u64,
+    pub total_wal_bytes_written: u64,
+    pub sync_calls: u64,
 }
 
 /// High-throughput Pre-Allocated Physiological WAL with Leader-Follower Group Commit.
@@ -95,6 +97,8 @@ pub struct WalManager {
     group_state: Mutex<GroupCommitState>,
     group_cv: Condvar,
     disk: Mutex<WalDiskState>,
+    total_wal_bytes_written: AtomicU64,
+    sync_calls: AtomicU64,
 }
 
 impl WalManager {
@@ -136,6 +140,8 @@ impl WalManager {
                     checkpoint_lsn: 0,
                 },
             }),
+            total_wal_bytes_written: AtomicU64::new(0),
+            sync_calls: AtomicU64::new(0),
         }
     }
 
@@ -224,6 +230,8 @@ impl WalManager {
                 initial_prealloc_size: prealloc_size,
                 header,
             }),
+            total_wal_bytes_written: AtomicU64::new(0),
+            sync_calls: AtomicU64::new(0),
         })
     }
 
@@ -248,6 +256,8 @@ impl WalManager {
             flushes_count: g.flushes_count,
             batches_merged: g.batches_merged,
             wal_bytes_written: d.write_pos.saturating_sub(WAL_HEADER_SIZE as u64),
+            total_wal_bytes_written: self.total_wal_bytes_written.load(Ordering::Relaxed),
+            sync_calls: self.sync_calls.load(Ordering::Relaxed),
         }
     }
 
@@ -406,8 +416,11 @@ impl WalManager {
         file.write_all(to_write)?;
         // Write 8-byte zero sentinel right after this batch so torn/stale tails never decode.
         file.write_all(&[0u8; 8])?;
+        self.total_wal_bytes_written
+            .fetch_add(to_write.len() as u64 + 8, Ordering::Relaxed);
         if self.sync_mode == SyncMode::Full {
             file.sync_data()?;
+            self.sync_calls.fetch_add(1, Ordering::Relaxed);
         }
         disk.write_pos += to_write.len() as u64;
         Ok(())
@@ -441,6 +454,7 @@ impl WalManager {
         }
         if self.sync_mode == SyncMode::Full {
             file.sync_data()?;
+            self.sync_calls.fetch_add(1, Ordering::Relaxed);
         }
         disk.write_pos = WAL_HEADER_SIZE as u64;
         Ok(())
@@ -472,6 +486,7 @@ impl WalManager {
         disk.prealloc_size = min_len;
         if self.sync_mode == SyncMode::Full {
             file.sync_data()?;
+            self.sync_calls.fetch_add(1, Ordering::Relaxed);
         }
         disk.write_pos = WAL_HEADER_SIZE as u64;
         Ok(())

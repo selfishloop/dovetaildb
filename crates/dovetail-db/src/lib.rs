@@ -4106,20 +4106,41 @@ impl Database {
         self.pager.active_meta_slot_offset()
     }
 
+    /// Returns cumulative storage, WAL, and buffer pool I/O counters for WA/SA/RA telemetry.
+    pub fn io_stats(
+        &self,
+    ) -> (
+        dovetail_storage::PagerIoStats,
+        WalStats,
+        dovetail_storage::BufferPoolStats,
+    ) {
+        (
+            self.pager.io_stats(),
+            self.wal.stats(),
+            self.pool.stats(),
+        )
+    }
+
     /// Runs a comprehensive structural, CRC32C/AEAD, key-ordering, leaf-chain, overflow-chain,
-    /// and row-decoding integrity audit across Page 0, the system catalog, every table, and every
-    /// secondary index (`PRAGMA integrity_check` / `PRAGMA quick_check`).
+    /// cross-tree page ownership, free-list intersection, row-decoding, and secondary-index
+    /// bidirectional consistency audit across Page 0, catalog, tables, and indexes
+    /// (`PRAGMA integrity_check` / `PRAGMA quick_check`).
     /// Returns `vec!["ok".into()]` if zero errors are found, or a list of exact diagnostics.
     pub fn verify_integrity(&self, quick: bool) -> Vec<String> {
         let mut errors = Vec::new();
+        let mut global_owned: HashMap<PageId, String> = HashMap::new();
 
         // 1. Verify Page 0 A/B Meta Page on disk
         if let Err(e) = self.pager.verify_meta_on_disk() {
             errors.push(format!("meta page 0 corruption: {}", e));
         }
 
-        // 2. Verify system catalog B+Tree
-        errors.extend(self.catalog_tree.verify_integrity("catalog", !quick));
+        // 2. Verify system catalog B+Tree (and register its live pages)
+        errors.extend(self.catalog_tree.verify_integrity_with_owned(
+            "catalog",
+            !quick,
+            &mut global_owned,
+        ));
 
         // 3. Verify every persisted table B+Tree, row encoding, and secondary index B+Tree
         let mut tables: Vec<Arc<TableEntry>> = self
@@ -4129,27 +4150,17 @@ impl Database {
             .collect();
         tables.sort_by(|a, b| a.schema.name.cmp(&b.schema.name));
 
+        let can_check_idx_parity = !quick && !self.txn_mgr.has_active_txns();
+        let snap = self.txn_mgr.read_only_snapshot();
+
         for entry in tables {
             let tlabel = format!("table '{}'", entry.schema.name);
-            let tree_errs = entry.tree.verify_integrity(&tlabel, !quick);
+            let tree_errs =
+                entry
+                    .tree
+                    .verify_integrity_with_owned(&tlabel, !quick, &mut global_owned);
             let tree_ok = tree_errs.is_empty();
             errors.extend(tree_errs);
-
-            if !quick && tree_ok {
-                let mut row_err_count = 0usize;
-                if let Err(e) = entry.tree.scan_range(None, None, |_k, bytes| {
-                    if let Err(re) = RowView::new(bytes, &entry.schema) {
-                        errors.push(format!("{}: corrupt row encoding: {}", tlabel, re));
-                        row_err_count += 1;
-                        if row_err_count >= 16 {
-                            return false;
-                        }
-                    }
-                    true
-                }) {
-                    errors.push(format!("{}: row scan error: {}", tlabel, e));
-                }
-            }
 
             let mut idxs: Vec<Arc<JsonIndex>> = entry
                 .json_indexes
@@ -4159,10 +4170,110 @@ impl Database {
                 .cloned()
                 .collect();
             idxs.sort_by(|a, b| a.name.cmp(&b.name));
+
+            let mut live_pks: Option<std::collections::HashSet<[u8; 8]>> = None;
+            let mut scalar_non_null_counts: HashMap<usize, usize> = HashMap::new();
+            if can_check_idx_parity && tree_ok && !idxs.is_empty() {
+                live_pks = Some(std::collections::HashSet::new());
+                for idx in &idxs {
+                    if matches!(idx.kind, JsonIndexKind::ScalarBTree) && idx.predicate.is_none() {
+                        scalar_non_null_counts.insert(idx.json_col_idx, 0);
+                    }
+                }
+            }
+
+            if !quick && tree_ok {
+                let mut row_err_count = 0usize;
+                let vis = self.txn_mgr.visibility_guard();
+                if let Err(e) = entry.tree.scan_range(None, None, |k, bytes| {
+                    match RowView::new(bytes, &entry.schema) {
+                        Ok(view) => {
+                            if let Some(ref mut pk_set) = live_pks {
+                                if k.len() == 8 && vis.is_visible(view.xmin(), view.xmax(), &snap) {
+                                    let mut kb = [0u8; 8];
+                                    kb.copy_from_slice(k);
+                                    pk_set.insert(kb);
+                                    for (&ci, cnt) in &mut scalar_non_null_counts {
+                                        if !view.is_null(ci) {
+                                            *cnt += 1;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Err(re) => {
+                            errors.push(format!("{}: corrupt row encoding: {}", tlabel, re));
+                            row_err_count += 1;
+                            if row_err_count >= 16 {
+                                return false;
+                            }
+                        }
+                    }
+                    true
+                }) {
+                    errors.push(format!("{}: row scan error: {}", tlabel, e));
+                }
+            }
+
             for idx in idxs {
                 let ilabel = format!("index '{}.{}'", entry.schema.name, idx.name);
-                errors.extend(idx.tree.verify_integrity(&ilabel, !quick));
+                let idx_errs =
+                    idx.tree
+                        .verify_integrity_with_owned(&ilabel, !quick, &mut global_owned);
+                let idx_ok = idx_errs.is_empty();
+                errors.extend(idx_errs);
+
+                // Bidirectional secondary-index <-> primary-table consistency audit
+                if idx_ok {
+                    if let Some(ref pk_set) = live_pks {
+                        if matches!(
+                            idx.kind,
+                            JsonIndexKind::ScalarBTree
+                                | JsonIndexKind::CompositeBTree { .. }
+                                | JsonIndexKind::PathExpression { .. }
+                        ) {
+                            let mut idx_entries = 0usize;
+                            let mut dangling = 0usize;
+                            let _ = idx.tree.scan_range(None, None, |ik, _| {
+                                idx_entries += 1;
+                                if ik.len() >= 8 {
+                                    let mut pk8 = [0u8; 8];
+                                    pk8.copy_from_slice(&ik[ik.len() - 8..]);
+                                    if !pk_set.contains(&pk8) {
+                                        dangling += 1;
+                                    }
+                                }
+                                true
+                            });
+                            if dangling > 0 {
+                                errors.push(format!(
+                                    "{}: {} dangling secondary index entries pointing to missing/deleted primary rows",
+                                    ilabel, dangling
+                                ));
+                            }
+                            if matches!(idx.kind, JsonIndexKind::ScalarBTree)
+                                && idx.predicate.is_none()
+                            {
+                                if let Some(&expected) =
+                                    scalar_non_null_counts.get(&idx.json_col_idx)
+                                {
+                                    if idx_entries != expected {
+                                        errors.push(format!(
+                                            "{}: index/table count mismatch (index has {}, table has {} non-null live rows)",
+                                            ilabel, idx_entries, expected
+                                        ));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
+        }
+
+        // 4. Verify on-disk free-list chain & ensure ZERO overlap with live owned pages
+        if !quick {
+            errors.extend(self.pager.verify_free_list(&global_owned));
         }
 
         if errors.is_empty() {

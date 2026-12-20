@@ -1965,6 +1965,18 @@ impl BTree {
     /// - Overflow page chain verification when `check_overflows` is true
     /// Returns a list of human-readable corruption diagnostics (empty = healthy).
     pub fn verify_integrity(&self, label: &str, check_overflows: bool) -> Vec<String> {
+        let mut ignored = std::collections::HashMap::new();
+        self.verify_integrity_with_owned(label, check_overflows, &mut ignored)
+    }
+
+    /// Same as `verify_integrity`, additionally registering every visited B+Tree & overflow page into
+    /// `global_owned` so the caller can detect cross-tree page collisions AND free-list intersections.
+    pub fn verify_integrity_with_owned(
+        &self,
+        label: &str,
+        check_overflows: bool,
+        global_owned: &mut std::collections::HashMap<PageId, String>,
+    ) -> Vec<String> {
         let _tree_guard = self.tree_latch.read().unwrap();
         let root_id = self.root_page_id.load(AtomicOrdering::Acquire);
         let mut errors = Vec::new();
@@ -1983,6 +1995,15 @@ impl BTree {
             &mut leaves,
             &mut errors,
         );
+
+        for pid in &visited {
+            if let Some(prev_owner) = global_owned.insert(*pid, label.to_owned()) {
+                errors.push(format!(
+                    "{}: page {} is ALSO owned by {} (multi-owner corruption)",
+                    label, pid, prev_owner
+                ));
+            }
+        }
 
         // Verify leaf doubly-linked sibling chain matches tree traversal order
         if !leaves.is_empty() && errors.is_empty() {

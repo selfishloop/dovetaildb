@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
 use std::io::{BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -259,6 +260,15 @@ fn write_all_at(file: &File, mut buf: &[u8], mut offset: u64) -> Result<()> {
     Ok(())
 }
 
+/// Lightweight cumulative I/O counters for Write/Read Amplification and sync telemetry.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct PagerIoStats {
+    pub bytes_read: u64,
+    pub bytes_written: u64,
+    pub dwb_bytes_written: u64,
+    pub sync_calls: u64,
+}
+
 /// 16KB File-backed Pager supporting concurrent lock-free positional page reads and writes,
 /// double-buffered A/B meta page slots, InnoDB-style Doublewrite Buffer (`.dtdwb`) torn-page
 /// protection, and optional transparent ChaCha20-Poly1305 AEAD encryption at rest.
@@ -269,6 +279,10 @@ pub struct Pager {
     dwb_lock: Mutex<()>,
     encryption_key: Option<[u8; 32]>,
     nonce_gen: AtomicU64,
+    bytes_read: AtomicU64,
+    bytes_written: AtomicU64,
+    dwb_bytes_written: AtomicU64,
+    sync_calls: AtomicU64,
 }
 
 impl Pager {
@@ -352,7 +366,70 @@ impl Pager {
             dwb_lock: Mutex::new(()),
             encryption_key,
             nonce_gen: AtomicU64::new(initial_nonce),
+            bytes_read: AtomicU64::new(0),
+            bytes_written: AtomicU64::new(0),
+            dwb_bytes_written: AtomicU64::new(0),
+            sync_calls: AtomicU64::new(0),
         })
+    }
+
+    pub fn io_stats(&self) -> PagerIoStats {
+        PagerIoStats {
+            bytes_read: self.bytes_read.load(Ordering::Relaxed),
+            bytes_written: self.bytes_written.load(Ordering::Relaxed),
+            dwb_bytes_written: self.dwb_bytes_written.load(Ordering::Relaxed),
+            sync_calls: self.sync_calls.load(Ordering::Relaxed),
+        }
+    }
+
+    /// Walks the on-disk free list starting from `meta.free_list_head`, verifying:
+    /// - every free page ID is within `1..page_count`
+    /// - no cycle exists in the free list
+    /// - every free page has `PageType::Free` and passes CRC32C/AEAD verification
+    /// - NO free page overlaps with `live_owned` (no double-ownership between live trees and free list!)
+    pub fn verify_free_list(&self, live_owned: &HashMap<PageId, String>) -> Vec<String> {
+        let mut errors = Vec::new();
+        let meta = self.meta_snapshot();
+        let max_pages = meta.page_count;
+        let mut seen = std::collections::HashSet::new();
+        let mut cur = meta.free_list_head;
+        let mut tmp = Page::new();
+        while cur != 0 {
+            if cur >= max_pages {
+                errors.push(format!(
+                    "free_list: page {} out of valid range (1..{})",
+                    cur, max_pages
+                ));
+                break;
+            }
+            if !seen.insert(cur) {
+                errors.push(format!("free_list: cycle detected at page {}", cur));
+                break;
+            }
+            if let Some(owner) = live_owned.get(&cur) {
+                errors.push(format!(
+                    "free_list: page {} is BOTH on free list and owned by {}",
+                    cur, owner
+                ));
+            }
+            match self.read_page(cur, &mut tmp) {
+                Ok(()) => {
+                    if tmp.page_type() != Some(PageType::Free) {
+                        errors.push(format!(
+                            "free_list: page {} has unexpected type {:?}",
+                            cur,
+                            tmp.page_type()
+                        ));
+                    }
+                    cur = tmp.next_page_id();
+                }
+                Err(e) => {
+                    errors.push(format!("free_list: failed reading page {}: {}", cur, e));
+                    break;
+                }
+            }
+        }
+        errors
     }
 
     /// Replays a complete, checksum-verified `.dtdwb` file into `db_file` on startup.
@@ -500,6 +577,8 @@ impl Pager {
         if let Some(ref key) = self.encryption_key {
             let mut disk = vec![0u8; ENCRYPTED_PAGE_DISK_SIZE];
             read_exact_at(&self.file, &mut disk, offset)?;
+            self.bytes_read
+                .fetch_add(ENCRYPTED_PAGE_DISK_SIZE as u64, Ordering::Relaxed);
             let nonce: [u8; 12] = disk[0..12].try_into().unwrap();
             let stored_pid = u32::from_le_bytes(nonce[0..4].try_into().unwrap());
             if stored_pid != page_id {
@@ -516,6 +595,8 @@ impl Pager {
             out.data.copy_from_slice(ct);
         } else {
             read_exact_at(&self.file, &mut out.data, offset)?;
+            self.bytes_read
+                .fetch_add(PAGE_SIZE as u64, Ordering::Relaxed);
         }
         out.verify_checksum()?;
         Ok(())
@@ -613,14 +694,20 @@ impl Pager {
                 .truncate(true)
                 .open(&dwb_path)?;
             dwb_file.write_all(&buf)?;
+            self.dwb_bytes_written
+                .fetch_add(buf.len() as u64, Ordering::Relaxed);
             dwb_file.sync_data()?;
+            self.sync_calls.fetch_add(1, Ordering::Relaxed);
         }
 
         for (_, offset, payload) in frames {
             write_all_at(&self.file, payload, *offset)?;
+            self.bytes_written
+                .fetch_add(payload.len() as u64, Ordering::Relaxed);
         }
         after_data_before_sync()?;
         self.file.sync_data()?;
+        self.sync_calls.fetch_add(1, Ordering::Relaxed);
         let _ = std::fs::remove_file(&dwb_path);
         Ok(())
     }
@@ -676,6 +763,8 @@ impl Pager {
                 ));
             }
             write_all_at(&self.file, payload, *offset)?;
+            self.bytes_written
+                .fetch_add(payload.len() as u64, Ordering::Relaxed);
         }
         Ok(())
     }
@@ -745,6 +834,7 @@ impl Pager {
 
     pub fn sync(&self) -> Result<()> {
         self.file.sync_data()?;
+        self.sync_calls.fetch_add(1, Ordering::Relaxed);
         Ok(())
     }
 
@@ -817,6 +907,9 @@ impl<'a> DoublewriteStream<'a> {
         }
         let f = self.dwb_file.as_mut().unwrap();
         f.write_all(&self.stage_buf)?;
+        self.pager
+            .dwb_bytes_written
+            .fetch_add(self.stage_buf.len() as u64, Ordering::Relaxed);
         self.total_count = self.total_count.saturating_add(frames.len() as u32);
         Ok(())
     }
@@ -834,6 +927,7 @@ impl<'a> DoublewriteStream<'a> {
             let _ = std::fs::remove_file(&self.dwb_path);
             after_data_before_sync()?;
             self.pager.file.sync_data()?;
+            self.pager.sync_calls.fetch_add(1, Ordering::Relaxed);
             return Ok(());
         }
         // Finalize `.dtdwb` with footer + real 16-byte header and ONE fsync!
@@ -846,6 +940,7 @@ impl<'a> DoublewriteStream<'a> {
         dwb_file.seek(SeekFrom::Start(0))?;
         dwb_file.write_all(&hdr)?;
         dwb_file.sync_data()?;
+        self.pager.sync_calls.fetch_add(1, Ordering::Relaxed);
 
         // Stream verified records from `.dtdwb` into `.dtdb` with bounded RAM, then run hook + ONE fsync!
         dwb_file.seek(SeekFrom::Start(DWB_HEADER_LEN as u64))?;
@@ -859,10 +954,14 @@ impl<'a> DoublewriteStream<'a> {
             payload.resize(plen, 0);
             reader.read_exact(&mut payload)?;
             write_all_at(&self.pager.file, &payload, offset)?;
+            self.pager
+                .bytes_written
+                .fetch_add(plen as u64, Ordering::Relaxed);
         }
         drop(reader);
         after_data_before_sync()?;
         self.pager.file.sync_data()?;
+        self.pager.sync_calls.fetch_add(1, Ordering::Relaxed);
         let _ = std::fs::remove_file(&self.dwb_path);
         Ok(())
     }
