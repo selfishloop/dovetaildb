@@ -80,7 +80,6 @@ impl SqliteApi {
                 }
             }
             candidates.extend([
-                r"C:\Users\Serkan\AppData\Local\Programs\Python\Python312\DLLs\sqlite3.dll".into(),
                 r"C:\Python313\DLLs\sqlite3.dll".into(),
                 r"C:\Python312\DLLs\sqlite3.dll".into(),
                 "sqlite3.dll".into(),

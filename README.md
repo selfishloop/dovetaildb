@@ -9,64 +9,62 @@
 <br/>
 
 [![CI](https://img.shields.io/github/actions/workflow/status/selfishloop/dovetaildb/ci.yml?branch=main&style=for-the-badge&logo=githubactions&logoColor=white&label=CI)](https://github.com/selfishloop/dovetaildb/actions/workflows/ci.yml)
+[![Release: v0.2.0-beta.1](https://img.shields.io/badge/Release-v0.2.0--beta.1-F7941D?style=for-the-badge)](https://github.com/selfishloop/dovetaildb/releases)
 [![Language: Rust](https://img.shields.io/badge/Rust-Zero_Dependencies-0A2240?style=for-the-badge&logo=rust&logoColor=white)](Cargo.toml)
-[![Tests: 47/47 Passing](https://img.shields.io/badge/Tests-47%2F47_Passing-10B981?style=for-the-badge)](#build-test--benchmarks)
+[![Tests: 66/66 Passing](https://img.shields.io/badge/Tests-66%2F66_Passing-10B981?style=for-the-badge)](#build-test--benchmarks)
 [![C-ABI](https://img.shields.io/badge/C--ABI-dovetail.h%20%7C%20Python%20%7C%20Node.js-0066CC?style=for-the-badge)](include/dovetail.h)
-[![PG Wire v3](https://img.shields.io/badge/PostgreSQL_Wire-v3.0_Compatible-0099E5?style=for-the-badge&logo=postgresql&logoColor=white)](crates/dovetail-pgwire)
+[![PG Wire v3](https://img.shields.io/badge/PostgreSQL_Wire-v3.0_Experimental-0099E5?style=for-the-badge&logo=postgresql&logoColor=white)](crates/dovetail-pgwire)
 [![Encryption](https://img.shields.io/badge/AEAD-ChaCha20--Poly1305-F7941D?style=for-the-badge)](#data-integrity--power-loss-durability)
 
-**A modern, zero-external-dependency embedded RDBMS written in Rust** — engineered from scratch with a 16 KB Hinted B+Tree, Group-Commit Physiological WAL, MVCC Snapshot Isolation, Native Binary JSONB (`DJB`) + GIN, Okapi BM25 Full-Text Search, InnoDB-style Doublewrite Buffer, ChaCha20-Poly1305 AEAD encryption, native C-ABI, and a built-in PostgreSQL Wire Protocol v3.0 adapter.
+**A modern, zero-external-dependency embedded RDBMS written in Rust** — engineered from scratch with a 16 KB Hinted B+Tree (`KEY8`/`KEY17` prefix-compressed leaves & Compact Row v3), Group-Commit Physiological WAL, MVCC Snapshot Isolation, Scan-Resistant S3-FIFO Buffer Pool, K-Way External Merge-Sort Spill, Native Binary JSONB (`DJB`) + Bucketed GIN, Okapi BM25 Full-Text Search, Persistent Doublewrite Buffer (`.dtdwb`), ChaCha20-Poly1305 AEAD encryption, native C-ABI, and an experimental PostgreSQL Wire Protocol v3.0 adapter.
 
-[Benchmarks](#-benchmarks-vs-sqlite-3491-wal) · [Architecture](#-architecture) · [Power-Loss Durability](#-data-integrity--power-loss-durability) · [Quickstart](#-quickstart) · [Full Benchmark Report](docs/BENCHMARKS.md)
+[Benchmarks](#-benchmarks-vs-sqlite-wal-v020-beta1) · [Architecture](#-architecture) · [Power-Loss Durability](#-data-integrity--power-loss-durability) · [Quickstart](#-quickstart) · [Full 32-Scenario Report (Linux & Windows)](docs/BENCHMARKS.md)
 
 </div>
 
+> **Note (`v0.2.0-beta.1` Pre-release):** This release introduces Compact Row v3 (`COMPACT_I32`, `IMPLICIT_VARLEN`, `FROZEN` 1B MVCC headers), `LEAF_FLAG_KEY8_PREFIX` / `LEAF_FLAG_KEY17_PREFIX` B+Tree leaves, and `BatchOps` WAL encoding. On-disk database files created with `v0.1.x` are **not** compatible and must be recreated or migrated.
+
 ---
 
-## ⚡ Benchmarks vs SQLite 3.49.1 (WAL)
+## ⚡ Benchmarks vs SQLite (WAL) — `v0.2.0-beta.1`
 
-All benchmarks are **apples-to-apples Release builds** against native C **SQLite 3.49.1 (WAL mode)** with identical **64 MiB** cache/buffer budgets and verified exact query result equivalence on every run.
+All measurements come from our reproducible 32-scenario isolated-process benchmark harness ([`bench_harness`](crates/dovetail-db/examples/bench_harness/main.rs)) with alternating A/B runs, equal total SQLite cache budgets (`cache=equal-total`), verified exact query result equivalence, and automatic post-stress `PRAGMA integrity_check`. **Linux x64 and Windows x64 results are measured and reported separately** (OS page cache warm/unflushed; isolated process per run).
 
-<p align="center">
-  <img src="docs/assets/bench_speedup_overview.png" alt="DovetailDB vs SQLite 3.49.1 Speedup Overview" width="100%">
-</p>
+### Linux x64 Highlights (`Ubuntu 24.04`, GCP `n2-standard-4`, 4 vCPU, `ext4` `pd-ssd`, SQLite `3.45.1`, 3-Round Median — **27/31 wins/ties**)
 
-### Headline Comparison
+| Category | Benchmark | DovetailDB | SQLite 3.45.1 (WAL) | Speedup | Peak RAM (DT vs SQ) | Disk (DT vs SQ) |
+| :--- | :--- | ---: | ---: | ---: | ---: | ---: |
+| **Core OLTP** | 10K Prepared SQL PK Reads | **4.8 ms** | 20.3 ms | **4.26×** | 7.2 vs 5.0 MiB | 1.1 vs 0.2 MiB |
+| **Core OLTP** | 10K PK Reads (`C-ABI .so` vs `.so`) | **6.3 ms** | 20.2 ms | **3.23×** | 8.1 vs 5.0 MiB | 1.1 vs 0.2 MiB |
+| **Group Commit** | Durable Commit 8W × 50 (`WAL+FULL`) | **47.9 ms** *(p99: 1.89 ms)* | 789.1 ms *(p99: 331.1 ms)* | **16.47×** | 5.7 vs 6.3 MiB | 0.3 vs 0.0 MiB |
+| **Group Commit** | Durable Commit 8W (`SQ AppMutex`) | **45.0 ms** *(p99: 1.79 ms)* | 450.2 ms *(p99: 159.0 ms)* | **10.00×** | 5.5 vs 6.3 MiB | 0.3 vs 0.0 MiB |
+| **Mixed OLTP** | YCSB Mixed 8R+4W (`WAL+FULL`) | **41.6 ms** *(w_p99: 1.77 ms)* | 390.3 ms *(w_p99: 80.1 ms)* | **9.38×** | 9.1 vs 7.8 MiB | 1.3 vs 1.1 MiB |
+| **Steady-State** | Auto-Checkpoint Open-Loop (`16M`) | **ol_p99: 1.43 ms** *(max: 2.4)* | ol_p99: 12.21 ms *(max: 13.2)* | **8.5× p99** | 21.1 vs 15.3 MiB | **10.8 vs 10.8 MiB** |
+| **1M Scale** | 1M SQL `INSERT` (`4096/txn`) + ckpt | **999.6 ms** | 1,456.0 ms | **1.46×** | 85.6 vs 71.4 MiB | 87.8 vs 72.2 MiB |
+| **1M Scale** | 1M SQL `SELECT *` (`5 col, 16M pool`) | **134.8 ms** | 272.2 ms | **2.02×** | **21.3 vs 21.3 MiB** | 87.8 vs 72.1 MiB |
+| **1M Scale** | 1M SQL `COUNT+SUM` & `GROUP BY` | **200.2 ms** | 591.0 ms | **2.95×** | **69.9 vs 116.8 MiB** | 87.8 vs 72.1 MiB |
+| **Spill & Sort** | 300K×50K `JOIN+GB+Sort` (`16M pool`) | **177.8 ms** | 741.5 ms | **4.17×** | **30.6 vs 44.4 MiB** | 19.3 vs 15.8 MiB |
+| **Spill & Txn** | 50 MiB Single Txn `RB+CMT` (`16M pool`) | **324.8 ms** | 792.7 ms | **2.44×** | 22.1 vs 21.5 MiB | **8.4 vs 59.1 MiB** |
+| **Cache & Random** | 250K Shuffled PK (`16M`) + Zipf | **840.2 ms** | 2,575.5 ms | **3.07×** | 29.2 vs 23.5 MiB | 22.9 vs 15.6 MiB |
+| **Cache & Random** | S3-FIFO 128M Scan vs 8M Hot (`16M`) | **79.0 ms** *(100% hit)* | 231.6 ms | **2.93×** | 76.3 vs 71.4 MiB | **140.6 vs 172.3 MiB** |
+| **JSONB & FTS** | 50K FTS Index Build + Top-20 BM25 | **134.3 ms** *(top20: 0.59 ms)* | 193.4 ms *(top20: 9.19 ms)* | **1.44×** | 41.6 vs 29.6 MiB | 13.6 vs 10.4 MiB |
+| **JSONB & FTS** | GIN+FTS `15K→5K Upd→5K Del+VAC` | **247.7 ms** | 516.5 ms | **2.09×** | 18.5 vs 10.1 MiB | 2.2 vs 2.0 MiB |
+| **Maintenance** | Churn `100K→Upd/Del→VACUUM` | **212.8 ms** *(vac: 40.1 ms)* | 233.8 ms *(vac: 47.0 ms)* | **1.10×** | 34.2 vs 15.7 MiB | 5.6 vs 5.1 MiB |
 
-| Workload Category | Benchmark | DovetailDB | SQLite 3.49.1 (WAL) | Speedup |
-| :--- | :--- | ---: | ---: | ---: |
-| **Core OLTP & WAL** | Bulk Insert 100K rows (`WAL + NORMAL`) | **37.38 ms** | 115.03 ms | **3.08× faster** |
-| **Core OLTP & WAL** | 50K Random PK Point Lookups | **24.16 ms** | 169.35 ms | **7.01× faster** |
-| **Core OLTP & WAL** | 100K Full Scan + Filter + `SUM` | **2.55 ms** | 4.52 ms | **1.78× faster** |
-| **Core OLTP & WAL** | 8-Thread 800 Durable Commits (`WAL + FULL`) | **112.75 ms** | 620.01 ms | **5.50× faster** |
-| **ACID Transactions** | 8-Thread Durable Transfers (`400× FULL`) | **64.80 ms** *(6,172 tx/s)* | 375.41 ms *(1,065 tx/s)* | **5.79× faster** |
-| **ACID Transactions** | Mixed MVCC (`4 Readers + 4 FULL Writers`) | **63.67 ms** *(5,026 tx/s)* | 197.28 ms *(1,622 tx/s)* | **3.10× faster** |
-| **ACID Transactions** | Full `ROLLBACK` (`20 × 500` rows undone) | **3.02 ms** *(3.31M op/s)* | 7.79 ms *(1.28M op/s)* | **2.58× faster** |
-| **Native JSONB (`DJB`)** | Unindexed Nested Path Scan (vs SQLite `TEXT` / `JSONB`) | **2.33 ms** | 29.23 ms / 10.53 ms | **12.54× / 4.52×** |
-| **Native JSONB (`DJB`)** | Indexed Path Expression Lookup (`city = 'Trabzon'`) | **0.04 ms** | 0.32 ms | **7.64× faster** |
-| **Native JSONB (`DJB`)** | Deep `@>` Containment (`GIN` Index vs SQLite) | **0.47 ms** | 11.29 ms | **24.16× faster** |
-| **SQL JOIN Engine** | 3-Table `INNER JOIN` + `GROUP BY` + `ORDER BY` | **4.24 ms** | 20.10 ms | **4.74× faster** |
-| **SQL JOIN Engine** | Selective 2-Table JOIN (Bloom Filter Pushdown) | **1.76 ms** | 11.41 ms | **6.49× faster** |
-| **Full-Text Search** | Build 50K Index / Exact Phrase (`"group commit"`) | **166.99 ms / 0.02 ms** | 203.19 ms / 0.12 ms | **1.22× / 6.66×** |
-| **Full-Text Search** | Top-20 Okapi BM25 Ranked (`Direct` / `SQL`) | **0.05 ms / 0.06 ms** | 1.54 ms / 1.54 ms | **30.67× / 27.62×** |
-| **Disk & RAM Footprint** | Tiny DB Live RSS (`100 rows`) / 50K FTS Live RSS | **4.78 MiB / 18.14 MiB** | 5.22 MiB / 18.88 MiB | **Lower RAM** |
-| **Disk & RAM Footprint** | 5K × 2 KiB / 1K × 16 KiB Docs (Inline LZ) | **848 KiB / 336 KiB** | 9.80 MiB / 15.64 MiB | **11.8× / 47.7× smaller** |
+### Windows x64 Highlights (`16 threads`, SQLite `3.49.1` — **28/31 wins/ties**)
 
-<details>
-<summary><b>📊 View Detailed Latency, RAM & Disk Footprint Charts</b></summary>
-<br/>
-<p align="center">
-  <img src="docs/assets/bench_oltp_txn.png" alt="OLTP and ACID Transactions Latency Comparison" width="100%">
-</p>
-<p align="center">
-  <img src="docs/assets/bench_json_sql_fts.png" alt="JSONB, SQL JOINs and FTS5 Latency Comparison" width="100%">
-</p>
-<p align="center">
-  <img src="docs/assets/bench_footprint.png" alt="Isolated-Process RAM and On-Disk Footprint Comparison" width="100%">
-</p>
-</details>
+| Benchmark | DovetailDB | SQLite 3.49.1 (WAL) | Speedup | Peak RAM (DT vs SQ) | Disk (DT vs SQ) |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| 10K Prepared SQL PK Reads / C-ABI `.dll` | **4.6 ms / 6.1 ms** | 29.5 ms / 29.8 ms | **6.37× / 4.84×** | 8.1 vs 5.5 MiB | 1.1 vs 0.2 MiB |
+| Durable Commit 8W (`FULL`) / `SQ AppMutex` | **36.9 ms / 36.6 ms** | 282.5 ms / 162.9 ms | **7.65× / 4.45×** | 7.5 vs 9.1 MiB | 0.3 vs 0.0 MiB |
+| 1M SQL `INSERT` / `SELECT * (16M)` | **491.8 ms / 109.5 ms** | 1,125.9 ms / 219.9 ms | **2.29× / 2.01×** | **23.0 vs 25.4 MiB** | 87.8 vs 72.1 MiB |
+| 300K×50K `JOIN+GB+Sort` (`16M pool`) | **136.7 ms** | 517.3 ms | **3.78×** | **30.1 vs 39.3 MiB** | 19.3 vs 15.8 MiB |
+| 50K FTS Build + Top-20 / GIN+FTS Churn | **79.3 ms / 224.0 ms** | 142.6 ms / 348.5 ms | **1.80× / 1.56×** | 44.3 / 20.3 MiB | 13.6 / 2.2 MiB |
+| 250K Shuffled PK (`16M`) / 2× Secondary Idx | **689.1 ms / 127.9 ms** | 1,581.6 ms / 234.3 ms | **2.30× / 1.83×** | 31.7 / 19.3 MiB | 22.9 / 6.7 MiB |
 
-> 📄 See the complete reproducible tables, storage footprint analysis (`DJB` is **31.8% smaller than Raw JSON** and **16.8% smaller than SQLite JSONB**), and methodology in **[docs/BENCHMARKS.md](docs/BENCHMARKS.md)**.
+> **Honest Trade-offs:** SQLite remains faster on uncheckpointed crash WAL open (`100K WAL Replay`: 21.7 vs 4.9 ms on Linux, because DovetailDB replays logical row ops while SQLite builds a `-shm` header index), slightly ahead on `Long Snapshot + 20K Hot Upd` (21.8 vs 17.8 ms on Linux due to `.dtdwb` doublewrite `fsync`), and allows multi-process direct file writers via `-shm` (DovetailDB uses single-writer exclusive `.lock` + unlimited concurrent `read_only` readers, with `dovetail-pgwire` for multi-process access).
+>
+> 📄 See all **32/32 Linux x64 and Windows x64 tables**, IQR spreads, `compile_options`, and WA/SA/RA telemetry in **[docs/BENCHMARKS.md](docs/BENCHMARKS.md)**.
 
 ---
 
@@ -85,7 +83,7 @@ All benchmarks are **apples-to-apples Release builds** against native C **SQLite
 | Built-in **ChaCha20-Poly1305 AEAD** encryption at rest (pages + WAL) | ✅ *(free, built-in)* | 💰 *(paid SEE)* | ⚠️ *(ext/FS)* |
 | `PRAGMA integrity_check` / `VACUUM INTO` online hot backup | ✅ | ✅ | ⚠️ *(pg_basebackup)* |
 | Native C-ABI + Python + Node.js bindings | ✅ | ✅ | ✅ *(libpq)* |
-| **PostgreSQL Wire Protocol v3.0** (`psql`, DBeaver, DataGrip, `psycopg`, `pg`) | ✅ *(built-in)* | ❌ | ✅ |
+| **PostgreSQL Wire Protocol v3.0** (`psql`, DBeaver, DataGrip, `psycopg`, `pg`) | ⚠️ *(experimental)* | ❌ | ✅ |
 
 ---
 
@@ -201,7 +199,7 @@ fn main() -> dovetail_common::Result<()> {
 }
 ```
 
-### 2. PostgreSQL Wire Protocol v3.0 (DBeaver, DataGrip, `psql`, `psycopg`, `pg`)
+### 2. PostgreSQL Wire Protocol v3.0 — Experimental (DBeaver, DataGrip, `psql`, `psycopg`, `pg`)
 
 Launch the built-in zero-dependency PostgreSQL wire adapter against any `.dtdb` file:
 
@@ -274,25 +272,20 @@ dt_close(db);
 ## 🧪 Build, Test & Benchmarks
 
 ```powershell
-# Run full workspace unit, integration, crash-fuzz, AEAD & PG Wire tests (47/47)
+# Run full workspace unit, integration, differential SQLite fuzzer, crash-fuzz & AEAD tests (66/66)
 cargo test --workspace
 
-# Build optimized release binaries (dovetail_ffi.dll, dovetail-cli, dovetail-pgwire)
+# Build optimized release binaries (dovetail_ffi, dovetail-cli, dovetail-pgwire)
 cargo build --release --workspace
 
 # Run Python & Node.js binding test suites
 python bindings/python/test_dovetaildb.py
 node bindings/nodejs/test.mjs
 
-# Reproduce all 5 head-to-head SQLite 3.49.1 benchmarks
-cargo run --release -p dovetail-db --example bench_vs_sqlite
-cargo run --release -p dovetail-db --example bench_txn_vs_sqlite
-cargo run --release -p dovetail-db --example bench_mvcc_json_vs_sqlite
-cargo run --release -p dovetail-db --example bench_sql_joins_vs_sqlite
-cargo run --release -p dovetail-db --example bench_fts_vs_sqlite
-cargo run --release -p dovetail-db --example bench_footprint_vs_sqlite
+# Run the complete 32-scenario standardized benchmark harness (Linux x64 & Windows x64)
+cargo run --release -p dovetail-db --example bench_harness -- --suite all --rounds 3
 
-# Start interactive CLI or PostgreSQL Wire server
+# Start interactive CLI or experimental PostgreSQL Wire server
 cargo run --release -p dovetail-cli -- mydata.dtdb
 cargo run --release -p dovetail-pgwire -- mydata.dtdb --port 5432
 ```
