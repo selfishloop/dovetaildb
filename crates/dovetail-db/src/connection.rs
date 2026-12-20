@@ -162,6 +162,14 @@ impl Drop for SpillableWalArena {
     }
 }
 
+struct PendingGinFtsDelta {
+    table_id: TableId,
+    key: [u8; 8],
+    old_bytes: Option<Vec<u8>>,
+    new_bytes: Option<Vec<u8>>,
+    undo_idx: usize,
+}
+
 struct ActiveSessionTxn {
     snapshot: Snapshot,
     locked_keys: Vec<(TableId, [u8; 8])>,
@@ -171,6 +179,8 @@ struct ActiveSessionTxn {
     wal_arena: SpillableWalArena,
     savepoints: Vec<(String, usize, usize, u64)>, // (name, undo_log_len, wal_entries_len, wal_arena_len)
     last_table: Option<(String, TableId, Arc<TableEntry>, bool)>, // (name, tid, entry, has_indexes)
+    pending_gin_fts: Vec<PendingGinFtsDelta>,
+    gin_fts_flushed_watermark: usize,
     has_written: bool,
 }
 
@@ -218,6 +228,8 @@ impl Connection {
             wal_arena: SpillableWalArena::new(),
             savepoints: Vec::new(),
             last_table: None,
+            pending_gin_fts: Vec::new(),
+            gin_fts_flushed_watermark: 0,
             has_written: false,
         });
         Ok(())
@@ -280,11 +292,94 @@ impl Connection {
         let cur_lsn = self.db.wal.current_lsn();
         let tx = self.active.as_mut().unwrap();
         let txn_id = tx.snapshot.txn_id;
-        Self::apply_undo_entries(&self.db, &mut tx.undo_log, target_undo_len, txn_id, cur_lsn);
+        tx.pending_gin_fts.retain(|d| d.undo_idx < target_undo_len);
+        Self::apply_undo_entries(
+            &self.db,
+            &mut tx.undo_log,
+            target_undo_len,
+            txn_id,
+            cur_lsn,
+            tx.gin_fts_flushed_watermark,
+        );
+        tx.gin_fts_flushed_watermark = tx.gin_fts_flushed_watermark.min(target_undo_len);
         tx.wal_entries.truncate(target_wal_len);
         tx.wal_arena.truncate(target_arena_len);
         // Keep the named savepoint itself alive (PostgreSQL standard), discard nested savepoints after it
         tx.savepoints.truncate(sp_idx + 1);
+        Ok(())
+    }
+
+    fn flush_pending_gin_fts_state(db: &Database, tx: &mut ActiveSessionTxn) -> Result<()> {
+        if tx.pending_gin_fts.is_empty() {
+            return Ok(());
+        }
+        let deltas = std::mem::take(&mut tx.pending_gin_fts);
+        // Mark watermark up to current undo_log len BEFORE applying so any mid-flush rollback
+        // cleanly unindexes/reindexes all affected rows (both ops are idempotent).
+        tx.gin_fts_flushed_watermark = tx.undo_log.len();
+
+        let mut by_table: HashMap<
+            TableId,
+            crate::exec::hash_join::FxHashMap<[u8; 8], (Option<Vec<u8>>, Option<Vec<u8>>)>,
+        > = HashMap::new();
+        for d in deltas {
+            let tbl_map = by_table.entry(d.table_id).or_default();
+            match tbl_map.entry(d.key) {
+                std::collections::hash_map::Entry::Vacant(v) => {
+                    v.insert((d.old_bytes, d.new_bytes));
+                }
+                std::collections::hash_map::Entry::Occupied(mut o) => {
+                    o.get_mut().1 = d.new_bytes;
+                }
+            }
+        }
+
+        let cur_lsn = db.wal.current_lsn();
+        for (table_id, collapsed_map) in by_table {
+            let Ok(entry) = db.get_table(table_id) else {
+                continue;
+            };
+            let gin_fts_idxs: Vec<Arc<crate::json_index::JsonIndex>> = entry
+                .json_indexes
+                .read()
+                .unwrap()
+                .values()
+                .filter(|idx| {
+                    matches!(
+                        idx.kind,
+                        crate::json_index::JsonIndexKind::Gin
+                            | crate::json_index::JsonIndexKind::Fts
+                    )
+                })
+                .cloned()
+                .collect();
+            if gin_fts_idxs.is_empty() {
+                continue;
+            }
+            let mut collapsed: Vec<([u8; 8], Option<Vec<u8>>, Option<Vec<u8>>)> =
+                Vec::with_capacity(collapsed_map.len());
+            for (k, (old_b, new_b)) in collapsed_map {
+                if old_b != new_b {
+                    collapsed.push((k, old_b, new_b));
+                }
+            }
+            if collapsed.is_empty() {
+                continue;
+            }
+            for idx in gin_fts_idxs {
+                idx.apply_gin_fts_deltas(&entry.schema, &collapsed, cur_lsn)?;
+            }
+        }
+        Ok(())
+    }
+
+    #[inline]
+    fn flush_pending_gin_fts(&mut self) -> Result<()> {
+        if let Some(ref mut tx) = self.active {
+            if !tx.pending_gin_fts.is_empty() {
+                Self::flush_pending_gin_fts_state(&self.db, tx)?;
+            }
+        }
         Ok(())
     }
 
@@ -293,6 +388,10 @@ impl Connection {
         let Some(mut tx) = self.active.take() else {
             return Err(DovetailError::TxnAborted("No active transaction to commit".into()));
         };
+        if let Err(e) = Self::flush_pending_gin_fts_state(&self.db, &mut tx) {
+            self.rollback_state(&mut tx);
+            return Err(e);
+        }
         if !tx.wal_entries.is_empty() {
             if let Err(e) = self.db.flush_json_dict_if_dirty() {
                 self.rollback_state(&mut tx);
@@ -458,6 +557,7 @@ impl Connection {
         target_len: usize,
         txn_id: u64,
         cur_lsn: u64,
+        gin_fts_flushed_watermark: usize,
     ) {
         let mut cached_tbl: Option<(TableId, Arc<TableEntry>, bool)> = None;
         let mut del_batch_tid: Option<TableId> = None;
@@ -484,9 +584,11 @@ impl Connection {
         };
 
         while undo_log.len() > target_len {
+            let entry_idx = undo_log.len() - 1;
             let Some(entry) = undo_log.pop() else {
                 break;
             };
+            let undo_gin_fts = entry_idx < gin_fts_flushed_watermark;
             match entry {
                 SessionUndo::DeleteInserted { table_id, key } => {
                     let need_load = cached_tbl
@@ -523,6 +625,15 @@ impl Connection {
                                 .cloned()
                                 .collect::<Vec<_>>();
                             for idx in idxs {
+                                if !undo_gin_fts
+                                    && matches!(
+                                        idx.kind,
+                                        crate::json_index::JsonIndexKind::Gin
+                                            | crate::json_index::JsonIndexKind::Fts
+                                    )
+                                {
+                                    continue;
+                                }
                                 let _ = idx.unindex_row(&tbl.schema, &key, cb, cur_lsn);
                             }
                         }
@@ -566,6 +677,15 @@ impl Connection {
                             .cloned()
                             .collect::<Vec<_>>();
                         for idx in idxs {
+                            if !undo_gin_fts
+                                && matches!(
+                                    idx.kind,
+                                    crate::json_index::JsonIndexKind::Gin
+                                        | crate::json_index::JsonIndexKind::Fts
+                                )
+                            {
+                                continue;
+                            }
                             if let Some(ref cb) = cur_row {
                                 let _ = idx.unindex_row(&tbl.schema, &key, cb, cur_lsn);
                             }
@@ -584,7 +704,16 @@ impl Connection {
     fn rollback_state(&self, tx: &mut ActiveSessionTxn) {
         let cur_lsn = self.db.wal.current_lsn();
         let txn_id = tx.snapshot.txn_id;
-        Self::apply_undo_entries(&self.db, &mut tx.undo_log, 0, txn_id, cur_lsn);
+        tx.pending_gin_fts.clear();
+        Self::apply_undo_entries(
+            &self.db,
+            &mut tx.undo_log,
+            0,
+            txn_id,
+            cur_lsn,
+            tx.gin_fts_flushed_watermark,
+        );
+        tx.gin_fts_flushed_watermark = 0;
         self.db.txn_mgr.abort(txn_id);
         self.db
             .lock_mgr
@@ -752,6 +881,7 @@ impl Connection {
         prepared: &PreparedStatement,
         params: &[Value],
     ) -> Result<crate::SqlRowCursor> {
+        self.flush_pending_gin_fts()?;
         if prepared.extra_stmts.is_empty() && prepared.fast_pk_select.is_none() {
             if let Statement::Select(ref sel) = prepared.stmt {
                 let (snap, owned_reader_txn) = match &self.active {
@@ -859,16 +989,33 @@ impl Connection {
         // Inside an active MVCC transaction!
         match stmt {
             Statement::Select(sel) => {
+                self.flush_pending_gin_fts()?;
                 let snap = self.active.as_ref().unwrap().snapshot;
                 self.db.exec_select_at_snapshot(sel, params, &snap)
             }
-            Statement::Insert(ins) => self.exec_insert_in_txn(ins, params),
-            Statement::Update(upd) => self.exec_update_in_txn(upd, params),
-            Statement::Delete(del) => self.exec_delete_in_txn(del, params),
+            Statement::Insert(ins) => {
+                if matches!(ins.source, InsertSource::Query(_)) {
+                    self.flush_pending_gin_fts()?;
+                }
+                self.exec_insert_in_txn(ins, params)
+            }
+            Statement::Update(upd) => {
+                if upd.from.is_some() {
+                    self.flush_pending_gin_fts()?;
+                }
+                self.exec_update_in_txn(upd, params)
+            }
+            Statement::Delete(del) => {
+                if del.using.is_some() {
+                    self.flush_pending_gin_fts()?;
+                }
+                self.exec_delete_in_txn(del, params)
+            }
             Statement::VacuumInto(_) => Err(DovetailError::TxnAborted(
                 "VACUUM INTO cannot run inside an active transaction".into(),
             )),
             other => {
+                self.flush_pending_gin_fts()?;
                 if let Some(ref mut tx) = self.active {
                     tx.last_table = None;
                 }
@@ -1173,9 +1320,17 @@ impl Connection {
             prev
         };
 
+        let mut has_gin_fts = false;
         if has_indexes {
             let idxs_guard = entry.json_indexes.read().unwrap();
             for idx in idxs_guard.values() {
+                if matches!(
+                    idx.kind,
+                    crate::json_index::JsonIndexKind::Gin | crate::json_index::JsonIndexKind::Fts
+                ) {
+                    has_gin_fts = true;
+                    continue;
+                }
                 if let Some(ref old_b) = prev_opt {
                     idx.unindex_row(&entry.schema, &key, old_b, cur_lsn)?;
                 }
@@ -1184,6 +1339,16 @@ impl Connection {
         }
 
         let tx = self.active.as_mut().unwrap();
+        let undo_idx = tx.undo_log.len();
+        if has_gin_fts {
+            tx.pending_gin_fts.push(PendingGinFtsDelta {
+                table_id,
+                key,
+                old_bytes: prev_opt.clone(),
+                new_bytes: Some(self.scratch_row_buf.clone()),
+                undo_idx,
+            });
+        }
         if let Some(prev_bytes) = prev_opt {
             if prev_bytes.len() >= 5 {
                 tx.undo_log.push(SessionUndo::RestorePrevious {
@@ -1260,19 +1425,31 @@ impl Connection {
         let cur_lsn = self.db.wal.current_lsn();
         let has_indexes = !entry.json_indexes.read().unwrap().is_empty();
         entry.tree.insert(&key, &tombstoned, cur_lsn, true)?;
+        let mut has_gin_fts = false;
         if has_indexes {
-            let idxs = entry
-                .json_indexes
-                .read()
-                .unwrap()
-                .values()
-                .cloned()
-                .collect::<Vec<_>>();
-            for idx in idxs {
+            let idxs_guard = entry.json_indexes.read().unwrap();
+            for idx in idxs_guard.values() {
+                if matches!(
+                    idx.kind,
+                    crate::json_index::JsonIndexKind::Gin | crate::json_index::JsonIndexKind::Fts
+                ) {
+                    has_gin_fts = true;
+                    continue;
+                }
                 idx.unindex_row(&entry.schema, &key, &existing, cur_lsn)?;
             }
         }
         let tx = self.active.as_mut().unwrap();
+        let undo_idx = tx.undo_log.len();
+        if has_gin_fts {
+            tx.pending_gin_fts.push(PendingGinFtsDelta {
+                table_id,
+                key,
+                old_bytes: Some(existing.clone()),
+                new_bytes: None,
+                undo_idx,
+            });
+        }
         tx.undo_log.push(SessionUndo::RestorePrevious {
             table_id,
             key,

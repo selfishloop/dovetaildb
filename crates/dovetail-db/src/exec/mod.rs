@@ -3353,25 +3353,34 @@ impl Database {
             }
 
             // 3. JSON GIN Inverted Path Index Scan: `WHERE doc @> '{...}'` or `WHERE doc ? 'key'`!
+            // Look up candidate PKs directly from the GIN B+Tree and verify visibility + predicate
+            // against the caller's active MVCC `snap` (supporting read-your-own-writes inside txns
+            // while avoiding redundant double B+Tree point lookups!).
             if let Some((idx_name, gin_q)) = try_match_json_gin_index(w, entry, alias, params) {
-                let pks = match gin_q {
-                    GinQueryKind::Contains(probe) => {
-                        self.query_json_contains_gin(tid, &idx_name, &probe)?
-                    }
-                    GinQueryKind::KeyExists(key) => {
-                        self.query_json_key_exists_gin(tid, &idx_name, &key)?
-                    }
-                };
-                let bound = bind_expr(w, layout, params)?;
-                let mut rows = Vec::with_capacity(pks.len());
-                for pk in pks {
-                    if let Some(row) = self.get_row_i64_at_snapshot(tid, pk, snap)? {
-                        if is_truthy(&eval_bound(&bound, &row, &self.json_dict)?) {
-                            rows.push(row);
+                let idx_opt = entry.json_indexes.read().unwrap().get(&idx_name).cloned();
+                if let Some(idx) = idx_opt {
+                    let pks = match gin_q {
+                        GinQueryKind::Contains(probe) => {
+                            let probe_bytes =
+                                dovetail_json::parse_json_to_djb(&probe, &self.json_dict)?;
+                            let probe_ref = dovetail_json::DjbRef::new(&probe_bytes)?;
+                            idx.lookup_gin_contains_candidates(probe_ref)?
+                        }
+                        GinQueryKind::KeyExists(key) => {
+                            idx.lookup_gin_key_exists(&key, &self.json_dict)?
+                        }
+                    };
+                    let bound = bind_expr(w, layout, params)?;
+                    let mut rows = Vec::with_capacity(pks.len());
+                    for pk in pks {
+                        if let Some(row) = self.get_row_i64_at_snapshot(tid, pk, snap)? {
+                            if is_truthy(&eval_bound(&bound, &row, &self.json_dict)?) {
+                                rows.push(row);
+                            }
                         }
                     }
+                    return Ok(rows);
                 }
-                return Ok(rows);
             }
 
             // 4. Full-Text Search (FTS) Inverted B+Tree Index Scan: `WHERE body @@ 'query'` or `fts_match(body, 'query')`!

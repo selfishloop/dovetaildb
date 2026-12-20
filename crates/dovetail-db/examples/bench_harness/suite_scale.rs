@@ -408,26 +408,32 @@ pub fn run(scenario: &str, engine: &str, db_path: &Path) -> WorkerResult {
 
         ("scale_1m_limit10", "dovetail") => {
             let db = Database::open(db_path, dt_opts(4096)).unwrap();
-            let t0 = Instant::now();
-            let res = db
-                .execute_sql("SELECT id, user_id, score, status, payload FROM items LIMIT 10")
+            let stmt = db
+                .prepare("SELECT id, user_id, score, status, payload FROM items LIMIT 10")
                 .unwrap();
+            let iters = 100u64;
+            let t0 = Instant::now();
+            let mut total_rows = 0usize;
+            for _ in 0..iters {
+                let res = db.execute_prepared(&stmt, &[]).unwrap();
+                total_rows += res.rows.len();
+            }
             let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
-            assert_eq!(res.rows.len(), 10);
+            assert_eq!(total_rows, (iters * 10) as usize);
             let (live, peak, _) = current_process_memory();
             let disk = total_db_disk_bytes(db_path);
             drop(db);
             WorkerResult {
                 elapsed_ms,
                 aux_ms: 0.0,
-                ops: 10,
+                ops: iters * 10,
                 p50_ms: 0.0,
                 p95_ms: 0.0,
                 p99_ms: 0.0,
                 disk_bytes: disk,
                 live_rss_bytes: live,
                 peak_rss_bytes: peak,
-                note: "early-stop LIMIT 10".into(),
+                note: "100x prepared LIMIT 10 (all 5 cols)".into(),
             }
         }
 
@@ -439,15 +445,22 @@ pub fn run(scenario: &str, engine: &str, db_path: &Path) -> WorkerResult {
                     db,
                     "SELECT id, user_id, score, status, payload FROM items LIMIT 10;",
                 );
+                let iters = 100u64;
                 let t0 = Instant::now();
-                let mut rows = 0;
-                while (api.step)(stmt) == SQLITE_ROW {
-                    let _ = (api.column_int64)(stmt, 0);
-                    let _ = (api.column_text)(stmt, 4);
-                    rows += 1;
+                let mut total_rows = 0usize;
+                for _ in 0..iters {
+                    while (api.step)(stmt) == SQLITE_ROW {
+                        let _ = (api.column_int64)(stmt, 0);
+                        let _ = (api.column_int64)(stmt, 1);
+                        let _ = (api.column_int64)(stmt, 2);
+                        let _ = (api.column_int64)(stmt, 3);
+                        let _ = (api.column_text)(stmt, 4);
+                        total_rows += 1;
+                    }
+                    (api.reset)(stmt);
                 }
                 let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
-                assert_eq!(rows, 10);
+                assert_eq!(total_rows, (iters * 10) as usize);
                 let (live, peak, _) = current_process_memory();
                 let disk = total_db_disk_bytes(db_path);
                 (api.finalize)(stmt);
@@ -455,14 +468,14 @@ pub fn run(scenario: &str, engine: &str, db_path: &Path) -> WorkerResult {
                 WorkerResult {
                     elapsed_ms,
                     aux_ms: 0.0,
-                    ops: 10,
+                    ops: iters * 10,
                     p50_ms: 0.0,
                     p95_ms: 0.0,
                     p99_ms: 0.0,
                     disk_bytes: disk,
                     live_rss_bytes: live,
                     peak_rss_bytes: peak,
-                    note: "early-stop LIMIT 10".into(),
+                    note: "100x prepared LIMIT 10 (all 5 cols)".into(),
                 }
             }
         }

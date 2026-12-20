@@ -28,6 +28,14 @@ const LEAF_SLOTS_START: usize = PAGE_HEADER_SIZE; // 32
 const LEAF_FLAG_KEY8_PREFIX: u8 = 0x01;
 const LEAF_KEY8_PREFIX_OFFSET: usize = PAGE_HEADER_SIZE; // 32..36
 const LEAF_KEY8_SLOTS_START: usize = PAGE_HEADER_SIZE + 4; // 36
+/// Compact 17-byte empty-value secondary index leaf flag (bit 1 of `page.flags()`):
+/// - `bytes 32..37` store the shared 5-byte big-endian prefix (`key[0..5]`) ONCE per page.
+/// - `bytes 37..37 + count * 12` store a flat packed sorted array of 12-byte suffixes (`key[5..17]`).
+/// - ZERO slot directory, ZERO value-length header -> 12 B/entry (1,362 entries/16 KiB leaf, -55% disk!).
+const LEAF_FLAG_KEY17_PREFIX: u8 = 0x02;
+const LEAF_KEY17_PREFIX_OFFSET: usize = PAGE_HEADER_SIZE; // 32..37
+const LEAF_KEY17_DATA_START: usize = PAGE_HEADER_SIZE + 5; // 37
+const LEAF_KEY17_ENTRY_SIZE: usize = 12;
 const INTERNAL_LEFTMOST_OFFSET: usize = PAGE_HEADER_SIZE; // 32..36
 const INTERNAL_SLOTS_START: usize = PAGE_HEADER_SIZE + 4; // 36
 
@@ -37,15 +45,34 @@ fn is_key8_leaf(page: &Page) -> bool {
 }
 
 #[inline]
+fn is_key17_leaf(page: &Page) -> bool {
+    (page.flags() & LEAF_FLAG_KEY17_PREFIX) != 0
+}
+
+#[inline]
 fn leaf_key8_prefix(page: &Page) -> [u8; 4] {
     page.data[LEAF_KEY8_PREFIX_OFFSET..LEAF_KEY8_PREFIX_OFFSET + 4]
         .try_into()
         .unwrap()
 }
 
+#[inline]
+fn leaf_key17_prefix(page: &Page) -> [u8; 5] {
+    page.data[LEAF_KEY17_PREFIX_OFFSET..LEAF_KEY17_PREFIX_OFFSET + 5]
+        .try_into()
+        .unwrap()
+}
+
+#[inline]
+fn leaf_key17_suffix(page: &Page, idx: usize) -> &[u8] {
+    let pos = LEAF_KEY17_DATA_START + idx * LEAF_KEY17_ENTRY_SIZE;
+    &page.data[pos..pos + LEAF_KEY17_ENTRY_SIZE]
+}
+
 enum LeafKeyRef<'a> {
     Borrowed(&'a [u8]),
     Key8([u8; 8]),
+    Key17([u8; 17]),
 }
 
 impl<'a> LeafKeyRef<'a> {
@@ -54,6 +81,7 @@ impl<'a> LeafKeyRef<'a> {
         match self {
             LeafKeyRef::Borrowed(s) => s,
             LeafKeyRef::Key8(arr) => arr.as_slice(),
+            LeafKeyRef::Key17(arr) => arr.as_slice(),
         }
     }
 }
@@ -172,6 +200,11 @@ fn leaf_entry_key(page: &Page, idx: usize) -> LeafKeyRef<'_> {
         let slot = Slot::read(page, LEAF_KEY8_SLOTS_START, idx);
         let lo = slot.hint.to_be_bytes();
         LeafKeyRef::Key8([hi[0], hi[1], hi[2], hi[3], lo[0], lo[1], lo[2], lo[3]])
+    } else if is_key17_leaf(page) {
+        let mut out = [0u8; 17];
+        out[0..5].copy_from_slice(&page.data[LEAF_KEY17_PREFIX_OFFSET..LEAF_KEY17_PREFIX_OFFSET + 5]);
+        out[5..17].copy_from_slice(leaf_key17_suffix(page, idx));
+        LeafKeyRef::Key17(out)
     } else {
         let slot = Slot::read(page, LEAF_SLOTS_START, idx);
         LeafKeyRef::Borrowed(leaf_key(page, slot))
@@ -187,17 +220,58 @@ fn leaf_entry_val(page: &Page, idx: usize) -> (LeafValKind, &[u8]) {
         let stored_len = leaf_stored_val_len(raw);
         let off = slot.offset as usize;
         (kind, &page.data[off..off + stored_len])
+    } else if is_key17_leaf(page) {
+        (LeafValKind::Inline, &[])
     } else {
         let slot = Slot::read(page, LEAF_SLOTS_START, idx);
         leaf_val_raw(page, slot)
     }
 }
 
-/// Binary search on a leaf page (zero tuple dereferences on `LEAF_FLAG_KEY8_PREFIX` leaves!).
+/// Binary search on a leaf page (zero tuple dereferences on `LEAF_FLAG_KEY8_PREFIX` & `LEAF_FLAG_KEY17_PREFIX`!).
 /// Returns `Ok(idx)` on exact match or `Err(insert_idx)` where the key belongs.
 #[inline]
 fn leaf_search(page: &Page, key: &[u8]) -> std::result::Result<usize, usize> {
     let count = page.slot_count() as usize;
+    if is_key17_leaf(page) {
+        if count == 0 {
+            return Err(0);
+        }
+        let page_hi = leaf_key17_prefix(page);
+        if key.len() == 17 {
+            match key[0..5].cmp(&page_hi) {
+                Ordering::Less => return Err(0),
+                Ordering::Greater => return Err(count),
+                Ordering::Equal => {
+                    let target_lo = &key[5..17];
+                    let mut lo = 0usize;
+                    let mut hi = count;
+                    while lo < hi {
+                        let mid = lo + ((hi - lo) >> 1);
+                        match leaf_key17_suffix(page, mid).cmp(target_lo) {
+                            Ordering::Less => lo = mid + 1,
+                            Ordering::Greater => hi = mid,
+                            Ordering::Equal => return Ok(mid),
+                        }
+                    }
+                    return Err(lo);
+                }
+            }
+        }
+        // Probe key with different length (e.g. 9-byte secondary-index range-scan bound)
+        let mut lo = 0usize;
+        let mut hi = count;
+        while lo < hi {
+            let mid = lo + ((hi - lo) >> 1);
+            let kref = leaf_entry_key(page, mid);
+            match kref.as_slice().cmp(key) {
+                Ordering::Less => lo = mid + 1,
+                Ordering::Greater => hi = mid,
+                Ordering::Equal => return Ok(mid),
+            }
+        }
+        return Err(lo);
+    }
     if is_key8_leaf(page) {
         if count == 0 {
             return Err(0);
@@ -263,6 +337,10 @@ fn leaf_compact(page: &mut Page) {
 }
 
 fn leaf_compact_excluding(page: &mut Page, skip_idx: Option<usize>) {
+    if is_key17_leaf(page) {
+        // Packed sorted 12-byte suffix array has zero fragmentation.
+        return;
+    }
     let count = page.slot_count() as usize;
     let mut temp = [0u8; PAGE_SIZE];
     let mut write_end = PAGE_SIZE;
@@ -308,6 +386,9 @@ fn leaf_compact_excluding(page: &mut Page, skip_idx: Option<usize>) {
 
 fn leaf_live_bytes(page: &Page) -> usize {
     let count = page.slot_count() as usize;
+    if is_key17_leaf(page) {
+        return LEAF_KEY17_DATA_START + count * LEAF_KEY17_ENTRY_SIZE;
+    }
     if is_key8_leaf(page) {
         let mut total = LEAF_KEY8_SLOTS_START + count * SLOT_SIZE;
         for idx in 0..count {
@@ -380,6 +461,53 @@ fn leaf_downgrade_key8_to_general(page: &mut Page) -> bool {
     true
 }
 
+/// Converts a `LEAF_FLAG_KEY17_PREFIX` leaf back to general-key format in-place when a key
+/// with a different 5-byte prefix or non-empty value arrives. Returns `false` if expanded
+/// entries exceed `PAGE_SIZE` (caller then triggers a clean leaf split).
+fn leaf_downgrade_key17_to_general(page: &mut Page) -> bool {
+    let count = page.slot_count() as usize;
+    let needed = LEAF_SLOTS_START + count * (SLOT_SIZE + 2 + 17);
+    if needed > PAGE_SIZE {
+        return false;
+    }
+    let pid = page.page_id();
+    let lsn = page.lsn();
+    let prev = page.prev_page_id();
+    let next = page.next_page_id();
+    let hi = leaf_key17_prefix(page);
+
+    let mut keys: Vec<[u8; 17]> = Vec::with_capacity(count);
+    for idx in 0..count {
+        let mut k = [0u8; 17];
+        k[0..5].copy_from_slice(&hi);
+        k[5..17].copy_from_slice(leaf_key17_suffix(page, idx));
+        keys.push(k);
+    }
+
+    page.init(pid, PageType::BTreeLeaf);
+    page.set_lsn(lsn);
+    page.set_prev_page_id(prev);
+    page.set_next_page_id(next);
+
+    let mut write_end = PAGE_SIZE;
+    for (idx, k) in keys.iter().enumerate() {
+        let tuple_size = 2 + 17;
+        write_end -= tuple_size;
+        page.data[write_end..write_end + 2].copy_from_slice(&0u16.to_le_bytes());
+        page.data[write_end + 2..write_end + 19].copy_from_slice(k);
+        let slot = Slot {
+            offset: write_end as u16,
+            key_len: 17,
+            hint: key_hint(k),
+        };
+        slot.write(page, LEAF_SLOTS_START, idx);
+    }
+    page.set_slot_count(count as u16);
+    page.set_free_space_start((LEAF_SLOTS_START + count * SLOT_SIZE) as u16);
+    page.set_free_space_end(write_end as u16);
+    true
+}
+
 /// Attempts to insert/update a key-value pair on a leaf page (inline, inline-LZ, or 8-byte overflow pointer).
 /// Returns `Ok((inserted_bool, Option<replaced_overflow_first_page_id>))`.
 fn leaf_try_insert(
@@ -395,13 +523,66 @@ fn leaf_try_insert(
         LeafValKind::Inline => stored_value.len() as u16,
     };
 
-    // Auto-promote empty leaf pages to compact `LEAF_FLAG_KEY8_PREFIX` for 8-byte keys!
-    if page.slot_count() == 0 && key.len() == 8 {
-        page.set_flags(LEAF_FLAG_KEY8_PREFIX);
-        page.data[LEAF_KEY8_PREFIX_OFFSET..LEAF_KEY8_PREFIX_OFFSET + 4]
-            .copy_from_slice(&key[0..4]);
-        page.set_free_space_start(LEAF_KEY8_SLOTS_START as u16);
-        page.set_free_space_end(PAGE_SIZE as u16);
+    // Auto-promote empty leaf pages to compact `LEAF_FLAG_KEY8_PREFIX` (8B keys)
+    // or `LEAF_FLAG_KEY17_PREFIX` (17B empty-value secondary index keys)!
+    if page.slot_count() == 0 {
+        if key.len() == 8 {
+            page.set_flags(LEAF_FLAG_KEY8_PREFIX);
+            page.data[LEAF_KEY8_PREFIX_OFFSET..LEAF_KEY8_PREFIX_OFFSET + 4]
+                .copy_from_slice(&key[0..4]);
+            page.set_free_space_start(LEAF_KEY8_SLOTS_START as u16);
+            page.set_free_space_end(PAGE_SIZE as u16);
+        } else if key.len() == 17 && stored_value.is_empty() && kind == LeafValKind::Inline {
+            page.set_flags(LEAF_FLAG_KEY17_PREFIX);
+            page.data[LEAF_KEY17_PREFIX_OFFSET..LEAF_KEY17_PREFIX_OFFSET + 5]
+                .copy_from_slice(&key[0..5]);
+            page.set_free_space_start(LEAF_KEY17_DATA_START as u16);
+            page.set_free_space_end(PAGE_SIZE as u16);
+        } else if page.flags() != 0 {
+            page.set_flags(0);
+            page.set_free_space_start(LEAF_SLOTS_START as u16);
+            page.set_free_space_end(PAGE_SIZE as u16);
+        }
+    }
+
+    if is_key17_leaf(page) {
+        if key.len() != 17
+            || !stored_value.is_empty()
+            || kind != LeafValKind::Inline
+            || key[0..5] != leaf_key17_prefix(page)
+        {
+            if !leaf_downgrade_key17_to_general(page) {
+                return Ok((false, None)); // Must split!
+            }
+        } else {
+            match leaf_search(page, key) {
+                Ok(_idx) => {
+                    if !upsert {
+                        return Err(DovetailError::DuplicateKey);
+                    }
+                    // Identical 17-byte key with empty value -> no-op!
+                    return Ok((true, None));
+                }
+                Err(insert_idx) => {
+                    if page.free_bytes() < LEAF_KEY17_ENTRY_SIZE {
+                        return Ok((false, None)); // Must split!
+                    }
+                    let count = page.slot_count() as usize;
+                    let dst = LEAF_KEY17_DATA_START + insert_idx * LEAF_KEY17_ENTRY_SIZE;
+                    if insert_idx < count {
+                        let src_end = LEAF_KEY17_DATA_START + count * LEAF_KEY17_ENTRY_SIZE;
+                        page.data
+                            .copy_within(dst..src_end, dst + LEAF_KEY17_ENTRY_SIZE);
+                    }
+                    page.data[dst..dst + LEAF_KEY17_ENTRY_SIZE].copy_from_slice(&key[5..17]);
+                    page.set_slot_count((count + 1) as u16);
+                    page.set_free_space_start(
+                        (LEAF_KEY17_DATA_START + (count + 1) * LEAF_KEY17_ENTRY_SIZE) as u16,
+                    );
+                    return Ok((true, None));
+                }
+            }
+        }
     }
 
     if is_key8_leaf(page) {
@@ -571,13 +752,26 @@ fn leaf_try_insert(
 /// Deletes `key` from leaf. Returns `(deleted, Option<freed_overflow_first_page_id>)`.
 fn leaf_delete(page: &mut Page, key: &[u8]) -> (bool, Option<PageId>) {
     if let Ok(idx) = leaf_search(page, key) {
+        let count = page.slot_count() as usize;
+        if is_key17_leaf(page) {
+            if idx + 1 < count {
+                let src_start = LEAF_KEY17_DATA_START + (idx + 1) * LEAF_KEY17_ENTRY_SIZE;
+                let src_end = LEAF_KEY17_DATA_START + count * LEAF_KEY17_ENTRY_SIZE;
+                page.data
+                    .copy_within(src_start..src_end, src_start - LEAF_KEY17_ENTRY_SIZE);
+            }
+            page.set_slot_count((count - 1) as u16);
+            page.set_free_space_start(
+                (LEAF_KEY17_DATA_START + (count - 1) * LEAF_KEY17_ENTRY_SIZE) as u16,
+            );
+            return (true, None);
+        }
         let (kind, val_slice) = leaf_entry_val(page, idx);
         let ovf_pid = if kind == LeafValKind::Overflow {
             Some(decode_overflow_ptr(val_slice).1)
         } else {
             None
         };
-        let count = page.slot_count() as usize;
         let slots_start = if is_key8_leaf(page) {
             LEAF_KEY8_SLOTS_START
         } else {
@@ -656,24 +850,54 @@ fn leaf_split_and_insert(
     }
 
     let all_key8 = entries.iter().all(|(k, _, _)| k.len() == 8);
-    let entry_weight = |k: &[u8], v: &[u8]| -> usize {
-        if all_key8 {
-            SLOT_SIZE + v.len()
-        } else {
-            SLOT_SIZE + 2 + k.len() + v.len()
-        }
-    };
-    let total_bytes: usize = entries.iter().map(|(k, v, _)| entry_weight(k, v)).sum();
-    let mut acc = 0usize;
+    let all_key17 = entries
+        .iter()
+        .all(|(k, v, kd)| k.len() == 17 && v.is_empty() && *kd == LeafValKind::Inline);
+
+    // If a full KEY17 leaf splits because a second 5-byte prefix entered, split directly at the
+    // 5-byte prefix boundary so BOTH halves stay in compact LEAF_FLAG_KEY17_PREFIX format
+    // (guaranteeing zero downgrade bloat and zero PageFull even when count > 605)!
     let mut split_idx = entries.len() / 2;
-    for (i, (k, v, _)) in entries.iter().enumerate() {
-        acc += entry_weight(k, v);
-        if acc >= total_bytes / 2 && i > 0 {
-            split_idx = i;
-            break;
+    let mut split_at_prefix_boundary = false;
+    if all_key17 && entries.len() >= 2 && entries[0].0[0..5] != entries[entries.len() - 1].0[0..5] {
+        let first_pref = &entries[0].0[0..5];
+        if let Some(boundary) = entries.iter().position(|(k, _, _)| &k[0..5] != first_pref) {
+            let right_uniform = entries[boundary..]
+                .iter()
+                .all(|(k, _, _)| &k[0..5] == &entries[boundary].0[0..5]);
+            let max_key17 = (PAGE_SIZE - LEAF_KEY17_DATA_START) / LEAF_KEY17_ENTRY_SIZE;
+            if boundary >= 1
+                && boundary <= max_key17
+                && (entries.len() - boundary) <= max_key17
+                && right_uniform
+            {
+                split_idx = boundary;
+                split_at_prefix_boundary = true;
+            }
         }
     }
-    split_idx = split_idx.clamp(1, entries.len() - 1);
+
+    if !split_at_prefix_boundary {
+        let entry_weight = |k: &[u8], v: &[u8]| -> usize {
+            if all_key8 {
+                SLOT_SIZE + v.len()
+            } else if all_key17 {
+                LEAF_KEY17_ENTRY_SIZE
+            } else {
+                SLOT_SIZE + 2 + k.len() + v.len()
+            }
+        };
+        let total_bytes: usize = entries.iter().map(|(k, v, _)| entry_weight(k, v)).sum();
+        let mut acc = 0usize;
+        for (i, (k, v, _)) in entries.iter().enumerate() {
+            acc += entry_weight(k, v);
+            if acc >= total_bytes / 2 && i > 0 {
+                split_idx = i;
+                break;
+            }
+        }
+        split_idx = split_idx.clamp(1, entries.len() - 1);
+    }
 
     let old_prev = left.prev_page_id();
 
@@ -1055,7 +1279,28 @@ impl BTree {
         if leaf.page_type() == Some(PageType::BTreeLeaf) && leaf.next_page_id() == INVALID_PAGE_ID {
             let count = leaf.slot_count() as usize;
             if count > 0 {
-                if is_key8_leaf(&leaf) {
+                if is_key17_leaf(&leaf) {
+                    if key.len() == 17
+                        && value.is_empty()
+                        && key[0..5] == leaf_key17_prefix(&leaf)
+                    {
+                        let last_suf = leaf_key17_suffix(&leaf, count - 1);
+                        if &key[5..17] > last_suf && leaf.free_bytes() >= LEAF_KEY17_ENTRY_SIZE {
+                            let dst = LEAF_KEY17_DATA_START + count * LEAF_KEY17_ENTRY_SIZE;
+                            leaf.data[dst..dst + LEAF_KEY17_ENTRY_SIZE]
+                                .copy_from_slice(&key[5..17]);
+                            leaf.set_slot_count((count + 1) as u16);
+                            leaf.set_free_space_start(
+                                (LEAF_KEY17_DATA_START + (count + 1) * LEAF_KEY17_ENTRY_SIZE)
+                                    as u16,
+                            );
+                            if lsn > leaf.lsn() {
+                                leaf.set_lsn(lsn);
+                            }
+                            return Ok(true);
+                        }
+                    }
+                } else if is_key8_leaf(&leaf) {
                     if key.len() == 8 && key[0..4] == leaf_key8_prefix(&leaf) {
                         let key_lo = u32::from_be_bytes(key[4..8].try_into().unwrap());
                         let last_slot = Slot::read(&leaf, LEAF_KEY8_SLOTS_START, count - 1);
@@ -1143,7 +1388,9 @@ impl BTree {
                     let Ok(idx) = leaf_search(&leaf, key) else {
                         return Ok(None);
                     };
-                    let (start, stored_len) = if is_key8_leaf(&leaf) {
+                    let (start, stored_len) = if is_key17_leaf(&leaf) {
+                        return Ok(None);
+                    } else if is_key8_leaf(&leaf) {
                         let slot = Slot::read(&leaf, LEAF_KEY8_SLOTS_START, idx);
                         let raw = slot.key_len;
                         if (raw & (OVERFLOW_LEN_FLAG | INLINE_COMPRESSED_FLAG)) != 0 {
@@ -2121,6 +2368,50 @@ impl BTree {
             Some(PageType::BTreeLeaf) => {
                 leaves.push(pid);
                 let count = page.slot_count() as usize;
+                let key17_mode = is_key17_leaf(&page);
+                if key17_mode {
+                    let data_end = LEAF_KEY17_DATA_START + count * LEAF_KEY17_ENTRY_SIZE;
+                    if data_end > PAGE_SIZE {
+                        errors.push(format!(
+                            "{}: key17 leaf page {} has invalid slot_count {}",
+                            label, pid, count
+                        ));
+                        return;
+                    }
+                    let mut prev_key: Option<[u8; 17]> = None;
+                    for i in 0..count {
+                        let kref = leaf_entry_key(&page, i);
+                        let k = kref.as_slice();
+                        if let Some(ref pk) = prev_key {
+                            if k <= pk.as_slice() {
+                                errors.push(format!(
+                                    "{}: key17 leaf page {} slot {} keys out of strict ascending order",
+                                    label, pid, i
+                                ));
+                            }
+                        }
+                        if let Some(lo) = min_bound {
+                            if k < lo {
+                                errors.push(format!(
+                                    "{}: key17 leaf page {} slot {} key violates parent lower bound",
+                                    label, pid, i
+                                ));
+                            }
+                        }
+                        if let Some(hi) = max_bound {
+                            if k >= hi {
+                                errors.push(format!(
+                                    "{}: key17 leaf page {} slot {} key violates parent upper bound",
+                                    label, pid, i
+                                ));
+                            }
+                        }
+                        let mut arr = [0u8; 17];
+                        arr.copy_from_slice(k);
+                        prev_key = Some(arr);
+                    }
+                    return;
+                }
                 let key8_mode = is_key8_leaf(&page);
                 let slots_start = if key8_mode {
                     LEAF_KEY8_SLOTS_START

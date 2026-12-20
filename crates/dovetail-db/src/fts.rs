@@ -823,6 +823,229 @@ pub fn fts_unindex_document(tree: &BTree, pk_be: &[u8; 8], text: &str, lsn: Lsn)
     Ok(())
 }
 
+#[derive(Default)]
+struct FtsBucketDelta {
+    removes: Vec<i64>,
+    adds: Vec<Posting>,
+}
+
+/// Applies a deduplicated batch of FTS document deltas `(pk, old_text, new_text)` where each `pk`
+/// appears at most once. Groups all removes and adds by `(term, bucket_hi)` so every affected
+/// 256-doc posting bucket is read, merged, and written AT MOST ONCE, and corpus stats are updated ONCE!
+pub fn fts_apply_deltas<'a>(
+    tree: &BTree,
+    deltas: &[(i64, Option<&'a str>, Option<&'a str>)],
+    lsn: Lsn,
+) -> Result<()> {
+    if deltas.is_empty() {
+        return Ok(());
+    }
+
+    let mut term_to_id: FxHashMap<String, u32> =
+        FxHashMap::with_capacity_and_hasher(256, Default::default());
+    let mut term_names: Vec<String> = Vec::with_capacity(256);
+    let mut buckets: FxHashMap<(u32, u64), FtsBucketDelta> =
+        FxHashMap::with_capacity_and_hasher(512, Default::default());
+
+    let mut tok_buf = String::with_capacity(64);
+    let mut old_tids: Vec<u32> = Vec::with_capacity(64);
+    let mut doc_toks: Vec<(u32, u32)> = Vec::with_capacity(64);
+    let mut doc_delta: i64 = 0;
+    let mut tok_delta: i64 = 0;
+
+    let intern = |t: &str,
+                  map: &mut FxHashMap<String, u32>,
+                  names: &mut Vec<String>|
+     -> u32 {
+        if let Some(&id) = map.get(t) {
+            id
+        } else {
+            let id = names.len() as u32;
+            let owned = t.to_owned();
+            map.insert(owned.clone(), id);
+            names.push(owned);
+            id
+        }
+    };
+
+    for &(pk, old_opt, new_opt) in deltas {
+        if old_opt == new_opt {
+            continue;
+        }
+        let bucket_hi = pk_to_ordered_u64(pk) >> FTS_BUCKET_SHIFT;
+
+        if let Some(old_text) = old_opt {
+            old_tids.clear();
+            let old_dl = for_each_token(old_text, &mut tok_buf, |t, _| {
+                let tid = intern(t, &mut term_to_id, &mut term_names);
+                old_tids.push(tid);
+            });
+            doc_delta -= 1;
+            tok_delta -= old_dl as i64;
+            if !old_tids.is_empty() {
+                old_tids.sort_unstable();
+                old_tids.dedup();
+                for &tid in &old_tids {
+                    buckets
+                        .entry((tid, bucket_hi))
+                        .or_default()
+                        .removes
+                        .push(pk);
+                }
+            }
+        }
+
+        if let Some(new_text) = new_opt {
+            doc_toks.clear();
+            let new_dl = for_each_token(new_text, &mut tok_buf, |t, pos| {
+                let tid = intern(t, &mut term_to_id, &mut term_names);
+                doc_toks.push((tid, pos));
+            });
+            doc_delta += 1;
+            tok_delta += new_dl as i64;
+            if !doc_toks.is_empty() {
+                if doc_toks.len() > 1 {
+                    doc_toks.sort_unstable();
+                }
+                let dl = new_dl.max(1);
+                let n = doc_toks.len();
+                let mut i = 0usize;
+                while i < n {
+                    let tid = doc_toks[i].0;
+                    let mut j = i + 1;
+                    while j < n && doc_toks[j].0 == tid {
+                        j += 1;
+                    }
+                    let mut positions = Vec::with_capacity(j - i);
+                    for k in i..j {
+                        positions.push(doc_toks[k].1);
+                    }
+                    buckets
+                        .entry((tid, bucket_hi))
+                        .or_default()
+                        .adds
+                        .push(Posting {
+                            pk,
+                            doc_len: dl,
+                            positions,
+                        });
+                    i = j;
+                }
+            }
+        }
+    }
+
+    if buckets.is_empty() && doc_delta == 0 && tok_delta == 0 {
+        return Ok(());
+    }
+
+    let mut work: Vec<(Vec<u8>, FtsBucketDelta)> = Vec::with_capacity(buckets.len());
+    for ((tid, bhi), delta) in buckets {
+        let key = encode_term_bucket_key(&term_names[tid as usize], bhi);
+        work.push((key, delta));
+    }
+    work.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+
+    let mut key_arena: Vec<u8> = Vec::with_capacity(work.len() * 16);
+    let mut val_arena: Vec<u8> = Vec::with_capacity(work.len() * 32);
+    let mut spans: Vec<(usize, usize, usize, usize)> = Vec::with_capacity(work.len());
+    let mut to_delete: Vec<Vec<u8>> = Vec::new();
+    let mut enc_buf: Vec<u8> = Vec::with_capacity(256);
+
+    for (key, mut delta) in work {
+        let existing = tree.get(&key)?;
+        if existing.is_none() && delta.adds.is_empty() {
+            continue;
+        }
+        if !delta.adds.is_empty() {
+            delta.adds.sort_unstable_by_key(|p| p.pk);
+        }
+        if existing.is_none() {
+            encode_posting_list(&delta.adds, &mut enc_buf);
+            let ks = key_arena.len();
+            key_arena.extend_from_slice(&key);
+            let ke = key_arena.len();
+            let vs = val_arena.len();
+            val_arena.extend_from_slice(&enc_buf);
+            let ve = val_arena.len();
+            spans.push((ks, ke, vs, ve));
+            continue;
+        }
+
+        let mut list = decode_posting_list(existing.as_ref().unwrap());
+        if !delta.removes.is_empty() {
+            delta.removes.sort_unstable();
+            delta.removes.dedup();
+            // Linear two-pointer removal in O(N + R)
+            let mut r_idx = 0usize;
+            let rem = &delta.removes;
+            list.retain(|p| {
+                while r_idx < rem.len() && rem[r_idx] < p.pk {
+                    r_idx += 1;
+                }
+                !(r_idx < rem.len() && rem[r_idx] == p.pk)
+            });
+        }
+        if !delta.adds.is_empty() {
+            if list.is_empty() {
+                list = delta.adds;
+            } else {
+                // Linear two-pointer merge/upsert of sorted `list` and sorted `delta.adds`
+                let mut merged = Vec::with_capacity(list.len() + delta.adds.len());
+                let mut li = list.into_iter().peekable();
+                let mut ai = delta.adds.into_iter().peekable();
+                while let (Some(lp), Some(ap)) = (li.peek(), ai.peek()) {
+                    match lp.pk.cmp(&ap.pk) {
+                        Ordering::Less => merged.push(li.next().unwrap()),
+                        Ordering::Greater => merged.push(ai.next().unwrap()),
+                        Ordering::Equal => {
+                            let _ = li.next();
+                            merged.push(ai.next().unwrap());
+                        }
+                    }
+                }
+                merged.extend(li);
+                merged.extend(ai);
+                list = merged;
+            }
+        }
+
+        if list.is_empty() {
+            to_delete.push(key);
+        } else {
+            encode_posting_list(&list, &mut enc_buf);
+            let ks = key_arena.len();
+            key_arena.extend_from_slice(&key);
+            let ke = key_arena.len();
+            let vs = val_arena.len();
+            val_arena.extend_from_slice(&enc_buf);
+            let ve = val_arena.len();
+            spans.push((ks, ke, vs, ve));
+        }
+    }
+
+    if !spans.is_empty() {
+        tree.insert_batch(
+            spans
+                .iter()
+                .map(|&(ks, ke, vs, ve)| (&key_arena[ks..ke], &val_arena[vs..ve])),
+            lsn,
+            true,
+        )?;
+    }
+    for dk in &to_delete {
+        let _ = tree.delete(dk, lsn)?;
+    }
+
+    if doc_delta != 0 || tok_delta != 0 {
+        let (docs, toks) = read_corpus_stats(tree)?;
+        let new_docs = (docs as i64).saturating_add(doc_delta).max(0) as u64;
+        let new_toks = (toks as i64).saturating_add(tok_delta).max(0) as u64;
+        write_corpus_stats(tree, new_docs, new_toks, lsn)?;
+    }
+    Ok(())
+}
+
 /// Encodes a flat sorted `(pk, doc_len, pos)` slice directly into packed delta-varint posting format
 /// with ZERO per-posting `Vec<u32>` allocations!
 fn encode_flat_postings(flat: &[(i64, u32, u32)], out: &mut Vec<u8>) {

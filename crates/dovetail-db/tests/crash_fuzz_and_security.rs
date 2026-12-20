@@ -635,11 +635,20 @@ fn torn_16kb_data_page_recovered_via_doublewrite_buffer() {
             .unwrap();
         }
         db.checkpoint().unwrap();
-        assert!(
-            !Pager::doublewrite_path_for(&db_path).exists(),
-            "Clean checkpoint must remove .dtdwb file"
-        );
+        // Persistent `.dtdwb` may remain open while DB is live, but its magic header MUST be invalidated!
+        let dwb_p = Pager::doublewrite_path_for(&db_path);
+        if dwb_p.exists() {
+            let hdr = std::fs::read(&dwb_p).unwrap();
+            assert!(
+                hdr.len() < 8 || &hdr[0..8] != b"DTDWB001",
+                "Clean checkpoint must invalidate persistent .dtdwb header"
+            );
+        }
     }
+    assert!(
+        !Pager::doublewrite_path_for(&db_path).exists(),
+        "Clean database close must remove persistent .dtdwb file"
+    );
 
     // Read healthy Page 2 bytes, write a completed .dtdwb containing Page 2, then TEAR Page 2 in .dtdb!
     let target_pid: u32 = 2;

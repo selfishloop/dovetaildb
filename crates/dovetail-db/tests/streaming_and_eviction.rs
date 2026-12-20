@@ -615,3 +615,175 @@ fn mvcc_concurrent_hotspot_rollback_never_hides_live_rows() {
     }
     cleanup(&path);
 }
+
+#[test]
+fn gin_fts_batched_txn_ryow_savepoint_rollback() {
+    let path = temp_db("gin_fts_batch_txn");
+    {
+        let db = Arc::new(Database::open(&path, DatabaseOptions::default()).unwrap());
+        let mut conn = Connection::new(db.clone());
+        conn.execute_sql(
+            "CREATE TABLE docs (id BIGINT PRIMARY KEY, meta JSONB NOT NULL, body TEXT NOT NULL)",
+        )
+        .unwrap();
+        conn.execute_sql("CREATE INDEX idx_m ON docs USING GIN (meta)").unwrap();
+        conn.execute_sql("CREATE INDEX idx_b ON docs USING FTS (body)").unwrap();
+
+        // 1. Batch insert + same-pk update + delete inside one txn, plus RYOW + SAVEPOINT rollback
+        conn.begin().unwrap();
+        conn.execute_sql(
+            r#"INSERT INTO docs VALUES (1, '{"city":"Istanbul","tier":"vip"}', 'dovetail engine alpha')"#,
+        )
+        .unwrap();
+        conn.execute_sql(
+            r#"INSERT INTO docs VALUES (2, '{"city":"Ankara","tier":"std"}', 'dovetail storage beta')"#,
+        )
+        .unwrap();
+        // Same-pk insert then delete before flush -> net no-op
+        conn.execute_sql(
+            r#"INSERT INTO docs VALUES (3, '{"city":"Istanbul","tier":"vip"}', 'dovetail ghost')"#,
+        )
+        .unwrap();
+        conn.execute_sql("DELETE FROM docs WHERE id = 3").unwrap();
+
+        // Savepoint before mid-txn SELECT (pending buffer not yet flushed)
+        conn.savepoint("sp1").unwrap();
+        conn.execute_sql(
+            r#"UPDATE docs SET meta = '{"city":"Izmir","tier":"vip"}', body = 'dovetail izmir gamma' WHERE id = 1"#,
+        )
+        .unwrap();
+        // Read-your-own-writes triggers flush_pending_gin_fts()!
+        let r1 = conn
+            .execute_sql(r#"SELECT id FROM docs WHERE meta @> '{"city":"Izmir"}'"#)
+            .unwrap();
+        assert_eq!(r1.rows.len(), 1);
+        assert_eq!(r1.rows[0][0], Value::Int64(1));
+        let f1 = conn
+            .execute_sql("SELECT id FROM docs WHERE body @@ 'izmir'")
+            .unwrap();
+        assert_eq!(f1.rows.len(), 1);
+        assert_eq!(f1.rows[0][0], Value::Int64(1));
+
+        // Additional post-flush mutation (pending again) before ROLLBACK TO sp1
+        conn.execute_sql(
+            r#"UPDATE docs SET meta = '{"city":"Bursa","tier":"vip"}', body = 'dovetail bursa delta' WHERE id = 1"#,
+        )
+        .unwrap();
+        conn.rollback_to_savepoint("sp1").unwrap();
+
+        // After ROLLBACK TO sp1, id=1 must be back to Istanbul/alpha in BOTH GIN and FTS!
+        let r_ist = conn
+            .execute_sql(r#"SELECT id FROM docs WHERE meta @> '{"city":"Istanbul"}'"#)
+            .unwrap();
+        assert_eq!(r_ist.rows.len(), 1);
+        assert_eq!(r_ist.rows[0][0], Value::Int64(1));
+        assert!(conn
+            .execute_sql(r#"SELECT id FROM docs WHERE meta @> '{"city":"Izmir"}'"#)
+            .unwrap()
+            .rows
+            .is_empty());
+        assert!(conn
+            .execute_sql("SELECT id FROM docs WHERE body @@ 'izmir'")
+            .unwrap()
+            .rows
+            .is_empty());
+        assert_eq!(
+            conn.execute_sql("SELECT id FROM docs WHERE body @@ 'alpha'")
+                .unwrap()
+                .rows
+                .len(),
+            1
+        );
+        conn.commit().unwrap();
+
+        // 2. Full ROLLBACK without any mid-txn SELECT (pending never flushed!)
+        conn.begin().unwrap();
+        conn.execute_sql(
+            r#"INSERT INTO docs VALUES (99, '{"city":"Istanbul","tier":"vip"}', 'dovetail rolledback')"#,
+        )
+        .unwrap();
+        conn.execute_sql("DELETE FROM docs WHERE id = 2").unwrap();
+        conn.rollback().unwrap();
+
+        assert_eq!(
+            conn.execute_sql(r#"SELECT id FROM docs WHERE meta @> '{"city":"Istanbul"}'"#)
+                .unwrap()
+                .rows
+                .len(),
+            1
+        );
+        assert_eq!(
+            conn.execute_sql("SELECT id FROM docs WHERE body @@ 'beta'")
+                .unwrap()
+                .rows
+                .len(),
+            1
+        );
+        assert!(conn
+            .execute_sql("SELECT id FROM docs WHERE body @@ 'rolledback'")
+            .unwrap()
+            .rows
+            .is_empty());
+
+        db.checkpoint().unwrap();
+        assert_eq!(db.verify_integrity(false), vec!["ok".to_string()]);
+    }
+    cleanup(&path);
+}
+
+#[test]
+fn key17_secondary_index_prefix_boundaries_and_compaction() {
+    let path = temp_db("key17_idx");
+    {
+        let db = Arc::new(Database::open(&path, DatabaseOptions::default()).unwrap());
+        let mut conn = Connection::new(db.clone());
+        conn.execute_sql(
+            "CREATE TABLE k17 (id BIGINT PRIMARY KEY, val BIGINT NOT NULL, score DOUBLE NOT NULL)",
+        )
+        .unwrap();
+        conn.execute_sql("CREATE INDEX idx_k17_val ON k17 (val)").unwrap();
+        conn.execute_sql("CREATE INDEX idx_k17_score ON k17 (score)").unwrap();
+
+        let ins = db.prepare("INSERT INTO k17 VALUES ($1, $2, $3)").unwrap();
+        conn.begin().unwrap();
+        // Mix 5-byte prefix regimes: huge negative, small negative, 0..3000, and > 2^32!
+        for i in 1..=4_500i64 {
+            let val = match i % 4 {
+                0 => -5_000_000_000i64 - i,
+                1 => -i,
+                2 => i,
+                _ => 5_000_000_000i64 + i,
+            };
+            let score = (val as f64) * 0.25;
+            conn.execute_prepared(&ins, &[Value::Int64(i), Value::Int64(val), Value::Float64(score)])
+                .unwrap();
+        }
+        conn.commit().unwrap();
+
+        // Range scan across prefix boundaries + delete + update
+        let r_mid = conn
+            .execute_sql("SELECT COUNT(*) FROM k17 WHERE val >= -500 AND val <= 500")
+            .unwrap();
+        assert_eq!(r_mid.rows[0][0], Value::Int64(250));
+        let r_hi = conn
+            .execute_sql("SELECT COUNT(*) FROM k17 WHERE val > 5000004000")
+            .unwrap();
+        assert_eq!(r_hi.rows[0][0], Value::Int64(125));
+
+        conn.begin().unwrap();
+        conn.execute_sql("DELETE FROM k17 WHERE id <= 1500").unwrap();
+        conn.commit().unwrap();
+        db.checkpoint().unwrap();
+        assert_eq!(db.verify_integrity(false), vec!["ok".to_string()]);
+    }
+    // Reopen from disk and verify persistent KEY17 leaves!
+    {
+        let db = Database::open(&path, DatabaseOptions::default()).unwrap();
+        assert_eq!(db.verify_integrity(false), vec!["ok".to_string()]);
+        let cnt = db
+            .execute_sql("SELECT COUNT(*) FROM k17 WHERE val > 5000000000")
+            .unwrap();
+        assert_eq!(cnt.rows[0][0], Value::Int64(750));
+    }
+    cleanup(&path);
+}

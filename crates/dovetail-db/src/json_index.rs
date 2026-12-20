@@ -716,6 +716,216 @@ impl JsonIndex {
         self.index_batch_inner(schema, rows, lsn, false)
     }
 
+    /// Applies a deduplicated batch of row mutations `([pk_be], old_row_bytes, new_row_bytes)`
+    /// to a GIN or FTS index in a single bucket-grouped pass (each 256/512-doc bucket read and
+    /// written AT MOST ONCE per transaction!).
+    pub fn apply_gin_fts_deltas(
+        &self,
+        schema: &TableSchema,
+        deltas: &[([u8; 8], Option<Vec<u8>>, Option<Vec<u8>>)],
+        lsn: u64,
+    ) -> Result<()> {
+        if deltas.is_empty() {
+            return Ok(());
+        }
+        match self.kind {
+            JsonIndexKind::Fts => {
+                let mut fts_deltas: Vec<(i64, Option<&str>, Option<&str>)> =
+                    Vec::with_capacity(deltas.len());
+                for (pk_be, old_b, new_b) in deltas {
+                    let old_text = if let Some(ref b) = old_b {
+                        if self.row_matches_predicate(schema, b)? {
+                            let view = RowView::new(b, schema)?;
+                            if !view.is_null(self.json_col_idx) {
+                                view.get_str(self.json_col_idx)
+                            } else {
+                                None
+                            }
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
+                    let new_text = if let Some(ref b) = new_b {
+                        if self.row_matches_predicate(schema, b)? {
+                            let view = RowView::new(b, schema)?;
+                            if !view.is_null(self.json_col_idx) {
+                                view.get_str(self.json_col_idx)
+                            } else {
+                                None
+                            }
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
+                    if old_text != new_text {
+                        fts_deltas.push((decode_i64_key(pk_be), old_text, new_text));
+                    }
+                }
+                crate::fts::fts_apply_deltas(&self.tree, &fts_deltas, lsn)
+            }
+            JsonIndexKind::Gin => {
+                // Map `(token, bucket_hi) -> (removes, adds)`
+                let mut buckets: crate::exec::hash_join::FxHashMap<
+                    (Vec<u8>, u64),
+                    (Vec<u16>, Vec<u16>),
+                > = crate::exec::hash_join::FxHashMap::with_capacity_and_hasher(
+                    512,
+                    Default::default(),
+                );
+                for (pk_be, old_b, new_b) in deltas {
+                    let old_djb = if let Some(ref b) = old_b {
+                        if self.row_matches_predicate(schema, b)? {
+                            RowView::new(b, schema)?.get_bytes(self.json_col_idx)
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
+                    let new_djb = if let Some(ref b) = new_b {
+                        if self.row_matches_predicate(schema, b)? {
+                            RowView::new(b, schema)?.get_bytes(self.json_col_idx)
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
+                    if old_djb == new_djb {
+                        continue;
+                    }
+                    let ord = pk_to_ordered_u64(decode_i64_key(pk_be));
+                    let bucket_hi = ord >> 9;
+                    let off = (ord & 0x1FF) as u16;
+
+                    let mut old_toks = match old_djb {
+                        Some(bytes) => {
+                            let mut t = extract_gin_doc_tokens(DjbRef::new(bytes)?);
+                            t.sort_unstable();
+                            t.dedup();
+                            t
+                        }
+                        None => Vec::new(),
+                    };
+                    let mut new_toks = match new_djb {
+                        Some(bytes) => {
+                            let mut t = extract_gin_doc_tokens(DjbRef::new(bytes)?);
+                            t.sort_unstable();
+                            t.dedup();
+                            t
+                        }
+                        None => Vec::new(),
+                    };
+                    // Two-pointer diff: skip tokens unchanged between old and new JSONB docs!
+                    let (mut i, mut j) = (0usize, 0usize);
+                    while i < old_toks.len() && j < new_toks.len() {
+                        match old_toks[i].cmp(&new_toks[j]) {
+                            std::cmp::Ordering::Equal => {
+                                i += 1;
+                                j += 1;
+                            }
+                            std::cmp::Ordering::Less => {
+                                let tok = std::mem::take(&mut old_toks[i]);
+                                buckets.entry((tok, bucket_hi)).or_default().0.push(off);
+                                i += 1;
+                            }
+                            std::cmp::Ordering::Greater => {
+                                let tok = std::mem::take(&mut new_toks[j]);
+                                buckets.entry((tok, bucket_hi)).or_default().1.push(off);
+                                j += 1;
+                            }
+                        }
+                    }
+                    while i < old_toks.len() {
+                        let tok = std::mem::take(&mut old_toks[i]);
+                        buckets.entry((tok, bucket_hi)).or_default().0.push(off);
+                        i += 1;
+                    }
+                    while j < new_toks.len() {
+                        let tok = std::mem::take(&mut new_toks[j]);
+                        buckets.entry((tok, bucket_hi)).or_default().1.push(off);
+                        j += 1;
+                    }
+                }
+                if buckets.is_empty() {
+                    return Ok(());
+                }
+                let mut work: Vec<(Vec<u8>, Vec<u16>, Vec<u16>)> =
+                    Vec::with_capacity(buckets.len());
+                for ((tok, b_hi), (rems, adds)) in buckets {
+                    work.push((encode_gin_bucket_key(&tok, b_hi), rems, adds));
+                }
+                work.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+
+                let mut key_arena: Vec<u8> = Vec::with_capacity(work.len() * 16);
+                let mut val_arena: Vec<u8> = Vec::with_capacity(work.len() * 32);
+                let mut spans: Vec<(usize, usize, usize, usize)> = Vec::with_capacity(work.len());
+                let mut to_delete: Vec<Vec<u8>> = Vec::new();
+                let mut offsets: Vec<u16> = Vec::with_capacity(256);
+                let mut enc_buf: Vec<u8> = Vec::with_capacity(256);
+
+                for (bkey, mut rems, adds) in work {
+                    let existing = self.tree.get(&bkey)?;
+                    if existing.is_none() && adds.is_empty() {
+                        continue;
+                    }
+                    offsets.clear();
+                    if let Some(ref ex) = existing {
+                        decode_gin_bucket_offsets(ex, &mut offsets);
+                    }
+                    if !rems.is_empty() && !offsets.is_empty() {
+                        rems.sort_unstable();
+                        rems.dedup();
+                        let mut r_idx = 0usize;
+                        offsets.retain(|&o| {
+                            while r_idx < rems.len() && rems[r_idx] < o {
+                                r_idx += 1;
+                            }
+                            !(r_idx < rems.len() && rems[r_idx] == o)
+                        });
+                    }
+                    if !adds.is_empty() {
+                        offsets.extend_from_slice(&adds);
+                        offsets.sort_unstable();
+                        offsets.dedup();
+                    }
+                    if offsets.is_empty() {
+                        if existing.is_some() {
+                            to_delete.push(bkey);
+                        }
+                    } else {
+                        encode_gin_bucket_offsets(&offsets, &mut enc_buf);
+                        let ks = key_arena.len();
+                        key_arena.extend_from_slice(&bkey);
+                        let ke = key_arena.len();
+                        let vs = val_arena.len();
+                        val_arena.extend_from_slice(&enc_buf);
+                        let ve = val_arena.len();
+                        spans.push((ks, ke, vs, ve));
+                    }
+                }
+                if !spans.is_empty() {
+                    self.tree.insert_batch(
+                        spans
+                            .iter()
+                            .map(|&(ks, ke, vs, ve)| (&key_arena[ks..ke], &val_arena[vs..ve])),
+                        lsn,
+                        true,
+                    )?;
+                }
+                for dk in &to_delete {
+                    let _ = self.tree.delete(dk, lsn)?;
+                }
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
+
     fn index_batch_inner<'a, I>(
         &self,
         schema: &'a TableSchema,

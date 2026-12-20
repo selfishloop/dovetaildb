@@ -25,6 +25,17 @@ const DWB_MAGIC: &[u8; 8] = b"DTDWB001";
 const DWB_FOOTER: &[u8; 8] = b"DWB_DONE";
 const DWB_HEADER_LEN: usize = 16; // 8B magic + 4B count + 4B hdr_crc32c
 const DWB_RECORD_HDR_LEN: usize = 20; // 4B page_id + 8B offset + 4B len + 4B payload_crc32c
+/// Maximum pre-allocated persistent `.dtdwb` size kept open across checkpoints (1 MiB).
+/// Larger bulk checkpoints shrink back to 0 after `.dtdb` sync so steady-state disk footprint stays tight.
+const DWB_PERSIST_MAX_BYTES: u64 = 1024 * 1024;
+
+struct DwbState {
+    file: Option<File>,
+    file_len: u64,
+    /// True while a synced `.dtdwb` batch is actively being applied to `.dtdb`.
+    /// Prevents `Pager::drop` from removing `.dtdwb` if a simulated crash hook aborted mid-flush!
+    active_flush: bool,
+}
 
 #[derive(Debug, Clone)]
 pub struct MetaHeader {
@@ -274,9 +285,10 @@ pub struct PagerIoStats {
 /// protection, and optional transparent ChaCha20-Poly1305 AEAD encryption at rest.
 pub struct Pager {
     path: PathBuf,
+    read_only: bool,
     file: File,
     meta: Mutex<MetaHeader>,
-    dwb_lock: Mutex<()>,
+    dwb_lock: Mutex<DwbState>,
     encryption_key: Option<[u8; 32]>,
     nonce_gen: AtomicU64,
     bytes_read: AtomicU64,
@@ -361,9 +373,14 @@ impl Pager {
 
         Ok(Self {
             path,
+            read_only,
             file,
             meta: Mutex::new(meta),
-            dwb_lock: Mutex::new(()),
+            dwb_lock: Mutex::new(DwbState {
+                file: None,
+                file_len: 0,
+                active_flush: false,
+            }),
             encryption_key,
             nonce_gen: AtomicU64::new(initial_nonce),
             bytes_read: AtomicU64::new(0),
@@ -480,15 +497,12 @@ impl Pager {
         if crc32c(&data[0..12]) != hdr_crc {
             return None;
         }
-        let footer_start = data.len() - DWB_FOOTER.len();
-        if &data[footer_start..] != DWB_FOOTER {
-            return None;
-        }
         let count = u32::from_le_bytes(data[8..12].try_into().ok()?) as usize;
+        let max_records_end = data.len() - DWB_FOOTER.len();
         let mut cursor = DWB_HEADER_LEN;
         let mut out = Vec::with_capacity(count);
         for _ in 0..count {
-            if cursor + DWB_RECORD_HDR_LEN > footer_start {
+            if cursor + DWB_RECORD_HDR_LEN > max_records_end {
                 return None;
             }
             let pid = u32::from_le_bytes(data[cursor..cursor + 4].try_into().ok()?);
@@ -501,7 +515,7 @@ impl Pager {
             if pid == 0
                 || offset < PAGE_SIZE as u64
                 || (payload_len != PAGE_SIZE && payload_len != ENCRYPTED_PAGE_DISK_SIZE)
-                || cursor + payload_len > footer_start
+                || cursor + payload_len > max_records_end
             {
                 return None;
             }
@@ -512,10 +526,41 @@ impl Pager {
             out.push((offset, payload));
             cursor += payload_len;
         }
-        if cursor != footer_start {
+        if &data[cursor..cursor + DWB_FOOTER.len()] != DWB_FOOTER {
             return None;
         }
         Some(out)
+    }
+
+    fn ensure_dwb_file_open(&self, state: &mut DwbState) -> Result<()> {
+        if state.file.is_none() {
+            let dwb_path = Self::doublewrite_path_for(&self.path);
+            let f = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .open(&dwb_path)?;
+            state.file_len = f.metadata().map(|m| m.len()).unwrap_or(0);
+            state.file = Some(f);
+        }
+        Ok(())
+    }
+
+    fn invalidate_dwb_file(state: &mut DwbState, written_len: u64) {
+        if written_len > state.file_len {
+            state.file_len = written_len;
+        }
+        if let Some(ref mut f) = state.file {
+            // Erase DWB_MAGIC at offset 0 so recovery treats the persistent file as clean
+            // without paying NTFS file unlink + recreate + cluster allocation metadata overhead!
+            let _ = f.seek(SeekFrom::Start(0));
+            let _ = f.write_all(&[0u8; 8]);
+            if state.file_len > DWB_PERSIST_MAX_BYTES {
+                let _ = f.set_len(0);
+                state.file_len = 0;
+            }
+        }
+        state.active_flush = false;
     }
 
     /// Writes the next monotonic A/B meta slot into Page 0 without touching the previous slot.
@@ -659,8 +704,8 @@ impl Pager {
             self.file.sync_data()?;
             return Ok(());
         }
-        let _dwb_guard = self.dwb_lock.lock().unwrap();
-        let dwb_path = Self::doublewrite_path_for(&self.path);
+        let mut dwb_guard = self.dwb_lock.lock().unwrap();
+        self.ensure_dwb_file_open(&mut dwb_guard)?;
 
         let total_payload_bytes: usize = frames.iter().map(|(_, _, p)| p.len()).sum();
         let total_len = DWB_HEADER_LEN
@@ -688,17 +733,15 @@ impl Pager {
         buf.extend_from_slice(DWB_FOOTER);
 
         {
-            let mut dwb_file = OpenOptions::new()
-                .write(true)
-                .create(true)
-                .truncate(true)
-                .open(&dwb_path)?;
+            let dwb_file = dwb_guard.file.as_mut().unwrap();
+            dwb_file.seek(SeekFrom::Start(0))?;
             dwb_file.write_all(&buf)?;
             self.dwb_bytes_written
                 .fetch_add(buf.len() as u64, Ordering::Relaxed);
             dwb_file.sync_data()?;
             self.sync_calls.fetch_add(1, Ordering::Relaxed);
         }
+        dwb_guard.active_flush = true;
 
         for (_, offset, payload) in frames {
             write_all_at(&self.file, payload, *offset)?;
@@ -708,7 +751,7 @@ impl Pager {
         after_data_before_sync()?;
         self.file.sync_data()?;
         self.sync_calls.fetch_add(1, Ordering::Relaxed);
-        let _ = std::fs::remove_file(&dwb_path);
+        Self::invalidate_dwb_file(&mut dwb_guard, buf.len() as u64);
         Ok(())
     }
 
@@ -720,25 +763,22 @@ impl Pager {
     }
 
     /// Opens a streaming Doublewrite Buffer session that keeps peak RAM bounded (<= 2 MiB)
-    /// while performing ONLY ONE `.dtdwb` create/sync, ONE `.dtdb` sync, and ONE `.dtdwb` delete
-    /// across the entire dirty-page flush. Preserves byte-for-byte identical `.dtdwb` format.
+    /// while reusing the persistent `.dtdwb` file handle across checkpoints (ZERO create/unlink churn!).
     pub fn begin_doublewrite_stream(&self) -> Result<DoublewriteStream<'_>> {
-        let guard = self.dwb_lock.lock().unwrap();
-        let dwb_path = Self::doublewrite_path_for(&self.path);
-        let mut dwb_file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(&dwb_path)?;
-        dwb_file.write_all(&[0u8; DWB_HEADER_LEN])?;
+        let mut guard = self.dwb_lock.lock().unwrap();
+        self.ensure_dwb_file_open(&mut guard)?;
+        {
+            let f = guard.file.as_mut().unwrap();
+            f.seek(SeekFrom::Start(0))?;
+            f.write_all(&[0u8; DWB_HEADER_LEN])?;
+        }
         Ok(DoublewriteStream {
             pager: self,
-            _guard: guard,
-            dwb_path,
-            dwb_file: Some(dwb_file),
+            guard,
             total_count: 0,
+            written_len: DWB_HEADER_LEN as u64,
             stage_buf: Vec::new(),
+            committed: false,
         })
     }
 
@@ -872,15 +912,31 @@ impl Pager {
     }
 }
 
-/// Streaming Doublewrite Buffer batch writer keeping RAM bounded (<= 2 MiB) while issuing
-/// only ONE `.dtdwb` create/sync, ONE `.dtdb` sync, and ONE `.dtdwb` delete per flush.
+impl Drop for Pager {
+    fn drop(&mut self) {
+        if self.read_only {
+            return;
+        }
+        let mut dwb = self.dwb_lock.lock().unwrap();
+        let active_flush = dwb.active_flush;
+        // Close handle before removing on Windows; leave intact if a crash hook aborted mid-flush!
+        let had_file = dwb.file.take().is_some();
+        drop(dwb);
+        if had_file && !active_flush {
+            let _ = std::fs::remove_file(Self::doublewrite_path_for(&self.path));
+        }
+    }
+}
+
+/// Streaming Doublewrite Buffer batch writer keeping RAM bounded (<= 2 MiB) while reusing
+/// the persistent `.dtdwb` file handle (ZERO create/unlink churn across checkpoints).
 pub struct DoublewriteStream<'a> {
     pager: &'a Pager,
-    _guard: MutexGuard<'a, ()>,
-    dwb_path: PathBuf,
-    dwb_file: Option<File>,
+    guard: MutexGuard<'a, DwbState>,
     total_count: u32,
+    written_len: u64,
     stage_buf: Vec<u8>,
+    committed: bool,
 }
 
 impl<'a> DoublewriteStream<'a> {
@@ -905,8 +961,9 @@ impl<'a> DoublewriteStream<'a> {
             self.stage_buf.extend_from_slice(&crc32c(payload).to_le_bytes());
             self.stage_buf.extend_from_slice(payload);
         }
-        let f = self.dwb_file.as_mut().unwrap();
+        let f = self.guard.file.as_mut().unwrap();
         f.write_all(&self.stage_buf)?;
+        self.written_len += self.stage_buf.len() as u64;
         self.pager
             .dwb_bytes_written
             .fetch_add(self.stage_buf.len() as u64, Ordering::Relaxed);
@@ -918,51 +975,54 @@ impl<'a> DoublewriteStream<'a> {
     where
         F: FnOnce() -> Result<()>,
     {
-        let mut dwb_file = match self.dwb_file.take() {
-            Some(f) => f,
-            None => return Ok(()),
-        };
+        self.committed = true;
         if self.total_count == 0 {
-            drop(dwb_file);
-            let _ = std::fs::remove_file(&self.dwb_path);
+            Pager::invalidate_dwb_file(&mut self.guard, self.written_len);
             after_data_before_sync()?;
             self.pager.file.sync_data()?;
             self.pager.sync_calls.fetch_add(1, Ordering::Relaxed);
             return Ok(());
         }
         // Finalize `.dtdwb` with footer + real 16-byte header and ONE fsync!
-        dwb_file.write_all(DWB_FOOTER)?;
-        let mut hdr = [0u8; DWB_HEADER_LEN];
-        hdr[0..8].copy_from_slice(DWB_MAGIC);
-        hdr[8..12].copy_from_slice(&self.total_count.to_le_bytes());
-        let hdr_crc = crc32c(&hdr[0..12]);
-        hdr[12..16].copy_from_slice(&hdr_crc.to_le_bytes());
-        dwb_file.seek(SeekFrom::Start(0))?;
-        dwb_file.write_all(&hdr)?;
-        dwb_file.sync_data()?;
-        self.pager.sync_calls.fetch_add(1, Ordering::Relaxed);
-
-        // Stream verified records from `.dtdwb` into `.dtdb` with bounded RAM, then run hook + ONE fsync!
-        dwb_file.seek(SeekFrom::Start(DWB_HEADER_LEN as u64))?;
-        let mut reader = BufReader::with_capacity(256 * 1024, dwb_file);
-        let mut rec_hdr = [0u8; DWB_RECORD_HDR_LEN];
-        let mut payload = Vec::with_capacity(ENCRYPTED_PAGE_DISK_SIZE);
-        for _ in 0..self.total_count {
-            reader.read_exact(&mut rec_hdr)?;
-            let offset = u64::from_le_bytes(rec_hdr[4..12].try_into().unwrap());
-            let plen = u32::from_le_bytes(rec_hdr[12..16].try_into().unwrap()) as usize;
-            payload.resize(plen, 0);
-            reader.read_exact(&mut payload)?;
-            write_all_at(&self.pager.file, &payload, offset)?;
-            self.pager
-                .bytes_written
-                .fetch_add(plen as u64, Ordering::Relaxed);
+        {
+            let dwb_file = self.guard.file.as_mut().unwrap();
+            dwb_file.write_all(DWB_FOOTER)?;
+            self.written_len += DWB_FOOTER.len() as u64;
+            let mut hdr = [0u8; DWB_HEADER_LEN];
+            hdr[0..8].copy_from_slice(DWB_MAGIC);
+            hdr[8..12].copy_from_slice(&self.total_count.to_le_bytes());
+            let hdr_crc = crc32c(&hdr[0..12]);
+            hdr[12..16].copy_from_slice(&hdr_crc.to_le_bytes());
+            dwb_file.seek(SeekFrom::Start(0))?;
+            dwb_file.write_all(&hdr)?;
+            dwb_file.sync_data()?;
+            self.pager.sync_calls.fetch_add(1, Ordering::Relaxed);
         }
-        drop(reader);
+        self.guard.active_flush = true;
+
+        // Stream verified records from persistent `.dtdwb` into `.dtdb` with bounded RAM!
+        {
+            let dwb_file = self.guard.file.as_mut().unwrap();
+            dwb_file.seek(SeekFrom::Start(DWB_HEADER_LEN as u64))?;
+            let mut reader = BufReader::with_capacity(256 * 1024, dwb_file);
+            let mut rec_hdr = [0u8; DWB_RECORD_HDR_LEN];
+            let mut payload = Vec::with_capacity(ENCRYPTED_PAGE_DISK_SIZE);
+            for _ in 0..self.total_count {
+                reader.read_exact(&mut rec_hdr)?;
+                let offset = u64::from_le_bytes(rec_hdr[4..12].try_into().unwrap());
+                let plen = u32::from_le_bytes(rec_hdr[12..16].try_into().unwrap()) as usize;
+                payload.resize(plen, 0);
+                reader.read_exact(&mut payload)?;
+                write_all_at(&self.pager.file, &payload, offset)?;
+                self.pager
+                    .bytes_written
+                    .fetch_add(plen as u64, Ordering::Relaxed);
+            }
+        }
         after_data_before_sync()?;
         self.pager.file.sync_data()?;
         self.pager.sync_calls.fetch_add(1, Ordering::Relaxed);
-        let _ = std::fs::remove_file(&self.dwb_path);
+        Pager::invalidate_dwb_file(&mut self.guard, self.written_len);
         Ok(())
     }
 
@@ -973,9 +1033,9 @@ impl<'a> DoublewriteStream<'a> {
 
 impl Drop for DoublewriteStream<'_> {
     fn drop(&mut self) {
-        if self.dwb_file.take().is_some() {
-            // Uncommitted partial stream (no valid header/footer) — clean up cleanly.
-            let _ = std::fs::remove_file(&self.dwb_path);
+        if !self.committed {
+            // Uncommitted partial stream (no valid header/footer) — invalidate header cleanly.
+            Pager::invalidate_dwb_file(&mut self.guard, self.written_len);
         }
     }
 }
