@@ -3,6 +3,7 @@ mod platform;
 mod sqlite_ffi;
 mod suite_core;
 mod suite_p0;
+mod suite_p1;
 mod suite_scale;
 mod suite_stress;
 
@@ -56,6 +57,12 @@ const SCENARIOS: &[ScenarioDef] = &[
     ScenarioDef { id: "stress_contended_oltp", suite: "p0", title: "8W Hotspot Transfer (Conflicts)", uses_shared_1m_db: false },
     ScenarioDef { id: "stress_huge_txn_rollback", suite: "p0", title: "50MiB Single Txn RB+CMT (16M)", uses_shared_1m_db: false },
     ScenarioDef { id: "stress_constraints_cascade", suite: "p0", title: "FK CASCADE + UNIQUE+CHECK+TRIG", uses_shared_1m_db: false },
+
+    // ---- P1 Suite (Large JOIN+Sort Spill, S3-FIFO Scan Resistance, Multi-Process Lock, AEAD Crypto) ----
+    ScenarioDef { id: "p1_large_join_groupby_spill", suite: "p1", title: "300Kx50K JOIN+GB+Sort (16M)", uses_shared_1m_db: false },
+    ScenarioDef { id: "p1_s3fifo_scan_resistance", suite: "p1", title: "S3-FIFO 128M Scan vs 8M Hot", uses_shared_1m_db: false },
+    ScenarioDef { id: "p1_multiprocess_locking", suite: "p1", title: "Multi-Proc Lock + Kill Release", uses_shared_1m_db: false },
+    ScenarioDef { id: "p1_encryption_aead", suite: "p1", title: "ChaCha20-Poly1305 AEAD vs Plain", uses_shared_1m_db: false },
 ];
 
 struct AggRow {
@@ -133,6 +140,8 @@ fn run_worker_entry(scenario: &str, engine: &str, db_path: &Path) {
             | "stress_constraints_cascade"
     ) {
         suite_p0::run(scenario, engine, db_path)
+    } else if scenario.starts_with("p1_") {
+        suite_p1::run(scenario, engine, db_path)
     } else if scenario.starts_with("stress_") {
         suite_stress::run(scenario, engine, db_path)
     } else {
@@ -159,7 +168,7 @@ fn json_escape(s: &str) -> String {
 fn print_help() {
     println!("DovetailDB Standard Cross-Platform Benchmark Harness (Windows x64 & Linux x64)");
     println!("Usage: bench_harness [OPTIONS]");
-    println!("  --suite <quick|core|scale|stress|p0|all>    Select suite (default: core)");
+    println!("  --suite <quick|core|scale|stress|p0|p1|all> Select suite (default: core)");
     println!("  --only <substring>                          Filter scenarios by id substring");
     println!("  --rounds <N>                                Alternating A/B rounds (default: 1 for all/stress, 3 for core)");
     println!("  --sqlite-page-size <4096|16384>             SQLite PRAGMA page_size (default: 4096)");
@@ -180,6 +189,10 @@ fn main() {
     }
     if args.get(1).map(|s| s.as_str()) == Some("--kill-target") {
         suite_p0::run_kill_target(&args[2], Path::new(&args[3]), Path::new(&args[4]));
+        return;
+    }
+    if args.get(1).map(|s| s.as_str()) == Some("--lock-holder") {
+        suite_p1::run_lock_holder(&args[2], Path::new(&args[3]));
         return;
     }
 
@@ -259,7 +272,7 @@ fn main() {
         }
     }
 
-    if !rounds_explicit && matches!(suite.as_str(), "quick" | "scale" | "stress" | "p0" | "all") {
+    if !rounds_explicit && matches!(suite.as_str(), "quick" | "scale" | "stress" | "p0" | "p1" | "all") {
         rounds = 1;
     }
 
