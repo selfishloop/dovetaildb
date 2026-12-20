@@ -3772,7 +3772,7 @@ impl Database {
             return Ok(total_reclaimed);
         }
 
-        let vacuum_res = self.vacuum_into(&tmp_path);
+        let vacuum_res = self.vacuum_into_inner(&tmp_path, true);
         if let Err(e) = vacuum_res {
             for s in ["", ".dtwal", ".dtdwb", ".lock", ".dtspill"] {
                 let _ = std::fs::remove_file(format!("{}{}", tmp_path.display(), s));
@@ -3898,7 +3898,10 @@ impl Database {
     /// Preserves all tables, constraints, `SERIAL` counters, secondary/unique/partial/GIN/FTS indexes,
     /// views, triggers, JSON key dictionary, and AEAD encryption key. Returns total rows backed up.
     pub fn vacuum_into(&self, target_path: impl AsRef<Path>) -> Result<u64> {
-        let target = target_path.as_ref();
+        self.vacuum_into_inner(target_path.as_ref(), false)
+    }
+
+    fn vacuum_into_inner(&self, target: &Path, is_internal_temp: bool) -> Result<u64> {
         if target.as_os_str().is_empty() {
             return Err(DovetailError::InvalidArgument(
                 "VACUUM INTO target path cannot be empty".into(),
@@ -3915,11 +3918,11 @@ impl Database {
         let snap = self.txn_mgr.read_only_snapshot();
 
         let backup_opts = DatabaseOptions {
-            buffer_pool_pages: 1024, // 16 MiB pool avoids eviction thrashing during VACUUM compaction
+            buffer_pool_pages: 256, // 4 MiB pool keeps VACUUM Peak RAM flat while streaming sequentially
             sync_mode: SyncMode::Normal,
-            wal_prealloc_bytes: 256 * 1024,
+            wal_prealloc_bytes: 0,
             wal_checkpoint_threshold_bytes: 0,
-            file_locking: true,
+            file_locking: !is_internal_temp,
             read_only: false,
             encryption_key: self.encryption_key,
         };
@@ -3939,7 +3942,6 @@ impl Database {
                 .collect();
             tables.sort_by_key(|e| e.schema.table_id);
 
-            let (freeze_txn_id, _) = backup.txn_mgr.commit_autocommit();
             let mut freeze_scratch: Vec<u8> = Vec::with_capacity(256);
 
             let mut total_rows = 0u64;
@@ -4000,7 +4002,7 @@ impl Database {
                         if vis.is_visible(xmin, xmax, &snap) {
                             let mut kb = [0u8; 8];
                             kb.copy_from_slice(k);
-                            rewrite_row_mvcc(bytes, freeze_txn_id, 0, &mut freeze_scratch);
+                            rewrite_row_mvcc(bytes, 0, 0, &mut freeze_scratch);
                             let s = raw_arena.len() as u32;
                             raw_arena.extend_from_slice(&freeze_scratch);
                             let e = raw_arena.len() as u32;
@@ -4034,7 +4036,7 @@ impl Database {
                             if row_xmin_xmax(&old_bytes).is_some() {
                                 let mut kb = [0u8; 8];
                                 kb.copy_from_slice(&fk);
-                                rewrite_row_mvcc(&old_bytes, freeze_txn_id, 0, &mut freeze_scratch);
+                                rewrite_row_mvcc(&old_bytes, 0, 0, &mut freeze_scratch);
                                 let s = raw_arena.len() as u32;
                                 raw_arena.extend_from_slice(&freeze_scratch);
                                 let e = raw_arena.len() as u32;
@@ -4182,8 +4184,10 @@ impl Database {
                 }
             }
 
-            // 4. Flush everything durably into the single `.dtdb` file & recycle WAL
-            backup.checkpoint()?;
+            // 4. Flush directly into the brand-new `.dtdb` file (skipping redundant `.dtdwb` doublewrite
+            // and, for internal throwaway `VACUUM` temp files, skipping redundant temp-file fsync since
+            // `replace_with_compacted_file` fsyncs the live `.dtdb`!).
+            backup.flush_fresh_compacted(!is_internal_temp)?;
             Ok(total_rows)
         })();
 
@@ -4273,6 +4277,51 @@ impl Database {
         })?;
         let _ = self.pool.reclaim_deferred_frees()?;
         self.wal.reset_after_checkpoint(ckpt_lsn)?;
+        Ok(())
+    }
+
+    fn flush_fresh_compacted(&self, do_sync: bool) -> Result<()> {
+        let ckpt_lsn = self.wal.current_lsn();
+        let tables = self.tables_by_id.read().unwrap();
+        for entry in tables.values() {
+            if entry.constraints.temporary {
+                continue;
+            }
+            let encoded = encode_catalog_entry(
+                &entry.schema,
+                entry.tree.root_page_id(),
+                &entry.constraints,
+            );
+            self.catalog_tree.insert(
+                &entry.schema.table_id.to_be_bytes(),
+                &encoded,
+                ckpt_lsn,
+                true,
+            )?;
+            let idxs = entry.json_indexes.read().unwrap();
+            for idx in idxs.values() {
+                let ik = json_index::index_catalog_key(entry.schema.table_id, &idx.name);
+                let iv = json_index::encode_index_catalog_entry(entry.schema.table_id, idx);
+                self.catalog_tree.insert(&ik, &iv, ckpt_lsn, true)?;
+            }
+        }
+        drop(tables);
+
+        let dict_bytes = self.json_dict.encode();
+        self.catalog_tree
+            .insert(&JSON_DICT_CATALOG_KEY, &dict_bytes, ckpt_lsn, true)?;
+        self.persisted_dict_len
+            .store(self.json_dict.len(), Ordering::Release);
+
+        let cat_root = self.catalog_tree.root_page_id();
+        let next_txn = self.txn_mgr.next_txn_id_hint();
+        self.pool.flush_all_direct_with_meta_hook(do_sync, || {
+            self.pager.update_meta(|m| {
+                m.catalog_root_page = cat_root;
+                m.checkpoint_lsn = ckpt_lsn;
+                m.next_txn_id = next_txn;
+            })
+        })?;
         Ok(())
     }
 

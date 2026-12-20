@@ -1350,7 +1350,7 @@ impl Connection {
             });
         }
         if let Some(prev_bytes) = prev_opt {
-            if prev_bytes.len() >= 5 {
+            if !prev_bytes.is_empty() {
                 tx.undo_log.push(SessionUndo::RestorePrevious {
                     table_id,
                     key,

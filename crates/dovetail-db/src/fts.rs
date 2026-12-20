@@ -1079,14 +1079,39 @@ fn encode_flat_postings(flat: &[(i64, u32, u32)], out: &mut Vec<u8>) {
     out[start..start + 4].copy_from_slice(&doc_count.to_le_bytes());
 }
 
+#[inline(always)]
+fn fx_hash_bytes(bytes: &[u8]) -> u64 {
+    const K: u64 = 0x517cc1b727220a95;
+    let mut h = 0u64;
+    let mut i = 0usize;
+    while i + 8 <= bytes.len() {
+        let w = u64::from_ne_bytes(bytes[i..i + 8].try_into().unwrap());
+        h = (h.rotate_left(5) ^ w).wrapping_mul(K);
+        i += 8;
+    }
+    while i < bytes.len() {
+        h = (h.rotate_left(5) ^ (bytes[i] as u64)).wrapping_mul(K);
+        i += 1;
+    }
+    h
+}
+
 /// Ultra-low-RAM, high-speed streaming FTS inverted index builder:
-/// interns terms into integer `term_id`s and encodes postings directly into packed delta-varint
-/// `Vec<u8>` buffers as documents stream in ascending `pk` order — ZERO document `String` cloning,
-/// ZERO per-doc string sorting, and ZERO secondary `val_arena` copies!
+/// - Interns all unique terms into ONE flat `term_arena: Vec<u8>` with a custom open-addressing
+///   table (ZERO per-term `String` allocations!).
+/// - Packs all flushed 256-doc buckets into ONE flat `finished_arena: Vec<u8>` (ZERO per-bucket `Vec`!).
+/// - Streams into `tree.insert_batch` in bounded 4,096-entry chunks using a reusable key buffer.
 pub struct FtsStreamBuilder {
-    term_to_id: FxHashMap<String, u32>,
-    term_names: Vec<String>,
+    term_arena: Vec<u8>,
+    /// `(offset, len)` into `term_arena` for each `tid`
+    term_spans: Vec<(u32, u16)>,
+    /// Open-addressing hash table storing `tid` (`u32::MAX` = empty slot)
+    term_table: Vec<u32>,
     term_bufs: Vec<StreamTermBuf>,
+    /// Flat arena holding all completed 256-doc posting buckets
+    finished_arena: Vec<u8>,
+    /// Linked list nodes `(bucket_hi, arena_off, arena_len, prev_node_idx)` per finished bucket
+    finished_nodes: Vec<(u64, u32, u32, u32)>,
     tok_buf: String,
     doc_toks: Vec<(u32, u32)>,
     added_docs: u64,
@@ -1097,16 +1122,20 @@ struct StreamTermBuf {
     cur_bucket_hi: u64,
     doc_count: u32,
     prev_u: u64,
+    /// Head index into `finished_nodes` (`u32::MAX` = none), in reverse chronological order
+    fin_tail: u32,
     buf: Vec<u8>,
-    finished: Vec<(u64, Vec<u8>)>,
 }
 
 impl FtsStreamBuilder {
     pub fn new() -> Self {
         Self {
-            term_to_id: FxHashMap::with_capacity_and_hasher(4096, Default::default()),
-            term_names: Vec::with_capacity(4096),
+            term_arena: Vec::with_capacity(64 * 1024),
+            term_spans: Vec::with_capacity(4096),
+            term_table: vec![u32::MAX; 8192],
             term_bufs: Vec::with_capacity(4096),
+            finished_arena: Vec::with_capacity(256 * 1024),
+            finished_nodes: Vec::with_capacity(4096),
             tok_buf: String::with_capacity(64),
             doc_toks: Vec::with_capacity(64),
             added_docs: 0,
@@ -1114,36 +1143,75 @@ impl FtsStreamBuilder {
         }
     }
 
-    /// Streams one document in strictly ascending `pk` order with ZERO `String` cloning of `text`,
-    /// splitting automatically into 256-doc buckets (`cur_u >> 8`) so live mutations later stay O(1)!
-    pub fn add_doc_sorted(&mut self, pk: i64, text: &str) {
-        self.doc_toks.clear();
-        let term_to_id = &mut self.term_to_id;
-        let term_names = &mut self.term_names;
-        let term_bufs = &mut self.term_bufs;
-        let doc_toks = &mut self.doc_toks;
-        let cur_u = pk_to_ordered_u64(pk);
-        let bucket_hi = cur_u >> FTS_BUCKET_SHIFT;
-
-        let doc_len = for_each_token(text, &mut self.tok_buf, |t, pos| {
-            let tid = if let Some(&id) = term_to_id.get(t) {
-                id
-            } else {
-                let id = term_names.len() as u32;
-                let owned = t.to_owned();
-                term_to_id.insert(owned.clone(), id);
-                term_names.push(owned);
+    #[inline]
+    fn intern_term(
+        term_arena: &mut Vec<u8>,
+        term_spans: &mut Vec<(u32, u16)>,
+        term_table: &mut Vec<u32>,
+        term_bufs: &mut Vec<StreamTermBuf>,
+        t: &str,
+        bucket_hi: u64,
+    ) -> u32 {
+        let tb = t.as_bytes();
+        // Grow table at > 60% load factor
+        if (term_spans.len() + 1) * 5 >= term_table.len() * 3 {
+            let new_cap = (term_table.len() * 2).max(8192);
+            let new_mask = new_cap - 1;
+            let mut new_tbl = vec![u32::MAX; new_cap];
+            for (tid, &(off, len)) in term_spans.iter().enumerate() {
+                let s = &term_arena[off as usize..off as usize + len as usize];
+                let mut slot = (fx_hash_bytes(s) as usize) & new_mask;
+                while new_tbl[slot] != u32::MAX {
+                    slot = (slot + 1) & new_mask;
+                }
+                new_tbl[slot] = tid as u32;
+            }
+            *term_table = new_tbl;
+        }
+        let mask = term_table.len() - 1;
+        let mut slot = (fx_hash_bytes(tb) as usize) & mask;
+        loop {
+            let cur = term_table[slot];
+            if cur == u32::MAX {
+                let id = term_spans.len() as u32;
+                let off = term_arena.len() as u32;
+                let len = tb.len().min(u16::MAX as usize) as u16;
+                term_arena.extend_from_slice(&tb[..len as usize]);
+                term_spans.push((off, len));
+                term_table[slot] = id;
                 let mut buf = Vec::with_capacity(12);
                 buf.extend_from_slice(&0u32.to_le_bytes()); // doc_count placeholder
                 term_bufs.push(StreamTermBuf {
                     cur_bucket_hi: bucket_hi,
                     doc_count: 0,
                     prev_u: 0,
+                    fin_tail: u32::MAX,
                     buf,
-                    finished: Vec::new(),
                 });
-                id
-            };
+                return id;
+            }
+            let (off, len) = term_spans[cur as usize];
+            if &term_arena[off as usize..off as usize + len as usize] == tb {
+                return cur;
+            }
+            slot = (slot + 1) & mask;
+        }
+    }
+
+    /// Streams one document in strictly ascending `pk` order with ZERO `String` cloning of `text`,
+    /// splitting automatically into 256-doc buckets (`cur_u >> 8`) so live mutations later stay O(1)!
+    pub fn add_doc_sorted(&mut self, pk: i64, text: &str) {
+        self.doc_toks.clear();
+        let term_arena = &mut self.term_arena;
+        let term_spans = &mut self.term_spans;
+        let term_table = &mut self.term_table;
+        let term_bufs = &mut self.term_bufs;
+        let doc_toks = &mut self.doc_toks;
+        let cur_u = pk_to_ordered_u64(pk);
+        let bucket_hi = cur_u >> FTS_BUCKET_SHIFT;
+
+        let doc_len = for_each_token(text, &mut self.tok_buf, |t, pos| {
+            let tid = Self::intern_term(term_arena, term_spans, term_table, term_bufs, t, bucket_hi);
             doc_toks.push((tid, pos));
         });
 
@@ -1170,8 +1238,14 @@ impl FtsStreamBuilder {
             let entry = &mut term_bufs[tid as usize];
             if entry.doc_count > 0 && entry.cur_bucket_hi != bucket_hi {
                 entry.buf[0..4].copy_from_slice(&entry.doc_count.to_le_bytes());
-                let done = std::mem::replace(&mut entry.buf, Vec::with_capacity(16));
-                entry.finished.push((entry.cur_bucket_hi, done));
+                let f_off = self.finished_arena.len() as u32;
+                let f_len = entry.buf.len() as u32;
+                self.finished_arena.extend_from_slice(&entry.buf);
+                let node_idx = self.finished_nodes.len() as u32;
+                self.finished_nodes
+                    .push((entry.cur_bucket_hi, f_off, f_len, entry.fin_tail));
+                entry.fin_tail = node_idx;
+                entry.buf.clear();
                 entry.buf.extend_from_slice(&0u32.to_le_bytes());
                 entry.cur_bucket_hi = bucket_hi;
                 entry.doc_count = 0;
@@ -1195,35 +1269,103 @@ impl FtsStreamBuilder {
     }
 
     /// Finalizes and bulk-inserts all 256-doc bucketed posting lists into a fresh empty FTS `tree`
-    /// in lexicographical `(term, bucket_hi)` order (100% rightmost-append fast path!).
+    /// in lexicographical `(term, bucket_hi)` order using bounded 4,096-entry chunks (zero giant Vec copies!).
     pub fn finish_fresh(mut self, tree: &BTree, lsn: Lsn) -> Result<()> {
         if self.added_docs == 0 {
             return Ok(());
         }
-        drop(self.term_to_id);
-        let mut order: Vec<u32> = (0..self.term_names.len() as u32).collect();
-        let names = &self.term_names;
-        order.sort_unstable_by(|&a, &b| names[a as usize].as_bytes().cmp(names[b as usize].as_bytes()));
+        // Release hash table immediately before B+Tree insertion!
+        self.term_table = Vec::new();
 
-        let mut pairs: Vec<(Vec<u8>, Vec<u8>)> = Vec::with_capacity(order.len());
-        for &id in &order {
-            let term = &self.term_names[id as usize];
-            let st = &mut self.term_bufs[id as usize];
-            for (bhi, bbuf) in st.finished.drain(..) {
-                pairs.push((encode_term_bucket_key(term, bhi), bbuf));
+        let mut order: Vec<u32> = (0..self.term_spans.len() as u32).collect();
+        let arena = &self.term_arena;
+        let spans = &self.term_spans;
+        order.sort_unstable_by(|&a, &b| {
+            let (ao, al) = spans[a as usize];
+            let (bo, bl) = spans[b as usize];
+            arena[ao as usize..ao as usize + al as usize]
+                .cmp(&arena[bo as usize..bo as usize + bl as usize])
+        });
+
+        const CHUNK_ENTRIES: usize = 4096;
+        let mut key_arena: Vec<u8> = Vec::with_capacity(64 * 1024);
+        let mut val_arena: Vec<u8> = Vec::with_capacity(128 * 1024);
+        let mut chunk_spans: Vec<(u32, u32, u32, u32)> = Vec::with_capacity(CHUNK_ENTRIES);
+        let mut chain: Vec<(u64, u32, u32)> = Vec::with_capacity(32);
+
+        let flush_chunk = |ka: &mut Vec<u8>,
+                           va: &mut Vec<u8>,
+                           cs: &mut Vec<(u32, u32, u32, u32)>|
+         -> Result<()> {
+            if cs.is_empty() {
+                return Ok(());
             }
+            tree.insert_batch(
+                cs.iter().map(|&(ks, ke, vs, ve)| {
+                    (&ka[ks as usize..ke as usize], &va[vs as usize..ve as usize])
+                }),
+                lsn,
+                true,
+            )?;
+            cs.clear();
+            ka.clear();
+            va.clear();
+            Ok(())
+        };
+
+        for &id in &order {
+            let (to, tl) = self.term_spans[id as usize];
+            let tb = &self.term_arena[to as usize..to as usize + tl as usize];
+            let st = &mut self.term_bufs[id as usize];
+
+            // Walk finished bucket chain and reverse into ascending `bucket_hi` order
+            chain.clear();
+            let mut cur = st.fin_tail;
+            while cur != u32::MAX {
+                let (bhi, f_off, f_len, prev) = self.finished_nodes[cur as usize];
+                chain.push((bhi, f_off, f_len));
+                cur = prev;
+            }
+            for &(bhi, f_off, f_len) in chain.iter().rev() {
+                let ks = key_arena.len() as u32;
+                key_arena.push(FTS_POSTING_PREFIX);
+                key_arena.extend_from_slice(tb);
+                key_arena.push(0x00);
+                key_arena.extend_from_slice(&bhi.to_be_bytes());
+                let ke = key_arena.len() as u32;
+
+                let vs = val_arena.len() as u32;
+                val_arena.extend_from_slice(
+                    &self.finished_arena[f_off as usize..f_off as usize + f_len as usize],
+                );
+                let ve = val_arena.len() as u32;
+                chunk_spans.push((ks, ke, vs, ve));
+                if chunk_spans.len() >= CHUNK_ENTRIES {
+                    flush_chunk(&mut key_arena, &mut val_arena, &mut chunk_spans)?;
+                }
+            }
+
             if st.doc_count > 0 {
                 st.buf[0..4].copy_from_slice(&st.doc_count.to_le_bytes());
-                let last_buf = std::mem::take(&mut st.buf);
-                pairs.push((encode_term_bucket_key(term, st.cur_bucket_hi), last_buf));
+                let ks = key_arena.len() as u32;
+                key_arena.push(FTS_POSTING_PREFIX);
+                key_arena.extend_from_slice(tb);
+                key_arena.push(0x00);
+                key_arena.extend_from_slice(&st.cur_bucket_hi.to_be_bytes());
+                let ke = key_arena.len() as u32;
+
+                let vs = val_arena.len() as u32;
+                val_arena.extend_from_slice(&st.buf);
+                let ve = val_arena.len() as u32;
+                // Release per-term buffer immediately while streaming!
+                st.buf = Vec::new();
+                chunk_spans.push((ks, ke, vs, ve));
+                if chunk_spans.len() >= CHUNK_ENTRIES {
+                    flush_chunk(&mut key_arena, &mut val_arena, &mut chunk_spans)?;
+                }
             }
         }
-
-        tree.insert_batch(
-            pairs.iter().map(|(k, v)| (k.as_slice(), v.as_slice())),
-            lsn,
-            true,
-        )?;
+        flush_chunk(&mut key_arena, &mut val_arena, &mut chunk_spans)?;
         write_corpus_stats(tree, self.added_docs, self.added_tokens, lsn)?;
         Ok(())
     }

@@ -1156,6 +1156,52 @@ impl BufferPool {
         Ok(())
     }
 
+    /// Direct flush for brand-new compaction targets (`VACUUM` / `VACUUM INTO`):
+    /// skips `.dtdwb` doublewrite (since target file is brand-new and never modified in-place),
+    /// writes all dirty frames directly in bounded chunks, runs `after_data_before_sync`,
+    /// and optionally issues ONE `sync()` (skipped for internal throwaway `VACUUM` temp files).
+    pub fn flush_all_direct_with_meta_hook<F>(
+        &self,
+        do_sync: bool,
+        after_data_before_sync: F,
+    ) -> Result<()>
+    where
+        F: FnOnce() -> Result<()>,
+    {
+        const CHUNK_PAGES: usize = 128;
+        let mut prepared = Vec::with_capacity(CHUNK_PAGES);
+        for frame in &self.frames {
+            let pid = frame.page_id.load(Ordering::Acquire);
+            if pid == INVALID_PAGE_ID || !frame.dirty.load(Ordering::Acquire) {
+                continue;
+            }
+            let mut page = frame.page.write().unwrap();
+            if frame.page_id.load(Ordering::Acquire) == pid
+                && frame.dirty.load(Ordering::Acquire)
+            {
+                if let Some(p) = page.as_deref_mut() {
+                    let item = self.pager.prepare_disk_frame(pid, p)?;
+                    frame.dirty.store(false, Ordering::Release);
+                    prepared.push(item);
+                }
+            }
+            drop(page);
+            if prepared.len() >= CHUNK_PAGES {
+                self.pager.write_prepared_direct(&prepared)?;
+                prepared.clear();
+            }
+        }
+        if !prepared.is_empty() {
+            self.pager.write_prepared_direct(&prepared)?;
+            prepared.clear();
+        }
+        after_data_before_sync()?;
+        if do_sync {
+            self.pager.sync()?;
+        }
+        Ok(())
+    }
+
     pub fn flush_all(&self) -> Result<()> {
         self.flush_all_with_meta_hook(|| self.pager.flush_meta())
     }

@@ -60,6 +60,17 @@ pub struct TableSchema {
     pub body_min_len_large: usize,
     /// Estimated minimum total row size (used for Vec capacity hints: `5 + body_min_len`).
     pub payload_arena_offset: usize,
+    /// True if at least one column is `DataType::Int64` (enables `ROW_FLAG_COMPACT_I32`).
+    pub has_i64_cols: bool,
+    /// Fixed area byte length when `ROW_FLAG_COMPACT_I32` is set (`Int64` = 4B instead of 8B).
+    pub compact_fixed_area_len: usize,
+    /// Precomputed per-column relative offsets from `body_base` under `ROW_FLAG_COMPACT_I32`:
+    /// fixed column byte offset, or small 4B varlen header offset (`compact_fixed_area_len + varlen_idx * 4`).
+    pub compact_offsets: Vec<usize>,
+    /// Minimum body size for small rows under `ROW_FLAG_COMPACT_I32`.
+    pub compact_body_min_len: usize,
+    /// Minimum body size for large (>64 KiB) rows under `ROW_FLAG_COMPACT_I32`.
+    pub compact_body_min_len_large: usize,
 }
 
 impl TableSchema {
@@ -140,6 +151,52 @@ impl TableSchema {
         let body_min_len_large = fixed_area_len + varlen_count * 8;
         let payload_arena_offset = 5 + body_min_len;
 
+        // Precompute compact-i32 layout (DataType::Int64 = 4B instead of 8B; zero alignment padding!)
+        let has_i64_cols = columns.iter().any(|c| c.data_type == DataType::Int64);
+        let mut compact_offsets = vec![0usize; columns.len()];
+        let mut c_cursor = 0usize;
+        let compact_fixed_size = |dt: DataType| -> Option<usize> {
+            if dt == DataType::Int64 {
+                Some(4)
+            } else {
+                dt.fixed_size()
+            }
+        };
+        for (idx, col) in columns.iter().enumerate() {
+            if let Some(size) = compact_fixed_size(col.data_type) {
+                if size >= 8 {
+                    compact_offsets[idx] = c_cursor;
+                    c_cursor += size;
+                }
+            }
+        }
+        for (idx, col) in columns.iter().enumerate() {
+            if let Some(size) = compact_fixed_size(col.data_type) {
+                if size == 4 {
+                    compact_offsets[idx] = c_cursor;
+                    c_cursor += size;
+                }
+            }
+        }
+        for (idx, col) in columns.iter().enumerate() {
+            if let Some(size) = compact_fixed_size(col.data_type) {
+                if size < 4 {
+                    compact_offsets[idx] = c_cursor;
+                    c_cursor += size;
+                }
+            }
+        }
+        let compact_fixed_area_len = c_cursor;
+        let mut c_vidx = 0usize;
+        for (idx, col) in columns.iter().enumerate() {
+            if col.data_type.is_varlen() {
+                compact_offsets[idx] = compact_fixed_area_len + c_vidx * 4;
+                c_vidx += 1;
+            }
+        }
+        let compact_body_min_len = compact_fixed_area_len + varlen_count * 4;
+        let compact_body_min_len_large = compact_fixed_area_len + varlen_count * 8;
+
         let layouts = columns
             .iter()
             .enumerate()
@@ -164,6 +221,11 @@ impl TableSchema {
             body_min_len,
             body_min_len_large,
             payload_arena_offset,
+            has_i64_cols,
+            compact_fixed_area_len,
+            compact_offsets,
+            compact_body_min_len,
+            compact_body_min_len_large,
         })
     }
 
