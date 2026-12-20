@@ -390,3 +390,142 @@ fn vacuum_physically_shrinks_file_and_preserves_data() {
 
     cleanup(&path);
 }
+
+#[test]
+fn key8_leaf_prefix_downgrade_null_transitions_and_large_varlen_rows() {
+    let path = temp_db("key8_compact_v2");
+    {
+        let db = Arc::new(Database::open(&path, DatabaseOptions::default()).unwrap());
+        let mut conn = Connection::new(db.clone());
+        conn.execute_sql("CREATE TABLE kv2 (id BIGINT PRIMARY KEY, val BIGINT, note TEXT)")
+            .unwrap();
+        let ins = db.prepare("INSERT INTO kv2 VALUES ($1, $2, $3)").unwrap();
+        let upd = db.prepare("UPDATE kv2 SET val = $1 WHERE id = $2").unwrap();
+
+        // Mix positive, negative, zero, and 64-bit boundary keys to exercise LEAF_FLAG_KEY8_PREFIX
+        // promotion, downgrade to general-key leaf, and split across distinct high-32-bit prefixes!
+        let special_keys: Vec<i64> = vec![
+            i64::MIN,
+            -10_000_000_000,
+            -100,
+            -1,
+            0,
+            1,
+            42,
+            (1i64 << 31) - 1,
+            1i64 << 31,
+            10_000_000_000,
+            i64::MAX,
+        ];
+        conn.begin().unwrap();
+        for &k in &special_keys {
+            conn.execute_prepared(&ins, &[Value::Int64(k), Value::Int64(k & 0xFFFF), Value::Text(format!("k_{}", k))])
+                .unwrap();
+        }
+        // Also insert a >70 KiB varlen row to exercise ROW_FLAG_LARGE_VARLEN (u32 offsets)!
+        let huge = "X".repeat(72_000);
+        conn.execute_prepared(&ins, &[Value::Int64(999), Value::Int64(777), Value::Text(huge.clone())])
+            .unwrap();
+        conn.commit().unwrap();
+
+        // Exercise FastPkUpdatePlan: non-null -> NULL (grows header) -> non-null -> in-place update!
+        conn.begin().unwrap();
+        conn.execute_prepared(&upd, &[Value::Null, Value::Int64(42)])
+            .unwrap();
+        conn.commit().unwrap();
+        assert_eq!(
+            conn.execute_sql("SELECT val FROM kv2 WHERE id = 42").unwrap().rows[0][0],
+            Value::Null
+        );
+
+        conn.begin().unwrap();
+        conn.execute_prepared(&upd, &[Value::Int64(12345), Value::Int64(42)])
+            .unwrap();
+        conn.commit().unwrap();
+        assert_eq!(
+            conn.execute_sql("SELECT val FROM kv2 WHERE id = 42").unwrap().rows[0][0],
+            Value::Int64(12345)
+        );
+
+        let r_huge = conn.execute_sql("SELECT note FROM kv2 WHERE id = 999").unwrap();
+        assert_eq!(r_huge.rows[0][0], Value::Text(huge));
+        db.checkpoint().unwrap();
+    }
+
+    {
+        let db = Database::open(&path, DatabaseOptions::default()).unwrap();
+        assert_eq!(
+            db.execute_sql("PRAGMA integrity_check").unwrap().rows[0][0],
+            Value::Text("ok".into())
+        );
+        let ordered = db.execute_sql("SELECT id FROM kv2 ORDER BY id ASC").unwrap();
+        assert_eq!(ordered.rows.len(), 12);
+        assert_eq!(ordered.rows[0][0], Value::Int64(i64::MIN));
+        assert_eq!(ordered.rows[11][0], Value::Int64(i64::MAX));
+    }
+
+    cleanup(&path);
+}
+
+#[test]
+fn batch_ops_wal_single_pass_and_encrypted_crash_recovery() {
+    for encrypted in [false, true] {
+        let path = temp_db(if encrypted { "wal_batch_enc" } else { "wal_batch_plain" });
+        let snap = path.with_extension("crash_copy");
+        cleanup(&snap);
+        let key = if encrypted { Some([0x5Au8; 32]) } else { None };
+        let opts = || DatabaseOptions {
+            buffer_pool_pages: 256,
+            sync_mode: SyncMode::Full,
+            wal_checkpoint_threshold_bytes: 0,
+            encryption_key: key,
+            ..DatabaseOptions::default()
+        };
+
+        {
+            let db = Arc::new(Database::open(&path, opts()).unwrap());
+            let mut conn = Connection::new(db.clone());
+            conn.execute_sql("CREATE TABLE brec (id BIGINT PRIMARY KEY, body TEXT)")
+                .unwrap();
+            db.checkpoint().unwrap();
+
+            let ins = db.prepare("INSERT INTO brec VALUES ($1, $2)").unwrap();
+            conn.begin().unwrap();
+            for i in 1..=5_000i64 {
+                conn.execute_prepared(&ins, &[Value::Int64(i), Value::Text(format!("batch_row_{}", i))])
+                    .unwrap();
+            }
+            conn.commit().unwrap();
+
+            // Delete a batch in another txn
+            conn.execute_sql("DELETE FROM brec WHERE id > 4000").unwrap();
+
+            // Snapshot uncheckpointed `.dtdb` + `.dtwal` (simulating abrupt power loss)
+            std::fs::copy(&path, &snap).unwrap();
+            std::fs::copy(
+                format!("{}.dtwal", path.display()),
+                format!("{}.dtwal", snap.display()),
+            )
+            .unwrap();
+        }
+
+        {
+            let db2 = Database::open(&snap, opts()).unwrap();
+            assert_eq!(
+                db2.execute_sql("PRAGMA integrity_check").unwrap().rows[0][0],
+                Value::Text("ok".into())
+            );
+            assert_eq!(
+                db2.execute_sql("SELECT COUNT(*) FROM brec").unwrap().rows[0][0],
+                Value::Int64(4_000)
+            );
+            assert_eq!(
+                db2.execute_sql("SELECT body FROM brec WHERE id = 2500").unwrap().rows[0][0],
+                Value::Text("batch_row_2500".into())
+            );
+        }
+
+        cleanup(&path);
+        cleanup(&snap);
+    }
+}

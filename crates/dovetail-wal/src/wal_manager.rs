@@ -439,7 +439,9 @@ impl WalManager {
             file.set_len(disk.initial_prealloc_size)?;
             disk.prealloc_size = disk.initial_prealloc_size;
         }
-        file.sync_data()?;
+        if self.sync_mode == SyncMode::Full {
+            file.sync_data()?;
+        }
         disk.write_pos = WAL_HEADER_SIZE as u64;
         Ok(())
     }
@@ -468,7 +470,9 @@ impl WalManager {
         let min_len = (WAL_HEADER_SIZE + 8) as u64;
         file.set_len(min_len)?;
         disk.prealloc_size = min_len;
-        file.sync_data()?;
+        if self.sync_mode == SyncMode::Full {
+            file.sync_data()?;
+        }
         disk.write_pos = WAL_HEADER_SIZE as u64;
         Ok(())
     }

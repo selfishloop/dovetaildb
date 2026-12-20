@@ -12,4 +12,7 @@ pub use lockfile::FileLock;
 pub use overflow::{INLINE_VALUE_MAX, OVERFLOW_PAGE_PAYLOAD};
 pub use page::{Page, PageType, PAGE_HEADER_SIZE, PAGE_SIZE};
 pub use pager::{MetaHeader, Pager};
-pub use row::{decode_i64_key, encode_i64_key, encode_row, RowView};
+pub use row::{
+    decode_i64_key, encode_i64_key, encode_row, rewrite_row_mvcc, row_xmin_xmax,
+    tombstone_row_bytes, try_patch_fixed_i64_in_place, RowView,
+};

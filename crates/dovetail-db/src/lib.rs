@@ -16,7 +16,10 @@ use dovetail_common::{
 use dovetail_json::{
     compile_json_path, op_contains, parse_json_to_djb, DjbRef, JsonKeyDict,
 };
-use dovetail_storage::{encode_i64_key, encode_row, BTree, BufferPool, FileLock, Pager, RowView};
+use dovetail_storage::{
+    encode_i64_key, encode_row, rewrite_row_mvcc, row_xmin_xmax, BTree, BufferPool, FileLock,
+    Pager, RowView,
+};
 use dovetail_txn::{RowLockManager, Snapshot, TxnManager, VersionStore};
 use dovetail_wal::{
     replay_wal_streaming_borrowed_with_key, BorrowedWalPayload, SyncMode, WalManager, WalPayload,
@@ -2585,21 +2588,26 @@ impl Database {
 
         {
             let _ckpt_guard = self.checkpoint_gate.read().unwrap();
+            const WAL_BATCH_CHUNK: usize = 4096;
+            let rec_count = (row_spans.len() + WAL_BATCH_CHUNK - 1) / WAL_BATCH_CHUNK;
             let lsn = self.wal.commit_streaming_batch(
                 txn_id,
-                row_spans.len(),
+                rec_count,
                 |first_lsn, out| {
+                    out.reserve(row_arena.len() + row_spans.len() * 14 + rec_count * 64 + 64);
                     let mut cur_lsn = first_lsn;
                     let mut prev_lsn = 0u64;
-                    for (key, start, end) in &row_spans {
-                        dovetail_wal::WalRecord::encode_put_row_into(
+                    for chunk in row_spans.chunks(WAL_BATCH_CHUNK) {
+                        dovetail_wal::WalRecord::encode_batch_ops_into(
                             cur_lsn,
                             txn_id,
                             prev_lsn,
-                            table_id,
-                            key,
-                            &row_arena[*start..*end],
                             out,
+                            |w| {
+                                for (key, start, end) in chunk {
+                                    w.put_row(table_id, key, &row_arena[*start..*end]);
+                                }
+                            },
                         );
                         prev_lsn = cur_lsn;
                         cur_lsn += 1;
@@ -2718,15 +2726,26 @@ impl Database {
 
         let deleted = {
             let _ckpt_guard = self.checkpoint_gate.read().unwrap();
+            const WAL_BATCH_CHUNK: usize = 4096;
+            let rec_count = (keys.len() + WAL_BATCH_CHUNK - 1) / WAL_BATCH_CHUNK;
             let lsn = self.wal.commit_streaming_batch(
                 txn_id,
-                keys.len(),
+                rec_count,
                 |first_lsn, out| {
+                    out.reserve(keys.len() * 10 + rec_count * 64 + 64);
                     let mut cur_lsn = first_lsn;
                     let mut prev_lsn = 0u64;
-                    for key in &keys {
-                        dovetail_wal::WalRecord::encode_delete_row_into(
-                            cur_lsn, txn_id, prev_lsn, table_id, key, out,
+                    for chunk in keys.chunks(WAL_BATCH_CHUNK) {
+                        dovetail_wal::WalRecord::encode_batch_ops_into(
+                            cur_lsn,
+                            txn_id,
+                            prev_lsn,
+                            out,
+                            |w| {
+                                for key in chunk {
+                                    w.delete_row(table_id, key);
+                                }
+                            },
                         );
                         prev_lsn = cur_lsn;
                         cur_lsn += 1;
@@ -3742,8 +3761,7 @@ impl Database {
             tables.sort_by_key(|e| e.schema.table_id);
 
             let (freeze_txn_id, _) = backup.txn_mgr.commit_autocommit();
-            let freeze_xmin_le = freeze_txn_id.to_le_bytes();
-            let freeze_xmax_le = 0u64.to_le_bytes();
+            let mut freeze_scratch: Vec<u8> = Vec::with_capacity(256);
 
             let mut total_rows = 0u64;
             for entry in &tables {
@@ -3794,20 +3812,19 @@ impl Database {
                 {
                     let vis = self.txn_mgr.visibility_guard();
                     entry.tree.scan_range(None, None, |k, bytes| {
-                        if k.len() != 8 || bytes.len() < 16 {
+                        if k.len() != 8 {
                             return true;
                         }
-                        let xmin = u64::from_le_bytes(bytes[0..8].try_into().unwrap());
-                        let xmax = u64::from_le_bytes(bytes[8..16].try_into().unwrap());
+                        let Some((xmin, xmax)) = row_xmin_xmax(bytes) else {
+                            return true;
+                        };
                         if vis.is_visible(xmin, xmax, &snap) {
                             let mut kb = [0u8; 8];
                             kb.copy_from_slice(k);
+                            rewrite_row_mvcc(bytes, freeze_txn_id, 0, &mut freeze_scratch);
                             let s = raw_arena.len() as u32;
-                            raw_arena.extend_from_slice(bytes);
+                            raw_arena.extend_from_slice(&freeze_scratch);
                             let e = raw_arena.len() as u32;
-                            raw_arena[s as usize..s as usize + 8].copy_from_slice(&freeze_xmin_le);
-                            raw_arena[s as usize + 8..s as usize + 16]
-                                .copy_from_slice(&freeze_xmax_le);
                             raw_ranges.push((kb, s, e));
                             row_cnt += 1;
                             if raw_ranges.len() >= VACUUM_CHUNK_ROWS
@@ -3835,16 +3852,13 @@ impl Database {
                             self.version_store
                                 .find_visible(src_tid, &fk, &snap, &self.txn_mgr)
                         {
-                            if old_bytes.len() >= 16 {
+                            if row_xmin_xmax(&old_bytes).is_some() {
                                 let mut kb = [0u8; 8];
                                 kb.copy_from_slice(&fk);
+                                rewrite_row_mvcc(&old_bytes, freeze_txn_id, 0, &mut freeze_scratch);
                                 let s = raw_arena.len() as u32;
-                                raw_arena.extend_from_slice(&old_bytes);
+                                raw_arena.extend_from_slice(&freeze_scratch);
                                 let e = raw_arena.len() as u32;
-                                raw_arena[s as usize..s as usize + 8]
-                                    .copy_from_slice(&freeze_xmin_le);
-                                raw_arena[s as usize + 8..s as usize + 16]
-                                    .copy_from_slice(&freeze_xmax_le);
                                 raw_ranges.push((kb, s, e));
                                 row_cnt += 1;
                                 if raw_ranges.len() >= VACUUM_CHUNK_ROWS
@@ -4059,24 +4073,25 @@ impl Database {
 
         let cat_root = self.catalog_tree.root_page_id();
         let next_txn = self.txn_mgr.next_txn_id_hint();
-        // Flush committed dirty pages atomically via Doublewrite Buffer (skips uncommitted NO-STEAL frames!)
-        self.pool.flush_all()?;
+        // Flush committed dirty pages + alternating A/B MetaHeader slot atomically with ONE `.dtdb` fsync!
         if has_uncommitted {
             // Active explicit write transactions still hold dirty pages in RAM:
             // keep checkpoint_lsn and WAL untouched so nothing can be lost on crash.
-            self.pager.update_meta(|m| {
-                m.catalog_root_page = cat_root;
-                m.next_txn_id = next_txn;
+            self.pool.flush_all_with_meta_hook(|| {
+                self.pager.update_meta(|m| {
+                    m.catalog_root_page = cat_root;
+                    m.next_txn_id = next_txn;
+                })
             })?;
-            self.pager.sync()?;
             return Ok(());
         }
-        self.pager.update_meta(|m| {
-            m.catalog_root_page = cat_root;
-            m.checkpoint_lsn = ckpt_lsn;
-            m.next_txn_id = next_txn;
+        self.pool.flush_all_with_meta_hook(|| {
+            self.pager.update_meta(|m| {
+                m.catalog_root_page = cat_root;
+                m.checkpoint_lsn = ckpt_lsn;
+                m.next_txn_id = next_txn;
+            })
         })?;
-        self.pager.sync()?;
         let _ = self.pool.reclaim_deferred_frees()?;
         self.wal.reset_after_checkpoint(ckpt_lsn)?;
         Ok(())

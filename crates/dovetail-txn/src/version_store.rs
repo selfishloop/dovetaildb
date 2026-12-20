@@ -80,11 +80,8 @@ impl VersionStore {
         key: &[u8],
         xmin: TxnId,
         xmax: TxnId,
-        mut row_bytes: Vec<u8>,
+        row_bytes: Vec<u8>,
     ) {
-        if row_bytes.len() >= 16 {
-            row_bytes[8..16].copy_from_slice(&xmax.to_le_bytes());
-        }
         let shard = version_shard(table_id, key);
         let lk = VersionKey::from_slice(table_id, key);
         let mut map = self.shards[shard].write().unwrap();

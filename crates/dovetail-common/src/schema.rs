@@ -1,6 +1,5 @@
 use crate::error::{DovetailError, Result};
-use crate::german_string::GERMAN_HEADER_SIZE;
-use crate::types::{DataType, TableId, TXN_HEADER_SIZE};
+use crate::types::{DataType, TableId};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ColumnDef {
@@ -21,10 +20,15 @@ impl ColumnDef {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ColumnStorage {
-    /// Fixed-width column stored at exact byte offset from row start.
+    /// Fixed-width column stored at exact relative byte offset from row `body_base`.
     Fixed { offset: usize, size: usize },
-    /// Variable-length column whose 16-byte GermanHeader sits at `header_offset`.
-    Varlen { header_offset: usize },
+    /// Variable-length column:
+    /// - Small rows (<= 64 KiB): 4-byte `[rel_off: u16, len: u16]` at `body_base + header_offset`
+    /// - Large rows (> 64 KiB):  8-byte `[rel_off: u32, len: u32]` at `body_base + varlen_header_offset + varlen_idx * 8`
+    Varlen {
+        header_offset: usize,
+        varlen_idx: usize,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,7 +39,7 @@ pub struct ColumnLayout {
     pub storage: ColumnStorage,
 }
 
-/// Precomputed schema layout enabling O(1) column access without scanning preceding columns.
+/// Compact Row v2 precomputed schema layout enabling O(1) column access with zero alignment padding.
 #[derive(Debug, Clone)]
 pub struct TableSchema {
     pub table_id: TableId,
@@ -43,17 +47,19 @@ pub struct TableSchema {
     pub columns: Vec<ColumnDef>,
     pub layouts: Vec<ColumnLayout>,
     pub primary_key_col: usize,
-    pub null_bitmap_offset: usize,
     pub null_bitmap_len: usize,
-    pub fixed_area_offset: usize,
+    /// Fixed columns begin at relative offset 0 inside the row body (`body_base`).
+    pub fixed_area_len: usize,
+    /// Relative offset inside the row body where varlen slot headers start (`== fixed_area_len`).
     pub varlen_header_offset: usize,
-    /// Exact byte offset where variable-length payload arena starts (also minimum row size).
+    /// Number of variable-length columns in the schema.
+    pub varlen_count: usize,
+    /// Minimum body size for small rows (`fixed_area_len + varlen_count * 4`).
+    pub body_min_len: usize,
+    /// Minimum body size for large (>64 KiB) rows (`fixed_area_len + varlen_count * 8`).
+    pub body_min_len_large: usize,
+    /// Estimated minimum total row size (used for Vec capacity hints: `5 + body_min_len`).
     pub payload_arena_offset: usize,
-}
-
-#[inline]
-const fn align_up(offset: usize, align: usize) -> usize {
-    (offset + align - 1) & !(align - 1)
 }
 
 impl TableSchema {
@@ -74,23 +80,18 @@ impl TableSchema {
             ));
         }
 
-        let null_bitmap_offset = TXN_HEADER_SIZE;
         let null_bitmap_len = (columns.len() + 7) / 8;
-
-        // Place 8-byte aligned fixed columns first, then 1-byte fixed columns to avoid internal padding.
-        let fixed_area_offset = align_up(null_bitmap_offset + null_bitmap_len, 8);
-        let mut cursor = fixed_area_offset;
+        let mut cursor = 0usize;
 
         let mut storage_slots = vec![
             ColumnStorage::Fixed { offset: 0, size: 0 };
             columns.len()
         ];
 
-        // Pass 1: 8-byte & 16-byte fixed columns (Int64, Float64, Timestamp, Time, Decimal, Uuid)
+        // Pack fixed columns tightly (8B/16B, then 4B, then 1B) with ZERO padding waste.
         for (idx, col) in columns.iter().enumerate() {
             if let Some(size) = col.data_type.fixed_size() {
                 if size >= 8 {
-                    cursor = align_up(cursor, 8);
                     storage_slots[idx] = ColumnStorage::Fixed {
                         offset: cursor,
                         size,
@@ -99,11 +100,9 @@ impl TableSchema {
                 }
             }
         }
-        // Pass 2: 4-byte fixed columns (Date)
         for (idx, col) in columns.iter().enumerate() {
             if let Some(size) = col.data_type.fixed_size() {
                 if size == 4 {
-                    cursor = align_up(cursor, 4);
                     storage_slots[idx] = ColumnStorage::Fixed {
                         offset: cursor,
                         size,
@@ -112,7 +111,6 @@ impl TableSchema {
                 }
             }
         }
-        // Pass 3: 1-byte fixed columns (Bool)
         for (idx, col) in columns.iter().enumerate() {
             if let Some(size) = col.data_type.fixed_size() {
                 if size < 4 {
@@ -125,19 +123,22 @@ impl TableSchema {
             }
         }
 
-        // Pass 3: 16-byte GermanHeader slots for variable-length columns
-        let varlen_header_offset = align_up(cursor, 8);
-        cursor = varlen_header_offset;
+        let fixed_area_len = cursor;
+        let varlen_header_offset = cursor;
+        let mut varlen_count = 0usize;
         for (idx, col) in columns.iter().enumerate() {
             if col.data_type.is_varlen() {
                 storage_slots[idx] = ColumnStorage::Varlen {
-                    header_offset: cursor,
+                    header_offset: varlen_header_offset + varlen_count * 4,
+                    varlen_idx: varlen_count,
                 };
-                cursor += GERMAN_HEADER_SIZE;
+                varlen_count += 1;
             }
         }
 
-        let payload_arena_offset = cursor;
+        let body_min_len = fixed_area_len + varlen_count * 4;
+        let body_min_len_large = fixed_area_len + varlen_count * 8;
+        let payload_arena_offset = 5 + body_min_len;
 
         let layouts = columns
             .iter()
@@ -156,10 +157,12 @@ impl TableSchema {
             columns,
             layouts,
             primary_key_col,
-            null_bitmap_offset,
             null_bitmap_len,
-            fixed_area_offset,
+            fixed_area_len,
             varlen_header_offset,
+            varlen_count,
+            body_min_len,
+            body_min_len_large,
             payload_arena_offset,
         })
     }
@@ -189,31 +192,37 @@ mod tests {
         )
         .unwrap();
 
-        // id (8B) and score (8B) packed before active (1B), then aligned varlen headers
-        assert_eq!(schema.null_bitmap_offset, 16);
+        // Compact Row v2: zero alignment padding! id(8) + score(8) + active(1) = 17, then 2x4B varlen headers = 25
         assert_eq!(schema.null_bitmap_len, 1);
-        assert_eq!(schema.fixed_area_offset, 24);
+        assert_eq!(schema.fixed_area_len, 17);
         assert_eq!(
             schema.layouts[0].storage,
-            ColumnStorage::Fixed { offset: 24, size: 8 }
+            ColumnStorage::Fixed { offset: 0, size: 8 }
         );
         assert_eq!(
             schema.layouts[3].storage,
-            ColumnStorage::Fixed { offset: 32, size: 8 }
+            ColumnStorage::Fixed { offset: 8, size: 8 }
         );
         assert_eq!(
             schema.layouts[1].storage,
-            ColumnStorage::Fixed { offset: 40, size: 1 }
+            ColumnStorage::Fixed { offset: 16, size: 1 }
         );
-        assert_eq!(schema.varlen_header_offset, 48);
+        assert_eq!(schema.varlen_header_offset, 17);
         assert_eq!(
             schema.layouts[2].storage,
-            ColumnStorage::Varlen { header_offset: 48 }
+            ColumnStorage::Varlen {
+                header_offset: 17,
+                varlen_idx: 0
+            }
         );
         assert_eq!(
             schema.layouts[4].storage,
-            ColumnStorage::Varlen { header_offset: 64 }
+            ColumnStorage::Varlen {
+                header_offset: 21,
+                varlen_idx: 1
+            }
         );
-        assert_eq!(schema.payload_arena_offset, 80);
+        assert_eq!(schema.body_min_len, 25);
+        assert_eq!(schema.payload_arena_offset, 30);
     }
 }

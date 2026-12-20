@@ -14,6 +14,7 @@ pub enum WalOpType {
     PutRow = 4,
     DeleteRow = 5,
     Checkpoint = 6,
+    BatchOps = 7,
 }
 
 impl WalOpType {
@@ -25,6 +26,7 @@ impl WalOpType {
             4 => Some(WalOpType::PutRow),
             5 => Some(WalOpType::DeleteRow),
             6 => Some(WalOpType::Checkpoint),
+            7 => Some(WalOpType::BatchOps),
             _ => None,
         }
     }
@@ -80,6 +82,8 @@ pub enum WalPayload {
     Checkpoint {
         checkpoint_lsn: Lsn,
     },
+    /// Compact multi-op batch belonging to a single transaction (one 36B header + one CRC32C).
+    BatchOps(Vec<u8>),
 }
 
 impl WalPayload {
@@ -92,6 +96,7 @@ impl WalPayload {
             WalPayload::PutRow { .. } => WalOpType::PutRow,
             WalPayload::DeleteRow { .. } => WalOpType::DeleteRow,
             WalPayload::Checkpoint { .. } => WalOpType::Checkpoint,
+            WalPayload::BatchOps(_) => WalOpType::BatchOps,
         }
     }
 
@@ -102,11 +107,287 @@ impl WalPayload {
             WalPayload::PutRow { key, value, .. } => 4 + 2 + 4 + key.len() + value.len(),
             WalPayload::DeleteRow { key, .. } => 4 + 2 + key.len(),
             WalPayload::Checkpoint { .. } => 8,
+            WalPayload::BatchOps(raw) => raw.len(),
         }
     }
 }
 
+/// Zero-allocation compact batch encoder writing directly into the WAL staging buffer under a single
+/// 36-byte header and a single hardware CRC32C checksum.
+pub struct WalBatchWriter<'a> {
+    out: &'a mut Vec<u8>,
+    count: u32,
+    cur_tid: TableId,
+    has_tid: bool,
+}
+
+impl<'a> WalBatchWriter<'a> {
+    #[inline]
+    pub fn put_row(&mut self, table_id: TableId, key: &[u8], value: &[u8]) {
+        if key.len() == 8 {
+            if self.has_tid && self.cur_tid == table_id && value.len() <= u16::MAX as usize {
+                // Tag 5: PutRow8SameTableSmall -> 1B tag + 8B key + 2B len + val (only 3B framing!)
+                self.out.push(5);
+                self.out.extend_from_slice(key);
+                self.out.extend_from_slice(&(value.len() as u16).to_le_bytes());
+                self.out.extend_from_slice(value);
+            } else {
+                self.cur_tid = table_id;
+                self.has_tid = true;
+                if value.len() <= u16::MAX as usize {
+                    // Tag 4: PutRow8Small -> 1B tag + 4B tid + 8B key + 2B len + val
+                    self.out.push(4);
+                    self.out.extend_from_slice(&table_id.to_le_bytes());
+                    self.out.extend_from_slice(key);
+                    self.out.extend_from_slice(&(value.len() as u16).to_le_bytes());
+                    self.out.extend_from_slice(value);
+                } else {
+                    // Tag 1: PutRow8Large -> 1B tag + 4B tid + 8B key + 4B len + val
+                    self.out.push(1);
+                    self.out.extend_from_slice(&table_id.to_le_bytes());
+                    self.out.extend_from_slice(key);
+                    self.out.extend_from_slice(&(value.len() as u32).to_le_bytes());
+                    self.out.extend_from_slice(value);
+                }
+            }
+        } else {
+            self.cur_tid = table_id;
+            self.has_tid = true;
+            // Tag 6: PutRowVar -> 1B tag + 4B tid + 2B klen + 4B vlen + key + val
+            self.out.push(6);
+            self.out.extend_from_slice(&table_id.to_le_bytes());
+            self.out.extend_from_slice(&(key.len() as u16).to_le_bytes());
+            self.out.extend_from_slice(&(value.len() as u32).to_le_bytes());
+            self.out.extend_from_slice(key);
+            self.out.extend_from_slice(value);
+        }
+        self.count += 1;
+    }
+
+    #[inline]
+    pub fn delete_row(&mut self, table_id: TableId, key: &[u8]) {
+        if key.len() == 8 {
+            if self.has_tid && self.cur_tid == table_id {
+                // Tag 3: DeleteRow8SameTable -> 1B tag + 8B key
+                self.out.push(3);
+                self.out.extend_from_slice(key);
+            } else {
+                self.cur_tid = table_id;
+                self.has_tid = true;
+                // Tag 2: DeleteRow8 -> 1B tag + 4B tid + 8B key
+                self.out.push(2);
+                self.out.extend_from_slice(&table_id.to_le_bytes());
+                self.out.extend_from_slice(key);
+            }
+        } else {
+            self.cur_tid = table_id;
+            self.has_tid = true;
+            // Tag 7: DeleteRowVar -> 1B tag + 4B tid + 2B klen + key
+            self.out.push(7);
+            self.out.extend_from_slice(&table_id.to_le_bytes());
+            self.out.extend_from_slice(&(key.len() as u16).to_le_bytes());
+            self.out.extend_from_slice(key);
+        }
+        self.count += 1;
+    }
+}
+
 impl WalRecord {
+    /// Zero-allocation fast encoder for a single `BatchOps` WAL record covering multiple
+    /// `PutRow`/`DeleteRow` mutations under one 36B header and one CRC32C checksum.
+    #[inline]
+    pub fn encode_batch_ops_into<F>(
+        lsn: Lsn,
+        txn_id: TxnId,
+        prev_lsn: Lsn,
+        out: &mut Vec<u8>,
+        fill: F,
+    ) where
+        F: FnOnce(&mut WalBatchWriter<'_>),
+    {
+        let start = out.len();
+        out.reserve(WAL_RECORD_HEADER_SIZE + 4);
+        let mut hdr = [0u8; WAL_RECORD_HEADER_SIZE + 4];
+        hdr[8..16].copy_from_slice(&lsn.to_le_bytes());
+        hdr[16..24].copy_from_slice(&txn_id.to_le_bytes());
+        hdr[24..32].copy_from_slice(&prev_lsn.to_le_bytes());
+        hdr[32] = WalOpType::BatchOps as u8;
+        out.extend_from_slice(&hdr);
+
+        let mut writer = WalBatchWriter {
+            out,
+            count: 0,
+            cur_tid: 0,
+            has_tid: false,
+        };
+        fill(&mut writer);
+        let count = writer.count;
+        let total_len = writer.out.len() - start;
+        writer.out[start + 4..start + 8].copy_from_slice(&(total_len as u32).to_le_bytes());
+        writer.out[start + WAL_RECORD_HEADER_SIZE..start + WAL_RECORD_HEADER_SIZE + 4]
+            .copy_from_slice(&count.to_le_bytes());
+        let crc = crc32c(&writer.out[start + 4..start + total_len]);
+        writer.out[start..start + 4].copy_from_slice(&crc.to_le_bytes());
+    }
+
+    /// Streams all borrowed `PutRow`/`DeleteRow` operations from a `BatchOps` payload slice.
+    pub fn for_each_batch_op<'a, F>(payload: &'a [u8], mut f: F) -> Result<()>
+    where
+        F: FnMut(BorrowedWalPayload<'a>) -> Result<()>,
+    {
+        if payload.len() < 4 {
+            return Err(DovetailError::WalError("Truncated BatchOps header".into()));
+        }
+        let count = u32::from_le_bytes(payload[0..4].try_into().unwrap()) as usize;
+        let mut pos = 4usize;
+        let mut cur_tid: TableId = 0;
+        for _ in 0..count {
+            if pos >= payload.len() {
+                return Err(DovetailError::WalError("Truncated BatchOps entry".into()));
+            }
+            let tag = payload[pos];
+            pos += 1;
+            match tag {
+                5 => {
+                    // PutRow8SameTableSmall
+                    if pos + 10 > payload.len() {
+                        return Err(DovetailError::WalError("Truncated BatchOps tag 5".into()));
+                    }
+                    let key = &payload[pos..pos + 8];
+                    let vlen = u16::from_le_bytes(payload[pos + 8..pos + 10].try_into().unwrap())
+                        as usize;
+                    pos += 10;
+                    if pos + vlen > payload.len() {
+                        return Err(DovetailError::WalError("BatchOps tag 5 overflow".into()));
+                    }
+                    let value = &payload[pos..pos + vlen];
+                    pos += vlen;
+                    f(BorrowedWalPayload::PutRow {
+                        table_id: cur_tid,
+                        key,
+                        value,
+                    })?;
+                }
+                4 => {
+                    // PutRow8Small
+                    if pos + 14 > payload.len() {
+                        return Err(DovetailError::WalError("Truncated BatchOps tag 4".into()));
+                    }
+                    cur_tid = u32::from_le_bytes(payload[pos..pos + 4].try_into().unwrap());
+                    let key = &payload[pos + 4..pos + 12];
+                    let vlen = u16::from_le_bytes(payload[pos + 12..pos + 14].try_into().unwrap())
+                        as usize;
+                    pos += 14;
+                    if pos + vlen > payload.len() {
+                        return Err(DovetailError::WalError("BatchOps tag 4 overflow".into()));
+                    }
+                    let value = &payload[pos..pos + vlen];
+                    pos += vlen;
+                    f(BorrowedWalPayload::PutRow {
+                        table_id: cur_tid,
+                        key,
+                        value,
+                    })?;
+                }
+                1 => {
+                    // PutRow8Large
+                    if pos + 16 > payload.len() {
+                        return Err(DovetailError::WalError("Truncated BatchOps tag 1".into()));
+                    }
+                    cur_tid = u32::from_le_bytes(payload[pos..pos + 4].try_into().unwrap());
+                    let key = &payload[pos + 4..pos + 12];
+                    let vlen = u32::from_le_bytes(payload[pos + 12..pos + 16].try_into().unwrap())
+                        as usize;
+                    pos += 16;
+                    if pos + vlen > payload.len() {
+                        return Err(DovetailError::WalError("BatchOps tag 1 overflow".into()));
+                    }
+                    let value = &payload[pos..pos + vlen];
+                    pos += vlen;
+                    f(BorrowedWalPayload::PutRow {
+                        table_id: cur_tid,
+                        key,
+                        value,
+                    })?;
+                }
+                3 => {
+                    // DeleteRow8SameTable
+                    if pos + 8 > payload.len() {
+                        return Err(DovetailError::WalError("Truncated BatchOps tag 3".into()));
+                    }
+                    let key = &payload[pos..pos + 8];
+                    pos += 8;
+                    f(BorrowedWalPayload::DeleteRow {
+                        table_id: cur_tid,
+                        key,
+                    })?;
+                }
+                2 => {
+                    // DeleteRow8
+                    if pos + 12 > payload.len() {
+                        return Err(DovetailError::WalError("Truncated BatchOps tag 2".into()));
+                    }
+                    cur_tid = u32::from_le_bytes(payload[pos..pos + 4].try_into().unwrap());
+                    let key = &payload[pos + 4..pos + 12];
+                    pos += 12;
+                    f(BorrowedWalPayload::DeleteRow {
+                        table_id: cur_tid,
+                        key,
+                    })?;
+                }
+                6 => {
+                    // PutRowVar
+                    if pos + 10 > payload.len() {
+                        return Err(DovetailError::WalError("Truncated BatchOps tag 6".into()));
+                    }
+                    cur_tid = u32::from_le_bytes(payload[pos..pos + 4].try_into().unwrap());
+                    let klen =
+                        u16::from_le_bytes(payload[pos + 4..pos + 6].try_into().unwrap()) as usize;
+                    let vlen = u32::from_le_bytes(payload[pos + 6..pos + 10].try_into().unwrap())
+                        as usize;
+                    pos += 10;
+                    if pos + klen + vlen > payload.len() {
+                        return Err(DovetailError::WalError("BatchOps tag 6 overflow".into()));
+                    }
+                    let key = &payload[pos..pos + klen];
+                    let value = &payload[pos + klen..pos + klen + vlen];
+                    pos += klen + vlen;
+                    f(BorrowedWalPayload::PutRow {
+                        table_id: cur_tid,
+                        key,
+                        value,
+                    })?;
+                }
+                7 => {
+                    // DeleteRowVar
+                    if pos + 6 > payload.len() {
+                        return Err(DovetailError::WalError("Truncated BatchOps tag 7".into()));
+                    }
+                    cur_tid = u32::from_le_bytes(payload[pos..pos + 4].try_into().unwrap());
+                    let klen =
+                        u16::from_le_bytes(payload[pos + 4..pos + 6].try_into().unwrap()) as usize;
+                    pos += 6;
+                    if pos + klen > payload.len() {
+                        return Err(DovetailError::WalError("BatchOps tag 7 overflow".into()));
+                    }
+                    let key = &payload[pos..pos + klen];
+                    pos += klen;
+                    f(BorrowedWalPayload::DeleteRow {
+                        table_id: cur_tid,
+                        key,
+                    })?;
+                }
+                other => {
+                    return Err(DovetailError::WalError(format!(
+                        "Unknown BatchOps entry tag {}",
+                        other
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Zero-allocation fast encoder for PutRow directly from borrowed slices.
     #[inline]
     pub fn encode_put_row_into(
@@ -226,6 +507,9 @@ impl WalRecord {
             }
             WalPayload::Checkpoint { checkpoint_lsn } => {
                 out.extend_from_slice(&checkpoint_lsn.to_le_bytes());
+            }
+            WalPayload::BatchOps(raw) => {
+                out.extend_from_slice(raw);
             }
         }
 
@@ -378,6 +662,12 @@ impl WalRecord {
                 let checkpoint_lsn = u64::from_le_bytes(p[0..8].try_into().unwrap());
                 WalPayload::Checkpoint { checkpoint_lsn }
             }
+            WalOpType::BatchOps => {
+                if p.len() < 4 {
+                    return Err(DovetailError::WalError("Truncated BatchOps payload".into()));
+                }
+                WalPayload::BatchOps(p.to_vec())
+            }
         };
 
         Ok(Some((
@@ -441,6 +731,11 @@ impl WalRecord {
             WalOpType::Checkpoint => {
                 if p.len() < 8 {
                     return Err(DovetailError::WalError("Truncated Checkpoint payload".into()));
+                }
+            }
+            WalOpType::BatchOps => {
+                if p.len() < 4 {
+                    return Err(DovetailError::WalError("Truncated BatchOps payload".into()));
                 }
             }
             WalOpType::BeginTxn | WalOpType::CommitTxn | WalOpType::AbortTxn => {}

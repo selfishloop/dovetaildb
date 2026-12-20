@@ -7,7 +7,10 @@ use dovetail_sql::{
     parse_sql, parse_sql_batch, split_sql_statements, DeleteStmt, Expr, InsertSource, InsertStmt,
     Literal, Statement, TriggerEvent, TriggerTiming, UpdateStmt,
 };
-use dovetail_storage::{decode_i64_key, encode_i64_key, encode_row, RowView};
+use dovetail_storage::{
+    decode_i64_key, encode_i64_key, encode_row, row_xmin_xmax, tombstone_row_bytes,
+    try_patch_fixed_i64_in_place, RowView,
+};
 use dovetail_txn::Snapshot;
 
 use crate::exec::expr::{bind_expr, cast_value, eval_bound, is_truthy, RowLayout};
@@ -177,37 +180,62 @@ impl Connection {
             let txn_id = tx.snapshot.txn_id;
             let entries = &tx.wal_entries;
             let arena = &tx.wal_arena;
+            const WAL_BATCH_CHUNK: usize = 4096;
+            let use_batch = entries.len() >= 2;
+            let rec_count = if use_batch {
+                (entries.len() + WAL_BATCH_CHUNK - 1) / WAL_BATCH_CHUNK
+            } else {
+                entries.len()
+            };
             let wal_res = self
                 .db
                 .wal
-                .commit_streaming_batch(txn_id, entries.len(), |first_lsn, out| {
-                    // Pre-reserve exact WAL staging capacity (eliminates ~15 Vec reallocs on 10K batches!)
-                    out.reserve(arena.len() + entries.len() * 56 + 64);
-                    let mut cur_lsn = first_lsn;
-                    let mut prev_lsn = 0u64;
-                    for e in entries {
-                        if e.is_delete {
-                            dovetail_wal::WalRecord::encode_delete_row_into(
+                .commit_streaming_batch(txn_id, rec_count, |first_lsn, out| {
+                    if use_batch {
+                        out.reserve(arena.len() + entries.len() * 14 + rec_count * 64 + 64);
+                        let mut cur_lsn = first_lsn;
+                        let mut prev_lsn = 0u64;
+                        for chunk in entries.chunks(WAL_BATCH_CHUNK) {
+                            dovetail_wal::WalRecord::encode_batch_ops_into(
                                 cur_lsn,
                                 txn_id,
                                 prev_lsn,
-                                e.table_id,
-                                &e.key,
                                 out,
+                                |w| {
+                                    for e in chunk {
+                                        if e.is_delete {
+                                            w.delete_row(e.table_id, &e.key);
+                                        } else {
+                                            w.put_row(
+                                                e.table_id,
+                                                &e.key,
+                                                &arena[e.start as usize..e.end as usize],
+                                            );
+                                        }
+                                    }
+                                },
+                            );
+                            prev_lsn = cur_lsn;
+                            cur_lsn += 1;
+                        }
+                    } else {
+                        out.reserve(arena.len() + 128);
+                        let e = &entries[0];
+                        if e.is_delete {
+                            dovetail_wal::WalRecord::encode_delete_row_into(
+                                first_lsn, txn_id, 0, e.table_id, &e.key, out,
                             );
                         } else {
                             dovetail_wal::WalRecord::encode_put_row_into(
-                                cur_lsn,
+                                first_lsn,
                                 txn_id,
-                                prev_lsn,
+                                0,
                                 e.table_id,
                                 &e.key,
                                 &arena[e.start as usize..e.end as usize],
                                 out,
                             );
                         }
-                        prev_lsn = cur_lsn;
-                        cur_lsn += 1;
                     }
                     Ok(())
                 });
@@ -708,6 +736,15 @@ impl Connection {
             }
         }
 
+        let mut patch_vals: Vec<(usize, usize, Option<i64>)> = Vec::with_capacity(patches.len());
+        for &(ci, rel_off, pidx) in patches {
+            match &params[pidx] {
+                Value::Int64(v) => patch_vals.push((ci, rel_off, Some(*v))),
+                Value::Null => patch_vals.push((ci, rel_off, None)),
+                _ => unreachable!(),
+            }
+        }
+
         // Ultra-fast single-traversal in-place leaf patch (ZERO second traversal, ZERO cell reallocation!)
         let cur_lsn = self.db.wal.current_lsn();
         {
@@ -716,11 +753,9 @@ impl Connection {
             let mut pushed_vs = false;
             let scratch = &mut self.scratch_row_buf;
             let in_place = entry.tree.update_inline_in_place(&key, cur_lsn, |row_bytes| {
-                if row_bytes.len() < schema.payload_arena_offset {
+                let Some((prev_xmin, prev_xmax)) = row_xmin_xmax(row_bytes) else {
                     return Ok(None);
-                }
-                let prev_xmin = u64::from_le_bytes(row_bytes[0..8].try_into().unwrap());
-                let prev_xmax = u64::from_le_bytes(row_bytes[8..16].try_into().unwrap());
+                };
                 if vis.has_write_conflict(prev_xmin, &snap)
                     || (prev_xmax != 0 && vis.has_write_conflict(prev_xmax, &snap))
                 {
@@ -732,6 +767,9 @@ impl Connection {
                     return Ok(None);
                 }
                 let prev_vec = row_bytes.to_vec();
+                if !try_patch_fixed_i64_in_place(row_bytes, schema, snap.txn_id, &patch_vals) {
+                    return Ok(None);
+                }
                 if prev_xmin != snap.txn_id && prev_xmax == 0 {
                     db.version_store.push_old_version(
                         table_id,
@@ -741,22 +779,6 @@ impl Connection {
                         prev_vec.clone(),
                     );
                     pushed_vs = true;
-                }
-                row_bytes[0..8].copy_from_slice(&snap.txn_id.to_le_bytes());
-                row_bytes[8..16].copy_from_slice(&0u64.to_le_bytes());
-                for &(ci, offset, pidx) in patches {
-                    let byte_idx = schema.null_bitmap_offset + (ci >> 3);
-                    let mask = 1u8 << (ci & 7);
-                    match &params[pidx] {
-                        Value::Int64(v) => {
-                            row_bytes[byte_idx] &= !mask;
-                            row_bytes[offset..offset + 8].copy_from_slice(&v.to_le_bytes());
-                        }
-                        Value::Null => {
-                            row_bytes[byte_idx] |= mask;
-                        }
-                        _ => unreachable!(),
-                    }
                 }
                 scratch.clear();
                 scratch.extend_from_slice(row_bytes);
@@ -785,7 +807,7 @@ impl Connection {
             }
         }
 
-        // Fallback path for compressed/overflow rows or historical VersionStore rows
+        // Fallback path for compressed/overflow rows, header growth (e.g. NULL added), or VersionStore rows
         let found = {
             let vis = self.db.txn_mgr.visibility_guard();
             let mut copied = false;
@@ -819,21 +841,13 @@ impl Connection {
             return Ok(false);
         }
 
-        self.scratch_row_buf[0..8].copy_from_slice(&snap.txn_id.to_le_bytes());
-        self.scratch_row_buf[8..16].copy_from_slice(&0u64.to_le_bytes());
-        for &(ci, offset, pidx) in patches {
-            let byte_idx = schema.null_bitmap_offset + (ci >> 3);
-            let mask = 1u8 << (ci & 7);
-            match &params[pidx] {
-                Value::Int64(v) => {
-                    self.scratch_row_buf[byte_idx] &= !mask;
-                    self.scratch_row_buf[offset..offset + 8].copy_from_slice(&v.to_le_bytes());
-                }
-                Value::Null => {
-                    self.scratch_row_buf[byte_idx] |= mask;
-                }
-                _ => unreachable!(),
+        if !try_patch_fixed_i64_in_place(&mut self.scratch_row_buf, schema, snap.txn_id, &patch_vals)
+        {
+            let mut vals = RowView::new(&self.scratch_row_buf, schema)?.decode_all();
+            for &(ci, _, pidx) in patches {
+                vals[ci] = params[pidx].clone();
             }
+            encode_row(schema, snap.txn_id, 0, &vals, &mut self.scratch_row_buf)?;
         }
 
         let old_root = entry.tree.root_page_id();
@@ -843,9 +857,7 @@ impl Connection {
         let prev_opt = entry
             .tree
             .upsert_checked(&key, &self.scratch_row_buf, cur_lsn, |prev_bytes| {
-                if prev_bytes.len() >= 16 {
-                    let prev_xmin = u64::from_le_bytes(prev_bytes[0..8].try_into().unwrap());
-                    let prev_xmax = u64::from_le_bytes(prev_bytes[8..16].try_into().unwrap());
+                if let Some((prev_xmin, prev_xmax)) = row_xmin_xmax(prev_bytes) {
                     if vis.has_write_conflict(prev_xmin, &snap)
                         || (prev_xmax != 0 && vis.has_write_conflict(prev_xmax, &snap))
                     {
@@ -953,9 +965,7 @@ impl Connection {
             let prev = entry
                 .tree
                 .upsert_checked(&key, &self.scratch_row_buf, cur_lsn, |prev_bytes| {
-                    if prev_bytes.len() >= 16 {
-                        let prev_xmin = u64::from_le_bytes(prev_bytes[0..8].try_into().unwrap());
-                        let prev_xmax = u64::from_le_bytes(prev_bytes[8..16].try_into().unwrap());
+                    if let Some((prev_xmin, prev_xmax)) = row_xmin_xmax(prev_bytes) {
                         if vis.has_write_conflict(prev_xmin, &snap)
                             || (prev_xmax != 0 && vis.has_write_conflict(prev_xmax, &snap))
                         {
@@ -999,7 +1009,7 @@ impl Connection {
 
         let tx = self.active.as_mut().unwrap();
         if let Some(prev_bytes) = prev_opt {
-            if prev_bytes.len() >= 16 {
+            if prev_bytes.len() >= 5 {
                 tx.undo_log.push(SessionUndo::RestorePrevious {
                     table_id,
                     key,
@@ -1048,11 +1058,9 @@ impl Connection {
         let Some(existing) = entry.tree.get(&key)? else {
             return Ok(false);
         };
-        if existing.len() < 16 {
+        let Some((prev_xmin, prev_xmax)) = row_xmin_xmax(&existing) else {
             return Ok(false);
-        }
-        let prev_xmin = u64::from_le_bytes(existing[0..8].try_into().unwrap());
-        let prev_xmax = u64::from_le_bytes(existing[8..16].try_into().unwrap());
+        };
         if self.db.txn_mgr.has_write_conflict(prev_xmin, &snap)
             || (prev_xmax != 0 && self.db.txn_mgr.has_write_conflict(prev_xmax, &snap))
         {
@@ -1064,8 +1072,7 @@ impl Connection {
             return Ok(false);
         }
 
-        let mut tombstoned = existing.clone();
-        tombstoned[8..16].copy_from_slice(&snap.txn_id.to_le_bytes());
+        let tombstoned = tombstone_row_bytes(&existing, snap.txn_id);
 
         // Enable NO-STEAL protection before dirtying any B+Tree page in this explicit txn.
         {

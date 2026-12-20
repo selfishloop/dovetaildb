@@ -1,5 +1,7 @@
 use dovetail_common::{DovetailError, Result, TableId, TxnId, Value};
-use dovetail_storage::{encode_i64_key, encode_row, RowView};
+use dovetail_storage::{
+    encode_i64_key, encode_row, row_xmin_xmax, tombstone_row_bytes, RowView,
+};
 use dovetail_txn::Snapshot;
 use dovetail_wal::WalPayload;
 
@@ -82,9 +84,7 @@ impl<'a> Transaction<'a> {
         // Inspect current latest version in B+Tree for First-Committer-Wins check & MVCC chaining.
         let existing = entry.tree.get(&key)?;
         if let Some(prev_bytes) = existing {
-            if prev_bytes.len() >= 16 {
-                let prev_xmin = u64::from_le_bytes(prev_bytes[0..8].try_into().unwrap());
-                let prev_xmax = u64::from_le_bytes(prev_bytes[8..16].try_into().unwrap());
+            if let Some((prev_xmin, prev_xmax)) = row_xmin_xmax(&prev_bytes) {
                 if self.db.txn_mgr.has_write_conflict(prev_xmin, &self.snapshot)
                     || (prev_xmax != 0
                         && self.db.txn_mgr.has_write_conflict(prev_xmax, &self.snapshot))
@@ -169,12 +169,9 @@ impl<'a> Transaction<'a> {
             Some(b) => b,
             None => return Ok(false),
         };
-        if existing.len() < 16 {
+        let Some((prev_xmin, prev_xmax)) = row_xmin_xmax(&existing) else {
             return Ok(false);
-        }
-
-        let prev_xmin = u64::from_le_bytes(existing[0..8].try_into().unwrap());
-        let prev_xmax = u64::from_le_bytes(existing[8..16].try_into().unwrap());
+        };
         if self.db.txn_mgr.has_write_conflict(prev_xmin, &self.snapshot)
             || (prev_xmax != 0 && self.db.txn_mgr.has_write_conflict(prev_xmax, &self.snapshot))
         {
@@ -192,9 +189,8 @@ impl<'a> Transaction<'a> {
             return Ok(false);
         }
 
-        // Mark tombstone in-place by stamping xmax = self.snapshot.txn_id (older snapshots still see it!)
-        let mut tombstoned = existing.clone();
-        tombstoned[8..16].copy_from_slice(&self.snapshot.txn_id.to_le_bytes());
+        // Mark tombstone by stamping xmax = self.snapshot.txn_id (older snapshots still see it!)
+        let tombstoned = tombstone_row_bytes(&existing, self.snapshot.txn_id);
 
         self.undo_log.push(UndoEntry::RestorePrevious {
             table_id,

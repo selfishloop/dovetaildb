@@ -13,7 +13,7 @@ use crate::page::{Page, PageType, PAGE_SIZE};
 
 const MAGIC: &[u8; 8] = b"DOVETAIL";
 const FORMAT_VERSION_V1: u32 = 1;
-const FORMAT_VERSION_V2: u32 = 2;
+const FORMAT_VERSION_V3: u32 = 3; // Compact Row v2 + LEAF_FLAG_KEY8_PREFIX + BatchOps WAL
 /// Page 0 (16KB) is divided into two independent 8KB A/B meta slots so a power failure
 /// mid-write to the active slot leaves the previous valid meta generation intact.
 pub const META_SLOT_SIZE: usize = PAGE_SIZE / 2;
@@ -59,7 +59,7 @@ impl MetaHeader {
     fn encode_slot(&self, key: Option<&[u8; 32]>) -> [u8; META_SLOT_SIZE] {
         let mut slot = [0u8; META_SLOT_SIZE];
         slot[4..12].copy_from_slice(MAGIC);
-        slot[12..16].copy_from_slice(&FORMAT_VERSION_V2.to_le_bytes());
+        slot[12..16].copy_from_slice(&FORMAT_VERSION_V3.to_le_bytes());
         slot[16..20].copy_from_slice(&(PAGE_SIZE as u32).to_le_bytes());
         slot[20..24].copy_from_slice(&self.page_count.to_le_bytes());
         slot[24..28].copy_from_slice(&self.free_list_head.to_le_bytes());
@@ -120,7 +120,7 @@ impl MetaHeader {
             return None;
         }
         let version = u32::from_le_bytes(slot[12..16].try_into().ok()?);
-        if version != FORMAT_VERSION_V2 {
+        if version != FORMAT_VERSION_V3 {
             return None;
         }
         let page_size = u32::from_le_bytes(slot[16..20].try_into().ok()?) as usize;
@@ -562,8 +562,20 @@ impl Pager {
     /// 2. Write all frames to `.dtdb` at their exact offsets and `fsync` `.dtdb`.
     /// 3. Delete `.dtdwb`.
     /// A crash at any point either leaves `.dtdb` untouched or replays the complete `.dtdwb` on reopen.
-    pub fn write_prepared_doublewritten(&self, frames: &[(PageId, u64, Vec<u8>)]) -> Result<()> {
+    /// Same as `write_prepared_doublewritten`, but invokes `after_data_before_sync` (e.g. writing
+    /// the alternating A/B MetaHeader slot) BEFORE the single `.dtdb` `sync_data()` and `.dtdwb` removal,
+    /// eliminating a redundant second `.dtdb` fsync while keeping full torn-page & A/B meta safety!
+    pub fn write_prepared_doublewritten_with_hook<F>(
+        &self,
+        frames: &[(PageId, u64, Vec<u8>)],
+        after_data_before_sync: F,
+    ) -> Result<()>
+    where
+        F: FnOnce() -> Result<()>,
+    {
         if frames.is_empty() {
+            after_data_before_sync()?;
+            self.file.sync_data()?;
             return Ok(());
         }
         let _dwb_guard = self.dwb_lock.lock().unwrap();
@@ -607,9 +619,17 @@ impl Pager {
         for (_, offset, payload) in frames {
             write_all_at(&self.file, payload, *offset)?;
         }
+        after_data_before_sync()?;
         self.file.sync_data()?;
         let _ = std::fs::remove_file(&dwb_path);
         Ok(())
+    }
+
+    pub fn write_prepared_doublewritten(&self, frames: &[(PageId, u64, Vec<u8>)]) -> Result<()> {
+        if frames.is_empty() {
+            return Ok(());
+        }
+        self.write_prepared_doublewritten_with_hook(frames, || Ok(()))
     }
 
     /// Opens a streaming Doublewrite Buffer session that keeps peak RAM bounded (<= 2 MiB)
@@ -801,7 +821,10 @@ impl<'a> DoublewriteStream<'a> {
         Ok(())
     }
 
-    pub fn commit(mut self) -> Result<()> {
+    pub fn commit_with_hook<F>(mut self, after_data_before_sync: F) -> Result<()>
+    where
+        F: FnOnce() -> Result<()>,
+    {
         let mut dwb_file = match self.dwb_file.take() {
             Some(f) => f,
             None => return Ok(()),
@@ -809,6 +832,8 @@ impl<'a> DoublewriteStream<'a> {
         if self.total_count == 0 {
             drop(dwb_file);
             let _ = std::fs::remove_file(&self.dwb_path);
+            after_data_before_sync()?;
+            self.pager.file.sync_data()?;
             return Ok(());
         }
         // Finalize `.dtdwb` with footer + real 16-byte header and ONE fsync!
@@ -822,7 +847,7 @@ impl<'a> DoublewriteStream<'a> {
         dwb_file.write_all(&hdr)?;
         dwb_file.sync_data()?;
 
-        // Stream verified records from `.dtdwb` into `.dtdb` with bounded RAM, then ONE fsync!
+        // Stream verified records from `.dtdwb` into `.dtdb` with bounded RAM, then run hook + ONE fsync!
         dwb_file.seek(SeekFrom::Start(DWB_HEADER_LEN as u64))?;
         let mut reader = BufReader::with_capacity(256 * 1024, dwb_file);
         let mut rec_hdr = [0u8; DWB_RECORD_HDR_LEN];
@@ -836,9 +861,14 @@ impl<'a> DoublewriteStream<'a> {
             write_all_at(&self.pager.file, &payload, offset)?;
         }
         drop(reader);
+        after_data_before_sync()?;
         self.pager.file.sync_data()?;
         let _ = std::fs::remove_file(&self.dwb_path);
         Ok(())
+    }
+
+    pub fn commit(self) -> Result<()> {
+        self.commit_with_hook(|| Ok(()))
     }
 }
 

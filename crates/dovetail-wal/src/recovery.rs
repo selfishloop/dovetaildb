@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
@@ -150,7 +150,9 @@ pub fn analyze_wal_for_recovery_with_key(
                 && !aborted_txns.contains(&r.txn_id)
                 && matches!(
                     r.payload,
-                    WalPayload::PutRow { .. } | WalPayload::DeleteRow { .. }
+                    WalPayload::PutRow { .. }
+                        | WalPayload::DeleteRow { .. }
+                        | WalPayload::BatchOps(_)
                 )
         })
         .collect();
@@ -285,17 +287,78 @@ where
         });
     }
 
+    const SINGLE_PASS_STAGE_BUDGET: usize = 8 * 1024 * 1024; // 8 MiB max in-flight staging RAM
+    struct StagedTxn {
+        /// `(lsn, op_type, payload_bytes)` — stored verbatim in a single flat arena!
+        arena: Vec<u8>,
+        entries: Vec<(Lsn, WalOpType, u32, u32)>,
+    }
+
     let mut reader = BufReader::with_capacity(256 * 1024, file);
     let mut rec_buf: Vec<u8> = Vec::with_capacity(4096);
     let mut committed_txns: HashSet<TxnId> = HashSet::new();
     let mut aborted_txns: HashSet<TxnId> = HashSet::new();
+    let mut already_replayed_txns: HashSet<TxnId> = HashSet::new();
+    let mut staged: HashMap<TxnId, StagedTxn> = HashMap::new();
+    let mut staged_bytes: usize = 0;
+    let mut overflowed_single_pass = false;
+    let mut replayed = 0usize;
+
     let mut min_lsn = hdr.base_lsn.max(1);
     let mut max_lsn = hdr.base_lsn.saturating_sub(1);
     let mut max_txn_id: TxnId = 0;
     let mut valid_bytes = 0u64;
     let remaining_total = file_len - WAL_HEADER_SIZE as u64;
 
-    // Pass 1: Analysis (zero payload allocations on plaintext!)
+    let replay_single_payload = |lsn: Lsn,
+                                 txn_id: TxnId,
+                                 op: WalOpType,
+                                 payload: &[u8],
+                                 replayed: &mut usize,
+                                 on_redo: &mut F|
+     -> Result<()> {
+        match op {
+            WalOpType::PutRow => {
+                let table_id = u32::from_le_bytes(payload[0..4].try_into().unwrap());
+                let key_len = u16::from_le_bytes(payload[4..6].try_into().unwrap()) as usize;
+                let val_len = u32::from_le_bytes(payload[6..10].try_into().unwrap()) as usize;
+                let k = &payload[10..10 + key_len];
+                let v = &payload[10 + key_len..10 + key_len + val_len];
+                on_redo(
+                    lsn,
+                    txn_id,
+                    BorrowedWalPayload::PutRow {
+                        table_id,
+                        key: k,
+                        value: v,
+                    },
+                )?;
+                *replayed += 1;
+            }
+            WalOpType::DeleteRow => {
+                let table_id = u32::from_le_bytes(payload[0..4].try_into().unwrap());
+                let key_len = u16::from_le_bytes(payload[4..6].try_into().unwrap()) as usize;
+                let k = &payload[6..6 + key_len];
+                on_redo(
+                    lsn,
+                    txn_id,
+                    BorrowedWalPayload::DeleteRow { table_id, key: k },
+                )?;
+                *replayed += 1;
+            }
+            WalOpType::BatchOps => {
+                WalRecord::for_each_batch_op(payload, |sub| {
+                    on_redo(lsn, txn_id, sub)?;
+                    *replayed += 1;
+                    Ok(())
+                })?;
+            }
+            _ => {}
+        }
+        Ok(())
+    };
+
+    // Pass 1: Single-pass streaming analysis + immediate commit flush (falls back to Pass 2 ONLY if >8 MiB uncommitted staged!)
     while valid_bytes + (WAL_RECORD_HEADER_SIZE as u64) <= remaining_total {
         let mut prefix = [0u8; 8];
         if reader.read_exact(&mut prefix).is_err() {
@@ -324,9 +387,50 @@ where
                     match op_type {
                         WalOpType::CommitTxn => {
                             committed_txns.insert(txn_id);
+                            if !overflowed_single_pass {
+                                if let Some(st) = staged.remove(&txn_id) {
+                                    staged_bytes = staged_bytes.saturating_sub(st.arena.len());
+                                    if !aborted_txns.contains(&txn_id) {
+                                        for (op_lsn, op, s, e) in st.entries {
+                                            replay_single_payload(
+                                                op_lsn,
+                                                txn_id,
+                                                op,
+                                                &st.arena[s as usize..e as usize],
+                                                &mut replayed,
+                                                &mut on_redo,
+                                            )?;
+                                        }
+                                        already_replayed_txns.insert(txn_id);
+                                    }
+                                }
+                            }
                         }
                         WalOpType::AbortTxn => {
                             aborted_txns.insert(txn_id);
+                            if let Some(st) = staged.remove(&txn_id) {
+                                staged_bytes = staged_bytes.saturating_sub(st.arena.len());
+                            }
+                        }
+                        WalOpType::PutRow | WalOpType::DeleteRow | WalOpType::BatchOps => {
+                            if !overflowed_single_pass && lsn > effective_checkpoint {
+                                let payload = &rec_buf[WAL_RECORD_HEADER_SIZE..total_len];
+                                if staged_bytes + payload.len() <= SINGLE_PASS_STAGE_BUDGET {
+                                    let st = staged.entry(txn_id).or_insert_with(|| StagedTxn {
+                                        arena: Vec::with_capacity(payload.len()),
+                                        entries: Vec::with_capacity(4),
+                                    });
+                                    let s = st.arena.len() as u32;
+                                    st.arena.extend_from_slice(payload);
+                                    let e = st.arena.len() as u32;
+                                    st.entries.push((lsn, op_type, s, e));
+                                    staged_bytes += payload.len();
+                                } else {
+                                    overflowed_single_pass = true;
+                                    staged.clear();
+                                    staged_bytes = 0;
+                                }
+                            }
                         }
                         _ => {}
                     }
@@ -351,16 +455,19 @@ where
                         }
                         _ => {}
                     }
+                    // Encrypted WAL stays on the bounded 2-pass path
+                    overflowed_single_pass = true;
                     valid_bytes += consumed as u64;
                 }
                 None => break,
             }
         }
     }
+    // Discard any uncommitted staged transactions (never saw CommitTxn before EOF/torn tail).
+    staged.clear();
 
-    // Pass 2: Redo streaming (only if there are committed transactions after effective_checkpoint!)
-    let mut replayed = 0usize;
-    if !committed_txns.is_empty() && max_lsn > effective_checkpoint {
+    // Pass 2: Fallback ONLY when encrypted or when an uncommitted txn exceeded the 8 MiB staging cap!
+    if overflowed_single_pass && !committed_txns.is_empty() && max_lsn > effective_checkpoint {
         let mut file = reader.into_inner();
         file.seek(SeekFrom::Start(WAL_HEADER_SIZE as u64))?;
         let mut reader = BufReader::with_capacity(256 * 1024, file);
@@ -376,15 +483,22 @@ where
             pos += total_len as u64;
 
             if key.is_none() {
-                if let Some((lsn, txn_id, payload)) =
-                    WalRecord::decode_borrowed_redo_unchecked(&rec_buf[..total_len])
+                let lsn = u64::from_le_bytes(rec_buf[8..16].try_into().unwrap());
+                let txn_id = u64::from_le_bytes(rec_buf[16..24].try_into().unwrap());
+                if lsn > effective_checkpoint
+                    && committed_txns.contains(&txn_id)
+                    && !aborted_txns.contains(&txn_id)
+                    && !already_replayed_txns.contains(&txn_id)
                 {
-                    if lsn > effective_checkpoint
-                        && committed_txns.contains(&txn_id)
-                        && !aborted_txns.contains(&txn_id)
-                    {
-                        on_redo(lsn, txn_id, payload)?;
-                        replayed += 1;
+                    if let Some(op) = WalOpType::from_u8(rec_buf[32]) {
+                        replay_single_payload(
+                            lsn,
+                            txn_id,
+                            op,
+                            &rec_buf[WAL_RECORD_HEADER_SIZE..total_len],
+                            &mut replayed,
+                            &mut on_redo,
+                        )?;
                     }
                 }
             } else if let Some((rec, _)) =
@@ -394,6 +508,7 @@ where
                 if rec.lsn > effective_checkpoint
                     && committed_txns.contains(&rec.txn_id)
                     && !aborted_txns.contains(&rec.txn_id)
+                    && !already_replayed_txns.contains(&rec.txn_id)
                 {
                     match rec.payload {
                         WalPayload::PutRow {
@@ -419,6 +534,13 @@ where
                                 BorrowedWalPayload::DeleteRow { table_id, key },
                             )?;
                             replayed += 1;
+                        }
+                        WalPayload::BatchOps(ref raw) => {
+                            WalRecord::for_each_batch_op(raw, |sub| {
+                                on_redo(rec.lsn, rec.txn_id, sub)?;
+                                replayed += 1;
+                                Ok(())
+                            })?;
                         }
                         _ => {}
                     }

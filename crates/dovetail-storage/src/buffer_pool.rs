@@ -1073,10 +1073,13 @@ impl BufferPool {
     }
 
     /// Flushes all committed dirty resident pages atomically in bounded chunks (~2 MiB per batch)
-    /// through the Doublewrite Buffer (`.dtdwb`), updates the alternating A/B Meta Page slot,
-    /// and fsyncs `.dtdb`. Respects NO-STEAL: any dirty page belonging to an active uncommitted
-    /// write transaction is skipped and remains resident in RAM until commit/rollback.
-    pub fn flush_all(&self) -> Result<()> {
+    /// through the Doublewrite Buffer (`.dtdwb`), invokes `after_data_before_sync` (e.g. writing
+    /// the alternating A/B Meta Page slot), and issues ONE `.dtdb` `sync_data()` before removing `.dtdwb`.
+    /// Respects NO-STEAL: any dirty page belonging to an active uncommitted write transaction is skipped.
+    pub fn flush_all_with_meta_hook<F>(&self, after_data_before_sync: F) -> Result<()>
+    where
+        F: FnOnce() -> Result<()>,
+    {
         const DWB_CHUNK_PAGES: usize = 128; // ~2 MiB peak flush buffer
         let uncommitted_ep = self.current_uncommitted_epoch();
         let mut prepared = Vec::with_capacity(DWB_CHUNK_PAGES);
@@ -1145,13 +1148,16 @@ impl BufferPool {
                 stream.push_chunk(&prepared)?;
                 prepared.clear();
             }
-            stream.commit()?;
-        } else if !prepared.is_empty() {
-            self.pager.write_prepared_doublewritten(&prepared)?;
+            stream.commit_with_hook(after_data_before_sync)?;
+        } else {
+            self.pager
+                .write_prepared_doublewritten_with_hook(&prepared, after_data_before_sync)?;
         }
-        self.pager.flush_meta()?;
-        self.pager.sync()?;
         Ok(())
+    }
+
+    pub fn flush_all(&self) -> Result<()> {
+        self.flush_all_with_meta_hook(|| self.pager.flush_meta())
     }
 
     /// Invalidates all cached frames in the buffer pool (caller must hold exclusive checkpoint/vacuum gate
