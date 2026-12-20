@@ -1109,6 +1109,520 @@ pub(crate) fn try_exec_streaming_topk_select(
 // Fast Path C: Zero-Materialization Streaming Single-Table Aggregates + GROUP BY
 // ============================================================================
 
+// ============================================================================
+// Bounded-RAM K-Way External Merge-Sort + Late Materialization (Single Table)
+// ============================================================================
+
+/// Max entries held in memory per sorted run before spilling to a temp file (~4.2 MiB/run).
+const EXT_SORT_RUN_ENTRIES: usize = 65_536;
+
+static EXT_SORT_TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+struct ExtSortSpillFile {
+    path: std::path::PathBuf,
+    file: std::fs::File,
+    runs: Vec<(u64, usize)>, // (byte_offset, entry_count)
+}
+
+impl ExtSortSpillFile {
+    fn create() -> std::io::Result<Self> {
+        let seq = EXT_SORT_TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "dovetail_extsort_{}_{}.tmp",
+            std::process::id(),
+            seq
+        ));
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .read(true)
+            .write(true)
+            .open(&path)?;
+        Ok(Self {
+            path,
+            file,
+            runs: Vec::new(),
+        })
+    }
+
+    fn append_run(&mut self, entries: &[ExtSortEntry], nkeys: usize) -> std::io::Result<()> {
+        use std::io::{BufWriter, Seek, SeekFrom, Write};
+        let off = self.file.seek(SeekFrom::End(0))?;
+        let mut w = BufWriter::with_capacity(64 * 1024, &self.file);
+        for e in entries {
+            for i in 0..nkeys {
+                match e.keys[i] {
+                    FastSortAtom::Null => w.write_all(&[0u8])?,
+                    FastSortAtom::I64(v) => {
+                        w.write_all(&[1u8])?;
+                        w.write_all(&v.to_le_bytes())?;
+                    }
+                    FastSortAtom::F64(v) => {
+                        w.write_all(&[2u8])?;
+                        w.write_all(&v.to_le_bytes())?;
+                    }
+                }
+            }
+            w.write_all(&e.pk.to_le_bytes())?;
+            w.write_all(&e.seq.to_le_bytes())?;
+        }
+        w.flush()?;
+        self.runs.push((off, entries.len()));
+        Ok(())
+    }
+}
+
+impl Drop for ExtSortSpillFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+#[derive(Clone, Copy)]
+struct ExtSortEntry {
+    keys: [FastSortAtom; 4],
+    pk: i64,
+    seq: u64,
+}
+
+#[inline]
+fn cmp_ext_entry(a: &ExtSortEntry, b: &ExtSortEntry, specs: &[FastKeySpec; 4], nkeys: usize) -> Ordering {
+    for i in 0..nkeys {
+        let sp = specs[i];
+        let ord = cmp_fast_atom(a.keys[i], b.keys[i], sp.desc, sp.nulls_first);
+        if ord != Ordering::Equal {
+            return ord;
+        }
+    }
+    a.seq.cmp(&b.seq)
+}
+
+struct ExtRunReader {
+    reader: std::io::BufReader<std::fs::File>,
+    remaining: usize,
+    nkeys: usize,
+}
+
+impl ExtRunReader {
+    fn open(path: &std::path::Path, offset: u64, count: usize, nkeys: usize) -> std::io::Result<Self> {
+        use std::io::{BufReader, Seek, SeekFrom};
+        let mut f = std::fs::File::open(path)?;
+        f.seek(SeekFrom::Start(offset))?;
+        Ok(Self {
+            reader: BufReader::with_capacity(16 * 1024, f),
+            remaining: count,
+            nkeys,
+        })
+    }
+
+    fn next_entry(&mut self) -> std::io::Result<Option<ExtSortEntry>> {
+        use std::io::Read;
+        if self.remaining == 0 {
+            return Ok(None);
+        }
+        self.remaining -= 1;
+        let mut keys = [FastSortAtom::Null; 4];
+        let mut tag = [0u8; 1];
+        let mut b8 = [0u8; 8];
+        for i in 0..self.nkeys {
+            self.reader.read_exact(&mut tag)?;
+            keys[i] = match tag[0] {
+                0 => FastSortAtom::Null,
+                1 => {
+                    self.reader.read_exact(&mut b8)?;
+                    FastSortAtom::I64(i64::from_le_bytes(b8))
+                }
+                2 => {
+                    self.reader.read_exact(&mut b8)?;
+                    FastSortAtom::F64(f64::from_le_bytes(b8))
+                }
+                _ => FastSortAtom::Null,
+            };
+        }
+        self.reader.read_exact(&mut b8)?;
+        let pk = i64::from_le_bytes(b8);
+        self.reader.read_exact(&mut b8)?;
+        let seq = u64::from_le_bytes(b8);
+        Ok(Some(ExtSortEntry { keys, pk, seq }))
+    }
+}
+
+struct ExtMergeNode {
+    entry: ExtSortEntry,
+    run_idx: usize,
+    specs: [FastKeySpec; 4],
+    nkeys: usize,
+}
+
+impl PartialEq for ExtMergeNode {
+    fn eq(&self, other: &Self) -> bool {
+        cmp_ext_entry(&self.entry, &other.entry, &self.specs, self.nkeys) == Ordering::Equal
+    }
+}
+impl Eq for ExtMergeNode {}
+impl PartialOrd for ExtMergeNode {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+// Min-heap via reversed comparison so `BinaryHeap::pop` yields the smallest entry in sort order!
+impl Ord for ExtMergeNode {
+    fn cmp(&self, other: &Self) -> Ordering {
+        cmp_ext_entry(&other.entry, &self.entry, &self.specs, self.nkeys)
+    }
+}
+
+/// Bounded-RAM external merge-sort with late materialization for single-table `ORDER BY` queries
+/// whose `LIMIT + OFFSET` exceeds Top-K heap size (or omits `LIMIT`). Spills sorted runs to a
+/// temporary file whenever sort keys exceed ~4.2 MiB, keeping Peak RSS bounded while avoiding
+/// decoding unreturned `TEXT`/`BLOB` columns!
+pub(crate) fn try_exec_external_sort_single_table(
+    db: &Database,
+    sel: &SelectStmt,
+    params: &[Value],
+    snap: &Snapshot,
+) -> Result<Option<QueryResult>> {
+    if sel.order_by.is_empty() || sel.order_by.len() > 4 {
+        return Ok(None);
+    }
+    if !sel.ctes.is_empty()
+        || sel.distinct
+        || !sel.distinct_on.is_empty()
+        || !sel.joins.is_empty()
+        || !sel.group_by.is_empty()
+        || sel.grouping_sets.is_some()
+        || sel.having.is_some()
+        || sel.set_op.is_some()
+        || has_aggregates(&sel.projection)
+        || crate::exec::window::has_window_functions(&sel.projection)
+    {
+        return Ok(None);
+    }
+
+    let Some(TableFactor::Table { name, alias }) = sel.from.as_ref() else {
+        return Ok(None);
+    };
+    let Some(tid) = db.table_id(name) else {
+        return Ok(None);
+    };
+    let entry = db.get_table(tid)?;
+    let eff_alias = alias.as_deref().unwrap_or(name.as_str());
+
+    if let Some(ref w) = sel.where_clause {
+        if expr_has_subquery(w) || where_has_index_fastpath(w, &entry, eff_alias, params) {
+            return Ok(None);
+        }
+    }
+    for item in &sel.projection {
+        if let SelectItem::Expr { expr, .. } = item {
+            if expr_has_subquery(expr) {
+                return Ok(None);
+            }
+        }
+    }
+    if sel.order_by.iter().any(|ob| expr_has_subquery(&ob.expr)) {
+        return Ok(None);
+    }
+
+    let layout = RowLayout::from_schema(eff_alias, &entry.schema);
+    let bound_filter = match &sel.where_clause {
+        Some(w) => Some(bind_expr(w, &layout, params)?),
+        None => None,
+    };
+    let fast_pred = bound_filter
+        .as_ref()
+        .and_then(|bf| FastRowPred::from_bound(bf, &entry, &db.json_dict));
+    if bound_filter.is_some() && fast_pred.is_none() {
+        return Ok(None);
+    }
+
+    // Require direct column projection so late materialization can fetch ONLY the final winning rows.
+    let mut out_cols = Vec::new();
+    let mut direct_indices = Vec::new();
+    for item in &sel.projection {
+        match item {
+            SelectItem::Wildcard => {
+                for (ci, c) in entry.schema.columns.iter().enumerate() {
+                    out_cols.push(c.name.clone());
+                    direct_indices.push(ci);
+                }
+            }
+            SelectItem::QualifiedWildcard(q)
+                if q.eq_ignore_ascii_case(eff_alias) || q.eq_ignore_ascii_case(name) =>
+            {
+                for (ci, c) in entry.schema.columns.iter().enumerate() {
+                    out_cols.push(c.name.clone());
+                    direct_indices.push(ci);
+                }
+            }
+            SelectItem::Expr {
+                expr: Expr::Column { table, name: cn },
+                alias: col_alias,
+            } => {
+                if let Some(t) = table {
+                    if !t.eq_ignore_ascii_case(eff_alias) && !t.eq_ignore_ascii_case(name) {
+                        return Ok(None);
+                    }
+                }
+                let Some(ci) = entry.schema.column_index(cn) else {
+                    return Ok(None);
+                };
+                out_cols.push(
+                    col_alias
+                        .clone()
+                        .unwrap_or_else(|| entry.schema.columns[ci].name.clone()),
+                );
+                direct_indices.push(ci);
+            }
+            _ => return Ok(None),
+        }
+    }
+
+    let mut specs = [FastKeySpec {
+        col: 0,
+        is_f64: false,
+        desc: false,
+        nulls_first: None,
+    }; 4];
+    let mut nkeys = 0usize;
+    for ob in &sel.order_by {
+        let resolved_col = match &ob.expr {
+            Expr::Column { table, name: cn } => {
+                if table.is_none() {
+                    if let Some(pos) = out_cols.iter().position(|c| c.eq_ignore_ascii_case(cn)) {
+                        Some(direct_indices[pos])
+                    } else {
+                        entry.schema.column_index(cn)
+                    }
+                } else {
+                    layout.resolve(table.as_deref(), cn).ok()
+                }
+            }
+            Expr::Literal(Literal::Int(pos)) if *pos >= 1 => {
+                direct_indices.get((*pos as usize) - 1).copied()
+            }
+            _ => None,
+        };
+        let Some(ci) = resolved_col else {
+            return Ok(None);
+        };
+        let dt = entry.schema.columns[ci].data_type;
+        if !matches!(dt, DataType::Int64 | DataType::Float64) {
+            return Ok(None);
+        }
+        specs[nkeys] = FastKeySpec {
+            col: ci,
+            is_f64: dt == DataType::Float64,
+            desc: ob.desc,
+            nulls_first: ob.nulls_first,
+        };
+        nkeys += 1;
+    }
+    if nkeys == 0 {
+        return Ok(None);
+    }
+
+    let offset = sel.offset.unwrap_or(0);
+    let limit = sel.limit;
+    if limit == Some(0) {
+        return Ok(Some(QueryResult {
+            columns: out_cols,
+            rows: Vec::new(),
+            rows_affected: 0,
+        }));
+    }
+
+    let schema = &entry.schema;
+    let mut run_buf: Vec<ExtSortEntry> = Vec::with_capacity(EXT_SORT_RUN_ENTRIES.min(16_384));
+    let mut spill: Option<ExtSortSpillFile> = None;
+    let mut fallback_keys: Vec<Vec<u8>> = Vec::new();
+    let mut non_i64_key = false;
+    let mut seq = 0u64;
+    let mut io_err: Option<std::io::Error> = None;
+
+    let flush_run = |run_buf: &mut Vec<ExtSortEntry>,
+                     spill: &mut Option<ExtSortSpillFile>|
+     -> std::io::Result<()> {
+        if run_buf.is_empty() {
+            return Ok(());
+        }
+        run_buf.sort_unstable_by(|a, b| cmp_ext_entry(a, b, &specs, nkeys));
+        if spill.is_none() {
+            *spill = Some(ExtSortSpillFile::create()?);
+        }
+        spill.as_mut().unwrap().append_run(run_buf, nkeys)?;
+        run_buf.clear();
+        Ok(())
+    };
+
+    {
+        let vis = db.txn_mgr.visibility_guard();
+        entry.tree.scan_range(None, None, |k, bytes| {
+            if k.len() != 8 {
+                non_i64_key = true;
+                return false;
+            }
+            if let Ok(view) = RowView::new(bytes, schema) {
+                if vis.is_visible(view.xmin(), view.xmax(), snap) {
+                    if let Some(ref fp) = fast_pred {
+                        if !fp.eval_view(&view) {
+                            return true;
+                        }
+                    }
+                    let mut keys = [FastSortAtom::Null; 4];
+                    for i in 0..nkeys {
+                        let sp = specs[i];
+                        keys[i] = if sp.is_f64 {
+                            match view.get_f64(sp.col) {
+                                Some(v) => FastSortAtom::F64(v),
+                                None => FastSortAtom::Null,
+                            }
+                        } else {
+                            match view.get_i64(sp.col) {
+                                Some(v) => FastSortAtom::I64(v),
+                                None => FastSortAtom::Null,
+                            }
+                        };
+                    }
+                    let pk = dovetail_storage::decode_i64_key(k);
+                    run_buf.push(ExtSortEntry { keys, pk, seq });
+                    seq += 1;
+                    if run_buf.len() >= EXT_SORT_RUN_ENTRIES {
+                        if let Err(e) = flush_run(&mut run_buf, &mut spill) {
+                            io_err = Some(e);
+                            return false;
+                        }
+                    }
+                } else {
+                    fallback_keys.push(k.to_vec());
+                }
+            }
+            true
+        })?;
+    }
+    if non_i64_key {
+        return Ok(None);
+    }
+    if let Some(e) = io_err {
+        return Err(e.into());
+    }
+
+    for k in fallback_keys {
+        if k.len() != 8 {
+            return Ok(None);
+        }
+        if let Some(old_bytes) = db.version_store.find_visible(tid, &k, snap, &db.txn_mgr) {
+            if let Ok(view) = RowView::new(&old_bytes, schema) {
+                if let Some(ref fp) = fast_pred {
+                    if !fp.eval_view(&view) {
+                        continue;
+                    }
+                }
+                let mut keys = [FastSortAtom::Null; 4];
+                for i in 0..nkeys {
+                    let sp = specs[i];
+                    keys[i] = if sp.is_f64 {
+                        match view.get_f64(sp.col) {
+                            Some(v) => FastSortAtom::F64(v),
+                            None => FastSortAtom::Null,
+                        }
+                    } else {
+                        match view.get_i64(sp.col) {
+                            Some(v) => FastSortAtom::I64(v),
+                            None => FastSortAtom::Null,
+                        }
+                    };
+                }
+                let pk = dovetail_storage::decode_i64_key(&k);
+                run_buf.push(ExtSortEntry { keys, pk, seq });
+                seq += 1;
+                if run_buf.len() >= EXT_SORT_RUN_ENTRIES {
+                    flush_run(&mut run_buf, &mut spill)?;
+                }
+            }
+        }
+    }
+
+    // Collect winning PKs in exact sorted order (applying OFFSET + LIMIT before late materialization!)
+    let mut winning_pks: Vec<i64> = Vec::with_capacity(limit.unwrap_or(1024).min(65_536));
+    if let Some(mut sp) = spill {
+        if !run_buf.is_empty() {
+            run_buf.sort_unstable_by(|a, b| cmp_ext_entry(a, b, &specs, nkeys));
+            sp.append_run(&run_buf, nkeys)?;
+        }
+        // Release the 4.2 MiB run buffer BEFORE k-way merge!
+        drop(run_buf);
+
+        let mut readers: Vec<ExtRunReader> = Vec::with_capacity(sp.runs.len());
+        let mut heap: BinaryHeap<ExtMergeNode> = BinaryHeap::with_capacity(sp.runs.len());
+        for (ridx, &(off, cnt)) in sp.runs.iter().enumerate() {
+            let mut rdr = ExtRunReader::open(&sp.path, off, cnt, nkeys)?;
+            if let Some(first) = rdr.next_entry()? {
+                heap.push(ExtMergeNode {
+                    entry: first,
+                    run_idx: ridx,
+                    specs,
+                    nkeys,
+                });
+            }
+            readers.push(rdr);
+        }
+
+        let mut skipped = 0usize;
+        while let Some(node) = heap.pop() {
+            let ridx = node.run_idx;
+            if let Some(next_e) = readers[ridx].next_entry()? {
+                heap.push(ExtMergeNode {
+                    entry: next_e,
+                    run_idx: ridx,
+                    specs,
+                    nkeys,
+                });
+            }
+            if skipped < offset {
+                skipped += 1;
+                continue;
+            }
+            winning_pks.push(node.entry.pk);
+            if let Some(lim) = limit {
+                if winning_pks.len() >= lim {
+                    break;
+                }
+            }
+        }
+        drop(readers);
+        drop(sp); // auto-deletes temporary spill file!
+    } else {
+        run_buf.sort_unstable_by(|a, b| cmp_ext_entry(a, b, &specs, nkeys));
+        let slice = if offset >= run_buf.len() {
+            &[][..]
+        } else {
+            let end = limit
+                .map(|l| offset.saturating_add(l).min(run_buf.len()))
+                .unwrap_or(run_buf.len());
+            &run_buf[offset..end]
+        };
+        winning_pks.extend(slice.iter().map(|e| e.pk));
+        drop(run_buf);
+    }
+
+    // Late materialization: fetch ONLY the projected columns of the final winning rows!
+    let mut rows = Vec::with_capacity(winning_pks.len());
+    for pk in winning_pks {
+        if let Some(r) =
+            db.get_projected_row_i64_at_snapshot(tid, &entry, pk, &direct_indices, snap)?
+        {
+            rows.push(r);
+        }
+    }
+
+    Ok(Some(QueryResult {
+        columns: out_cols,
+        rows,
+        rows_affected: 0,
+    }))
+}
+
 #[derive(Clone, Copy)]
 enum FastNumAggSpec {
     CountStar,

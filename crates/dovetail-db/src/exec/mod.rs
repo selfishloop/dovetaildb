@@ -2496,6 +2496,12 @@ impl Database {
                 {
                     return Ok(topk_res);
                 }
+                // Fast Path F: Bounded-RAM k-way external merge-sort + late materialization!
+                if let Some(ext_res) =
+                    stream::try_exec_external_sort_single_table(self, sel, params, snap)?
+                {
+                    return Ok(ext_res);
+                }
             }
 
             // Split WHERE conjuncts for Predicate Pushdown onto individual tables BEFORE joining!

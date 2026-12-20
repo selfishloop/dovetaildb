@@ -302,6 +302,133 @@ impl WalManager {
         Ok(commit_lsn)
     }
 
+    /// Bounded-RAM chunked WAL commit for huge single transactions (e.g. > 2 MiB spilled WAL arena).
+    /// Streams one `WalRecord` chunk at a time straight to `.dtwal` (never allocating a giant contiguous
+    /// staging buffer), appends `CommitTxn` + zero sentinel, and calls `sync_data()` once at the end.
+    pub fn commit_chunked_batch<F>(
+        &self,
+        txn_id: TxnId,
+        record_count: usize,
+        mut feed_chunk: F,
+    ) -> Result<Lsn>
+    where
+        F: FnMut(usize, Lsn, Lsn, &mut Vec<u8>) -> Result<()>,
+    {
+        // Flush any previously staged group-commit records so LSN order in `.dtwal` stays monotonic.
+        let pre_lsn = self.current_lsn();
+        if pre_lsn > 0 {
+            self.flush_to_lsn(pre_lsn)?;
+        }
+
+        // Wait for any active flush leader, then take exclusive flush ownership across our streamed chunks.
+        let (first_lsn, commit_lsn) = {
+            let mut g = self.group_state.lock().unwrap();
+            while g.flush_in_progress {
+                g = self.group_cv.wait(g).unwrap();
+            }
+            g.flush_in_progress = true;
+            let total_lsns = (record_count as u64) + 1;
+            let first = self.next_lsn.fetch_add(total_lsns, Ordering::AcqRel);
+            let commit = first + (record_count as u64);
+            if commit > g.staged_max_lsn {
+                g.staged_max_lsn = commit;
+            }
+            g.batches_merged += 1;
+            (first, commit)
+        };
+
+        let io_res = (|| -> Result<()> {
+            let mut disk_guard = self.disk.lock().unwrap();
+            let disk = &mut *disk_guard;
+            let Some(ref mut file) = disk.file else {
+                return Err(DovetailError::InvalidArgument(
+                    "Database is opened in read-only mode".into(),
+                ));
+            };
+
+            let mut chunk_buf: Vec<u8> = Vec::with_capacity(256 * 1024);
+            let mut prev_lsn = 0u64;
+            let mut cur_lsn = first_lsn;
+
+            let write_segment = |file: &mut File,
+                                 disk_pos: &mut u64,
+                                 prealloc: &mut u64,
+                                 enc_key: Option<&[u8; 32]>,
+                                 raw: &[u8],
+                                 total_bytes: &AtomicU64|
+             -> Result<()> {
+                let enc_storage: Vec<u8>;
+                let to_write: &[u8] = if let Some(k) = enc_key {
+                    enc_storage = WalRecord::encrypt_batch(raw, k);
+                    &enc_storage
+                } else {
+                    raw
+                };
+                let needed_end = *disk_pos + to_write.len() as u64 + 8;
+                if needed_end > *prealloc {
+                    const GROW_STEP: u64 = 1024 * 1024;
+                    let rounded = ((needed_end + GROW_STEP - 1) / GROW_STEP) * GROW_STEP;
+                    file.set_len(rounded)?;
+                    *prealloc = rounded;
+                }
+                file.seek(SeekFrom::Start(*disk_pos))?;
+                file.write_all(to_write)?;
+                total_bytes.fetch_add(to_write.len() as u64, Ordering::Relaxed);
+                *disk_pos += to_write.len() as u64;
+                Ok(())
+            };
+
+            for chunk_idx in 0..record_count {
+                chunk_buf.clear();
+                feed_chunk(chunk_idx, cur_lsn, prev_lsn, &mut chunk_buf)?;
+                if !chunk_buf.is_empty() {
+                    write_segment(
+                        file,
+                        &mut disk.write_pos,
+                        &mut disk.prealloc_size,
+                        self.encryption_key.as_ref(),
+                        &chunk_buf,
+                        &self.total_wal_bytes_written,
+                    )?;
+                }
+                prev_lsn = cur_lsn;
+                cur_lsn += 1;
+            }
+
+            // Encode final CommitTxn record + 8-byte zero sentinel and sync once.
+            chunk_buf.clear();
+            WalRecord::encode_commit_into(commit_lsn, txn_id, prev_lsn, &mut chunk_buf);
+            write_segment(
+                file,
+                &mut disk.write_pos,
+                &mut disk.prealloc_size,
+                self.encryption_key.as_ref(),
+                &chunk_buf,
+                &self.total_wal_bytes_written,
+            )?;
+            file.write_all(&[0u8; 8])?;
+            self.total_wal_bytes_written.fetch_add(8, Ordering::Relaxed);
+            if self.sync_mode == SyncMode::Full {
+                file.sync_data()?;
+                self.sync_calls.fetch_add(1, Ordering::Relaxed);
+            }
+            Ok(())
+        })();
+
+        let mut g_post = self.group_state.lock().unwrap();
+        g_post.flush_in_progress = false;
+        if io_res.is_ok() {
+            if commit_lsn > g_post.flushed_lsn {
+                g_post.flushed_lsn = commit_lsn;
+            }
+            g_post.flushes_count += 1;
+        }
+        self.group_cv.notify_all();
+        drop(g_post);
+        io_res?;
+        Ok(commit_lsn)
+    }
+
     /// Appends a batch of payloads belonging to one transaction atomically into the WAL staging buffer
     /// (with monotonic LSNs) and flushes via Leader-Follower Group Commit.
     /// Returns the commit LSN.

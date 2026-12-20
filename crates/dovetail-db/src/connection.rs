@@ -35,9 +35,131 @@ enum SessionUndo {
 struct SessionWalEntry {
     table_id: TableId,
     key: [u8; 8],
-    start: u32,
-    end: u32,
+    start: u64,
+    end: u64,
     is_delete: bool,
+}
+
+/// Spill threshold for per-transaction WAL row staging buffer (2 MiB).
+/// Transactions <= 2 MiB stay 100% in RAM with zero syscall overhead; larger single transactions
+/// transparently spill to a private RAII temp file so Peak RSS stays strictly bounded!
+const WAL_ARENA_SPILL_THRESHOLD: usize = 2 * 1024 * 1024;
+static TXN_WAL_SPILL_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+struct SpilledWalFile {
+    path: std::path::PathBuf,
+    writer: std::io::BufWriter<std::fs::File>,
+}
+
+impl Drop for SpilledWalFile {
+    fn drop(&mut self) {
+        // Close handle before removing on Windows (best-effort; file removed right after writer drop).
+        let _ = std::io::Write::flush(&mut self.writer);
+        let p = std::mem::take(&mut self.path);
+        // On Windows, remove happens cleanly once the outer struct finishes dropping; see `SpillableWalArena::drop`.
+        if !p.as_os_str().is_empty() {
+            let _ = std::fs::remove_file(&p);
+        }
+    }
+}
+
+struct SpillableWalArena {
+    ram: Vec<u8>,
+    spilled: Option<SpilledWalFile>,
+    spill_path_cleanup: Option<std::path::PathBuf>,
+    total_len: u64,
+}
+
+impl SpillableWalArena {
+    fn new() -> Self {
+        Self {
+            ram: Vec::new(),
+            spilled: None,
+            spill_path_cleanup: None,
+            total_len: 0,
+        }
+    }
+
+    #[inline]
+    fn len(&self) -> u64 {
+        self.total_len
+    }
+
+    #[inline]
+    fn is_spilled(&self) -> bool {
+        self.spilled.is_some()
+    }
+
+    #[inline]
+    fn push(&mut self, bytes: &[u8]) -> Result<(u64, u64)> {
+        use std::io::Write;
+        let start = self.total_len;
+        if let Some(ref mut sp) = self.spilled {
+            sp.writer.write_all(bytes)?;
+            self.total_len += bytes.len() as u64;
+            return Ok((start, self.total_len));
+        }
+        if self.ram.len() + bytes.len() > WAL_ARENA_SPILL_THRESHOLD {
+            let seq = TXN_WAL_SPILL_SEQ.fetch_add(1, AtomicOrdering::Relaxed);
+            let path = std::env::temp_dir().join(format!(
+                "dovetail_txnwal_{}_{}.tmp",
+                std::process::id(),
+                seq
+            ));
+            let file = std::fs::OpenOptions::new()
+                .create(true)
+                .truncate(true)
+                .read(true)
+                .write(true)
+                .open(&path)?;
+            let mut writer = std::io::BufWriter::with_capacity(64 * 1024, file);
+            if !self.ram.is_empty() {
+                writer.write_all(&self.ram)?;
+                // Release RAM buffer immediately!
+                self.ram = Vec::new();
+            }
+            writer.write_all(bytes)?;
+            self.total_len += bytes.len() as u64;
+            self.spill_path_cleanup = Some(path.clone());
+            self.spilled = Some(SpilledWalFile { path: std::path::PathBuf::new(), writer });
+            return Ok((start, self.total_len));
+        }
+        self.ram.extend_from_slice(bytes);
+        self.total_len = self.ram.len() as u64;
+        Ok((start, self.total_len))
+    }
+
+    fn truncate(&mut self, new_len: u64) {
+        use std::io::{Seek, SeekFrom, Write};
+        if let Some(ref mut sp) = self.spilled {
+            let _ = sp.writer.flush();
+            let f = sp.writer.get_mut();
+            let _ = f.set_len(new_len);
+            let _ = f.seek(SeekFrom::Start(new_len));
+            self.total_len = new_len;
+        } else {
+            self.ram.truncate(new_len as usize);
+            self.total_len = self.ram.len() as u64;
+        }
+    }
+
+    fn flush_spilled(&mut self) -> Result<std::path::PathBuf> {
+        use std::io::Write;
+        if let Some(ref mut sp) = self.spilled {
+            sp.writer.flush()?;
+        }
+        Ok(self.spill_path_cleanup.clone().unwrap())
+    }
+}
+
+impl Drop for SpillableWalArena {
+    fn drop(&mut self) {
+        // Drop the BufWriter/File handle FIRST (mandatory on Windows before unlink!), then remove file.
+        self.spilled = None;
+        if let Some(p) = self.spill_path_cleanup.take() {
+            let _ = std::fs::remove_file(p);
+        }
+    }
 }
 
 struct ActiveSessionTxn {
@@ -46,8 +168,8 @@ struct ActiveSessionTxn {
     locked_shard_mask: u64,
     undo_log: Vec<SessionUndo>,
     wal_entries: Vec<SessionWalEntry>,
-    wal_arena: Vec<u8>,
-    savepoints: Vec<(String, usize, usize, usize)>, // (name, undo_log_len, wal_entries_len, wal_arena_len)
+    wal_arena: SpillableWalArena,
+    savepoints: Vec<(String, usize, usize, u64)>, // (name, undo_log_len, wal_entries_len, wal_arena_len)
     last_table: Option<(String, TableId, Arc<TableEntry>, bool)>, // (name, tid, entry, has_indexes)
     has_written: bool,
 }
@@ -93,7 +215,7 @@ impl Connection {
             locked_shard_mask: 0,
             undo_log: Vec::new(),
             wal_entries: Vec::new(),
-            wal_arena: Vec::new(),
+            wal_arena: SpillableWalArena::new(),
             savepoints: Vec::new(),
             last_table: None,
             has_written: false,
@@ -179,7 +301,6 @@ impl Connection {
             let _ckpt_guard = self.db.checkpoint_gate.read().unwrap();
             let txn_id = tx.snapshot.txn_id;
             let entries = &tx.wal_entries;
-            let arena = &tx.wal_arena;
             const WAL_BATCH_CHUNK: usize = 4096;
             let use_batch = entries.len() >= 2;
             let rec_count = if use_batch {
@@ -187,58 +308,112 @@ impl Connection {
             } else {
                 entries.len()
             };
-            let wal_res = self
-                .db
-                .wal
-                .commit_streaming_batch(txn_id, rec_count, |first_lsn, out| {
-                    if use_batch {
-                        out.reserve(arena.len() + entries.len() * 14 + rec_count * 64 + 64);
-                        let mut cur_lsn = first_lsn;
-                        let mut prev_lsn = 0u64;
-                        for chunk in entries.chunks(WAL_BATCH_CHUNK) {
-                            dovetail_wal::WalRecord::encode_batch_ops_into(
-                                cur_lsn,
-                                txn_id,
-                                prev_lsn,
-                                out,
-                                |w| {
-                                    for e in chunk {
-                                        if e.is_delete {
-                                            w.delete_row(e.table_id, &e.key);
-                                        } else {
-                                            w.put_row(
-                                                e.table_id,
-                                                &e.key,
-                                                &arena[e.start as usize..e.end as usize],
-                                            );
+            let wal_res = if tx.wal_arena.is_spilled() {
+                // Bounded-RAM chunked WAL streaming: reads spilled arena sequentially in small chunks!
+                const SPILL_CHUNK: usize = 1024;
+                let spill_chunks = (entries.len() + SPILL_CHUNK - 1) / SPILL_CHUNK;
+                let spill_path = tx.wal_arena.flush_spilled()?;
+                let f = std::fs::File::open(&spill_path)?;
+                let mut rdr = std::io::BufReader::with_capacity(64 * 1024, f);
+                let mut row_scratch: Vec<u8> = Vec::with_capacity(2048);
+                let mut cursor_pos = 0u64;
+                self.db.wal.commit_chunked_batch(
+                    txn_id,
+                    spill_chunks,
+                    |chunk_idx, cur_lsn, prev_lsn, out| {
+                        use std::io::{Read, Seek, SeekFrom};
+                        let start_i = chunk_idx * SPILL_CHUNK;
+                        let end_i = (start_i + SPILL_CHUNK).min(entries.len());
+                        let mut io_err: Option<std::io::Error> = None;
+                        dovetail_wal::WalRecord::encode_batch_ops_into(
+                            cur_lsn,
+                            txn_id,
+                            prev_lsn,
+                            out,
+                            |w| {
+                                for e in &entries[start_i..end_i] {
+                                    if e.is_delete {
+                                        w.delete_row(e.table_id, &e.key);
+                                    } else {
+                                        let len = (e.end - e.start) as usize;
+                                        if cursor_pos != e.start {
+                                            if let Err(err) = rdr.seek(SeekFrom::Start(e.start)) {
+                                                io_err = Some(err);
+                                                return;
+                                            }
+                                            cursor_pos = e.start;
                                         }
+                                        row_scratch.resize(len, 0);
+                                        if let Err(err) = rdr.read_exact(&mut row_scratch) {
+                                            io_err = Some(err);
+                                            return;
+                                        }
+                                        cursor_pos += len as u64;
+                                        w.put_row(e.table_id, &e.key, &row_scratch);
                                     }
-                                },
-                            );
-                            prev_lsn = cur_lsn;
-                            cur_lsn += 1;
+                                }
+                            },
+                        );
+                        if let Some(err) = io_err {
+                            return Err(err.into());
                         }
-                    } else {
-                        out.reserve(arena.len() + 128);
-                        let e = &entries[0];
-                        if e.is_delete {
-                            dovetail_wal::WalRecord::encode_delete_row_into(
-                                first_lsn, txn_id, 0, e.table_id, &e.key, out,
-                            );
+                        Ok(())
+                    },
+                )
+            } else {
+                let arena = &tx.wal_arena.ram;
+                self.db
+                    .wal
+                    .commit_streaming_batch(txn_id, rec_count, |first_lsn, out| {
+                        if use_batch {
+                            out.reserve(arena.len() + entries.len() * 14 + rec_count * 64 + 64);
+                            let mut cur_lsn = first_lsn;
+                            let mut prev_lsn = 0u64;
+                            for chunk in entries.chunks(WAL_BATCH_CHUNK) {
+                                dovetail_wal::WalRecord::encode_batch_ops_into(
+                                    cur_lsn,
+                                    txn_id,
+                                    prev_lsn,
+                                    out,
+                                    |w| {
+                                        for e in chunk {
+                                            if e.is_delete {
+                                                w.delete_row(e.table_id, &e.key);
+                                            } else {
+                                                w.put_row(
+                                                    e.table_id,
+                                                    &e.key,
+                                                    &arena[e.start as usize..e.end as usize],
+                                                );
+                                            }
+                                        }
+                                    },
+                                );
+                                prev_lsn = cur_lsn;
+                                cur_lsn += 1;
+                            }
                         } else {
-                            dovetail_wal::WalRecord::encode_put_row_into(
-                                first_lsn,
-                                txn_id,
-                                0,
-                                e.table_id,
-                                &e.key,
-                                &arena[e.start as usize..e.end as usize],
-                                out,
-                            );
+                            out.reserve(arena.len() + 128);
+                            let e = &entries[0];
+                            if e.is_delete {
+                                dovetail_wal::WalRecord::encode_delete_row_into(
+                                    first_lsn, txn_id, 0, e.table_id, &e.key, out,
+                                );
+                            } else {
+                                dovetail_wal::WalRecord::encode_put_row_into(
+                                    first_lsn,
+                                    txn_id,
+                                    0,
+                                    e.table_id,
+                                    &e.key,
+                                    &arena[e.start as usize..e.end as usize],
+                                    out,
+                                );
+                            }
                         }
-                    }
-                    Ok(())
-                });
+                        Ok(())
+                    })
+            };
             if let Err(e) = wal_res {
                 drop(_ckpt_guard);
                 self.rollback_state(&mut tx);
@@ -798,9 +973,7 @@ impl Connection {
                     prev_bytes,
                     pushed_to_version_store: pushed_vs,
                 });
-                let start = tx.wal_arena.len() as u32;
-                tx.wal_arena.extend_from_slice(&self.scratch_row_buf);
-                let end = tx.wal_arena.len() as u32;
+                let (start, end) = tx.wal_arena.push(&self.scratch_row_buf)?;
                 tx.wal_entries.push(SessionWalEntry {
                     table_id,
                     key,
@@ -903,9 +1076,7 @@ impl Connection {
                 tx.undo_log.push(SessionUndo::DeleteInserted { table_id, key });
             }
         }
-        let start = tx.wal_arena.len() as u32;
-        tx.wal_arena.extend_from_slice(&self.scratch_row_buf);
-        let end = tx.wal_arena.len() as u32;
+        let (start, end) = tx.wal_arena.push(&self.scratch_row_buf)?;
         tx.wal_entries.push(SessionWalEntry {
             table_id,
             key,
@@ -1026,9 +1197,7 @@ impl Connection {
             tx.undo_log.push(SessionUndo::DeleteInserted { table_id, key });
         }
 
-        let start = tx.wal_arena.len() as u32;
-        tx.wal_arena.extend_from_slice(&self.scratch_row_buf);
-        let end = tx.wal_arena.len() as u32;
+        let (start, end) = tx.wal_arena.push(&self.scratch_row_buf)?;
         tx.wal_entries.push(SessionWalEntry {
             table_id,
             key,
