@@ -337,13 +337,7 @@ impl<'a> Transaction<'a> {
                     prev_bytes,
                     pushed_to_version_store,
                 } => {
-                    if pushed_to_version_store {
-                        let _ = self.db.version_store.pop_version_by_xmax(
-                            table_id,
-                            &key,
-                            self.snapshot.txn_id,
-                        );
-                    }
+                    // Restore previous version into B+Tree FIRST, then pop from VersionStore.
                     if let Ok(tbl) = self.db.get_table(table_id) {
                         let cur_row = tbl.tree.get(&key).ok().flatten();
                         let _ = tbl.tree.insert(&key, &prev_bytes, cur_lsn, true);
@@ -364,6 +358,13 @@ impl<'a> Transaction<'a> {
                                 let _ = idx.index_row(&tbl.schema, &pk_be, &prev_bytes, cur_lsn);
                             }
                         }
+                    }
+                    if pushed_to_version_store {
+                        let _ = self.db.version_store.pop_version_by_xmax(
+                            table_id,
+                            &key,
+                            self.snapshot.txn_id,
+                        );
                     }
                 }
             }

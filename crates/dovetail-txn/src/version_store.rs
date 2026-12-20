@@ -125,6 +125,7 @@ impl VersionStore {
     }
 
     /// Walks the version chain for `(table_id, key)` to find the exact historical version visible to `snapshot`.
+    /// Enforces global lock order `txn_mgr.statuses` -> `version_store.shard` (prevents 3-thread RwLock deadlock).
     pub fn find_visible(
         &self,
         table_id: TableId,
@@ -135,12 +136,13 @@ impl VersionStore {
         if self.total_versions.load(Ordering::Relaxed) == 0 {
             return None;
         }
+        let vis = txn_mgr.visibility_guard();
         let shard = version_shard(table_id, key);
         let lk = VersionKey::from_slice(table_id, key);
         let map = self.shards[shard].read().unwrap();
         let chain = map.get(&lk)?;
         for v in chain {
-            if txn_mgr.is_visible(v.xmin, v.xmax, snapshot) {
+            if vis.is_visible(v.xmin, v.xmax, snapshot) {
                 return Some(v.row_bytes.clone());
             }
         }
@@ -149,6 +151,7 @@ impl VersionStore {
 
     /// Garbage-collects all historical versions whose `xmax` committed strictly before `oldest_active_read_ts`.
     /// Returns the number of reclaimed versions.
+    /// Enforces global lock order `txn_mgr.statuses` -> `version_store.shard` (prevents 3-thread RwLock deadlock).
     pub fn gc(&self, oldest_active_read_ts: Timestamp, txn_mgr: &TxnManager) -> usize {
         if self.total_versions.load(Ordering::Relaxed) == 0 {
             return 0;
@@ -157,6 +160,7 @@ impl VersionStore {
         if oldest_active_read_ts <= prev_wm {
             return 0;
         }
+        let vis = txn_mgr.visibility_guard();
         let mut reclaimed = 0usize;
         for shard in &self.shards {
             let mut map = shard.write().unwrap();
@@ -165,7 +169,7 @@ impl VersionStore {
             }
             map.retain(|_, chain| {
                 let before = chain.len();
-                chain.retain(|v| match txn_mgr.commit_ts_of(v.xmax) {
+                chain.retain(|v| match vis.commit_ts_of(v.xmax) {
                     // Version was superseded before every active snapshot -> safe to drop!
                     Some(cts) if cts < oldest_active_read_ts => false,
                     _ => true,
@@ -174,6 +178,7 @@ impl VersionStore {
                 !chain.is_empty()
             });
         }
+        drop(vis);
         if reclaimed > 0 {
             self.total_versions.fetch_sub(reclaimed, Ordering::Relaxed);
         }

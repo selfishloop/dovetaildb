@@ -529,3 +529,89 @@ fn batch_ops_wal_single_pass_and_encrypted_crash_recovery() {
         cleanup(&snap);
     }
 }
+
+#[test]
+fn mvcc_concurrent_hotspot_rollback_never_hides_live_rows() {
+    let path = temp_db("mvcc_hotspot_rb");
+    {
+        let opts = DatabaseOptions {
+            buffer_pool_pages: 512,
+            sync_mode: SyncMode::Normal,
+            wal_checkpoint_threshold_bytes: 0,
+            ..DatabaseOptions::default()
+        };
+        let db = Arc::new(Database::open(&path, opts).unwrap());
+        {
+            let mut c = Connection::new(db.clone());
+            c.execute_sql("CREATE TABLE acct (id BIGINT PRIMARY KEY, bal BIGINT NOT NULL)")
+                .unwrap();
+            let ins = db.prepare("INSERT INTO acct VALUES ($1, $2)").unwrap();
+            c.begin().unwrap();
+            for id in 1..=16i64 {
+                c.execute_prepared(&ins, &[Value::Int64(id), Value::Int64(10_000)])
+                    .unwrap();
+            }
+            c.commit().unwrap();
+        }
+
+        let sel = Arc::new(db.prepare("SELECT bal FROM acct WHERE id = $1").unwrap());
+        let upd = Arc::new(db.prepare("UPDATE acct SET bal = $1 WHERE id = $2").unwrap());
+        let barrier = Arc::new(std::sync::Barrier::new(8));
+
+        let mut handles = Vec::new();
+        for w in 0..8usize {
+            let db_c = db.clone();
+            let sel_c = sel.clone();
+            let upd_c = upd.clone();
+            let bar = barrier.clone();
+            handles.push(std::thread::spawn(move || {
+                let mut conn = Connection::new(db_c);
+                let mut state = 0x1234_5678u64 ^ ((w as u64 + 1) * 0x9E37_79B9);
+                let mut next = || -> i64 {
+                    state ^= state << 13;
+                    state ^= state >> 7;
+                    state ^= state << 17;
+                    1 + (state % 6) as i64 // intense 6-account hotspot!
+                };
+                bar.wait();
+                for _ in 0..80 {
+                    let a = next();
+                    let mut b = next();
+                    if b == a {
+                        b = (a % 6) + 1;
+                    }
+                    let (id1, id2) = if a < b { (a, b) } else { (b, a) };
+                    loop {
+                        let res = (|| -> dovetail_common::Result<()> {
+                            conn.begin()?;
+                            let r1 = conn.execute_prepared(&sel_c, &[Value::Int64(id1)])?;
+                            let r2 = conn.execute_prepared(&sel_c, &[Value::Int64(id2)])?;
+                            assert_eq!(r1.rows.len(), 1, "live row id={} vanished during rollback!", id1);
+                            assert_eq!(r2.rows.len(), 1, "live row id={} vanished during rollback!", id2);
+                            let Value::Int64(b1) = r1.rows[0][0] else { unreachable!() };
+                            let Value::Int64(b2) = r2.rows[0][0] else { unreachable!() };
+                            conn.execute_prepared(&upd_c, &[Value::Int64(b1 - 7), Value::Int64(id1)])?;
+                            conn.execute_prepared(&upd_c, &[Value::Int64(b2 + 7), Value::Int64(id2)])?;
+                            conn.commit()
+                        })();
+                        match res {
+                            Ok(()) => break,
+                            Err(_) => {
+                                let _ = conn.rollback();
+                                std::thread::yield_now();
+                            }
+                        }
+                    }
+                }
+            }));
+        }
+        for h in handles {
+            h.join().unwrap();
+        }
+        let chk = db.execute_sql("SELECT COUNT(*), SUM(bal) FROM acct").unwrap();
+        assert_eq!(chk.rows[0][0], Value::Int64(16));
+        assert_eq!(chk.rows[0][1], Value::Int64(160_000));
+        assert_eq!(db.verify_integrity(false), vec!["ok".to_string()]);
+    }
+    cleanup(&path);
+}

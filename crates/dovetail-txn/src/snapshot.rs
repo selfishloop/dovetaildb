@@ -224,7 +224,7 @@ pub struct VisibilityGuard<'a> {
 
 impl<'a> VisibilityGuard<'a> {
     #[inline]
-    fn commit_ts_of(&self, txn_id: TxnId) -> Option<Timestamp> {
+    pub fn commit_ts_of(&self, txn_id: TxnId) -> Option<Timestamp> {
         if txn_id == 0 || txn_id <= self.pruned_watermark {
             return Some(0);
         }

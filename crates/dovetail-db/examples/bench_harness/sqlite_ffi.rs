@@ -201,6 +201,18 @@ impl SqliteApi {
         assert_eq!(res, "ok", "SQLite PRAGMA integrity_check failed: {}", res);
     }
 
+    pub unsafe fn exec_sql_rc(&self, db: *mut Sqlite3, sql: &str) -> c_int {
+        let csql = CString::new(sql).unwrap();
+        let mut errmsg: *mut c_char = std::ptr::null_mut();
+        (self.exec)(
+            db,
+            csql.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null_mut(),
+            &mut errmsg,
+        )
+    }
+
     pub unsafe fn exec_sql(&self, db: *mut Sqlite3, sql: &str) {
         let csql = CString::new(sql).unwrap();
         for attempt in 0..200 {

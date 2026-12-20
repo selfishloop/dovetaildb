@@ -1413,6 +1413,79 @@ impl Database {
         Ok(())
     }
 
+    /// O(log N + K) child-row lookup for Foreign Key `ON DELETE / RESTRICT / CASCADE / SET NULL`
+    /// using any non-partial `ScalarBTree` index on `fk_col_idx` when available, with a targeted
+    /// column-filter scan fallback when unindexed.
+    pub(crate) fn find_matching_fk_child_rows(
+        &self,
+        child: &TableEntry,
+        fk_col_idx: usize,
+        target_val: &Value,
+        snap: &Snapshot,
+    ) -> Result<Vec<(i64, Vec<Value>)>> {
+        // Fast path: non-partial ScalarBTree secondary index on `fk_col_idx` -> O(log N + K)!
+        let idx_opt = {
+            let idxs = child.json_indexes.read().unwrap();
+            idxs.values()
+                .find(|idx| {
+                    matches!(idx.kind, JsonIndexKind::ScalarBTree)
+                        && idx.predicate.is_none()
+                        && idx.json_col_idx == fk_col_idx
+                })
+                .cloned()
+        };
+        if let Some(idx) = idx_opt {
+            let candidate_pks: Option<Vec<i64>> = match target_val {
+                Value::Int64(v) | Value::Timestamp(v) | Value::Time(v) => {
+                    Some(idx.lookup_expr_i64(*v)?)
+                }
+                Value::Date(d) => Some(idx.lookup_expr_i64(*d as i64)?),
+                Value::Text(s) => Some(idx.lookup_expr_str(s)?),
+                Value::Bool(b) => Some(idx.lookup_bool(*b)?),
+                Value::Float64(f) => Some(idx.lookup_f64(*f)?),
+                _ => None,
+            };
+            if let Some(pks) = candidate_pks {
+                let mut matching = Vec::with_capacity(pks.len());
+                let ctid = child.schema.table_id;
+                for cpk in pks {
+                    if let Some(crow) = self.get_row_i64_at_snapshot(ctid, cpk, snap)? {
+                        if crate::exec::expr::compare_values(&crow[fk_col_idx], target_val)
+                            == Some(std::cmp::Ordering::Equal)
+                        {
+                            matching.push((cpk, crow));
+                        }
+                    }
+                }
+                return Ok(matching);
+            }
+        }
+
+        // Unindexed fallback: check only `fk_col_idx` before decoding the full row!
+        let vis = self.txn_mgr.visibility_guard();
+        let mut matching_children: Vec<(i64, Vec<Value>)> = Vec::new();
+        child.tree.scan_range(None, None, |k, bytes| {
+            if k.len() == 8 {
+                if let Ok(view) = RowView::new(bytes, &child.schema) {
+                    if vis.is_visible(view.xmin(), view.xmax(), snap) {
+                        let col_val = view.get_value(fk_col_idx).to_owned();
+                        if crate::exec::expr::compare_values(&col_val, target_val)
+                            == Some(std::cmp::Ordering::Equal)
+                        {
+                            let mut pk_be = [0u8; 8];
+                            pk_be.copy_from_slice(k);
+                            let cpk = dovetail_storage::decode_i64_key(&pk_be);
+                            matching_children.push((cpk, view.decode_all()));
+                        }
+                    }
+                }
+            }
+            true
+        })?;
+        drop(vis);
+        Ok(matching_children)
+    }
+
     /// Enforces `ON DELETE RESTRICT / CASCADE / SET NULL` across all child tables referencing `parent_table_name`.
     /// Two-phase execution ensures ALL `RESTRICT` constraints (including across cascading grandchildren)
     /// are validated BEFORE any `CASCADE` delete or `SET NULL` mutation occurs!
@@ -1452,25 +1525,9 @@ impl Database {
                     continue;
                 }
 
-                // Collect matching child rows referencing `target_val`
-                let vis = self.txn_mgr.visibility_guard();
-                let mut matching_children: Vec<(i64, Vec<Value>)> = Vec::new();
-                child.tree.scan_range(None, None, |_k, bytes| {
-                    if let Ok(view) = RowView::new(bytes, &child.schema) {
-                        if vis.is_visible(view.xmin(), view.xmax(), snap) {
-                            let crow = view.decode_all();
-                            if crate::exec::expr::compare_values(&crow[fk.col_idx], target_val)
-                                == Some(std::cmp::Ordering::Equal)
-                            {
-                                if let Value::Int64(cpk) = crow[child.schema.primary_key_col] {
-                                    matching_children.push((cpk, crow));
-                                }
-                            }
-                        }
-                    }
-                    true
-                })?;
-                drop(vis);
+                // Collect matching child rows referencing `target_val` (uses ScalarBTree index when available!)
+                let matching_children =
+                    self.find_matching_fk_child_rows(child, fk.col_idx, target_val, snap)?;
 
                 if matching_children.is_empty() {
                     continue;
@@ -1544,22 +1601,8 @@ impl Database {
                 if matches!(target_val, Value::Null) {
                     continue;
                 }
-                let vis = self.txn_mgr.visibility_guard();
-                let mut matching: Vec<Vec<Value>> = Vec::new();
-                child.tree.scan_range(None, None, |_k, bytes| {
-                    if let Ok(view) = RowView::new(bytes, &child.schema) {
-                        if vis.is_visible(view.xmin(), view.xmax(), snap) {
-                            let crow = view.decode_all();
-                            if crate::exec::expr::compare_values(&crow[fk.col_idx], target_val)
-                                == Some(std::cmp::Ordering::Equal)
-                            {
-                                matching.push(crow);
-                            }
-                        }
-                    }
-                    true
-                })?;
-                drop(vis);
+                let matching =
+                    self.find_matching_fk_child_rows(child, fk.col_idx, target_val, snap)?;
                 if matching.is_empty() {
                     continue;
                 }
@@ -1573,7 +1616,7 @@ impl Database {
                         )));
                     }
                     dovetail_sql::ForeignKeyAction::Cascade => {
-                        for crow in &matching {
+                        for (_, crow) in &matching {
                             self.check_fk_restrict_recursive(
                                 all_tables,
                                 &child.schema.name,
@@ -2804,40 +2847,62 @@ impl Database {
         snapshot: &Snapshot,
     ) -> Result<Option<Vec<Value>>> {
         let key = encode_i64_key(pk);
-        let vis = self.txn_mgr.visibility_guard();
+        let mut last_invis: Option<(u64, u64)> = None;
 
-        let fast_res = entry.tree.get_with(&key, |bytes| {
-            let view = RowView::new(bytes, &entry.schema).ok()?;
-            if vis.is_visible(view.xmin(), view.xmax(), snapshot) {
-                let mut vals = Vec::with_capacity(proj_cols.len());
-                for &ci in proj_cols {
-                    vals.push(view.get_value(ci).to_owned());
-                }
-                Some(Some(vals))
-            } else {
-                Some(None)
-            }
-        })?;
-        drop(vis);
-
-        match fast_res {
-            Some(Some(Some(vals))) => Ok(Some(vals)),
-            Some(Some(None)) | None => {
-                if let Some(old_bytes) = self
-                    .version_store
-                    .find_visible(table_id, &key, snapshot, &self.txn_mgr)
-                {
-                    let view = RowView::new(&old_bytes, &entry.schema)?;
+        loop {
+            let vis = self.txn_mgr.visibility_guard();
+            let fast_res = entry.tree.get_with(&key, |bytes| {
+                let view = RowView::new(bytes, &entry.schema).ok()?;
+                let (xmin, xmax) = (view.xmin(), view.xmax());
+                if vis.is_visible(xmin, xmax, snapshot) {
                     let mut vals = Vec::with_capacity(proj_cols.len());
                     for &ci in proj_cols {
                         vals.push(view.get_value(ci).to_owned());
                     }
-                    Ok(Some(vals))
+                    Some(Ok(vals))
                 } else {
-                    Ok(None)
+                    Some(Err((xmin, xmax)))
                 }
+            })?;
+            drop(vis);
+
+            match fast_res {
+                Some(Some(Ok(vals))) => return Ok(Some(vals)),
+                Some(Some(Err(invis_ver))) => {
+                    if let Some(old_bytes) = self
+                        .version_store
+                        .find_visible(table_id, &key, snapshot, &self.txn_mgr)
+                    {
+                        let view = RowView::new(&old_bytes, &entry.schema)?;
+                        let mut vals = Vec::with_capacity(proj_cols.len());
+                        for &ci in proj_cols {
+                            vals.push(view.get_value(ci).to_owned());
+                        }
+                        return Ok(Some(vals));
+                    }
+                    // If a concurrent rollback restored the previous version to B+Tree and popped
+                    // VersionStore between our B+Tree read and VersionStore read, re-read B+Tree once!
+                    if last_invis == Some(invis_ver) {
+                        return Ok(None);
+                    }
+                    last_invis = Some(invis_ver);
+                }
+                None => {
+                    if let Some(old_bytes) = self
+                        .version_store
+                        .find_visible(table_id, &key, snapshot, &self.txn_mgr)
+                    {
+                        let view = RowView::new(&old_bytes, &entry.schema)?;
+                        let mut vals = Vec::with_capacity(proj_cols.len());
+                        for &ci in proj_cols {
+                            vals.push(view.get_value(ci).to_owned());
+                        }
+                        return Ok(Some(vals));
+                    }
+                    return Ok(None);
+                }
+                Some(None) => return Ok(None),
             }
-            Some(None) => Ok(None),
         }
     }
 
@@ -2849,33 +2914,48 @@ impl Database {
     ) -> Result<Option<Vec<Value>>> {
         let entry = self.get_table(table_id)?;
         let key = encode_i64_key(pk);
-        let vis = self.txn_mgr.visibility_guard();
+        let mut last_invis: Option<(u64, u64)> = None;
 
-        let fast_res = entry.tree.get_with(&key, |bytes| {
-            let view = RowView::new(bytes, &entry.schema).ok()?;
-            if vis.is_visible(view.xmin(), view.xmax(), snapshot) {
-                Some(Some(view.decode_all()))
-            } else {
-                // Latest in-place version is not visible to this snapshot -> check VersionStore!
-                Some(None)
-            }
-        })?;
-        drop(vis);
-
-        match fast_res {
-            Some(Some(Some(vals))) => Ok(Some(vals)),
-            Some(Some(None)) | None => {
-                if let Some(old_bytes) =
-                    self.version_store
-                        .find_visible(table_id, &key, snapshot, &self.txn_mgr)
-                {
-                    let view = RowView::new(&old_bytes, &entry.schema)?;
-                    Ok(Some(view.decode_all()))
+        loop {
+            let vis = self.txn_mgr.visibility_guard();
+            let fast_res = entry.tree.get_with(&key, |bytes| {
+                let view = RowView::new(bytes, &entry.schema).ok()?;
+                let (xmin, xmax) = (view.xmin(), view.xmax());
+                if vis.is_visible(xmin, xmax, snapshot) {
+                    Some(Ok(view.decode_all()))
                 } else {
-                    Ok(None)
+                    Some(Err((xmin, xmax)))
                 }
+            })?;
+            drop(vis);
+
+            match fast_res {
+                Some(Some(Ok(vals))) => return Ok(Some(vals)),
+                Some(Some(Err(invis_ver))) => {
+                    if let Some(old_bytes) = self
+                        .version_store
+                        .find_visible(table_id, &key, snapshot, &self.txn_mgr)
+                    {
+                        let view = RowView::new(&old_bytes, &entry.schema)?;
+                        return Ok(Some(view.decode_all()));
+                    }
+                    if last_invis == Some(invis_ver) {
+                        return Ok(None);
+                    }
+                    last_invis = Some(invis_ver);
+                }
+                None => {
+                    if let Some(old_bytes) = self
+                        .version_store
+                        .find_visible(table_id, &key, snapshot, &self.txn_mgr)
+                    {
+                        let view = RowView::new(&old_bytes, &entry.schema)?;
+                        return Ok(Some(view.decode_all()));
+                    }
+                    return Ok(None);
+                }
+                Some(None) => return Ok(None),
             }
-            Some(None) => Ok(None),
         }
     }
 
@@ -2894,30 +2974,47 @@ impl Database {
     ) -> Result<Option<i64>> {
         let entry = self.get_table(table_id)?;
         let key = encode_i64_key(pk);
-        let vis = self.txn_mgr.visibility_guard();
+        let mut last_invis: Option<(u64, u64)> = None;
 
-        let fast_res = entry.tree.get_with(&key, |bytes| {
-            let view = RowView::new(bytes, &entry.schema).ok()?;
-            if vis.is_visible(view.xmin(), view.xmax(), snapshot) {
-                Some(view.get_i64(col_idx))
-            } else {
-                None
-            }
-        })?;
-        drop(vis);
-
-        match fast_res {
-            Some(Some(val)) => Ok(val),
-            _ => {
-                if let Some(old_bytes) =
-                    self.version_store
-                        .find_visible(table_id, &key, snapshot, &self.txn_mgr)
-                {
-                    let view = RowView::new(&old_bytes, &entry.schema)?;
-                    Ok(view.get_i64(col_idx))
+        loop {
+            let vis = self.txn_mgr.visibility_guard();
+            let fast_res = entry.tree.get_with(&key, |bytes| {
+                let view = RowView::new(bytes, &entry.schema).ok()?;
+                let (xmin, xmax) = (view.xmin(), view.xmax());
+                if vis.is_visible(xmin, xmax, snapshot) {
+                    Some(Ok(view.get_i64(col_idx)))
                 } else {
-                    Ok(None)
+                    Some(Err((xmin, xmax)))
                 }
+            })?;
+            drop(vis);
+
+            match fast_res {
+                Some(Some(Ok(val))) => return Ok(val),
+                Some(Some(Err(invis_ver))) => {
+                    if let Some(old_bytes) = self
+                        .version_store
+                        .find_visible(table_id, &key, snapshot, &self.txn_mgr)
+                    {
+                        let view = RowView::new(&old_bytes, &entry.schema)?;
+                        return Ok(view.get_i64(col_idx));
+                    }
+                    if last_invis == Some(invis_ver) {
+                        return Ok(None);
+                    }
+                    last_invis = Some(invis_ver);
+                }
+                None => {
+                    if let Some(old_bytes) = self
+                        .version_store
+                        .find_visible(table_id, &key, snapshot, &self.txn_mgr)
+                    {
+                        let view = RowView::new(&old_bytes, &entry.schema)?;
+                        return Ok(view.get_i64(col_idx));
+                    }
+                    return Ok(None);
+                }
+                Some(None) => return Ok(None),
             }
         }
     }

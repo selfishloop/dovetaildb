@@ -2,6 +2,7 @@ mod dovetail_ffi_loader;
 mod platform;
 mod sqlite_ffi;
 mod suite_core;
+mod suite_p0;
 mod suite_scale;
 mod suite_stress;
 
@@ -49,6 +50,12 @@ const SCENARIOS: &[ScenarioDef] = &[
     ScenarioDef { id: "stress_secondary_idx_100k", suite: "stress", title: "2x Secondary Idx 100K + Range", uses_shared_1m_db: false },
     ScenarioDef { id: "stress_wal_recovery", suite: "stress", title: "100K Uncheckpointed WAL Replay", uses_shared_1m_db: false },
     ScenarioDef { id: "stress_overflow_blobs", suite: "stress", title: "500x64KiB Overflow + VACUUM", uses_shared_1m_db: false },
+
+    // ---- P0 Suite (Fault Injection, Contended OLTP, Huge Txn Rollback, Constraints/Cascade) ----
+    ScenarioDef { id: "stress_fault_injection", suite: "p0", title: "OS Kill + Torn WAL/DWB Recovery", uses_shared_1m_db: false },
+    ScenarioDef { id: "stress_contended_oltp", suite: "p0", title: "8W Hotspot Transfer (Conflicts)", uses_shared_1m_db: false },
+    ScenarioDef { id: "stress_huge_txn_rollback", suite: "p0", title: "50MiB Single Txn RB+CMT (16M)", uses_shared_1m_db: false },
+    ScenarioDef { id: "stress_constraints_cascade", suite: "p0", title: "FK CASCADE + UNIQUE+CHECK+TRIG", uses_shared_1m_db: false },
 ];
 
 struct AggRow {
@@ -118,6 +125,14 @@ fn run_worker_entry(scenario: &str, engine: &str, db_path: &Path) {
         suite_core::run(scenario, engine, db_path)
     } else if scenario.starts_with("scale_") {
         suite_scale::run(scenario, engine, db_path)
+    } else if matches!(
+        scenario,
+        "stress_fault_injection"
+            | "stress_contended_oltp"
+            | "stress_huge_txn_rollback"
+            | "stress_constraints_cascade"
+    ) {
+        suite_p0::run(scenario, engine, db_path)
     } else if scenario.starts_with("stress_") {
         suite_stress::run(scenario, engine, db_path)
     } else {
@@ -144,7 +159,7 @@ fn json_escape(s: &str) -> String {
 fn print_help() {
     println!("DovetailDB Standard Cross-Platform Benchmark Harness (Windows x64 & Linux x64)");
     println!("Usage: bench_harness [OPTIONS]");
-    println!("  --suite <quick|core|scale|stress|all>       Select suite (default: core)");
+    println!("  --suite <quick|core|scale|stress|p0|all>    Select suite (default: core)");
     println!("  --only <substring>                          Filter scenarios by id substring");
     println!("  --rounds <N>                                Alternating A/B rounds (default: 1 for all/stress, 3 for core)");
     println!("  --sqlite-page-size <4096|16384>             SQLite PRAGMA page_size (default: 4096)");
@@ -161,6 +176,10 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.get(1).map(|s| s.as_str()) == Some("--worker") {
         run_worker_entry(&args[2], &args[3], Path::new(&args[4]));
+        return;
+    }
+    if args.get(1).map(|s| s.as_str()) == Some("--kill-target") {
+        suite_p0::run_kill_target(&args[2], Path::new(&args[3]), Path::new(&args[4]));
         return;
     }
 
@@ -240,7 +259,7 @@ fn main() {
         }
     }
 
-    if !rounds_explicit && matches!(suite.as_str(), "quick" | "scale" | "stress" | "all") {
+    if !rounds_explicit && matches!(suite.as_str(), "quick" | "scale" | "stress" | "p0" | "all") {
         rounds = 1;
     }
 

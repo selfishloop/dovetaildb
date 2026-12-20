@@ -360,9 +360,6 @@ impl Connection {
                     pushed_to_version_store,
                 } => {
                     flush_del_batch(&cached_tbl, &mut del_batch_tid, &mut del_batch_keys);
-                    if pushed_to_version_store {
-                        let _ = db.version_store.pop_version_by_xmax(table_id, &key, txn_id);
-                    }
                     let need_load = cached_tbl
                         .as_ref()
                         .map_or(true, |(ctid, _, _)| *ctid != table_id);
@@ -372,10 +369,15 @@ impl Connection {
                             cached_tbl = Some((table_id, tbl, has_idxs));
                         } else {
                             cached_tbl = None;
+                            if pushed_to_version_store {
+                                let _ = db.version_store.pop_version_by_xmax(table_id, &key, txn_id);
+                            }
                             continue;
                         }
                     }
                     let (_, ref tbl, has_idxs) = cached_tbl.as_ref().unwrap();
+                    // Restore previous version into B+Tree FIRST so concurrent readers always
+                    // find it in either B+Tree or VersionStore (never a vanishing-row window!).
                     if !*has_idxs {
                         let _ = tbl.tree.insert(&key, &prev_bytes, cur_lsn, true);
                     } else {
@@ -394,6 +396,9 @@ impl Connection {
                             }
                             let _ = idx.index_row(&tbl.schema, &key, &prev_bytes, cur_lsn);
                         }
+                    }
+                    if pushed_to_version_store {
+                        let _ = db.version_store.pop_version_by_xmax(table_id, &key, txn_id);
                     }
                 }
             }
@@ -1542,27 +1547,9 @@ impl Connection {
                     continue;
                 }
 
-                let vis = self.db.txn_mgr.visibility_guard();
-                let mut matching_children: Vec<(i64, Vec<Value>)> = Vec::new();
-                child.tree.scan_range(None, None, |k, bytes| {
-                    if k.len() == 8 {
-                        if let Ok(view) = RowView::new(bytes, &child.schema) {
-                            if vis.is_visible(view.xmin(), view.xmax(), snap) {
-                                let crow = view.decode_all();
-                                if crate::exec::expr::compare_values(&crow[fk.col_idx], target_val)
-                                    == Some(std::cmp::Ordering::Equal)
-                                {
-                                    let mut pk_be = [0u8; 8];
-                                    pk_be.copy_from_slice(k);
-                                    let cpk = decode_i64_key(&pk_be);
-                                    matching_children.push((cpk, crow));
-                                }
-                            }
-                        }
-                    }
-                    true
-                })?;
-                drop(vis);
+                let matching_children =
+                    self.db
+                        .find_matching_fk_child_rows(child, fk.col_idx, target_val, snap)?;
 
                 if matching_children.is_empty() {
                     continue;
