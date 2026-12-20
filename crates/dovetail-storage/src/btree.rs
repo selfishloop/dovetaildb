@@ -1245,6 +1245,82 @@ impl BTree {
         self.get_with(key, |v| v.to_vec())
     }
 
+    /// Returns `true` if the tree is empty OR `min_key` is strictly greater than the rightmost
+    /// (maximum) key currently in the B+Tree, proving in O(log N) (O(1) with hint) that NO key
+    /// `>= min_key` exists in the tree. Conservatively returns `false` if unsure.
+    pub fn is_strictly_after_max(&self, min_key: &[u8]) -> Result<bool> {
+        let _tree_guard = self.tree_latch.read().unwrap();
+        let root_pid = self.root_page_id.load(AtomicOrdering::Acquire);
+        let packed = self.rightmost_leaf_hint.load(AtomicOrdering::Relaxed);
+        let hint_pid = (packed >> 32) as PageId;
+
+        let leaf = if hint_pid != INVALID_PAGE_ID {
+            let p = self.pool.fetch_page_read(hint_pid)?;
+            if p.page_type() == Some(PageType::BTreeLeaf) && p.next_page_id() == INVALID_PAGE_ID {
+                (hint_pid, p)
+            } else {
+                drop(p);
+                let mut pid = root_pid;
+                loop {
+                    let page = self.pool.fetch_page_read(pid)?;
+                    match page.page_type() {
+                        Some(PageType::BTreeLeaf) => break (pid, page),
+                        Some(PageType::BTreeInternal) => {
+                            let c = page.slot_count() as usize;
+                            pid = if c == 0 {
+                                internal_leftmost(&page)
+                            } else {
+                                internal_child(&page, Slot::read(&page, INTERNAL_SLOTS_START, c - 1))
+                            };
+                        }
+                        _ => return Ok(false),
+                    }
+                }
+            }
+        } else {
+            let mut pid = root_pid;
+            loop {
+                let page = self.pool.fetch_page_read(pid)?;
+                match page.page_type() {
+                    Some(PageType::BTreeLeaf) => break (pid, page),
+                    Some(PageType::BTreeInternal) => {
+                        let c = page.slot_count() as usize;
+                        pid = if c == 0 {
+                            internal_leftmost(&page)
+                        } else {
+                            internal_child(&page, Slot::read(&page, INTERNAL_SLOTS_START, c - 1))
+                        };
+                    }
+                    _ => return Ok(false),
+                }
+            }
+        };
+
+        let (leaf_pid, leaf_page) = leaf;
+        if leaf_page.next_page_id() != INVALID_PAGE_ID {
+            return Ok(false);
+        }
+        let count = leaf_page.slot_count() as usize;
+        if count == 0 {
+            return Ok(leaf_pid == root_pid);
+        }
+        if is_key17_leaf(&leaf_page) {
+            let mut last = [0u8; 17];
+            last[0..5].copy_from_slice(&leaf_key17_prefix(&leaf_page));
+            last[5..17].copy_from_slice(leaf_key17_suffix(&leaf_page, count - 1));
+            Ok(min_key > last.as_slice())
+        } else if is_key8_leaf(&leaf_page) {
+            let mut last = [0u8; 8];
+            last[0..4].copy_from_slice(&leaf_key8_prefix(&leaf_page));
+            let lo = Slot::read(&leaf_page, LEAF_KEY8_SLOTS_START, count - 1).hint;
+            last[4..8].copy_from_slice(&lo.to_be_bytes());
+            Ok(min_key > last.as_slice())
+        } else {
+            let last = leaf_key(&leaf_page, Slot::read(&leaf_page, LEAF_SLOTS_START, count - 1));
+            Ok(min_key > last)
+        }
+    }
+
     /// O(1) Rightmost-Leaf Append Fast Path for monotonically increasing inline keys.
     /// Returns `Ok(true)` if `key` was proven strictly greater than every key in the B+Tree and
     /// appended directly to the rightmost leaf (ZERO root/internal traversal, ZERO binary search,

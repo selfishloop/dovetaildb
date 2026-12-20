@@ -129,6 +129,21 @@ impl RowLockManager {
         }
     }
 
+    /// Releases a single 8-byte key lock if held by `txn_id` (used when an in-txn insert fails before mutating).
+    #[inline]
+    pub fn unlock_one_8(&self, table_id: TableId, key: [u8; 8], txn_id: TxnId) {
+        let k = u64::from_be_bytes(key);
+        let shard = lock_shard_u64(table_id, k);
+        let mut st = self.fast_shards[shard].lock().unwrap();
+        if st.map.get(&(table_id, k)) == Some(&txn_id) {
+            st.map.remove(&(table_id, k));
+            if st.map.is_empty() {
+                st.sole_owner = None;
+                st.mixed = false;
+            }
+        }
+    }
+
     /// Zero-allocation batch release for 8-byte `[u8; 8]` keys.
     /// When `keys.len() >= 128`, switches to shard-masked O(1) clear (when uncontended) or bulk `retain`.
     pub fn release_all_8(&self, txn_id: TxnId, keys: &[(TableId, [u8; 8])], shard_mask: u64) {

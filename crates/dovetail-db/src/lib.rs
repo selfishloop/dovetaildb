@@ -2537,6 +2537,13 @@ impl Database {
         self.table_ids_by_name.read().unwrap().get(name).copied()
     }
 
+    pub fn has_view(&self, name: &str) -> bool {
+        self.views
+            .read()
+            .unwrap()
+            .contains_key(&name.to_ascii_lowercase())
+    }
+
     pub(crate) fn all_tables(&self) -> Vec<Arc<TableEntry>> {
         self.tables_by_id
             .read()
@@ -2606,10 +2613,69 @@ impl Database {
 
     /// Durable single-row autocommit upsert using Group Commit WAL + MVCC + B+Tree.
     pub fn put_row_i64(&self, table_id: TableId, pk: i64, values: &[Value]) -> Result<()> {
+        self.write_row_i64_inner(table_id, pk, values, true)
+    }
+
+    /// Durable single-row autocommit strict INSERT (atomically rejects live duplicate PK with
+    /// `DovetailError::DuplicateKey` / SQLSTATE `23505` BEFORE writing WAL or mutating storage!).
+    pub fn insert_row_i64_strict(&self, table_id: TableId, pk: i64, values: &[Value]) -> Result<()> {
+        self.write_row_i64_inner(table_id, pk, values, false)
+    }
+
+    fn write_row_i64_inner(
+        &self,
+        table_id: TableId,
+        pk: i64,
+        values: &[Value],
+        allow_overwrite: bool,
+    ) -> Result<()> {
         self.ensure_writable()?;
         let entry = self.get_table(table_id)?;
-        let (txn_id, _commit_ts) = self.txn_mgr.commit_autocommit();
         let key = encode_i64_key(pk);
+        let txn_id = self.txn_mgr.reserve_txn_id();
+
+        struct SingleLockGuard<'a> {
+            mgr: &'a RowLockManager,
+            table_id: TableId,
+            key: [u8; 8],
+            txn_id: dovetail_common::TxnId,
+        }
+        impl Drop for SingleLockGuard<'_> {
+            fn drop(&mut self) {
+                self.mgr.unlock_one_8(self.table_id, self.key, self.txn_id);
+            }
+        }
+
+        // Acquire exclusive row lock BEFORE PK check & WAL commit -> ZERO check-then-insert race!
+        self.lock_mgr.try_lock_8(table_id, key, txn_id)?;
+        let _row_lock = SingleLockGuard {
+            mgr: &self.lock_mgr,
+            table_id,
+            key,
+            txn_id,
+        };
+
+        let idxs: Vec<Arc<JsonIndex>> =
+            entry.json_indexes.read().unwrap().values().cloned().collect();
+        let need_mvcc_old = self.txn_mgr.has_active_txns();
+        let old_row = if !allow_overwrite || !idxs.is_empty() || need_mvcc_old {
+            entry.tree.get(&key)?
+        } else {
+            None
+        };
+
+        if !allow_overwrite {
+            if let Some(ref old_b) = old_row {
+                if let Some((old_xmin, old_xmax)) = dovetail_storage::row_xmin_xmax(old_b) {
+                    let vis = self.txn_mgr.visibility_guard();
+                    if vis.is_live_for_insert(old_xmin, old_xmax, txn_id) {
+                        return Err(DovetailError::DuplicateKey);
+                    }
+                } else {
+                    return Err(DovetailError::DuplicateKey);
+                }
+            }
+        }
 
         let mut row_buf = Vec::with_capacity(entry.schema.payload_arena_offset + 64);
         encode_row(&entry.schema, txn_id, 0, values, &mut row_buf)?;
@@ -2628,15 +2694,8 @@ impl Database {
                     value: row_buf.clone(),
                 }],
             )?;
+            let _commit_ts = self.txn_mgr.commit_reserved(txn_id);
 
-            let idxs: Vec<Arc<JsonIndex>> =
-                entry.json_indexes.read().unwrap().values().cloned().collect();
-            let need_mvcc_old = self.txn_mgr.has_active_txns();
-            let old_row = if !idxs.is_empty() || need_mvcc_old {
-                entry.tree.get(&key)?
-            } else {
-                None
-            };
             if need_mvcc_old {
                 if let Some(ref old_b) = old_row {
                     if let Ok(ov) = RowView::new(old_b, &entry.schema) {
@@ -2672,15 +2731,108 @@ impl Database {
         Ok(())
     }
 
-    /// High-speed transactional batch insert (all rows committed atomically in 1 WAL Group Commit
+    /// High-speed transactional batch upsert (all rows committed atomically in 1 WAL Group Commit
     /// with ZERO per-row heap allocations and cached rightmost-leaf B+Tree bulk insert).
     pub fn insert_batch_i64(&self, table_id: TableId, rows: &[(i64, Vec<Value>)]) -> Result<()> {
+        self.insert_batch_i64_inner(table_id, rows, true)
+    }
+
+    /// Atomic multi-row strict INSERT: rejects intra-batch OR existing live PK collisions with
+    /// `DovetailError::DuplicateKey` (SQLSTATE `23505`) BEFORE writing WAL, B+Tree, or indexes.
+    pub fn insert_batch_i64_strict(&self, table_id: TableId, rows: &[(i64, Vec<Value>)]) -> Result<()> {
+        self.insert_batch_i64_inner(table_id, rows, false)
+    }
+
+    fn insert_batch_i64_inner(
+        &self,
+        table_id: TableId,
+        rows: &[(i64, Vec<Value>)],
+        allow_overwrite: bool,
+    ) -> Result<()> {
         self.ensure_writable()?;
         if rows.is_empty() {
             return Ok(());
         }
         let entry = self.get_table(table_id)?;
-        let (txn_id, _commit_ts) = self.txn_mgr.commit_autocommit();
+
+        // 1. Strict mode: detect intra-batch duplicate PKs (O(N) zero-alloc fast check for monotonic batches!)
+        let mut min_pk = rows[0].0;
+        if !allow_overwrite && rows.len() > 1 {
+            let mut monotonic = true;
+            for w in rows.windows(2) {
+                if w[1].0 <= w[0].0 {
+                    monotonic = false;
+                    break;
+                }
+            }
+            if !monotonic {
+                let mut seen: std::collections::HashSet<i64> =
+                    std::collections::HashSet::with_capacity(rows.len());
+                for (pk, _) in rows {
+                    if *pk < min_pk {
+                        min_pk = *pk;
+                    }
+                    if !seen.insert(*pk) {
+                        return Err(DovetailError::DuplicateKey);
+                    }
+                }
+            }
+        }
+
+        let txn_id = self.txn_mgr.reserve_txn_id();
+
+        struct BatchLockGuard<'a> {
+            mgr: &'a RowLockManager,
+            txn_id: dovetail_common::TxnId,
+            keys: Vec<(TableId, [u8; 8])>,
+            shard_mask: u64,
+        }
+        impl Drop for BatchLockGuard<'_> {
+            fn drop(&mut self) {
+                self.mgr.release_all_8(self.txn_id, &self.keys, self.shard_mask);
+            }
+        }
+
+        // 2. Strict mode: hold exclusive row locks on ALL batch keys across PK check + WAL + B+Tree insert!
+        let mut lock_guard = if !allow_overwrite {
+            let mut g = BatchLockGuard {
+                mgr: &self.lock_mgr,
+                txn_id,
+                keys: Vec::with_capacity(rows.len()),
+                shard_mask: 0,
+            };
+            for (pk, _) in rows {
+                let key = encode_i64_key(*pk);
+                if let Some(shard) = self.lock_mgr.try_lock_8(table_id, key, txn_id)? {
+                    g.keys.push((table_id, key));
+                    g.shard_mask |= 1u64 << shard;
+                }
+            }
+            Some(g)
+        } else {
+            None
+        };
+
+        // 3. Strict mode: verify NO key already has a live row in the B+Tree BEFORE touching WAL!
+        //    O(1) fast path when `min_pk` is strictly after the rightmost key in the B+Tree!
+        if !allow_overwrite {
+            let min_key = encode_i64_key(min_pk);
+            if !entry.tree.is_strictly_after_max(&min_key)? {
+                let vis = self.txn_mgr.visibility_guard();
+                for (pk, _) in rows {
+                    let key = encode_i64_key(*pk);
+                    if let Some(old_b) = entry.tree.get(&key)? {
+                        if let Some((old_xmin, old_xmax)) = dovetail_storage::row_xmin_xmax(&old_b) {
+                            if vis.is_live_for_insert(old_xmin, old_xmax, txn_id) {
+                                return Err(DovetailError::DuplicateKey);
+                            }
+                        } else {
+                            return Err(DovetailError::DuplicateKey);
+                        }
+                    }
+                }
+            }
+        }
 
         let est_row_size = entry.schema.payload_arena_offset + 48;
         let mut row_arena = Vec::with_capacity(rows.len() * est_row_size);
@@ -2727,6 +2879,7 @@ impl Database {
                     Ok(())
                 },
             )?;
+            let _commit_ts = self.txn_mgr.commit_reserved(txn_id);
 
             // If secondary indexes exist, capture any overwritten old rows so stale index keys are removed!
             let idxs: Vec<Arc<JsonIndex>> =
@@ -2767,6 +2920,7 @@ impl Database {
                 )?;
             }
         }
+        drop(lock_guard.take());
         self.maybe_auto_checkpoint();
         Ok(())
     }

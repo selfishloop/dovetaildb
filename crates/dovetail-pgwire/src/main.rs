@@ -16,6 +16,7 @@ fn print_usage() {
     println!("  --user <USER>             Username for auth (default: postgres)");
     println!("  --password <PASS>         Optional cleartext password (default: trust local)");
     println!("  --encryption-key <HEX64>  Optional 64-hex-char ChaCha20-Poly1305 AEAD key");
+    println!("  --max-connections <N>     Maximum concurrent client sessions (default: 1024)");
     println!("  --read-only               Open database in shared read-only mode");
     println!("  --log-queries             Log incoming SQL queries and errors to stderr");
     println!("  -h, --help                Show this help message");
@@ -93,8 +94,21 @@ fn main() {
                     std::process::exit(1);
                 }
             }
+            "--max-connections" => {
+                i += 1;
+                if let Some(v) = args.get(i) {
+                    cfg.max_connections = v.parse::<usize>().unwrap_or_else(|_| {
+                        eprintln!("Error: invalid --max-connections '{}'", v);
+                        std::process::exit(1);
+                    }).max(1);
+                } else {
+                    eprintln!("Error: --max-connections requires a value");
+                    std::process::exit(1);
+                }
+            }
             "--read-only" => {
                 db_opts.read_only = true;
+                cfg.read_only = true;
             }
             "--log-queries" => {
                 cfg.log_queries = true;
@@ -122,6 +136,17 @@ fn main() {
             std::process::exit(1);
         }
     };
+
+    if cfg.password.is_none()
+        && cfg.host != "127.0.0.1"
+        && cfg.host != "localhost"
+        && cfg.host != "::1"
+    {
+        eprintln!(
+            "WARNING: Binding to non-loopback host '{}' without --password (trust auth). Use --password on untrusted networks.",
+            cfg.host
+        );
+    }
 
     let auth_desc = if cfg.password.is_some() {
         "cleartext password"

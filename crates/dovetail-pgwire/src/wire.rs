@@ -399,6 +399,7 @@ pub fn sqlstate_for_error(err: &DovetailError) -> &'static str {
         }
         DovetailError::Corruption(_) => "XX001",
         DovetailError::Io(_) => "58030",
+        DovetailError::QueryCanceled => "57014", // query_canceled
         _ => "XX000",
     }
 }
@@ -474,7 +475,9 @@ pub fn encode_pg_value(val: &Value, format_code: i16, dict: &JsonKeyDict) -> Vec
                 return pg_micros.to_be_bytes().to_vec();
             }
             Value::Text(s) => return s.as_bytes().to_vec(),
-            _ => {} // fall through to text encoding
+            Value::Decimal(d) => return encode_pg_numeric_binary(*d),
+            Value::Array(b) => return encode_pg_array_binary(b, dict),
+            Value::Null => return Vec::new(),
         }
     }
 
@@ -527,7 +530,9 @@ fn format_pg_array_text(djb_bytes: &[u8], dict: &JsonKeyDict) -> String {
                     dovetail_json::JsonValue::String(s) => {
                         let needs_quote = s.is_empty()
                             || s.eq_ignore_ascii_case("null")
-                            || s.contains([',', '"', '\\', '{', '}', ' ']);
+                            || s.chars().any(|c| {
+                                c.is_whitespace() || matches!(c, ',' | '"' | '\\' | '{' | '}')
+                            });
                         if needs_quote {
                             out.push('"');
                             for ch in s.chars() {
@@ -570,6 +575,302 @@ fn format_unix_secs_iso(secs: i64) -> String {
     format!("{} {:02}:{:02}:{:02}", format_date_days(days), h, m, s)
 }
 
+/// Constant-time byte slice equality check for password verification.
+pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    let max_len = a.len().max(b.len());
+    let mut diff = a.len() ^ b.len();
+    for i in 0..max_len {
+        let ba = *a.get(i).unwrap_or(&0);
+        let bb = *b.get(i).unwrap_or(&0);
+        diff |= (ba ^ bb) as usize;
+    }
+    diff == 0
+}
+
+/// Encodes a `Decimal` in PostgreSQL binary `NUMERIC` wire format (base-10000 NBASE digits).
+pub fn encode_pg_numeric_binary(d: Decimal) -> Vec<u8> {
+    let dscale = d.scale as u16;
+    if d.mantissa == 0 {
+        let mut out = Vec::with_capacity(8);
+        out.extend_from_slice(&0i16.to_be_bytes()); // ndigits
+        out.extend_from_slice(&0i16.to_be_bytes()); // weight
+        out.extend_from_slice(&0u16.to_be_bytes()); // sign (positive)
+        out.extend_from_slice(&dscale.to_be_bytes());
+        return out;
+    }
+    let sign: u16 = if d.mantissa < 0 { 0x4000 } else { 0x0000 };
+    let frac_groups = (d.scale as usize + 3) / 4;
+    let pad = frac_groups * 4 - d.scale as usize;
+    let mut scaled = d.mantissa.unsigned_abs() * 10u128.pow(pad as u32);
+    let mut rev_digits: Vec<i16> = Vec::new();
+    while scaled > 0 {
+        rev_digits.push((scaled % 10_000) as i16);
+        scaled /= 10_000;
+    }
+    rev_digits.reverse();
+    let weight = (rev_digits.len() as i32 - frac_groups as i32 - 1) as i16;
+    while rev_digits.last() == Some(&0) {
+        rev_digits.pop();
+    }
+    let mut out = Vec::with_capacity(8 + rev_digits.len() * 2);
+    out.extend_from_slice(&(rev_digits.len() as i16).to_be_bytes());
+    out.extend_from_slice(&weight.to_be_bytes());
+    out.extend_from_slice(&sign.to_be_bytes());
+    out.extend_from_slice(&dscale.to_be_bytes());
+    for dig in rev_digits {
+        out.extend_from_slice(&dig.to_be_bytes());
+    }
+    out
+}
+
+/// Decodes PostgreSQL binary `NUMERIC` wire format into `Decimal`.
+pub fn decode_pg_numeric_binary(raw: &[u8]) -> dovetail_common::Result<Decimal> {
+    if raw.len() < 8 {
+        return Err(DovetailError::InvalidArgument(
+            "Truncated binary NUMERIC parameter".into(),
+        ));
+    }
+    let ndigits = i16::from_be_bytes(raw[0..2].try_into().unwrap());
+    let weight = i16::from_be_bytes(raw[2..4].try_into().unwrap());
+    let sign = u16::from_be_bytes(raw[4..6].try_into().unwrap());
+    let dscale = u16::from_be_bytes(raw[6..8].try_into().unwrap());
+    if ndigits < 0 || raw.len() != 8 + (ndigits as usize) * 2 {
+        return Err(DovetailError::InvalidArgument(
+            "Invalid binary NUMERIC digit count".into(),
+        ));
+    }
+    if sign != 0x0000 && sign != 0x4000 {
+        return Err(DovetailError::InvalidArgument(
+            "Unsupported binary NUMERIC special value (NaN/Infinity)".into(),
+        ));
+    }
+    let n = ndigits as usize;
+    if n == 0 {
+        return Ok(Decimal::new(0, dscale.min(28) as u8));
+    }
+    let mut digits = Vec::with_capacity(n);
+    for i in 0..n {
+        let off = 8 + i * 2;
+        let d = i16::from_be_bytes(raw[off..off + 2].try_into().unwrap());
+        if !(0..10_000).contains(&d) {
+            return Err(DovetailError::InvalidArgument(
+                "Out-of-range binary NUMERIC base-10000 digit".into(),
+            ));
+        }
+        digits.push(d);
+    }
+
+    let mut s = String::with_capacity(48);
+    if sign == 0x4000 {
+        s.push('-');
+    }
+    // Integer part: groups from weight down to 0
+    if weight < 0 {
+        s.push('0');
+    } else {
+        for g in 0..=(weight as usize) {
+            let val = *digits.get(g).unwrap_or(&0);
+            if g == 0 {
+                s.push_str(&val.to_string());
+            } else {
+                s.push_str(&format!("{:04}", val));
+            }
+        }
+    }
+    // Fractional part: groups below 0 up to dscale digits
+    if dscale > 0 {
+        s.push('.');
+        let mut frac = String::new();
+        let needed_groups = (dscale as usize + 3) / 4;
+        for fg in 0..needed_groups {
+            let g_idx = weight as i32 + 1 + fg as i32;
+            let val = if g_idx < 0 {
+                0
+            } else {
+                *digits.get(g_idx as usize).unwrap_or(&0)
+            };
+            frac.push_str(&format!("{:04}", val));
+        }
+        s.push_str(&frac[..dscale as usize]);
+    }
+    Decimal::parse_str(&s)
+}
+
+/// Encodes a `Value::Array` (DJB array) in PostgreSQL binary `TEXT[]` format.
+pub fn encode_pg_array_binary(djb_bytes: &[u8], dict: &JsonKeyDict) -> Vec<u8> {
+    let items = DjbRef::new(djb_bytes)
+        .ok()
+        .map(|d| d.to_owned_value(dict))
+        .and_then(|v| match v {
+            dovetail_json::JsonValue::Array(arr) => Some(arr),
+            _ => None,
+        })
+        .unwrap_or_default();
+
+    if items.is_empty() {
+        let mut out = Vec::with_capacity(12);
+        out.extend_from_slice(&0i32.to_be_bytes()); // ndim = 0
+        out.extend_from_slice(&0i32.to_be_bytes()); // has_null = 0
+        out.extend_from_slice(&OID_TEXT.to_be_bytes());
+        return out;
+    }
+
+    let has_null: i32 = if items
+        .iter()
+        .any(|x| matches!(x, dovetail_json::JsonValue::Null))
+    {
+        1
+    } else {
+        0
+    };
+    let mut out = Vec::with_capacity(20 + items.len() * 12);
+    out.extend_from_slice(&1i32.to_be_bytes()); // ndim = 1
+    out.extend_from_slice(&has_null.to_be_bytes());
+    out.extend_from_slice(&OID_TEXT.to_be_bytes());
+    out.extend_from_slice(&(items.len() as i32).to_be_bytes()); // dim length
+    out.extend_from_slice(&1i32.to_be_bytes()); // lower bound = 1
+    for item in items {
+        match item {
+            dovetail_json::JsonValue::Null => out.extend_from_slice(&(-1i32).to_be_bytes()),
+            dovetail_json::JsonValue::String(s) => {
+                out.extend_from_slice(&(s.len() as i32).to_be_bytes());
+                out.extend_from_slice(s.as_bytes());
+            }
+            dovetail_json::JsonValue::Bool(b) => {
+                let b_s = if b { "t" } else { "f" };
+                out.extend_from_slice(&(b_s.len() as i32).to_be_bytes());
+                out.extend_from_slice(b_s.as_bytes());
+            }
+            dovetail_json::JsonValue::Int(n) => {
+                let s = n.to_string();
+                out.extend_from_slice(&(s.len() as i32).to_be_bytes());
+                out.extend_from_slice(s.as_bytes());
+            }
+            dovetail_json::JsonValue::Float(f) => {
+                let s = f.to_string();
+                out.extend_from_slice(&(s.len() as i32).to_be_bytes());
+                out.extend_from_slice(s.as_bytes());
+            }
+            other => {
+                let s = other.to_json_string();
+                out.extend_from_slice(&(s.len() as i32).to_be_bytes());
+                out.extend_from_slice(s.as_bytes());
+            }
+        }
+    }
+    out
+}
+
+/// Decodes PostgreSQL binary `ARRAY` format into a DJB `Value::Array`.
+pub fn decode_pg_array_binary(raw: &[u8], dict: &JsonKeyDict) -> dovetail_common::Result<Vec<u8>> {
+    if raw.len() < 12 {
+        return Err(DovetailError::InvalidArgument(
+            "Truncated binary ARRAY parameter".into(),
+        ));
+    }
+    let ndim = i32::from_be_bytes(raw[0..4].try_into().unwrap());
+    let _has_null = i32::from_be_bytes(raw[4..8].try_into().unwrap());
+    let _elem_oid = i32::from_be_bytes(raw[8..12].try_into().unwrap());
+    if ndim == 0 {
+        return dovetail_json::parse_json_to_djb("[]", dict);
+    }
+    if ndim != 1 || raw.len() < 20 {
+        return Err(DovetailError::InvalidArgument(format!(
+            "Unsupported binary ARRAY dimension count {}",
+            ndim
+        )));
+    }
+    let dim_len = i32::from_be_bytes(raw[12..16].try_into().unwrap());
+    if dim_len < 0 {
+        return Err(DovetailError::InvalidArgument(
+            "Negative binary ARRAY length".into(),
+        ));
+    }
+    let mut pos = 20usize;
+    let mut items = Vec::with_capacity(dim_len as usize);
+    for _ in 0..dim_len {
+        if pos + 4 > raw.len() {
+            return Err(DovetailError::InvalidArgument(
+                "Truncated binary ARRAY element length".into(),
+            ));
+        }
+        let elen = i32::from_be_bytes(raw[pos..pos + 4].try_into().unwrap());
+        pos += 4;
+        if elen < 0 {
+            items.push(dovetail_json::JsonValue::Null);
+        } else {
+            let ulen = elen as usize;
+            if pos + ulen > raw.len() {
+                return Err(DovetailError::InvalidArgument(
+                    "Truncated binary ARRAY element payload".into(),
+                ));
+            }
+            let s = std::str::from_utf8(&raw[pos..pos + ulen]).map_err(|_| {
+                DovetailError::InvalidArgument("Invalid UTF-8 in binary ARRAY element".into())
+            })?;
+            items.push(dovetail_json::JsonValue::String(s.to_owned()));
+            pos += ulen;
+        }
+    }
+    let json = dovetail_json::JsonValue::Array(items).to_json_string();
+    dovetail_json::parse_json_to_djb(&json, dict)
+}
+
+/// Decodes PostgreSQL text array literal (`{a,"b,c",NULL}`) into a DJB `Value::Array`.
+pub fn decode_pg_array_text(s: &str, dict: &JsonKeyDict) -> dovetail_common::Result<Vec<u8>> {
+    let t = s.trim();
+    if !(t.starts_with('{') && t.ends_with('}')) {
+        return Err(DovetailError::InvalidArgument(format!(
+            "Invalid PostgreSQL array literal '{}'",
+            s
+        )));
+    }
+    let inner = &t[1..t.len() - 1];
+    if inner.is_empty() {
+        return dovetail_json::parse_json_to_djb("[]", dict);
+    }
+    let mut items = Vec::new();
+    let mut chars = inner.chars().peekable();
+    while chars.peek().is_some() {
+        if chars.peek() == Some(&'"') {
+            chars.next();
+            let mut val = String::new();
+            while let Some(ch) = chars.next() {
+                if ch == '\\' {
+                    if let Some(esc) = chars.next() {
+                        val.push(esc);
+                    }
+                } else if ch == '"' {
+                    break;
+                } else {
+                    val.push(ch);
+                }
+            }
+            items.push(dovetail_json::JsonValue::String(val));
+            if chars.peek() == Some(&',') {
+                chars.next();
+            }
+        } else {
+            let mut val = String::new();
+            while let Some(&ch) = chars.peek() {
+                if ch == ',' {
+                    chars.next();
+                    break;
+                }
+                val.push(ch);
+                chars.next();
+            }
+            if val.eq_ignore_ascii_case("NULL") {
+                items.push(dovetail_json::JsonValue::Null);
+            } else {
+                items.push(dovetail_json::JsonValue::String(val));
+            }
+        }
+    }
+    let json = dovetail_json::JsonValue::Array(items).to_json_string();
+    dovetail_json::parse_json_to_djb(&json, dict)
+}
+
 /// Decodes a PostgreSQL Extended Query `Bind` parameter (text or binary) into a DovetailDB `Value`.
 pub fn decode_pg_param(
     raw: &[u8],
@@ -579,39 +880,80 @@ pub fn decode_pg_param(
 ) -> dovetail_common::Result<Value> {
     if format_code == 1 {
         return match type_oid {
-            OID_BOOL if raw.len() == 1 => Ok(Value::Bool(raw[0] != 0)),
-            OID_INT2 if raw.len() == 2 => {
+            OID_BOOL => {
+                if raw.len() != 1 {
+                    return Err(DovetailError::InvalidArgument("Invalid binary BOOL length".into()));
+                }
+                Ok(Value::Bool(raw[0] != 0))
+            }
+            OID_INT2 => {
+                if raw.len() != 2 {
+                    return Err(DovetailError::InvalidArgument("Invalid binary INT2 length".into()));
+                }
                 Ok(Value::Int64(i16::from_be_bytes(raw.try_into().unwrap()) as i64))
             }
-            OID_INT4 | OID_OID | OID_REGCLASS if raw.len() == 4 => {
+            OID_INT4 | OID_OID | OID_REGCLASS => {
+                if raw.len() != 4 {
+                    return Err(DovetailError::InvalidArgument("Invalid binary INT4 length".into()));
+                }
                 Ok(Value::Int64(i32::from_be_bytes(raw.try_into().unwrap()) as i64))
             }
-            OID_INT8 if raw.len() == 8 => {
+            OID_INT8 => {
+                if raw.len() != 8 {
+                    return Err(DovetailError::InvalidArgument("Invalid binary INT8 length".into()));
+                }
                 Ok(Value::Int64(i64::from_be_bytes(raw.try_into().unwrap())))
             }
-            OID_FLOAT4 if raw.len() == 4 => Ok(Value::Float64(
-                f32::from_be_bytes(raw.try_into().unwrap()) as f64,
-            )),
-            OID_FLOAT8 if raw.len() == 8 => {
+            OID_FLOAT4 => {
+                if raw.len() != 4 {
+                    return Err(DovetailError::InvalidArgument("Invalid binary FLOAT4 length".into()));
+                }
+                Ok(Value::Float64(
+                    f32::from_be_bytes(raw.try_into().unwrap()) as f64,
+                ))
+            }
+            OID_FLOAT8 => {
+                if raw.len() != 8 {
+                    return Err(DovetailError::InvalidArgument("Invalid binary FLOAT8 length".into()));
+                }
                 Ok(Value::Float64(f64::from_be_bytes(raw.try_into().unwrap())))
             }
-            OID_UUID if raw.len() == 16 => {
+            OID_UUID => {
+                if raw.len() != 16 {
+                    return Err(DovetailError::InvalidArgument("Invalid binary UUID length".into()));
+                }
                 let mut u = [0u8; 16];
                 u.copy_from_slice(raw);
                 Ok(Value::Uuid(u))
             }
-            OID_DATE if raw.len() == 4 => {
+            OID_DATE => {
+                if raw.len() != 4 {
+                    return Err(DovetailError::InvalidArgument("Invalid binary DATE length".into()));
+                }
                 let pg_days = i32::from_be_bytes(raw.try_into().unwrap());
                 Ok(Value::Date(pg_days + 10_957))
             }
-            OID_TIME if raw.len() == 8 => {
+            OID_TIME => {
+                if raw.len() != 8 {
+                    return Err(DovetailError::InvalidArgument("Invalid binary TIME length".into()));
+                }
                 Ok(Value::Time(i64::from_be_bytes(raw.try_into().unwrap())))
             }
-            OID_TIMESTAMP | OID_TIMESTAMPTZ if raw.len() == 8 => {
+            OID_TIMESTAMP | OID_TIMESTAMPTZ => {
+                if raw.len() != 8 {
+                    return Err(DovetailError::InvalidArgument("Invalid binary TIMESTAMP length".into()));
+                }
                 let pg_micros = i64::from_be_bytes(raw.try_into().unwrap());
                 Ok(Value::Timestamp(pg_micros.div_euclid(1_000_000) + 946_684_800))
             }
+            OID_NUMERIC => Ok(Value::Decimal(decode_pg_numeric_binary(raw)?)),
+            OID_TEXT_ARRAY => Ok(Value::Array(decode_pg_array_binary(raw, dict)?)),
             OID_BYTEA => Ok(Value::Blob(raw.to_vec())),
+            OID_JSON => {
+                let s = std::str::from_utf8(raw)
+                    .map_err(|_| DovetailError::InvalidArgument("Invalid UTF-8 JSON param".into()))?;
+                Ok(Value::Jsonb(dovetail_json::parse_json_to_djb(s, dict)?))
+            }
             OID_JSONB => {
                 let slice = if raw.first() == Some(&1u8) {
                     &raw[1..]
@@ -622,12 +964,15 @@ pub fn decode_pg_param(
                     .map_err(|_| DovetailError::InvalidArgument("Invalid UTF-8 JSONB param".into()))?;
                 Ok(Value::Jsonb(dovetail_json::parse_json_to_djb(s, dict)?))
             }
-            OID_TEXT | OID_VARCHAR | OID_NAME | OID_CHAR | OID_BPCHAR => {
+            OID_TEXT | OID_VARCHAR | OID_NAME | OID_CHAR | OID_BPCHAR | 0 => {
                 let s = std::str::from_utf8(raw)
                     .map_err(|_| DovetailError::InvalidArgument("Invalid UTF-8 text param".into()))?;
                 Ok(Value::Text(s.to_owned()))
             }
-            _ => Ok(Value::Blob(raw.to_vec())),
+            other => Err(DovetailError::InvalidArgument(format!(
+                "Unsupported binary parameter OID {}",
+                other
+            ))),
         };
     }
 
@@ -636,10 +981,17 @@ pub fn decode_pg_param(
         .map_err(|_| DovetailError::InvalidArgument("Invalid UTF-8 parameter".into()))?;
     match type_oid {
         OID_BOOL => {
-            let b = matches!(
-                s.trim().to_ascii_lowercase().as_str(),
-                "t" | "true" | "1" | "yes" | "on"
-            );
+            let lower = s.trim().to_ascii_lowercase();
+            let b = match lower.as_str() {
+                "t" | "true" | "1" | "yes" | "y" | "on" => true,
+                "f" | "false" | "0" | "no" | "n" | "off" => false,
+                _ => {
+                    return Err(DovetailError::InvalidArgument(format!(
+                        "Invalid boolean parameter '{}'",
+                        s
+                    )));
+                }
+            };
             Ok(Value::Bool(b))
         }
         OID_INT2 | OID_INT4 | OID_INT8 | OID_OID | OID_REGCLASS => {
@@ -660,9 +1012,9 @@ pub fn decode_pg_param(
         OID_UUID => Ok(Value::Uuid(parse_uuid_str(s)?)),
         OID_BYTEA => Ok(Value::Blob(decode_pg_bytea_text(s)?)),
         OID_JSON | OID_JSONB => Ok(Value::Jsonb(dovetail_json::parse_json_to_djb(s, dict)?)),
+        OID_TEXT_ARRAY => Ok(Value::Array(decode_pg_array_text(s, dict)?)),
         _ => {
             // Unspecified OID (0) or TEXT: keep as Text (DovetailDB auto-casts on INSERT/UPDATE/comparison!)
-            // For pure numeric/boolean untyped params in SELECT $1, preserve exact Text unless OID was given.
             Ok(Value::Text(s.to_owned()))
         }
     }

@@ -1,14 +1,17 @@
 pub mod session;
 pub mod wire;
 
+use std::collections::HashMap;
 use std::io;
 use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use dovetail_db::Database;
+
+pub type CancelRegistry = Arc<Mutex<HashMap<(i32, i32), Arc<AtomicBool>>>>;
 
 /// Configuration for DovetailDB's zero-dependency PostgreSQL Wire Protocol v3.0 server.
 #[derive(Debug, Clone)]
@@ -25,6 +28,10 @@ pub struct PgServerConfig {
     pub server_version: String,
     /// Log incoming client SQL statements & errors to stderr for live debugging.
     pub log_queries: bool,
+    /// Maximum concurrent client sessions before rejecting with SQLSTATE `53300` (default: `1024`).
+    pub max_connections: usize,
+    /// Reflects `--read-only` database mode in `transaction_read_only` GUCs.
+    pub read_only: bool,
 }
 
 impl Default for PgServerConfig {
@@ -36,6 +43,8 @@ impl Default for PgServerConfig {
             password: None,
             server_version: concat!("15.0 (DovetailDB ", env!("CARGO_PKG_VERSION"), ")").into(),
             log_queries: false,
+            max_connections: 1024,
+            read_only: false,
         }
     }
 }
@@ -47,6 +56,8 @@ pub struct PgWireServer {
     config: Arc<PgServerConfig>,
     shutdown: Arc<AtomicBool>,
     next_conn_id: Arc<AtomicI32>,
+    active_conns: Arc<AtomicUsize>,
+    cancels: CancelRegistry,
 }
 
 /// Background server handle supporting clean shutdown on demand or on `Drop`.
@@ -79,16 +90,18 @@ impl Drop for PgServerHandle {
 }
 
 impl PgWireServer {
-    /// Binds the TCP listener on `config.host:config.port`.
+    /// Binds the TCP listener on `config.host:config.port` with a high OS listen backlog (`SOMAXCONN`).
     pub fn bind(db: Arc<Database>, config: PgServerConfig) -> io::Result<Self> {
         let addr_str = format!("{}:{}", config.host, config.port);
-        let listener = TcpListener::bind(&addr_str)?;
+        let listener = bind_high_backlog(&addr_str)?;
         Ok(Self {
             listener,
             db,
             config: Arc::new(config),
             shutdown: Arc::new(AtomicBool::new(false)),
             next_conn_id: Arc::new(AtomicI32::new(1000)),
+            active_conns: Arc::new(AtomicUsize::new(0)),
+            cancels: Arc::new(Mutex::new(HashMap::new())),
         })
     }
 
@@ -111,8 +124,13 @@ impl PgWireServer {
                     let db = self.db.clone();
                     let cfg = self.config.clone();
                     let cid = self.next_conn_id.fetch_add(1, Ordering::AcqRel);
-                    thread::spawn(move || {
-                        session::handle_client(stream, db, cfg, cid);
+                    let active = self.active_conns.clone();
+                    let cancels = self.cancels.clone();
+                    let builder = thread::Builder::new()
+                        .name(format!("pgwire-{}", cid))
+                        .stack_size(2 * 1024 * 1024);
+                    let _ = builder.spawn(move || {
+                        session::handle_client(stream, db, cfg, cid, active, cancels);
                     });
                 }
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
@@ -141,6 +159,88 @@ impl PgWireServer {
             shutdown,
             join: Some(join),
         })
+    }
+}
+
+/// Binds a TCP listener with a large kernel listen backlog (`SOMAXCONN` on Windows / `2048` on Unix)
+/// so simultaneous connection bursts (`#30 Connection Storm`) do not overflow std's default `128` queue.
+fn bind_high_backlog(addr_str: &str) -> io::Result<TcpListener> {
+    #[cfg(windows)]
+    {
+        use std::net::{Ipv4Addr, SocketAddrV4, ToSocketAddrs};
+        use std::os::windows::io::FromRawSocket;
+
+        // Ensure Winsock2 is initialized via std before calling raw ws2_32 APIs.
+        if let Ok(mut addrs) = addr_str.to_socket_addrs() {
+            if let Some(SocketAddr::V4(v4)) = addrs.next() {
+                // Trigger std's one-time WSAStartup safely
+                let _ = TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0));
+
+                const AF_INET: i32 = 2;
+                const SOCK_STREAM: i32 = 1;
+                const IPPROTO_TCP: i32 = 6;
+                const SOL_SOCKET: i32 = 0xFFFF;
+                const SO_REUSEADDR: i32 = 0x0004;
+                const INVALID_SOCKET: usize = !0usize;
+                const SOMAXCONN: i32 = 0x7fff_ffff;
+
+                #[repr(C)]
+                struct SockAddrIn {
+                    sin_family: u16,
+                    sin_port: u16,
+                    sin_addr: [u8; 4],
+                    sin_zero: [u8; 8],
+                }
+
+                #[link(name = "ws2_32")]
+                extern "system" {
+                    fn socket(af: i32, kind: i32, proto: i32) -> usize;
+                    fn setsockopt(s: usize, level: i32, optname: i32, optval: *const u8, optlen: i32) -> i32;
+                    fn bind(s: usize, name: *const SockAddrIn, namelen: i32) -> i32;
+                    fn listen(s: usize, backlog: i32) -> i32;
+                    fn closesocket(s: usize) -> i32;
+                }
+
+                unsafe {
+                    let s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+                    if s != INVALID_SOCKET {
+                        let one: i32 = 1;
+                        let _ = setsockopt(
+                            s,
+                            SOL_SOCKET,
+                            SO_REUSEADDR,
+                            (&one as *const i32).cast::<u8>(),
+                            std::mem::size_of::<i32>() as i32,
+                        );
+                        let sa = SockAddrIn {
+                            sin_family: AF_INET as u16,
+                            sin_port: v4.port().to_be(),
+                            sin_addr: v4.ip().octets(),
+                            sin_zero: [0u8; 8],
+                        };
+                        if bind(s, &sa, std::mem::size_of::<SockAddrIn>() as i32) == 0
+                            && listen(s, SOMAXCONN) == 0
+                        {
+                            return Ok(TcpListener::from_raw_socket(s as u64));
+                        }
+                        let _ = closesocket(s);
+                    }
+                }
+            }
+        }
+        TcpListener::bind(addr_str)
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::io::AsRawFd;
+        extern "C" {
+            fn listen(sockfd: i32, backlog: i32) -> i32;
+        }
+        let listener = TcpListener::bind(addr_str)?;
+        unsafe {
+            let _ = listen(listener.as_raw_fd(), 2048);
+        }
+        Ok(listener)
     }
 }
 
@@ -441,7 +541,49 @@ mod tests {
             );
         }
 
-        // 5. Transaction state machine: BEGIN -> 'T', error -> 'E' (25P02 until ROLLBACK) -> 'I'
+        // 5. Duplicate PRIMARY KEY over PG Wire (Simple + Extended Prepared) must return 23505 and preserve row!
+        {
+            send_simple_query(&mut client, "INSERT INTO orders (id, customer, total) VALUES (1, 'Overwrite', 99.99);");
+            let (dup_msgs, dup_st) = read_until_ready(&mut client);
+            assert_eq!(dup_st, b'I');
+            assert!(
+                dup_msgs.iter().any(|(t, b)| *t == b'E' && String::from_utf8_lossy(b).contains("23505")),
+                "Expected SQLSTATE 23505 on duplicate PK Simple INSERT"
+            );
+
+            // Extended prepared INSERT duplicate PK -> 23505
+            let mut b_body = Vec::new();
+            b_body.extend_from_slice(b"\0");
+            b_body.extend_from_slice(b"ins1\0");
+            b_body.extend_from_slice(&0i16.to_be_bytes());
+            b_body.extend_from_slice(&3i16.to_be_bytes());
+            b_body.extend_from_slice(&1i32.to_be_bytes());
+            b_body.extend_from_slice(b"1");
+            b_body.extend_from_slice(&7i32.to_be_bytes());
+            b_body.extend_from_slice(b"BadPrep");
+            b_body.extend_from_slice(&4i32.to_be_bytes());
+            b_body.extend_from_slice(b"1.00");
+            b_body.extend_from_slice(&0i16.to_be_bytes());
+            send_msg(&mut client, b'B', &b_body);
+            let mut e_body = Vec::new();
+            e_body.extend_from_slice(b"\0");
+            e_body.extend_from_slice(&0i32.to_be_bytes());
+            send_msg(&mut client, b'E', &e_body);
+            send_msg(&mut client, b'S', &[]);
+            let (ext_dup, ext_st) = read_until_ready(&mut client);
+            assert_eq!(ext_st, b'I');
+            assert!(
+                ext_dup.iter().any(|(t, b)| *t == b'E' && String::from_utf8_lossy(b).contains("23505")),
+                "Expected SQLSTATE 23505 on duplicate PK Extended INSERT"
+            );
+
+            // Verify original row 1 ('Ada') was NEVER overwritten!
+            send_simple_query(&mut client, "SELECT customer FROM orders WHERE id = 1;");
+            let (chk_msgs, _) = read_until_ready(&mut client);
+            assert_eq!(decode_text_rows(&chk_msgs), vec![vec![Some("Ada".into())]]);
+        }
+
+        // 6. Transaction state machine: BEGIN -> 'T', error -> 'E' (25P02 until ROLLBACK) -> 'I'
         send_simple_query(&mut client, "BEGIN ISOLATION LEVEL REPEATABLE READ;");
         let (_, st) = read_until_ready(&mut client);
         assert_eq!(st, b'T');
@@ -557,5 +699,95 @@ mod tests {
         let _ = std::fs::remove_file(format!("{}.dtwal", db_path.display()));
         let _ = std::fs::remove_file(format!("{}.lock", db_path.display()));
         let _ = std::fs::remove_file(format!("{}.dtdwb", db_path.display()));
+    }
+
+    #[test]
+    fn pgwire_binary_numeric_array_and_protocol_hardening() {
+        use crate::wire::{
+            decode_pg_array_binary, decode_pg_array_text, decode_pg_numeric_binary,
+            encode_pg_array_binary, encode_pg_numeric_binary,
+        };
+        use dovetail_common::Decimal;
+        use dovetail_json::JsonKeyDict;
+
+        // 1. Exact PG binary NUMERIC roundtrips
+        for lit in ["0", "0.00", "19.95", "-42.05", "10000.00", "0.0001", "123456789.123456", "-0.000005"] {
+            let dec = Decimal::parse_str(lit).unwrap();
+            let bin = encode_pg_numeric_binary(dec);
+            let back = decode_pg_numeric_binary(&bin).unwrap();
+            assert_eq!(back.to_string(), dec.to_string(), "NUMERIC binary mismatch for {}", lit);
+        }
+
+        // 2. Exact PG binary & text ARRAY roundtrips
+        let dict = JsonKeyDict::new();
+        let arr_djb = dovetail_json::parse_json_to_djb("[\"fast\",\"rust\",null,\"a,b\"]", &dict).unwrap();
+        let arr_bin = encode_pg_array_binary(&arr_djb, &dict);
+        let back_djb = decode_pg_array_binary(&arr_bin, &dict).unwrap();
+        let back_txt = decode_pg_array_text("{fast,rust,NULL,\"a,b\"}", &dict).unwrap();
+        assert_eq!(
+            dovetail_json::DjbRef::new(&back_djb).unwrap().to_owned_value(&dict).to_json_string(),
+            "[\"fast\",\"rust\",null,\"a,b\"]"
+        );
+        assert_eq!(
+            dovetail_json::DjbRef::new(&back_txt).unwrap().to_owned_value(&dict).to_json_string(),
+            "[\"fast\",\"rust\",null,\"a,b\"]"
+        );
+
+        // 3. max_connections (53300), trust username check (28000), and read_only GUC
+        let db_path = std::env::temp_dir().join("dovetail_pgwire_hardening.dtdb");
+        let _ = std::fs::remove_file(&db_path);
+        let _ = std::fs::remove_file(format!("{}.dtwal", db_path.display()));
+        let _ = std::fs::remove_file(format!("{}.lock", db_path.display()));
+
+        let db = Arc::new(Database::open(&db_path, DatabaseOptions::default()).unwrap());
+        let cfg = PgServerConfig {
+            host: "127.0.0.1".into(),
+            port: 0,
+            username: "admin".into(),
+            password: None,
+            max_connections: 1,
+            read_only: true,
+            ..Default::default()
+        };
+        let server = PgWireServer::bind(db.clone(), cfg).unwrap();
+        let mut handle = server.spawn_background().unwrap();
+        let addr = handle.local_addr();
+
+        // Wrong user in trust mode -> 28000
+        {
+            let mut bad = TcpStream::connect(addr).unwrap();
+            send_startup(&mut bad, "intruder", "dovetail");
+            let (tag, body) = read_frontend_message(&mut bad).unwrap().unwrap();
+            assert_eq!(tag, b'E');
+            assert!(String::from_utf8_lossy(&body).contains("28000"));
+        }
+
+        // First valid connection occupies the 1 allowed slot
+        let mut c1 = TcpStream::connect(addr).unwrap();
+        send_startup(&mut c1, "admin", "dovetail");
+        let (_, ready) = read_until_ready(&mut c1);
+        assert_eq!(ready, b'I');
+
+        // Read-only GUC must report `on`
+        send_simple_query(&mut c1, "SHOW transaction_read_only;");
+        let (m, _) = read_until_ready(&mut c1);
+        assert_eq!(decode_text_rows(&m), vec![vec![Some("on".into())]]);
+
+        // Second concurrent connection must be rejected with 53300
+        {
+            let mut c2 = TcpStream::connect(addr).unwrap();
+            send_startup(&mut c2, "admin", "dovetail");
+            let (tag, body) = read_frontend_message(&mut c2).unwrap().unwrap();
+            assert_eq!(tag, b'E');
+            assert!(String::from_utf8_lossy(&body).contains("53300"));
+        }
+
+        send_msg(&mut c1, b'X', &[]);
+        drop(c1);
+        handle.stop();
+        drop(db);
+        let _ = std::fs::remove_file(&db_path);
+        let _ = std::fs::remove_file(format!("{}.dtwal", db_path.display()));
+        let _ = std::fs::remove_file(format!("{}.lock", db_path.display()));
     }
 }

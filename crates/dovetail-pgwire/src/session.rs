@@ -1,22 +1,24 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{self, BufReader, BufWriter, Write};
 use std::net::TcpStream;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use dovetail_common::{DovetailError, Value};
+use dovetail_common::{DovetailError, QueryCancelGuard, Value};
 use dovetail_db::{Connection, Database, PreparedStatement, QueryResult, SqlRowCursor};
 use dovetail_sql::{parse_sql, split_sql_statements, Statement};
 
 use crate::wire::{
-    command_tag_for, decode_pg_param, pg_type_info_for_datatype, pg_type_info_for_value,
-    read_cstr, read_frontend_message, read_i16, read_i32, read_startup_packet, sqlstate_for_error,
-    write_auth_cleartext, write_auth_ok, write_backend_key_data, write_bind_complete,
-    write_close_complete, write_command_complete, write_data_row, write_empty_query_response,
-    write_error_response, write_no_data, write_parameter_description, write_parameter_status,
-    write_parse_complete, write_portal_suspended, write_ready_for_query, write_row_description,
-    PgColumnDesc, StartupPacket, OID_INT8, OID_TEXT,
+    command_tag_for, constant_time_eq, decode_pg_param, pg_type_info_for_datatype,
+    pg_type_info_for_value, read_cstr, read_frontend_message, read_i16, read_i32,
+    read_startup_packet, sqlstate_for_error, write_auth_cleartext, write_auth_ok,
+    write_backend_key_data, write_bind_complete, write_close_complete, write_command_complete,
+    write_data_row, write_empty_query_response, write_error_response, write_no_data,
+    write_parameter_description, write_parameter_status, write_parse_complete,
+    write_portal_suspended, write_ready_for_query, write_row_description, PgColumnDesc,
+    StartupPacket, OID_INT8, OID_TEXT,
 };
-use crate::PgServerConfig;
+use crate::{CancelRegistry, PgServerConfig};
 
 enum ParsedKind {
     Empty,
@@ -70,8 +72,34 @@ enum CompatOutcome {
     Command(String),
 }
 
+struct ActiveConnGuard(Arc<AtomicUsize>);
+impl Drop for ActiveConnGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+struct CancelRegGuard {
+    cancels: CancelRegistry,
+    key: (i32, i32),
+}
+impl Drop for CancelRegGuard {
+    fn drop(&mut self) {
+        if let Ok(mut map) = self.cancels.lock() {
+            map.remove(&self.key);
+        }
+    }
+}
+
 /// Runs a single PostgreSQL Wire Protocol v3.0 TCP client session until `Terminate ('X')` or EOF.
-pub fn handle_client(stream: TcpStream, db: Arc<Database>, config: Arc<PgServerConfig>, conn_id: i32) {
+pub fn handle_client(
+    stream: TcpStream,
+    db: Arc<Database>,
+    config: Arc<PgServerConfig>,
+    conn_id: i32,
+    active_conns: Arc<AtomicUsize>,
+    cancels: CancelRegistry,
+) {
     let _ = stream.set_nodelay(true);
     let Ok(read_stream) = stream.try_clone() else {
         return;
@@ -79,7 +107,7 @@ pub fn handle_client(stream: TcpStream, db: Arc<Database>, config: Arc<PgServerC
     let mut reader = BufReader::new(read_stream);
     let mut writer = BufWriter::new(stream);
 
-    // 1. Startup Handshake (loop to allow SSLRequest / GSSENCRequest before StartupMessage)
+    // 1. Startup Handshake (loop to allow SSLRequest / GSSENCRequest / CancelRequest before StartupMessage)
     let startup_params = loop {
         match read_startup_packet(&mut reader) {
             Ok(Some(StartupPacket::SslRequest)) | Ok(Some(StartupPacket::GssEncRequest)) => {
@@ -88,11 +116,29 @@ pub fn handle_client(stream: TcpStream, db: Arc<Database>, config: Arc<PgServerC
                     return;
                 }
             }
-            Ok(Some(StartupPacket::CancelRequest { .. })) | Ok(None) | Err(_) => return,
+            Ok(Some(StartupPacket::CancelRequest { pid, secret })) => {
+                if let Ok(map) = cancels.lock() {
+                    if let Some(flag) = map.get(&(pid, secret)) {
+                        flag.store(true, Ordering::Release);
+                    }
+                }
+                return;
+            }
+            Ok(None) | Err(_) => return,
             Ok(Some(StartupPacket::Startup { params })) => break params,
         }
     };
 
+    // Enforce max_connections cleanly (CancelRequest above is never blocked by this limit!)
+    let prev = active_conns.fetch_add(1, Ordering::AcqRel);
+    let _active_guard = ActiveConnGuard(active_conns);
+    if prev >= config.max_connections {
+        let _ = write_error_response(&mut writer, "53300", "sorry, too many clients already");
+        let _ = writer.flush();
+        return;
+    }
+
+    let ro_str = if config.read_only { "on" } else { "off" };
     let mut gucs: HashMap<String, String> = HashMap::new();
     gucs.insert("server_version".into(), config.server_version.clone());
     gucs.insert("server_version_num".into(), "150000".into());
@@ -105,8 +151,8 @@ pub fn handle_client(stream: TcpStream, db: Arc<Database>, config: Arc<PgServerC
     gucs.insert("is_superuser".into(), "on".into());
     gucs.insert("transaction_isolation".into(), "repeatable read".into());
     gucs.insert("default_transaction_isolation".into(), "repeatable read".into());
-    gucs.insert("transaction_read_only".into(), "off".into());
-    gucs.insert("default_transaction_read_only".into(), "off".into());
+    gucs.insert("transaction_read_only".into(), ro_str.into());
+    gucs.insert("default_transaction_read_only".into(), ro_str.into());
     gucs.insert("search_path".into(), "\"$user\", public".into());
     gucs.insert("max_identifier_length".into(), "63".into());
     gucs.insert("max_index_keys".into(), "32".into());
@@ -126,7 +172,7 @@ pub fn handle_client(stream: TcpStream, db: Arc<Database>, config: Arc<PgServerC
     }
     gucs.insert("session_authorization".into(), client_user.clone());
 
-    // 2. Authentication
+    // 2. Authentication (verify username in BOTH trust and password modes + constant-time pw check)
     if let Some(ref expected_pw) = config.password {
         if write_auth_cleartext(&mut writer).is_err() || writer.flush().is_err() {
             return;
@@ -135,7 +181,8 @@ pub fn handle_client(stream: TcpStream, db: Arc<Database>, config: Arc<PgServerC
             Ok(Some((b'p', body))) => {
                 let mut pos = 0usize;
                 let provided = read_cstr(&body, &mut pos).unwrap_or_default();
-                if provided != *expected_pw || client_user != config.username {
+                let pw_ok = constant_time_eq(provided.as_bytes(), expected_pw.as_bytes());
+                if !pw_ok || client_user != config.username {
                     let _ = write_error_response(
                         &mut writer,
                         "28P01",
@@ -147,6 +194,14 @@ pub fn handle_client(stream: TcpStream, db: Arc<Database>, config: Arc<PgServerC
             }
             _ => return,
         }
+    } else if client_user != config.username {
+        let _ = write_error_response(
+            &mut writer,
+            "28000",
+            &format!("role \"{}\" does not exist", client_user),
+        );
+        let _ = writer.flush();
+        return;
     }
 
     if write_auth_ok(&mut writer).is_err() {
@@ -170,8 +225,17 @@ pub fn handle_client(stream: TcpStream, db: Arc<Database>, config: Arc<PgServerC
             return;
         }
     }
-    if write_backend_key_data(&mut writer, conn_id, conn_id.wrapping_mul(2654435761u32 as i32))
-        .is_err()
+    let backend_secret = conn_id.wrapping_mul(2654435761u32 as i32) ^ 0x5A3C_19E7;
+    let cancel_flag = Arc::new(AtomicBool::new(false));
+    if let Ok(mut map) = cancels.lock() {
+        map.insert((conn_id, backend_secret), cancel_flag.clone());
+    }
+    let _cancel_guard = CancelRegGuard {
+        cancels,
+        key: (conn_id, backend_secret),
+    };
+
+    if write_backend_key_data(&mut writer, conn_id, backend_secret).is_err()
         || write_ready_for_query(&mut writer, b'I').is_err()
         || writer.flush().is_err()
     {
@@ -180,15 +244,16 @@ pub fn handle_client(stream: TcpStream, db: Arc<Database>, config: Arc<PgServerC
 
     // 4. Stateful Session Loop
     let mut session = PgSession {
+        portals: HashMap::new(),
+        statements: HashMap::new(),
         db: db.clone(),
         conn: Connection::new(db),
         gucs,
-        statements: HashMap::new(),
-        portals: HashMap::new(),
         in_failed_txn: false,
         skip_until_sync: false,
         log_queries: config.log_queries,
         conn_id,
+        cancel_flag,
     };
 
     loop {
@@ -201,6 +266,9 @@ pub fn handle_client(stream: TcpStream, db: Arc<Database>, config: Arc<PgServerC
             break; // Terminate
         }
 
+        // PostgreSQL src/backend/tcop/postgres.c (`ignore_till_sync`):
+        // After any Extended Query error, discard ALL subsequent messages (including 'Q' and 'H')
+        // until Sync ('S') arrives; ErrorResponse is already flushed immediately when emitted.
         if session.skip_until_sync && tag != b'S' {
             continue;
         }
@@ -234,15 +302,17 @@ pub fn handle_client(stream: TcpStream, db: Arc<Database>, config: Arc<PgServerC
 }
 
 struct PgSession {
+    // Declared BEFORE `conn` so open streaming cursors drop and release snapshots before rollback!
+    portals: HashMap<String, StoredPortal>,
+    statements: HashMap<String, StoredStatement>,
     db: Arc<Database>,
     conn: Connection,
     gucs: HashMap<String, String>,
-    statements: HashMap<String, StoredStatement>,
-    portals: HashMap<String, StoredPortal>,
     in_failed_txn: bool,
     skip_until_sync: bool,
     log_queries: bool,
     conn_id: i32,
+    cancel_flag: Arc<AtomicBool>,
 }
 
 impl PgSession {
@@ -258,7 +328,10 @@ impl PgSession {
 
     fn is_recovery_cmd(sql: &str) -> bool {
         let up = sql.trim_start().to_ascii_uppercase();
-        up.starts_with("ROLLBACK") || up.starts_with("ABORT")
+        up.starts_with("ROLLBACK")
+            || up.starts_with("ABORT")
+            || up.starts_with("COMMIT")
+            || up.starts_with("END")
     }
 
     /// Handles PostgreSQL client/driver compatibility statements (`SET`, `RESET`, `SHOW <guc>`, `DEALLOCATE`, `DISCARD`).
@@ -293,6 +366,22 @@ impl PgSession {
                     let val = unquote_guc(enc);
                     self.gucs.insert("client_encoding".into(), val.clone());
                     write_parameter_status(writer, "client_encoding", &val)?;
+                } else if let Some(tx) = strip_leading_kw(rest, "TRANSACTION") {
+                    let tx_up = tx.to_ascii_uppercase();
+                    if tx_up.contains("READ ONLY") {
+                        self.gucs.insert("transaction_read_only".into(), "on".into());
+                    } else if tx_up.contains("READ WRITE") {
+                        self.gucs.insert("transaction_read_only".into(), "off".into());
+                    }
+                    if let Some(pos) = tx_up.find("ISOLATION LEVEL") {
+                        let lvl = tx[pos + "ISOLATION LEVEL".len()..]
+                            .trim()
+                            .trim_end_matches(';')
+                            .to_ascii_lowercase();
+                        if !lvl.is_empty() {
+                            self.gucs.insert("transaction_isolation".into(), lvl);
+                        }
+                    }
                 } else if let Some(ch) = strip_leading_kw(rest, "CHARACTERISTICS") {
                     let ch_up = ch.to_ascii_uppercase();
                     if ch_up.contains("READ ONLY") {
@@ -316,8 +405,8 @@ impl PgSession {
                     let k = rest[..eq_pos].trim().to_ascii_lowercase();
                     let v = unquote_guc(&rest[eq_pos + 1..]);
                     self.gucs.insert(k.clone(), v.clone());
-                    if k == "client_encoding" || k == "timezone" || k == "datestyle" || k == "application_name" {
-                        write_parameter_status(writer, &k, &v)?;
+                    if let Some(canon) = canonical_param_status_name(&k) {
+                        write_parameter_status(writer, canon, &v)?;
                     }
                 } else {
                     let parts: Vec<&str> = rest.splitn(3, char::is_whitespace).collect();
@@ -325,8 +414,8 @@ impl PgSession {
                         let k = parts[0].trim().to_ascii_lowercase();
                         let v = unquote_guc(parts[2]);
                         self.gucs.insert(k.clone(), v.clone());
-                        if k == "client_encoding" || k == "timezone" || k == "datestyle" || k == "application_name" {
-                            write_parameter_status(writer, &k, &v)?;
+                        if let Some(canon) = canonical_param_status_name(&k) {
+                            write_parameter_status(writer, canon, &v)?;
                         }
                     }
                 }
@@ -338,11 +427,12 @@ impl PgSession {
                 if target.eq_ignore_ascii_case("ALL") {
                     self.statements.clear();
                 } else {
-                    let name = target
+                    let raw_name = target
                         .strip_prefix("PREPARE")
                         .or_else(|| target.strip_prefix("prepare"))
                         .unwrap_or(target)
                         .trim();
+                    let name = raw_name.trim_matches('"');
                     self.statements.remove(name);
                 }
                 Ok(Some(CompatOutcome::Command("DEALLOCATE".into())))
@@ -449,7 +539,17 @@ impl PgSession {
             if self.in_failed_txn {
                 if Self::is_recovery_cmd(raw) {
                     if let Ok(stmt) = parse_sql(raw) {
-                        match self.conn.execute_stmt(&stmt, &[]) {
+                        let res = if matches!(stmt, Statement::Commit) {
+                            // PostgreSQL spec: COMMIT/END in an aborted transaction rolls it back!
+                            self.portals.clear();
+                            self.conn.rollback().map(|_| QueryResult::empty(0))
+                        } else {
+                            if matches!(stmt, Statement::Rollback) {
+                                self.portals.clear();
+                            }
+                            self.conn.execute_stmt(&stmt, &[])
+                        };
+                        match res {
                             Ok(_) => {
                                 self.in_failed_txn = false;
                                 write_command_complete(writer, "ROLLBACK")?;
@@ -485,8 +585,9 @@ impl PgSession {
                 continue;
             }
 
-            let stmt = match parse_sql(raw) {
-                Ok(s) => s,
+            // Single-parse execution + cooperative CancelRequest guard!
+            let prep = match self.conn.prepare(raw) {
+                Ok(p) => p,
                 Err(e) => {
                     if self.conn.in_transaction() {
                         self.in_failed_txn = true;
@@ -495,8 +596,15 @@ impl PgSession {
                     break;
                 }
             };
+            let is_txn_end = matches!(prep.stmt, Statement::Commit | Statement::Rollback);
+            if is_txn_end {
+                self.portals.clear();
+            }
 
-            match self.conn.open_cursor(raw, &[]) {
+            self.cancel_flag.store(false, Ordering::Relaxed);
+            let _cancel_guard = QueryCancelGuard::enter(self.cancel_flag.clone());
+
+            match self.conn.open_prepared_cursor(&prep, &[]) {
                 Ok(mut cur) => {
                     let mut row_count = 0usize;
                     if !cur.columns().is_empty() {
@@ -514,7 +622,7 @@ impl PgSession {
                             &self.db,
                             cur.columns(),
                             first_row.as_deref(),
-                            Some(&stmt),
+                            Some(&prep.stmt),
                             &[],
                         );
                         write_row_description(writer, &cols)?;
@@ -524,6 +632,10 @@ impl PgSession {
                         }
                         let mut stream_err = None;
                         loop {
+                            if (row_count & 1023) == 0 && self.cancel_flag.load(Ordering::Relaxed) {
+                                stream_err = Some(DovetailError::QueryCanceled);
+                                break;
+                            }
                             match cur.next_row() {
                                 Ok(Some(row)) => {
                                     write_data_row(writer, &row, &cols, self.db.json_dict())?;
@@ -544,7 +656,7 @@ impl PgSession {
                             break;
                         }
                     }
-                    let tag = command_tag_for(Some(&stmt), row_count, cur.rows_affected());
+                    let tag = command_tag_for(Some(&prep.stmt), row_count, cur.rows_affected());
                     write_command_complete(writer, &tag)?;
                 }
                 Err(e) => {
@@ -578,6 +690,16 @@ impl PgSession {
             param_oids.push(read_i32(body, &mut pos)?);
         }
 
+        // PostgreSQL spec: named prepared statements cannot be silently overwritten (42P05)
+        if !stmt_name.is_empty() && self.statements.contains_key(&stmt_name) {
+            self.fail_extended_sqlstate(
+                writer,
+                "42P05",
+                &format!("prepared statement \"{}\" already exists", stmt_name),
+            )?;
+            return Ok(());
+        }
+
         let slices = split_sql_statements(&query);
         let kind = if slices.is_empty() {
             ParsedKind::Empty
@@ -586,7 +708,11 @@ impl PgSession {
         } else {
             match self.conn.prepare(&query) {
                 Ok(prep) => {
-                    // Infer parameter count & missing OIDs from `$N` AST usage (e.g. `relnamespace = $1` -> INT8)
+                    if let Err(e) = validate_parsed_tables(&self.db, &prep.stmt) {
+                        self.fail_extended_query(writer, &e)?;
+                        return Ok(());
+                    }
+                    // Infer parameter count & missing OIDs from `$N` AST usage (SELECT/INSERT/UPDATE/DELETE)
                     let max_p = count_max_param(&prep.stmt);
                     if param_oids.len() < max_p {
                         param_oids.resize(max_p, 0);
@@ -648,11 +774,11 @@ impl PgSession {
         }
 
         let Some(stored) = self.statements.get(&stmt_name) else {
-            let err = DovetailError::InvalidArgument(format!(
-                "Prepared statement '{}' does not exist",
-                stmt_name
-            ));
-            self.fail_extended_query(writer, &err)?;
+            self.fail_extended_sqlstate(
+                writer,
+                "26000",
+                &format!("prepared statement \"{}\" does not exist", stmt_name),
+            )?;
             return Ok(());
         };
 
@@ -660,6 +786,19 @@ impl PgSession {
             ParsedKind::Empty => PortalKind::Empty,
             ParsedKind::SessionCompat(s) => PortalKind::SessionCompat(s.clone()),
             ParsedKind::Dovetail(prep) => {
+                if raw_params.len() != stored.param_oids.len() {
+                    self.fail_extended_sqlstate(
+                        writer,
+                        "08P01",
+                        &format!(
+                            "bind message supplies {} parameters, but prepared statement \"{}\" requires {}",
+                            raw_params.len(),
+                            stmt_name,
+                            stored.param_oids.len()
+                        ),
+                    )?;
+                    return Ok(());
+                }
                 let mut decoded = Vec::with_capacity(raw_params.len());
                 for (i, raw_opt) in raw_params.into_iter().enumerate() {
                     match raw_opt {
@@ -715,11 +854,11 @@ impl PgSession {
         match target_type {
             b'S' => {
                 let Some(stored) = self.statements.get(&name) else {
-                    let err = DovetailError::InvalidArgument(format!(
-                        "Prepared statement '{}' does not exist",
-                        name
-                    ));
-                    self.fail_extended_query(writer, &err)?;
+                    self.fail_extended_sqlstate(
+                        writer,
+                        "26000",
+                        &format!("prepared statement \"{}\" does not exist", name),
+                    )?;
                     return Ok(());
                 };
                 write_parameter_description(writer, &stored.param_oids)?;
@@ -732,13 +871,34 @@ impl PgSession {
                         }
                     }
                     ParsedKind::SessionCompat(s) if s.trim_start().to_ascii_uppercase().starts_with("SHOW") => {
-                        let col = PgColumnDesc {
-                            name: s.trim()[4..].trim().to_ascii_lowercase(),
-                            type_oid: OID_TEXT,
-                            type_size: -1,
-                            format_code: 0,
-                        };
-                        write_row_description(writer, &[col])?;
+                        let arg = s.trim()[4..].trim().trim_end_matches(';').trim();
+                        if arg.eq_ignore_ascii_case("ALL") {
+                            write_row_description(
+                                writer,
+                                &[
+                                    PgColumnDesc {
+                                        name: "name".into(),
+                                        type_oid: OID_TEXT,
+                                        type_size: -1,
+                                        format_code: 0,
+                                    },
+                                    PgColumnDesc {
+                                        name: "setting".into(),
+                                        type_oid: OID_TEXT,
+                                        type_size: -1,
+                                        format_code: 0,
+                                    },
+                                ],
+                            )?;
+                        } else {
+                            let col = PgColumnDesc {
+                                name: arg.to_ascii_lowercase(),
+                                type_oid: OID_TEXT,
+                                type_size: -1,
+                                format_code: 0,
+                            };
+                            write_row_description(writer, &[col])?;
+                        }
                     }
                     _ => write_no_data(writer)?,
                 }
@@ -746,11 +906,11 @@ impl PgSession {
             }
             b'P' => {
                 let Some(mut portal) = self.portals.remove(&name) else {
-                    let err = DovetailError::InvalidArgument(format!(
-                        "Portal '{}' does not exist",
-                        name
-                    ));
-                    self.fail_extended_query(writer, &err)?;
+                    self.fail_extended_sqlstate(
+                        writer,
+                        "34000",
+                        &format!("portal \"{}\" does not exist", name),
+                    )?;
                     return Ok(());
                 };
                 // For read-only portals (SELECT/SHOW/DESCRIBE/PRAGMA/EXPLAIN), populate the cursor
@@ -761,6 +921,8 @@ impl PgSession {
                         PortalKind::Dovetail { prepared, params }
                             if is_read_only_stmt(&prepared.stmt) =>
                         {
+                            self.cancel_flag.store(false, Ordering::Relaxed);
+                            let _cancel_guard = QueryCancelGuard::enter(self.cancel_flag.clone());
                             match self.conn.open_prepared_cursor(prepared, params) {
                                 Ok(mut cur) => {
                                     let first_row = match cur.next_row() {
@@ -837,13 +999,36 @@ impl PgSession {
                         }
                     }
                     PortalKind::SessionCompat(s) if s.trim_start().to_ascii_uppercase().starts_with("SHOW") => {
-                        let col = PgColumnDesc {
-                            name: s.trim()[4..].trim().to_ascii_lowercase(),
-                            type_oid: OID_TEXT,
-                            type_size: -1,
-                            format_code: *portal.result_formats.first().unwrap_or(&0),
-                        };
-                        write_row_description(writer, &[col])?;
+                        let arg = s.trim()[4..].trim().trim_end_matches(';').trim();
+                        let fmt0 = *portal.result_formats.first().unwrap_or(&0);
+                        if arg.eq_ignore_ascii_case("ALL") {
+                            let fmt1 = *portal.result_formats.get(1).unwrap_or(&fmt0);
+                            write_row_description(
+                                writer,
+                                &[
+                                    PgColumnDesc {
+                                        name: "name".into(),
+                                        type_oid: OID_TEXT,
+                                        type_size: -1,
+                                        format_code: fmt0,
+                                    },
+                                    PgColumnDesc {
+                                        name: "setting".into(),
+                                        type_oid: OID_TEXT,
+                                        type_size: -1,
+                                        format_code: fmt1,
+                                    },
+                                ],
+                            )?;
+                        } else {
+                            let col = PgColumnDesc {
+                                name: arg.to_ascii_lowercase(),
+                                type_oid: OID_TEXT,
+                                type_size: -1,
+                                format_code: fmt0,
+                            };
+                            write_row_description(writer, &[col])?;
+                        }
                     }
                     _ => write_no_data(writer)?,
                 }
@@ -863,11 +1048,11 @@ impl PgSession {
         let max_rows = read_i32(body, &mut pos)?.max(0) as usize;
 
         let Some(mut portal) = self.portals.remove(&portal_name) else {
-            let err = DovetailError::InvalidArgument(format!(
-                "Portal '{}' does not exist",
-                portal_name
-            ));
-            self.fail_extended_query(writer, &err)?;
+            self.fail_extended_sqlstate(
+                writer,
+                "34000",
+                &format!("portal \"{}\" does not exist", portal_name),
+            )?;
             return Ok(());
         };
 
@@ -881,12 +1066,11 @@ impl PgSession {
                 }
                 PortalKind::SessionCompat(raw) => {
                     if self.in_failed_txn {
-                        write_error_response(
+                        self.fail_extended_sqlstate(
                             writer,
                             "25P02",
                             "current transaction is aborted, commands ignored until end of transaction block",
                         )?;
-                        self.skip_until_sync = true;
                         self.portals.insert(portal_name, portal);
                         return Ok(());
                     }
@@ -915,9 +1099,20 @@ impl PgSession {
                     if self.in_failed_txn {
                         if matches!(
                             prepared.stmt,
-                            Statement::Rollback | Statement::RollbackToSavepoint(_)
+                            Statement::Rollback
+                                | Statement::RollbackToSavepoint(_)
+                                | Statement::Commit
                         ) {
-                            match self.conn.execute_prepared(prepared, params) {
+                            let res = if matches!(prepared.stmt, Statement::Commit) {
+                                self.portals.clear();
+                                self.conn.rollback().map(|_| QueryResult::empty(0))
+                            } else {
+                                if matches!(prepared.stmt, Statement::Rollback) {
+                                    self.portals.clear();
+                                }
+                                self.conn.execute_prepared(prepared, params)
+                            };
+                            match res {
                                 Ok(_) => {
                                     self.in_failed_txn = false;
                                     write_command_complete(writer, "ROLLBACK")?;
@@ -931,15 +1126,21 @@ impl PgSession {
                                 }
                             }
                         }
-                        write_error_response(
+                        self.fail_extended_sqlstate(
                             writer,
                             "25P02",
                             "current transaction is aborted, commands ignored until end of transaction block",
                         )?;
-                        self.skip_until_sync = true;
                         self.portals.insert(portal_name, portal);
                         return Ok(());
                     }
+
+                    let is_txn_end = matches!(prepared.stmt, Statement::Commit | Statement::Rollback);
+                    if is_txn_end {
+                        self.portals.clear();
+                    }
+                    self.cancel_flag.store(false, Ordering::Relaxed);
+                    let _cancel_guard = QueryCancelGuard::enter(self.cancel_flag.clone());
 
                     match self.conn.open_prepared_cursor(prepared, params) {
                         Ok(mut cur) => {
@@ -1010,9 +1211,14 @@ impl PgSession {
                     stmt,
                     done,
                 } => {
+                    let _cancel_guard = QueryCancelGuard::enter(self.cancel_flag.clone());
                     let mut batch_sent = 0usize;
                     let mut stream_err = None;
                     while max_rows == 0 || batch_sent < max_rows {
+                        if (batch_sent & 1023) == 0 && self.cancel_flag.load(Ordering::Relaxed) {
+                            stream_err = Some(DovetailError::QueryCanceled);
+                            break;
+                        }
                         let next_opt = if let Some(r) = peeked.take() {
                             Some(r)
                         } else if *done {
@@ -1093,14 +1299,28 @@ impl PgSession {
         writer: &mut W,
         err: &DovetailError,
     ) -> io::Result<()> {
+        let code = sqlstate_for_error(err);
+        let msg = err.to_string();
+        self.fail_extended_sqlstate(writer, code, &msg)
+    }
+
+    fn fail_extended_sqlstate<W: Write>(
+        &mut self,
+        writer: &mut W,
+        sqlstate: &str,
+        message: &str,
+    ) -> io::Result<()> {
         if self.conn.in_transaction() {
             self.in_failed_txn = true;
         }
         self.skip_until_sync = true;
         if self.log_queries {
-            eprintln!("[pgwire #{}] ERR [{}]: {}", self.conn_id, sqlstate_for_error(err), err);
+            eprintln!("[pgwire #{}] ERR [{}]: {}", self.conn_id, sqlstate, message);
         }
-        write_error_response(writer, sqlstate_for_error(err), &err.to_string())
+        write_error_response(writer, sqlstate, message)?;
+        // Flush immediately like PostgreSQL EmitErrorReport()->pq_flush() so clients awaiting
+        // an error before sending Sync never stall.
+        writer.flush()
     }
 }
 
@@ -1424,9 +1644,19 @@ fn count_max_param(stmt: &Statement) -> usize {
         }
     }
     fn walk_select(sel: &dovetail_sql::SelectStmt, max: &mut usize) {
+        for cte in &sel.ctes {
+            walk_select(&cte.query, max);
+        }
         for item in &sel.projection {
             if let dovetail_sql::SelectItem::Expr { expr, .. } = item {
                 walk_expr(expr, max);
+            }
+        }
+        if let Some(dovetail_sql::TableFactor::Subquery { query, .. }) = &sel.from {
+            walk_select(query, max);
+        } else if let Some(dovetail_sql::TableFactor::TableFunction { args, .. }) = &sel.from {
+            for a in args {
+                walk_expr(a, max);
             }
         }
         if let Some(ref w) = sel.where_clause {
@@ -1438,7 +1668,17 @@ fn count_max_param(stmt: &Statement) -> usize {
         if let Some(ref h) = sel.having {
             walk_expr(h, max);
         }
+        for ob in &sel.order_by {
+            walk_expr(&ob.expr, max);
+        }
         for j in &sel.joins {
+            if let dovetail_sql::TableFactor::Subquery { query, .. } = &j.right {
+                walk_select(query, max);
+            } else if let dovetail_sql::TableFactor::TableFunction { args, .. } = &j.right {
+                for a in args {
+                    walk_expr(a, max);
+                }
+            }
             if let Some(ref on) = j.on {
                 walk_expr(on, max);
             }
@@ -1450,16 +1690,32 @@ fn count_max_param(stmt: &Statement) -> usize {
     let mut m = 0usize;
     match stmt {
         Statement::Select(s) => walk_select(s, &mut m),
-        Statement::Insert(ins) => match &ins.source {
-            dovetail_sql::InsertSource::Values(rows) => {
-                for r in rows {
-                    for e in r {
+        Statement::Insert(ins) => {
+            match &ins.source {
+                dovetail_sql::InsertSource::Values(rows) => {
+                    for r in rows {
+                        for e in r {
+                            walk_expr(e, &mut m);
+                        }
+                    }
+                }
+                dovetail_sql::InsertSource::Query(q) => walk_select(q, &mut m),
+            }
+            if let Some(ref oc) = ins.on_conflict {
+                if let dovetail_sql::OnConflictAction::DoUpdate(assigns) = &oc.action {
+                    for (_, e) in assigns {
                         walk_expr(e, &mut m);
                     }
                 }
             }
-            dovetail_sql::InsertSource::Query(q) => walk_select(q, &mut m),
-        },
+            if let Some(ref ret) = ins.returning {
+                for item in ret {
+                    if let dovetail_sql::SelectItem::Expr { expr, .. } = item {
+                        walk_expr(expr, &mut m);
+                    }
+                }
+            }
+        }
         Statement::Update(upd) => {
             for (_, e) in &upd.assignments {
                 walk_expr(e, &mut m);
@@ -1467,13 +1723,30 @@ fn count_max_param(stmt: &Statement) -> usize {
             if let Some(ref w) = upd.where_clause {
                 walk_expr(w, &mut m);
             }
+            if let Some(ref ret) = upd.returning {
+                for item in ret {
+                    if let dovetail_sql::SelectItem::Expr { expr, .. } = item {
+                        walk_expr(expr, &mut m);
+                    }
+                }
+            }
         }
         Statement::Delete(del) => {
             if let Some(ref w) = del.where_clause {
                 walk_expr(w, &mut m);
             }
+            if let Some(ref ret) = del.returning {
+                for item in ret {
+                    if let dovetail_sql::SelectItem::Expr { expr, .. } = item {
+                        walk_expr(expr, &mut m);
+                    }
+                }
+            }
         }
         Statement::VacuumInto(e) => walk_expr(e, &mut m),
+        Statement::Explain(inner) | Statement::ExplainAnalyze(inner) => {
+            m = count_max_param(inner);
+        }
         _ => {}
     }
     m
@@ -1565,8 +1838,15 @@ fn infer_param_oids(db: &Database, stmt: &Statement, param_oids: &mut [i32]) {
                 walk_expr(left, schema, param_oids);
                 walk_expr(right, schema, param_oids);
             }
+            dovetail_sql::Expr::Cast { expr, data_type } => {
+                if let dovetail_sql::Expr::Param(p) = expr.as_ref() {
+                    if *p >= 1 && *p <= param_oids.len() && param_oids[*p - 1] == 0 {
+                        param_oids[*p - 1] = pg_type_info_for_datatype(*data_type).0;
+                    }
+                }
+                walk_expr(expr, schema, param_oids);
+            }
             dovetail_sql::Expr::UnaryOp { expr, .. }
-            | dovetail_sql::Expr::Cast { expr, .. }
             | dovetail_sql::Expr::IsNull { expr, .. } => walk_expr(expr, schema, param_oids),
             dovetail_sql::Expr::Between {
                 expr, low, high, ..
@@ -1627,9 +1907,62 @@ fn infer_param_oids(db: &Database, stmt: &Statement, param_oids: &mut [i32]) {
     }
     match stmt {
         Statement::Select(s) => walk_select(db, s, param_oids),
+        Statement::Insert(ins) => {
+            let schema = db.table_schema(&ins.table_name);
+            if let Some(ref s) = schema {
+                if let dovetail_sql::InsertSource::Values(rows) = &ins.source {
+                    for r in rows {
+                        for (pos, expr) in r.iter().enumerate() {
+                            let target_col = if let Some(ref col_names) = ins.columns {
+                                col_names.get(pos).and_then(|cn| s.column_index(cn))
+                            } else if pos < s.columns.len() {
+                                Some(pos)
+                            } else {
+                                None
+                            };
+                            if let Some(ci) = target_col {
+                                if let dovetail_sql::Expr::Param(p) = expr {
+                                    if *p >= 1 && *p <= param_oids.len() && param_oids[*p - 1] == 0 {
+                                        param_oids[*p - 1] =
+                                            pg_type_info_for_datatype(s.columns[ci].data_type).0;
+                                    }
+                                }
+                            }
+                            walk_expr(expr, Some(s.as_ref()), param_oids);
+                        }
+                    }
+                } else if let dovetail_sql::InsertSource::Query(q) = &ins.source {
+                    walk_select(db, q, param_oids);
+                }
+                if let Some(ref oc) = ins.on_conflict {
+                    if let dovetail_sql::OnConflictAction::DoUpdate(assigns) = &oc.action {
+                        for (col_name, expr) in assigns {
+                            if let dovetail_sql::Expr::Param(p) = expr {
+                                if *p >= 1 && *p <= param_oids.len() && param_oids[*p - 1] == 0 {
+                                    if let Some(oid) = col_oid(col_name, Some(s.as_ref())) {
+                                        param_oids[*p - 1] = oid;
+                                    }
+                                }
+                            }
+                            walk_expr(expr, Some(s.as_ref()), param_oids);
+                        }
+                    }
+                }
+            }
+        }
         Statement::Update(upd) => {
             let schema = db.table_schema(&upd.table_name);
             let s_ref = schema.as_deref();
+            for (col_name, expr) in &upd.assignments {
+                if let dovetail_sql::Expr::Param(p) = expr {
+                    if *p >= 1 && *p <= param_oids.len() && param_oids[*p - 1] == 0 {
+                        if let Some(oid) = col_oid(col_name, s_ref) {
+                            param_oids[*p - 1] = oid;
+                        }
+                    }
+                }
+                walk_expr(expr, s_ref, param_oids);
+            }
             if let Some(ref w) = upd.where_clause {
                 walk_expr(w, s_ref, param_oids);
             }
@@ -1641,7 +1974,107 @@ fn infer_param_oids(db: &Database, stmt: &Statement, param_oids: &mut [i32]) {
                 walk_expr(w, s_ref, param_oids);
             }
         }
+        Statement::Explain(inner) | Statement::ExplainAnalyze(inner) => {
+            infer_param_oids(db, inner, param_oids);
+        }
         _ => {}
+    }
+}
+
+fn is_virtual_system_table(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.starts_with("pg_catalog.")
+        || lower.starts_with("information_schema.")
+        || lower.starts_with("pg_")
+        || lower == "sqlite_master"
+        || lower == "sqlite_schema"
+}
+
+fn strip_public_schema(name: &str) -> &str {
+    if name.len() > 7 && name[..7].eq_ignore_ascii_case("public.") {
+        &name[7..]
+    } else {
+        name
+    }
+}
+
+/// Validates referenced tables at Extended Query `Parse` time so missing tables fail with `42P01`
+/// immediately (matching PostgreSQL pipeline error semantics in `#38`).
+fn validate_parsed_tables(db: &Database, stmt: &Statement) -> dovetail_common::Result<()> {
+    fn check_name(db: &Database, name: &str, ctes: &HashSet<String>) -> dovetail_common::Result<()> {
+        let stripped = strip_public_schema(name);
+        let lower = stripped.to_ascii_lowercase();
+        if ctes.contains(&lower)
+            || is_virtual_system_table(name)
+            || is_virtual_system_table(stripped)
+            || db.table_id(stripped).is_some()
+            || db.table_id(name).is_some()
+            || db.has_view(stripped)
+            || db.has_view(name)
+        {
+            return Ok(());
+        }
+        Err(DovetailError::InvalidSchema(format!(
+            "relation \"{}\" does not exist",
+            name
+        )))
+    }
+    fn check_select(
+        db: &Database,
+        sel: &dovetail_sql::SelectStmt,
+        outer_ctes: &HashSet<String>,
+    ) -> dovetail_common::Result<()> {
+        let mut ctes = outer_ctes.clone();
+        for cte in &sel.ctes {
+            ctes.insert(cte.name.to_ascii_lowercase());
+            check_select(db, &cte.query, &ctes)?;
+        }
+        if let Some(ref f) = sel.from {
+            match f {
+                dovetail_sql::TableFactor::Table { name, .. } => check_name(db, name, &ctes)?,
+                dovetail_sql::TableFactor::Subquery { query, .. } => check_select(db, query, &ctes)?,
+                dovetail_sql::TableFactor::TableFunction { .. } => {}
+            }
+        }
+        for j in &sel.joins {
+            match &j.right {
+                dovetail_sql::TableFactor::Table { name, .. } => check_name(db, name, &ctes)?,
+                dovetail_sql::TableFactor::Subquery { query, .. } => check_select(db, query, &ctes)?,
+                dovetail_sql::TableFactor::TableFunction { .. } => {}
+            }
+        }
+        if let Some(ref sop) = sel.set_op {
+            check_select(db, &sop.right, &ctes)?;
+        }
+        Ok(())
+    }
+
+    let empty = HashSet::new();
+    match stmt {
+        Statement::Select(s) => check_select(db, s, &empty),
+        Statement::Insert(ins) => {
+            check_name(db, &ins.table_name, &empty)?;
+            if let dovetail_sql::InsertSource::Query(q) = &ins.source {
+                check_select(db, q, &empty)?;
+            }
+            Ok(())
+        }
+        Statement::Update(upd) => check_name(db, &upd.table_name, &empty),
+        Statement::Delete(del) => check_name(db, &del.table_name, &empty),
+        Statement::Explain(inner) | Statement::ExplainAnalyze(inner) => {
+            validate_parsed_tables(db, inner)
+        }
+        _ => Ok(()),
+    }
+}
+
+fn canonical_param_status_name(k_lower: &str) -> Option<&'static str> {
+    match k_lower {
+        "client_encoding" => Some("client_encoding"),
+        "timezone" => Some("TimeZone"),
+        "datestyle" => Some("DateStyle"),
+        "application_name" => Some("application_name"),
+        _ => None,
     }
 }
 

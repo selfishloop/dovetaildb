@@ -790,12 +790,13 @@ impl Connection {
                         })
                     {
                         if let Value::Int64(pk) = params[ins_plan.pk_col_idx] {
-                            self.put_row_in_active_txn_entry(
+                            self.write_row_in_active_txn_entry(
                                 ins_plan.table_id,
                                 &ins_plan.entry.0,
                                 ins_plan.has_indexes,
                                 pk,
                                 params,
+                                ins_plan.or_replace,
                             )?;
                             return Ok(QueryResult::empty(1));
                         }
@@ -1237,7 +1238,19 @@ impl Connection {
     fn put_row_in_active_txn(&mut self, table_id: TableId, pk: i64, values: &[Value]) -> Result<()> {
         let entry = self.db.get_table(table_id)?;
         let has_indexes = !entry.json_indexes.read().unwrap().is_empty();
-        self.put_row_in_active_txn_entry(table_id, &entry, has_indexes, pk, values)
+        self.write_row_in_active_txn_entry(table_id, &entry, has_indexes, pk, values, true)
+    }
+
+    fn insert_row_in_active_txn(
+        &mut self,
+        table_id: TableId,
+        pk: i64,
+        values: &[Value],
+        allow_overwrite: bool,
+    ) -> Result<()> {
+        let entry = self.db.get_table(table_id)?;
+        let has_indexes = !entry.json_indexes.read().unwrap().is_empty();
+        self.write_row_in_active_txn_entry(table_id, &entry, has_indexes, pk, values, allow_overwrite)
     }
 
     fn put_row_in_active_txn_entry(
@@ -1248,11 +1261,24 @@ impl Connection {
         pk: i64,
         values: &[Value],
     ) -> Result<()> {
+        self.write_row_in_active_txn_entry(table_id, entry, has_indexes, pk, values, true)
+    }
+
+    fn write_row_in_active_txn_entry(
+        &mut self,
+        table_id: TableId,
+        entry: &TableEntry,
+        has_indexes: bool,
+        pk: i64,
+        values: &[Value],
+        allow_overwrite: bool,
+    ) -> Result<()> {
         self.db.ensure_writable()?;
         let key = encode_i64_key(pk);
         let snap = self.active.as_ref().unwrap().snapshot;
 
-        if let Some(shard) = self.db.lock_mgr.try_lock_8(table_id, key, snap.txn_id)? {
+        let newly_locked = self.db.lock_mgr.try_lock_8(table_id, key, snap.txn_id)?;
+        if let Some(shard) = newly_locked {
             let tx = self.active.as_mut().unwrap();
             tx.locked_keys.push((table_id, key));
             tx.locked_shard_mask |= 1u64 << shard;
@@ -1268,17 +1294,23 @@ impl Connection {
         }
 
         // Encode into reusable scratch buffer (ZERO per-row heap allocation!)
-        encode_row(&entry.schema, snap.txn_id, 0, values, &mut self.scratch_row_buf)?;
+        if let Err(e) = encode_row(&entry.schema, snap.txn_id, 0, values, &mut self.scratch_row_buf) {
+            if newly_locked.is_some() {
+                self.db.lock_mgr.unlock_one_8(table_id, key, snap.txn_id);
+                self.active.as_mut().unwrap().locked_keys.pop();
+            }
+            return Err(e);
+        }
 
         let cur_lsn = self.db.wal.current_lsn();
-        // Fast-path A: O(1) rightmost-leaf append! Key is guaranteed new, so skip visibility_guard
-        // AND root-to-leaf traversal completely!
+        // Fast-path A: O(1) rightmost-leaf append! Key is guaranteed strictly new (> max key),
+        // so skip visibility_guard AND root-to-leaf traversal completely!
         let mut pushed_vs = false;
-        let prev_opt = if entry
+        let prev_res = if entry
             .tree
             .try_append_rightmost(&key, &self.scratch_row_buf, cur_lsn)?
         {
-            None
+            Ok(None)
         } else {
             let old_root = entry.tree.root_page_id();
             let db = &self.db;
@@ -1289,6 +1321,9 @@ impl Connection {
                 .tree
                 .upsert_checked(&key, &self.scratch_row_buf, cur_lsn, |prev_bytes| {
                     if let Some((prev_xmin, prev_xmax)) = row_xmin_xmax(prev_bytes) {
+                        if !allow_overwrite && vis.is_live_for_insert(prev_xmin, prev_xmax, snap.txn_id) {
+                            return Err(DovetailError::DuplicateKey);
+                        }
                         if vis.has_write_conflict(prev_xmin, &snap)
                             || (prev_xmax != 0 && vis.has_write_conflict(prev_xmax, &snap))
                         {
@@ -1309,15 +1344,29 @@ impl Connection {
                             );
                             pushed_vs = true;
                         }
+                    } else if !allow_overwrite {
+                        return Err(DovetailError::DuplicateKey);
                     }
                     Ok(())
-                })?;
+                });
             drop(vis);
-            let new_root = entry.tree.root_page_id();
-            if new_root != old_root {
-                self.db.persist_table_root(entry, new_root, cur_lsn)?;
+            if prev.is_ok() {
+                let new_root = entry.tree.root_page_id();
+                if new_root != old_root {
+                    self.db.persist_table_root(entry, new_root, cur_lsn)?;
+                }
             }
             prev
+        };
+        let prev_opt = match prev_res {
+            Ok(p) => p,
+            Err(e) => {
+                if newly_locked.is_some() {
+                    self.db.lock_mgr.unlock_one_8(table_id, key, snap.txn_id);
+                    self.active.as_mut().unwrap().locked_keys.pop();
+                }
+                return Err(e);
+            }
         };
 
         let mut has_gin_fts = false;
@@ -1524,12 +1573,13 @@ impl Connection {
                                 ));
                             }
                         };
-                        self.put_row_in_active_txn_entry(
+                        self.write_row_in_active_txn_entry(
                             tid,
                             &entry,
                             false,
                             pk,
                             &params[..row_exprs.len()],
+                            ins.or_replace,
                         )?;
                         return Ok(QueryResult::empty(1));
                     }
@@ -1573,7 +1623,14 @@ impl Connection {
                                 ));
                             }
                         };
-                        let res = self.put_row_in_active_txn_entry(tid, &entry, false, pk, &vals);
+                        let res = self.write_row_in_active_txn_entry(
+                            tid,
+                            &entry,
+                            false,
+                            pk,
+                            &vals,
+                            ins.or_replace,
+                        );
                         self.scratch_row_vals = vals;
                         res?;
                         return Ok(QueryResult::empty(1));
@@ -1618,144 +1675,196 @@ impl Connection {
             InsertSource::Query(q) => self.db.exec_select_at_snapshot(q, params, &snap)?.rows,
         };
 
-        let mut affected_rows: Vec<Vec<Value>> = Vec::new();
-        for src_vals in raw_rows {
-            let mut row_vals: Vec<Value> = entry
-                .constraints
-                .defaults
-                .iter()
-                .map(|d| d.clone().unwrap_or(Value::Null))
-                .collect();
-            for (pos, raw_val) in src_vals.into_iter().enumerate() {
-                let target_col = match &col_map {
-                    Some(m) => *m.get(pos).ok_or_else(|| {
-                        DovetailError::InvalidArgument("Too many VALUES in INSERT".into())
-                    })?,
-                    None => pos,
-                };
-                if target_col >= schema.columns.len() {
-                    return Err(DovetailError::InvalidArgument(
-                        "Too many VALUES in INSERT".into(),
-                    ));
-                }
-                let target_dt = schema.columns[target_col].data_type;
-                row_vals[target_col] = if matches!(raw_val, Value::Null) {
-                    Value::Null
-                } else if raw_val.data_type() == Some(target_dt) {
-                    raw_val
-                } else {
-                    cast_value(raw_val, target_dt, self.db.json_dict())?
-                };
-            }
-            if let Some(ai_col) = entry.constraints.auto_inc_col {
-                if matches!(row_vals[ai_col], Value::Null) {
-                    let next_id = entry
-                        .constraints
-                        .next_auto_inc
-                        .fetch_add(1, AtomicOrdering::AcqRel) as i64;
-                    row_vals[ai_col] = Value::Int64(next_id);
-                } else if let Value::Int64(explicit_id) = row_vals[ai_col] {
-                    if explicit_id >= 0 {
-                        let next_needed = (explicit_id as u64) + 1;
-                        entry
-                            .constraints
-                            .next_auto_inc
-                            .fetch_max(next_needed, AtomicOrdering::AcqRel);
-                    }
-                }
-            }
-            let pk = if entry.constraints.synthetic_pk {
-                entry
+        // Snapshot statement-level undo boundary so multi-row INSERT rolls back atomically on ANY error!
+        let (stmt_undo_len, stmt_wal_len, stmt_arena_len, stmt_locked_len) = {
+            let tx = self.active.as_ref().unwrap();
+            (
+                tx.undo_log.len(),
+                tx.wal_entries.len(),
+                tx.wal_arena.len(),
+                tx.locked_keys.len(),
+            )
+        };
+
+        let stmt_res: Result<Vec<Vec<Value>>> = (|| {
+            let mut affected_rows: Vec<Vec<Value>> = Vec::new();
+            for src_vals in raw_rows {
+                let mut row_vals: Vec<Value> = entry
                     .constraints
-                    .next_auto_inc
-                    .fetch_add(1, AtomicOrdering::AcqRel) as i64
-            } else {
-                match row_vals[schema.primary_key_col] {
-                    Value::Int64(id) => id,
-                    _ => {
+                    .defaults
+                    .iter()
+                    .map(|d| d.clone().unwrap_or(Value::Null))
+                    .collect();
+                for (pos, raw_val) in src_vals.into_iter().enumerate() {
+                    let target_col = match &col_map {
+                        Some(m) => *m.get(pos).ok_or_else(|| {
+                            DovetailError::InvalidArgument("Too many VALUES in INSERT".into())
+                        })?,
+                        None => pos,
+                    };
+                    if target_col >= schema.columns.len() {
                         return Err(DovetailError::InvalidArgument(
-                            "Primary key must be an integer".into(),
+                            "Too many VALUES in INSERT".into(),
                         ));
                     }
+                    let target_dt = schema.columns[target_col].data_type;
+                    row_vals[target_col] = if matches!(raw_val, Value::Null) {
+                        Value::Null
+                    } else if raw_val.data_type() == Some(target_dt) {
+                        raw_val
+                    } else {
+                        cast_value(raw_val, target_dt, self.db.json_dict())?
+                    };
                 }
-            };
-            if let Some(ref conflict) = ins.on_conflict {
-                if let Some((conflict_pk, existing_row)) =
-                    self.db.find_insert_conflict(&entry, tid, pk, &row_vals, &snap)?
-                {
-                    match &conflict.action {
-                        dovetail_sql::OnConflictAction::DoNothing => continue,
-                        dovetail_sql::OnConflictAction::DoUpdate(assigns) => {
-                            let updated = self.db.eval_on_conflict_update(
-                                &entry,
-                                &ins.table_name,
-                                existing_row.clone(),
-                                &row_vals,
-                                assigns,
-                                params,
-                            )?;
-                            self.db.enforce_check_constraints(&entry, &updated)?;
-                            self.db
-                                .enforce_unique_constraints(&entry, conflict_pk, &updated)?;
-                            self.db
-                                .enforce_foreign_keys_on_write(&entry, &updated, &snap)?;
-                            trigger::fire_triggers_in_conn(
-                                self,
-                                &ins.table_name,
-                                schema,
-                                TriggerTiming::Before,
-                                TriggerEvent::Update,
-                                Some(&existing_row),
-                                Some(&updated),
-                            )?;
-                            self.enforce_foreign_keys_on_update_in_txn(
-                                &ins.table_name,
-                                schema,
-                                &existing_row,
-                                &updated,
-                                &snap,
-                            )?;
-                            self.put_row_in_active_txn(tid, conflict_pk, &updated)?;
-                            trigger::fire_triggers_in_conn(
-                                self,
-                                &ins.table_name,
-                                schema,
-                                TriggerTiming::After,
-                                TriggerEvent::Update,
-                                Some(&existing_row),
-                                Some(&updated),
-                            )?;
-                            affected_rows.push(updated);
-                            continue;
+                if let Some(ai_col) = entry.constraints.auto_inc_col {
+                    if matches!(row_vals[ai_col], Value::Null) {
+                        let next_id = entry
+                            .constraints
+                            .next_auto_inc
+                            .fetch_add(1, AtomicOrdering::AcqRel) as i64;
+                        row_vals[ai_col] = Value::Int64(next_id);
+                    } else if let Value::Int64(explicit_id) = row_vals[ai_col] {
+                        if explicit_id >= 0 {
+                            let next_needed = (explicit_id as u64) + 1;
+                            entry
+                                .constraints
+                                .next_auto_inc
+                                .fetch_max(next_needed, AtomicOrdering::AcqRel);
                         }
                     }
                 }
+                let pk = if entry.constraints.synthetic_pk {
+                    entry
+                        .constraints
+                        .next_auto_inc
+                        .fetch_add(1, AtomicOrdering::AcqRel) as i64
+                } else {
+                    match row_vals[schema.primary_key_col] {
+                        Value::Int64(id) => id,
+                        _ => {
+                            return Err(DovetailError::InvalidArgument(
+                                "Primary key must be an integer".into(),
+                            ));
+                        }
+                    }
+                };
+                if let Some(ref conflict) = ins.on_conflict {
+                    if let Some((conflict_pk, existing_row)) =
+                        self.db.find_insert_conflict(&entry, tid, pk, &row_vals, &snap)?
+                    {
+                        match &conflict.action {
+                            dovetail_sql::OnConflictAction::DoNothing => continue,
+                            dovetail_sql::OnConflictAction::DoUpdate(assigns) => {
+                                let updated = self.db.eval_on_conflict_update(
+                                    &entry,
+                                    &ins.table_name,
+                                    existing_row.clone(),
+                                    &row_vals,
+                                    assigns,
+                                    params,
+                                )?;
+                                self.db.enforce_check_constraints(&entry, &updated)?;
+                                self.db
+                                    .enforce_unique_constraints(&entry, conflict_pk, &updated)?;
+                                self.db
+                                    .enforce_foreign_keys_on_write(&entry, &updated, &snap)?;
+                                trigger::fire_triggers_in_conn(
+                                    self,
+                                    &ins.table_name,
+                                    schema,
+                                    TriggerTiming::Before,
+                                    TriggerEvent::Update,
+                                    Some(&existing_row),
+                                    Some(&updated),
+                                )?;
+                                self.enforce_foreign_keys_on_update_in_txn(
+                                    &ins.table_name,
+                                    schema,
+                                    &existing_row,
+                                    &updated,
+                                    &snap,
+                                )?;
+                                self.put_row_in_active_txn(tid, conflict_pk, &updated)?;
+                                trigger::fire_triggers_in_conn(
+                                    self,
+                                    &ins.table_name,
+                                    schema,
+                                    TriggerTiming::After,
+                                    TriggerEvent::Update,
+                                    Some(&existing_row),
+                                    Some(&updated),
+                                )?;
+                                affected_rows.push(updated);
+                                continue;
+                            }
+                        }
+                    }
+                }
+                self.db.enforce_check_constraints(&entry, &row_vals)?;
+                self.db.enforce_unique_constraints(&entry, pk, &row_vals)?;
+                self.db
+                    .enforce_foreign_keys_on_write(&entry, &row_vals, &snap)?;
+                trigger::fire_triggers_in_conn(
+                    self,
+                    &ins.table_name,
+                    schema,
+                    TriggerTiming::Before,
+                    TriggerEvent::Insert,
+                    None,
+                    Some(&row_vals),
+                )?;
+                match self.insert_row_in_active_txn(tid, pk, &row_vals, ins.or_replace) {
+                    Ok(()) => {}
+                    Err(DovetailError::DuplicateKey)
+                        if matches!(
+                            ins.on_conflict.as_ref().map(|c| &c.action),
+                            Some(dovetail_sql::OnConflictAction::DoNothing)
+                        ) =>
+                    {
+                        continue;
+                    }
+                    Err(e) => return Err(e),
+                }
+                trigger::fire_triggers_in_conn(
+                    self,
+                    &ins.table_name,
+                    schema,
+                    TriggerTiming::After,
+                    TriggerEvent::Insert,
+                    None,
+                    Some(&row_vals),
+                )?;
+                affected_rows.push(row_vals);
             }
-            self.db.enforce_check_constraints(&entry, &row_vals)?;
-            self.db.enforce_unique_constraints(&entry, pk, &row_vals)?;
-            self.db
-                .enforce_foreign_keys_on_write(&entry, &row_vals, &snap)?;
-            trigger::fire_triggers_in_conn(
-                self,
-                &ins.table_name,
-                schema,
-                TriggerTiming::Before,
-                TriggerEvent::Insert,
-                None,
-                Some(&row_vals),
-            )?;
-            self.put_row_in_active_txn(tid, pk, &row_vals)?;
-            trigger::fire_triggers_in_conn(
-                self,
-                &ins.table_name,
-                schema,
-                TriggerTiming::After,
-                TriggerEvent::Insert,
-                None,
-                Some(&row_vals),
-            )?;
-            affected_rows.push(row_vals);
-        }
+            Ok(affected_rows)
+        })();
+
+        let affected_rows = match stmt_res {
+            Ok(rows) => rows,
+            Err(e) => {
+                // Atomic statement-level rollback inside explicit transaction!
+                let cur_lsn = self.db.wal.current_lsn();
+                let tx = self.active.as_mut().unwrap();
+                let txn_id = tx.snapshot.txn_id;
+                tx.pending_gin_fts.retain(|d| d.undo_idx < stmt_undo_len);
+                Self::apply_undo_entries(
+                    &self.db,
+                    &mut tx.undo_log,
+                    stmt_undo_len,
+                    txn_id,
+                    cur_lsn,
+                    tx.gin_fts_flushed_watermark,
+                );
+                tx.gin_fts_flushed_watermark = tx.gin_fts_flushed_watermark.min(stmt_undo_len);
+                tx.wal_entries.truncate(stmt_wal_len);
+                tx.wal_arena.truncate(stmt_arena_len);
+                for &(t, k) in &tx.locked_keys[stmt_locked_len..] {
+                    self.db.lock_mgr.unlock_one_8(t, k, txn_id);
+                }
+                tx.locked_keys.truncate(stmt_locked_len);
+                return Err(e);
+            }
+        };
         self.db.build_dml_result(
             &ins.table_name,
             &entry.schema,

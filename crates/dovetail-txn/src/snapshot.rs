@@ -109,6 +109,22 @@ impl TxnManager {
         (txn_id, ts)
     }
 
+    /// Reserves a fresh `TxnId` without publishing it as committed yet (used by strict autocommit
+    /// inserts to acquire row locks before PK checks and WAL commit).
+    #[inline]
+    pub fn reserve_txn_id(&self) -> TxnId {
+        self.next_txn_id.fetch_add(1, Ordering::AcqRel)
+    }
+
+    /// Publishes a previously reserved autocommit `TxnId` as committed.
+    #[inline]
+    pub fn commit_reserved(&self, txn_id: TxnId) -> Timestamp {
+        let mut st = self.statuses.write().unwrap();
+        let ts = self.commit_ts.fetch_add(1, Ordering::AcqRel) + 1;
+        st.insert(txn_id, TxnStatus::Committed(ts));
+        ts
+    }
+
     /// Returns true if any explicit `BEGIN` transaction is currently in flight.
     #[inline]
     pub fn has_active_txns(&self) -> bool {
@@ -248,6 +264,43 @@ impl<'a> VisibilityGuard<'a> {
             TxnStatus::Committed(cts) => cts > snapshot.read_ts,
             TxnStatus::Aborted => false,
         }
+    }
+
+    #[inline]
+    pub fn status_of(&self, txn_id: TxnId) -> TxnStatus {
+        if txn_id == 0 || txn_id <= self.pruned_watermark {
+            return TxnStatus::Committed(0);
+        }
+        self.statuses
+            .get(&txn_id)
+            .copied()
+            .unwrap_or(TxnStatus::Committed(0))
+    }
+
+    /// Returns `true` if a physical B+Tree row `(xmin, xmax)` represents a LIVE row that blocks
+    /// a strict `INSERT` of the same primary key (returning `DuplicateKey` / SQLSTATE `23505`).
+    ///
+    /// A row is live iff its creator `xmin` is NOT aborted AND it has not been deleted by a
+    /// committed transaction or by `my_txn_id` itself.
+    #[inline]
+    pub fn is_live_for_insert(&self, xmin: TxnId, xmax: TxnId, my_txn_id: TxnId) -> bool {
+        let creator_live = if my_txn_id != 0 && xmin == my_txn_id {
+            true
+        } else {
+            !matches!(self.status_of(xmin), TxnStatus::Aborted)
+        };
+        if !creator_live {
+            return false;
+        }
+        if xmax == 0 {
+            return true;
+        }
+        if my_txn_id != 0 && xmax == my_txn_id {
+            // Deleted earlier in our own transaction -> re-insert of this PK is allowed!
+            return false;
+        }
+        // Only live if the deleting transaction aborted; committed/active delete means dead/conflicting.
+        matches!(self.status_of(xmax), TxnStatus::Aborted)
     }
 
     #[inline]

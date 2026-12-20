@@ -115,6 +115,7 @@ pub(crate) struct FastInsertPlan {
     pub(crate) pk_col_idx: usize,
     pub(crate) col_types: Vec<DataType>,
     pub(crate) has_indexes: bool,
+    pub(crate) or_replace: bool,
 }
 
 /// Precompiled zero-allocation plan for simple parameterized PK updates:
@@ -357,6 +358,7 @@ impl Database {
             pk_col_idx: entry.schema.primary_key_col,
             col_types,
             has_indexes,
+            or_replace: ins.or_replace,
         })
     }
 
@@ -1296,7 +1298,15 @@ impl Database {
                     None,
                     Some(&row_vals),
                 )?;
-                self.put_row_i64(tid, pk, &row_vals)?;
+                match self.insert_row_i64_strict(tid, pk, &row_vals) {
+                    Ok(()) => {}
+                    Err(DovetailError::DuplicateKey)
+                        if matches!(conflict.action, OnConflictAction::DoNothing) =>
+                    {
+                        continue;
+                    }
+                    Err(e) => return Err(e),
+                }
                 trigger::fire_triggers(
                     self,
                     &ins.table_name,
@@ -1487,9 +1497,17 @@ impl Database {
         }
 
         if batch.len() == 1 {
-            self.put_row_i64(tid, batch[0].0, &batch[0].1)?;
+            if ins.or_replace {
+                self.put_row_i64(tid, batch[0].0, &batch[0].1)?;
+            } else {
+                self.insert_row_i64_strict(tid, batch[0].0, &batch[0].1)?;
+            }
         } else if !batch.is_empty() {
-            self.insert_batch_i64(tid, &batch)?;
+            if ins.or_replace {
+                self.insert_batch_i64(tid, &batch)?;
+            } else {
+                self.insert_batch_i64_strict(tid, &batch)?;
+            }
         }
         let inserted_rows: Vec<Vec<Value>> = batch.into_iter().map(|(_, r)| r).collect();
         for row_vals in &inserted_rows {
@@ -2522,6 +2540,7 @@ impl Database {
             )?;
 
             // Execute JOIN pipeline (LATERAL JSON TVF, INLJ for selective left -> PK right, or Bloom Hash Join!)
+            let mut streaming_cross_agg: Option<(Vec<String>, Vec<Vec<Value>>)> = None;
             for join in &sel.joins {
                 // LATERAL or JSON Table-Valued Function JOIN (`jsonb_each`, `jsonb_array_elements`, ...)
                 if let TableFactor::TableFunction {
@@ -2648,6 +2667,30 @@ impl Database {
                 )?;
                 remaining_where.extend(unpushed);
 
+                // Streaming CROSS JOIN + GROUP BY fast path: avoids O(N*M) RAM explosion
+                // (e.g. 5000 x 5000 = 25M rows -> <1 MiB RAM instead of 3.6 GiB!) and checks cancellation.
+                let is_agg_query = !sel.group_by.is_empty()
+                    || sel.grouping_sets.is_some()
+                    || has_aggregates(&sel.projection);
+                if sel.joins.len() == 1
+                    && join.join_type == dovetail_sql::JoinType::Cross
+                    && join.on.is_none()
+                    && is_agg_query
+                    && sel.grouping_sets.is_none()
+                    && remaining_where.is_empty()
+                    && std::env::var_os("DOVETAIL_DISABLE_STREAMING_CROSS_JOIN").is_none()
+                {
+                    let out_layout = cur_layout.concat(&r_layout);
+                    streaming_cross_agg = Some(self.exec_streaming_cross_join_aggregate(
+                        sel,
+                        &out_layout,
+                        &cur_rows,
+                        &r_rows,
+                        params,
+                    )?);
+                    break;
+                }
+
                 let (next_layout, next_rows) = self.apply_join_clause(
                     join,
                     cur_layout,
@@ -2703,7 +2746,9 @@ impl Database {
             let is_agg = !sel.group_by.is_empty()
                 || sel.grouping_sets.is_some()
                 || has_aggregates(&sel.projection);
-            let proj_res = if is_agg {
+            let proj_res = if let Some(res) = streaming_cross_agg {
+                res
+            } else if is_agg {
                 self.exec_hash_aggregate(sel, &cur_layout, &cur_rows, params)?
             } else if window::has_window_functions(&sel.projection) {
                 window::exec_window_projection(self, sel, &cur_layout, &cur_rows, params)?
@@ -3143,7 +3188,10 @@ impl Database {
         }
 
         let mut out_rows = Vec::with_capacity(rows.len());
-        for row in rows {
+        for (row_idx, row) in rows.iter().enumerate() {
+            if (row_idx & 1023) == 0 {
+                dovetail_common::check_query_canceled()?;
+            }
             let mut projected = Vec::with_capacity(bound_projs.len());
             for bp in &bound_projs {
                 let val = match bp {
@@ -3542,6 +3590,158 @@ impl Database {
         self.exec_single_grouping_set(sel, &sel.group_by, &[], layout, rows, params)
     }
 
+    fn exec_streaming_cross_join_aggregate(
+        &self,
+        sel: &SelectStmt,
+        layout: &RowLayout,
+        left_rows: &[Vec<Value>],
+        right_rows: &[Vec<Value>],
+        params: &[Value],
+    ) -> Result<(Vec<String>, Vec<Vec<Value>>)> {
+        let mut bound_groups = Vec::with_capacity(sel.group_by.len());
+        for g in &sel.group_by {
+            bound_groups.push(bind_expr(g, layout, params)?);
+        }
+        let mut agg_specs: Vec<AggSpec> = Vec::new();
+        for item in &sel.projection {
+            if let SelectItem::Expr { expr, .. } = item {
+                collect_agg_specs(expr, layout, params, &mut agg_specs)?;
+            }
+        }
+        if let Some(h) = &sel.having {
+            collect_agg_specs(h, layout, params, &mut agg_specs)?;
+        }
+
+        struct GroupBucket {
+            sample_row: Vec<Value>,
+            accs: Vec<AggAcc>,
+        }
+
+        let mut buckets: FxHashMap<HashKey, usize> =
+            FxHashMap::with_capacity_and_hasher(64, Default::default());
+        let mut group_list: Vec<GroupBucket> = Vec::new();
+        let left_width = left_rows.first().map(|r| r.len()).unwrap_or(0);
+        let right_width = right_rows.first().map(|r| r.len()).unwrap_or(0);
+        let mut scratch: Vec<Value> = Vec::with_capacity(left_width + right_width);
+
+        for lrow in left_rows {
+            dovetail_common::check_query_canceled()?;
+            for (ri, rrow) in right_rows.iter().enumerate() {
+                if (ri & 1023) == 0 {
+                    dovetail_common::check_query_canceled()?;
+                }
+                scratch.clear();
+                scratch.extend(lrow.iter().cloned());
+                scratch.extend(rrow.iter().cloned());
+
+                let gkey = if bound_groups.is_empty() {
+                    HashKey::Int(0)
+                } else if bound_groups.len() == 1 {
+                    HashKey::from_value(&eval_bound(&bound_groups[0], &scratch, &self.json_dict)?)
+                } else {
+                    let mut parts = Vec::with_capacity(bound_groups.len());
+                    for bg in &bound_groups {
+                        parts.push(HashKey::from_value(&eval_bound(bg, &scratch, &self.json_dict)?));
+                    }
+                    HashKey::Tuple(parts)
+                };
+
+                let b_idx = if let Some(&idx) = buckets.get(&gkey) {
+                    idx
+                } else {
+                    let idx = group_list.len();
+                    let accs = agg_specs
+                        .iter()
+                        .map(|s| AggAcc::new(s.kind, s.distinct))
+                        .collect();
+                    group_list.push(GroupBucket {
+                        sample_row: scratch.clone(),
+                        accs,
+                    });
+                    buckets.insert(gkey, idx);
+                    idx
+                };
+
+                let bucket = &mut group_list[b_idx];
+                for (spec, acc) in agg_specs.iter().zip(&mut bucket.accs) {
+                    if let Some(ref f_bound) = spec.filter {
+                        if !is_truthy(&eval_bound(f_bound, &scratch, &self.json_dict)?) {
+                            continue;
+                        }
+                    }
+                    let val = match &spec.arg {
+                        Some(b_arg) => eval_bound(b_arg, &scratch, &self.json_dict)?,
+                        None => Value::Int64(1),
+                    };
+                    if let Some(ref sep_bound) = spec.sep_arg {
+                        if let Value::Text(sep) = eval_bound(sep_bound, &scratch, &self.json_dict)? {
+                            acc.set_separator(sep);
+                        }
+                    }
+                    acc.update(&val);
+                }
+            }
+        }
+
+        if group_list.is_empty() && bound_groups.is_empty() {
+            let accs = agg_specs
+                .iter()
+                .map(|s| AggAcc::new(s.kind, s.distinct))
+                .collect();
+            group_list.push(GroupBucket {
+                sample_row: vec![Value::Null; layout.columns.len()],
+                accs,
+            });
+        }
+
+        let mut out_cols = Vec::new();
+        for item in &sel.projection {
+            if let SelectItem::Expr { expr, alias } = item {
+                out_cols.push(alias.clone().unwrap_or_else(|| expr_default_name(expr)));
+            }
+        }
+        let mut out_rows = Vec::with_capacity(group_list.len());
+        for bucket in &group_list {
+            let agg_vals: Vec<Value> = bucket
+                .accs
+                .iter()
+                .map(|a| a.finalize_with_dict(&self.json_dict))
+                .collect();
+            if let Some(having) = &sel.having {
+                let hv = eval_agg_expr(
+                    having,
+                    layout,
+                    &bucket.sample_row,
+                    &agg_specs,
+                    &agg_vals,
+                    &[],
+                    params,
+                    &self.json_dict,
+                )?;
+                if !is_truthy(&hv) {
+                    continue;
+                }
+            }
+            let mut row_out = Vec::with_capacity(sel.projection.len());
+            for item in &sel.projection {
+                if let SelectItem::Expr { expr, .. } = item {
+                    row_out.push(eval_agg_expr(
+                        expr,
+                        layout,
+                        &bucket.sample_row,
+                        &agg_specs,
+                        &agg_vals,
+                        &[],
+                        params,
+                        &self.json_dict,
+                    )?);
+                }
+            }
+            out_rows.push(row_out);
+        }
+        Ok((out_cols, out_rows))
+    }
+
     fn exec_single_grouping_set(
         &self,
         sel: &SelectStmt,
@@ -3577,7 +3777,10 @@ impl Database {
             FxHashMap::with_capacity_and_hasher(64, Default::default());
         let mut group_list: Vec<GroupBucket> = Vec::new();
 
-        for row in rows {
+        for (row_idx, row) in rows.iter().enumerate() {
+            if (row_idx & 1023) == 0 {
+                dovetail_common::check_query_canceled()?;
+            }
             let gkey = if bound_groups.is_empty() {
                 HashKey::Int(0)
             } else if bound_groups.len() == 1 {

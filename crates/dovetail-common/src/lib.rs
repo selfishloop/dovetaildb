@@ -15,7 +15,7 @@ pub use decimal::{
     days_from_ymd, format_date_days, format_time_micros, format_uuid, parse_date_str,
     parse_time_str, parse_uuid_str, ymd_from_days, Decimal,
 };
-pub use error::{DovetailError, Result};
+pub use error::{check_query_canceled, DovetailError, QueryCancelGuard, Result};
 pub use german_string::{GermanHeader, GERMAN_HEADER_SIZE, GERMAN_INLINE_MAX};
 pub use schema::{ColumnDef, ColumnLayout, ColumnStorage, TableSchema};
 pub use types::{

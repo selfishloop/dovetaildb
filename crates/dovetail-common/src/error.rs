@@ -1,5 +1,8 @@
+use std::cell::Cell;
 use std::fmt;
 use std::io;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 /// Unified error type for DovetailDB across storage, WAL, transaction, and SQL layers.
 #[derive(Debug)]
@@ -16,6 +19,7 @@ pub enum DovetailError {
     WalError(String),
     TxnAborted(String),
     InvalidArgument(String),
+    QueryCanceled,
 }
 
 impl fmt::Display for DovetailError {
@@ -35,6 +39,9 @@ impl fmt::Display for DovetailError {
             DovetailError::WalError(msg) => write!(f, "WAL error: {}", msg),
             DovetailError::TxnAborted(msg) => write!(f, "Transaction aborted: {}", msg),
             DovetailError::InvalidArgument(msg) => write!(f, "Invalid argument: {}", msg),
+            DovetailError::QueryCanceled => {
+                write!(f, "canceling statement due to user request")
+            }
         }
     }
 }
@@ -55,3 +62,48 @@ impl From<io::Error> for DovetailError {
 }
 
 pub type Result<T> = std::result::Result<T, DovetailError>;
+
+thread_local! {
+    static ACTIVE_CANCEL_FLAG: Cell<*const AtomicBool> = const { Cell::new(std::ptr::null()) };
+}
+
+/// RAII guard binding a session's cancel flag to the current worker thread for query execution.
+pub struct QueryCancelGuard {
+    _keep_alive: Arc<AtomicBool>,
+    prev: *const AtomicBool,
+}
+
+impl QueryCancelGuard {
+    pub fn enter(flag: Arc<AtomicBool>) -> Self {
+        let ptr = Arc::as_ptr(&flag);
+        let prev = ACTIVE_CANCEL_FLAG.with(|c| c.replace(ptr));
+        Self {
+            _keep_alive: flag,
+            prev,
+        }
+    }
+}
+
+impl Drop for QueryCancelGuard {
+    fn drop(&mut self) {
+        ACTIVE_CANCEL_FLAG.with(|c| c.set(self.prev));
+    }
+}
+
+/// Fast cooperative query cancellation check for tight executor loops (zero cost when unbound).
+#[inline]
+pub fn check_query_canceled() -> Result<()> {
+    let canceled = ACTIVE_CANCEL_FLAG.with(|c| {
+        let ptr = c.get();
+        if ptr.is_null() {
+            false
+        } else {
+            unsafe { (*ptr).load(Ordering::Relaxed) }
+        }
+    });
+    if canceled {
+        Err(DovetailError::QueryCanceled)
+    } else {
+        Ok(())
+    }
+}

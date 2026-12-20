@@ -1484,7 +1484,7 @@ impl Database {
                 }
                 let count = batch.len() as u64;
                 if !batch.is_empty() {
-                    self.insert_batch_i64(tid, &batch)?;
+                    self.insert_batch_i64_strict(tid, &batch)?;
                 }
                 Ok(QueryResult::empty(count))
             }

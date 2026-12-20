@@ -277,8 +277,12 @@ pub fn execute_join(
     };
 
     for lrow in &left_rows {
+        dovetail_common::check_query_canceled()?;
         let mut any_match = false;
         for (ri, rrow) in right_rows.iter().enumerate() {
+            if (ri & 1023) == 0 {
+                dovetail_common::check_query_canceled()?;
+            }
             let mut combined = Vec::with_capacity(left_width + right_width);
             combined.extend(lrow.iter().cloned());
             combined.extend(rrow.iter().cloned());
@@ -400,7 +404,10 @@ fn execute_i64_hash_join(
             }
         }
 
-        for lrow in &left_rows {
+        for (li, lrow) in left_rows.iter().enumerate() {
+            if (li & 1023) == 0 {
+                dovetail_common::check_query_canceled()?;
+            }
             let mut matched = false;
             if let Value::Int64(k) = lrow[l_col] {
                 let h = (k as u64).wrapping_mul(0x517C_C1B7_2722_0A95);
@@ -457,7 +464,10 @@ fn execute_i64_hash_join(
             }
         }
 
-        for rrow in &right_rows {
+        for (ri, rrow) in right_rows.iter().enumerate() {
+            if (ri & 1023) == 0 {
+                dovetail_common::check_query_canceled()?;
+            }
             let mut matched = false;
             if let Value::Int64(k) = rrow[r_col] {
                 let h = (k as u64).wrapping_mul(0x517C_C1B7_2722_0A95);
@@ -531,7 +541,10 @@ fn execute_generic_hash_join(
             map.entry(hk).or_default().push(ri);
         }
 
-        for lrow in &left_rows {
+        for (li, lrow) in left_rows.iter().enumerate() {
+            if (li & 1023) == 0 {
+                dovetail_common::check_query_canceled()?;
+            }
             let mut matched = false;
             let kv = eval_bound(left_key_expr, lrow, dict)?;
             if !matches!(kv, Value::Null) {
@@ -588,7 +601,10 @@ fn execute_generic_hash_join(
             map.entry(hk).or_default().push(li);
         }
 
-        for rrow in &right_rows {
+        for (ri, rrow) in right_rows.iter().enumerate() {
+            if (ri & 1023) == 0 {
+                dovetail_common::check_query_canceled()?;
+            }
             let mut matched = false;
             let kv = eval_bound(right_key_expr, rrow, dict)?;
             if !matches!(kv, Value::Null) {
