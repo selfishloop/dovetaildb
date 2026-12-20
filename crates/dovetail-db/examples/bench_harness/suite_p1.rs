@@ -40,6 +40,10 @@ pub fn run(scenario: &str, engine: &str, db_path: &Path) -> WorkerResult {
         // #28 compares DovetailDB AEAD Encrypted vs DovetailDB Plaintext baseline (SQLite has no built-in AEAD)
         ("p1_encryption_aead", "dovetail") => encryption_aead_dt(db_path, true),
         ("p1_encryption_aead", "sqlite") => encryption_aead_dt(db_path, false),
+        ("p1_gin_fts_churn", "dovetail") => gin_fts_churn_dt(db_path),
+        ("p1_gin_fts_churn", "sqlite") => gin_fts_churn_sq(db_path),
+        ("p1_steady_state_openloop", "dovetail") => steady_state_openloop_dt(db_path),
+        ("p1_steady_state_openloop", "sqlite") => steady_state_openloop_sq(db_path),
         _ => panic!("unknown p1 scenario/engine: {}/{}", scenario, engine),
     }
 }
@@ -896,16 +900,15 @@ fn encryption_aead_dt(db_path: &Path, encrypted: bool) -> WorkerResult {
         // Proof C: 1-bit tamper in data page MUST be rejected by Poly1305 AEAD tag
         let tamper_copy = db_path.with_extension("tamper_dtdb");
         cleanup_db(&tamper_copy);
-        let mut tampered = raw_db;
-        // Flip 1 bit in page 2 payload (offset 32768 + 128)
-        if tampered.len() > 32768 + 200 {
-            tampered[32768 + 128] ^= 0x01;
+        let mut tampered = raw_db.clone();
+        // Flip 1 bit in page 2 payload (page 0 = 16384B, each enc page = 16412B)
+        if tampered.len() > 16384 + 16412 + 200 {
+            tampered[16384 + 16412 + 128] ^= 0x01;
         }
         std::fs::write(&tamper_copy, &tampered).unwrap();
         let tamper_rejected = match Database::open(&tamper_copy, dt_opts(512, false, 0, key)) {
             Err(_) => true,
             Ok(tdb) => {
-                // If page 2 isn't loaded at open, reading table rows MUST hit Poly1305 tag error!
                 let scan_err = tdb.execute_sql("SELECT COUNT(*) FROM vault").is_err();
                 drop(tdb);
                 scan_err
@@ -913,7 +916,30 @@ fn encryption_aead_dt(db_path: &Path, encrypted: bool) -> WorkerResult {
         };
         cleanup_db(&tamper_copy);
         assert!(tamper_rejected, "CRITICAL: 1-bit page tamper was NOT rejected by Poly1305 AEAD!");
-        "AEAD:leak=0 wrong_key=REJ tamper=REJ"
+
+        // Proof D: Swapping two valid encrypted pages (page 2 <-> page 3) MUST be rejected via page_id AAD binding!
+        let swap_copy = db_path.with_extension("swap_dtdb");
+        cleanup_db(&swap_copy);
+        let enc_frame = 12 + 16384 + 16; // ENCRYPTED_PAGE_DISK_SIZE = 16412
+        let p2_off = 16384 + enc_frame;
+        let p3_off = 16384 + 2 * enc_frame;
+        assert!(raw_db.len() >= p3_off + enc_frame, "encrypted DB too small for page-swap proof");
+        let mut swapped = raw_db;
+        let (left, right) = swapped.split_at_mut(p3_off);
+        left[p2_off..p2_off + enc_frame].swap_with_slice(&mut right[0..enc_frame]);
+        std::fs::write(&swap_copy, &swapped).unwrap();
+        let swap_rejected = match Database::open(&swap_copy, dt_opts(512, false, 0, key)) {
+            Err(_) => true,
+            Ok(sdb) => {
+                let scan_err = sdb.execute_sql("SELECT COUNT(*) FROM vault").is_err();
+                drop(sdb);
+                scan_err
+            }
+        };
+        cleanup_db(&swap_copy);
+        assert!(swap_rejected, "CRITICAL: Encrypted page-swap relocation was NOT rejected!");
+
+        "AEAD:leak=0 wrong_key=REJ tamper=REJ swap=REJ"
     } else {
         "DT-Plaintext baseline (SQLite has no built-in AEAD)"
     };
@@ -938,5 +964,496 @@ fn encryption_aead_dt(db_path: &Path, encrypted: bool) -> WorkerResult {
             mib_u64(disk),
             sec_note
         ),
+    }
+}
+
+// ============================================================================
+// #29 GIN & FTS Churn Maintenance (15K Load -> 5K Update -> 5K Delete -> Query + VACUUM)
+// ============================================================================
+
+const CHURN_DOCS: i64 = 15_000;
+
+fn make_churn_doc(id: i64, updated: bool) -> (String, String) {
+    let city = if updated {
+        match id % 4 {
+            0 => "Istanbul",
+            1 => "Ankara",
+            2 => "Izmir",
+            _ => "Bursa",
+        }
+    } else {
+        match id % 5 {
+            0 => "Istanbul",
+            1 => "Ankara",
+            2 => "Izmir",
+            3 => "Antalya",
+            _ => "Trabzon",
+        }
+    };
+    let tier = if updated {
+        if id % 3 == 0 { "vip" } else { "std" }
+    } else if id % 4 == 0 {
+        "vip"
+    } else {
+        "free"
+    };
+    let meta = format!(
+        r#"{{"city":"{}","tier":"{}","ver":{},"tags":["db","{}"]}}"#,
+        city,
+        tier,
+        if updated { 2 } else { 1 },
+        if updated { "migrated" } else { "initial" }
+    );
+    let body = if updated {
+        if id % 10 == 0 {
+            format!("dovetail istanbul benchmark engine updated storage record {} fast query", id)
+        } else {
+            format!("updated telemetry log entry {} cloud cluster metrics ok", id)
+        }
+    } else if id % 12 == 0 {
+        format!("dovetail istanbul benchmark initial index document {} storage wal", id)
+    } else {
+        format!("initial application event {} routine audit payload", id)
+    };
+    (meta, body)
+}
+
+fn gin_fts_churn_dt(db_path: &Path) -> WorkerResult {
+    cleanup_db(db_path);
+    let db = Arc::new(Database::open(db_path, dt_opts(4096, false, 0, None)).unwrap());
+    let mut conn = Connection::new(db.clone());
+    conn.execute_sql(
+        "CREATE TABLE docs (id BIGINT PRIMARY KEY, meta JSONB NOT NULL, body TEXT NOT NULL)",
+    )
+    .unwrap();
+    conn.execute_sql("CREATE INDEX idx_docs_meta ON docs USING GIN (meta)")
+        .unwrap();
+    conn.execute_sql("CREATE INDEX idx_docs_body ON docs USING FTS (body)")
+        .unwrap();
+
+    let ins = db.prepare("INSERT INTO docs VALUES ($1, $2, $3)").unwrap();
+    let upd = db
+        .prepare("UPDATE docs SET meta = $1, body = $2 WHERE id = $3")
+        .unwrap();
+
+    let t0 = Instant::now();
+    // 1. Load 15,000 docs (live GIN + FTS index population)
+    for base in (1..=CHURN_DOCS).step_by(1000) {
+        let end = (base + 999).min(CHURN_DOCS);
+        conn.begin().unwrap();
+        for id in base..=end {
+            let (m, b) = make_churn_doc(id, false);
+            conn.execute_prepared(&ins, &[Value::Int64(id), Value::Text(m), Value::Text(b)])
+                .unwrap();
+        }
+        conn.commit().unwrap();
+    }
+
+    // 2. Update 5,000 docs (id 1..=5000) -> exercises GIN & FTS unindex + reindex!
+    for base in (1..=5_000i64).step_by(500) {
+        let end = (base + 499).min(5_000);
+        conn.begin().unwrap();
+        for id in base..=end {
+            let (m, b) = make_churn_doc(id, true);
+            conn.execute_prepared(&upd, &[Value::Text(m), Value::Text(b), Value::Int64(id)])
+                .unwrap();
+        }
+        conn.commit().unwrap();
+    }
+
+    // 3. Delete 5,000 docs (id 10001..=15000) -> exercises GIN & FTS posting cleanup!
+    conn.begin().unwrap();
+    conn.execute_sql("DELETE FROM docs WHERE id > 10000").unwrap();
+    conn.commit().unwrap();
+    db.checkpoint().unwrap();
+    let pre_vac_disk = total_db_disk_bytes(db_path);
+
+    // 4. Query both GIN & FTS after churn + verify zero stale/deleted hits!
+    let tq = Instant::now();
+    let gin_res = conn
+        .execute_sql(r#"SELECT id FROM docs WHERE meta @> '{"city":"Istanbul","tier":"vip"}'"#)
+        .unwrap();
+    let fts_res = conn
+        .execute_sql(
+            "SELECT id, fts_rank(body, 'istanbul benchmark') AS s FROM docs \
+             WHERE body @@ 'istanbul benchmark' \
+             ORDER BY fts_rank(body, 'istanbul benchmark') DESC, id ASC LIMIT 20",
+        )
+        .unwrap();
+    let query_ms = tq.elapsed().as_secs_f64() * 1000.0;
+
+    // Ground-truth check: updated 1..=5000 (city=Istanbul when id%4==0, tier=vip when id%3==0 -> id%12==0 -> 416)
+    // + untouched 5001..=10000 (city=Istanbul when id%5==0, tier=vip when id%4==0 -> id%20==0 -> 250) = 666!
+    assert_eq!(gin_res.rows.len(), 666, "GIN post-churn count mismatch!");
+    for r in &gin_res.rows {
+        let Value::Int64(id) = r[0] else { panic!("bad id") };
+        assert!(id <= 10_000, "GIN returned deleted doc id={}!", id);
+    }
+    assert_eq!(fts_res.rows.len(), 20, "FTS post-churn top-20 count mismatch!");
+    for r in &fts_res.rows {
+        let Value::Int64(id) = r[0] else { panic!("bad id") };
+        assert!(id <= 10_000, "FTS returned deleted doc id={}!", id);
+    }
+
+    // 5. VACUUM & deep integrity check
+    let tv = Instant::now();
+    conn.execute_sql("VACUUM").unwrap();
+    let vac_ms = tv.elapsed().as_secs_f64() * 1000.0;
+    let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+    let post_vac_disk = total_db_disk_bytes(db_path);
+    let (live, peak, _) = current_process_memory();
+    assert_eq!(db.verify_integrity(false), vec!["ok".to_string()]);
+    drop(conn);
+    drop(db);
+    cleanup_db(db_path);
+
+    WorkerResult {
+        elapsed_ms,
+        aux_ms: query_ms,
+        ops: (CHURN_DOCS + 10_000) as u64,
+        p50_ms: 0.0,
+        p95_ms: 0.0,
+        p99_ms: 0.0,
+        disk_bytes: post_vac_disk,
+        live_rss_bytes: live,
+        peak_rss_bytes: peak,
+        note: format!(
+            "q={:.2}ms gin=666 fts=20 vac={:.1}ms disk:{:.1}M->{:.1}M",
+            query_ms,
+            vac_ms,
+            mib_u64(pre_vac_disk),
+            mib_u64(post_vac_disk)
+        ),
+    }
+}
+
+fn gin_fts_churn_sq(db_path: &Path) -> WorkerResult {
+    cleanup_db(db_path);
+    let api = SqliteApi::load_default().expect("sqlite3 library not found");
+    unsafe {
+        let db = api.open_wal(&db_path.to_string_lossy(), false, 65536, 0);
+        api.exec_sql(
+            db,
+            "CREATE TABLE docs (id INTEGER PRIMARY KEY, meta BLOB NOT NULL, body TEXT NOT NULL);",
+        );
+        api.exec_sql(
+            db,
+            "CREATE VIRTUAL TABLE docs_fts USING fts5(body, content='docs', content_rowid='id');",
+        );
+        api.exec_sql(
+            db,
+            "CREATE TRIGGER docs_ai AFTER INSERT ON docs BEGIN \
+               INSERT INTO docs_fts(rowid, body) VALUES (new.id, new.body); \
+             END; \
+             CREATE TRIGGER docs_ad AFTER DELETE ON docs BEGIN \
+               INSERT INTO docs_fts(docs_fts, rowid, body) VALUES ('delete', old.id, old.body); \
+             END; \
+             CREATE TRIGGER docs_au AFTER UPDATE ON docs BEGIN \
+               INSERT INTO docs_fts(docs_fts, rowid, body) VALUES ('delete', old.id, old.body); \
+               INSERT INTO docs_fts(rowid, body) VALUES (new.id, new.body); \
+             END;",
+        );
+
+        let ins = api.prepare(db, "INSERT INTO docs VALUES (?1, jsonb(?2), ?3);");
+        let upd = api.prepare(db, "UPDATE docs SET meta = jsonb(?1), body = ?2 WHERE id = ?3;");
+
+        let t0 = Instant::now();
+        for base in (1..=CHURN_DOCS).step_by(1000) {
+            let end = (base + 999).min(CHURN_DOCS);
+            api.exec_sql(db, "BEGIN;");
+            for id in base..=end {
+                let (m, b) = make_churn_doc(id, false);
+                (api.bind_int64)(ins, 1, id);
+                (api.bind_text)(ins, 2, m.as_ptr() as *const c_char, m.len() as c_int, SQLITE_TRANSIENT);
+                (api.bind_text)(ins, 3, b.as_ptr() as *const c_char, b.len() as c_int, SQLITE_TRANSIENT);
+                assert_eq!((api.step)(ins), SQLITE_DONE);
+                (api.reset)(ins);
+            }
+            api.exec_sql(db, "COMMIT;");
+        }
+
+        for base in (1..=5_000i64).step_by(500) {
+            let end = (base + 499).min(5_000);
+            api.exec_sql(db, "BEGIN;");
+            for id in base..=end {
+                let (m, b) = make_churn_doc(id, true);
+                (api.bind_text)(upd, 1, m.as_ptr() as *const c_char, m.len() as c_int, SQLITE_TRANSIENT);
+                (api.bind_text)(upd, 2, b.as_ptr() as *const c_char, b.len() as c_int, SQLITE_TRANSIENT);
+                (api.bind_int64)(upd, 3, id);
+                assert_eq!((api.step)(upd), SQLITE_DONE);
+                (api.reset)(upd);
+            }
+            api.exec_sql(db, "COMMIT;");
+        }
+
+        api.exec_sql(db, "BEGIN;");
+        api.exec_sql(db, "DELETE FROM docs WHERE id > 10000;");
+        api.exec_sql(db, "COMMIT;");
+        api.exec_sql(db, "PRAGMA wal_checkpoint(TRUNCATE);");
+        let pre_vac_disk = total_db_disk_bytes(db_path);
+
+        let tq = Instant::now();
+        let qj = api.prepare(
+            db,
+            "SELECT id FROM docs WHERE json_extract(meta, '$.city') = 'Istanbul' AND json_extract(meta, '$.tier') = 'vip';",
+        );
+        let mut jcnt = 0usize;
+        while (api.step)(qj) == SQLITE_ROW {
+            let id = (api.column_int64)(qj, 0);
+            assert!(id <= 10_000);
+            jcnt += 1;
+        }
+        assert_eq!(jcnt, 666);
+        (api.finalize)(qj);
+
+        let qf = api.prepare(
+            db,
+            "SELECT rowid, bm25(docs_fts) AS s FROM docs_fts WHERE docs_fts MATCH 'istanbul benchmark' ORDER BY s ASC, rowid ASC LIMIT 20;",
+        );
+        let mut fcnt = 0usize;
+        while (api.step)(qf) == SQLITE_ROW {
+            let id = (api.column_int64)(qf, 0);
+            assert!(id <= 10_000);
+            fcnt += 1;
+        }
+        assert_eq!(fcnt, 20);
+        (api.finalize)(qf);
+        let query_ms = tq.elapsed().as_secs_f64() * 1000.0;
+
+        let tv = Instant::now();
+        api.exec_sql(db, "VACUUM;");
+        api.exec_sql(db, "PRAGMA wal_checkpoint(TRUNCATE);");
+        let vac_ms = tv.elapsed().as_secs_f64() * 1000.0;
+        let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+        let post_vac_disk = total_db_disk_bytes(db_path);
+        let (live, peak, _) = current_process_memory();
+        api.verify_integrity_ok(db);
+        (api.finalize)(ins);
+        (api.finalize)(upd);
+        (api.close)(db);
+        cleanup_db(db_path);
+
+        WorkerResult {
+            elapsed_ms,
+            aux_ms: query_ms,
+            ops: (CHURN_DOCS + 10_000) as u64,
+            p50_ms: 0.0,
+            p95_ms: 0.0,
+            p99_ms: 0.0,
+            disk_bytes: post_vac_disk,
+            live_rss_bytes: live,
+            peak_rss_bytes: peak,
+            note: format!(
+                "q={:.2}ms json=666 fts=20 vac={:.1}ms disk:{:.1}M->{:.1}M",
+                query_ms,
+                vac_ms,
+                mib_u64(pre_vac_disk),
+                mib_u64(post_vac_disk)
+            ),
+        }
+    }
+}
+
+// ============================================================================
+// #30 Steady-State Multi-AutoCheckpoint + Open-Loop Paced Mixed Workload (16 MiB Pool, WAL+FULL)
+// ============================================================================
+
+const SS_ROWS: i64 = 10_000;
+const SS_OPS: usize = 2_000; // 70% reads / 30% durable 1 KiB updates -> triggers multiple 1 MiB auto-checkpoints!
+const SS_ARRIVAL_US: u64 = 350; // Open-loop arrival schedule: ~2,857 req/s target rate (exposes checkpoint stalls!)
+
+fn steady_state_openloop_dt(db_path: &Path) -> WorkerResult {
+    cleanup_db(db_path);
+    // 1 MiB auto-checkpoint threshold, 16 MiB pool, WAL+FULL
+    let db = Arc::new(Database::open(db_path, dt_opts(1024, true, 1024 * 1024, None)).unwrap());
+    let mut conn = Connection::new(db.clone());
+    conn.execute_sql("CREATE TABLE ss (id BIGINT PRIMARY KEY, ver BIGINT NOT NULL, payload TEXT NOT NULL)")
+        .unwrap();
+    let ins = db.prepare("INSERT INTO ss VALUES ($1, $2, $3)").unwrap();
+    for base in (1..=SS_ROWS).step_by(1000) {
+        let end = (base + 999).min(SS_ROWS);
+        conn.begin().unwrap();
+        for id in base..=end {
+            conn.execute_prepared(
+                &ins,
+                &[Value::Int64(id), Value::Int64(0), Value::Text(make_incompressible_pad(0x5500, id, 1000))],
+            )
+            .unwrap();
+        }
+        conn.commit().unwrap();
+    }
+    db.checkpoint().unwrap();
+
+    let sel = db.prepare("SELECT ver, payload FROM ss WHERE id = $1").unwrap();
+    let upd = db.prepare("UPDATE ss SET ver = $1, payload = $2 WHERE id = $3").unwrap();
+    let mut rng = Rng64::new(0x0E4E_1009);
+    let mut lats = Vec::with_capacity(SS_OPS);
+    let mut max_stall_ms = 0.0f64;
+    let mut writes_done = 0i64;
+    let syncs_before = db.io_stats().1.sync_calls;
+
+    let t0 = Instant::now();
+    let mut early_ms = 0.0;
+    let mut late_start = t0;
+    for i in 0..SS_OPS {
+        let scheduled = t0 + Duration::from_micros((i as u64) * SS_ARRIVAL_US);
+        while Instant::now() < scheduled {
+            std::hint::spin_loop();
+        }
+        if i == SS_OPS - 500 {
+            late_start = Instant::now();
+        }
+        let k = rng.skewed_id(SS_ROWS);
+        if rng.range_u64(100) < 70 {
+            let r = conn.execute_prepared(&sel, &[Value::Int64(k)]).unwrap();
+            assert_eq!(r.rows.len(), 1);
+        } else {
+            writes_done += 1;
+            let payload = make_incompressible_pad(0x7700 ^ (writes_done as u64), k, 1000);
+            conn.begin().unwrap();
+            conn.execute_prepared(&upd, &[Value::Int64(writes_done), Value::Text(payload), Value::Int64(k)])
+                .unwrap();
+            conn.commit().unwrap();
+        }
+        // True open-loop latency measured from INTENDED arrival `scheduled` (no coordinated omission!)
+        let lat_ms = Instant::now().saturating_duration_since(scheduled).as_secs_f64() * 1000.0;
+        if lat_ms > max_stall_ms {
+            max_stall_ms = lat_ms;
+        }
+        lats.push(lat_ms);
+        if i == 499 {
+            early_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        }
+    }
+    let late_ms = late_start.elapsed().as_secs_f64() * 1000.0;
+    let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    let syncs_used = db.io_stats().1.sync_calls.saturating_sub(syncs_before);
+    let (p50, p95, p99) = percentiles_ms(&mut lats);
+
+    let (live, peak, _) = current_process_memory();
+    let disk = total_db_disk_bytes(db_path);
+    assert_eq!(db.verify_integrity(false), vec!["ok".to_string()]);
+    drop(conn);
+    drop(db);
+    cleanup_db(db_path);
+
+    WorkerResult {
+        elapsed_ms,
+        aux_ms: max_stall_ms,
+        ops: SS_OPS as u64,
+        p50_ms: p50,
+        p95_ms: p95,
+        p99_ms: p99,
+        disk_bytes: disk,
+        live_rss_bytes: live,
+        peak_rss_bytes: peak,
+        note: format!(
+            "ol_p50={:.2}ms ol_p99={:.2}ms max={:.1}ms w={} syncs={} w1/w4={:.0}/{:.0}ms",
+            p50, p99, max_stall_ms, writes_done, syncs_used, early_ms, late_ms
+        ),
+    }
+}
+
+fn steady_state_openloop_sq(db_path: &Path) -> WorkerResult {
+    cleanup_db(db_path);
+    let api = SqliteApi::load_default().expect("sqlite3 library not found");
+    unsafe {
+        // 250 pages * 4 KiB = 1 MiB auto-checkpoint threshold, 16 MiB cache, WAL+FULL
+        let db = api.open_wal(&db_path.to_string_lossy(), true, 16384, 250);
+        api.exec_sql(
+            db,
+            "CREATE TABLE ss (id INTEGER PRIMARY KEY, ver INTEGER NOT NULL, payload TEXT NOT NULL);",
+        );
+        let ins = api.prepare(db, "INSERT INTO ss VALUES (?1, ?2, ?3);");
+        for base in (1..=SS_ROWS).step_by(1000) {
+            let end = (base + 999).min(SS_ROWS);
+            api.exec_sql(db, "BEGIN IMMEDIATE;");
+            for id in base..=end {
+                let p = make_incompressible_pad(0x5500, id, 1000);
+                (api.bind_int64)(ins, 1, id);
+                (api.bind_int64)(ins, 2, 0);
+                (api.bind_text)(ins, 3, p.as_ptr() as *const c_char, p.len() as c_int, SQLITE_TRANSIENT);
+                assert_eq!((api.step)(ins), SQLITE_DONE);
+                (api.reset)(ins);
+            }
+            api.exec_sql(db, "COMMIT;");
+        }
+        api.exec_sql(db, "PRAGMA wal_checkpoint(TRUNCATE);");
+
+        let sel = api.prepare(db, "SELECT ver, payload FROM ss WHERE id = ?1;");
+        let upd = api.prepare(db, "UPDATE ss SET ver = ?1, payload = ?2 WHERE id = ?3;");
+        let mut rng = Rng64::new(0x0E4E_1009);
+        let mut lats = Vec::with_capacity(SS_OPS);
+        let mut max_stall_ms = 0.0f64;
+        let mut writes_done = 0i64;
+
+        let t0 = Instant::now();
+        let mut early_ms = 0.0;
+        let mut late_start = t0;
+        for i in 0..SS_OPS {
+            let scheduled = t0 + Duration::from_micros((i as u64) * SS_ARRIVAL_US);
+            while Instant::now() < scheduled {
+                std::hint::spin_loop();
+            }
+            if i == SS_OPS - 500 {
+                late_start = Instant::now();
+            }
+            let k = rng.skewed_id(SS_ROWS);
+            if rng.range_u64(100) < 70 {
+                (api.bind_int64)(sel, 1, k);
+                assert_eq!((api.step)(sel), SQLITE_ROW);
+                let _v = (api.column_int64)(sel, 0);
+                let _nb = (api.column_bytes)(sel, 1);
+                (api.reset)(sel);
+            } else {
+                writes_done += 1;
+                let payload = make_incompressible_pad(0x7700 ^ (writes_done as u64), k, 1000);
+                api.exec_sql(db, "BEGIN IMMEDIATE;");
+                (api.bind_int64)(upd, 1, writes_done);
+                (api.bind_text)(upd, 2, payload.as_ptr() as *const c_char, payload.len() as c_int, SQLITE_TRANSIENT);
+                (api.bind_int64)(upd, 3, k);
+                assert_eq!((api.step)(upd), SQLITE_DONE);
+                (api.reset)(upd);
+                api.exec_sql(db, "COMMIT;");
+            }
+            let lat_ms = Instant::now().saturating_duration_since(scheduled).as_secs_f64() * 1000.0;
+            if lat_ms > max_stall_ms {
+                max_stall_ms = lat_ms;
+            }
+            lats.push(lat_ms);
+            if i == 499 {
+                early_ms = t0.elapsed().as_secs_f64() * 1000.0;
+            }
+        }
+        let late_ms = late_start.elapsed().as_secs_f64() * 1000.0;
+        let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        let (p50, p95, p99) = percentiles_ms(&mut lats);
+
+        let (live, peak, _) = current_process_memory();
+        let disk = total_db_disk_bytes(db_path);
+        api.verify_integrity_ok(db);
+        (api.finalize)(ins);
+        (api.finalize)(sel);
+        (api.finalize)(upd);
+        (api.close)(db);
+        cleanup_db(db_path);
+
+        WorkerResult {
+            elapsed_ms,
+            aux_ms: max_stall_ms,
+            ops: SS_OPS as u64,
+            p50_ms: p50,
+            p95_ms: p95,
+            p99_ms: p99,
+            disk_bytes: disk,
+            live_rss_bytes: live,
+            peak_rss_bytes: peak,
+            note: format!(
+                "ol_p50={:.2}ms ol_p99={:.2}ms max={:.1}ms w={} w1/w4={:.0}/{:.0}ms",
+                p50, p99, max_stall_ms, writes_done, early_ms, late_ms
+            ),
+        }
     }
 }

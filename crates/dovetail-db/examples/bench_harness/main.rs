@@ -63,6 +63,8 @@ const SCENARIOS: &[ScenarioDef] = &[
     ScenarioDef { id: "p1_s3fifo_scan_resistance", suite: "p1", title: "S3-FIFO 128M Scan vs 8M Hot", uses_shared_1m_db: false },
     ScenarioDef { id: "p1_multiprocess_locking", suite: "p1", title: "Multi-Proc Lock + Kill Release", uses_shared_1m_db: false },
     ScenarioDef { id: "p1_encryption_aead", suite: "p1", title: "ChaCha20-Poly1305 AEAD vs Plain", uses_shared_1m_db: false },
+    ScenarioDef { id: "p1_gin_fts_churn", suite: "p1", title: "GIN+FTS 15K->5K Upd->5K Del+VAC", uses_shared_1m_db: false },
+    ScenarioDef { id: "p1_steady_state_openloop", suite: "p1", title: "Steady-State AutoCkpt Open-Loop", uses_shared_1m_db: false },
 ];
 
 struct AggRow {

@@ -258,21 +258,22 @@ fn decode_posting_list(buf: &[u8]) -> Vec<Posting> {
     out
 }
 
-/// Ultra-fast zero-position-allocation decode for non-phrase BM25 scoring:
-/// skips position varints in-place and produces `(pk, bm25_score)` directly!
-fn decode_and_score_posting_list(buf: &[u8], total_docs: f64, avgdl: f64) -> Vec<(i64, f64)> {
+/// Ultra-fast zero-position-allocation decode for non-phrase BM25 scoring with precomputed corpus `idf`:
+/// skips position varints in-place and appends `(pk, bm25_score)` directly into `out`!
+fn decode_and_score_posting_list_with_idf(
+    buf: &[u8],
+    idf: f64,
+    avgdl: f64,
+    out: &mut Vec<(i64, f64)>,
+) {
     if buf.len() < 4 {
-        return Vec::new();
+        return;
     }
     let count = u32::from_le_bytes(buf[0..4].try_into().unwrap()) as usize;
     if count == 0 {
-        return Vec::new();
+        return;
     }
-    let df = count as f64;
-    let idf = (1.0 + (total_docs - df + 0.5).max(0.0) / (df + 0.5))
-        .ln()
-        .max(0.01);
-    let mut out = Vec::with_capacity(count);
+    out.reserve(count);
     let mut pos = 4usize;
     let mut prev_u = 0u64;
     for _ in 0..count {
@@ -299,7 +300,15 @@ fn decode_and_score_posting_list(buf: &[u8], total_docs: f64, avgdl: f64) -> Vec
             / (tff + BM25_K1 * (1.0 - BM25_B + BM25_B * (doc_len as f64 / avgdl)));
         out.push((pk, idf * norm));
     }
-    out
+}
+
+#[inline]
+fn posting_bucket_count(buf: &[u8]) -> u32 {
+    if buf.len() < 4 {
+        0
+    } else {
+        u32::from_le_bytes(buf[0..4].try_into().unwrap())
+    }
 }
 
 // ============================================================================
@@ -676,12 +685,37 @@ pub fn fts_snippet_doc(text: &str, query_str: &str) -> String {
 // Persistent Packed Positional B+Tree Inverted Index + True Corpus BM25
 // ============================================================================
 
+/// 256 documents per FTS posting bucket (`ordered_pk >> 8`) so live INSERT/UPDATE/DELETE
+/// stays O(1) (~1 KiB bucket) instead of O(N) rewriting a single giant overflow posting list!
+const FTS_BUCKET_SHIFT: u32 = 8;
+
 #[inline]
-fn encode_term_key(term: &str) -> Vec<u8> {
+fn encode_term_prefix(term: &str) -> Vec<u8> {
     let tb = term.as_bytes();
     let mut key = Vec::with_capacity(1 + tb.len());
     key.push(FTS_POSTING_PREFIX);
     key.extend_from_slice(tb);
+    key
+}
+
+#[inline]
+fn encode_term_exact_prefix(term: &str) -> Vec<u8> {
+    let tb = term.as_bytes();
+    let mut key = Vec::with_capacity(2 + tb.len());
+    key.push(FTS_POSTING_PREFIX);
+    key.extend_from_slice(tb);
+    key.push(0x00);
+    key
+}
+
+#[inline]
+fn encode_term_bucket_key(term: &str, bucket_hi: u64) -> Vec<u8> {
+    let tb = term.as_bytes();
+    let mut key = Vec::with_capacity(1 + tb.len() + 1 + 8);
+    key.push(FTS_POSTING_PREFIX);
+    key.extend_from_slice(tb);
+    key.push(0x00);
+    key.extend_from_slice(&bucket_hi.to_be_bytes());
     key
 }
 
@@ -706,9 +740,10 @@ fn write_corpus_stats(tree: &BTree, total_docs: u64, total_tokens: u64, lsn: Lsn
     Ok(())
 }
 
-/// Indexes a single document's terms + positions into the packed positional FTS B+Tree.
+/// Indexes a single document's terms + positions into the 256-doc bucketed FTS B+Tree (O(1) per term!).
 pub fn fts_index_document(tree: &BTree, pk_be: &[u8; 8], text: &str, lsn: Lsn) -> Result<()> {
     let pk = dovetail_storage::decode_i64_key(pk_be);
+    let bucket_hi = pk_to_ordered_u64(pk) >> FTS_BUCKET_SHIFT;
     let mut term_positions: HashMap<String, Vec<u32>> = HashMap::new();
     let mut tok_buf = String::with_capacity(32);
     let doc_len = for_each_token(text, &mut tok_buf, |t, pos| {
@@ -721,7 +756,7 @@ pub fn fts_index_document(tree: &BTree, pk_be: &[u8; 8], text: &str, lsn: Lsn) -
 
     let mut enc_buf = Vec::new();
     for (term, positions) in term_positions {
-        let key = encode_term_key(&term);
+        let key = encode_term_bucket_key(&term, bucket_hi);
         let mut list = match tree.get(&key)? {
             Some(existing) => decode_posting_list(&existing),
             None => Vec::with_capacity(1),
@@ -749,9 +784,10 @@ pub fn fts_index_document(tree: &BTree, pk_be: &[u8; 8], text: &str, lsn: Lsn) -
     Ok(())
 }
 
-/// Removes a document's stale postings from every term's packed posting list.
+/// Removes a document's stale postings from every term's 256-doc posting bucket (O(1) per term!).
 pub fn fts_unindex_document(tree: &BTree, pk_be: &[u8; 8], text: &str, lsn: Lsn) -> Result<()> {
     let pk = dovetail_storage::decode_i64_key(pk_be);
+    let bucket_hi = pk_to_ordered_u64(pk) >> FTS_BUCKET_SHIFT;
     let mut seen: HashMap<String, ()> = HashMap::new();
     let mut tok_buf = String::with_capacity(32);
     let doc_len = for_each_token(text, &mut tok_buf, |t, _| {
@@ -762,7 +798,7 @@ pub fn fts_unindex_document(tree: &BTree, pk_be: &[u8; 8], text: &str, lsn: Lsn)
 
     let mut enc_buf = Vec::new();
     for term in seen.keys() {
-        let key = encode_term_key(term);
+        let key = encode_term_bucket_key(term, bucket_hi);
         if let Some(existing) = tree.get(&key)? {
             let mut list = decode_posting_list(&existing);
             if let Ok(idx) = list.binary_search_by_key(&pk, |p| p.pk) {
@@ -835,9 +871,11 @@ pub struct FtsStreamBuilder {
 }
 
 struct StreamTermBuf {
+    cur_bucket_hi: u64,
     doc_count: u32,
     prev_u: u64,
     buf: Vec<u8>,
+    finished: Vec<(u64, Vec<u8>)>,
 }
 
 impl FtsStreamBuilder {
@@ -853,13 +891,16 @@ impl FtsStreamBuilder {
         }
     }
 
-    /// Streams one document in strictly ascending `pk` order with ZERO `String` cloning of `text`.
+    /// Streams one document in strictly ascending `pk` order with ZERO `String` cloning of `text`,
+    /// splitting automatically into 256-doc buckets (`cur_u >> 8`) so live mutations later stay O(1)!
     pub fn add_doc_sorted(&mut self, pk: i64, text: &str) {
         self.doc_toks.clear();
         let term_to_id = &mut self.term_to_id;
         let term_names = &mut self.term_names;
         let term_bufs = &mut self.term_bufs;
         let doc_toks = &mut self.doc_toks;
+        let cur_u = pk_to_ordered_u64(pk);
+        let bucket_hi = cur_u >> FTS_BUCKET_SHIFT;
 
         let doc_len = for_each_token(text, &mut self.tok_buf, |t, pos| {
             let tid = if let Some(&id) = term_to_id.get(t) {
@@ -872,9 +913,11 @@ impl FtsStreamBuilder {
                 let mut buf = Vec::with_capacity(12);
                 buf.extend_from_slice(&0u32.to_le_bytes()); // doc_count placeholder
                 term_bufs.push(StreamTermBuf {
+                    cur_bucket_hi: bucket_hi,
                     doc_count: 0,
                     prev_u: 0,
                     buf,
+                    finished: Vec::new(),
                 });
                 id
             };
@@ -887,7 +930,6 @@ impl FtsStreamBuilder {
             return;
         }
         let dl = doc_len.max(1) as u64;
-        let cur_u = pk_to_ordered_u64(pk);
 
         if doc_toks.len() > 1 {
             doc_toks.sort_unstable();
@@ -903,6 +945,17 @@ impl FtsStreamBuilder {
             }
             let tf = (j - i) as u64;
             let entry = &mut term_bufs[tid as usize];
+            if entry.doc_count > 0 && entry.cur_bucket_hi != bucket_hi {
+                entry.buf[0..4].copy_from_slice(&entry.doc_count.to_le_bytes());
+                let done = std::mem::replace(&mut entry.buf, Vec::with_capacity(16));
+                entry.finished.push((entry.cur_bucket_hi, done));
+                entry.buf.extend_from_slice(&0u32.to_le_bytes());
+                entry.cur_bucket_hi = bucket_hi;
+                entry.doc_count = 0;
+                entry.prev_u = 0;
+            } else if entry.doc_count == 0 {
+                entry.cur_bucket_hi = bucket_hi;
+            }
             encode_varint_u64(cur_u.wrapping_sub(entry.prev_u), &mut entry.buf);
             entry.prev_u = cur_u;
             encode_varint_u64(dl, &mut entry.buf);
@@ -918,30 +971,33 @@ impl FtsStreamBuilder {
         }
     }
 
-    /// Finalizes and bulk-inserts all encoded posting lists into a fresh empty FTS `tree`
-    /// in lexicographical term order (100% rightmost-append fast path, zero `val_arena` copy!).
+    /// Finalizes and bulk-inserts all 256-doc bucketed posting lists into a fresh empty FTS `tree`
+    /// in lexicographical `(term, bucket_hi)` order (100% rightmost-append fast path!).
     pub fn finish_fresh(mut self, tree: &BTree, lsn: Lsn) -> Result<()> {
         if self.added_docs == 0 {
             return Ok(());
         }
-        // Drop hash table immediately before sorting/inserting to keep peak RAM low.
         drop(self.term_to_id);
         let mut order: Vec<u32> = (0..self.term_names.len() as u32).collect();
         let names = &self.term_names;
         order.sort_unstable_by(|&a, &b| names[a as usize].as_bytes().cmp(names[b as usize].as_bytes()));
 
-        let mut key_bufs: Vec<Vec<u8>> = Vec::with_capacity(order.len());
+        let mut pairs: Vec<(Vec<u8>, Vec<u8>)> = Vec::with_capacity(order.len());
         for &id in &order {
+            let term = &self.term_names[id as usize];
             let st = &mut self.term_bufs[id as usize];
-            st.buf[0..4].copy_from_slice(&st.doc_count.to_le_bytes());
-            key_bufs.push(encode_term_key(&self.term_names[id as usize]));
+            for (bhi, bbuf) in st.finished.drain(..) {
+                pairs.push((encode_term_bucket_key(term, bhi), bbuf));
+            }
+            if st.doc_count > 0 {
+                st.buf[0..4].copy_from_slice(&st.doc_count.to_le_bytes());
+                let last_buf = std::mem::take(&mut st.buf);
+                pairs.push((encode_term_bucket_key(term, st.cur_bucket_hi), last_buf));
+            }
         }
 
         tree.insert_batch(
-            order
-                .iter()
-                .enumerate()
-                .map(|(idx, &id)| (key_bufs[idx].as_slice(), self.term_bufs[id as usize].buf.as_slice())),
+            pairs.iter().map(|(k, v)| (k.as_slice(), v.as_slice())),
             lsn,
             true,
         )?;
@@ -1026,10 +1082,19 @@ where
         });
     }
 
-    let mut term_keys: Vec<(Vec<u8>, Vec<(i64, u32, u32)>)> = inverted
-        .into_iter()
-        .map(|(t, list)| (encode_term_key(&t), list))
-        .collect();
+    let mut term_keys: Vec<(Vec<u8>, Vec<(i64, u32, u32)>)> = Vec::with_capacity(inverted.len());
+    for (t, list) in inverted {
+        let mut i = 0usize;
+        while i < list.len() {
+            let bhi = pk_to_ordered_u64(list[i].0) >> FTS_BUCKET_SHIFT;
+            let mut j = i + 1;
+            while j < list.len() && (pk_to_ordered_u64(list[j].0) >> FTS_BUCKET_SHIFT) == bhi {
+                j += 1;
+            }
+            term_keys.push((encode_term_bucket_key(&t, bhi), list[i..j].to_vec()));
+            i = j;
+        }
+    }
     term_keys.sort_unstable_by(|a, b| a.0.cmp(&b.0));
 
     let mut val_arena: Vec<u8> = Vec::with_capacity(term_keys.len() * 16);
@@ -1082,15 +1147,34 @@ where
     Ok(())
 }
 
-/// Reads a single term's packed posting list and scores all docs with true corpus Okapi BM25.
+/// Reads all 256-doc posting buckets for `term` in ascending PK order and scores with true corpus Okapi BM25.
 fn scan_exact_term(tree: &BTree, term: &str, total_docs: f64, avgdl: f64) -> Result<Vec<(i64, f64)>> {
-    let key = encode_term_key(term);
-    let scored = tree
-        .get_with(&key, |bytes| {
-            decode_and_score_posting_list(bytes, total_docs, avgdl)
-        })?
-        .unwrap_or_default();
-    Ok(scored)
+    let prefix = encode_term_exact_prefix(term);
+    let end = prefix_upper_bound(&prefix);
+    let mut buckets: Vec<Vec<u8>> = Vec::new();
+    let mut total_df: u64 = 0;
+    tree.scan_range(Some(&prefix), end.as_deref(), |k, v| {
+        if k.len() == prefix.len() + 8 && k.starts_with(&prefix) {
+            let c = posting_bucket_count(v);
+            if c > 0 {
+                total_df += c as u64;
+                buckets.push(v.to_vec());
+            }
+        }
+        true
+    })?;
+    if total_df == 0 {
+        return Ok(Vec::new());
+    }
+    let df = total_df as f64;
+    let idf = (1.0 + (total_docs - df + 0.5).max(0.0) / (df + 0.5))
+        .ln()
+        .max(0.01);
+    let mut out = Vec::with_capacity(total_df as usize);
+    for b in &buckets {
+        decode_and_score_posting_list_with_idf(b, idf, avgdl, &mut out);
+    }
+    Ok(out)
 }
 
 fn prefix_upper_bound(prefix: &[u8]) -> Option<Vec<u8>> {
@@ -1104,26 +1188,58 @@ fn prefix_upper_bound(prefix: &[u8]) -> Option<Vec<u8>> {
     None
 }
 
-/// Scans ALL unique terms starting with `prefix*` in a single compact B+Tree range scan!
+/// Scans ALL unique terms starting with `prefix*` across their 256-doc posting buckets in a single B+Tree range scan!
 fn scan_prefix_term(
     tree: &BTree,
     prefix: &str,
     total_docs: f64,
     avgdl: f64,
 ) -> Result<Vec<(i64, f64)>> {
-    let start = encode_term_key(prefix);
+    let start = encode_term_prefix(prefix);
     let end = prefix_upper_bound(&start);
 
     let mut matched_lists: Vec<Vec<(i64, f64)>> = Vec::new();
+    let mut cur_term: Vec<u8> = Vec::new();
+    let mut cur_buckets: Vec<Vec<u8>> = Vec::new();
+    let mut cur_df: u64 = 0;
+
+    let flush_term = |buckets: &mut Vec<Vec<u8>>, df_u: &mut u64, out_lists: &mut Vec<Vec<(i64, f64)>>| {
+        if *df_u == 0 {
+            buckets.clear();
+            return;
+        }
+        let df = *df_u as f64;
+        let idf = (1.0 + (total_docs - df + 0.5).max(0.0) / (df + 0.5))
+            .ln()
+            .max(0.01);
+        let mut list = Vec::with_capacity(*df_u as usize);
+        for b in buckets.iter() {
+            decode_and_score_posting_list_with_idf(b, idf, avgdl, &mut list);
+        }
+        if !list.is_empty() {
+            out_lists.push(list);
+        }
+        buckets.clear();
+        *df_u = 0;
+    };
+
     tree.scan_range(Some(&start), end.as_deref(), |k, v| {
-        if k.starts_with(&start) {
-            let list = decode_and_score_posting_list(v, total_docs, avgdl);
-            if !list.is_empty() {
-                matched_lists.push(list);
+        if k.len() >= 10 && k.starts_with(&start) && k[k.len() - 9] == 0x00 {
+            let tslice = &k[1..k.len() - 9];
+            if tslice != cur_term.as_slice() {
+                flush_term(&mut cur_buckets, &mut cur_df, &mut matched_lists);
+                cur_term.clear();
+                cur_term.extend_from_slice(tslice);
+            }
+            let c = posting_bucket_count(v);
+            if c > 0 {
+                cur_df += c as u64;
+                cur_buckets.push(v.to_vec());
             }
         }
         true
     })?;
+    flush_term(&mut cur_buckets, &mut cur_df, &mut matched_lists);
 
     if matched_lists.is_empty() {
         return Ok(Vec::new());
@@ -1144,16 +1260,13 @@ struct FlatPostings {
     positions: Vec<u32>,
 }
 
-fn decode_flat_postings(bytes: &[u8]) -> FlatPostings {
+fn append_flat_postings(bytes: &[u8], out: &mut FlatPostings) {
     if bytes.len() < 4 {
-        return FlatPostings {
-            docs: Vec::new(),
-            positions: Vec::new(),
-        };
+        return;
     }
     let count = u32::from_le_bytes(bytes[0..4].try_into().unwrap()) as usize;
-    let mut docs = Vec::with_capacity(count);
-    let mut positions = Vec::with_capacity(count);
+    out.docs.reserve(count);
+    out.positions.reserve(count);
     let mut pos = 4usize;
     let mut prev_u = 0u64;
 
@@ -1167,16 +1280,15 @@ fn decode_flat_postings(bytes: &[u8]) -> FlatPostings {
         let pk = ordered_u64_to_pk(cur_u);
         let doc_len = decode_varint_u64(bytes, &mut pos) as u32;
         let tf = decode_varint_u64(bytes, &mut pos) as usize;
-        let p_start = positions.len() as u32;
+        let p_start = out.positions.len() as u32;
         let mut prev_p = 0u32;
         for _ in 0..tf {
             let dp = decode_varint_u64(bytes, &mut pos) as u32;
             prev_p = prev_p.wrapping_add(dp);
-            positions.push(prev_p);
+            out.positions.push(prev_p);
         }
-        docs.push((pk, doc_len, p_start, tf as u32));
+        out.docs.push((pk, doc_len, p_start, tf as u32));
     }
-    FlatPostings { docs, positions }
 }
 
 /// Exact in-index positional phrase matching (`"w0 w1 ... wk"`) with ZERO per-posting heap allocations
@@ -1194,16 +1306,20 @@ fn scan_phrase_in_index(
         return scan_exact_term(tree, &words[0], total_docs, avgdl);
     }
 
-    // Load flat positional lists (only 2 Vec allocations per word instead of 1 Vec per posting!)
     let mut word_lists: Vec<FlatPostings> = Vec::with_capacity(words.len());
     for w in words {
-        let key = encode_term_key(w);
-        let flat = tree
-            .get_with(&key, decode_flat_postings)?
-            .unwrap_or_else(|| FlatPostings {
-                docs: Vec::new(),
-                positions: Vec::new(),
-            });
+        let prefix = encode_term_exact_prefix(w);
+        let end = prefix_upper_bound(&prefix);
+        let mut flat = FlatPostings {
+            docs: Vec::new(),
+            positions: Vec::new(),
+        };
+        tree.scan_range(Some(&prefix), end.as_deref(), |k, v| {
+            if k.len() == prefix.len() + 8 && k.starts_with(&prefix) {
+                append_flat_postings(v, &mut flat);
+            }
+            true
+        })?;
         if flat.docs.is_empty() {
             return Ok(Vec::new());
         }
