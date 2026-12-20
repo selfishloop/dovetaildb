@@ -1,0 +1,7 @@
+{
+  "os": "windows-x86_64",
+  "profile": "quick",
+  "results": [
+    {"id": 48, "name": "Soak quick (fixed)", "category": "reliability", "status": "PASS", "elapsed_ms": 300015.849, "primary_metric": "52556 ops/s (300s, 32c)", "p50_us": 88.200, "p95_us": 2171.300, "p99_us": 2772.400, "server_rss_mib": 814.211, "server_peak_rss_mib": 1218.516, "server_cpu_ms": 1185671.875, "server_threads": 3, "server_handles": 75, "details": "wk=fixed rows=100000/100000 ops=15767702 err=0 drainSnaps=0 drainConns=1 ckpt=21.7ms walAfterCkpt=0B vsAfterCkpt=0B reopen=17.4ms ic=OK | rss 5.3->816.9->postCkpt 814.9M thr 4->3 hnd 73->75 | csv=C:\\Users\\Serkan\\.gemini\\antigravity\\brain\\a5743b46-493d-4184-bb7a-e41e12825cdd\\scratch\\val_raw\\soak_48_fixed_quick_32c.csv"}
+  ]
+}

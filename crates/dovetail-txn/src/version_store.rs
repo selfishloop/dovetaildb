@@ -83,6 +83,28 @@ impl VersionStore {
         self.len() == 0
     }
 
+    /// Approximate heap bytes currently held by historical MVCC versions across all shards.
+    pub fn approx_bytes(&self) -> usize {
+        if self.total_versions.load(Ordering::Relaxed) == 0 {
+            return 0;
+        }
+        let mut total = 0usize;
+        for shard in &self.shards {
+            let map = shard.read().unwrap();
+            for (k, chain) in map.iter() {
+                let key_extra = match k {
+                    VersionKey::Key8(_, _) => 0,
+                    VersionKey::Var(_, v) => v.capacity(),
+                };
+                total += std::mem::size_of::<VersionKey>() + key_extra;
+                for v in chain {
+                    total += std::mem::size_of::<OldVersion>() + v.row_bytes.capacity();
+                }
+            }
+        }
+        total
+    }
+
     /// Prepends a superseded row version onto the head (newest-first) of the key's version chain.
     pub fn push_old_version(
         &self,

@@ -634,6 +634,14 @@ impl BufferPool {
         }
     }
 
+    /// Counts buffer pool frames currently occupied by a valid page.
+    pub fn used_frames(&self) -> usize {
+        self.frames
+            .iter()
+            .filter(|f| f.page_id.load(Ordering::Relaxed) != INVALID_PAGE_ID)
+            .count()
+    }
+
     /// If `page_id` is NOT dirty in RAM, re-reads it directly from `.dtdb` on disk to detect
     /// silent bit-rot or tampering (CRC32C + ChaCha20-Poly1305 AEAD), even when cached warm in RAM.
     pub fn verify_page_on_disk_if_clean(&self, page_id: PageId) -> Result<()> {

@@ -231,14 +231,28 @@ impl Parser {
                 self.advance();
                 let a = match self.advance() {
                     Token::Ident(s) | Token::String(s) => s,
+                    Token::Int(n) => n.to_string(),
                     other => {
                         return Err(DovetailError::InvalidArgument(format!(
-                            "Expected table name in PRAGMA, got {:?}",
+                            "Expected argument in PRAGMA, got {:?}",
                             other
                         )));
                     }
                 };
                 self.expect_token(Token::RParen)?;
+                Some(a)
+            } else if self.peek() == &Token::Eq {
+                self.advance();
+                let a = match self.advance() {
+                    Token::Ident(s) | Token::String(s) => s,
+                    Token::Int(n) => n.to_string(),
+                    other => {
+                        return Err(DovetailError::InvalidArgument(format!(
+                            "Expected value after PRAGMA =, got {:?}",
+                            other
+                        )));
+                    }
+                };
                 Some(a)
             } else {
                 None

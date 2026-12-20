@@ -1,0 +1,7 @@
+{
+  "os": "windows-x86_64",
+  "profile": "quick",
+  "results": [
+    {"id": 48, "name": "Soak quick (growing)", "category": "reliability", "status": "PASS", "elapsed_ms": 300017.423, "primary_metric": "41698 ops/s (300s, 32c)", "p50_us": 415.800, "p95_us": 1932.500, "p99_us": 2498.900, "server_rss_mib": 496.773, "server_peak_rss_mib": 703.250, "server_cpu_ms": 1356671.875, "server_threads": 2, "server_handles": 75, "details": "wk=growing rows=1626485/1626485 ops=12510106 err=0 drainSnaps=0 drainConns=1 ckpt=119.7ms walAfterCkpt=0B vsAfterCkpt=96B reopen=11.8ms ic=OK | rss 5.3->505.0->postCkpt 496.8M thr 4->2 hnd 73->75 | csv=C:\\Users\\Serkan\\.gemini\\antigravity\\brain\\a5743b46-493d-4184-bb7a-e41e12825cdd\\scratch\\val_raw\\soak_48_growing_quick_32c.csv"}
+  ]
+}

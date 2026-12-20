@@ -1,0 +1,7 @@
+{
+  "os": "windows-x86_64",
+  "profile": "quick",
+  "results": [
+    {"id": 51, "name": "Cancel During Checkpoint", "category": "reliability", "status": "PASS", "elapsed_ms": 3822.199, "primary_metric": "1000/1000 overlaps (p99=2.22ms) ckpt=933", "p50_us": 1289.900, "p95_us": 1812.000, "p99_us": 2215.900, "server_rss_mib": 8.676, "server_peak_rss_mib": 10.691, "server_cpu_ms": 5125.000, "server_threads": 4, "server_handles": 76, "details": "att=1000 spill=0 wCommit=3522/3522 wErr=0 wP99=3.19ms rErr=0 ckAvg=1.75ms ckP99=2.75ms walMax=0.0M rec=7.0ms ic=OK"}
+  ]
+}

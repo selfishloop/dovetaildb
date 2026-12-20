@@ -16,14 +16,14 @@ use crate::wire::{
     write_data_row, write_empty_query_response, write_error_response, write_no_data,
     write_parameter_description, write_parameter_status, write_parse_complete,
     write_portal_suspended, write_ready_for_query, write_row_description, PgColumnDesc,
-    StartupPacket, OID_INT8, OID_TEXT,
+    StartupPacket, OID_FLOAT4, OID_INT2, OID_INT4, OID_INT8, OID_OID, OID_TEXT,
 };
-use crate::{CancelRegistry, PgServerConfig};
+use crate::{CancelRegistry, ColOidRegistry, PgServerConfig};
 
 enum ParsedKind {
     Empty,
     SessionCompat(String),
-    Dovetail(PreparedStatement),
+    Dovetail(PreparedStatement, Option<String>),
 }
 
 struct StoredStatement {
@@ -44,6 +44,7 @@ enum PortalKind {
     Dovetail {
         prepared: PreparedStatement,
         params: Vec<Value>,
+        ddl_sql: Option<String>,
     },
 }
 
@@ -99,6 +100,7 @@ pub fn handle_client(
     conn_id: i32,
     active_conns: Arc<AtomicUsize>,
     cancels: CancelRegistry,
+    col_oids: ColOidRegistry,
 ) {
     let _ = stream.set_nodelay(true);
     let Ok(read_stream) = stream.try_clone() else {
@@ -131,7 +133,7 @@ pub fn handle_client(
 
     // Enforce max_connections cleanly (CancelRequest above is never blocked by this limit!)
     let prev = active_conns.fetch_add(1, Ordering::AcqRel);
-    let _active_guard = ActiveConnGuard(active_conns);
+    let _active_guard = ActiveConnGuard(active_conns.clone());
     if prev >= config.max_connections {
         let _ = write_error_response(&mut writer, "53300", "sorry, too many clients already");
         let _ = writer.flush();
@@ -231,7 +233,7 @@ pub fn handle_client(
         map.insert((conn_id, backend_secret), cancel_flag.clone());
     }
     let _cancel_guard = CancelRegGuard {
-        cancels,
+        cancels: cancels.clone(),
         key: (conn_id, backend_secret),
     };
 
@@ -254,6 +256,9 @@ pub fn handle_client(
         log_queries: config.log_queries,
         conn_id,
         cancel_flag,
+        col_oids,
+        active_conns,
+        cancels,
     };
 
     loop {
@@ -313,6 +318,9 @@ struct PgSession {
     log_queries: bool,
     conn_id: i32,
     cancel_flag: Arc<AtomicBool>,
+    col_oids: ColOidRegistry,
+    active_conns: Arc<AtomicUsize>,
+    cancels: CancelRegistry,
 }
 
 impl PgSession {
@@ -454,6 +462,25 @@ impl PgSession {
                     || arg_up.starts_with("INDEX ")
                 {
                     return Ok(None);
+                }
+                if arg_up.trim_end_matches(';').trim() == "DOVETAIL_PGWIRE_STATS" {
+                    let active_s = self.active_conns.load(Ordering::Acquire) as i64;
+                    let cancel_reg = self
+                        .cancels
+                        .lock()
+                        .map(|m| m.len() as i64)
+                        .unwrap_or(0);
+                    return Ok(Some(CompatOutcome::Query(
+                        QueryResult {
+                            columns: vec!["metric".into(), "value".into()],
+                            rows: vec![
+                                vec![Value::Text("active_sessions".into()), Value::Int64(active_s)],
+                                vec![Value::Text("cancel_registry_size".into()), Value::Int64(cancel_reg)],
+                            ],
+                            rows_affected: 0,
+                        },
+                        "SELECT 2".into(),
+                    )));
                 }
                 if arg_up == "ALL" {
                     let mut keys: Vec<_> = self.gucs.keys().cloned().collect();
@@ -620,6 +647,7 @@ impl PgSession {
                         };
                         let cols = build_column_descs_streaming(
                             &self.db,
+                            &self.col_oids,
                             cur.columns(),
                             first_row.as_deref(),
                             Some(&prep.stmt),
@@ -656,6 +684,7 @@ impl PgSession {
                             break;
                         }
                     }
+                    record_ddl_col_oids(&self.col_oids, raw, &prep.stmt);
                     let tag = command_tag_for(Some(&prep.stmt), row_count, cur.rows_affected());
                     write_command_complete(writer, &tag)?;
                 }
@@ -717,13 +746,21 @@ impl PgSession {
                     if param_oids.len() < max_p {
                         param_oids.resize(max_p, 0);
                     }
-                    infer_param_oids(&self.db, &prep.stmt, &mut param_oids);
+                    infer_param_oids(&self.db, &self.col_oids, &prep.stmt, &mut param_oids);
                     for oid in &mut param_oids {
                         if *oid == 0 {
                             *oid = OID_TEXT;
                         }
                     }
-                    ParsedKind::Dovetail(prep)
+                    let ddl_sql = if matches!(
+                        prep.stmt,
+                        Statement::CreateTable(_) | Statement::DropTable { .. }
+                    ) {
+                        Some(query.clone())
+                    } else {
+                        None
+                    };
+                    ParsedKind::Dovetail(prep, ddl_sql)
                 }
                 Err(e) => {
                     self.fail_extended_query(writer, &e)?;
@@ -785,7 +822,7 @@ impl PgSession {
         let portal_kind = match &stored.kind {
             ParsedKind::Empty => PortalKind::Empty,
             ParsedKind::SessionCompat(s) => PortalKind::SessionCompat(s.clone()),
-            ParsedKind::Dovetail(prep) => {
+            ParsedKind::Dovetail(prep, ddl_sql) => {
                 if raw_params.len() != stored.param_oids.len() {
                     self.fail_extended_sqlstate(
                         writer,
@@ -825,6 +862,7 @@ impl PgSession {
                 PortalKind::Dovetail {
                     prepared: prep.clone(),
                     params: decoded,
+                    ddl_sql: ddl_sql.clone(),
                 }
             }
         };
@@ -863,8 +901,10 @@ impl PgSession {
                 };
                 write_parameter_description(writer, &stored.param_oids)?;
                 match &stored.kind {
-                    ParsedKind::Dovetail(prep) => {
-                        if let Some(cols) = infer_statement_columns(&self.db, &prep.stmt, &[]) {
+                    ParsedKind::Dovetail(prep, _) => {
+                        if let Some(cols) =
+                            infer_statement_columns(&self.db, &self.col_oids, &prep.stmt, &[])
+                        {
                             write_row_description(writer, &cols)?;
                         } else {
                             write_no_data(writer)?;
@@ -918,7 +958,7 @@ impl PgSession {
                 // JDBC/DBeaver queries like `SELECT c.oid, c.* FROM pg_catalog.pg_class c`).
                 if portal.cached.is_none() && !self.in_failed_txn {
                     match &portal.kind {
-                        PortalKind::Dovetail { prepared, params }
+                        PortalKind::Dovetail { prepared, params, .. }
                             if is_read_only_stmt(&prepared.stmt) =>
                         {
                             self.cancel_flag.store(false, Ordering::Relaxed);
@@ -935,6 +975,7 @@ impl PgSession {
                                     };
                                     let cols = build_column_descs_streaming(
                                         &self.db,
+                                        &self.col_oids,
                                         cur.columns(),
                                         first_row.as_deref(),
                                         Some(&prepared.stmt),
@@ -990,9 +1031,12 @@ impl PgSession {
                 }
                 match &portal.kind {
                     PortalKind::Dovetail { prepared, .. } => {
-                        if let Some(cols) =
-                            infer_statement_columns(&self.db, &prepared.stmt, &portal.result_formats)
-                        {
+                        if let Some(cols) = infer_statement_columns(
+                            &self.db,
+                            &self.col_oids,
+                            &prepared.stmt,
+                            &portal.result_formats,
+                        ) {
                             write_row_description(writer, &cols)?;
                         } else {
                             write_no_data(writer)?;
@@ -1095,7 +1139,11 @@ impl PgSession {
                         }
                     }
                 }
-                PortalKind::Dovetail { prepared, params } => {
+                PortalKind::Dovetail {
+                    prepared,
+                    params,
+                    ddl_sql,
+                } => {
                     if self.in_failed_txn {
                         if matches!(
                             prepared.stmt,
@@ -1152,8 +1200,12 @@ impl PgSession {
                                     return Ok(());
                                 }
                             };
+                            if let Some(ref raw_ddl) = ddl_sql {
+                                record_ddl_col_oids(&self.col_oids, raw_ddl, &prepared.stmt);
+                            }
                             let cols = build_column_descs_streaming(
                                 &self.db,
+                                &self.col_oids,
                                 cur.columns(),
                                 first_row.as_deref(),
                                 Some(&prepared.stmt),
@@ -1324,26 +1376,132 @@ impl PgSession {
     }
 }
 
+fn lookup_col_oid(
+    col_oids: &ColOidRegistry,
+    table_name: &str,
+    col_name: &str,
+) -> Option<(i32, i16)> {
+    let guard = col_oids.read().ok()?;
+    guard
+        .get(&table_name.to_ascii_lowercase())?
+        .get(&col_name.to_ascii_lowercase())
+        .copied()
+}
+
+fn record_ddl_col_oids(col_oids: &ColOidRegistry, sql: &str, stmt: &Statement) {
+    match stmt {
+        Statement::DropTable { name, .. } => {
+            if let Ok(mut guard) = col_oids.write() {
+                guard.remove(&name.to_ascii_lowercase());
+            }
+        }
+        Statement::CreateTable(ct) => {
+            let Some(open) = sql.find('(') else { return };
+            let Some(close) = sql.rfind(')') else { return };
+            if close <= open {
+                return;
+            }
+            let body = &sql[open + 1..close];
+            let mut overrides = HashMap::new();
+            // Split top-level comma-separated column definitions (ignoring parens/quotes)
+            let mut depth = 0i32;
+            let mut in_sq = false;
+            let mut in_dq = false;
+            let mut start = 0usize;
+            let bytes = body.as_bytes();
+            let mut segments = Vec::new();
+            for i in 0..bytes.len() {
+                match bytes[i] {
+                    b'\'' if !in_dq => in_sq = !in_sq,
+                    b'"' if !in_sq => in_dq = !in_dq,
+                    b'(' if !in_sq && !in_dq => depth += 1,
+                    b')' if !in_sq && !in_dq => depth -= 1,
+                    b',' if !in_sq && !in_dq && depth == 0 => {
+                        segments.push(&body[start..i]);
+                        start = i + 1;
+                    }
+                    _ => {}
+                }
+            }
+            segments.push(&body[start..]);
+
+            for seg in segments {
+                let mut toks = seg.split_whitespace();
+                let Some(col_raw) = toks.next() else { continue };
+                let Some(ty_raw) = toks.next() else { continue };
+                let col_clean = col_raw.trim_matches('"').trim_matches('`').to_ascii_lowercase();
+                if matches!(
+                    col_clean.as_str(),
+                    "primary" | "unique" | "foreign" | "constraint" | "check"
+                ) {
+                    continue;
+                }
+                let ty_base = ty_raw
+                    .split('(')
+                    .next()
+                    .unwrap_or("")
+                    .trim_matches('"')
+                    .to_ascii_uppercase();
+                let oid_info = match ty_base.as_str() {
+                    "INT" | "INTEGER" | "INT4" | "SERIAL" => Some((OID_INT4, 4)),
+                    "SMALLINT" | "INT2" | "SMALLSERIAL" => Some((OID_INT2, 2)),
+                    "REAL" | "FLOAT4" => Some((OID_FLOAT4, 4)),
+                    "OID" => Some((OID_OID, 4)),
+                    _ => None,
+                };
+                if let Some(info) = oid_info {
+                    overrides.insert(col_clean, info);
+                }
+            }
+            if let Ok(mut guard) = col_oids.write() {
+                if overrides.is_empty() {
+                    guard.remove(&ct.name.to_ascii_lowercase());
+                } else {
+                    guard.insert(ct.name.to_ascii_lowercase(), overrides);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn is_narrow_oid_override(oid: i32) -> bool {
+    matches!(oid, OID_INT4 | OID_INT2 | OID_FLOAT4 | OID_OID)
+}
+
 fn build_column_descs_streaming(
     db: &Database,
+    col_oids: &ColOidRegistry,
     col_names: &[String],
     first_row: Option<&[Value]>,
     stmt: Option<&Statement>,
     requested_formats: &[i16],
 ) -> Vec<PgColumnDesc> {
-    let inferred = stmt.and_then(|s| infer_statement_columns(db, s, requested_formats));
+    let inferred = stmt.and_then(|s| infer_statement_columns(db, col_oids, s, requested_formats));
     let mut descs = Vec::with_capacity(col_names.len());
     for (i, col_name) in col_names.iter().enumerate() {
         let mut oid = OID_TEXT;
         let mut size = -1i16;
         let mut resolved = false;
-        if let Some(row) = first_row {
-            if let Some(v) = row.get(i) {
-                if !matches!(v, Value::Null) {
-                    let (o, s) = pg_type_info_for_value(v);
-                    oid = o;
-                    size = s;
+        // Preserve explicit declared PG narrow OIDs (INT4/INT2/FLOAT4/OID) over generic Int64/Float64
+        if let Some(ref inf) = inferred {
+            if let Some(ic) = inf.get(i) {
+                if is_narrow_oid_override(ic.type_oid) {
+                    oid = ic.type_oid;
+                    size = ic.type_size;
                     resolved = true;
+                }
+            }
+        }
+        if !resolved {
+            if let Some(row) = first_row {
+                if let Some(v) = row.get(i) {
+                    if !matches!(v, Value::Null) {
+                        let (o, s) = pg_type_info_for_value(v);
+                        oid = o;
+                        size = s;
+                        resolved = true;
+                    }
                 }
             }
         }
@@ -1411,6 +1569,7 @@ fn build_column_descs(
 /// Best-effort static column description for Extended Query `Describe` (before execution!).
 fn infer_statement_columns(
     db: &Database,
+    col_oids: &ColOidRegistry,
     stmt: &Statement,
     requested_formats: &[i16],
 ) -> Option<Vec<PgColumnDesc>> {
@@ -1426,11 +1585,8 @@ fn infer_statement_columns(
 
     match stmt {
         Statement::Select(sel) => {
-            let from_schema = sel
-                .from
-                .as_ref()
-                .and_then(|f| f.table_name())
-                .and_then(|tn| db.table_schema(tn));
+            let from_table_name = sel.from.as_ref().and_then(|f| f.table_name());
+            let from_schema = from_table_name.and_then(|tn| db.table_schema(tn));
             let mut out = Vec::new();
             for item in &sel.projection {
                 match item {
@@ -1438,7 +1594,9 @@ fn infer_statement_columns(
                     | dovetail_sql::SelectItem::QualifiedWildcard(_) => {
                         if let Some(ref schema) = from_schema {
                             for col in &schema.columns {
-                                let (oid, sz) = pg_type_info_for_datatype(col.data_type);
+                                let (oid, sz) = from_table_name
+                                    .and_then(|tn| lookup_col_oid(col_oids, tn, &col.name))
+                                    .unwrap_or_else(|| pg_type_info_for_datatype(col.data_type));
                                 let idx = out.len();
                                 out.push(PgColumnDesc {
                                     name: col.name.clone(),
@@ -1464,10 +1622,16 @@ fn infer_statement_columns(
                             _ => "?column?".into(),
                         });
                         let (oid, sz) = match expr {
-                            dovetail_sql::Expr::Column { name: cn, .. } => from_schema
-                                .as_ref()
-                                .and_then(|s| s.column_index(cn).map(|ci| s.columns[ci].data_type))
-                                .map(pg_type_info_for_datatype)
+                            dovetail_sql::Expr::Column { name: cn, .. } => from_table_name
+                                .and_then(|tn| lookup_col_oid(col_oids, tn, cn))
+                                .or_else(|| {
+                                    from_schema
+                                        .as_ref()
+                                        .and_then(|s| {
+                                            s.column_index(cn).map(|ci| s.columns[ci].data_type)
+                                        })
+                                        .map(pg_type_info_for_datatype)
+                                })
                                 .unwrap_or((OID_TEXT, -1)),
                             dovetail_sql::Expr::Literal(dovetail_sql::Literal::Int(_)) => {
                                 pg_type_info_for_datatype(dovetail_common::DataType::Int64)
@@ -1480,6 +1644,57 @@ fn infer_statement_columns(
                             }
                             dovetail_sql::Expr::Cast { data_type, .. } => {
                                 pg_type_info_for_datatype(*data_type)
+                            }
+                            dovetail_sql::Expr::Function { name, args, .. } => {
+                                match name.to_ascii_uppercase().as_str() {
+                                    "COUNT" | "LENGTH" | "CHAR_LENGTH" | "CHARACTER_LENGTH"
+                                    | "OCTET_LENGTH" | "STRPOS" | "POSITION" => {
+                                        pg_type_info_for_datatype(dovetail_common::DataType::Int64)
+                                    }
+                                    "AVG" | "BM25_SCORE" | "SQRT" | "POW" | "POWER" | "EXP"
+                                    | "LN" | "LOG" | "SIN" | "COS" | "TAN" => {
+                                        pg_type_info_for_datatype(dovetail_common::DataType::Float64)
+                                    }
+                                    "SUM" => {
+                                        if let Some(dovetail_sql::Expr::Column { name: cn, .. }) =
+                                            args.first()
+                                        {
+                                            from_schema
+                                                .as_ref()
+                                                .and_then(|s| {
+                                                    s.column_index(cn)
+                                                        .map(|ci| s.columns[ci].data_type)
+                                                })
+                                                .map(pg_type_info_for_datatype)
+                                                .unwrap_or_else(|| {
+                                                    pg_type_info_for_datatype(
+                                                        dovetail_common::DataType::Int64,
+                                                    )
+                                                })
+                                        } else {
+                                            pg_type_info_for_datatype(
+                                                dovetail_common::DataType::Int64,
+                                            )
+                                        }
+                                    }
+                                    "MIN" | "MAX" | "COALESCE" => {
+                                        if let Some(dovetail_sql::Expr::Column { name: cn, .. }) =
+                                            args.first()
+                                        {
+                                            from_schema
+                                                .as_ref()
+                                                .and_then(|s| {
+                                                    s.column_index(cn)
+                                                        .map(|ci| s.columns[ci].data_type)
+                                                })
+                                                .map(pg_type_info_for_datatype)
+                                                .unwrap_or((OID_TEXT, -1))
+                                        } else {
+                                            (OID_TEXT, -1)
+                                        }
+                                    }
+                                    _ => (OID_TEXT, -1),
+                                }
                             }
                             _ => (OID_TEXT, -1),
                         };
@@ -1801,9 +2016,21 @@ fn is_pg_int_column_name(col: &str) -> bool {
     )
 }
 
-fn infer_param_oids(db: &Database, stmt: &Statement, param_oids: &mut [i32]) {
-    fn col_oid(col_name: &str, schema: Option<&dovetail_common::TableSchema>) -> Option<i32> {
+fn infer_param_oids(
+    db: &Database,
+    col_oids: &ColOidRegistry,
+    stmt: &Statement,
+    param_oids: &mut [i32],
+) {
+    fn col_oid(
+        col_name: &str,
+        schema: Option<&dovetail_common::TableSchema>,
+        col_oids: &ColOidRegistry,
+    ) -> Option<i32> {
         if let Some(s) = schema {
+            if let Some((oid, _)) = lookup_col_oid(col_oids, &s.name, col_name) {
+                return Some(oid);
+            }
             if let Some(idx) = s.column_index(col_name) {
                 return Some(pg_type_info_for_datatype(s.columns[idx].data_type).0);
             }
@@ -1816,6 +2043,7 @@ fn infer_param_oids(db: &Database, stmt: &Statement, param_oids: &mut [i32]) {
     fn walk_expr(
         e: &dovetail_sql::Expr,
         schema: Option<&dovetail_common::TableSchema>,
+        col_oids: &ColOidRegistry,
         param_oids: &mut [i32],
     ) {
         match e {
@@ -1830,13 +2058,13 @@ fn infer_param_oids(db: &Database, stmt: &Statement, param_oids: &mut [i32]) {
                 ) = (left.as_ref(), right.as_ref())
                 {
                     if *p >= 1 && *p <= param_oids.len() && param_oids[*p - 1] == 0 {
-                        if let Some(oid) = col_oid(name, schema) {
+                        if let Some(oid) = col_oid(name, schema, col_oids) {
                             param_oids[*p - 1] = oid;
                         }
                     }
                 }
-                walk_expr(left, schema, param_oids);
-                walk_expr(right, schema, param_oids);
+                walk_expr(left, schema, col_oids, param_oids);
+                walk_expr(right, schema, col_oids, param_oids);
             }
             dovetail_sql::Expr::Cast { expr, data_type } => {
                 if let dovetail_sql::Expr::Param(p) = expr.as_ref() {
@@ -1844,28 +2072,30 @@ fn infer_param_oids(db: &Database, stmt: &Statement, param_oids: &mut [i32]) {
                         param_oids[*p - 1] = pg_type_info_for_datatype(*data_type).0;
                     }
                 }
-                walk_expr(expr, schema, param_oids);
+                walk_expr(expr, schema, col_oids, param_oids);
             }
             dovetail_sql::Expr::UnaryOp { expr, .. }
-            | dovetail_sql::Expr::IsNull { expr, .. } => walk_expr(expr, schema, param_oids),
+            | dovetail_sql::Expr::IsNull { expr, .. } => {
+                walk_expr(expr, schema, col_oids, param_oids)
+            }
             dovetail_sql::Expr::Between {
                 expr, low, high, ..
             } => {
-                walk_expr(expr, schema, param_oids);
-                walk_expr(low, schema, param_oids);
-                walk_expr(high, schema, param_oids);
+                walk_expr(expr, schema, col_oids, param_oids);
+                walk_expr(low, schema, col_oids, param_oids);
+                walk_expr(high, schema, col_oids, param_oids);
             }
             dovetail_sql::Expr::Function { args, filter, .. } => {
                 for a in args {
-                    walk_expr(a, schema, param_oids);
+                    walk_expr(a, schema, col_oids, param_oids);
                 }
                 if let Some(f) = filter {
-                    walk_expr(f, schema, param_oids);
+                    walk_expr(f, schema, col_oids, param_oids);
                 }
             }
             dovetail_sql::Expr::InList { expr, list, .. } => {
                 if let dovetail_sql::Expr::Column { name, .. } = expr.as_ref() {
-                    if let Some(oid) = col_oid(name, schema) {
+                    if let Some(oid) = col_oid(name, schema, col_oids) {
                         for item in list {
                             if let dovetail_sql::Expr::Param(p) = item {
                                 if *p >= 1 && *p <= param_oids.len() && param_oids[*p - 1] == 0 {
@@ -1875,15 +2105,20 @@ fn infer_param_oids(db: &Database, stmt: &Statement, param_oids: &mut [i32]) {
                         }
                     }
                 }
-                walk_expr(expr, schema, param_oids);
+                walk_expr(expr, schema, col_oids, param_oids);
                 for x in list {
-                    walk_expr(x, schema, param_oids);
+                    walk_expr(x, schema, col_oids, param_oids);
                 }
             }
             _ => {}
         }
     }
-    fn walk_select(db: &Database, sel: &dovetail_sql::SelectStmt, param_oids: &mut [i32]) {
+    fn walk_select(
+        db: &Database,
+        col_oids: &ColOidRegistry,
+        sel: &dovetail_sql::SelectStmt,
+        param_oids: &mut [i32],
+    ) {
         let schema = sel
             .from
             .as_ref()
@@ -1891,22 +2126,22 @@ fn infer_param_oids(db: &Database, stmt: &Statement, param_oids: &mut [i32]) {
             .and_then(|tn| db.table_schema(tn));
         let s_ref = schema.as_deref();
         if let Some(ref w) = sel.where_clause {
-            walk_expr(w, s_ref, param_oids);
+            walk_expr(w, s_ref, col_oids, param_oids);
         }
         if let Some(ref h) = sel.having {
-            walk_expr(h, s_ref, param_oids);
+            walk_expr(h, s_ref, col_oids, param_oids);
         }
         for j in &sel.joins {
             if let Some(ref on) = j.on {
-                walk_expr(on, s_ref, param_oids);
+                walk_expr(on, s_ref, col_oids, param_oids);
             }
         }
         if let Some(ref sop) = sel.set_op {
-            walk_select(db, &sop.right, param_oids);
+            walk_select(db, col_oids, &sop.right, param_oids);
         }
     }
     match stmt {
-        Statement::Select(s) => walk_select(db, s, param_oids),
+        Statement::Select(s) => walk_select(db, col_oids, s, param_oids),
         Statement::Insert(ins) => {
             let schema = db.table_schema(&ins.table_name);
             if let Some(ref s) = schema {
@@ -1923,28 +2158,36 @@ fn infer_param_oids(db: &Database, stmt: &Statement, param_oids: &mut [i32]) {
                             if let Some(ci) = target_col {
                                 if let dovetail_sql::Expr::Param(p) = expr {
                                     if *p >= 1 && *p <= param_oids.len() && param_oids[*p - 1] == 0 {
-                                        param_oids[*p - 1] =
-                                            pg_type_info_for_datatype(s.columns[ci].data_type).0;
+                                        param_oids[*p - 1] = lookup_col_oid(
+                                            col_oids,
+                                            &s.name,
+                                            &s.columns[ci].name,
+                                        )
+                                        .map(|(o, _)| o)
+                                        .unwrap_or_else(|| {
+                                            pg_type_info_for_datatype(s.columns[ci].data_type).0
+                                        });
                                     }
                                 }
                             }
-                            walk_expr(expr, Some(s.as_ref()), param_oids);
+                            walk_expr(expr, Some(s.as_ref()), col_oids, param_oids);
                         }
                     }
                 } else if let dovetail_sql::InsertSource::Query(q) = &ins.source {
-                    walk_select(db, q, param_oids);
+                    walk_select(db, col_oids, q, param_oids);
                 }
                 if let Some(ref oc) = ins.on_conflict {
                     if let dovetail_sql::OnConflictAction::DoUpdate(assigns) = &oc.action {
                         for (col_name, expr) in assigns {
                             if let dovetail_sql::Expr::Param(p) = expr {
                                 if *p >= 1 && *p <= param_oids.len() && param_oids[*p - 1] == 0 {
-                                    if let Some(oid) = col_oid(col_name, Some(s.as_ref())) {
+                                    if let Some(oid) = col_oid(col_name, Some(s.as_ref()), col_oids)
+                                    {
                                         param_oids[*p - 1] = oid;
                                     }
                                 }
                             }
-                            walk_expr(expr, Some(s.as_ref()), param_oids);
+                            walk_expr(expr, Some(s.as_ref()), col_oids, param_oids);
                         }
                     }
                 }
@@ -1956,26 +2199,26 @@ fn infer_param_oids(db: &Database, stmt: &Statement, param_oids: &mut [i32]) {
             for (col_name, expr) in &upd.assignments {
                 if let dovetail_sql::Expr::Param(p) = expr {
                     if *p >= 1 && *p <= param_oids.len() && param_oids[*p - 1] == 0 {
-                        if let Some(oid) = col_oid(col_name, s_ref) {
+                        if let Some(oid) = col_oid(col_name, s_ref, col_oids) {
                             param_oids[*p - 1] = oid;
                         }
                     }
                 }
-                walk_expr(expr, s_ref, param_oids);
+                walk_expr(expr, s_ref, col_oids, param_oids);
             }
             if let Some(ref w) = upd.where_clause {
-                walk_expr(w, s_ref, param_oids);
+                walk_expr(w, s_ref, col_oids, param_oids);
             }
         }
         Statement::Delete(del) => {
             let schema = db.table_schema(&del.table_name);
             let s_ref = schema.as_deref();
             if let Some(ref w) = del.where_clause {
-                walk_expr(w, s_ref, param_oids);
+                walk_expr(w, s_ref, col_oids, param_oids);
             }
         }
         Statement::Explain(inner) | Statement::ExplainAnalyze(inner) => {
-            infer_param_oids(db, inner, param_oids);
+            infer_param_oids(db, col_oids, inner, param_oids);
         }
         _ => {}
     }

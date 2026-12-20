@@ -1,5 +1,7 @@
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::fs;
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -438,29 +440,58 @@ pub fn run_46_query_cancellation(cfg: &BenchConfig) -> ScenarioReport {
     }
 }
 
-/// #48 — Long-Running Soak Test (configurable duration, 32 conns, 70R/20W/10A + churn + reopen integrity)
+fn query_soak_stats(cli: &mut PgClient, sql: &str) -> HashMap<String, i64> {
+    let mut map = HashMap::new();
+    if let Ok(rep) = cli.simple_query(sql) {
+        for r in &rep.rows {
+            if r.len() >= 2 {
+                if let (Some(k), Some(v)) = (r[0].as_deref(), r[1].as_deref()) {
+                    let ks = String::from_utf8_lossy(k).into_owned();
+                    let vs = String::from_utf8_lossy(v).parse::<i64>().unwrap_or(0);
+                    map.insert(ks, vs);
+                }
+            }
+        }
+    }
+    map
+}
+
+/// #48 — Long-Running Soak Test
+/// Profiles: smoke(15s), quick(5m), medium(30m), extended(2h), overnight(8h), endurance(24h)
+/// Workloads:
+///   - `fixed`:   100K rows, 70% SELECT / 30% UPDATE, zero net INSERT growth, 16 or 32 clients
+///   - `growing`: 1M initial rows, 70% SELECT / 20% INSERT/UPDATE/DELETE / 10% analytical + ~10%/min churn, 32 clients
 pub fn run_48_soak(cfg: &BenchConfig) -> ScenarioReport {
-    let db_path = cfg.work_dir.join("pgw_48_soak.dtdb");
+    let is_growing = cfg.soak_workload == "growing";
+    let n_rows: i64 = if is_growing { 1_000_000 } else { 100_000 };
+    let n_clients: usize = cfg
+        .soak_clients
+        .unwrap_or(if is_growing { 32 } else { 16 });
+    let dur = Duration::from_secs(cfg.soak_secs.max(5));
+
+    let db_path = cfg.work_dir.join(format!(
+        "pgw_48_soak_{}_{}_{}c.dtdb",
+        cfg.soak_workload, cfg.soak_profile, n_clients
+    ));
     cleanup_db(&db_path);
-    let n_rows = match cfg.profile {
-        Profile::Quick => 50_000i64,
-        Profile::Full | Profile::Soak => 200_000i64,
-    };
     {
         let db = Arc::new(Database::open(&db_path, DatabaseOptions::default()).unwrap());
         let mut conn = Connection::new(db.clone());
-        conn.execute_sql("CREATE TABLE soak_t (id BIGINT PRIMARY KEY, grp BIGINT, val BIGINT, txt TEXT);").unwrap();
-        let batch = 5_000i64;
+        conn.execute_sql(
+            "CREATE TABLE soak_t (id BIGINT PRIMARY KEY, grp BIGINT, val BIGINT, txt TEXT);",
+        )
+        .unwrap();
+        let batch = 10_000i64;
         let mut id = 1i64;
         while id <= n_rows {
             let end = (id + batch - 1).min(n_rows);
-            let mut sql = String::with_capacity(200_000);
+            let mut sql = String::with_capacity(420_000);
             sql.push_str("INSERT INTO soak_t VALUES ");
             for k in id..=end {
                 if k > id {
                     sql.push(',');
                 }
-                sql.push_str(&format!("({},{},{},'s_{}')", k, k % 100, k, k));
+                sql.push_str(&format!("({},{},{},'s_{}')", k, k % 1000, k, k));
             }
             sql.push(';');
             conn.execute_sql(&sql).unwrap();
@@ -470,83 +501,255 @@ pub fn run_48_soak(cfg: &BenchConfig) -> ScenarioReport {
     }
 
     let mut srv = ServerProcess::spawn(&cfg.server_bin, &db_path, &[]).expect("spawn server #48");
-    let dur = Duration::from_secs(cfg.soak_secs.max(5));
-    let n_clients = if cfg.profile == Profile::Quick { 16usize } else { 32usize };
     let stop = Arc::new(AtomicBool::new(false));
     let addr = srv.addr;
     let t_start = Instant::now();
     let m0 = srv.metrics();
 
+    let total_ops = Arc::new(AtomicU64::new(0));
+    let total_errs = Arc::new(AtomicU64::new(0));
+    let net_row_delta = Arc::new(AtomicI64::new(0));
+    let next_ins_id = Arc::new(AtomicI64::new(n_rows + 1));
+    let interval_read_lats = Arc::new(Mutex::new(Vec::<f64>::with_capacity(4096)));
+    let interval_write_lats = Arc::new(Mutex::new(Vec::<f64>::with_capacity(4096)));
+
     let mut joins = Vec::with_capacity(n_clients);
     for cid in 0..n_clients {
         let st = stop.clone();
+        let tops = total_ops.clone();
+        let terrs = total_errs.clone();
+        let ndelta = net_row_delta.clone();
+        let nid = next_ins_id.clone();
+        let rlats = interval_read_lats.clone();
+        let wlats = interval_write_lats.clone();
         joins.push(thread::spawn(move || {
             let mut c = PgClient::connect(addr, "postgres", None, "dovetail").unwrap();
-            let mut rng = Rng64::new(0x4800 + cid as u64);
-            let mut ops = 0u64;
-            let mut errs = 0u64;
-            let mut lats = Vec::with_capacity(4096);
+            let mut rng = Rng64::new(0x4800_0000 + cid as u64);
+            let mut local_ops = 0u64;
+            let mut local_errs = 0u64;
+            let mut all_lats = Vec::with_capacity(4096);
+            let mut own_inserted: Vec<i64> = Vec::with_capacity(256);
+            let mut last_churn = Instant::now();
+            // ~10% per minute connection churn per worker -> reconnect every ~600s / (0.10*n) -> staggered ~60s on 10% of clients
+            let churn_period = Duration::from_secs(60);
+
             while !st.load(Ordering::Relaxed) {
                 let roll = rng.range_u64(100);
                 let t0 = Instant::now();
-                let ok = if roll < 70 {
-                    let k = rng.skewed_id(n_rows);
-                    c.simple_query(&format!("SELECT id, val FROM soak_t WHERE id = {};", k))
-                        .map(|r| r.errors.is_empty())
-                        .unwrap_or(false)
-                } else if roll < 90 {
-                    let k = rng.skewed_id(n_rows);
-                    match c.simple_query(&format!("UPDATE soak_t SET val = val + 1 WHERE id = {};", k)) {
-                        Ok(r) if r.errors.is_empty() => true,
-                        Ok(r) if r.first_error().map(|e| e.sqlstate.as_str()) == Some("40001") => true,
-                        _ => false,
+                let is_write: bool;
+                let ok = if !is_growing {
+                    // Workload A: Fixed Dataset (70% SELECT, 30% UPDATE, zero net INSERT growth)
+                    if roll < 70 {
+                        is_write = false;
+                        let k = rng.skewed_id(n_rows);
+                        c.simple_query(&format!("SELECT id, val FROM soak_t WHERE id = {};", k))
+                            .map(|r| r.errors.is_empty())
+                            .unwrap_or(false)
+                    } else {
+                        is_write = true;
+                        let k = rng.skewed_id(n_rows);
+                        match c.simple_query(&format!(
+                            "UPDATE soak_t SET val = val + 1 WHERE id = {};",
+                            k
+                        )) {
+                            Ok(r) if r.errors.is_empty() => true,
+                            Ok(r) if r.first_error().map(|e| e.sqlstate.as_str()) == Some("40001") => true,
+                            _ => false,
+                        }
                     }
                 } else {
-                    let g = rng.range_u64(100);
-                    c.simple_query(&format!("SELECT COUNT(*), SUM(val) FROM soak_t WHERE grp = {};", g))
+                    // Workload B: Growing Dataset (70% SELECT, 20% INSERT/UPDATE/DELETE, 10% analytical)
+                    if roll < 70 {
+                        is_write = false;
+                        let k = rng.skewed_id(n_rows);
+                        c.simple_query(&format!("SELECT id, val FROM soak_t WHERE id = {};", k))
+                            .map(|r| r.errors.is_empty())
+                            .unwrap_or(false)
+                    } else if roll < 90 {
+                        is_write = true;
+                        let sub = roll - 70;
+                        if sub < 8 {
+                            // INSERT new row
+                            let new_id = nid.fetch_add(1, Ordering::AcqRel);
+                            match c.simple_query(&format!(
+                                "INSERT INTO soak_t VALUES ({},{},{},'g_{}');",
+                                new_id,
+                                new_id % 1000,
+                                new_id,
+                                new_id
+                            )) {
+                                Ok(r) if r.errors.is_empty() => {
+                                    ndelta.fetch_add(1, Ordering::AcqRel);
+                                    if own_inserted.len() < 1024 {
+                                        own_inserted.push(new_id);
+                                    }
+                                    true
+                                }
+                                _ => false,
+                            }
+                        } else if sub < 17 {
+                            // UPDATE existing row
+                            let k = rng.skewed_id(n_rows);
+                            match c.simple_query(&format!(
+                                "UPDATE soak_t SET val = val + 1 WHERE id = {};",
+                                k
+                            )) {
+                                Ok(r) if r.errors.is_empty() => true,
+                                Ok(r) if r.first_error().map(|e| e.sqlstate.as_str()) == Some("40001") => true,
+                                _ => false,
+                            }
+                        } else {
+                            // DELETE previously inserted row (keeps net growth controlled & verifiable!)
+                            if let Some(del_id) = own_inserted.pop() {
+                                match c.simple_query(&format!(
+                                    "DELETE FROM soak_t WHERE id = {};",
+                                    del_id
+                                )) {
+                                    Ok(r) if r.errors.is_empty() => {
+                                        ndelta.fetch_sub(1, Ordering::AcqRel);
+                                        true
+                                    }
+                                    _ => false,
+                                }
+                            } else {
+                                let k = rng.skewed_id(n_rows);
+                                match c.simple_query(&format!(
+                                    "UPDATE soak_t SET val = val + 1 WHERE id = {};",
+                                    k
+                                )) {
+                                    Ok(r) if r.errors.is_empty() => true,
+                                    Ok(r) if r.first_error().map(|e| e.sqlstate.as_str()) == Some("40001") => true,
+                                    _ => false,
+                                }
+                            }
+                        }
+                    } else {
+                        // 10% analytical query (bounded range so 1M dataset stays responsive)
+                        is_write = false;
+                        let lo = (rng.range_u64(990) as i64) * 1000 + 1;
+                        let hi = lo + 500;
+                        c.simple_query(&format!(
+                            "SELECT COUNT(*), SUM(val) FROM soak_t WHERE id >= {} AND id <= {};",
+                            lo, hi
+                        ))
                         .map(|r| r.errors.is_empty())
                         .unwrap_or(false)
+                    }
                 };
+                let lat_us = t0.elapsed().as_secs_f64() * 1e6;
                 if ok {
-                    ops += 1;
-                    if lats.len() < 4096 {
-                        lats.push(t0.elapsed().as_secs_f64() * 1e6);
+                    local_ops += 1;
+                    tops.fetch_add(1, Ordering::Relaxed);
+                    if all_lats.len() < 4096 {
+                        all_lats.push(lat_us);
+                    }
+                    if is_write {
+                        if let Ok(mut v) = wlats.try_lock() {
+                            if v.len() < 4096 {
+                                v.push(lat_us);
+                            }
+                        }
+                    } else if let Ok(mut v) = rlats.try_lock() {
+                        if v.len() < 4096 {
+                            v.push(lat_us);
+                        }
                     }
                 } else {
-                    errs += 1;
+                    local_errs += 1;
+                    terrs.fetch_add(1, Ordering::Relaxed);
                 }
-                // Periodic connection renewal
-                if ops % 250 == 0 && ops > 0 {
-                    c.terminate();
-                    c = PgClient::connect(addr, "postgres", None, "dovetail").unwrap();
+                // Connection churn: ~10% of clients per minute on growing workload
+                if is_growing && last_churn.elapsed() >= churn_period {
+                    last_churn = Instant::now();
+                    if (rng.range_u64(10)) == 0 {
+                        c.terminate();
+                        c = PgClient::connect(addr, "postgres", None, "dovetail").unwrap();
+                    }
                 }
             }
             c.terminate();
-            (ops, errs, lats)
+            (local_ops, local_errs, all_lats)
         }));
     }
 
-    // Sample periodic time-series telemetry every 5s (or 10s for longer runs)
+    // Telemetry probe connection sampling every 10s (or 5s for 15s smoke)
+    let mut probe = PgClient::connect(addr, "postgres", None, "dovetail").unwrap();
     let sample_step = if dur.as_secs() >= 30 {
         Duration::from_secs(10)
     } else {
         Duration::from_secs(5)
     };
+    let mut csv = String::from("elapsed_s,live_rss_mib,peak_rss_mib,private_mib,bp_used_pages,bp_cap_pages,wal_bytes,wal_delta_bytes,vs_bytes,vs_entries,active_snapshots,txn_statuses_len,last_ckpt_us,threads,handles_or_fds,active_conns,interval_tps,read_p99_us,write_p99_us,cpu_ms,errors\n");
     let mut series = Vec::new();
+    let mut prev_ops = 0u64;
+    let mut prev_wal = 0i64;
+    let mut prev_sample_t = Instant::now();
     let deadline = Instant::now() + dur;
+
     while Instant::now() < deadline {
         let sleep_for = sample_step.min(deadline.saturating_duration_since(Instant::now()));
         thread::sleep(sleep_for);
+        let dt_s = prev_sample_t.elapsed().as_secs_f64().max(0.001);
+        prev_sample_t = Instant::now();
+        let cur_ops = total_ops.load(Ordering::Relaxed);
+        let itps = (cur_ops.saturating_sub(prev_ops)) as f64 / dt_s;
+        prev_ops = cur_ops;
+        let cur_errs = total_errs.load(Ordering::Relaxed);
+
+        let mut rv = interval_read_lats.lock().unwrap();
+        let rp99 = summarize_us(&mut rv).p99_us;
+        rv.clear();
+        drop(rv);
+        let mut wv = interval_write_lats.lock().unwrap();
+        let wp99 = summarize_us(&mut wv).p99_us;
+        wv.clear();
+        drop(wv);
+
         let ms = srv.metrics();
+        let ds = query_soak_stats(&mut probe, "PRAGMA dovetail_stats;");
+        let ps = query_soak_stats(&mut probe, "SHOW dovetail_pgwire_stats;");
+        let wal_b = *ds.get("wal_bytes").unwrap_or(&0);
+        let wal_d = wal_b - prev_wal;
+        prev_wal = wal_b;
+
+        let el_s = t_start.elapsed().as_secs();
+        csv.push_str(&format!(
+            "{},{:.2},{:.2},{:.2},{},{},{},{},{},{},{},{},{},{},{},{},{:.1},{:.1},{:.1},{:.1},{}\n",
+            el_s,
+            mib(ms.rss_bytes),
+            mib(ms.peak_rss_bytes),
+            mib(ms.private_bytes),
+            *ds.get("buffer_pool_used_pages").unwrap_or(&0),
+            *ds.get("buffer_pool_capacity_pages").unwrap_or(&0),
+            wal_b,
+            wal_d,
+            *ds.get("version_store_bytes").unwrap_or(&0),
+            *ds.get("version_store_entries").unwrap_or(&0),
+            *ds.get("active_snapshots").unwrap_or(&0),
+            *ds.get("txn_statuses_len").unwrap_or(&0),
+            *ds.get("last_checkpoint_us").unwrap_or(&0),
+            ms.threads,
+            ms.handles_or_fds,
+            *ps.get("active_sessions").unwrap_or(&0),
+            itps,
+            rp99,
+            wp99,
+            (ms.cpu_ms - m0.cpu_ms).max(0.0),
+            cur_errs
+        ));
         series.push(format!(
-            "t={}s:{:.1}M/p{:.1}M/t{}/h{}",
-            t_start.elapsed().as_secs(),
+            "t={}s:{:.1}M/p{:.1}M/tps{:.0}/t{}/h{}",
+            el_s,
             mib(ms.rss_bytes),
             mib(ms.private_bytes),
+            itps,
             ms.threads,
             ms.handles_or_fds
         ));
     }
+
+    // End-of-test mandatory 8-step drain, checkpoint, reclamation, reopen & integrity sequence:
+    // 1. Stop load & join all worker threads
     stop.store(true, Ordering::Relaxed);
     let mut ops_sum = 0u64;
     let mut err_sum = 0u64;
@@ -557,34 +760,64 @@ pub fn run_48_soak(cfg: &BenchConfig) -> ScenarioReport {
         err_sum += e;
         all_lats.append(&mut l);
     }
-
     let elapsed_ms = t_start.elapsed().as_secs_f64() * 1000.0;
+    thread::sleep(Duration::from_millis(150));
+
+    // 2. Check open transactions & active connections (only `probe` should remain)
+    let post_load_ds = query_soak_stats(&mut probe, "PRAGMA dovetail_stats;");
+    let post_load_ps = query_soak_stats(&mut probe, "SHOW dovetail_pgwire_stats;");
+    let open_snaps_after_drain = *post_load_ds.get("active_snapshots").unwrap_or(&-1);
+    let active_conns_after_drain = *post_load_ps.get("active_sessions").unwrap_or(&-1);
+    let m_pre_ckpt = srv.metrics();
+
+    // 3-4. Checkpoint & observe resource reclamation
+    let t_ck = Instant::now();
+    let _ = probe.simple_query("CHECKPOINT;");
+    let ckpt_ms = t_ck.elapsed().as_secs_f64() * 1000.0;
+    let post_ckpt_ds = query_soak_stats(&mut probe, "PRAGMA dovetail_stats;");
+    let m_post_ckpt = srv.metrics();
+    probe.terminate();
+    thread::sleep(Duration::from_millis(100));
     let m1 = srv.metrics();
     srv.stop();
 
-    // Reopen + integrity check
+    // 6-8. Reopen + deep integrity_check + exact logical row count verification
+    let t_reopen = Instant::now();
     let db = Arc::new(Database::open(&db_path, DatabaseOptions::default()).expect("reopen #48"));
+    let reopen_ms = t_reopen.elapsed().as_secs_f64() * 1000.0;
     let mut vc = Connection::new(db.clone());
     let ic = vc.execute_sql("PRAGMA integrity_check;").unwrap();
-    let ic_ok = matches!(ic.rows.first().and_then(|r| r.first()), Some(dovetail_common::Value::Text(s)) if s == "ok");
+    let ic_ok = matches!(
+        ic.rows.first().and_then(|r| r.first()),
+        Some(dovetail_common::Value::Text(s)) if s == "ok"
+    );
+    let actual_rows = match vc.execute_sql("SELECT COUNT(*) FROM soak_t;").unwrap().rows[0][0] {
+        dovetail_common::Value::Int64(n) => n,
+        _ => -1,
+    };
+    let expected_rows = n_rows + net_row_delta.load(Ordering::Acquire);
+    let logical_ok = actual_rows == expected_rows;
     drop(vc);
     drop(db);
     cleanup_db(&db_path);
 
+    let csv_path = cfg.telemetry_dir.join(format!(
+        "soak_48_{}_{}_{}c.csv",
+        cfg.soak_workload, cfg.soak_profile, n_clients
+    ));
+    let _ = fs::write(&csv_path, &csv);
+
     let s = summarize_us(&mut all_lats);
     let tps = ops_sum as f64 / (elapsed_ms / 1000.0).max(1e-6);
 
-    let label = if dur.as_secs() < 60 {
-        "Soak Smoke (<60s)"
-    } else {
-        "Long-Running Soak"
-    };
+    let label = format!("Soak {} ({})", cfg.soak_profile, cfg.soak_workload);
+    let pass = err_sum == 0 && ic_ok && logical_ok && open_snaps_after_drain == 0;
 
     ScenarioReport {
         id: 48,
-        name: label.into(),
+        name: label,
         category: "reliability".into(),
-        status: if err_sum == 0 && ic_ok { Status::Pass } else { Status::Fail },
+        status: if pass { Status::Pass } else { Status::Fail },
         elapsed_ms,
         primary_metric: format!("{:.0} ops/s ({}s, {}c)", tps, dur.as_secs(), n_clients),
         p50_us: s.p50_us,
@@ -596,17 +829,27 @@ pub fn run_48_soak(cfg: &BenchConfig) -> ScenarioReport {
         server_threads: m1.threads,
         server_handles: m1.handles_or_fds,
         details: format!(
-            "ops={} err={} integrity={} | rss {:.1}->{:.1}M thr {}->{} hnd {}->{} | series=[{}]",
+            "wk={} rows={}/{} ops={} err={} drainSnaps={} drainConns={} ckpt={:.1}ms walAfterCkpt={}B vsAfterCkpt={}B reopen={:.1}ms ic={} | rss {:.1}->{:.1}->postCkpt {:.1}M thr {}->{} hnd {}->{} | csv={}",
+            cfg.soak_workload,
+            actual_rows,
+            expected_rows,
             ops_sum,
             err_sum,
+            open_snaps_after_drain,
+            active_conns_after_drain,
+            ckpt_ms,
+            *post_ckpt_ds.get("wal_bytes").unwrap_or(&0),
+            *post_ckpt_ds.get("version_store_bytes").unwrap_or(&0),
+            reopen_ms,
             if ic_ok { "OK" } else { "FAIL" },
             mib(m0.rss_bytes),
-            mib(m1.rss_bytes),
+            mib(m_pre_ckpt.rss_bytes),
+            mib(m_post_ckpt.rss_bytes),
             m0.threads,
             m1.threads,
             m0.handles_or_fds,
             m1.handles_or_fds,
-            series.join(" ")
+            csv_path.display()
         ),
     }
 }

@@ -1,0 +1,35 @@
+=== /proc/21553 snapshot during #48 Fixed 100K ===
+VmHWM:	   11932 kB
+VmRSS:	   11932 kB
+RssAnon:	    7608 kB
+RssFile:	    4324 kB
+Threads:	34
+voluntary_ctxt_switches:	10
+nonvoluntary_ctxt_switches:	1
+OpenFDs: 73
+Stat (minflt majflt utime stime): 2048 0 196 539
+--- /proc/21553/io ---
+rchar: 3531475
+wchar: 2259924
+syscr: 217
+syscw: 2910
+read_bytes: 0
+write_bytes: 22233088
+cancelled_write_bytes: 0
+=== /proc/21553 snapshot t+8s ===
+VmHWM:	   13332 kB
+VmRSS:	   13332 kB
+RssAnon:	    9008 kB
+RssFile:	    4324 kB
+Threads:	34
+voluntary_ctxt_switches:	10
+nonvoluntary_ctxt_switches:	1
+OpenFDs: 73
+Stat (minflt majflt utime stime): 2599 0 593 1696
+rchar: 3531475
+wchar: 7036889
+syscr: 217
+syscw: 9018
+read_bytes: 0
+write_bytes: 39518208
+cancelled_write_bytes: 0

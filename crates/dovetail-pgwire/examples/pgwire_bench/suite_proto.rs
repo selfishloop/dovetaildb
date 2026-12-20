@@ -790,14 +790,14 @@ fn verify_binary_core_row(body: &[u8], expected_id: i64) -> bool {
     true
 }
 
-/// #38 — Query Pipelining (depth 1 / 8 / 32 / 128 / 512 + ordering + mid-pipeline error recovery)
+/// #38 — Query Pipelining Audit (depth 1/8/32/128/512, >=100K queries/depth):
+/// Measures 7 independent metrics: amortized cost, individual E2E query latency, batch completion
+/// latency, TTFR, TTLR, outstanding depth, and instrumented vs uninstrumented QPS overhead.
 pub fn run_38_query_pipelining(cfg: &BenchConfig) -> ScenarioReport {
     let db_path = cfg.work_dir.join("pgw_38_pipeline.dtdb");
     cleanup_db(&db_path);
-    let total_per_depth = match cfg.profile {
-        Profile::Quick => 8_192usize,
-        Profile::Full | Profile::Soak => 65_536usize,
-    };
+    // Minimum 100,000 queries per depth (rounded up to exact multiple of depth)
+    let min_queries_per_depth = 100_000usize;
     let depths = [1usize, 8, 32, 128, 512];
 
     let mut srv = ServerProcess::spawn(&cfg.server_bin, &db_path, &[]).expect("spawn server #38");
@@ -818,19 +818,33 @@ pub fn run_38_query_pipelining(cfg: &BenchConfig) -> ScenarioReport {
     c.flush().unwrap();
     let _ = c.read_until_ready(true).unwrap();
 
+    // Warm-up (2,000 queries outside measurement window)
+    for j in 0..2_000usize {
+        let key = (j % 2048 + 1) as i64;
+        let kb = key.to_be_bytes();
+        c.send_bind("", "p_sel", &[1], &[Some(&kb)], &[0]).unwrap();
+        c.send_execute("", 0).unwrap();
+    }
+    c.send_sync().unwrap();
+    c.flush().unwrap();
+    let _ = c.read_until_ready(false).unwrap();
+
     let t_start = Instant::now();
     let cpu0 = srv.metrics().cpu_ms;
     let mut depth_notes = Vec::new();
-    let mut best_qps = 0.0f64;
+    let mut best_uninst_qps = 0.0f64;
     let mut order_errs = 0usize;
-    let mut best_lats = Vec::new();
+    let mut d512_indiv = crate::proc_metrics::LatencySummary::default();
+
+    println!("  [#38 Audit] Depth | Queries | Uninst QPS | Inst QPS | Ov% | Amort(us) | Indiv p50/p95/p99/p99.9/max(us) | Batch p50/p99/max(us) | TTFR p50/p99(us) | TTLR p50/p99(us)");
 
     for &depth in &depths {
-        let batches = total_per_depth / depth;
-        let t_d = Instant::now();
-        let mut batch_lats = Vec::with_capacity(batches);
+        let batches = (min_queries_per_depth + depth - 1) / depth;
+        let actual_queries = batches * depth;
+
+        // Pass A: Uninstrumented (no per-query timestamps / histogram pushes) -> pure throughput
+        let t_uninst = Instant::now();
         for b in 0..batches {
-            let tb = Instant::now();
             for j in 0..depth {
                 let key = ((b * depth + j) % 2048 + 1) as i64;
                 let kb = key.to_be_bytes();
@@ -839,29 +853,138 @@ pub fn run_38_query_pipelining(cfg: &BenchConfig) -> ScenarioReport {
             }
             c.send_sync().unwrap();
             c.flush().unwrap();
-
-            let rep = c.read_until_ready(true).unwrap();
-            if rep.rows.len() != depth || !rep.errors.is_empty() {
-                order_errs += 1;
-            } else {
-                // Check first and last row ordering in batch
-                let exp_first = ((b * depth) % 2048 + 1) as i64;
-                let exp_last = ((b * depth + depth - 1) % 2048 + 1) as i64;
-                if rep.text_cell(0, 0).as_deref() != Some(&exp_first.to_string())
-                    || rep.text_cell(depth - 1, 0).as_deref() != Some(&exp_last.to_string())
-                {
-                    order_errs += 1;
+            let mut got_c = 0usize;
+            loop {
+                let (tag, body) = c.read_msg().unwrap().expect("eof uninst #38");
+                match tag {
+                    b'C' => got_c += 1,
+                    b'E' => order_errs += 1,
+                    b'Z' => {
+                        if *body.first().unwrap_or(&b'?') != b'I' {
+                            order_errs += 1;
+                        }
+                        break;
+                    }
+                    _ => {}
                 }
             }
-            batch_lats.push((tb.elapsed().as_secs_f64() * 1e6) / depth as f64);
+            if got_c != depth {
+                order_errs += 1;
+            }
         }
-        let sec = t_d.elapsed().as_secs_f64().max(1e-6);
-        let qps = (batches * depth) as f64 / sec;
-        if qps > best_qps {
-            best_qps = qps;
-            best_lats = batch_lats;
+        let uninst_us = t_uninst.elapsed().as_secs_f64() * 1e6;
+        let uninst_qps = actual_queries as f64 / (uninst_us / 1e6).max(1e-9);
+        let amort_us = uninst_us / actual_queries as f64;
+
+        // Pass B: Instrumented (per-query monotonic send/recv timestamps + exact row ordering check)
+        let mut indiv_us = Vec::with_capacity(actual_queries);
+        let mut batch_us = Vec::with_capacity(batches);
+        let mut ttfr_us = Vec::with_capacity(batches);
+        let mut ttlr_us = Vec::with_capacity(batches);
+        let mut send_ts = vec![Instant::now(); depth];
+
+        let t_inst = Instant::now();
+        for b in 0..batches {
+            let t_batch0 = Instant::now();
+            for j in 0..depth {
+                let key = ((b * depth + j) % 2048 + 1) as i64;
+                let kb = key.to_be_bytes();
+                send_ts[j] = Instant::now();
+                c.send_bind("", "p_sel", &[1], &[Some(&kb)], &[0]).unwrap();
+                c.send_execute("", 0).unwrap();
+            }
+            c.send_sync().unwrap();
+            c.flush().unwrap();
+
+            let mut q_idx = 0usize;
+            let mut first_resp_us: Option<f64> = None;
+            let mut last_resp_us: f64 = 0.0;
+            loop {
+                let (tag, body) = c.read_msg().unwrap().expect("eof inst #38");
+                match tag {
+                    b'D' => {
+                        // Verify exact response ordering on every query
+                        let exp_key = ((b * depth + q_idx) % 2048 + 1) as i64;
+                        let mut pos = 0usize;
+                        let _nc = dovetail_pgwire::wire::read_i16(&body, &mut pos).unwrap_or(0);
+                        let l0 = dovetail_pgwire::wire::read_i32(&body, &mut pos).unwrap_or(-1);
+                        if l0 <= 0
+                            || std::str::from_utf8(&body[pos..pos + l0 as usize])
+                                .ok()
+                                .and_then(|s| s.parse::<i64>().ok())
+                                != Some(exp_key)
+                        {
+                            order_errs += 1;
+                        }
+                    }
+                    b'C' => {
+                        let now = Instant::now();
+                        let from_batch = now.duration_since(t_batch0).as_secs_f64() * 1e6;
+                        if first_resp_us.is_none() {
+                            first_resp_us = Some(from_batch);
+                        }
+                        last_resp_us = from_batch;
+                        if q_idx < depth {
+                            indiv_us.push(now.duration_since(send_ts[q_idx]).as_secs_f64() * 1e6);
+                        }
+                        q_idx += 1;
+                    }
+                    b'E' => order_errs += 1,
+                    b'Z' => {
+                        let b_done = Instant::now().duration_since(t_batch0).as_secs_f64() * 1e6;
+                        batch_us.push(b_done);
+                        ttfr_us.push(first_resp_us.unwrap_or(b_done));
+                        ttlr_us.push(last_resp_us);
+                        if *body.first().unwrap_or(&b'?') != b'I' || q_idx != depth {
+                            order_errs += 1;
+                        }
+                        break;
+                    }
+                    _ => {}
+                }
+            }
         }
-        depth_notes.push(format!("d={}:{:.0}QPS", depth, qps));
+        let inst_sec = t_inst.elapsed().as_secs_f64().max(1e-9);
+        let inst_qps = actual_queries as f64 / inst_sec;
+        let ov_pct = ((uninst_qps - inst_qps) / uninst_qps.max(1.0)) * 100.0;
+
+        let s_ind = summarize_us(&mut indiv_us);
+        let s_bat = summarize_us(&mut batch_us);
+        let s_fr = summarize_us(&mut ttfr_us);
+        let s_lr = summarize_us(&mut ttlr_us);
+
+        println!(
+            "  [#38 Audit] d={:<3} | {:<7} | {:>10.0} | {:>8.0} | {:>+4.1}% | {:>9.2} | {:>6.1}/{:>6.1}/{:>6.1}/{:>6.1}/{:>7.1} | {:>6.1}/{:>6.1}/{:>7.1} | {:>6.1}/{:>6.1} | {:>6.1}/{:>6.1}",
+            depth,
+            actual_queries,
+            uninst_qps,
+            inst_qps,
+            ov_pct,
+            amort_us,
+            s_ind.p50_us,
+            s_ind.p95_us,
+            s_ind.p99_us,
+            s_ind.p999_us,
+            s_ind.max_us,
+            s_bat.p50_us,
+            s_bat.p99_us,
+            s_bat.max_us,
+            s_fr.p50_us,
+            s_fr.p99_us,
+            s_lr.p50_us,
+            s_lr.p99_us,
+        );
+
+        if uninst_qps > best_uninst_qps {
+            best_uninst_qps = uninst_qps;
+        }
+        if depth == 512 {
+            d512_indiv = s_ind;
+        }
+        depth_notes.push(format!(
+            "d={}:uninst={:.0}/inst={:.0}QPS(amort={:.2}us,indiv_p50={:.0}/p99={:.0}us,batch_p50={:.0}us)",
+            depth, uninst_qps, inst_qps, amort_us, s_ind.p50_us, s_ind.p99_us, s_bat.p50_us
+        ));
     }
 
     // Mid-pipeline error recovery checks across Parse (42P01), Bind (08P01 wrong param count), and Execute (23505 PK dup)!
@@ -878,10 +1001,9 @@ pub fn run_38_query_pipelining(cfg: &BenchConfig) -> ScenarioReport {
         && err_rep.first_error().map(|e| e.sqlstate.as_str()) == Some("42P01")
         && err_rep.ready_state == b'I';
 
-    // Bind wrong param count (0 params for $1) mid-pipeline -> 08P01 + skip remaining + recover on Sync!
     c.send_bind("", "p_sel", &[1], &[Some(&1i64.to_be_bytes())], &[0]).unwrap();
     c.send_execute("", 0).unwrap();
-    c.send_bind("", "p_sel", &[], &[], &[0]).unwrap(); // wrong count!
+    c.send_bind("", "p_sel", &[], &[], &[0]).unwrap();
     c.send_execute("", 0).unwrap();
     c.send_bind("", "p_sel", &[1], &[Some(&2i64.to_be_bytes())], &[0]).unwrap();
     c.send_execute("", 0).unwrap();
@@ -893,12 +1015,11 @@ pub fn run_38_query_pipelining(cfg: &BenchConfig) -> ScenarioReport {
         && bind_rep.first_error().map(|e| e.sqlstate.as_str()) == Some("08P01")
         && bind_rep.ready_state == b'I';
 
-    // Execute PK duplicate (23505) mid-pipeline -> skip subsequent Execute + recover on Sync!
     c.send_parse("p_ins", "INSERT INTO pipe_t VALUES ($1, $2)", &[OID_INT8, OID_INT8]).unwrap();
     c.send_bind("", "p_ins", &[1, 1], &[Some(&1i64.to_be_bytes()), Some(&99i64.to_be_bytes())], &[0]).unwrap();
-    c.send_execute("", 0).unwrap(); // dup PK 1 -> 23505!
+    c.send_execute("", 0).unwrap();
     c.send_bind("", "p_sel", &[1], &[Some(&2i64.to_be_bytes())], &[0]).unwrap();
-    c.send_execute("", 0).unwrap(); // MUST be skipped!
+    c.send_execute("", 0).unwrap();
     c.send_sync().unwrap();
     c.flush().unwrap();
     let exec_rep = c.read_until_ready(true).unwrap();
@@ -908,7 +1029,6 @@ pub fn run_38_query_pipelining(cfg: &BenchConfig) -> ScenarioReport {
         && exec_rep.ready_state == b'I';
 
     let mid_err_ok = parse_err_ok && bind_err_ok && exec_err_ok;
-
     let post_ok = c
         .simple_query("SELECT 1;")
         .ok()
@@ -922,7 +1042,6 @@ pub fn run_38_query_pipelining(cfg: &BenchConfig) -> ScenarioReport {
     srv.stop();
     cleanup_db(&db_path);
 
-    let s = summarize_us(&mut best_lats);
     ScenarioReport {
         id: 38,
         name: "Query Pipelining".into(),
@@ -933,10 +1052,13 @@ pub fn run_38_query_pipelining(cfg: &BenchConfig) -> ScenarioReport {
             Status::Fail
         },
         elapsed_ms,
-        primary_metric: format!("peak {:.0} QPS (d=512)", best_qps),
-        p50_us: s.p50_us,
-        p95_us: s.p95_us,
-        p99_us: s.p99_us,
+        primary_metric: format!(
+            "peak {:.0} QPS (d=512 indiv p50={:.0}us)",
+            best_uninst_qps, d512_indiv.p50_us
+        ),
+        p50_us: d512_indiv.p50_us,
+        p95_us: d512_indiv.p95_us,
+        p99_us: d512_indiv.p99_us,
         server_rss_mib: mib(m.rss_bytes),
         server_peak_rss_mib: mib(m.peak_rss_bytes),
         server_cpu_ms: (m.cpu_ms - cpu0).max(0.0),
@@ -947,7 +1069,7 @@ pub fn run_38_query_pipelining(cfg: &BenchConfig) -> ScenarioReport {
             order_errs,
             mid_err_ok,
             post_ok,
-            depth_notes.join(" ")
+            depth_notes.join(" | ")
         ),
     }
 }

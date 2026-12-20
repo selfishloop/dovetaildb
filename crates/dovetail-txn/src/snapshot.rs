@@ -84,11 +84,17 @@ impl TxnManager {
     /// Atomically assigns a fresh monotonic CommitTS, publishes `Committed(ts)`, and removes
     /// `txn_id` from `active_txns` under consistent lock order (`active_txns` -> `statuses`).
     pub fn commit(&self, txn_id: TxnId) -> Timestamp {
-        let mut active = self.active_txns.write().unwrap();
-        let mut st = self.statuses.write().unwrap();
-        let ts = self.commit_ts.fetch_add(1, Ordering::AcqRel) + 1;
-        st.insert(txn_id, TxnStatus::Committed(ts));
-        active.remove(&txn_id);
+        let ts = {
+            let mut active = self.active_txns.write().unwrap();
+            let mut st = self.statuses.write().unwrap();
+            let ts = self.commit_ts.fetch_add(1, Ordering::AcqRel) + 1;
+            st.insert(txn_id, TxnStatus::Committed(ts));
+            active.remove(&txn_id);
+            ts
+        };
+        if (ts & 0x7FFF) == 0 {
+            let _ = self.prune_committed();
+        }
         ts
     }
 
@@ -100,12 +106,27 @@ impl TxnManager {
         active.remove(&txn_id);
     }
 
+    /// Ends a read-only (or zero-write) snapshot transaction without leaving a tombstone in `statuses`.
+    /// Safe iff no B+Tree row or VersionStore entry ever received `xmin == txn_id` or `xmax == txn_id`.
+    pub fn end_read_only(&self, txn_id: TxnId) {
+        let mut active = self.active_txns.write().unwrap();
+        let mut st = self.statuses.write().unwrap();
+        active.remove(&txn_id);
+        st.remove(&txn_id);
+    }
+
     /// Marks an autocommit transaction committed (used by single-op fast paths like `put_row_i64`).
     pub fn commit_autocommit(&self) -> (TxnId, Timestamp) {
-        let mut st = self.statuses.write().unwrap();
-        let txn_id = self.next_txn_id.fetch_add(1, Ordering::AcqRel);
-        let ts = self.commit_ts.fetch_add(1, Ordering::AcqRel) + 1;
-        st.insert(txn_id, TxnStatus::Committed(ts));
+        let (txn_id, ts) = {
+            let mut st = self.statuses.write().unwrap();
+            let txn_id = self.next_txn_id.fetch_add(1, Ordering::AcqRel);
+            let ts = self.commit_ts.fetch_add(1, Ordering::AcqRel) + 1;
+            st.insert(txn_id, TxnStatus::Committed(ts));
+            (txn_id, ts)
+        };
+        if (ts & 0x7FFF) == 0 {
+            let _ = self.prune_committed();
+        }
         (txn_id, ts)
     }
 
@@ -119,16 +140,63 @@ impl TxnManager {
     /// Publishes a previously reserved autocommit `TxnId` as committed.
     #[inline]
     pub fn commit_reserved(&self, txn_id: TxnId) -> Timestamp {
-        let mut st = self.statuses.write().unwrap();
-        let ts = self.commit_ts.fetch_add(1, Ordering::AcqRel) + 1;
-        st.insert(txn_id, TxnStatus::Committed(ts));
+        let ts = {
+            let mut st = self.statuses.write().unwrap();
+            let ts = self.commit_ts.fetch_add(1, Ordering::AcqRel) + 1;
+            st.insert(txn_id, TxnStatus::Committed(ts));
+            ts
+        };
+        if (ts & 0x7FFF) == 0 {
+            let _ = self.prune_committed();
+        }
         ts
+    }
+
+    /// Reclaims old `Committed(ts)` entries strictly older than every active snapshot AND
+    /// outside a 16,384-commit safety window for short-lived autocommit reads.
+    /// Never removes `Active` or `Aborted` entries, preserving 100% MVCC visibility & PK semantics.
+    /// Acquires locks in global order (`active_txns` -> `statuses`) to prevent deadlocks.
+    pub fn prune_committed(&self) -> usize {
+        const SAFETY_WINDOW: u64 = 16_384;
+        let active = self.active_txns.read().unwrap();
+        let cur_ts = self.commit_ts.load(Ordering::Acquire);
+        let safe_ts = active
+            .values()
+            .copied()
+            .min()
+            .unwrap_or(cur_ts)
+            .min(cur_ts.saturating_sub(SAFETY_WINDOW));
+        let mut st = self.statuses.write().unwrap();
+        let before = st.len();
+        if before <= (SAFETY_WINDOW as usize) {
+            return 0;
+        }
+        st.retain(|_, status| match *status {
+            TxnStatus::Committed(cts) => cts > safe_ts,
+            TxnStatus::Active | TxnStatus::Aborted => true,
+        });
+        if st.capacity() > 65_536 && st.len() * 4 < st.capacity() {
+            st.shrink_to(32_768);
+        }
+        before.saturating_sub(st.len())
+    }
+
+    /// Current number of entries retained in the transaction status table.
+    #[inline]
+    pub fn status_table_len(&self) -> usize {
+        self.statuses.read().unwrap().len()
     }
 
     /// Returns true if any explicit `BEGIN` transaction is currently in flight.
     #[inline]
     pub fn has_active_txns(&self) -> bool {
         !self.active_txns.read().unwrap().is_empty()
+    }
+
+    /// Returns the number of currently active explicit/snapshot transactions.
+    #[inline]
+    pub fn active_txn_count(&self) -> usize {
+        self.active_txns.read().unwrap().len()
     }
 
     /// Returns the minimum `read_ts` across all currently active transactions (or current commit_ts if none).

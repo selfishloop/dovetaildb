@@ -62,4 +62,36 @@ mod tests {
         let reclaimed = vs.gc(tm.oldest_active_read_ts(), &tm);
         assert_eq!(reclaimed, 1);
     }
+
+    #[test]
+    fn txn_statuses_pruned_and_bounded() {
+        let tm = TxnManager::new(1);
+        let aborted = tm.begin();
+        tm.abort(aborted.txn_id);
+
+        // Hold an active snapshot while 60,000 autocommit writes execute
+        let reader = tm.begin();
+        let (first_after_reader, _) = tm.commit_autocommit();
+        for _ in 0..60_000 {
+            tm.commit_autocommit();
+        }
+        // Reader must STILL NOT see writes committed after its read_ts
+        assert!(!tm.is_visible(first_after_reader, 0, &reader));
+        // Aborted txn must STILL be remembered as Aborted
+        assert_eq!(tm.status_of(aborted.txn_id), TxnStatus::Aborted);
+
+        // Once reader ends, pruning reclaims old committed statuses and bounds table size
+        tm.commit(reader.txn_id);
+        let pruned = tm.prune_committed();
+        assert!(pruned > 40_000, "expected >40k pruned, got {}", pruned);
+        assert!(
+            tm.status_table_len() <= 20_000,
+            "expected bounded status table, got {}",
+            tm.status_table_len()
+        );
+        // Aborted txn is STILL preserved, and old committed txns remain visible as committed
+        assert_eq!(tm.status_of(aborted.txn_id), TxnStatus::Aborted);
+        let fresh_snap = tm.read_only_snapshot();
+        assert!(tm.is_visible(first_after_reader, 0, &fresh_snap));
+    }
 }

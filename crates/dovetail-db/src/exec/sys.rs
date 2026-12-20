@@ -745,40 +745,58 @@ impl Database {
                     "typarray",
                     "typinput",
                     "typoutput",
+                    "typreceive",
+                    "typsend",
                     "typbasetype",
                     "typtypmod",
                     "typndims",
                     "typnotnull",
                     "typdefault",
                 ];
-                // (oid, name, typlen, typbyval, typcategory, typelem, typarray)
-                let types: [(i64, &str, i64, bool, &str, i64, i64); 22] = [
-                    (16, "bool", 1, true, "B", 0, 1000),
-                    (17, "bytea", -1, false, "U", 0, 1001),
-                    (18, "char", 1, true, "S", 0, 1002),
-                    (19, "name", 64, false, "S", 18, 1003),
-                    (20, "int8", 8, true, "N", 0, 1016),
-                    (21, "int2", 2, true, "N", 0, 1005),
-                    (23, "int4", 4, true, "N", 0, 1007),
-                    (25, "text", -1, false, "S", 0, 1009),
-                    (26, "oid", 4, true, "N", 0, 1028),
-                    (114, "json", -1, false, "U", 0, 199),
-                    (700, "float4", 4, true, "N", 0, 1021),
-                    (701, "float8", 8, true, "N", 0, 1022),
-                    (1009, "_text", -1, false, "A", 25, 0),
-                    (1042, "bpchar", -1, false, "S", 0, 1014),
-                    (1043, "varchar", -1, false, "S", 0, 1015),
-                    (1082, "date", 4, true, "D", 0, 1182),
-                    (1083, "time", 8, true, "D", 0, 1183),
-                    (1114, "timestamp", 8, true, "D", 0, 1115),
-                    (1184, "timestamptz", 8, true, "D", 0, 1185),
-                    (1700, "numeric", -1, false, "N", 0, 1231),
-                    (2205, "regclass", 4, true, "N", 0, 2210),
-                    (2950, "uuid", 16, false, "U", 0, 2951),
+                // (oid, name, typlen, typbyval, typcategory, typelem, typarray, typreceive)
+                // typreceive = 2400 matches pg_proc 'array_recv' so drivers like Npgsql classify arrays as 'a'.
+                let types: [(i64, &str, i64, bool, &str, i64, i64, i64); 36] = [
+                    (16, "bool", 1, true, "B", 0, 1000, 0),
+                    (17, "bytea", -1, false, "U", 0, 1001, 0),
+                    (18, "char", 1, true, "S", 0, 1002, 0),
+                    (19, "name", 64, false, "S", 18, 1003, 0),
+                    (20, "int8", 8, true, "N", 0, 1016, 0),
+                    (21, "int2", 2, true, "N", 0, 1005, 0),
+                    (23, "int4", 4, true, "N", 0, 1007, 0),
+                    (25, "text", -1, false, "S", 0, 1009, 0),
+                    (26, "oid", 4, true, "N", 0, 1028, 0),
+                    (114, "json", -1, false, "U", 0, 199, 0),
+                    (700, "float4", 4, true, "N", 0, 1021, 0),
+                    (701, "float8", 8, true, "N", 0, 1022, 0),
+                    (1042, "bpchar", -1, false, "S", 0, 1014, 0),
+                    (1043, "varchar", -1, false, "S", 0, 1015, 0),
+                    (1082, "date", 4, true, "D", 0, 1182, 0),
+                    (1083, "time", 8, true, "D", 0, 1183, 0),
+                    (1114, "timestamp", 8, true, "D", 0, 1115, 0),
+                    (1184, "timestamptz", 8, true, "D", 0, 1185, 0),
+                    (1700, "numeric", -1, false, "N", 0, 1231, 0),
+                    (2205, "regclass", 4, true, "N", 0, 2210, 0),
+                    (2950, "uuid", 16, false, "U", 0, 2951, 0),
+                    (3802, "jsonb", -1, false, "U", 0, 3807, 0),
+                    // Standard PostgreSQL array types (typreceive = 2400 -> array_recv)
+                    (1000, "_bool", -1, false, "A", 16, 0, 2400),
+                    (1001, "_bytea", -1, false, "A", 17, 0, 2400),
+                    (1005, "_int2", -1, false, "A", 21, 0, 2400),
+                    (1007, "_int4", -1, false, "A", 23, 0, 2400),
+                    (1009, "_text", -1, false, "A", 25, 0, 2400),
+                    (1015, "_varchar", -1, false, "A", 1043, 0, 2400),
+                    (1016, "_int8", -1, false, "A", 20, 0, 2400),
+                    (1021, "_float4", -1, false, "A", 700, 0, 2400),
+                    (1022, "_float8", -1, false, "A", 701, 0, 2400),
+                    (1115, "_timestamp", -1, false, "A", 1114, 0, 2400),
+                    (1182, "_date", -1, false, "A", 1082, 0, 2400),
+                    (1185, "_timestamptz", -1, false, "A", 1184, 0, 2400),
+                    (1231, "_numeric", -1, false, "A", 1700, 0, 2400),
+                    (2951, "_uuid", -1, false, "A", 2950, 0, 2400),
                 ];
-                let mut rows: Vec<Vec<Value>> = types
+                let rows: Vec<Vec<Value>> = types
                     .into_iter()
-                    .map(|(oid, name, len, byval, cat, elem, arr)| {
+                    .map(|(oid, name, len, byval, cat, elem, arr, recv)| {
                         vec![
                             Value::Int64(oid),
                             Value::Text(name.into()),
@@ -796,6 +814,8 @@ impl Database {
                             Value::Int64(arr),
                             Value::Text(format!("{}_in", name)),
                             Value::Text(format!("{}_out", name)),
+                            Value::Int64(recv),
+                            Value::Int64(0),
                             Value::Int64(0),
                             Value::Int64(-1),
                             Value::Int64(0),
@@ -804,29 +824,6 @@ impl Database {
                         ]
                     })
                     .collect();
-                rows.push(vec![
-                    Value::Int64(3802),
-                    Value::Text("jsonb".into()),
-                    Value::Int64(11),
-                    Value::Int64(10),
-                    Value::Int64(-1),
-                    Value::Bool(false),
-                    Value::Text("b".into()),
-                    Value::Text("U".into()),
-                    Value::Bool(false),
-                    Value::Bool(true),
-                    Value::Text(",".into()),
-                    Value::Int64(0),
-                    Value::Int64(0),
-                    Value::Int64(3807),
-                    Value::Text("jsonb_in".into()),
-                    Value::Text("jsonb_out".into()),
-                    Value::Int64(0),
-                    Value::Int64(-1),
-                    Value::Int64(0),
-                    Value::Bool(false),
-                    Value::Null,
-                ]);
                 Some((make_layout(&lower, &cols), rows))
             }
             "pg_catalog.pg_settings" | "pg_settings" => {
@@ -1004,7 +1001,35 @@ impl Database {
                     "pronargdefaults", "prorettype", "proargtypes", "proallargtypes",
                     "proargmodes", "proargnames", "proargdefaults", "prosrc", "probin", "proacl",
                 ];
-                Some((make_layout(&lower, &cols), Vec::new()))
+                let rows = vec![vec![
+                    Value::Int64(2400),
+                    Value::Text("array_recv".into()),
+                    Value::Int64(11),
+                    Value::Int64(10),
+                    Value::Int64(12),
+                    Value::Float64(1.0),
+                    Value::Float64(0.0),
+                    Value::Int64(0),
+                    Value::Text("f".into()),
+                    Value::Bool(false),
+                    Value::Bool(false),
+                    Value::Bool(true),
+                    Value::Bool(false),
+                    Value::Text("s".into()),
+                    Value::Text("s".into()),
+                    Value::Int64(3),
+                    Value::Int64(0),
+                    Value::Int64(2277),
+                    Value::Text("2281 26 23".into()),
+                    Value::Null,
+                    Value::Null,
+                    Value::Null,
+                    Value::Null,
+                    Value::Text("array_recv".into()),
+                    Value::Null,
+                    Value::Null,
+                ]];
+                Some((make_layout(&lower, &cols), rows))
             }
             "pg_catalog.pg_extension" | "pg_extension" => {
                 let cols = vec!["oid", "extname", "extowner", "extnamespace", "extrelocatable", "extversion", "extconfig", "extcondition"];
@@ -1347,6 +1372,52 @@ impl Database {
                 Ok(QueryResult {
                     columns: vec!["quick_check".into()],
                     rows: msgs.into_iter().map(|m| vec![Value::Text(m)]).collect(),
+                    rows_affected: 0,
+                })
+            }
+            "work_mem" => {
+                if let Some(a) = arg {
+                    let bytes: usize = a.trim().parse().map_err(|_| {
+                        DovetailError::InvalidArgument(format!("Invalid work_mem value '{}'", a))
+                    })?;
+                    self.work_mem_bytes.store(bytes, std::sync::atomic::Ordering::Release);
+                }
+                let cur = self.work_mem_bytes.load(std::sync::atomic::Ordering::Acquire) as i64;
+                Ok(QueryResult {
+                    columns: vec!["work_mem".into()],
+                    rows: vec![vec![Value::Int64(cur)]],
+                    rows_affected: 0,
+                })
+            }
+            "dovetail_stats" => {
+                let bp = self.pool.stats();
+                let bp_used = self.pool.used_frames();
+                let ws = self.wal.stats();
+                let active_snaps = self.txn_mgr.active_txn_count();
+                let vs_len = self.version_store.len();
+                let vs_bytes = self.version_store.approx_bytes();
+                let ckpt_active = if self.checkpoint_in_progress.load(std::sync::atomic::Ordering::Acquire) { 1 } else { 0 };
+                let ckpt_done = self.checkpoints_completed.load(std::sync::atomic::Ordering::Acquire);
+                let ckpt_us = self.last_checkpoint_us.load(std::sync::atomic::Ordering::Acquire);
+                let work_mem = self.work_mem_bytes.load(std::sync::atomic::Ordering::Acquire);
+                Ok(QueryResult {
+                    columns: vec!["metric".into(), "value".into()],
+                    rows: vec![
+                        vec![Value::Text("buffer_pool_used_pages".into()), Value::Int64(bp_used as i64)],
+                        vec![Value::Text("buffer_pool_capacity_pages".into()), Value::Int64(bp.capacity_frames as i64)],
+                        vec![Value::Text("buffer_pool_hits".into()), Value::Int64(bp.hits as i64)],
+                        vec![Value::Text("buffer_pool_misses".into()), Value::Int64(bp.misses as i64)],
+                        vec![Value::Text("wal_bytes".into()), Value::Int64(ws.wal_bytes_written as i64)],
+                        vec![Value::Text("wal_total_bytes".into()), Value::Int64(ws.total_wal_bytes_written as i64)],
+                        vec![Value::Text("active_snapshots".into()), Value::Int64(active_snaps as i64)],
+                        vec![Value::Text("version_store_entries".into()), Value::Int64(vs_len as i64)],
+                        vec![Value::Text("version_store_bytes".into()), Value::Int64(vs_bytes as i64)],
+                        vec![Value::Text("checkpoint_in_progress".into()), Value::Int64(ckpt_active)],
+                        vec![Value::Text("checkpoints_completed".into()), Value::Int64(ckpt_done as i64)],
+                        vec![Value::Text("last_checkpoint_us".into()), Value::Int64(ckpt_us as i64)],
+                        vec![Value::Text("work_mem_bytes".into()), Value::Int64(work_mem as i64)],
+                        vec![Value::Text("txn_statuses_len".into()), Value::Int64(self.txn_mgr.status_table_len() as i64)],
+                    ],
                     rows_affected: 0,
                 })
             }

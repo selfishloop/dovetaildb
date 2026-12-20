@@ -332,12 +332,15 @@ pub fn write_data_row<W: Write>(
     let mut buf = Vec::with_capacity(2 + row.len() * 16);
     buf.extend_from_slice(&(row.len() as i16).to_be_bytes());
     for (idx, val) in row.iter().enumerate() {
-        let fmt = cols.get(idx).map(|c| c.format_code).unwrap_or(0);
+        let (fmt, oid) = cols
+            .get(idx)
+            .map(|c| (c.format_code, c.type_oid))
+            .unwrap_or((0, OID_TEXT));
         if matches!(val, Value::Null) {
             buf.extend_from_slice(&(-1i32).to_be_bytes());
             continue;
         }
-        let encoded = encode_pg_value(val, fmt, dict);
+        let encoded = encode_pg_value_with_oid(val, fmt, oid, dict);
         buf.extend_from_slice(&(encoded.len() as i32).to_be_bytes());
         buf.extend_from_slice(&encoded);
     }
@@ -443,6 +446,31 @@ pub fn command_tag_for(stmt: Option<&Statement>, rows_len: usize, rows_affected:
 // ============================================================================
 // Value Encoding (Backend -> Client) & Parameter Decoding (Client -> Backend)
 // ============================================================================
+
+/// Encodes a `Value` in PostgreSQL text (`format_code = 0`) or binary (`format_code = 1`) wire format,
+/// honoring narrower declared PG wire OIDs (`OID_INT4`, `OID_INT2`, `OID_FLOAT4`, `OID_OID`) in binary mode.
+pub fn encode_pg_value_with_oid(
+    val: &Value,
+    format_code: i16,
+    type_oid: i32,
+    dict: &JsonKeyDict,
+) -> Vec<u8> {
+    if format_code == 1 {
+        match (val, type_oid) {
+            (Value::Int64(n), OID_INT4 | OID_OID | OID_REGCLASS) => {
+                return (*n as i32).to_be_bytes().to_vec();
+            }
+            (Value::Int64(n), OID_INT2) => {
+                return (*n as i16).to_be_bytes().to_vec();
+            }
+            (Value::Float64(f), OID_FLOAT4) => {
+                return (*f as f32).to_be_bytes().to_vec();
+            }
+            _ => {}
+        }
+    }
+    encode_pg_value(val, format_code, dict)
+}
 
 /// Encodes a `Value` in PostgreSQL text (`format_code = 0`) or binary (`format_code = 1`) wire format.
 pub fn encode_pg_value(val: &Value, format_code: i16, dict: &JsonKeyDict) -> Vec<u8> {

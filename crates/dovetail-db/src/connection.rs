@@ -714,7 +714,11 @@ impl Connection {
             tx.gin_fts_flushed_watermark,
         );
         tx.gin_fts_flushed_watermark = 0;
-        self.db.txn_mgr.abort(txn_id);
+        if tx.has_written {
+            self.db.txn_mgr.abort(txn_id);
+        } else {
+            self.db.txn_mgr.end_read_only(txn_id);
+        }
         self.db
             .lock_mgr
             .release_all_8(txn_id, &tx.locked_keys, tx.locked_shard_mask);
@@ -908,12 +912,12 @@ impl Connection {
                     }
                     Ok(None) => {
                         if let Some(tid) = owned_reader_txn {
-                            self.db.txn_mgr.abort(tid);
+                            self.db.txn_mgr.end_read_only(tid);
                         }
                     }
                     Err(e) => {
                         if let Some(tid) = owned_reader_txn {
-                            self.db.txn_mgr.abort(tid);
+                            self.db.txn_mgr.end_read_only(tid);
                         }
                         return Err(e);
                     }

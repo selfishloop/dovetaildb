@@ -7,8 +7,16 @@ pub struct ProcMetrics {
     pub peak_rss_bytes: usize,
     pub private_bytes: usize,
     pub cpu_ms: f64,
+    pub user_cpu_ms: f64,
+    pub sys_cpu_ms: f64,
     pub threads: u32,
     pub handles_or_fds: u32,
+    pub io_read_bytes: u64,
+    pub io_write_bytes: u64,
+    pub voluntary_ctxt_switches: u64,
+    pub nonvoluntary_ctxt_switches: u64,
+    pub minflt: u64,
+    pub majflt: u64,
 }
 
 #[cfg(windows)]
@@ -100,7 +108,9 @@ pub fn sample_process_metrics(pid: u32) -> ProcMetrics {
         if unsafe { GetProcessTimes(handle, &mut cr, &mut ex, &mut kr, &mut us) } != 0 {
             let k100ns = ((kr.high as u64) << 32) | (kr.low as u64);
             let u100ns = ((us.high as u64) << 32) | (us.low as u64);
-            out.cpu_ms = (k100ns + u100ns) as f64 / 10_000.0;
+            out.sys_cpu_ms = k100ns as f64 / 10_000.0;
+            out.user_cpu_ms = u100ns as f64 / 10_000.0;
+            out.cpu_ms = out.sys_cpu_ms + out.user_cpu_ms;
         }
         let mut hcnt = 0u32;
         if unsafe { GetProcessHandleCount(handle, &mut hcnt) } != 0 {
@@ -150,6 +160,12 @@ pub fn sample_process_metrics(pid: u32) -> ProcMetrics {
                 .unwrap_or(0)
                 * 1024
         };
+        let parse_u64 = |s: &str| -> u64 {
+            s.split_whitespace()
+                .nth(1)
+                .and_then(|v| v.parse::<u64>().ok())
+                .unwrap_or(0)
+        };
         for line in status.lines() {
             if line.starts_with("VmRSS:") {
                 out.rss_bytes = parse_kb(line);
@@ -158,22 +174,35 @@ pub fn sample_process_metrics(pid: u32) -> ProcMetrics {
             } else if line.starts_with("RssAnon:") {
                 out.private_bytes = parse_kb(line);
             } else if line.starts_with("Threads:") {
-                out.threads = line
-                    .split_whitespace()
-                    .nth(1)
-                    .and_then(|v| v.parse::<u32>().ok())
-                    .unwrap_or(0);
+                out.threads = parse_u64(line) as u32;
+            } else if line.starts_with("voluntary_ctxt_switches:") {
+                out.voluntary_ctxt_switches = parse_u64(line);
+            } else if line.starts_with("nonvoluntary_ctxt_switches:") {
+                out.nonvoluntary_ctxt_switches = parse_u64(line);
             }
         }
     }
     if let Ok(stat) = std::fs::read_to_string(format!("/proc/{}/stat", pid)) {
         if let Some(rparen) = stat.rfind(')') {
             let fields: Vec<&str> = stat[rparen + 2..].split_whitespace().collect();
+            // After comm: 0=state, 7=minflt, 9=majflt, 11=utime, 12=stime
             if fields.len() > 13 {
+                out.minflt = fields[7].parse().unwrap_or(0);
+                out.majflt = fields[9].parse().unwrap_or(0);
                 let utime: u64 = fields[11].parse().unwrap_or(0);
                 let stime: u64 = fields[12].parse().unwrap_or(0);
-                // Linux USER_HZ is universally 100 ticks/sec
-                out.cpu_ms = (utime + stime) as f64 * 10.0;
+                out.user_cpu_ms = utime as f64 * 10.0;
+                out.sys_cpu_ms = stime as f64 * 10.0;
+                out.cpu_ms = out.user_cpu_ms + out.sys_cpu_ms;
+            }
+        }
+    }
+    if let Ok(io_txt) = std::fs::read_to_string(format!("/proc/{}/io", pid)) {
+        for line in io_txt.lines() {
+            if let Some(v) = line.strip_prefix("read_bytes:") {
+                out.io_read_bytes = v.trim().parse().unwrap_or(0);
+            } else if let Some(v) = line.strip_prefix("write_bytes:") {
+                out.io_write_bytes = v.trim().parse().unwrap_or(0);
             }
         }
     }

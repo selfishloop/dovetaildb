@@ -1,0 +1,7 @@
+{
+  "os": "linux-x86_64",
+  "profile": "quick",
+  "results": [
+    {"id": 48, "name": "Soak smoke (growing)", "category": "reliability", "status": "PASS", "elapsed_ms": 15029.912, "primary_metric": "23443 ops/s (15s, 32c)", "p50_us": 288.269, "p95_us": 6302.943, "p99_us": 7286.487, "server_rss_mib": 48.629, "server_peak_rss_mib": 50.809, "server_cpu_ms": 44570.000, "server_threads": 1, "server_handles": 8, "details": "wk=growing rows=1017721/1017721 ops=352351 err=0 drainSnaps=0 drainConns=1 ckpt=93.4ms walAfterCkpt=0B vsAfterCkpt=0B reopen=0.2ms ic=OK | rss 3.8->47.3->postCkpt 48.7M thr 1->1 hnd 7->8 | csv=/tmp/linux_tel/soak_48_growing_smoke_32c.csv"}
+  ]
+}

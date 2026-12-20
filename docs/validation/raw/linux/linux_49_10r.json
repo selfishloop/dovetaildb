@@ -1,0 +1,7 @@
+{
+  "os": "linux-x86_64",
+  "profile": "quick",
+  "results": [
+    {"id": 49, "name": "Stream vs Mat Aggregate", "category": "reliability", "status": "PASS", "elapsed_ms": 11337.769, "primary_metric": "n=10: Mat 318.1M(452ms) vs Strm 5.4M(90ms)", "p50_us": 758.406, "p95_us": 0.000, "p99_us": 0.000, "server_rss_mib": 5.410, "server_peak_rss_mib": 318.061, "server_cpu_ms": 90.000, "server_threads": 2, "server_handles": 9, "details": "rounds=10 eq=true | Mat=451.5+/-25.5ms(dRSS +314.3M) Strm=89.8+/-2.4ms(dRSS +1.6M) speedup=5.03x mem=193.2x | cancel@60ms Mat=9.66ms Strm=0.76ms | guard=88.8+/-0.6->88.8+/-0.4ms (+0.06%) | csv=/tmp/linux_tel/streaming_49_rounds.csv"}
+  ]
+}

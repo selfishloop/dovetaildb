@@ -595,6 +595,12 @@ pub struct Database {
     /// Atomic checkpoint barrier: WAL commits hold `.read()`, checkpoint holds `.write()`
     /// so no concurrent commit can race between `pool.flush_all()` and `wal.reset_after_checkpoint()`.
     pub(crate) checkpoint_gate: RwLock<()>,
+    pub(crate) checkpoint_in_progress: std::sync::atomic::AtomicBool,
+    pub(crate) checkpoints_completed: AtomicU64,
+    pub(crate) last_checkpoint_us: AtomicU64,
+    /// Optional per-query executor memory budget for in-memory hash GROUP BY (`0` = unlimited).
+    /// Intentionally independent of `buffer_pool_pages`.
+    pub(crate) work_mem_bytes: AtomicUsize,
 }
 
 impl Database {
@@ -1001,6 +1007,10 @@ impl Database {
             auto_checkpoint_threshold: opts.wal_checkpoint_threshold_bytes,
             checkpoint_lock: std::sync::Mutex::new(()),
             checkpoint_gate: RwLock::new(()),
+            checkpoint_in_progress: std::sync::atomic::AtomicBool::new(false),
+            checkpoints_completed: AtomicU64::new(0),
+            last_checkpoint_us: AtomicU64::new(0),
+            work_mem_bytes: AtomicUsize::new(0),
         })
     }
 
@@ -4371,6 +4381,16 @@ impl Database {
     }
 
     fn checkpoint_inner(&self) -> Result<()> {
+        struct CkptFlagGuard<'a>(&'a std::sync::atomic::AtomicBool);
+        impl Drop for CkptFlagGuard<'_> {
+            fn drop(&mut self) {
+                self.0.store(false, Ordering::Release);
+            }
+        }
+        let t_ckpt = std::time::Instant::now();
+        self.checkpoint_in_progress.store(true, Ordering::Release);
+        let _ckpt_flag_guard = CkptFlagGuard(&self.checkpoint_in_progress);
+
         // Hold exclusive checkpoint_gate so NO concurrent commit can race between
         // pool.flush_all() and wal.reset_after_checkpoint().
         let _gate = self.checkpoint_gate.write().unwrap();
@@ -4431,6 +4451,13 @@ impl Database {
         })?;
         let _ = self.pool.reclaim_deferred_frees()?;
         self.wal.reset_after_checkpoint(ckpt_lsn)?;
+        let _ = self
+            .version_store
+            .gc(self.txn_mgr.oldest_active_read_ts(), &self.txn_mgr);
+        let _ = self.txn_mgr.prune_committed();
+        self.last_checkpoint_us
+            .store(t_ckpt.elapsed().as_micros() as u64, Ordering::Release);
+        self.checkpoints_completed.fetch_add(1, Ordering::AcqRel);
         Ok(())
     }
 

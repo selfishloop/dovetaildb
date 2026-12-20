@@ -1,0 +1,7 @@
+{
+  "os": "windows-x86_64",
+  "profile": "quick",
+  "results": [
+    {"id": 49, "name": "Stream vs Mat Aggregate", "category": "reliability", "status": "PASS", "elapsed_ms": 13082.836, "primary_metric": "n=10: Mat 320.1M(363ms) vs Strm 6.2M(90ms)", "p50_us": 1335.900, "p95_us": 0.000, "p99_us": 0.000, "server_rss_mib": 6.209, "server_peak_rss_mib": 320.053, "server_cpu_ms": 78.125, "server_threads": 5, "server_handles": 77, "details": "rounds=10 eq=true | Mat=363.4+/-5.6ms(dRSS +314.8M) Strm=89.8+/-0.4ms(dRSS +0.9M) speedup=4.05x mem=337.2x | cancel@60ms Mat=31.56ms Strm=1.34ms | guard=88.6+/-1.2->89.2+/-0.7ms (+0.62%) | csv=C:\\Users\\Serkan\\.gemini\\antigravity\\brain\\a5743b46-493d-4184-bb7a-e41e12825cdd\\scratch\\val_raw\\streaming_49_rounds.csv"}
+  ]
+}

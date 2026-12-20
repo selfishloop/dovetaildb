@@ -1,0 +1,7 @@
+{
+  "os": "windows-x86_64",
+  "profile": "quick",
+  "results": [
+    {"id": 53, "name": "Repeated Cancellation", "category": "reliability", "status": "PASS", "elapsed_ms": 63494.233, "primary_metric": "10000/10000 57014 (p99=6.99ms p99.9=12.02ms)", "p50_us": 1196.700, "p95_us": 6230.200, "p99_us": 6994.500, "server_rss_mib": 27.391, "server_peak_rss_mib": 32.539, "server_cpu_ms": 63968.750, "server_threads": 1, "server_handles": 74, "details": "p99.9=12018.1us late=0 timeout=0 spill=0 wrongSess=0 | canary=9012/0err | rss+22.1M thr d=-3 hnd d=+0 | [full_table_scan=1667/1667 cross_join=1667/1667 group_by=1667/1667 order_by=1667/1667 large_stream=1666/1666 complex_agg=1666/1666] | csv=C:\\Users\\Serkan\\.gemini\\antigravity\\brain\\a5743b46-493d-4184-bb7a-e41e12825cdd\\scratch\\val_raw\\cancel_53_telemetry.csv"}
+  ]
+}

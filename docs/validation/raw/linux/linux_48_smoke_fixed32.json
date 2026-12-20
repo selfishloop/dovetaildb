@@ -1,0 +1,7 @@
+{
+  "os": "linux-x86_64",
+  "profile": "quick",
+  "results": [
+    {"id": 48, "name": "Soak smoke (fixed)", "category": "reliability", "status": "PASS", "elapsed_ms": 15026.361, "primary_metric": "17456 ops/s (15s, 32c)", "p50_us": 136.798, "p95_us": 6935.327, "p99_us": 7986.897, "server_rss_mib": 13.730, "server_peak_rss_mib": 15.738, "server_cpu_ms": 29170.000, "server_threads": 1, "server_handles": 8, "details": "wk=fixed rows=100000/100000 ops=262300 err=0 drainSnaps=0 drainConns=1 ckpt=17.7ms walAfterCkpt=0B vsAfterCkpt=0B reopen=0.2ms ic=OK | rss 3.6->12.6->postCkpt 13.8M thr 1->1 hnd 7->8 | csv=/tmp/linux_tel/soak_48_fixed_smoke_32c.csv"}
+  ]
+}

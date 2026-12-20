@@ -1,0 +1,7 @@
+{
+  "os": "linux-x86_64",
+  "profile": "quick",
+  "results": [
+    {"id": 53, "name": "Repeated Cancellation", "category": "reliability", "status": "PASS", "elapsed_ms": 53296.346, "primary_metric": "10000/10000 57014 (p99=4.64ms p99.9=14.21ms)", "p50_us": 633.349, "p95_us": 4012.932, "p99_us": 4638.888, "server_rss_mib": 26.973, "server_peak_rss_mib": 26.973, "server_cpu_ms": 53920.000, "server_threads": 1, "server_handles": 7, "details": "p99.9=14211.8us late=0 timeout=0 spill=0 wrongSess=0 | canary=6710/0err | rss+23.2M thr d=+0 hnd d=+0 | [full_table_scan=1667/1667 cross_join=1667/1667 group_by=1667/1667 order_by=1667/1667 large_stream=1666/1666 complex_agg=1666/1666] | csv=/tmp/linux_tel/cancel_53_telemetry.csv"}
+  ]
+}

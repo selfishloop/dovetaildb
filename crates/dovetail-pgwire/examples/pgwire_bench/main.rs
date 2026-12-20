@@ -25,8 +25,14 @@ fn print_help() {
     println!("  --first6                      Run recommended initial order: 34->31->39->40->42->44");
     println!("  --scenario <ID>               Run a specific scenario ID (29..46, 48..53); repeatable");
     println!("  --suite <all|conn|proto|conc|rel|ext>  Select scenario group (default: all 29..46,49..53)");
-    println!("  --soak-secs <N>               Soak duration in seconds for #48 (default: 15 quick / 300 soak)");
+    println!("  --soak-secs <N>               Soak duration in seconds for #48 (overrides --soak-profile)");
+    println!("  --soak-profile <NAME>         smoke(15s)|quick(5m)|medium(30m)|extended(2h)|overnight(8h)|endurance(24h)");
+    println!("  --soak-workload <fixed|growing> Workload A (fixed 100K) or B (growing 1M) for #48 (default: fixed)");
+    println!("  --soak-clients <N>            Client count override for #48 (default: 16 fixed / 32 growing)");
     println!("  --cancel-reps <N>             Override #53 repeated cancel count");
+    println!("  --ckpt-overlaps <N>           Override #51 verified checkpoint-cancel overlap count");
+    println!("  --streaming-rounds <N>        Override #49 independent rounds (default: 10)");
+    println!("  --telemetry-dir <PATH>        Directory to save raw CSV/JSON telemetry files");
     println!("  --pg-addr <HOST:PORT>         Real PostgreSQL reference server for #52 wire-level diff");
     println!("  --pg-user <USER>              Reference PostgreSQL user (default: postgres)");
     println!("  --pg-pass <PASS>              Reference PostgreSQL password");
@@ -155,7 +161,13 @@ fn main() {
     let mut suite = "all".to_string();
     let mut first6 = false;
     let mut soak_secs: Option<u64> = None;
+    let mut soak_profile = "smoke".to_string();
+    let mut soak_workload = "fixed".to_string();
+    let mut soak_clients: Option<usize> = None;
     let mut cancel_reps: Option<usize> = None;
+    let mut ckpt_overlaps: Option<usize> = None;
+    let mut streaming_rounds: usize = 10;
+    let mut telemetry_dir: Option<PathBuf> = None;
     let mut pg_ref_addr: Option<std::net::SocketAddr> = None;
     let mut pg_ref_user = "postgres".to_string();
     let mut pg_ref_pass: Option<String> = None;
@@ -199,9 +211,39 @@ fn main() {
                 i += 1;
                 soak_secs = args.get(i).and_then(|s| s.parse::<u64>().ok());
             }
+            "--soak-profile" => {
+                i += 1;
+                if let Some(v) = args.get(i) {
+                    soak_profile = v.to_ascii_lowercase();
+                }
+            }
+            "--soak-workload" => {
+                i += 1;
+                if let Some(v) = args.get(i) {
+                    soak_workload = v.to_ascii_lowercase();
+                }
+            }
+            "--soak-clients" => {
+                i += 1;
+                soak_clients = args.get(i).and_then(|s| s.parse::<usize>().ok());
+            }
             "--cancel-reps" => {
                 i += 1;
                 cancel_reps = args.get(i).and_then(|s| s.parse::<usize>().ok());
+            }
+            "--ckpt-overlaps" => {
+                i += 1;
+                ckpt_overlaps = args.get(i).and_then(|s| s.parse::<usize>().ok());
+            }
+            "--streaming-rounds" => {
+                i += 1;
+                if let Some(v) = args.get(i).and_then(|s| s.parse::<usize>().ok()) {
+                    streaming_rounds = v.max(1);
+                }
+            }
+            "--telemetry-dir" => {
+                i += 1;
+                telemetry_dir = args.get(i).map(PathBuf::from);
             }
             "--pg-addr" => {
                 i += 1;
@@ -254,13 +296,31 @@ fn main() {
 
     let work_dir = std::env::temp_dir().join(format!("dovetail_pgw_bench_{}", proc_metrics::current_pid()));
     let _ = fs::create_dir_all(&work_dir);
+    let t_dir = telemetry_dir.unwrap_or_else(|| work_dir.clone());
+    let _ = fs::create_dir_all(&t_dir);
+
+    let profile_secs = match soak_profile.as_str() {
+        "smoke" => 15,
+        "quick" => 300,
+        "medium" => 1_800,
+        "extended" => 7_200,
+        "overnight" => 28_800,
+        "endurance" => 86_400,
+        _ => if profile == Profile::Soak { 300 } else { 15 },
+    };
 
     let cfg = BenchConfig {
         profile,
         server_bin,
         work_dir: work_dir.clone(),
-        soak_secs: soak_secs.unwrap_or(if profile == Profile::Soak { 300 } else { 15 }),
+        telemetry_dir: t_dir,
+        soak_secs: soak_secs.unwrap_or(profile_secs),
+        soak_profile,
+        soak_workload,
+        soak_clients,
         cancel_reps,
+        ckpt_overlaps,
+        streaming_rounds,
         pg_ref_addr,
         pg_ref_user,
         pg_ref_pass,

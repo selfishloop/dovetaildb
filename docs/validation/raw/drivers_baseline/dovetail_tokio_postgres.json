@@ -1,0 +1,98 @@
+﻿{
+  "checks": {
+    "01_connection_startup": {
+      "detail": "connected",
+      "status": "PASS"
+    },
+    "02_authentication": {
+      "detail": "authenticated",
+      "status": "PASS"
+    },
+    "03_select_1": {
+      "detail": "i64=1 (not i32)",
+      "status": "PASS"
+    },
+    "04_create_table": {
+      "detail": "created",
+      "status": "PASS"
+    },
+    "05_parameterized_insert": {
+      "detail": "i32 param rejected (error serializing parameter 0); only i64 worked (rows=1)",
+      "status": "FAIL"
+    },
+    "06_prepared_reuse": {
+      "detail": "10 reuses",
+      "status": "FAIL"
+    },
+    "07_select_decoding": {
+      "detail": "types=[id:Int8,i32_col:Int8,i64_col:Int8,f64_col:Float8,bool_col:Bool,txt_col:Text] errs=i32:Some(Error { kind: FromSql(1), cause: Some(WrongType { postgres: Int8, rust: \"i32\" }) }),i64:None,f64:None,bool:None,txt:None",
+      "status": "FAIL"
+    },
+    "08_update": {
+      "detail": "rows=1 val=Ok(\"updated\")",
+      "status": "PASS"
+    },
+    "09_delete": {
+      "detail": "rows=1",
+      "status": "PASS"
+    },
+    "10_null_handling": {
+      "detail": "t=None, n=Err(Error { kind: FromSql(1), cause: Some(WrongType { postgres: Int8, rust: \"core::option::Option<i32>\" }) })",
+      "status": "FAIL"
+    },
+    "11_utf8_turkish": {
+      "detail": "İstanbul Şişli ğüşıöç ĞÜŞİÖÇ 🚀",
+      "status": "PASS"
+    },
+    "12_scalar_types": {
+      "detail": "types=[id:Int8,i32_col:Int8,i64_col:Int8,f64_col:Float8,bool_col:Bool,txt_col:Text] errs=i32:Some(Error { kind: FromSql(1), cause: Some(WrongType { postgres: Int8, rust: \"i32\" }) }),i64:None,f64:None,bool:None,txt:None",
+      "status": "FAIL"
+    },
+    "13_numeric": {
+      "detail": "123456.789",
+      "status": "PASS"
+    },
+    "14_array_bytea": {
+      "detail": "arr=Ok([\"alpha\", \"beta\", \"çğü\"]) bin=Ok([0, 1, 127, 128, 254, 255])",
+      "status": "PASS"
+    },
+    "15_timestamp": {
+      "detail": "Ok(\"2026-12-20 12:34:56\")",
+      "status": "PASS"
+    },
+    "16_begin_commit": {
+      "detail": "r1=Ok(1) r2=Ok(())",
+      "status": "PASS"
+    },
+    "17_rollback": {
+      "detail": "rb=Ok(()) check=Ok(None)",
+      "status": "PASS"
+    },
+    "18_duplicate_pk_23505": {
+      "detail": "code=23505 err=db error",
+      "status": "PASS"
+    },
+    "19_error_recovery": {
+      "detail": "val=updated",
+      "status": "PASS"
+    },
+    "20_connection_pooling": {
+      "detail": "Err(JoinError::Panic(Id(25), \"error retrieving column 0: error deserializing column 0\", ...))",
+      "status": "FAIL"
+    },
+    "21_query_cancellation": {
+      "detail": "code=57014 post_ok=true",
+      "status": "PASS"
+    },
+    "22_metadata_discovery": {
+      "detail": "tables=[\"cj_go_32383\", \"drv_tp\"]",
+      "status": "PASS"
+    },
+    "23_clean_disconnect": {
+      "detail": "closed",
+      "status": "PASS"
+    }
+  },
+  "driver": "rust-tokio-postgres",
+  "version": "0.7"
+}

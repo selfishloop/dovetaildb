@@ -3494,7 +3494,14 @@ impl Database {
             _ => None,
         });
 
+        let mut cancel_tick = 0u32;
+        let mut canceled = false;
         entry.tree.scan_range(None, None, |k, bytes| {
+            cancel_tick = cancel_tick.wrapping_add(1);
+            if (cancel_tick & 1023) == 0 && dovetail_common::check_query_canceled().is_err() {
+                canceled = true;
+                return false;
+            }
             if let Ok(view) = RowView::new(bytes, schema) {
                 if vis.is_visible(view.xmin(), view.xmax(), snap) {
                     if let Some((col, op, rhs)) = fast_i64_pred {
@@ -3531,6 +3538,9 @@ impl Database {
             true
         })?;
         drop(vis);
+        if canceled {
+            return Err(DovetailError::QueryCanceled);
+        }
 
         for k in fallback_keys {
             if let Some(old_bytes) =
@@ -4418,6 +4428,29 @@ pub(crate) fn try_extract_pk_range(
         }
     };
     match expr {
+        Expr::BinaryOp {
+            left,
+            op: BinaryOp::And,
+            right,
+        } => {
+            let l = try_extract_pk_range(left, entry, alias, params);
+            let r = try_extract_pk_range(right, entry, alias, params);
+            match (l, r) {
+                (Some((ls, le, l_exact)), Some((rs, re, r_exact))) => {
+                    let start = match (ls, rs) {
+                        (Some(a), Some(b)) => Some(if a >= b { a } else { b }),
+                        (a, b) => a.or(b),
+                    };
+                    let end = match (le, re) {
+                        (Some(a), Some(b)) => Some(if a <= b { a } else { b }),
+                        (a, b) => a.or(b),
+                    };
+                    Some((start, end, l_exact && r_exact))
+                }
+                (Some((s, e, _)), None) | (None, Some((s, e, _))) => Some((s, e, false)),
+                (None, None) => None,
+            }
+        }
         Expr::BinaryOp { left, op, right } => {
             let (cmp_op, bound) = if is_pk(left) {
                 (*op, const_i64(right)?)

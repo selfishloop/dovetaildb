@@ -5,13 +5,14 @@ use std::collections::HashMap;
 use std::io;
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use dovetail_db::Database;
 
 pub type CancelRegistry = Arc<Mutex<HashMap<(i32, i32), Arc<AtomicBool>>>>;
+pub type ColOidRegistry = Arc<RwLock<HashMap<String, HashMap<String, (i32, i16)>>>>;
 
 /// Configuration for DovetailDB's zero-dependency PostgreSQL Wire Protocol v3.0 server.
 #[derive(Debug, Clone)]
@@ -58,6 +59,7 @@ pub struct PgWireServer {
     next_conn_id: Arc<AtomicI32>,
     active_conns: Arc<AtomicUsize>,
     cancels: CancelRegistry,
+    col_oids: ColOidRegistry,
 }
 
 /// Background server handle supporting clean shutdown on demand or on `Drop`.
@@ -102,6 +104,7 @@ impl PgWireServer {
             next_conn_id: Arc::new(AtomicI32::new(1000)),
             active_conns: Arc::new(AtomicUsize::new(0)),
             cancels: Arc::new(Mutex::new(HashMap::new())),
+            col_oids: Arc::new(RwLock::new(HashMap::new())),
         })
     }
 
@@ -126,11 +129,12 @@ impl PgWireServer {
                     let cid = self.next_conn_id.fetch_add(1, Ordering::AcqRel);
                     let active = self.active_conns.clone();
                     let cancels = self.cancels.clone();
+                    let col_oids = self.col_oids.clone();
                     let builder = thread::Builder::new()
                         .name(format!("pgwire-{}", cid))
                         .stack_size(2 * 1024 * 1024);
                     let _ = builder.spawn(move || {
-                        session::handle_client(stream, db, cfg, cid, active, cancels);
+                        session::handle_client(stream, db, cfg, cid, active, cancels, col_oids);
                     });
                 }
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => {

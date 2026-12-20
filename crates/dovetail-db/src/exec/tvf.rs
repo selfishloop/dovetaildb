@@ -243,6 +243,36 @@ pub fn bind_expr_with_subqueries(
             )?),
             data_type: *data_type,
         }),
+        Expr::Case {
+            operand,
+            when_then,
+            else_expr,
+        } => {
+            let b_op = match operand {
+                Some(e) => Some(Box::new(bind_expr_with_subqueries(
+                    db, e, layout, params, snap, ctes,
+                )?)),
+                None => None,
+            };
+            let mut b_wt = Vec::with_capacity(when_then.len());
+            for (w, t) in when_then {
+                b_wt.push((
+                    bind_expr_with_subqueries(db, w, layout, params, snap, ctes)?,
+                    bind_expr_with_subqueries(db, t, layout, params, snap, ctes)?,
+                ));
+            }
+            let b_else = match else_expr {
+                Some(e) => Some(Box::new(bind_expr_with_subqueries(
+                    db, e, layout, params, snap, ctes,
+                )?)),
+                None => None,
+            };
+            Ok(BoundExpr::Case {
+                operand: b_op,
+                when_then: b_wt,
+                else_expr: b_else,
+            })
+        }
         other => bind_expr(other, layout, params),
     }
 }
@@ -258,7 +288,28 @@ pub fn has_correlated_subquery(expr: &Expr, outer_layout: &RowLayout) -> bool {
             has_correlated_subquery(left, outer_layout)
                 || has_correlated_subquery(right, outer_layout)
         }
-        Expr::UnaryOp { expr, .. } => has_correlated_subquery(expr, outer_layout),
+        Expr::UnaryOp { expr, .. } | Expr::Cast { expr, .. } | Expr::IsNull { expr, .. } => {
+            has_correlated_subquery(expr, outer_layout)
+        }
+        Expr::Case {
+            operand,
+            when_then,
+            else_expr,
+        } => {
+            operand
+                .as_deref()
+                .map_or(false, |e| has_correlated_subquery(e, outer_layout))
+                || when_then.iter().any(|(w, t)| {
+                    has_correlated_subquery(w, outer_layout)
+                        || has_correlated_subquery(t, outer_layout)
+                })
+                || else_expr
+                    .as_deref()
+                    .map_or(false, |e| has_correlated_subquery(e, outer_layout))
+        }
+        Expr::Function { args, .. } => args
+            .iter()
+            .any(|a| has_correlated_subquery(a, outer_layout)),
         _ => false,
     }
 }
@@ -384,6 +435,51 @@ fn substitute_outer_refs_in_subqueries(
                 outer_layout,
                 outer_row,
             )),
+        },
+        Expr::Cast { expr, data_type } => Expr::Cast {
+            expr: Box::new(substitute_outer_refs_in_subqueries(
+                expr,
+                outer_layout,
+                outer_row,
+            )),
+            data_type: *data_type,
+        },
+        Expr::IsNull { expr, negated } => Expr::IsNull {
+            expr: Box::new(substitute_outer_refs_in_subqueries(
+                expr,
+                outer_layout,
+                outer_row,
+            )),
+            negated: *negated,
+        },
+        Expr::Case {
+            operand,
+            when_then,
+            else_expr,
+        } => Expr::Case {
+            operand: operand.as_ref().map(|e| {
+                Box::new(substitute_outer_refs_in_subqueries(
+                    e,
+                    outer_layout,
+                    outer_row,
+                ))
+            }),
+            when_then: when_then
+                .iter()
+                .map(|(w, t)| {
+                    (
+                        substitute_outer_refs_in_subqueries(w, outer_layout, outer_row),
+                        substitute_outer_refs_in_subqueries(t, outer_layout, outer_row),
+                    )
+                })
+                .collect(),
+            else_expr: else_expr.as_ref().map(|e| {
+                Box::new(substitute_outer_refs_in_subqueries(
+                    e,
+                    outer_layout,
+                    outer_row,
+                ))
+            }),
         },
         other => other.clone(),
     }

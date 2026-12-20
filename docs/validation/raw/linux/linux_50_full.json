@@ -1,0 +1,7 @@
+{
+  "os": "linux-x86_64",
+  "profile": "full",
+  "results": [
+    {"id": 50, "name": "High-Card GROUP BY", "category": "reliability", "status": "PASS", "elapsed_ms": 7790.223, "primary_metric": "max 1000000g (~274 B/grp) spill=NO", "p50_us": 0.000, "p95_us": 0.000, "p99_us": 0.000, "server_rss_mib": 265.488, "server_peak_rss_mib": 265.488, "server_cpu_ms": 0.000, "server_threads": 0, "server_handles": 0, "details": "maxCard=1000000 ok=true work_mem(16/64/256M)=verified | card_10:10g/68ms(+44.3M,4649370B/g) card_1k:1000g/74ms(+44.7M,46854B/g) card_100k:100000g/176ms(+62.7M,658B/g) card_200k:200000g/264ms(+81.6M,428B/g) card_skew:2001g/71ms(+44.8M,23467B/g) card_1m:1000000g/919ms(+261.7M,274B/g) | csv=/tmp/linux_tel/groupby_50_scaling.csv"}
+  ]
+}

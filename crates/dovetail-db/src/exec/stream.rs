@@ -470,6 +470,7 @@ impl BTreeStreamState {
     fn refill(&mut self, db: &Database) -> Result<()> {
         let schema = self.entry.schema.clone();
         while self.buffer.is_empty() && !self.exhausted {
+            dovetail_common::check_query_canceled()?;
             if self.btree_cursor.done || self.limit_remaining == Some(0) {
                 self.exhausted = true;
                 break;
@@ -628,7 +629,7 @@ impl Drop for SqlRowCursor {
         } = &mut self.kind
         {
             if let Some(tid) = owned_reader_txn.take() {
-                db.txn_mgr.abort(tid);
+                db.txn_mgr.end_read_only(tid);
             }
         }
     }
@@ -690,7 +691,7 @@ impl SqlRowCursor {
                 let res = state.next_row(db)?;
                 if res.is_none() {
                     if let Some(tid) = owned_reader_txn.take() {
-                        db.txn_mgr.abort(tid);
+                        db.txn_mgr.end_read_only(tid);
                     }
                 }
                 Ok(res)
@@ -895,6 +896,17 @@ pub(crate) fn try_exec_streaming_topk_select(
     let fast_pred = bound_filter
         .as_ref()
         .and_then(|bf| FastRowPred::from_bound(bf, &entry, &db.json_dict));
+    let pk_range = sel
+        .where_clause
+        .as_ref()
+        .and_then(|w| super::try_extract_pk_range(w, &entry, eff_alias, params));
+    let (pk_start, pk_end) = match &pk_range {
+        Some((s, e, _)) => (
+            s.as_ref().map(|k| k.as_slice()),
+            e.as_ref().map(|k| k.as_slice()),
+        ),
+        None => (None, None),
+    };
 
     // Resolve projection (direct columns fast path or bound expressions)
     let mut out_cols = Vec::new();
@@ -1066,7 +1078,14 @@ pub(crate) fn try_exec_streaming_topk_select(
 
             {
                 let vis = db.txn_mgr.visibility_guard();
-                entry.tree.scan_range(None, None, |k, bytes| {
+                let mut cancel_tick = 0u32;
+                let mut canceled = false;
+                entry.tree.scan_range(pk_start, pk_end, |k, bytes| {
+                    cancel_tick = cancel_tick.wrapping_add(1);
+                    if (cancel_tick & 1023) == 0 && dovetail_common::check_query_canceled().is_err() {
+                        canceled = true;
+                        return false;
+                    }
                     if let Ok(view) = RowView::new(bytes, schema) {
                         if vis.is_visible(view.xmin(), view.xmax(), snap) {
                             consider_view(&view, &mut heap, &mut seq);
@@ -1076,6 +1095,9 @@ pub(crate) fn try_exec_streaming_topk_select(
                     }
                     true
                 })?;
+                if canceled {
+                    return Err(dovetail_common::DovetailError::QueryCanceled);
+                }
             }
             for k in fallback_keys {
                 if let Some(old_bytes) =
@@ -1332,6 +1354,17 @@ pub(crate) fn try_exec_external_sort_single_table(
     let fast_pred = bound_filter
         .as_ref()
         .and_then(|bf| FastRowPred::from_bound(bf, &entry, &db.json_dict));
+    let pk_range = sel
+        .where_clause
+        .as_ref()
+        .and_then(|w| super::try_extract_pk_range(w, &entry, eff_alias, params));
+    let (pk_start, pk_end) = match &pk_range {
+        Some((s, e, _)) => (
+            s.as_ref().map(|k| k.as_slice()),
+            e.as_ref().map(|k| k.as_slice()),
+        ),
+        None => (None, None),
+    };
     if bound_filter.is_some() && fast_pred.is_none() {
         return Ok(None);
     }
@@ -1457,7 +1490,14 @@ pub(crate) fn try_exec_external_sort_single_table(
 
     {
         let vis = db.txn_mgr.visibility_guard();
-        entry.tree.scan_range(None, None, |k, bytes| {
+        let mut cancel_tick = 0u32;
+        let mut canceled = false;
+        entry.tree.scan_range(pk_start, pk_end, |k, bytes| {
+            cancel_tick = cancel_tick.wrapping_add(1);
+            if (cancel_tick & 1023) == 0 && dovetail_common::check_query_canceled().is_err() {
+                canceled = true;
+                return false;
+            }
             if k.len() != 8 {
                 non_i64_key = true;
                 return false;
@@ -1499,6 +1539,9 @@ pub(crate) fn try_exec_external_sort_single_table(
             }
             true
         })?;
+        if canceled {
+            return Err(dovetail_common::DovetailError::QueryCanceled);
+        }
     }
     if non_i64_key {
         return Ok(None);
@@ -1974,6 +2017,17 @@ pub(crate) fn try_exec_streaming_single_table_agg(
     let fast_pred = bound_filter
         .as_ref()
         .and_then(|bf| FastRowPred::from_bound(bf, &entry, &db.json_dict));
+    let pk_range = sel
+        .where_clause
+        .as_ref()
+        .and_then(|w| super::try_extract_pk_range(w, &entry, eff_alias, params));
+    let (pk_start, pk_end) = match &pk_range {
+        Some((s, e, _)) => (
+            s.as_ref().map(|k| k.as_slice()),
+            e.as_ref().map(|k| k.as_slice()),
+        ),
+        None => (None, None),
+    };
 
     // ---- Ultra-fast zero-allocation path: ungrouped numeric aggregates directly on RowView! ----
     if sel.group_by.is_empty()
@@ -2048,7 +2102,14 @@ pub(crate) fn try_exec_streaming_single_table_agg(
             let mut fallback_keys: Vec<Vec<u8>> = Vec::new();
             {
                 let vis = db.txn_mgr.visibility_guard();
-                entry.tree.scan_range(None, None, |k, bytes| {
+                let mut cancel_tick = 0u32;
+                let mut canceled = false;
+                entry.tree.scan_range(pk_start, pk_end, |k, bytes| {
+                    cancel_tick = cancel_tick.wrapping_add(1);
+                    if (cancel_tick & 1023) == 0 && dovetail_common::check_query_canceled().is_err() {
+                        canceled = true;
+                        return false;
+                    }
                     if let Ok(view) = RowView::new(bytes, schema) {
                         if vis.is_visible(view.xmin(), view.xmax(), snap) {
                             if fast_pred.as_ref().map_or(true, |fp| fp.eval_view(&view)) {
@@ -2062,6 +2123,9 @@ pub(crate) fn try_exec_streaming_single_table_agg(
                     }
                     true
                 })?;
+                if canceled {
+                    return Err(dovetail_common::DovetailError::QueryCanceled);
+                }
             }
             for k in fallback_keys {
                 if let Some(old_bytes) =
@@ -2272,7 +2336,28 @@ pub(crate) fn try_exec_streaming_single_table_agg(
                             };
                             {
                                 let vis = db.txn_mgr.visibility_guard();
-                                entry.tree.scan_range(None, None, |k, bytes| {
+                                let work_mem = db.work_mem_bytes.load(std::sync::atomic::Ordering::Acquire);
+                                let mut cancel_tick = 0u32;
+                                let mut scan_err: Option<dovetail_common::DovetailError> = None;
+                                entry.tree.scan_range(pk_start, pk_end, |k, bytes| {
+                                    cancel_tick = cancel_tick.wrapping_add(1);
+                                    if (cancel_tick & 1023) == 0 {
+                                        if dovetail_common::check_query_canceled().is_err() {
+                                            scan_err = Some(dovetail_common::DovetailError::QueryCanceled);
+                                            return false;
+                                        }
+                                        if work_mem > 0 {
+                                            let est = text_groups.capacity() * (200 + specs.len() * 48)
+                                                + text_groups.len() * 64;
+                                            if est > work_mem {
+                                                scan_err = Some(dovetail_common::DovetailError::InvalidArgument(format!(
+                                                    "GROUP BY work_mem exceeded ({} > {} bytes); hash spill-to-disk not supported",
+                                                    est, work_mem
+                                                )));
+                                                return false;
+                                            }
+                                        }
+                                    }
                                     if let Ok(view) = RowView::new(bytes, schema) {
                                         if vis.is_visible(view.xmin(), view.xmax(), snap) {
                                             update_text_view(&view, &mut text_groups, &mut null_group);
@@ -2282,6 +2367,9 @@ pub(crate) fn try_exec_streaming_single_table_agg(
                                     }
                                     true
                                 })?;
+                                if let Some(e) = scan_err {
+                                    return Err(e);
+                                }
                             }
                             for k in fallback_keys {
                                 if let Some(old_bytes) = db
@@ -2338,7 +2426,27 @@ pub(crate) fn try_exec_streaming_single_table_agg(
                             };
                             {
                                 let vis = db.txn_mgr.visibility_guard();
-                                entry.tree.scan_range(None, None, |k, bytes| {
+                                let work_mem = db.work_mem_bytes.load(std::sync::atomic::Ordering::Acquire);
+                                let mut cancel_tick = 0u32;
+                                let mut scan_err: Option<dovetail_common::DovetailError> = None;
+                                entry.tree.scan_range(pk_start, pk_end, |k, bytes| {
+                                    cancel_tick = cancel_tick.wrapping_add(1);
+                                    if (cancel_tick & 1023) == 0 {
+                                        if dovetail_common::check_query_canceled().is_err() {
+                                            scan_err = Some(dovetail_common::DovetailError::QueryCanceled);
+                                            return false;
+                                        }
+                                        if work_mem > 0 {
+                                            let est = int_groups.capacity() * (160 + specs.len() * 48);
+                                            if est > work_mem {
+                                                scan_err = Some(dovetail_common::DovetailError::InvalidArgument(format!(
+                                                    "GROUP BY work_mem exceeded ({} > {} bytes); hash spill-to-disk not supported",
+                                                    est, work_mem
+                                                )));
+                                                return false;
+                                            }
+                                        }
+                                    }
                                     if let Ok(view) = RowView::new(bytes, schema) {
                                         if vis.is_visible(view.xmin(), view.xmax(), snap) {
                                             update_int_view(&view, &mut int_groups);
@@ -2348,6 +2456,9 @@ pub(crate) fn try_exec_streaming_single_table_agg(
                                     }
                                     true
                                 })?;
+                                if let Some(e) = scan_err {
+                                    return Err(e);
+                                }
                             }
                             for k in fallback_keys {
                                 if let Some(old_bytes) = db
@@ -2581,7 +2692,26 @@ pub(crate) fn try_exec_streaming_single_table_agg(
 
     {
         let vis = db.txn_mgr.visibility_guard();
-        entry.tree.scan_range(None, None, |k, bytes| {
+        let work_mem = db.work_mem_bytes.load(std::sync::atomic::Ordering::Acquire);
+        let mut cancel_tick = 0u32;
+        entry.tree.scan_range(pk_start, pk_end, |k, bytes| {
+            cancel_tick = cancel_tick.wrapping_add(1);
+            if (cancel_tick & 1023) == 0 {
+                if dovetail_common::check_query_canceled().is_err() {
+                    scan_err = Some(dovetail_common::DovetailError::QueryCanceled);
+                    return false;
+                }
+                if work_mem > 0 {
+                    let est = groups.capacity() * 192 + group_order.capacity() * 64;
+                    if est > work_mem {
+                        scan_err = Some(dovetail_common::DovetailError::InvalidArgument(format!(
+                            "GROUP BY work_mem exceeded ({} > {} bytes); hash spill-to-disk not supported",
+                            est, work_mem
+                        )));
+                        return false;
+                    }
+                }
+            }
             if let Ok(view) = RowView::new(bytes, schema) {
                 if vis.is_visible(view.xmin(), view.xmax(), snap) {
                     if let Some(ref fp) = fast_pred {
@@ -2710,10 +2840,10 @@ impl Database {
                         ));
                     }
                     Ok(None) => {
-                        db.txn_mgr.abort(snap.txn_id);
+                        db.txn_mgr.end_read_only(snap.txn_id);
                     }
                     Err(e) => {
-                        db.txn_mgr.abort(snap.txn_id);
+                        db.txn_mgr.end_read_only(snap.txn_id);
                         return Err(e);
                     }
                 }
