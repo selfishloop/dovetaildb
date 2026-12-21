@@ -98,6 +98,9 @@ pub(crate) struct TableConstraints {
     pub(crate) synthetic_pk: bool,
     pub(crate) temporary: bool,
     pub(crate) stats_row_count: AtomicU64,
+    /// Persistent narrow PostgreSQL column OIDs `(col_idx, oid, type_size)`
+    /// such as `INT2 (21, 2)`, `INT4 (23, 4)`, `FLOAT4 (700, 4)`, `OID (26, 4)`.
+    pub(crate) pg_col_oids: Vec<(u16, i32, i16)>,
 }
 
 impl TableConstraints {
@@ -113,6 +116,7 @@ impl TableConstraints {
             synthetic_pk: false,
             temporary: false,
             stats_row_count: AtomicU64::new(0),
+            pg_col_oids: Vec::new(),
         }
     }
 }
@@ -132,6 +136,7 @@ const CATALOG_FKS_MAGIC: u8 = 0xC1;
 const CATALOG_CHECKS_MAGIC: u8 = 0xC2;
 const CATALOG_UNIQUE_GROUPS_MAGIC: u8 = 0xC3;
 const CATALOG_SYNTHETIC_PK_MAGIC: u8 = 0xC4;
+const CATALOG_PG_OIDS_MAGIC: u8 = 0xC5;
 
 fn encode_default_val(val: &Option<Value>, out: &mut Vec<u8>) {
     match val {
@@ -390,6 +395,15 @@ fn encode_catalog_entry(
         out.push(CATALOG_SYNTHETIC_PK_MAGIC);
         out.push(1u8);
     }
+    if !constraints.pg_col_oids.is_empty() {
+        out.push(CATALOG_PG_OIDS_MAGIC);
+        out.extend_from_slice(&(constraints.pg_col_oids.len() as u16).to_le_bytes());
+        for &(col_idx, oid, sz) in &constraints.pg_col_oids {
+            out.extend_from_slice(&col_idx.to_le_bytes());
+            out.extend_from_slice(&oid.to_le_bytes());
+            out.extend_from_slice(&sz.to_le_bytes());
+        }
+    }
     out
 }
 
@@ -554,6 +568,23 @@ fn decode_catalog_entry(buf: &[u8]) -> Result<(TableSchema, PageId, TableConstra
         let mut synthetic_pk = false;
         if pos + 2 <= buf.len() && buf[pos] == CATALOG_SYNTHETIC_PK_MAGIC {
             synthetic_pk = buf[pos + 1] != 0;
+            pos += 2;
+        }
+        let mut pg_col_oids = Vec::new();
+        if pos < buf.len() && buf[pos] == CATALOG_PG_OIDS_MAGIC {
+            pos += 1;
+            need(pos, 2)?;
+            let ocnt = u16::from_le_bytes(buf[pos..pos + 2].try_into().unwrap()) as usize;
+            pos += 2;
+            need(pos, ocnt * 8)?;
+            pg_col_oids.reserve(ocnt);
+            for _ in 0..ocnt {
+                let col_idx = u16::from_le_bytes(buf[pos..pos + 2].try_into().unwrap());
+                let oid = i32::from_le_bytes(buf[pos + 2..pos + 6].try_into().unwrap());
+                let sz = i16::from_le_bytes(buf[pos + 6..pos + 8].try_into().unwrap());
+                pos += 8;
+                pg_col_oids.push((col_idx, oid, sz));
+            }
         }
         TableConstraints {
             auto_inc_col,
@@ -566,6 +597,7 @@ fn decode_catalog_entry(buf: &[u8]) -> Result<(TableSchema, PageId, TableConstra
             synthetic_pk,
             temporary: false,
             stats_row_count: AtomicU64::new(stats_row_count),
+            pg_col_oids,
         }
     } else {
         TableConstraints::empty(col_count)
@@ -1136,6 +1168,7 @@ impl Database {
         foreign_keys: Vec<ForeignKeyDef>,
         synthetic_pk: bool,
         temporary: bool,
+        pg_col_oids: Vec<(u16, i32, i16)>,
     ) -> Result<TableId> {
         self.ensure_writable()?;
         let name = name.into();
@@ -1183,6 +1216,7 @@ impl Database {
             synthetic_pk,
             temporary,
             stats_row_count: AtomicU64::new(0),
+            pg_col_oids,
         };
         if has_fks {
             self.has_foreign_keys.store(true, Ordering::Release);
@@ -1921,6 +1955,7 @@ impl Database {
         col_def: ColumnDef,
         default_val: Option<Value>,
         unique: bool,
+        pg_type_oid: Option<(i32, i16)>,
     ) -> Result<()> {
         self.ensure_writable()?;
         let tid = self.table_id(table_name).ok_or_else(|| {
@@ -1975,6 +2010,10 @@ impl Database {
         if unique {
             new_uniques.push(new_col_idx);
         }
+        let mut new_pg_oids = old_entry.constraints.pg_col_oids.clone();
+        if let Some((oid, sz)) = pg_type_oid {
+            new_pg_oids.push((new_col_idx as u16, oid, sz));
+        }
         let existing_idxs = old_entry.json_indexes.read().unwrap().clone();
         let new_entry = Arc::new(TableEntry {
             schema: new_schema.clone(),
@@ -1993,6 +2032,7 @@ impl Database {
                 synthetic_pk: old_entry.constraints.synthetic_pk,
                 temporary: old_entry.constraints.temporary,
                 stats_row_count: AtomicU64::new(rewritten.len() as u64),
+                pg_col_oids: new_pg_oids,
             },
             compiled_checks: std::sync::OnceLock::new(),
             has_triggers: std::sync::atomic::AtomicBool::new(
@@ -2127,6 +2167,21 @@ impl Database {
                     .collect()
             })
             .collect();
+        let new_pg_oids: Vec<(u16, i32, i16)> = old_entry
+            .constraints
+            .pg_col_oids
+            .iter()
+            .filter_map(|&(ci, oid, sz)| {
+                let c = ci as usize;
+                if c == drop_idx {
+                    None
+                } else if c > drop_idx {
+                    Some(((c - 1) as u16, oid, sz))
+                } else {
+                    Some((ci, oid, sz))
+                }
+            })
+            .collect();
         let new_entry = Arc::new(TableEntry {
             schema: new_schema,
             tree: old_entry.tree.clone(),
@@ -2144,6 +2199,7 @@ impl Database {
                 synthetic_pk: old_entry.constraints.synthetic_pk,
                 temporary: old_entry.constraints.temporary,
                 stats_row_count: AtomicU64::new(rewritten.len() as u64),
+                pg_col_oids: new_pg_oids,
             },
             compiled_checks: std::sync::OnceLock::new(),
             has_triggers: std::sync::atomic::AtomicBool::new(
@@ -2256,6 +2312,7 @@ impl Database {
                 stats_row_count: AtomicU64::new(
                     old_entry.constraints.stats_row_count.load(Ordering::Acquire),
                 ),
+                pg_col_oids: old_entry.constraints.pg_col_oids.clone(),
             },
             compiled_checks: std::sync::OnceLock::new(),
             has_triggers: std::sync::atomic::AtomicBool::new(
@@ -2352,6 +2409,7 @@ impl Database {
                 stats_row_count: AtomicU64::new(
                     old_entry.constraints.stats_row_count.load(Ordering::Acquire),
                 ),
+                pg_col_oids: old_entry.constraints.pg_col_oids.clone(),
             },
             compiled_checks: std::sync::OnceLock::new(),
             has_triggers: std::sync::atomic::AtomicBool::new(
@@ -2505,6 +2563,7 @@ impl Database {
                 synthetic_pk: old_entry.constraints.synthetic_pk,
                 temporary: old_entry.constraints.temporary,
                 stats_row_count: AtomicU64::new(0),
+                pg_col_oids: old_entry.constraints.pg_col_oids.clone(),
             },
             compiled_checks: std::sync::OnceLock::new(),
             has_triggers: std::sync::atomic::AtomicBool::new(
@@ -2602,6 +2661,47 @@ impl Database {
             .unwrap()
             .get(&tid)
             .map(|e| e.schema.clone())
+    }
+
+    /// Returns persisted narrow PostgreSQL column OID overrides `(col_name_lower, oid, size)`
+    /// for a single table (e.g. `INT2=(21,2)`, `INT4=(23,4)`, `FLOAT4=(700,4)`, `OID=(26,4)`).
+    pub fn table_pg_col_oids(&self, name: &str) -> HashMap<String, (i32, i16)> {
+        let Some(tid) = self.table_id(name) else {
+            return HashMap::new();
+        };
+        let guard = self.tables_by_id.read().unwrap();
+        let Some(entry) = guard.get(&tid) else {
+            return HashMap::new();
+        };
+        let mut out = HashMap::with_capacity(entry.constraints.pg_col_oids.len());
+        for &(ci, oid, sz) in &entry.constraints.pg_col_oids {
+            if let Some(col) = entry.schema.columns.get(ci as usize) {
+                out.insert(col.name.to_ascii_lowercase(), (oid, sz));
+            }
+        }
+        out
+    }
+
+    /// Returns persisted narrow PostgreSQL column OID overrides for all cataloged tables,
+    /// keyed by lower-case table name -> lower-case column name -> `(oid, type_size)`.
+    pub fn all_table_pg_col_oids(&self) -> HashMap<String, HashMap<String, (i32, i16)>> {
+        let guard = self.tables_by_id.read().unwrap();
+        let mut all = HashMap::new();
+        for entry in guard.values() {
+            if entry.constraints.pg_col_oids.is_empty() {
+                continue;
+            }
+            let mut cols = HashMap::with_capacity(entry.constraints.pg_col_oids.len());
+            for &(ci, oid, sz) in &entry.constraints.pg_col_oids {
+                if let Some(col) = entry.schema.columns.get(ci as usize) {
+                    cols.insert(col.name.to_ascii_lowercase(), (oid, sz));
+                }
+            }
+            if !cols.is_empty() {
+                all.insert(entry.schema.name.to_ascii_lowercase(), cols);
+            }
+        }
+        all
     }
 
     pub(crate) fn drop_table(&self, table_id: TableId, name: &str) -> Result<()> {
@@ -4220,6 +4320,7 @@ impl Database {
                     entry.constraints.foreign_keys.clone(),
                     entry.constraints.synthetic_pk,
                     false,
+                    entry.constraints.pg_col_oids.clone(),
                 )?;
                 let dst_entry = backup.get_table(dst_tid)?;
                 let old_dst_root = dst_entry.tree.root_page_id();

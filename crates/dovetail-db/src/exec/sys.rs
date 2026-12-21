@@ -377,20 +377,30 @@ impl Database {
                         if let Ok(entry) = self.get_table(tid) {
                             let rel_oid = 20000 + tid as i64;
                             for (i, col) in entry.schema.columns.iter().enumerate() {
-                                let (pg_oid, attlen, attbyval): (i64, i64, bool) = match col.data_type {
-                                    DataType::Bool => (16, 1, true),
-                                    DataType::Int64 => (20, 8, true),
-                                    DataType::Float64 => (701, 8, true),
-                                    DataType::Timestamp => (1114, 8, true),
-                                    DataType::TimestampTz => (1184, 8, true),
-                                    DataType::Text => (25, -1, false),
-                                    DataType::Blob => (17, -1, false),
-                                    DataType::Jsonb => (3802, -1, false),
-                                    DataType::Decimal => (1700, -1, false),
-                                    DataType::Date => (1082, 4, true),
-                                    DataType::Time => (1083, 8, true),
-                                    DataType::Uuid => (2950, 16, false),
-                                    DataType::Array => (1009, -1, false),
+                                let (pg_oid, attlen, attbyval): (i64, i64, bool) = if let Some(&(_, oid, sz)) =
+                                    entry
+                                        .constraints
+                                        .pg_col_oids
+                                        .iter()
+                                        .find(|&&(ci, _, _)| ci as usize == i)
+                                {
+                                    (oid as i64, sz as i64, sz > 0)
+                                } else {
+                                    match col.data_type {
+                                        DataType::Bool => (16, 1, true),
+                                        DataType::Int64 => (20, 8, true),
+                                        DataType::Float64 => (701, 8, true),
+                                        DataType::Timestamp => (1114, 8, true),
+                                        DataType::TimestampTz => (1184, 8, true),
+                                        DataType::Text => (25, -1, false),
+                                        DataType::Blob => (17, -1, false),
+                                        DataType::Jsonb => (3802, -1, false),
+                                        DataType::Decimal => (1700, -1, false),
+                                        DataType::Date => (1082, 4, true),
+                                        DataType::Time => (1083, 8, true),
+                                        DataType::Uuid => (2950, 16, false),
+                                        DataType::Array => (1009, -1, false),
+                                    }
                                 };
                                 let has_def = entry
                                     .constraints

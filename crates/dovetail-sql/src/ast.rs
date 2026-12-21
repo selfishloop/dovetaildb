@@ -149,6 +149,9 @@ pub struct SqlForeignKey {
 pub struct SqlColumnDef {
     pub name: String,
     pub data_type: DataType,
+    /// Optional explicit narrow PostgreSQL type OID + byte width (e.g. INT2=(21,2),
+    /// INT4=(23,4), FLOAT4=(700,4), OID=(26,4)) preserved in the on-disk catalog.
+    pub pg_type_oid: Option<(i32, i16)>,
     pub nullable: bool,
     pub primary_key: bool,
     pub unique: bool,

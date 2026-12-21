@@ -525,7 +525,7 @@ impl Parser {
         }))
     }
 
-    fn parse_data_type(&mut self) -> Result<(DataType, bool)> {
+    fn parse_data_type(&mut self) -> Result<(DataType, bool, Option<(i32, i16)>)> {
         let mut raw = self.expect_ident()?;
         // Support schema-qualified PostgreSQL types such as `pg_catalog.int4` or `pg_catalog.regclass`
         if self.peek() == &Token::Dot {
@@ -561,7 +561,15 @@ impl Parser {
             self.advance();
             is_array = true;
         }
-        let (base_dt, is_serial) = match raw.to_ascii_uppercase().as_str() {
+        let upper = raw.to_ascii_uppercase();
+        let narrow_pg_oid = match upper.as_str() {
+            "SMALLINT" | "INT2" | "SMALLSERIAL" => Some((21i32, 2i16)),
+            "INT" | "INTEGER" | "INT4" | "SERIAL" => Some((23i32, 4i16)),
+            "REAL" | "FLOAT4" => Some((700i32, 4i16)),
+            "OID" => Some((26i32, 4i16)),
+            _ => None,
+        };
+        let (base_dt, is_serial) = match upper.as_str() {
             "SERIAL" | "BIGSERIAL" | "SMALLSERIAL" => (DataType::Int64, true),
             "INT" | "INTEGER" | "BIGINT" | "INT64" | "SMALLINT" | "INT2" | "INT4" | "INT8"
             | "OID" | "REGCLASS" | "REGTYPE" | "REGPROC" | "REGPROCEDURE" | "REGROLE"
@@ -600,9 +608,9 @@ impl Parser {
             }
         };
         if is_array {
-            Ok((DataType::Array, false))
+            Ok((DataType::Array, false, None))
         } else {
-            Ok((base_dt, is_serial))
+            Ok((base_dt, is_serial, narrow_pg_oid))
         }
     }
 
@@ -693,7 +701,7 @@ impl Parser {
 
     fn parse_column_def(&mut self, checks_out: &mut Vec<String>) -> Result<SqlColumnDef> {
         let col_name = self.expect_ident()?;
-        let (data_type, is_serial) = self.parse_data_type()?;
+        let (data_type, is_serial, pg_type_oid) = self.parse_data_type()?;
         let mut nullable = !is_serial;
         let mut primary_key = false;
         let mut unique = false;
@@ -729,6 +737,7 @@ impl Parser {
         Ok(SqlColumnDef {
             name: col_name,
             data_type,
+            pg_type_oid,
             nullable,
             primary_key,
             unique,
@@ -2117,7 +2126,7 @@ impl Parser {
                 };
             } else if self.peek() == &Token::DoubleColon {
                 self.advance();
-                let (dt, _) = self.parse_data_type()?;
+                let (dt, _, _) = self.parse_data_type()?;
                 expr = Expr::Cast {
                     expr: Box::new(expr),
                     data_type: dt,
@@ -2340,7 +2349,7 @@ impl Parser {
             self.expect_token(Token::LParen)?;
             let expr = self.parse_expr()?;
             self.expect_kw("AS")?;
-            let (dt, _) = self.parse_data_type()?;
+            let (dt, _, _) = self.parse_data_type()?;
             self.expect_token(Token::RParen)?;
             return Ok(Expr::Cast {
                 expr: Box::new(expr),
@@ -2364,7 +2373,7 @@ impl Parser {
                 self.expect_token(Token::RParen)?;
                 while self.peek() == &Token::DoubleColon {
                     self.advance();
-                    let (dt, _) = self.parse_data_type()?;
+                    let (dt, _, _) = self.parse_data_type()?;
                     e = Expr::Cast {
                         expr: Box::new(e),
                         data_type: dt,

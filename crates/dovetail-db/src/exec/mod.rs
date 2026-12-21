@@ -706,6 +706,7 @@ impl Database {
                 Vec::new(),
                 true, // synthetic rowid PK works for ANY SELECT shape!
                 ct.temporary,
+                Vec::new(),
             )?;
             let entry = self.get_table(tid)?;
             let mut batch = Vec::with_capacity(res.rows.len());
@@ -823,6 +824,12 @@ impl Database {
             })
             .collect();
 
+        let pg_col_oids: Vec<(u16, i32, i16)> = ct
+            .columns
+            .iter()
+            .enumerate()
+            .filter_map(|(i, c)| c.pg_type_oid.map(|(oid, sz)| (i as u16, oid, sz)))
+            .collect();
         let cols: Vec<ColumnDef> = ct
             .columns
             .iter()
@@ -840,6 +847,7 @@ impl Database {
             foreign_keys,
             synthetic_pk,
             ct.temporary,
+            pg_col_oids,
         )?;
         Ok(QueryResult::empty(0))
     }
@@ -864,6 +872,7 @@ impl Database {
                     ColumnDef::new(col.name.clone(), col.data_type, col.nullable),
                     def_v,
                     col.unique,
+                    col.pg_type_oid,
                 )?;
             }
             AlterTableOp::DropColumn(col_name) => {

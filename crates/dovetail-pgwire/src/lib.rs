@@ -96,6 +96,7 @@ impl PgWireServer {
     pub fn bind(db: Arc<Database>, config: PgServerConfig) -> io::Result<Self> {
         let addr_str = format!("{}:{}", config.host, config.port);
         let listener = bind_high_backlog(&addr_str)?;
+        let initial_oids = db.all_table_pg_col_oids();
         Ok(Self {
             listener,
             db,
@@ -104,7 +105,7 @@ impl PgWireServer {
             next_conn_id: Arc::new(AtomicI32::new(1000)),
             active_conns: Arc::new(AtomicUsize::new(0)),
             cancels: Arc::new(Mutex::new(HashMap::new())),
-            col_oids: Arc::new(RwLock::new(HashMap::new())),
+            col_oids: Arc::new(RwLock::new(initial_oids)),
         })
     }
 

@@ -684,7 +684,7 @@ impl PgSession {
                             break;
                         }
                     }
-                    record_ddl_col_oids(&self.col_oids, raw, &prep.stmt);
+                    record_ddl_col_oids(&self.db, &self.col_oids, raw, &prep.stmt);
                     let tag = command_tag_for(Some(&prep.stmt), row_count, cur.rows_affected());
                     write_command_complete(writer, &tag)?;
                 }
@@ -1201,7 +1201,7 @@ impl PgSession {
                                 }
                             };
                             if let Some(ref raw_ddl) = ddl_sql {
-                                record_ddl_col_oids(&self.col_oids, raw_ddl, &prepared.stmt);
+                                record_ddl_col_oids(&self.db, &self.col_oids, raw_ddl, &prepared.stmt);
                             }
                             let cols = build_column_descs_streaming(
                                 &self.db,
@@ -1388,69 +1388,97 @@ fn lookup_col_oid(
         .copied()
 }
 
-fn record_ddl_col_oids(col_oids: &ColOidRegistry, sql: &str, stmt: &Statement) {
+fn record_ddl_col_oids(db: &Database, col_oids: &ColOidRegistry, sql: &str, stmt: &Statement) {
     match stmt {
         Statement::DropTable { name, .. } => {
             if let Ok(mut guard) = col_oids.write() {
                 guard.remove(&name.to_ascii_lowercase());
             }
         }
-        Statement::CreateTable(ct) => {
-            let Some(open) = sql.find('(') else { return };
-            let Some(close) = sql.rfind(')') else { return };
-            if close <= open {
-                return;
-            }
-            let body = &sql[open + 1..close];
-            let mut overrides = HashMap::new();
-            // Split top-level comma-separated column definitions (ignoring parens/quotes)
-            let mut depth = 0i32;
-            let mut in_sq = false;
-            let mut in_dq = false;
-            let mut start = 0usize;
-            let bytes = body.as_bytes();
-            let mut segments = Vec::new();
-            for i in 0..bytes.len() {
-                match bytes[i] {
-                    b'\'' if !in_dq => in_sq = !in_sq,
-                    b'"' if !in_sq => in_dq = !in_dq,
-                    b'(' if !in_sq && !in_dq => depth += 1,
-                    b')' if !in_sq && !in_dq => depth -= 1,
-                    b',' if !in_sq && !in_dq && depth == 0 => {
-                        segments.push(&body[start..i]);
-                        start = i + 1;
+        Statement::AlterTable { name, op } => {
+            if let Ok(mut guard) = col_oids.write() {
+                match op {
+                    dovetail_sql::AlterTableOp::RenameTable(new_name) => {
+                        guard.remove(&name.to_ascii_lowercase());
+                        let fresh = db.table_pg_col_oids(new_name);
+                        if fresh.is_empty() {
+                            guard.remove(&new_name.to_ascii_lowercase());
+                        } else {
+                            guard.insert(new_name.to_ascii_lowercase(), fresh);
+                        }
                     }
-                    _ => {}
+                    _ => {
+                        let fresh = db.table_pg_col_oids(name);
+                        if fresh.is_empty() {
+                            guard.remove(&name.to_ascii_lowercase());
+                        } else {
+                            guard.insert(name.to_ascii_lowercase(), fresh);
+                        }
+                    }
                 }
             }
-            segments.push(&body[start..]);
+        }
+        Statement::CreateTable(ct) => {
+            // Prefer catalog-persisted narrow PG OIDs captured by the SQL parser.
+            let mut overrides = db.table_pg_col_oids(&ct.name);
+            // Fallback raw-SQL scan if a statement ever bypassed parser OID capture
+            if overrides.is_empty() {
+                if let (Some(open), Some(close)) = (sql.find('('), sql.rfind(')')) {
+                    if close > open {
+                        let body = &sql[open + 1..close];
+                        let mut depth = 0i32;
+                        let mut in_sq = false;
+                        let mut in_dq = false;
+                        let mut start = 0usize;
+                        let bytes = body.as_bytes();
+                        let mut segments = Vec::new();
+                        for i in 0..bytes.len() {
+                            match bytes[i] {
+                                b'\'' if !in_dq => in_sq = !in_sq,
+                                b'"' if !in_sq => in_dq = !in_dq,
+                                b'(' if !in_sq && !in_dq => depth += 1,
+                                b')' if !in_sq && !in_dq => depth -= 1,
+                                b',' if !in_sq && !in_dq && depth == 0 => {
+                                    segments.push(&body[start..i]);
+                                    start = i + 1;
+                                }
+                                _ => {}
+                            }
+                        }
+                        segments.push(&body[start..]);
 
-            for seg in segments {
-                let mut toks = seg.split_whitespace();
-                let Some(col_raw) = toks.next() else { continue };
-                let Some(ty_raw) = toks.next() else { continue };
-                let col_clean = col_raw.trim_matches('"').trim_matches('`').to_ascii_lowercase();
-                if matches!(
-                    col_clean.as_str(),
-                    "primary" | "unique" | "foreign" | "constraint" | "check"
-                ) {
-                    continue;
-                }
-                let ty_base = ty_raw
-                    .split('(')
-                    .next()
-                    .unwrap_or("")
-                    .trim_matches('"')
-                    .to_ascii_uppercase();
-                let oid_info = match ty_base.as_str() {
-                    "INT" | "INTEGER" | "INT4" | "SERIAL" => Some((OID_INT4, 4)),
-                    "SMALLINT" | "INT2" | "SMALLSERIAL" => Some((OID_INT2, 2)),
-                    "REAL" | "FLOAT4" => Some((OID_FLOAT4, 4)),
-                    "OID" => Some((OID_OID, 4)),
-                    _ => None,
-                };
-                if let Some(info) = oid_info {
-                    overrides.insert(col_clean, info);
+                        for seg in segments {
+                            let mut toks = seg.split_whitespace();
+                            let Some(col_raw) = toks.next() else { continue };
+                            let Some(ty_raw) = toks.next() else { continue };
+                            let col_clean = col_raw
+                                .trim_matches('"')
+                                .trim_matches('`')
+                                .to_ascii_lowercase();
+                            if matches!(
+                                col_clean.as_str(),
+                                "primary" | "unique" | "foreign" | "constraint" | "check"
+                            ) {
+                                continue;
+                            }
+                            let ty_base = ty_raw
+                                .split('(')
+                                .next()
+                                .unwrap_or("")
+                                .trim_matches('"')
+                                .to_ascii_uppercase();
+                            let oid_info = match ty_base.as_str() {
+                                "INT" | "INTEGER" | "INT4" | "SERIAL" => Some((OID_INT4, 4)),
+                                "SMALLINT" | "INT2" | "SMALLSERIAL" => Some((OID_INT2, 2)),
+                                "REAL" | "FLOAT4" => Some((OID_FLOAT4, 4)),
+                                "OID" => Some((OID_OID, 4)),
+                                _ => None,
+                            };
+                            if let Some(info) = oid_info {
+                                overrides.insert(col_clean, info);
+                            }
+                        }
+                    }
                 }
             }
             if let Ok(mut guard) = col_oids.write() {
