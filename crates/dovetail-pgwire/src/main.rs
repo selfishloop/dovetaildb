@@ -19,6 +19,7 @@ fn print_usage() {
     println!("  --max-connections <N>     Maximum concurrent client sessions (default: 1024)");
     println!("  --read-only               Open database in shared read-only mode");
     println!("  --log-queries             Log incoming SQL queries and errors to stderr");
+    println!("  --no-allocator-tuning     Disable automatic Linux/glibc M_ARENA_MAX tuning (or set DOVETAIL_DISABLE_ALLOCATOR_TUNING=1)");
     println!("  -h, --help                Show this help message");
     println!();
     println!("EXAMPLES:");
@@ -26,7 +27,135 @@ fn print_usage() {
     println!("  psql -h 127.0.0.1 -p 5432 -U postgres -d dovetail");
 }
 
+/// Decision outcome for standalone `dovetail-pgwire` Linux/glibc allocator tuning.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum AllocatorTuningDecision {
+    ApplyArenaMax(i32),
+    Skip(&'static str),
+}
+
+const KNOWN_ALT_ALLOCATORS: &[&str] = &[
+    "jemalloc",
+    "mimalloc",
+    "tcmalloc",
+    "rpmalloc",
+    "snmalloc",
+    "scudo",
+    "hoard",
+];
+
+fn contains_alt_allocator(haystack: &str) -> bool {
+    let lower = haystack.to_ascii_lowercase();
+    KNOWN_ALT_ALLOCATORS.iter().any(|name| lower.contains(name))
+}
+
+fn disable_env_is_truthy(val: Option<&str>) -> bool {
+    let Some(raw) = val else {
+        return false;
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    !matches!(
+        trimmed.to_ascii_lowercase().as_str(),
+        "0" | "false" | "no" | "off"
+    )
+}
+
+fn decide_glibc_allocator_tuning(
+    cli_disabled: bool,
+    disable_env: Option<&str>,
+    malloc_arena_max_env: Option<&str>,
+    glibc_tunables_env: Option<&str>,
+    ld_preload_env: Option<&str>,
+    proc_maps: Option<&str>,
+    vcpu_count: usize,
+) -> AllocatorTuningDecision {
+    if cli_disabled {
+        return AllocatorTuningDecision::Skip("disabled via --no-allocator-tuning");
+    }
+    if disable_env_is_truthy(disable_env) {
+        return AllocatorTuningDecision::Skip("disabled via DOVETAIL_DISABLE_ALLOCATOR_TUNING");
+    }
+    if malloc_arena_max_env.map_or(false, |v| !v.trim().is_empty()) {
+        return AllocatorTuningDecision::Skip("MALLOC_ARENA_MAX already set by user");
+    }
+    if glibc_tunables_env.map_or(false, |v| v.contains("glibc.malloc.arena_max")) {
+        return AllocatorTuningDecision::Skip("GLIBC_TUNABLES already sets glibc.malloc.arena_max");
+    }
+    if ld_preload_env.map_or(false, contains_alt_allocator) {
+        return AllocatorTuningDecision::Skip("alternative allocator detected in LD_PRELOAD");
+    }
+    if proc_maps.map_or(false, contains_alt_allocator) {
+        return AllocatorTuningDecision::Skip("alternative allocator detected in process mappings");
+    }
+    if vcpu_count == 0 || vcpu_count > 4 {
+        return AllocatorTuningDecision::Skip("host exceeds 4 vCPU threshold (keeping system default)");
+    }
+    AllocatorTuningDecision::ApplyArenaMax(2)
+}
+
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn maybe_configure_allocator(cli_disabled: bool) -> String {
+    // glibc <malloc.h>: #define M_ARENA_MAX -8
+    const M_ARENA_MAX: i32 = -8;
+    extern "C" {
+        fn mallopt(param: i32, value: i32) -> i32;
+    }
+
+    let disable_env = std::env::var("DOVETAIL_DISABLE_ALLOCATOR_TUNING").ok();
+    let arena_env = std::env::var("MALLOC_ARENA_MAX").ok();
+    let tunables_env = std::env::var("GLIBC_TUNABLES").ok();
+    let preload_env = std::env::var("LD_PRELOAD").ok();
+    let proc_maps = std::fs::read_to_string("/proc/self/maps").ok();
+    let vcpus = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(0);
+
+    match decide_glibc_allocator_tuning(
+        cli_disabled,
+        disable_env.as_deref(),
+        arena_env.as_deref(),
+        tunables_env.as_deref(),
+        preload_env.as_deref(),
+        proc_maps.as_deref(),
+        vcpus,
+    ) {
+        AllocatorTuningDecision::ApplyArenaMax(target) => {
+            // SAFETY: Calling glibc `mallopt(M_ARENA_MAX, target)` before worker threads start
+            // and before large allocations occur; return value is checked and non-fatal.
+            let rc = unsafe { mallopt(M_ARENA_MAX, target) };
+            if rc == 1 {
+                format!("glibc mallopt(M_ARENA_MAX={}) [vCPUs={}]", target, vcpus)
+            } else {
+                eprintln!(
+                    "WARNING: glibc mallopt(M_ARENA_MAX, {}) returned {} (continuing with system default)",
+                    target, rc
+                );
+                format!("system default (mallopt returned {})", rc)
+            }
+        }
+        AllocatorTuningDecision::Skip(reason) => {
+            format!("system default ({})", reason)
+        }
+    }
+}
+
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+fn maybe_configure_allocator(_cli_disabled: bool) -> String {
+    let _ = decide_glibc_allocator_tuning;
+    "system default (non-linux-gnu target)".to_string()
+}
+
 fn main() {
+    // Apply guarded glibc arena tuning BEFORE opening the database, allocating the buffer pool,
+    // or spawning any worker threads!
+    let cli_disable_allocator_tuning = std::env::args()
+        .skip(1)
+        .any(|a| a == "--no-allocator-tuning");
+    let allocator_status = maybe_configure_allocator(cli_disable_allocator_tuning);
+
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.is_empty() || args.iter().any(|a| a == "-h" || a == "--help") {
         print_usage();
@@ -113,6 +242,7 @@ fn main() {
             "--log-queries" => {
                 cfg.log_queries = true;
             }
+            "--no-allocator-tuning" => {}
             flag if flag.starts_with('-') => {
                 eprintln!("Unknown option '{}'. Use --help.", flag);
                 std::process::exit(1);
@@ -167,6 +297,7 @@ fn main() {
     println!("  Database : {}", path);
     println!("  Listen   : {}", addr);
     println!("  Auth     : {} (user='{}')", auth_desc, user_disp);
+    println!("  Allocator: {}", allocator_status);
     println!(
         "  Connect  : psql -h {} -p {} -U {} -d dovetail",
         addr.ip(),
@@ -178,5 +309,97 @@ fn main() {
     if let Err(e) = server.serve() {
         eprintln!("Server error: {}", e);
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{decide_glibc_allocator_tuning, AllocatorTuningDecision};
+
+    #[test]
+    fn allocator_tuning_applies_on_le_4_vcpus_when_unguarded() {
+        assert_eq!(
+            decide_glibc_allocator_tuning(false, None, None, None, None, None, 1),
+            AllocatorTuningDecision::ApplyArenaMax(2)
+        );
+        assert_eq!(
+            decide_glibc_allocator_tuning(false, None, None, None, None, None, 4),
+            AllocatorTuningDecision::ApplyArenaMax(2)
+        );
+        // Empty or false disable env still applies
+        assert_eq!(
+            decide_glibc_allocator_tuning(false, Some("0"), Some(""), Some("glibc.malloc.mmap_threshold=131072"), Some(""), Some("/lib/x86_64-linux-gnu/libc.so.6"), 4),
+            AllocatorTuningDecision::ApplyArenaMax(2)
+        );
+    }
+
+    #[test]
+    fn allocator_tuning_respects_all_override_and_safety_guards() {
+        // 1. CLI opt-out
+        assert!(matches!(
+            decide_glibc_allocator_tuning(true, None, None, None, None, None, 4),
+            AllocatorTuningDecision::Skip(_)
+        ));
+        // 2. Env opt-out
+        assert!(matches!(
+            decide_glibc_allocator_tuning(false, Some("1"), None, None, None, None, 4),
+            AllocatorTuningDecision::Skip(_)
+        ));
+        assert!(matches!(
+            decide_glibc_allocator_tuning(false, Some("true"), None, None, None, None, 4),
+            AllocatorTuningDecision::Skip(_)
+        ));
+        // 3. Explicit MALLOC_ARENA_MAX
+        assert!(matches!(
+            decide_glibc_allocator_tuning(false, None, Some("8"), None, None, None, 4),
+            AllocatorTuningDecision::Skip(_)
+        ));
+        // 4. GLIBC_TUNABLES with glibc.malloc.arena_max
+        assert!(matches!(
+            decide_glibc_allocator_tuning(
+                false,
+                None,
+                None,
+                Some("glibc.malloc.arena_max=4:glibc.malloc.trim_threshold=131072"),
+                None,
+                None,
+                4
+            ),
+            AllocatorTuningDecision::Skip(_)
+        ));
+        // 5. Alternative allocator via LD_PRELOAD or /proc/self/maps
+        assert!(matches!(
+            decide_glibc_allocator_tuning(
+                false,
+                None,
+                None,
+                None,
+                Some("/usr/lib/x86_64-linux-gnu/libjemalloc.so.2"),
+                None,
+                4
+            ),
+            AllocatorTuningDecision::Skip(_)
+        ));
+        assert!(matches!(
+            decide_glibc_allocator_tuning(
+                false,
+                None,
+                None,
+                None,
+                None,
+                Some("7f0000000000-7f0000010000 r-xp /usr/lib/libmimalloc.so.2"),
+                4
+            ),
+            AllocatorTuningDecision::Skip(_)
+        ));
+        // 6. High vCPU host (> 4 vCPUs) or unknown (0) preserves system default
+        assert!(matches!(
+            decide_glibc_allocator_tuning(false, None, None, None, None, None, 8),
+            AllocatorTuningDecision::Skip(_)
+        ));
+        assert!(matches!(
+            decide_glibc_allocator_tuning(false, None, None, None, None, None, 0),
+            AllocatorTuningDecision::Skip(_)
+        ));
     }
 }
