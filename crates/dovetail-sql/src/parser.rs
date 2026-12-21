@@ -546,9 +546,11 @@ impl Parser {
             self.expect_token(Token::RParen)?;
         }
         // Handle `TIMESTAMP/TIME [WITH | WITHOUT] TIME ZONE`
+        let mut with_time_zone = false;
         if (raw.eq_ignore_ascii_case("TIMESTAMP") || raw.eq_ignore_ascii_case("TIME"))
             && (self.peek_kw("WITH") || self.peek_kw("WITHOUT"))
         {
+            with_time_zone = self.peek_kw("WITH");
             self.advance();
             let _ = self.consume_kw("TIME");
             let _ = self.consume_kw("ZONE");
@@ -570,7 +572,16 @@ impl Parser {
             }
             "NUMERIC" | "DECIMAL" => (DataType::Decimal, false),
             "BOOL" | "BOOLEAN" => (DataType::Bool, false),
-            "TIMESTAMP" | "TIMESTAMPTZ" | "DATETIME" => (DataType::Timestamp, false),
+            "TIMESTAMPTZ" => (DataType::TimestampTz, false),
+            "TIMESTAMP" => (
+                if with_time_zone {
+                    DataType::TimestampTz
+                } else {
+                    DataType::Timestamp
+                },
+                false,
+            ),
+            "DATETIME" => (DataType::Timestamp, false),
             "DATE" => (DataType::Date, false),
             "TIME" | "TIMETZ" => (DataType::Time, false),
             "UUID" => (DataType::Uuid, false),

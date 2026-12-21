@@ -4059,7 +4059,7 @@ impl AggAcc {
                     Value::Int64(n) => n.to_string(),
                     Value::Float64(f) => f.to_string(),
                     Value::Bool(b) => b.to_string(),
-                    Value::Timestamp(t) => t.to_string(),
+                    Value::Timestamp(t) | Value::TimestampTz(t) => t.to_string(),
                     Value::Decimal(d) => d.to_string(),
                     Value::Date(d) => dovetail_common::format_date_days(*d),
                     Value::Time(t) => dovetail_common::format_time_micros(*t),
@@ -4664,7 +4664,7 @@ pub(crate) fn try_match_composite_btree_index(
                     };
                     found = match col_def.data_type {
                         DataType::Text => eval_const_str(rhs_expr, params).map(Value::Text),
-                        DataType::Int64 | DataType::Timestamp => {
+                        DataType::Int64 | DataType::Timestamp | DataType::TimestampTz => {
                             eval_const_i64(rhs_expr, params).map(Value::Int64)
                         }
                         DataType::Bool => eval_const_bool(rhs_expr, params).map(Value::Bool),
@@ -4818,7 +4818,7 @@ pub(crate) fn try_match_scalar_btree_index(
                             return Some((idx.name.clone(), ScalarIndexQuery::EqStr(s)));
                         }
                     }
-                    DataType::Int64 | DataType::Timestamp => {
+                    DataType::Int64 | DataType::Timestamp | DataType::TimestampTz => {
                         if let Some(n) = eval_const_i64(rhs_expr, params) {
                             return Some((idx.name.clone(), ScalarIndexQuery::EqI64(n)));
                         }
@@ -4877,7 +4877,7 @@ pub(crate) fn try_match_scalar_btree_index(
             continue;
         }
         let col_def = &entry.schema.columns[idx.json_col_idx];
-        if !matches!(col_def.data_type, DataType::Int64 | DataType::Timestamp) {
+        if !matches!(col_def.data_type, DataType::Int64 | DataType::Timestamp | DataType::TimestampTz) {
             continue;
         }
         let col_name = col_def.name.as_str();

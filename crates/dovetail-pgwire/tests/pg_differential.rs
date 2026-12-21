@@ -305,6 +305,78 @@ fn run_differential_suite(
     let mut c = MiniPgClient::connect(addr, user, pass, db)?;
     let mut out = Vec::new();
 
+    // 13: TIMESTAMP vs TIMESTAMPTZ differential parity + Java JDBC +00/+03:00/-05:00 + invalid rejection!
+    {
+        let _ = c.exec_simple("SET TIME ZONE 'UTC';");
+        let _ = c.exec_simple("DROP TABLE IF EXISTS diff_ts;");
+        let _ = c.exec_simple(
+            "CREATE TABLE diff_ts (id INT PRIMARY KEY, ts TIMESTAMP, tstz TIMESTAMPTZ);",
+        );
+        let mut tr = Vec::new();
+        // JDBC-style text parameters (OID 0 unspecified, exact +00 / +03:00 / -05:00 suffixes)
+        c.send_parse(
+            "ts_ins",
+            "INSERT INTO diff_ts (id, ts, tstz) VALUES ($1, $2, $3)",
+            &[],
+        )?;
+        c.send_bind(
+            "",
+            "ts_ins",
+            &[0, 0, 0],
+            &[
+                Some(b"1"),
+                Some(b"2026-06-15 12:34:56+00"),
+                Some(b"2026-06-15 12:34:56+00"),
+            ],
+            &[],
+        )?;
+        c.send_execute("", 0)?;
+        c.send_bind(
+            "",
+            "ts_ins",
+            &[0, 0, 0],
+            &[
+                Some(b"2"),
+                Some(b"2026-06-15 12:34:56+03:00"),
+                Some(b"2026-06-15 12:34:56+03:00"),
+            ],
+            &[],
+        )?;
+        c.send_execute("", 0)?;
+        c.send_bind(
+            "",
+            "ts_ins",
+            &[0, 0, 0],
+            &[
+                Some(b"3"),
+                Some(b"2026-06-15 12:34:56-05:00"),
+                Some(b"2026-06-15 12:34:56-05:00"),
+            ],
+            &[],
+        )?;
+        c.send_execute("", 0)?;
+        c.send_sync()?;
+        c.flush()?;
+        tr.extend(c.drain_until_ready(false)?);
+        let _ = c.exec_simple("DEALLOCATE ts_ins;");
+
+        // Verify OIDs (1114 vs 1184) and exact values including seconds `56`!
+        c.send_parse("ts_sel", "SELECT id, ts, tstz FROM diff_ts ORDER BY id", &[])?;
+        c.send_describe(b'S', "ts_sel")?;
+        c.send_bind("", "ts_sel", &[], &[], &[])?;
+        c.send_execute("", 0)?;
+        c.send_sync()?;
+        c.flush()?;
+        tr.extend(c.drain_until_ready(true)?);
+        let _ = c.exec_simple("DEALLOCATE ts_sel;");
+
+        // Verify invalid timestamps are rejected (22008 / 22007) and never silently become 0!
+        tr.extend(c.exec_simple("SELECT CAST('2026-02-30 12:34:56' AS TIMESTAMP);")?);
+        tr.extend(c.exec_simple("SELECT CAST('2026-06-15 12:34:xx' AS TIMESTAMP);")?);
+        let _ = c.exec_simple("DROP TABLE IF EXISTS diff_ts;");
+        out.push(("13_timestamp_and_timestamptz_parity".into(), tr));
+    }
+
     let _ = c.exec_simple("DROP TABLE IF EXISTS diff_probe;");
     let r = c.exec_simple("CREATE TABLE diff_probe (id INTEGER PRIMARY KEY, big_v BIGINT);")?;
     if r.iter().any(|t| t.starts_with("E(")) {
@@ -445,6 +517,78 @@ fn run_differential_suite(
         out.push(("12_metadata_oids_and_binary_int4_int8".into(), tr));
     }
 
+    // 13: TIMESTAMP vs TIMESTAMPTZ differential parity + Java JDBC +00/+03:00/-05:00 + invalid rejection!
+    {
+        let _ = c.exec_simple("SET TIME ZONE 'UTC';");
+        let _ = c.exec_simple("DROP TABLE IF EXISTS diff_ts;");
+        let _ = c.exec_simple(
+            "CREATE TABLE diff_ts (id INT PRIMARY KEY, ts TIMESTAMP, tstz TIMESTAMPTZ);",
+        );
+        let mut tr = Vec::new();
+        // JDBC-style text parameters (OID 0 unspecified, exact +00 / +03:00 / -05:00 suffixes)
+        c.send_parse(
+            "ts_ins",
+            "INSERT INTO diff_ts (id, ts, tstz) VALUES ($1, $2, $3)",
+            &[],
+        )?;
+        c.send_bind(
+            "",
+            "ts_ins",
+            &[0, 0, 0],
+            &[
+                Some(b"1"),
+                Some(b"2026-06-15 12:34:56+00"),
+                Some(b"2026-06-15 12:34:56+00"),
+            ],
+            &[],
+        )?;
+        c.send_execute("", 0)?;
+        c.send_bind(
+            "",
+            "ts_ins",
+            &[0, 0, 0],
+            &[
+                Some(b"2"),
+                Some(b"2026-06-15 12:34:56+03:00"),
+                Some(b"2026-06-15 12:34:56+03:00"),
+            ],
+            &[],
+        )?;
+        c.send_execute("", 0)?;
+        c.send_bind(
+            "",
+            "ts_ins",
+            &[0, 0, 0],
+            &[
+                Some(b"3"),
+                Some(b"2026-06-15 12:34:56-05:00"),
+                Some(b"2026-06-15 12:34:56-05:00"),
+            ],
+            &[],
+        )?;
+        c.send_execute("", 0)?;
+        c.send_sync()?;
+        c.flush()?;
+        tr.extend(c.drain_until_ready(false)?);
+        let _ = c.exec_simple("DEALLOCATE ts_ins;");
+
+        // Verify OIDs (1114 vs 1184) and exact values including seconds `56`!
+        c.send_parse("ts_sel", "SELECT id, ts, tstz FROM diff_ts ORDER BY id", &[])?;
+        c.send_describe(b'S', "ts_sel")?;
+        c.send_bind("", "ts_sel", &[], &[], &[])?;
+        c.send_execute("", 0)?;
+        c.send_sync()?;
+        c.flush()?;
+        tr.extend(c.drain_until_ready(true)?);
+        let _ = c.exec_simple("DEALLOCATE ts_sel;");
+
+        // Verify invalid timestamps are rejected (22008 / 22007) and never silently become 0!
+        tr.extend(c.exec_simple("SELECT CAST('2026-02-30 12:34:56' AS TIMESTAMP);")?);
+        tr.extend(c.exec_simple("SELECT CAST('2026-06-15 12:34:xx' AS TIMESTAMP);")?);
+        let _ = c.exec_simple("DROP TABLE IF EXISTS diff_ts;");
+        out.push(("13_timestamp_and_timestamptz_parity".into(), tr));
+    }
+
     let _ = c.exec_simple("DROP TABLE IF EXISTS diff_probe;");
     c.terminate();
     Ok(out)
@@ -520,6 +664,35 @@ fn pg_differential_protocol_regression() {
                     "2",
                     "D(0x00000002,0x0000000000000014)",
                     "C(SELECT 1)",
+                    "Z(I)",
+                ],
+                "failed {}",
+                name
+            );
+        } else if name == "13_timestamp_and_timestamptz_parity" {
+            assert_eq!(
+                flat,
+                vec![
+                    "1",
+                    "2",
+                    "C(INSERT 0 1)",
+                    "2",
+                    "C(INSERT 0 1)",
+                    "2",
+                    "C(INSERT 0 1)",
+                    "Z(I)",
+                    "1",
+                    "t()",
+                    "T(id:23:0,ts:1114:0,tstz:1184:0)",
+                    "2",
+                    "D(0x31,0x323032362d30362d31352031323a33343a3536,0x323032362d30362d31352031323a33343a35362b3030)",
+                    "D(0x32,0x323032362d30362d31352031323a33343a3536,0x323032362d30362d31352030393a33343a35362b3030)",
+                    "D(0x33,0x323032362d30362d31352031323a33343a3536,0x323032362d30362d31352031373a33343a35362b3030)",
+                    "C(SELECT 3)",
+                    "Z(I)",
+                    "E(22008)",
+                    "Z(I)",
+                    "E(22007)",
                     "Z(I)",
                 ],
                 "failed {}",

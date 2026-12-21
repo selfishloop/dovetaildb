@@ -365,7 +365,7 @@ impl JsonIndex {
                     dovetail_common::Value::Null => Ok(Vec::new()),
                     dovetail_common::Value::Text(s) => self.lookup_expr_str(s),
                     dovetail_common::Value::Int64(n)
-                    | dovetail_common::Value::Timestamp(n)
+                    | dovetail_common::Value::Timestamp(n) | dovetail_common::Value::TimestampTz(n)
                     | dovetail_common::Value::Time(n) => self.lookup_expr_i64(*n),
                     dovetail_common::Value::Date(d) => self.lookup_expr_i64(*d as i64),
                     dovetail_common::Value::Bool(b) => self.lookup_bool(*b),
@@ -424,7 +424,7 @@ impl JsonIndex {
                     return Ok(());
                 }
                 match schema.columns[self.json_col_idx].data_type {
-                    DataType::Int64 | DataType::Timestamp | DataType::Time => {
+                    DataType::Int64 | DataType::Timestamp | DataType::TimestampTz | DataType::Time => {
                         if let Some(v) = view.get_i64(self.json_col_idx) {
                             out.push(encode_expr_i64_key(v, pk_be).to_vec());
                         }
@@ -494,7 +494,7 @@ impl JsonIndex {
                         continue;
                     }
                     match schema.columns[ci].data_type {
-                        DataType::Int64 | DataType::Timestamp | DataType::Time => {
+                        DataType::Int64 | DataType::Timestamp | DataType::TimestampTz | DataType::Time => {
                             if let Some(v) = view.get_i64(ci) {
                                 key.push(0x01);
                                 key.extend_from_slice(&encode_i64_key(v));
@@ -617,7 +617,7 @@ impl JsonIndex {
         // Zero-allocation fast path for non-predicate ScalarBTree Int64/Timestamp indexes!
         if matches!(self.kind, JsonIndexKind::ScalarBTree) && self.predicate.is_none() {
             let dt = schema.columns[self.json_col_idx].data_type;
-            if matches!(dt, DataType::Int64 | DataType::Timestamp) {
+            if matches!(dt, DataType::Int64 | DataType::Timestamp | DataType::TimestampTz) {
                 let view = RowView::new(row_bytes, schema)?;
                 if let Some(v) = view.get_i64(self.json_col_idx) {
                     let k = encode_expr_i64_key(v, pk_be);
@@ -691,7 +691,7 @@ impl JsonIndex {
         // Zero-allocation fast path for non-predicate ScalarBTree Int64/Timestamp indexes!
         if matches!(self.kind, JsonIndexKind::ScalarBTree) && self.predicate.is_none() {
             let dt = schema.columns[self.json_col_idx].data_type;
-            if matches!(dt, DataType::Int64 | DataType::Timestamp) {
+            if matches!(dt, DataType::Int64 | DataType::Timestamp | DataType::TimestampTz) {
                 let view = RowView::new(old_row_bytes, schema)?;
                 if let Some(v) = view.get_i64(self.json_col_idx) {
                     let k = encode_expr_i64_key(v, pk_be);
@@ -1114,7 +1114,7 @@ impl JsonIndex {
                     && self.predicate.is_none()
                     && matches!(
                         schema.columns[self.json_col_idx].data_type,
-                        DataType::Int64 | DataType::Timestamp | DataType::Time | DataType::Date | DataType::Float64
+                        DataType::Int64 | DataType::Timestamp | DataType::TimestampTz | DataType::Time | DataType::Date | DataType::Float64
                     ) =>
             {
                 // Ultra-low-RAM flat 17-byte array backfill (ZERO per-row heap allocation!)
@@ -1128,7 +1128,7 @@ impl JsonIndex {
                                 let mut pk_be = [0u8; 8];
                                 pk_be.copy_from_slice(k);
                                 match dtype {
-                                    DataType::Int64 | DataType::Timestamp | DataType::Time => {
+                                    DataType::Int64 | DataType::Timestamp | DataType::TimestampTz | DataType::Time => {
                                         if let Some(v) = view.get_i64(col_idx) {
                                             flat_keys.push(encode_expr_i64_key(v, &pk_be));
                                         }
@@ -1272,7 +1272,7 @@ impl JsonIndex {
             match v {
                 dovetail_common::Value::Null => prefix.push(0x00),
                 dovetail_common::Value::Int64(n)
-                | dovetail_common::Value::Timestamp(n)
+                | dovetail_common::Value::Timestamp(n) | dovetail_common::Value::TimestampTz(n)
                 | dovetail_common::Value::Time(n) => {
                     prefix.push(0x01);
                     prefix.extend_from_slice(&encode_i64_key(*n));

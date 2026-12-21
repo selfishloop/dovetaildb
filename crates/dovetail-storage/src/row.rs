@@ -371,6 +371,11 @@ pub fn encode_row(
                 let off = body_base + rel;
                 out[off..off + 8].copy_from_slice(&v.to_le_bytes());
             }
+            (ColumnStorage::Fixed { offset, .. }, DataType::TimestampTz, Value::TimestampTz(v)) => {
+                let rel = if compact_i32 { schema.compact_offsets[idx] } else { offset };
+                let off = body_base + rel;
+                out[off..off + 8].copy_from_slice(&v.to_le_bytes());
+            }
             (ColumnStorage::Fixed { offset, .. }, DataType::Decimal, Value::Decimal(d)) => {
                 let rel = if compact_i32 { schema.compact_offsets[idx] } else { offset };
                 let off = body_base + rel;
@@ -837,6 +842,12 @@ impl<'a> RowView<'a> {
             (DataType::Timestamp, ColumnStorage::Fixed { offset, .. }) => {
                 let off = self.fixed_offset(col_idx, offset);
                 ValueRef::Timestamp(i64::from_le_bytes(
+                    self.data[off..off + 8].try_into().unwrap(),
+                ))
+            }
+            (DataType::TimestampTz, ColumnStorage::Fixed { offset, .. }) => {
+                let off = self.fixed_offset(col_idx, offset);
+                ValueRef::TimestampTz(i64::from_le_bytes(
                     self.data[off..off + 8].try_into().unwrap(),
                 ))
             }

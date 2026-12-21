@@ -63,7 +63,9 @@ impl HashKey {
         match v {
             Value::Null => HashKey::Null,
             Value::Bool(b) => HashKey::Bool(*b),
-            Value::Int64(n) | Value::Timestamp(n) | Value::Time(n) => HashKey::Int(*n),
+            Value::Int64(n) | Value::Timestamp(n) | Value::TimestampTz(n) | Value::Time(n) => {
+                HashKey::Int(*n)
+            }
             Value::Date(d) => HashKey::Int(*d as i64),
             Value::Float64(f) => HashKey::FloatBits(if *f == 0.0 { 0.0f64.to_bits() } else { f.to_bits() }),
             Value::Decimal(d) => HashKey::Decimal(d.normalize()),

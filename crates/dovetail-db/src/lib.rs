@@ -153,6 +153,10 @@ fn encode_default_val(val: &Option<Value>, out: &mut Vec<u8>) {
             out.push(5);
             out.extend_from_slice(&t.to_le_bytes());
         }
+        Some(Value::TimestampTz(t)) => {
+            out.push(14);
+            out.extend_from_slice(&t.to_le_bytes());
+        }
         Some(Value::Text(s)) => {
             out.push(6);
             let b = s.as_bytes();
@@ -233,6 +237,14 @@ fn decode_default_val(buf: &[u8], pos: &mut usize) -> Result<Option<Value>> {
             let t = i64::from_le_bytes(buf[*pos..*pos + 8].try_into().unwrap());
             *pos += 8;
             Ok(Some(Value::Timestamp(t)))
+        }
+        14 => {
+            if *pos + 8 > buf.len() {
+                return Err(DovetailError::Corruption("Truncated tstz default".into()));
+            }
+            let t = i64::from_le_bytes(buf[*pos..*pos + 8].try_into().unwrap());
+            *pos += 8;
+            Ok(Some(Value::TimestampTz(t)))
         }
         6 | 7 | 8 | 13 => {
             if *pos + 4 > buf.len() {
@@ -1488,7 +1500,10 @@ impl Database {
         };
         if let Some(idx) = idx_opt {
             let candidate_pks: Option<Vec<i64>> = match target_val {
-                Value::Int64(v) | Value::Timestamp(v) | Value::Time(v) => {
+                Value::Int64(v)
+                | Value::Timestamp(v)
+                | Value::TimestampTz(v)
+                | Value::Time(v) => {
                     Some(idx.lookup_expr_i64(*v)?)
                 }
                 Value::Date(d) => Some(idx.lookup_expr_i64(*d as i64)?),

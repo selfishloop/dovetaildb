@@ -519,6 +519,9 @@ fn eval_binary_values(lv: Value, op: BinaryOp, rv: Value, dict: &JsonKeyDict) ->
             (Value::Timestamp(t), Value::Int64(d)) | (Value::Int64(d), Value::Timestamp(t)) => {
                 Ok(Value::Timestamp(t.wrapping_add(d)))
             }
+            (Value::TimestampTz(t), Value::Int64(d)) | (Value::Int64(d), Value::TimestampTz(t)) => {
+                Ok(Value::TimestampTz(t.wrapping_add(d)))
+            }
             (Value::Date(d), Value::Int64(days)) | (Value::Int64(days), Value::Date(d)) => {
                 Ok(Value::Date(d.wrapping_add(days as i32)))
             }
@@ -551,7 +554,11 @@ fn eval_binary_values(lv: Value, op: BinaryOp, rv: Value, dict: &JsonKeyDict) ->
                 Ok(Value::Decimal(Decimal::from_f64(a)?.checked_sub(b)?))
             }
             (Value::Timestamp(t), Value::Int64(d)) => Ok(Value::Timestamp(t.wrapping_sub(d))),
-            (Value::Timestamp(a), Value::Timestamp(b)) => Ok(Value::Int64(a.wrapping_sub(b))),
+            (Value::TimestampTz(t), Value::Int64(d)) => Ok(Value::TimestampTz(t.wrapping_sub(d))),
+            (Value::Timestamp(a), Value::Timestamp(b))
+            | (Value::TimestampTz(a), Value::TimestampTz(b))
+            | (Value::Timestamp(a), Value::TimestampTz(b))
+            | (Value::TimestampTz(a), Value::Timestamp(b)) => Ok(Value::Int64(a.wrapping_sub(b))),
             (Value::Date(d), Value::Int64(days)) => Ok(Value::Date(d.wrapping_sub(days as i32))),
             (Value::Date(a), Value::Date(b)) => Ok(Value::Int64((a as i64) - (b as i64))),
             (Value::Time(a), Value::Time(b)) => Ok(Value::Int64((a - b) / 1_000_000)),
@@ -1184,6 +1191,9 @@ fn eval_scalar_function(
                     Value::Timestamp(t) => {
                         out.push_str(&crate::exec::functions::format_iso_timestamp(t))
                     }
+                    Value::TimestampTz(t) => {
+                        out.push_str(&crate::exec::functions::format_iso_timestamptz(t))
+                    }
                     Value::Date(d) => out.push_str(&format_date_days(d)),
                     Value::Time(t) => out.push_str(&format_time_micros(t)),
                     Value::Uuid(u) => out.push_str(&format_uuid(&u)),
@@ -1217,6 +1227,9 @@ fn eval_scalar_function(
                     Value::Bool(b) => parts.push(b.to_string()),
                     Value::Timestamp(t) => {
                         parts.push(crate::exec::functions::format_iso_timestamp(*t))
+                    }
+                    Value::TimestampTz(t) => {
+                        parts.push(crate::exec::functions::format_iso_timestamptz(*t))
                     }
                     Value::Date(d) => parts.push(format_date_days(*d)),
                     Value::Time(t) => parts.push(format_time_micros(*t)),
@@ -1754,7 +1767,9 @@ pub fn cast_value(v: Value, dt: DataType, dict: &JsonKeyDict) -> Result<Value> {
         (Value::Text(s), DataType::Decimal) => Ok(Value::Decimal(Decimal::parse_str(&s)?)),
 
         (Value::Date(d), DataType::Date) => Ok(Value::Date(d)),
-        (Value::Timestamp(ts), DataType::Date) => Ok(Value::Date(ts.div_euclid(86_400) as i32)),
+        (Value::Timestamp(ts), DataType::Date) | (Value::TimestampTz(ts), DataType::Date) => {
+            Ok(Value::Date(ts.div_euclid(86_400) as i32))
+        }
         (Value::Text(s), DataType::Date) => Ok(Value::Date(parse_date_str(&s)?)),
 
         (Value::Time(t), DataType::Time) => Ok(Value::Time(t)),
@@ -1825,6 +1840,9 @@ pub fn cast_value(v: Value, dt: DataType, dict: &JsonKeyDict) -> Result<Value> {
         (Value::Timestamp(t), DataType::Text) => {
             Ok(Value::Text(crate::exec::functions::format_iso_timestamp(t)))
         }
+        (Value::TimestampTz(t), DataType::Text) => {
+            Ok(Value::Text(crate::exec::functions::format_iso_timestamptz(t)))
+        }
         (Value::Date(d), DataType::Text) => Ok(Value::Text(format_date_days(d))),
         (Value::Time(t), DataType::Text) => Ok(Value::Text(format_time_micros(t))),
         (Value::Uuid(u), DataType::Text) => Ok(Value::Text(format_uuid(&u))),
@@ -1841,10 +1859,19 @@ pub fn cast_value(v: Value, dt: DataType, dict: &JsonKeyDict) -> Result<Value> {
         (Value::Blob(b), DataType::Blob) => Ok(Value::Blob(b)),
         (Value::Uuid(u), DataType::Blob) => Ok(Value::Blob(u.to_vec())),
         (Value::Int64(n), DataType::Timestamp) => Ok(Value::Timestamp(n)),
-        (Value::Timestamp(n), DataType::Timestamp) => Ok(Value::Timestamp(n)),
+        (Value::Timestamp(n), DataType::Timestamp) | (Value::TimestampTz(n), DataType::Timestamp) => {
+            Ok(Value::Timestamp(n))
+        }
         (Value::Date(d), DataType::Timestamp) => Ok(Value::Timestamp((d as i64) * 86_400)),
         (Value::Text(s), DataType::Timestamp) => Ok(Value::Timestamp(
             crate::exec::functions::parse_timestamp_str(&s)?,
+        )),
+        (Value::Int64(n), DataType::TimestampTz) => Ok(Value::TimestampTz(n)),
+        (Value::Timestamp(n), DataType::TimestampTz)
+        | (Value::TimestampTz(n), DataType::TimestampTz) => Ok(Value::TimestampTz(n)),
+        (Value::Date(d), DataType::TimestampTz) => Ok(Value::TimestampTz((d as i64) * 86_400)),
+        (Value::Text(s), DataType::TimestampTz) => Ok(Value::TimestampTz(
+            crate::exec::functions::parse_timestamptz_str(&s)?,
         )),
         (val, target) => Err(DovetailError::TypeMismatch {
             expected: target.to_string(),
@@ -1896,15 +1923,25 @@ pub fn compare_values(a: &Value, b: &Value) -> Option<Ordering> {
         (_, Value::Null) => Some(Ordering::Greater),
         (Value::Bool(x), Value::Bool(y)) => Some(x.cmp(y)),
         (Value::Int64(x), Value::Int64(y)) => Some(x.cmp(y)),
-        (Value::Timestamp(x), Value::Timestamp(y)) => Some(x.cmp(y)),
-        (Value::Timestamp(x), Value::Int64(y)) | (Value::Int64(x), Value::Timestamp(y)) => {
-            Some(x.cmp(y))
-        }
+        (Value::Timestamp(x), Value::Timestamp(y))
+        | (Value::TimestampTz(x), Value::TimestampTz(y))
+        | (Value::Timestamp(x), Value::TimestampTz(y))
+        | (Value::TimestampTz(x), Value::Timestamp(y)) => Some(x.cmp(y)),
+        (Value::Timestamp(x), Value::Int64(y))
+        | (Value::Int64(x), Value::Timestamp(y))
+        | (Value::TimestampTz(x), Value::Int64(y))
+        | (Value::Int64(x), Value::TimestampTz(y)) => Some(x.cmp(y)),
         (Value::Timestamp(x), Value::Text(s)) => {
             crate::exec::functions::parse_timestamp_str(s).ok().map(|y| x.cmp(&y))
         }
         (Value::Text(s), Value::Timestamp(y)) => {
             crate::exec::functions::parse_timestamp_str(s).ok().map(|x| x.cmp(y))
+        }
+        (Value::TimestampTz(x), Value::Text(s)) => {
+            crate::exec::functions::parse_timestamptz_str(s).ok().map(|y| x.cmp(&y))
+        }
+        (Value::Text(s), Value::TimestampTz(y)) => {
+            crate::exec::functions::parse_timestamptz_str(s).ok().map(|x| x.cmp(y))
         }
         (Value::Float64(x), Value::Float64(y)) => x.partial_cmp(y),
         (Value::Int64(x), Value::Float64(y)) => (*x as f64).partial_cmp(y),
@@ -1921,8 +1958,12 @@ pub fn compare_values(a: &Value, b: &Value) -> Option<Ordering> {
         (Value::Date(x), Value::Date(y)) => Some(x.cmp(y)),
         (Value::Date(x), Value::Text(s)) => parse_date_str(s).ok().map(|y| x.cmp(&y)),
         (Value::Text(s), Value::Date(y)) => parse_date_str(s).ok().map(|x| x.cmp(y)),
-        (Value::Date(x), Value::Timestamp(y)) => Some(((*x as i64) * 86_400).cmp(y)),
-        (Value::Timestamp(x), Value::Date(y)) => Some(x.cmp(&((*y as i64) * 86_400))),
+        (Value::Date(x), Value::Timestamp(y)) | (Value::Date(x), Value::TimestampTz(y)) => {
+            Some(((*x as i64) * 86_400).cmp(y))
+        }
+        (Value::Timestamp(x), Value::Date(y)) | (Value::TimestampTz(x), Value::Date(y)) => {
+            Some(x.cmp(&((*y as i64) * 86_400)))
+        }
         (Value::Time(x), Value::Time(y)) => Some(x.cmp(y)),
         (Value::Time(x), Value::Text(s)) => parse_time_str(s).ok().map(|y| x.cmp(&y)),
         (Value::Text(s), Value::Time(y)) => parse_time_str(s).ok().map(|x| x.cmp(y)),
@@ -1959,7 +2000,9 @@ pub(crate) fn sql_values_to_djb_array(vals: &[Value], dict: &JsonKeyDict) -> Res
         match v {
             Value::Null => json_str.push_str("null"),
             Value::Bool(b) => json_str.push_str(if *b { "true" } else { "false" }),
-            Value::Int64(n) | Value::Timestamp(n) => json_str.push_str(&n.to_string()),
+            Value::Int64(n) | Value::Timestamp(n) | Value::TimestampTz(n) => {
+                json_str.push_str(&n.to_string())
+            }
             Value::Float64(f) => json_str.push_str(&f.to_string()),
             Value::Decimal(d) => json_str.push_str(&d.to_string()),
             Value::Date(d) => {

@@ -72,7 +72,9 @@ impl DtStmt {
                         .unwrap_or_default();
                     CString::new(s).ok()
                 }
-                Value::Int64(n) | Value::Timestamp(n) => CString::new(n.to_string()).ok(),
+                Value::Int64(n) | Value::Timestamp(n) | Value::TimestampTz(n) => {
+                    CString::new(n.to_string()).ok()
+                }
                 Value::Float64(f) => CString::new(f.to_string()).ok(),
                 Value::Decimal(d) => CString::new(d.to_string()).ok(),
                 Value::Date(d) => CString::new(dovetail_common::format_date_days(*d)).ok(),
@@ -578,7 +580,9 @@ pub unsafe extern "C" fn dt_column_type(stmt: *mut DtStmt, col_idx: c_int) -> c_
     }
     match current_value(&*stmt, col_idx) {
         Some(Value::Bool(_)) => DT_TYPE_BOOL,
-        Some(Value::Int64(_)) | Some(Value::Timestamp(_)) => DT_TYPE_INT64,
+        Some(Value::Int64(_)) | Some(Value::Timestamp(_)) | Some(Value::TimestampTz(_)) => {
+            DT_TYPE_INT64
+        }
         Some(Value::Float64(_)) => DT_TYPE_DOUBLE,
         Some(Value::Text(_))
         | Some(Value::Decimal(_))
@@ -608,7 +612,10 @@ pub unsafe extern "C" fn dt_column_int64(stmt: *mut DtStmt, col_idx: c_int) -> i
         return 0;
     }
     match current_value(&*stmt, col_idx) {
-        Some(Value::Int64(n)) | Some(Value::Timestamp(n)) | Some(Value::Time(n)) => *n,
+        Some(Value::Int64(n))
+        | Some(Value::Timestamp(n))
+        | Some(Value::TimestampTz(n))
+        | Some(Value::Time(n)) => *n,
         Some(Value::Date(d)) => *d as i64,
         Some(Value::Float64(f)) => *f as i64,
         Some(Value::Bool(b)) => *b as i64,

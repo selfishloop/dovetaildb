@@ -10,7 +10,7 @@ fn format_value(val: &Value, dict: &JsonKeyDict) -> String {
     match val {
         Value::Null => "NULL".into(),
         Value::Bool(b) => b.to_string(),
-        Value::Int64(n) | Value::Timestamp(n) => n.to_string(),
+        Value::Int64(n) | Value::Timestamp(n) | Value::TimestampTz(n) => n.to_string(),
         Value::Float64(f) => format!("{:.4}", f),
         Value::Decimal(d) => d.to_string(),
         Value::Date(d) => dovetail_common::format_date_days(*d),

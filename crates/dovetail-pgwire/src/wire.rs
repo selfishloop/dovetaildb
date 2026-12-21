@@ -49,6 +49,7 @@ pub fn pg_type_info_for_value(val: &Value) -> (i32, i16) {
         Value::Int64(_) => (OID_INT8, 8),
         Value::Float64(_) => (OID_FLOAT8, 8),
         Value::Timestamp(_) => (OID_TIMESTAMP, 8),
+        Value::TimestampTz(_) => (OID_TIMESTAMPTZ, 8),
         Value::Text(_) | Value::Null => (OID_TEXT, -1),
         Value::Blob(_) => (OID_BYTEA, -1),
         Value::Jsonb(_) => (OID_JSONB, -1),
@@ -67,6 +68,7 @@ pub fn pg_type_info_for_datatype(dt: DataType) -> (i32, i16) {
         DataType::Int64 => (OID_INT8, 8),
         DataType::Float64 => (OID_FLOAT8, 8),
         DataType::Timestamp => (OID_TIMESTAMP, 8),
+        DataType::TimestampTz => (OID_TIMESTAMPTZ, 8),
         DataType::Text => (OID_TEXT, -1),
         DataType::Blob => (OID_BYTEA, -1),
         DataType::Jsonb => (OID_JSONB, -1),
@@ -396,6 +398,14 @@ pub fn sqlstate_for_error(err: &DovetailError) -> &'static str {
                 "23502" // not_null_violation
             } else if msg.contains("division by zero") || msg.contains("Division by zero") {
                 "22012"
+            } else if msg.contains("out of range") {
+                "22008" // datetime_field_overflow
+            } else if msg.contains("Invalid timestamp")
+                || msg.contains("Invalid TIMESTAMP")
+                || msg.contains("Invalid DATE")
+                || msg.contains("Invalid TIME")
+            {
+                "22007" // invalid_datetime_format
             } else {
                 "42601" // syntax_error / invalid argument
             }
@@ -497,8 +507,8 @@ pub fn encode_pg_value(val: &Value, format_code: i16, dict: &JsonKeyDict) -> Vec
                 return pg_days.to_be_bytes().to_vec();
             }
             Value::Time(micros) => return micros.to_be_bytes().to_vec(),
-            Value::Timestamp(unix_secs) => {
-                // PG binary TIMESTAMP: microseconds since 2000-01-01 00:00:00 UTC
+            Value::Timestamp(unix_secs) | Value::TimestampTz(unix_secs) => {
+                // PG binary TIMESTAMP / TIMESTAMPTZ: microseconds since 2000-01-01 00:00:00 UTC
                 let pg_micros = (unix_secs - 946_684_800).saturating_mul(1_000_000);
                 return pg_micros.to_be_bytes().to_vec();
             }
@@ -520,7 +530,8 @@ pub fn encode_pg_value(val: &Value, format_code: i16, dict: &JsonKeyDict) -> Vec
         Value::Date(d) => format_date_days(*d).into_bytes(),
         Value::Time(t) => format_time_micros(*t).into_bytes(),
         Value::Uuid(u) => format_uuid(u).into_bytes(),
-        Value::Timestamp(secs) => format_unix_secs_iso(*secs).into_bytes(),
+        Value::Timestamp(secs) => dovetail_common::format_timestamp_iso(*secs).into_bytes(),
+        Value::TimestampTz(secs) => dovetail_common::format_timestamptz_iso(*secs).into_bytes(),
         Value::Blob(b) => {
             // PostgreSQL hex bytea output format: `\x<hex>`
             let mut out = String::with_capacity(2 + b.len() * 2);
@@ -592,15 +603,6 @@ fn format_pg_array_text(djb_bytes: &[u8], dict: &JsonKeyDict) -> String {
         }
         other => other.to_json_string(),
     }
-}
-
-fn format_unix_secs_iso(secs: i64) -> String {
-    let days = secs.div_euclid(86_400) as i32;
-    let rem = secs.rem_euclid(86_400);
-    let h = rem / 3600;
-    let m = (rem % 3600) / 60;
-    let s = rem % 60;
-    format!("{} {:02}:{:02}:{:02}", format_date_days(days), h, m, s)
 }
 
 /// Constant-time byte slice equality check for password verification.
@@ -967,12 +969,19 @@ pub fn decode_pg_param(
                 }
                 Ok(Value::Time(i64::from_be_bytes(raw.try_into().unwrap())))
             }
-            OID_TIMESTAMP | OID_TIMESTAMPTZ => {
+            OID_TIMESTAMP => {
                 if raw.len() != 8 {
                     return Err(DovetailError::InvalidArgument("Invalid binary TIMESTAMP length".into()));
                 }
                 let pg_micros = i64::from_be_bytes(raw.try_into().unwrap());
                 Ok(Value::Timestamp(pg_micros.div_euclid(1_000_000) + 946_684_800))
+            }
+            OID_TIMESTAMPTZ => {
+                if raw.len() != 8 {
+                    return Err(DovetailError::InvalidArgument("Invalid binary TIMESTAMPTZ length".into()));
+                }
+                let pg_micros = i64::from_be_bytes(raw.try_into().unwrap());
+                Ok(Value::TimestampTz(pg_micros.div_euclid(1_000_000) + 946_684_800))
             }
             OID_NUMERIC => Ok(Value::Decimal(decode_pg_numeric_binary(raw)?)),
             OID_TEXT_ARRAY => Ok(Value::Array(decode_pg_array_binary(raw, dict)?)),
@@ -1037,6 +1046,8 @@ pub fn decode_pg_param(
         OID_NUMERIC => Ok(Value::Decimal(Decimal::parse_str(s)?)),
         OID_DATE => Ok(Value::Date(parse_date_str(s)?)),
         OID_TIME => Ok(Value::Time(parse_time_str(s)?)),
+        OID_TIMESTAMP => Ok(Value::Timestamp(dovetail_common::parse_timestamp_str(s)?)),
+        OID_TIMESTAMPTZ => Ok(Value::TimestampTz(dovetail_common::parse_timestamptz_str(s)?)),
         OID_UUID => Ok(Value::Uuid(parse_uuid_str(s)?)),
         OID_BYTEA => Ok(Value::Blob(decode_pg_bytea_text(s)?)),
         OID_JSON | OID_JSONB => Ok(Value::Jsonb(dovetail_json::parse_json_to_djb(s, dict)?)),

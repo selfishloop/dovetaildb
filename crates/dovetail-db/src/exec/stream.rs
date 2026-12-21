@@ -1858,7 +1858,10 @@ pub(crate) fn try_exec_streaming_single_table_agg(
                                 return None;
                             }
                             let col_def = &entry.schema.columns[idx.json_col_idx];
-                            if !matches!(col_def.data_type, DataType::Int64 | DataType::Timestamp) {
+                            if !matches!(
+                                col_def.data_type,
+                                DataType::Int64 | DataType::Timestamp | DataType::TimestampTz
+                            ) {
                                 return None;
                             }
                             let (lo, hi) =
@@ -3055,6 +3058,7 @@ fn value_as_ref(v: &Value) -> ValueRef<'_> {
         Value::Int64(n) => ValueRef::Int64(*n),
         Value::Float64(f) => ValueRef::Float64(*f),
         Value::Timestamp(t) => ValueRef::Timestamp(*t),
+        Value::TimestampTz(t) => ValueRef::TimestampTz(*t),
         Value::Text(s) => ValueRef::Text(s.as_str()),
         Value::Blob(b) => ValueRef::Blob(b.as_slice()),
         Value::Jsonb(b) => ValueRef::Jsonb(b.as_slice()),

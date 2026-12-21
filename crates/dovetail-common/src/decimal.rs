@@ -446,35 +446,297 @@ pub fn ymd_from_days(days: i32) -> (i64, u32, u32) {
     (year, m as u32, d as u32)
 }
 
-/// Parses `YYYY-MM-DD` (or ISO timestamp prefix) into days since `1970-01-01`.
-pub fn parse_date_str(s: &str) -> Result<i32> {
-    let trimmed = s.trim();
-    let date_part = trimmed
-        .split(|c| c == 'T' || c == ' ')
-        .next()
-        .unwrap_or(trimmed);
+/// Returns the exact number of calendar days in `(year, month)` under the proleptic Gregorian calendar.
+#[inline]
+pub const fn days_in_month(year: i64, month: u32) -> u32 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            if (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0) {
+                29
+            } else {
+                28
+            }
+        }
+        _ => 0,
+    }
+}
+
+fn parse_strict_u32(s: &str, min_len: usize, max_len: usize) -> Option<u32> {
+    if s.len() < min_len || s.len() > max_len || !s.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    s.parse::<u32>().ok()
+}
+
+fn parse_strict_ymd(date_part: &str, orig: &str, kind: &str) -> Result<(i64, u32, u32)> {
     let parts: Vec<&str> = date_part.split('-').collect();
     if parts.len() != 3 {
+        return Err(DovetailError::InvalidArgument(format!(
+            "Invalid {} string '{}'",
+            kind, orig
+        )));
+    }
+    if parts[0].is_empty()
+        || parts[0].len() > 6
+        || !parts[0].bytes().all(|b| b.is_ascii_digit())
+    {
+        return Err(DovetailError::InvalidArgument(format!(
+            "Invalid {} year in '{}'",
+            kind, orig
+        )));
+    }
+    let year: i64 = parts[0].parse().map_err(|_| {
+        DovetailError::InvalidArgument(format!("Invalid {} year in '{}'", kind, orig))
+    })?;
+    let month: u32 = parse_strict_u32(parts[1], 1, 2).ok_or_else(|| {
+        DovetailError::InvalidArgument(format!("Invalid {} month in '{}'", kind, orig))
+    })?;
+    let day: u32 = parse_strict_u32(parts[2], 1, 2).ok_or_else(|| {
+        DovetailError::InvalidArgument(format!("Invalid {} day in '{}'", kind, orig))
+    })?;
+    if year < 1 || !(1..=12).contains(&month) || day < 1 || day > days_in_month(year, month) {
+        return Err(DovetailError::InvalidArgument(format!(
+            "{} out of range '{}'",
+            kind, orig
+        )));
+    }
+    Ok((year, month, day))
+}
+
+fn parse_tz_offset_secs(tz: &str, orig: &str) -> Result<i64> {
+    let t = tz.trim();
+    if t.eq_ignore_ascii_case("Z")
+        || t.eq_ignore_ascii_case("UTC")
+        || t.eq_ignore_ascii_case("GMT")
+    {
+        return Ok(0);
+    }
+    let bytes = t.as_bytes();
+    if bytes.len() < 2 || (bytes[0] != b'+' && bytes[0] != b'-') {
+        return Err(DovetailError::InvalidArgument(format!(
+            "Invalid timestamp timezone offset in '{}'",
+            orig
+        )));
+    }
+    let sign: i64 = if bytes[0] == b'-' { -1 } else { 1 };
+    let rest = &t[1..];
+    let (oh, om, os): (u32, u32, u32) = if rest.contains(':') {
+        let segs: Vec<&str> = rest.split(':').collect();
+        if segs.len() < 2 || segs.len() > 3 {
+            return Err(DovetailError::InvalidArgument(format!(
+                "Invalid timestamp timezone offset in '{}'",
+                orig
+            )));
+        }
+        let h = parse_strict_u32(segs[0], 1, 2).ok_or_else(|| {
+            DovetailError::InvalidArgument(format!(
+                "Invalid timestamp timezone offset in '{}'",
+                orig
+            ))
+        })?;
+        let m = parse_strict_u32(segs[1], 2, 2).ok_or_else(|| {
+            DovetailError::InvalidArgument(format!(
+                "Invalid timestamp timezone offset in '{}'",
+                orig
+            ))
+        })?;
+        let s = if segs.len() == 3 {
+            parse_strict_u32(segs[2], 2, 2).ok_or_else(|| {
+                DovetailError::InvalidArgument(format!(
+                    "Invalid timestamp timezone offset in '{}'",
+                    orig
+                ))
+            })?
+        } else {
+            0
+        };
+        (h, m, s)
+    } else {
+        if !rest.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(DovetailError::InvalidArgument(format!(
+                "Invalid timestamp timezone offset in '{}'",
+                orig
+            )));
+        }
+        match rest.len() {
+            2 => (rest.parse::<u32>().unwrap(), 0, 0),
+            4 => (
+                rest[0..2].parse::<u32>().unwrap(),
+                rest[2..4].parse::<u32>().unwrap(),
+                0,
+            ),
+            6 => (
+                rest[0..2].parse::<u32>().unwrap(),
+                rest[2..4].parse::<u32>().unwrap(),
+                rest[4..6].parse::<u32>().unwrap(),
+            ),
+            _ => {
+                return Err(DovetailError::InvalidArgument(format!(
+                    "Invalid timestamp timezone offset in '{}'",
+                    orig
+                )));
+            }
+        }
+    };
+    if oh > 15 || om >= 60 || os >= 60 {
+        return Err(DovetailError::InvalidArgument(format!(
+            "TIMESTAMP timezone offset out of range '{}'",
+            orig
+        )));
+    }
+    Ok(sign * ((oh as i64) * 3600 + (om as i64) * 60 + (os as i64)))
+}
+
+fn parse_timestamp_core(s: &str) -> Result<(i64, i64)> {
+    let trimmed = s.trim();
+    if trimmed.is_empty() {
+        return Err(DovetailError::InvalidArgument(format!(
+            "Invalid timestamp string '{}'",
+            s
+        )));
+    }
+    let (date_part, time_and_tz) = if let Some(idx) = trimmed.find(|c| c == 'T' || c == 't' || c == ' ') {
+        let rest = trimmed[idx + 1..].trim_start();
+        if rest.is_empty() {
+            return Err(DovetailError::InvalidArgument(format!(
+                "Invalid timestamp string '{}'",
+                s
+            )));
+        }
+        (&trimmed[..idx], Some(rest))
+    } else {
+        (trimmed, None)
+    };
+
+    let (year, month, day) = parse_strict_ymd(date_part, s, "TIMESTAMP")?;
+    let mut h: i64 = 0;
+    let mut m: i64 = 0;
+    let mut sec: i64 = 0;
+    let mut tz_offset_secs: i64 = 0;
+
+    if let Some(tp) = time_and_tz {
+        // Split optional timezone suffix from time part:
+        // Supports: `Z`, `z`, ` UTC`, ` GMT`, `+HH`, `-HH`, `+HH:MM`, `-HH:MM`, `+HHMM`, `-HHMM`, `+HH:MM:SS`, ` +03:00`
+        let (time_only, tz_opt) = if let Some(stripped) = tp.strip_suffix('Z').or_else(|| tp.strip_suffix('z')) {
+            (stripped.trim_end(), Some("Z"))
+        } else if let Some(sp) = tp.find(' ') {
+            (&tp[..sp], Some(tp[sp + 1..].trim()))
+        } else if let Some(sign_idx) = tp.find(|c| c == '+' || c == '-') {
+            (&tp[..sign_idx], Some(&tp[sign_idx..]))
+        } else {
+            (tp, None)
+        };
+
+        if let Some(tz_str) = tz_opt {
+            tz_offset_secs = parse_tz_offset_secs(tz_str, s)?;
+        }
+
+        let (hms, frac_all_zero) = if let Some(dot) = time_only.find('.') {
+            let frac = &time_only[dot + 1..];
+            if frac.is_empty() || !frac.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(DovetailError::InvalidArgument(format!(
+                    "Invalid timestamp fractional seconds in '{}'",
+                    s
+                )));
+            }
+            (&time_only[..dot], frac.bytes().all(|b| b == b'0'))
+        } else {
+            (time_only, true)
+        };
+
+        let t_parts: Vec<&str> = hms.split(':').collect();
+        if t_parts.len() < 2 || t_parts.len() > 3 {
+            return Err(DovetailError::InvalidArgument(format!(
+                "Invalid timestamp time part in '{}'",
+                s
+            )));
+        }
+        let hh = parse_strict_u32(t_parts[0], 1, 2).ok_or_else(|| {
+            DovetailError::InvalidArgument(format!("Invalid timestamp hour in '{}'", s))
+        })? as i64;
+        let mm = parse_strict_u32(t_parts[1], 1, 2).ok_or_else(|| {
+            DovetailError::InvalidArgument(format!("Invalid timestamp minute in '{}'", s))
+        })? as i64;
+        let ss = if t_parts.len() == 3 {
+            parse_strict_u32(t_parts[2], 1, 2).ok_or_else(|| {
+                DovetailError::InvalidArgument(format!("Invalid timestamp second in '{}'", s))
+            })? as i64
+        } else {
+            0
+        };
+
+        let valid_24 = hh == 24 && mm == 0 && ss == 0 && frac_all_zero;
+        if !valid_24 && (!(0..24).contains(&hh) || !(0..60).contains(&mm) || !(0..60).contains(&ss)) {
+            return Err(DovetailError::InvalidArgument(format!(
+                "TIMESTAMP out of range '{}'",
+                s
+            )));
+        }
+        h = hh;
+        m = mm;
+        sec = ss;
+    }
+
+    let days = days_from_ymd(year, month, day) as i64;
+    let wall_secs = days
+        .checked_mul(86_400)
+        .and_then(|d| d.checked_add(h * 3600 + m * 60 + sec))
+        .ok_or_else(|| DovetailError::InvalidArgument(format!("TIMESTAMP out of range '{}'", s)))?;
+    Ok((wall_secs, tz_offset_secs))
+}
+
+/// Parses ISO-8601 `TIMESTAMP [WITHOUT TIME ZONE]` (`YYYY-MM-DD[T| ]HH:MM[:SS[.fff]][tz]`).
+/// Matches PostgreSQL 18: validates date, time, fractional digits, and any timezone offset syntax/range,
+/// then strips the timezone offset and stores the wall-clock timestamp as Unix seconds.
+pub fn parse_timestamp_str(s: &str) -> Result<i64> {
+    let (wall_secs, _tz_offset) = parse_timestamp_core(s)?;
+    Ok(wall_secs)
+}
+
+/// Parses ISO-8601 `TIMESTAMPTZ` / `TIMESTAMP WITH TIME ZONE` (`YYYY-MM-DD[T| ]HH:MM[:SS[.fff]][tz]`).
+/// Matches PostgreSQL 18 (UTC session): converts any timezone offset (`Z`, `+HH`, `+HH:MM`, `-HH:MM`, etc.)
+/// to exact UTC Unix epoch seconds (`wall_secs - tz_offset_secs`).
+pub fn parse_timestamptz_str(s: &str) -> Result<i64> {
+    let (wall_secs, tz_offset) = parse_timestamp_core(s)?;
+    wall_secs
+        .checked_sub(tz_offset)
+        .ok_or_else(|| DovetailError::InvalidArgument(format!("TIMESTAMP out of range '{}'", s)))
+}
+
+/// Formats `TIMESTAMP [WITHOUT TIME ZONE]` Unix seconds as `YYYY-MM-DD HH:MM:SS`.
+pub fn format_timestamp_iso(secs: i64) -> String {
+    let days = secs.div_euclid(86_400) as i32;
+    let rem = secs.rem_euclid(86_400);
+    let (y, m, d) = ymd_from_days(days);
+    let h = rem / 3600;
+    let min = (rem % 3600) / 60;
+    let s = rem % 60;
+    format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02}", y, m, d, h, min, s)
+}
+
+/// Formats `TIMESTAMPTZ` UTC Unix seconds as PostgreSQL 18 UTC text format `YYYY-MM-DD HH:MM:SS+00`.
+pub fn format_timestamptz_iso(secs: i64) -> String {
+    format!("{}+00", format_timestamp_iso(secs))
+}
+
+/// Parses `YYYY-MM-DD` (or valid ISO timestamp prefix) into days since `1970-01-01`.
+pub fn parse_date_str(s: &str) -> Result<i32> {
+    let trimmed = s.trim();
+    if trimmed.is_empty() {
         return Err(DovetailError::InvalidArgument(format!(
             "Invalid DATE string '{}'",
             s
         )));
     }
-    let year: i64 = parts[0]
-        .parse()
-        .map_err(|_| DovetailError::InvalidArgument(format!("Invalid DATE year in '{}'", s)))?;
-    let month: u32 = parts[1]
-        .parse()
-        .map_err(|_| DovetailError::InvalidArgument(format!("Invalid DATE month in '{}'", s)))?;
-    let day: u32 = parts[2]
-        .parse()
-        .map_err(|_| DovetailError::InvalidArgument(format!("Invalid DATE day in '{}'", s)))?;
-    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
-        return Err(DovetailError::InvalidArgument(format!(
-            "DATE out of range '{}'",
-            s
-        )));
+    if let Some(idx) = trimmed.find(|c| c == 'T' || c == 't' || c == ' ') {
+        // Validate the full timestamp string so garbage trailing parts are never silently accepted!
+        let _ = parse_timestamp_core(trimmed)?;
+        let (year, month, day) = parse_strict_ymd(&trimmed[..idx], s, "DATE")?;
+        return Ok(days_from_ymd(year, month, day));
     }
+    let (year, month, day) = parse_strict_ymd(trimmed, s, "DATE")?;
     Ok(days_from_ymd(year, month, day))
 }
 
@@ -488,16 +750,23 @@ pub fn parse_time_str(s: &str) -> Result<i64> {
     let trimmed = s.trim();
     let (hms, frac_us) = if let Some(dot) = trimmed.find('.') {
         let frac = &trimmed[dot + 1..];
+        if frac.is_empty() || !frac.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(DovetailError::InvalidArgument(format!(
+                "Invalid TIME fractional seconds in '{}'",
+                s
+            )));
+        }
         let mut us_str = String::with_capacity(6);
         for c in frac.chars().take(6) {
-            if c.is_ascii_digit() {
-                us_str.push(c);
-            }
+            us_str.push(c);
         }
         while us_str.len() < 6 {
             us_str.push('0');
         }
-        (&trimmed[..dot], us_str.parse::<i64>().unwrap_or(0))
+        let parsed_us = us_str.parse::<i64>().map_err(|_| {
+            DovetailError::InvalidArgument(format!("Invalid TIME fractional seconds in '{}'", s))
+        })?;
+        (&trimmed[..dot], parsed_us)
     } else {
         (trimmed, 0)
     };
@@ -508,20 +777,21 @@ pub fn parse_time_str(s: &str) -> Result<i64> {
             s
         )));
     }
-    let h: i64 = parts[0]
-        .parse()
-        .map_err(|_| DovetailError::InvalidArgument(format!("Invalid TIME hour in '{}'", s)))?;
-    let m: i64 = parts[1]
-        .parse()
-        .map_err(|_| DovetailError::InvalidArgument(format!("Invalid TIME minute in '{}'", s)))?;
+    let h: i64 = parse_strict_u32(parts[0], 1, 2)
+        .ok_or_else(|| DovetailError::InvalidArgument(format!("Invalid TIME hour in '{}'", s)))?
+        as i64;
+    let m: i64 = parse_strict_u32(parts[1], 1, 2)
+        .ok_or_else(|| DovetailError::InvalidArgument(format!("Invalid TIME minute in '{}'", s)))?
+        as i64;
     let sec: i64 = if parts.len() == 3 {
-        parts[2].parse().map_err(|_| {
+        parse_strict_u32(parts[2], 1, 2).ok_or_else(|| {
             DovetailError::InvalidArgument(format!("Invalid TIME second in '{}'", s))
-        })?
+        })? as i64
     } else {
         0
     };
-    if !(0..24).contains(&h) || !(0..60).contains(&m) || !(0..60).contains(&sec) {
+    let valid_24 = h == 24 && m == 0 && sec == 0 && frac_us == 0;
+    if !valid_24 && (!(0..24).contains(&h) || !(0..60).contains(&m) || !(0..60).contains(&sec)) {
         return Err(DovetailError::InvalidArgument(format!(
             "TIME out of range '{}'",
             s

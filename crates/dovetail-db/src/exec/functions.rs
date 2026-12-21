@@ -123,11 +123,11 @@ pub fn unix_secs_to_parts(secs: i64) -> DateTimeParts {
 }
 
 pub fn format_iso_timestamp(secs: i64) -> String {
-    let p = unix_secs_to_parts(secs);
-    format!(
-        "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
-        p.year, p.month, p.day, p.hour, p.minute, p.second
-    )
+    dovetail_common::format_timestamp_iso(secs)
+}
+
+pub fn format_iso_timestamptz(secs: i64) -> String {
+    dovetail_common::format_timestamptz_iso(secs)
 }
 
 pub fn format_iso_date(secs: i64) -> String {
@@ -135,61 +135,21 @@ pub fn format_iso_date(secs: i64) -> String {
     format!("{:04}-{:02}-{:02}", p.year, p.month, p.day)
 }
 
-/// Parses ISO-8601 date/timestamp (`YYYY-MM-DD`, `YYYY-MM-DD HH:MM:SS`, `YYYY-MM-DDTHH:MM:SSZ`) or unix seconds into UTC seconds.
+/// Parses ISO-8601 `TIMESTAMP [WITHOUT TIME ZONE]` (`YYYY-MM-DD`, `YYYY-MM-DD HH:MM:SS`, `YYYY-MM-DDTHH:MM:SS+00`).
 pub fn parse_timestamp_str(s: &str) -> Result<i64> {
-    let trimmed = s.trim();
-    if let Ok(n) = trimmed.parse::<i64>() {
-        return Ok(n);
-    }
-    let clean = trimmed.trim_end_matches('Z').trim_end_matches('z');
-    let (date_part, time_part) = if let Some(idx) = clean.find(|c| c == 'T' || c == ' ') {
-        (&clean[..idx], Some(clean[idx + 1..].trim()))
-    } else {
-        (clean, None)
-    };
-    let d_parts: Vec<&str> = date_part.split('-').collect();
-    if d_parts.len() != 3 {
-        return Err(DovetailError::InvalidArgument(format!(
-            "Invalid timestamp string '{}'",
-            s
-        )));
-    }
-    let year: i64 = d_parts[0]
-        .parse()
-        .map_err(|_| DovetailError::InvalidArgument(format!("Invalid year in '{}'", s)))?;
-    let month: u32 = d_parts[1]
-        .parse()
-        .map_err(|_| DovetailError::InvalidArgument(format!("Invalid month in '{}'", s)))?;
-    let day: u32 = d_parts[2]
-        .parse()
-        .map_err(|_| DovetailError::InvalidArgument(format!("Invalid day in '{}'", s)))?;
-    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
-        return Err(DovetailError::InvalidArgument(format!(
-            "Date out of range in '{}'",
-            s
-        )));
-    }
-    let (mut h, mut m, mut sec) = (0i64, 0i64, 0i64);
-    if let Some(tp) = time_part {
-        let tp_main = tp.split('.').next().unwrap_or(tp);
-        let t_parts: Vec<&str> = tp_main.split(':').collect();
-        if t_parts.len() >= 2 {
-            h = t_parts[0].parse().unwrap_or(0);
-            m = t_parts[1].parse().unwrap_or(0);
-            if t_parts.len() >= 3 {
-                sec = t_parts[2].parse().unwrap_or(0);
-            }
-        }
-    }
-    let days = days_from_civil(year, month, day);
-    Ok(days * 86_400 + h * 3600 + m * 60 + sec)
+    dovetail_common::parse_timestamp_str(s)
 }
 
-/// Converts a `Value` (`Timestamp`, `Int64`, or ISO `Text`) to Unix epoch seconds.
+/// Parses ISO-8601 `TIMESTAMPTZ` (`TIMESTAMP WITH TIME ZONE`) into UTC Unix epoch seconds.
+pub fn parse_timestamptz_str(s: &str) -> Result<i64> {
+    dovetail_common::parse_timestamptz_str(s)
+}
+
+/// Converts a `Value` (`Timestamp`, `TimestampTz`, `Int64`, or ISO `Text`) to Unix epoch seconds.
 pub fn value_to_unix_secs(v: &Value) -> Result<Option<i64>> {
     match v {
         Value::Null => Ok(None),
-        Value::Timestamp(t) | Value::Int64(t) => Ok(Some(*t)),
+        Value::Timestamp(t) | Value::TimestampTz(t) | Value::Int64(t) => Ok(Some(*t)),
         Value::Date(d) => Ok(Some((*d as i64) * 86_400)),
         Value::Text(s) => Ok(Some(parse_timestamp_str(s)?)),
         _ => Err(DovetailError::TypeMismatch {

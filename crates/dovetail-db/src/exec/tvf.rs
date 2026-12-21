@@ -371,7 +371,9 @@ fn value_to_literal(v: &Value) -> Expr {
     match v {
         Value::Null => Expr::Literal(Literal::Null),
         Value::Bool(b) => Expr::Literal(Literal::Bool(*b)),
-        Value::Int64(n) | Value::Timestamp(n) => Expr::Literal(Literal::Int(*n)),
+        Value::Int64(n) | Value::Timestamp(n) | Value::TimestampTz(n) => {
+            Expr::Literal(Literal::Int(*n))
+        }
         Value::Float64(f) => Expr::Literal(Literal::Float(*f)),
         Value::Text(s) => Expr::Literal(Literal::String(s.clone())),
         _ => Expr::Literal(Literal::Null),

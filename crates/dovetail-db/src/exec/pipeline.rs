@@ -324,7 +324,7 @@ pub fn try_exec_pipelined_star_join_agg(
                 DataType::Text => {
                     str_maps.insert(c, (HashMap::new(), Vec::new(), Vec::new()));
                 }
-                DataType::Int64 | DataType::Timestamp => {
+                DataType::Int64 | DataType::Timestamp | DataType::TimestampTz => {
                     i64_cols.insert(c, Vec::new());
                 }
                 _ => return Ok(None),

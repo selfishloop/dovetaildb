@@ -25,8 +25,9 @@ pub enum DataType {
     Decimal = 8, // 16-byte fixed exact fixed-point decimal (35 digits)
     Date = 9,    // 4-byte fixed days since 1970-01-01 (i32)
     Time = 10,   // 8-byte fixed microseconds since midnight (i64)
-    Uuid = 11,   // 16-byte fixed RFC 4122 UUID
-    Array = 12,  // Varlen compact DJB binary array
+    Uuid = 11,        // 16-byte fixed RFC 4122 UUID
+    Array = 12,       // Varlen compact DJB binary array
+    TimestampTz = 13, // UTC Unix epoch seconds with time zone semantics (i64)
 }
 
 impl DataType {
@@ -36,7 +37,11 @@ impl DataType {
         match self {
             DataType::Bool => Some(1),
             DataType::Date => Some(4),
-            DataType::Int64 | DataType::Float64 | DataType::Timestamp | DataType::Time => Some(8),
+            DataType::Int64
+            | DataType::Float64
+            | DataType::Timestamp
+            | DataType::TimestampTz
+            | DataType::Time => Some(8),
             DataType::Decimal | DataType::Uuid => Some(16),
             DataType::Text | DataType::Blob | DataType::Jsonb | DataType::Array => None,
         }
@@ -50,6 +55,7 @@ impl DataType {
             DataType::Int64
             | DataType::Float64
             | DataType::Timestamp
+            | DataType::TimestampTz
             | DataType::Time
             | DataType::Decimal
             | DataType::Uuid => 8,
@@ -76,6 +82,7 @@ impl DataType {
             10 => Some(DataType::Time),
             11 => Some(DataType::Uuid),
             12 => Some(DataType::Array),
+            13 => Some(DataType::TimestampTz),
             _ => None,
         }
     }
@@ -88,6 +95,7 @@ impl fmt::Display for DataType {
             DataType::Int64 => write!(f, "BIGINT"),
             DataType::Float64 => write!(f, "DOUBLE"),
             DataType::Timestamp => write!(f, "TIMESTAMP"),
+            DataType::TimestampTz => write!(f, "TIMESTAMPTZ"),
             DataType::Text => write!(f, "TEXT"),
             DataType::Blob => write!(f, "BLOB"),
             DataType::Jsonb => write!(f, "JSONB"),
@@ -108,6 +116,7 @@ pub enum Value {
     Int64(i64),
     Float64(f64),
     Timestamp(i64),
+    TimestampTz(i64),
     Text(String),
     Blob(Vec<u8>),
     Jsonb(Vec<u8>),
@@ -126,6 +135,7 @@ impl Value {
             Value::Int64(_) => Some(DataType::Int64),
             Value::Float64(_) => Some(DataType::Float64),
             Value::Timestamp(_) => Some(DataType::Timestamp),
+            Value::TimestampTz(_) => Some(DataType::TimestampTz),
             Value::Text(_) => Some(DataType::Text),
             Value::Blob(_) => Some(DataType::Blob),
             Value::Jsonb(_) => Some(DataType::Jsonb),
@@ -145,6 +155,7 @@ impl Value {
             Value::Int64(v) => ValueRef::Int64(*v),
             Value::Float64(v) => ValueRef::Float64(*v),
             Value::Timestamp(v) => ValueRef::Timestamp(*v),
+            Value::TimestampTz(v) => ValueRef::TimestampTz(*v),
             Value::Text(s) => ValueRef::Text(s.as_str()),
             Value::Blob(b) => ValueRef::Blob(b.as_slice()),
             Value::Jsonb(b) => ValueRef::Jsonb(b.as_slice()),
@@ -165,6 +176,7 @@ pub enum ValueRef<'a> {
     Int64(i64),
     Float64(f64),
     Timestamp(i64),
+    TimestampTz(i64),
     Text(&'a str),
     Blob(&'a [u8]),
     Jsonb(&'a [u8]),
@@ -183,6 +195,7 @@ impl<'a> ValueRef<'a> {
             ValueRef::Int64(v) => Value::Int64(v),
             ValueRef::Float64(v) => Value::Float64(v),
             ValueRef::Timestamp(v) => Value::Timestamp(v),
+            ValueRef::TimestampTz(v) => Value::TimestampTz(v),
             ValueRef::Text(s) => Value::Text(s.to_owned()),
             ValueRef::Blob(b) => Value::Blob(b.to_vec()),
             ValueRef::Jsonb(b) => Value::Jsonb(b.to_vec()),
