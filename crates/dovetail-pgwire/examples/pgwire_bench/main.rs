@@ -305,7 +305,8 @@ fn main() {
         "medium" => 1_800,
         "extended" => 7_200,
         "overnight" => 28_800,
-        "endurance" => 86_400,
+        "endurance" | "endurance24" => 86_400,
+        "endurance48" => 172_800,
         _ => if profile == Profile::Soak { 300 } else { 15 },
     };
 
@@ -335,12 +336,13 @@ fn main() {
         vec![48]
     } else {
         match suite.as_str() {
-            "conn" => vec![29, 30, 31, 32, 33],
+            // Keep #32 Connection Churn LAST so its ephemeral-port TIME_WAIT never impacts later tests
+            "conn" => vec![29, 30, 31, 33, 32],
             "proto" => vec![34, 35, 36, 37, 38],
             "conc" => vec![39, 40, 41, 42, 43],
             "rel" => vec![44, 45, 46, 48],
             "ext" => vec![52, 45, 49, 46, 51, 53, 50],
-            _ => vec![34, 31, 39, 40, 42, 44, 29, 30, 32, 33, 35, 36, 37, 38, 41, 43, 45, 46, 49, 50, 51, 52, 53],
+            _ => vec![34, 31, 39, 40, 42, 44, 29, 30, 33, 35, 36, 37, 38, 41, 43, 45, 46, 49, 50, 51, 52, 53, 32],
         }
     };
 

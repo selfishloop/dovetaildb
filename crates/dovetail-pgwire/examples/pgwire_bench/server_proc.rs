@@ -33,8 +33,13 @@ pub fn resolve_server_binary(override_path: Option<&Path>) -> PathBuf {
     PathBuf::from("target").join("release").join(exe_name)
 }
 
+#[allow(dead_code)]
 pub fn pick_free_port() -> io::Result<u16> {
-    let l = TcpListener::bind("127.0.0.1:0")?;
+    pick_free_port_on("127.0.0.1")
+}
+
+pub fn pick_free_port_on(host: &str) -> io::Result<u16> {
+    let l = TcpListener::bind(format!("{}:0", host))?;
     Ok(l.local_addr()?.port())
 }
 
@@ -60,12 +65,22 @@ impl ServerProcess {
         extra_args: &[&str],
         envs: &[(&str, &str)],
     ) -> io::Result<Self> {
-        let port = pick_free_port()?;
-        let addr: SocketAddr = format!("127.0.0.1:{}", port).parse().unwrap();
+        Self::spawn_on_host(server_bin, db_path, "127.0.0.1", extra_args, envs)
+    }
+
+    pub fn spawn_on_host(
+        server_bin: &Path,
+        db_path: &Path,
+        host: &str,
+        extra_args: &[&str],
+        envs: &[(&str, &str)],
+    ) -> io::Result<Self> {
+        let port = pick_free_port_on(host)?;
+        let addr: SocketAddr = format!("{}:{}", host, port).parse().unwrap();
         let mut cmd = Command::new(server_bin);
         cmd.arg(db_path)
             .arg("--host")
-            .arg("127.0.0.1")
+            .arg(host)
             .arg("--port")
             .arg(port.to_string())
             .stdout(Stdio::null())

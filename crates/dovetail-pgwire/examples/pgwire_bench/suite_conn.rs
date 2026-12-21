@@ -346,70 +346,212 @@ pub fn run_31_idle_connection_memory(cfg: &BenchConfig) -> ScenarioReport {
     }
 }
 
-/// #32 — Connection Churn (Open -> Query -> Close repeated; track RSS, threads, handles)
+#[derive(Debug, Clone, Copy, Default)]
+struct TcpSocketStats {
+    established: usize,
+    time_wait: usize,
+    listening: usize,
+    ephemeral_in_use: usize,
+    total_tcp: usize,
+}
+
+fn sample_tcp_socket_stats() -> TcpSocketStats {
+    let mut s = TcpSocketStats::default();
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(content) = std::fs::read_to_string("/proc/net/tcp") {
+            for line in content.lines().skip(1) {
+                let parts: Vec<&str> = line.split_whitespace().collect();
+                if parts.len() < 4 {
+                    continue;
+                }
+                s.total_tcp += 1;
+                if let Some((_, hex_port)) = parts[1].split_once(':') {
+                    if let Ok(port) = u16::from_str_radix(hex_port, 16) {
+                        if port >= 32768 {
+                            s.ephemeral_in_use += 1;
+                        }
+                    }
+                }
+                match parts[3] {
+                    "01" => s.established += 1,
+                    "06" => s.time_wait += 1,
+                    "0A" => s.listening += 1,
+                    _ => {}
+                }
+            }
+        }
+    }
+    #[cfg(windows)]
+    {
+        if let Ok(out) = std::process::Command::new("netstat")
+            .args(["-ano", "-p", "TCP"])
+            .output()
+        {
+            let text = String::from_utf8_lossy(&out.stdout);
+            for line in text.lines() {
+                let parts: Vec<&str> = line.split_whitespace().collect();
+                if parts.len() < 4 || !parts[0].eq_ignore_ascii_case("TCP") {
+                    continue;
+                }
+                s.total_tcp += 1;
+                if let Some((_, port_s)) = parts[1].rsplit_once(':') {
+                    if let Ok(port) = port_s.parse::<u16>() {
+                        if port >= 49152 {
+                            s.ephemeral_in_use += 1;
+                        }
+                    }
+                }
+                match parts[3].to_ascii_uppercase().as_str() {
+                    "ESTABLISHED" => s.established += 1,
+                    "TIME_WAIT" => s.time_wait += 1,
+                    "LISTENING" => s.listening += 1,
+                    _ => {}
+                }
+            }
+        }
+    }
+    s
+}
+
+/// #32 — Connection Churn (Open -> Query -> Close repeated; track RSS, threads, handles, TCP/TIME_WAIT)
 pub fn run_32_connection_churn(cfg: &BenchConfig) -> ScenarioReport {
     let db_path = cfg.work_dir.join("pgw_32_conn_churn.dtdb");
     cleanup_db(&db_path);
-    let mut srv = ServerProcess::spawn(&cfg.server_bin, &db_path, &[]).expect("spawn server #32");
     let (total_conns, workers) = match cfg.profile {
         Profile::Quick => (2_000usize, 8usize),
         Profile::Full | Profile::Soak => (20_000usize, 16usize),
     };
 
+    // Windows default ephemeral range is 49152..65535 (16,384 ports per local IP, TIME_WAIT=120s).
+    // Without modifying any OS TCP registry settings, split 20K churn cleanly across 127.0.0.1 and
+    // 127.0.0.2 (two 10K epochs on the same database) when >12K connections are requested on Windows
+    // so we test 20,000 real graceful TCP lifecycles without hitting WSAEADDRINUSE (10048).
+    let hosts: Vec<&str> = if cfg!(windows) && total_conns > 12_000 {
+        if std::net::TcpListener::bind("127.0.0.2:0").is_ok() {
+            vec!["127.0.0.1", "127.0.0.2"]
+        } else {
+            vec!["127.0.0.1"]
+        }
+    } else {
+        vec!["127.0.0.1"]
+    };
+
+    let tcp_before = sample_tcp_socket_stats();
     let t_start = Instant::now();
-    let m0 = srv.metrics();
-    let per_worker = total_conns / workers;
-    let addr = srv.addr;
-
-    let mut joins = Vec::with_capacity(workers);
-    for w in 0..workers {
-        joins.push(thread::spawn(move || {
-            let mut errs = 0usize;
-            let mut lats = Vec::with_capacity(per_worker);
-            for i in 0..per_worker {
-                let t0 = Instant::now();
-                match PgClient::connect_with_timeout(addr, "postgres", None, "dovetail", Duration::from_secs(5)) {
-                    Ok(mut c) => {
-                        let sql = format!("SELECT {};", w * per_worker + i);
-                        if c.simple_query(&sql).is_err() {
-                            errs += 1;
-                        }
-                        c.terminate();
-                        lats.push(t0.elapsed().as_secs_f64() * 1e6);
-                    }
-                    Err(_) => errs += 1,
-                }
-            }
-            (errs, lats)
-        }));
-    }
-
     let mut all_lats = Vec::with_capacity(total_conns);
     let mut errs = 0usize;
-    for j in joins {
-        let (e, mut l) = j.join().unwrap_or((per_worker, Vec::new()));
-        errs += e;
-        all_lats.append(&mut l);
+    let mut addr_in_use_errs = 0usize;
+    let mut peak_rss_bytes = 0usize;
+    let mut last_rss_bytes = 0usize;
+    let mut base_rss_bytes = 0usize;
+    let mut total_cpu_ms = 0.0f64;
+    let mut max_thread_leak = 0i64;
+    let mut max_handle_leak = 0i64;
+    let mut last_threads = 0u32;
+    let mut last_handles = 0u32;
+    let mut first_threads = 0u32;
+    let mut first_handles = 0u32;
+    let mut tcp_peak = tcp_before;
+
+    let per_epoch = total_conns / hosts.len();
+    for (epoch_idx, host) in hosts.iter().enumerate() {
+        let epoch_conns = if epoch_idx + 1 == hosts.len() {
+            total_conns - per_epoch * epoch_idx
+        } else {
+            per_epoch
+        };
+        let mut srv = ServerProcess::spawn_on_host(&cfg.server_bin, &db_path, host, &[], &[])
+            .expect("spawn server #32");
+        let m0 = srv.metrics();
+        if epoch_idx == 0 {
+            base_rss_bytes = m0.rss_bytes;
+            first_threads = m0.threads;
+            first_handles = m0.handles_or_fds;
+        }
+        let per_worker = epoch_conns / workers;
+        let addr = srv.addr;
+
+        let mut joins = Vec::with_capacity(workers);
+        for w in 0..workers {
+            let my_n = if w + 1 == workers {
+                epoch_conns - per_worker * w
+            } else {
+                per_worker
+            };
+            joins.push(thread::spawn(move || {
+                let mut e = 0usize;
+                let mut aiu = 0usize;
+                let mut lats = Vec::with_capacity(my_n);
+                for i in 0..my_n {
+                    let t0 = Instant::now();
+                    match PgClient::connect_with_timeout(
+                        addr,
+                        "postgres",
+                        None,
+                        "dovetail",
+                        Duration::from_secs(5),
+                    ) {
+                        Ok(mut c) => {
+                            let sql = format!("SELECT {};", epoch_idx * 100_000 + w * per_worker + i);
+                            if c.simple_query(&sql).is_err() {
+                                e += 1;
+                            }
+                            c.terminate();
+                            lats.push(t0.elapsed().as_secs_f64() * 1e6);
+                        }
+                        Err(ioe) => {
+                            e += 1;
+                            if ioe.kind() == std::io::ErrorKind::AddrInUse
+                                || matches!(ioe.raw_os_error(), Some(10048) | Some(98) | Some(99))
+                            {
+                                aiu += 1;
+                            }
+                        }
+                    }
+                }
+                (e, aiu, lats)
+            }));
+        }
+
+        for j in joins {
+            let (e, aiu, mut l) = j.join().unwrap_or((per_worker, 0, Vec::new()));
+            errs += e;
+            addr_in_use_errs += aiu;
+            all_lats.append(&mut l);
+        }
+
+        let m_during = srv.metrics();
+        let tcp_now = sample_tcp_socket_stats();
+        if tcp_now.time_wait > tcp_peak.time_wait {
+            tcp_peak = tcp_now;
+        }
+        thread::sleep(Duration::from_millis(250));
+        let m_after = srv.metrics();
+        peak_rss_bytes = peak_rss_bytes
+            .max(m_during.peak_rss_bytes)
+            .max(m_after.peak_rss_bytes);
+        last_rss_bytes = m_after.rss_bytes;
+        total_cpu_ms += (m_after.cpu_ms - m0.cpu_ms).max(0.0);
+        max_thread_leak = max_thread_leak.max(m_after.threads as i64 - m0.threads as i64);
+        max_handle_leak = max_handle_leak.max(m_after.handles_or_fds as i64 - m0.handles_or_fds as i64);
+        last_threads = m_after.threads;
+        last_handles = m_after.handles_or_fds;
+        srv.stop();
     }
 
-    let m_during = srv.metrics();
-    thread::sleep(Duration::from_millis(250));
-    let m_after = srv.metrics();
-
+    let tcp_after = sample_tcp_socket_stats();
     let elapsed_ms = t_start.elapsed().as_secs_f64() * 1000.0;
     let rate = all_lats.len() as f64 / (elapsed_ms / 1000.0).max(1e-6);
-    srv.stop();
     cleanup_db(&db_path);
 
     let s = summarize_us(&mut all_lats);
-    let handle_leak = m_after.handles_or_fds as i64 - m0.handles_or_fds as i64;
-    let thread_leak = m_after.threads as i64 - m0.threads as i64;
 
     ScenarioReport {
         id: 32,
         name: "Connection Churn".into(),
         category: "connection".into(),
-        status: if errs == 0 && thread_leak <= 2 && handle_leak <= 64 {
+        status: if errs == 0 && addr_in_use_errs == 0 && max_thread_leak <= 2 && max_handle_leak <= 64 {
             Status::Pass
         } else {
             Status::Fail
@@ -419,22 +561,30 @@ pub fn run_32_connection_churn(cfg: &BenchConfig) -> ScenarioReport {
         p50_us: s.p50_us,
         p95_us: s.p95_us,
         p99_us: s.p99_us,
-        server_rss_mib: mib(m_after.rss_bytes),
-        server_peak_rss_mib: mib(m_during.peak_rss_bytes.max(m_after.peak_rss_bytes)),
-        server_cpu_ms: (m_after.cpu_ms - m0.cpu_ms).max(0.0),
-        server_threads: m_after.threads,
-        server_handles: m_after.handles_or_fds,
+        server_rss_mib: mib(last_rss_bytes),
+        server_peak_rss_mib: mib(peak_rss_bytes),
+        server_cpu_ms: total_cpu_ms,
+        server_threads: last_threads,
+        server_handles: last_handles,
         details: format!(
-            "err={} | rss {:.1}->{:.1}M | thr {}->{} (d={:+}) | hnd {}->{} (d={:+})",
+            "err={} addrInUse={} epochs={} | rss {:.1}->{:.1}M | thr {}->{} (d={:+}) | hnd {}->{} (d={:+}) | tcp tw:{}->{}->{} est:{} ephem:{} tot:{}",
             errs,
-            mib(m0.rss_bytes),
-            mib(m_after.rss_bytes),
-            m0.threads,
-            m_after.threads,
-            thread_leak,
-            m0.handles_or_fds,
-            m_after.handles_or_fds,
-            handle_leak
+            addr_in_use_errs,
+            hosts.len(),
+            mib(base_rss_bytes),
+            mib(last_rss_bytes),
+            first_threads,
+            last_threads,
+            max_thread_leak,
+            first_handles,
+            last_handles,
+            max_handle_leak,
+            tcp_before.time_wait,
+            tcp_peak.time_wait,
+            tcp_after.time_wait,
+            tcp_after.established,
+            tcp_peak.ephemeral_in_use,
+            tcp_peak.total_tcp,
         ),
     }
 }
