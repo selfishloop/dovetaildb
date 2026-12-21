@@ -846,12 +846,17 @@ impl Database {
                                     let idxs = entry.json_indexes.read().unwrap();
                                     for idx in idxs.values() {
                                         if let Some(ref old_b) = old_row {
-                                            let _ = idx.unindex_row(
-                                                &entry.schema,
-                                                &pk_be,
-                                                old_b,
-                                                lsn,
-                                            );
+                                            let old_is_tombstone =
+                                                dovetail_storage::row_xmin_xmax(old_b)
+                                                    .map_or(false, |(_, xmax)| xmax != 0);
+                                            if !old_is_tombstone {
+                                                let _ = idx.unindex_row(
+                                                    &entry.schema,
+                                                    &pk_be,
+                                                    old_b,
+                                                    lsn,
+                                                );
+                                            }
                                         }
                                         let _ = idx.index_row(
                                             &entry.schema,
@@ -2729,10 +2734,16 @@ impl Database {
                 self.persist_table_root(&entry, new_root, lsn)?;
             }
 
-            // Maintain any secondary indexes (cleaning stale entries if overwriting an existing row!)
+            // Maintain any secondary indexes (cleaning stale entries if overwriting a live row!)
+            let old_is_live_indexed = old_row
+                .as_deref()
+                .and_then(dovetail_storage::row_xmin_xmax)
+                .map_or(old_row.is_some(), |(_, xmax)| xmax == 0);
             for idx in idxs {
-                if let Some(ref old_b) = old_row {
-                    idx.unindex_row(&entry.schema, &key, old_b, lsn)?;
+                if old_is_live_indexed {
+                    if let Some(ref old_b) = old_row {
+                        idx.unindex_row(&entry.schema, &key, old_b, lsn)?;
+                    }
                 }
                 idx.index_row(&entry.schema, &key, &row_buf, lsn)?;
             }
@@ -2939,52 +2950,87 @@ impl Database {
     pub fn delete_row_i64(&self, table_id: TableId, pk: i64) -> Result<bool> {
         self.ensure_writable()?;
         let entry = self.get_table(table_id)?;
-        let (txn_id, _commit_ts) = self.txn_mgr.commit_autocommit();
         let key = encode_i64_key(pk);
+        let txn_id = self.txn_mgr.reserve_txn_id();
+
+        struct SingleLockGuard<'a> {
+            mgr: &'a RowLockManager,
+            table_id: TableId,
+            key: [u8; 8],
+            txn_id: dovetail_common::TxnId,
+        }
+        impl Drop for SingleLockGuard<'_> {
+            fn drop(&mut self) {
+                self.mgr.unlock_one_8(self.table_id, self.key, self.txn_id);
+            }
+        }
+
+        // Acquire exclusive row lock BEFORE deleting -> prevents lost deletes & resurrection races!
+        self.lock_mgr.try_lock_8(table_id, key, txn_id)?;
+        let _row_lock = SingleLockGuard {
+            mgr: &self.lock_mgr,
+            table_id,
+            key,
+            txn_id,
+        };
 
         let deleted = {
             let _ckpt_guard = self.checkpoint_gate.read().unwrap();
-            let lsn = self.wal.append_batch_and_commit(
-                txn_id,
-                &[WalPayload::DeleteRow {
-                    table_id,
-                    key: key.to_vec(),
-                }],
-            )?;
-
             let idxs: Vec<Arc<JsonIndex>> =
                 entry.json_indexes.read().unwrap().values().cloned().collect();
             let need_mvcc_old = self.txn_mgr.has_active_txns();
-            let old_row = if !idxs.is_empty() || need_mvcc_old {
-                entry.tree.get(&key)?
-            } else {
-                None
-            };
-            if need_mvcc_old {
-                if let Some(ref old_b) = old_row {
-                    if let Ok(ov) = RowView::new(old_b, &entry.schema) {
-                        if ov.xmax() == 0 {
-                            self.version_store.push_old_version(
-                                table_id,
-                                &key,
-                                ov.xmin(),
-                                txn_id,
-                                old_b.clone(),
-                            );
-                        }
+            let old_row = entry.tree.get(&key)?;
+            let is_live = match old_row.as_deref() {
+                Some(old_b) => match dovetail_storage::row_xmin_xmax(old_b) {
+                    Some((xmin, xmax)) => {
+                        let vis = self.txn_mgr.visibility_guard();
+                        vis.is_live_for_insert(xmin, xmax, txn_id)
                     }
-                }
-            }
+                    None => true,
+                },
+                None => false,
+            };
+            if !is_live {
+                false
+            } else {
+                let lsn = self.wal.append_batch_and_commit(
+                    txn_id,
+                    &[WalPayload::DeleteRow {
+                        table_id,
+                        key: key.to_vec(),
+                    }],
+                )?;
+                let _commit_ts = self.txn_mgr.commit_reserved(txn_id);
 
-            let deleted = entry.tree.delete(&key, lsn)?;
-            if deleted {
+                if need_mvcc_old {
+                    if let Some(ref old_b) = old_row {
+                        if let Ok(ov) = RowView::new(old_b, &entry.schema) {
+                            if ov.xmax() == 0 {
+                                self.version_store.push_old_version(
+                                    table_id,
+                                    &key,
+                                    ov.xmin(),
+                                    txn_id,
+                                    old_b.clone(),
+                                );
+                            }
+                        }
+                        // Stamp tombstone in B+Tree while active txns exist so concurrent writers
+                        // detect the delete via First-Committer-Wins instead of resurrecting the row!
+                        let tombstoned = dovetail_storage::tombstone_row_bytes(old_b, txn_id);
+                        entry.tree.insert(&key, &tombstoned, lsn, true)?;
+                    }
+                } else {
+                    let _ = entry.tree.delete(&key, lsn)?;
+                }
+
                 if let Some(ref old_b) = old_row {
                     for idx in idxs {
                         idx.unindex_row(&entry.schema, &key, old_b, lsn)?;
                     }
                 }
+                true
             }
-            deleted
         };
         self.maybe_auto_checkpoint();
         Ok(deleted)
@@ -2997,8 +3043,32 @@ impl Database {
             return Ok(0);
         }
         let entry = self.get_table(table_id)?;
-        let (txn_id, _commit_ts) = self.txn_mgr.commit_autocommit();
+        let txn_id = self.txn_mgr.reserve_txn_id();
         let keys: Vec<[u8; 8]> = pks.iter().map(|&pk| encode_i64_key(pk)).collect();
+
+        struct BatchLockGuard<'a> {
+            mgr: &'a RowLockManager,
+            txn_id: dovetail_common::TxnId,
+            keys: Vec<(TableId, [u8; 8])>,
+            shard_mask: u64,
+        }
+        impl Drop for BatchLockGuard<'_> {
+            fn drop(&mut self) {
+                self.mgr.release_all_8(self.txn_id, &self.keys, self.shard_mask);
+            }
+        }
+        let mut lock_guard = BatchLockGuard {
+            mgr: &self.lock_mgr,
+            txn_id,
+            keys: Vec::with_capacity(keys.len()),
+            shard_mask: 0,
+        };
+        for &key in &keys {
+            if let Some(shard) = self.lock_mgr.try_lock_8(table_id, key, txn_id)? {
+                lock_guard.keys.push((table_id, key));
+                lock_guard.shard_mask |= 1u64 << shard;
+            }
+        }
 
         let deleted = {
             let _ckpt_guard = self.checkpoint_gate.read().unwrap();
@@ -3029,6 +3099,7 @@ impl Database {
                     Ok(())
                 },
             )?;
+            let _commit_ts = self.txn_mgr.commit_reserved(txn_id);
 
             let idxs: Vec<Arc<JsonIndex>> =
                 entry.json_indexes.read().unwrap().values().cloned().collect();
@@ -3050,14 +3121,24 @@ impl Database {
                                 }
                             }
                         }
-                        if !idxs.is_empty() {
+                        if !idxs.is_empty() || need_mvcc_old {
                             old_rows.push((k, old_b));
                         }
                     }
                 }
             }
 
-            let count = entry.tree.delete_batch_8(&keys, lsn)?;
+            let count = if need_mvcc_old {
+                let mut n = 0usize;
+                for (k, old_b) in &old_rows {
+                    let tombstoned = dovetail_storage::tombstone_row_bytes(old_b, txn_id);
+                    entry.tree.insert(k, &tombstoned, lsn, true)?;
+                    n += 1;
+                }
+                n
+            } else {
+                entry.tree.delete_batch_8(&keys, lsn)?
+            };
             if !idxs.is_empty() {
                 for idx in idxs {
                     for (k, old_b) in &old_rows {
@@ -3067,6 +3148,7 @@ impl Database {
             }
             count
         };
+        drop(lock_guard);
         self.maybe_auto_checkpoint();
         Ok(deleted)
     }

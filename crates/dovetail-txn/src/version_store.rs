@@ -1,5 +1,5 @@
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::RwLock;
 
 use dovetail_common::{TableId, TxnId};
@@ -52,6 +52,7 @@ pub struct VersionStore {
     shards: Vec<RwLock<HashMap<VersionKey, VecDeque<OldVersion>>>>,
     total_versions: AtomicUsize,
     last_gc_watermark: AtomicU64,
+    gc_in_progress: AtomicBool,
 }
 
 impl Default for VersionStore {
@@ -70,6 +71,7 @@ impl VersionStore {
             shards,
             total_versions: AtomicUsize::new(0),
             last_gc_watermark: AtomicU64::new(0),
+            gc_in_progress: AtomicBool::new(false),
         }
     }
 
@@ -192,6 +194,22 @@ impl VersionStore {
         if oldest_active_read_ts <= prev_wm {
             return 0;
         }
+        // Prevent 32-thread GC thundering herd across all 64 shards under heavy write concurrency.
+        if self
+            .gc_in_progress
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Relaxed)
+            .is_err()
+        {
+            return 0;
+        }
+        struct GcGuard<'a>(&'a AtomicBool);
+        impl Drop for GcGuard<'_> {
+            fn drop(&mut self) {
+                self.0.store(false, Ordering::Release);
+            }
+        }
+        let _gc_guard = GcGuard(&self.gc_in_progress);
+
         let vis = txn_mgr.visibility_guard();
         let mut reclaimed = 0usize;
         for shard in &self.shards {

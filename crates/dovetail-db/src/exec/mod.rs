@@ -1182,9 +1182,14 @@ impl Database {
             InsertSource::Query(q) => self.exec_select_at_snapshot(q, params, &snap)?.rows,
         };
 
-        // If ON CONFLICT is specified, execute row-by-row so intra-statement conflicts also resolve cleanly!
+        // If ON CONFLICT is specified, execute atomically inside a single Snapshot Isolation transaction
+        // so conflict detection, read-modify-write, per-row locking, and FCW are 100% atomic!
         if let Some(ref conflict) = ins.on_conflict {
+            let mut tx = self.begin_txn();
+            let tx_snap = tx.snapshot();
             let mut affected_rows = Vec::with_capacity(raw_rows.len());
+            let mut after_events: Vec<(TriggerEvent, Option<Vec<Value>>, Vec<Value>)> =
+                Vec::with_capacity(raw_rows.len());
             for src_vals in raw_rows {
                 let mut row_vals: Vec<Value> = entry
                     .constraints
@@ -1244,9 +1249,8 @@ impl Database {
                         }
                     }
                 };
-                let cur_snap = self.txn_mgr.read_only_snapshot();
                 if let Some((conflict_pk, existing_row)) =
-                    self.find_insert_conflict(&entry, tid, pk, &row_vals, &cur_snap)?
+                    self.find_insert_conflict(&entry, tid, pk, &row_vals, &tx_snap)?
                 {
                     match &conflict.action {
                         OnConflictAction::DoNothing => continue,
@@ -1261,7 +1265,7 @@ impl Database {
                             )?;
                             self.enforce_check_constraints(&entry, &updated)?;
                             self.enforce_unique_constraints(&entry, conflict_pk, &updated)?;
-                            self.enforce_foreign_keys_on_write(&entry, &updated, &cur_snap)?;
+                            self.enforce_foreign_keys_on_write(&entry, &updated, &tx_snap)?;
                             trigger::fire_triggers(
                                 self,
                                 &ins.table_name,
@@ -1271,16 +1275,12 @@ impl Database {
                                 Some(&existing_row),
                                 Some(&updated),
                             )?;
-                            self.put_row_i64(tid, conflict_pk, &updated)?;
-                            trigger::fire_triggers(
-                                self,
-                                &ins.table_name,
-                                schema,
-                                TriggerTiming::After,
+                            tx.put_row_i64(tid, conflict_pk, &updated)?;
+                            after_events.push((
                                 TriggerEvent::Update,
-                                Some(&existing_row),
-                                Some(&updated),
-                            )?;
+                                Some(existing_row),
+                                updated.clone(),
+                            ));
                             affected_rows.push(updated);
                             continue;
                         }
@@ -1288,7 +1288,7 @@ impl Database {
                 }
                 self.enforce_check_constraints(&entry, &row_vals)?;
                 self.enforce_unique_constraints(&entry, pk, &row_vals)?;
-                self.enforce_foreign_keys_on_write(&entry, &row_vals, &cur_snap)?;
+                self.enforce_foreign_keys_on_write(&entry, &row_vals, &tx_snap)?;
                 trigger::fire_triggers(
                     self,
                     &ins.table_name,
@@ -1298,25 +1298,36 @@ impl Database {
                     None,
                     Some(&row_vals),
                 )?;
-                match self.insert_row_i64_strict(tid, pk, &row_vals) {
+                match tx.insert_row_i64_strict(tid, pk, &row_vals) {
                     Ok(()) => {}
                     Err(DovetailError::DuplicateKey)
                         if matches!(conflict.action, OnConflictAction::DoNothing) =>
                     {
                         continue;
                     }
+                    Err(DovetailError::DuplicateKey)
+                        if matches!(conflict.action, OnConflictAction::DoUpdate(_)) =>
+                    {
+                        return Err(DovetailError::TxnAborted(
+                            "Snapshot Isolation write-write conflict on UPSERT".into(),
+                        ));
+                    }
                     Err(e) => return Err(e),
                 }
+                after_events.push((TriggerEvent::Insert, None, row_vals.clone()));
+                affected_rows.push(row_vals);
+            }
+            tx.commit()?;
+            for (ev, old_r, new_r) in &after_events {
                 trigger::fire_triggers(
                     self,
                     &ins.table_name,
                     schema,
                     TriggerTiming::After,
-                    TriggerEvent::Insert,
-                    None,
-                    Some(&row_vals),
+                    *ev,
+                    old_r.as_deref(),
+                    Some(new_r),
                 )?;
-                affected_rows.push(row_vals);
             }
             return self.build_dml_result(
                 &ins.table_name,
@@ -1498,13 +1509,19 @@ impl Database {
 
         if batch.len() == 1 {
             if ins.or_replace {
-                self.put_row_i64(tid, batch[0].0, &batch[0].1)?;
+                let mut tx = self.begin_txn();
+                tx.put_row_i64(tid, batch[0].0, &batch[0].1)?;
+                tx.commit()?;
             } else {
                 self.insert_row_i64_strict(tid, batch[0].0, &batch[0].1)?;
             }
         } else if !batch.is_empty() {
             if ins.or_replace {
-                self.insert_batch_i64(tid, &batch)?;
+                let mut tx = self.begin_txn();
+                for (pk, row_vals) in &batch {
+                    tx.put_row_i64(tid, *pk, row_vals)?;
+                }
+                tx.commit()?;
             } else {
                 self.insert_batch_i64_strict(tid, &batch)?;
             }
@@ -1537,7 +1554,10 @@ impl Database {
         let entry = self.get_table(tid)?;
         let target_alias = upd.alias.as_deref().unwrap_or(&upd.table_name);
         let target_width = entry.schema.columns.len();
-        let snap = self.txn_mgr.read_only_snapshot();
+        // Manage the entire read-modify-write inside a single atomic Snapshot Isolation transaction
+        // (fine-grained per-row locking + First-Committer-Wins + automatic rollback on Drop!).
+        let mut tx = self.begin_txn();
+        let snap = tx.snapshot();
 
         // Pairs of (old_pk, old_target_row, full_eval_row) and eval_layout
         let (eval_layout, eval_rows): (RowLayout, Vec<(i64, Vec<Value>, Vec<Value>)>) =
@@ -1651,50 +1671,13 @@ impl Database {
             bound_assigns.push((col_idx, entry.schema.columns[col_idx].data_type, be));
         }
 
-        // Bulk fast path: when updating multiple rows on a trigger-free, FK-free, UNIQUE-free table
-        // with no PK mutations, batch into a SINGLE WAL commit + `BTree::insert_batch` (20-50x faster!).
-        let can_bulk_update = eval_rows.len() > 1
-            && self.trigger_count.load(AtomicOrdering::Acquire) == 0
-            && !self.has_foreign_keys.load(AtomicOrdering::Acquire)
-            && entry.constraints.foreign_keys.is_empty()
-            && entry.constraints.unique_cols.is_empty()
-            && entry.constraints.unique_groups.is_empty()
-            && bound_assigns
-                .iter()
-                .all(|(ci, _, _)| *ci != entry.schema.primary_key_col);
-
-        if can_bulk_update {
-            let mut batch: Vec<(i64, Vec<Value>)> = Vec::with_capacity(eval_rows.len());
-            for (old_pk, old_row, eval_row) in eval_rows {
-                let mut new_row = old_row;
-                for (col_idx, dt, be) in &bound_assigns {
-                    let raw = eval_bound(be, &eval_row, &self.json_dict)?;
-                    new_row[*col_idx] = if matches!(raw, Value::Null) {
-                        Value::Null
-                    } else if raw.data_type() == Some(*dt) {
-                        raw
-                    } else {
-                        cast_value(raw, *dt, &self.json_dict)?
-                    };
-                }
-                self.enforce_check_constraints(&entry, &new_row)?;
-                batch.push((old_pk, new_row));
-            }
-            self.insert_batch_i64(tid, &batch)?;
-            if upd.returning.is_some() {
-                let updated_rows: Vec<Vec<Value>> = batch.into_iter().map(|(_, r)| r).collect();
-                return self.build_dml_result(
-                    &upd.table_name,
-                    &entry.schema,
-                    &updated_rows,
-                    upd.returning.as_deref(),
-                    params,
-                );
-            }
-            return Ok(QueryResult::empty(batch.len() as u64));
-        }
-
+        let has_triggers = self.trigger_count.load(AtomicOrdering::Acquire) > 0;
         let mut updated_rows = Vec::with_capacity(eval_rows.len());
+        let mut after_trigger_pairs: Vec<(Vec<Value>, Vec<Value>)> = if has_triggers {
+            Vec::with_capacity(eval_rows.len())
+        } else {
+            Vec::new()
+        };
         for (old_pk, old_row, eval_row) in eval_rows {
             let mut new_row = old_row.clone();
             for (col_idx, dt, be) in &bound_assigns {
@@ -1723,15 +1706,17 @@ impl Database {
                 }
             }
             self.enforce_foreign_keys_on_write(&entry, &new_row, &snap)?;
-            trigger::fire_triggers(
-                self,
-                &upd.table_name,
-                &entry.schema,
-                TriggerTiming::Before,
-                TriggerEvent::Update,
-                Some(&old_row),
-                Some(&new_row),
-            )?;
+            if has_triggers {
+                trigger::fire_triggers(
+                    self,
+                    &upd.table_name,
+                    &entry.schema,
+                    TriggerTiming::Before,
+                    TriggerEvent::Update,
+                    Some(&old_row),
+                    Some(&new_row),
+                )?;
+            }
             self.enforce_foreign_keys_on_update(
                 &upd.table_name,
                 &entry.schema,
@@ -1740,19 +1725,25 @@ impl Database {
                 &snap,
             )?;
             if new_pk != old_pk {
-                self.delete_row_i64(tid, old_pk)?;
+                tx.delete_row_i64(tid, old_pk)?;
             }
-            self.put_row_i64(tid, new_pk, &new_row)?;
+            tx.put_row_i64(tid, new_pk, &new_row)?;
+            if has_triggers {
+                after_trigger_pairs.push((old_row, new_row.clone()));
+            }
+            updated_rows.push(new_row);
+        }
+        tx.commit()?;
+        for (old_row, new_row) in &after_trigger_pairs {
             trigger::fire_triggers(
                 self,
                 &upd.table_name,
                 &entry.schema,
                 TriggerTiming::After,
                 TriggerEvent::Update,
-                Some(&old_row),
-                Some(&new_row),
+                Some(old_row),
+                Some(new_row),
             )?;
-            updated_rows.push(new_row);
         }
 
         self.build_dml_result(
@@ -1771,16 +1762,18 @@ impl Database {
         let entry = self.get_table(tid)?;
         let target_alias = del.alias.as_deref().unwrap_or(&del.table_name);
         let target_width = entry.schema.columns.len();
-        let snap = self.txn_mgr.read_only_snapshot();
+        // Manage the entire scan-and-delete inside a single atomic Snapshot Isolation transaction
+        // (fine-grained per-row locking + First-Committer-Wins + automatic rollback on Drop!).
+        let mut tx = self.begin_txn();
+        let snap = tx.snapshot();
 
-        // Zero-decode fast path for single-table bulk DELETE when no triggers, FKs, or RETURNING!
+        // Zero-decode fast path for single-table PK-range DELETE when no triggers, FKs, or RETURNING!
         if del.using.is_none()
             && del.returning.is_none()
             && self.trigger_count.load(AtomicOrdering::Acquire) == 0
             && !self.has_foreign_keys.load(AtomicOrdering::Acquire)
             && entry.constraints.foreign_keys.is_empty()
         {
-            let layout = RowLayout::from_schema(target_alias, &entry.schema);
             if let Some(w) = del.where_clause.as_ref() {
                 if let Some((start_k, end_k, exact_match)) =
                     try_extract_pk_range(w, &entry, target_alias, params)
@@ -1821,12 +1814,17 @@ impl Database {
                                 pks.push(decode_i64_key(&pk_be));
                             }
                         }
-                        let deleted = self.delete_batch_i64(tid, &pks)?;
-                        return Ok(QueryResult::empty(deleted as u64));
+                        let mut deleted = 0u64;
+                        for pk in pks {
+                            if tx.delete_row_i64(tid, pk)? {
+                                deleted += 1;
+                            }
+                        }
+                        tx.commit()?;
+                        return Ok(QueryResult::empty(deleted));
                     }
                 }
             }
-            let _ = layout;
         }
 
         let matched: Vec<(i64, Vec<Value>)> = if let Some(ref using_factor) = del.using {
@@ -1914,51 +1912,37 @@ impl Database {
             )?
         };
 
-        // Bulk fast path: when deleting multiple rows with no triggers or FKs, commit in ONE WAL batch!
-        let can_bulk_delete = matched.len() > 1
-            && self.trigger_count.load(AtomicOrdering::Acquire) == 0
-            && !self.has_foreign_keys.load(AtomicOrdering::Acquire)
-            && entry.constraints.foreign_keys.is_empty();
-
-        if can_bulk_delete {
-            let pks: Vec<i64> = matched.iter().map(|(pk, _)| *pk).collect();
-            let deleted = self.delete_batch_i64(tid, &pks)?;
-            if del.returning.is_some() {
-                let deleted_rows: Vec<Vec<Value>> = matched.into_iter().map(|(_, r)| r).collect();
-                return self.build_dml_result(
-                    &del.table_name,
-                    &entry.schema,
-                    &deleted_rows,
-                    del.returning.as_deref(),
-                    params,
-                );
-            }
-            return Ok(QueryResult::empty(deleted as u64));
-        }
-
-        let mut deleted_rows = Vec::new();
+        let has_triggers = self.trigger_count.load(AtomicOrdering::Acquire) > 0;
+        let mut deleted_rows = Vec::with_capacity(matched.len());
         for (pk, row) in matched {
             self.enforce_foreign_keys_on_delete(&del.table_name, &entry.schema, &row, &snap)?;
-            trigger::fire_triggers(
-                self,
-                &del.table_name,
-                &entry.schema,
-                TriggerTiming::Before,
-                TriggerEvent::Delete,
-                Some(&row),
-                None,
-            )?;
-            if self.delete_row_i64(tid, pk)? {
+            if has_triggers {
+                trigger::fire_triggers(
+                    self,
+                    &del.table_name,
+                    &entry.schema,
+                    TriggerTiming::Before,
+                    TriggerEvent::Delete,
+                    Some(&row),
+                    None,
+                )?;
+            }
+            if tx.delete_row_i64(tid, pk)? {
+                deleted_rows.push(row);
+            }
+        }
+        tx.commit()?;
+        if has_triggers {
+            for row in &deleted_rows {
                 trigger::fire_triggers(
                     self,
                     &del.table_name,
                     &entry.schema,
                     TriggerTiming::After,
                     TriggerEvent::Delete,
-                    Some(&row),
+                    Some(row),
                     None,
                 )?;
-                deleted_rows.push(row);
             }
         }
         self.build_dml_result(

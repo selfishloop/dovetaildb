@@ -58,6 +58,11 @@ impl<'a> Transaction<'a> {
         self.snapshot.read_ts
     }
 
+    #[inline]
+    pub(crate) fn snapshot(&self) -> Snapshot {
+        self.snapshot
+    }
+
     fn ensure_active(&self) -> Result<()> {
         if self.finished {
             Err(DovetailError::TxnAborted(
@@ -70,58 +75,52 @@ impl<'a> Transaction<'a> {
 
     /// Inserts or updates a row inside this transaction under Snapshot Isolation.
     pub fn put_row_i64(&mut self, table_id: TableId, pk: i64, values: &[Value]) -> Result<()> {
+        self.write_row_i64_inner(table_id, pk, values, true)
+    }
+
+    /// Strict INSERT inside this transaction: rejects live duplicate PK with `DovetailError::DuplicateKey`.
+    pub(crate) fn insert_row_i64_strict(
+        &mut self,
+        table_id: TableId,
+        pk: i64,
+        values: &[Value],
+    ) -> Result<()> {
+        self.write_row_i64_inner(table_id, pk, values, false)
+    }
+
+    fn write_row_i64_inner(
+        &mut self,
+        table_id: TableId,
+        pk: i64,
+        values: &[Value],
+        allow_overwrite: bool,
+    ) -> Result<()> {
         self.ensure_active()?;
+        self.db.ensure_writable()?;
         let entry = self.db.get_table(table_id)?;
         let key = encode_i64_key(pk);
         let key_vec = key.to_vec();
 
         // Acquire fine-grained exclusive row lock (fails fast on conflict with another active writer).
-        self.db
+        let newly_locked = self
+            .db
             .lock_mgr
-            .try_lock(table_id, &key, self.snapshot.txn_id)?;
-        self.locked_keys.push((table_id, key_vec.clone()));
-
-        // Inspect current latest version in B+Tree for First-Committer-Wins check & MVCC chaining.
-        let existing = entry.tree.get(&key)?;
-        if let Some(prev_bytes) = existing {
-            if let Some((prev_xmin, prev_xmax)) = row_xmin_xmax(&prev_bytes) {
-                if self.db.txn_mgr.has_write_conflict(prev_xmin, &self.snapshot)
-                    || (prev_xmax != 0
-                        && self.db.txn_mgr.has_write_conflict(prev_xmax, &self.snapshot))
-                {
-                    return Err(DovetailError::TxnAborted(
-                        "Snapshot Isolation write-write conflict (First-Committer-Wins)".into(),
-                    ));
-                }
-
-                // Preserve older version in VersionStore so concurrent snapshots still see it!
-                let push_vs = prev_xmin != self.snapshot.txn_id && prev_xmax == 0;
-                if push_vs {
-                    self.db.version_store.push_old_version(
-                        table_id,
-                        &key,
-                        prev_xmin,
-                        self.snapshot.txn_id,
-                        prev_bytes.clone(),
-                    );
-                }
-                self.undo_log.push(UndoEntry::RestorePrevious {
-                    table_id,
-                    key: key_vec.clone(),
-                    prev_bytes,
-                    pushed_to_version_store: push_vs,
-                });
-            }
-        } else {
-            self.undo_log.push(UndoEntry::DeleteInserted {
-                table_id,
-                key: key_vec.clone(),
-            });
+            .try_lock_8(table_id, key, self.snapshot.txn_id)?;
+        if newly_locked.is_some() {
+            self.locked_keys.push((table_id, key_vec.clone()));
         }
 
-        // Encode new version with xmin = this txn, xmax = 0, and write to B+Tree in-place.
+        // Encode new version with xmin = this txn, xmax = 0.
         let mut row_buf = Vec::with_capacity(entry.schema.payload_arena_offset + 64);
-        encode_row(&entry.schema, self.snapshot.txn_id, 0, values, &mut row_buf)?;
+        if let Err(e) = encode_row(&entry.schema, self.snapshot.txn_id, 0, values, &mut row_buf) {
+            if newly_locked.is_some() {
+                self.db
+                    .lock_mgr
+                    .unlock_one_8(table_id, key, self.snapshot.txn_id);
+                self.locked_keys.pop();
+            }
+            return Err(e);
+        }
 
         if !self.has_written {
             self.has_written = true;
@@ -130,19 +129,104 @@ impl<'a> Transaction<'a> {
 
         let old_root = entry.tree.root_page_id();
         let cur_lsn = self.db.wal.current_lsn();
-        entry.tree.insert(&key, &row_buf, cur_lsn, true)?;
+        let snap = self.snapshot;
+        let db = self.db;
+        let mut pushed_vs = false;
+        let vis = db.txn_mgr.visibility_guard();
+        let prev_res = entry
+            .tree
+            .upsert_checked(&key, &row_buf, cur_lsn, |prev_bytes| {
+                if let Some((prev_xmin, prev_xmax)) = row_xmin_xmax(prev_bytes) {
+                    if !allow_overwrite
+                        && vis.is_live_for_insert(prev_xmin, prev_xmax, snap.txn_id)
+                    {
+                        return Err(DovetailError::DuplicateKey);
+                    }
+                    if vis.has_write_conflict(prev_xmin, &snap)
+                        || (prev_xmax != 0 && vis.has_write_conflict(prev_xmax, &snap))
+                    {
+                        return Err(DovetailError::TxnAborted(
+                            "Snapshot Isolation write-write conflict (First-Committer-Wins)".into(),
+                        ));
+                    }
+                    if !pushed_vs && prev_xmin != snap.txn_id {
+                        if prev_xmax == 0 {
+                            db.version_store.push_old_version(
+                                table_id,
+                                &key,
+                                prev_xmin,
+                                snap.txn_id,
+                                prev_bytes.to_vec(),
+                            );
+                            pushed_vs = true;
+                        } else if prev_xmax != snap.txn_id && db.txn_mgr.active_txn_count() > 1 {
+                            db.version_store.push_old_version(
+                                table_id,
+                                &key,
+                                prev_xmin,
+                                prev_xmax,
+                                prev_bytes.to_vec(),
+                            );
+                        }
+                    }
+                } else if !allow_overwrite {
+                    return Err(DovetailError::DuplicateKey);
+                }
+                Ok(())
+            });
+        drop(vis);
+
+        let prev_opt = match prev_res {
+            Ok(p) => p,
+            Err(e) => {
+                if newly_locked.is_some() {
+                    self.db
+                        .lock_mgr
+                        .unlock_one_8(table_id, key, self.snapshot.txn_id);
+                    self.locked_keys.pop();
+                }
+                return Err(e);
+            }
+        };
+
         let new_root = entry.tree.root_page_id();
         if new_root != old_root {
             self.db.persist_table_root(&entry, new_root, cur_lsn)?;
         }
 
-        // Maintain secondary indexes live (restored on rollback!)
-        let idxs = entry.json_indexes.read().unwrap().values().cloned().collect::<Vec<_>>();
+        // Maintain secondary indexes live (restored on rollback!); skip unindexing dead tombstones.
+        let prev_is_live_indexed = prev_opt
+            .as_deref()
+            .and_then(row_xmin_xmax)
+            .map_or(prev_opt.is_some(), |(_, xmax)| xmax == 0);
+        let idxs = entry
+            .json_indexes
+            .read()
+            .unwrap()
+            .values()
+            .cloned()
+            .collect::<Vec<_>>();
         for idx in idxs {
-            if let Some(UndoEntry::RestorePrevious { ref prev_bytes, .. }) = self.undo_log.last() {
-                idx.unindex_row(&entry.schema, &key, prev_bytes, cur_lsn)?;
+            if prev_is_live_indexed {
+                if let Some(ref prev_bytes) = prev_opt {
+                    idx.unindex_row(&entry.schema, &key, prev_bytes, cur_lsn)?;
+                }
             }
             idx.index_row(&entry.schema, &key, &row_buf, cur_lsn)?;
+        }
+
+        if let Some(prev_bytes) = prev_opt {
+            self.undo_log.push(UndoEntry::RestorePrevious {
+                table_id,
+                key: key_vec.clone(),
+                prev_bytes,
+                pushed_to_version_store: pushed_vs,
+            });
+        } else {
+            self.undo_log.push(UndoEntry::DeleteInserted {
+                table_id,
+                key: key_vec.clone(),
+            });
         }
 
         self.wal_ops.push(WalPayload::PutRow {
@@ -156,48 +240,71 @@ impl<'a> Transaction<'a> {
     /// Logically deletes a row inside this transaction (marks xmax = txn_id so older snapshots still see it).
     pub fn delete_row_i64(&mut self, table_id: TableId, pk: i64) -> Result<bool> {
         self.ensure_active()?;
+        self.db.ensure_writable()?;
         let entry = self.db.get_table(table_id)?;
         let key = encode_i64_key(pk);
         let key_vec = key.to_vec();
 
-        self.db
+        let newly_locked = self
+            .db
             .lock_mgr
-            .try_lock(table_id, &key, self.snapshot.txn_id)?;
-        self.locked_keys.push((table_id, key_vec.clone()));
+            .try_lock_8(table_id, key, self.snapshot.txn_id)?;
+        if newly_locked.is_some() {
+            self.locked_keys.push((table_id, key_vec.clone()));
+        }
 
         let existing = match entry.tree.get(&key)? {
             Some(b) => b,
-            None => return Ok(false),
+            None => {
+                if newly_locked.is_some() {
+                    self.db
+                        .lock_mgr
+                        .unlock_one_8(table_id, key, self.snapshot.txn_id);
+                    self.locked_keys.pop();
+                }
+                return Ok(false);
+            }
         };
         let Some((prev_xmin, prev_xmax)) = row_xmin_xmax(&existing) else {
+            if newly_locked.is_some() {
+                self.db
+                    .lock_mgr
+                    .unlock_one_8(table_id, key, self.snapshot.txn_id);
+                self.locked_keys.pop();
+            }
             return Ok(false);
         };
-        if self.db.txn_mgr.has_write_conflict(prev_xmin, &self.snapshot)
-            || (prev_xmax != 0 && self.db.txn_mgr.has_write_conflict(prev_xmax, &self.snapshot))
         {
-            return Err(DovetailError::TxnAborted(
-                "Snapshot Isolation write-write conflict on DELETE".into(),
-            ));
-        }
-
-        // If already invisibly deleted before our snapshot, nothing to delete.
-        if !self
-            .db
-            .txn_mgr
-            .is_visible(prev_xmin, prev_xmax, &self.snapshot)
-        {
-            return Ok(false);
+            let vis = self.db.txn_mgr.visibility_guard();
+            if vis.has_write_conflict(prev_xmin, &self.snapshot)
+                || (prev_xmax != 0 && vis.has_write_conflict(prev_xmax, &self.snapshot))
+            {
+                drop(vis);
+                if newly_locked.is_some() {
+                    self.db
+                        .lock_mgr
+                        .unlock_one_8(table_id, key, self.snapshot.txn_id);
+                    self.locked_keys.pop();
+                }
+                return Err(DovetailError::TxnAborted(
+                    "Snapshot Isolation write-write conflict on DELETE".into(),
+                ));
+            }
+            // If already invisibly deleted before our snapshot, nothing to delete.
+            if !vis.is_visible(prev_xmin, prev_xmax, &self.snapshot) {
+                drop(vis);
+                if newly_locked.is_some() {
+                    self.db
+                        .lock_mgr
+                        .unlock_one_8(table_id, key, self.snapshot.txn_id);
+                    self.locked_keys.pop();
+                }
+                return Ok(false);
+            }
         }
 
         // Mark tombstone by stamping xmax = self.snapshot.txn_id (older snapshots still see it!)
         let tombstoned = tombstone_row_bytes(&existing, self.snapshot.txn_id);
-
-        self.undo_log.push(UndoEntry::RestorePrevious {
-            table_id,
-            key: key_vec.clone(),
-            prev_bytes: existing,
-            pushed_to_version_store: false,
-        });
 
         if !self.has_written {
             self.has_written = true;
@@ -205,6 +312,22 @@ impl<'a> Transaction<'a> {
         }
         let cur_lsn = self.db.wal.current_lsn();
         entry.tree.insert(&key, &tombstoned, cur_lsn, true)?;
+        let idxs = entry
+            .json_indexes
+            .read()
+            .unwrap()
+            .values()
+            .cloned()
+            .collect::<Vec<_>>();
+        for idx in idxs {
+            idx.unindex_row(&entry.schema, &key, &existing, cur_lsn)?;
+        }
+        self.undo_log.push(UndoEntry::RestorePrevious {
+            table_id,
+            key: key_vec.clone(),
+            prev_bytes: existing,
+            pushed_to_version_store: false,
+        });
         self.wal_ops.push(WalPayload::DeleteRow {
             table_id,
             key: key_vec,
@@ -273,10 +396,12 @@ impl<'a> Transaction<'a> {
                 self.db.pool.end_write_txn();
             }
         } else {
-            self.db.txn_mgr.commit(self.snapshot.txn_id);
             if self.has_written {
+                self.db.txn_mgr.commit(self.snapshot.txn_id);
                 self.has_written = false;
                 self.db.pool.end_write_txn();
+            } else {
+                self.db.txn_mgr.end_read_only(self.snapshot.txn_id);
             }
         }
         self.db
@@ -284,8 +409,10 @@ impl<'a> Transaction<'a> {
             .release_all(self.snapshot.txn_id, &self.locked_keys);
         self.finished = true;
 
-        // Opportunistic lightweight GC when versions accumulate
-        if !self.undo_log.is_empty() {
+        // Opportunistic lightweight GC when versions accumulate or no other txn is active
+        if !self.undo_log.is_empty()
+            && (self.db.version_store.len() >= 256 || !self.db.txn_mgr.has_active_txns())
+        {
             let watermark = self.db.txn_mgr.oldest_active_read_ts();
             let _ = self.db.version_store.gc(watermark, &self.db.txn_mgr);
         }
@@ -306,6 +433,7 @@ impl<'a> Transaction<'a> {
         if self.finished {
             return;
         }
+        let had_undo = !self.undo_log.is_empty();
         let cur_lsn = self.db.wal.current_lsn();
         while let Some(entry) = self.undo_log.pop() {
             match entry {
@@ -355,7 +483,11 @@ impl<'a> Transaction<'a> {
                                 if let Some(ref cb) = cur_row {
                                     let _ = idx.unindex_row(&tbl.schema, &pk_be, cb, cur_lsn);
                                 }
-                                let _ = idx.index_row(&tbl.schema, &pk_be, &prev_bytes, cur_lsn);
+                                let prev_is_tombstone = row_xmin_xmax(&prev_bytes)
+                                    .map_or(false, |(_, xmax)| xmax != 0);
+                                if !prev_is_tombstone {
+                                    let _ = idx.index_row(&tbl.schema, &pk_be, &prev_bytes, cur_lsn);
+                                }
                             }
                         }
                     }
@@ -369,7 +501,11 @@ impl<'a> Transaction<'a> {
                 }
             }
         }
-        self.db.txn_mgr.abort(self.snapshot.txn_id);
+        if had_undo {
+            self.db.txn_mgr.abort(self.snapshot.txn_id);
+        } else {
+            self.db.txn_mgr.end_read_only(self.snapshot.txn_id);
+        }
         self.db
             .lock_mgr
             .release_all(self.snapshot.txn_id, &self.locked_keys);

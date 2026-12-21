@@ -524,17 +524,21 @@ impl Connection {
                 self.db.pool.end_write_txn();
             }
         } else {
-            self.db.txn_mgr.commit(tx.snapshot.txn_id);
             if tx.has_written {
+                self.db.txn_mgr.commit(tx.snapshot.txn_id);
                 tx.has_written = false;
                 self.db.pool.end_write_txn();
+            } else {
+                self.db.txn_mgr.end_read_only(tx.snapshot.txn_id);
             }
         }
         self.db
             .lock_mgr
             .release_all_8(tx.snapshot.txn_id, &tx.locked_keys, tx.locked_shard_mask);
 
-        if !tx.undo_log.is_empty() {
+        if !tx.undo_log.is_empty()
+            && (self.db.version_store.len() >= 256 || !self.db.txn_mgr.has_active_txns())
+        {
             let wm = self.db.txn_mgr.oldest_active_read_ts();
             let _ = self.db.version_store.gc(wm, &self.db.txn_mgr);
         }
@@ -689,7 +693,11 @@ impl Connection {
                             if let Some(ref cb) = cur_row {
                                 let _ = idx.unindex_row(&tbl.schema, &key, cb, cur_lsn);
                             }
-                            let _ = idx.index_row(&tbl.schema, &key, &prev_bytes, cur_lsn);
+                            let prev_is_tombstone = row_xmin_xmax(&prev_bytes)
+                                .map_or(false, |(_, xmax)| xmax != 0);
+                            if !prev_is_tombstone {
+                                let _ = idx.index_row(&tbl.schema, &key, &prev_bytes, cur_lsn);
+                            }
                         }
                     }
                     if pushed_to_version_store {
@@ -702,6 +710,7 @@ impl Connection {
     }
 
     fn rollback_state(&self, tx: &mut ActiveSessionTxn) {
+        let had_undo = !tx.undo_log.is_empty();
         let cur_lsn = self.db.wal.current_lsn();
         let txn_id = tx.snapshot.txn_id;
         tx.pending_gin_fts.clear();
@@ -714,7 +723,7 @@ impl Connection {
             tx.gin_fts_flushed_watermark,
         );
         tx.gin_fts_flushed_watermark = 0;
-        if tx.has_written {
+        if had_undo {
             self.db.txn_mgr.abort(txn_id);
         } else {
             self.db.txn_mgr.end_read_only(txn_id);
@@ -807,23 +816,35 @@ impl Connection {
                     }
                 }
             }
-            // Fast Path 3: Precompiled parameterized PK UPDATE inside active explicit transaction
-            if self.active.is_some() {
-                if let Some(ref upd_plan) = prepared.fast_pk_update {
-                    if self.db.ddl_epoch.load(AtomicOrdering::Acquire) == upd_plan.ddl_epoch
-                        && !upd_plan.entry.0.has_triggers.load(AtomicOrdering::Acquire)
-                        && !self.db.has_foreign_keys.load(AtomicOrdering::Acquire)
-                    {
-                        if let Some(Value::Int64(pk)) = params.get(upd_plan.pk_param_idx) {
-                            // Ultra-fast zero-decode in-place fixed Int64 column patch!
-                            if let Some(ref patches) = upd_plan.fixed_i64_patches {
-                                let all_i64_or_null = patches.iter().all(|&(_, _, pidx)| {
-                                    matches!(
-                                        params.get(pidx),
-                                        Some(Value::Int64(_)) | Some(Value::Null)
-                                    )
-                                });
-                                if all_i64_or_null {
+            // Fast Path 3: Precompiled parameterized PK UPDATE (both explicit txn & atomic autocommit!)
+            if let Some(ref upd_plan) = prepared.fast_pk_update {
+                if self.db.ddl_epoch.load(AtomicOrdering::Acquire) == upd_plan.ddl_epoch
+                    && !upd_plan.entry.0.has_triggers.load(AtomicOrdering::Acquire)
+                    && !self.db.has_foreign_keys.load(AtomicOrdering::Acquire)
+                {
+                    if let Some(Value::Int64(pk)) = params.get(upd_plan.pk_param_idx) {
+                        let fixed_ok = upd_plan.fixed_i64_patches.as_ref().map_or(false, |patches| {
+                            patches.iter().all(|&(_, _, pidx)| {
+                                matches!(
+                                    params.get(pidx),
+                                    Some(Value::Int64(_)) | Some(Value::Null)
+                                )
+                            })
+                        });
+                        let types_ok = fixed_ok
+                            || upd_plan.assigns.iter().all(|&(_, dt, pidx)| {
+                                params.get(pidx).map_or(false, |v| {
+                                    matches!(v, Value::Null) || v.data_type() == Some(dt)
+                                })
+                            });
+                        if types_ok {
+                            let autocommit = self.active.is_none();
+                            if autocommit {
+                                self.begin()?;
+                            }
+                            let res = (|| -> Result<QueryResult> {
+                                if fixed_ok {
+                                    let patches = upd_plan.fixed_i64_patches.as_ref().unwrap();
                                     let updated = self.patch_fixed_i64_in_active_txn_entry(
                                         upd_plan.table_id,
                                         &upd_plan.entry.0,
@@ -833,13 +854,6 @@ impl Connection {
                                     )?;
                                     return Ok(QueryResult::empty(if updated { 1 } else { 0 }));
                                 }
-                            }
-                            let types_ok = upd_plan.assigns.iter().all(|&(_, dt, pidx)| {
-                                params.get(pidx).map_or(false, |v| {
-                                    matches!(v, Value::Null) || v.data_type() == Some(dt)
-                                })
-                            });
-                            if types_ok {
                                 let snap = self.active.as_ref().unwrap().snapshot;
                                 if let Some(mut row) = self.db.get_row_i64_at_snapshot(
                                     upd_plan.table_id,
@@ -856,11 +870,24 @@ impl Connection {
                                         *pk,
                                         &row,
                                     )?;
-                                    return Ok(QueryResult::empty(1));
+                                    Ok(QueryResult::empty(1))
                                 } else {
-                                    return Ok(QueryResult::empty(0));
+                                    Ok(QueryResult::empty(0))
+                                }
+                            })();
+                            if autocommit {
+                                match res {
+                                    Ok(qr) => {
+                                        self.commit()?;
+                                        return Ok(qr);
+                                    }
+                                    Err(e) => {
+                                        let _ = self.rollback();
+                                        return Err(e);
+                                    }
                                 }
                             }
+                            return res;
                         }
                     }
                 }
@@ -986,9 +1013,38 @@ impl Connection {
             _ => {}
         }
 
-        // If no explicit transaction is active, execute via fast autocommit path on Database.
+        // If no explicit transaction is active:
+        // - Autocommit read-modify-write DML (UPDATE, DELETE, UPSERT / INSERT OR REPLACE) MUST execute
+        //   inside an atomic Snapshot Isolation transaction so reads, per-row locks, First-Committer-Wins
+        //   checks, and WAL commit happen atomically with ZERO lost updates!
+        // - Pure SELECT, DDL, and plain strict INSERT (which already acquires row locks before PK check)
+        //   continue on the direct fast path on Database.
         if self.active.is_none() {
-            return self.db.execute_stmt(stmt, params);
+            let needs_atomic_txn = match stmt {
+                Statement::Update(_) | Statement::Delete(_) => true,
+                Statement::Insert(ins) => ins.on_conflict.is_some() || ins.or_replace,
+                _ => false,
+            };
+            if !needs_atomic_txn {
+                return self.db.execute_stmt(stmt, params);
+            }
+            self.begin()?;
+            let res = match stmt {
+                Statement::Update(upd) => self.exec_update_in_txn(upd, params),
+                Statement::Delete(del) => self.exec_delete_in_txn(del, params),
+                Statement::Insert(ins) => self.exec_insert_in_txn(ins, params),
+                _ => unreachable!(),
+            };
+            return match res {
+                Ok(qr) => {
+                    self.commit()?;
+                    Ok(qr)
+                }
+                Err(e) => {
+                    let _ = self.rollback();
+                    Err(e)
+                }
+            };
         }
 
         // Inside an active MVCC transaction!
@@ -1055,7 +1111,8 @@ impl Connection {
             }
         }
 
-        if let Some(shard) = self.db.lock_mgr.try_lock_8(table_id, key, snap.txn_id)? {
+        let newly_locked = self.db.lock_mgr.try_lock_8(table_id, key, snap.txn_id)?;
+        if let Some(shard) = newly_locked {
             let tx = self.active.as_mut().unwrap();
             tx.locked_keys.push((table_id, key));
             tx.locked_shard_mask |= 1u64 << shard;
@@ -1084,7 +1141,7 @@ impl Connection {
             let vis = db.txn_mgr.visibility_guard();
             let mut pushed_vs = false;
             let scratch = &mut self.scratch_row_buf;
-            let in_place = entry.tree.update_inline_in_place(&key, cur_lsn, |row_bytes| {
+            let in_place_res = entry.tree.update_inline_in_place(&key, cur_lsn, |row_bytes| {
                 let Some((prev_xmin, prev_xmax)) = row_xmin_xmax(row_bytes) else {
                     return Ok(None);
                 };
@@ -1115,8 +1172,18 @@ impl Connection {
                 scratch.clear();
                 scratch.extend_from_slice(row_bytes);
                 Ok(Some(prev_vec))
-            })?;
+            });
             drop(vis);
+            let in_place = match in_place_res {
+                Ok(v) => v,
+                Err(e) => {
+                    if newly_locked.is_some() {
+                        self.db.lock_mgr.unlock_one_8(table_id, key, snap.txn_id);
+                        self.active.as_mut().unwrap().locked_keys.pop();
+                    }
+                    return Err(e);
+                }
+            };
             if let Some(prev_bytes) = in_place {
                 let tx = self.active.as_mut().unwrap();
                 tx.undo_log.push(SessionUndo::RestorePrevious {
@@ -1307,12 +1374,12 @@ impl Connection {
         }
 
         let cur_lsn = self.db.wal.current_lsn();
-        // Fast-path A: O(1) rightmost-leaf append! Key is guaranteed strictly new (> max key),
-        // so skip visibility_guard AND root-to-leaf traversal completely!
+        // Fast-path A: O(1) rightmost-leaf append for strict INSERTs (key guaranteed strictly > max key).
         let mut pushed_vs = false;
-        let prev_res = if entry
-            .tree
-            .try_append_rightmost(&key, &self.scratch_row_buf, cur_lsn)?
+        let prev_res = if !allow_overwrite
+            && entry
+                .tree
+                .try_append_rightmost(&key, &self.scratch_row_buf, cur_lsn)?
         {
             Ok(None)
         } else {
@@ -1338,15 +1405,25 @@ impl Connection {
                         }
                         // Publish old version into VersionStore BEFORE overwriting B+Tree leaf so
                         // concurrent snapshot readers NEVER observe a gap between B+Tree and VersionStore!
-                        if !pushed_vs && prev_xmin != snap.txn_id && prev_xmax == 0 {
-                            db.version_store.push_old_version(
-                                table_id,
-                                &key,
-                                prev_xmin,
-                                snap.txn_id,
-                                prev_bytes.to_vec(),
-                            );
-                            pushed_vs = true;
+                        if !pushed_vs && prev_xmin != snap.txn_id {
+                            if prev_xmax == 0 {
+                                db.version_store.push_old_version(
+                                    table_id,
+                                    &key,
+                                    prev_xmin,
+                                    snap.txn_id,
+                                    prev_bytes.to_vec(),
+                                );
+                                pushed_vs = true;
+                            } else if prev_xmax != snap.txn_id && db.txn_mgr.active_txn_count() > 1 {
+                                db.version_store.push_old_version(
+                                    table_id,
+                                    &key,
+                                    prev_xmin,
+                                    prev_xmax,
+                                    prev_bytes.to_vec(),
+                                );
+                            }
                         }
                     } else if !allow_overwrite {
                         return Err(DovetailError::DuplicateKey);
@@ -1373,6 +1450,13 @@ impl Connection {
             }
         };
 
+        // A committed tombstone (`xmax != 0`) was already unindexed at DELETE time;
+        // do NOT treat it as an indexed prior row (otherwise GIN/FTS set-diff skips shared tokens!).
+        let prev_is_live_indexed = prev_opt
+            .as_deref()
+            .and_then(row_xmin_xmax)
+            .map_or(prev_opt.is_some(), |(_, xmax)| xmax == 0);
+
         let mut has_gin_fts = false;
         if has_indexes {
             let idxs_guard = entry.json_indexes.read().unwrap();
@@ -1384,8 +1468,10 @@ impl Connection {
                     has_gin_fts = true;
                     continue;
                 }
-                if let Some(ref old_b) = prev_opt {
-                    idx.unindex_row(&entry.schema, &key, old_b, cur_lsn)?;
+                if prev_is_live_indexed {
+                    if let Some(ref old_b) = prev_opt {
+                        idx.unindex_row(&entry.schema, &key, old_b, cur_lsn)?;
+                    }
                 }
                 idx.index_row(&entry.schema, &key, &self.scratch_row_buf, cur_lsn)?;
             }
@@ -1397,7 +1483,11 @@ impl Connection {
             tx.pending_gin_fts.push(PendingGinFtsDelta {
                 table_id,
                 key,
-                old_bytes: prev_opt.clone(),
+                old_bytes: if prev_is_live_indexed {
+                    prev_opt.clone()
+                } else {
+                    None
+                },
                 new_bytes: Some(self.scratch_row_buf.clone()),
                 undo_idx,
             });
@@ -1432,36 +1522,49 @@ impl Connection {
         let key = encode_i64_key(pk);
         let snap = self.active.as_ref().unwrap().snapshot;
 
-        if let Some(shard) = self.db.lock_mgr.try_lock_8(table_id, key, snap.txn_id)? {
+        let newly_locked = self.db.lock_mgr.try_lock_8(table_id, key, snap.txn_id)?;
+        if let Some(shard) = newly_locked {
             let tx = self.active.as_mut().unwrap();
             tx.locked_keys.push((table_id, key));
             tx.locked_shard_mask |= 1u64 << shard;
         }
 
-        // Enable NO-STEAL protection before dirtying any B+Tree page in this explicit txn.
-        {
-            let tx = self.active.as_mut().unwrap();
-            if !tx.has_written {
-                tx.has_written = true;
-                self.db.pool.begin_write_txn();
-            }
-        }
-
         let Some(existing) = entry.tree.get(&key)? else {
+            if newly_locked.is_some() {
+                self.db.lock_mgr.unlock_one_8(table_id, key, snap.txn_id);
+                self.active.as_mut().unwrap().locked_keys.pop();
+            }
             return Ok(false);
         };
         let Some((prev_xmin, prev_xmax)) = row_xmin_xmax(&existing) else {
+            if newly_locked.is_some() {
+                self.db.lock_mgr.unlock_one_8(table_id, key, snap.txn_id);
+                self.active.as_mut().unwrap().locked_keys.pop();
+            }
             return Ok(false);
         };
-        if self.db.txn_mgr.has_write_conflict(prev_xmin, &snap)
-            || (prev_xmax != 0 && self.db.txn_mgr.has_write_conflict(prev_xmax, &snap))
         {
-            return Err(DovetailError::TxnAborted(
-                "Snapshot Isolation write-write conflict on DELETE".into(),
-            ));
-        }
-        if !self.db.txn_mgr.is_visible(prev_xmin, prev_xmax, &snap) {
-            return Ok(false);
+            let vis = self.db.txn_mgr.visibility_guard();
+            if vis.has_write_conflict(prev_xmin, &snap)
+                || (prev_xmax != 0 && vis.has_write_conflict(prev_xmax, &snap))
+            {
+                drop(vis);
+                if newly_locked.is_some() {
+                    self.db.lock_mgr.unlock_one_8(table_id, key, snap.txn_id);
+                    self.active.as_mut().unwrap().locked_keys.pop();
+                }
+                return Err(DovetailError::TxnAborted(
+                    "Snapshot Isolation write-write conflict on DELETE".into(),
+                ));
+            }
+            if !vis.is_visible(prev_xmin, prev_xmax, &snap) {
+                drop(vis);
+                if newly_locked.is_some() {
+                    self.db.lock_mgr.unlock_one_8(table_id, key, snap.txn_id);
+                    self.active.as_mut().unwrap().locked_keys.pop();
+                }
+                return Ok(false);
+            }
         }
 
         let tombstoned = tombstone_row_bytes(&existing, snap.txn_id);
@@ -1827,6 +1930,16 @@ impl Connection {
                     {
                         continue;
                     }
+                    Err(DovetailError::DuplicateKey)
+                        if matches!(
+                            ins.on_conflict.as_ref().map(|c| &c.action),
+                            Some(dovetail_sql::OnConflictAction::DoUpdate(_))
+                        ) =>
+                    {
+                        return Err(DovetailError::TxnAborted(
+                            "Snapshot Isolation write-write conflict on UPSERT".into(),
+                        ));
+                    }
                     Err(e) => return Err(e),
                 }
                 trigger::fire_triggers_in_conn(
@@ -2188,68 +2301,108 @@ impl Connection {
             bound_assigns.push((col_idx, entry.schema.columns[col_idx].data_type, be));
         }
 
-        let mut updated_rows = Vec::with_capacity(eval_rows.len());
-        for (old_pk, old_row, eval_row) in eval_rows {
-            let mut new_row = old_row.clone();
-            for (col_idx, dt, be) in &bound_assigns {
-                let raw = eval_bound(be, &eval_row, self.db.json_dict())?;
-                new_row[*col_idx] = if matches!(raw, Value::Null) {
-                    Value::Null
-                } else if raw.data_type() == Some(*dt) {
-                    raw
+        // Snapshot statement-level undo boundary so multi-row UPDATE rolls back atomically on ANY error!
+        let (stmt_undo_len, stmt_wal_len, stmt_arena_len, stmt_locked_len) = {
+            let tx = self.active.as_ref().unwrap();
+            (
+                tx.undo_log.len(),
+                tx.wal_entries.len(),
+                tx.wal_arena.len(),
+                tx.locked_keys.len(),
+            )
+        };
+
+        let stmt_res: Result<Vec<Vec<Value>>> = (|| {
+            let mut updated_rows = Vec::with_capacity(eval_rows.len());
+            for (old_pk, old_row, eval_row) in eval_rows {
+                let mut new_row = old_row.clone();
+                for (col_idx, dt, be) in &bound_assigns {
+                    let raw = eval_bound(be, &eval_row, self.db.json_dict())?;
+                    new_row[*col_idx] = if matches!(raw, Value::Null) {
+                        Value::Null
+                    } else if raw.data_type() == Some(*dt) {
+                        raw
+                    } else {
+                        cast_value(raw, *dt, self.db.json_dict())?
+                    };
+                }
+                let new_pk = if entry.constraints.synthetic_pk {
+                    old_pk
                 } else {
-                    cast_value(raw, *dt, self.db.json_dict())?
+                    match new_row[entry.schema.primary_key_col] {
+                        Value::Int64(id) => id,
+                        _ => continue,
+                    }
                 };
-            }
-            let new_pk = if entry.constraints.synthetic_pk {
-                old_pk
-            } else {
-                match new_row[entry.schema.primary_key_col] {
-                    Value::Int64(id) => id,
-                    _ => continue,
+                self.db.enforce_check_constraints(&entry, &new_row)?;
+                self.db
+                    .enforce_unique_constraints(&entry, old_pk, &new_row)?;
+                if new_pk != old_pk {
+                    if self.db.get_row_i64_at_snapshot(tid, new_pk, &snap)?.is_some() {
+                        return Err(DovetailError::DuplicateKey);
+                    }
                 }
-            };
-            self.db.enforce_check_constraints(&entry, &new_row)?;
-            self.db
-                .enforce_unique_constraints(&entry, old_pk, &new_row)?;
-            if new_pk != old_pk {
-                if self.db.get_row_i64_at_snapshot(tid, new_pk, &snap)?.is_some() {
-                    return Err(DovetailError::DuplicateKey);
+                self.db
+                    .enforce_foreign_keys_on_write(&entry, &new_row, &snap)?;
+                trigger::fire_triggers_in_conn(
+                    self,
+                    &upd.table_name,
+                    &entry.schema,
+                    TriggerTiming::Before,
+                    TriggerEvent::Update,
+                    Some(&old_row),
+                    Some(&new_row),
+                )?;
+                self.enforce_foreign_keys_on_update_in_txn(
+                    &upd.table_name,
+                    &entry.schema,
+                    &old_row,
+                    &new_row,
+                    &snap,
+                )?;
+                if new_pk != old_pk {
+                    self.delete_row_in_active_txn(tid, old_pk)?;
                 }
+                self.put_row_in_active_txn(tid, new_pk, &new_row)?;
+                trigger::fire_triggers_in_conn(
+                    self,
+                    &upd.table_name,
+                    &entry.schema,
+                    TriggerTiming::After,
+                    TriggerEvent::Update,
+                    Some(&old_row),
+                    Some(&new_row),
+                )?;
+                updated_rows.push(new_row);
             }
-            self.db
-                .enforce_foreign_keys_on_write(&entry, &new_row, &snap)?;
-            trigger::fire_triggers_in_conn(
-                self,
-                &upd.table_name,
-                &entry.schema,
-                TriggerTiming::Before,
-                TriggerEvent::Update,
-                Some(&old_row),
-                Some(&new_row),
-            )?;
-            self.enforce_foreign_keys_on_update_in_txn(
-                &upd.table_name,
-                &entry.schema,
-                &old_row,
-                &new_row,
-                &snap,
-            )?;
-            if new_pk != old_pk {
-                self.delete_row_in_active_txn(tid, old_pk)?;
+            Ok(updated_rows)
+        })();
+
+        let updated_rows = match stmt_res {
+            Ok(rows) => rows,
+            Err(e) => {
+                let cur_lsn = self.db.wal.current_lsn();
+                let tx = self.active.as_mut().unwrap();
+                let txn_id = tx.snapshot.txn_id;
+                tx.pending_gin_fts.retain(|d| d.undo_idx < stmt_undo_len);
+                Self::apply_undo_entries(
+                    &self.db,
+                    &mut tx.undo_log,
+                    stmt_undo_len,
+                    txn_id,
+                    cur_lsn,
+                    tx.gin_fts_flushed_watermark,
+                );
+                tx.gin_fts_flushed_watermark = tx.gin_fts_flushed_watermark.min(stmt_undo_len);
+                tx.wal_entries.truncate(stmt_wal_len);
+                tx.wal_arena.truncate(stmt_arena_len);
+                for &(t, k) in &tx.locked_keys[stmt_locked_len..] {
+                    self.db.lock_mgr.unlock_one_8(t, k, txn_id);
+                }
+                tx.locked_keys.truncate(stmt_locked_len);
+                return Err(e);
             }
-            self.put_row_in_active_txn(tid, new_pk, &new_row)?;
-            trigger::fire_triggers_in_conn(
-                self,
-                &upd.table_name,
-                &entry.schema,
-                TriggerTiming::After,
-                TriggerEvent::Update,
-                Some(&old_row),
-                Some(&new_row),
-            )?;
-            updated_rows.push(new_row);
-        }
+        };
         self.db.build_dml_result(
             &upd.table_name,
             &entry.schema,
@@ -2362,36 +2515,76 @@ impl Connection {
             )?
         };
 
-        let mut deleted_rows = Vec::new();
-        for (pk, row) in matched {
-            self.enforce_foreign_keys_on_delete_in_txn(
-                &del.table_name,
-                &entry.schema,
-                &row,
-                &snap,
-            )?;
-            trigger::fire_triggers_in_conn(
-                self,
-                &del.table_name,
-                &entry.schema,
-                TriggerTiming::Before,
-                TriggerEvent::Delete,
-                Some(&row),
-                None,
-            )?;
-            if self.delete_row_in_active_txn(tid, pk)? {
+        // Snapshot statement-level undo boundary so multi-row DELETE rolls back atomically on ANY error!
+        let (stmt_undo_len, stmt_wal_len, stmt_arena_len, stmt_locked_len) = {
+            let tx = self.active.as_ref().unwrap();
+            (
+                tx.undo_log.len(),
+                tx.wal_entries.len(),
+                tx.wal_arena.len(),
+                tx.locked_keys.len(),
+            )
+        };
+
+        let stmt_res: Result<Vec<Vec<Value>>> = (|| {
+            let mut deleted_rows = Vec::new();
+            for (pk, row) in matched {
+                self.enforce_foreign_keys_on_delete_in_txn(
+                    &del.table_name,
+                    &entry.schema,
+                    &row,
+                    &snap,
+                )?;
                 trigger::fire_triggers_in_conn(
                     self,
                     &del.table_name,
                     &entry.schema,
-                    TriggerTiming::After,
+                    TriggerTiming::Before,
                     TriggerEvent::Delete,
                     Some(&row),
                     None,
                 )?;
-                deleted_rows.push(row);
+                if self.delete_row_in_active_txn(tid, pk)? {
+                    trigger::fire_triggers_in_conn(
+                        self,
+                        &del.table_name,
+                        &entry.schema,
+                        TriggerTiming::After,
+                        TriggerEvent::Delete,
+                        Some(&row),
+                        None,
+                    )?;
+                    deleted_rows.push(row);
+                }
             }
-        }
+            Ok(deleted_rows)
+        })();
+
+        let deleted_rows = match stmt_res {
+            Ok(rows) => rows,
+            Err(e) => {
+                let cur_lsn = self.db.wal.current_lsn();
+                let tx = self.active.as_mut().unwrap();
+                let txn_id = tx.snapshot.txn_id;
+                tx.pending_gin_fts.retain(|d| d.undo_idx < stmt_undo_len);
+                Self::apply_undo_entries(
+                    &self.db,
+                    &mut tx.undo_log,
+                    stmt_undo_len,
+                    txn_id,
+                    cur_lsn,
+                    tx.gin_fts_flushed_watermark,
+                );
+                tx.gin_fts_flushed_watermark = tx.gin_fts_flushed_watermark.min(stmt_undo_len);
+                tx.wal_entries.truncate(stmt_wal_len);
+                tx.wal_arena.truncate(stmt_arena_len);
+                for &(t, k) in &tx.locked_keys[stmt_locked_len..] {
+                    self.db.lock_mgr.unlock_one_8(t, k, txn_id);
+                }
+                tx.locked_keys.truncate(stmt_locked_len);
+                return Err(e);
+            }
+        };
         self.db.build_dml_result(
             &del.table_name,
             &entry.schema,
