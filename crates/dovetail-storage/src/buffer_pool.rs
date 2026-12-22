@@ -1080,6 +1080,127 @@ impl BufferPool {
         Ok(())
     }
 
+    /// Returns true if any resident frame is dirty or any spilled dirty pages are pending in `.dtspill`.
+    pub fn has_dirty_pages(&self) -> bool {
+        for frame in &self.frames {
+            if frame.page_id.load(Ordering::Acquire) != INVALID_PAGE_ID
+                && frame.dirty.load(Ordering::Acquire)
+            {
+                return true;
+            }
+        }
+        !self.evictor.lock().unwrap().spill.slots.is_empty()
+    }
+
+    /// Counts currently dirty resident frames plus spilled dirty pages in `.dtspill`.
+    pub fn dirty_page_count(&self) -> usize {
+        let resident = self
+            .frames
+            .iter()
+            .filter(|f| {
+                f.page_id.load(Ordering::Acquire) != INVALID_PAGE_ID
+                    && f.dirty.load(Ordering::Acquire)
+            })
+            .count();
+        resident + self.evictor.lock().unwrap().spill.slots.len()
+    }
+
+    /// Returns true if deferred page frees are awaiting reclamation at checkpoint.
+    pub fn has_deferred_frees(&self) -> bool {
+        !self.pending_frees.lock().unwrap().is_empty()
+    }
+
+    /// Non-blocking Phase-1 pre-flush for checkpoints: flushes all currently committed dirty pages
+    /// safely through `.dtdwb` -> `.dtdb` WITHOUT advancing `checkpoint_lsn` or resetting `.dtwal`,
+    /// so callers do NOT need to hold `checkpoint_gate.write()` while bulk disk I/O runs!
+    /// Strictly enforces NO-STEAL by re-checking `current_uncommitted_epoch()` under each page latch.
+    pub fn pre_flush_committed_dirty_pages(&self) -> Result<usize> {
+        const DWB_CHUNK_PAGES: usize = 128; // ~2 MiB peak flush buffer
+        let mut prepared = Vec::with_capacity(DWB_CHUNK_PAGES);
+        let mut dwb_stream: Option<crate::pager::DoublewriteStream<'_>> = None;
+        let mut total_flushed = 0usize;
+
+        for frame in &self.frames {
+            let pid = frame.page_id.load(Ordering::Acquire);
+            if pid == INVALID_PAGE_ID || !frame.dirty.load(Ordering::Acquire) {
+                continue;
+            }
+            if let Some(ep) = self.current_uncommitted_epoch() {
+                if frame.uncommitted_epoch.load(Ordering::Acquire) == ep {
+                    continue;
+                }
+            }
+            let mut page = frame.page.write().unwrap();
+            if frame.page_id.load(Ordering::Acquire) == pid
+                && frame.dirty.load(Ordering::Acquire)
+            {
+                // Re-check NO-STEAL guard under the exclusive page latch in case a concurrent
+                // write transaction started and dirtied this page mid-pre-flush!
+                if let Some(ep) = self.current_uncommitted_epoch() {
+                    if frame.uncommitted_epoch.load(Ordering::Acquire) == ep {
+                        continue;
+                    }
+                }
+                if let Some(p) = page.as_deref_mut() {
+                    let item = self.pager.prepare_disk_frame(pid, p)?;
+                    frame.dirty.store(false, Ordering::Release);
+                    prepared.push(item);
+                    total_flushed += 1;
+                }
+            }
+            drop(page);
+            if prepared.len() >= DWB_CHUNK_PAGES {
+                if dwb_stream.is_none() {
+                    dwb_stream = Some(self.pager.begin_doublewrite_stream()?);
+                }
+                dwb_stream.as_mut().unwrap().push_chunk(&prepared)?;
+                prepared.clear();
+            }
+        }
+
+        // Also drain any committed spilled pages from `.dtspill`.
+        {
+            let mut evictor = self.evictor.lock().unwrap();
+            let uncommitted_ep = self.current_uncommitted_epoch();
+            let spill_pids: Vec<PageId> = evictor
+                .spill
+                .slots
+                .iter()
+                .filter(|(_, &(_, ep))| uncommitted_ep.map_or(true, |ue| ep != ue))
+                .map(|(&pid, _)| pid)
+                .collect();
+            let mut tmp_page = Page::new();
+            for pid in spill_pids {
+                if evictor.spill.take_page(pid, &mut tmp_page)?.is_some() {
+                    let item = self.pager.prepare_disk_frame(pid, &mut tmp_page)?;
+                    prepared.push(item);
+                    total_flushed += 1;
+                    if prepared.len() >= DWB_CHUNK_PAGES {
+                        if dwb_stream.is_none() {
+                            dwb_stream = Some(self.pager.begin_doublewrite_stream()?);
+                        }
+                        dwb_stream.as_mut().unwrap().push_chunk(&prepared)?;
+                        prepared.clear();
+                    }
+                }
+            }
+        }
+
+        if total_flushed == 0 {
+            return Ok(0);
+        }
+        if let Some(mut stream) = dwb_stream {
+            if !prepared.is_empty() {
+                stream.push_chunk(&prepared)?;
+                prepared.clear();
+            }
+            stream.commit_with_hook(|| Ok(()))?;
+        } else if !prepared.is_empty() {
+            self.pager.write_prepared_doublewritten(&prepared)?;
+        }
+        Ok(total_flushed)
+    }
+
     /// Flushes all committed dirty resident pages atomically in bounded chunks (~2 MiB per batch)
     /// through the Doublewrite Buffer (`.dtdwb`), invokes `after_data_before_sync` (e.g. writing
     /// the alternating A/B Meta Page slot), and issues ONE `.dtdb` `sync_data()` before removing `.dtdwb`.

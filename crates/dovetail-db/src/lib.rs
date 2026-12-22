@@ -4578,6 +4578,15 @@ impl Database {
         self.checkpoint_inner()
     }
 
+    #[inline]
+    fn is_clean_for_checkpoint(&self) -> bool {
+        !self.pool.has_dirty_pages()
+            && !self.pool.has_deferred_frees()
+            && self.wal.stats().wal_bytes_written == 0
+            && self.json_dict.len() == self.persisted_dict_len.load(Ordering::Acquire)
+            && self.pager.meta_snapshot().checkpoint_lsn >= self.wal.current_lsn()
+    }
+
     fn checkpoint_inner(&self) -> Result<()> {
         struct CkptFlagGuard<'a>(&'a std::sync::atomic::AtomicBool);
         impl Drop for CkptFlagGuard<'_> {
@@ -4589,8 +4598,30 @@ impl Database {
         self.checkpoint_in_progress.store(true, Ordering::Release);
         let _ckpt_flag_guard = CkptFlagGuard(&self.checkpoint_in_progress);
 
-        // Hold exclusive checkpoint_gate so NO concurrent commit can race between
-        // pool.flush_all() and wal.reset_after_checkpoint().
+        // Fast-path O(1) no-op on a 100% clean database (zero dirty pages, empty WAL, up-to-date
+        // checkpoint_lsn, no deferred frees, no unpersisted JSON dict keys). Avoids dirtying
+        // catalog pages and paying a multi-second full `.dtdb` fsync on clean shutdown/reopen!
+        if self.is_clean_for_checkpoint() {
+            let _gate = self.checkpoint_gate.write().unwrap();
+            if self.is_clean_for_checkpoint() {
+                self.last_checkpoint_us
+                    .store(t_ckpt.elapsed().as_micros() as u64, Ordering::Release);
+                self.checkpoints_completed.fetch_add(1, Ordering::AcqRel);
+                return Ok(());
+            }
+        }
+
+        // Phase 1 (Non-Blocking Pre-Flush): when a large batch of dirty pages (>= 128 pages / ~2 MiB)
+        // has accumulated, flush committed dirty pages through `.dtdwb` -> `.dtdb` BEFORE acquiring
+        // `checkpoint_gate.write()` so concurrent writers never stall behind a multi-second NTFS/ext4
+        // doublewrite + fsync burst! Small checkpoints (< 128 pages) skip Phase 1 to avoid an extra
+        // fsync pair. Strictly NO-STEAL and 100% crash-safe (WAL & checkpoint_lsn stay unchanged until Phase 2).
+        if self.pool.dirty_page_count() >= 128 {
+            let _ = self.pool.pre_flush_committed_dirty_pages()?;
+        }
+
+        // Phase 2 (Short Exclusive Finalization): hold `checkpoint_gate.write()` ONLY for the small
+        // delta dirtied during Phase 1, catalog metadata sync, A/B MetaHeader update, and WAL reset!
         let _gate = self.checkpoint_gate.write().unwrap();
 
         let has_uncommitted = self.pool.has_active_write_txns();
@@ -4620,11 +4651,14 @@ impl Database {
         }
         drop(tables);
 
-        let dict_bytes = self.json_dict.encode();
-        self.catalog_tree
-            .insert(&JSON_DICT_CATALOG_KEY, &dict_bytes, ckpt_lsn, true)?;
-        self.persisted_dict_len
-            .store(self.json_dict.len(), Ordering::Release);
+        let cur_dict_len = self.json_dict.len();
+        if cur_dict_len != self.persisted_dict_len.load(Ordering::Acquire) {
+            let dict_bytes = self.json_dict.encode();
+            self.catalog_tree
+                .insert(&JSON_DICT_CATALOG_KEY, &dict_bytes, ckpt_lsn, true)?;
+            self.persisted_dict_len
+                .store(cur_dict_len, Ordering::Release);
+        }
 
         let cat_root = self.catalog_tree.root_page_id();
         let next_txn = self.txn_mgr.next_txn_id_hint();

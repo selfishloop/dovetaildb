@@ -25,9 +25,10 @@ const DWB_MAGIC: &[u8; 8] = b"DTDWB001";
 const DWB_FOOTER: &[u8; 8] = b"DWB_DONE";
 const DWB_HEADER_LEN: usize = 16; // 8B magic + 4B count + 4B hdr_crc32c
 const DWB_RECORD_HDR_LEN: usize = 20; // 4B page_id + 8B offset + 4B len + 4B payload_crc32c
-/// Maximum pre-allocated persistent `.dtdwb` size kept open across checkpoints (1 MiB).
-/// Larger bulk checkpoints shrink back to 0 after `.dtdb` sync so steady-state disk footprint stays tight.
-const DWB_PERSIST_MAX_BYTES: u64 = 1024 * 1024;
+/// Maximum pre-allocated persistent `.dtdwb` size kept open across checkpoints (4 MiB).
+/// Avoids NTFS truncate + reallocate metadata churn on steady-state auto-checkpoints while
+/// shrinking giant bulk checkpoints back to 0 after `.dtdb` sync.
+const DWB_PERSIST_MAX_BYTES: u64 = 4 * 1024 * 1024;
 
 struct DwbState {
     file: Option<File>,
