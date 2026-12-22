@@ -1511,16 +1511,8 @@ impl Database {
                             if let Value::Jsonb(ref bytes) = row[idx.json_col_idx] {
                                 dovetail_json::DjbRef::new(bytes)
                                     .ok()
-                                    .and_then(|d| d.extract_compiled_path(compiled_path))
-                                    .and_then(|t| match t.tag() {
-                                        dovetail_json::DjbTag::String => {
-                                            Some(HashKey::Text(t.as_str().unwrap().to_owned()))
-                                        }
-                                        dovetail_json::DjbTag::Int64 => {
-                                            Some(HashKey::Int(t.as_i64().unwrap()))
-                                        }
-                                        _ => None,
-                                    })
+                                    .and_then(|d| crate::json_index::json_path_text(d, compiled_path))
+                                    .map(HashKey::Text)
                             } else {
                                 None
                             }
@@ -5177,6 +5169,9 @@ pub(crate) fn try_match_json_expr_index(
                 Some(target_val),
             ) = (left.as_ref(), eval_const_str(right, params))
             {
+                if crate::json_index::may_be_json_container(&target_val) {
+                    continue;
+                }
                 if let Some(path_str) = eval_const_str(path_expr, params) {
                     for idx in indexes.values() {
                         if !partial_index_matches_query(idx, &conjuncts, alias) {

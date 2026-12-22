@@ -941,7 +941,7 @@ impl Database {
             if let Some(entry) = tables_by_id.get(&imeta.table_id) {
                 let kind = match imeta.kind_tag {
                     1 => JsonIndexKind::ScalarBTree,
-                    2 => {
+                    json_index::PATH_INDEX_TAG | json_index::OLD_PATH_INDEX_TAG => {
                         let compiled_path =
                             json_index::compile_or_intern_json_path(&imeta.path_str, &json_dict);
                         JsonIndexKind::PathExpression {
@@ -969,8 +969,9 @@ impl Database {
                         .ok()
                         .map(|ast| (ps, ast, json_dict.clone()))
                 });
-                let unbuilt = unbuilt_indexes
-                    .contains(&json_index::index_catalog_key(imeta.table_id, &imeta.name));
+                let unbuilt = imeta.kind_tag == json_index::OLD_PATH_INDEX_TAG
+                    || unbuilt_indexes
+                        .contains(&json_index::index_catalog_key(imeta.table_id, &imeta.name));
                 let tree = if unbuilt {
                     BTree::create(pool.clone())?
                 } else {
@@ -4174,6 +4175,27 @@ impl Database {
             .ok_or_else(|| {
                 DovetailError::InvalidSchema(format!("JSON index '{}' not found", index_name))
             })?;
+        if json_index::may_be_json_container(target) {
+            // Objects and arrays are not in the index.
+            let JsonIndexKind::PathExpression { compiled_path, .. } = &idx.kind else {
+                return Ok(Vec::new());
+            };
+            let mut pks = Vec::new();
+            let snap = self.txn_mgr.read_snapshot();
+            self.scan_visible_rows(&entry, &snap, |k, view| {
+                let text = view
+                    .get_bytes(idx.json_col_idx)
+                    .and_then(|djb| DjbRef::new(djb).ok())
+                    .and_then(|doc| doc.extract_compiled_path(compiled_path))
+                    .and_then(|value| value.to_pg_text(&self.json_dict));
+                if text.as_deref() == Some(target) {
+                    if let Ok(pk) = <[u8; 8]>::try_from(k) {
+                        pks.push(decode_i64_key(&pk));
+                    }
+                }
+            })?;
+            return Ok(pks);
+        }
         self.checked_index_lookup(
             &entry,
             &idx,
@@ -4296,7 +4318,10 @@ impl Database {
             if let Some(djb_bytes) = view.get_bytes(json_col_idx) {
                 if let Ok(doc) = DjbRef::new(djb_bytes) {
                     if let Some(val) = doc.extract_compiled_path(&compiled) {
-                        if val.as_str() == Some(target) {
+                        if val.as_str() == Some(target)
+                            || (val.as_str().is_none()
+                                && val.to_pg_text(&self.json_dict).as_deref() == Some(target))
+                        {
                             count += 1;
                         }
                     }
@@ -4539,7 +4564,7 @@ impl Database {
                 if let Some(entry) = new_by_id.get(&imeta.table_id) {
                     let kind = match imeta.kind_tag {
                         1 => JsonIndexKind::ScalarBTree,
-                        2 => {
+                        json_index::PATH_INDEX_TAG => {
                             let compiled_path = json_index::compile_or_intern_json_path(
                                 &imeta.path_str,
                                 &self.json_dict,

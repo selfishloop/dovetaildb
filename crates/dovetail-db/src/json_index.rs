@@ -277,7 +277,7 @@ pub fn index_catalog_key(table_id: TableId, index_name: &str) -> Vec<u8> {
 }
 
 pub struct PersistedIndexMeta {
-    pub kind_tag: u8, // 1=ScalarBTree, 2=PathExpression, 3=Gin, 4=Fts, 5=CompositeBTree
+    pub kind_tag: u8, // 1=ScalarBTree, 6=PathExpression (2 before), 3=Gin, 4=Fts, 5=CompositeBTree
     pub table_id: TableId,
     pub col_idx: usize,
     pub root_page_id: PageId,
@@ -287,10 +287,31 @@ pub struct PersistedIndexMeta {
     pub unique: bool,
 }
 
+/// Path indexes with this tag hold every value as text, like `->>` returns it.
+pub(crate) const PATH_INDEX_TAG: u8 = 6;
+/// These hold integers in another form and no other numbers or booleans. They are rebuilt.
+pub(crate) const OLD_PATH_INDEX_TAG: u8 = 2;
+
+/// Text of the value that a path index stores for `doc`. Objects and arrays are not indexed.
+pub(crate) fn json_path_text(doc: DjbRef<'_>, path: &[CompiledPathStep]) -> Option<String> {
+    let value = doc.extract_compiled_path(path)?;
+    match value.tag() {
+        DjbTag::Array | DjbTag::Object => None,
+        DjbTag::String => Some(value.as_str()?.to_owned()),
+        // Only objects need the keys.
+        _ => value.to_pg_text(&JsonKeyDict::new()),
+    }
+}
+
+/// True if a path index may not contain all rows whose value has this text.
+pub(crate) fn may_be_json_container(text: &str) -> bool {
+    text.starts_with(['{', '['])
+}
+
 pub fn encode_index_catalog_entry(table_id: TableId, idx: &JsonIndex) -> Vec<u8> {
     let (kind_tag, path_owned): (u8, String) = match &idx.kind {
         JsonIndexKind::ScalarBTree => (1, String::new()),
-        JsonIndexKind::PathExpression { path_str, .. } => (2, path_str.clone()),
+        JsonIndexKind::PathExpression { path_str, .. } => (PATH_INDEX_TAG, path_str.clone()),
         JsonIndexKind::Gin => (3, String::new()),
         JsonIndexKind::Fts => (4, String::new()),
         JsonIndexKind::CompositeBTree { col_indices } => {
@@ -481,12 +502,8 @@ impl JsonIndex {
             JsonIndexKind::PathExpression { compiled_path, .. } => {
                 if let dovetail_common::Value::Jsonb(ref bytes) = values[self.json_col_idx] {
                     let doc = DjbRef::new(bytes)?;
-                    if let Some(target) = doc.extract_compiled_path(compiled_path) {
-                        return match target.tag() {
-                            DjbTag::String => self.current_keys().lookup_expr_str(target.as_str().unwrap()),
-                            DjbTag::Int64 => self.current_keys().lookup_expr_i64(target.as_i64().unwrap()),
-                            _ => Ok(Vec::new()),
-                        };
+                    if let Some(text) = json_path_text(doc, compiled_path) {
+                        return self.current_keys().lookup_expr_str(&text);
                     }
                 }
                 Ok(Vec::new())
@@ -592,16 +609,8 @@ impl JsonIndex {
                     return Ok(());
                 };
                 let doc = DjbRef::new(djb_bytes)?;
-                if let Some(target) = doc.extract_compiled_path(compiled_path) {
-                    match target.tag() {
-                        DjbTag::String => {
-                            out.push(encode_expr_str_key(target.as_str().unwrap(), pk_be));
-                        }
-                        DjbTag::Int64 => {
-                            out.push(encode_expr_i64_key(target.as_i64().unwrap(), pk_be).to_vec());
-                        }
-                        _ => {}
-                    }
+                if let Some(text) = json_path_text(doc, compiled_path) {
+                    out.push(encode_expr_str_key(&text, pk_be));
                 }
             }
             JsonIndexKind::Gin => {
