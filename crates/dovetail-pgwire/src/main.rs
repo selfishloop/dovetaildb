@@ -90,10 +90,19 @@ fn decide_glibc_allocator_tuning(
     if proc_maps.map_or(false, contains_alt_allocator) {
         return AllocatorTuningDecision::Skip("alternative allocator detected in process mappings");
     }
-    if vcpu_count == 0 || vcpu_count > 4 {
-        return AllocatorTuningDecision::Skip("host exceeds 4 vCPU threshold (keeping system default)");
+    if vcpu_count == 0 || vcpu_count > 8 {
+        return AllocatorTuningDecision::Skip(
+            "host exceeds 8 vCPU threshold (keeping system default)",
+        );
     }
-    AllocatorTuningDecision::ApplyArenaMax(2)
+    if vcpu_count <= 4 {
+        AllocatorTuningDecision::ApplyArenaMax(2)
+    } else {
+        // Measured on 8 vCPU (n2-standard-8, 3-round confirmation): M_ARENA_MAX=4 cuts Peak RSS
+        // by -54.2% (83.0 -> 38.0 MiB) while improving TPS (+1.1%) and Write p99 (-2.1%),
+        // avoiding the +15.4% Read p99 arena-lock contention observed with M_ARENA_MAX=2.
+        AllocatorTuningDecision::ApplyArenaMax(4)
+    }
 }
 
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
@@ -317,7 +326,8 @@ mod tests {
     use super::{decide_glibc_allocator_tuning, AllocatorTuningDecision};
 
     #[test]
-    fn allocator_tuning_applies_on_le_4_vcpus_when_unguarded() {
+    fn allocator_tuning_applies_tiered_policy_up_to_8_vcpus_when_unguarded() {
+        // 1..=4 vCPUs -> M_ARENA_MAX=2
         assert_eq!(
             decide_glibc_allocator_tuning(false, None, None, None, None, None, 1),
             AllocatorTuningDecision::ApplyArenaMax(2)
@@ -330,6 +340,15 @@ mod tests {
         assert_eq!(
             decide_glibc_allocator_tuning(false, Some("0"), Some(""), Some("glibc.malloc.mmap_threshold=131072"), Some(""), Some("/lib/x86_64-linux-gnu/libc.so.6"), 4),
             AllocatorTuningDecision::ApplyArenaMax(2)
+        );
+        // 5..=8 vCPUs -> M_ARENA_MAX=4
+        assert_eq!(
+            decide_glibc_allocator_tuning(false, None, None, None, None, None, 5),
+            AllocatorTuningDecision::ApplyArenaMax(4)
+        );
+        assert_eq!(
+            decide_glibc_allocator_tuning(false, None, None, None, None, None, 8),
+            AllocatorTuningDecision::ApplyArenaMax(4)
         );
     }
 
@@ -392,9 +411,13 @@ mod tests {
             ),
             AllocatorTuningDecision::Skip(_)
         ));
-        // 6. High vCPU host (> 4 vCPUs) or unknown (0) preserves system default
+        // 6. High vCPU host (> 8 vCPUs) or unknown (0) preserves system default
         assert!(matches!(
-            decide_glibc_allocator_tuning(false, None, None, None, None, None, 8),
+            decide_glibc_allocator_tuning(false, None, None, None, None, None, 9),
+            AllocatorTuningDecision::Skip(_)
+        ));
+        assert!(matches!(
+            decide_glibc_allocator_tuning(false, None, None, None, None, None, 16),
             AllocatorTuningDecision::Skip(_)
         ));
         assert!(matches!(
