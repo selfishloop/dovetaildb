@@ -533,6 +533,9 @@ fn fuzz(seed: u64) {
             f.check(&mut session);
             sessions[reader] = session;
         }
+        if step % 10 == 0 {
+            assert_eq!(db.verify_integrity(false), ["ok"], "{}", f.log.join("\n"));
+        }
     }
 }
 

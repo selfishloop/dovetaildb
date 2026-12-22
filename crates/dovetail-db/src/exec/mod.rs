@@ -152,7 +152,7 @@ pub(crate) fn runs_exclusively(stmt: &Statement) -> bool {
             | Statement::CreateIndex(_)
             | Statement::AlterTable { .. }
             | Statement::TruncateTable { .. }
-    )
+    ) || matches!(stmt, Statement::Pragma { name, .. } if name == "integrity_check")
 }
 
 impl Database {

@@ -5,6 +5,7 @@ use dovetail_common::{Lsn, Result};
 use dovetail_storage::BTree;
 
 use crate::exec::hash_join::FxHashMap;
+use crate::json_index::EntrySet;
 
 /// B+Tree key prefix for packed positional FTS posting lists:
 /// Key: `[0x01 | term_utf8]` -> Value: packed delta-varint posting list (sorted by `pk`).
@@ -782,6 +783,30 @@ pub fn fts_index_document(tree: &BTree, pk_be: &[u8; 8], text: &str, lsn: Lsn) -
         lsn,
     )?;
     Ok(())
+}
+
+/// Adds the postings that the index should have for one document, for `integrity_check`.
+pub(crate) fn add_expected_entries(pk_be: &[u8; 8], text: &str, entries: &mut EntrySet) {
+    let pk = dovetail_storage::decode_i64_key(pk_be);
+    let bucket_hi = pk_to_ordered_u64(pk) >> FTS_BUCKET_SHIFT;
+    let mut terms: HashMap<String, Vec<u32>> = HashMap::new();
+    let doc_len = for_each_token(text, &mut String::new(), |term, pos| {
+        terms.entry(term.to_owned()).or_default().push(pos);
+    });
+    for (term, positions) in terms {
+        let key = encode_term_bucket_key(&term, bucket_hi);
+        entries.add(&(&key[..], pk, doc_len.max(1), positions));
+    }
+}
+
+/// Adds the postings stored under one key of the index.
+pub(crate) fn add_stored_entries(key: &[u8], value: &[u8], entries: &mut EntrySet) {
+    if key == FTS_META_KEY {
+        return; // Number of documents and terms: only affects the ranking.
+    }
+    for p in decode_posting_list(value) {
+        entries.add(&(key, p.pk, p.doc_len, p.positions));
+    }
 }
 
 /// Removes a document's stale postings from every term's 256-doc posting bucket (O(1) per term!).

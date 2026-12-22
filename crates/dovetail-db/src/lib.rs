@@ -30,7 +30,7 @@ use dovetail_wal::{
 pub use connection::Connection;
 pub use exec::stream::SqlRowCursor;
 pub use exec::{PreparedStatement, QueryResult};
-use json_index::IndexKeys;
+use json_index::{EntrySet, IndexKeys};
 pub use json_index::{JsonIndex, JsonIndexKind, SecondaryIndex};
 pub use txn::Transaction;
 
@@ -5154,7 +5154,10 @@ impl Database {
     /// bidirectional consistency audit across Page 0, catalog, tables, and indexes
     /// (`PRAGMA integrity_check` / `PRAGMA quick_check`).
     /// Returns `vec!["ok".into()]` if zero errors are found, or a list of exact diagnostics.
+    /// Other statements wait for the full check, because it compares the contents of indexes and tables.
+    /// GIN and full-text indexes are not compared while a transaction has uncommitted writes.
     pub fn verify_integrity(&self, quick: bool) -> Vec<String> {
+        let exclusive = if quick { None } else { self.ops.exclusive_unless_nested() };
         let _op = self.ops.enter();
         let mut errors = Vec::new();
         let mut global_owned: HashMap<PageId, String> = HashMap::new();
@@ -5179,8 +5182,9 @@ impl Database {
             .collect();
         tables.sort_by(|a, b| a.schema.name.cmp(&b.schema.name));
 
-        let can_check_idx_parity = !quick && !self.txn_mgr.has_active_txns();
-        let snap = self.txn_mgr.read_only_snapshot();
+        let compare_indexes = exclusive.is_some() || self.ops.is_exclusive_here();
+        // A connection adds its GIN and full-text entries only when it commits or needs them itself.
+        let entries_pending = self.pool.has_active_write_txns();
 
         for entry in tables {
             let tlabel = format!("table '{}'", entry.schema.name);
@@ -5200,42 +5204,52 @@ impl Database {
                 .collect();
             idxs.sort_by(|a, b| a.name.cmp(&b.name));
 
-            let mut live_pks: Option<std::collections::HashSet<[u8; 8]>> = None;
-            let mut scalar_non_null_counts: HashMap<usize, usize> = HashMap::new();
-            if can_check_idx_parity && tree_ok && !idxs.is_empty() {
-                live_pks = Some(std::collections::HashSet::new());
-                for idx in &idxs {
-                    if matches!(idx.kind, JsonIndexKind::ScalarBTree) && idx.predicate.is_none() {
-                        scalar_non_null_counts.insert(idx.json_col_idx, 0);
-                    }
+            // Entries that each index should have. An index follows the newest version of each row, whether
+            // or not it is committed.
+            let mut expected: Vec<Option<EntrySet>> = Vec::with_capacity(idxs.len());
+            for idx in &idxs {
+                let columns = entry.schema.columns.len();
+                let in_range = idx.json_col_idx < columns
+                    && match &idx.kind {
+                        JsonIndexKind::CompositeBTree { col_indices } => {
+                            col_indices.iter().all(|&c| c < columns)
+                        }
+                        _ => true,
+                    };
+                if !in_range {
+                    errors.push(format!(
+                        "index '{}.{}': refers to a column that does not exist",
+                        entry.schema.name, idx.name
+                    ));
                 }
+                let complete = !entries_pending
+                    || !matches!(idx.kind, JsonIndexKind::Gin | JsonIndexKind::Fts);
+                expected.push(
+                    (compare_indexes && tree_ok && in_range && complete).then(EntrySet::default),
+                );
             }
 
             if !quick && tree_ok {
                 let mut row_err_count = 0usize;
-                let vis = self.txn_mgr.visibility_guard();
                 if let Err(e) = entry.tree.scan_range(None, None, |k, bytes| {
-                    match RowView::new(bytes, &entry.schema) {
-                        Ok(view) => {
-                            if let Some(ref mut pk_set) = live_pks {
-                                if k.len() == 8 && vis.is_visible(view.xmin(), view.xmax(), &snap) {
-                                    let mut kb = [0u8; 8];
-                                    kb.copy_from_slice(k);
-                                    pk_set.insert(kb);
-                                    for (&ci, cnt) in &mut scalar_non_null_counts {
-                                        if !view.is_null(ci) {
-                                            *cnt += 1;
-                                        }
-                                    }
+                    let checked = RowView::new(bytes, &entry.schema).and_then(|view| {
+                        let Ok(pk) = <&[u8; 8]>::try_from(k) else {
+                            return Ok(());
+                        };
+                        if view.xmax() == 0 {
+                            for (idx, entries) in idxs.iter().zip(&mut expected) {
+                                if let Some(entries) = entries {
+                                    idx.add_expected_entries(&entry.schema, pk, bytes, entries)?;
                                 }
                             }
                         }
-                        Err(re) => {
-                            errors.push(format!("{}: corrupt row encoding: {}", tlabel, re));
-                            row_err_count += 1;
-                            if row_err_count >= 16 {
-                                return false;
-                            }
+                        Ok(())
+                    });
+                    if let Err(re) = checked {
+                        errors.push(format!("{}: corrupt row encoding: {}", tlabel, re));
+                        row_err_count += 1;
+                        if row_err_count >= 16 {
+                            return false;
                         }
                     }
                     true
@@ -5244,58 +5258,23 @@ impl Database {
                 }
             }
 
-            for idx in idxs {
+            for (idx, expected) in idxs.iter().zip(expected) {
                 let ilabel = format!("index '{}.{}'", entry.schema.name, idx.name);
                 let idx_errs =
                     idx.tree
                         .verify_integrity_with_owned(&ilabel, !quick, &mut global_owned);
                 let idx_ok = idx_errs.is_empty();
                 errors.extend(idx_errs);
-
-                // Bidirectional secondary-index <-> primary-table consistency audit
-                if idx_ok {
-                    if let Some(ref pk_set) = live_pks {
-                        if matches!(
-                            idx.kind,
-                            JsonIndexKind::ScalarBTree
-                                | JsonIndexKind::CompositeBTree { .. }
-                                | JsonIndexKind::PathExpression { .. }
-                        ) {
-                            let mut idx_entries = 0usize;
-                            let mut dangling = 0usize;
-                            let _ = idx.tree.scan_range(None, None, |ik, _| {
-                                idx_entries += 1;
-                                if ik.len() >= 8 {
-                                    let mut pk8 = [0u8; 8];
-                                    pk8.copy_from_slice(&ik[ik.len() - 8..]);
-                                    if !pk_set.contains(&pk8) {
-                                        dangling += 1;
-                                    }
-                                }
-                                true
-                            });
-                            if dangling > 0 {
-                                errors.push(format!(
-                                    "{}: {} dangling secondary index entries pointing to missing/deleted primary rows",
-                                    ilabel, dangling
-                                ));
-                            }
-                            if matches!(idx.kind, JsonIndexKind::ScalarBTree)
-                                && idx.predicate.is_none()
-                            {
-                                if let Some(&expected) =
-                                    scalar_non_null_counts.get(&idx.json_col_idx)
-                                {
-                                    if idx_entries != expected {
-                                        errors.push(format!(
-                                            "{}: index/table count mismatch (index has {}, table has {} non-null live rows)",
-                                            ilabel, idx_entries, expected
-                                        ));
-                                    }
-                                }
-                            }
-                        }
-                    }
+                let Some(expected) = expected.filter(|_| idx_ok) else {
+                    continue;
+                };
+                match idx.stored_entries() {
+                    Ok(stored) if stored == expected => {}
+                    Ok(stored) => errors.push(format!(
+                        "{}: contents do not match the table ({} entries, {} expected); recreate the index",
+                        ilabel, stored.count, expected.count
+                    )),
+                    Err(e) => errors.push(format!("{}: scan error: {}", ilabel, e)),
                 }
             }
         }
@@ -5316,6 +5295,73 @@ impl Database {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Regression: the check never looked into GIN and full-text indexes, compared only the number of
+    /// entries of the others, and checked none of them while a transaction was open.
+    #[test]
+    fn integrity_check_compares_the_contents_of_every_index() {
+        let path = std::env::temp_dir().join(format!("dovetail_integrity_{}.dtdb", std::process::id()));
+        let remove = || {
+            for ext in ["dtdb", "dtwal", "dtdwb", "dtspill", "lock"] {
+                let _ = std::fs::remove_file(path.with_extension(ext));
+            }
+        };
+        remove();
+        let db = Arc::new(Database::open(&path, DatabaseOptions::default()).unwrap());
+        for sql in [
+            "CREATE TABLE t (id BIGINT PRIMARY KEY, n BIGINT, s TEXT, d JSONB)",
+            "CREATE INDEX i_scalar ON t (n)",
+            "CREATE INDEX i_composite ON t (n, s)",
+            "CREATE INDEX i_partial ON t (s) WHERE n > 1",
+            "CREATE INDEX i_path ON t ((d->>'$.a'))",
+            "CREATE INDEX i_gin ON t USING gin (d)",
+            "CREATE INDEX i_fts ON t USING fts (s)",
+            "INSERT INTO t VALUES (1, 1, NULL, NULL), (2, 2, 'red fox', '{\"a\": 1}'), (3, 3, 'blue', '{\"a\": \"x\"}')",
+        ] {
+            db.execute_sql(sql).unwrap();
+        }
+        let mut open_txn = Connection::new(db.clone());
+        open_txn.begin().unwrap();
+        open_txn.execute_sql("UPDATE t SET s = '', n = 7 WHERE id = 1").unwrap();
+        open_txn.execute_sql("INSERT INTO t VALUES (600, 5, 'red red', '[1, 2]')").unwrap();
+        let check = || {
+            let rows = db.execute_sql("PRAGMA integrity_check").unwrap().rows;
+            rows.iter().map(|r| format!("{:?}", r[0])).collect::<Vec<_>>().join("; ")
+        };
+        assert_eq!(check(), "Text(\"ok\")", "uncommitted writes are not damage");
+
+        let entry = db.get_table(db.table_id("t").unwrap()).unwrap();
+        let row = |id| entry.tree.get(&encode_i64_key(id)).unwrap().unwrap();
+        let indexes = entry.json_indexes.read().unwrap().clone();
+        assert_eq!(indexes.len(), 6);
+        // While writes are uncommitted, GIN and full-text entries may be missing legitimately.
+        let (posting_lists, others): (Vec<_>, Vec<_>) = indexes
+            .iter()
+            .partition(|(_, idx)| matches!(idx.kind, JsonIndexKind::Gin | JsonIndexKind::Fts));
+        assert_eq!((posting_lists.len(), others.len()), (2, 4));
+        let mut open_txn = Some(open_txn);
+        for (name, idx) in others.into_iter().chain(posting_lists) {
+            if matches!(idx.kind, JsonIndexKind::Gin | JsonIndexKind::Fts) {
+                if let Some(mut txn) = open_txn.take() {
+                    txn.rollback().unwrap();
+                }
+            }
+            let two = encode_i64_key(2);
+            idx.unindex_row(&entry.schema, &two, &row(2), 0).unwrap();
+            assert!(check().contains(name), "{name}: entry of a row is missing");
+            // Same number of entries, but one has the key of another row.
+            idx.index_row(&entry.schema, &two, &row(3), 0).unwrap();
+            assert!(check().contains(name), "{name}: entry has the wrong key");
+            idx.unindex_row(&entry.schema, &two, &row(3), 0).unwrap();
+            idx.index_row(&entry.schema, &two, &row(2), 0).unwrap();
+            assert_eq!(check(), "Text(\"ok\")", "{name} is repaired");
+            idx.index_row(&entry.schema, &encode_i64_key(9), &row(3), 0).unwrap();
+            assert!(check().contains(name), "{name}: entry of a row that does not exist");
+            idx.unindex_row(&entry.schema, &encode_i64_key(9), &row(3), 0).unwrap();
+        }
+        drop((indexes, entry, open_txn, db));
+        remove();
+    }
 
     /// Regression: a checkpoint checks for active write transactions only once, so a transaction must
     /// not dirty its first page while one is running. Otherwise uncommitted rows reach `.dtdb` and

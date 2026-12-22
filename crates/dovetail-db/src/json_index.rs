@@ -92,6 +92,24 @@ impl OldKeysGuard<'_> {
     }
 }
 
+/// Count and order-independent checksum of index entries: compares an index with its table without
+/// keeping all entries in memory.
+#[derive(Default, PartialEq)]
+pub(crate) struct EntrySet {
+    pub(crate) count: u64,
+    checksum: u64,
+}
+
+impl EntrySet {
+    pub(crate) fn add(&mut self, entry: &(impl std::hash::Hash + ?Sized)) {
+        use std::hash::Hasher;
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        entry.hash(&mut hasher);
+        self.count += 1;
+        self.checksum = self.checksum.wrapping_add(hasher.finish());
+    }
+}
+
 pub type SecondaryIndex = JsonIndex;
 
 /// Order-preserving IEEE-754 f64 key encoding (positive flips sign bit; negative flips all bits).
@@ -695,6 +713,60 @@ impl JsonIndex {
             }
         }
         Ok(())
+    }
+
+    /// Adds the entries that the index should have for one row, for `integrity_check`.
+    pub(crate) fn add_expected_entries(
+        &self,
+        schema: &TableSchema,
+        pk_be: &[u8; 8],
+        row_bytes: &[u8],
+        entries: &mut EntrySet,
+    ) -> Result<()> {
+        if !matches!(self.kind, JsonIndexKind::Gin | JsonIndexKind::Fts) {
+            let mut keys = Vec::new();
+            self.extract_keys_for_row(schema, pk_be, row_bytes, &mut keys)?;
+            keys.iter().for_each(|key| entries.add(key));
+            return Ok(());
+        }
+        if !self.row_matches_predicate(schema, row_bytes)? {
+            return Ok(());
+        }
+        let view = RowView::new(row_bytes, schema)?;
+        if view.is_null(self.json_col_idx) {
+            return Ok(());
+        }
+        if matches!(self.kind, JsonIndexKind::Fts) {
+            if let Some(text) = view.get_str(self.json_col_idx) {
+                crate::fts::add_expected_entries(pk_be, text, entries);
+            }
+        } else if let Some(djb) = view.get_bytes(self.json_col_idx) {
+            let mut tokens = extract_gin_doc_tokens(DjbRef::new(djb)?);
+            tokens.sort_unstable();
+            tokens.dedup();
+            tokens.iter().for_each(|token| entries.add(&(&token[..], decode_i64_key(pk_be))));
+        }
+        Ok(())
+    }
+
+    /// The entries that the index has.
+    pub(crate) fn stored_entries(&self) -> Result<EntrySet> {
+        let mut entries = EntrySet::default();
+        let mut pks = Vec::new();
+        self.tree.scan_range(None, None, |key, value| {
+            match &self.kind {
+                JsonIndexKind::Fts => crate::fts::add_stored_entries(key, value, &mut entries),
+                JsonIndexKind::Gin if key.len() >= 9 && key[0] == GIN_BUCKET_TAG => {
+                    let (token, bucket) = key[1..].split_at(key.len() - 9);
+                    pks.clear();
+                    decode_gin_bucket_pks(decode_bucket_hi_7(&bucket[1..]), value, &mut pks);
+                    pks.iter().for_each(|pk| entries.add(&(token, *pk)));
+                }
+                _ => entries.add(key),
+            }
+            true
+        })?;
+        Ok(entries)
     }
 
     /// GIN and full-text entries hold lists shared by many rows, which concurrent writers would
