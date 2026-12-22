@@ -1,4 +1,4 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, RwLock};
 
@@ -45,12 +45,46 @@ pub struct OldVersion {
     pub xmax: TxnId,
     /// Complete encoded row bytes (with xmin/xmax header intact).
     pub row_bytes: Vec<u8>,
+    /// Position in the shard's `added` list.
+    seq: u64,
+}
+
+#[derive(Default)]
+struct Shard {
+    chains: HashMap<VersionKey, VecDeque<OldVersion>>,
+    /// Number of versions in `chains`.
+    versions: usize,
+    /// Versions of rows with 8-byte keys in the order they were added. May still list removed ones.
+    added: VecDeque<(u64, TableId, [u8; 8])>,
+    next_seq: u64,
+}
+
+impl Shard {
+    fn forget_removed(&mut self) {
+        let chains = &self.chains;
+        self.added.retain(|&(seq, table_id, key)| {
+            chains
+                .get(&VersionKey::Key8(table_id, key))
+                .is_some_and(|chain| chain.iter().any(|v| v.seq == seq))
+        });
+    }
+}
+
+/// Which versions `VersionStore::for_each_added` has already reported.
+pub struct VersionPositions([u64; VERSION_SHARDS]);
+
+impl Default for VersionPositions {
+    fn default() -> Self {
+        Self([0; VERSION_SHARDS])
+    }
 }
 
 /// Sharded in-memory MVCC version chain store with watermark-based garbage collection.
 pub struct VersionStore {
-    shards: Vec<RwLock<HashMap<VersionKey, VecDeque<OldVersion>>>>,
+    shards: Vec<RwLock<Shard>>,
     total_versions: AtomicUsize,
+    /// Number of versions ever added, incremented after each of them.
+    additions: AtomicU64,
     last_gc_watermark: AtomicU64,
     gc_in_progress: AtomicBool,
     /// Incremented before a rollback removes a version.
@@ -84,11 +118,12 @@ impl VersionStore {
     pub fn new() -> Self {
         let mut shards = Vec::with_capacity(VERSION_SHARDS);
         for _ in 0..VERSION_SHARDS {
-            shards.push(RwLock::new(HashMap::new()));
+            shards.push(RwLock::new(Shard::default()));
         }
         Self {
             shards,
             total_versions: AtomicUsize::new(0),
+            additions: AtomicU64::new(0),
             last_gc_watermark: AtomicU64::new(0),
             gc_in_progress: AtomicBool::new(false),
             rollbacks: AtomicU64::new(0),
@@ -115,8 +150,9 @@ impl VersionStore {
         }
         let mut total = 0usize;
         for shard in &self.shards {
-            let map = shard.read().unwrap();
-            for (k, chain) in map.iter() {
+            let shard = shard.read().unwrap();
+            total += shard.added.capacity() * std::mem::size_of::<(u64, TableId, [u8; 8])>();
+            for (k, chain) in shard.chains.iter() {
                 let key_extra = match k {
                     VersionKey::Key8(_, _) => 0,
                     VersionKey::Var(_, v) => v.capacity(),
@@ -141,14 +177,25 @@ impl VersionStore {
     ) {
         let shard = version_shard(table_id, key);
         let lk = VersionKey::from_slice(table_id, key);
-        let mut map = self.shards[shard].write().unwrap();
-        let chain = map.entry(lk).or_default();
-        chain.push_front(OldVersion {
+        let mut shard = self.shards[shard].write().unwrap();
+        let shard = &mut *shard;
+        let seq = shard.next_seq;
+        shard.next_seq += 1;
+        if let VersionKey::Key8(_, key) = lk {
+            if shard.added.len() > 2 * shard.versions + 64 {
+                shard.forget_removed();
+            }
+            shard.added.push_back((seq, table_id, key));
+        }
+        shard.versions += 1;
+        shard.chains.entry(lk).or_default().push_front(OldVersion {
             xmin,
             xmax,
             row_bytes,
+            seq,
         });
         self.total_versions.fetch_add(1, Ordering::Relaxed);
+        self.additions.fetch_add(1, Ordering::Release);
     }
 
     /// Removes the most recent version pushed by `aborted_txn_id` (used during `ROLLBACK`).
@@ -160,7 +207,8 @@ impl VersionStore {
     ) -> Option<OldVersion> {
         let shard = version_shard(table_id, key);
         let lk = VersionKey::from_slice(table_id, key);
-        let mut map = self.shards[shard].write().unwrap();
+        let mut shard = self.shards[shard].write().unwrap();
+        let Shard { chains: map, versions, .. } = &mut *shard;
         self.rollbacks.fetch_add(1, Ordering::Release);
         let popped = if let Some(chain) = map.get_mut(&lk) {
             if let Some(pos) = chain.iter().position(|v| v.xmax == aborted_txn_id) {
@@ -177,6 +225,7 @@ impl VersionStore {
             }
         }
         if popped.is_some() {
+            *versions -= 1;
             self.total_versions.fetch_sub(1, Ordering::Relaxed);
         }
         popped
@@ -197,8 +246,8 @@ impl VersionStore {
         let vis = txn_mgr.visibility_guard();
         let shard = version_shard(table_id, key);
         let lk = VersionKey::from_slice(table_id, key);
-        let map = self.shards[shard].read().unwrap();
-        let chain = map.get(&lk)?;
+        let shard = self.shards[shard].read().unwrap();
+        let chain = shard.chains.get(&lk)?;
         for v in chain {
             if vis.is_visible(v.xmin, v.xmax, snapshot) {
                 return Some(v.row_bytes.clone());
@@ -213,40 +262,82 @@ impl VersionStore {
         self.rollbacks.load(Ordering::Acquire)
     }
 
-    /// Calls `f` with every row of `table_id` (8-byte keys) whose version visible to `snapshot` has been
-    /// superseded and is kept here. No locks are held during the calls.
-    pub fn for_each_visible<E>(
+    /// Makes `for_each_added` skip all current versions of `table_id`. `ALTER TABLE` must call this when
+    /// it changes the row layout, since those versions cannot be read with the new schema.
+    pub fn skip_added(&self, table_id: TableId) {
+        for shard in &self.shards {
+            shard.write().unwrap().added.retain(|&(_, tid, _)| tid != table_id);
+        }
+    }
+
+    /// Number of versions ever added. If it is unchanged, `for_each_added` has nothing new.
+    pub fn additions(&self) -> u64 {
+        self.additions.load(Ordering::Acquire)
+    }
+
+    /// Calls `f` with the versions of `table_id` (8-byte keys) added since the last call with the same
+    /// `positions`, except those removed again. No locks are held during the calls. After an error the
+    /// next call may repeat some versions.
+    pub fn for_each_added<E>(
         &self,
         table_id: TableId,
-        snapshot: &Snapshot,
-        txn_mgr: &TxnManager,
-        mut f: impl FnMut([u8; 8], &[u8]) -> Result<(), E>,
+        positions: &mut VersionPositions,
+        mut f: impl FnMut(&[u8; 8], &[u8]) -> Result<(), E>,
     ) -> Result<(), E> {
-        if self.is_empty() {
-            return Ok(());
-        }
         let mut found: Vec<([u8; 8], Vec<u8>)> = Vec::new();
-        for shard in &self.shards {
-            {
-                let vis = txn_mgr.visibility_guard();
-                let map = shard.read().unwrap();
-                for (key, chain) in map.iter() {
-                    let VersionKey::Key8(tid, key) = key else {
-                        continue;
-                    };
-                    if *tid != table_id {
+        for (shard, position) in self.shards.iter().zip(&mut positions.0) {
+            let next = {
+                let shard = shard.read().unwrap();
+                if shard.next_seq == *position {
+                    continue;
+                }
+                let start = shard.added.partition_point(|&(seq, ..)| seq < *position);
+                for &(seq, tid, key) in shard.added.range(start..) {
+                    if tid != table_id {
                         continue;
                     }
-                    if let Some(v) = chain.iter().find(|v| vis.is_visible(v.xmin, v.xmax, snapshot)) {
-                        found.push((*key, v.row_bytes.clone()));
+                    let chain = shard.chains.get(&VersionKey::Key8(tid, key));
+                    if let Some(v) = chain.and_then(|chain| chain.iter().find(|v| v.seq == seq)) {
+                        found.push((key, v.row_bytes.clone()));
                     }
                 }
-            }
+                shard.next_seq
+            };
             for (key, row) in found.drain(..) {
-                f(key, &row)?;
+                f(&key, &row)?;
             }
+            *position = next;
         }
         Ok(())
+    }
+
+    /// Calls `f` with those of `keys` that have older versions in `table_id`.
+    pub fn for_each_with_versions(
+        &self,
+        table_id: TableId,
+        keys: impl ExactSizeIterator<Item = [u8; 8]>,
+        mut f: impl FnMut([u8; 8]),
+    ) {
+        if self.is_empty() || keys.len() == 0 {
+            return;
+        }
+        if keys.len() <= self.len() {
+            for key in keys {
+                let shard = self.shards[version_shard(table_id, &key)].read().unwrap();
+                if shard.chains.contains_key(&VersionKey::Key8(table_id, key)) {
+                    f(key);
+                }
+            }
+            return;
+        }
+        let mut changed: HashSet<[u8; 8]> = HashSet::new();
+        for shard in &self.shards {
+            changed.extend(shard.read().unwrap().chains.keys().filter_map(|key| match key {
+                VersionKey::Key8(tid, key) if *tid == table_id => Some(*key),
+                _ => None,
+            }));
+        }
+        keys.filter(|key| changed.contains(key)).for_each(f);
     }
 
     /// Announces index changes for `keys`. Autocommit writes commit first and update the indexes
@@ -307,11 +398,13 @@ impl VersionStore {
         let vis = txn_mgr.visibility_guard();
         let mut reclaimed = 0usize;
         for shard in &self.shards {
-            let mut map = shard.write().unwrap();
-            if map.is_empty() {
+            let mut shard = shard.write().unwrap();
+            let Shard { chains, versions, added, .. } = &mut *shard;
+            if chains.is_empty() {
+                added.clear();
                 continue;
             }
-            map.retain(|_, chain| {
+            chains.retain(|_, chain| {
                 let before = chain.len();
                 chain.retain(|v| match vis.commit_ts_of(v.xmax) {
                     // Version was superseded before every active snapshot -> safe to drop!
@@ -319,8 +412,12 @@ impl VersionStore {
                     _ => true,
                 });
                 reclaimed += before - chain.len();
+                *versions -= before - chain.len();
                 !chain.is_empty()
             });
+            if chains.is_empty() {
+                added.clear();
+            }
         }
         drop(vis);
         if reclaimed > 0 {

@@ -30,6 +30,7 @@ use dovetail_wal::{
 pub use connection::Connection;
 pub use exec::stream::SqlRowCursor;
 pub use exec::{PreparedStatement, QueryResult};
+use json_index::IndexKeys;
 pub use json_index::{JsonIndex, JsonIndexKind, SecondaryIndex};
 pub use txn::Transaction;
 
@@ -946,6 +947,7 @@ impl Database {
                     predicate,
                     unique: imeta.unique,
                     created_epoch: 0,
+                    old_keys: Default::default(),
                 });
                 if unbuilt {
                     to_rebuild.push((entry.clone(), idx));
@@ -1667,36 +1669,27 @@ impl Database {
                 .cloned()
         };
         if let Some(idx) = idx_opt {
-            let lookup = || -> Result<Option<Vec<i64>>> {
+            let lookup = |keys: IndexKeys<'_>| -> Result<Option<Vec<i64>>> {
                 Ok(match target_val {
                     Value::Int64(v)
                     | Value::Timestamp(v)
                     | Value::TimestampTz(v)
                     | Value::Time(v) => {
-                        Some(idx.lookup_expr_i64(*v)?)
+                        Some(keys.lookup_expr_i64(*v)?)
                     }
-                    Value::Date(d) => Some(idx.lookup_expr_i64(*d as i64)?),
-                    Value::Text(s) => Some(idx.lookup_expr_str(s)?),
-                    Value::Bool(b) => Some(idx.lookup_bool(*b)?),
-                    Value::Float64(f) => Some(idx.lookup_f64(*f)?),
+                    Value::Date(d) => Some(keys.lookup_expr_i64(*d as i64)?),
+                    Value::Text(s) => Some(keys.lookup_expr_str(s)?),
+                    Value::Bool(b) => Some(keys.lookup_bool(*b)?),
+                    Value::Float64(f) => Some(keys.lookup_f64(*f)?),
                     _ => None,
                 })
             };
             let mut supported = true;
-            let candidates = self.index_candidates(
-                child,
-                snap,
-                |row| {
-                    let value = RowView::new(row, &child.schema)?.get_value(fk_col_idx).to_owned();
-                    Ok(crate::exec::expr::compare_values(&value, target_val)
-                        == Some(std::cmp::Ordering::Equal))
-                },
-                || {
-                    let found = lookup()?;
-                    supported = found.is_some();
-                    Ok(found.unwrap_or_default())
-                },
-            )?;
+            let candidates = self.index_candidates(child, &idx, |keys| {
+                let found = lookup(keys)?;
+                supported = found.is_some();
+                Ok(found.unwrap_or_default())
+            })?;
             if supported {
                 let pks = candidates.pks;
                 let mut matching = Vec::with_capacity(pks.len());
@@ -2162,6 +2155,7 @@ impl Database {
                 old_entry.has_triggers.load(Ordering::Acquire),
             ),
         });
+        self.version_store.skip_added(tid);
         self.tables_by_id.write().unwrap().insert(tid, new_entry);
         if unique {
             let idx_name = format!(
@@ -2328,6 +2322,7 @@ impl Database {
                 old_entry.has_triggers.load(Ordering::Acquire),
             ),
         });
+        self.version_store.skip_added(tid);
         self.tables_by_id.write().unwrap().insert(tid, new_entry);
         self.checkpoint_inner()?;
         Ok(())
@@ -2405,6 +2400,7 @@ impl Database {
                     predicate: idx.predicate.clone(),
                     unique: idx.unique,
                     created_epoch: 0,
+                    old_keys: Default::default(),
                 });
                 new_idxs.insert(new_iname, new_idx);
             } else {
@@ -2499,6 +2495,7 @@ impl Database {
                 predicate: old_idx.predicate.clone(),
                 unique: old_idx.unique,
                 created_epoch: 0,
+                old_keys: Default::default(),
             });
             new_idxs.insert(new_uq_name, renamed_idx);
         }
@@ -2648,6 +2645,7 @@ impl Database {
                 predicate: idx.predicate.clone(),
                 unique: idx.unique,
                 created_epoch: 0,
+                old_keys: Default::default(),
             });
             new_idxs.insert(iname, fresh_idx);
         }
@@ -3617,18 +3615,16 @@ impl Database {
         Ok(())
     }
 
-    /// Runs an index `lookup` and adds the rows that the index cannot return.
+    /// Runs `lookup` on the current keys of `index` and on those of the old row versions.
     ///
-    /// An index only covers the current version of each row. If `snapshot` sees an older version, or if
-    /// an autocommit write is still updating the index, a matching row may be missing from the result,
-    /// and a row that does not match may be in it. Callers must therefore check the condition again on
-    /// the version that `snapshot` sees, at least for the rows in `IndexCandidates::changed`.
+    /// A row in the result may only match in a version that `snapshot` does not see. Callers must
+    /// therefore check the condition again on the version it sees, at least for the rows in
+    /// `IndexCandidates::changed`.
     pub(crate) fn index_candidates(
         &self,
         entry: &TableEntry,
-        snapshot: &Snapshot,
-        matches: impl Fn(&[u8]) -> Result<bool>,
-        mut lookup: impl FnMut() -> Result<Vec<i64>>,
+        index: &JsonIndex,
+        mut lookup: impl FnMut(IndexKeys<'_>) -> Result<Vec<i64>>,
     ) -> Result<IndexCandidates> {
         let tid = entry.schema.table_id;
         let mut pks: Vec<i64> = Vec::new();
@@ -3639,19 +3635,17 @@ impl Database {
             // Changes may end or begin during the lookup, so collect them before and after it.
             self.version_store
                 .for_each_index_change(tid, |k| extra.push(decode_i64_key(k)));
-            let found = lookup()?;
+            let found = lookup(index.current_keys())?;
             self.version_store
                 .for_each_index_change(tid, |k| extra.push(decode_i64_key(k)));
+            if !self.version_store.is_empty() {
+                extra.extend(lookup(index.old_keys(&self.version_store, &entry.schema)?.keys())?);
+                let keys = found.iter().map(|pk| encode_i64_key(*pk));
+                self.version_store.for_each_with_versions(tid, keys, |k| {
+                    changed.insert(decode_i64_key(&k));
+                });
+            }
             changed.extend(&extra);
-            self.version_store
-                .for_each_visible(tid, snapshot, &self.txn_mgr, |k, row| -> Result<()> {
-                    let pk = decode_i64_key(&k);
-                    changed.insert(pk);
-                    if matches(row)? {
-                        extra.push(pk);
-                    }
-                    Ok(())
-                })?;
             if pks.is_empty() {
                 pks = found;
             } else {
@@ -3877,6 +3871,7 @@ impl Database {
             predicate: predicate.map(|(s, e)| (s, e, self.json_dict.clone())),
             unique,
             created_epoch: self.ddl_epoch.load(Ordering::Acquire) + 1,
+            old_keys: Default::default(),
         });
         self.backfill_json_index(&entry, &idx)?;
         if !entry.constraints.temporary {
@@ -3932,6 +3927,7 @@ impl Database {
             predicate: predicate.map(|(s, e)| (s, e, self.json_dict.clone())),
             unique,
             created_epoch: self.ddl_epoch.load(Ordering::Acquire) + 1,
+            old_keys: Default::default(),
         });
         self.backfill_json_index(&entry, &idx)?;
         if !entry.constraints.temporary {
@@ -3973,6 +3969,7 @@ impl Database {
             predicate: predicate.map(|(s, e)| (s, e, self.json_dict.clone())),
             unique: false,
             created_epoch: self.ddl_epoch.load(Ordering::Acquire) + 1,
+            old_keys: Default::default(),
         });
         self.backfill_json_index(&entry, &idx)?;
         if !entry.constraints.temporary {
@@ -4021,6 +4018,7 @@ impl Database {
             predicate: predicate.map(|(s, e)| (s, e, self.json_dict.clone())),
             unique,
             created_epoch: self.ddl_epoch.load(Ordering::Acquire) + 1,
+            old_keys: Default::default(),
         });
         self.backfill_json_index(&entry, &idx)?;
         if !entry.constraints.temporary {
@@ -4067,6 +4065,7 @@ impl Database {
             predicate: predicate.map(|(s, e)| (s, e, self.json_dict.clone())),
             unique: false,
             created_epoch: self.ddl_epoch.load(Ordering::Acquire) + 1,
+            old_keys: Default::default(),
         });
         self.backfill_json_index(&entry, &idx)?;
         if !entry.constraints.temporary {
@@ -4106,9 +4105,9 @@ impl Database {
         let settled = self.settled_indexes(&snap);
         let mut needs_phrase_check = false;
         let mut scores: HashMap<i64, f64> = HashMap::new();
-        let candidates = self.index_candidates(&entry, &snap, matches, || {
-            let (scored, phrase) = idx.lookup_fts(query)?;
-            needs_phrase_check = phrase;
+        let candidates = self.index_candidates(&entry, &idx, |keys| {
+            let (scored, phrase) = keys.lookup_fts(query)?;
+            needs_phrase_check |= phrase;
             let pks = scored.iter().map(|&(pk, _)| pk).collect();
             scores.extend(scored);
             Ok(pks)
@@ -4250,8 +4249,9 @@ impl Database {
             })?;
         self.checked_index_lookup(
             &entry,
+            &idx,
             |row| idx.row_matches_expr_str(&entry.schema, row, target),
-            || idx.lookup_expr_str(target),
+            |keys| keys.lookup_expr_str(target),
         )
     }
 
@@ -4282,8 +4282,8 @@ impl Database {
             Ok(idx.row_matches_predicate(&entry.schema, row)?
                 && json_index::verify_contains_on_row(row, &entry.schema, idx.json_col_idx, probe))
         };
-        let candidates = self.index_candidates(&entry, &snap, matches, || {
-            idx.lookup_gin_contains_candidates(probe)
+        let candidates = self.index_candidates(&entry, &idx, |keys| {
+            keys.lookup_gin_contains_candidates(probe)
         })?;
         let mut verified = Vec::with_capacity(candidates.pks.len());
         for pk in candidates.pks {
@@ -4316,8 +4316,9 @@ impl Database {
             })?;
         self.checked_index_lookup(
             &entry,
+            &idx,
             |row| idx.row_matches_gin_key(&entry.schema, row, key, &self.json_dict),
-            || idx.lookup_gin_key_exists(key, &self.json_dict),
+            |keys| keys.lookup_gin_key_exists(key, &self.json_dict),
         )
     }
 
@@ -4325,18 +4326,19 @@ impl Database {
     fn checked_index_lookup(
         &self,
         entry: &TableEntry,
+        index: &JsonIndex,
         matches: impl Fn(&[u8]) -> Result<bool>,
-        mut lookup: impl FnMut() -> Result<Vec<i64>>,
+        mut lookup: impl FnMut(IndexKeys<'_>) -> Result<Vec<i64>>,
     ) -> Result<Vec<i64>> {
         let snap = self.txn_mgr.read_snapshot();
         if let Some(settled) = self.settled_indexes(&snap) {
-            let pks = lookup()?;
+            let pks = lookup(index.current_keys())?;
             if self.settled_indexes(&snap) == Some(settled) {
                 return Ok(pks);
             }
         }
         let mut verified = Vec::new();
-        for pk in self.index_candidates(entry, &snap, &matches, lookup)?.pks {
+        for pk in self.index_candidates(entry, index, lookup)?.pks {
             if let Some(row) = self.row_bytes_at_snapshot(entry, &encode_i64_key(pk), &snap)? {
                 if matches(&row)? {
                     verified.push(pk);
@@ -4429,6 +4431,21 @@ impl Database {
         if versions >= MIN_VERSIONS || (versions > 0 && !self.txn_mgr.has_active_txns()) {
             let oldest = self.txn_mgr.oldest_needed_ts();
             let _ = self.version_store.gc(oldest, &self.txn_mgr);
+            if self.version_store.is_empty() {
+                self.clear_old_index_keys();
+            }
+        }
+    }
+
+    /// Skips what is locked: a later call or lookup clears it.
+    fn clear_old_index_keys(&self) {
+        let Ok(tables) = self.tables_by_id.try_read() else {
+            return;
+        };
+        for entry in tables.values() {
+            if let Ok(indexes) = entry.json_indexes.try_read() {
+                indexes.values().for_each(|index| index.old_keys.clear());
+            }
         }
     }
 
@@ -4633,6 +4650,7 @@ impl Database {
                         predicate,
                         unique: imeta.unique,
                         created_epoch: 0,
+                        old_keys: Default::default(),
                     });
                     entry.json_indexes.write().unwrap().insert(imeta.name, idx);
                 }

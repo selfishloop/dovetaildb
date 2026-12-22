@@ -32,7 +32,8 @@ use crate::exec::tvf::{
     bind_expr_with_subqueries, eval_expr_with_correlated_subqueries, eval_json_tvf,
     execute_lateral_tvf_join, has_correlated_subquery,
 };
-use crate::{Database, TableEntry};
+use crate::json_index::IndexKeys;
+use crate::{Database, JsonIndex, TableEntry};
 
 /// Result returned by executing any SQL statement against DovetailDB.
 #[derive(Debug, Clone)]
@@ -2486,9 +2487,13 @@ impl Database {
 
         let settled = self.settled_indexes(snap);
         let mut scored: Vec<(i64, f64)> = Vec::new();
-        let candidates = self.index_candidates(&entry, snap, |_| Ok(false), || {
-            scored = idx.lookup_fts(&fts_q)?.0;
-            Ok(Vec::new())
+        let candidates = self.index_candidates(&entry, &idx, |keys| {
+            let hits = keys.lookup_fts(&fts_q)?.0;
+            let pks = hits.iter().map(|&(pk, _)| pk).collect();
+            if matches!(keys, IndexKeys::Current(_)) {
+                scored = hits;
+            }
+            Ok(pks)
         })?;
         if !candidates.changed.is_empty() {
             return Ok(None); // The index may miss or misjudge rows: rank them all.
@@ -3478,30 +3483,16 @@ impl Database {
         Ok(out)
     }
 
-    fn encoded_row_matches(
-        &self,
-        entry: &TableEntry,
-        filter: &BoundExpr,
-        row_bytes: &[u8],
-    ) -> Result<bool> {
-        let row = RowView::new(row_bytes, &entry.schema)?.decode_all();
-        Ok(is_truthy(&eval_bound(filter, &row, &self.json_dict)?))
-    }
-
     /// Rows that satisfy `filter` at `snap`, found through an index `lookup`.
     fn fetch_index_rows(
         &self,
         entry: &TableEntry,
+        index: &JsonIndex,
         filter: &BoundExpr,
         snap: &Snapshot,
-        lookup: impl FnMut() -> Result<Vec<i64>>,
+        lookup: impl FnMut(IndexKeys<'_>) -> Result<Vec<i64>>,
     ) -> Result<Vec<Vec<Value>>> {
-        let candidates = self.index_candidates(
-            entry,
-            snap,
-            |row| self.encoded_row_matches(entry, filter, row),
-            lookup,
-        )?;
+        let candidates = self.index_candidates(entry, index, lookup)?;
         self.fetch_candidates(entry, filter, snap, true, candidates)
     }
 
@@ -3564,8 +3555,8 @@ impl Database {
                 let idx_opt = entry.json_indexes.read().unwrap().get(&idx_name).cloned();
                 if let Some(idx) = idx_opt {
                     let bound = bind_expr(w, layout, params)?;
-                    return self.fetch_index_rows(entry, &bound, snap, || {
-                        idx.lookup_composite_prefix(&prefix_vals)
+                    return self.fetch_index_rows(entry, &idx, &bound, snap, |keys| {
+                        keys.lookup_composite_prefix(&prefix_vals)
                     });
                 }
             }
@@ -3577,12 +3568,12 @@ impl Database {
                 let idx_opt = entry.json_indexes.read().unwrap().get(&idx_name).cloned();
                 if let Some(idx) = idx_opt {
                     let bound = bind_expr(w, layout, params)?;
-                    return self.fetch_index_rows(entry, &bound, snap, || {
+                    return self.fetch_index_rows(entry, &idx, &bound, snap, |keys| {
                         let mut pks = match &scalar_q {
-                            ScalarIndexQuery::EqStr(s) => idx.lookup_expr_str(s)?,
-                            ScalarIndexQuery::EqI64(n) => idx.lookup_expr_i64(*n)?,
-                            ScalarIndexQuery::EqBool(b) => idx.lookup_bool(*b)?,
-                            ScalarIndexQuery::RangeI64(lo, hi) => idx.range_scan_i64(*lo, *hi)?,
+                            ScalarIndexQuery::EqStr(s) => keys.lookup_expr_str(s)?,
+                            ScalarIndexQuery::EqI64(n) => keys.lookup_expr_i64(*n)?,
+                            ScalarIndexQuery::EqBool(b) => keys.lookup_bool(*b)?,
+                            ScalarIndexQuery::RangeI64(lo, hi) => keys.range_scan_i64(*lo, *hi)?,
                         };
                         pks.sort_unstable();
                         Ok(pks)
@@ -3595,8 +3586,8 @@ impl Database {
                 let idx_opt = entry.json_indexes.read().unwrap().get(&idx_name).cloned();
                 if let Some(idx) = idx_opt {
                     let bound = bind_expr(w, layout, params)?;
-                    return self.fetch_index_rows(entry, &bound, snap, || {
-                        idx.lookup_expr_str(&val)
+                    return self.fetch_index_rows(entry, &idx, &bound, snap, |keys| {
+                        keys.lookup_expr_str(&val)
                     });
                 }
             }
@@ -3615,13 +3606,13 @@ impl Database {
                         }
                         GinQueryKind::KeyExists(_) => Vec::new(),
                     };
-                    return self.fetch_index_rows(entry, &bound, snap, || match &gin_q {
+                    return self.fetch_index_rows(entry, &idx, &bound, snap, |keys| match &gin_q {
                         GinQueryKind::Contains(_) => {
                             let probe = dovetail_json::DjbRef::new(&probe_bytes)?;
-                            idx.lookup_gin_contains_candidates(probe)
+                            keys.lookup_gin_contains_candidates(probe)
                         }
                         GinQueryKind::KeyExists(key) => {
-                            idx.lookup_gin_key_exists(key, &self.json_dict)
+                            keys.lookup_gin_key_exists(key, &self.json_dict)
                         }
                     });
                 }
@@ -3635,16 +3626,11 @@ impl Database {
                 if let Some(idx) = idx_opt {
                     let bound = bind_expr(w, layout, params)?;
                     let mut needs_phrase_recheck = false;
-                    let candidates = self.index_candidates(
-                        entry,
-                        snap,
-                        |row| self.encoded_row_matches(entry, &bound, row),
-                        || {
-                            let (scored, phrase) = idx.lookup_fts(&fts_q)?;
-                            needs_phrase_recheck = phrase;
-                            Ok(scored.into_iter().map(|(pk, _)| pk).collect())
-                        },
-                    )?;
+                    let candidates = self.index_candidates(entry, &idx, |keys| {
+                        let (scored, phrase) = keys.lookup_fts(&fts_q)?;
+                        needs_phrase_recheck |= phrase;
+                        Ok(scored.into_iter().map(|(pk, _)| pk).collect())
+                    })?;
                     let check_all = has_extra_conjuncts || needs_phrase_recheck;
                     return self.fetch_candidates(entry, &bound, snap, check_all, candidates);
                 }

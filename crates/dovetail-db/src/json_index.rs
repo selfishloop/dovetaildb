@@ -1,11 +1,16 @@
-use std::sync::Arc;
+use std::collections::BTreeSet;
+use std::ops::Bound;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, RwLock, RwLockReadGuard};
 
 use dovetail_common::{DataType, DovetailError, PageId, Result, TableId, TableSchema};
 use dovetail_json::{
     compile_json_path, extract_gin_contains_query_tokens, extract_gin_doc_tokens,
     gin_key_exists_token, op_contains, CompiledPathStep, DjbRef, DjbTag, JsonKeyDict,
 };
+use crate::fts::FtsNode;
 use dovetail_storage::{decode_i64_key, encode_i64_key, BTree, RowView};
+use dovetail_txn::{VersionPositions, VersionStore};
 
 /// Secondary index kind backed by DovetailDB's 16KB Hinted B+Tree.
 pub enum JsonIndexKind {
@@ -37,6 +42,53 @@ pub struct JsonIndex {
     pub unique: bool,
     /// `Database::ddl_epoch` that `CREATE INDEX` ended with; 0 if no transaction can predate the index.
     pub(crate) created_epoch: u64,
+    pub(crate) old_keys: OldKeys,
+}
+
+/// Index keys of the old row versions in the version store, so that a lookup finds those as quickly as
+/// the current versions in the tree. Only lookups update it. It may contain keys of versions that are
+/// gone, so the rows found must be checked.
+#[derive(Default)]
+pub(crate) struct OldKeys {
+    state: RwLock<OldKeysState>,
+    in_use: AtomicBool,
+}
+
+#[derive(Default)]
+struct OldKeysState {
+    keys: BTreeSet<Vec<u8>>,
+    positions: VersionPositions,
+    /// `VersionStore::additions` that `keys` covers.
+    additions: u64,
+    /// Versions added since `keys` was last empty.
+    versions: usize,
+}
+
+impl OldKeys {
+    /// Frees the memory. The next lookup starts over with the versions that exist then.
+    pub(crate) fn clear(&self) {
+        if self.in_use.load(Ordering::Acquire) {
+            let mut state = self.state.write().unwrap();
+            *state = OldKeysState::default();
+            self.in_use.store(false, Ordering::Release);
+        }
+    }
+}
+
+/// Where an index lookup reads: the tree with the current version of each row, or the old versions.
+#[derive(Clone, Copy)]
+pub(crate) enum IndexKeys<'a> {
+    Current(&'a BTree),
+    Old(&'a BTreeSet<Vec<u8>>),
+}
+
+/// Read access to `OldKeys`.
+pub(crate) struct OldKeysGuard<'a>(RwLockReadGuard<'a, OldKeysState>);
+
+impl OldKeysGuard<'_> {
+    pub(crate) fn keys(&self) -> IndexKeys<'_> {
+        IndexKeys::Old(&self.0.keys)
+    }
 }
 
 pub type SecondaryIndex = JsonIndex;
@@ -365,18 +417,18 @@ impl JsonIndex {
                 let val = &values[self.json_col_idx];
                 match val {
                     dovetail_common::Value::Null => Ok(Vec::new()),
-                    dovetail_common::Value::Text(s) => self.lookup_expr_str(s),
+                    dovetail_common::Value::Text(s) => self.current_keys().lookup_expr_str(s),
                     dovetail_common::Value::Int64(n)
                     | dovetail_common::Value::Timestamp(n) | dovetail_common::Value::TimestampTz(n)
-                    | dovetail_common::Value::Time(n) => self.lookup_expr_i64(*n),
-                    dovetail_common::Value::Date(d) => self.lookup_expr_i64(*d as i64),
-                    dovetail_common::Value::Bool(b) => self.lookup_bool(*b),
-                    dovetail_common::Value::Float64(f) => self.lookup_f64(*f),
+                    | dovetail_common::Value::Time(n) => self.current_keys().lookup_expr_i64(*n),
+                    dovetail_common::Value::Date(d) => self.current_keys().lookup_expr_i64(*d as i64),
+                    dovetail_common::Value::Bool(b) => self.current_keys().lookup_bool(*b),
+                    dovetail_common::Value::Float64(f) => self.current_keys().lookup_f64(*f),
                     dovetail_common::Value::Uuid(u) => {
-                        self.lookup_expr_str(&dovetail_common::format_uuid(u))
+                        self.current_keys().lookup_expr_str(&dovetail_common::format_uuid(u))
                     }
                     dovetail_common::Value::Decimal(d) => {
-                        self.lookup_expr_str(&d.normalize().to_string())
+                        self.current_keys().lookup_expr_str(&d.normalize().to_string())
                     }
                     _ => Ok(Vec::new()),
                 }
@@ -389,15 +441,15 @@ impl JsonIndex {
                     }
                     key_vals.push(values[ci].clone());
                 }
-                self.lookup_composite_prefix(&key_vals)
+                self.current_keys().lookup_composite_prefix(&key_vals)
             }
             JsonIndexKind::PathExpression { compiled_path, .. } => {
                 if let dovetail_common::Value::Jsonb(ref bytes) = values[self.json_col_idx] {
                     let doc = DjbRef::new(bytes)?;
                     if let Some(target) = doc.extract_compiled_path(compiled_path) {
                         return match target.tag() {
-                            DjbTag::String => self.lookup_expr_str(target.as_str().unwrap()),
-                            DjbTag::Int64 => self.lookup_expr_i64(target.as_i64().unwrap()),
+                            DjbTag::String => self.current_keys().lookup_expr_str(target.as_str().unwrap()),
+                            DjbTag::Int64 => self.current_keys().lookup_expr_i64(target.as_i64().unwrap()),
                             _ => Ok(Vec::new()),
                         };
                     }
@@ -1308,13 +1360,214 @@ impl JsonIndex {
         }
     }
 
+    /// The current versions; see `old_keys` for the others.
+    pub(crate) fn current_keys(&self) -> IndexKeys<'_> {
+        IndexKeys::Current(&self.tree)
+    }
+
+    /// The old versions in `store`, including all that were added before this call.
+    pub(crate) fn old_keys(
+        &self,
+        store: &VersionStore,
+        schema: &TableSchema,
+    ) -> Result<OldKeysGuard<'_>> {
+        let additions = store.additions();
+        loop {
+            {
+                let state = self.old_keys.state.read().unwrap();
+                if state.additions >= additions {
+                    return Ok(OldKeysGuard(state));
+                }
+            }
+            let mut state = self.old_keys.state.write().unwrap();
+            self.old_keys.in_use.store(true, Ordering::Release);
+            // Get rid of the keys of versions that are gone.
+            if state.versions > 2 * store.len() + 64 {
+                *state = OldKeysState::default();
+            }
+            let covered = store.additions();
+            let state = &mut *state;
+            store.for_each_added(schema.table_id, &mut state.positions, |pk_be, row| {
+                state.versions += 1;
+                self.extract_old_keys(schema, pk_be, row, &mut state.keys)
+            })?;
+            state.additions = covered;
+        }
+    }
+
+    /// Like the keys in the tree, but the shared lists of GIN and full-text indexes are replaced by one
+    /// key per row: `[token][0x00][pk_be]`.
+    fn extract_old_keys(
+        &self,
+        schema: &TableSchema,
+        pk_be: &[u8; 8],
+        row_bytes: &[u8],
+        out: &mut BTreeSet<Vec<u8>>,
+    ) -> Result<()> {
+        let with_pk = |parts: [&[u8]; 3]| -> Vec<u8> {
+            let mut key = parts.concat();
+            key.extend_from_slice(pk_be);
+            key
+        };
+        match self.kind {
+            JsonIndexKind::Gin => {
+                if self.row_matches_predicate(schema, row_bytes)? {
+                    if let Some(djb) = RowView::new(row_bytes, schema)?.get_bytes(self.json_col_idx) {
+                        let tokens = extract_gin_doc_tokens(DjbRef::new(djb)?);
+                        out.extend(tokens.iter().map(|t| with_pk([&[GIN_BUCKET_TAG], t, &[0]])));
+                    }
+                }
+            }
+            JsonIndexKind::Fts => {
+                if self.row_matches_predicate(schema, row_bytes)? {
+                    if let Some(text) = RowView::new(row_bytes, schema)?.get_str(self.json_col_idx) {
+                        let terms = crate::fts::tokenize_fts(text);
+                        out.extend(terms.iter().map(|t| with_pk([t.as_bytes(), &[0], &[]])));
+                    }
+                }
+            }
+            _ => {
+                let mut keys = Vec::new();
+                self.extract_keys_for_row(schema, pk_be, row_bytes, &mut keys)?;
+                out.extend(keys);
+            }
+        }
+        Ok(())
+    }
+
+    /// Zero-allocation O(log N + K) covering scan over an Int64/Timestamp ScalarBTree index,
+    /// invoking `f(col_val, pk)` directly from each 17-byte index key `[0x01][val_be: 8][pk_be: 8]`.
+    pub fn scan_range_i64_values<F: FnMut(i64, i64)>(
+        &self,
+        min_inclusive: Option<i64>,
+        max_inclusive: Option<i64>,
+        mut f: F,
+    ) -> Result<()> {
+        let mut start = [0u8; 17];
+        start[0] = 0x01;
+        if let Some(lo) = min_inclusive {
+            start[1..9].copy_from_slice(&encode_i64_key(lo));
+        }
+        let end_exclusive: [u8; 17] = match max_inclusive {
+            Some(hi) if hi < i64::MAX => {
+                let mut e = [0u8; 17];
+                e[0] = 0x01;
+                e[1..9].copy_from_slice(&encode_i64_key(hi + 1));
+                e
+            }
+            _ => {
+                let mut e = [0u8; 17];
+                e[0] = 0x02;
+                e
+            }
+        };
+        self.tree
+            .scan_range(Some(&start), Some(&end_exclusive), |k, _| {
+                if k.len() == 17 && k[0] == 0x01 {
+                    let val = decode_i64_key(&k[1..9]);
+                    let pk = decode_i64_key(&k[9..17]);
+                    f(val, pk);
+                }
+                true
+            })?;
+        Ok(())
+    }
+}
+
+impl IndexKeys<'_> {
+    fn scan_range(
+        self,
+        start: Option<&[u8]>,
+        end: Option<&[u8]>,
+        mut f: impl FnMut(&[u8], &[u8]) -> bool,
+    ) -> Result<()> {
+        match self {
+            IndexKeys::Current(tree) => tree.scan_range(start, end, f),
+            IndexKeys::Old(keys) => {
+                if start.zip(end).is_some_and(|(start, end)| start >= end) {
+                    return Ok(());
+                }
+                let range = (
+                    start.map_or(Bound::Unbounded, Bound::Included),
+                    end.map_or(Bound::Unbounded, Bound::Excluded),
+                );
+                for key in keys.range::<[u8], _>(range) {
+                    if !f(key, &[]) {
+                        break;
+                    }
+                }
+                Ok(())
+            }
+        }
+    }
+
     /// O(log N) Full-Text Search inverted index lookup returning `(pk, bm25_score)` pairs sorted by `pk`.
-    pub fn lookup_fts(&self, query: &str) -> Result<(Vec<(i64, f64)>, bool)> {
-        crate::fts::fts_query_index(&self.tree, query)
+    /// Old versions have no score, and the rows found there need not match.
+    pub(crate) fn lookup_fts(self, query: &str) -> Result<(Vec<(i64, f64)>, bool)> {
+        match self {
+            IndexKeys::Current(tree) => crate::fts::fts_query_index(tree, query),
+            IndexKeys::Old(_) => {
+                let pks = match crate::fts::FtsQuery::parse(query).root {
+                    Some(root) => self.old_fts_rows(&root)?,
+                    None => Vec::new(),
+                };
+                Ok((pks.into_iter().map(|pk| (pk, 0.0)).collect(), false))
+            }
+        }
+    }
+
+    /// Rows with an old version that may match `node`, sorted. Like the index, it finds nothing for
+    /// conditions that only exclude terms.
+    fn old_fts_rows(self, node: &FtsNode) -> Result<Vec<i64>> {
+        let term = |term: &str, exact: bool| -> Result<Vec<i64>> {
+            let mut prefix = term.as_bytes().to_vec();
+            if exact {
+                prefix.push(0x00);
+            }
+            let mut pks = Vec::new();
+            self.scan_range(Some(&prefix), prefix_upper_bound(&prefix).as_deref(), |k, _| {
+                pks.push(decode_i64_key(&k[k.len() - 8..]));
+                true
+            })?;
+            pks.sort_unstable();
+            pks.dedup();
+            Ok(pks)
+        };
+        let mut found: Option<Vec<i64>> = None;
+        match node {
+            FtsNode::Term(t) => return term(t, true),
+            FtsNode::Prefix(p) => return term(p, false),
+            FtsNode::Not(_) => {}
+            FtsNode::Phrase(words) => {
+                for word in words {
+                    let pks = term(word, true)?;
+                    found = Some(found.map_or_else(|| pks.clone(), |f| intersect_sorted(&f, &pks)));
+                }
+            }
+            FtsNode::And(parts) => {
+                for part in parts.iter().filter(|p| !matches!(p, FtsNode::Not(_))) {
+                    let pks = self.old_fts_rows(part)?;
+                    if pks.is_empty() {
+                        return Ok(pks);
+                    }
+                    found = Some(found.map_or_else(|| pks.clone(), |f| intersect_sorted(&f, &pks)));
+                }
+            }
+            FtsNode::Or(parts) => {
+                let mut all = Vec::new();
+                for part in parts {
+                    all.extend(self.old_fts_rows(part)?);
+                }
+                all.sort_unstable();
+                all.dedup();
+                return Ok(all);
+            }
+        }
+        Ok(found.unwrap_or_default())
     }
 
     /// O(log N) Multi-column Composite B+Tree lookup on any non-empty leading prefix of indexed columns!
-    pub fn lookup_composite_prefix(&self, prefix_values: &[dovetail_common::Value]) -> Result<Vec<i64>> {
+    pub(crate) fn lookup_composite_prefix(self, prefix_values: &[dovetail_common::Value]) -> Result<Vec<i64>> {
         let mut prefix = Vec::with_capacity(32);
         prefix.push(0x05);
         for v in prefix_values {
@@ -1358,7 +1611,7 @@ impl JsonIndex {
         }
         let upper = prefix_upper_bound(&prefix);
         let mut pks = Vec::new();
-        self.tree
+        self
             .scan_range(Some(&prefix), upper.as_deref(), |k, _| {
                 if k.len() >= prefix.len() + 8 && k.starts_with(&prefix) {
                     pks.push(decode_i64_key(&k[k.len() - 8..]));
@@ -1369,7 +1622,7 @@ impl JsonIndex {
     }
 
     /// O(log N) lookup for `col = target_str` (ScalarBTree TEXT or JSON PathExpression).
-    pub fn lookup_expr_str(&self, target: &str) -> Result<Vec<i64>> {
+    pub(crate) fn lookup_expr_str(self, target: &str) -> Result<Vec<i64>> {
         let mut prefix = Vec::with_capacity(1 + target.len() + 1);
         prefix.push(0x02);
         prefix.extend_from_slice(target.as_bytes());
@@ -1377,7 +1630,7 @@ impl JsonIndex {
         let upper = prefix_upper_bound(&prefix);
 
         let mut pks = Vec::new();
-        self.tree
+        self
             .scan_range(Some(&prefix), upper.as_deref(), |k, _| {
                 if k.len() == prefix.len() + 8 && k.starts_with(&prefix) {
                     pks.push(decode_i64_key(&k[prefix.len()..]));
@@ -1388,14 +1641,14 @@ impl JsonIndex {
     }
 
     /// O(log N) lookup for `col = target_i64` (ScalarBTree BIGINT or JSON PathExpression).
-    pub fn lookup_expr_i64(&self, target: i64) -> Result<Vec<i64>> {
+    pub(crate) fn lookup_expr_i64(self, target: i64) -> Result<Vec<i64>> {
         let mut prefix = [0u8; 9];
         prefix[0] = 0x01;
         prefix[1..9].copy_from_slice(&encode_i64_key(target));
         let upper = prefix_upper_bound(&prefix);
 
         let mut pks = Vec::new();
-        self.tree
+        self
             .scan_range(Some(&prefix), upper.as_deref(), |k, _| {
                 if k.len() == 17 && k.starts_with(&prefix) {
                     pks.push(decode_i64_key(&k[9..17]));
@@ -1407,8 +1660,8 @@ impl JsonIndex {
 
     /// O(log N + K) ordered range scan on an Int64/Timestamp ScalarBTree index!
     /// Supports `[min_inclusive, max_inclusive]` (`BETWEEN`, `>=`, `<=`, `>`, `<`).
-    pub fn range_scan_i64(
-        &self,
+    pub(crate) fn range_scan_i64(
+        self,
         min_inclusive: Option<i64>,
         max_inclusive: Option<i64>,
     ) -> Result<Vec<i64>> {
@@ -1433,7 +1686,7 @@ impl JsonIndex {
         };
 
         let mut pks = Vec::new();
-        self.tree
+        self
             .scan_range(Some(&start), Some(&end_exclusive), |k, _| {
                 if k.len() == 17 && k[0] == 0x01 {
                     pks.push(decode_i64_key(&k[9..17]));
@@ -1443,50 +1696,12 @@ impl JsonIndex {
         Ok(pks)
     }
 
-    /// Zero-allocation O(log N + K) covering scan over an Int64/Timestamp ScalarBTree index,
-    /// invoking `f(col_val, pk)` directly from each 17-byte index key `[0x01][val_be: 8][pk_be: 8]`.
-    pub fn scan_range_i64_values<F: FnMut(i64, i64)>(
-        &self,
-        min_inclusive: Option<i64>,
-        max_inclusive: Option<i64>,
-        mut f: F,
-    ) -> Result<()> {
-        let mut start = [0u8; 17];
-        start[0] = 0x01;
-        if let Some(lo) = min_inclusive {
-            start[1..9].copy_from_slice(&encode_i64_key(lo));
-        }
-        let end_exclusive: [u8; 17] = match max_inclusive {
-            Some(hi) if hi < i64::MAX => {
-                let mut e = [0u8; 17];
-                e[0] = 0x01;
-                e[1..9].copy_from_slice(&encode_i64_key(hi + 1));
-                e
-            }
-            _ => {
-                let mut e = [0u8; 17];
-                e[0] = 0x02;
-                e
-            }
-        };
-        self.tree
-            .scan_range(Some(&start), Some(&end_exclusive), |k, _| {
-                if k.len() == 17 && k[0] == 0x01 {
-                    let val = decode_i64_key(&k[1..9]);
-                    let pk = decode_i64_key(&k[9..17]);
-                    f(val, pk);
-                }
-                true
-            })?;
-        Ok(())
-    }
-
     /// O(log N) lookup for `col = target_bool` on a ScalarBTree BOOL index.
-    pub fn lookup_bool(&self, target: bool) -> Result<Vec<i64>> {
+    pub(crate) fn lookup_bool(self, target: bool) -> Result<Vec<i64>> {
         let prefix = [0x03u8, target as u8];
         let upper = prefix_upper_bound(&prefix);
         let mut pks = Vec::new();
-        self.tree
+        self
             .scan_range(Some(&prefix), upper.as_deref(), |k, _| {
                 if k.len() == 10 && k.starts_with(&prefix) {
                     pks.push(decode_i64_key(&k[2..10]));
@@ -1497,13 +1712,13 @@ impl JsonIndex {
     }
 
     /// O(log N) lookup for `col = target_f64` on a ScalarBTree DOUBLE index.
-    pub fn lookup_f64(&self, target: f64) -> Result<Vec<i64>> {
+    pub(crate) fn lookup_f64(self, target: f64) -> Result<Vec<i64>> {
         let mut prefix = [0u8; 9];
         prefix[0] = 0x04;
         prefix[1..9].copy_from_slice(&encode_f64_key(target));
         let upper = prefix_upper_bound(&prefix);
         let mut pks = Vec::new();
-        self.tree
+        self
             .scan_range(Some(&prefix), upper.as_deref(), |k, _| {
                 if k.len() == 17 && k.starts_with(&prefix) {
                     pks.push(decode_i64_key(&k[9..17]));
@@ -1513,7 +1728,7 @@ impl JsonIndex {
         Ok(pks)
     }
 
-    fn scan_gin_token(&self, token: &[u8]) -> Result<Vec<i64>> {
+    fn scan_gin_token(self, token: &[u8]) -> Result<Vec<i64>> {
         let mut prefix = Vec::with_capacity(1 + token.len() + 1);
         prefix.push(GIN_BUCKET_TAG);
         prefix.extend_from_slice(token);
@@ -1521,9 +1736,13 @@ impl JsonIndex {
         let upper = prefix_upper_bound(&prefix);
 
         let mut pks = Vec::new();
-        self.tree
+        self
             .scan_range(Some(&prefix), upper.as_deref(), |k, v| {
-                if k.len() == prefix.len() + 7 && k.starts_with(&prefix) {
+                if matches!(self, IndexKeys::Old(_)) {
+                    if k.len() == prefix.len() + 8 {
+                        pks.push(decode_i64_key(&k[prefix.len()..]));
+                    }
+                } else if k.len() == prefix.len() + 7 && k.starts_with(&prefix) {
                     let b_hi = decode_bucket_hi_7(&k[prefix.len()..]);
                     decode_gin_bucket_pks(b_hi, v, &mut pks);
                 }
@@ -1532,7 +1751,7 @@ impl JsonIndex {
         Ok(pks)
     }
 
-    pub fn lookup_gin_key_exists(&self, key: &str, dict: &JsonKeyDict) -> Result<Vec<i64>> {
+    pub(crate) fn lookup_gin_key_exists(self, key: &str, dict: &JsonKeyDict) -> Result<Vec<i64>> {
         let Some(kid) = dict.lookup(key) else {
             return Ok(Vec::new());
         };
@@ -1540,7 +1759,7 @@ impl JsonIndex {
         self.scan_gin_token(&tok)
     }
 
-    pub fn lookup_gin_contains_candidates(&self, probe: DjbRef<'_>) -> Result<Vec<i64>> {
+    pub(crate) fn lookup_gin_contains_candidates(self, probe: DjbRef<'_>) -> Result<Vec<i64>> {
         let tokens = extract_gin_contains_query_tokens(probe);
         if tokens.is_empty() {
             return Ok(Vec::new());
