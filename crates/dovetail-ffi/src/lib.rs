@@ -72,8 +72,10 @@ impl DtStmt {
                         .unwrap_or_default();
                     CString::new(s).ok()
                 }
-                Value::Int64(n) | Value::Timestamp(n) | Value::TimestampTz(n) => {
-                    CString::new(n.to_string()).ok()
+                Value::Int64(n) => CString::new(n.to_string()).ok(),
+                Value::Timestamp(n) => CString::new(dovetail_common::format_timestamp_iso(*n)).ok(),
+                Value::TimestampTz(n) => {
+                    CString::new(dovetail_common::format_timestamptz_iso(*n)).ok()
                 }
                 Value::Float64(f) => CString::new(f.to_string()).ok(),
                 Value::Decimal(d) => CString::new(d.to_string()).ok(),
@@ -712,4 +714,49 @@ pub unsafe extern "C" fn dt_rows_affected(stmt: *mut DtStmt) -> u64 {
         .as_ref()
         .map(|c| c.rows_affected())
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ffi_timestamp_contract_unix_seconds_and_iso_text() {
+        let dir = std::env::temp_dir().join(format!("dovetail_ffi_ts_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("ts.dtdb");
+        let path_c = CString::new(db_path.to_str().unwrap()).unwrap();
+        unsafe {
+            let mut db: *mut DtDb = ptr::null_mut();
+            assert_eq!(dt_open(path_c.as_ptr(), &mut db), DT_OK);
+            let ddl = CString::new("CREATE TABLE t (id BIGINT PRIMARY KEY, ts TIMESTAMP, tstz TIMESTAMPTZ)").unwrap();
+            assert_eq!(dt_exec(db, ddl.as_ptr(), ptr::null_mut()), DT_OK);
+            let ins = CString::new(
+                "INSERT INTO t VALUES (1, '2026-06-15 12:34:56', '2026-06-15 15:34:56+03:00')",
+            )
+            .unwrap();
+            assert_eq!(dt_exec(db, ins.as_ptr(), ptr::null_mut()), DT_OK);
+            let sel = CString::new("SELECT ts, tstz FROM t WHERE id = 1").unwrap();
+            let mut stmt: *mut DtStmt = ptr::null_mut();
+            assert_eq!(dt_prepare(db, sel.as_ptr(), &mut stmt), DT_OK);
+            assert_eq!(dt_step(stmt), DT_ROW);
+            assert_eq!(dt_column_type(stmt, 0), DT_TYPE_INT64);
+            assert_eq!(dt_column_type(stmt, 1), DT_TYPE_INT64);
+            // Exact Unix epoch seconds for 2026-06-15 12:34:56 UTC
+            assert_eq!(dt_column_int64(stmt, 0), 1_781_526_896);
+            assert_eq!(dt_column_int64(stmt, 1), 1_781_526_896);
+            let mut len0 = 0usize;
+            let s0 = CStr::from_ptr(dt_column_text(stmt, 0, &mut len0)).to_str().unwrap();
+            assert_eq!(s0, "2026-06-15 12:34:56");
+            assert_eq!(len0, s0.len());
+            let mut len1 = 0usize;
+            let s1 = CStr::from_ptr(dt_column_text(stmt, 1, &mut len1)).to_str().unwrap();
+            assert_eq!(s1, "2026-06-15 12:34:56+00");
+            assert_eq!(len1, s1.len());
+            assert_eq!(dt_finalize(stmt), DT_OK);
+            assert_eq!(dt_close(db), DT_OK);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
