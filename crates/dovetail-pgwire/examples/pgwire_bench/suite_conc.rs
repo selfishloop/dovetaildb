@@ -66,11 +66,12 @@ pub fn run_39_concurrent_readers(cfg: &BenchConfig) -> ScenarioReport {
 
     for &n_clients in levels {
         let stop = Arc::new(AtomicBool::new(false));
-        let barrier = Arc::new(Barrier::new(n_clients + 1));
+        let ready_barrier = Arc::new(Barrier::new(n_clients + 1));
+        let start_gate = Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
         let addr = srv.addr;
         let mut joins = Vec::with_capacity(n_clients);
 
-        // Establish connections in paced waves BEFORE the measurement barrier so steady-state
+        // Establish connections in paced waves BEFORE the measurement gate so steady-state
         // worker concurrency at 128-256 clients is measured cleanly without a simultaneous SYN burst
         // (connection establishment storms are tested separately in #30 Connection Storm).
         let t_conn_start = Instant::now();
@@ -86,7 +87,7 @@ pub fn run_39_concurrent_readers(cfg: &BenchConfig) -> ScenarioReport {
                     "postgres",
                     None,
                     "dovetail",
-                    Duration::from_secs(10),
+                    Duration::from_secs(15),
                 ) {
                     Ok(mut c) => {
                         if c.send_parse("r_pk", "SELECT id, name, score FROM users WHERE id = $1", &[OID_INT8]).is_ok()
@@ -120,10 +121,11 @@ pub fn run_39_concurrent_readers(cfg: &BenchConfig) -> ScenarioReport {
 
         for (cid, conn_opt) in pre_conns.into_iter().enumerate() {
             let st = stop.clone();
-            let b = barrier.clone();
+            let rb = ready_barrier.clone();
+            let sg = start_gate.clone();
             joins.push(thread::spawn(move || {
                 let Some(mut c) = conn_opt else {
-                    b.wait();
+                    rb.wait();
                     return (0usize, 0usize, Vec::new(), None::<String>);
                 };
                 let mut rng = Rng64::new(0x3900 + cid as u64);
@@ -131,7 +133,14 @@ pub fn run_39_concurrent_readers(cfg: &BenchConfig) -> ScenarioReport {
                 let mut err = 0usize;
                 let mut err_detail: Option<String> = None;
                 let mut lats = Vec::with_capacity(4096);
-                b.wait();
+                rb.wait();
+                {
+                    let (lock, cvar) = &*sg;
+                    let mut go = lock.lock().unwrap();
+                    while !*go {
+                        go = cvar.wait(go).unwrap();
+                    }
+                }
                 while !st.load(Ordering::Relaxed) {
                     let key = 1 + (rng.range_u64(n_rows as u64) as i64);
                     let kb = key.to_be_bytes();
@@ -169,8 +178,17 @@ pub fn run_39_concurrent_readers(cfg: &BenchConfig) -> ScenarioReport {
             }));
         }
 
-        barrier.wait();
+        // Wait until all worker threads are spawned & ready, record `t_lvl` STRICTLY BEFORE
+        // releasing workers so high thread counts (128-256c) can never run unmeasured work
+        // before the timer starts!
+        ready_barrier.wait();
         let t_lvl = Instant::now();
+        {
+            let (lock, cvar) = &*start_gate;
+            let mut go = lock.lock().unwrap();
+            *go = true;
+            cvar.notify_all();
+        }
         thread::sleep(run_dur);
         stop.store(true, Ordering::Relaxed);
 
