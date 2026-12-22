@@ -1,10 +1,11 @@
-//! Crash safety of DDL while a write transaction is open.
+//! Crash safety of DDL while a write transaction is open, and VACUUM under concurrent writes.
 //! A crash is simulated by copying `.dtdb` + `.dtwal` while the database is still open.
 
 use dovetail_common::Value;
 use dovetail_db::{Connection, Database, DatabaseOptions};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 struct TempDb(PathBuf);
@@ -200,4 +201,98 @@ fn table_rewrites_are_durable_or_refused() {
         let expected = if sql.starts_with("TRUNCATE") { 0 } else { 399 };
         assert_eq!(ints(&after, &count), [expected], "{sql}");
     }
+}
+
+#[test]
+fn vacuum_keeps_concurrent_autocommit_writes() {
+    vacuum_with_concurrent_writers("vacuum_autocommit", 3);
+}
+
+#[test]
+fn vacuum_keeps_concurrent_autocommit_and_transaction_writes() {
+    vacuum_with_concurrent_writers("vacuum_mixed", 4);
+}
+
+fn vacuum_with_concurrent_writers(name: &str, writers: i64) {
+    let tmp = TempDb::new(name);
+    let db = tmp.open();
+    // A dropped table makes the surviving ids non-contiguous; VACUUM must not renumber them.
+    db.execute_sql("CREATE TABLE gone (id BIGINT PRIMARY KEY)").unwrap();
+    seed(&db);
+    db.execute_sql("DROP TABLE gone").unwrap();
+    let table_id = db.table_id("t").unwrap();
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let writers: Vec<_> = (0..writers)
+        .map(|w| {
+            let (db, stop) = (db.clone(), stop.clone());
+            std::thread::spawn(move || {
+                let mut c = Connection::new(db.clone());
+                let insert = db.prepare("INSERT INTO t VALUES ($1, $2, $3)").unwrap();
+                let mut acked = Vec::new();
+                while !stop.load(Ordering::Relaxed) {
+                    let id = 100_000 * (w + 1) + acked.len() as i64;
+                    let row = [Value::Int64(id), Value::Int64(1), Value::Text("c".into())];
+                    match w {
+                        0 => db.insert_row_i64_strict(table_id, id, &row).unwrap(),
+                        1 => drop(db.execute_prepared(&insert, &row).unwrap()),
+                        2 => drop(c.execute_prepared(&insert, &row).unwrap()),
+                        _ => {
+                            c.begin().unwrap();
+                            c.execute_prepared(&insert, &row).unwrap();
+                            c.commit().unwrap();
+                        }
+                    }
+                    acked.push(id);
+                    // Reads must keep working too.
+                    assert_eq!(ints(&db, &format!("SELECT id FROM t WHERE id = {id}")), [id]);
+                }
+                acked
+            })
+        })
+        .collect();
+    for _ in 0..10 {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        db.execute_sql("VACUUM").unwrap();
+    }
+    stop.store(true, Ordering::Relaxed);
+    let acked: Vec<i64> = writers.into_iter().flat_map(|w| w.join().unwrap()).collect();
+    assert_eq!(db.table_id("t"), Some(table_id));
+
+    for (state, db) in [("live", db.clone()), ("after crash", tmp.crash().unwrap())] {
+        assert_eq!(db.verify_integrity(false), ["ok"], "{state}");
+        let found: HashSet<i64> = ints(&db, "SELECT id FROM t").into_iter().collect();
+        let lost = acked.iter().filter(|id| !found.contains(id)).count();
+        assert_eq!(lost, 0, "{state}: lost {lost} of {} acknowledged rows", acked.len());
+        assert_eq!(found.len(), acked.len() + 399, "{state}");
+    }
+}
+
+#[test]
+fn vacuum_with_an_open_write_transaction_survives_a_crash() {
+    let tmp = TempDb::new("vacuum_open_txn");
+    let db = tmp.open();
+    seed(&db);
+    // Rolled-back inserts leave empty leaves, which VACUUM frees.
+    let mut c = Connection::new(db.clone());
+    c.begin().unwrap();
+    for i in 0..500 {
+        c.execute_sql(&format!("INSERT INTO t VALUES ({}, 0, '{}')", 50_000 + i, "y".repeat(300)))
+            .unwrap();
+    }
+    c.rollback().unwrap();
+    db.checkpoint().unwrap();
+    let count = ints(&db, "SELECT COUNT(*) FROM t");
+    let mut writer = Connection::new(db.clone());
+    writer.begin().unwrap();
+    writer.execute_sql("UPDATE t SET v = 777 WHERE id = 0").unwrap();
+    db.execute_sql("VACUUM").unwrap();
+    let after = tmp.crash().unwrap();
+    assert_eq!(ints(&after, "SELECT COUNT(*) FROM t"), count);
+    assert_eq!(ints(&after, "SELECT v FROM t WHERE id = 0"), [0]);
+    writer.commit().unwrap();
+    db.execute_sql("VACUUM").unwrap();
+    let after = tmp.crash().unwrap();
+    assert_eq!(ints(&after, "SELECT COUNT(*) FROM t"), count);
+    assert_eq!(ints(&after, "SELECT v FROM t WHERE id = 0"), [777]);
 }

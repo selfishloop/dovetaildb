@@ -2052,9 +2052,10 @@ impl BTree {
             let _ = self.insert_stored_under_write_lock(k, stored_val, *vkind, 0, true)?;
         }
 
-        // Free all previous internal & leaf pages back to the pager free list!
+        // The last checkpoint on disk still references these pages, so they may only be reused after
+        // the next one.
         for pid in old_pages {
-            self.pool.free_page(pid)?;
+            self.pool.defer_free_page(pid);
         }
 
         let mut new_pages = Vec::new();

@@ -1,5 +1,5 @@
 //! Statement-level barrier: every statement enters shared; operations that replace or rewrite whole
-//! tables outside the WAL (`ALTER TABLE`, `TRUNCATE`) run exclusively.
+//! tables outside the WAL (`VACUUM`, `ALTER TABLE`, `TRUNCATE`) run exclusively.
 //!
 //! Lock order: `OpGate` -> `Database::checkpoint_lock` -> `Database::checkpoint_gate`.
 
@@ -49,7 +49,7 @@ impl OpGate {
     pub(crate) fn exclusive(&self) -> Result<ExclusiveGuard<'_>> {
         if self.entered_by_this_thread() || self.is_exclusive_here() {
             return Err(DovetailError::InvalidArgument(
-                "ALTER TABLE and TRUNCATE cannot run inside another statement".into(),
+                "VACUUM, ALTER TABLE and TRUNCATE cannot run inside another statement".into(),
             ));
         }
         let guard = self.lock.write().unwrap();

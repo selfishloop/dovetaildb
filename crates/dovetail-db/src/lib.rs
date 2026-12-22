@@ -747,7 +747,7 @@ pub struct Database {
     json_dict: Arc<JsonKeyDict>,
     persisted_dict_len: AtomicUsize,
     auto_checkpoint_threshold: u64,
-    /// Shared by all statements; exclusive for `ALTER TABLE` and `TRUNCATE`.
+    /// Shared by all statements; exclusive for `VACUUM`, `ALTER TABLE` and `TRUNCATE`.
     pub(crate) ops: op_gate::OpGate,
     /// Held by checkpoints and by every change to `catalog_tree`.
     checkpoint_lock: std::sync::Mutex<()>,
@@ -4250,8 +4250,12 @@ impl Database {
     /// then checkpoints the compacted state. Returns total pages reclaimed.
     /// Reclaims fragmented space across all tables & indexes and physically compacts + shrinks
     /// both `.dtdb` and `.dtwal` on disk (matching SQLite `VACUUM` semantics!).
+    ///
+    /// Waits for running statements and blocks new ones until it is done: the file is replaced by a
+    /// compacted copy, which would miss anything written in the meantime.
     pub fn vacuum(&self) -> Result<usize> {
         self.ensure_writable()?;
+        let _exclusive = self.ops.exclusive()?;
         let _guard = self.checkpoint_lock.lock().unwrap();
 
         // If another explicit transaction is currently active, run non-disruptive online leaf cleanup.
@@ -4505,6 +4509,8 @@ impl Database {
             let mut total_rows = 0u64;
             for entry in &tables {
                 let src_tid = entry.schema.table_id;
+                // Keep table ids: callers and waiting statements may still refer to them.
+                backup.pager.update_meta(|m| m.next_table_id = src_tid)?;
                 let dst_tid = backup.create_table_full(
                     entry.schema.name.clone(),
                     entry.schema.columns.clone(),
@@ -4704,6 +4710,9 @@ impl Database {
                     }
                 }
             }
+
+            let next_table_id = self.pager.meta_snapshot().next_table_id;
+            backup.pager.update_meta(|m| m.next_table_id = next_table_id)?;
 
             // 3. Copy all persisted VIEWs and TRIGGERs from catalog
             let mut persisted_views: Vec<(String, String)> = Vec::new();

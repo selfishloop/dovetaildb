@@ -147,7 +147,7 @@ pub struct PreparedStatement {
 pub(crate) fn runs_exclusively(stmt: &Statement) -> bool {
     matches!(
         stmt,
-        Statement::AlterTable { .. } | Statement::TruncateTable { .. }
+        Statement::Vacuum | Statement::AlterTable { .. } | Statement::TruncateTable { .. }
     )
 }
 

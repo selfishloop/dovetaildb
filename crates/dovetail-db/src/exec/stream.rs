@@ -2856,6 +2856,7 @@ impl Database {
     ) -> Result<SqlRowCursor> {
         if prepared.extra_stmts.is_empty() && prepared.fast_pk_select.is_none() {
             if let Statement::Select(ref sel) = prepared.stmt {
+                // The registered reader keeps VACUUM from replacing the file while the cursor is open.
                 let (snap, stream) = {
                     let _op = db.ops.enter();
                     let snap = db.txn_mgr.begin();
