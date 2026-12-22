@@ -612,6 +612,110 @@ fn wal_path_for(db_path: &Path) -> PathBuf {
     PathBuf::from(s)
 }
 
+fn vacuum_stage_path_for(db_path: &Path) -> PathBuf {
+    let mut s = db_path.as_os_str().to_os_string();
+    s.push(".dtvacuum");
+    PathBuf::from(s)
+}
+
+fn vacuum_ready_path_for(db_path: &Path) -> PathBuf {
+    let mut s = db_path.as_os_str().to_os_string();
+    s.push(".dtvacuum.ready");
+    PathBuf::from(s)
+}
+
+const VACUUM_READY_MAGIC: &[u8; 8] = b"DTVACRDY";
+
+fn write_vacuum_ready_marker(stage_path: &Path, ready_path: &Path) -> Result<()> {
+    use std::io::Write;
+    let stage_len = std::fs::metadata(stage_path)?.len();
+    let mut buf = [0u8; 20];
+    buf[0..8].copy_from_slice(VACUUM_READY_MAGIC);
+    buf[8..16].copy_from_slice(&stage_len.to_le_bytes());
+    let crc = dovetail_common::crc32c(&buf[0..16]);
+    buf[16..20].copy_from_slice(&crc.to_le_bytes());
+    let mut f = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .open(ready_path)?;
+    f.write_all(&buf)?;
+    f.sync_data()?;
+    Ok(())
+}
+
+/// Completes or cleans up an interrupted `VACUUM` atomically before opening `Pager`/`WalManager`.
+/// - If `<db>.dtvacuum.ready` has a valid CRC32C + matching `<db>.dtvacuum` size, the compacted
+///   image was completely written and synced before a crash during live `.dtdb` replacement; we
+///   idempotently copy `<db>.dtvacuum` -> `<db>`, fsync, remove stale `.dtwal`/`.dtdwb`, then clean up.
+/// - Otherwise `<db>` was never touched by replacement, so any leftover staging files are removed.
+fn recover_interrupted_vacuum(db_path: &Path, wal_path: &Path) -> Result<()> {
+    use std::io::{Read, Write};
+    let stage_path = vacuum_stage_path_for(db_path);
+    let ready_path = vacuum_ready_path_for(db_path);
+    if !ready_path.exists() && !stage_path.exists() {
+        return Ok(());
+    }
+
+    let valid_ready = if ready_path.exists() && stage_path.exists() {
+        if let Ok(bytes) = std::fs::read(&ready_path) {
+            if bytes.len() == 20 && &bytes[0..8] == VACUUM_READY_MAGIC {
+                let expected_len = u64::from_le_bytes(bytes[8..16].try_into().unwrap());
+                let stored_crc = u32::from_le_bytes(bytes[16..20].try_into().unwrap());
+                let actual_crc = dovetail_common::crc32c(&bytes[0..16]);
+                let actual_len = std::fs::metadata(&stage_path).map(|m| m.len()).unwrap_or(0);
+                stored_crc == actual_crc && actual_len == expected_len && actual_len >= 16384
+            } else {
+                false
+            }
+        } else {
+            false
+        }
+    } else {
+        false
+    };
+
+    if valid_ready {
+        let mut src = std::fs::OpenOptions::new().read(true).open(&stage_path)?;
+        let expected_len = src.metadata()?.len();
+        let mut dst = std::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(false)
+            .open(db_path)?;
+        let mut buf = vec![0u8; 256 * 1024];
+        let mut copied = 0u64;
+        loop {
+            let n = src.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            dst.write_all(&buf[..n])?;
+            copied += n as u64;
+        }
+        if copied != expected_len {
+            return Err(DovetailError::Corruption(
+                "Interrupted VACUUM recovery read truncated staging image".into(),
+            ));
+        }
+        dst.set_len(expected_len)?;
+        dst.sync_data()?;
+        drop(dst);
+        drop(src);
+        // Compacted image already contains 100% of committed state; remove stale pre-vacuum WAL/DWB.
+        let _ = std::fs::remove_file(wal_path);
+        let mut dwb_s = db_path.as_os_str().to_os_string();
+        dwb_s.push(".dtdwb");
+        let _ = std::fs::remove_file(PathBuf::from(dwb_s));
+    }
+
+    let _ = std::fs::remove_file(&ready_path);
+    for s in ["", ".dtwal", ".dtdwb", ".lock", ".dtspill"] {
+        let _ = std::fs::remove_file(format!("{}{}", stage_path.display(), s));
+    }
+    Ok(())
+}
+
 /// DovetailDB Embedded Storage & MVCC Transaction Engine.
 pub struct Database {
     _file_lock: Option<FileLock>,
@@ -661,6 +765,12 @@ impl Database {
             None
         };
         let wal_path = wal_path_for(db_path);
+        // Crash-safe VACUUM recovery: if a previous process crashed during `replace_with_compacted_file`,
+        // complete the atomic replay from `<db>.dtvacuum` (verified by `<db>.dtvacuum.ready`) BEFORE
+        // opening Pager/WAL; if `<db>.dtvacuum` exists without `.ready`, original `.dtdb` is untouched.
+        if !opts.read_only {
+            recover_interrupted_vacuum(db_path, &wal_path)?;
+        }
 
         let pager = Arc::new(Pager::open_with_options(
             db_path,
@@ -4096,12 +4206,13 @@ impl Database {
             return Ok(total_reclaimed);
         }
 
-        // Full physical compaction: rebuild cleanly into a sibling temp file via `vacuum_into`,
-        // then replace `.dtdb` in-place (with `set_len` shrink!), reload catalog, and truncate `.dtwal`!
+        // Full physical compaction: rebuild cleanly into a deterministic sibling file `<db>.dtvacuum`,
+        // fsync it, write CRC-verified `<db>.dtvacuum.ready` marker BEFORE touching live `.dtdb`,
+        // then replace `.dtdb` in-place, truncate `.dtwal`, and remove the marker + staging file!
         let old_pages = self.pager.meta_snapshot().page_count as usize;
-        let mut tmp_s = self.pager.path().as_os_str().to_os_string();
-        tmp_s.push(format!(".vac_{}.tmp", std::process::id()));
-        let tmp_path = PathBuf::from(tmp_s);
+        let tmp_path = vacuum_stage_path_for(self.pager.path());
+        let ready_path = vacuum_ready_path_for(self.pager.path());
+        let _ = std::fs::remove_file(&ready_path);
         for s in ["", ".dtwal", ".dtdwb", ".lock", ".dtspill"] {
             let _ = std::fs::remove_file(format!("{}{}", tmp_path.display(), s));
         }
@@ -4135,11 +4246,16 @@ impl Database {
 
         let vacuum_res = self.vacuum_into_inner(&tmp_path, true);
         if let Err(e) = vacuum_res {
+            let _ = std::fs::remove_file(&ready_path);
             for s in ["", ".dtwal", ".dtdwb", ".lock", ".dtspill"] {
                 let _ = std::fs::remove_file(format!("{}{}", tmp_path.display(), s));
             }
             return Err(e);
         }
+        // Durable commit marker for the compacted image: if the process crashes anytime during
+        // `replace_with_compacted_file` or before `wal.reset_and_truncate`, `Database::open` replays
+        // `<db>.dtvacuum` cleanly into `<db>` with zero corruption or data loss!
+        write_vacuum_ready_marker(&tmp_path, &ready_path)?;
 
         let new_pages = {
             let _ckpt_w = self.checkpoint_gate.write().unwrap();
@@ -4246,6 +4362,8 @@ impl Database {
             new_meta.page_count as usize
         };
 
+        // Remove ready marker FIRST so a crash during cleanup never triggers a stale replay.
+        let _ = std::fs::remove_file(&ready_path);
         for s in ["", ".dtwal", ".dtdwb", ".lock", ".dtspill"] {
             let _ = std::fs::remove_file(format!("{}{}", tmp_path.display(), s));
         }

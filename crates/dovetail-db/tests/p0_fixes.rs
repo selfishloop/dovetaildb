@@ -5,6 +5,7 @@
 //! 2. Explicit error guard rejecting stateless `Database::execute_sql("BEGIN"|"COMMIT"|"ROLLBACK"|"SAVEPOINT")`.
 //! 3. Clean-DB `checkpoint()` zero-fsync O(1) fast-path + non-blocking Phase-1 pre-flush under concurrency.
 
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::thread;
@@ -337,5 +338,60 @@ fn clean_checkpoint_is_zero_fsync_noop_and_preflush_checkpoint_preserves_concurr
     assert_eq!(pa2.sync_calls, pb2.sync_calls);
     assert_eq!(wa2.sync_calls, wb2.sync_calls);
     drop(db2);
+    cleanup_db(&path);
+}
+
+#[test]
+fn p0_vacuum_crash_recovery_from_ready_marker() {
+    let path = temp_db_path("vacuum_crash_recovery");
+    {
+        let db = Arc::new(Database::open(&path, DatabaseOptions::default()).unwrap());
+        let mut conn = Connection::new(db.clone());
+        conn.execute_sql("CREATE TABLE v (id BIGINT PRIMARY KEY, payload TEXT);")
+            .unwrap();
+        conn.begin().unwrap();
+        let ins = db.prepare("INSERT INTO v VALUES ($1, $2)").unwrap();
+        let pad = "V".repeat(512);
+        for id in 1..=2_000i64 {
+            conn.execute_prepared(&ins, &[Value::Int64(id), Value::Text(pad.clone())])
+                .unwrap();
+        }
+        conn.commit().unwrap();
+        conn.execute_sql("DELETE FROM v WHERE id > 1000;").unwrap();
+        // Produce a compacted image via vacuum_into to simulate `<db>.dtvacuum` + `.dtvacuum.ready`
+        let stage_path = PathBuf::from(format!("{}.dtvacuum", path.display()));
+        let ready_path = PathBuf::from(format!("{}.dtvacuum.ready", path.display()));
+        db.vacuum_into(&stage_path).unwrap();
+        let stage_len = std::fs::metadata(&stage_path).unwrap().len();
+        let mut marker = [0u8; 20];
+        marker[0..8].copy_from_slice(b"DTVACRDY");
+        marker[8..16].copy_from_slice(&stage_len.to_le_bytes());
+        let crc = dovetail_common::crc32c(&marker[0..16]);
+        marker[16..20].copy_from_slice(&crc.to_le_bytes());
+        std::fs::write(&ready_path, &marker).unwrap();
+        drop(conn);
+        drop(db);
+
+        // Simulate a catastrophic mid-copy crash that half-overwrote/corrupted live `.dtdb`!
+        {
+            let mut f = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+            use std::io::Write;
+            f.write_all(&[0xDEu8; 4096]).unwrap();
+            f.set_len(20_000).unwrap();
+            f.sync_data().unwrap();
+        }
+    }
+
+    // Reopen MUST atomically complete recovery from `.dtvacuum` and pass deep integrity_check!
+    {
+        let db2 = Database::open(&path, DatabaseOptions::default()).unwrap();
+        assert_eq!(db2.verify_integrity(true), vec!["ok".to_string()]);
+        assert_eq!(
+            db2.execute_sql("SELECT COUNT(*), SUM(id) FROM v").unwrap().rows[0],
+            vec![Value::Int64(1000), Value::Int64(500_500)]
+        );
+        assert!(!PathBuf::from(format!("{}.dtvacuum.ready", path.display())).exists());
+        assert!(!PathBuf::from(format!("{}.dtvacuum", path.display())).exists());
+    }
     cleanup_db(&path);
 }
