@@ -3,20 +3,30 @@ use dovetail_storage::{
     encode_i64_key, encode_row, row_xmin_xmax, tombstone_row_bytes, RowView,
 };
 use dovetail_txn::Snapshot;
-use dovetail_wal::WalPayload;
+use dovetail_wal::WalRecord;
 
-use crate::Database;
+use crate::{Database, TableEntry};
+
+const TXN_WAL_BATCH_CHUNK: usize = 4096;
 
 enum UndoEntry {
     /// Key did not exist in B+Tree before this transaction; rollback deletes it.
-    DeleteInserted { table_id: TableId, key: Vec<u8> },
+    DeleteInserted { table_id: TableId, key: [u8; 8] },
     /// Key existed in B+Tree before this transaction; rollback restores `prev_bytes` and pops VersionStore entry.
     RestorePrevious {
         table_id: TableId,
-        key: Vec<u8>,
+        key: [u8; 8],
         prev_bytes: Vec<u8>,
         pushed_to_version_store: bool,
     },
+}
+
+struct TxnWalEntry {
+    table_id: TableId,
+    key: [u8; 8],
+    start: usize,
+    end: usize,
+    is_delete: bool,
 }
 
 /// Explicit ACID Snapshot-Isolation Transaction (`BEGIN / COMMIT / ROLLBACK`).
@@ -28,9 +38,12 @@ enum UndoEntry {
 pub struct Transaction<'a> {
     db: &'a Database,
     snapshot: Snapshot,
-    locked_keys: Vec<(TableId, Vec<u8>)>,
+    locked_keys: Vec<(TableId, [u8; 8])>,
+    locked_shard_mask: u64,
     undo_log: Vec<UndoEntry>,
-    wal_ops: Vec<WalPayload>,
+    wal_entries: Vec<TxnWalEntry>,
+    wal_arena: Vec<u8>,
+    scratch_row_buf: Vec<u8>,
     has_written: bool,
     finished: bool,
 }
@@ -41,8 +54,11 @@ impl<'a> Transaction<'a> {
             db,
             snapshot,
             locked_keys: Vec::new(),
+            locked_shard_mask: 0,
             undo_log: Vec::new(),
-            wal_ops: Vec::new(),
+            wal_entries: Vec::new(),
+            wal_arena: Vec::new(),
+            scratch_row_buf: Vec::new(),
             has_written: false,
             finished: false,
         }
@@ -75,7 +91,21 @@ impl<'a> Transaction<'a> {
 
     /// Inserts or updates a row inside this transaction under Snapshot Isolation.
     pub fn put_row_i64(&mut self, table_id: TableId, pk: i64, values: &[Value]) -> Result<()> {
-        self.write_row_i64_inner(table_id, pk, values, true)
+        let entry = self.db.get_table(table_id)?;
+        let has_indexes = !entry.json_indexes.read().unwrap().is_empty();
+        self.write_row_i64_entry(table_id, &entry, has_indexes, pk, values, true)
+    }
+
+    /// Inserts or updates a row using a pre-fetched `TableEntry` (avoids per-row catalog RwLock).
+    pub(crate) fn put_row_i64_entry(
+        &mut self,
+        table_id: TableId,
+        entry: &TableEntry,
+        has_indexes: bool,
+        pk: i64,
+        values: &[Value],
+    ) -> Result<()> {
+        self.write_row_i64_entry(table_id, entry, has_indexes, pk, values, true)
     }
 
     /// Strict INSERT inside this transaction: rejects live duplicate PK with `DovetailError::DuplicateKey`.
@@ -85,34 +115,42 @@ impl<'a> Transaction<'a> {
         pk: i64,
         values: &[Value],
     ) -> Result<()> {
-        self.write_row_i64_inner(table_id, pk, values, false)
+        let entry = self.db.get_table(table_id)?;
+        let has_indexes = !entry.json_indexes.read().unwrap().is_empty();
+        self.write_row_i64_entry(table_id, &entry, has_indexes, pk, values, false)
     }
 
-    fn write_row_i64_inner(
+    fn write_row_i64_entry(
         &mut self,
         table_id: TableId,
+        entry: &TableEntry,
+        has_indexes: bool,
         pk: i64,
         values: &[Value],
         allow_overwrite: bool,
     ) -> Result<()> {
         self.ensure_active()?;
         self.db.ensure_writable()?;
-        let entry = self.db.get_table(table_id)?;
         let key = encode_i64_key(pk);
-        let key_vec = key.to_vec();
 
         // Acquire fine-grained exclusive row lock (fails fast on conflict with another active writer).
         let newly_locked = self
             .db
             .lock_mgr
             .try_lock_8(table_id, key, self.snapshot.txn_id)?;
-        if newly_locked.is_some() {
-            self.locked_keys.push((table_id, key_vec.clone()));
+        if let Some(shard) = newly_locked {
+            self.locked_keys.push((table_id, key));
+            self.locked_shard_mask |= 1u64 << shard;
         }
 
-        // Encode new version with xmin = this txn, xmax = 0.
-        let mut row_buf = Vec::with_capacity(entry.schema.payload_arena_offset + 64);
-        if let Err(e) = encode_row(&entry.schema, self.snapshot.txn_id, 0, values, &mut row_buf) {
+        // Encode new version into reusable scratch buffer (ZERO per-row heap allocation!).
+        if let Err(e) = encode_row(
+            &entry.schema,
+            self.snapshot.txn_id,
+            0,
+            values,
+            &mut self.scratch_row_buf,
+        ) {
             if newly_locked.is_some() {
                 self.db
                     .lock_mgr
@@ -135,7 +173,7 @@ impl<'a> Transaction<'a> {
         let vis = db.txn_mgr.visibility_guard();
         let prev_res = entry
             .tree
-            .upsert_checked(&key, &row_buf, cur_lsn, |prev_bytes| {
+            .upsert_checked(&key, &self.scratch_row_buf, cur_lsn, |prev_bytes| {
                 if let Some((prev_xmin, prev_xmax)) = row_xmin_xmax(prev_bytes) {
                     if !allow_overwrite
                         && vis.is_live_for_insert(prev_xmin, prev_xmax, snap.txn_id)
@@ -191,66 +229,82 @@ impl<'a> Transaction<'a> {
 
         let new_root = entry.tree.root_page_id();
         if new_root != old_root {
-            self.db.persist_table_root(&entry, new_root, cur_lsn)?;
+            self.db.persist_table_root(entry, new_root, cur_lsn)?;
         }
 
         // Maintain secondary indexes live (restored on rollback!); skip unindexing dead tombstones.
-        let prev_is_live_indexed = prev_opt
-            .as_deref()
-            .and_then(row_xmin_xmax)
-            .map_or(prev_opt.is_some(), |(_, xmax)| xmax == 0);
-        let idxs = entry
-            .json_indexes
-            .read()
-            .unwrap()
-            .values()
-            .cloned()
-            .collect::<Vec<_>>();
-        for idx in idxs {
-            if prev_is_live_indexed {
-                if let Some(ref prev_bytes) = prev_opt {
-                    idx.unindex_row(&entry.schema, &key, prev_bytes, cur_lsn)?;
+        if has_indexes {
+            let prev_is_live_indexed = prev_opt
+                .as_deref()
+                .and_then(row_xmin_xmax)
+                .map_or(prev_opt.is_some(), |(_, xmax)| xmax == 0);
+            let idxs = entry
+                .json_indexes
+                .read()
+                .unwrap()
+                .values()
+                .cloned()
+                .collect::<Vec<_>>();
+            for idx in idxs {
+                if prev_is_live_indexed {
+                    if let Some(ref prev_bytes) = prev_opt {
+                        idx.unindex_row(&entry.schema, &key, prev_bytes, cur_lsn)?;
+                    }
                 }
+                idx.index_row(&entry.schema, &key, &self.scratch_row_buf, cur_lsn)?;
             }
-            idx.index_row(&entry.schema, &key, &row_buf, cur_lsn)?;
         }
 
         if let Some(prev_bytes) = prev_opt {
             self.undo_log.push(UndoEntry::RestorePrevious {
                 table_id,
-                key: key_vec.clone(),
+                key,
                 prev_bytes,
                 pushed_to_version_store: pushed_vs,
             });
         } else {
-            self.undo_log.push(UndoEntry::DeleteInserted {
-                table_id,
-                key: key_vec.clone(),
-            });
+            self.undo_log
+                .push(UndoEntry::DeleteInserted { table_id, key });
         }
 
-        self.wal_ops.push(WalPayload::PutRow {
+        let start = self.wal_arena.len();
+        self.wal_arena.extend_from_slice(&self.scratch_row_buf);
+        let end = self.wal_arena.len();
+        self.wal_entries.push(TxnWalEntry {
             table_id,
-            key: key_vec,
-            value: row_buf,
+            key,
+            start,
+            end,
+            is_delete: false,
         });
         Ok(())
     }
 
     /// Logically deletes a row inside this transaction (marks xmax = txn_id so older snapshots still see it).
     pub fn delete_row_i64(&mut self, table_id: TableId, pk: i64) -> Result<bool> {
+        let entry = self.db.get_table(table_id)?;
+        let has_indexes = !entry.json_indexes.read().unwrap().is_empty();
+        self.delete_row_i64_entry(table_id, &entry, has_indexes, pk)
+    }
+
+    pub(crate) fn delete_row_i64_entry(
+        &mut self,
+        table_id: TableId,
+        entry: &TableEntry,
+        has_indexes: bool,
+        pk: i64,
+    ) -> Result<bool> {
         self.ensure_active()?;
         self.db.ensure_writable()?;
-        let entry = self.db.get_table(table_id)?;
         let key = encode_i64_key(pk);
-        let key_vec = key.to_vec();
 
         let newly_locked = self
             .db
             .lock_mgr
             .try_lock_8(table_id, key, self.snapshot.txn_id)?;
-        if newly_locked.is_some() {
-            self.locked_keys.push((table_id, key_vec.clone()));
+        if let Some(shard) = newly_locked {
+            self.locked_keys.push((table_id, key));
+            self.locked_shard_mask |= 1u64 << shard;
         }
 
         let existing = match entry.tree.get(&key)? {
@@ -312,25 +366,30 @@ impl<'a> Transaction<'a> {
         }
         let cur_lsn = self.db.wal.current_lsn();
         entry.tree.insert(&key, &tombstoned, cur_lsn, true)?;
-        let idxs = entry
-            .json_indexes
-            .read()
-            .unwrap()
-            .values()
-            .cloned()
-            .collect::<Vec<_>>();
-        for idx in idxs {
-            idx.unindex_row(&entry.schema, &key, &existing, cur_lsn)?;
+        if has_indexes {
+            let idxs = entry
+                .json_indexes
+                .read()
+                .unwrap()
+                .values()
+                .cloned()
+                .collect::<Vec<_>>();
+            for idx in idxs {
+                idx.unindex_row(&entry.schema, &key, &existing, cur_lsn)?;
+            }
         }
         self.undo_log.push(UndoEntry::RestorePrevious {
             table_id,
-            key: key_vec.clone(),
+            key,
             prev_bytes: existing,
             pushed_to_version_store: false,
         });
-        self.wal_ops.push(WalPayload::DeleteRow {
+        self.wal_entries.push(TxnWalEntry {
             table_id,
-            key: key_vec,
+            key,
+            start: 0,
+            end: 0,
+            is_delete: true,
         });
         Ok(true)
     }
@@ -375,16 +434,72 @@ impl<'a> Transaction<'a> {
     /// Atomically commits this transaction via Group Commit WAL, assigns CommitTS, and releases row locks.
     pub fn commit(mut self) -> Result<()> {
         self.ensure_active()?;
-        if !self.wal_ops.is_empty() {
+        if !self.wal_entries.is_empty() {
             if let Err(e) = self.db.flush_json_dict_if_dirty() {
                 self.rollback_inner();
                 return Err(e);
             }
             let _ckpt_guard = self.db.checkpoint_gate.read().unwrap();
+            let txn_id = self.snapshot.txn_id;
+            let entries = &self.wal_entries;
+            let arena = &self.wal_arena;
+            let record_count = if entries.len() > 1 {
+                (entries.len() + TXN_WAL_BATCH_CHUNK - 1) / TXN_WAL_BATCH_CHUNK
+            } else {
+                1
+            };
             let wal_res = self
                 .db
                 .wal
-                .append_batch_and_commit(self.snapshot.txn_id, &self.wal_ops);
+                .commit_streaming_batch(txn_id, record_count, |first_lsn, out| {
+                    if entries.len() > 1 {
+                        out.reserve(arena.len() + entries.len() * 14 + record_count * 48);
+                        let mut cur_lsn = first_lsn;
+                        let mut prev_lsn = 0u64;
+                        for chunk in entries.chunks(TXN_WAL_BATCH_CHUNK) {
+                            WalRecord::encode_batch_ops_into(
+                                cur_lsn,
+                                txn_id,
+                                prev_lsn,
+                                out,
+                                |w| {
+                                    for e in chunk {
+                                        if e.is_delete {
+                                            w.delete_row(e.table_id, &e.key);
+                                        } else {
+                                            w.put_row(
+                                                e.table_id,
+                                                &e.key,
+                                                &arena[e.start..e.end],
+                                            );
+                                        }
+                                    }
+                                },
+                            );
+                            prev_lsn = cur_lsn;
+                            cur_lsn += 1;
+                        }
+                    } else {
+                        out.reserve(arena.len() + 128);
+                        let e = &entries[0];
+                        if e.is_delete {
+                            WalRecord::encode_delete_row_into(
+                                first_lsn, txn_id, 0, e.table_id, &e.key, out,
+                            );
+                        } else {
+                            WalRecord::encode_put_row_into(
+                                first_lsn,
+                                txn_id,
+                                0,
+                                e.table_id,
+                                &e.key,
+                                &arena[e.start..e.end],
+                                out,
+                            );
+                        }
+                    }
+                    Ok(())
+                });
             if let Err(e) = wal_res {
                 drop(_ckpt_guard);
                 self.rollback_inner();
@@ -404,9 +519,11 @@ impl<'a> Transaction<'a> {
                 self.db.txn_mgr.end_read_only(self.snapshot.txn_id);
             }
         }
-        self.db
-            .lock_mgr
-            .release_all(self.snapshot.txn_id, &self.locked_keys);
+        self.db.lock_mgr.release_all_8(
+            self.snapshot.txn_id,
+            &self.locked_keys,
+            self.locked_shard_mask,
+        );
         self.finished = true;
 
         // Opportunistic lightweight GC when versions accumulate or no other txn is active
@@ -441,20 +558,16 @@ impl<'a> Transaction<'a> {
                     if let Ok(tbl) = self.db.get_table(table_id) {
                         let cur_row = tbl.tree.get(&key).ok().flatten();
                         let _ = tbl.tree.delete(&key, cur_lsn);
-                        if key.len() == 8 {
-                            if let Some(ref cb) = cur_row {
-                                let mut pk_be = [0u8; 8];
-                                pk_be.copy_from_slice(&key);
-                                let idxs = tbl
-                                    .json_indexes
-                                    .read()
-                                    .unwrap()
-                                    .values()
-                                    .cloned()
-                                    .collect::<Vec<_>>();
-                                for idx in idxs {
-                                    let _ = idx.unindex_row(&tbl.schema, &pk_be, cb, cur_lsn);
-                                }
+                        if let Some(ref cb) = cur_row {
+                            let idxs = tbl
+                                .json_indexes
+                                .read()
+                                .unwrap()
+                                .values()
+                                .cloned()
+                                .collect::<Vec<_>>();
+                            for idx in idxs {
+                                let _ = idx.unindex_row(&tbl.schema, &key, cb, cur_lsn);
                             }
                         }
                     }
@@ -469,25 +582,21 @@ impl<'a> Transaction<'a> {
                     if let Ok(tbl) = self.db.get_table(table_id) {
                         let cur_row = tbl.tree.get(&key).ok().flatten();
                         let _ = tbl.tree.insert(&key, &prev_bytes, cur_lsn, true);
-                        if key.len() == 8 {
-                            let mut pk_be = [0u8; 8];
-                            pk_be.copy_from_slice(&key);
-                            let idxs = tbl
-                                .json_indexes
-                                .read()
-                                .unwrap()
-                                .values()
-                                .cloned()
-                                .collect::<Vec<_>>();
-                            for idx in idxs {
-                                if let Some(ref cb) = cur_row {
-                                    let _ = idx.unindex_row(&tbl.schema, &pk_be, cb, cur_lsn);
-                                }
-                                let prev_is_tombstone = row_xmin_xmax(&prev_bytes)
-                                    .map_or(false, |(_, xmax)| xmax != 0);
-                                if !prev_is_tombstone {
-                                    let _ = idx.index_row(&tbl.schema, &pk_be, &prev_bytes, cur_lsn);
-                                }
+                        let idxs = tbl
+                            .json_indexes
+                            .read()
+                            .unwrap()
+                            .values()
+                            .cloned()
+                            .collect::<Vec<_>>();
+                        for idx in idxs {
+                            if let Some(ref cb) = cur_row {
+                                let _ = idx.unindex_row(&tbl.schema, &key, cb, cur_lsn);
+                            }
+                            let prev_is_tombstone = row_xmin_xmax(&prev_bytes)
+                                .map_or(false, |(_, xmax)| xmax != 0);
+                            if !prev_is_tombstone {
+                                let _ = idx.index_row(&tbl.schema, &key, &prev_bytes, cur_lsn);
                             }
                         }
                     }
@@ -506,9 +615,11 @@ impl<'a> Transaction<'a> {
         } else {
             self.db.txn_mgr.end_read_only(self.snapshot.txn_id);
         }
-        self.db
-            .lock_mgr
-            .release_all(self.snapshot.txn_id, &self.locked_keys);
+        self.db.lock_mgr.release_all_8(
+            self.snapshot.txn_id,
+            &self.locked_keys,
+            self.locked_shard_mask,
+        );
         if self.has_written {
             self.has_written = false;
             self.db.pool.end_write_txn();

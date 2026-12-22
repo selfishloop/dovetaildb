@@ -1568,108 +1568,222 @@ impl Database {
         let mut tx = self.begin_txn();
         let snap = tx.snapshot();
 
-        // Pairs of (old_pk, old_target_row, full_eval_row) and eval_layout
-        let (eval_layout, eval_rows): (RowLayout, Vec<(i64, Vec<Value>, Vec<Value>)>) =
-            if let Some(ref from_factor) = upd.from {
-                // Multi-table `UPDATE tbl [alias] SET ... FROM other [JOIN ...] WHERE ...`
-                let target_layout = RowLayout::from_schema(target_alias, &entry.schema);
-                let all_target = self.scan_table_rows_with_pk_and_filter(
-                    tid,
-                    &entry,
-                    &target_layout,
-                    None,
-                    params,
-                    &snap,
-                )?;
-                // Prepend hidden `\0__upd_pk` slot at index 0 so we recover exact PK after join!
-                let mut cur_layout = RowLayout {
-                    columns: Vec::with_capacity(1 + target_width),
-                };
-                cur_layout
-                    .columns
-                    .push(("\0__upd_pk".to_string(), "__pk".to_string()));
-                cur_layout.columns.extend(target_layout.columns.clone());
-                let mut cur_rows: Vec<Vec<Value>> = all_target
-                    .into_iter()
-                    .map(|(pk, row)| {
-                        let mut v = Vec::with_capacity(1 + target_width);
-                        v.push(Value::Int64(pk));
-                        v.extend(row);
-                        v
-                    })
-                    .collect();
+        let has_triggers = self.trigger_count.load(AtomicOrdering::Acquire) > 0;
+        let has_fks = self.has_foreign_keys.load(AtomicOrdering::Acquire);
+        let has_indexes = !entry.json_indexes.read().unwrap().is_empty();
+        let need_returning = upd.returning.is_some();
 
-                let empty_ctes = HashMap::new();
-                let (f_layout, f_rows, _) =
-                    self.load_table_factor(from_factor, Vec::new(), params, &snap, &empty_ctes)?;
-                let (next_l, next_r) = execute_join(
-                    dovetail_sql::JoinType::Cross,
-                    &cur_layout,
-                    cur_rows,
-                    &f_layout,
-                    f_rows,
-                    None,
-                    params,
-                    &self.json_dict,
-                )?;
-                cur_layout = next_l;
-                cur_rows = next_r;
-                for join in &upd.joins {
-                    let (r_layout, r_rows, _) = self.load_table_factor(
-                        &join.right,
-                        Vec::new(),
-                        params,
-                        &snap,
-                        &empty_ctes,
-                    )?;
-                    let (nl, nr) = self.apply_join_clause(
-                        join,
-                        cur_layout,
-                        cur_rows,
-                        r_layout,
-                        r_rows,
-                        params,
-                    )?;
-                    cur_layout = nl;
-                    cur_rows = nr;
-                }
-                if let Some(ref w) = upd.where_clause {
-                    let bw = bind_expr(w, &cur_layout, params)?;
-                    cur_rows.retain(|r| {
-                        matches!(eval_bound(&bw, r, &self.json_dict), Ok(v) if is_truthy(&v))
-                    });
-                }
-                let mut seen_pks = HashSet::new();
-                let mut pairs = Vec::new();
-                for full_row in cur_rows {
-                    let Value::Int64(pk) = full_row[0] else {
-                        continue;
+        // Fast zero-clone single-table UPDATE path (`upd.from.is_none()`): avoids duplicating
+        // matched rows 3x (`r_clone`, `old_row.clone()`, `updated_rows`) during bulk churn!
+        if upd.from.is_none() {
+            let layout = RowLayout::from_schema(target_alias, &entry.schema);
+            let matched = self.scan_table_rows_with_pk_and_filter(
+                tid,
+                &entry,
+                &layout,
+                upd.where_clause.as_ref(),
+                params,
+                &snap,
+            )?;
+            let mut bound_assigns = Vec::with_capacity(upd.assignments.len());
+            for (col_name, expr) in &upd.assignments {
+                let col_idx = entry.schema.column_index(col_name).ok_or_else(|| {
+                    DovetailError::InvalidSchema(format!("Column '{}' not found", col_name))
+                })?;
+                let be = bind_expr(expr, &layout, params)?;
+                bound_assigns.push((col_idx, entry.schema.columns[col_idx].data_type, be));
+            }
+            let need_old_row = has_triggers || has_fks;
+            let mut updated_rows = if need_returning {
+                Vec::with_capacity(matched.len())
+            } else {
+                Vec::new()
+            };
+            let mut updated_count = 0u64;
+            let mut after_trigger_pairs: Vec<(Vec<Value>, Vec<Value>)> = if has_triggers {
+                Vec::with_capacity(matched.len())
+            } else {
+                Vec::new()
+            };
+            let mut eval_vals: Vec<Value> = Vec::with_capacity(bound_assigns.len());
+            for (old_pk, mut row) in matched {
+                eval_vals.clear();
+                for &(_, dt, ref be) in &bound_assigns {
+                    let raw = eval_bound(be, &row, &self.json_dict)?;
+                    let coerced = if matches!(raw, Value::Null) {
+                        Value::Null
+                    } else if raw.data_type() == Some(dt) {
+                        raw
+                    } else {
+                        cast_value(raw, dt, &self.json_dict)?
                     };
-                    if seen_pks.insert(pk) {
-                        let old_target = full_row[1..=target_width].to_vec();
-                        pairs.push((pk, old_target, full_row));
+                    eval_vals.push(coerced);
+                }
+                let old_row_opt = if need_old_row {
+                    Some(row.clone())
+                } else {
+                    None
+                };
+                for ((col_idx, _, _), val) in bound_assigns.iter().zip(eval_vals.drain(..)) {
+                    row[*col_idx] = val;
+                }
+                let new_pk = if entry.constraints.synthetic_pk {
+                    old_pk
+                } else {
+                    match row[entry.schema.primary_key_col] {
+                        Value::Int64(id) => id,
+                        _ => continue,
+                    }
+                };
+                self.enforce_check_constraints(&entry, &row)?;
+                self.enforce_unique_constraints(&entry, old_pk, &row)?;
+                if new_pk != old_pk {
+                    if self.get_row_i64_at_snapshot(tid, new_pk, &snap)?.is_some() {
+                        return Err(DovetailError::DuplicateKey);
                     }
                 }
-                (cur_layout, pairs)
-            } else {
-                let layout = RowLayout::from_schema(target_alias, &entry.schema);
-                let matched = self.scan_table_rows_with_pk_and_filter(
-                    tid,
-                    &entry,
-                    &layout,
-                    upd.where_clause.as_ref(),
+                if has_fks || !entry.constraints.foreign_keys.is_empty() {
+                    self.enforce_foreign_keys_on_write(&entry, &row, &snap)?;
+                }
+                if has_triggers {
+                    trigger::fire_triggers(
+                        self,
+                        &upd.table_name,
+                        &entry.schema,
+                        TriggerTiming::Before,
+                        TriggerEvent::Update,
+                        old_row_opt.as_deref(),
+                        Some(&row),
+                    )?;
+                }
+                if has_fks {
+                    self.enforce_foreign_keys_on_update(
+                        &upd.table_name,
+                        &entry.schema,
+                        old_row_opt.as_ref().unwrap(),
+                        &row,
+                        &snap,
+                    )?;
+                }
+                if new_pk != old_pk {
+                    tx.delete_row_i64_entry(tid, &entry, has_indexes, old_pk)?;
+                }
+                tx.put_row_i64_entry(tid, &entry, has_indexes, new_pk, &row)?;
+                if has_triggers {
+                    after_trigger_pairs.push((old_row_opt.unwrap(), row.clone()));
+                }
+                if need_returning {
+                    updated_rows.push(row);
+                }
+                updated_count += 1;
+            }
+            tx.commit()?;
+            for (old_row, new_row) in &after_trigger_pairs {
+                trigger::fire_triggers(
+                    self,
+                    &upd.table_name,
+                    &entry.schema,
+                    TriggerTiming::After,
+                    TriggerEvent::Update,
+                    Some(old_row),
+                    Some(new_row),
+                )?;
+            }
+            if !need_returning {
+                return Ok(QueryResult::empty(updated_count));
+            }
+            return self.build_dml_result(
+                &upd.table_name,
+                &entry.schema,
+                &updated_rows,
+                upd.returning.as_deref(),
+                params,
+            );
+        }
+
+        // Pairs of (old_pk, old_target_row, full_eval_row) and eval_layout (UPDATE ... FROM ...)
+        let (eval_layout, eval_rows): (RowLayout, Vec<(i64, Vec<Value>, Vec<Value>)>) = {
+            let from_factor = upd.from.as_ref().unwrap();
+            let target_layout = RowLayout::from_schema(target_alias, &entry.schema);
+            let all_target = self.scan_table_rows_with_pk_and_filter(
+                tid,
+                &entry,
+                &target_layout,
+                None,
+                params,
+                &snap,
+            )?;
+            // Prepend hidden `\0__upd_pk` slot at index 0 so we recover exact PK after join!
+            let mut cur_layout = RowLayout {
+                columns: Vec::with_capacity(1 + target_width),
+            };
+            cur_layout
+                .columns
+                .push(("\0__upd_pk".to_string(), "__pk".to_string()));
+            cur_layout.columns.extend(target_layout.columns.clone());
+            let mut cur_rows: Vec<Vec<Value>> = all_target
+                .into_iter()
+                .map(|(pk, row)| {
+                    let mut v = Vec::with_capacity(1 + target_width);
+                    v.push(Value::Int64(pk));
+                    v.extend(row);
+                    v
+                })
+                .collect();
+
+            let empty_ctes = HashMap::new();
+            let (f_layout, f_rows, _) =
+                self.load_table_factor(from_factor, Vec::new(), params, &snap, &empty_ctes)?;
+            let (next_l, next_r) = execute_join(
+                dovetail_sql::JoinType::Cross,
+                &cur_layout,
+                cur_rows,
+                &f_layout,
+                f_rows,
+                None,
+                params,
+                &self.json_dict,
+            )?;
+            cur_layout = next_l;
+            cur_rows = next_r;
+            for join in &upd.joins {
+                let (r_layout, r_rows, _) = self.load_table_factor(
+                    &join.right,
+                    Vec::new(),
                     params,
                     &snap,
+                    &empty_ctes,
                 )?;
-                let pairs = matched
-                    .into_iter()
-                    .map(|(pk, r)| {
-                        let r_clone = r.clone();
-                        (pk, r, r_clone)
-                    })
-                    .collect();
-                (layout, pairs)
-            };
+                let (nl, nr) = self.apply_join_clause(
+                    join,
+                    cur_layout,
+                    cur_rows,
+                    r_layout,
+                    r_rows,
+                    params,
+                )?;
+                cur_layout = nl;
+                cur_rows = nr;
+            }
+            if let Some(ref w) = upd.where_clause {
+                let bw = bind_expr(w, &cur_layout, params)?;
+                cur_rows.retain(|r| {
+                    matches!(eval_bound(&bw, r, &self.json_dict), Ok(v) if is_truthy(&v))
+                });
+            }
+            let mut seen_pks = HashSet::new();
+            let mut pairs = Vec::new();
+            for full_row in cur_rows {
+                let Value::Int64(pk) = full_row[0] else {
+                    continue;
+                };
+                if seen_pks.insert(pk) {
+                    let old_target = full_row[1..=target_width].to_vec();
+                    pairs.push((pk, old_target, full_row));
+                }
+            }
+            (cur_layout, pairs)
+        };
 
         let mut bound_assigns = Vec::with_capacity(upd.assignments.len());
         for (col_name, expr) in &upd.assignments {
@@ -1680,8 +1794,12 @@ impl Database {
             bound_assigns.push((col_idx, entry.schema.columns[col_idx].data_type, be));
         }
 
-        let has_triggers = self.trigger_count.load(AtomicOrdering::Acquire) > 0;
-        let mut updated_rows = Vec::with_capacity(eval_rows.len());
+        let mut updated_rows = if need_returning {
+            Vec::with_capacity(eval_rows.len())
+        } else {
+            Vec::new()
+        };
+        let mut updated_count = 0u64;
         let mut after_trigger_pairs: Vec<(Vec<Value>, Vec<Value>)> = if has_triggers {
             Vec::with_capacity(eval_rows.len())
         } else {
@@ -1734,13 +1852,16 @@ impl Database {
                 &snap,
             )?;
             if new_pk != old_pk {
-                tx.delete_row_i64(tid, old_pk)?;
+                tx.delete_row_i64_entry(tid, &entry, has_indexes, old_pk)?;
             }
-            tx.put_row_i64(tid, new_pk, &new_row)?;
+            tx.put_row_i64_entry(tid, &entry, has_indexes, new_pk, &new_row)?;
             if has_triggers {
                 after_trigger_pairs.push((old_row, new_row.clone()));
             }
-            updated_rows.push(new_row);
+            if need_returning {
+                updated_rows.push(new_row);
+            }
+            updated_count += 1;
         }
         tx.commit()?;
         for (old_row, new_row) in &after_trigger_pairs {
@@ -1755,6 +1876,9 @@ impl Database {
             )?;
         }
 
+        if !need_returning {
+            return Ok(QueryResult::empty(updated_count));
+        }
         self.build_dml_result(
             &upd.table_name,
             &entry.schema,
@@ -1823,9 +1947,10 @@ impl Database {
                                 pks.push(decode_i64_key(&pk_be));
                             }
                         }
+                        let has_indexes = !entry.json_indexes.read().unwrap().is_empty();
                         let mut deleted = 0u64;
                         for pk in pks {
-                            if tx.delete_row_i64(tid, pk)? {
+                            if tx.delete_row_i64_entry(tid, &entry, has_indexes, pk)? {
                                 deleted += 1;
                             }
                         }
@@ -1922,7 +2047,14 @@ impl Database {
         };
 
         let has_triggers = self.trigger_count.load(AtomicOrdering::Acquire) > 0;
-        let mut deleted_rows = Vec::with_capacity(matched.len());
+        let has_indexes = !entry.json_indexes.read().unwrap().is_empty();
+        let need_rows = has_triggers || del.returning.is_some();
+        let mut deleted_rows = if need_rows {
+            Vec::with_capacity(matched.len())
+        } else {
+            Vec::new()
+        };
+        let mut deleted_count = 0u64;
         for (pk, row) in matched {
             self.enforce_foreign_keys_on_delete(&del.table_name, &entry.schema, &row, &snap)?;
             if has_triggers {
@@ -1936,8 +2068,11 @@ impl Database {
                     None,
                 )?;
             }
-            if tx.delete_row_i64(tid, pk)? {
-                deleted_rows.push(row);
+            if tx.delete_row_i64_entry(tid, &entry, has_indexes, pk)? {
+                if need_rows {
+                    deleted_rows.push(row);
+                }
+                deleted_count += 1;
             }
         }
         tx.commit()?;
@@ -1953,6 +2088,9 @@ impl Database {
                     None,
                 )?;
             }
+        }
+        if del.returning.is_none() {
+            return Ok(QueryResult::empty(deleted_count));
         }
         self.build_dml_result(
             &del.table_name,
