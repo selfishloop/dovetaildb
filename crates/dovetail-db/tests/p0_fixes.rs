@@ -395,3 +395,77 @@ fn p0_vacuum_crash_recovery_from_ready_marker() {
     }
     cleanup_db(&path);
 }
+
+#[test]
+fn p0_mvcc_snapshot_survives_delete_reinsert_and_batch_overwrite() {
+    let path = temp_db_path("mvcc_del_reins");
+    let db = Arc::new(Database::open(&path, DatabaseOptions::default()).unwrap());
+    {
+        let mut c = Connection::new(db.clone());
+        c.execute_sql("CREATE TABLE lc (id BIGINT PRIMARY KEY, gen BIGINT, body TEXT);")
+            .unwrap();
+        c.execute_sql("CREATE INDEX idx_lc_gen ON lc (gen);").unwrap();
+        for i in 1..=100i64 {
+            c.execute_sql(&format!("INSERT INTO lc VALUES ({}, 1, 'init_{}');", i, i))
+                .unwrap();
+        }
+    }
+
+    // Open a snapshot before concurrent/subsequent DELETE + autocommit re-INSERT!
+    let mut snap = Connection::new(db.clone());
+    snap.begin().unwrap();
+    assert_eq!(
+        snap.execute_sql("SELECT COUNT(*), SUM(gen) FROM lc;")
+            .unwrap()
+            .rows[0],
+        vec![Value::Int64(100), Value::Int64(100)]
+    );
+
+    // Autocommit DELETE followed by autocommit plain strict INSERT of the SAME PKs
+    let mut writer = Connection::new(db.clone());
+    for k in 1..=50i64 {
+        writer
+            .execute_sql(&format!("DELETE FROM lc WHERE id = {};", k))
+            .unwrap();
+        writer
+            .execute_sql(&format!("INSERT INTO lc VALUES ({}, 99, 'reins_{}');", k, k))
+            .unwrap();
+    }
+    // Also test multi-row batch INSERT overwriting deleted PKs 51..=70
+    for k in 51..=70i64 {
+        writer
+            .execute_sql(&format!("DELETE FROM lc WHERE id = {};", k))
+            .unwrap();
+    }
+    let mut batch_sql = String::from("INSERT INTO lc VALUES ");
+    for k in 51..=70i64 {
+        if k > 51 {
+            batch_sql.push(',');
+        }
+        batch_sql.push_str(&format!("({}, 77, 'batch_{}')", k, k));
+    }
+    batch_sql.push(';');
+    writer.execute_sql(&batch_sql).unwrap();
+
+    // Force checkpoint & VersionStore GC while snapshot is STILL open!
+    db.checkpoint().unwrap();
+
+    // Snapshot MUST still observe the exact frozen 100 rows with SUM(gen) == 100!
+    let snap_after = snap
+        .execute_sql("SELECT COUNT(*), SUM(gen) FROM lc;")
+        .unwrap()
+        .rows[0]
+        .clone();
+    assert_eq!(
+        snap_after,
+        vec![Value::Int64(100), Value::Int64(100)],
+        "Snapshot isolation violated after DELETE + re-INSERT + checkpoint!"
+    );
+
+    snap.commit().unwrap();
+    drop(snap);
+    drop(writer);
+    assert_eq!(db.verify_integrity(false), vec!["ok".to_string()]);
+    drop(db);
+    cleanup_db(&path);
+}

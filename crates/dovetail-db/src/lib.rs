@@ -2937,15 +2937,31 @@ impl Database {
             )?;
             let _commit_ts = self.txn_mgr.commit_reserved(txn_id);
 
-            if need_mvcc_old {
+            let need_mvcc_now = need_mvcc_old || self.txn_mgr.has_active_txns();
+            let old_row = if need_mvcc_now && old_row.is_none() {
+                entry.tree.get(&key)?
+            } else {
+                old_row
+            };
+            if need_mvcc_now {
                 if let Some(ref old_b) = old_row {
-                    if let Ok(ov) = RowView::new(old_b, &entry.schema) {
-                        if ov.xmax() == 0 {
+                    if let Some((old_xmin, old_xmax)) = dovetail_storage::row_xmin_xmax(old_b) {
+                        if old_xmax == 0 {
                             self.version_store.push_old_version(
                                 table_id,
                                 &key,
-                                ov.xmin(),
+                                old_xmin,
                                 txn_id,
+                                old_b.clone(),
+                            );
+                        } else if old_xmax != txn_id {
+                            // Preserve committed tombstone's pre-delete row version for any active
+                            // snapshot whose read_ts predates `old_xmax`!
+                            self.version_store.push_old_version(
+                                table_id,
+                                &key,
+                                old_xmin,
+                                old_xmax,
                                 old_b.clone(),
                             );
                         }
@@ -3128,14 +3144,40 @@ impl Database {
             )?;
             let _commit_ts = self.txn_mgr.commit_reserved(txn_id);
 
-            // If secondary indexes exist, capture any overwritten old rows so stale index keys are removed!
+            // Capture any overwritten rows/tombstones when secondary indexes OR active MVCC snapshots exist!
             let idxs: Vec<Arc<JsonIndex>> =
                 entry.json_indexes.read().unwrap().values().cloned().collect();
+            let need_mvcc_old = self.txn_mgr.has_active_txns();
             let mut overwritten_old: Vec<([u8; 8], Vec<u8>)> = Vec::new();
-            if !idxs.is_empty() {
+            if !idxs.is_empty() || need_mvcc_old {
                 for (k, _, _) in &row_spans {
                     if let Some(old_b) = entry.tree.get(k)? {
-                        overwritten_old.push((*k, old_b));
+                        if need_mvcc_old {
+                            if let Some((old_xmin, old_xmax)) =
+                                dovetail_storage::row_xmin_xmax(&old_b)
+                            {
+                                if old_xmax == 0 {
+                                    self.version_store.push_old_version(
+                                        table_id,
+                                        k,
+                                        old_xmin,
+                                        txn_id,
+                                        old_b.clone(),
+                                    );
+                                } else if old_xmax != txn_id {
+                                    self.version_store.push_old_version(
+                                        table_id,
+                                        k,
+                                        old_xmin,
+                                        old_xmax,
+                                        old_b.clone(),
+                                    );
+                                }
+                            }
+                        }
+                        if !idxs.is_empty() {
+                            overwritten_old.push((*k, old_b));
+                        }
                     }
                 }
             }
@@ -3153,10 +3195,14 @@ impl Database {
                 self.persist_table_root(&entry, new_root, lsn)?;
             }
 
-            // Batch-maintain secondary Scalar / JSON Expression / GIN indexes
+            // Batch-maintain secondary Scalar / JSON Expression / GIN indexes (skipping dead tombstones!)
             for idx in idxs {
                 for (k, old_b) in &overwritten_old {
-                    idx.unindex_row(&entry.schema, k, old_b, lsn)?;
+                    let old_is_live = dovetail_storage::row_xmin_xmax(old_b)
+                        .map_or(true, |(_, xmax)| xmax == 0);
+                    if old_is_live {
+                        idx.unindex_row(&entry.schema, k, old_b, lsn)?;
+                    }
                 }
                 idx.index_batch(
                     &entry.schema,
@@ -3228,7 +3274,7 @@ impl Database {
                 )?;
                 let _commit_ts = self.txn_mgr.commit_reserved(txn_id);
 
-                if need_mvcc_old {
+                if need_mvcc_old || self.txn_mgr.has_active_txns() {
                     if let Some(ref old_b) = old_row {
                         if let Ok(ov) = RowView::new(old_b, &entry.schema) {
                             if ov.xmax() == 0 {
