@@ -485,3 +485,31 @@ pub enum Expr {
         else_expr: Option<Box<Expr>>,
     },
 }
+
+impl Expr {
+    /// True if the expression refers to a column called `column`. Subqueries and window functions,
+    /// which cannot occur in constraints and index predicates, always count.
+    pub fn uses_column(&self, column: &str) -> bool {
+        let uses = |e: &Expr| e.uses_column(column);
+        match self {
+            Expr::Literal(_) | Expr::Param(_) => false,
+            Expr::Column { name, .. } => name.eq_ignore_ascii_case(column),
+            Expr::BinaryOp { left, right, .. } => uses(left) || uses(right),
+            Expr::UnaryOp { expr, .. } | Expr::IsNull { expr, .. } | Expr::Cast { expr, .. } => {
+                uses(expr)
+            }
+            Expr::InList { expr, list, .. } => uses(expr) || list.iter().any(uses),
+            Expr::Between { expr, low, high, .. } => uses(expr) || uses(low) || uses(high),
+            Expr::Like { expr, pattern, .. } => uses(expr) || uses(pattern),
+            Expr::Function { args, filter, over, .. } => {
+                over.is_some() || args.iter().any(uses) || filter.as_deref().is_some_and(uses)
+            }
+            Expr::Case { operand, when_then, else_expr } => {
+                operand.as_deref().is_some_and(uses)
+                    || when_then.iter().any(|(when, then)| uses(when) || uses(then))
+                    || else_expr.as_deref().is_some_and(uses)
+            }
+            Expr::InSubquery { .. } | Expr::Exists { .. } | Expr::ScalarSubquery(_) => true,
+        }
+    }
+}

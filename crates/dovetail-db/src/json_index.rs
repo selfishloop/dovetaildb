@@ -13,6 +13,7 @@ use dovetail_storage::{decode_i64_key, encode_i64_key, BTree, RowView};
 use dovetail_txn::{VersionPositions, VersionStore};
 
 /// Secondary index kind backed by DovetailDB's 16KB Hinted B+Tree.
+#[derive(Clone)]
 pub enum JsonIndexKind {
     /// General scalar B+Tree index on any non-JSON column (supports `=`, `>`, `>=`, `<`, `<=`, `BETWEEN`).
     ScalarBTree,
@@ -378,6 +379,40 @@ pub fn decode_index_catalog_entry(buf: &[u8]) -> Result<PersistedIndexMeta> {
 }
 
 impl JsonIndex {
+    /// The same index, on the same tree, as `ALTER TABLE` needs it.
+    pub(crate) fn copy(&self, name: &str) -> Self {
+        Self {
+            name: name.to_owned(),
+            json_col_idx: self.json_col_idx,
+            kind: self.kind.clone(),
+            tree: self.tree.clone(),
+            predicate: self.predicate.clone(),
+            unique: self.unique,
+            created_epoch: self.created_epoch,
+            old_keys: OldKeys::default(),
+        }
+    }
+
+    /// The index after column number `dropped` was removed from the table; `None` if it needs that column.
+    pub(crate) fn without_column(&self, name: &str, dropped: usize, column: &str) -> Option<Self> {
+        let moved = |c: usize| match c.cmp(&dropped) {
+            std::cmp::Ordering::Less => Some(c),
+            std::cmp::Ordering::Equal => None,
+            std::cmp::Ordering::Greater => Some(c - 1),
+        };
+        if self.predicate.as_ref().is_some_and(|(_, expr, _)| expr.uses_column(column)) {
+            return None;
+        }
+        let mut index = self.copy(name);
+        index.json_col_idx = moved(index.json_col_idx)?;
+        if let JsonIndexKind::CompositeBTree { col_indices } = &mut index.kind {
+            for c in col_indices {
+                *c = moved(*c)?;
+            }
+        }
+        Some(index)
+    }
+
     /// Returns true if this index has no partial-index predicate, or if `values` satisfies it.
     pub fn values_match_predicate(
         &self,

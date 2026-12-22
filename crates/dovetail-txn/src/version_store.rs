@@ -262,12 +262,35 @@ impl VersionStore {
         self.rollbacks.load(Ordering::Acquire)
     }
 
-    /// Makes `for_each_added` skip all current versions of `table_id`. `ALTER TABLE` must call this when
-    /// it changes the row layout, since those versions cannot be read with the new schema.
-    pub fn skip_added(&self, table_id: TableId) {
-        for shard in &self.shards {
-            shard.write().unwrap().added.retain(|&(_, tid, _)| tid != table_id);
+    /// Replaces the row bytes of every version of `table_id`, for `ALTER TABLE`. Changes nothing if
+    /// `convert` fails. Nothing else may use the table meanwhile.
+    pub fn convert_rows<E>(
+        &self,
+        table_id: TableId,
+        convert: impl Fn(&[u8]) -> Result<Vec<u8>, E>,
+    ) -> Result<(), E> {
+        let of_table = |key: &VersionKey| match key {
+            VersionKey::Key8(tid, _) | VersionKey::Var(tid, _) => *tid == table_id,
+        };
+        let mut converted: HashMap<(usize, u64), Vec<u8>> = HashMap::new();
+        for (i, shard) in self.shards.iter().enumerate() {
+            let shard = shard.read().unwrap();
+            for (_, chain) in shard.chains.iter().filter(|(key, _)| of_table(key)) {
+                for v in chain {
+                    converted.insert((i, v.seq), convert(&v.row_bytes)?);
+                }
+            }
         }
+        for (i, shard) in self.shards.iter().enumerate() {
+            for chain in shard.write().unwrap().chains.values_mut() {
+                for v in chain {
+                    if let Some(row) = converted.remove(&(i, v.seq)) {
+                        v.row_bytes = row;
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Number of versions ever added. If it is unchanged, `for_each_added` has nothing new.

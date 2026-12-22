@@ -490,6 +490,15 @@ impl BTreeStreamState {
 
     /// Reads 1 leaf page at a time (~100-150 rows, ~20 KiB) until at least 1 row is buffered or EOF.
     fn refill(&mut self, db: &Database) -> Result<()> {
+        let _op = db.ops.enter();
+        // `ALTER TABLE` may have changed the row layout since the cursor was opened.
+        let current = db.get_table(self.entry.schema.table_id)?;
+        if !Arc::ptr_eq(&current, &self.entry) {
+            return Err(dovetail_common::DovetailError::TxnAborted(format!(
+                "Table '{}' was altered while a cursor was reading it",
+                self.entry.schema.name
+            )));
+        }
         let schema = self.entry.schema.clone();
         while self.buffer.is_empty() && !self.exhausted {
             dovetail_common::check_query_canceled()?;

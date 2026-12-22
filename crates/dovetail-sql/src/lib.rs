@@ -3,7 +3,7 @@ pub mod lexer;
 pub mod parser;
 
 pub use ast::*;
-pub use parser::{parse_expr_sql, parse_sql};
+pub use parser::{parse_expr_sql, parse_sql, rename_column_in_expr};
 
 /// Splits a multi-statement SQL script separated by `;` into individual non-empty statement slices.
 /// Correctly ignores `;` inside single-quoted strings (`'...'` with `''` escapes), double-quoted

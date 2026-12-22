@@ -113,6 +113,22 @@ pub(crate) struct TableConstraints {
 }
 
 impl TableConstraints {
+    fn copy(&self) -> Self {
+        Self {
+            auto_inc_col: self.auto_inc_col,
+            next_auto_inc: AtomicU64::new(self.next_auto_inc.load(Ordering::Acquire)),
+            defaults: self.defaults.clone(),
+            unique_cols: self.unique_cols.clone(),
+            unique_groups: self.unique_groups.clone(),
+            check_exprs: self.check_exprs.clone(),
+            foreign_keys: self.foreign_keys.clone(),
+            synthetic_pk: self.synthetic_pk,
+            temporary: self.temporary,
+            stats_row_count: AtomicU64::new(self.stats_row_count.load(Ordering::Acquire)),
+            pg_col_oids: self.pg_col_oids.clone(),
+        }
+    }
+
     pub(crate) fn empty(num_cols: usize) -> Self {
         Self {
             auto_inc_col: None,
@@ -138,6 +154,27 @@ pub(crate) struct TableEntry {
     pub(crate) compiled_checks:
         std::sync::OnceLock<Vec<(String, crate::exec::expr::BoundExpr)>>,
     pub(crate) has_triggers: std::sync::atomic::AtomicBool,
+}
+
+impl TableEntry {
+    /// The same table after a change of its schema, indexes or constraints.
+    fn altered(
+        &self,
+        schema: Arc<TableSchema>,
+        indexes: HashMap<String, Arc<JsonIndex>>,
+        constraints: TableConstraints,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            schema,
+            tree: self.tree.clone(),
+            json_indexes: RwLock::new(indexes),
+            constraints,
+            compiled_checks: std::sync::OnceLock::new(),
+            has_triggers: std::sync::atomic::AtomicBool::new(
+                self.has_triggers.load(Ordering::Acquire),
+            ),
+        })
+    }
 }
 
 const CATALOG_CONSTRAINTS_MAGIC: u8 = 0xC0;
@@ -2064,6 +2101,81 @@ impl Database {
         Ok(())
     }
 
+    /// Re-encodes all rows of a table for `new_schema`, including deleted ones and the old versions kept
+    /// for open snapshots, so that transactions which are already open can keep reading the table.
+    /// `change` edits the values of one row.
+    fn rewrite_rows(
+        &self,
+        entry: &TableEntry,
+        new_schema: &TableSchema,
+        change: impl Fn(&mut Vec<Value>),
+    ) -> Result<()> {
+        let convert = |bytes: &[u8]| -> Result<Vec<u8>> {
+            let view = RowView::new(bytes, &entry.schema)?;
+            let mut values = view.decode_all();
+            change(&mut values);
+            let mut out = Vec::new();
+            encode_row(new_schema, view.xmin(), view.xmax(), &values, &mut out)?;
+            Ok(out)
+        };
+        let mut rows: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
+        let mut failed = None;
+        entry.tree.scan_range(None, None, |k, bytes| match convert(bytes) {
+            Ok(row) => {
+                rows.push((k.to_vec(), row));
+                true
+            }
+            Err(e) => {
+                failed = Some(e);
+                false
+            }
+        })?;
+        if let Some(e) = failed {
+            return Err(e);
+        }
+        self.version_store.convert_rows(entry.schema.table_id, convert)?;
+        let lsn = self.wal.current_lsn();
+        for (k, row) in &rows {
+            entry.tree.insert(k, row, lsn, true)?;
+        }
+        Ok(())
+    }
+
+    /// Foreign keys of all tables that refer to `column` of `table`, or to any of its columns.
+    fn foreign_keys_to(&self, table: &str, column: Option<&str>) -> Vec<(Arc<TableEntry>, usize)> {
+        let mut found = Vec::new();
+        for child in self.all_tables() {
+            for (i, fk) in child.constraints.foreign_keys.iter().enumerate() {
+                if fk.ref_table.eq_ignore_ascii_case(table)
+                    && column.map_or(true, |c| fk.ref_col.eq_ignore_ascii_case(c))
+                {
+                    found.push((child.clone(), i));
+                }
+            }
+        }
+        found
+    }
+
+    /// Applies `edit` to the foreign keys found by `foreign_keys_to`.
+    fn edit_foreign_keys(
+        &self,
+        keys: Vec<(Arc<TableEntry>, usize)>,
+        edit: impl Fn(&mut ForeignKeyDef),
+    ) {
+        for (child, i) in keys {
+            // An earlier key may have replaced the entry already.
+            let tid = child.schema.table_id;
+            let mut tables = self.tables_by_id.write().unwrap();
+            let Some(current) = tables.get(&tid).cloned() else {
+                continue;
+            };
+            let mut constraints = current.constraints.copy();
+            edit(&mut constraints.foreign_keys[i]);
+            let indexes = current.json_indexes.read().unwrap().clone();
+            tables.insert(tid, current.altered(current.schema.clone(), indexes, constraints));
+        }
+    }
+
     /// `ALTER TABLE tbl ADD COLUMN col_def`: evolves schema and backfills all existing rows with `default_val` (or NULL).
     pub(crate) fn alter_table_add_column(
         &self,
@@ -2085,6 +2197,22 @@ impl Database {
             )));
         }
 
+        let fill_val = default_val.clone().unwrap_or(Value::Null);
+        let mut live_rows = 0u64;
+        old_entry.tree.scan_range(None, None, |_, bytes| {
+            live_rows += RowView::new(bytes, &old_entry.schema).is_ok_and(|v| v.xmax() == 0) as u64;
+            true
+        })?;
+        if live_rows > 0 && !col_def.nullable && matches!(fill_val, Value::Null) {
+            return Err(DovetailError::InvalidArgument(format!(
+                "NOT NULL constraint failed on '{}.{}': existing rows need a DEFAULT",
+                table_name, col_def.name
+            )));
+        }
+        if live_rows > 1 && unique && !matches!(fill_val, Value::Null) {
+            return Err(DovetailError::DuplicateKey);
+        }
+
         let mut new_cols = old_entry.schema.columns.clone();
         let new_col_idx = new_cols.len();
         new_cols.push(col_def);
@@ -2094,68 +2222,19 @@ impl Database {
             new_cols,
             old_entry.schema.primary_key_col,
         )?);
+        self.rewrite_rows(&old_entry, &new_schema, |values| values.push(fill_val.clone()))?;
 
-        let fill_val = default_val.clone().unwrap_or(Value::Null);
-        let snap = self.txn_mgr.read_only_snapshot();
-        let vis = self.txn_mgr.visibility_guard();
-        let mut rewritten: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
-        let mut scratch = Vec::new();
-        old_entry.tree.scan_range(None, None, |k, bytes| {
-            if let Ok(view) = RowView::new(bytes, &old_entry.schema) {
-                if vis.is_visible(view.xmin(), view.xmax(), &snap) {
-                    let mut vals = view.decode_all();
-                    vals.push(fill_val.clone());
-                    if encode_row(&new_schema, view.xmin(), view.xmax(), &vals, &mut scratch).is_ok()
-                    {
-                        rewritten.push((k.to_vec(), scratch.clone()));
-                    }
-                }
-            }
-            true
-        })?;
-        drop(vis);
-
-        let lsn = self.wal.current_lsn();
-        for (k, new_row) in &rewritten {
-            old_entry.tree.insert(k, new_row, lsn, true)?;
-        }
-
-        let mut new_defaults = old_entry.constraints.defaults.clone();
-        new_defaults.push(default_val);
-        let mut new_uniques = old_entry.constraints.unique_cols.clone();
+        let mut constraints = old_entry.constraints.copy();
+        constraints.defaults.push(default_val);
+        constraints.stats_row_count.store(live_rows, Ordering::Release);
         if unique {
-            new_uniques.push(new_col_idx);
+            constraints.unique_cols.push(new_col_idx);
         }
-        let mut new_pg_oids = old_entry.constraints.pg_col_oids.clone();
         if let Some((oid, sz)) = pg_type_oid {
-            new_pg_oids.push((new_col_idx as u16, oid, sz));
+            constraints.pg_col_oids.push((new_col_idx as u16, oid, sz));
         }
-        let existing_idxs = old_entry.json_indexes.read().unwrap().clone();
-        let new_entry = Arc::new(TableEntry {
-            schema: new_schema.clone(),
-            tree: old_entry.tree.clone(),
-            json_indexes: RwLock::new(existing_idxs),
-            constraints: TableConstraints {
-                auto_inc_col: old_entry.constraints.auto_inc_col,
-                next_auto_inc: AtomicU64::new(
-                    old_entry.constraints.next_auto_inc.load(Ordering::Acquire),
-                ),
-                defaults: new_defaults,
-                unique_cols: new_uniques,
-                unique_groups: old_entry.constraints.unique_groups.clone(),
-                check_exprs: old_entry.constraints.check_exprs.clone(),
-                foreign_keys: old_entry.constraints.foreign_keys.clone(),
-                synthetic_pk: old_entry.constraints.synthetic_pk,
-                temporary: old_entry.constraints.temporary,
-                stats_row_count: AtomicU64::new(rewritten.len() as u64),
-                pg_col_oids: new_pg_oids,
-            },
-            compiled_checks: std::sync::OnceLock::new(),
-            has_triggers: std::sync::atomic::AtomicBool::new(
-                old_entry.has_triggers.load(Ordering::Acquire),
-            ),
-        });
-        self.version_store.skip_added(tid);
+        let indexes = old_entry.json_indexes.read().unwrap().clone();
+        let new_entry = old_entry.altered(new_schema.clone(), indexes, constraints);
         self.tables_by_id.write().unwrap().insert(tid, new_entry);
         if unique {
             let idx_name = format!(
@@ -2168,7 +2247,8 @@ impl Database {
         Ok(())
     }
 
-    /// `ALTER TABLE tbl DROP COLUMN col_name`: removes column from schema and rewrites live rows.
+    /// `ALTER TABLE tbl DROP COLUMN col_name`: removes column from schema and rewrites all rows. Indexes,
+    /// `CHECK` and `UNIQUE` constraints that use the column are dropped with it.
     pub(crate) fn alter_table_drop_column(&self, table_name: &str, col_name: &str) -> Result<()> {
         self.ensure_writable()?;
         let tid = self.table_id(table_name).ok_or_else(|| {
@@ -2183,146 +2263,71 @@ impl Database {
                 "Cannot DROP primary key column".into(),
             ));
         }
+        for (child, i) in self.foreign_keys_to(table_name, Some(col_name)) {
+            if child.schema.table_id != tid || child.constraints.foreign_keys[i].col_idx != drop_idx {
+                return Err(DovetailError::InvalidSchema(format!(
+                    "Cannot drop column '{}': a foreign key of table '{}' refers to it",
+                    col_name, child.schema.name
+                )));
+            }
+        }
 
+        // Position of a column that stays.
+        let moved = |c: usize| if c > drop_idx { c - 1 } else { c };
         let mut new_cols = old_entry.schema.columns.clone();
         new_cols.remove(drop_idx);
-        let new_pk_col = if old_entry.schema.primary_key_col > drop_idx {
-            old_entry.schema.primary_key_col - 1
-        } else {
-            old_entry.schema.primary_key_col
-        };
         let new_schema = Arc::new(TableSchema::new(
             tid,
             old_entry.schema.name.clone(),
             new_cols,
-            new_pk_col,
+            moved(old_entry.schema.primary_key_col),
         )?);
-
-        let snap = self.txn_mgr.read_only_snapshot();
-        let vis = self.txn_mgr.visibility_guard();
-        let mut rewritten: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
-        let mut scratch = Vec::new();
-        old_entry.tree.scan_range(None, None, |k, bytes| {
-            if let Ok(view) = RowView::new(bytes, &old_entry.schema) {
-                if vis.is_visible(view.xmin(), view.xmax(), &snap) {
-                    let mut vals = view.decode_all();
-                    vals.remove(drop_idx);
-                    if encode_row(&new_schema, view.xmin(), view.xmax(), &vals, &mut scratch).is_ok()
-                    {
-                        rewritten.push((k.to_vec(), scratch.clone()));
-                    }
-                }
+        let old = &old_entry.constraints;
+        let mut constraints = old.copy();
+        constraints.check_exprs.clear();
+        for check in &old.check_exprs {
+            if !dovetail_sql::parse_expr_sql(check)?.uses_column(col_name) {
+                constraints.check_exprs.push(check.clone());
             }
-            true
+        }
+
+        self.rewrite_rows(&old_entry, &new_schema, |values| {
+            values.remove(drop_idx);
         })?;
-        drop(vis);
+
+        constraints.defaults.remove(drop_idx);
+        constraints.auto_inc_col = old.auto_inc_col.filter(|&c| c != drop_idx).map(moved);
+        constraints.unique_cols.retain(|&c| c != drop_idx);
+        constraints.unique_cols.iter_mut().for_each(|c| *c = moved(*c));
+        constraints.foreign_keys.retain(|fk| fk.col_idx != drop_idx);
+        constraints.foreign_keys.iter_mut().for_each(|fk| fk.col_idx = moved(fk.col_idx));
+        constraints.pg_col_oids.retain(|&(c, ..)| c as usize != drop_idx);
+        constraints.pg_col_oids.iter_mut().for_each(|(c, ..)| *c = moved(*c as usize) as u16);
+        // The index of a UNIQUE group is named after the position of the group.
+        let group_index = |i: usize| format!("__unique_grp_{}_{}", old_entry.schema.name, i);
+        let mut new_names: HashMap<String, String> = HashMap::new();
+        constraints.unique_groups.clear();
+        for (i, group) in old.unique_groups.iter().enumerate() {
+            if !group.contains(&drop_idx) {
+                new_names.insert(group_index(i), group_index(constraints.unique_groups.len()));
+                constraints.unique_groups.push(group.iter().map(|&c| moved(c)).collect());
+            }
+        }
 
         let lsn = self.wal.current_lsn();
-        for (k, new_row) in &rewritten {
-            old_entry.tree.insert(k, new_row, lsn, true)?;
-        }
-
-        let mut new_defaults = old_entry.constraints.defaults.clone();
-        new_defaults.remove(drop_idx);
-        let new_auto = old_entry.constraints.auto_inc_col.and_then(|c| {
-            if c == drop_idx {
-                None
-            } else if c > drop_idx {
-                Some(c - 1)
-            } else {
-                Some(c)
-            }
-        });
-        let new_uniques: Vec<usize> = old_entry
-            .constraints
-            .unique_cols
-            .iter()
-            .filter_map(|&c| {
-                if c == drop_idx {
-                    None
-                } else if c > drop_idx {
-                    Some(c - 1)
-                } else {
-                    Some(c)
-                }
-            })
-            .collect();
-
-        // Remove any secondary index pointing to the dropped column
-        let mut kept_idxs = HashMap::new();
-        for (iname, idx) in old_entry.json_indexes.read().unwrap().iter() {
-            if idx.json_col_idx == drop_idx {
+        let mut indexes = HashMap::new();
+        for (name, idx) in old_entry.json_indexes.read().unwrap().iter() {
+            let new_name = new_names.get(name).unwrap_or(name);
+            let kept = idx.without_column(new_name, drop_idx, col_name);
+            if kept.is_none() || new_name != name {
                 self.catalog_ahead.store(true, Ordering::Release);
-                self.delete_index_entry(tid, iname, lsn)?;
-            } else {
-                kept_idxs.insert(iname.clone(), idx.clone());
+                self.delete_index_entry(tid, name, lsn)?;
+            }
+            if let Some(idx) = kept {
+                indexes.insert(new_name.clone(), Arc::new(idx));
             }
         }
-
-        let new_fks: Vec<ForeignKeyDef> = old_entry
-            .constraints
-            .foreign_keys
-            .iter()
-            .filter(|fk| fk.col_idx != drop_idx)
-            .map(|fk| {
-                let mut f = fk.clone();
-                if f.col_idx > drop_idx {
-                    f.col_idx -= 1;
-                }
-                f
-            })
-            .collect();
-        let new_unique_groups: Vec<Vec<usize>> = old_entry
-            .constraints
-            .unique_groups
-            .iter()
-            .filter(|grp| !grp.contains(&drop_idx))
-            .map(|grp| {
-                grp.iter()
-                    .map(|&c| if c > drop_idx { c - 1 } else { c })
-                    .collect()
-            })
-            .collect();
-        let new_pg_oids: Vec<(u16, i32, i16)> = old_entry
-            .constraints
-            .pg_col_oids
-            .iter()
-            .filter_map(|&(ci, oid, sz)| {
-                let c = ci as usize;
-                if c == drop_idx {
-                    None
-                } else if c > drop_idx {
-                    Some(((c - 1) as u16, oid, sz))
-                } else {
-                    Some((ci, oid, sz))
-                }
-            })
-            .collect();
-        let new_entry = Arc::new(TableEntry {
-            schema: new_schema,
-            tree: old_entry.tree.clone(),
-            json_indexes: RwLock::new(kept_idxs),
-            constraints: TableConstraints {
-                auto_inc_col: new_auto,
-                next_auto_inc: AtomicU64::new(
-                    old_entry.constraints.next_auto_inc.load(Ordering::Acquire),
-                ),
-                defaults: new_defaults,
-                unique_cols: new_uniques,
-                unique_groups: new_unique_groups,
-                check_exprs: old_entry.constraints.check_exprs.clone(),
-                foreign_keys: new_fks,
-                synthetic_pk: old_entry.constraints.synthetic_pk,
-                temporary: old_entry.constraints.temporary,
-                stats_row_count: AtomicU64::new(rewritten.len() as u64),
-                pg_col_oids: new_pg_oids,
-            },
-            compiled_checks: std::sync::OnceLock::new(),
-            has_triggers: std::sync::atomic::AtomicBool::new(
-                old_entry.has_triggers.load(Ordering::Acquire),
-            ),
-        });
-        self.version_store.skip_added(tid);
+        let new_entry = old_entry.altered(new_schema, indexes, constraints);
         self.tables_by_id.write().unwrap().insert(tid, new_entry);
         self.checkpoint_inner()?;
         Ok(())
@@ -2341,6 +2346,13 @@ impl Database {
             )));
         }
         let old_entry = self.get_table(tid)?;
+        // Triggers are stored as SQL text with the table name in it and would silently stop firing.
+        if old_entry.has_triggers.load(Ordering::Acquire) {
+            return Err(DovetailError::InvalidSchema(format!(
+                "Cannot rename table '{}' while it has triggers: drop them first",
+                old_name
+            )));
+        }
         let new_schema = Arc::new(TableSchema::new(
             tid,
             new_name.to_owned(),
@@ -2350,96 +2362,33 @@ impl Database {
         let lsn = self.wal.current_lsn();
 
         // Rename internal __unique_<old>_* indexes so enforce_unique_constraints keeps matching!
-        let old_idxs: Vec<(String, Arc<JsonIndex>)> = old_entry
-            .json_indexes
-            .read()
-            .unwrap()
-            .iter()
-            .map(|(k, v)| (k.clone(), v.clone()))
-            .collect();
-        let mut new_idxs = HashMap::with_capacity(old_idxs.len());
-        let old_uq_prefix = format!("__unique_{}_", old_name);
-        let new_uq_prefix = format!("__unique_{}_", new_name);
-        let old_grp_prefix = format!("__unique_grp_{}_", old_name);
-        let new_grp_prefix = format!("__unique_grp_{}_", new_name);
-        for (iname, idx) in old_idxs {
-            let renamed = if let Some(rest) = iname.strip_prefix(&old_uq_prefix) {
-                Some(format!("{}{}", new_uq_prefix, rest))
-            } else {
-                iname
-                    .strip_prefix(&old_grp_prefix)
-                    .map(|rest| format!("{}{}", new_grp_prefix, rest))
-            };
-            if let Some(new_iname) = renamed {
+        let mut indexes = HashMap::new();
+        for (name, idx) in old_entry.json_indexes.read().unwrap().iter() {
+            let renamed = ["__unique_grp_", "__unique_"].iter().find_map(|kind| {
+                name.strip_prefix(&format!("{kind}{old_name}_"))
+                    .map(|rest| format!("{kind}{new_name}_{rest}"))
+            });
+            if let Some(new_index) = renamed {
                 if !old_entry.constraints.temporary {
                     self.catalog_ahead.store(true, Ordering::Release);
-                    self.delete_index_entry(tid, &iname, lsn)?;
+                    self.delete_index_entry(tid, name, lsn)?;
                 }
-                let cloned_kind = match &idx.kind {
-                    JsonIndexKind::ScalarBTree => JsonIndexKind::ScalarBTree,
-                    JsonIndexKind::PathExpression {
-                        path_str,
-                        compiled_path,
-                    } => JsonIndexKind::PathExpression {
-                        path_str: path_str.clone(),
-                        compiled_path: compiled_path.clone(),
-                    },
-                    JsonIndexKind::Gin => JsonIndexKind::Gin,
-                    JsonIndexKind::Fts => JsonIndexKind::Fts,
-                    JsonIndexKind::CompositeBTree { col_indices } => {
-                        JsonIndexKind::CompositeBTree {
-                            col_indices: col_indices.clone(),
-                        }
-                    }
-                };
-                let new_idx = Arc::new(JsonIndex {
-                    name: new_iname.clone(),
-                    json_col_idx: idx.json_col_idx,
-                    kind: cloned_kind,
-                    tree: idx.tree.clone(),
-                    predicate: idx.predicate.clone(),
-                    unique: idx.unique,
-                    created_epoch: 0,
-                    old_keys: Default::default(),
-                });
-                new_idxs.insert(new_iname, new_idx);
+                let copy = idx.copy(&new_index);
+                indexes.insert(new_index, Arc::new(copy));
             } else {
-                new_idxs.insert(iname, idx);
+                indexes.insert(name.clone(), idx.clone());
             }
         }
-
-        let new_entry = Arc::new(TableEntry {
-            schema: new_schema,
-            tree: old_entry.tree.clone(),
-            json_indexes: RwLock::new(new_idxs),
-            constraints: TableConstraints {
-                auto_inc_col: old_entry.constraints.auto_inc_col,
-                next_auto_inc: AtomicU64::new(
-                    old_entry.constraints.next_auto_inc.load(Ordering::Acquire),
-                ),
-                defaults: old_entry.constraints.defaults.clone(),
-                unique_cols: old_entry.constraints.unique_cols.clone(),
-                unique_groups: old_entry.constraints.unique_groups.clone(),
-                check_exprs: old_entry.constraints.check_exprs.clone(),
-                foreign_keys: old_entry.constraints.foreign_keys.clone(),
-                synthetic_pk: old_entry.constraints.synthetic_pk,
-                temporary: old_entry.constraints.temporary,
-                stats_row_count: AtomicU64::new(
-                    old_entry.constraints.stats_row_count.load(Ordering::Acquire),
-                ),
-                pg_col_oids: old_entry.constraints.pg_col_oids.clone(),
-            },
-            compiled_checks: std::sync::OnceLock::new(),
-            has_triggers: std::sync::atomic::AtomicBool::new(
-                old_entry.has_triggers.load(Ordering::Acquire),
-            ),
-        });
+        let new_entry = old_entry.altered(new_schema, indexes, old_entry.constraints.copy());
         self.tables_by_id.write().unwrap().insert(tid, new_entry);
         {
             let mut names = self.table_ids_by_name.write().unwrap();
             names.remove(old_name);
             names.insert(new_name.to_owned(), tid);
         }
+        self.edit_foreign_keys(self.foreign_keys_to(old_name, None), |fk| {
+            fk.ref_table = new_name.to_owned();
+        });
         if !old_entry.constraints.temporary {
             self.checkpoint_inner()?;
         }
@@ -2476,57 +2425,36 @@ impl Database {
             new_cols,
             old_entry.schema.primary_key_col,
         )?);
-        let lsn = self.wal.current_lsn();
-
-        // Rename internal __unique_<tbl>_<old_col> if present
-        let old_uq_name = format!("__unique_{}_{}", table_name, old_col);
-        let new_uq_name = format!("__unique_{}_{}", table_name, new_col);
-        let mut new_idxs = old_entry.json_indexes.read().unwrap().clone();
-        if let Some(old_idx) = new_idxs.remove(&old_uq_name) {
-            if !old_entry.constraints.temporary {
-                self.catalog_ahead.store(true, Ordering::Release);
-                self.delete_index_entry(tid, &old_uq_name, lsn)?;
-            }
-            let renamed_idx = Arc::new(JsonIndex {
-                name: new_uq_name.clone(),
-                json_col_idx: old_idx.json_col_idx,
-                kind: JsonIndexKind::ScalarBTree,
-                tree: old_idx.tree.clone(),
-                predicate: old_idx.predicate.clone(),
-                unique: old_idx.unique,
-                created_epoch: 0,
-                old_keys: Default::default(),
-            });
-            new_idxs.insert(new_uq_name, renamed_idx);
+        let mut constraints = old_entry.constraints.copy();
+        for check in &mut constraints.check_exprs {
+            *check = dovetail_sql::rename_column_in_expr(check, old_col, new_col)?;
         }
 
-        let new_entry = Arc::new(TableEntry {
-            schema: new_schema,
-            tree: old_entry.tree.clone(),
-            json_indexes: RwLock::new(new_idxs),
-            constraints: TableConstraints {
-                auto_inc_col: old_entry.constraints.auto_inc_col,
-                next_auto_inc: AtomicU64::new(
-                    old_entry.constraints.next_auto_inc.load(Ordering::Acquire),
-                ),
-                defaults: old_entry.constraints.defaults.clone(),
-                unique_cols: old_entry.constraints.unique_cols.clone(),
-                unique_groups: old_entry.constraints.unique_groups.clone(),
-                check_exprs: old_entry.constraints.check_exprs.clone(),
-                foreign_keys: old_entry.constraints.foreign_keys.clone(),
-                synthetic_pk: old_entry.constraints.synthetic_pk,
-                temporary: old_entry.constraints.temporary,
-                stats_row_count: AtomicU64::new(
-                    old_entry.constraints.stats_row_count.load(Ordering::Acquire),
-                ),
-                pg_col_oids: old_entry.constraints.pg_col_oids.clone(),
-            },
-            compiled_checks: std::sync::OnceLock::new(),
-            has_triggers: std::sync::atomic::AtomicBool::new(
-                old_entry.has_triggers.load(Ordering::Acquire),
-            ),
-        });
+        let lsn = self.wal.current_lsn();
+        let old_uq_name = format!("__unique_{}_{}", table_name, old_col);
+        let mut indexes = HashMap::new();
+        for (name, idx) in old_entry.json_indexes.read().unwrap().iter() {
+            let new_name = if *name == old_uq_name {
+                if !old_entry.constraints.temporary {
+                    self.catalog_ahead.store(true, Ordering::Release);
+                    self.delete_index_entry(tid, name, lsn)?;
+                }
+                format!("__unique_{}_{}", table_name, new_col)
+            } else {
+                name.clone()
+            };
+            let mut copy = idx.copy(&new_name);
+            if let Some((sql, expr, _)) = &mut copy.predicate {
+                *sql = dovetail_sql::rename_column_in_expr(sql, old_col, new_col)?;
+                *expr = dovetail_sql::parse_expr_sql(sql)?;
+            }
+            indexes.insert(new_name, Arc::new(copy));
+        }
+        let new_entry = old_entry.altered(new_schema, indexes, constraints);
         self.tables_by_id.write().unwrap().insert(tid, new_entry);
+        self.edit_foreign_keys(self.foreign_keys_to(table_name, Some(old_col)), |fk| {
+            fk.ref_col = new_col.to_owned();
+        });
         if !old_entry.constraints.temporary {
             self.checkpoint_inner()?;
         }

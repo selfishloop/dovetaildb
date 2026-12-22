@@ -32,11 +32,38 @@ pub fn parse_expr_sql(sql: &str) -> Result<Expr> {
     Ok(expr)
 }
 
+/// Renames a column in the SQL text of a constraint or index predicate.
+pub fn rename_column_in_expr(sql: &str, old: &str, new: &str) -> Result<String> {
+    let mut tokens = tokenize(sql)?;
+    for i in 0..tokens.len() {
+        let is_type = i > 0
+            && match &tokens[i - 1] {
+                Token::DoubleColon => true,
+                Token::Ident(word) => word.eq_ignore_ascii_case("as"),
+                _ => false,
+            };
+        // Not a function or the table in `table.column`.
+        let is_column = !matches!(tokens.get(i + 1), Some(Token::LParen | Token::Dot)) && !is_type;
+        if let Token::Ident(name) = &mut tokens[i] {
+            if is_column && name.eq_ignore_ascii_case(old) {
+                *name = new.to_owned();
+            }
+        }
+    }
+    Ok(tokens_to_sql(&tokens))
+}
+
 fn tokens_to_sql(tokens: &[Token]) -> String {
     let mut out = String::new();
     for (i, tok) in tokens.iter().enumerate() {
         let piece: String = match tok {
-            Token::Ident(s) => s.clone(),
+            Token::Ident(s)
+                if s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                    && !s.starts_with(|c: char| c.is_ascii_digit()) =>
+            {
+                s.clone()
+            }
+            Token::Ident(s) => format!("\"{s}\""),
             Token::String(s) => format!("'{}'", s.replace('\'', "''")),
             Token::Int(n) => n.to_string(),
             Token::Float(f) => f.to_string(),
