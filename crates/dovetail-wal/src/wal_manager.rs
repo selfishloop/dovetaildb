@@ -64,6 +64,11 @@ struct GroupCommitState {
     staged_max_lsn: Lsn,
     flushing_max_lsn: Lsn,
     flushed_lsn: Lsn,
+    /// Highest LSN whose flush batch failed on disk (e.g. ENOSPC / I/O error).
+    /// Ensures followers in the failed batch NEVER falsely observe `flushed_lsn >= target_lsn`
+    /// or re-enter as leader with an empty staging buffer!
+    failed_up_to_lsn: Lsn,
+    last_flush_err: Option<String>,
     flush_in_progress: bool,
     flush_gen: usize,
     chunked_waiters: usize,
@@ -135,6 +140,8 @@ impl WalManager {
                 staged_max_lsn: flushed,
                 flushing_max_lsn: flushed,
                 flushed_lsn: flushed,
+                failed_up_to_lsn: 0,
+                last_flush_err: None,
                 flush_in_progress: false,
                 flush_gen: 0,
                 chunked_waiters: 0,
@@ -233,6 +240,8 @@ impl WalManager {
                 staged_max_lsn: flushed,
                 flushing_max_lsn: flushed,
                 flushed_lsn: flushed,
+                failed_up_to_lsn: 0,
+                last_flush_err: None,
                 flush_in_progress: false,
                 flush_gen: 0,
                 chunked_waiters: 0,
@@ -491,6 +500,13 @@ impl WalManager {
             if g.flushed_lsn >= target_lsn {
                 return Ok(());
             }
+            if target_lsn <= g.failed_up_to_lsn {
+                let msg = g
+                    .last_flush_err
+                    .clone()
+                    .unwrap_or_else(|| "WAL group commit flush failed".into());
+                return Err(DovetailError::WalError(msg));
+            }
             if g.flush_in_progress {
                 // Sleep on the generation slot matching whether our LSN is in the in-flight batch
                 // or the next queued batch (eliminates thundering-herd wakeups on 32-256 writers!).
@@ -512,7 +528,8 @@ impl WalManager {
             // Release group_state lock while doing disk I/O so incoming threads can stage concurrently!
             drop(g);
 
-            let io_res = if !batch.is_empty() {
+            let had_bytes = !batch.is_empty();
+            let io_res = if had_bytes {
                 self.write_batch_to_disk(&mut batch)
             } else {
                 Ok(())
@@ -531,11 +548,19 @@ impl WalManager {
             let next_slot = g_post.flush_gen & 1;
             let has_more_staged = g_post.staged_max_lsn > batch_max_lsn;
             let wake_all_next = g_post.chunked_waiters > 0 || io_res.is_err();
-            if io_res.is_ok() {
-                if batch_max_lsn > g_post.flushed_lsn {
-                    g_post.flushed_lsn = batch_max_lsn;
+            match &io_res {
+                Ok(()) => {
+                    if had_bytes && batch_max_lsn > g_post.flushed_lsn {
+                        g_post.flushed_lsn = batch_max_lsn;
+                        g_post.flushes_count += 1;
+                    }
                 }
-                g_post.flushes_count += 1;
+                Err(e) => {
+                    if batch_max_lsn > g_post.failed_up_to_lsn {
+                        g_post.failed_up_to_lsn = batch_max_lsn;
+                        g_post.last_flush_err = Some(e.to_string());
+                    }
+                }
             }
             self.group_cvs[done_slot].notify_all();
             if wake_all_next {
@@ -544,8 +569,17 @@ impl WalManager {
                 // Wake exactly ONE next Flush Leader instead of all 32-256 queued followers!
                 self.group_cvs[next_slot].notify_one();
             }
+            if let Err(e) = io_res {
+                return Err(e);
+            }
+            if !had_bytes && g_post.flushed_lsn < target_lsn {
+                let msg = g_post
+                    .last_flush_err
+                    .clone()
+                    .unwrap_or_else(|| "WAL staging empty before target LSN was flushed".into());
+                return Err(DovetailError::WalError(msg));
+            }
             g = g_post;
-            io_res?;
         }
     }
 
@@ -582,11 +616,21 @@ impl WalManager {
 
         let write_pos = disk.write_pos;
         file.seek(SeekFrom::Start(write_pos))?;
-        file.write_all(to_write_with_sentinel)?;
+        if let Err(e) = file.write_all(to_write_with_sentinel) {
+            // Best-effort cleanup of partial tail on ENOSPC/IO error so recovery & future writes
+            // after disk space is restored never observe a half-written record at `write_pos`.
+            let _ = file.seek(SeekFrom::Start(write_pos));
+            let _ = file.write_all(&[0u8; 8]);
+            return Err(e.into());
+        }
         self.total_wal_bytes_written
             .fetch_add(to_write_with_sentinel.len() as u64, Ordering::Relaxed);
         if self.sync_mode == SyncMode::Full {
-            file.sync_data()?;
+            if let Err(e) = file.sync_data() {
+                let _ = file.seek(SeekFrom::Start(write_pos));
+                let _ = file.write_all(&[0u8; 8]);
+                return Err(e.into());
+            }
             self.sync_calls.fetch_add(1, Ordering::Relaxed);
         }
         disk.write_pos += payload_len as u64;
@@ -729,6 +773,53 @@ mod tests {
         assert_eq!(rec.committed_txns.len(), THREADS * ITERS);
         assert_eq!(rec.redo_records.len(), THREADS * ITERS);
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn group_commit_flush_error_never_acknowledges_followers() {
+        let dir = std::env::temp_dir().join(format!(
+            "dovetail_wal_gc_err_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let wal_path = dir.join("err.dtwal");
+
+        let wal = Arc::new(
+            WalManager::open(&wal_path, SyncMode::Full, 1, DEFAULT_PREALLOC_BYTES).unwrap(),
+        );
+        // Simulate an I/O failure on flush by dropping the underlying file handle while holding disk lock,
+        // then verify that BOTH leader and followers receive Err and flushed_lsn never advances!
+        {
+            let mut d = wal.disk.lock().unwrap();
+            d.file = None;
+        }
+        let barrier = Arc::new(std::sync::Barrier::new(8));
+        let mut handles = Vec::new();
+        for t in 0..8u64 {
+            let wal = wal.clone();
+            let b = barrier.clone();
+            handles.push(std::thread::spawn(move || {
+                b.wait();
+                let key = (t + 1).to_be_bytes();
+                wal.append_batch_and_commit(
+                    t + 1,
+                    &[WalPayload::PutRow {
+                        table_id: 1,
+                        key: key.to_vec(),
+                        value: vec![7u8; 16],
+                    }],
+                )
+            }));
+        }
+        for h in handles {
+            assert!(
+                h.join().unwrap().is_err(),
+                "follower must NEVER falsely succeed when group commit flush fails"
+            );
+        }
+        assert_eq!(wal.stats().flushed_lsn, 0);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
