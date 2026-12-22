@@ -163,9 +163,12 @@ pub fn read_startup_packet<R: Read>(reader: &mut R) -> io::Result<Option<Startup
     }
 }
 
-/// Reads a standard typed PostgreSQL frontend message: `[tag: u8][len: i32][body...]`.
-/// Returns `Ok(None)` cleanly on EOF.
-pub fn read_frontend_message<R: Read>(reader: &mut R) -> io::Result<Option<(u8, Vec<u8>)>> {
+/// Reads a standard typed PostgreSQL frontend message into a caller-owned reusable buffer:
+/// `[tag: u8][len: i32][body...]`. Returns `Ok(None)` cleanly on EOF.
+pub fn read_frontend_message_into<R: Read>(
+    reader: &mut R,
+    body: &mut Vec<u8>,
+) -> io::Result<Option<u8>> {
     let mut hdr = [0u8; 5];
     match reader.read_exact(&mut hdr) {
         Ok(()) => {}
@@ -180,11 +183,22 @@ pub fn read_frontend_message<R: Read>(reader: &mut R) -> io::Result<Option<(u8, 
             format!("Invalid PostgreSQL message length: {}", total_len),
         ));
     }
-    let mut body = vec![0u8; total_len - 4];
-    if !body.is_empty() {
-        reader.read_exact(&mut body)?;
+    let body_len = total_len - 4;
+    body.resize(body_len, 0);
+    if body_len > 0 {
+        reader.read_exact(body)?;
     }
-    Ok(Some((tag, body)))
+    Ok(Some(tag))
+}
+
+/// Reads a standard typed PostgreSQL frontend message: `[tag: u8][len: i32][body...]`.
+/// Returns `Ok(None)` cleanly on EOF.
+pub fn read_frontend_message<R: Read>(reader: &mut R) -> io::Result<Option<(u8, Vec<u8>)>> {
+    let mut body = Vec::new();
+    match read_frontend_message_into(reader, &mut body)? {
+        Some(tag) => Ok(Some((tag, body))),
+        None => Ok(None),
+    }
 }
 
 /// Reads a NUL-terminated UTF-8 CString from `buf` starting at `*pos`.
@@ -294,10 +308,20 @@ pub fn write_portal_suspended<W: Write>(w: &mut W) -> io::Result<()> {
 }
 
 pub fn write_command_complete<W: Write>(w: &mut W, tag: &str) -> io::Result<()> {
-    let mut buf = Vec::with_capacity(tag.len() + 1);
-    buf.extend_from_slice(tag.as_bytes());
-    buf.push(0);
-    write_msg(w, b'C', &buf)
+    let tb = tag.as_bytes();
+    let msg_len = (4 + tb.len() + 1) as u32;
+    if tb.len() <= 58 {
+        let mut stack = [0u8; 64];
+        stack[0] = b'C';
+        stack[1..5].copy_from_slice(&msg_len.to_be_bytes());
+        stack[5..5 + tb.len()].copy_from_slice(tb);
+        stack[5 + tb.len()] = 0;
+        return w.write_all(&stack[..6 + tb.len()]);
+    }
+    w.write_all(&[b'C'])?;
+    w.write_all(&msg_len.to_be_bytes())?;
+    w.write_all(tb)?;
+    w.write_all(&[0u8])
 }
 
 pub fn write_parameter_description<W: Write>(w: &mut W, param_oids: &[i32]) -> io::Result<()> {
@@ -325,28 +349,167 @@ pub fn write_row_description<W: Write>(w: &mut W, cols: &[PgColumnDesc]) -> io::
     write_msg(w, b'T', &buf)
 }
 
+/// Fast zero-allocation base-10 `i64` formatter directly into `out`.
+#[inline]
+fn append_i64_ascii(out: &mut Vec<u8>, n: i64) {
+    let mut tmp = [0u8; 20];
+    let neg = n < 0;
+    let mut v = n.unsigned_abs();
+    let mut i = tmp.len();
+    loop {
+        i -= 1;
+        tmp[i] = b'0' + (v % 10) as u8;
+        v /= 10;
+        if v == 0 {
+            break;
+        }
+    }
+    if neg {
+        out.push(b'-');
+    }
+    out.extend_from_slice(&tmp[i..]);
+}
+
+/// Encodes a non-null `Value` directly into `out` (zero intermediate heap allocation on hot types!).
+#[inline]
+pub fn append_pg_value_with_oid(
+    out: &mut Vec<u8>,
+    val: &Value,
+    format_code: i16,
+    type_oid: i32,
+    dict: &JsonKeyDict,
+) {
+    if format_code == 1 {
+        match (val, type_oid) {
+            (Value::Int64(n), OID_INT4 | OID_OID | OID_REGCLASS) => {
+                out.extend_from_slice(&(*n as i32).to_be_bytes());
+                return;
+            }
+            (Value::Int64(n), OID_INT2) => {
+                out.extend_from_slice(&(*n as i16).to_be_bytes());
+                return;
+            }
+            (Value::Float64(f), OID_FLOAT4) => {
+                out.extend_from_slice(&(*f as f32).to_be_bytes());
+                return;
+            }
+            _ => {}
+        }
+        match val {
+            Value::Bool(b) => out.push(if *b { 1 } else { 0 }),
+            Value::Int64(n) => out.extend_from_slice(&n.to_be_bytes()),
+            Value::Float64(f) => out.extend_from_slice(&f.to_be_bytes()),
+            Value::Blob(b) => out.extend_from_slice(b),
+            Value::Uuid(u) => out.extend_from_slice(u),
+            Value::Jsonb(b) => {
+                out.push(1u8);
+                if let Ok(d) = DjbRef::new(b) {
+                    let s = d.to_owned_value(dict).to_json_string();
+                    out.extend_from_slice(s.as_bytes());
+                }
+            }
+            Value::Date(days_unix) => {
+                let pg_days = days_unix - 10_957;
+                out.extend_from_slice(&pg_days.to_be_bytes());
+            }
+            Value::Time(micros) => out.extend_from_slice(&micros.to_be_bytes()),
+            Value::Timestamp(unix_secs) | Value::TimestampTz(unix_secs) => {
+                let pg_micros = (unix_secs - 946_684_800).saturating_mul(1_000_000);
+                out.extend_from_slice(&pg_micros.to_be_bytes());
+            }
+            Value::Text(s) => out.extend_from_slice(s.as_bytes()),
+            Value::Decimal(d) => out.extend_from_slice(&encode_pg_numeric_binary(*d)),
+            Value::Array(b) => out.extend_from_slice(&encode_pg_array_binary(b, dict)),
+            Value::Null => {}
+        }
+        return;
+    }
+
+    // Standard PostgreSQL Text Wire Format (format_code == 0)
+    match val {
+        Value::Null => {}
+        Value::Bool(b) => out.push(if *b { b't' } else { b'f' }),
+        Value::Int64(n) => append_i64_ascii(out, *n),
+        Value::Float64(f) => {
+            let _ = write!(out, "{}", f);
+        }
+        Value::Text(s) => out.extend_from_slice(s.as_bytes()),
+        Value::Decimal(d) => {
+            let _ = write!(out, "{}", d);
+        }
+        Value::Date(d) => out.extend_from_slice(format_date_days(*d).as_bytes()),
+        Value::Time(t) => out.extend_from_slice(format_time_micros(*t).as_bytes()),
+        Value::Uuid(u) => out.extend_from_slice(format_uuid(u).as_bytes()),
+        Value::Timestamp(secs) => {
+            out.extend_from_slice(dovetail_common::format_timestamp_iso(*secs).as_bytes());
+        }
+        Value::TimestampTz(secs) => {
+            out.extend_from_slice(dovetail_common::format_timestamptz_iso(*secs).as_bytes());
+        }
+        Value::Blob(b) => {
+            const HEX: &[u8; 16] = b"0123456789abcdef";
+            out.reserve(2 + b.len() * 2);
+            out.extend_from_slice(b"\\x");
+            for &byte in b {
+                out.push(HEX[(byte >> 4) as usize]);
+                out.push(HEX[(byte & 0x0F) as usize]);
+            }
+        }
+        Value::Jsonb(b) => {
+            if let Ok(d) = DjbRef::new(b) {
+                let s = d.to_owned_value(dict).to_json_string();
+                out.extend_from_slice(s.as_bytes());
+            }
+        }
+        Value::Array(b) => {
+            let s = format_pg_array_text(b, dict);
+            out.extend_from_slice(s.as_bytes());
+        }
+    }
+}
+
+/// Appends a complete PostgreSQL `DataRow ('D')` frame directly into `buf` with ZERO per-row or
+/// per-cell heap allocations for primitive, text, and blob columns!
+pub fn append_data_row(
+    buf: &mut Vec<u8>,
+    row: &[Value],
+    cols: &[PgColumnDesc],
+    dict: &JsonKeyDict,
+) {
+    let msg_start = buf.len();
+    buf.reserve(7 + row.len() * 16);
+    buf.push(b'D');
+    buf.extend_from_slice(&[0u8; 4]); // placeholder for total message length
+    buf.extend_from_slice(&(row.len() as i16).to_be_bytes());
+    for (idx, val) in row.iter().enumerate() {
+        if matches!(val, Value::Null) {
+            buf.extend_from_slice(&(-1i32).to_be_bytes());
+            continue;
+        }
+        let (fmt, oid) = cols
+            .get(idx)
+            .map(|c| (c.format_code, c.type_oid))
+            .unwrap_or((0, OID_TEXT));
+        let len_pos = buf.len();
+        buf.extend_from_slice(&[0u8; 4]); // placeholder for column byte length
+        let val_start = buf.len();
+        append_pg_value_with_oid(buf, val, fmt, oid, dict);
+        let val_len = (buf.len() - val_start) as i32;
+        buf[len_pos..len_pos + 4].copy_from_slice(&val_len.to_be_bytes());
+    }
+    let total_len = (buf.len() - msg_start - 1) as u32;
+    buf[msg_start + 1..msg_start + 5].copy_from_slice(&total_len.to_be_bytes());
+}
+
 pub fn write_data_row<W: Write>(
     w: &mut W,
     row: &[Value],
     cols: &[PgColumnDesc],
     dict: &JsonKeyDict,
 ) -> io::Result<()> {
-    let mut buf = Vec::with_capacity(2 + row.len() * 16);
-    buf.extend_from_slice(&(row.len() as i16).to_be_bytes());
-    for (idx, val) in row.iter().enumerate() {
-        let (fmt, oid) = cols
-            .get(idx)
-            .map(|c| (c.format_code, c.type_oid))
-            .unwrap_or((0, OID_TEXT));
-        if matches!(val, Value::Null) {
-            buf.extend_from_slice(&(-1i32).to_be_bytes());
-            continue;
-        }
-        let encoded = encode_pg_value_with_oid(val, fmt, oid, dict);
-        buf.extend_from_slice(&(encoded.len() as i32).to_be_bytes());
-        buf.extend_from_slice(&encoded);
-    }
-    write_msg(w, b'D', &buf)
+    let mut buf = Vec::with_capacity(7 + row.len() * 16);
+    append_data_row(&mut buf, row, cols, dict);
+    w.write_all(&buf)
 }
 
 pub fn write_error_response<W: Write>(
@@ -1078,5 +1241,84 @@ fn decode_pg_bytea_text(s: &str) -> dovetail_common::Result<Vec<u8>> {
         Ok(out)
     } else {
         Ok(s.as_bytes().to_vec())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn append_data_row_matches_legacy_encoding_across_all_types_and_formats() {
+        let dict = JsonKeyDict::new();
+        let sample_json = dovetail_json::parse_json_to_djb(r#"{"k":42,"s":"tr_çğıöşü"}"#, &dict).unwrap();
+        let sample_arr = dovetail_json::parse_json_to_djb(r#"["a","b c",null]"#, &dict).unwrap();
+        let vals = vec![
+            Value::Null,
+            Value::Bool(true),
+            Value::Bool(false),
+            Value::Int64(0),
+            Value::Int64(-1234567890123),
+            Value::Int64(i64::MIN),
+            Value::Int64(i64::MAX),
+            Value::Int64(42),
+            Value::Int64(32000),
+            Value::Float64(3.25),
+            Value::Float64(1.5),
+            Value::Text("hello dünya".into()),
+            Value::Blob(vec![0x00, 0xAB, 0xFF]),
+            Value::Decimal(Decimal::parse_str("12345.6789").unwrap()),
+            Value::Date(20000),
+            Value::Time(45_296_123_456),
+            Value::Timestamp(1_700_000_045),
+            Value::TimestampTz(1_700_000_045),
+            Value::Uuid([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]),
+            Value::Jsonb(sample_json),
+            Value::Array(sample_arr),
+        ];
+
+        for fmt in [0i16, 1i16] {
+            let cols: Vec<PgColumnDesc> = vals
+                .iter()
+                .enumerate()
+                .map(|(i, v)| {
+                    let (mut oid, sz) = pg_type_info_for_value(v);
+                    if i == 7 {
+                        oid = OID_INT4;
+                    } else if i == 8 {
+                        oid = OID_INT2;
+                    } else if i == 10 {
+                        oid = OID_FLOAT4;
+                    }
+                    PgColumnDesc {
+                        name: format!("c{}", i),
+                        type_oid: oid,
+                        type_size: sz,
+                        format_code: fmt,
+                    }
+                })
+                .collect();
+
+            // Reference frame using encode_pg_value_with_oid
+            let mut expected_payload = Vec::new();
+            expected_payload.extend_from_slice(&(vals.len() as i16).to_be_bytes());
+            for (idx, v) in vals.iter().enumerate() {
+                if matches!(v, Value::Null) {
+                    expected_payload.extend_from_slice(&(-1i32).to_be_bytes());
+                } else {
+                    let enc = encode_pg_value_with_oid(v, cols[idx].format_code, cols[idx].type_oid, &dict);
+                    expected_payload.extend_from_slice(&(enc.len() as i32).to_be_bytes());
+                    expected_payload.extend_from_slice(&enc);
+                }
+            }
+            let mut expected_frame = Vec::new();
+            write_msg(&mut expected_frame, b'D', &expected_payload).unwrap();
+
+            // Zero-alloc frame
+            let mut actual_frame = Vec::new();
+            append_data_row(&mut actual_frame, &vals, &cols, &dict);
+
+            assert_eq!(actual_frame, expected_frame, "DataRow mismatch for fmt={}", fmt);
+        }
     }
 }

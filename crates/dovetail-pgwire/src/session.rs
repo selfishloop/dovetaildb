@@ -9,16 +9,22 @@ use dovetail_db::{Connection, Database, PreparedStatement, QueryResult, SqlRowCu
 use dovetail_sql::{parse_sql, split_sql_statements, Statement};
 
 use crate::wire::{
-    command_tag_for, constant_time_eq, decode_pg_param, pg_type_info_for_datatype,
-    pg_type_info_for_value, read_cstr, read_frontend_message, read_i16, read_i32,
-    read_startup_packet, sqlstate_for_error, write_auth_cleartext, write_auth_ok,
-    write_backend_key_data, write_bind_complete, write_close_complete, write_command_complete,
-    write_data_row, write_empty_query_response, write_error_response, write_no_data,
-    write_parameter_description, write_parameter_status, write_parse_complete,
-    write_portal_suspended, write_ready_for_query, write_row_description, PgColumnDesc,
-    StartupPacket, OID_FLOAT4, OID_INT2, OID_INT4, OID_INT8, OID_OID, OID_TEXT,
+    append_data_row, command_tag_for, constant_time_eq, decode_pg_param,
+    pg_type_info_for_datatype, pg_type_info_for_value, read_cstr, read_frontend_message,
+    read_frontend_message_into, read_i16, read_i32, read_startup_packet, sqlstate_for_error,
+    write_auth_cleartext, write_auth_ok, write_backend_key_data, write_bind_complete,
+    write_close_complete, write_command_complete, write_empty_query_response,
+    write_error_response, write_no_data, write_parameter_description, write_parameter_status,
+    write_parse_complete, write_portal_suspended, write_ready_for_query, write_row_description,
+    PgColumnDesc, StartupPacket, OID_FLOAT4, OID_INT2, OID_INT4, OID_INT8, OID_OID, OID_TEXT,
 };
 use crate::{CancelRegistry, ColOidRegistry, PgServerConfig};
+
+/// Batch threshold for streaming `DataRow` frames straight to the socket (bypasses 8 KiB `BufWriter`
+/// overhead while keeping idle per-connection memory at 0 B after stream completion).
+const DATA_ROW_FLUSH_THRESHOLD: usize = 60 * 1024;
+const ROW_BUF_RETAIN_CAP: usize = 8 * 1024;
+const REQ_BUF_RETAIN_CAP: usize = 16 * 1024;
 
 enum ParsedKind {
     Empty,
@@ -259,14 +265,15 @@ pub fn handle_client(
         col_oids,
         active_conns,
         cancels,
+        row_buf: Vec::new(),
     };
 
+    let mut req_buf: Vec<u8> = Vec::with_capacity(256);
     loop {
-        let msg = match read_frontend_message(&mut reader) {
-            Ok(Some(m)) => m,
+        let tag = match read_frontend_message_into(&mut reader, &mut req_buf) {
+            Ok(Some(t)) => t,
             Ok(None) | Err(_) => break,
         };
-        let (tag, body) = msg;
         if tag == b'X' {
             break; // Terminate
         }
@@ -275,16 +282,19 @@ pub fn handle_client(
         // After any Extended Query error, discard ALL subsequent messages (including 'Q' and 'H')
         // until Sync ('S') arrives; ErrorResponse is already flushed immediately when emitted.
         if session.skip_until_sync && tag != b'S' {
+            if req_buf.capacity() > REQ_BUF_RETAIN_CAP {
+                req_buf = Vec::with_capacity(256);
+            }
             continue;
         }
 
         let io_res = match tag {
-            b'Q' => session.handle_simple_query(&body, &mut writer),
-            b'P' => session.handle_parse(&body, &mut writer),
-            b'B' => session.handle_bind(&body, &mut writer),
-            b'D' => session.handle_describe(&body, &mut writer),
-            b'E' => session.handle_execute(&body, &mut writer),
-            b'C' => session.handle_close(&body, &mut writer),
+            b'Q' => session.handle_simple_query(&req_buf, &mut writer),
+            b'P' => session.handle_parse(&req_buf, &mut writer),
+            b'B' => session.handle_bind(&req_buf, &mut writer),
+            b'D' => session.handle_describe(&req_buf, &mut writer),
+            b'E' => session.handle_execute(&req_buf, &mut writer),
+            b'C' => session.handle_close(&req_buf, &mut writer),
             b'H' => writer.flush(),
             b'S' => {
                 session.skip_until_sync = false;
@@ -300,6 +310,9 @@ pub fn handle_client(
                 writer.flush()
             }
         };
+        if req_buf.capacity() > REQ_BUF_RETAIN_CAP {
+            req_buf = Vec::with_capacity(256);
+        }
         if io_res.is_err() {
             break;
         }
@@ -321,9 +334,21 @@ struct PgSession {
     col_oids: ColOidRegistry,
     active_conns: Arc<AtomicUsize>,
     cancels: CancelRegistry,
+    row_buf: Vec<u8>,
 }
 
 impl PgSession {
+    #[inline]
+    fn flush_row_buf<W: Write>(&mut self, writer: &mut W, release_large: bool) -> io::Result<()> {
+        if !self.row_buf.is_empty() {
+            writer.write_all(&self.row_buf)?;
+            self.row_buf.clear();
+        }
+        if release_large && self.row_buf.capacity() > ROW_BUF_RETAIN_CAP {
+            self.row_buf = Vec::new();
+        }
+        Ok(())
+    }
     fn txn_indicator(&self) -> u8 {
         if self.in_failed_txn {
             b'E'
@@ -603,9 +628,15 @@ impl PgSession {
                     CompatOutcome::Query(res, tag) => {
                         let cols = build_column_descs(&res, None, &[]);
                         write_row_description(writer, &cols)?;
+                        self.row_buf.clear();
                         for row in &res.rows {
-                            write_data_row(writer, row, &cols, self.db.json_dict())?;
+                            append_data_row(&mut self.row_buf, row, &cols, self.db.json_dict());
+                            if self.row_buf.len() >= DATA_ROW_FLUSH_THRESHOLD {
+                                writer.write_all(&self.row_buf)?;
+                                self.row_buf.clear();
+                            }
                         }
+                        self.flush_row_buf(writer, true)?;
                         write_command_complete(writer, &tag)?;
                     }
                 }
@@ -654,9 +685,14 @@ impl PgSession {
                             &[],
                         );
                         write_row_description(writer, &cols)?;
+                        self.row_buf.clear();
                         if let Some(r0) = first_row {
-                            write_data_row(writer, &r0, &cols, self.db.json_dict())?;
+                            append_data_row(&mut self.row_buf, &r0, &cols, self.db.json_dict());
                             row_count += 1;
+                            if self.row_buf.len() >= DATA_ROW_FLUSH_THRESHOLD {
+                                writer.write_all(&self.row_buf)?;
+                                self.row_buf.clear();
+                            }
                         }
                         let mut stream_err = None;
                         loop {
@@ -666,8 +702,17 @@ impl PgSession {
                             }
                             match cur.next_row() {
                                 Ok(Some(row)) => {
-                                    write_data_row(writer, &row, &cols, self.db.json_dict())?;
+                                    append_data_row(
+                                        &mut self.row_buf,
+                                        &row,
+                                        &cols,
+                                        self.db.json_dict(),
+                                    );
                                     row_count += 1;
+                                    if self.row_buf.len() >= DATA_ROW_FLUSH_THRESHOLD {
+                                        writer.write_all(&self.row_buf)?;
+                                        self.row_buf.clear();
+                                    }
                                 }
                                 Ok(None) => break,
                                 Err(e) => {
@@ -676,6 +721,7 @@ impl PgSession {
                                 }
                             }
                         }
+                        self.flush_row_buf(writer, true)?;
                         if let Some(e) = stream_err {
                             if self.conn.in_transaction() {
                                 self.in_failed_txn = true;
@@ -1246,9 +1292,15 @@ impl PgSession {
                     } else {
                         (*next_idx + max_rows).min(total)
                     };
+                    self.row_buf.clear();
                     for row in &rows[*next_idx..end_idx] {
-                        write_data_row(writer, row, &cur.cols, self.db.json_dict())?;
+                        append_data_row(&mut self.row_buf, row, &cur.cols, self.db.json_dict());
+                        if self.row_buf.len() >= DATA_ROW_FLUSH_THRESHOLD {
+                            writer.write_all(&self.row_buf)?;
+                            self.row_buf.clear();
+                        }
                     }
+                    self.flush_row_buf(writer, true)?;
                     *next_idx = end_idx;
                     if *next_idx < total {
                         write_portal_suspended(writer)?;
@@ -1266,6 +1318,7 @@ impl PgSession {
                     let _cancel_guard = QueryCancelGuard::enter(self.cancel_flag.clone());
                     let mut batch_sent = 0usize;
                     let mut stream_err = None;
+                    self.row_buf.clear();
                     while max_rows == 0 || batch_sent < max_rows {
                         if (batch_sent & 1023) == 0 && self.cancel_flag.load(Ordering::Relaxed) {
                             stream_err = Some(DovetailError::QueryCanceled);
@@ -1291,10 +1344,15 @@ impl PgSession {
                         let Some(row) = next_opt else {
                             break;
                         };
-                        write_data_row(writer, &row, &cur.cols, self.db.json_dict())?;
+                        append_data_row(&mut self.row_buf, &row, &cur.cols, self.db.json_dict());
                         *rows_sent += 1;
                         batch_sent += 1;
+                        if self.row_buf.len() >= DATA_ROW_FLUSH_THRESHOLD {
+                            writer.write_all(&self.row_buf)?;
+                            self.row_buf.clear();
+                        }
                     }
+                    self.flush_row_buf(writer, true)?;
                     if let Some(e) = stream_err {
                         self.fail_extended_query(writer, &e)?;
                         self.portals.insert(portal_name, portal);
