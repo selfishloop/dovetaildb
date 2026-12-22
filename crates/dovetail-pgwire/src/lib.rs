@@ -4,6 +4,7 @@ pub mod wire;
 use std::collections::HashMap;
 use std::io;
 use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::thread::{self, JoinHandle};
@@ -33,6 +34,8 @@ pub struct PgServerConfig {
     pub max_connections: usize,
     /// Reflects `--read-only` database mode in `transaction_read_only` GUCs.
     pub read_only: bool,
+    /// Optional Unix Domain Socket path (Linux/Unix only, e.g. `/tmp/.s.PGSQL.5432`).
+    pub unix_socket: Option<PathBuf>,
 }
 
 impl Default for PgServerConfig {
@@ -46,13 +49,17 @@ impl Default for PgServerConfig {
             log_queries: false,
             max_connections: 1024,
             read_only: false,
+            unix_socket: None,
         }
     }
 }
 
-/// Multi-threaded PostgreSQL Wire Protocol v3.0 TCP Server backed by an embedded `Database`.
+/// Multi-threaded PostgreSQL Wire Protocol v3.0 Server (TCP + optional Unix Domain Socket)
+/// backed by an embedded `Database`.
 pub struct PgWireServer {
     listener: TcpListener,
+    #[cfg(unix)]
+    unix_listener: Option<(std::os::unix::net::UnixListener, PathBuf)>,
     db: Arc<Database>,
     config: Arc<PgServerConfig>,
     shutdown: Arc<AtomicBool>,
@@ -62,9 +69,19 @@ pub struct PgWireServer {
     col_oids: ColOidRegistry,
 }
 
+#[cfg(unix)]
+impl Drop for PgWireServer {
+    fn drop(&mut self) {
+        if let Some((_, ref path)) = self.unix_listener {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
 /// Background server handle supporting clean shutdown on demand or on `Drop`.
 pub struct PgServerHandle {
     addr: SocketAddr,
+    unix_socket: Option<PathBuf>,
     shutdown: Arc<AtomicBool>,
     join: Option<JoinHandle<()>>,
 }
@@ -74,13 +91,25 @@ impl PgServerHandle {
         self.addr
     }
 
+    pub fn unix_socket_path(&self) -> Option<&std::path::Path> {
+        self.unix_socket.as_deref()
+    }
+
     /// Signals the accept loop to stop and wakes it with a local connect probe.
     pub fn stop(&mut self) {
         if !self.shutdown.swap(true, Ordering::AcqRel) {
             let _ = TcpStream::connect(self.addr);
+            #[cfg(unix)]
+            if let Some(ref p) = self.unix_socket {
+                let _ = std::os::unix::net::UnixStream::connect(p);
+            }
         }
         if let Some(j) = self.join.take() {
             let _ = j.join();
+        }
+        #[cfg(unix)]
+        if let Some(ref p) = self.unix_socket {
+            let _ = std::fs::remove_file(p);
         }
     }
 }
@@ -92,13 +121,39 @@ impl Drop for PgServerHandle {
 }
 
 impl PgWireServer {
-    /// Binds the TCP listener on `config.host:config.port` with a high OS listen backlog (`SOMAXCONN`).
+    /// Binds the TCP listener on `config.host:config.port` with a high OS listen backlog (`SOMAXCONN`),
+    /// and optionally binds a Unix Domain Socket listener on Unix/Linux when `config.unix_socket` is set.
     pub fn bind(db: Arc<Database>, config: PgServerConfig) -> io::Result<Self> {
         let addr_str = format!("{}:{}", config.host, config.port);
         let listener = bind_high_backlog(&addr_str)?;
+        #[cfg(unix)]
+        let unix_listener = if let Some(ref sock_path) = config.unix_socket {
+            if let Some(parent) = sock_path.parent() {
+                if !parent.as_os_str().is_empty() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+            }
+            if sock_path.exists() {
+                let _ = std::fs::remove_file(sock_path);
+            }
+            let ul = std::os::unix::net::UnixListener::bind(sock_path)?;
+            Some((ul, sock_path.clone()))
+        } else {
+            None
+        };
+        #[cfg(not(unix))]
+        if config.unix_socket.is_some() {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "Unix domain sockets (--unix-socket) are only supported on Unix/Linux platforms",
+            ));
+        }
+
         let initial_oids = db.all_table_pg_col_oids();
         Ok(Self {
             listener,
+            #[cfg(unix)]
+            unix_listener,
             db,
             config: Arc::new(config),
             shutdown: Arc::new(AtomicBool::new(false)),
@@ -113,8 +168,68 @@ impl PgWireServer {
         self.listener.local_addr()
     }
 
+    pub fn unix_socket_path(&self) -> Option<&std::path::Path> {
+        self.config.unix_socket.as_deref()
+    }
+
     /// Runs the accept loop on the current thread, spawning one OS thread per client connection.
     pub fn serve(&self) -> io::Result<()> {
+        #[cfg(unix)]
+        let unix_join = if let Some((ref ul, _)) = self.unix_listener {
+            let ul_clone = ul.try_clone()?;
+            let _ = ul_clone.set_nonblocking(false);
+            let db = self.db.clone();
+            let cfg = self.config.clone();
+            let shutdown = self.shutdown.clone();
+            let next_cid = self.next_conn_id.clone();
+            let active = self.active_conns.clone();
+            let cancels = self.cancels.clone();
+            let col_oids = self.col_oids.clone();
+            Some(
+                thread::Builder::new()
+                    .name("pgwire-uds-accept".into())
+                    .spawn(move || {
+                        for incoming in ul_clone.incoming() {
+                            if shutdown.load(Ordering::Acquire) {
+                                break;
+                            }
+                            match incoming {
+                                Ok(stream) => {
+                                    if shutdown.load(Ordering::Acquire) {
+                                        break;
+                                    }
+                                    let db = db.clone();
+                                    let cfg = cfg.clone();
+                                    let cid = next_cid.fetch_add(1, Ordering::AcqRel);
+                                    let active = active.clone();
+                                    let cancels = cancels.clone();
+                                    let col_oids = col_oids.clone();
+                                    let _ = thread::Builder::new()
+                                        .name(format!("pgwire-uds-{}", cid))
+                                        .stack_size(2 * 1024 * 1024)
+                                        .spawn(move || {
+                                            session::handle_unix_client(
+                                                stream, db, cfg, cid, active, cancels, col_oids,
+                                            );
+                                        });
+                                }
+                                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                                    thread::sleep(Duration::from_millis(5));
+                                }
+                                Err(_) => {
+                                    if shutdown.load(Ordering::Acquire) {
+                                        break;
+                                    }
+                                    break;
+                                }
+                            }
+                        }
+                    })?,
+            )
+        } else {
+            None
+        };
+
         let _ = self.listener.set_nonblocking(false);
         for incoming in self.listener.incoming() {
             if self.shutdown.load(Ordering::Acquire) {
@@ -149,18 +264,27 @@ impl PgWireServer {
                 }
             }
         }
+        #[cfg(unix)]
+        if let Some(j) = unix_join {
+            if let Some((_, ref p)) = self.unix_listener {
+                let _ = std::os::unix::net::UnixStream::connect(p);
+            }
+            let _ = j.join();
+        }
         Ok(())
     }
 
     /// Starts the accept loop on a dedicated background thread and returns a stoppable handle.
     pub fn spawn_background(self) -> io::Result<PgServerHandle> {
         let addr = self.listener.local_addr()?;
+        let unix_socket = self.config.unix_socket.clone();
         let shutdown = self.shutdown.clone();
         let join = thread::spawn(move || {
             let _ = self.serve();
         });
         Ok(PgServerHandle {
             addr,
+            unix_socket,
             shutdown,
             join: Some(join),
         })
@@ -790,6 +914,59 @@ mod tests {
         send_msg(&mut c1, b'X', &[]);
         drop(c1);
         handle.stop();
+        drop(db);
+        let _ = std::fs::remove_file(&db_path);
+        let _ = std::fs::remove_file(format!("{}.dtwal", db_path.display()));
+        let _ = std::fs::remove_file(format!("{}.lock", db_path.display()));
+    }
+
+    #[test]
+    fn pgwire_unix_domain_socket_behavior() {
+        let db_path = std::env::temp_dir().join(format!(
+            "dovetail_pgwire_uds_{}.dtdb",
+            std::process::id()
+        ));
+        let sock_path = std::env::temp_dir().join(format!(
+            "dovetail_pgwire_uds_{}.sock",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&db_path);
+        let _ = std::fs::remove_file(&sock_path);
+
+        let db = Arc::new(Database::open(&db_path, DatabaseOptions::default()).unwrap());
+        let cfg = PgServerConfig {
+            port: 0,
+            unix_socket: Some(sock_path.clone()),
+            ..PgServerConfig::default()
+        };
+
+        #[cfg(not(unix))]
+        {
+            let res = PgWireServer::bind(db.clone(), cfg);
+            assert!(res.is_err());
+            assert_eq!(res.err().unwrap().kind(), io::ErrorKind::Unsupported);
+        }
+
+        #[cfg(unix)]
+        {
+            let server = PgWireServer::bind(db.clone(), cfg).unwrap();
+            let mut handle = server.spawn_background().unwrap();
+            let mut u = std::os::unix::net::UnixStream::connect(&sock_path).unwrap();
+            send_startup(&mut u, "postgres", "dovetail");
+            let (_, ready) = read_until_ready(&mut u);
+            assert_eq!(ready, b'I');
+
+            send_simple_query(&mut u, "SELECT 1 + 41 AS ans;");
+            let (msgs, ready2) = read_until_ready(&mut u);
+            assert_eq!(ready2, b'I');
+            assert_eq!(decode_text_rows(&msgs), vec![vec![Some("42".into())]]);
+
+            send_msg(&mut u, b'X', &[]);
+            drop(u);
+            handle.stop();
+            assert!(!sock_path.exists());
+        }
+
         drop(db);
         let _ = std::fs::remove_file(&db_path);
         let _ = std::fs::remove_file(format!("{}.dtwal", db_path.display()));

@@ -13,6 +13,7 @@ fn print_usage() {
     println!("OPTIONS:");
     println!("  --host <ADDR>             Bind host address (default: 127.0.0.1)");
     println!("  --port <PORT>             TCP port (default: 5432)");
+    println!("  --unix-socket <PATH>      Optional Unix Domain Socket path (Linux/Unix, e.g. /tmp/.s.PGSQL.5432)");
     println!("  --user <USER>             Username for auth (default: postgres)");
     println!("  --password <PASS>         Optional cleartext password (default: trust local)");
     println!("  --encryption-key <HEX64>  Optional 64-hex-char ChaCha20-Poly1305 AEAD key");
@@ -199,6 +200,15 @@ fn main() {
                     std::process::exit(1);
                 }
             }
+            "--unix-socket" => {
+                i += 1;
+                if let Some(v) = args.get(i) {
+                    cfg.unix_socket = Some(std::path::PathBuf::from(v));
+                } else {
+                    eprintln!("Error: --unix-socket requires a path value");
+                    std::process::exit(1);
+                }
+            }
             "--user" => {
                 i += 1;
                 if let Some(v) = args.get(i) {
@@ -305,6 +315,9 @@ fn main() {
     println!("DovetailDB PostgreSQL Wire Protocol v3.0 Server ready!");
     println!("  Database : {}", path);
     println!("  Listen   : {}", addr);
+    if let Some(sock) = server.unix_socket_path() {
+        println!("  UnixSock : {}", sock.display());
+    }
     println!("  Auth     : {} (user='{}')", auth_desc, user_disp);
     println!("  Allocator: {}", allocator_status);
     println!(

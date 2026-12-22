@@ -1,5 +1,5 @@
 use std::collections::{HashMap, HashSet};
-use std::io::{self, BufReader, BufWriter, Write};
+use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::net::TcpStream;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -112,8 +112,56 @@ pub fn handle_client(
     let Ok(read_stream) = stream.try_clone() else {
         return;
     };
-    let mut reader = BufReader::new(read_stream);
-    let mut writer = BufWriter::new(stream);
+    handle_client_io(
+        BufReader::new(read_stream),
+        BufWriter::new(stream),
+        db,
+        config,
+        conn_id,
+        active_conns,
+        cancels,
+        col_oids,
+    );
+}
+
+/// Runs a single PostgreSQL Wire Protocol v3.0 Unix Domain Socket client session (Linux/Unix).
+#[cfg(unix)]
+pub fn handle_unix_client(
+    stream: std::os::unix::net::UnixStream,
+    db: Arc<Database>,
+    config: Arc<PgServerConfig>,
+    conn_id: i32,
+    active_conns: Arc<AtomicUsize>,
+    cancels: CancelRegistry,
+    col_oids: ColOidRegistry,
+) {
+    let Ok(read_stream) = stream.try_clone() else {
+        return;
+    };
+    handle_client_io(
+        BufReader::new(read_stream),
+        BufWriter::new(stream),
+        db,
+        config,
+        conn_id,
+        active_conns,
+        cancels,
+        col_oids,
+    );
+}
+
+/// Transport-agnostic PG Wire v3.0 session loop supporting both TCP and Unix Domain Sockets.
+#[allow(clippy::too_many_arguments)]
+pub fn handle_client_io<R: Read, W: Write>(
+    mut reader: BufReader<R>,
+    mut writer: BufWriter<W>,
+    db: Arc<Database>,
+    config: Arc<PgServerConfig>,
+    conn_id: i32,
+    active_conns: Arc<AtomicUsize>,
+    cancels: CancelRegistry,
+    col_oids: ColOidRegistry,
+) {
 
     // 1. Startup Handshake (loop to allow SSLRequest / GSSENCRequest / CancelRequest before StartupMessage)
     let startup_params = loop {
