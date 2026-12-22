@@ -1121,7 +1121,7 @@ impl Connection {
             let tx = self.active.as_mut().unwrap();
             if !tx.has_written {
                 tx.has_written = true;
-                self.db.pool.begin_write_txn();
+                self.db.begin_write_txn();
             }
         }
 
@@ -1374,7 +1374,7 @@ impl Connection {
             let tx = self.active.as_mut().unwrap();
             if !tx.has_written {
                 tx.has_written = true;
-                self.db.pool.begin_write_txn();
+                self.db.begin_write_txn();
             }
         }
 
@@ -1588,7 +1588,7 @@ impl Connection {
             let tx = self.active.as_mut().unwrap();
             if !tx.has_written {
                 tx.has_written = true;
-                self.db.pool.begin_write_txn();
+                self.db.begin_write_txn();
             }
         }
 

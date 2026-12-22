@@ -162,7 +162,7 @@ impl<'a> Transaction<'a> {
 
         if !self.has_written {
             self.has_written = true;
-            self.db.pool.begin_write_txn();
+            self.db.begin_write_txn();
         }
 
         let old_root = entry.tree.root_page_id();
@@ -362,7 +362,7 @@ impl<'a> Transaction<'a> {
 
         if !self.has_written {
             self.has_written = true;
-            self.db.pool.begin_write_txn();
+            self.db.begin_write_txn();
         }
         let cur_lsn = self.db.wal.current_lsn();
         entry.tree.insert(&key, &tombstoned, cur_lsn, true)?;

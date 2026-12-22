@@ -4737,6 +4737,15 @@ impl Database {
         }
     }
 
+    /// Registers an explicit write transaction before it dirties its first page.
+    ///
+    /// Waits for a running checkpoint: checkpoints check for active write transactions only once,
+    /// after taking `checkpoint_gate`. Must not be called while holding `checkpoint_gate`.
+    pub(crate) fn begin_write_txn(&self) {
+        let _gate = self.checkpoint_gate.read().unwrap();
+        self.pool.begin_write_txn();
+    }
+
     /// Checkpoints all dirty buffer pool pages to `.dtdb`, updates meta header & index catalog, and recycles the WAL.
     pub fn checkpoint(&self) -> Result<()> {
         self.ensure_writable()?;
@@ -5086,6 +5095,91 @@ impl Database {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Regression: a checkpoint checks for active write transactions only once, so a transaction must
+    /// not dirty its first page while one is running. Otherwise uncommitted rows reach `.dtdb` and
+    /// committed rows sharing a page with them are skipped just before the WAL is reset.
+    #[test]
+    fn first_write_of_a_transaction_waits_for_a_running_checkpoint() {
+        type Write = fn(&Arc<Database>, TableId);
+        let writes: [(&str, Write); 5] = [
+            ("Connection INSERT", |db, _| {
+                let mut c = Connection::new(db.clone());
+                c.begin().unwrap();
+                c.execute_sql("INSERT INTO t VALUES (100, 1)").unwrap();
+                c.commit().unwrap();
+            }),
+            ("Connection UPDATE", |db, _| {
+                let mut c = Connection::new(db.clone());
+                let update = db.prepare("UPDATE t SET v = $1 WHERE id = $2").unwrap();
+                c.begin().unwrap();
+                c.execute_prepared(&update, &[Value::Int64(7), Value::Int64(1)])
+                    .unwrap();
+                c.commit().unwrap();
+            }),
+            ("Connection DELETE", |db, _| {
+                let mut c = Connection::new(db.clone());
+                c.begin().unwrap();
+                c.execute_sql("DELETE FROM t WHERE id = 2").unwrap();
+                c.commit().unwrap();
+            }),
+            ("Transaction insert", |db, tid| {
+                let mut t = db.begin_txn();
+                t.put_row_i64(tid, 101, &[Value::Int64(101), Value::Int64(1)])
+                    .unwrap();
+                t.commit().unwrap();
+            }),
+            ("Transaction delete", |db, tid| {
+                let mut t = db.begin_txn();
+                assert!(t.delete_row_i64(tid, 3).unwrap());
+                t.commit().unwrap();
+            }),
+        ];
+
+        let db_path = std::env::temp_dir().join(format!(
+            "dovetail_txn_vs_checkpoint_{}.dtdb",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&db_path);
+        let _ = std::fs::remove_file(wal_path_for(&db_path));
+        let db = Arc::new(Database::open(&db_path, DatabaseOptions::default()).unwrap());
+        let cols = vec![
+            ColumnDef::new("id", DataType::Int64, false),
+            ColumnDef::new("v", DataType::Int64, false),
+        ];
+        let tid = db.create_table("t", cols, 0).unwrap();
+        for i in 0..10i64 {
+            db.insert_row_i64_strict(tid, i, &[Value::Int64(i), Value::Int64(0)])
+                .unwrap();
+        }
+
+        let mut violations = Vec::new();
+        for (name, write) in writes {
+            db.checkpoint().unwrap();
+            // Stand in for a checkpoint that has already checked for active transactions.
+            let running_checkpoint = db.checkpoint_gate.write().unwrap();
+            let writer = {
+                let db = db.clone();
+                std::thread::spawn(move || write(&db, tid))
+            };
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            let started = db.pool.has_active_write_txns();
+            let dirtied = db.pool.has_dirty_pages();
+            drop(running_checkpoint);
+            writer.join().unwrap();
+            if started || dirtied {
+                violations.push(name);
+            }
+            assert!(!db.pool.has_active_write_txns());
+        }
+
+        assert!(violations.is_empty(), "wrote during a checkpoint: {violations:?}");
+        let rows = db.execute_sql("SELECT id FROM t").unwrap().rows.len();
+        assert_eq!(rows, 10); // +2 inserts, -2 deletes
+        drop(db);
+        let _ = std::fs::remove_file(&db_path);
+        let _ = std::fs::remove_file(wal_path_for(&db_path));
+    }
 
     #[test]
     fn end_to_end_crash_recovery_without_checkpoint() {
