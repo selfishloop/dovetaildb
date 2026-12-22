@@ -428,9 +428,9 @@ pub fn run_32_connection_churn(cfg: &BenchConfig) -> ScenarioReport {
     // 127.0.0.1. Without modifying any OS TCP registry settings, bind fresh loopback IPs starting
     // at 127.0.0.2..127.0.0.4 (<= 8,000 conns per IP) when > 8K connections are requested on Windows
     // so we test 20,000 real graceful TCP lifecycles with ZERO WSAEADDRINUSE (10048) collisions!
-    let hosts: Vec<&str> = if cfg!(windows) && total_conns > 8_000 {
+    let hosts: Vec<&str> = if cfg!(windows) && total_conns > 5_000 {
         let mut chosen = Vec::new();
-        let needed_epochs = (total_conns + 7_999) / 8_000;
+        let needed_epochs = (total_conns + 4_999) / 5_000;
         for cand in ["127.0.0.2", "127.0.0.3", "127.0.0.4", "127.0.0.5"] {
             if chosen.len() >= needed_epochs {
                 break;
@@ -508,7 +508,7 @@ pub fn run_32_connection_churn(cfg: &BenchConfig) -> ScenarioReport {
                             if c.simple_query(&sql).is_err() {
                                 e += 1;
                             }
-                            c.terminate();
+                            c.terminate_graceful();
                             lats.push(t0.elapsed().as_secs_f64() * 1e6);
                         }
                         Err(ioe) => {

@@ -496,6 +496,17 @@ impl PgClient {
         let _ = self.send_msg(b'X', &[]);
         let _ = self.flush();
     }
+
+    /// Graceful PG Wire close matching `libpq`: sends `Terminate ('X')` and waits briefly for the
+    /// server's FIN (`EOF`) so the server initiates active-close and the client releases its
+    /// ephemeral port cleanly without accumulating client-side `TIME_WAIT` sockets.
+    pub fn terminate_graceful(mut self) {
+        let _ = self.send_msg(b'X', &[]);
+        let _ = self.flush();
+        let _ = self.reader.get_ref().set_read_timeout(Some(Duration::from_millis(200)));
+        let mut drain = [0u8; 64];
+        let _ = self.reader.read(&mut drain);
+    }
 }
 
 fn parse_error(body: &[u8]) -> PgError {

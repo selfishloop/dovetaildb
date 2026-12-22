@@ -70,58 +70,79 @@ pub fn run_39_concurrent_readers(cfg: &BenchConfig) -> ScenarioReport {
         let addr = srv.addr;
         let mut joins = Vec::with_capacity(n_clients);
 
+        // Establish connections in paced waves BEFORE the measurement barrier so steady-state
+        // worker concurrency at 128-256 clients is measured cleanly without a simultaneous SYN burst
+        // (connection establishment storms are tested separately in #30 Connection Storm).
+        let t_conn_start = Instant::now();
+        let mut pre_conns: Vec<Option<PgClient>> = Vec::with_capacity(n_clients);
+        let mut conn_errs = 0usize;
+        let mut first_err_msg: Option<String> = None;
         for cid in 0..n_clients {
+            let mut conn_opt = None;
+            let mut last_err = String::new();
+            for attempt in 0..4u64 {
+                match PgClient::connect_with_timeout(
+                    addr,
+                    "postgres",
+                    None,
+                    "dovetail",
+                    Duration::from_secs(10),
+                ) {
+                    Ok(mut c) => {
+                        if c.send_parse("r_pk", "SELECT id, name, score FROM users WHERE id = $1", &[OID_INT8]).is_ok()
+                            && c.send_sync().is_ok()
+                            && c.flush().is_ok()
+                            && c.read_until_ready(true).is_ok()
+                        {
+                            conn_opt = Some(c);
+                            break;
+                        } else {
+                            last_err = "parse_sync_failed".into();
+                        }
+                    }
+                    Err(e) => {
+                        last_err = format!("{}", e);
+                        if attempt < 3 {
+                            thread::sleep(Duration::from_millis(15 * (attempt + 1)));
+                        }
+                    }
+                }
+            }
+            if conn_opt.is_none() {
+                conn_errs += 1;
+                if first_err_msg.is_none() {
+                    first_err_msg = Some(format!("conn[{}]:{}", cid, last_err));
+                }
+            }
+            pre_conns.push(conn_opt);
+        }
+        let conn_ms = t_conn_start.elapsed().as_secs_f64() * 1000.0;
+
+        for (cid, conn_opt) in pre_conns.into_iter().enumerate() {
             let st = stop.clone();
             let b = barrier.clone();
             joins.push(thread::spawn(move || {
-                // Retry transient burst-connect SYN drops (e.g. 256 simultaneous threads on 4-vCPU Windows)
-                // BEFORE the measurement barrier so steady-state query metrics stay clean.
-                let mut conn_opt = None;
-                for attempt in 0..4u64 {
-                    match PgClient::connect_with_timeout(
-                        addr,
-                        "postgres",
-                        None,
-                        "dovetail",
-                        Duration::from_secs(10),
-                    ) {
-                        Ok(c) => {
-                            conn_opt = Some(c);
-                            break;
-                        }
-                        Err(_) if attempt < 3 => {
-                            thread::sleep(Duration::from_millis(15 * (attempt + 1) + ((cid as u64) % 10)));
-                        }
-                        Err(_) => break,
-                    }
-                }
                 let Some(mut c) = conn_opt else {
                     b.wait();
-                    return (0usize, 1usize, Vec::new());
+                    return (0usize, 0usize, Vec::new(), None::<String>);
                 };
-                if c.send_parse("r_pk", "SELECT id, name, score FROM users WHERE id = $1", &[OID_INT8]).is_err()
-                    || c.send_sync().is_err()
-                    || c.flush().is_err()
-                    || c.read_until_ready(true).is_err()
-                {
-                    b.wait();
-                    return (0usize, 1usize, Vec::new());
-                }
                 let mut rng = Rng64::new(0x3900 + cid as u64);
                 let mut ok = 0usize;
                 let mut err = 0usize;
+                let mut err_detail: Option<String> = None;
                 let mut lats = Vec::with_capacity(4096);
                 b.wait();
                 while !st.load(Ordering::Relaxed) {
                     let key = 1 + (rng.range_u64(n_rows as u64) as i64);
                     let kb = key.to_be_bytes();
                     let t0 = Instant::now();
-                    if c.send_bind("", "r_pk", &[1], &[Some(&kb)], &[0]).is_err()
-                        || c.send_execute("", 0).is_err()
-                        || c.send_sync().is_err()
-                        || c.flush().is_err()
+                    if let Err(e) = c.send_bind("", "r_pk", &[1], &[Some(&kb)], &[0])
+                        .and_then(|_| c.send_execute("", 0))
+                        .and_then(|_| c.send_sync())
+                        .and_then(|_| c.flush())
                     {
                         err += 1;
+                        err_detail = Some(format!("send:{}", e));
                         break;
                     }
                     match c.read_until_ready(true) {
@@ -131,11 +152,20 @@ pub fn run_39_concurrent_readers(cfg: &BenchConfig) -> ScenarioReport {
                                 lats.push(t0.elapsed().as_secs_f64() * 1e6);
                             }
                         }
-                        _ => err += 1,
+                        Ok(r) => {
+                            err += 1;
+                            err_detail = Some(format!("rows={} errs={:?}", r.rows.len(), r.first_error().map(|x| x.message.clone())));
+                            break;
+                        }
+                        Err(e) => {
+                            err += 1;
+                            err_detail = Some(format!("read:{}", e));
+                            break;
+                        }
                     }
                 }
-                c.terminate();
-                (ok, err, lats)
+                c.terminate_graceful();
+                (ok, err, lats, err_detail)
             }));
         }
 
@@ -145,12 +175,15 @@ pub fn run_39_concurrent_readers(cfg: &BenchConfig) -> ScenarioReport {
         stop.store(true, Ordering::Relaxed);
 
         let mut ok_sum = 0usize;
-        let mut err_sum = 0usize;
+        let mut err_sum = conn_errs;
         let mut lvl_lats = Vec::new();
         for j in joins {
-            let (o, e, mut l) = j.join().unwrap_or((0, 1, Vec::new()));
+            let (o, e, mut l, ed) = j.join().unwrap_or((0, 1, Vec::new(), Some("panic".into())));
             ok_sum += o;
             err_sum += e;
+            if first_err_msg.is_none() {
+                first_err_msg = ed;
+            }
             lvl_lats.append(&mut l);
         }
         let sec = t_lvl.elapsed().as_secs_f64().max(1e-6);
@@ -166,12 +199,20 @@ pub fn run_39_concurrent_readers(cfg: &BenchConfig) -> ScenarioReport {
             peak_lats = lvl_lats;
         }
         total_errs += err_sum;
+        let err_tag = if err_sum > 0 {
+            format!(",err={}({})", err_sum, first_err_msg.as_deref().unwrap_or("?"))
+        } else {
+            String::new()
+        };
         notes.push(format!(
-            "{}c:{:.0}qps(eff={:.0}%,p99={:.1}ms)",
+            "{}c:{:.0}qps(eff={:.0}%,p99={:.1}ms,conn={:.0}ms,sec={:.1}s{})",
             n_clients,
             qps,
             eff * 100.0,
-            sl.p99_us / 1000.0
+            sl.p99_us / 1000.0,
+            conn_ms,
+            sec,
+            err_tag
         ));
     }
 
