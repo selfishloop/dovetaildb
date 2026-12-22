@@ -394,7 +394,7 @@ mod tests {
         resp[0]
     }
 
-    fn send_startup(s: &mut TcpStream, user: &str, db: &str) {
+    fn send_startup(s: &mut impl Write, user: &str, db: &str) {
         let mut body = Vec::new();
         body.extend_from_slice(&PG_PROTOCOL_V3.to_be_bytes());
         body.extend_from_slice(b"user\0");
@@ -409,20 +409,20 @@ mod tests {
         s.write_all(&body).unwrap();
     }
 
-    fn send_msg(s: &mut TcpStream, tag: u8, payload: &[u8]) {
+    fn send_msg(s: &mut impl Write, tag: u8, payload: &[u8]) {
         let len = (payload.len() + 4) as u32;
         s.write_all(&[tag]).unwrap();
         s.write_all(&len.to_be_bytes()).unwrap();
         s.write_all(payload).unwrap();
     }
 
-    fn send_simple_query(s: &mut TcpStream, sql: &str) {
+    fn send_simple_query(s: &mut impl Write, sql: &str) {
         let mut p = sql.as_bytes().to_vec();
         p.push(0);
         send_msg(s, b'Q', &p);
     }
 
-    fn read_until_ready(s: &mut TcpStream) -> (Vec<(u8, Vec<u8>)>, u8) {
+    fn read_until_ready(s: &mut impl Read) -> (Vec<(u8, Vec<u8>)>, u8) {
         let mut msgs = Vec::new();
         loop {
             let (tag, body) = read_frontend_message(s).unwrap().expect("unexpected EOF");
