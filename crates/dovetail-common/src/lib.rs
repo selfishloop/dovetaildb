@@ -2,6 +2,7 @@ pub mod checksum;
 pub mod crypto;
 pub mod decimal;
 pub mod error;
+pub mod failpoint;
 pub mod german_string;
 pub mod schema;
 pub mod types;

@@ -801,6 +801,7 @@ fn leaf_split_and_insert(
     kind: LeafValKind,
     upsert: bool,
 ) -> Result<(Vec<u8>, Option<PageId>)> {
+    dovetail_common::failpoint::check("btree_mid_split");
     let count = left.slot_count() as usize;
     let left_id = left.page_id();
     let right_id = right.page_id();

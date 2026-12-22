@@ -3,6 +3,13 @@ name = "dovetail-db"
 version.workspace = true
 edition.workspace = true
 
+[features]
+failpoints = [
+    "dovetail-common/failpoints",
+    "dovetail-storage/failpoints",
+    "dovetail-wal/failpoints",
+]
+
 [dependencies]
 dovetail-common = { path = "../dovetail-common" }
 dovetail-storage = { path = "../dovetail-storage" }

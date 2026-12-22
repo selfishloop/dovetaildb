@@ -3,5 +3,8 @@ name = "dovetail-wal"
 version.workspace = true
 edition.workspace = true
 
+[features]
+failpoints = ["dovetail-common/failpoints"]
+
 [dependencies]
 dovetail-common = { path = "../dovetail-common" }

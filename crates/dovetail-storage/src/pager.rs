@@ -901,6 +901,7 @@ impl Pager {
             }
             write_all_at(&self.file, &buf[..n], offset)?;
             offset += n as u64;
+            dovetail_common::failpoint::check("vacuum_mid_rebuild");
         }
         self.file.set_len(new_len)?;
         self.file.sync_data()?;
@@ -964,6 +965,7 @@ impl<'a> DoublewriteStream<'a> {
         }
         let f = self.guard.file.as_mut().unwrap();
         f.write_all(&self.stage_buf)?;
+        dovetail_common::failpoint::check("dwb_mid_write");
         self.written_len += self.stage_buf.len() as u64;
         self.pager
             .dwb_bytes_written
@@ -1014,6 +1016,14 @@ impl<'a> DoublewriteStream<'a> {
                 let plen = u32::from_le_bytes(rec_hdr[12..16].try_into().unwrap()) as usize;
                 payload.resize(plen, 0);
                 reader.read_exact(&mut payload)?;
+                #[cfg(feature = "failpoints")]
+                if dovetail_common::failpoint::is_armed("dwb_after_sync_mid_data_flush") && plen >= 4096 {
+                    // Simulate a torn half-written data page in `.dtdb` while `.dtdwb` is synced!
+                    let torn = vec![0xA5u8; 4096];
+                    let _ = write_all_at(&self.pager.file, &torn, offset);
+                    let _ = self.pager.file.sync_data();
+                    dovetail_common::failpoint::check("dwb_after_sync_mid_data_flush");
+                }
                 write_all_at(&self.pager.file, &payload, offset)?;
                 self.pager
                     .bytes_written

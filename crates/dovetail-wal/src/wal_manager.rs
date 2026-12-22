@@ -616,6 +616,13 @@ impl WalManager {
 
         let write_pos = disk.write_pos;
         file.seek(SeekFrom::Start(write_pos))?;
+        #[cfg(feature = "failpoints")]
+        if dovetail_common::failpoint::is_armed("wal_append_mid") && to_write_with_sentinel.len() > 8 {
+            let half = (to_write_with_sentinel.len() / 2).max(4);
+            let _ = file.write_all(&to_write_with_sentinel[..half]);
+            let _ = file.sync_data();
+            dovetail_common::failpoint::check("wal_append_mid");
+        }
         if let Err(e) = file.write_all(to_write_with_sentinel) {
             // Best-effort cleanup of partial tail on ENOSPC/IO error so recovery & future writes
             // after disk space is restored never observe a half-written record at `write_pos`.
@@ -623,6 +630,7 @@ impl WalManager {
             let _ = file.write_all(&[0u8; 8]);
             return Err(e.into());
         }
+        dovetail_common::failpoint::check("wal_before_sync");
         self.total_wal_bytes_written
             .fetch_add(to_write_with_sentinel.len() as u64, Ordering::Relaxed);
         if self.sync_mode == SyncMode::Full {
@@ -633,6 +641,7 @@ impl WalManager {
             }
             self.sync_calls.fetch_add(1, Ordering::Relaxed);
         }
+        dovetail_common::failpoint::check("wal_after_sync_before_ack");
         disk.write_pos += payload_len as u64;
         Ok(())
     }

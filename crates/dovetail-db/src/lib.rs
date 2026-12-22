@@ -953,6 +953,7 @@ impl Database {
             meta.checkpoint_lsn,
             opts.encryption_key.as_ref(),
             |lsn, txn_id, payload| {
+                dovetail_common::failpoint::check("recovery_second_crash");
                 if txn_id >= max_recovered_txn {
                     max_recovered_txn = txn_id + 1;
                 }
@@ -4800,6 +4801,7 @@ impl Database {
             })
         })?;
         let _ = self.pool.reclaim_deferred_frees()?;
+        dovetail_common::failpoint::check("ckpt_after_data_before_wal_reset");
         self.wal.reset_after_checkpoint(ckpt_lsn)?;
         let _ = self
             .version_store

@@ -3,4 +3,7 @@ name = "dovetail-common"
 version.workspace = true
 edition.workspace = true
 
+[features]
+failpoints = []
+
 [dependencies]
