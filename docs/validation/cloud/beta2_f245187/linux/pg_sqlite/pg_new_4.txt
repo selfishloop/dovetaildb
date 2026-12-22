@@ -1,0 +1,19 @@
+=== §15 DOVETAILDB VS POSTGRESQL 18 (15 Scenarios, A/B + B/A) ===
+  Setting up 100K/1M benchmark schema on dovetaildb...
+  Setting up 100K/1M benchmark schema on postgresql18...
+  [#01 select_1                  ] order=A/B | DT=  56870.9/s (p50=   16.4us p99=    26.9us PSS=102.2M) | PG18=  39084.5/s (p50=   27.8us p99=    38.4us PSS= 96.2M) | ratio=1.46x
+  [#02 prepared_pk               ] order=B/A | DT=  54187.9/s (p50=   18.0us p99=    27.0us PSS=102.2M) | PG18=  33927.2/s (p50=   25.6us p99=    47.3us PSS= 96.7M) | ratio=1.60x
+  [#03 concurrent_select_32c     ] order=A/B | DT= 155211.5/s (p50=  198.7us p99=   359.9us PSS=103.1M) | PG18=  90976.0/s (p50=  340.6us p99=   765.4us PSS= 92.6M) | ratio=1.71x
+  [#04 concurrent_durable_write_32c] order=B/A | DT=  24554.1/s (p50= 1333.1us p99=  1774.8us PSS=109.1M) | PG18=  34223.0/s (p50=  903.4us p99=  1487.7us PSS= 89.4M) | ratio=0.72x
+  [#05 mixed_oltp_70_30_32c      ] order=A/B | DT=  73187.5/s (p50=   95.5us p99=  1805.9us PSS=110.6M) | PG18=  59943.9/s (p50=  331.4us p99=  1876.7us PSS= 96.1M) | ratio=1.22x
+  [#06 batch_insert_100k         ] order=B/A | DT= 277087.9/s (p50=  360.9us p99=   360.9us PSS=110.7M) | PG18= 201074.5/s (p50=  497.3us p99=   497.3us PSS=111.5M) | ratio=1.38x
+  [#07 pipeline_d128_100k        ] order=A/B | DT= 335085.4/s (p50=  356.9us p99=   396.5us PSS=110.7M) | PG18= 180719.8/s (p50=  686.2us p99=   745.9us PSS=101.9M) | ratio=1.85x
+  [#08 range_scan_10k_x50        ] order=B/A | DT=    317.0/s (p50= 2417.5us p99=  3243.7us PSS=110.7M) | PG18=    250.2/s (p50= 2706.1us p99=  5062.2us PSS=106.9M) | ratio=1.27x
+  [#09 count_sum_1m              ] order=A/B | DT=     28.1/s (p50=35519.0us p99= 35690.0us PSS=110.7M) | PG18=     29.0/s (p50=34249.2us p99= 35436.6us PSS=153.6M) | ratio=0.97x
+  [#10 group_by_1m_1k            ] order=B/A | DT=     21.3/s (p50=46779.7us p99= 47135.1us PSS=110.7M) | PG18=     13.5/s (p50=73615.9us p99= 74665.9us PSS=155.6M) | ratio=1.58x
+  [#11 join_3table_50k           ] order=A/B | DT=    145.4/s (p50= 6871.0us p99=  6919.3us PSS=110.7M) | PG18=     56.9/s (p50=17321.9us p99= 18725.4us PSS=107.8M) | ratio=2.56x
+  [#12 order_by_topk_1m          ] order=B/A | DT=     26.3/s (p50=38031.3us p99= 38375.8us PSS=110.7M) | PG18=     15.6/s (p50=63580.1us p99= 65746.8us PSS=154.5M) | ratio=1.68x
+  [#13 jsonb_gin_indexed_x100    ] order=A/B | DT=    892.1/s (p50= 1085.0us p99=  1292.6us PSS=110.7M) | PG18=    690.6/s (p50= 1400.5us p99=  1654.7us PSS=107.5M) | ratio=1.29x
+  [#14 large_stream_100k         ] order=B/A | DT=2446853.3/s (p50=28377.0us p99= 28616.9us PSS=110.7M) | PG18=2962823.5/s (p50=22637.3us p99= 24737.1us PSS=106.7M) | ratio=0.83x
+  [#15 conn_memory_100_idle      ] order=A/B | DT=   5245.5/s (p50=   27.4us p99=    27.4us PSS=113.3M) | PG18=    142.2/s (p50= 1317.0us p99=  1246.6us PSS=230.8M) | ratio=36.89x
+Wrote §15 PG18 comparison JSON: /opt/dovetail-bench/val_f245187/cmp/pg_new_4.json

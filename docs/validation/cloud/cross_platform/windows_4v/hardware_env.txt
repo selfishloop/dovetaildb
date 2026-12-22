@@ -1,0 +1,20 @@
+﻿timestamp_utc=2026-12-21T22:53:31.7217520Z
+commit=1558138
+hostname=dovetailwin
+os=Microsoft Windows Server 2022 Datacenter 10.0.20348 Build 20348
+cpu=Intel(R) Xeon(R) Platinum 8473C
+cores=2 logical=4
+ram_gib=15.99
+rustc=rustc 1.99.0 (b940084d7 2026-09-28)
+cargo=cargo 1.99.0 (5f94df478 2026-08-27)
+sqlite3_dll=C:\Python312\DLLs\sqlite3.dll
+sqlite3_ver=3.49.1
+pg18=
+--- DISKS ---
+
+FriendlyName      MediaType           Size
+------------      ---------           ----
+Msft Virtual Disk Unspecified 161061273600
+
+
+

@@ -1,0 +1,8 @@
+// Concurrent writers on different rows, then everything stops: does the index still return every row?
+use dovetail_db::{Connection, Database, DatabaseOptions}; use std::sync::Arc;
+fn main(){ let d=std::env::args().nth(1).unwrap(); for (k,ddl,c) in [("btree","CREATE INDEX ix ON t (g)","g = 1"),("gin","CREATE INDEX ix ON t USING gin (d)","d @> '{\"g\": \"1\"}'"),("fts","CREATE INDEX ix ON t USING fts (s)","s @@ 'grp1'")] { for txn in [false,true] { let (mut bad,mut lost,mut integ)=(0,0,0); for _ in 0..10 {
+ let _=std::fs::remove_dir_all(&d); std::fs::create_dir_all(&d).unwrap(); let db=Arc::new(Database::open(format!("{d}/a.dtdb"),DatabaseOptions{sync_mode:dovetail_wal::SyncMode::Normal,..Default::default()}).unwrap());
+ db.execute_sql("CREATE TABLE t (id BIGINT PRIMARY KEY, g BIGINT, n BIGINT, s TEXT, d JSONB)").unwrap(); db.execute_sql(ddl).unwrap();
+ let hs:Vec<_>=(0..4).map(|w|{let db=db.clone(); std::thread::spawn(move||{ let mut c=Connection::new(db); for i in 0..100 { let id=i*4+w; if txn {c.begin().unwrap();} c.execute_sql(&format!("INSERT INTO t VALUES ({id},1,0,'grp1','{{\"g\": \"1\"}}')")).unwrap(); if txn {c.commit().unwrap();} }})}).collect(); for h in hs {h.join().unwrap();}
+ let n=db.execute_sql(&format!("SELECT id FROM t WHERE {c}")).unwrap().rows.len(); let total=db.execute_sql("SELECT id FROM t").unwrap().rows.len(); assert_eq!(total,400); if n!=400 {bad+=1; lost+=400-n as i64;} if db.verify_integrity(false)!=["ok"] {integ+=1;} }
+ println!("{k:6} explicit_txn={txn} runs_with_missing_rows={bad}/10 missing_rows={lost} reported_by_integrity_check={integ}"); }} let _=std::fs::remove_dir_all(&d); }

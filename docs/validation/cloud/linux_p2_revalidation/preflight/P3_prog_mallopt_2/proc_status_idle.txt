@@ -1,0 +1,61 @@
+Name:	dovetail-pgwire
+Umask:	0022
+State:	S (sleeping)
+Tgid:	9197
+Ngid:	0
+Pid:	9197
+PPid:	9196
+TracerPid:	0
+Uid:	0	0	0	0
+Gid:	0	0	0	0
+FDSize:	128
+Groups:	 
+NStgid:	9197
+NSpid:	9197
+NSpgid:	8456
+NSsid:	8456
+Kthread:	0
+VmPeak:	  156488 kB
+VmSize:	  124620 kB
+VmLck:	       0 kB
+VmPin:	       0 kB
+VmHWM:	   16044 kB
+VmRSS:	   12544 kB
+RssAnon:	    7540 kB
+RssFile:	    5004 kB
+RssShmem:	       0 kB
+VmData:	   56564 kB
+VmStk:	     132 kB
+VmExe:	    2512 kB
+VmLib:	    2404 kB
+VmPTE:	     180 kB
+VmSwap:	       0 kB
+HugetlbPages:	       0 kB
+CoreDumping:	0
+THP_enabled:	1
+untag_mask:	0xffffffffffffffff
+Threads:	3
+SigQ:	1/58127
+SigPnd:	0000000000000000
+ShdPnd:	0000000000000000
+SigBlk:	0000000000000000
+SigIgn:	0000000000001000
+SigCgt:	0000000100000440
+CapInh:	0000000000000000
+CapPrm:	000001ffffffffff
+CapEff:	000001ffffffffff
+CapBnd:	000001ffffffffff
+CapAmb:	0000000000000000
+NoNewPrivs:	0
+Seccomp:	0
+Seccomp_filters:	0
+Speculation_Store_Bypass:	thread vulnerable
+SpeculationIndirectBranch:	conditional enabled
+Cpus_allowed:	f
+Cpus_allowed_list:	0-3
+Mems_allowed:	00000000,00000000,00000000,00000000,00000000,00000000,00000000,00000000,00000000,00000000,00000000,00000000,00000000,00000000,00000000,00000000,00000000,00000000,00000000,00000000,00000000,00000000,00000000,00000000,00000000,00000000,00000000,00000000,00000000,00000000,00000000,00000001
+Mems_allowed_list:	0
+voluntary_ctxt_switches:	19
+nonvoluntary_ctxt_switches:	3
+x86_Thread_features:	
+x86_Thread_features_locked:	

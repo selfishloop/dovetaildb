@@ -1,0 +1,7 @@
+DovetailDB PostgreSQL Wire Protocol v3.0 Server ready!
+  Database : C:\DovetailBench\reval_8fad45f\out_windows_4v\drivers_47\dt_drv_47.dtdb
+  Listen   : 127.0.0.1:15433
+  Auth     : cleartext password (user='postgres')
+  Allocator: system default (non-linux-gnu target)
+  Connect  : psql -h 127.0.0.1 -p 15433 -U postgres -d dovetail
+  Tools    : DBeaver / DataGrip / TablePlus / pgAdmin / psycopg / node-postgres

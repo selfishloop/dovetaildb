@@ -1,0 +1,19 @@
+{
+  "git_commit": "a3854d2",
+  "build_profile": "release",
+  "os": "Linux-7.0.0-1021-gcp-x86_64-with-glibc2.39",
+  "kernel": "7.0.0-1021-gcp",
+  "cpu_model": "Intel(R) Xeon(R) CPU @ 2.60GHz\n                           CPU @ 2.0GHz",
+  "vcpus": 4,
+  "ram_total": "15Gi",
+  "rustc": "rustc 1.99.0 (b940084d7 2026-09-28)",
+  "cargo": "cargo 1.99.0 (5f94df478 2026-08-27)",
+  "gcc": "gcc (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0",
+  "pg18": "PostgreSQL 18.7 (Ubuntu 18.7-1.pgdg24.04+5) on x86_64-pc-linux-gnu, compiled by gcc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0, 64-bit",
+  "python": "Python 3.12.3",
+  "node": "v22.24.0",
+  "go": "go version go1.23.6 linux/amd64",
+  "dotnet": "8.0.134",
+  "java": "openjdk version \"21.0.13.1\" 2026-11-17",
+  "php": "PHP 8.3.6 (cli) (built: Nov 18 2026 23:42:07) (NTS)"
+}

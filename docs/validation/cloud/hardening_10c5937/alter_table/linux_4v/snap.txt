@@ -1,0 +1,6 @@
+no_index   expected=1 everywhere | UPDATE: while_open=1 older_snapshot=1 | DELETE: while_open=1 older_snapshot=1
+btree      expected=1 everywhere | UPDATE: while_open=1 older_snapshot=1 | DELETE: while_open=1 older_snapshot=1
+composite  expected=1 everywhere | UPDATE: while_open=1 older_snapshot=1 | DELETE: while_open=1 older_snapshot=1
+json_path  expected=1 everywhere | UPDATE: while_open=1 older_snapshot=1 | DELETE: while_open=1 older_snapshot=1
+gin        expected=1 everywhere | UPDATE: while_open=1 older_snapshot=1 | DELETE: while_open=1 older_snapshot=1
+fts        expected=1 everywhere | UPDATE: while_open=1 older_snapshot=1 | DELETE: while_open=1 older_snapshot=1

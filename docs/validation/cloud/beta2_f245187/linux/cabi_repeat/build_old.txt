@@ -1,0 +1,9 @@
+   Compiling dovetail-common v0.2.0-beta.1 (/opt/dovetail-bench/val_f245187/old/crates/dovetail-common)
+   Compiling dovetail-storage v0.2.0-beta.1 (/opt/dovetail-bench/val_f245187/old/crates/dovetail-storage)
+   Compiling dovetail-wal v0.2.0-beta.1 (/opt/dovetail-bench/val_f245187/old/crates/dovetail-wal)
+   Compiling dovetail-txn v0.2.0-beta.1 (/opt/dovetail-bench/val_f245187/old/crates/dovetail-txn)
+   Compiling dovetail-json v0.2.0-beta.1 (/opt/dovetail-bench/val_f245187/old/crates/dovetail-json)
+   Compiling dovetail-sql v0.2.0-beta.1 (/opt/dovetail-bench/val_f245187/old/crates/dovetail-sql)
+   Compiling dovetail-db v0.2.0-beta.1 (/opt/dovetail-bench/val_f245187/old/crates/dovetail-db)
+   Compiling dovetail-ffi v0.2.0-beta.1 (/opt/dovetail-bench/val_f245187/old/crates/dovetail-ffi)
+    Finished `release` profile [optimized] target(s) in 29.26s

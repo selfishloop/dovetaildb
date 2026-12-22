@@ -1,0 +1,91 @@
+=== dovetail-bench | os=linux-x86_64 | profile=smoke | release=true | dry_run=false ===
+[SMOKE BUILTIN] PASS (15.8 ms) — CRUD, Prepared, DupPK 23505, MVCC, Rollback, PG Wire, Reopen, integrity_check
+
+[1/3] Smoke correctness tests (lost update + PK + timestamp) -> cargo test --release -p dovetail-db --test concurrent_write_atomicity --test pk_uniqueness --test timestamp_parsing
+   Compiling dovetail-common v0.2.0-beta.1 (/opt/dovetail-bench/cross_platform/src/crates/dovetail-common)
+   Compiling dovetail-wal v0.2.0-beta.1 (/opt/dovetail-bench/cross_platform/src/crates/dovetail-wal)
+   Compiling dovetail-sql v0.2.0-beta.1 (/opt/dovetail-bench/cross_platform/src/crates/dovetail-sql)
+   Compiling dovetail-storage v0.2.0-beta.1 (/opt/dovetail-bench/cross_platform/src/crates/dovetail-storage)
+   Compiling dovetail-txn v0.2.0-beta.1 (/opt/dovetail-bench/cross_platform/src/crates/dovetail-txn)
+   Compiling dovetail-json v0.2.0-beta.1 (/opt/dovetail-bench/cross_platform/src/crates/dovetail-json)
+   Compiling dovetail-db v0.2.0-beta.1 (/opt/dovetail-bench/cross_platform/src/crates/dovetail-db)
+    Finished `release` profile [optimized] target(s) in 56.18s
+     Running tests/concurrent_write_atomicity.rs (target/release/deps/concurrent_write_atomicity-2675309282a3bff0)
+
+running 8 tests
+test concurrent_upsert_on_conflict_do_update_and_do_nothing_atomicity ... ok
+test autocommit_update_connection_zero_lost_updates_per_key_and_reopen ... ok
+test autocommit_update_direct_database_zero_lost_updates_per_key ... ok
+test multi_row_update_in_explicit_txn_is_statement_atomic_on_conflict ... ok
+test concurrent_delete_returning_and_update_vs_delete_atomicity ... ok
+test disjoint_keys_update_concurrently_without_global_lock_conflicts ... ok
+test prepared_update_and_fast_pk_update_atomicity ... ok
+test update_returning_concurrent_sequence_is_exact_and_gapless ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.17s
+
+     Running tests/pk_uniqueness.rs (target/release/deps/pk_uniqueness-6374a3d17ed3a3dd)
+
+running 3 tests
+test pk_uniqueness_normal_on_conflict_upsert_and_prepared ... ok
+test pk_uniqueness_multirow_atomicity_indexes_and_reopen_recovery ... ok
+test pk_uniqueness_concurrent_insert_race_exactly_one_winner ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+
+     Running tests/timestamp_parsing.rs (target/release/deps/timestamp_parsing-a0c1efc701fcfbee)
+
+running 3 tests
+test jdbc_seconds_preserved_across_all_tz_formats ... ok
+test invalid_dates_times_and_timestamps_never_default_to_zero ... ok
+test sql_timestamp_and_timestamptz_columns_and_casts_persist_across_reopen ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+[PASS] Smoke correctness tests (lost update + PK + timestamp) (56.4s)
+
+[2/3] Smoke C-ABI FFI test -> cargo test --release -p dovetail-ffi
+   Compiling dovetail-common v0.2.0-beta.1 (/opt/dovetail-bench/cross_platform/src/crates/dovetail-common)
+   Compiling dovetail-sql v0.2.0-beta.1 (/opt/dovetail-bench/cross_platform/src/crates/dovetail-sql)
+   Compiling dovetail-txn v0.2.0-beta.1 (/opt/dovetail-bench/cross_platform/src/crates/dovetail-txn)
+   Compiling dovetail-json v0.2.0-beta.1 (/opt/dovetail-bench/cross_platform/src/crates/dovetail-json)
+   Compiling dovetail-storage v0.2.0-beta.1 (/opt/dovetail-bench/cross_platform/src/crates/dovetail-storage)
+   Compiling dovetail-wal v0.2.0-beta.1 (/opt/dovetail-bench/cross_platform/src/crates/dovetail-wal)
+   Compiling dovetail-db v0.2.0-beta.1 (/opt/dovetail-bench/cross_platform/src/crates/dovetail-db)
+   Compiling dovetail-ffi v0.2.0-beta.1 (/opt/dovetail-bench/cross_platform/src/crates/dovetail-ffi)
+    Finished `release` profile [optimized] target(s) in 57.53s
+     Running unittests src/lib.rs (target/release/deps/dovetail_ffi-95cf6fa65b06153c)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests dovetail_ffi
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+[PASS] Smoke C-ABI FFI test (57.6s)
+
+[3/3] Smoke PG Wire metadata + differential tests -> cargo test --release -p dovetail-pgwire --test metadata_persistence --test pg_differential
+   Compiling dovetail-pgwire v0.2.0-beta.1 (/opt/dovetail-bench/cross_platform/src/crates/dovetail-pgwire)
+    Finished `release` profile [optimized] target(s) in 31.34s
+     Running tests/metadata_persistence.rs (target/release/deps/metadata_persistence-f1c1dfa1822dbabb)
+
+running 2 tests
+test embedded_created_table_preserves_narrow_oids_in_pgwire ... ok
+test narrow_pg_oids_persist_across_session_restart_and_reopen ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+
+     Running tests/pg_differential.rs (target/release/deps/pg_differential-831b1721efd6a610)
+
+running 1 test
+test pg_differential_protocol_regression ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+
+[PASS] Smoke PG Wire metadata + differential tests (31.4s)
+
+=== dovetail-bench COMPLETE ===

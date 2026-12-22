@@ -1,0 +1,24 @@
+{
+  "dovetail_version": "0.2.0-beta.1",
+  "sqlite_version": "3.49.1",
+  "sqlite_page_size": 4096,
+  "sqlite_cache_mode": "equal-total",
+  "sqlite_writer_mode": "busy-timeout",
+  "sqlite_compile_options": "ATOMIC_INTRINSICS=0, COMPILER=msvc-1943, DEFAULT_AUTOVACUUM, DEFAULT_CACHE_SIZE=-2000, DEFAULT_FILE_FORMAT=4, DEFAULT_JOURNAL_SIZE_LIMIT=-1, DEFAULT_MMAP_SIZE=0, DEFAULT_PAGE_SIZE=4096, DEFAULT_PCACHE_INITSZ=20, DEFAULT_RECURSIVE_TRIGGERS, DEFAULT_SECTOR_SIZE=4096, DEFAULT_SYNCHRONOUS=2, DEFAULT_WAL_AUTOCHECKPOINT=1000, DEFAULT_WAL_SYNCHRONOUS=2, DEFAULT_WORKER_THREADS=0, DIRECT_OVERFLOW_READ, ENABLE_FTS3, ENABLE_FTS4, ENABLE_FTS5, ENABLE_MATH_FUNCTIONS, ENABLE_RTREE, MALLOC_SOFT_LIMIT=1024, MAX_ATTACHED=10, MAX_COLUMN=2000, MAX_COMPOUND_SELECT=500, MAX_DEFAULT_PAGE_SIZE=8192, MAX_EXPR_DEPTH=1000, MAX_FUNCTION_ARG=1000, MAX_LENGTH=1000000000, MAX_LIKE_PATTERN_LENGTH=50000, MAX_MMAP_SIZE=0x7fff0000, MAX_PAGE_COUNT=0xfffffffe, MAX_PAGE_SIZE=65536, MAX_SQL_LENGTH=1000000000, MAX_TRIGGER_DEPTH=1000, MAX_VARIABLE_NUMBER=32766, MAX_VDBE_OP=250000000, MAX_WORKER_THREADS=8, MUTEX_W32, OMIT_AUTOINIT, SYSTEM_MALLOC, TEMP_STORE=1, THREADSAFE=1",
+  "os_page_cache": "warm_unflushed",
+  "p99_scale": 1,
+  "aa_noise": false,
+  "platform": "windows-x86_64",
+  "cpus": 4,
+  "suite": "stress",
+  "rounds": 1,
+  "results": [
+    {"id":"stress_random_pk_250k","suite":"stress","title":"250K Shuffled PK (16M) + Zipf","dt_ms":978.436,"dt_p25_ms":978.436,"dt_p75_ms":978.436,"sq_ms":3585.230,"sq_p25_ms":3585.230,"sq_p75_ms":3585.230,"speedup":3.664,"dt_p99_ms":0.0000,"sq_p99_ms":0.0000,"dt_peak_mib":28.18,"sq_peak_mib":24.17,"dt_live_mib":24.36,"sq_live_mib":24.17,"dt_disk_mib":22.92,"sq_disk_mib":15.59,"dt_note":"zipf20k=30.0ms sum=99346558","sq_note":"zipf20k=46.5ms sum=99346558","dt_err":null,"sq_err":null},
+    {"id":"stress_churn_vacuum","suite":"stress","title":"Churn 100K->Upd/Del->VACUUM","dt_ms":496.906,"dt_p25_ms":496.906,"dt_p75_ms":496.906,"sq_ms":327.382,"sq_p25_ms":327.382,"sq_p75_ms":327.382,"speedup":0.659,"dt_p99_ms":0.0000,"sq_p99_ms":0.0000,"dt_peak_mib":37.22,"sq_peak_mib":16.00,"dt_live_mib":24.88,"sq_live_mib":10.67,"dt_disk_mib":5.58,"sq_disk_mib":5.13,"dt_note":"vac=131.9ms disk:11.0M->5.6M","sq_note":"vac=91.3ms disk:5.2M->5.1M","dt_err":null,"sq_err":null},
+    {"id":"stress_ycsb_mixed_8r4w","suite":"stress","title":"YCSB Mixed 8R+4W (WAL+FULL)","dt_ms":358.903,"dt_p25_ms":358.903,"dt_p75_ms":358.903,"sq_ms":975.477,"sq_p25_ms":975.477,"sq_p75_ms":975.477,"speedup":2.718,"dt_p99_ms":23.9328,"sq_p99_ms":328.3502,"dt_peak_mib":8.40,"sq_peak_mib":7.76,"dt_live_mib":6.49,"sq_live_mib":4.34,"dt_disk_mib":1.30,"sq_disk_mib":1.10,"dt_note":"r_p99=0.00ms w_p99=23.93ms syncs=94","sq_note":"r_p99=0.02ms w_p99=328.35ms cache=5461KiB/c","dt_err":null,"sq_err":null},
+    {"id":"stress_long_snapshot_gc","suite":"stress","title":"Long Snapshot + 20K Hot Upd","dt_ms":35.257,"dt_p25_ms":35.257,"dt_p75_ms":35.257,"sq_ms":76.082,"sq_p25_ms":76.082,"sq_p75_ms":76.082,"speedup":2.158,"dt_p99_ms":0.0000,"sq_p99_ms":0.0000,"dt_peak_mib":8.80,"sq_peak_mib":4.26,"dt_live_mib":5.88,"sq_live_mib":4.26,"dt_disk_mib":0.52,"sq_disk_mib":0.12,"dt_note":"held=8.8M after=5.9M","sq_note":"held=4.3M after=4.3M","dt_err":null,"sq_err":null},
+    {"id":"stress_secondary_idx_100k","suite":"stress","title":"2x Secondary Idx 100K + Range","dt_ms":212.465,"dt_p25_ms":212.465,"dt_p75_ms":212.465,"sq_ms":233.034,"sq_p25_ms":233.034,"sq_p75_ms":233.034,"speedup":1.097,"dt_p99_ms":0.0000,"sq_p99_ms":0.0000,"dt_peak_mib":17.37,"sq_peak_mib":9.02,"dt_live_mib":14.66,"sq_live_mib":9.02,"dt_disk_mib":6.75,"sq_disk_mib":4.21,"dt_note":"range500=1.6ms hits=50500","sq_note":"range500=4.0ms hits=50500","dt_err":null,"sq_err":null},
+    {"id":"stress_wal_recovery","suite":"stress","title":"100K Uncheckpointed WAL Replay","dt_ms":29.609,"dt_p25_ms":29.609,"dt_p75_ms":29.609,"sq_ms":15.292,"sq_p25_ms":15.292,"sq_p75_ms":15.292,"speedup":0.516,"dt_p99_ms":0.0000,"sq_p99_ms":0.0000,"dt_peak_mib":13.06,"sq_peak_mib":10.58,"dt_live_mib":11.79,"sq_live_mib":10.58,"dt_disk_mib":6.05,"sq_disk_mib":5.22,"dt_note":"wal=6.0M recovered=100000","sq_note":"wal=5.2M recovered=100000","dt_err":null,"sq_err":null},
+    {"id":"stress_overflow_blobs","suite":"stress","title":"500x64KiB Overflow + VACUUM","dt_ms":532.180,"dt_p25_ms":532.180,"dt_p75_ms":532.180,"sq_ms":780.489,"sq_p25_ms":780.489,"sq_p75_ms":780.489,"speedup":1.467,"dt_p99_ms":0.0000,"sq_p99_ms":0.0000,"dt_peak_mib":52.71,"sq_peak_mib":58.70,"dt_live_mib":5.24,"sq_live_mib":23.50,"dt_disk_mib":0.42,"sq_disk_mib":15.85,"dt_note":"vac=116.6ms disk:0.8M->0.4M","sq_note":"vac=215.2ms disk:31.6M->15.9M","dt_err":null,"sq_err":null}
+  ]
+}

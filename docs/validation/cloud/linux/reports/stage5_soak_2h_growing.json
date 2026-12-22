@@ -1,0 +1,7 @@
+{
+  "os": "linux-x86_64",
+  "profile": "quick",
+  "results": [
+    {"id": 48, "name": "Soak extended (growing)", "category": "reliability", "status": "PASS", "elapsed_ms": 7200011.124, "primary_metric": "33499 ops/s (7200s, 32c)", "p50_us": 630.673, "p95_us": 2601.989, "p99_us": 3356.260, "server_rss_mib": 273.434, "server_peak_rss_mib": 287.070, "server_cpu_ms": 14856970.000, "server_threads": 1, "server_handles": 8, "details": "wk=growing rows=13052172/13052172 ops=241189753 err=0 drainSnaps=0 drainConns=1 ckpt=236.4ms walAfterCkpt=0B vsAfterCkpt=0B reopen=0.2ms ic=OK | rss 4.2->285.9->postCkpt 273.5M thr 1->1 hnd 7->8 | csv=/opt/dovetail-bench/telemetry/soak_48_growing_extended_32c.csv"}
+  ]
+}

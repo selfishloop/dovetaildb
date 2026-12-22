@@ -1,0 +1,4 @@
+elapsed_s,live_rss_mib,peak_rss_mib,private_mib,bp_used_pages,bp_cap_pages,wal_bytes,wal_delta_bytes,vs_bytes,vs_entries,active_snapshots,txn_statuses_len,last_ckpt_us,threads,handles_or_fds,active_conns,interval_tps,read_p99_us,write_p99_us,cpu_ms,errors
+5,9.74,9.74,6.95,198,4096,1084121,1084121,25347,267,0,9583,0,21,148,17,6470.1,179.9,14704.9,1265.6,0
+10,10.55,10.55,7.74,198,4096,2187406,1103285,51589,545,1,19337,0,21,148,17,6497.5,136.6,14420.3,3531.2,0
+15,10.98,12.12,8.18,198,4096,3246112,1058706,75924,804,0,28699,0,21,148,17,6192.6,143.1,19092.6,5312.5,0

@@ -1,0 +1,34 @@
+[2026-12-20T18:50:35Z] Bootstrap started (bucket=dovetail-bench-4656e65b, rust=1.99.0)
+Copying gs://dovetail-bench-4656e65b/scripts/linux_runner.sh to file:///opt/dovetail-bench/scripts/linux_runner.sh
+  
+
+Copying gs://dovetail-bench-4656e65b/scripts/linux_run_profile.sh to file:///opt/dovetail-bench/scripts/linux_run_profile.sh
+  
+
+Created symlink /etc/systemd/system/multi-user.target.wants/dovetail-bench.service → /etc/systemd/system/dovetail-bench.service.
+[2026-12-20T18:50:40Z] Started dovetail-bench.service (detached)
+Copying file:///opt/dovetail-bench/logs/bootstrap.log to gs://dovetail-bench-4656e65b/benchmarks/linux/logs/bootstrap.log
+  
+
+[2026-12-20T18:51:31Z] Bootstrap started (bucket=dovetail-bench-4656e65b, rust=1.99.0)
+Copying gs://dovetail-bench-4656e65b/scripts/linux_runner.sh to file:///opt/dovetail-bench/scripts/linux_runner.sh
+  
+
+Copying gs://dovetail-bench-4656e65b/scripts/linux_run_profile.sh to file:///opt/dovetail-bench/scripts/linux_run_profile.sh
+  
+
+[2026-12-20T18:51:34Z] Started dovetail-bench.service (detached)
+Copying file:///opt/dovetail-bench/logs/bootstrap.log to gs://dovetail-bench-4656e65b/benchmarks/linux/logs/bootstrap.log
+  
+
+[2026-12-20T18:58:32Z] Bootstrap started (bucket=dovetail-bench-4656e65b, rust=1.99.0)
+Copying gs://dovetail-bench-4656e65b/scripts/linux_runner.sh to file:///opt/dovetail-bench/scripts/linux_runner.sh
+  
+
+Copying gs://dovetail-bench-4656e65b/scripts/linux_run_profile.sh to file:///opt/dovetail-bench/scripts/linux_run_profile.sh
+  
+
+[2026-12-20T18:58:34Z] Started dovetail-bench.service (detached)
+Copying file:///opt/dovetail-bench/logs/bootstrap.log to gs://dovetail-bench-4656e65b/benchmarks/linux/logs/bootstrap.log
+  
+

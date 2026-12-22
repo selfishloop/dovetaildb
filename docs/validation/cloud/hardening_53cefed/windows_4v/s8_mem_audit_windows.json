@@ -1,0 +1,10 @@
+{
+  "os": "windows-x86_64",
+  "dt_base": {"procs":1,"rss_mib":3.84,"pss_mib":1.43,"private_dirty_mib":1.43,"private_total_mib":1.43,"anon_mib":0.00,"file_mib":0.00,"commit_mib":1.43},
+  "pg18_base": {"procs":10,"rss_mib":131.64,"pss_mib":29.92,"private_dirty_mib":29.92,"private_total_mib":29.92,"anon_mib":0.00,"file_mib":0.00,"commit_mib":29.92},
+  "scenarios": [
+    {"scenario":"100_idle","target_conns":100,"pg_opened":100,"dt":{"procs":1,"rss_mib":10.20,"pss_mib":10.41,"private_dirty_mib":10.41,"private_total_mib":10.41,"anon_mib":0.00,"file_mib":0.00,"commit_mib":10.41},"pg18":{"procs":110,"rss_mib":1600.39,"pss_mib":479.43,"private_dirty_mib":479.43,"private_total_mib":479.43,"anon_mib":0.00,"file_mib":0.00,"commit_mib":479.43}},
+    {"scenario":"100_active","target_conns":100,"pg_opened":100,"dt":{"procs":1,"rss_mib":10.27,"pss_mib":10.41,"private_dirty_mib":10.41,"private_total_mib":10.41,"anon_mib":0.00,"file_mib":0.00,"commit_mib":10.41},"pg18":{"procs":110,"rss_mib":1624.17,"pss_mib":479.45,"private_dirty_mib":479.45,"private_total_mib":479.45,"anon_mib":0.00,"file_mib":0.00,"commit_mib":479.45}},
+    {"scenario":"256_active","target_conns":256,"pg_opened":256,"dt":{"procs":1,"rss_mib":19.28,"pss_mib":24.34,"private_dirty_mib":24.34,"private_total_mib":24.34,"anon_mib":0.00,"file_mib":0.00,"commit_mib":24.34},"pg18":{"procs":266,"rss_mib":3928.81,"pss_mib":1181.59,"private_dirty_mib":1181.59,"private_total_mib":1181.59,"anon_mib":0.00,"file_mib":0.00,"commit_mib":1181.59}}
+  ]
+}

@@ -1,0 +1,7 @@
+{
+  "tag": "new_r2",
+  "prepared_pk": {"qps":50022.6,"p50_us":19.25,"p95_us":22.86,"p99_us":32.01,"p999_us":67.62,"cpu_us_op":13.00},
+  "concurrent_select_32c": {"qps":133499.4,"p50_us":224.06,"p95_us":356.87,"p99_us":429.70,"p999_us":606.99,"cpu_us_op":19.44},
+  "durable_write_32c": {"tps":17441.8,"p50_us":1864.57,"p95_us":2409.16,"p99_us":2743.87,"p999_us":3339.01,"cpu_us_op":47.33},
+  "batch_insert_100k": {"rows_per_sec":467372.1,"elapsed_ms":213.96}
+}

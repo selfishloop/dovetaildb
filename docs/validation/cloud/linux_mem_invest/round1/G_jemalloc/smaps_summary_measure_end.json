@@ -1,0 +1,31 @@
+{
+  "heap_rss_mib": 0.000,
+  "main_stack_rss_mib": 0.043,
+  "thread_stack_rss_mib": 1.852,
+  "thread_stack_count": 38,
+  "arena_64m_rss_mib": 0.000,
+  "arena_64m_count": 0,
+  "other_anon_rss_mib": 22.297,
+  "other_anon_count": 130,
+  "file_backed_rss_mib": 6.664,
+  "top_anon_mappings": [
+    {"rss_mib": 3.129, "priv_dirty_mib": 3.129, "vsize_mib": 7.00, "name": "[anon]"},
+    {"rss_mib": 3.055, "priv_dirty_mib": 3.055, "vsize_mib": 12.00, "name": "[anon]"},
+    {"rss_mib": 2.621, "priv_dirty_mib": 2.621, "vsize_mib": 8.00, "name": "[anon]"},
+    {"rss_mib": 1.883, "priv_dirty_mib": 1.883, "vsize_mib": 11.00, "name": "[anon]"},
+    {"rss_mib": 1.781, "priv_dirty_mib": 1.781, "vsize_mib": 8.00, "name": "[anon]"},
+    {"rss_mib": 1.754, "priv_dirty_mib": 1.754, "vsize_mib": 27.00, "name": "[anon]"},
+    {"rss_mib": 1.566, "priv_dirty_mib": 1.566, "vsize_mib": 6.50, "name": "[anon]"},
+    {"rss_mib": 1.465, "priv_dirty_mib": 1.465, "vsize_mib": 8.00, "name": "[anon]"},
+    {"rss_mib": 0.957, "priv_dirty_mib": 0.957, "vsize_mib": 4.00, "name": "[anon]"},
+    {"rss_mib": 0.855, "priv_dirty_mib": 0.855, "vsize_mib": 2.00, "name": "[anon]"},
+    {"rss_mib": 0.812, "priv_dirty_mib": 0.812, "vsize_mib": 2.00, "name": "[anon]"},
+    {"rss_mib": 0.785, "priv_dirty_mib": 0.785, "vsize_mib": 2.00, "name": "[anon]"},
+    {"rss_mib": 0.758, "priv_dirty_mib": 0.758, "vsize_mib": 4.00, "name": "[anon]"},
+    {"rss_mib": 0.703, "priv_dirty_mib": 0.703, "vsize_mib": 4.00, "name": "[anon]"},
+    {"rss_mib": 0.105, "priv_dirty_mib": 0.105, "vsize_mib": 2.00, "name": "[anon]"},
+    {"rss_mib": 0.105, "priv_dirty_mib": 0.105, "vsize_mib": 2.00, "name": "[anon]"},
+    {"rss_mib": 0.105, "priv_dirty_mib": 0.105, "vsize_mib": 2.00, "name": "[anon]"},
+    {"rss_mib": 0.105, "priv_dirty_mib": 0.105, "vsize_mib": 2.00, "name": "[anon]"}
+  ]
+}

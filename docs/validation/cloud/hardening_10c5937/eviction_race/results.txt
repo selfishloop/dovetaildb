@@ -1,0 +1,8 @@
+head pool=64 ckpt=true writers=8 iterations=15 bad=11 lost=23 errs=0
+head pool=128 ckpt=false writers=8 iterations=15 bad=10 lost=13 errs=0
+head pool=256 ckpt=true writers=4 iterations=15 bad=13 lost=35 errs=0
+head pool=256 ckpt=false writers=4 iterations=15 bad=10 lost=15 errs=0
+fix pool=64 ckpt=true writers=8 iterations=15 bad=0 lost=0 errs=0
+fix pool=128 ckpt=false writers=8 iterations=15 bad=0 lost=0 errs=0
+fix pool=256 ckpt=true writers=4 iterations=15 bad=0 lost=0 errs=0
+fix pool=256 ckpt=false writers=4 iterations=15 bad=0 lost=0 errs=0

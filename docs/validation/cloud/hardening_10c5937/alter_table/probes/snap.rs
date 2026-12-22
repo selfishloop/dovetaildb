@@ -1,0 +1,8 @@
+// An existing index; another transaction changes row 3. Does a reader that must still see the old value find it through the index?
+use dovetail_db::{Connection, Database, DatabaseOptions}; use std::sync::Arc;
+fn main(){ let d=std::env::args().nth(1).unwrap(); let q=[("no_index","","v = 3"),("btree","CREATE INDEX ix ON t (v)","v = 3"),("composite","CREATE INDEX ix ON t (v, s)","v = 3 AND s = 'word3'"),("json_path","CREATE INDEX ix ON t ((d->>'$.k'))","d->>'$.k' = '3'"),("gin","CREATE INDEX ix ON t USING gin (d)","d @> '{\"k\": \"3\"}'"),("fts","CREATE INDEX ix ON t USING fts (s)","s @@ 'word3'")];
+ for (kind,ddl,w) in q { let mut o=vec![]; for change in ["UPDATE t SET v=77, s='word77', d='{\"k\": \"77\"}' WHERE id=3","DELETE FROM t WHERE id=3"] { let _=std::fs::remove_dir_all(&d); std::fs::create_dir_all(&d).unwrap(); let db=Arc::new(Database::open(format!("{d}/a.dtdb"),DatabaseOptions::default()).unwrap());
+  db.execute_sql("CREATE TABLE t (id BIGINT PRIMARY KEY, v BIGINT, s TEXT, d JSONB)").unwrap(); for i in 0..200 { db.execute_sql(&format!("INSERT INTO t VALUES ({i},{i},'word{i}','{{\"k\": \"{i}\"}}')")).unwrap(); } if ddl!="" {db.execute_sql(ddl).unwrap();}
+  let sql=format!("SELECT id FROM t WHERE {w}"); let mut r=Connection::new(db.clone()); r.begin().unwrap(); r.execute_sql("SELECT id FROM t WHERE id = 0").unwrap();
+  let mut c=Connection::new(db.clone()); c.begin().unwrap(); c.execute_sql(change).unwrap(); let open=db.execute_sql(&sql).unwrap().rows.len(); c.commit().unwrap(); let snap=r.execute_sql(&sql).unwrap().rows.len(); o.push(format!("{}: while_open={open} older_snapshot={snap}",&change[..6])); }
+  println!("{kind:10} expected=1 everywhere | {}",o.join(" | ")); } let _=std::fs::remove_dir_all(&d); }

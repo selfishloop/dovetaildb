@@ -1,0 +1,36 @@
+== 10c5937
+  it=12 RECOVERED lost=0 live_bad=false ["table 't': leaf page 3 slot 0 key violates parent lower bound"]
+  it=20 RECOVERED lost=0 live_bad=false ["table 't': leaf page 3 slot 0 key violates parent lower bound"]
+  it=24 RECOVERED lost=0 live_bad=false ["table 't': leaf page 3 slot 0 key violates parent lower bound"]
+  it=32 RECOVERED lost=0 live_bad=false ["table 't': leaf page 3 slot 0 key violates parent lower bound"]
+mode=auto iterations=150 live_bad=0 live_lost=0 recovered_bad=21
+  it=2 RECOVERED lost=0 live_bad=false ["table 't': leaf page 3 slot 0 key violates parent lower bound"]
+  it=6 RECOVERED lost=0 live_bad=false ["table 't': leaf page 3 slot 0 key violates parent lower bound", "table 't': leaf page 3 slot 1 key violates parent lower bound", "table 't': leaf page 3 slot 2 key violates parent lower bound", "table 't': leaf page 3 slot 3 key violates parent lower bound", 
+  it=8 RECOVERED lost=0 live_bad=false ["table 't': leaf page 5 slot 0 key violates parent lower bound"]
+  it=16 RECOVERED lost=0 live_bad=false ["table 't': leaf page 3 slot 0 key violates parent lower bound"]
+mode=txn iterations=150 live_bad=0 live_lost=0 recovered_bad=31
+== dfbee13
+  it=3 RECOVERED lost=0 live_bad=false ["table 't': leaf page 3 slot 0 key violates parent lower bound"]
+  it=13 RECOVERED lost=0 live_bad=false ["table 't': leaf page 5 slot 0 key violates parent lower bound"]
+  it=14 RECOVERED lost=0 live_bad=false ["table 't': leaf page 3 slot 0 key violates parent lower bound"]
+  it=18 RECOVERED lost=0 live_bad=false ["table 't': leaf page 3 slot 0 key violates parent lower bound"]
+mode=auto iterations=150 live_bad=0 live_lost=0 recovered_bad=21
+  it=9 RECOVERED lost=0 live_bad=false ["table 't': leaf page 3 slot 0 key violates parent lower bound"]
+  it=12 RECOVERED lost=0 live_bad=false ["table 't': leaf page 3 slot 0 key violates parent lower bound"]
+  it=15 RECOVERED lost=0 live_bad=false ["table 't': leaf page 5 slot 0 key violates parent lower bound"]
+  it=20 RECOVERED lost=0 live_bad=false ["table 't': leaf page 5 slot 0 key violates parent lower bound"]
+mode=txn iterations=150 live_bad=0 live_lost=0 recovered_bad=31
+== checkpoint_fix
+  it=11 RECOVERED lost=0 live_bad=false ["table 't': leaf page 3 slot 0 key violates parent lower bound"]
+  it=17 RECOVERED lost=0 live_bad=false ["table 't': leaf page 3 slot 0 key violates parent lower bound"]
+  it=26 RECOVERED lost=0 live_bad=false ["table 't': leaf page 3 slot 0 key violates parent lower bound"]
+  it=44 RECOVERED lost=0 live_bad=false ["table 't': leaf page 3 slot 0 key violates parent lower bound"]
+mode=auto iterations=150 live_bad=0 live_lost=0 recovered_bad=20
+  it=2 RECOVERED lost=0 live_bad=false ["table 't': leaf page 3 slot 0 key violates parent lower bound"]
+  it=9 RECOVERED lost=0 live_bad=false ["table 't': leaf page 5 slot 0 key violates parent lower bound"]
+  it=18 RECOVERED lost=0 live_bad=false ["table 't': leaf page 5 slot 0 key violates parent lower bound"]
+  it=38 RECOVERED lost=0 live_bad=false ["table 't': leaf page 3 slot 0 key violates parent lower bound"]
+mode=txn iterations=150 live_bad=0 live_lost=0 recovered_bad=35
+== 99c723d
+mode=txn iterations=150 live_bad=0 live_lost=0 recovered_bad=0
+mode=auto iterations=150 live_bad=0 live_lost=0 recovered_bad=0

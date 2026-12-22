@@ -1,0 +1,17 @@
+sqlite 3.45.1 errors 0
+scan_2r_0w_reads 1457
+scan_2r_2w_reads 745
+scan_2r_2w_writes 72104
+scan_2r_2w_txn_reads 826
+scan_2r_2w_txn_writes 73817
+index_4r_0w_reads 962981
+index_2r_2w_reads 292267
+index_2r_2w_writes 37613
+index_2r_2w_txn_reads 292960
+index_2r_2w_txn_writes 41373
+point_2r_2w_reads 403200
+point_2r_2w_writes 38349
+point_2r_2w_txn_reads 391501
+point_2r_2w_txn_writes 39250
+write_0r_2w_writes 118906
+write_0r_2w_txn_writes 53771

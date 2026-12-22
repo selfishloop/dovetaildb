@@ -1,0 +1,228 @@
+﻿**********************
+Windows PowerShell transcript start
+Start time: 20261222124010
+Username: WORKGROUP\SYSTEM
+RunAs User: WORKGROUP\SYSTEM
+Configuration Name: 
+Machine: dovetailwin (Microsoft Windows NT 10.0.20348.0)
+Host Application: powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\DovetailBench\hardening_10c5937\run_windows_reval_10c5937.ps1
+Process ID: 1448
+PSVersion: 5.1.20348.6016
+PSEdition: Desktop
+PSCompatibleVersions: 1.0, 2.0, 3.0, 4.0, 5.0, 5.1.20348.6016
+BuildVersion: 10.0.20348.6016
+CLRVersion: 4.0.30319.42000
+WSManStackVersion: 3.0
+PSRemotingProtocolVersion: 2.3
+SerializationVersion: 1.1.0.1
+**********************
+=== Targeted Revalidation 10c5937 (Windows 4v) START 2026-12-22T12:40:10.5426487Z ===
+
+[12:40:14] Building release binaries (normal + failpoints)...
+   Compiling dovetail-common v0.2.0-beta.1 (C:\DovetailBench\hardening_10c5937\src\crates\dovetail-common)
+   Compiling dovetail-txn v0.2.0-beta.1 (C:\DovetailBench\hardening_10c5937\src\crates\dovetail-txn)
+   Compiling dovetail-storage v0.2.0-beta.1 (C:\DovetailBench\hardening_10c5937\src\crates\dovetail-storage)
+   Compiling dovetail-json v0.2.0-beta.1 (C:\DovetailBench\hardening_10c5937\src\crates\dovetail-json)
+   Compiling dovetail-sql v0.2.0-beta.1 (C:\DovetailBench\hardening_10c5937\src\crates\dovetail-sql)
+   Compiling dovetail-wal v0.2.0-beta.1 (C:\DovetailBench\hardening_10c5937\src\crates\dovetail-wal)
+   Compiling dovetail-db v0.2.0-beta.1 (C:\DovetailBench\hardening_10c5937\src\crates\dovetail-db)
+   Compiling dovetail-pgwire v0.2.0-beta.1 (C:\DovetailBench\hardening_10c5937\src\crates\dovetail-pgwire)
+warning: unused import: `HashMap`
+  --> crates\dovetail-pgwire\examples\hardening_suite.rs:30:24
+   |
+30 | use std::collections::{HashMap, HashSet};
+   |                        ^^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: field `baseline_metrics` is never read
+  --> crates\dovetail-pgwire\examples\pgwire_bench\server_proc.rs:50:9
+   |
+46 | pub struct ServerProcess {
+   |            ------------- field in this struct
+...
+50 |     pub baseline_metrics: ProcMetrics,
+   |         ^^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `dovetail-pgwire` (example "hardening_suite") generated 2 warnings (run `cargo fix --example "hardening_suite"
+-p dovetail-pgwire` to apply 1 suggestion)
+    Finished `release` profile [optimized] target(s) in 1m 31s
+   Compiling dovetail-common v0.2.0-beta.1 (C:\DovetailBench\hardening_10c5937\src\crates\dovetail-common)
+   Compiling dovetail-sql v0.2.0-beta.1 (C:\DovetailBench\hardening_10c5937\src\crates\dovetail-sql)
+   Compiling dovetail-json v0.2.0-beta.1 (C:\DovetailBench\hardening_10c5937\src\crates\dovetail-json)
+   Compiling dovetail-wal v0.2.0-beta.1 (C:\DovetailBench\hardening_10c5937\src\crates\dovetail-wal)
+   Compiling dovetail-txn v0.2.0-beta.1 (C:\DovetailBench\hardening_10c5937\src\crates\dovetail-txn)
+   Compiling dovetail-storage v0.2.0-beta.1 (C:\DovetailBench\hardening_10c5937\src\crates\dovetail-storage)
+   Compiling dovetail-db v0.2.0-beta.1 (C:\DovetailBench\hardening_10c5937\src\crates\dovetail-db)
+   Compiling dovetail-pgwire v0.2.0-beta.1 (C:\DovetailBench\hardening_10c5937\src\crates\dovetail-pgwire)
+warning: unused import: `HashMap`
+  --> crates\dovetail-pgwire\examples\hardening_suite.rs:30:24
+   |
+30 | use std::collections::{HashMap, HashSet};
+   |                        ^^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: field `baseline_metrics` is never read
+  --> crates\dovetail-pgwire\examples\pgwire_bench\server_proc.rs:50:9
+   |
+46 | pub struct ServerProcess {
+   |            ------------- field in this struct
+...
+50 |     pub baseline_metrics: ProcMetrics,
+   |         ^^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `dovetail-pgwire` (example "hardening_suite") generated 2 warnings (run `cargo fix --example "hardening_suite"
+-p dovetail-pgwire` to apply 1 suggestion)
+    Finished `release` profile [optimized] target(s) in 1m 03s
+[12:42:52] STAGE 1: cargo test --release --workspace
+cargo :    Compiling dovetail-common v0.2.0-beta.1 (C:\DovetailBench\hardening_10c5937\src\crates\dovetail-common)
+At C:\DovetailBench\hardening_10c5937\run_windows_reval_10c5937.ps1:110 char:1
++ cargo test --release --workspace *> "$OUT\stage1_cargo_test.log"
++ ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (   Compiling do...ovetail-common):String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+   Compiling dovetail-cli v0.2.0-beta.1 (C:\DovetailBench\hardening_10c5937\src\cli\dovetail-cli)
+[12:50:56] STAGE 2: §2 Durability (9 scenarios, WAL+FULL)
+=== §2 P0: Transaction & Durability Verification (9 Scenarios, WAL+FULL) ===
+  [DUR 100k_single_txn       ] PASS | 97.7ms | txns=1 | wal_syncs=1 wal_bytes=4004356 dwb_bytes=3756516 dirty=229 ckpt=6
+7.1ms reopen=100000/100000 ic=true
+  [DUR 1m_4096_per_txn       ] PASS | 2236.3ms | txns=245 | wal_syncs=246 wal_bytes=37021560 dwb_bytes=34366380 dirty=19
+3 ckpt=104.8ms reopen=1000000/1000000 ic=true
+  [DUR 10k_autocommit_ins    ] PASS | 32027.1ms (3.20ms/fsync) | wal_syncs=10000 (req>=10000) wal_bytes=1110000 ckpt=22.
+6ms reopen=10000/10000 ic=true
+  [DUR mid_txn_constraint    ] PASS | cnt=2/2 sum=30/30 ic=true
+  [DUR explicit_rollback     ] PASS | cnt=500/500 sum=125250/125250 ic=true
+  [DUR pre_commit_kill       ] PASS | acked=100 found=100 lost=0 ambig=0 uncmt_leak=0 rec=1.0ms ic=OK
+  [DUR post_commit_kill      ] PASS | acked=157 found=158 lost=0 ambig=1 uncmt_leak=0 rec=1.1ms ic=OK
+  [DUR mid_checkpoint_kill   ] PASS | acked=10000 found=10000 lost=0 ambig=0 uncmt_leak=0 rec=95.9ms ic=OK
+  [DUR mid_group_commit_kill ] PASS | acked=317 found=321 lost=0 ambig=4 uncmt_leak=0 rec=6.6ms ic=OK
+Wrote §2 durability JSON: C:\DovetailBench\hardening_10c5937\out_windows_4v\s2_durability_windows.json
+[12:51:33] STAGE 3: §3 Concurrent Correctness (15 scenarios)
+=== §3 P0: Concurrent Correctness (Native + PG Wire, 1/8/16/32/64 Writers) ===
+  [CONC same_pk native  1w] PASS | cmt=60 actual=60 lost=0 conf=0 ret=0 exh=0 p99=6.7ms ic=true
+  [CONC same_pk native  8w] PASS | cmt=480 actual=480 lost=0 conf=532 ret=532 exh=0 p99=420.2ms ic=true
+  [CONC same_pk native 16w] FAIL | cmt=957 actual=957 lost=0 conf=2213 ret=2213 exh=3 p99=722.5ms ic=true
+  [CONC same_pk native 32w] FAIL | cmt=1267 actual=1267 lost=0 conf=5853 ret=5853 exh=13 p99=1063.9ms ic=true
+  [CONC same_pk native 64w] FAIL | cmt=2486 actual=2486 lost=0 conf=24308 ret=24308 exh=74 p99=1810.7ms ic=true
+  [CONC same_pk pgwire  1w] PASS | cmt=60 actual=60 lost=0 conf=0 ret=0 exh=0 p99=5.4ms ic=true
+  [CONC same_pk pgwire  8w] PASS | cmt=480 actual=480 lost=0 conf=596 ret=596 exh=0 p99=477.0ms ic=true
+  [CONC same_pk pgwire 16w] PASS | cmt=960 actual=960 lost=0 conf=2828 ret=2828 exh=0 p99=1118.1ms ic=true
+  [CONC same_pk pgwire 32w] FAIL | cmt=1277 actual=1277 lost=0 conf=8026 ret=8026 exh=3 p99=1455.4ms ic=true
+  [CONC same_pk pgwire 64w] FAIL | cmt=2502 actual=2502 lost=0 conf=34649 ret=34649 exh=58 p99=1842.4ms ic=true
+  [CONC zipfian         ] PASS | cmt=2560 mismatch=0 conf=11819 ic=true
+  [CONC disjoint        ] PASS | cmt=2560 mismatch=0 conf=0 ic=true
+  [CONC money_transfer   ] PASS | cmt=960 sum_bal=400000/400000 conf=5555 ic=true
+  [CONC complex_races    ] PASS | pk_race=true ups=640/640 snap_frozen=true ghost_rb=0 ic=true
+  [CONC write_skew_probe ] PASS (documented) | isolation=SNAPSHOT_ISOLATION(REPEATABLE_READ) t1_cmt=true t2_cmt=true fin
+al_active=0 write_skew_observed=true
+Wrote §3 concurrency JSON: C:\DovetailBench\hardening_10c5937\out_windows_4v\s3_concurrency_windows.json
+[12:52:19] STAGE 4: §4A Deterministic Crash Failpoints (9/9)
+=== §4A P0: Deterministic Failpoint Crash Recovery (9 Failpoints) ===
+  [FP  wal_append_mid                 ] PASS | rc99=true acked=200 found=200 lost=0 ambig=0 idx_ok=true fk_orph=0 rec=1.
+0ms ic=true
+  [FP  wal_before_sync                ] PASS | rc99=true acked=200 found=220 lost=0 ambig=20 idx_ok=true fk_orph=0 rec=1
+.3ms ic=true
+  [FP  wal_after_sync_before_ack      ] PASS | rc99=true acked=200 found=220 lost=0 ambig=20 idx_ok=true fk_orph=0 rec=1
+.2ms ic=true
+  [FP  dwb_mid_write                  ] PASS | rc99=true acked=250 found=250 lost=0 ambig=0 idx_ok=true fk_orph=0 rec=1.
+5ms ic=true
+  [FP  dwb_after_sync_mid_data_flush  ] PASS | rc99=true acked=250 found=250 lost=0 ambig=0 idx_ok=true fk_orph=0 rec=10
+.3ms ic=true
+  [FP  btree_mid_split                ] PASS | rc99=true acked=200 found=200 lost=0 ambig=0 idx_ok=true fk_orph=0 rec=1.
+0ms ic=true
+  [FP  ckpt_after_data_before_wal_reset] PASS | rc99=true acked=250 found=250 lost=0 ambig=0 idx_ok=true fk_orph=0 rec=1
+.0ms ic=true
+  [FP  vacuum_mid_rebuild             ] PASS | rc99=true acked=100 found=100 lost=0 ambig=0 idx_ok=true fk_orph=0 rec=18
+.1ms ic=true
+  [FP  recovery_second_crash          ] PASS | crash_rc=Some(99) rows=250/250 idx=250 gin=70 rec=1.2ms ic=true
+Wrote §4A crash failpoint JSON: C:\DovetailBench\hardening_10c5937\out_windows_4v\s4a_crash_failpoints_windows.json
+[12:52:21] STAGE 5: §6 Dirty Checkpoint Validation
+=== §6 P1: Dirty Checkpoint Validation (100K/1M/10M x 1%/10%/50%/100% x 16M/64M Pool) ===
+  [DCKPT   100000r  1% pool=16M] ckpt=   78.4ms dirty_pg=  227 dwb=  3.6M wa=2.01x r_p99=0.00ms w_p99=80.87ms max_stall=
+80.9ms snap=OK
+  [DCKPT   100000r 10% pool=16M] ckpt=   77.0ms dirty_pg=  227 dwb=  3.6M wa=2.01x r_p99=0.00ms w_p99=80.54ms max_stall=
+80.5ms snap=OK
+  [DCKPT   100000r 50% pool=16M] ckpt=  137.6ms dirty_pg=  227 dwb=  3.6M wa=2.01x r_p99=0.00ms w_p99=140.84ms max_stall
+=140.8ms snap=OK
+  [DCKPT   100000r 100% pool=16M] ckpt=   69.4ms dirty_pg=  227 dwb=  3.6M wa=2.01x r_p99=0.00ms w_p99=72.46ms max_stall
+=72.5ms snap=OK
+  [DCKPT reopen 100000r 16M] rec=0.8ms ic=true
+  [DCKPT   100000r 10% pool=64M] ckpt=   82.5ms dirty_pg=  227 dwb=  3.6M wa=2.01x r_p99=0.00ms w_p99=85.36ms max_stall=
+85.4ms snap=OK
+  [DCKPT   100000r 50% pool=64M] ckpt=   72.1ms dirty_pg=  227 dwb=  3.6M wa=2.01x r_p99=0.00ms w_p99=75.77ms max_stall=
+75.8ms snap=OK
+  [DCKPT   100000r 100% pool=64M] ckpt=   77.4ms dirty_pg=  227 dwb=  3.6M wa=2.01x r_p99=0.00ms w_p99=80.44ms max_stall
+=80.4ms snap=OK
+  [DCKPT reopen 100000r 64M] rec=0.9ms ic=true
+  [DCKPT  1000000r  1% pool=16M] ckpt=  417.2ms dirty_pg= 2268 dwb= 35.2M wa=1.99x r_p99=0.00ms w_p99=420.53ms max_stall
+=420.5ms snap=OK
+  [DCKPT  1000000r 10% pool=16M] ckpt=  429.9ms dirty_pg= 2268 dwb= 35.4M wa=2.00x r_p99=0.00ms w_p99=432.61ms max_stall
+=432.6ms snap=OK
+  [DCKPT  1000000r 50% pool=16M] ckpt=  429.3ms dirty_pg= 2268 dwb= 35.2M wa=1.99x r_p99=0.00ms w_p99=432.69ms max_stall
+=432.7ms snap=OK
+  [DCKPT reopen 1000000r 16M] rec=1.0ms ic=true
+  [DCKPT  1000000r  1% pool=64M] ckpt=  506.4ms dirty_pg= 2268 dwb= 35.5M wa=2.00x r_p99=0.00ms w_p99=509.71ms max_stall
+=509.7ms snap=OK
+  [DCKPT  1000000r 10% pool=64M] ckpt=  501.1ms dirty_pg= 2268 dwb= 35.5M wa=2.00x r_p99=0.00ms w_p99=504.10ms max_stall
+=504.1ms snap=OK
+  [DCKPT  1000000r 50% pool=64M] ckpt=  449.4ms dirty_pg= 2268 dwb= 35.5M wa=2.00x r_p99=0.00ms w_p99=452.22ms max_stall
+=452.2ms snap=OK
+  [DCKPT  1000000r 100% pool=64M] ckpt=   84.0ms dirty_pg=  364 dwb=  5.7M wa=2.01x r_p99=0.00ms w_p99=86.63ms max_stall
+=86.6ms snap=OK
+  [DCKPT reopen 1000000r 64M] rec=1.0ms ic=true
+  [DCKPT 10000000r  1% pool=64M] ckpt= 4896.6ms dirty_pg=22676 dwb=352.6M wa=1.99x r_p99=0.00ms w_p99=4899.50ms max_stal
+l=4899.5ms snap=OK
+  [DCKPT 10000000r 10% pool=64M] ckpt=  654.9ms dirty_pg= 3636 dwb= 56.9M wa=2.00x r_p99=0.00ms w_p99=657.83ms max_stall
+=657.8ms snap=OK
+  [DCKPT reopen 10000000r 64M] rec=1.0ms ic=true
+Wrote §6 dirty checkpoint JSON: C:\DovetailBench\hardening_10c5937\out_windows_4v\s6_dirty_ckpt_windows.json
+[12:53:12] STAGE 6: Install psycopg-pool & verify ALL 9 Windows Drivers!
+=== Running 9 drivers against pg18 (127.0.0.1:15432) ===
+  -> psycopg3 (3.3.10): 23 PASS / 0 N/A / 0 FAIL (rc=0)
+  -> node_pg (8.23.1): 23 PASS / 0 N/A / 0 FAIL (rc=0)
+  -> go_pgx (v5.7.4): 23 PASS / 0 N/A / 0 FAIL (rc=0)
+  -> dotnet_npgsql (9.0.5.0): 23 PASS / 0 N/A / 0 FAIL (rc=0)
+  -> tokio_postgres (0.7): 23 PASS / 0 N/A / 0 FAIL (rc=0)
+  -> sqlx (0.8): 22 PASS / 1 N/A / 0 FAIL (rc=0)
+  -> libpq (libpq 180004): 23 PASS / 0 N/A / 0 FAIL (rc=0)
+  -> java_jdbc (42.7): 23 PASS / 0 N/A / 0 FAIL (rc=0)
+  -> php_pdo_pgsql (PHP 8.6.1 / pdo_pgsql): 22 PASS / 1 N/A / 0 FAIL (rc=0)
+=== Running 9 drivers against dovetail (127.0.0.1:15433) ===
+  -> psycopg3 (3.3.10): 23 PASS / 0 N/A / 0 FAIL (rc=0)
+  -> node_pg (8.23.1): 23 PASS / 0 N/A / 0 FAIL (rc=0)
+  -> go_pgx (v5.7.4): 23 PASS / 0 N/A / 0 FAIL (rc=0)
+  -> dotnet_npgsql (9.0.5.0): 23 PASS / 0 N/A / 0 FAIL (rc=0)
+  -> tokio_postgres (0.7): 23 PASS / 0 N/A / 0 FAIL (rc=0)
+  -> sqlx (0.8): 22 PASS / 1 N/A / 0 FAIL (rc=0)
+  -> libpq (libpq 180004): 23 PASS / 0 N/A / 0 FAIL (rc=0)
+  -> java_jdbc (42.7): 23 PASS / 0 N/A / 0 FAIL (rc=0)
+  -> php_pdo_pgsql (PHP 8.6.1 / pdo_pgsql): 22 PASS / 1 N/A / 0 FAIL (rc=0)
+=== Driver summary written to C:\DovetailBench\hardening_10c5937\out_windows_4v\drivers_47\driver_matrix_summary.md ===
+[12:53:54] STAGE 7: Windows PG Wire #30 + #39 (fixed barrier) + #32 (LAST)
+=== DovetailDB PG Wire Harness | OS=windows-x86_64 | profile=full | server=C:\DovetailBench\cross_platform\src\target\re
+lease\dovetail-pgwire.exe ===
+[#30 Connection Storm            ] PASS    |    364.1 ms | peak 4856 conn/s (err=0)         | p50=69527.9us p99= 97187.3
+us | srvRSS=  5.1/ 14.8MiB thr=4   hnd=79   | canary=OK cap53300=OK | N=10:10/10 (3817/s,p99=2.0ms) N=50:50/50 (4519/s,p
+99=7.1ms) N=100:100/100 (4856/s,p99=14.7ms) N=500:500/500 (4077/s,p99=97.2ms)
+[#39 Concurrent Readers          ] PASS    |  57431.8 ms | peak 102989 QPS @256c (1c=26411) | p50=   37.7us p99=    78.5
+us | srvRSS= 19.9/ 35.4MiB thr=1   hnd=75   | err=0 | 1c:26411qps(eff=100%,p99=0.1ms,conn=1ms,sec=5.0s) 2c:58453qps(eff=
+111%,p99=0.1ms,conn=1ms,sec=5.0s) 4c:96848qps(eff=92%,p99=0.1ms,conn=2ms,sec=5.0s) 8c:95088qps(eff=45%,p99=0.1ms,conn=3m
+s,sec=5.3s) 16c:96465qps(eff=23%,p99=0.1ms,conn=5ms,sec=5.8s) 32c:97986qps(eff=12%,p99=0.1ms,conn=10ms,sec=7.0s) 64c:992
+40qps(eff=6%,p99=0.1ms,conn=20ms,sec=8.3s) 128c:100212qps(eff=3%,p99=0.2ms,conn=37ms,sec=10.8s) 256c:102989qps(eff=2%,p9
+9=0.1ms,conn=78ms,sec=5.0s)
+[#32 Connection Churn            ] PASS    |  12167.1 ms | 1644 conn/s (n=20000)            | p50= 6790.7us p99= 15776.7
+us | srvRSS=  4.6/  5.7MiB thr=4   hnd=76   | err=0 addrInUse=0 epochs=4 | rss 3.9->4.6M | thr 4->4 (d=+0) | hnd 76->76
+(d=+1) | tcp tw:1327->21331->21331 est:6 ephem:21314 tot:21352
+=== DONE: 3/3 PASS (0 FAIL) ===
+Wrote Markdown report: C:\DovetailBench\hardening_10c5937\out_windows_4v\s7_win_pgwire_30_39_32.md
+Wrote JSON report: C:\DovetailBench\hardening_10c5937\out_windows_4v\s7_win_pgwire_30_39_32.json
+=== Targeted Revalidation 10c5937 (Windows 4v) DONE 2026-12-22T12:55:10.1911047Z ===
+**********************
+Windows PowerShell transcript end
+End time: 20261222125510
+**********************

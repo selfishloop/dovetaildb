@@ -1,0 +1,7 @@
+DovetailDB PostgreSQL Wire Protocol v3.0 Server ready!
+  Database : /opt/dovetail-bench/p2_reval/results/round2/P4_jemalloc/work_100k.dtdb
+  Listen   : 127.0.0.1:33093
+  Auth     : trust (local) (user='postgres')
+  Allocator: system default (alternative allocator detected in LD_PRELOAD)
+  Connect  : psql -h 127.0.0.1 -p 33093 -U postgres -d dovetail
+  Tools    : DBeaver / DataGrip / TablePlus / pgAdmin / psycopg / node-postgres

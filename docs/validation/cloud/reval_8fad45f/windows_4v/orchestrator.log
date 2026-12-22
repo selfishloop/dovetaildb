@@ -1,0 +1,435 @@
+﻿**********************
+Windows PowerShell transcript start
+Start time: 20261222085955
+Username: WORKGROUP\SYSTEM
+RunAs User: WORKGROUP\SYSTEM
+Configuration Name: 
+Machine: dovetailwin (Microsoft Windows NT 10.0.20348.0)
+Host Application: powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\DovetailBench\reval_8fad45f\run_windows_reval_8fad45f.ps1
+Process ID: 1672
+PSVersion: 5.1.20348.6016
+PSEdition: Desktop
+PSCompatibleVersions: 1.0, 2.0, 3.0, 4.0, 5.0, 5.1.20348.6016
+BuildVersion: 10.0.20348.6016
+CLRVersion: 4.0.30319.42000
+WSManStackVersion: 3.0
+PSRemotingProtocolVersion: 2.3
+SerializationVersion: 1.1.0.1
+**********************
+=================================================================
+ DovetailDB P0+P1+P2 Revalidation — Windows x64 4 vCPU
+ Started: 2026-12-22T08:59:55.5079556Z | Commit: 8fad45f
+=================================================================
+[09:00:13] Downloading source archive & patched runners...
+
+Loading MSVC environment from C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat
+[09:00:21] Building release binaries, FFI DLL, and examples into C:\DovetailBench\cross_platform\src\target ...
+   Compiling dovetail-common v0.2.0-beta.1 (C:\DovetailBench\reval_8fad45f\src\crates\dovetail-common)
+   Compiling dovetail-txn v0.2.0-beta.1 (C:\DovetailBench\reval_8fad45f\src\crates\dovetail-txn)
+   Compiling dovetail-sql v0.2.0-beta.1 (C:\DovetailBench\reval_8fad45f\src\crates\dovetail-sql)
+   Compiling dovetail-storage v0.2.0-beta.1 (C:\DovetailBench\reval_8fad45f\src\crates\dovetail-storage)
+   Compiling dovetail-json v0.2.0-beta.1 (C:\DovetailBench\reval_8fad45f\src\crates\dovetail-json)
+   Compiling dovetail-wal v0.2.0-beta.1 (C:\DovetailBench\reval_8fad45f\src\crates\dovetail-wal)
+   Compiling dovetail-db v0.2.0-beta.1 (C:\DovetailBench\reval_8fad45f\src\crates\dovetail-db)
+   Compiling dovetail-pgwire v0.2.0-beta.1 (C:\DovetailBench\reval_8fad45f\src\crates\dovetail-pgwire)
+warning: field `baseline_metrics` is never read
+  --> crates\dovetail-pgwire\examples\pgwire_bench\server_proc.rs:50:9
+   |
+46 | pub struct ServerProcess {
+   |            ------------- field in this struct
+...
+50 |     pub baseline_metrics: ProcMetrics,
+   |         ^^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: method `metrics` is never used
+   --> crates\dovetail-pgwire\examples\pgwire_bench\server_proc.rs:136:12
+    |
+ 53 | impl ServerProcess {
+    | ------------------ method in this implementation
+...
+136 |     pub fn metrics(&self) -> ProcMetrics {
+    |            ^^^^^^^
+
+warning: `dovetail-pgwire` (example "pg18_and_scaling_bench") generated 2 warnings
+    Finished `release` profile [optimized] target(s) in 1m 40s
+   Compiling dovetail-db v0.2.0-beta.1 (C:\DovetailBench\reval_8fad45f\src\crates\dovetail-db)
+    Finished `release` profile [optimized] target(s) in 48.65s
+   Compiling dovetail-common v0.2.0-beta.1 (C:\DovetailBench\reval_8fad45f\src\crates\dovetail-common)
+   Compiling dovetail-storage v0.2.0-beta.1 (C:\DovetailBench\reval_8fad45f\src\crates\dovetail-storage)
+   Compiling dovetail-json v0.2.0-beta.1 (C:\DovetailBench\reval_8fad45f\src\crates\dovetail-json)
+   Compiling dovetail-wal v0.2.0-beta.1 (C:\DovetailBench\reval_8fad45f\src\crates\dovetail-wal)
+   Compiling dovetail-txn v0.2.0-beta.1 (C:\DovetailBench\reval_8fad45f\src\crates\dovetail-txn)
+   Compiling dovetail-sql v0.2.0-beta.1 (C:\DovetailBench\reval_8fad45f\src\crates\dovetail-sql)
+   Compiling dovetail-db v0.2.0-beta.1 (C:\DovetailBench\reval_8fad45f\src\crates\dovetail-db)
+   Compiling dovetail-ffi v0.2.0-beta.1 (C:\DovetailBench\reval_8fad45f\src\crates\dovetail-ffi)
+    Finished `release` profile [optimized] target(s) in 46.85s
+c_abi_validation.c
+[09:03:41] STAGE 1: Smoke + cargo test --release --workspace
+   Compiling dovetail-storage v0.2.0-beta.1 (C:\DovetailBench\reval_8fad45f\src\crates\dovetail-storage)
+cargo :    Compiling dovetail-pgwire v0.2.0-beta.1 (C:\DovetailBench\reval_8fad45f\src\crates\dovetail-pgwire)
+At C:\DovetailBench\reval_8fad45f\run_windows_reval_8fad45f.ps1:192 char:1
++ cargo test --release --workspace *> "$OUT\stage1_cargo_test.log"
++ ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (   Compiling do...ovetail-pgwire):String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+   Compiling dovetail-db v0.2.0-beta.1 (C:\DovetailBench\reval_8fad45f\src\crates\dovetail-db)
+[09:15:02] STAGE 2: Embedded vs SQLite (core + stress + p1)
+==============================================================================================================
+  DovetailDB v0.2.0-beta.1 vs SQLite 3.49.1 — Standard Benchmark Harness
+  Platform: windows-x86_64 | CPUs: 4 | Suite: core | Rounds: 3 | p99-scale: 1x
+  SQLite: page_size=4096B | cache=equal-total | writer=busy-timeout | OS page cache: warm/unflushed (isolated proc/run)
+==============================================================================================================
+
+[core  ] 10K Prepared SQL PK Reads       | DT      6.6ms  SQ     21.7ms ( 3.27x) | Peak    6.8 vs    4.2 MiB | Disk   1.
+1 vs   0.2 MiB | DT:sum=50231778 tb=60000
+[core  ] 10K PK Reads (C-ABI vs C-ABI)   | DT      9.1ms  SQ     21.7ms ( 2.38x) | Peak    7.1 vs    4.3 MiB | Disk   1.
+1 vs   0.2 MiB | DT:C-ABI sum=50231778 tb=60000
+[core  ] 10K SQL INSERT (1 Txn, FULL)    | DT     11.4ms  SQ     20.5ms ( 1.81x) | Peak    8.1 vs    5.2 MiB | Disk   1.
+1 vs   0.4 MiB | DT:reopen=10000
+[core  ] Durable Commit 1W x 400 (FULL)  | DT   1398.1ms  SQ   1450.6ms ( 1.04x) | Peak    4.0 vs    4.1 MiB | Disk   0.
+3 vs   0.0 MiB | DT:syncs=400 (1.0tx/s) p99=7.32ms ckpt=14.3ms ok=400
+[core  ] Durable Commit 8W x 50 (FULL)   | DT    335.6ms  SQ   1733.2ms ( 5.16x) | Peak    4.3 vs    5.4 MiB | Disk   0.
+3 vs   0.0 MiB | DT:syncs=98 (4.1tx/s) p99=9.90ms ckpt=13.8ms ok=400
+[core  ] Durable Commit 8W (SQ AppMutex) | DT    351.4ms  SQ   1535.2ms ( 4.37x) | Peak    4.3 vs    5.4 MiB | Disk   0.
+3 vs   0.0 MiB | DT:syncs=98 (4.1tx/s) p99=9.87ms ckpt=13.3ms ok=400
+[core  ] 3-Table Star JOIN + GROUP BY    | DT      5.6ms  SQ     24.7ms ( 4.43x) | Peak   15.4 vs    6.0 MiB | Disk   2.
+1 vs   0.9 MiB | DT:groups=50 qty=120000
+[core  ] 50K JSONB Load + @> Filter      | DT     60.1ms  SQ     49.2ms ( 0.82x) | Peak   20.7 vs   14.0 MiB | Disk   4.
+1 vs   3.0 MiB | DT:query=4.1ms hits=10000
+[core  ] 50K FTS Index Build + Top-20    | DT    168.0ms  SQ    192.5ms ( 1.15x) | Peak   41.0 vs   30.5 MiB | Disk  13.
+6 vs  10.4 MiB | DT:top20=0.55ms
+
+Wrote Markdown report: C:\DovetailBench\reval_8fad45f\out_windows_4v\s10_sqlite_core_windows.md
+Wrote JSON report: C:\DovetailBench\reval_8fad45f\out_windows_4v\s10_sqlite_core_windows.json
+==============================================================================================================
+  DovetailDB v0.2.0-beta.1 vs SQLite 3.49.1 — Standard Benchmark Harness
+  Platform: windows-x86_64 | CPUs: 4 | Suite: stress | Rounds: 1 | p99-scale: 1x
+  SQLite: page_size=4096B | cache=equal-total | writer=busy-timeout | OS page cache: warm/unflushed (isolated proc/run)
+==============================================================================================================
+
+[stress] 250K Shuffled PK (16M) + Zipf   | DT    978.4ms  SQ   3585.2ms ( 3.66x) | Peak   28.2 vs   24.2 MiB | Disk  22.
+9 vs  15.6 MiB | DT:zipf20k=30.0ms sum=99346558
+[stress] Churn 100K->Upd/Del->VACUUM     | DT    496.9ms  SQ    327.4ms ( 0.66x) | Peak   37.2 vs   16.0 MiB | Disk   5.
+6 vs   5.1 MiB | DT:vac=131.9ms disk:11.0M->5.6M
+[stress] YCSB Mixed 8R+4W (WAL+FULL)     | DT    358.9ms  SQ    975.5ms ( 2.72x) | Peak    8.4 vs    7.8 MiB | Disk   1.
+3 vs   1.1 MiB | DT:r_p99=0.00ms w_p99=23.93ms syncs=94
+[stress] Long Snapshot + 20K Hot Upd     | DT     35.3ms  SQ     76.1ms ( 2.16x) | Peak    8.8 vs    4.3 MiB | Disk   0.
+5 vs   0.1 MiB | DT:held=8.8M after=5.9M
+[stress] 2x Secondary Idx 100K + Range   | DT    212.5ms  SQ    233.0ms ( 1.10x) | Peak   17.4 vs    9.0 MiB | Disk   6.
+8 vs   4.2 MiB | DT:range500=1.6ms hits=50500
+[stress] 100K Uncheckpointed WAL Replay  | DT     29.6ms  SQ     15.3ms ( 0.52x) | Peak   13.1 vs   10.6 MiB | Disk   6.
+0 vs   5.2 MiB | DT:wal=6.0M recovered=100000
+[stress] 500x64KiB Overflow + VACUUM     | DT    532.2ms  SQ    780.5ms ( 1.47x) | Peak   52.7 vs   58.7 MiB | Disk   0.
+4 vs  15.9 MiB | DT:vac=116.6ms disk:0.8M->0.4M
+
+Wrote Markdown report: C:\DovetailBench\reval_8fad45f\out_windows_4v\s10_sqlite_stress_windows.md
+Wrote JSON report: C:\DovetailBench\reval_8fad45f\out_windows_4v\s10_sqlite_stress_windows.json
+==============================================================================================================
+  DovetailDB v0.2.0-beta.1 vs SQLite 3.49.1 — Standard Benchmark Harness
+  Platform: windows-x86_64 | CPUs: 4 | Suite: p1 | Rounds: 1 | p99-scale: 1x
+  SQLite: page_size=4096B | cache=equal-total | writer=busy-timeout | OS page cache: warm/unflushed (isolated proc/run)
+==============================================================================================================
+
+[p1    ] 300Kx50K JOIN+GB+Sort (16M)     | DT    158.0ms  SQ    539.1ms ( 3.41x) | Peak   28.3 vs   35.5 MiB | Disk  19.
+3 vs  15.8 MiB | DT:join+gb=70.6ms sort300k=87.4ms tot=152850000 sid=1251350
+[p1    ] S3-FIFO 128M Scan vs 8M Hot     | DT     98.8ms  SQ    311.6ms ( 3.15x) | Peak   77.6 vs   75.4 MiB | Disk 140.
+6 vs 172.3 MiB | DT:hotA=9.8ms(100%) scan=66.6ms postScanA=11.4ms(100%) hotB=11.0ms(100%)
+[p1    ] Multi-Proc Lock + Kill Release  | DT     12.9ms  SQ      7.2ms ( 0.56x) | Peak    4.1 vs    4.3 MiB | Disk   0.
+3 vs   0.1 MiB | DT:excl_lock_block=0.17ms kill_reopen+100ins=12.7ms rows=200 integrity=OK
+[p1    ] ChaCha20-Poly1305 AEAD vs Plain | DT    587.7ms  SQ    501.7ms ( 0.85x) | Peak   12.4 vs   12.5 MiB | Disk   3.
+3 vs   3.3 MiB | DT:load=120.5ms rd10k=18.5ms p99=8.81ms disk=3.3M / AEAD:leak=0 wrong_key=REJ tamper=REJ swap=REJ
+[p1    ] GIN+FTS 15K->5K Upd->5K Del+VAC | DT    462.3ms  SQ    561.3ms ( 1.21x) | Peak   18.1 vs   10.2 MiB | Disk   2.
+2 vs   2.0 MiB | DT:q=5.93ms gin=666 fts=20 vac=173.0ms disk:5.9M->2.2M
+[p1    ] Steady-State AutoCkpt Open-Loop | DT   2129.7ms  SQ   2870.6ms ( 1.35x) | Peak   21.3 vs   15.4 MiB | Disk  12.
+8 vs  10.8 MiB | DT:ol_p50=709.11ms ol_p99=1421.22ms max=1431.8ms w=604 syncs=604 w1/w4=537/527ms
+
+Wrote Markdown report: C:\DovetailBench\reval_8fad45f\out_windows_4v\s10_sqlite_p1_windows.md
+Wrote JSON report: C:\DovetailBench\reval_8fad45f\out_windows_4v\s10_sqlite_p1_windows.json
+[09:15:58] STAGE 3A: §7 Native Embedded (win_default)
+=== §7 NATIVE EMBEDDED VALIDATION (tag=win_default) ===
+RO_ERR: Transaction aborted: Database file is already locked by another process or handle
+  API + Multi-Process Locking: 17/17 PASS (ro_with_rw=blocked_by_exclusive_rw)
+    [EMB insert_100k_1txn        ]     91.1 ms |    1097829 ops/s (     911 ns/op) | p99=    0.0us | RSS=12.2/20.4M | DB
+=0.0M WAL=4.0M
+    [EMB insert_1m_bulk_4096     ]   2302.4 ms |     434325 ops/s (    2302 ns/op) | p99=    0.0us | RSS=53.6/53.6M | DB
+=30.1M WAL=9.0M
+    [EMB checkpoint_1m           ]    143.4 ms |          7 ops/s (143417100 ns/op) | p99=143417.1us | RSS=54.8/56.8M |
+DB=38.4M WAL=0.2M
+    [EMB prepared_pk_1m_200k     ]    236.2 ms |     846617 ops/s (    1181 ns/op) | p99=    1.3us | RSS=56.4/57.9M | DB
+=38.4M WAL=0.2M
+    [EMB full_scan_1m_stream     ]    222.8 ms |    4488018 ops/s (     223 ns/op) | p99=    0.0us | RSS=56.4/57.9M | DB
+=38.4M WAL=0.2M
+    [EMB count_sum_1m            ]     29.9 ms |   33489618 ops/s (      30 ns/op) | p99=29860.0us | RSS=56.4/57.9M | DB
+=38.4M WAL=0.2M
+    [EMB range_scan_10k_x200     ]   1005.8 ms |        199 ops/s ( 5029051 ns/op) | p99= 5275.4us | RSS=50.4/58.2M | DB
+=38.4M WAL=0.2M
+    [EMB group_by_1m_1k          ]     41.7 ms |   23967653 ops/s (      42 ns/op) | p99=41722.9us | RSS=50.7/58.2M | DB
+=38.4M WAL=0.2M
+    [EMB order_by_limit20_1m     ]     32.6 ms |   30701593 ops/s (      33 ns/op) | p99=32571.6us | RSS=50.7/58.2M | DB
+=38.4M WAL=0.2M
+    [EMB concurrent_rw_8r4w_3s   ]   3018.9 ms |    1923043 ops/s (     520 ns/op) | p99=    0.0us | RSS=50.8/58.2M | DB
+=38.4M WAL=0.2M
+    [EMB vacuum_1m_after_100k_del]    729.0 ms |    1234501 ops/s (     810 ns/op) | p99=729039.5us | RSS=61.3/71.4M | D
+B=31.1M WAL=0.0M
+    [EMB join_3table_50k         ]      7.4 ms |    6772131 ops/s (     148 ns/op) | p99= 7383.2us | RSS=12.1/71.4M | DB
+=0.1M WAL=2.0M
+    [EMB jsonb_filter_50k_scan   ]      3.6 ms |   13837000 ops/s (      72 ns/op) | p99= 3613.5us | RSS=14.4/71.4M | DB
+=0.0M WAL=3.0M
+    [EMB gin_index_lookup_x200   ]    231.6 ms |        863 ops/s ( 1158144 ns/op) | p99= 1499.0us | RSS=16.0/71.4M | DB
+=4.5M WAL=3.0M
+    [EMB fts_bm25_top20_x200     ]    267.3 ms |        748 ops/s ( 1336468 ns/op) | p99= 1704.0us | RSS=18.0/71.4M | DB
+=6.2M WAL=4.0M
+    [EMB durable_commit_1w_500   ]   1876.8 ms |        266 ops/s ( 3753505 ns/op) | p99= 7694.5us | RSS=7.3/71.4M | DB=
+0.0M WAL=0.2M
+    [EMB durable_commit_8w_800   ]    826.6 ms |        968 ops/s ( 1033279 ns/op) | p99=17838.4us | RSS=7.4/71.4M | DB=
+0.0M WAL=0.2M
+    [EMB blob_overflow_200x64k   ]    114.5 ms |       1747 ops/s (  572508 ns/op) | p99=    0.0us | RSS=7.1/71.4M | DB=
+0.1M WAL=0.2M
+    [EMB wal_recovery_100k       ]     23.7 ms |    4220015 ops/s (     237 ns/op) | p99=23696.6us | RSS=11.0/71.4M | DB
+=0.0M WAL=4.0M
+Wrote §7 embedded JSON: C:\DovetailBench\reval_8fad45f\out_windows_4v\s7_embedded_default.json
+[09:16:12] STAGE 3B: §9 Embedded Startup & Shutdown (incl. 10M clean checkpoint)
+=== §9 EMBEDDED STARTUP & SHUTDOWN (max_rows=10000000) ===
+  Preparing seed dataset 'empty' (0 rows)...
+    [empty | clean            | cold drop=false] open=  12.87ms usable=  12.96ms q1=   91.9us p1=   22.4us ckpt=   0.02m
+s close= 0.17ms proc=  20.51ms RSS=3.5/3.7M
+    [empty | clean            | warm drop=false] open=   9.25ms usable=   9.34ms q1=   85.6us p1=   21.1us ckpt=   0.02m
+s close= 0.16ms proc=  16.30ms RSS=3.5/3.7M
+    [empty | pending_wal      | cold drop=false] open=  14.57ms usable=  14.73ms q1=  161.7us p1=   24.8us ckpt=  34.16m
+s close= 0.82ms proc=  58.28ms RSS=4.4/5.3M
+    [empty | pending_wal      | warm drop=false] open=   7.48ms usable=   7.61ms q1=  131.7us p1=   24.2us ckpt=  34.80m
+s close= 0.72ms proc=  51.36ms RSS=4.4/5.3M
+    [empty | controlled_crash | cold drop=false] open=  20.18ms usable=  20.31ms q1=  138.6us p1=   26.4us ckpt=  38.33m
+s close= 0.64ms proc=  69.18ms RSS=4.3/4.9M
+    [empty | controlled_crash | warm drop=false] open=  13.41ms usable=  13.57ms q1=  159.2us p1=   26.0us ckpt=  32.41m
+s close= 0.73ms proc=  55.59ms RSS=4.2/4.8M
+    [empty | post_vacuum      | cold drop=false] open=   9.18ms usable=   9.24ms q1=   63.3us p1=   13.0us ckpt=   0.02m
+s close= 0.16ms proc=  17.25ms RSS=4.0/4.0M
+    [empty | post_vacuum      | warm drop=false] open=   1.76ms usable=   1.83ms q1=   69.8us p1=   17.4us ckpt=   0.03m
+s close= 0.23ms proc=   9.41ms RSS=4.0/4.0M
+  Preparing seed dataset '100k' (100000 rows)...
+    [100k  | clean            | cold drop=false] open=  12.79ms usable=  12.99ms q1=  200.2us p1=   27.5us ckpt=   0.02m
+s close= 0.20ms proc=  21.47ms RSS=4.0/4.3M
+    [100k  | clean            | warm drop=false] open=   8.21ms usable=   8.39ms q1=  186.4us p1=   26.0us ckpt=   0.02m
+s close= 0.17ms proc=  15.84ms RSS=4.0/4.3M
+    [100k  | pending_wal      | cold drop=false] open=  11.42ms usable=  11.59ms q1=  166.7us p1=   26.1us ckpt=  32.70m
+s close= 0.74ms proc=  53.33ms RSS=4.5/5.5M
+    [100k  | pending_wal      | warm drop=false] open=   8.11ms usable=   8.27ms q1=  161.6us p1=   25.4us ckpt=  34.35m
+s close= 0.75ms proc=  51.69ms RSS=4.5/5.5M
+    [100k  | controlled_crash | cold drop=false] open=  16.85ms usable=  17.02ms q1=  174.0us p1=   26.3us ckpt=  37.23m
+s close= 0.67ms proc=  64.26ms RSS=4.3/5.0M
+    [100k  | controlled_crash | warm drop=false] open=   6.52ms usable=   6.75ms q1=  223.5us p1=   28.5us ckpt=  37.81m
+s close= 0.66ms proc=  53.35ms RSS=4.3/5.0M
+    [100k  | post_vacuum      | cold drop=false] open=   9.99ms usable=  10.19ms q1=  191.1us p1=   45.6us ckpt=  35.03m
+s close= 0.54ms proc=  54.71ms RSS=4.0/4.4M
+    [100k  | post_vacuum      | warm drop=false] open=   1.46ms usable=   1.64ms q1=  187.5us p1=   26.6us ckpt=  30.26m
+s close= 0.67ms proc=  40.40ms RSS=4.0/4.4M
+  Preparing seed dataset '1m' (1000000 rows)...
+    [1m    | clean            | cold drop=false] open=  12.52ms usable=  12.74ms q1=  215.6us p1=   28.2us ckpt=   0.02m
+s close= 0.17ms proc=  21.47ms RSS=4.0/4.4M
+    [1m    | clean            | warm drop=false] open=   7.52ms usable=   7.72ms q1=  201.1us p1=   24.8us ckpt=   0.02m
+s close= 0.16ms proc=  15.32ms RSS=4.0/4.4M
+    [1m    | pending_wal      | cold drop=false] open=  11.55ms usable=  11.73ms q1=  175.5us p1=   24.4us ckpt= 147.27m
+s close= 0.79ms proc= 168.26ms RSS=4.6/5.5M
+    [1m    | pending_wal      | warm drop=false] open=   9.34ms usable=   9.51ms q1=  172.3us p1=   24.7us ckpt= 180.25m
+s close= 0.85ms proc= 198.98ms RSS=4.6/5.5M
+    [1m    | controlled_crash | cold drop=false] open=  15.61ms usable=  15.79ms q1=  185.7us p1=   26.3us ckpt= 185.90m
+s close= 0.94ms proc= 211.35ms RSS=4.4/5.0M
+    [1m    | controlled_crash | warm drop=false] open=  10.52ms usable=  10.69ms q1=  173.1us p1=   25.0us ckpt= 187.34m
+s close= 0.81ms proc= 207.47ms RSS=4.4/5.1M
+    [1m    | post_vacuum      | cold drop=false] open=  11.02ms usable=  11.24ms q1=  214.0us p1=   26.5us ckpt= 151.20m
+s close= 1.38ms proc= 173.12ms RSS=4.0/4.4M
+    [1m    | post_vacuum      | warm drop=false] open=   1.55ms usable=   1.75ms q1=  200.8us p1=   26.1us ckpt= 136.92m
+s close= 0.78ms proc= 147.74ms RSS=4.0/4.4M
+  Preparing seed dataset '10m' (10000000 rows)...
+    [10m   | clean            | cold drop=false] open=  11.62ms usable=  11.82ms q1=  202.2us p1=   26.4us ckpt=   0.02m
+s close= 0.17ms proc=  19.74ms RSS=4.0/4.3M
+    [10m   | clean            | warm drop=false] open=   6.58ms usable=   6.79ms q1=  208.5us p1=   27.0us ckpt=   0.02m
+s close= 0.31ms proc=  15.22ms RSS=4.0/4.4M
+    [10m   | pending_wal      | cold drop=false] open=  12.87ms usable=  13.05ms q1=  183.0us p1=   25.6us ckpt=2125.16m
+s close= 0.92ms proc=2148.02ms RSS=4.6/5.5M
+    [10m   | pending_wal      | warm drop=false] open=   9.26ms usable=   9.44ms q1=  184.3us p1=   26.7us ckpt=2094.34m
+s close= 0.90ms proc=2113.75ms RSS=4.6/5.5M
+    [10m   | controlled_crash | cold drop=false] open=  12.18ms usable=  12.36ms q1=  180.9us p1=   25.9us ckpt=2098.63m
+s close= 0.82ms proc=2120.54ms RSS=4.4/5.1M
+    [10m   | controlled_crash | warm drop=false] open=  12.12ms usable=  12.31ms q1=  190.9us p1=   27.2us ckpt=2128.04m
+s close= 0.89ms proc=2150.51ms RSS=4.4/5.1M
+    [10m   | post_vacuum      | cold drop=false] open=  11.39ms usable=  11.59ms q1=  206.7us p1=   26.2us ckpt=1874.21m
+s close= 0.80ms proc=1896.06ms RSS=4.0/4.4M
+    [10m   | post_vacuum      | warm drop=false] open=   2.08ms usable=   2.36ms q1=  278.2us p1=   33.9us ckpt=1878.55m
+s close= 0.76ms proc=1890.47ms RSS=4.0/4.4M
+Wrote §9 startup/shutdown JSON: C:\DovetailBench\reval_8fad45f\out_windows_4v\s9_startup_shutdown.json
+[09:16:44] STAGE 4: §8 C-ABI Validation
+[C-ABI] 21/22 checks PASS | 100K PK: 98.7 ms (1012853 QPS, p99=1.2us) | 10K prep/fin: 31.8 ms | 100K cursor: 22.8 ms | P
+eak RSS: 20.7 MiB
+[09:16:46] STAGE 5: §15 DovetailDB vs PostgreSQL 18 (4 vCPU, 15 scenarios)
+=== §15 DOVETAILDB VS POSTGRESQL 18 (15 Scenarios, A/B + B/A) ===
+  Setting up 100K/1M benchmark schema on dovetaildb...
+  Setting up 100K/1M benchmark schema on postgresql18...
+  [#01 select_1                  ] order=A/B | DT=  26776.7/s (p50=   36.2us p99=    56.0us PSS=102.9M) | PG18=  26425.2
+/s (p50=   35.5us p99=    50.1us PSS= 35.1M) | ratio=1.01x
+  [#02 prepared_pk               ] order=B/A | DT=  25956.7/s (p50=   35.4us p99=    57.9us PSS=102.9M) | PG18=  22136.1
+/s (p50=   41.8us p99=    69.5us PSS= 34.9M) | ratio=1.17x
+  [#03 concurrent_select_32c     ] order=A/B | DT= 101310.5/s (p50=   35.7us p99=   307.2us PSS=102.9M) | PG18=  76698.7
+/s (p50=   49.3us p99=   426.1us PSS= 30.2M) | ratio=1.32x
+  [#04 concurrent_durable_write_32c] order=B/A | DT=   3951.3/s (p50= 7620.0us p99= 16609.2us PSS=104.5M) | PG18=   7722
+.1/s (p50= 3722.1us p99=  8019.6us PSS= 30.2M) | ratio=0.51x
+  [#05 mixed_oltp_70_30_32c      ] order=A/B | DT=  14396.5/s (p50=  140.4us p99=  9853.1us PSS=104.5M) | PG18=  26809.5
+/s (p50=  171.7us p99=  5672.4us PSS= 30.2M) | ratio=0.54x
+  [#06 batch_insert_100k         ] order=B/A | DT= 158201.4/s (p50=  632.1us p99=   632.1us PSS=106.9M) | PG18= 129092.2
+/s (p50=  774.6us p99=   774.6us PSS= 34.9M) | ratio=1.23x
+  [#07 pipeline_d128_100k        ] order=A/B | DT= 246284.8/s (p50=  487.9us p99=   612.0us PSS=106.8M) | PG18= 190435.4
+/s (p50=  636.4us p99=   824.8us PSS= 30.2M) | ratio=1.29x
+  [#08 range_scan_10k_x50        ] order=B/A | DT=    299.0/s (p50= 2712.2us p99=  3183.0us PSS=106.9M) | PG18=    276.9
+/s (p50= 2897.7us p99=  5067.6us PSS= 34.9M) | ratio=1.08x
+  [#09 count_sum_1m              ] order=A/B | DT=     33.9/s (p50=29462.3us p99= 30866.1us PSS=106.9M) | PG18=     10.8
+/s (p50=84787.7us p99=126074.9us PSS= 35.0M) | ratio=3.14x
+  [#10 group_by_1m_1k            ] order=B/A | DT=     24.0/s (p50=41162.4us p99= 43104.6us PSS=106.9M) | PG18=      7.8
+/s (p50=126985.0us p99=136112.8us PSS= 36.2M) | ratio=3.07x
+  [#11 join_3table_50k           ] order=A/B | DT=    157.7/s (p50= 6312.3us p99=  6631.1us PSS=106.9M) | PG18=     39.6
+/s (p50=23476.6us p99= 32814.9us PSS= 35.5M) | ratio=3.99x
+  [#12 order_by_topk_1m          ] order=B/A | DT=     32.0/s (p50=31418.5us p99= 31725.2us PSS=106.9M) | PG18=     11.7
+/s (p50=85800.6us p99= 89236.2us PSS= 35.1M) | ratio=2.73x
+  [#13 jsonb_gin_indexed_x100    ] order=A/B | DT=    724.5/s (p50= 1315.1us p99=  1887.1us PSS=106.9M) | PG18=    651.9
+/s (p50= 1440.4us p99=  1737.4us PSS= 35.1M) | ratio=1.11x
+  [#14 large_stream_100k         ] order=B/A | DT=2126186.3/s (p50=32710.2us p99= 37175.6us PSS=106.9M) | PG18=2173576.0
+/s (p50=32883.5us p99= 34225.5us PSS= 34.7M) | ratio=0.98x
+  [#15 conn_memory_100_idle      ] order=A/B | DT=   3344.7/s (p50=   48.9us p99=    48.9us PSS=111.7M) | PG18=     27.0
+/s (p50= 4558.5us p99=  4558.5us PSS=475.3M) | ratio=124.04x
+Wrote §15 PG18 comparison JSON: C:\DovetailBench\reval_8fad45f\out_windows_4v\s15_pg18_4v_windows.json
+[09:18:59] STAGE 6: §16 Native vs PG Wire Overhead
+=== §16 NATIVE RUST VS PG WIRE OVERHEAD ===
+  [OVH select_1          ] Native=   0.36us (  2784740/s) | PGWire=  35.78us (    27952/s) | delta=+35.42us (+9862.7%)
+  [OVH prepared_pk       ] Native=   1.01us (   994051/s) | PGWire=  37.74us (    26496/s) | delta=+36.74us (+3651.7%)
+  [OVH insert_durable    ] Native=3772.46us (      265/s) | PGWire=3645.81us (      274/s) | delta=-126.65us (-3.4%)
+  [OVH update_durable    ] Native=3634.43us (      275/s) | PGWire=3559.10us (      281/s) | delta=-75.34us (-2.1%)
+  [OVH count_sum_100k    ] Native=1868.66us (      535/s) | PGWire=2107.60us (      474/s) | delta=+238.94us (+12.8%)
+  [OVH range_scan_1k     ] Native= 258.30us (     3871/s) | PGWire= 305.51us (     3273/s) | delta=+47.21us (+18.3%)
+  [OVH stream_100k_rows  ] Native=20732.60us (       48/s) | PGWire=33297.70us (       30/s) | delta=+12565.10us (+60.6%
+)
+Wrote §16 overhead JSON: C:\DovetailBench\reval_8fad45f\out_windows_4v\s16_overhead_windows.json
+[09:19:13] STAGE 7: PG Wire Full Suite (#29-#53 incl. #32 loopback isolation & #52 PG18)
+=== DovetailDB PG Wire Harness | OS=windows-x86_64 | profile=full | server=C:\DovetailBench\cross_platform\src\target\re
+lease\dovetail-pgwire.exe ===
+[#34 Native vs PG Wire           ] PASS    |   6706.8 ms | PG p50=31.0us (+30.8us vs nat)   | p50=   31.0us p99=    50.8
+us | srvRSS=  4.2/  4.2MiB thr=4   hnd=79   | n=100000 err=0 | simple: nat=1.0us pg=31.9us (+30.9us) | prep: nat=0.2us p
+g=31.0us (+30.8us, p99=50.8us)
+[#31 Idle Connection Memory      ] PASS    |  50655.7 ms | 58.0 KiB/conn | idleCPU=0.00%    | p50=    0.0us p99=     0.0
+us | srvRSS= 60.5/ 60.5MiB thr=1001 hnd=4076 | base=3.8M postClose=5.4M(thr=1,hnd=76) err=0 | N=1:RSS=4.2M(+368.0KiB/c,p
+riv=1.9M,thr=5,cpu=0.00%) | N=10:RSS=4.8M(+93.6KiB/c,priv=2.5M,thr=14,cpu=0.00%) | N=100:RSS=9.8M(+61.2KiB/c,priv=10.2M,
+thr=101,cpu=0.00%) | N=500:RSS=32.5M(+58.7KiB/c,priv=45.5M,thr=501,cpu=0.00%) | N=1000:RSS=60.5M(+58.0KiB/c,priv=89.4M,t
+hr=1001,cpu=0.00%)
+[#39 Concurrent Readers          ] FAIL    | 287042.4 ms | peak 4748106 QPS @256c (1c=28147) | p50=  832.3us p99=  1270.
+2us | srvRSS= 16.9/ 37.2MiB thr=1   hnd=75   | err=984 | 1c:28147qps(eff=100%,p99=0.1ms) 2c:59095qps(eff=105%,p99=0.1ms)
+ 4c:96749qps(eff=86%,p99=0.0ms) 8c:98845qps(eff=44%,p99=0.1ms) 16c:95716qps(eff=21%,p99=0.2ms) 32c:98894qps(eff=11%,p99=
+0.4ms) 64c:101966qps(eff=6%,p99=0.7ms) 128c:103960qps(eff=3%,p99=1.3ms) 256c:4748106qps(eff=66%,p99=1.3ms)
+[#40 Concurrent Writers          ] PASS    |  32780.4 ms | peak 14990 TPS @128w             | p50= 8150.3us p99= 13324.7
+us | srvRSS= 13.6/ 21.7MiB thr=1   hnd=76   | reopen=OK(ev=126511/126511,hot=400/400,retries=16237) disk=15.1M err=0 | 1
+w:246tps(p99=9.0ms) 2w:269tps(p99=13.3ms) 4w:530tps(p99=13.6ms) 8w:1061tps(p99=11.8ms) 16w:2122tps(p99=11.6ms) 32w:4300t
+ps(p99=10.9ms) 64w:8030tps(p99=12.7ms) 128w:14990tps(p99=13.3ms)
+[#42 Slow Client Backpressure    ] PASS    |  17389.5 ms | p99 -68.9% (1.1->0.3ms)          | p50=  306.3us p99=   349.9
+us | srvRSS= 41.4/ 42.6MiB thr=4   hnd=75   | fastQPS 95358->98343 | srvRSS 41.0->41.4->post:41.4M (+0.4M) | slowRead=12
+0r/8KiB
+[#44 Transaction Disconnect      ] PASS    |    772.6 ms | 1000 aborts + 200 postCmt | sum=20001 | p50=    0.0us p99=
+  0.0us | srvRSS=  5.0/  5.0MiB thr=4   hnd=76   | rollback=OK atomic=OK(b1=9781,b2=10220) | thr d=+0 hnd d=-2
+[#29 Connection Latency          ] PASS    |    366.2 ms | p50=332us (1st=1514us)           | p50=  331.9us p99=   493.2
+us | srvRSS=  4.2/  4.2MiB thr=4   hnd=78   | n=1000 err=0 | tcp p50=109us | startup p50=166us | sel1 p50=54us | p95=407
+us
+[#30 Connection Storm            ] PASS    |    377.1 ms | peak 4595 conn/s (err=0)         | p50=66926.2us p99=108090.5
+us | srvRSS=  5.1/  8.4MiB thr=4   hnd=78   | canary=OK cap53300=OK | N=10:10/10 (3880/s,p99=1.7ms) N=50:50/50 (4528/s,p
+99=7.2ms) N=100:100/100 (4595/s,p99=15.3ms) N=500:500/500 (3709/s,p99=108.1ms)
+[#33 Session Isolation           ] PASS    |     20.4 ms | 32 sessions | leaks=0 rows=16    | p50=    0.0us p99=     0.0
+us | srvRSS=  5.2/  7.2MiB thr=4   hnd=78   | 32x same stmt name + GUCs + MVCC commit/rollback isolation verified
+[#35 Prepared PK Lookup          ] PASS    |   3926.8 ms | 25466 QPS (nat 737633)           | p50=   36.2us p99=    64.5
+us | srvRSS= 51.3/ 51.3MiB thr=5   hnd=79   | rows=1000000 lookups=100000 cksum=OK err=0 | nat p50=1.1us p99=1.6us | pg
+p50=36.2us p99=64.5us
+[#36 Simple vs Extended Proto    ] PASS    |   5939.7 ms | simp=2091 ext=2006 reuse=1838ms  | p50=   34.4us p99=    54.9
+us | srvRSS=  6.1/ 14.2MiB thr=5   hnd=80   | n=50000 err=0 | p50(us): simple=39.6 ext=38.8 reuse=34.4 | parse_cost~4.4u
+s
+[#37 Text vs Binary Protocol     ] PASS    |   1073.3 ms | txt=79MB/s bin=132MB/s           | p50=    0.0us p99=     0.0
+us | srvRSS= 62.9/ 62.9MiB thr=5   hnd=80   | rows=500000 | txt:52.8M/670ms(cpu=672ms) | bin:46.9M/354ms(cpu=359ms) | de
+codeFails=0
+  [#38 Audit] Depth | Queries | Uninst QPS | Inst QPS | Ov% | Amort(us) | Indiv p50/p95/p99/p99.9/max(us) | Batch p50/p9
+9/max(us) | TTFR p50/p99(us) | TTLR p50/p99(us)
+  [#38 Audit] d=1   | 100000  |      27828 |    28117 | -1.0% |     35.93 |   33.2/  43.0/  54.4/  78.9/ 2058.8 |   33.5
+/  54.6/ 2059.0 |   33.3/  54.4 |   33.3/  54.4
+  [#38 Audit] d=8   | 100000  |     140953 |   137829 | +2.2% |      7.09 |   55.3/  60.2/  67.1/ 109.7/ 1750.8 |   57.0
+/  69.3/ 1752.7 |   55.1/  66.6 |   56.8/  69.0
+  [#38 Audit] d=32  | 100000  |     238841 |   225580 | +5.6% |      4.19 |  129.1/ 145.4/ 243.8/1545.2/ 1607.2 |  135.3
+/ 250.5/ 1612.2 |  128.1/ 236.7 |  135.2/ 250.3
+  [#38 Audit] d=128 | 100096  |     288609 |   282918 | +2.0% |      3.46 |  424.4/ 441.9/ 502.7/3032.3/ 3039.6 |  448.1
+/ 515.3/ 3058.6 |  420.4/ 487.6 |  447.9/ 515.1
+  [#38 Audit] d=512 | 100352  |     319923 |   306764 | +4.1% |      3.13 | 1199.3/1620.7/1944.8/2580.1/ 2622.6 | 1630.5
+/2271.1/ 2708.1 |  663.1/1054.5 | 1630.3/2270.9
+[#38 Query Pipelining            ] PASS    |  10808.5 ms | peak 319923 QPS (d=512 indiv p50=1199us) | p50= 1199.3us p99=
+  1944.8us | srvRSS=  5.5/  6.6MiB thr=5   hnd=80   | orderErr=0 midErrRec=true postOK=true | d=1:uninst=27828/inst=2811
+7QPS(amort=35.93us,indiv_p50=33/p99=54us,batch_p50=34us) | d=8:uninst=140953/inst=137829QPS(amort=7.09us,indiv_p50=55/p9
+9=67us,batch_p50=57us) | d=32:uninst=238841/inst=225580QPS(amort=4.19us,indiv_p50=129/p99=244us,batch_p50=135us) | d=128
+:uninst=288609/inst=282918QPS(amort=3.46us,indiv_p50=424/p99=503us,batch_p50=448us) | d=512:uninst=319923/inst=306764QPS
+(amort=3.13us,indiv_p50=1199/p99=1945us,batch_p50=1630us)
+[#41 Mixed OLTP (80/10/5/5)      ] PASS    |  11016.8 ms | 21125 ops/s (32c)                | p50=  126.4us p99=   298.4
+us | srvRSS=  9.7/ 12.3MiB thr=4   hnd=77   | minCli=621/s retry=74 err=0 | R p50/p99=126/298us | W p50/p99=6774/11998us
+ | OL(500/s) p99=574us
+[#43 Large Result Streaming      ] PASS    |    515.4 ms | 189 MB/s (TTFR=0.7ms)            | p50=  727.2us p99=     0.0
+us | srvRSS= 73.1/ 73.1MiB thr=4   hnd=79   | rows=1000000 (75.7M in 400ms) | blobs=2000 (457MB/s) | portalSuspended(100
+/1K/10K)=OK
+[#45 Protocol Error Recovery     ] PASS    |     45.1 ms | 9/9 checks passed                | p50=    0.0us p99=     0.0
+us | srvRSS=  4.9/  4.9MiB thr=5   hnd=82   | all SQLSTATEs, 25P02, COMMIT-on-abort, Sync skip, 42P05 verified
+[#46 Query Cancellation          ] PASS    |    156.3 ms | cancel 1.3 ms (57014)            | p50= 1277.6us p99=     0.0
+us | srvRSS=  5.2/  6.6MiB thr=5   hnd=79   | SQLSTATE 57014 in 1.3ms, session reusable=OK
+[#49 Stream vs Mat Aggregate     ] PASS    |  13960.5 ms | n=10: Mat 318.9M(425ms) vs Strm 4.8M(98ms) | p50= 1102.1us p9
+9=     0.0us | srvRSS=  4.8/318.9MiB thr=5   hnd=79   | rounds=10 eq=true | Mat=425.0+/-4.5ms(dRSS +315.1M) Strm=97.7+/-
+0.5ms(dRSS +0.9M) speedup=4.35x mem=337.5x | cancel@60ms Mat=23.55ms Strm=1.10ms | guard=101.4+/-0.8->100.8+/-0.4ms (-0.
+58%) | csv=C:\DovetailBench\reval_8fad45f\out_windows_4v\pgwire_telemetry\streaming_49_rounds.csv
+[#50 High-Card GROUP BY          ] PASS    |  11859.2 ms | max 1000000g (~301 B/grp) spill=NO | p50=    0.0us p99=     0
+.0us | srvRSS=290.8/290.8MiB thr=0   hnd=0    | maxCard=1000000 ok=true work_mem(16/64/256M)=verified | card_10:10g/69ms
+(+43.9M,4604723B/g) card_1k:1000g/73ms(+44.1M,46281B/g) card_100k:100000g/142ms(+65.4M,686B/g) card_200k:200000g/222ms(+
+86.6M,454B/g) card_skew:2001g/69ms(+44.4M,23268B/g) card_1m:1000000g/701ms(+286.9M,301B/g) | csv=C:\DovetailBench\reval_
+8fad45f\out_windows_4v\pgwire_telemetry\groupby_50_scaling.csv
+[#51 Cancel During Checkpoint    ] PASS    |   1059.2 ms | 1000/1000 overlaps (p99=0.97ms) ckpt=59 | p50=  450.6us p99=
+  966.1us | srvRSS=  6.1/  8.3MiB thr=4   hnd=81   | att=1000 spill=0 wCommit=60/60 wErr=0 wP99=23.34ms rErr=0 ckAvg=15.
+39ms ckP99=22.51ms walMax=0.0M rec=5.9ms ic=OK
+[#52 PG Wire Trace Diff          ] PASS    |    245.4 ms | 10/10 traces identical           | p50=    0.0us p99=     0.0
+us | srvRSS=  4.7/  4.8MiB thr=4   hnd=78   | vs PostgreSQL @127.0.0.1:15432 | 0 diffs across 10 wire-level flows
+[#53 Repeated Cancellation       ] PASS    |  60137.8 ms | 10000/10000 57014 (p99=8.24ms p99.9=8.75ms) | p50=  649.6us p
+99=  8236.5us | srvRSS= 21.4/ 27.3MiB thr=1   hnd=75   | p99.9=8751.3us late=0 timeout=0 spill=0 wrongSess=0 | canary=68
+40/0err | rss+17.6M thr d=-3 hnd d=+0 | [full_table_scan=1667/1667 cross_join=1667/1667 group_by=1667/1667 order_by=1667
+/1667 large_stream=1666/1666 complex_agg=1666/1666] | csv=C:\DovetailBench\reval_8fad45f\out_windows_4v\pgwire_telemetry
+\cancel_53_telemetry.csv
+[#32 Connection Churn            ] FAIL    |  24906.5 ms | 791 conn/s (n=19697)             | p50=20638.3us p99= 36883.3
+us | srvRSS=  4.7/  5.6MiB thr=4   hnd=76   | err=303 addrInUse=303 epochs=3 | rss 3.8->4.7M | thr 4->4 (d=+0) | hnd 76-
+>76 (d=+1) | tcp tw:11192->31031->31030 est:3 ephem:31042 tot:31049
+=== DONE: 21/23 PASS (2 FAIL) ===
+Wrote Markdown report: C:\DovetailBench\reval_8fad45f\out_windows_4v\pgwire_full_windows.md
+Wrote JSON report: C:\DovetailBench\reval_8fad45f\out_windows_4v\pgwire_full_windows.json
+[09:28:39] STAGE 8: §12 Windows Driver Matrix (9 drivers vs PG18:15432)
+=== Running 9 drivers against pg18 (127.0.0.1:15432) ===
+  -> psycopg3 (ERROR): 0 PASS / 0 N/A / 0 FAIL (rc=1)
+  -> node_pg (8.23.1): 23 PASS / 0 N/A / 0 FAIL (rc=0)
+  -> go_pgx (v5.7.4): 23 PASS / 0 N/A / 0 FAIL (rc=0)
+  -> dotnet_npgsql (9.0.5.0): 23 PASS / 0 N/A / 0 FAIL (rc=0)
+  -> tokio_postgres (0.7): 23 PASS / 0 N/A / 0 FAIL (rc=0)
+  -> sqlx (0.8): 22 PASS / 1 N/A / 0 FAIL (rc=0)
+  -> libpq (ERROR): 0 PASS / 0 N/A / 0 FAIL (rc=1)
+  -> java_jdbc (42.7): 23 PASS / 0 N/A / 0 FAIL (rc=0)
+  -> php_pdo_pgsql (PHP 8.6.1 / pdo_pgsql): 22 PASS / 1 N/A / 0 FAIL (rc=0)
+=== Running 9 drivers against dovetail (127.0.0.1:15433) ===
+  -> psycopg3 (ERROR): 0 PASS / 0 N/A / 0 FAIL (rc=1)
+  -> node_pg (8.23.1): 23 PASS / 0 N/A / 0 FAIL (rc=0)
+  -> go_pgx (v5.7.4): 23 PASS / 0 N/A / 0 FAIL (rc=0)
+  -> dotnet_npgsql (9.0.5.0): 21 PASS / 0 N/A / 2 FAIL (rc=0)
+  -> tokio_postgres (0.7): 23 PASS / 0 N/A / 0 FAIL (rc=0)
+  -> sqlx (0.8): 22 PASS / 1 N/A / 0 FAIL (rc=0)
+  -> libpq (ERROR): 0 PASS / 0 N/A / 0 FAIL (rc=1)
+  -> java_jdbc (42.7): 23 PASS / 0 N/A / 0 FAIL (rc=0)
+  -> php_pdo_pgsql (PHP 8.6.1 / pdo_pgsql): 22 PASS / 1 N/A / 0 FAIL (rc=0)
+=== Driver summary written to C:\DovetailBench\reval_8fad45f\out_windows_4v\drivers_47\driver_matrix_summary.md ===
+=================================================================
+ Windows x64 4 vCPU P0+P1+P2 Revalidation COMPLETE at 2026-12-22T09:29:06.5056512Z
+=================================================================
+**********************
+Windows PowerShell transcript end
+End time: 20261222092906
+**********************

@@ -1,0 +1,5 @@
+ab_failures=0
+dckpt_failures=0
+diskfull_r1_rc=0
+diskfull_r2_rc=0
+diskfull_r3_rc=0

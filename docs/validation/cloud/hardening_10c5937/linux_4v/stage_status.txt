@@ -1,0 +1,5 @@
+cargo_test_rc=0
+s2_durability_rc=0
+s3_concurrency_rc=0
+s4a_crash_rc=0
+s6_dirty_ckpt_rc=0

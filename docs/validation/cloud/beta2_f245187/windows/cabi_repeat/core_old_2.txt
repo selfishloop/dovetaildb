@@ -1,0 +1,18 @@
+==============================================================================================================
+  DovetailDB v0.2.0-beta.1 vs SQLite 3.49.1 — Standard Benchmark Harness
+  Platform: windows-x86_64 | CPUs: 4 | Suite: core | Rounds: 3 | p99-scale: 1x
+  SQLite: page_size=4096B | cache=equal-total | writer=busy-timeout | OS page cache: warm/unflushed (isolated proc/run)
+==============================================================================================================
+
+[core  ] 10K Prepared SQL PK Reads       | DT      6.5ms  SQ     22.2ms ( 3.40x) | Peak    6.7 vs    4.2 MiB | Disk   1.1 vs   0.2 MiB | DT:sum=50231778 tb=60000
+[core  ] 10K PK Reads (C-ABI vs C-ABI)   | DT      8.9ms  SQ     22.2ms ( 2.49x) | Peak    7.0 vs    4.2 MiB | Disk   1.1 vs   0.2 MiB | DT:C-ABI sum=50231778 tb=60000
+[core  ] 10K SQL INSERT (1 Txn, FULL)    | DT      9.8ms  SQ     14.6ms ( 1.50x) | Peak    8.0 vs    5.2 MiB | Disk   1.1 vs   0.4 MiB | DT:reopen=10000
+[core  ] Durable Commit 1W x 400 (FULL)  | DT   1222.5ms  SQ   1232.5ms ( 1.01x) | Peak    3.9 vs    4.1 MiB | Disk   0.3 vs   0.0 MiB | DT:syncs=400 (1.0tx/s) p99=6.10ms ckpt=13.6ms ok=400
+[core  ] Durable Commit 8W x 50 (FULL)   | DT    297.6ms  SQ   1616.0ms ( 5.43x) | Peak    4.2 vs    5.4 MiB | Disk   0.3 vs   0.0 MiB | DT:syncs=99 (4.0tx/s) p99=7.99ms ckpt=12.4ms ok=400
+[core  ] Durable Commit 8W (SQ AppMutex) | DT    321.7ms  SQ   1340.9ms ( 4.17x) | Peak    4.2 vs    5.4 MiB | Disk   0.3 vs   0.0 MiB | DT:syncs=99 (4.0tx/s) p99=9.01ms ckpt=13.2ms ok=400
+[core  ] 3-Table Star JOIN + GROUP BY    | DT      5.0ms  SQ     24.7ms ( 4.96x) | Peak   15.2 vs    6.0 MiB | Disk   2.1 vs   0.9 MiB | DT:groups=50 qty=120000
+[core  ] 50K JSONB Load + @> Filter      | DT     57.4ms  SQ     49.3ms ( 0.86x) | Peak   20.6 vs   14.0 MiB | Disk   4.1 vs   3.0 MiB | DT:query=3.9ms hits=10000
+[core  ] 50K FTS Index Build + Top-20    | DT    165.3ms  SQ    220.0ms ( 1.33x) | Peak   41.1 vs   30.6 MiB | Disk  13.6 vs  10.4 MiB | DT:top20=0.54ms
+
+Wrote Markdown report: C:\DovetailBench\val_f245187\cabi\core_old_2.md
+Wrote JSON report: C:\DovetailBench\val_f245187\cabi\core_old_2.json

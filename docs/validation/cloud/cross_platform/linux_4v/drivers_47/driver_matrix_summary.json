@@ -1,0 +1,149 @@
+{
+  "platform": "linux-x86_64",
+  "drivers": {
+    "psycopg3": {
+      "pg18": {
+        "version": "3.3.10",
+        "pass": 23,
+        "na": 0,
+        "fail": 0,
+        "total": 23
+      },
+      "dovetail": {
+        "version": "3.3.10",
+        "pass": 23,
+        "na": 0,
+        "fail": 0,
+        "total": 23
+      }
+    },
+    "node_pg": {
+      "pg18": {
+        "version": "8.23.1",
+        "pass": 23,
+        "na": 0,
+        "fail": 0,
+        "total": 23
+      },
+      "dovetail": {
+        "version": "8.23.1",
+        "pass": 23,
+        "na": 0,
+        "fail": 0,
+        "total": 23
+      }
+    },
+    "go_pgx": {
+      "pg18": {
+        "version": "v5.7.4",
+        "pass": 23,
+        "na": 0,
+        "fail": 0,
+        "total": 23
+      },
+      "dovetail": {
+        "version": "v5.7.4",
+        "pass": 23,
+        "na": 0,
+        "fail": 0,
+        "total": 23
+      }
+    },
+    "dotnet_npgsql": {
+      "pg18": {
+        "version": "9.0.5.0",
+        "pass": 23,
+        "na": 0,
+        "fail": 0,
+        "total": 23
+      },
+      "dovetail": {
+        "version": "9.0.5.0",
+        "pass": 23,
+        "na": 0,
+        "fail": 0,
+        "total": 23
+      }
+    },
+    "tokio_postgres": {
+      "pg18": {
+        "version": "0.7",
+        "pass": 23,
+        "na": 0,
+        "fail": 0,
+        "total": 23
+      },
+      "dovetail": {
+        "version": "0.7",
+        "pass": 23,
+        "na": 0,
+        "fail": 0,
+        "total": 23
+      }
+    },
+    "sqlx": {
+      "pg18": {
+        "version": "0.8",
+        "pass": 22,
+        "na": 1,
+        "fail": 0,
+        "total": 23
+      },
+      "dovetail": {
+        "version": "0.8",
+        "pass": 22,
+        "na": 1,
+        "fail": 0,
+        "total": 23
+      }
+    },
+    "libpq": {
+      "pg18": {
+        "version": "libpq 180007",
+        "pass": 23,
+        "na": 0,
+        "fail": 0,
+        "total": 23
+      },
+      "dovetail": {
+        "version": "libpq 180007",
+        "pass": 23,
+        "na": 0,
+        "fail": 0,
+        "total": 23
+      }
+    },
+    "java_jdbc": {
+      "pg18": {
+        "version": "42.7",
+        "pass": 23,
+        "na": 0,
+        "fail": 0,
+        "total": 23
+      },
+      "dovetail": {
+        "version": "42.7",
+        "pass": 23,
+        "na": 0,
+        "fail": 0,
+        "total": 23
+      }
+    },
+    "php_pdo_pgsql": {
+      "pg18": {
+        "version": "PHP 8.3.6 / pdo_pgsql",
+        "pass": 22,
+        "na": 1,
+        "fail": 0,
+        "total": 23
+      },
+      "dovetail": {
+        "version": "PHP 8.3.6 / pdo_pgsql",
+        "pass": 22,
+        "na": 1,
+        "fail": 0,
+        "total": 23
+      }
+    }
+  }
+}

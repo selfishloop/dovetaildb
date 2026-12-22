@@ -1,0 +1,21 @@
+{
+  "target_overlaps": 1000,
+  "verified_overlaps": 1000,
+  "attempts": 1000,
+  "cancel_p50_us": 306.30,
+  "cancel_p95_us": 536.51,
+  "cancel_p99_us": 600.54,
+  "writer_committed": 1796,
+  "reopen_rows": 1796,
+  "writer_errors": 0,
+  "writer_p99_us": 2473.15,
+  "reader_ok": 283,
+  "reader_errors": 0,
+  "spillovers": 0,
+  "engine_checkpoints": 422,
+  "ckpt_avg_ms": 1.520,
+  "ckpt_p99_ms": 2.271,
+  "max_wal_bytes": 630,
+  "recovery_ms": 0.249,
+  "integrity_ok": true
+}

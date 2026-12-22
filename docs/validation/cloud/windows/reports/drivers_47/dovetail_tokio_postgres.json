@@ -1,0 +1,9 @@
+{
+  "driver": "tokio_postgres",
+  "version": "ERROR",
+  "target": "dovetail",
+  "rc": 101,
+  "stderr": "\nthread 'main' (2984) panicked at src\\main.rs:369:67:\ncalled `Result::unwrap()` on an `Err` value: Error { kind: Connect, cause: Some(Os { code: 10048, kind: AddrInUse, message: \"Only one usage of each socket address (protocol/network address/port) is normally permitted.\" }) }\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n",
+  "stdout": "",
+  "results": []
+}

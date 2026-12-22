@@ -1,0 +1,175 @@
+﻿**********************
+Windows PowerShell transcript start
+Start time: 20261222021241
+Username: WORKGROUP\SYSTEM
+RunAs User: WORKGROUP\SYSTEM
+Configuration Name: 
+Machine: dovetailwin (Microsoft Windows NT 10.0.20348.0)
+Host Application: powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\DovetailBench\cross_platform\run_win_10c_fix.ps1
+Process ID: 7676
+PSVersion: 5.1.20348.6016
+PSEdition: Desktop
+PSCompatibleVersions: 1.0, 2.0, 3.0, 4.0, 5.0, 5.1.20348.6016
+BuildVersion: 10.0.20348.6016
+CLRVersion: 4.0.30319.42000
+WSManStackVersion: 3.0
+PSRemotingProtocolVersion: 2.3
+SerializationVersion: 1.1.0.1
+**********************
+   Compiling dovetail-common v0.2.0-beta.1 (C:\DovetailBench\cross_platform\src\crates\dovetail-common)
+   Compiling dovetail-sql v0.2.0-beta.1 (C:\DovetailBench\cross_platform\src\crates\dovetail-sql)
+   Compiling dovetail-json v0.2.0-beta.1 (C:\DovetailBench\cross_platform\src\crates\dovetail-json)
+   Compiling dovetail-wal v0.2.0-beta.1 (C:\DovetailBench\cross_platform\src\crates\dovetail-wal)
+   Compiling dovetail-txn v0.2.0-beta.1 (C:\DovetailBench\cross_platform\src\crates\dovetail-txn)
+   Compiling dovetail-storage v0.2.0-beta.1 (C:\DovetailBench\cross_platform\src\crates\dovetail-storage)
+   Compiling dovetail-db v0.2.0-beta.1 (C:\DovetailBench\cross_platform\src\crates\dovetail-db)
+   Compiling dovetail-pgwire v0.2.0-beta.1 (C:\DovetailBench\cross_platform\src\crates\dovetail-pgwire)
+warning: field `baseline_metrics` is never read
+  --> crates\dovetail-pgwire\examples\pgwire_bench\server_proc.rs:50:9
+   |
+46 | pub struct ServerProcess {
+   |            ------------- field in this struct
+...
+50 |     pub baseline_metrics: ProcMetrics,
+   |         ^^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: method `metrics` is never used
+   --> crates\dovetail-pgwire\examples\pgwire_bench\server_proc.rs:136:12
+    |
+ 53 | impl ServerProcess {
+    | ------------------ method in this implementation
+...
+136 |     pub fn metrics(&self) -> ProcMetrics {
+    |            ^^^^^^^
+
+warning: `OpenProcess` redeclared with a different signature
+   --> crates\dovetail-pgwire\examples\pg18_and_scaling_bench.rs:177:9
+    |
+177 |         fn OpenProcess(access: u32, inherit: i32, pid: u32) -> isize;
+    |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ this signature doesn't match the previous de
+claration
+    |
+   ::: crates\dovetail-pgwire\examples\pgwire_bench\proc_metrics.rs:67:9
+    |
+ 67 |         fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut c_void;
+    |         ------------------------------------------------------------------- `OpenProcess` previously declared here
+    |
+    = note: expected `unsafe extern "system" fn(u32, i32, u32) -> *mut c_void`
+               found `unsafe extern "system" fn(u32, i32, u32) -> isize`
+    = note: `#[warn(clashing_extern_declarations)]` on by default
+
+warning: `CloseHandle` redeclared with a different signature
+   --> crates\dovetail-pgwire\examples\pg18_and_scaling_bench.rs:178:9
+    |
+178 |         fn CloseHandle(h: isize) -> i32;
+    |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ this signature doesn't match the previous declaration
+    |
+   ::: crates\dovetail-pgwire\examples\pgwire_bench\proc_metrics.rs:68:9
+    |
+ 68 |         fn CloseHandle(handle: *mut c_void) -> i32;
+    |         ------------------------------------------- `CloseHandle` previously declared here
+    |
+    = note: expected `unsafe extern "system" fn(*mut c_void) -> i32`
+               found `unsafe extern "system" fn(isize) -> i32`
+
+warning: `GetProcessTimes` redeclared with a different signature
+   --> crates\dovetail-pgwire\examples\pg18_and_scaling_bench.rs:180:9
+    |
+180 |   ...   fn GetProcessTimes(h: isize, c: *mut FileTime, e: *mut FileTime, k: *mut FileTime, u: *mut FileTime) -> i3
+2;
+    |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+^^ this signature doesn't match the previous declaration
+    |
+   ::: crates\dovetail-pgwire\examples\pgwire_bench\proc_metrics.rs:74:9
+    |
+ 74 | /         fn GetProcessTimes(
+ 75 | |             process: *mut c_void,
+ 76 | |             creation: *mut FileTime,
+ 77 | |             exit: *mut FileTime,
+ 78 | |             kernel: *mut FileTime,
+ 79 | |             user: *mut FileTime,
+ 80 | |         ) -> i32;
+    | |_________________- `GetProcessTimes` previously declared here
+    |
+    = note: expected `unsafe extern "system" fn(*mut c_void, *mut sample_process_metrics::FileTime, *mut sample_process_
+metrics::FileTime, *mut sample_process_metrics::FileTime, *mut sample_process_metrics::FileTime) -> i32`
+               found `unsafe extern "system" fn(isize, *mut sample_engine_mem::FileTime, *mut sample_engine_mem::FileTim
+e, *mut sample_engine_mem::FileTime, *mut sample_engine_mem::FileTime) -> i32`
+
+warning: `K32GetProcessMemoryInfo` redeclared with a different signature
+   --> crates\dovetail-pgwire\examples\pg18_and_scaling_bench.rs:185:9
+    |
+185 |           fn K32GetProcessMemoryInfo(h: isize, p: *mut PmcEx, cb: u32) -> i32;
+    |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ this signature doesn't match the pr
+evious declaration
+    |
+   ::: crates\dovetail-pgwire\examples\pgwire_bench\proc_metrics.rs:69:9
+    |
+ 69 | /         fn K32GetProcessMemoryInfo(
+ 70 | |             process: *mut c_void,
+ 71 | |             ppsmem_counters: *mut ProcessMemoryCountersEx,
+ 72 | |             cb: u32,
+ 73 | |         ) -> i32;
+    | |_________________- `K32GetProcessMemoryInfo` previously declared here
+    |
+    = note: expected `unsafe extern "system" fn(*mut c_void, *mut ProcessMemoryCountersEx, u32) -> i32`
+               found `unsafe extern "system" fn(isize, *mut PmcEx, u32) -> i32`
+
+warning: `dovetail-pgwire` (example "pg18_and_scaling_bench") generated 6 warnings
+    Finished `release` profile [optimized] target(s) in 1m 06s
+=== §14 CPU SCALABILITY | target=pg18 | cpus=4 | warmup=5s measure=15s ===
+  [pg18 read  c=  1]     23525 ops/s | p50=  43.2us p95=   53.2us p99=    60.7us | srvCPU=0.0us/op cliCPU=4047ms | PSS=3
+0.8M | conf=0 cerr=0
+  [pg18 read  c=  4]     76955 ops/s | p50=  50.3us p95=   73.7us p99=   100.5us | srvCPU=0.0us/op cliCPU=20297ms | PSS=
+30.8M | conf=0 cerr=0
+  [pg18 read  c=  8]     76308 ops/s | p50=  50.9us p95=   73.1us p99=    99.7us | srvCPU=0.0us/op cliCPU=19609ms | PSS=
+30.8M | conf=0 cerr=0
+  [pg18 read  c= 16]     77252 ops/s | p50=  50.0us p95=   74.9us p99=   104.3us | srvCPU=0.0us/op cliCPU=19469ms | PSS=
+30.8M | conf=0 cerr=0
+  [pg18 read  c= 32]     77768 ops/s | p50=  50.0us p95=   71.9us p99=    97.3us | srvCPU=0.0us/op cliCPU=19344ms | PSS=
+30.8M | conf=0 cerr=0
+  [pg18 read  c= 64]     76637 ops/s | p50=  48.2us p95=  171.3us p99=   392.6us | srvCPU=0.0us/op cliCPU=17922ms | PSS=
+30.8M | conf=0 cerr=0
+  [pg18 read  c=128]     77792 ops/s | p50=  46.3us p95=  247.5us p99=   513.1us | srvCPU=0.0us/op cliCPU=16984ms | PSS=
+30.8M | conf=0 cerr=0
+  [pg18 read  c=256]     74742 ops/s | p50=  49.3us p95=  215.5us p99=   418.5us | srvCPU=0.0us/op cliCPU=17266ms | PSS=
+30.8M | conf=0 cerr=0
+  [pg18 write c=  1]       691 ops/s | p50=1339.9us p95= 2098.1us p99=  3013.9us | srvCPU=0.0us/op cliCPU=188ms | PSS=30
+.8M | conf=0 cerr=0
+  [pg18 write c=  4]      1370 ops/s | p50=2718.5us p95= 4326.5us p99=  5496.8us | srvCPU=0.0us/op cliCPU=391ms | PSS=30
+.8M | conf=0 cerr=0
+  [pg18 write c=  8]      2358 ops/s | p50=3140.7us p95= 5082.1us p99=  7359.6us | srvCPU=0.0us/op cliCPU=734ms | PSS=30
+.8M | conf=0 cerr=0
+  [pg18 write c= 16]      4943 ops/s | p50=3017.5us p95= 4600.6us p99=  6272.1us | srvCPU=0.0us/op cliCPU=1156ms | PSS=3
+0.8M | conf=0 cerr=0
+  [pg18 write c= 32]     10829 ops/s | p50=2737.6us p95= 4375.5us p99=  6149.7us | srvCPU=0.0us/op cliCPU=3047ms | PSS=3
+0.8M | conf=0 cerr=0
+  [pg18 write c= 64]     20342 ops/s | p50=2877.7us p95= 4801.0us p99=  6949.8us | srvCPU=0.0us/op cliCPU=6484ms | PSS=3
+0.8M | conf=0 cerr=0
+  [pg18 write c=128]     32500 ops/s | p50=3520.1us p95= 6796.4us p99=  8338.8us | srvCPU=0.0us/op cliCPU=9422ms | PSS=3
+0.8M | conf=0 cerr=0
+  [pg18 write c=256]     32994 ops/s | p50=7173.7us p95=10021.5us p99= 12763.4us | srvCPU=0.0us/op cliCPU=10328ms | PSS=
+31.1M | conf=0 cerr=0
+  [pg18 mixed c=  1]      2176 ops/s | p50=  56.2us p95= 1511.8us p99=  2269.2us | srvCPU=0.0us/op cliCPU=484ms | PSS=31
+.0M | conf=0 cerr=0
+  [pg18 mixed c=  4]      4863 ops/s | p50=  66.0us p95= 2913.3us p99=  3900.8us | srvCPU=0.0us/op cliCPU=1391ms | PSS=3
+1.0M | conf=0 cerr=0
+  [pg18 mixed c=  8]      9435 ops/s | p50=  66.6us p95= 3039.9us p99=  4068.9us | srvCPU=0.0us/op cliCPU=2547ms | PSS=3
+1.0M | conf=0 cerr=0
+  [pg18 mixed c= 16]     18319 ops/s | p50=  89.2us p95= 3196.2us p99=  4319.7us | srvCPU=0.0us/op cliCPU=4844ms | PSS=3
+1.0M | conf=0 cerr=0
+  [pg18 mixed c= 32]     37138 ops/s | p50= 178.1us p95= 2969.7us p99=  3990.4us | srvCPU=0.0us/op cliCPU=10016ms | PSS=
+31.0M | conf=0 cerr=0
+  [pg18 mixed c= 64]     51485 ops/s | p50= 667.9us p95= 3337.7us p99=  4641.9us | srvCPU=0.0us/op cliCPU=14859ms | PSS=
+31.0M | conf=0 cerr=0
+  [pg18 mixed c=128]     51684 ops/s | p50=1973.8us p95= 4949.3us p99=  6726.6us | srvCPU=0.0us/op cliCPU=16234ms | PSS=
+31.0M | conf=0 cerr=0
+  [pg18 mixed c=256]     48630 ops/s | p50=5004.9us p95= 7918.1us p99=  9865.4us | srvCPU=0.0us/op cliCPU=19953ms | PSS=
+39.9M | conf=0 cerr=0
+Wrote §14 scaling JSON: C:\DovetailBench\cross_platform\out_windows_4v\s14_scaling_4v_pg18.json
+**********************
+Windows PowerShell transcript end
+End time: 20261222022245
+**********************

@@ -1,0 +1,11 @@
+20:23:40 ffi new rc 0
+20:24:09 ffi old rc 0
+20:24:17 core new 1 rc 0
+20:24:29 scale new 1 rc 0
+20:24:36 core old 2 rc 0
+20:24:47 scale old 2 rc 0
+20:24:54 core old 3 rc 0
+20:25:05 scale old 3 rc 0
+20:25:12 core new 4 rc 0
+20:25:24 scale new 4 rc 0
+DONE

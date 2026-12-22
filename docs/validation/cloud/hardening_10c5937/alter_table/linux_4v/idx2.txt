@@ -1,0 +1,8 @@
+btree index_before_txn=true other_reader_sees_old=1 expected=1
+btree index_before_txn=false other_reader_sees_old=1 expected=1
+fts index_before_txn=true other_reader_sees_old=1 expected=1
+fts index_before_txn=false other_reader_sees_old=1 expected=1
+gin index_before_txn=true other_reader_sees_old=1 expected=1
+gin index_before_txn=false other_reader_sees_old=1 expected=1
+concurrent_autocommit (v) bad=0/15
+concurrent_autocommit USING fts (s) bad=0/15

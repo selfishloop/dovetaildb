@@ -1,0 +1,14 @@
+{
+  "version": "0.2.0-beta.1",
+  "checks_pass": 21,
+  "checks_total": 22,
+  "all_pass": false,
+  "checks": [{"check":"library_loading","pass":true},{"check":"symbol_availability_30","pass":true},{"check":"open_close_create","pass":true},{"check":"create_table","pass":true},{"check":"prepared_statement","pass":true},{"check":"param_binding_all_types","pass":true},{"check":"insert_step_done","pass":true},{"check":"result_iteration","pass":true},{"check":"utf8_and_turkish","pass":true},{"check":"null_handling","pass":true},{"check":"blob_roundtrip","pass":true},{"check":"decimal_exact","pass":true},{"check":"timestamp_roundtrip","pass":false},{"check":"step_done_eof","pass":true},{"check":"txn_commit_rollback","pass":true},{"check":"error_propagation_and_codes","pass":true},{"check":"null_guard_safety","pass":true},{"check":"buffer_lifetime_and_ownership","pass":true},{"check":"thread_safety_shared_handle","pass":true},{"check":"repeated_open_close_50x","pass":true},{"check":"prepare_finalize_10k","pass":true},{"check":"long_cursor_100k_rows","pass":true}],
+  "cycles": {
+    "pk_100k": {"ops":100000,"elapsed_ms":71.377,"qps":1401008.90,"ns_per_op":713.77,"p50_us":0.65,"p95_us":0.85,"p99_us":1.09,"checksum":15001672239},
+    "prepare_finalize_10k": {"ops":10000,"elapsed_ms":23.780,"ops_per_sec":420514.96,"ns_per_op":2378.04},
+    "result_alloc_free_5k_x100": {"cycles":5000,"rows":500000,"elapsed_ms":82124.208,"cycles_per_sec":60.88},
+    "long_cursor_100k": {"rows":100000,"elapsed_ms":20.447,"rows_per_sec":4890759.27}
+  },
+  "memory_mib": {"rss_after_open50":5.03,"rss_end":15.84,"peak_rss":20.64,"private_end":13.49}
+}

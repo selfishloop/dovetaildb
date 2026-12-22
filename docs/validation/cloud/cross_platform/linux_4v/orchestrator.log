@@ -1,0 +1,437 @@
+=================================================================
+ DovetailDB Cross-Platform Validation — Linux x64 4 vCPU (Phase 2)
+ Started: 2026-12-21T21:07:25Z | Commit: 1558138
+=================================================================
+Copying gs://dovetail-bench-4656e65b/staging/cross_platform/dovetaildb_1558138.tar.gz to file:///opt/dovetail-bench/cross_platform/dovetaildb_1558138.tar.gz
+  
+
+
+Average throughput: 216.3MiB/s
+Copying gs://dovetail-bench-4656e65b/staging/cross_platform/cross_embedded_val.rs to file:///opt/dovetail-bench/cross_platform/cross_embedded_val.rs
+  
+
+Copying gs://dovetail-bench-4656e65b/staging/cross_platform/pg18_and_scaling_bench.rs to file:///opt/dovetail-bench/cross_platform/pg18_and_scaling_bench.rs
+  
+
+Copying gs://dovetail-bench-4656e65b/staging/cross_platform/c_abi_validation.c to file:///opt/dovetail-bench/cross_platform/c_abi_validation.c
+  
+
+[2026-12-21T21:07:34Z] Building release binaries, FFI cdylib, and examples...
+   Compiling dovetail-common v0.2.0-beta.1 (/opt/dovetail-bench/cross_platform/src/crates/dovetail-common)
+   Compiling dovetail-json v0.2.0-beta.1 (/opt/dovetail-bench/cross_platform/src/crates/dovetail-json)
+   Compiling dovetail-wal v0.2.0-beta.1 (/opt/dovetail-bench/cross_platform/src/crates/dovetail-wal)
+   Compiling dovetail-txn v0.2.0-beta.1 (/opt/dovetail-bench/cross_platform/src/crates/dovetail-txn)
+   Compiling dovetail-storage v0.2.0-beta.1 (/opt/dovetail-bench/cross_platform/src/crates/dovetail-storage)
+   Compiling dovetail-sql v0.2.0-beta.1 (/opt/dovetail-bench/cross_platform/src/crates/dovetail-sql)
+   Compiling dovetail-db v0.2.0-beta.1 (/opt/dovetail-bench/cross_platform/src/crates/dovetail-db)
+   Compiling dovetail-pgwire v0.2.0-beta.1 (/opt/dovetail-bench/cross_platform/src/crates/dovetail-pgwire)
+warning: field `baseline_metrics` is never read
+  --> crates/dovetail-pgwire/examples/pgwire_bench/server_proc.rs:50:9
+   |
+46 | pub struct ServerProcess {
+   |            ------------- field in this struct
+...
+50 |     pub baseline_metrics: ProcMetrics,
+   |         ^^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: method `metrics` is never used
+   --> crates/dovetail-pgwire/examples/pgwire_bench/server_proc.rs:136:12
+    |
+ 53 | impl ServerProcess {
+    | ------------------ method in this implementation
+...
+136 |     pub fn metrics(&self) -> ProcMetrics {
+    |            ^^^^^^^
+
+warning: `dovetail-pgwire` (example "pg18_and_scaling_bench") generated 2 warnings
+    Finished `release` profile [optimized] target(s) in 1m 01s
+   Compiling dovetail-db v0.2.0-beta.1 (/opt/dovetail-bench/cross_platform/src/crates/dovetail-db)
+    Finished `release` profile [optimized] target(s) in 28.72s
+   Compiling dovetail-common v0.2.0-beta.1 (/opt/dovetail-bench/cross_platform/src/crates/dovetail-common)
+   Compiling dovetail-json v0.2.0-beta.1 (/opt/dovetail-bench/cross_platform/src/crates/dovetail-json)
+   Compiling dovetail-sql v0.2.0-beta.1 (/opt/dovetail-bench/cross_platform/src/crates/dovetail-sql)
+   Compiling dovetail-wal v0.2.0-beta.1 (/opt/dovetail-bench/cross_platform/src/crates/dovetail-wal)
+   Compiling dovetail-txn v0.2.0-beta.1 (/opt/dovetail-bench/cross_platform/src/crates/dovetail-txn)
+   Compiling dovetail-storage v0.2.0-beta.1 (/opt/dovetail-bench/cross_platform/src/crates/dovetail-storage)
+   Compiling dovetail-db v0.2.0-beta.1 (/opt/dovetail-bench/cross_platform/src/crates/dovetail-db)
+   Compiling dovetail-ffi v0.2.0-beta.1 (/opt/dovetail-bench/cross_platform/src/crates/dovetail-ffi)
+    Finished `release` profile [optimized] target(s) in 29.93s
+[2026-12-21T21:09:34Z] STAGE 1: Smoke + cargo test --release --workspace
+[2026-12-21T21:16:17Z] Syncing /opt/dovetail-bench/cross_platform/out_linux_4v -> gs://dovetail-bench-4656e65b/benchmarks/cross_platform/linux_4v ...
+At file:///opt/dovetail-bench/cross_platform/out_linux_4v/**, worker process 5385 thread 128342532929344 listed 6...
+Copying file:///opt/dovetail-bench/cross_platform/out_linux_4v/hardware_env.txt to gs://dovetail-bench-4656e65b/benchmarks/cross_platform/linux_4v/hardware_env.txt
+Copying file:///opt/dovetail-bench/cross_platform/out_linux_4v/orchestrator.log to gs://dovetail-bench-4656e65b/benchmarks/cross_platform/linux_4v/orchestrator.log
+  
+Copying file:///opt/dovetail-bench/cross_platform/out_linux_4v/pg18_settings.txt to gs://dovetail-bench-4656e65b/benchmarks/cross_platform/linux_4v/pg18_settings.txt
+Copying file:///opt/dovetail-bench/cross_platform/out_linux_4v/stage1_cargo_test.log to gs://dovetail-bench-4656e65b/benchmarks/cross_platform/linux_4v/stage1_cargo_test.log
+Copying file:///opt/dovetail-bench/cross_platform/out_linux_4v/stage1_smoke.log to gs://dovetail-bench-4656e65b/benchmarks/cross_platform/linux_4v/stage1_smoke.log
+Copying file:///opt/dovetail-bench/cross_platform/out_linux_4v/stage_status.txt to gs://dovetail-bench-4656e65b/benchmarks/cross_platform/linux_4v/stage_status.txt
+.
+
+Average throughput: 1.8MiB/s
+[2026-12-21T21:16:18Z] STAGE 2: §6 Critical Correctness
+=== §6 CRITICAL CORRECTNESS VALIDATION ===
+  DML Atomicity: 12/12 PASS
+  Concurrent Matrix (35 cells): ALL PASS (0 lost updates)
+  MVCC Long Snapshot + 20K Hot Updates + GC: PASS
+Wrote §6 correctness JSON: /opt/dovetail-bench/cross_platform/out_linux_4v/s6_correctness.json
+[2026-12-21T21:16:40Z] Syncing /opt/dovetail-bench/cross_platform/out_linux_4v -> gs://dovetail-bench-4656e65b/benchmarks/cross_platform/linux_4v ...
+At file:///opt/dovetail-bench/cross_platform/out_linux_4v/**, worker process 6327 thread 129735797245760 listed 7...
+At gs://dovetail-bench-4656e65b/benchmarks/cross_platform/linux_4v/**, worker process 6327 thread 129735797245760 listed 6...
+Copying file:///opt/dovetail-bench/cross_platform/out_linux_4v/orchestrator.log to gs://dovetail-bench-4656e65b/benchmarks/cross_platform/linux_4v/orchestrator.log
+Copying file:///opt/dovetail-bench/cross_platform/out_linux_4v/s6_correctness.json to gs://dovetail-bench-4656e65b/benchmarks/cross_platform/linux_4v/s6_correctness.json
+  
+Copying file:///opt/dovetail-bench/cross_platform/out_linux_4v/stage_status.txt to gs://dovetail-bench-4656e65b/benchmarks/cross_platform/linux_4v/stage_status.txt
+
+
+Average throughput: 451.9kiB/s
+[2026-12-21T21:16:41Z] STAGE 3A: §7 Native Embedded (default glibc)
+=== §7 NATIVE EMBEDDED VALIDATION (tag=default) ===
+RO_ERR: Transaction aborted: Database file is already locked by another process or handle
+  API + Multi-Process Locking: 17/17 PASS (ro_with_rw=blocked_by_exclusive_rw)
+    [EMB insert_100k_1txn        ]  38840.2 ms |       2575 ops/s (  388402 ns/op) | p99=    0.0us | RSS=11.1/11.1M | DB=0.0M WAL=12.0M
+    [EMB insert_1m_bulk_4096     ] 387237.9 ms |       2582 ops/s (  387238 ns/op) | p99=    0.0us | RSS=49.1/49.1M | DB=31.7M WAL=21.0M
+    [EMB checkpoint_1m           ]     43.4 ms |         23 ops/s (43354552 ns/op) | p99=43354.6us | RSS=51.1/51.1M | DB=38.4M WAL=0.2M
+    [EMB prepared_pk_1m_200k     ]    185.2 ms |    1079992 ops/s (     926 ns/op) | p99=    1.3us | RSS=51.1/51.1M | DB=38.4M WAL=0.2M
+    [EMB full_scan_1m_stream     ]    204.5 ms |    4889248 ops/s (     205 ns/op) | p99=    0.0us | RSS=51.1/51.1M | DB=38.4M WAL=0.2M
+    [EMB count_sum_1m            ]     45.1 ms |   22171998 ops/s (      45 ns/op) | p99=45101.9us | RSS=51.1/51.1M | DB=38.4M WAL=0.2M
+    [EMB range_scan_10k_x200     ]  30172.6 ms |          7 ops/s (150863027 ns/op) | p99=164575.0us | RSS=51.9/51.9M | DB=38.4M WAL=0.2M
+    [EMB group_by_1m_1k          ]     59.1 ms |   16931243 ops/s (      59 ns/op) | p99=59062.4us | RSS=51.9/51.9M | DB=38.4M WAL=0.2M
+    [EMB order_by_limit20_1m     ]     45.9 ms |   21793527 ops/s (      46 ns/op) | p99=45885.2us | RSS=51.9/51.9M | DB=38.4M WAL=0.2M
+    [EMB concurrent_rw_8r4w_3s   ]   3002.2 ms |    2111554 ops/s (     474 ns/op) | p99=    0.0us | RSS=52.2/52.2M | DB=38.4M WAL=0.2M
+    [EMB vacuum_1m_after_100k_del]    264.6 ms |    3401655 ops/s (     294 ns/op) | p99=264577.1us | RSS=75.1/91.1M | DB=31.1M WAL=0.0M
+    [EMB join_3table_50k         ]     45.5 ms |    1099661 ops/s (     909 ns/op) | p99=45468.6us | RSS=75.1/91.1M | DB=0.1M WAL=6.0M
+    [EMB jsonb_filter_50k_scan   ]      6.4 ms |    7800901 ops/s (     128 ns/op) | p99= 6409.5us | RSS=75.1/91.1M | DB=0.0M WAL=7.0M
+    [EMB gin_index_lookup_x200   ]    172.0 ms |       1163 ops/s (  859772 ns/op) | p99= 1095.7us | RSS=75.1/91.1M | DB=4.5M WAL=7.0M
+    [EMB fts_bm25_top20_x200     ]    180.1 ms |       1110 ops/s (  900551 ns/op) | p99= 1194.8us | RSS=75.3/91.1M | DB=6.2M WAL=8.0M
+    [EMB durable_commit_1w_500   ]    187.9 ms |       2661 ops/s (  375819 ns/op) | p99= 1247.9us | RSS=54.0/91.1M | DB=0.0M WAL=0.2M
+    [EMB durable_commit_8w_800   ]    117.8 ms |       6794 ops/s (  147193 ns/op) | p99= 2362.3us | RSS=54.2/91.1M | DB=0.0M WAL=0.2M
+    [EMB blob_overflow_200x64k   ]    264.5 ms |        756 ops/s ( 1322609 ns/op) | p99=    0.0us | RSS=54.2/91.1M | DB=0.1M WAL=0.2M
+    [EMB wal_recovery_100k       ]     52.5 ms |    1905561 ops/s (     525 ns/op) | p99=52478.0us | RSS=54.2/91.1M | DB=0.0M WAL=11.0M
+Wrote §7 embedded JSON: /opt/dovetail-bench/cross_platform/out_linux_4v/s7_embedded_default.json
+[2026-12-21T21:26:02Z] STAGE 3B: §7 Native Embedded (MALLOC_ARENA_MAX=2 env)
+=== §7 NATIVE EMBEDDED VALIDATION (tag=arena2) ===
+RO_ERR: Transaction aborted: Database file is already locked by another process or handle
+  API + Multi-Process Locking: 17/17 PASS (ro_with_rw=blocked_by_exclusive_rw)
+    [EMB insert_100k_1txn        ]  37745.0 ms |       2649 ops/s (  377450 ns/op) | p99=    0.0us | RSS=11.1/11.1M | DB=0.0M WAL=12.0M
+    [EMB insert_1m_bulk_4096     ] 394044.1 ms |       2538 ops/s (  394044 ns/op) | p99=    0.0us | RSS=47.7/47.7M | DB=31.7M WAL=21.0M
+    [EMB checkpoint_1m           ]     44.7 ms |         22 ops/s (44670790 ns/op) | p99=44670.8us | RSS=50.4/50.4M | DB=38.4M WAL=0.2M
+    [EMB prepared_pk_1m_200k     ]    191.5 ms |    1044472 ops/s (     957 ns/op) | p99=    1.4us | RSS=50.8/50.8M | DB=38.4M WAL=0.2M
+    [EMB full_scan_1m_stream     ]    228.8 ms |    4370932 ops/s (     229 ns/op) | p99=    0.0us | RSS=50.8/50.8M | DB=38.4M WAL=0.2M
+    [EMB count_sum_1m            ]     52.6 ms |   19000631 ops/s (      53 ns/op) | p99=52629.8us | RSS=50.8/50.8M | DB=38.4M WAL=0.2M
+    [EMB range_scan_10k_x200     ]  32187.4 ms |          6 ops/s (160937023 ns/op) | p99=180174.8us | RSS=51.9/51.9M | DB=38.4M WAL=0.2M
+    [EMB group_by_1m_1k          ]     63.6 ms |   15725249 ops/s (      64 ns/op) | p99=63592.0us | RSS=51.9/51.9M | DB=38.4M WAL=0.2M
+    [EMB order_by_limit20_1m     ]     54.1 ms |   18472777 ops/s (      54 ns/op) | p99=54133.7us | RSS=51.9/51.9M | DB=38.4M WAL=0.2M
+    [EMB concurrent_rw_8r4w_3s   ]   3000.9 ms |    2046966 ops/s (     489 ns/op) | p99=    0.0us | RSS=52.1/52.1M | DB=38.4M WAL=1.0M
+    [EMB vacuum_1m_after_100k_del]    277.3 ms |    3245961 ops/s (     308 ns/op) | p99=277267.7us | RSS=74.9/90.7M | DB=31.1M WAL=0.0M
+    [EMB join_3table_50k         ]     47.9 ms |    1042864 ops/s (     959 ns/op) | p99=47944.9us | RSS=74.9/90.7M | DB=0.1M WAL=6.0M
+    [EMB jsonb_filter_50k_scan   ]      6.9 ms |    7239801 ops/s (     138 ns/op) | p99= 6906.3us | RSS=74.9/90.7M | DB=0.0M WAL=7.0M
+    [EMB gin_index_lookup_x200   ]    180.4 ms |       1108 ops/s (  902178 ns/op) | p99= 1315.8us | RSS=74.9/90.7M | DB=4.5M WAL=7.0M
+    [EMB fts_bm25_top20_x200     ]    178.0 ms |       1123 ops/s (  890215 ns/op) | p99= 1090.7us | RSS=63.1/90.7M | DB=6.2M WAL=8.0M
+    [EMB durable_commit_1w_500   ]    166.5 ms |       3003 ops/s (  332987 ns/op) | p99= 1174.8us | RSS=63.1/90.7M | DB=0.0M WAL=0.2M
+    [EMB durable_commit_8w_800   ]    108.7 ms |       7362 ops/s (  135826 ns/op) | p99= 2241.6us | RSS=63.1/90.7M | DB=0.0M WAL=0.2M
+    [EMB blob_overflow_200x64k   ]    257.4 ms |        777 ops/s ( 1286893 ns/op) | p99=    0.0us | RSS=63.1/90.7M | DB=0.1M WAL=0.2M
+    [EMB wal_recovery_100k       ]     48.9 ms |    2046889 ops/s (     489 ns/op) | p99=48854.6us | RSS=63.1/90.7M | DB=0.0M WAL=11.0M
+Wrote §7 embedded JSON: /opt/dovetail-bench/cross_platform/out_linux_4v/s7_embedded_arena2.json
+[2026-12-21T21:35:31Z] Syncing /opt/dovetail-bench/cross_platform/out_linux_4v -> gs://dovetail-bench-4656e65b/benchmarks/cross_platform/linux_4v ...
+At file:///opt/dovetail-bench/cross_platform/out_linux_4v/**, worker process 7012 thread 140622955607872 listed 9...
+At gs://dovetail-bench-4656e65b/benchmarks/cross_platform/linux_4v/**, worker process 7012 thread 140622955607872 listed 7...
+Copying file:///opt/dovetail-bench/cross_platform/out_linux_4v/orchestrator.log to gs://dovetail-bench-4656e65b/benchmarks/cross_platform/linux_4v/orchestrator.log
+Copying file:///opt/dovetail-bench/cross_platform/out_linux_4v/s7_embedded_arena2.json to gs://dovetail-bench-4656e65b/benchmarks/cross_platform/linux_4v/s7_embedded_arena2.json
+  
+Copying file:///opt/dovetail-bench/cross_platform/out_linux_4v/s7_embedded_default.json to gs://dovetail-bench-4656e65b/benchmarks/cross_platform/linux_4v/s7_embedded_default.json
+Copying file:///opt/dovetail-bench/cross_platform/out_linux_4v/stage_status.txt to gs://dovetail-bench-4656e65b/benchmarks/cross_platform/linux_4v/stage_status.txt
+.
+
+Average throughput: 1.3MiB/s
+[2026-12-21T21:35:32Z] STAGE 4: §8 C-ABI Validation + Native Rust Reference
+/opt/dovetail-bench/cross_platform/run_linux_phase2_4v.sh: line 118:  7225 Segmentation fault      (core dumped) "$STAGE/c_abi_validation" "$FFI_SO" "/tmp/dt_cabi_val.dtdb" "$OUT/s8_c_abi.json"
+=== §8 NATIVE RUST REFERENCE (for C-ABI Overhead Delta) ===
+  [RUST NATIVE REF] 100K PK: 64.7 ms (1545728 QPS, p99=1.0us) | 10K prep: 19.4 ms | 100K cursor: 17.7 ms
+[2026-12-21T21:39:01Z] Syncing /opt/dovetail-bench/cross_platform/out_linux_4v -> gs://dovetail-bench-4656e65b/benchmarks/cross_platform/linux_4v ...
+At file:///opt/dovetail-bench/cross_platform/out_linux_4v/**, worker process 7303 thread 131938307520320 listed 11...
+At gs://dovetail-bench-4656e65b/benchmarks/cross_platform/linux_4v/**, worker process 7303 thread 131938307520320 listed 9...
+Copying file:///opt/dovetail-bench/cross_platform/out_linux_4v/orchestrator.log to gs://dovetail-bench-4656e65b/benchmarks/cross_platform/linux_4v/orchestrator.log
+Copying file:///opt/dovetail-bench/cross_platform/out_linux_4v/s8_c_abi.json to gs://dovetail-bench-4656e65b/benchmarks/cross_platform/linux_4v/s8_c_abi.json
+  
+Copying file:///opt/dovetail-bench/cross_platform/out_linux_4v/s8_rust_ref.json to gs://dovetail-bench-4656e65b/benchmarks/cross_platform/linux_4v/s8_rust_ref.json
+Copying file:///opt/dovetail-bench/cross_platform/out_linux_4v/stage_status.txt to gs://dovetail-bench-4656e65b/benchmarks/cross_platform/linux_4v/stage_status.txt
+.
+
+Average throughput: 762.4kiB/s
+[2026-12-21T21:39:02Z] STAGE 5: §9 Embedded Startup & Shutdown
+=== §9 EMBEDDED STARTUP & SHUTDOWN (max_rows=10000000) ===
+  Preparing seed dataset 'empty' (0 rows)...
+    [empty | clean            | cold drop=true] open=   6.17ms usable=  11.63ms q1= 5466.9us p1= 1525.1us ckpt=   2.38ms close= 0.11ms proc=  44.88ms RSS=4.2/4.7M
+    [empty | clean            | warm drop=false] open=   0.35ms usable=   0.39ms q1=   44.9us p1=    9.0us ckpt=   4.24ms close= 0.09ms proc=   6.04ms RSS=4.1/4.7M
+    [empty | pending_wal      | cold drop=true] open=  14.34ms usable=  17.23ms q1= 2889.9us p1=   21.4us ckpt=  10.11ms close= 0.15ms proc=  34.71ms RSS=4.4/6.1M
+    [empty | pending_wal      | warm drop=false] open=   4.57ms usable=   4.64ms q1=   64.7us p1=   12.7us ckpt=   9.44ms close= 0.13ms proc=  15.71ms RSS=4.6/6.2M
+    [empty | controlled_crash | cold drop=true] open=   6.96ms usable=   9.75ms q1= 2791.6us p1=   21.2us ckpt=   6.03ms close= 0.12ms proc=  22.18ms RSS=4.4/5.7M
+    [empty | controlled_crash | warm drop=false] open=   2.55ms usable=   2.61ms q1=   58.5us p1=   14.5us ckpt=   7.59ms close= 0.13ms proc=  11.80ms RSS=4.5/5.7M
+    [empty | post_vacuum      | cold drop=true] open=   1.09ms usable=   1.53ms q1=  439.4us p1=   11.9us ckpt=   2.40ms close= 0.09ms proc=   9.62ms RSS=4.1/4.7M
+    [empty | post_vacuum      | warm drop=false] open=   0.23ms usable=   0.25ms q1=   20.4us p1=    7.0us ckpt=   4.14ms close= 0.08ms proc=   5.71ms RSS=4.2/4.6M
+  Preparing seed dataset '100k' (100000 rows)...
+    [100k  | clean            | cold drop=true] open=   6.97ms usable=  10.17ms q1= 3197.6us p1=   47.8us ckpt=   3.05ms close= 0.14ms proc=  21.49ms RSS=4.0/5.3M
+    [100k  | clean            | warm drop=false] open=   0.43ms usable=   0.53ms q1=   97.5us p1=   15.4us ckpt=   8.42ms close= 0.13ms proc=  10.68ms RSS=4.2/5.2M
+    [100k  | pending_wal      | cold drop=true] open=  26.75ms usable=  28.97ms q1= 2220.0us p1=   22.2us ckpt=   6.69ms close= 0.20ms proc=  42.16ms RSS=4.7/6.2M
+    [100k  | pending_wal      | warm drop=false] open=   4.76ms usable=   4.84ms q1=   78.6us p1=   14.3us ckpt=  10.23ms close= 0.18ms proc=  16.62ms RSS=4.5/6.2M
+    [100k  | controlled_crash | cold drop=true] open=  16.26ms usable=  18.75ms q1= 2483.1us p1=   21.8us ckpt=   6.19ms close= 0.13ms proc=  31.05ms RSS=4.6/5.9M
+    [100k  | controlled_crash | warm drop=false] open=   2.56ms usable=   2.63ms q1=   79.6us p1=   13.4us ckpt=   9.12ms close= 0.11ms proc=  13.29ms RSS=4.5/5.8M
+    [100k  | post_vacuum      | cold drop=true] open=   1.48ms usable=   4.37ms q1= 2885.1us p1=   26.3us ckpt=   2.43ms close= 0.11ms proc=  13.62ms RSS=4.1/5.2M
+    [100k  | post_vacuum      | warm drop=false] open=   0.27ms usable=   0.36ms q1=   89.1us p1=   13.2us ckpt=   7.26ms close= 0.09ms proc=   9.03ms RSS=4.0/5.2M
+  Preparing seed dataset '1m' (1000000 rows)...
+    [1m    | clean            | cold drop=true] open=   6.59ms usable=  13.02ms q1= 6433.2us p1=   38.5us ckpt=   3.19ms close= 0.14ms proc=  23.31ms RSS=4.3/5.3M
+    [1m    | clean            | warm drop=false] open=   0.43ms usable=   0.54ms q1=  102.3us p1=   16.4us ckpt=  72.40ms close= 0.12ms proc=  74.48ms RSS=4.1/5.3M
+    [1m    | pending_wal      | cold drop=true] open=   9.12ms usable=  11.33ms q1= 2209.9us p1=   22.5us ckpt=   8.99ms close= 0.20ms proc=  26.46ms RSS=4.6/6.2M
+    [1m    | pending_wal      | warm drop=false] open=   4.91ms usable=   4.99ms q1=   84.8us p1=   16.0us ckpt=  75.38ms close= 0.18ms proc=  82.05ms RSS=4.7/6.4M
+    [1m    | controlled_crash | cold drop=true] open=   9.04ms usable=  11.62ms q1= 2578.4us p1=   27.0us ckpt=   6.12ms close= 0.14ms proc=  24.87ms RSS=4.5/5.8M
+    [1m    | controlled_crash | warm drop=false] open=   2.46ms usable=   2.55ms q1=   81.9us p1=   13.7us ckpt=  73.64ms close= 0.13ms proc=  77.76ms RSS=4.5/5.8M
+    [1m    | post_vacuum      | cold drop=true] open=   1.53ms usable=   4.93ms q1= 3400.3us p1=   29.2us ckpt=   2.61ms close= 0.11ms proc=  14.02ms RSS=4.0/5.2M
+    [1m    | post_vacuum      | warm drop=false] open=   0.29ms usable=   0.39ms q1=  108.7us p1=   15.0us ckpt=  54.86ms close= 0.11ms proc=  56.75ms RSS=4.2/5.3M
+  Preparing seed dataset '10m' (10000000 rows)...
+    [10m   | clean            | cold drop=true] open=   3.33ms usable=   7.95ms q1= 4617.4us p1=   34.9us ckpt=   2.56ms close= 0.09ms proc=  18.11ms RSS=4.2/5.1M
+    [10m   | clean            | warm drop=false] open=   0.41ms usable=   0.51ms q1=  105.8us p1=   14.3us ckpt=1404.15ms close= 0.17ms proc=1406.39ms RSS=4.1/5.3M
+    [10m   | pending_wal      | cold drop=true] open=  15.94ms usable=  19.62ms q1= 3681.0us p1=   24.4us ckpt=   8.06ms close= 0.18ms proc=  35.76ms RSS=4.5/6.2M
+    [10m   | pending_wal      | warm drop=false] open=   4.42ms usable=   4.49ms q1=   71.6us p1=   14.0us ckpt=1407.24ms close= 0.19ms proc=1413.37ms RSS=4.7/6.4M
+    [10m   | controlled_crash | cold drop=true] open=  11.68ms usable=  14.39ms q1= 2708.1us p1=   21.3us ckpt=   6.51ms close= 0.15ms proc=  28.37ms RSS=4.6/5.8M
+    [10m   | controlled_crash | warm drop=false] open=   2.57ms usable=   2.65ms q1=   84.7us p1=   13.8us ckpt=1407.13ms close= 0.14ms proc=1411.57ms RSS=4.7/5.8M
+    [10m   | post_vacuum      | cold drop=true] open=   2.41ms usable=   6.52ms q1= 4110.8us p1=   23.9us ckpt=   2.26ms close= 0.12ms proc=  14.36ms RSS=4.2/5.2M
+    [10m   | post_vacuum      | warm drop=false] open=   0.27ms usable=   0.36ms q1=   99.4us p1=   13.5us ckpt=1244.86ms close= 0.38ms proc=1247.05ms RSS=4.3/5.3M
+Wrote §9 startup/shutdown JSON: /opt/dovetail-bench/cross_platform/out_linux_4v/s9_startup_shutdown.json
+[2026-12-21T21:40:32Z] Syncing /opt/dovetail-bench/cross_platform/out_linux_4v -> gs://dovetail-bench-4656e65b/benchmarks/cross_platform/linux_4v ...
+At file:///opt/dovetail-bench/cross_platform/out_linux_4v/**, worker process 7634 thread 125189238069056 listed 12...
+At gs://dovetail-bench-4656e65b/benchmarks/cross_platform/linux_4v/**, worker process 7634 thread 125189238069056 listed 11...
+Copying file:///opt/dovetail-bench/cross_platform/out_linux_4v/orchestrator.log to gs://dovetail-bench-4656e65b/benchmarks/cross_platform/linux_4v/orchestrator.log
+Copying file:///opt/dovetail-bench/cross_platform/out_linux_4v/s9_startup_shutdown.json to gs://dovetail-bench-4656e65b/benchmarks/cross_platform/linux_4v/s9_startup_shutdown.json
+  
+Copying file:///opt/dovetail-bench/cross_platform/out_linux_4v/stage_status.txt to gs://dovetail-bench-4656e65b/benchmarks/cross_platform/linux_4v/stage_status.txt
+
+
+Average throughput: 2.1MiB/s
+[2026-12-21T21:40:36Z] STAGE 6: §10 Embedded vs SQLite (bench_harness --suite all --rounds 3)
+Unknown argument: --out-md
+DovetailDB Standard Cross-Platform Benchmark Harness (Windows x64 & Linux x64)
+Usage: bench_harness [OPTIONS]
+  --suite <quick|core|scale|stress|p0|p1|all> Select suite (default: core)
+  --only <substring>                          Filter scenarios by id substring
+  --rounds <N>                                Alternating A/B rounds (default: 1 for all/stress, 3 for core)
+  --sqlite-page-size <4096|16384>             SQLite PRAGMA page_size (default: 4096)
+  --sqlite-cache-mode <equal-total|per-conn>  Multi-conn SQLite cache budget (default: equal-total)
+  --sqlite-writer-mode <busy-timeout|app-mutex> SQLite multi-writer coordination (default: busy-timeout)
+  --p99-scale <N>                             Multiply commit/YCSB txn counts by N for larger p99 samples (default: 1)
+  --aa-noise                                  A/A noise-floor calibration (DovetailDB vs DovetailDB)
+  --json <path>                               Write machine-readable JSON report
+  --md <path>                                 Write Markdown report
+  --list                                      List all scenarios and exit
+[2026-12-21T21:40:36Z] Syncing /opt/dovetail-bench/cross_platform/out_linux_4v -> gs://dovetail-bench-4656e65b/benchmarks/cross_platform/linux_4v ...
+At file:///opt/dovetail-bench/cross_platform/out_linux_4v/**, worker process 7849 thread 130536145016640 listed 12...
+At gs://dovetail-bench-4656e65b/benchmarks/cross_platform/linux_4v/**, worker process 7849 thread 130536145016640 listed 12...
+Copying file:///opt/dovetail-bench/cross_platform/out_linux_4v/orchestrator.log to gs://dovetail-bench-4656e65b/benchmarks/cross_platform/linux_4v/orchestrator.log
+Copying file:///opt/dovetail-bench/cross_platform/out_linux_4v/stage_status.txt to gs://dovetail-bench-4656e65b/benchmarks/cross_platform/linux_4v/stage_status.txt
+  
+
+
+Average throughput: 1.1MiB/s
+[2026-12-21T21:40:37Z] STAGE 7A: §12 Driver Matrix (9 drivers vs PG18)
+=== Running 9 drivers against pg18 (127.0.0.1:5432) ===
+  -> psycopg3 (3.3.10): 1 PASS / 0 N/A / 22 FAIL (rc=0)
+  -> node_pg (ERROR): 0 PASS / 0 N/A / 0 FAIL (rc=13)
+  -> go_pgx (v5.7.4): 0 PASS / 0 N/A / 1 FAIL (rc=0)
+  -> dotnet_npgsql (9.0.5.0): 0 PASS / 0 N/A / 23 FAIL (rc=0)
+  -> tokio_postgres (0.7): 0 PASS / 0 N/A / 2 FAIL (rc=0)
+  -> sqlx (0.8): 0 PASS / 0 N/A / 2 FAIL (rc=0)
+  -> libpq (libpq 180007): 0 PASS / 0 N/A / 2 FAIL (rc=0)
+  -> java_jdbc (42.7): 1 PASS / 0 N/A / 22 FAIL (rc=0)
+  -> php_pdo_pgsql (PHP 8.3.6 / pdo_pgsql): 1 PASS / 1 N/A / 21 FAIL (rc=0)
+=== Running 9 drivers against dovetail (127.0.0.1:15433) ===
+  -> psycopg3 (3.3.10): 23 PASS / 0 N/A / 0 FAIL (rc=0)
+  -> node_pg (8.23.1): 23 PASS / 0 N/A / 0 FAIL (rc=0)
+  -> go_pgx (v5.7.4): 23 PASS / 0 N/A / 0 FAIL (rc=0)
+  -> dotnet_npgsql (9.0.5.0): 23 PASS / 0 N/A / 0 FAIL (rc=0)
+  -> tokio_postgres (0.7): 23 PASS / 0 N/A / 0 FAIL (rc=0)
+  -> sqlx (0.8): 22 PASS / 1 N/A / 0 FAIL (rc=0)
+  -> libpq (libpq 180007): 23 PASS / 0 N/A / 0 FAIL (rc=0)
+  -> java_jdbc (42.7): 23 PASS / 0 N/A / 0 FAIL (rc=0)
+  -> php_pdo_pgsql (PHP 8.3.6 / pdo_pgsql): 22 PASS / 1 N/A / 0 FAIL (rc=0)
+=== Driver summary written to /opt/dovetail-bench/cross_platform/out_linux_4v/drivers_47/driver_matrix_summary.md ===
+[2026-12-21T21:41:45Z] STAGE 7B: PG Wire Full Suite (#29-#53, #52 vs PG18, #32 isolated last)
+=== DovetailDB PG Wire Harness | OS=linux-x86_64 | profile=full | server=/opt/dovetail-bench/cross_platform/src/target/release/dovetail-pgwire ===
+[#34 Native vs PG Wire           ] PASS    |   3828.1 ms | PG p50=17.2us (+17.1us vs nat)   | p50=   17.2us p99=    30.0us | srvRSS=  4.7/  4.7MiB thr=2   hnd=9    | n=100000 err=0 | simple: nat=0.7us pg=18.0us (+17.3us) | prep: nat=0.1us pg=17.2us (+17.1us, p99=30.0us)
+[#31 Idle Connection Memory      ] PARTIAL |  50330.3 ms | 51.7 KiB/conn | idleCPU=0.00%    | p50=    0.0us p99=     0.0us | srvRSS= 29.5/ 29.5MiB thr=508 hnd=1022 | base=3.9M postClose=14.1M(thr=1,hnd=8) err=1 | N=1:RSS=4.8M(+988.0KiB/c,priv=0.6M,thr=2,cpu=0.00%) | N=10:RSS=5.3M(+142.4KiB/c,priv=1.0M,thr=11,cpu=0.00%) | N=100:RSS=9.6M(+59.1KiB/c,priv=5.4M,thr=101,cpu=0.00%) | N=500:RSS=29.1M(+51.7KiB/c,priv=24.9M,thr=501,cpu=0.00%) | N=507:RSS=29.5M(+51.7KiB/c,priv=25.2M,thr=508,cpu=0.00%)
+[#39 Concurrent Readers          ] PASS    |  45161.4 ms | peak 148380 QPS @4c (1c=43511)   | p50=   25.3us p99=    41.8us | srvRSS= 28.2/ 35.5MiB thr=1   hnd=7    | err=0 | 1c:43511qps(eff=100%,p99=0.0ms) 2c:62690qps(eff=72%,p99=0.0ms) 4c:148380qps(eff=85%,p99=0.0ms) 8c:144571qps(eff=42%,p99=0.1ms) 16c:131079qps(eff=19%,p99=0.2ms) 32c:128717qps(eff=9%,p99=0.4ms) 64c:127102qps(eff=5%,p99=0.9ms) 128c:114505qps(eff=2%,p99=2.2ms) 256c:100571qps(eff=1%,p99=4.8ms)
+[#40 Concurrent Writers          ] PASS    |  32229.5 ms | peak 29307 TPS @128w             | p50= 4020.1us p99=  8972.3us | srvRSS= 38.0/ 41.1MiB thr=1   hnd=8    | reopen=OK(ev=426708/426708,hot=400/400,retries=1818) disk=29.8M err=0 | 1w:2015tps(p99=1.4ms) 2w:2593tps(p99=1.7ms) 4w:5123tps(p99=1.7ms) 8w:9135tps(p99=1.9ms) 16w:13910tps(p99=2.0ms) 32w:19589tps(p99=2.6ms) 64w:24370tps(p99=4.5ms) 128w:29307tps(p99=9.0ms)
+[#42 Slow Client Backpressure    ] PASS    |  12489.4 ms | p99 -58.8% (1.2->0.5ms)          | p50=  238.5us p99=   492.4us | srvRSS= 41.7/ 41.9MiB thr=1   hnd=7    | fastQPS 130790->130083 | srvRSS 41.5->41.7->post:41.7M (+0.2M) | slowRead=1450r/101KiB
+[#44 Transaction Disconnect      ] PASS    |    532.0 ms | 1000 aborts + 200 postCmt | sum=20001 | p50=    0.0us p99=     0.0us | srvRSS=  5.6/  5.6MiB thr=2   hnd=8    | rollback=OK atomic=OK(b1=9301,b2=10700) | thr d=+0 hnd d=+0
+[#29 Connection Latency          ] PASS    |    175.9 ms | p50=148us (1st=453us)            | p50=  147.9us p99=   332.9us | srvRSS=  4.9/  4.9MiB thr=1   hnd=8    | n=1000 err=0 | tcp p50=23us | startup p50=89us | sel1 p50=35us | p95=232us
+[#30 Connection Storm            ] PASS    |    283.1 ms | peak 8976 conn/s (err=0)         | p50=22140.2us p99= 35379.5us | srvRSS=  5.9/  6.3MiB thr=2   hnd=8    | canary=OK cap53300=OK | N=10:10/10 (7771/s,p99=0.9ms) N=50:50/50 (8976/s,p99=3.2ms) N=100:100/100 (7727/s,p99=7.4ms) N=500:500/500 (8047/s,p99=35.4ms)
+[#33 Session Isolation           ] PASS    |      9.1 ms | 32 sessions | leaks=0 rows=16    | p50=    0.0us p99=     0.0us | srvRSS=  6.8/  6.8MiB thr=2   hnd=8    | 32x same stmt name + GUCs + MVCC commit/rollback isolation verified
+[#35 Prepared PK Lookup          ] PASS    |   2378.3 ms | 42046 QPS (nat 934312)           | p50=   21.2us p99=    45.7us | srvRSS= 51.4/ 51.4MiB thr=2   hnd=9    | rows=1000000 lookups=100000 cksum=OK err=0 | nat p50=0.9us p99=1.6us | pg p50=21.2us p99=45.7us
+[#36 Simple vs Extended Proto    ] PASS    |   4097.1 ms | simp=1412 ext=1430 reuse=1255ms  | p50=   25.5us p99=    38.8us | srvRSS= 15.3/ 15.3MiB thr=2   hnd=10   | n=50000 err=0 | p50(us): simple=24.7 ext=25.3 reuse=25.5 | parse_cost~0.0us
+[#37 Text vs Binary Protocol     ] PASS    |   1031.9 ms | txt=79MB/s bin=131MB/s           | p50=    0.0us p99=     0.0us | srvRSS= 63.1/ 63.1MiB thr=2   hnd=10   | rows=500000 | txt:52.8M/668ms(cpu=650ms) | bin:46.9M/358ms(cpu=370ms) | decodeFails=0 
+  [#38 Audit] Depth | Queries | Uninst QPS | Inst QPS | Ov% | Amort(us) | Indiv p50/p95/p99/p99.9/max(us) | Batch p50/p99/max(us) | TTFR p50/p99(us) | TTLR p50/p99(us)
+  [#38 Audit] d=1   | 100000  |      47992 |    45438 | +5.3% |     20.84 |   21.8/  26.3/  34.2/ 111.9/  510.7 |   22.0/  34.4/  511.4 |   21.8/  34.2 |   21.8/  34.2
+  [#38 Audit] d=8   | 100000  |     216146 |   215346 | +0.4% |      4.63 |   35.0/  43.4/  50.0/ 137.7/  199.4 |   35.9/  51.1/  201.2 |   34.7/  49.6 |   35.8/  51.0
+  [#38 Audit] d=32  | 100000  |     327237 |   336714 | -2.9% |      3.06 |   87.6/ 109.6/ 167.2/ 265.7/  296.9 |   91.0/ 171.7/  300.2 |   86.3/ 166.2 |   90.9/ 171.5
+  [#38 Audit] d=128 | 100096  |     389853 |   381113 | +2.2% |      2.57 |  313.2/ 372.1/ 465.7/ 668.1/  678.3 |  326.8/ 479.4/  688.2 |  308.4/ 457.2 |  326.7/ 479.2
+  [#38 Audit] d=512 | 100352  |     402973 |   398217 | +1.2% |      2.48 |  935.4/1226.7/1253.0/1538.2/ 1555.9 | 1278.1/1565.7/ 1615.5 |  499.4/ 557.7 | 1277.9/1565.5
+[#38 Query Pipelining            ] PASS    |   6854.8 ms | peak 402973 QPS (d=512 indiv p50=935us) | p50=  935.4us p99=  1253.0us | srvRSS=  7.2/  7.2MiB thr=2   hnd=10   | orderErr=0 midErrRec=true postOK=true | d=1:uninst=47992/inst=45438QPS(amort=20.84us,indiv_p50=22/p99=34us,batch_p50=22us) | d=8:uninst=216146/inst=215346QPS(amort=4.63us,indiv_p50=35/p99=50us,batch_p50=36us) | d=32:uninst=327237/inst=336714QPS(amort=3.06us,indiv_p50=88/p99=167us,batch_p50=91us) | d=128:uninst=389853/inst=381113QPS(amort=2.57us,indiv_p50=313/p99=466us,batch_p50=327us) | d=512:uninst=402973/inst=398217QPS(amort=2.48us,indiv_p50=935/p99=1253us,batch_p50=1278us)
+[#41 Mixed OLTP (80/10/5/5)      ] PASS    |  11008.0 ms | 79506 ops/s (32c)                | p50=   83.7us p99=   357.2us | srvRSS= 15.4/ 17.9MiB thr=2   hnd=7    | minCli=2423/s retry=296 err=0 | R p50/p99=84/357us | W p50/p99=1633/3005us | OL(500/s) p99=341us
+[#43 Large Result Streaming      ] PASS    |    864.8 ms | 137 MB/s (TTFR=0.3ms)            | p50=  287.3us p99=     0.0us | srvRSS= 69.7/ 71.7MiB thr=2   hnd=9    | rows=1000000 (75.7M in 554ms) | blobs=2000 (325MB/s) | portalSuspended(100/1K/10K)=OK
+[#45 Protocol Error Recovery     ] PASS    |     11.0 ms | 9/9 checks passed                | p50=    0.0us p99=     0.0us | srvRSS=  5.6/  5.6MiB thr=3   hnd=10   | all SQLSTATEs, 25P02, COMMIT-on-abort, Sync skip, 42P05 verified
+[#46 Query Cancellation          ] PASS    |    151.1 ms | cancel 0.8 ms (57014)            | p50=  780.6us p99=     0.0us | srvRSS=  7.2/  7.2MiB thr=2   hnd=9    | SQLSTATE 57014 in 0.8ms, session reusable=OK
+[#49 Stream vs Mat Aggregate     ] PASS    |  10591.1 ms | n=10: Mat 318.3M(377ms) vs Strm 5.7M(101ms) | p50=  785.8us p99=     0.0us | srvRSS=  5.7/318.3MiB thr=2   hnd=9    | rounds=10 eq=true | Mat=377.4+/-8.5ms(dRSS +314.4M) Strm=100.5+/-1.3ms(dRSS +1.8M) speedup=3.75x mem=176.1x | cancel@60ms Mat=12.15ms Strm=0.79ms | guard=97.4+/-1.5->97.8+/-1.5ms (+0.39%) | csv=/opt/dovetail-bench/cross_platform/out_linux_4v/pgwire_telemetry/streaming_49_rounds.csv
+[#50 High-Card GROUP BY          ] PASS    |   9095.8 ms | max 1000000g (~275 B/grp) spill=NO | p50=    0.0us p99=     0.0us | srvRSS=266.0/266.0MiB thr=0   hnd=0    | maxCard=1000000 ok=true work_mem(16/64/256M)=verified | card_10:10g/65ms(+44.4M,4658790B/g) card_1k:1000g/67ms(+44.6M,46768B/g) card_100k:100000g/223ms(+62.7M,657B/g) card_200k:200000g/272ms(+81.5M,427B/g) card_skew:2001g/63ms(+44.8M,23487B/g) card_1m:1000000g/755ms(+262.0M,275B/g) | csv=/opt/dovetail-bench/cross_platform/out_linux_4v/pgwire_telemetry/groupby_50_scaling.csv
+[#51 Cancel During Checkpoint    ] PASS    |   1706.4 ms | 1000/1000 overlaps (p99=0.69ms) ckpt=467 | p50=  433.0us p99=   690.7us | srvRSS=  8.0/  8.0MiB thr=3   hnd=8    | att=1000 spill=0 wCommit=1990/1990 wErr=0 wP99=2.57ms rErr=0 ckAvg=1.57ms ckP99=2.44ms walMax=0.0M rec=0.3ms ic=OK
+[#52 PG Wire Trace Diff          ] FAIL    |      6.7 ms | 9/10 traces identical            | p50=    0.0us p99=     0.0us | srvRSS=  5.5/  5.5MiB thr=2   hnd=8    | vs PostgreSQL @127.0.0.1:5432 | DIFFS: PG ref conn err: connect 127.0.0.1:5432: Connection refused (os error 111)
+[#53 Repeated Cancellation       ] PASS    |  54894.5 ms | 10000/10000 57014 (p99=7.33ms p99.9=8.75ms) | p50=  570.5us p99=  7331.9us | srvRSS= 21.5/ 21.5MiB thr=1   hnd=7    | p99.9=8749.6us late=0 timeout=0 spill=0 wrongSess=0 | canary=6669/0err | rss+17.7M thr d=+0 hnd d=+0 | [full_table_scan=1667/1667 cross_join=1667/1667 group_by=1667/1667 order_by=1667/1667 large_stream=1666/1666 complex_agg=1666/1666] | csv=/opt/dovetail-bench/cross_platform/out_linux_4v/pgwire_telemetry/cancel_53_telemetry.csv
+[#32 Connection Churn            ] PASS    |   1861.1 ms | 10746 conn/s (n=20000)           | p50= 1021.9us p99=  3488.5us | srvRSS=  5.8/  6.0MiB thr=1   hnd=8    | err=0 addrInUse=0 epochs=1 | rss 4.0->5.8M | thr 1->1 (d=+0) | hnd 8->8 (d=+0) | tcp tw:8763->22877->22877 est:5 ephem:22883 tot:22887
+=== DONE: 21/23 PASS (1 FAIL) ===
+Wrote Markdown report: /opt/dovetail-bench/cross_platform/out_linux_4v/pgwire_full_linux.md
+Wrote JSON report: /opt/dovetail-bench/cross_platform/out_linux_4v/pgwire_full_linux.json
+[2026-12-21T21:46:09Z] Syncing /opt/dovetail-bench/cross_platform/out_linux_4v -> gs://dovetail-bench-4656e65b/benchmarks/cross_platform/linux_4v ...
+At file:///opt/dovetail-bench/cross_platform/out_linux_4v/**, worker process 45614 thread 133655543736128 listed 44...
+At gs://dovetail-bench-4656e65b/benchmarks/cross_platform/linux_4v/**, worker process 45614 thread 133655543736128 listed 12...
+Copying file:///opt/dovetail-bench/cross_platform/out_linux_4v/drivers_47/dovetail_dotnet_npgsql.json to gs://dovetail-bench-4656e65b/benchmarks/cross_platform/linux_4v/drivers_47/dovetail_dotnet_npgsql.json
+Copying file:///opt/dovetail-bench/cross_platform/out_linux_4v/drivers_47/dovetail_go_pgx.json to gs://dovetail-bench-4656e65b/benchmarks/cross_platform/linux_4v/drivers_47/dovetail_go_pgx.json
+  
+Copying file:///opt/dovetail-bench/cross_platform/out_linux_4v/drivers_47/dovetail_java_jdbc.json to gs://dovetail-bench-4656e65b/benchmarks/cross_platform/linux_4v/drivers_47/dovetail_java_jdbc.json
+Copying file:///opt/dovetail-bench/cross_platform/out_linux_4v/drivers_47/dovetail_libpq.json to gs://dovetail-bench-4656e65b/benchmarks/cross_platform/linux_4v/drivers_47/dovetail_libpq.json
+Copying file:///opt/dovetail-bench/cross_platform/out_linux_4v/drivers_47/dovetail_node_pg.json to gs://dovetail-bench-4656e65b/benchmarks/cross_platform/linux_4v/drivers_47/dovetail_node_pg.json
+Copying file:///opt/dovetail-bench/cross_platform/out_linux_4v/drivers_47/dovetail_php_pdo_pgsql.json to gs://dovetail-bench-4656e65b/benchmarks/cross_platform/linux_4v/drivers_47/dovetail_php_pdo_pgsql.json
+Copying file:///opt/dovetail-bench/cross_platform/out_linux_4v/drivers_47/dovetail_psycopg3.json to gs://dovetail-bench-4656e65b/benchmarks/cross_platform/linux_4v/drivers_47/dovetail_psycopg3.json
+Copying file:///opt/dovetail-bench/cross_platform/out_linux_4v/drivers_47/dovetail_sqlx.json to gs://dovetail-bench-4656e65b/benchmarks/cross_platform/linux_4v/drivers_47/dovetail_sqlx.json
+Copying file:///opt/dovetail-bench/cross_platform/out_linux_4v/drivers_47/dovetail_tokio_postgres.json to gs://dovetail-bench-4656e65b/benchmarks/cross_platform/linux_4v/drivers_47/dovetail_tokio_postgres.json
+Copying file:///opt/dovetail-bench/cross_platform/out_linux_4v/drivers_47/driver_matrix_summary.json to gs://dovetail-bench-4656e65b/benchmarks/cross_platform/linux_4v/drivers_47/driver_matrix_summary.json
+Copying file:///opt/dovetail-bench/cross_platform/out_linux_4v/drivers_47/driver_matrix_summary.md to gs://dovetail-bench-4656e65b/benchmarks/cross_platform/linux_4v/drivers_47/driver_matrix_summary.md
+Copying file:///opt/dovetail-bench/cross_platform/out_linux_4v/drivers_47/dt_drv_47.dtdb to gs://dovetail-bench-4656e65b/benchmarks/cross_platform/linux_4v/drivers_47/dt_drv_47.dtdb
+Copying file:///opt/dovetail-bench/cross_platform/out_linux_4v/drivers_47/dt_drv_47.dtdb.dtdwb to gs://dovetail-bench-4656e65b/benchmarks/cross_platform/linux_4v/drivers_47/dt_drv_47.dtdb.dtdwb
+Copying file:///opt/dovetail-bench/cross_platform/out_linux_4v/drivers_47/dt_drv_47.dtdb.dtwal to gs://dovetail-bench-4656e65b/benchmarks/cross_platform/linux_4v/drivers_47/dt_drv_47.dtdb.dtwal
+Copying file:///opt/dovetail-bench/cross_platform/out_linux_4v/drivers_47/dt_drv_47.dtdb.lock to gs://dovetail-bench-4656e65b/benchmarks/cross_platform/linux_4v/drivers_47/dt_drv_47.dtdb.lock
+Copying file:///opt/dovetail-bench/cross_platform/out_linux_4v/drivers_47/dt_server_stderr.log to gs://dovetail-bench-4656e65b/benchmarks/cross_platform/linux_4v/drivers_47/dt_server_stderr.log
+Copying file:///opt/dovetail-bench/cross_platform/out_linux_4v/drivers_47/dt_server_stdout.log to gs://dovetail-bench-4656e65b/benchmarks/cross_platform/linux_4v/drivers_47/dt_server_stdout.log
+Copying file:///opt/dovetail-bench/cross_platform/out_linux_4v/drivers_47/pg18_dotnet_npgsql.json to gs://dovetail-bench-4656e65b/benchmarks/cross_platform/linux_4v/drivers_47/pg18_dotnet_npgsql.json
+Copying file:///opt/dovetail-bench/cross_platform/out_linux_4v/drivers_47/pg18_go_pgx.json to gs://dovetail-bench-4656e65b/benchmarks/cross_platform/linux_4v/drivers_47/pg18_go_pgx.json
+Copying file:///opt/dovetail-bench/cross_platform/out_linux_4v/drivers_47/pg18_java_jdbc.json to gs://dovetail-bench-4656e65b/benchmarks/cross_platform/linux_4v/drivers_47/pg18_java_jdbc.json
+Copying file:///opt/dovetail-bench/cross_platform/out_linux_4v/drivers_47/pg18_libpq.json to gs://dovetail-bench-4656e65b/benchmarks/cross_platform/linux_4v/drivers_47/pg18_libpq.json
+Copying file:///opt/dovetail-bench/cross_platform/out_linux_4v/drivers_47/pg18_node_pg.json to gs://dovetail-bench-4656e65b/benchmarks/cross_platform/linux_4v/drivers_47/pg18_node_pg.json
+Copying file:///opt/dovetail-bench/cross_platform/out_linux_4v/drivers_47/pg18_php_pdo_pgsql.json to gs://dovetail-bench-4656e65b/benchmarks/cross_platform/linux_4v/drivers_47/pg18_php_pdo_pgsql.json
+Copying file:///opt/dovetail-bench/cross_platform/out_linux_4v/drivers_47/pg18_psycopg3.json to gs://dovetail-bench-4656e65b/benchmarks/cross_platform/linux_4v/drivers_47/pg18_psycopg3.json
+Copying file:///opt/dovetail-bench/cross_platform/out_linux_4v/drivers_47/pg18_sqlx.json to gs://dovetail-bench-4656e65b/benchmarks/cross_platform/linux_4v/drivers_47/pg18_sqlx.json
+Copying file:///opt/dovetail-bench/cross_platform/out_linux_4v/drivers_47/pg18_tokio_postgres.json to gs://dovetail-bench-4656e65b/benchmarks/cross_platform/linux_4v/drivers_47/pg18_tokio_postgres.json
+Copying file:///opt/dovetail-bench/cross_platform/out_linux_4v/orchestrator.log to gs://dovetail-bench-4656e65b/benchmarks/cross_platform/linux_4v/orchestrator.log
+Copying file:///opt/dovetail-bench/cross_platform/out_linux_4v/pgwire_full_linux.json to gs://dovetail-bench-4656e65b/benchmarks/cross_platform/linux_4v/pgwire_full_linux.json
+Copying file:///opt/dovetail-bench/cross_platform/out_linux_4v/pgwire_full_linux.md to gs://dovetail-bench-4656e65b/benchmarks/cross_platform/linux_4v/pgwire_full_linux.md
+Copying file:///opt/dovetail-bench/cross_platform/out_linux_4v/pgwire_telemetry/cancel_53_telemetry.csv to gs://dovetail-bench-4656e65b/benchmarks/cross_platform/linux_4v/pgwire_telemetry/cancel_53_telemetry.csv
+Copying file:///opt/dovetail-bench/cross_platform/out_linux_4v/pgwire_telemetry/cancel_ckpt_51.json to gs://dovetail-bench-4656e65b/benchmarks/cross_platform/linux_4v/pgwire_telemetry/cancel_ckpt_51.json
+Copying file:///opt/dovetail-bench/cross_platform/out_linux_4v/pgwire_telemetry/groupby_50_scaling.csv to gs://dovetail-bench-4656e65b/benchmarks/cross_platform/linux_4v/pgwire_telemetry/groupby_50_scaling.csv
+Copying file:///opt/dovetail-bench/cross_platform/out_linux_4v/pgwire_telemetry/streaming_49_rounds.csv to gs://dovetail-bench-4656e65b/benchmarks/cross_platform/linux_4v/pgwire_telemetry/streaming_49_rounds.csv
+Copying file:///opt/dovetail-bench/cross_platform/out_linux_4v/stage_status.txt to gs://dovetail-bench-4656e65b/benchmarks/cross_platform/linux_4v/stage_status.txt
+..
+
+Average throughput: 11.0MiB/s
+[2026-12-21T21:46:11Z] STAGE 8: §16 Native vs PG Wire Overhead
+=== §16 NATIVE RUST VS PG WIRE OVERHEAD ===
+  [OVH select_1          ] Native=   0.22us (  4639896/s) | PGWire=  22.90us (    43676/s) | delta=+22.68us (+10523.5%)
+  [OVH prepared_pk       ] Native=   0.75us (  1336841/s) | PGWire=  20.45us (    48892/s) | delta=+19.71us (+2634.2%)
+  [OVH insert_durable    ] Native= 357.50us (     2797/s) | PGWire= 379.09us (     2638/s) | delta=+21.59us (+6.0%)
+  [OVH update_durable    ] Native= 396.87us (     2520/s) | PGWire= 388.92us (     2571/s) | delta=-7.95us (-2.0%)
+  [OVH count_sum_100k    ] Native=2229.99us (      448/s) | PGWire=2193.52us (      456/s) | delta=-36.47us (-1.6%)
+  [OVH range_scan_1k     ] Native=13343.17us (       75/s) | PGWire=14418.84us (       69/s) | delta=+1075.67us (+8.1%)
+  [OVH stream_100k_rows  ] Native=15453.98us (       65/s) | PGWire=31389.85us (       32/s) | delta=+15935.88us (+103.1%)
+Wrote §16 overhead JSON: /opt/dovetail-bench/cross_platform/out_linux_4v/s16_overhead_linux.json
+[2026-12-21T21:47:00Z] Syncing /opt/dovetail-bench/cross_platform/out_linux_4v -> gs://dovetail-bench-4656e65b/benchmarks/cross_platform/linux_4v ...
+At file:///opt/dovetail-bench/cross_platform/out_linux_4v/**, worker process 45873 thread 134159640827712 listed 45...
+At gs://dovetail-bench-4656e65b/benchmarks/cross_platform/linux_4v/**, worker process 45873 thread 134159640827712 listed 44...
+Copying file:///opt/dovetail-bench/cross_platform/out_linux_4v/orchestrator.log to gs://dovetail-bench-4656e65b/benchmarks/cross_platform/linux_4v/orchestrator.log
+Copying file:///opt/dovetail-bench/cross_platform/out_linux_4v/s16_overhead_linux.json to gs://dovetail-bench-4656e65b/benchmarks/cross_platform/linux_4v/s16_overhead_linux.json
+  
+Copying file:///opt/dovetail-bench/cross_platform/out_linux_4v/stage_status.txt to gs://dovetail-bench-4656e65b/benchmarks/cross_platform/linux_4v/stage_status.txt
+
+
+Average throughput: 12.5MiB/s
+[2026-12-21T21:47:01Z] STAGE 9: §15 DovetailDB vs PostgreSQL 18 (4 vCPU, 15 scenarios)
+=== §15 DOVETAILDB VS POSTGRESQL 18 (15 Scenarios, A/B + B/A) ===
+  Setting up 100K/1M benchmark schema on dovetaildb...
+  Setting up 100K/1M benchmark schema on postgresql18...
+
+thread 'main' (46086) panicked at crates/dovetail-pgwire/examples/pg18_and_scaling_bench.rs:655:29:
+connect postgresql18 failed: Connection refused (os error 111)
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+[2026-12-21T21:47:04Z] Syncing /opt/dovetail-bench/cross_platform/out_linux_4v -> gs://dovetail-bench-4656e65b/benchmarks/cross_platform/linux_4v ...
+At file:///opt/dovetail-bench/cross_platform/out_linux_4v/**, worker process 46099 thread 124669751129920 listed 45...
+At gs://dovetail-bench-4656e65b/benchmarks/cross_platform/linux_4v/**, worker process 46099 thread 124669751129920 listed 45...
+Copying file:///opt/dovetail-bench/cross_platform/out_linux_4v/orchestrator.log to gs://dovetail-bench-4656e65b/benchmarks/cross_platform/linux_4v/orchestrator.log
+Copying file:///opt/dovetail-bench/cross_platform/out_linux_4v/stage_status.txt to gs://dovetail-bench-4656e65b/benchmarks/cross_platform/linux_4v/stage_status.txt
+  
+
+
+Average throughput: 33.5MiB/s
+[2026-12-21T21:47:06Z] STAGE 10A: §14 4-vCPU Scaling — Embedded
+=== §14 CPU SCALABILITY | target=embedded | cpus=4 | warmup=10s measure=30s ===
+  [EMB read  c=  1]   1802548 ops/s | p50=   0.5us p95=    0.8us p99=     1.0us | CPU=0.6us/op | conf=0 | RSS=62.7M
+  [EMB read  c=  8]   2722430 ops/s | p50=   1.4us p95=    2.0us p99=     2.5us | CPU=1.5us/op | conf=0 | RSS=107.5M
+  [EMB read  c= 16]   2692261 ops/s | p50=   1.4us p95=    2.0us p99=     2.5us | CPU=1.5us/op | conf=0 | RSS=127.3M
+  [EMB read  c= 32]   2735341 ops/s | p50=   1.4us p95=    2.0us p99=     2.4us | CPU=1.5us/op | conf=0 | RSS=148.4M
+  [EMB read  c= 64]   2783436 ops/s | p50=   1.4us p95=    2.0us p99=     2.3us | CPU=1.4us/op | conf=0 | RSS=167.8M
+  [EMB write c=  1]      2592 ops/s | p50= 354.7us p95=  532.2us p99=  1262.7us | CPU=40.8us/op | conf=0 | RSS=167.9M
+  [EMB write c=  8]      8768 ops/s | p50= 773.2us p95= 1708.0us p99=  1988.0us | CPU=38.1us/op | conf=30 | RSS=167.9M
+  [EMB write c= 16]     14412 ops/s | p50= 925.9us p95= 1842.0us p99=  2143.5us | CPU=36.0us/op | conf=168 | RSS=167.9M
+  [EMB write c= 32]     21720 ops/s | p50=1531.3us p95= 1977.4us p99=  2277.6us | CPU=34.6us/op | conf=623 | RSS=167.9M
+  [EMB write c= 64]     28440 ops/s | p50=2289.3us p95= 3000.2us p99=  3415.2us | CPU=34.9us/op | conf=2523 | RSS=167.9M
+  [EMB mixed c=  1]      8340 ops/s | p50=   1.7us p95=  439.0us p99=   603.4us | CPU=13.1us/op | conf=0 | RSS=167.9M
+  [EMB mixed c=  8]     29668 ops/s | p50=   1.9us p95= 1367.3us p99=  1733.8us | CPU=13.1us/op | conf=39 | RSS=167.9M
+  [EMB mixed c= 16]     45370 ops/s | p50=   2.1us p95= 1699.3us p99=  2029.4us | CPU=14.7us/op | conf=138 | RSS=167.9M
+  [EMB mixed c= 32]     69025 ops/s | p50=   1.8us p95= 1865.7us p99=  2205.2us | CPU=12.4us/op | conf=640 | RSS=167.9M
+  [EMB mixed c= 64]     91778 ops/s | p50=   1.7us p95= 2783.3us p99=  3214.8us | CPU=12.2us/op | conf=2383 | RSS=167.9M
+Wrote §14 scaling JSON: /opt/dovetail-bench/cross_platform/out_linux_4v/s14_scaling_4v_embedded.json
+[2026-12-21T21:57:45Z] STAGE 10B: §14 4-vCPU Scaling — PG Wire
+=== §14 CPU SCALABILITY | target=pgwire | cpus=4 | warmup=10s measure=30s ===
+  [pgwire read  c=  1]     50641 ops/s | p50=  18.3us p95=   25.8us p99=    31.4us | srvCPU=11.6us/op cliCPU=13550ms | PSS=11.9M | conf=0 cerr=0
+  [pgwire read  c=  4]    175177 ops/s | p50=  22.3us p95=   26.5us p99=    31.9us | srvCPU=14.4us/op cliCPU=44050ms | PSS=12.0M | conf=0 cerr=0
+  [pgwire read  c=  8]    167417 ops/s | p50=  46.5us p95=   69.5us p99=    80.8us | srvCPU=14.9us/op cliCPU=45330ms | PSS=12.1M | conf=0 cerr=0
+  [pgwire read  c= 16]    162039 ops/s | p50=  94.9us p95=  148.4us p99=   177.3us | srvCPU=15.4us/op cliCPU=45040ms | PSS=12.4M | conf=0 cerr=0
+  [pgwire read  c= 32]    153019 ops/s | p50= 196.6us p95=  317.6us p99=   410.5us | srvCPU=16.1us/op cliCPU=45000ms | PSS=12.8M | conf=0 cerr=0
+  [pgwire read  c= 64]    150597 ops/s | p50= 404.3us p95=  623.0us p99=   719.6us | srvCPU=16.4us/op cliCPU=45790ms | PSS=13.7M | conf=0 cerr=0
+  [pgwire read  c=128]    142787 ops/s | p50= 839.3us p95= 1315.5us p99=  1551.1us | srvCPU=17.2us/op cliCPU=46100ms | PSS=15.6M | conf=0 cerr=0
+  [pgwire read  c=256]    129411 ops/s | p50=1807.5us p95= 2959.5us p99=  3511.3us | srvCPU=19.2us/op cliCPU=45820ms | PSS=25.4M | conf=0 cerr=0
+  [pgwire write c=  1]      2124 ops/s | p50= 436.9us p95=  661.3us p99=  1390.9us | srvCPU=71.5us/op cliCPU=1490ms | PSS=21.9M | conf=0 cerr=0
+  [pgwire write c=  4]      4693 ops/s | p50= 757.4us p95= 1610.2us p99=  1894.5us | srvCPU=79.5us/op cliCPU=2390ms | PSS=24.4M | conf=9 cerr=0
+  [pgwire write c=  8]      8190 ops/s | p50= 828.6us p95= 1796.2us p99=  2080.1us | srvCPU=66.0us/op cliCPU=3650ms | PSS=24.8M | conf=28 cerr=0
+  [pgwire write c= 16]     13852 ops/s | p50= 966.6us p95= 1902.4us p99=  2196.2us | srvCPU=58.6us/op cliCPU=6010ms | PSS=24.8M | conf=96 cerr=0
+  [pgwire write c= 32]     20569 ops/s | p50=1607.4us p95= 2124.7us p99=  2475.3us | srvCPU=58.1us/op cliCPU=9280ms | PSS=25.1M | conf=484 cerr=0
+  [pgwire write c= 64]     26853 ops/s | p50=2373.9us p95= 3301.2us p99=  3762.0us | srvCPU=55.0us/op cliCPU=12130ms | PSS=26.6M | conf=1821 cerr=0
+  [pgwire write c=128]     39262 ops/s | p50=3183.6us p95= 4721.0us p99=  5730.3us | srvCPU=56.2us/op cliCPU=18560ms | PSS=28.3M | conf=6948 cerr=0
+  [pgwire write c=256]     41065 ops/s | p50=5743.7us p95=10440.8us p99= 12940.1us | srvCPU=54.7us/op cliCPU=21390ms | PSS=32.5M | conf=23634 cerr=0
+  [pgwire mixed c=  1]      6446 ops/s | p50=  30.2us p95=  502.3us p99=   876.2us | srvCPU=30.4us/op cliCPU=2640ms | PSS=32.5M | conf=0 cerr=0
+  [pgwire mixed c=  4]     16498 ops/s | p50=  35.6us p95=  842.4us p99=  1553.8us | srvCPU=32.8us/op cliCPU=6760ms | PSS=32.5M | conf=5 cerr=0
+  [pgwire mixed c=  8]     28062 ops/s | p50=  41.1us p95= 1334.7us p99=  1761.5us | srvCPU=30.7us/op cliCPU=11170ms | PSS=32.5M | conf=15 cerr=0
+  [pgwire mixed c= 16]     46137 ops/s | p50=  57.0us p95= 1513.7us p99=  1790.1us | srvCPU=29.6us/op cliCPU=17720ms | PSS=32.5M | conf=102 cerr=0
+  [pgwire mixed c= 32]     60113 ops/s | p50=  92.1us p95= 2003.4us p99=  2423.3us | srvCPU=28.7us/op cliCPU=22910ms | PSS=32.5M | conf=402 cerr=0
+  [pgwire mixed c= 64]     73814 ops/s | p50= 142.8us p95= 3443.2us p99=  4489.5us | srvCPU=27.5us/op cliCPU=28000ms | PSS=32.5M | conf=1325 cerr=0
+  [pgwire mixed c=128]     76533 ops/s | p50= 196.9us p95= 6875.8us p99=  9572.6us | srvCPU=28.2us/op cliCPU=30010ms | PSS=32.5M | conf=4699 cerr=0
+  [pgwire mixed c=256]     73001 ops/s | p50= 228.7us p95=15858.5us p99= 21270.2us | srvCPU=30.3us/op cliCPU=29730ms | PSS=32.5M | conf=18223 cerr=0
+Wrote §14 scaling JSON: /opt/dovetail-bench/cross_platform/out_linux_4v/s14_scaling_4v_pgwire.json
+[2026-12-21T22:13:46Z] STAGE 10C: §14 4-vCPU Scaling — PostgreSQL 18
+=== §14 CPU SCALABILITY | target=pg18 | cpus=4 | warmup=10s measure=30s ===
+
+thread 'main' (50346) panicked at crates/dovetail-pgwire/examples/pg18_and_scaling_bench.rs:655:29:
+connect pg18 failed: Connection refused (os error 111)
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+[2026-12-21T22:13:46Z] Syncing /opt/dovetail-bench/cross_platform/out_linux_4v -> gs://dovetail-bench-4656e65b/benchmarks/cross_platform/linux_4v ...
+At file:///opt/dovetail-bench/cross_platform/out_linux_4v/**, worker process 50354 thread 136300079363904 listed 49...
+At gs://dovetail-bench-4656e65b/benchmarks/cross_platform/linux_4v/**, worker process 50354 thread 136300079363904 listed 45...
+Copying file:///opt/dovetail-bench/cross_platform/out_linux_4v/.phase2_linux_done to gs://dovetail-bench-4656e65b/benchmarks/cross_platform/linux_4v/.phase2_linux_done
+Copying file:///opt/dovetail-bench/cross_platform/out_linux_4v/SHA256SUMS.txt to gs://dovetail-bench-4656e65b/benchmarks/cross_platform/linux_4v/SHA256SUMS.txt
+  
+Copying file:///opt/dovetail-bench/cross_platform/out_linux_4v/orchestrator.log to gs://dovetail-bench-4656e65b/benchmarks/cross_platform/linux_4v/orchestrator.log
+Copying file:///opt/dovetail-bench/cross_platform/out_linux_4v/s14_scaling_4v_embedded.json to gs://dovetail-bench-4656e65b/benchmarks/cross_platform/linux_4v/s14_scaling_4v_embedded.json
+Copying file:///opt/dovetail-bench/cross_platform/out_linux_4v/s14_scaling_4v_pgwire.json to gs://dovetail-bench-4656e65b/benchmarks/cross_platform/linux_4v/s14_scaling_4v_pgwire.json
+Copying file:///opt/dovetail-bench/cross_platform/out_linux_4v/stage_status.txt to gs://dovetail-bench-4656e65b/benchmarks/cross_platform/linux_4v/stage_status.txt
+.
+
+Average throughput: 4.6MiB/s
+=================================================================
+ Linux x64 4 vCPU Phase 2 COMPLETE at 2026-12-21T22:13:48Z
+=================================================================

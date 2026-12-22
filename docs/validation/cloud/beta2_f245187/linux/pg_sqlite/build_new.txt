@@ -1,0 +1,25 @@
+   Compiling dovetail-pgwire v0.2.0-beta.1 (/opt/dovetail-bench/val_f245187/new/crates/dovetail-pgwire)
+warning: field `baseline_metrics` is never read
+  --> crates/dovetail-pgwire/examples/pgwire_bench/server_proc.rs:50:9
+   |
+46 | pub struct ServerProcess {
+   |            ------------- field in this struct
+...
+50 |     pub baseline_metrics: ProcMetrics,
+   |         ^^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: method `metrics` is never used
+   --> crates/dovetail-pgwire/examples/pgwire_bench/server_proc.rs:136:12
+    |
+ 53 | impl ServerProcess {
+    | ------------------ method in this implementation
+...
+136 |     pub fn metrics(&self) -> ProcMetrics {
+    |            ^^^^^^^
+
+warning: `dovetail-pgwire` (example "pg18_and_scaling_bench") generated 2 warnings
+    Finished `release` profile [optimized] target(s) in 28.76s
+   Compiling dovetail-db v0.2.0-beta.1 (/opt/dovetail-bench/val_f245187/new/crates/dovetail-db)
+    Finished `release` profile [optimized] target(s) in 29.08s

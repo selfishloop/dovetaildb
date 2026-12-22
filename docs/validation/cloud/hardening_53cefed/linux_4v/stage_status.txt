@@ -1,0 +1,11 @@
+cargo_test_rc=0
+smoke_rc=0
+c_abi_rc=0
+s2_durability_rc=0
+s3_concurrency_rc=0
+s4a_crash_rc=0
+s4b_diskfull_rc=0
+s6_dirty_ckpt_rc=0
+s8_mem_audit_rc=0
+s5_ab_regression_rc=0
+s7_sqlite3491_rc=0

@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="860" height="420" viewBox="0 0 860 420" font-family="Segoe UI, Arial, sans-serif">
+  <rect width="860" height="420" fill="#0f172a" rx="10"/>
+  <text x="28" y="34" fill="#f8fafc" font-size="18" font-weight="700">§3 Extreme Single-Key Contention — Conflict/Retry Ratio (Conflicts per Committed Txn)</text>
+  <text x="28" y="54" fill="#94a3b8" font-size="12">Same-PK UPDATE val = val + 1 across 1..64 concurrent writers (Zero Lost Updates on all levels)</text>
+
+  <line x1="28" y1="70" x2="44" y2="70" stroke="#22c55e" stroke-width="3"/>
+  <text x="50" y="74" fill="#cbd5e1" font-size="12">Linux Native</text>
+  <line x1="154.4" y1="70" x2="170.4" y2="70" stroke="#38bdf8" stroke-width="3"/>
+  <text x="176.4" y="74" fill="#cbd5e1" font-size="12">Linux PG Wire</text>
+  <line x1="288.0" y1="70" x2="304.0" y2="70" stroke="#f59e0b" stroke-width="3"/>
+  <text x="310.0" y="74" fill="#cbd5e1" font-size="12">Windows Native</text>
+  <line x1="428.8" y1="70" x2="444.8" y2="70" stroke="#f43f5e" stroke-width="3"/>
+  <text x="450.8" y="74" fill="#cbd5e1" font-size="12">Windows PG Wire</text>
+  <line x1="76" y1="358.0" x2="830" y2="358.0" stroke="#1e293b" stroke-width="1"/>
+  <text x="66" y="362.0" fill="#94a3b8" font-size="11" text-anchor="end">0.0x</text>
+  <line x1="76" y1="290.5" x2="830" y2="290.5" stroke="#1e293b" stroke-width="1"/>
+  <text x="66" y="294.5" fill="#94a3b8" font-size="11" text-anchor="end">4.0x</text>
+  <line x1="76" y1="223.0" x2="830" y2="223.0" stroke="#1e293b" stroke-width="1"/>
+  <text x="66" y="227.0" fill="#94a3b8" font-size="11" text-anchor="end">8.0x</text>
+  <line x1="76" y1="155.5" x2="830" y2="155.5" stroke="#1e293b" stroke-width="1"/>
+  <text x="66" y="159.5" fill="#94a3b8" font-size="11" text-anchor="end">11.9x</text>
+  <line x1="76" y1="88.0" x2="830" y2="88.0" stroke="#1e293b" stroke-width="1"/>
+  <text x="66" y="92.0" fill="#94a3b8" font-size="11" text-anchor="end">15.9x</text>
+  <text x="76.0" y="380.0" fill="#cbd5e1" font-size="11" text-anchor="middle">1w</text>
+  <text x="264.5" y="380.0" fill="#cbd5e1" font-size="11" text-anchor="middle">8w</text>
+  <text x="453.0" y="380.0" fill="#cbd5e1" font-size="11" text-anchor="middle">16w</text>
+  <text x="641.5" y="380.0" fill="#cbd5e1" font-size="11" text-anchor="middle">32w</text>
+  <text x="830.0" y="380.0" fill="#cbd5e1" font-size="11" text-anchor="middle">64w</text>
+  <polyline fill="none" stroke="#22c55e" stroke-width="2.6" points="76.0,358.0 264.5,353.8 453.0,351.7 641.5,345.6 830.0,337.9"/>
+  <circle cx="76.0" cy="358.0" r="4" fill="#22c55e"/>
+  <circle cx="264.5" cy="353.8" r="4" fill="#22c55e"/>
+  <circle cx="453.0" cy="351.7" r="4" fill="#22c55e"/>
+  <circle cx="641.5" cy="345.6" r="4" fill="#22c55e"/>
+  <circle cx="830.0" cy="337.9" r="4" fill="#22c55e"/>
+  <polyline fill="none" stroke="#38bdf8" stroke-width="2.6" points="76.0,358.0 264.5,350.8 453.0,347.7 641.5,334.0 830.0,311.3"/>
+  <circle cx="76.0" cy="358.0" r="4" fill="#38bdf8"/>
+  <circle cx="264.5" cy="350.8" r="4" fill="#38bdf8"/>
+  <circle cx="453.0" cy="347.7" r="4" fill="#38bdf8"/>
+  <circle cx="641.5" cy="334.0" r="4" fill="#38bdf8"/>
+  <circle cx="830.0" cy="311.3" r="4" fill="#38bdf8"/>
+  <polyline fill="none" stroke="#f59e0b" stroke-width="2.6" points="76.0,358.0 264.5,339.2 453.0,318.8 641.5,279.7 830.0,192.2"/>
+  <circle cx="76.0" cy="358.0" r="4" fill="#f59e0b"/>
+  <circle cx="264.5" cy="339.2" r="4" fill="#f59e0b"/>
+  <circle cx="453.0" cy="318.8" r="4" fill="#f59e0b"/>
+  <circle cx="641.5" cy="279.7" r="4" fill="#f59e0b"/>
+  <circle cx="830.0" cy="192.2" r="4" fill="#f59e0b"/>
+  <polyline fill="none" stroke="#f43f5e" stroke-width="2.6" points="76.0,358.0 264.5,336.9 453.0,308.1 641.5,251.4 830.0,123.2"/>
+  <circle cx="76.0" cy="358.0" r="4" fill="#f43f5e"/>
+  <circle cx="264.5" cy="336.9" r="4" fill="#f43f5e"/>
+  <circle cx="453.0" cy="308.1" r="4" fill="#f43f5e"/>
+  <circle cx="641.5" cy="251.4" r="4" fill="#f43f5e"/>
+  <circle cx="830.0" cy="123.2" r="4" fill="#f43f5e"/>
+</svg>

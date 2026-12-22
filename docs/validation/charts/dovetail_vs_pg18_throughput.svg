@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="440" viewBox="0 0 920 440" font-family="Segoe UI, Arial, sans-serif">
+  <rect width="920" height="440" fill="#ffffff" rx="8"/>
+  <text x="85" y="30" font-size="17" font-weight="700" fill="#0f172a">DovetailDB vs PostgreSQL 18 Throughput Ratio (>1.0x = DovetailDB Faster)</text>
+  <text x="85" y="50" font-size="12" fill="#475569">4 vCPU, Production Durability (WAL+FULL / synchronous_commit=on), A/B + B/A</text>
+  <line x1="85" y1="345.0" x2="890" y2="345.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="77" y="349.0" font-size="11" fill="#64748b" text-anchor="end">0.00</text>
+  <line x1="85" y1="291.0" x2="890" y2="291.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="77" y="295.0" font-size="11" fill="#64748b" text-anchor="end">0.69</text>
+  <line x1="85" y1="237.0" x2="890" y2="237.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="77" y="241.0" font-size="11" fill="#64748b" text-anchor="end">1.38</text>
+  <line x1="85" y1="183.0" x2="890" y2="183.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="77" y="187.0" font-size="11" fill="#64748b" text-anchor="end">2.08</text>
+  <line x1="85" y1="129.0" x2="890" y2="129.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="77" y="133.0" font-size="11" fill="#64748b" text-anchor="end">2.77</text>
+  <line x1="85" y1="75.0" x2="890" y2="75.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="77" y="79.0" font-size="11" fill="#64748b" text-anchor="end">3.46</text>
+  <text x="18" y="210.0" font-size="12" fill="#334155" transform="rotate(-90 18 210.0)" text-anchor="middle">Throughput Ratio (DovetailDB / PG18)</text>
+  <rect x="95.2" y="263.0" width="24.3" height="82.0" fill="#2563eb" rx="2"/>
+  <rect x="121.6" y="264.5" width="24.3" height="80.5" fill="#10b981" rx="2"/>
+  <text x="121.6" y="361" font-size="10.5" fill="#1e293b" text-anchor="end" transform="rotate(-25 121.6 361)">select 1</text>
+  <rect x="168.4" y="218.8" width="24.3" height="126.2" fill="#2563eb" rx="2"/>
+  <rect x="194.8" y="254.7" width="24.3" height="90.3" fill="#10b981" rx="2"/>
+  <text x="194.8" y="361" font-size="10.5" fill="#1e293b" text-anchor="end" transform="rotate(-25 194.8 361)">prepared pk</text>
+  <rect x="241.6" y="213.7" width="24.3" height="131.3" fill="#2563eb" rx="2"/>
+  <rect x="268.0" y="246.3" width="24.3" height="98.7" fill="#10b981" rx="2"/>
+  <text x="268.0" y="361" font-size="10.5" fill="#1e293b" text-anchor="end" transform="rotate(-25 268.0 361)">concurrent select </text>
+  <rect x="314.8" y="294.9" width="24.3" height="50.1" fill="#2563eb" rx="2"/>
+  <rect x="341.1" y="287.6" width="24.3" height="57.4" fill="#10b981" rx="2"/>
+  <text x="341.1" y="361" font-size="10.5" fill="#1e293b" text-anchor="end" transform="rotate(-25 341.1 361)">concurrent durable</text>
+  <rect x="388.0" y="261.5" width="24.3" height="83.5" fill="#2563eb" rx="2"/>
+  <rect x="414.3" y="287.2" width="24.3" height="57.8" fill="#10b981" rx="2"/>
+  <text x="414.3" y="361" font-size="10.5" fill="#1e293b" text-anchor="end" transform="rotate(-25 414.3 361)">mixed oltp 70 30 3</text>
+  <rect x="461.2" y="236.0" width="24.3" height="109.0" fill="#2563eb" rx="2"/>
+  <rect x="487.5" y="206.1" width="24.3" height="138.9" fill="#10b981" rx="2"/>
+  <text x="487.5" y="361" font-size="10.5" fill="#1e293b" text-anchor="end" transform="rotate(-25 487.5 361)">batch insert 100k</text>
+  <rect x="534.3" y="204.4" width="24.3" height="140.6" fill="#2563eb" rx="2"/>
+  <rect x="560.7" y="249.0" width="24.3" height="96.0" fill="#10b981" rx="2"/>
+  <text x="560.7" y="361" font-size="10.5" fill="#1e293b" text-anchor="end" transform="rotate(-25 560.7 361)">pipeline d128 100k</text>
+  <rect x="607.5" y="259.6" width="24.3" height="85.4" fill="#2563eb" rx="2"/>
+  <rect x="633.9" y="117.2" width="24.3" height="227.8" fill="#10b981" rx="2"/>
+  <text x="633.9" y="361" font-size="10.5" fill="#1e293b" text-anchor="end" transform="rotate(-25 633.9 361)">count sum 1m</text>
+  <rect x="680.7" y="217.5" width="24.3" height="127.5" fill="#2563eb" rx="2"/>
+  <rect x="707.0" y="110.2" width="24.3" height="234.8" fill="#10b981" rx="2"/>
+  <text x="707.0" y="361" font-size="10.5" fill="#1e293b" text-anchor="end" transform="rotate(-25 707.0 361)">group by 1m 1k</text>
+  <rect x="753.9" y="214.1" width="24.3" height="130.9" fill="#2563eb" rx="2"/>
+  <rect x="780.2" y="123.3" width="24.3" height="221.7" fill="#10b981" rx="2"/>
+  <text x="780.2" y="361" font-size="10.5" fill="#1e293b" text-anchor="end" transform="rotate(-25 780.2 361)">order by topk 1m</text>
+  <rect x="827.1" y="252.7" width="24.3" height="92.3" fill="#2563eb" rx="2"/>
+  <rect x="853.4" y="257.4" width="24.3" height="87.6" fill="#10b981" rx="2"/>
+  <text x="853.4" y="361" font-size="10.5" fill="#1e293b" text-anchor="end" transform="rotate(-25 853.4 361)">jsonb gin indexed </text>
+  <rect x="85" y="412" width="12" height="12" fill="#2563eb" rx="2"/>
+  <text x="101" y="422" font-size="11.5" fill="#1e293b">Linux 4v (GCP)</text>
+  <rect x="217" y="412" width="12" height="12" fill="#10b981" rx="2"/>
+  <text x="233" y="422" font-size="11.5" fill="#1e293b">Windows 4v (Azure)</text>
+</svg>

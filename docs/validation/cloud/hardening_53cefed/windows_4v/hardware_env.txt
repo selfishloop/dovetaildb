@@ -1,0 +1,9 @@
+﻿timestamp_utc=2026-12-22T11:42:30.6544243Z
+commit=53cefed
+hostname=dovetailwin
+os=Microsoft Windows Server 2022 Datacenter 10.0.20348 Build 20348
+cpu=INTEL(R) XEON(R) PLATINUM 8573C
+cores=2 logical=4
+ram_gib=15.99
+rustc=rustc 1.99.0 (b940084d7 2026-09-28)
+pg_port=15432

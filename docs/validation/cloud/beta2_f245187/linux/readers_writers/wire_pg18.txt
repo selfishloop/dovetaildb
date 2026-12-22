@@ -1,0 +1,40 @@
+# index_2r_0w_reads number of failed transactions: 0 (0.000%)
+index_2r_0w_reads 20229.530776
+# index_2r_2w_reads number of failed transactions: 0 (0.000%)
+index_2r_2w_reads 14413.170062
+# index_2r_2w_writes1 number of failed transactions: 0 (0.000%)
+index_2r_2w_writes1 1407.118798
+# index_2r_2w_writes0 number of failed transactions: 0 (0.000%)
+index_2r_2w_writes0 1406.875040
+# index_2r_0w_reads number of failed transactions: 0 (0.000%)
+index_2r_0w_reads 20357.441243
+# index_2r_2w_writes0 number of failed transactions: 0 (0.000%)
+index_2r_2w_writes0 1353.832508
+# index_2r_2w_reads number of failed transactions: 0 (0.000%)
+index_2r_2w_reads 14420.895618
+# index_2r_2w_writes1 number of failed transactions: 0 (0.000%)
+index_2r_2w_writes1 1352.524841
+# index_2r_0w_reads number of failed transactions: 0 (0.000%)
+index_2r_0w_reads 20354.708629
+# index_2r_2w_writes0 number of failed transactions: 0 (0.000%)
+index_2r_2w_writes0 1402.180379
+# index_2r_2w_writes1 number of failed transactions: 0 (0.000%)
+index_2r_2w_writes1 1403.000649
+# index_2r_2w_reads number of failed transactions: 0 (0.000%)
+index_2r_2w_reads 14342.447201
+# index_2r_0w_reads number of failed transactions: 0 (0.000%)
+index_2r_0w_reads 20332.809279
+# index_2r_2w_reads number of failed transactions: 0 (0.000%)
+index_2r_2w_reads 14479.516616
+# index_2r_2w_writes1 number of failed transactions: 0 (0.000%)
+index_2r_2w_writes1 1378.344677
+# index_2r_2w_writes0 number of failed transactions: 0 (0.000%)
+index_2r_2w_writes0 1379.149459
+# index_2r_0w_reads number of failed transactions: 0 (0.000%)
+index_2r_0w_reads 20051.671725
+# index_2r_2w_writes0 number of failed transactions: 0 (0.000%)
+index_2r_2w_writes0 1310.287730
+# index_2r_2w_writes1 number of failed transactions: 0 (0.000%)
+index_2r_2w_writes1 1310.585793
+# index_2r_2w_reads number of failed transactions: 0 (0.000%)
+index_2r_2w_reads 14377.973126

@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="440" viewBox="0 0 920 440" font-family="Segoe UI, Arial, sans-serif">
+  <rect width="920" height="440" fill="#ffffff" rx="8"/>
+  <text x="85" y="30" font-size="17" font-weight="700" fill="#0f172a">Linux Peak Throughput: 4 vCPU vs 8 vCPU</text>
+  <text x="85" y="50" font-size="12" fill="#475569">Embedded, PG Wire, and PostgreSQL 18 across Read / Write / Mixed OLTP</text>
+  <line x1="85" y1="345.0" x2="890" y2="345.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="77" y="349.0" font-size="11" fill="#64748b" text-anchor="end">1</text>
+  <line x1="85" y1="291.0" x2="890" y2="291.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="77" y="295.0" font-size="11" fill="#64748b" text-anchor="end">27</text>
+  <line x1="85" y1="237.0" x2="890" y2="237.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="77" y="241.0" font-size="11" fill="#64748b" text-anchor="end">726</text>
+  <line x1="85" y1="183.0" x2="890" y2="183.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="77" y="187.0" font-size="11" fill="#64748b" text-anchor="end">19,558</text>
+  <line x1="85" y1="129.0" x2="890" y2="129.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="77" y="133.0" font-size="11" fill="#64748b" text-anchor="end">526,951</text>
+  <line x1="85" y1="75.0" x2="890" y2="75.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="77" y="79.0" font-size="11" fill="#64748b" text-anchor="end">14,197,535</text>
+  <text x="18" y="210.0" font-size="12" fill="#334155" transform="rotate(-90 18 210.0)" text-anchor="middle">Peak Throughput (ops/s)</text>
+  <rect x="97.5" y="101.7" width="30.2" height="243.3" fill="#2563eb" rx="2"/>
+  <text x="112.6" y="97.7" font-size="9" fill="#334155" text-anchor="middle">2,783,436</text>
+  <rect x="129.7" y="99.5" width="30.2" height="245.5" fill="#10b981" rx="2"/>
+  <text x="144.8" y="95.5" font-size="9" fill="#334155" text-anchor="middle">3,176,960</text>
+  <text x="129.7" y="361" font-size="10.5" fill="#1e293b" text-anchor="end" transform="rotate(-25 129.7 361)">Embe read</text>
+  <rect x="187.0" y="176.9" width="30.2" height="168.1" fill="#2563eb" rx="2"/>
+  <text x="202.1" y="172.9" font-size="9" fill="#334155" text-anchor="middle">28,440</text>
+  <rect x="219.2" y="176.4" width="30.2" height="168.6" fill="#10b981" rx="2"/>
+  <text x="234.3" y="172.4" font-size="9" fill="#334155" text-anchor="middle">29,177</text>
+  <text x="219.2" y="361" font-size="10.5" fill="#1e293b" text-anchor="end" transform="rotate(-25 219.2 361)">Embe write</text>
+  <rect x="276.4" y="157.7" width="30.2" height="187.3" fill="#2563eb" rx="2"/>
+  <text x="291.5" y="153.7" font-size="9" fill="#334155" text-anchor="middle">91,778</text>
+  <rect x="308.6" y="156.4" width="30.2" height="188.6" fill="#10b981" rx="2"/>
+  <text x="323.7" y="152.4" font-size="9" fill="#334155" text-anchor="middle">99,369</text>
+  <text x="308.6" y="361" font-size="10.5" fill="#1e293b" text-anchor="end" transform="rotate(-25 308.6 361)">Embe mixed</text>
+  <rect x="365.9" y="147.1" width="30.2" height="197.9" fill="#2563eb" rx="2"/>
+  <text x="381.0" y="143.1" font-size="9" fill="#334155" text-anchor="middle">175,177</text>
+  <rect x="398.1" y="135.1" width="30.2" height="209.9" fill="#10b981" rx="2"/>
+  <text x="413.2" y="131.1" font-size="9" fill="#334155" text-anchor="middle">363,682</text>
+  <text x="398.1" y="361" font-size="10.5" fill="#1e293b" text-anchor="end" transform="rotate(-25 398.1 361)">PG W read</text>
+  <rect x="455.3" y="170.8" width="30.2" height="174.2" fill="#2563eb" rx="2"/>
+  <text x="470.4" y="166.8" font-size="9" fill="#334155" text-anchor="middle">41,065</text>
+  <rect x="487.5" y="162.3" width="30.2" height="182.7" fill="#10b981" rx="2"/>
+  <text x="502.6" y="158.3" font-size="9" fill="#334155" text-anchor="middle">69,200</text>
+  <text x="487.5" y="361" font-size="10.5" fill="#1e293b" text-anchor="end" transform="rotate(-25 487.5 361)">PG W write</text>
+  <rect x="544.7" y="160.6" width="30.2" height="184.4" fill="#2563eb" rx="2"/>
+  <text x="559.8" y="156.6" font-size="9" fill="#334155" text-anchor="middle">76,533</text>
+  <rect x="576.9" y="150.3" width="30.2" height="194.7" fill="#10b981" rx="2"/>
+  <text x="592.0" y="146.3" font-size="9" fill="#334155" text-anchor="middle">143,351</text>
+  <text x="576.9" y="361" font-size="10.5" fill="#1e293b" text-anchor="end" transform="rotate(-25 576.9 361)">PG W mixed</text>
+  <rect x="634.2" y="154.4" width="30.2" height="190.6" fill="#2563eb" rx="2"/>
+  <text x="649.3" y="150.4" font-size="9" fill="#334155" text-anchor="middle">112,156</text>
+  <rect x="666.4" y="142.4" width="30.2" height="202.6" fill="#10b981" rx="2"/>
+  <text x="681.5" y="138.4" font-size="9" fill="#334155" text-anchor="middle">233,408</text>
+  <text x="666.4" y="361" font-size="10.5" fill="#1e293b" text-anchor="end" transform="rotate(-25 666.4 361)">Post read</text>
+  <rect x="723.6" y="174.6" width="30.2" height="170.4" fill="#2563eb" rx="2"/>
+  <text x="738.7" y="170.6" font-size="9" fill="#334155" text-anchor="middle">32,728</text>
+  <rect x="755.8" y="162.2" width="30.2" height="182.8" fill="#10b981" rx="2"/>
+  <text x="770.9" y="158.2" font-size="9" fill="#334155" text-anchor="middle">69,449</text>
+  <text x="755.8" y="361" font-size="10.5" fill="#1e293b" text-anchor="end" transform="rotate(-25 755.8 361)">Post write</text>
+  <rect x="813.1" y="166.4" width="30.2" height="178.6" fill="#2563eb" rx="2"/>
+  <text x="828.2" y="162.4" font-size="9" fill="#334155" text-anchor="middle">53,928</text>
+  <rect x="845.3" y="154.2" width="30.2" height="190.8" fill="#10b981" rx="2"/>
+  <text x="860.4" y="150.2" font-size="9" fill="#334155" text-anchor="middle">113,415</text>
+  <text x="845.3" y="361" font-size="10.5" fill="#1e293b" text-anchor="end" transform="rotate(-25 845.3 361)">Post mixed</text>
+  <rect x="85" y="412" width="12" height="12" fill="#2563eb" rx="2"/>
+  <text x="101" y="422" font-size="11.5" fill="#1e293b">4 vCPU (n2-standard-4)</text>
+  <rect x="273" y="412" width="12" height="12" fill="#10b981" rx="2"/>
+  <text x="289" y="422" font-size="11.5" fill="#1e293b">8 vCPU (n2-standard-8)</text>
+</svg>

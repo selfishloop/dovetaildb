@@ -1,0 +1,12 @@
+smoke_rc=0
+cargo_test_rc=101
+s10_sqlite_core_rc=0
+s10_sqlite_stress_rc=0
+s10_sqlite_p1_rc=0
+s7_emb_rc=0
+s9_startup_rc=0
+s8_cabi_rc=1
+s15_pg18_4v_rc=0
+s16_overhead_rc=0
+s16_uds_rc=0
+pgwire_full_rc=0

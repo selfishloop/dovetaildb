@@ -1,0 +1,7 @@
+{
+  "os": "linux-x86_64",
+  "profile": "full",
+  "results": [
+    {"id": 52, "name": "PG Wire Trace Diff", "category": "reliability", "status": "PASS", "elapsed_ms": 20.994, "primary_metric": "10/10 traces identical", "p50_us": 0.000, "p95_us": 0.000, "p99_us": 0.000, "server_rss_mib": 5.523, "server_peak_rss_mib": 5.523, "server_cpu_ms": 0.000, "server_threads": 2, "server_handles": 8, "details": "vs PostgreSQL @127.0.0.1:15432 | 0 diffs across 10 wire-level flows"}
+  ]
+}

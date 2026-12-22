@@ -1,0 +1,11 @@
+=== §2 P0: Transaction & Durability Verification (9 Scenarios, WAL+FULL) ===
+  [DUR 100k_single_txn       ] PASS | 39.4ms | txns=1 | wal_syncs=1 wal_bytes=4004356 dwb_bytes=3756516 dirty=228 ckpt=33.7ms reopen=100000/100000 ic=true
+  [DUR 1m_4096_per_txn       ] PASS | 789.7ms | txns=245 | wal_syncs=246 wal_bytes=37021560 dwb_bytes=34366380 dirty=193 ckpt=13.4ms reopen=1000000/1000000 ic=true
+  [DUR 10k_autocommit_ins    ] PASS | 2876.0ms (0.29ms/fsync) | wal_syncs=10000 (req>=10000) wal_bytes=1110000 ckpt=5.1ms reopen=10000/10000 ic=true
+  [DUR mid_txn_constraint    ] PASS | cnt=2/2 sum=30/30 ic=true
+  [DUR explicit_rollback     ] PASS | cnt=500/500 sum=125250/125250 ic=true
+  [DUR pre_commit_kill       ] PASS | acked=100 found=100 lost=0 ambig=0 uncmt_leak=0 rec=0.2ms ic=OK
+  [DUR post_commit_kill      ] PASS | acked=226 found=227 lost=0 ambig=1 uncmt_leak=0 rec=0.4ms ic=OK
+  [DUR mid_checkpoint_kill   ] PASS | acked=10500 found=10500 lost=0 ambig=0 uncmt_leak=0 rec=0.2ms ic=OK
+  [DUR mid_group_commit_kill ] PASS | acked=1211 found=1218 lost=0 ambig=7 uncmt_leak=0 rec=0.9ms ic=OK
+Wrote §2 durability JSON: /opt/dovetail-bench/val_f245187/res/durability.json

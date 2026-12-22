@@ -1,0 +1,11 @@
+{
+  "git_commit": "a3854d2",
+  "os": "Linux-7.0.0-1021-gcp-x86_64-with-glibc2.39",
+  "kernel": "7.0.0-1021-gcp",
+  "cpu": "Model name:                              Intel(R) Xeon(R) CPU @ 2.60GHz",
+  "vcpus": "4",
+  "glibc": "ldd (Ubuntu GLIBC 2.39-0ubuntu8.13) 2.39",
+  "rustc": "rustc 1.99.0 (b940084d7 2026-09-28)",
+  "mimalloc_pkg": "2.1.2+ds-2",
+  "jemalloc_pkg": "5.3.0-2build1"
+}

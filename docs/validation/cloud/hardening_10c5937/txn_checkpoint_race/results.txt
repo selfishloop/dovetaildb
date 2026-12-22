@@ -1,0 +1,12 @@
+== 99c723d run 1
+  img=10 leaked=1 lost=0 ["ok"]
+  img=13 leaked=1 lost=0 ["ok"]
+  img=49 leaked=1 lost=0 ["ok"]
+mode=ckpt images=1010 checkpoints_done=981 bad=76 leaked_uncommitted=80 lost_committed=29 integrity_bad=0 rolled_back_txns=56410
+== 99c723d run 2
+  img=2 leaked=1 lost=0 ["ok"]
+  img=29 leaked=1 lost=0 ["ok"]
+  img=50 leaked=1 lost=0 ["ok"]
+mode=ckpt images=868 checkpoints_done=830 bad=79 leaked_uncommitted=80 lost_committed=12 integrity_bad=0 rolled_back_txns=55817
+== ce79d1d
+mode=ckpt images=866 checkpoints_done=828 bad=0 leaked_uncommitted=0 lost_committed=0 integrity_bad=0 rolled_back_txns=47402

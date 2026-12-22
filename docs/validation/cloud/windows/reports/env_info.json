@@ -1,0 +1,18 @@
+﻿{
+    "git_commit":  "a3854d2",
+    "build_profile":  "release",
+    "cloud":  "azure-swedencentral (Standard_D4s_v5)",
+    "os":  "Microsoft Windows Server 2022 Datacenter (10.0.20348)",
+    "cpu_model":  "INTEL(R) XEON(R) PLATINUM 8573C",
+    "vcpus":  4,
+    "ram_total_gib":  16,
+    "rustc":  "rustc 1.99.0 (b940084d7 2026-09-28)",
+    "cargo":  "cargo 1.99.0 (5f94df478 2026-08-27)",
+    "pg18":  "PostgreSQL 18.7 on x86_64-windows, compiled by msvc-19.44.35230, 64-bit",
+    "python":  "Python 3.12.10",
+    "node":  "v26.15.1",
+    "go":  "go version go1.27.5 windows/amd64",
+    "dotnet":  "8.0.428",
+    "java":  "openjdk version \"21.0.13.1\" 2026-11-17 LTS",
+    "php":  "PHP 8.6.1 (cli) (built: Dec 15 2026 21:34:17) (NTS Visual C++ 2026 x64)"
+}

@@ -1,0 +1,7 @@
+{
+  "os": "windows-x86_64",
+  "profile": "quick",
+  "results": [
+    {"id": 48, "name": "Soak smoke (fixed)", "category": "reliability", "status": "PASS", "elapsed_ms": 15024.476, "primary_metric": "6382 ops/s (15s, 16c)", "p50_us": 78.800, "p95_us": 9682.700, "p99_us": 12271.100, "server_rss_mib": 10.629, "server_peak_rss_mib": 14.160, "server_cpu_ms": 5328.125, "server_threads": 4, "server_handles": 81, "details": "wk=fixed rows=100000/100000 ops=95892 err=0 drainSnaps=0 drainConns=1 ckpt=75.2ms walAfterCkpt=0B vsAfterCkpt=0B reopen=5.8ms ic=OK | rss 3.8->10.4->postCkpt 10.7M thr 4->4 hnd 80->81 | csv=C:\\DovetailBench\\telemetry\\soak_48_fixed_smoke_16c.csv"}
+  ]
+}

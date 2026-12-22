@@ -1,0 +1,18 @@
+{
+  "os": "linux-x86_64",
+  "cpus": 8,
+  "screening": [
+    {"profile":"default_glibc","tps":57913.8,"ops":5216704,"r_p50_us":42.3,"r_p99_us":153.8,"w_p50_us":1634.5,"w_p99_us":2858.7,"peak_rss_mib":82.96,"idle_rss_mib":82.96,"post_ckpt_rss_mib":83.04,"cpu_us_per_op":34.347,"conflicts":2520,"lost_updates":0,"per_key_ok":true,"integrity_ok":true,"pass":true},
+    {"profile":"arena_2","tps":56379.1,"ops":5077985,"r_p50_us":47.6,"r_p99_us":177.5,"w_p50_us":1676.9,"w_p99_us":2911.9,"peak_rss_mib":26.98,"idle_rss_mib":26.61,"post_ckpt_rss_mib":26.69,"cpu_us_per_op":37.716,"conflicts":2447,"lost_updates":0,"per_key_ok":true,"integrity_ok":true,"pass":true},
+    {"profile":"arena_4","tps":58394.3,"ops":5259440,"r_p50_us":44.5,"r_p99_us":160.8,"w_p50_us":1619.2,"w_p99_us":2765.6,"peak_rss_mib":37.70,"idle_rss_mib":37.03,"post_ckpt_rss_mib":37.05,"cpu_us_per_op":36.051,"conflicts":2484,"lost_updates":0,"per_key_ok":true,"integrity_ok":true,"pass":true},
+    {"profile":"arena_8","tps":58650.0,"ops":5282533,"r_p50_us":43.5,"r_p99_us":158.3,"w_p50_us":1616.4,"w_p99_us":2774.6,"peak_rss_mib":50.98,"idle_rss_mib":50.51,"post_ckpt_rss_mib":50.53,"cpu_us_per_op":35.368,"conflicts":2678,"lost_updates":0,"per_key_ok":true,"integrity_ok":true,"pass":true}
+  ],
+  "confirmation_3x": [
+    {"profile":"arena_4_r1","tps":58145.8,"ops":5237090,"r_p50_us":44.5,"r_p99_us":160.8,"w_p50_us":1630.0,"w_p99_us":2799.8,"peak_rss_mib":37.92,"idle_rss_mib":37.48,"post_ckpt_rss_mib":37.54,"cpu_us_per_op":35.907,"conflicts":2419,"lost_updates":0,"per_key_ok":true,"integrity_ok":true,"pass":true},
+    {"profile":"arena_4_r2","tps":58536.2,"ops":5272410,"r_p50_us":44.7,"r_p99_us":167.7,"w_p50_us":1617.4,"w_p99_us":2801.9,"peak_rss_mib":37.96,"idle_rss_mib":37.52,"post_ckpt_rss_mib":37.60,"cpu_us_per_op":36.169,"conflicts":2674,"lost_updates":0,"per_key_ok":true,"integrity_ok":true,"pass":true},
+    {"profile":"arena_4_r3","tps":58816.8,"ops":5297626,"r_p50_us":44.5,"r_p99_us":159.2,"w_p50_us":1613.3,"w_p99_us":2762.4,"peak_rss_mib":38.18,"idle_rss_mib":37.73,"post_ckpt_rss_mib":37.75,"cpu_us_per_op":35.705,"conflicts":2337,"lost_updates":0,"per_key_ok":true,"integrity_ok":true,"pass":true},
+    {"profile":"arena_8_r1","tps":59898.1,"ops":5395188,"r_p50_us":42.8,"r_p99_us":150.7,"w_p50_us":1579.7,"w_p99_us":2703.4,"peak_rss_mib":54.03,"idle_rss_mib":47.41,"post_ckpt_rss_mib":47.45,"cpu_us_per_op":34.596,"conflicts":2681,"lost_updates":0,"per_key_ok":true,"integrity_ok":true,"pass":true},
+    {"profile":"arena_8_r2","tps":57840.5,"ops":5209809,"r_p50_us":43.4,"r_p99_us":157.5,"w_p50_us":1634.8,"w_p99_us":2815.8,"peak_rss_mib":49.41,"idle_rss_mib":49.41,"post_ckpt_rss_mib":49.46,"cpu_us_per_op":35.120,"conflicts":2396,"lost_updates":0,"per_key_ok":true,"integrity_ok":true,"pass":true},
+    {"profile":"arena_8_r3","tps":61675.0,"ops":5555155,"r_p50_us":41.7,"r_p99_us":136.0,"w_p50_us":1533.7,"w_p99_us":2639.1,"peak_rss_mib":49.33,"idle_rss_mib":48.87,"post_ckpt_rss_mib":48.93,"cpu_us_per_op":33.423,"conflicts":2735,"lost_updates":0,"per_key_ok":true,"integrity_ok":true,"pass":true}
+  ]
+}

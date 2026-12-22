@@ -1,0 +1,377 @@
+Local Windows. before = 72a4893, after = ac63aea
+
+== before (conc.rs, reads without an index)
+none      auto_other_col writes= 30513 auto_reads=35776 bad=12 | txn_reads=17465 bad=0
+none      txn_swap       writes= 20964 auto_reads=32270 bad=0 | txn_reads=22364 bad=0
+none      txn_rollback   writes= 21451 auto_reads=35879 bad=1081 | txn_reads=21076 bad=150
+
+== after: tests, probes, conc.rs
+workspace rc 0
+passed 125 failed 0
+head 0
+v5 0
+SPEEDDONE
+t_fix 0
+tfp 0
+dur 0
+crash 0
+== snap
+no_index   expected=1 everywhere | UPDATE: while_open=1 older_snapshot=1 | DELETE: while_open=1 older_snapshot=1
+btree      expected=1 everywhere | UPDATE: while_open=1 older_snapshot=1 | DELETE: while_open=1 older_snapshot=1
+composite  expected=1 everywhere | UPDATE: while_open=1 older_snapshot=1 | DELETE: while_open=1 older_snapshot=1
+json_path  expected=1 everywhere | UPDATE: while_open=1 older_snapshot=1 | DELETE: while_open=1 older_snapshot=1
+gin        expected=1 everywhere | UPDATE: while_open=1 older_snapshot=1 | DELETE: while_open=1 older_snapshot=1
+fts        expected=1 everywhere | UPDATE: while_open=1 older_snapshot=1 | DELETE: while_open=1 older_snapshot=1
+== post
+btree  explicit_txn=false runs_with_missing_rows=0/10 missing_rows=0 reported_by_integrity_check=0
+btree  explicit_txn=true runs_with_missing_rows=0/10 missing_rows=0 reported_by_integrity_check=0
+gin    explicit_txn=false runs_with_missing_rows=0/10 missing_rows=0 reported_by_integrity_check=0
+gin    explicit_txn=true runs_with_missing_rows=0/10 missing_rows=0 reported_by_integrity_check=0
+fts    explicit_txn=false runs_with_missing_rows=0/10 missing_rows=0 reported_by_integrity_check=0
+fts    explicit_txn=true runs_with_missing_rows=0/10 missing_rows=0 reported_by_integrity_check=0
+== idx
+btree own_txn=false commit=true ddl=ok lookup=[3] OK integrity=["ok"]
+fts own_txn=false commit=true ddl=ok lookup=[3] OK integrity=["ok"]
+btree own_txn=false commit=false ddl=ok lookup=[3] OK integrity=["ok"]
+fts own_txn=false commit=false ddl=ok lookup=[3] OK integrity=["ok"]
+btree own_txn=true commit=true ddl=ok lookup=[3] OK integrity=["ok"]
+fts own_txn=true commit=true ddl=ok lookup=[3] OK integrity=["ok"]
+btree own_txn=true commit=false ddl=ok lookup=[3] OK integrity=["ok"]
+fts own_txn=true commit=false ddl=ok lookup=[3] OK integrity=["ok"]
+== idx2
+btree index_before_txn=true other_reader_sees_old=1 expected=1
+btree index_before_txn=false other_reader_sees_old=1 expected=1
+fts index_before_txn=true other_reader_sees_old=1 expected=1
+fts index_before_txn=false other_reader_sees_old=1 expected=1
+gin index_before_txn=true other_reader_sees_old=1 expected=1
+gin index_before_txn=false other_reader_sees_old=1 expected=1
+concurrent_autocommit (v) bad=0/15
+concurrent_autocommit USING fts (s) bad=0/15
+== conc
+none      auto_other_col writes= 23184 auto_reads=22881 bad=0 | txn_reads=13504 bad=0
+none      txn_swap       writes= 14129 auto_reads=23005 bad=0 | txn_reads=15443 bad=0
+none      txn_rollback   writes= 15548 auto_reads=23926 bad=0 | txn_reads=15447 bad=0
+btree     auto_other_col writes=108916 auto_reads=35536 bad=0 | txn_reads=32491 bad=0
+btree     txn_swap       writes= 49178 auto_reads=34747 bad=0 | txn_reads=35285 bad=0
+btree     txn_rollback   writes= 55708 auto_reads=37265 bad=0 | txn_reads=36627 bad=0
+composite auto_other_col writes=115179 auto_reads=31275 bad=0 | txn_reads=29416 bad=0
+composite txn_swap       writes= 50024 auto_reads=32128 bad=0 | txn_reads=30984 bad=0
+composite txn_rollback   writes= 53568 auto_reads=33767 bad=0 | txn_reads=32345 bad=0
+path      auto_other_col writes=123756 auto_reads=23484 bad=0 | txn_reads=22769 bad=0
+path      txn_swap       writes= 50498 auto_reads=25696 bad=0 | txn_reads=24388 bad=0
+path      txn_rollback   writes= 57616 auto_reads=27685 bad=0 | txn_reads=25896 bad=0
+gin       auto_other_col writes= 99121 auto_reads=23279 bad=0 | txn_reads=22032 bad=0
+gin       txn_swap       writes= 48375 auto_reads=22737 bad=0 | txn_reads=21998 bad=0
+gin       txn_rollback   writes= 62830 auto_reads=24066 bad=0 | txn_reads=24074 bad=0
+fts       auto_other_col writes= 88400 auto_reads=33410 bad=0 | txn_reads=31757 bad=0
+fts       txn_swap       writes= 38761 auto_reads=34933 bad=0 | txn_reads=32863 bad=0
+fts       txn_rollback   writes= 60755 auto_reads=36668 bad=0 | txn_reads=34317 bad=0
+== txck
+mode=ckpt images=421 checkpoints_done=402 bad=0 leaked_uncommitted=0 lost_committed=0 integrity_bad=0 rolled_back_txns=23377
+mode=ddl images=40 bad=0
+== probe
+mode=ddl1 runs=20 bad=0
+mode=vac runs=20 bad=0
+== e2e
+iterations=4 bad=0 stale_reads=0 errs=0 total_mismatch=0 updates=7492
+      9 crash.json:"status":"PASS"
+      9 dur.json:"status":"PASS"
+ALLDONE
+
+Tests of 72eeefc alone: 123/123
+
+== speed before (perf, iperf, mixed; 3 runs, before always ran first)
+get_raw_1 2155534
+get_prep_1 1415314
+insert_1 200919
+get_raw_8 4118696
+get_prep_8 4876248
+insert_8 66380
+read_btree_idle              67624
+read_gin_idle                46618
+read_fts_idle                57210
+update_autocommit            31786
+read_btree_100_old_versions  15758
+read_gin_100_old_versions    8108
+read_fts_100_old_versions    6916
+read_btree_10000_old_versions 168
+read_gin_10000_old_versions  70
+read_fts_10000_old_versions  59
+scan_2r_0w_reads 1668
+scan_2r_2w_reads 1203
+scan_2r_2w_writes 883
+scan_2r_2w_txn_reads 1164
+scan_2r_2w_txn_writes 991
+index_4r_0w_reads 219179
+index_2r_2w_reads 88744
+index_2r_2w_writes 90404
+index_2r_2w_txn_reads 60753
+index_2r_2w_txn_writes 82111
+point_2r_2w_reads 2346932
+point_2r_2w_writes 98003
+point_2r_2w_txn_reads 2282704
+point_2r_2w_txn_writes 83007
+write_0r_2w_writes 130404
+write_0r_2w_txn_writes 110356
+get_raw_1 2284929
+get_prep_1 1566638
+insert_1 180315
+get_raw_8 4209725
+get_prep_8 4695541
+insert_8 64986
+read_btree_idle              73424
+read_gin_idle                47936
+read_fts_idle                63611
+update_autocommit            32774
+read_btree_100_old_versions  16348
+read_gin_100_old_versions    7866
+read_fts_100_old_versions    7156
+read_btree_10000_old_versions 171
+read_gin_10000_old_versions  76
+read_fts_10000_old_versions  57
+scan_2r_0w_reads 1428
+scan_2r_2w_reads 1356
+scan_2r_2w_writes 885
+scan_2r_2w_txn_reads 1253
+scan_2r_2w_txn_writes 1014
+index_4r_0w_reads 216219
+index_2r_2w_reads 94144
+index_2r_2w_writes 97592
+index_2r_2w_txn_reads 61006
+index_2r_2w_txn_writes 81981
+point_2r_2w_reads 2413593
+point_2r_2w_writes 105721
+point_2r_2w_txn_reads 2244680
+point_2r_2w_txn_writes 82368
+write_0r_2w_writes 122773
+write_0r_2w_txn_writes 108619
+get_raw_1 2377615
+get_prep_1 1714554
+insert_1 201863
+get_raw_8 4096192
+get_prep_8 4594864
+insert_8 71507
+read_btree_idle              77318
+read_gin_idle                47599
+read_fts_idle                63126
+update_autocommit            33641
+read_btree_100_old_versions  17791
+read_gin_100_old_versions    6970
+read_fts_100_old_versions    5896
+read_btree_10000_old_versions 185
+read_gin_10000_old_versions  91
+read_fts_10000_old_versions  74
+scan_2r_0w_reads 1348
+scan_2r_2w_reads 1281
+scan_2r_2w_writes 967
+scan_2r_2w_txn_reads 1223
+scan_2r_2w_txn_writes 1082
+index_4r_0w_reads 216416
+index_2r_2w_reads 92491
+index_2r_2w_writes 96479
+index_2r_2w_txn_reads 61012
+index_2r_2w_txn_writes 82589
+point_2r_2w_reads 2217131
+point_2r_2w_writes 83281
+point_2r_2w_txn_reads 1986991
+point_2r_2w_txn_writes 70089
+write_0r_2w_writes 98479
+write_0r_2w_txn_writes 99795
+
+== speed after
+get_raw_1 2735375
+get_prep_1 1796964
+insert_1 205402
+get_raw_8 4043394
+get_prep_8 4693099
+insert_8 74196
+read_btree_idle              67781
+read_gin_idle                42571
+read_fts_idle                46272
+update_autocommit            32328
+read_btree_100_old_versions  15916
+read_gin_100_old_versions    8676
+read_fts_100_old_versions    7156
+read_btree_10000_old_versions 182
+read_gin_10000_old_versions  87
+read_fts_10000_old_versions  55
+scan_2r_0w_reads 1268
+scan_2r_2w_reads 1135
+scan_2r_2w_writes 847
+scan_2r_2w_txn_reads 1155
+scan_2r_2w_txn_writes 926
+index_4r_0w_reads 169983
+index_2r_2w_reads 76274
+index_2r_2w_writes 96880
+index_2r_2w_txn_reads 68758
+index_2r_2w_txn_writes 83500
+point_2r_2w_reads 2310088
+point_2r_2w_writes 95676
+point_2r_2w_txn_reads 2200505
+point_2r_2w_txn_writes 83088
+write_0r_2w_writes 108186
+write_0r_2w_txn_writes 102995
+get_raw_1 2737218
+get_prep_1 1636403
+insert_1 172519
+get_raw_8 3969860
+get_prep_8 4714179
+insert_8 62134
+read_btree_idle              59918
+read_gin_idle                43150
+read_fts_idle                50934
+update_autocommit            27467
+read_btree_100_old_versions  13314
+read_gin_100_old_versions    7302
+read_fts_100_old_versions    4713
+read_btree_10000_old_versions 86
+read_gin_10000_old_versions  62
+read_fts_10000_old_versions  58
+scan_2r_0w_reads 1060
+scan_2r_2w_reads 810
+scan_2r_2w_writes 774
+scan_2r_2w_txn_reads 1061
+scan_2r_2w_txn_writes 891
+index_4r_0w_reads 208673
+index_2r_2w_reads 76230
+index_2r_2w_writes 103334
+index_2r_2w_txn_reads 67547
+index_2r_2w_txn_writes 86733
+point_2r_2w_reads 2355497
+point_2r_2w_writes 104994
+point_2r_2w_txn_reads 2231564
+point_2r_2w_txn_writes 82569
+write_0r_2w_writes 115704
+write_0r_2w_txn_writes 97144
+get_raw_1 2470076
+get_prep_1 1667639
+insert_1 195752
+get_raw_8 4247409
+get_prep_8 4778735
+insert_8 64780
+read_btree_idle              56406
+read_gin_idle                38952
+read_fts_idle                47787
+update_autocommit            24264
+read_btree_100_old_versions  13783
+read_gin_100_old_versions    6554
+read_fts_100_old_versions    7699
+read_btree_10000_old_versions 179
+read_gin_10000_old_versions  82
+read_fts_10000_old_versions  70
+scan_2r_0w_reads 1276
+scan_2r_2w_reads 1161
+scan_2r_2w_writes 928
+scan_2r_2w_txn_reads 1263
+scan_2r_2w_txn_writes 1113
+index_4r_0w_reads 166292
+index_2r_2w_reads 75625
+index_2r_2w_writes 99284
+index_2r_2w_txn_reads 67195
+index_2r_2w_txn_writes 84500
+point_2r_2w_reads 2332428
+point_2r_2w_writes 101899
+point_2r_2w_txn_reads 2163925
+point_2r_2w_txn_writes 80012
+write_0r_2w_writes 107399
+write_0r_2w_txn_writes 94782
+
+== speed repeated in alternating order, 6 runs: before
+read_btree_idle              68634
+read_gin_idle                50778
+read_fts_idle                63605
+update_autocommit            33233
+scan_2r_0w_reads 1620
+index_4r_0w_reads 209225
+write_0r_2w_writes 130531
+write_0r_2w_txn_writes 110980
+read_btree_idle              74623
+read_gin_idle                46108
+read_fts_idle                63614
+update_autocommit            33152
+scan_2r_0w_reads 1398
+index_4r_0w_reads 212762
+write_0r_2w_writes 101181
+write_0r_2w_txn_writes 106184
+read_btree_idle              79838
+read_gin_idle                52952
+read_fts_idle                64193
+update_autocommit            32898
+scan_2r_0w_reads 1480
+index_4r_0w_reads 226694
+write_0r_2w_writes 131922
+write_0r_2w_txn_writes 108016
+read_btree_idle              70247
+read_gin_idle                42455
+read_fts_idle                56992
+update_autocommit            34170
+scan_2r_0w_reads 1330
+index_4r_0w_reads 201497
+write_0r_2w_writes 122989
+write_0r_2w_txn_writes 109939
+read_btree_idle              74491
+read_gin_idle                45527
+read_fts_idle                55664
+update_autocommit            28761
+scan_2r_0w_reads 1186
+index_4r_0w_reads 210749
+write_0r_2w_writes 120826
+write_0r_2w_txn_writes 110272
+read_btree_idle              77740
+read_gin_idle                51994
+read_fts_idle                67085
+update_autocommit            35214
+scan_2r_0w_reads 1361
+index_4r_0w_reads 222976
+write_0r_2w_writes 133523
+write_0r_2w_txn_writes 108089
+
+== after
+read_btree_idle              64961
+read_gin_idle                46243
+read_fts_idle                56328
+update_autocommit            33776
+scan_2r_0w_reads 1416
+index_4r_0w_reads 221121
+write_0r_2w_writes 97623
+write_0r_2w_txn_writes 106379
+read_btree_idle              63856
+read_gin_idle                50208
+read_fts_idle                65666
+update_autocommit            34303
+scan_2r_0w_reads 1666
+index_4r_0w_reads 198579
+write_0r_2w_writes 125065
+write_0r_2w_txn_writes 108406
+read_btree_idle              72389
+read_gin_idle                43998
+read_fts_idle                63706
+update_autocommit            31427
+scan_2r_0w_reads 1240
+index_4r_0w_reads 176136
+write_0r_2w_writes 123334
+write_0r_2w_txn_writes 112206
+read_btree_idle              67921
+read_gin_idle                48495
+read_fts_idle                60286
+update_autocommit            32296
+scan_2r_0w_reads 1395
+index_4r_0w_reads 171807
+write_0r_2w_writes 127325
+write_0r_2w_txn_writes 109793
+read_btree_idle              73596
+read_gin_idle                46381
+read_fts_idle                59628
+update_autocommit            26582
+scan_2r_0w_reads 1301
+index_4r_0w_reads 212536
+write_0r_2w_writes 125059
+write_0r_2w_txn_writes 109500
+read_btree_idle              67334
+read_gin_idle                44907
+read_fts_idle                55763
+update_autocommit            27572
+scan_2r_0w_reads 1409
+index_4r_0w_reads 204278
+write_0r_2w_writes 118700
+write_0r_2w_txn_writes 105312

@@ -1,0 +1,98 @@
+{
+  "driver": "postgresql-libpq",
+  "version": "libpq 180007",
+  "checks": {
+    "01_connection_startup": {
+      "status": "PASS",
+      "detail": "protocol=3 server=180007"
+    },
+    "02_authentication": {
+      "status": "PASS",
+      "detail": "PQconnectdb OK"
+    },
+    "03_select_1": {
+      "status": "PASS",
+      "detail": "1"
+    },
+    "04_create_table": {
+      "status": "PASS",
+      "detail": "created"
+    },
+    "05_parameterized_insert": {
+      "status": "PASS",
+      "detail": "cmd=b'INSERT 0 1'"
+    },
+    "06_prepared_reuse": {
+      "status": "PASS",
+      "detail": "10 reuses"
+    },
+    "07_select_decoding": {
+      "status": "PASS",
+      "detail": "['42', '9000000000', '3.14159', 't', 'hello']"
+    },
+    "12_scalar_types": {
+      "status": "PASS",
+      "detail": "['42', '9000000000', '3.14159', 't', 'hello']"
+    },
+    "08_update": {
+      "status": "PASS",
+      "detail": "status=1 tuples=1"
+    },
+    "09_delete": {
+      "status": "PASS",
+      "detail": "tuples=1"
+    },
+    "10_null_handling": {
+      "status": "PASS",
+      "detail": "v0=None v1=None"
+    },
+    "11_utf8_turkish": {
+      "status": "PASS",
+      "detail": "İstanbul Şişli ğüşıöç ĞÜŞİÖÇ 🚀"
+    },
+    "13_numeric": {
+      "status": "PASS",
+      "detail": "123456.7890"
+    },
+    "14_array_bytea": {
+      "status": "PASS",
+      "detail": "arr={alpha,beta} bin=\\x00017f80feff"
+    },
+    "15_timestamp": {
+      "status": "PASS",
+      "detail": "2026-12-20 12:34:56"
+    },
+    "16_begin_commit": {
+      "status": "PASS",
+      "detail": "b'committed'"
+    },
+    "17_rollback": {
+      "status": "PASS",
+      "detail": "ntuples=0"
+    },
+    "18_duplicate_pk_23505": {
+      "status": "PASS",
+      "detail": "sqlstate=23505 msg=ERROR:  duplicate key value violates unique constraint \"drv_libpq_pkey\"\nDETAIL:  Key (id)=(1) already exists."
+    },
+    "19_error_recovery": {
+      "status": "PASS",
+      "detail": "b'updated'"
+    },
+    "20_connection_pooling": {
+      "status": "PASS",
+      "detail": "8 concurrent libpq conns"
+    },
+    "21_query_cancellation": {
+      "status": "PASS",
+      "detail": "sqlstate=57014 post=2"
+    },
+    "22_metadata_discovery": {
+      "status": "PASS",
+      "detail": "['drv_libpq']"
+    },
+    "23_clean_disconnect": {
+      "status": "PASS",
+      "detail": "PQfinish OK"
+    }
+  }
+}

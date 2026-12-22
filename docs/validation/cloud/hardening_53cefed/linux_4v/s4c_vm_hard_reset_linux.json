@@ -1,0 +1,48 @@
+{
+  "vm": "dovetail-bench-linux",
+  "zone": "europe-west4-a",
+  "sync_mode": "WAL+FULL",
+  "caveat": "GCP Compute Engine virtual instance reset simulates abrupt OS halt/crash, NOT physical NVMe volatile write-cache loss.",
+  "all_pass": true,
+  "rounds": [
+    {
+      "round": 1,
+      "status": "PASS",
+      "round_acked_external": 480,
+      "cumulative_acked": 480,
+      "recovered_rows": 480,
+      "acked_lost": 0,
+      "ambiguous_inflight_recovered": 0,
+      "val_mismatch": 0,
+      "integrity_ok": true,
+      "reboot_and_ssh_s": 14.25,
+      "reset_elapsed_s": 49.81
+    },
+    {
+      "round": 2,
+      "status": "PASS",
+      "round_acked_external": 463,
+      "cumulative_acked": 943,
+      "recovered_rows": 943,
+      "acked_lost": 0,
+      "ambiguous_inflight_recovered": 0,
+      "val_mismatch": 0,
+      "integrity_ok": true,
+      "reboot_and_ssh_s": 5.25,
+      "reset_elapsed_s": 40.0
+    },
+    {
+      "round": 3,
+      "status": "PASS",
+      "round_acked_external": 464,
+      "cumulative_acked": 1407,
+      "recovered_rows": 1407,
+      "acked_lost": 0,
+      "ambiguous_inflight_recovered": 0,
+      "val_mismatch": 0,
+      "integrity_ok": true,
+      "reboot_and_ssh_s": 10.2,
+      "reset_elapsed_s": 45.55
+    }
+  ]
+}

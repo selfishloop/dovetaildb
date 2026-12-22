@@ -1,0 +1,19 @@
+     Locking 7 packages to highest compatible versions
+   Compiling dovetail-common v0.2.0-beta.1 (/opt/dovetail-bench/val_f245187/new/crates/dovetail-common)
+   Compiling dovetail-json v0.2.0-beta.1 (/opt/dovetail-bench/val_f245187/new/crates/dovetail-json)
+   Compiling dovetail-wal v0.2.0-beta.1 (/opt/dovetail-bench/val_f245187/new/crates/dovetail-wal)
+   Compiling dovetail-sql v0.2.0-beta.1 (/opt/dovetail-bench/val_f245187/new/crates/dovetail-sql)
+   Compiling dovetail-txn v0.2.0-beta.1 (/opt/dovetail-bench/val_f245187/new/crates/dovetail-txn)
+   Compiling dovetail-storage v0.2.0-beta.1 (/opt/dovetail-bench/val_f245187/new/crates/dovetail-storage)
+   Compiling dovetail-db v0.2.0-beta.1 (/opt/dovetail-bench/val_f245187/new/crates/dovetail-db)
+   Compiling starve v0.0.0 (/opt/dovetail-bench/val_f245187/p_new)
+warning: unused variable: `it`
+ --> src/bin/fac.rs:5:7
+  |
+5 |   for it in 0..n { let _ = fs::remove_dir_all(&d); fs::create_dir_all(&d).unwrap(); let p = format!("{d}/a.dtdb");
+  |       ^^ help: if this is intentional, prefix it with an underscore: `_it`
+  |
+  = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: `starve` (bin "fac") generated 1 warning (run `cargo fix --bin "fac" -p starve` to apply 1 suggestion)
+    Finished `release` profile [optimized] target(s) in 46.76s

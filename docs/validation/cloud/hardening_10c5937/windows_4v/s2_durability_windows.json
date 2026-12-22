@@ -1,0 +1,16 @@
+{
+  "os": "windows-x86_64",
+  "sync_mode": "WAL+FULL",
+  "caveat": "OS process kill (SIGKILL/TerminateProcess) validates abrupt process crash recovery, NOT physical power-loss volatile disk-cache loss",
+  "scenarios": [
+    {"scenario":"100k_single_txn","status":"PASS","elapsed_ms":97.66,"begins":1,"commits":1,"wal_flushes":1,"batches_merged":1,"wal_sync_calls":1,"wal_bytes":4004356,"pager_sync_calls":2,"dwb_bytes":3756516,"dirty_pages":229,"ckpt_ms":67.14,"reopen_rows":100000,"reopen_sum":35000350000,"integrity_ok":true},
+    {"scenario":"1m_4096_per_txn","status":"PASS","elapsed_ms":2236.32,"begins":245,"commits":245,"wal_flushes":245,"batches_merged":245,"wal_sync_calls":246,"wal_bytes":37021560,"pager_sync_calls":4,"dwb_bytes":34366380,"dirty_pages":193,"ckpt_ms":104.81,"reopen_rows":1000000,"reopen_sum":500000500000,"integrity_ok":true},
+    {"scenario":"10k_autocommit_insert","status":"PASS","elapsed_ms":32027.15,"begins":10000,"commits":10000,"wal_flushes":10000,"batches_merged":10000,"wal_sync_calls":10000,"wal_bytes":1110000,"pager_sync_calls":2,"dwb_bytes":246084,"dirty_pages":15,"ckpt_ms":22.55,"reopen_rows":10000,"reopen_sum":100010000,"integrity_ok":true},
+    {"scenario":"mid_txn_constraint_violation","status":"PASS","reopen_rows":2,"reopen_sum":30,"integrity_ok":true},
+    {"scenario":"mid_txn_explicit_rollback","status":"PASS","reopen_rows":500,"reopen_sum":125250,"integrity_ok":true},
+    {"scenario":"pre_commit_kill","status":"PASS","elapsed_ms":119.94,"acked_txns":100,"recovered_rows":100,"acked_lost":0,"ambiguous_recovered":0,"uncommitted_leaked":0,"recovery_ms":0.98,"wal_bytes":262144,"checksum":207050,"integrity_ok":true},
+    {"scenario":"post_commit_kill","status":"PASS","elapsed_ms":659.52,"acked_txns":157,"recovered_rows":158,"acked_lost":0,"ambiguous_recovered":1,"uncommitted_leaked":0,"recovery_ms":1.13,"wal_bytes":262144,"checksum":515001,"integrity_ok":true},
+    {"scenario":"mid_checkpoint_kill","status":"PASS","elapsed_ms":370.80,"acked_txns":10000,"recovered_rows":10000,"acked_lost":0,"ambiguous_recovered":0,"uncommitted_leaked":0,"recovery_ms":95.93,"wal_bytes":6291456,"checksum":2050205000,"integrity_ok":true},
+    {"scenario":"mid_group_commit_kill","status":"PASS","elapsed_ms":304.53,"acked_txns":317,"recovered_rows":321,"acked_lost":0,"ambiguous_recovered":4,"uncommitted_leaked":0,"recovery_ms":6.62,"wal_bytes":262144,"checksum":3872825148,"integrity_ok":true}
+  ]
+}

@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="440" viewBox="0 0 920 440" font-family="Segoe UI, Arial, sans-serif">
+  <rect width="920" height="440" fill="#ffffff" rx="8"/>
+  <text x="85" y="30" font-size="17" font-weight="700" fill="#0f172a">Native Rust API vs Production C-ABI Latency</text>
+  <text x="85" y="50" font-size="12" fill="#475569">Commit 1558138 — Lower is better (ns/op)</text>
+  <line x1="85" y1="345.0" x2="890" y2="345.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="77" y="349.0" font-size="11" fill="#64748b" text-anchor="end">0</text>
+  <line x1="85" y1="291.0" x2="890" y2="291.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="77" y="295.0" font-size="11" fill="#64748b" text-anchor="end">693</text>
+  <line x1="85" y1="237.0" x2="890" y2="237.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="77" y="241.0" font-size="11" fill="#64748b" text-anchor="end">1,386</text>
+  <line x1="85" y1="183.0" x2="890" y2="183.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="77" y="187.0" font-size="11" fill="#64748b" text-anchor="end">2,079</text>
+  <line x1="85" y1="129.0" x2="890" y2="129.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="77" y="133.0" font-size="11" fill="#64748b" text-anchor="end">2,772</text>
+  <line x1="85" y1="75.0" x2="890" y2="75.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="77" y="79.0" font-size="11" fill="#64748b" text-anchor="end">3,464</text>
+  <text x="18" y="210.0" font-size="12" fill="#334155" transform="rotate(-90 18 210.0)" text-anchor="middle">Latency (ns/op)</text>
+  <rect x="149.6" y="294.6" width="34.0" height="50.4" fill="#2563eb" rx="2"/>
+  <text x="166.6" y="290.6" font-size="9" fill="#334155" text-anchor="middle">647</text>
+  <rect x="185.6" y="289.4" width="34.0" height="55.6" fill="#10b981" rx="2"/>
+  <text x="202.6" y="285.4" font-size="9" fill="#334155" text-anchor="middle">714</text>
+  <text x="185.6" y="361" font-size="10.5" fill="#1e293b" text-anchor="end" transform="rotate(-25 185.6 361)">Linux pk</text>
+  <rect x="350.9" y="193.5" width="34.0" height="151.5" fill="#2563eb" rx="2"/>
+  <text x="367.9" y="189.5" font-size="9" fill="#334155" text-anchor="middle">1,943</text>
+  <rect x="386.9" y="159.7" width="34.0" height="185.3" fill="#10b981" rx="2"/>
+  <text x="403.9" y="155.7" font-size="9" fill="#334155" text-anchor="middle">2,378</text>
+  <text x="386.9" y="361" font-size="10.5" fill="#1e293b" text-anchor="end" transform="rotate(-25 386.9 361)">Linux prepare</text>
+  <rect x="552.1" y="280.3" width="34.0" height="64.7" fill="#2563eb" rx="2"/>
+  <text x="569.1" y="276.3" font-size="9" fill="#334155" text-anchor="middle">830</text>
+  <rect x="588.1" y="269.3" width="34.0" height="75.7" fill="#10b981" rx="2"/>
+  <text x="605.1" y="265.3" font-size="9" fill="#334155" text-anchor="middle">971</text>
+  <text x="588.1" y="361" font-size="10.5" fill="#1e293b" text-anchor="end" transform="rotate(-25 588.1 361)">Windows pk</text>
+  <rect x="753.4" y="123.7" width="34.0" height="221.3" fill="#2563eb" rx="2"/>
+  <text x="770.4" y="119.7" font-size="9" fill="#334155" text-anchor="middle">2,839</text>
+  <rect x="789.4" y="110.2" width="34.0" height="234.8" fill="#10b981" rx="2"/>
+  <text x="806.4" y="106.2" font-size="9" fill="#334155" text-anchor="middle">3,012</text>
+  <text x="789.4" y="361" font-size="10.5" fill="#1e293b" text-anchor="end" transform="rotate(-25 789.4 361)">Windows prepare</text>
+  <rect x="85" y="412" width="12" height="12" fill="#2563eb" rx="2"/>
+  <text x="101" y="422" font-size="11.5" fill="#1e293b">Native Rust</text>
+  <rect x="196" y="412" width="12" height="12" fill="#10b981" rx="2"/>
+  <text x="212" y="422" font-size="11.5" fill="#1e293b">C-ABI (gcc/MSVC)</text>
+</svg>

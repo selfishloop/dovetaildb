@@ -1,0 +1,9 @@
+{
+  "driver": "psycopg3",
+  "version": "ERROR",
+  "target": "pg18",
+  "rc": 1,
+  "stderr": "Traceback (most recent call last):\n  File \"C:\\DovetailBench\\drivers_47\\test_psycopg3.py\", line 3, in <module>\n    from psycopg_pool import ConnectionPool\nModuleNotFoundError: No module named 'psycopg_pool'\n",
+  "stdout": "",
+  "results": []
+}

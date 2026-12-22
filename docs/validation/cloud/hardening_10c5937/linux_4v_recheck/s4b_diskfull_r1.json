@@ -1,0 +1,6 @@
+{
+  "os": "linux-x86_64",
+  "results": [
+    {"mount":"/tmp/dt_diskfull_mnt","status":"PASS","hit_err_insert":true,"hit_err_commit":true,"ckpt_no_panic":true,"hit_err_vacuum":true,"resume_insert_ok":true,"resume_ckpt_ok":true,"resume_vacuum_ok":true,"baseline_500_intact":true,"post_free_row_persisted":true,"integrity_live_ok":true,"integrity_reopen_ok":true}
+  ]
+}

@@ -1,0 +1,325 @@
+=================================================================
+ DovetailDB P0+P1+P2 Revalidation — Linux x64 4 vCPU
+ Started: 2026-12-22T08:59:18Z | Commit: 8fad45f | ulimit -n=65536
+=================================================================
+PostgreSQL 18 port=15432
+Copying gs://dovetail-bench-4656e65b/source/dovetaildb-8fad45f.tar.gz to file:///opt/dovetail-bench/reval_8fad45f/dovetaildb-8fad45f.tar.gz
+  
+
+
+Average throughput: 175.7MiB/s
+Copying gs://dovetail-bench-4656e65b/staging/reval_8fad45f/cross_embedded_val.rs to file:///opt/dovetail-bench/reval_8fad45f/cross_embedded_val.rs
+  
+
+Copying gs://dovetail-bench-4656e65b/staging/reval_8fad45f/pg18_and_scaling_bench.rs to file:///opt/dovetail-bench/reval_8fad45f/pg18_and_scaling_bench.rs
+  
+
+Copying gs://dovetail-bench-4656e65b/staging/reval_8fad45f/c_abi_validation.c to file:///opt/dovetail-bench/reval_8fad45f/c_abi_validation.c
+  
+
+[2026-12-22T08:59:25Z] Building release binaries, FFI cdylib, and examples...
+   Compiling dovetail-common v0.2.0-beta.1 (/opt/dovetail-bench/reval_8fad45f/src/crates/dovetail-common)
+   Compiling dovetail-json v0.2.0-beta.1 (/opt/dovetail-bench/reval_8fad45f/src/crates/dovetail-json)
+   Compiling dovetail-wal v0.2.0-beta.1 (/opt/dovetail-bench/reval_8fad45f/src/crates/dovetail-wal)
+   Compiling dovetail-txn v0.2.0-beta.1 (/opt/dovetail-bench/reval_8fad45f/src/crates/dovetail-txn)
+   Compiling dovetail-storage v0.2.0-beta.1 (/opt/dovetail-bench/reval_8fad45f/src/crates/dovetail-storage)
+   Compiling dovetail-sql v0.2.0-beta.1 (/opt/dovetail-bench/reval_8fad45f/src/crates/dovetail-sql)
+   Compiling dovetail-db v0.2.0-beta.1 (/opt/dovetail-bench/reval_8fad45f/src/crates/dovetail-db)
+   Compiling dovetail-pgwire v0.2.0-beta.1 (/opt/dovetail-bench/reval_8fad45f/src/crates/dovetail-pgwire)
+warning: field `baseline_metrics` is never read
+  --> crates/dovetail-pgwire/examples/pgwire_bench/server_proc.rs:50:9
+   |
+46 | pub struct ServerProcess {
+   |            ------------- field in this struct
+...
+50 |     pub baseline_metrics: ProcMetrics,
+   |         ^^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: method `metrics` is never used
+   --> crates/dovetail-pgwire/examples/pgwire_bench/server_proc.rs:136:12
+    |
+ 53 | impl ServerProcess {
+    | ------------------ method in this implementation
+...
+136 |     pub fn metrics(&self) -> ProcMetrics {
+    |            ^^^^^^^
+
+warning: `dovetail-pgwire` (example "pg18_and_scaling_bench") generated 2 warnings
+    Finished `release` profile [optimized] target(s) in 1m 02s
+   Compiling dovetail-db v0.2.0-beta.1 (/opt/dovetail-bench/reval_8fad45f/src/crates/dovetail-db)
+    Finished `release` profile [optimized] target(s) in 29.44s
+   Compiling dovetail-common v0.2.0-beta.1 (/opt/dovetail-bench/reval_8fad45f/src/crates/dovetail-common)
+   Compiling dovetail-json v0.2.0-beta.1 (/opt/dovetail-bench/reval_8fad45f/src/crates/dovetail-json)
+   Compiling dovetail-sql v0.2.0-beta.1 (/opt/dovetail-bench/reval_8fad45f/src/crates/dovetail-sql)
+   Compiling dovetail-wal v0.2.0-beta.1 (/opt/dovetail-bench/reval_8fad45f/src/crates/dovetail-wal)
+   Compiling dovetail-txn v0.2.0-beta.1 (/opt/dovetail-bench/reval_8fad45f/src/crates/dovetail-txn)
+   Compiling dovetail-storage v0.2.0-beta.1 (/opt/dovetail-bench/reval_8fad45f/src/crates/dovetail-storage)
+   Compiling dovetail-db v0.2.0-beta.1 (/opt/dovetail-bench/reval_8fad45f/src/crates/dovetail-db)
+   Compiling dovetail-ffi v0.2.0-beta.1 (/opt/dovetail-bench/reval_8fad45f/src/crates/dovetail-ffi)
+    Finished `release` profile [optimized] target(s) in 30.89s
+[2026-12-22T09:01:29Z] STAGE 1: Smoke + cargo test --release --workspace
+[2026-12-22T09:06:23Z] Syncing /opt/dovetail-bench/reval_8fad45f/out_linux_4v -> gs://dovetail-bench-4656e65b/benchmarks/reval_8fad45f/linux_4v ...
+At file:///opt/dovetail-bench/reval_8fad45f/out_linux_4v/**, worker process 3398 thread 127204429301568 listed 5...
+Copying file:///opt/dovetail-bench/reval_8fad45f/out_linux_4v/hardware_env.txt to gs://dovetail-bench-4656e65b/benchmarks/reval_8fad45f/linux_4v/hardware_env.txt
+Copying file:///opt/dovetail-bench/reval_8fad45f/out_linux_4v/orchestrator.log to gs://dovetail-bench-4656e65b/benchmarks/reval_8fad45f/linux_4v/orchestrator.log
+  
+Copying file:///opt/dovetail-bench/reval_8fad45f/out_linux_4v/stage1_cargo_test.log to gs://dovetail-bench-4656e65b/benchmarks/reval_8fad45f/linux_4v/stage1_cargo_test.log
+Copying file:///opt/dovetail-bench/reval_8fad45f/out_linux_4v/stage1_smoke.log to gs://dovetail-bench-4656e65b/benchmarks/reval_8fad45f/linux_4v/stage1_smoke.log
+Copying file:///opt/dovetail-bench/reval_8fad45f/out_linux_4v/stage_status.txt to gs://dovetail-bench-4656e65b/benchmarks/reval_8fad45f/linux_4v/stage_status.txt
+.
+
+Average throughput: 726.0kiB/s
+[2026-12-22T09:06:24Z] STAGE 2: Embedded vs SQLite (core + stress + p1)
+==============================================================================================================
+  DovetailDB v0.2.0-beta.1 vs SQLite 3.45.1 — Standard Benchmark Harness
+  Platform: linux-x86_64 | CPUs: 4 | Suite: core | Rounds: 3 | p99-scale: 1x
+  SQLite: page_size=4096B | cache=equal-total | writer=busy-timeout | OS page cache: warm/unflushed (isolated proc/run)
+==============================================================================================================
+
+[core  ] 10K Prepared SQL PK Reads       | DT      3.9ms  SQ     15.4ms ( 3.97x) | Peak    7.2 vs    5.0 MiB | Disk   1.1 vs   0.2 MiB | DT:sum=50231778 tb=60000
+[core  ] 10K PK Reads (C-ABI vs C-ABI)   | DT      5.4ms  SQ     14.7ms ( 2.74x) | Peak    8.3 vs    5.2 MiB | Disk   1.1 vs   0.2 MiB | DT:C-ABI sum=50231778 tb=60000
+[core  ] 10K SQL INSERT (1 Txn, FULL)    | DT      7.3ms  SQ      7.2ms ( 1.00x) | Peak    8.6 vs    6.0 MiB | Disk   1.1 vs   0.4 MiB | DT:reopen=10000
+[core  ] Durable Commit 1W x 400 (FULL)  | DT    179.7ms  SQ    540.1ms ( 3.01x) | Peak    5.3 vs    5.1 MiB | Disk   0.3 vs   0.0 MiB | DT:syncs=400 (1.0tx/s) p99=1.41ms ckpt=1.8ms ok=400
+[core  ] Durable Commit 8W x 50 (FULL)   | DT     53.8ms  SQ    799.8ms (14.87x) | Peak    5.5 vs    6.3 MiB | Disk   0.3 vs   0.0 MiB | DT:syncs=95 (4.2tx/s) p99=2.13ms ckpt=2.0ms ok=400
+[core  ] Durable Commit 8W (SQ AppMutex) | DT     48.3ms  SQ    574.8ms (11.90x) | Peak    5.5 vs    6.4 MiB | Disk   0.3 vs   0.0 MiB | DT:syncs=98 (4.1tx/s) p99=2.44ms ckpt=1.6ms ok=400
+[core  ] 3-Table Star JOIN + GROUP BY    | DT      5.7ms  SQ     25.5ms ( 4.46x) | Peak   15.4 vs    7.1 MiB | Disk   2.1 vs   0.9 MiB | DT:groups=50 qty=120000
+[core  ] 50K JSONB Load + @> Filter      | DT     40.3ms  SQ     42.7ms ( 1.06x) | Peak   20.9 vs   14.5 MiB | Disk   4.1 vs   3.0 MiB | DT:query=4.2ms hits=10000
+[core  ] 50K FTS Index Build + Top-20    | DT    110.8ms  SQ    157.4ms ( 1.42x) | Peak   41.6 vs   29.6 MiB | Disk  13.6 vs  10.4 MiB | DT:top20=0.42ms
+
+Wrote Markdown report: /opt/dovetail-bench/reval_8fad45f/out_linux_4v/s10_sqlite_core_linux.md
+Wrote JSON report: /opt/dovetail-bench/reval_8fad45f/out_linux_4v/s10_sqlite_core_linux.json
+==============================================================================================================
+  DovetailDB v0.2.0-beta.1 vs SQLite 3.45.1 — Standard Benchmark Harness
+  Platform: linux-x86_64 | CPUs: 4 | Suite: stress | Rounds: 1 | p99-scale: 1x
+  SQLite: page_size=4096B | cache=equal-total | writer=busy-timeout | OS page cache: warm/unflushed (isolated proc/run)
+==============================================================================================================
+
+[stress] 250K Shuffled PK (16M) + Zipf   | DT    723.5ms  SQ   2571.5ms ( 3.55x) | Peak   29.6 vs   23.8 MiB | Disk  22.9 vs  15.6 MiB | DT:zipf20k=20.3ms sum=99346558
+[stress] Churn 100K->Upd/Del->VACUUM     | DT    305.1ms  SQ    218.6ms ( 0.72x) | Peak   37.5 vs   15.8 MiB | Disk   5.6 vs   5.1 MiB | DT:vac=47.3ms disk:11.0M->5.6M
+[stress] YCSB Mixed 8R+4W (WAL+FULL)     | DT     64.9ms  SQ    422.1ms ( 6.50x) | Peak    9.1 vs    8.3 MiB | Disk   1.3 vs   1.1 MiB | DT:r_p99=0.00ms w_p99=3.12ms syncs=89
+[stress] Long Snapshot + 20K Hot Upd     | DT     23.6ms  SQ     18.3ms ( 0.78x) | Peak    9.5 vs    5.0 MiB | Disk   0.5 vs   0.1 MiB | DT:held=9.4M after=9.5M
+[stress] 2x Secondary Idx 100K + Range   | DT    197.8ms  SQ    198.9ms ( 1.01x) | Peak   17.7 vs   10.0 MiB | Disk   6.8 vs   4.2 MiB | DT:range500=1.6ms hits=50500
+[stress] 100K Uncheckpointed WAL Replay  | DT     21.3ms  SQ      3.7ms ( 0.18x) | Peak   12.4 vs   10.0 MiB | Disk   6.0 vs   5.2 MiB | DT:wal=6.0M recovered=100000
+[stress] 500x64KiB Overflow + VACUUM     | DT    258.7ms  SQ    536.8ms ( 2.08x) | Peak   53.9 vs   55.7 MiB | Disk   0.4 vs  15.9 MiB | DT:vac=50.6ms disk:0.8M->0.4M
+
+Wrote Markdown report: /opt/dovetail-bench/reval_8fad45f/out_linux_4v/s10_sqlite_stress_linux.md
+Wrote JSON report: /opt/dovetail-bench/reval_8fad45f/out_linux_4v/s10_sqlite_stress_linux.json
+==============================================================================================================
+  DovetailDB v0.2.0-beta.1 vs SQLite 3.45.1 — Standard Benchmark Harness
+  Platform: linux-x86_64 | CPUs: 4 | Suite: p1 | Rounds: 1 | p99-scale: 1x
+  SQLite: page_size=4096B | cache=equal-total | writer=busy-timeout | OS page cache: warm/unflushed (isolated proc/run)
+==============================================================================================================
+
+[p1    ] 300Kx50K JOIN+GB+Sort (16M)     | DT    153.8ms  SQ    682.0ms ( 4.43x) | Peak   30.5 vs   44.6 MiB | Disk  19.3 vs  15.8 MiB | DT:join+gb=75.4ms sort300k=78.4ms tot=152850000 sid=1251350
+[p1    ] S3-FIFO 128M Scan vs 8M Hot     | DT     69.2ms  SQ    177.2ms ( 2.56x) | Peak   76.5 vs   71.2 MiB | Disk 140.6 vs 172.3 MiB | DT:hotA=7.4ms(100%) scan=46.5ms postScanA=8.0ms(100%) hotB=7.3ms(100%)
+[p1    ] Multi-Proc Lock + Kill Release  | DT      2.2ms  SQ      2.0ms ( 0.92x) | Peak    5.4 vs    5.1 MiB | Disk   0.3 vs   0.1 MiB | DT:excl_lock_block=0.02ms kill_reopen+100ins=2.2ms rows=200 integrity=OK
+[p1    ] ChaCha20-Poly1305 AEAD vs Plain | DT    154.0ms  SQ    125.5ms ( 0.82x) | Peak   13.2 vs   13.3 MiB | Disk   3.3 vs   3.3 MiB | DT:load=68.3ms rd10k=19.6ms p99=0.66ms disk=3.3M / AEAD:leak=0 wrong_key=REJ tamper=REJ swap=REJ
+[p1    ] GIN+FTS 15K->5K Upd->5K Del+VAC | DT    227.3ms  SQ    466.9ms ( 2.05x) | Peak   18.8 vs   10.3 MiB | Disk   2.2 vs   2.0 MiB | DT:q=3.84ms gin=666 fts=20 vac=49.4ms disk:5.9M->2.2M
+[p1    ] Steady-State AutoCkpt Open-Loop | DT    699.7ms  SQ    699.7ms ( 1.00x) | Peak   22.3 vs   15.3 MiB | Disk  12.8 vs  10.8 MiB | DT:ol_p50=0.38ms ol_p99=4.85ms max=9.4ms w=604 syncs=604 w1/w4=175/166ms
+
+Wrote Markdown report: /opt/dovetail-bench/reval_8fad45f/out_linux_4v/s10_sqlite_p1_linux.md
+Wrote JSON report: /opt/dovetail-bench/reval_8fad45f/out_linux_4v/s10_sqlite_p1_linux.json
+[2026-12-22T09:06:48Z] Syncing /opt/dovetail-bench/reval_8fad45f/out_linux_4v -> gs://dovetail-bench-4656e65b/benchmarks/reval_8fad45f/linux_4v ...
+At file:///opt/dovetail-bench/reval_8fad45f/out_linux_4v/**, worker process 3876 thread 139393180075840 listed 11...
+At gs://dovetail-bench-4656e65b/benchmarks/reval_8fad45f/linux_4v/**, worker process 3876 thread 139393180075840 listed 5...
+Copying file:///opt/dovetail-bench/reval_8fad45f/out_linux_4v/orchestrator.log to gs://dovetail-bench-4656e65b/benchmarks/reval_8fad45f/linux_4v/orchestrator.log
+Copying file:///opt/dovetail-bench/reval_8fad45f/out_linux_4v/s10_sqlite_core_linux.json to gs://dovetail-bench-4656e65b/benchmarks/reval_8fad45f/linux_4v/s10_sqlite_core_linux.json
+  
+Copying file:///opt/dovetail-bench/reval_8fad45f/out_linux_4v/s10_sqlite_core_linux.md to gs://dovetail-bench-4656e65b/benchmarks/reval_8fad45f/linux_4v/s10_sqlite_core_linux.md
+Copying file:///opt/dovetail-bench/reval_8fad45f/out_linux_4v/s10_sqlite_p1_linux.json to gs://dovetail-bench-4656e65b/benchmarks/reval_8fad45f/linux_4v/s10_sqlite_p1_linux.json
+Copying file:///opt/dovetail-bench/reval_8fad45f/out_linux_4v/s10_sqlite_p1_linux.md to gs://dovetail-bench-4656e65b/benchmarks/reval_8fad45f/linux_4v/s10_sqlite_p1_linux.md
+Copying file:///opt/dovetail-bench/reval_8fad45f/out_linux_4v/s10_sqlite_stress_linux.json to gs://dovetail-bench-4656e65b/benchmarks/reval_8fad45f/linux_4v/s10_sqlite_stress_linux.json
+Copying file:///opt/dovetail-bench/reval_8fad45f/out_linux_4v/s10_sqlite_stress_linux.md to gs://dovetail-bench-4656e65b/benchmarks/reval_8fad45f/linux_4v/s10_sqlite_stress_linux.md
+Copying file:///opt/dovetail-bench/reval_8fad45f/out_linux_4v/stage_status.txt to gs://dovetail-bench-4656e65b/benchmarks/reval_8fad45f/linux_4v/stage_status.txt
+.
+
+Average throughput: 630.9kiB/s
+[2026-12-22T09:06:50Z] STAGE 3A: §7 Native Embedded (default)
+=== §7 NATIVE EMBEDDED VALIDATION (tag=default) ===
+RO_ERR: Transaction aborted: Database file is already locked by another process or handle
+  API + Multi-Process Locking: 17/17 PASS (ro_with_rw=blocked_by_exclusive_rw)
+    [EMB insert_100k_1txn        ]     51.6 ms |    1937735 ops/s (     516 ns/op) | p99=    0.0us | RSS=12.8/20.2M | DB=0.0M WAL=4.0M
+    [EMB insert_1m_bulk_4096     ]   1077.3 ms |     928256 ops/s (    1077 ns/op) | p99=    0.0us | RSS=52.9/52.9M | DB=30.1M WAL=9.0M
+    [EMB checkpoint_1m           ]     57.3 ms |         17 ops/s (57281427 ns/op) | p99=57281.4us | RSS=56.4/56.4M | DB=38.4M WAL=0.2M
+    [EMB prepared_pk_1m_200k     ]    217.6 ms |     918969 ops/s (    1088 ns/op) | p99=    1.8us | RSS=56.4/56.4M | DB=38.4M WAL=0.2M
+    [EMB full_scan_1m_stream     ]    224.1 ms |    4461608 ops/s (     224 ns/op) | p99=    0.0us | RSS=56.4/56.4M | DB=38.4M WAL=0.2M
+    [EMB count_sum_1m            ]     38.2 ms |   26205170 ops/s (      38 ns/op) | p99=38160.4us | RSS=56.4/56.4M | DB=38.4M WAL=0.2M
+    [EMB range_scan_10k_x200     ]    640.2 ms |        312 ops/s ( 3201193 ns/op) | p99= 4194.7us | RSS=56.4/56.4M | DB=38.4M WAL=0.2M
+    [EMB group_by_1m_1k          ]     50.5 ms |   19785746 ops/s (      51 ns/op) | p99=50541.4us | RSS=56.4/56.4M | DB=38.4M WAL=0.2M
+    [EMB order_by_limit20_1m     ]     40.1 ms |   24942458 ops/s (      40 ns/op) | p99=40092.3us | RSS=56.4/56.4M | DB=38.4M WAL=0.2M
+    [EMB concurrent_rw_8r4w_3s   ]   3003.0 ms |    1950115 ops/s (     513 ns/op) | p99=    0.0us | RSS=56.8/56.8M | DB=38.4M WAL=1.0M
+    [EMB vacuum_1m_after_100k_del]    239.1 ms |    3764492 ops/s (     266 ns/op) | p99=239076.1us | RSS=69.4/74.1M | DB=31.1M WAL=0.0M
+    [EMB join_3table_50k         ]      7.5 ms |    6702094 ops/s (     149 ns/op) | p99= 7460.4us | RSS=69.4/74.1M | DB=0.1M WAL=2.0M
+    [EMB jsonb_filter_50k_scan   ]      4.0 ms |   12421919 ops/s (      81 ns/op) | p99= 4025.1us | RSS=57.8/74.1M | DB=0.0M WAL=3.0M
+    [EMB gin_index_lookup_x200   ]    173.4 ms |       1153 ops/s (  867014 ns/op) | p99= 1173.6us | RSS=57.9/74.1M | DB=4.5M WAL=3.0M
+    [EMB fts_bm25_top20_x200     ]    185.8 ms |       1077 ops/s (  928872 ns/op) | p99= 1382.8us | RSS=58.1/74.1M | DB=6.2M WAL=4.0M
+    [EMB durable_commit_1w_500   ]    229.6 ms |       2178 ops/s (  459150 ns/op) | p99= 1342.7us | RSS=58.1/74.1M | DB=0.0M WAL=0.2M
+    [EMB durable_commit_8w_800   ]    122.2 ms |       6547 ops/s (  152752 ns/op) | p99= 2742.0us | RSS=58.3/74.1M | DB=0.0M WAL=0.2M
+    [EMB blob_overflow_200x64k   ]     60.6 ms |       3301 ops/s (  302898 ns/op) | p99=    0.0us | RSS=58.3/74.1M | DB=0.1M WAL=0.2M
+    [EMB wal_recovery_100k       ]     16.4 ms |    6098240 ops/s (     164 ns/op) | p99=16398.2us | RSS=58.3/74.1M | DB=0.0M WAL=4.0M
+Wrote §7 embedded JSON: /opt/dovetail-bench/reval_8fad45f/out_linux_4v/s7_embedded_default.json
+[2026-12-22T09:06:58Z] STAGE 3B: §9 Embedded Startup & Shutdown (incl. 10M clean checkpoint)
+=== §9 EMBEDDED STARTUP & SHUTDOWN (max_rows=10000000) ===
+  Preparing seed dataset 'empty' (0 rows)...
+    [empty | clean            | cold drop=false] open=   0.40ms usable=   0.44ms q1=   33.0us p1=    7.1us ckpt=   0.02ms close= 0.02ms proc=   1.91ms RSS=4.1/5.1M
+    [empty | clean            | warm drop=false] open=   0.53ms usable=   0.57ms q1=   36.0us p1=    9.3us ckpt=   0.02ms close= 0.03ms proc=   2.00ms RSS=4.1/5.0M
+    [empty | pending_wal      | cold drop=false] open=   2.89ms usable=   3.17ms q1=  277.3us p1=   19.1us ckpt=   9.91ms close= 0.15ms proc=  14.82ms RSS=4.9/6.3M
+    [empty | pending_wal      | warm drop=false] open=   2.31ms usable=   2.37ms q1=   60.8us p1=   11.0us ckpt=   8.82ms close= 0.15ms proc=  12.85ms RSS=4.8/6.3M
+    [empty | controlled_crash | cold drop=false] open=   1.42ms usable=   1.46ms q1=   43.7us p1=    9.5us ckpt=   7.23ms close= 0.13ms proc=  10.22ms RSS=4.8/5.9M
+    [empty | controlled_crash | warm drop=false] open=   1.45ms usable=   1.50ms q1=   50.0us p1=    9.5us ckpt=   7.17ms close= 0.13ms proc=  10.12ms RSS=4.6/5.9M
+    [empty | post_vacuum      | cold drop=false] open=   0.28ms usable=   0.31ms q1=   28.7us p1=    6.1us ckpt=   0.01ms close= 0.03ms proc=   1.53ms RSS=4.1/5.0M
+    [empty | post_vacuum      | warm drop=false] open=   0.25ms usable=   0.28ms q1=   23.1us p1=    6.4us ckpt=   0.02ms close= 0.03ms proc=   1.49ms RSS=4.3/5.0M
+  Preparing seed dataset '100k' (100000 rows)...
+    [100k  | clean            | cold drop=false] open=   0.43ms usable=   0.50ms q1=   70.4us p1=   11.9us ckpt=   0.02ms close= 0.03ms proc=   1.96ms RSS=4.4/5.4M
+    [100k  | clean            | warm drop=false] open=   0.40ms usable=   0.47ms q1=   73.2us p1=   24.8us ckpt=   0.02ms close= 0.03ms proc=   1.88ms RSS=4.5/5.3M
+    [100k  | pending_wal      | cold drop=false] open=   2.84ms usable=   2.90ms q1=   61.6us p1=   10.9us ckpt=  12.25ms close= 0.16ms proc=  16.82ms RSS=4.8/6.4M
+    [100k  | pending_wal      | warm drop=false] open=   2.39ms usable=   2.45ms q1=   62.1us p1=   14.4us ckpt=  11.53ms close= 0.16ms proc=  15.67ms RSS=4.8/6.3M
+    [100k  | controlled_crash | cold drop=false] open=   1.49ms usable=   1.55ms q1=   59.8us p1=   11.8us ckpt=   8.81ms close= 0.15ms proc=  12.03ms RSS=4.7/5.9M
+    [100k  | controlled_crash | warm drop=false] open=   1.52ms usable=   1.57ms q1=   58.5us p1=   28.3us ckpt=   9.64ms close= 0.13ms proc=  12.82ms RSS=4.6/5.9M
+    [100k  | post_vacuum      | cold drop=false] open=   0.27ms usable=   0.36ms q1=   90.6us p1=   11.2us ckpt=   8.03ms close= 0.11ms proc=   9.88ms RSS=4.4/5.4M
+    [100k  | post_vacuum      | warm drop=false] open=   0.28ms usable=   0.45ms q1=  177.6us p1=   16.6us ckpt=   7.51ms close= 0.14ms proc=   9.52ms RSS=4.4/5.4M
+  Preparing seed dataset '1m' (1000000 rows)...
+    [1m    | clean            | cold drop=false] open=   0.54ms usable=   0.65ms q1=  105.8us p1=   17.5us ckpt=   0.02ms close= 0.03ms proc=   2.08ms RSS=4.4/5.4M
+    [1m    | clean            | warm drop=false] open=   0.41ms usable=   0.50ms q1=   85.4us p1=   10.1us ckpt=   0.02ms close= 0.03ms proc=   1.87ms RSS=4.4/5.3M
+    [1m    | pending_wal      | cold drop=false] open=   2.42ms usable=   2.49ms q1=   71.7us p1=   11.0us ckpt=  76.38ms close= 0.17ms proc=  80.59ms RSS=4.9/6.5M
+    [1m    | pending_wal      | warm drop=false] open=   2.36ms usable=   2.43ms q1=   68.8us p1=   10.5us ckpt= 114.09ms close= 0.19ms proc= 118.32ms RSS=4.8/6.5M
+    [1m    | controlled_crash | cold drop=false] open=   1.65ms usable=   1.72ms q1=   73.8us p1=   12.4us ckpt= 112.23ms close= 0.13ms proc= 115.61ms RSS=4.6/6.0M
+    [1m    | controlled_crash | warm drop=false] open=   1.54ms usable=   1.60ms q1=   66.8us p1=   11.9us ckpt= 113.47ms close= 0.14ms proc= 116.72ms RSS=4.6/5.9M
+    [1m    | post_vacuum      | cold drop=false] open=   0.28ms usable=   0.37ms q1=   91.6us p1=   11.9us ckpt= 114.84ms close= 0.12ms proc= 116.72ms RSS=4.5/5.4M
+    [1m    | post_vacuum      | warm drop=false] open=   0.28ms usable=   0.37ms q1=   92.6us p1=   10.6us ckpt= 101.04ms close= 0.13ms proc= 103.00ms RSS=4.5/5.5M
+  Preparing seed dataset '10m' (10000000 rows)...
+    [10m   | clean            | cold drop=false] open=   0.42ms usable=   0.51ms q1=   89.7us p1=   12.0us ckpt=   0.03ms close= 0.03ms proc=   1.92ms RSS=4.4/5.4M
+    [10m   | clean            | warm drop=false] open=   0.41ms usable=   0.50ms q1=   83.0us p1=   10.7us ckpt=   0.02ms close= 0.03ms proc=   1.84ms RSS=4.4/5.3M
+    [10m   | pending_wal      | cold drop=false] open=   2.68ms usable=   2.76ms q1=   76.2us p1=   12.1us ckpt=1408.48ms close= 0.15ms proc=1413.03ms RSS=4.8/6.4M
+    [10m   | pending_wal      | warm drop=false] open=   2.29ms usable=   2.36ms q1=   65.6us p1=   10.4us ckpt=1412.44ms close= 0.20ms proc=1416.48ms RSS=4.8/6.5M
+    [10m   | controlled_crash | cold drop=false] open=   1.62ms usable=   1.70ms q1=   81.4us p1=   11.2us ckpt=1407.22ms close= 0.15ms proc=1410.59ms RSS=4.6/5.9M
+    [10m   | controlled_crash | warm drop=false] open=   1.45ms usable=   1.50ms q1=   59.4us p1=   10.2us ckpt=1406.31ms close= 0.17ms proc=1409.48ms RSS=4.7/5.9M
+    [10m   | post_vacuum      | cold drop=false] open=   0.33ms usable=   0.43ms q1=   95.6us p1=   13.3us ckpt=1241.88ms close= 0.15ms proc=1243.97ms RSS=4.5/5.4M
+    [10m   | post_vacuum      | warm drop=false] open=   0.31ms usable=   0.40ms q1=   90.6us p1=   12.6us ckpt=1242.14ms close= 0.14ms proc=1244.34ms RSS=4.4/5.5M
+Wrote §9 startup/shutdown JSON: /opt/dovetail-bench/reval_8fad45f/out_linux_4v/s9_startup_shutdown.json
+[2026-12-22T09:07:19Z] Syncing /opt/dovetail-bench/reval_8fad45f/out_linux_4v -> gs://dovetail-bench-4656e65b/benchmarks/reval_8fad45f/linux_4v ...
+At file:///opt/dovetail-bench/reval_8fad45f/out_linux_4v/**, worker process 4177 thread 125588657469248 listed 13...
+At gs://dovetail-bench-4656e65b/benchmarks/reval_8fad45f/linux_4v/**, worker process 4177 thread 125588657469248 listed 11...
+Copying file:///opt/dovetail-bench/reval_8fad45f/out_linux_4v/orchestrator.log to gs://dovetail-bench-4656e65b/benchmarks/reval_8fad45f/linux_4v/orchestrator.log
+Copying file:///opt/dovetail-bench/reval_8fad45f/out_linux_4v/s7_embedded_default.json to gs://dovetail-bench-4656e65b/benchmarks/reval_8fad45f/linux_4v/s7_embedded_default.json
+  
+Copying file:///opt/dovetail-bench/reval_8fad45f/out_linux_4v/s9_startup_shutdown.json to gs://dovetail-bench-4656e65b/benchmarks/reval_8fad45f/linux_4v/s9_startup_shutdown.json
+Copying file:///opt/dovetail-bench/reval_8fad45f/out_linux_4v/stage_status.txt to gs://dovetail-bench-4656e65b/benchmarks/reval_8fad45f/linux_4v/stage_status.txt
+.
+
+Average throughput: 591.5kiB/s
+[2026-12-22T09:07:20Z] STAGE 4: §8 C-ABI Validation
+[C-ABI] 21/22 checks PASS | 100K PK: 74.4 ms (1344771 QPS, p99=1.2us) | 10K prep/fin: 22.3 ms | 100K cursor: 22.0 ms | Peak RSS: 20.7 MiB
+[2026-12-22T09:07:21Z] Syncing /opt/dovetail-bench/reval_8fad45f/out_linux_4v -> gs://dovetail-bench-4656e65b/benchmarks/reval_8fad45f/linux_4v ...
+At file:///opt/dovetail-bench/reval_8fad45f/out_linux_4v/**, worker process 4397 thread 132248113129280 listed 14...
+At gs://dovetail-bench-4656e65b/benchmarks/reval_8fad45f/linux_4v/**, worker process 4397 thread 132248113129280 listed 13...
+Copying file:///opt/dovetail-bench/reval_8fad45f/out_linux_4v/orchestrator.log to gs://dovetail-bench-4656e65b/benchmarks/reval_8fad45f/linux_4v/orchestrator.log
+Copying file:///opt/dovetail-bench/reval_8fad45f/out_linux_4v/s8_c_abi.json to gs://dovetail-bench-4656e65b/benchmarks/reval_8fad45f/linux_4v/s8_c_abi.json
+  
+Copying file:///opt/dovetail-bench/reval_8fad45f/out_linux_4v/stage_status.txt to gs://dovetail-bench-4656e65b/benchmarks/reval_8fad45f/linux_4v/stage_status.txt
+.
+
+Average throughput: 473.3kiB/s
+[2026-12-22T09:07:22Z] STAGE 5: §15 DovetailDB vs PostgreSQL 18 (4 vCPU, 15 scenarios)
+=== §15 DOVETAILDB VS POSTGRESQL 18 (15 Scenarios, A/B + B/A) ===
+  Setting up 100K/1M benchmark schema on dovetaildb...
+  Setting up 100K/1M benchmark schema on postgresql18...
+  [#01 select_1                  ] order=A/B | DT=  46765.2/s (p50=   18.5us p99=    49.0us PSS=104.8M) | PG18=  38226.3/s (p50=   21.4us p99=   131.9us PSS= 46.2M) | ratio=1.22x
+  [#02 prepared_pk               ] order=B/A | DT=  40569.6/s (p50=   20.4us p99=   124.1us PSS=104.8M) | PG18=  26137.1/s (p50=   29.0us p99=   211.4us PSS= 56.0M) | ratio=1.55x
+  [#03 concurrent_select_32c     ] order=A/B | DT= 137881.2/s (p50=  212.5us p99=   627.4us PSS=106.1M) | PG18=  80740.4/s (p50=  373.4us p99=  1138.0us PSS= 41.0M) | ratio=1.71x
+  [#04 concurrent_durable_write_32c] order=B/A | DT=  18820.1/s (p50= 1735.7us p99=  2527.9us PSS=111.5M) | PG18=  29418.7/s (p50= 1038.1us p99=  1905.9us PSS= 33.1M) | ratio=0.64x
+  [#05 mixed_oltp_70_30_32c      ] order=A/B | DT=  59194.0/s (p50=   97.6us p99=  2292.9us PSS=115.0M) | PG18=  54275.6/s (p50=  316.9us p99=  2289.3us PSS= 38.1M) | ratio=1.09x
+  [#06 batch_insert_100k         ] order=B/A | DT= 219101.3/s (p50=  456.4us p99=   456.4us PSS=115.0M) | PG18= 172127.0/s (p50=  581.0us p99=   581.0us PSS= 56.6M) | ratio=1.27x
+  [#07 pipeline_d128_100k        ] order=A/B | DT= 319758.0/s (p50=  370.7us p99=   565.2us PSS=115.0M) | PG18= 167001.1/s (p50=  727.5us p99=  1062.1us PSS= 41.9M) | ratio=1.91x
+  [#08 range_scan_10k_x50        ] order=B/A | DT=    306.8/s (p50= 2672.4us p99=  3396.6us PSS=115.0M) | PG18=    177.0/s (p50= 5102.8us p99=  5643.9us PSS= 56.2M) | ratio=1.73x
+  [#09 count_sum_1m              ] order=A/B | DT=     28.9/s (p50=34446.4us p99= 35050.5us PSS=115.0M) | PG18=     28.2/s (p50=34178.3us p99= 39798.0us PSS=119.1M) | ratio=1.03x
+  [#10 group_by_1m_1k            ] order=B/A | DT=     21.8/s (p50=45785.7us p99= 46559.0us PSS=115.0M) | PG18=     13.2/s (p50=74883.8us p99= 78302.4us PSS=119.7M) | ratio=1.65x
+  [#11 join_3table_50k           ] order=A/B | DT=    138.0/s (p50= 7312.9us p99=  7424.4us PSS=115.1M) | PG18=     55.7/s (p50=17675.6us p99= 19211.5us PSS= 52.8M) | ratio=2.48x
+  [#12 order_by_topk_1m          ] order=B/A | DT=     26.5/s (p50=37839.0us p99= 38036.0us PSS=115.1M) | PG18=     15.5/s (p50=64446.9us p99= 66545.3us PSS=119.2M) | ratio=1.71x
+  [#13 jsonb_gin_indexed_x100    ] order=A/B | DT=    853.8/s (p50= 1112.1us p99=  1409.5us PSS=115.1M) | PG18=    689.7/s (p50= 1380.2us p99=  1689.5us PSS= 54.4M) | ratio=1.24x
+  [#14 large_stream_100k         ] order=B/A | DT=1860468.3/s (p50=42448.8us p99= 48856.9us PSS=115.1M) | PG18=2829061.2/s (p50=23852.1us p99= 25921.4us PSS= 57.0M) | ratio=0.66x
+  [#15 conn_memory_100_idle      ] order=A/B | DT=   3911.8/s (p50=   27.5us p99=    27.5us PSS=117.8M) | PG18=    130.6/s (p50= 1324.7us p99=  1249.1us PSS=171.3M) | ratio=29.94x
+Wrote §15 PG18 comparison JSON: /opt/dovetail-bench/reval_8fad45f/out_linux_4v/s15_pg18_4v_linux.json
+[2026-12-22T09:09:10Z] Syncing /opt/dovetail-bench/reval_8fad45f/out_linux_4v -> gs://dovetail-bench-4656e65b/benchmarks/reval_8fad45f/linux_4v ...
+At file:///opt/dovetail-bench/reval_8fad45f/out_linux_4v/**, worker process 5336 thread 139348996843328 listed 15...
+At gs://dovetail-bench-4656e65b/benchmarks/reval_8fad45f/linux_4v/**, worker process 5336 thread 139348996843328 listed 14...
+Copying file:///opt/dovetail-bench/reval_8fad45f/out_linux_4v/orchestrator.log to gs://dovetail-bench-4656e65b/benchmarks/reval_8fad45f/linux_4v/orchestrator.log
+Copying file:///opt/dovetail-bench/reval_8fad45f/out_linux_4v/s15_pg18_4v_linux.json to gs://dovetail-bench-4656e65b/benchmarks/reval_8fad45f/linux_4v/s15_pg18_4v_linux.json
+  
+Copying file:///opt/dovetail-bench/reval_8fad45f/out_linux_4v/stage_status.txt to gs://dovetail-bench-4656e65b/benchmarks/reval_8fad45f/linux_4v/stage_status.txt
+
+
+Average throughput: 1.2MiB/s
+[2026-12-22T09:09:12Z] STAGE 6A: §16 Native vs PG Wire TCP Overhead
+=== §16 NATIVE RUST VS PG WIRE OVERHEAD ===
+  [OVH select_1          ] Native=   0.17us (  6029187/s) | PGWire=  20.10us (    49754/s) | delta=+19.93us (+12018.0%)
+  [OVH prepared_pk       ] Native=   0.72us (  1391563/s) | PGWire=  21.14us (    47308/s) | delta=+20.42us (+2841.5%)
+  [OVH insert_durable    ] Native= 406.66us (     2459/s) | PGWire= 497.47us (     2010/s) | delta=+90.81us (+22.3%)
+  [OVH update_durable    ] Native= 419.86us (     2382/s) | PGWire= 542.38us (     1844/s) | delta=+122.52us (+29.2%)
+  [OVH count_sum_100k    ] Native=2147.04us (      466/s) | PGWire=2324.87us (      430/s) | delta=+177.83us (+8.3%)
+  [OVH range_scan_1k     ] Native= 175.00us (     5714/s) | PGWire= 290.64us (     3441/s) | delta=+115.64us (+66.1%)
+  [OVH stream_100k_rows  ] Native=15538.22us (       64/s) | PGWire=35028.20us (       29/s) | delta=+19489.98us (+125.4%)
+Wrote §16 overhead JSON: /opt/dovetail-bench/reval_8fad45f/out_linux_4v/s16_overhead_linux.json
+[2026-12-22T09:09:16Z] STAGE 6B: §16 Linux Unix Domain Socket (UDS) Benchmark
+UDS vs TCP: {"uds": {"select_1": {"ops": 20000, "qps": 34697.1, "p50_us": 25.26, "p99_us": 58.1}, "prepared_pk": {"ops": 20000, "qps": 29947.0, "p50_us": 34.54, "p99_us": 45.1}}, "tcp_localhost": {"select_1": {"ops": 20000, "qps": 33830.2, "p50_us": 27.01, "p99_us": 89.87}, "prepared_pk": {"ops": 20000, "qps": 34811.5, "p50_us": 26.13, "p99_us": 43.25}}}
+[2026-12-22T09:09:19Z] Syncing /opt/dovetail-bench/reval_8fad45f/out_linux_4v -> gs://dovetail-bench-4656e65b/benchmarks/reval_8fad45f/linux_4v ...
+At file:///opt/dovetail-bench/reval_8fad45f/out_linux_4v/**, worker process 5567 thread 127381184067392 listed 17...
+At gs://dovetail-bench-4656e65b/benchmarks/reval_8fad45f/linux_4v/**, worker process 5567 thread 127381184067392 listed 15...
+Copying file:///opt/dovetail-bench/reval_8fad45f/out_linux_4v/orchestrator.log to gs://dovetail-bench-4656e65b/benchmarks/reval_8fad45f/linux_4v/orchestrator.log
+Copying file:///opt/dovetail-bench/reval_8fad45f/out_linux_4v/s16_overhead_linux.json to gs://dovetail-bench-4656e65b/benchmarks/reval_8fad45f/linux_4v/s16_overhead_linux.json
+  
+Copying file:///opt/dovetail-bench/reval_8fad45f/out_linux_4v/s16_uds_linux.json to gs://dovetail-bench-4656e65b/benchmarks/reval_8fad45f/linux_4v/s16_uds_linux.json
+Copying file:///opt/dovetail-bench/reval_8fad45f/out_linux_4v/stage_status.txt to gs://dovetail-bench-4656e65b/benchmarks/reval_8fad45f/linux_4v/stage_status.txt
+.
+
+Average throughput: 1.5MiB/s
+[2026-12-22T09:09:20Z] STAGE 7: PG Wire Full Suite (#29-#53 incl. #31 1000c & #52 PG18)
+=== DovetailDB PG Wire Harness | OS=linux-x86_64 | profile=full | server=/opt/dovetail-bench/cross_platform/src/target/release/dovetail-pgwire ===
+[#34 Native vs PG Wire           ] PASS    |   3976.7 ms | PG p50=17.9us (+17.8us vs nat)   | p50=   17.9us p99=    32.6us | srvRSS=  5.2/  5.2MiB thr=2   hnd=9    | n=100000 err=0 | simple: nat=0.7us pg=18.5us (+17.8us) | prep: nat=0.1us pg=17.9us (+17.8us, p99=32.6us)
+[#31 Idle Connection Memory      ] PASS    |  50416.1 ms | 51.0 KiB/conn | idleCPU=0.00%    | p50=    0.0us p99=     0.0us | srvRSS= 54.0/ 54.0MiB thr=1001 hnd=2008 | base=4.2M postClose=23.2M(thr=1,hnd=8) err=0 | N=1:RSS=5.2M(+1000.0KiB/c,priv=0.6M,thr=2,cpu=0.00%) | N=10:RSS=5.6M(+143.6KiB/c,priv=1.0M,thr=11,cpu=0.00%) | N=100:RSS=10.0M(+59.4KiB/c,priv=5.4M,thr=101,cpu=0.00%) | N=500:RSS=29.6M(+51.9KiB/c,priv=25.0M,thr=501,cpu=0.00%) | N=1000:RSS=54.0M(+51.0KiB/c,priv=49.4M,thr=1001,cpu=0.00%)
+[#39 Concurrent Readers          ] PASS    |  45228.2 ms | peak 144823 QPS @4c (1c=45744)   | p50=   25.9us p99=    46.6us | srvRSS= 24.5/ 35.1MiB thr=1   hnd=7    | err=0 | 1c:45744qps(eff=100%,p99=0.1ms) 2c:64167qps(eff=70%,p99=0.0ms) 4c:144823qps(eff=79%,p99=0.0ms) 8c:135401qps(eff=37%,p99=0.1ms) 16c:128876qps(eff=18%,p99=0.3ms) 32c:133493qps(eff=9%,p99=0.4ms) 64c:121238qps(eff=4%,p99=1.1ms) 128c:113393qps(eff=2%,p99=2.2ms) 256c:97606qps(eff=1%,p99=5.0ms)
+[#40 Concurrent Writers          ] PASS    |  32265.6 ms | peak 28818 TPS @128w             | p50= 4219.5us p99=  8049.5us | srvRSS= 37.5/ 40.5MiB thr=1   hnd=8    | reopen=OK(ev=384948/384948,hot=400/400,retries=2110) disk=22.0M err=0 | 1w:1645tps(p99=1.6ms) 2w:2155tps(p99=2.1ms) 4w:3987tps(p99=2.2ms) 8w:6795tps(p99=2.5ms) 16w:12032tps(p99=2.5ms) 32w:17467tps(p99=2.8ms) 64w:22343tps(p99=4.6ms) 128w:28818tps(p99=8.0ms)
+[#42 Slow Client Backpressure    ] PASS    |  12492.0 ms | p99 -61.5% (1.2->0.5ms)          | p50=  224.2us p99=   454.7us | srvRSS= 42.1/ 42.4MiB thr=1   hnd=7    | fastQPS 126917->130457 | srvRSS 41.5->42.4->post:42.1M (+0.9M) | slowRead=1450r/101KiB
+[#44 Transaction Disconnect      ] PASS    |    511.6 ms | 1000 aborts + 200 postCmt | sum=20001 | p50=    0.0us p99=     0.0us | srvRSS=  5.7/  5.7MiB thr=2   hnd=8    | rollback=OK atomic=OK(b1=9381,b2=10620) | thr d=+0 hnd d=+0
+[#29 Connection Latency          ] PASS    |    164.6 ms | p50=141us (1st=564us)            | p50=  140.8us p99=   281.6us | srvRSS=  5.2/  5.2MiB thr=2   hnd=8    | n=1000 err=0 | tcp p50=21us | startup p50=85us | sel1 p50=31us | p95=211us
+[#30 Connection Storm            ] PASS    |    285.0 ms | peak 8110 conn/s (err=0)         | p50=25365.7us p99= 41720.6us | srvRSS=  6.2/  6.6MiB thr=2   hnd=8    | canary=OK cap53300=OK | N=10:10/10 (8110/s,p99=0.8ms) N=50:50/50 (8074/s,p99=3.2ms) N=100:100/100 (8088/s,p99=7.5ms) N=500:500/500 (7810/s,p99=41.7ms)
+[#33 Session Isolation           ] PASS    |     11.4 ms | 32 sessions | leaks=0 rows=16    | p50=    0.0us p99=     0.0us | srvRSS=  7.0/  7.1MiB thr=2   hnd=8    | 32x same stmt name + GUCs + MVCC commit/rollback isolation verified
+[#35 Prepared PK Lookup          ] PASS    |   2455.1 ms | 40731 QPS (nat 863453)           | p50=   21.9us p99=    44.8us | srvRSS= 52.0/ 52.0MiB thr=2   hnd=9    | rows=1000000 lookups=100000 cksum=OK err=0 | nat p50=1.0us p99=1.8us | pg p50=21.9us p99=44.8us
+[#36 Simple vs Extended Proto    ] PASS    |   4157.5 ms | simp=1454 ext=1645 reuse=1058ms  | p50=   19.5us p99=    34.8us | srvRSS= 15.5/ 15.5MiB thr=2   hnd=10   | n=50000 err=0 | p50(us): simple=25.5 ext=32.5 reuse=19.5 | parse_cost~12.9us
+[#37 Text vs Binary Protocol     ] PASS    |    821.1 ms | txt=101MB/s bin=161MB/s          | p50=    0.0us p99=     0.0us | srvRSS= 63.3/ 63.3MiB thr=2   hnd=10   | rows=500000 | txt:52.8M/524ms(cpu=510ms) | bin:46.9M/291ms(cpu=300ms) | decodeFails=0 
+  [#38 Audit] Depth | Queries | Uninst QPS | Inst QPS | Ov% | Amort(us) | Indiv p50/p95/p99/p99.9/max(us) | Batch p50/p99/max(us) | TTFR p50/p99(us) | TTLR p50/p99(us)
+  [#38 Audit] d=1   | 100000  |      44294 |    45127 | -1.9% |     22.58 |   19.8/  27.1/  37.0/ 160.6/ 1700.9 |   19.9/  37.2/ 1701.5 |   19.8/  37.0 |   19.8/  37.0
+  [#38 Audit] d=8   | 100000  |     205824 |   153962 | +25.2% |      4.86 |   50.7/  61.0/ 111.8/ 338.7/  648.2 |   52.2/ 113.3/  649.2 |   50.4/ 111.2 |   52.1/ 113.0
+  [#38 Audit] d=32  | 100000  |     259253 |   240310 | +7.3% |      3.86 |  123.4/ 149.6/ 169.5/ 314.1/  586.4 |  129.0/ 176.1/  591.5 |  121.8/ 167.1 |  128.9/ 175.9
+  [#38 Audit] d=128 | 100096  |     387141 |   368760 | +4.7% |      2.58 |  317.4/ 344.1/ 476.2/ 726.9/  888.3 |  340.1/ 497.6/  904.7 |  310.4/ 466.4 |  340.0/ 497.4
+  [#38 Audit] d=512 | 100352  |     419443 |   407742 | +2.8% |      2.38 |  898.1/1193.1/1402.8/1636.4/ 1659.2 | 1233.1/1710.7/ 1847.2 |  493.3/ 708.9 | 1233.0/1710.5
+[#38 Query Pipelining            ] PASS    |   7446.2 ms | peak 419443 QPS (d=512 indiv p50=898us) | p50=  898.1us p99=  1402.8us | srvRSS=  7.3/  7.3MiB thr=2   hnd=10   | orderErr=0 midErrRec=true postOK=true | d=1:uninst=44294/inst=45127QPS(amort=22.58us,indiv_p50=20/p99=37us,batch_p50=20us) | d=8:uninst=205824/inst=153962QPS(amort=4.86us,indiv_p50=51/p99=112us,batch_p50=52us) | d=32:uninst=259253/inst=240310QPS(amort=3.86us,indiv_p50=123/p99=169us,batch_p50=129us) | d=128:uninst=387141/inst=368760QPS(amort=2.58us,indiv_p50=317/p99=476us,batch_p50=340us) | d=512:uninst=419443/inst=407742QPS(amort=2.38us,indiv_p50=898/p99=1403us,batch_p50=1233us)
+[#41 Mixed OLTP (80/10/5/5)      ] PASS    |  11010.0 ms | 76063 ops/s (32c)                | p50=   88.8us p99=   376.9us | srvRSS= 13.7/ 16.6MiB thr=2   hnd=7    | minCli=2314/s retry=249 err=0 | R p50/p99=89/377us | W p50/p99=1626/3186us | OL(500/s) p99=366us
+[#43 Large Result Streaming      ] PASS    |    518.6 ms | 183 MB/s (TTFR=0.6ms)            | p50=  638.7us p99=     0.0us | srvRSS= 69.6/ 72.2MiB thr=2   hnd=9    | rows=1000000 (75.7M in 413ms) | blobs=2000 (465MB/s) | portalSuspended(100/1K/10K)=OK
+[#45 Protocol Error Recovery     ] PASS    |     11.6 ms | 9/9 checks passed                | p50=    0.0us p99=     0.0us | srvRSS=  5.8/  5.8MiB thr=3   hnd=10   | all SQLSTATEs, 25P02, COMMIT-on-abort, Sync skip, 42P05 verified
+[#46 Query Cancellation          ] PASS    |    151.3 ms | cancel 1.0 ms (57014)            | p50=  977.2us p99=     0.0us | srvRSS=  7.5/  7.5MiB thr=2   hnd=9    | SQLSTATE 57014 in 1.0ms, session reusable=OK
+[#49 Stream vs Mat Aggregate     ] PASS    |  10358.2 ms | n=10: Mat 318.6M(358ms) vs Strm 5.9M(96ms) | p50=  674.5us p99=     0.0us | srvRSS=  5.9/318.6MiB thr=2   hnd=9    | rounds=10 eq=true | Mat=358.0+/-5.5ms(dRSS +314.2M) Strm=95.5+/-0.9ms(dRSS +1.7M) speedup=3.75x mem=188.0x | cancel@60ms Mat=11.85ms Strm=0.67ms | guard=95.8+/-0.8->95.9+/-0.5ms (+0.07%) | csv=/opt/dovetail-bench/reval_8fad45f/out_linux_4v/pgwire_telemetry/streaming_49_rounds.csv
+[#50 High-Card GROUP BY          ] PASS    |   9094.6 ms | max 1000000g (~274 B/grp) spill=NO | p50=    0.0us p99=     0.0us | srvRSS=266.4/266.4MiB thr=0   hnd=0    | maxCard=1000000 ok=true work_mem(16/64/256M)=verified | card_10:10g/61ms(+44.2M,4638720B/g) card_1k:1000g/64ms(+44.3M,46502B/g) card_100k:100000g/216ms(+62.7M,658B/g) card_200k:200000g/263ms(+81.5M,427B/g) card_skew:2001g/62ms(+44.8M,23456B/g) card_1m:1000000g/749ms(+261.7M,274B/g) | csv=/opt/dovetail-bench/reval_8fad45f/out_linux_4v/pgwire_telemetry/groupby_50_scaling.csv
+[#51 Cancel During Checkpoint    ] PASS    |   3914.9 ms | 1000/1000 overlaps (p99=0.91ms) ckpt=932 | p50=  432.3us p99=   907.9us | srvRSS=  8.3/  8.3MiB thr=2   hnd=8    | att=1001 spill=0 wCommit=3705/3705 wErr=0 wP99=3.50ms rErr=0 ckAvg=2.12ms ckP99=3.67ms walMax=0.0M rec=0.3ms ic=OK
+[#52 PG Wire Trace Diff          ] PASS    |     31.9 ms | 10/10 traces identical           | p50=    0.0us p99=     0.0us | srvRSS=  5.6/  5.6MiB thr=2   hnd=8    | vs PostgreSQL @127.0.0.1:15432 | 0 diffs across 10 wire-level flows
+[#53 Repeated Cancellation       ] PASS    |  54499.1 ms | 10000/10000 57014 (p99=6.66ms p99.9=7.64ms) | p50=  566.7us p99=  6659.7us | srvRSS= 28.0/ 28.0MiB thr=1   hnd=7    | p99.9=7636.1us late=0 timeout=0 spill=0 wrongSess=0 | canary=6668/0err | rss+23.7M thr d=+0 hnd d=+0 | [full_table_scan=1667/1667 cross_join=1667/1667 group_by=1667/1667 order_by=1667/1667 large_stream=1666/1666 complex_agg=1666/1666] | csv=/opt/dovetail-bench/reval_8fad45f/out_linux_4v/pgwire_telemetry/cancel_53_telemetry.csv
+[#32 Connection Churn            ] PASS    |   1994.9 ms | 10025 conn/s (n=20000)           | p50= 1140.2us p99=  3676.2us | srvRSS=  6.1/  6.7MiB thr=1   hnd=8    | err=0 addrInUse=0 epochs=1 | rss 4.2->6.1M | thr 1->1 (d=+0) | hnd 8->8 (d=+0) | tcp tw:8682->22752->22752 est:5 ephem:22758 tot:22762
+=== DONE: 23/23 PASS (0 FAIL) ===
+Wrote Markdown report: /opt/dovetail-bench/reval_8fad45f/out_linux_4v/pgwire_full_linux.md
+Wrote JSON report: /opt/dovetail-bench/reval_8fad45f/out_linux_4v/pgwire_full_linux.json
+[2026-12-22T09:13:47Z] Syncing /opt/dovetail-bench/reval_8fad45f/out_linux_4v -> gs://dovetail-bench-4656e65b/benchmarks/reval_8fad45f/linux_4v ...
+At file:///opt/dovetail-bench/reval_8fad45f/out_linux_4v/**, worker process 43494 thread 128680543160128 listed 25...
+At gs://dovetail-bench-4656e65b/benchmarks/reval_8fad45f/linux_4v/**, worker process 43494 thread 128680543160128 listed 17...
+Copying file:///opt/dovetail-bench/reval_8fad45f/out_linux_4v/.reval_linux_done to gs://dovetail-bench-4656e65b/benchmarks/reval_8fad45f/linux_4v/.reval_linux_done
+Copying file:///opt/dovetail-bench/reval_8fad45f/out_linux_4v/SHA256SUMS.txt to gs://dovetail-bench-4656e65b/benchmarks/reval_8fad45f/linux_4v/SHA256SUMS.txt
+  
+Copying file:///opt/dovetail-bench/reval_8fad45f/out_linux_4v/orchestrator.log to gs://dovetail-bench-4656e65b/benchmarks/reval_8fad45f/linux_4v/orchestrator.log
+Copying file:///opt/dovetail-bench/reval_8fad45f/out_linux_4v/pgwire_full_linux.json to gs://dovetail-bench-4656e65b/benchmarks/reval_8fad45f/linux_4v/pgwire_full_linux.json
+Copying file:///opt/dovetail-bench/reval_8fad45f/out_linux_4v/pgwire_full_linux.md to gs://dovetail-bench-4656e65b/benchmarks/reval_8fad45f/linux_4v/pgwire_full_linux.md
+Copying file:///opt/dovetail-bench/reval_8fad45f/out_linux_4v/pgwire_telemetry/cancel_53_telemetry.csv to gs://dovetail-bench-4656e65b/benchmarks/reval_8fad45f/linux_4v/pgwire_telemetry/cancel_53_telemetry.csv
+Copying file:///opt/dovetail-bench/reval_8fad45f/out_linux_4v/pgwire_telemetry/cancel_ckpt_51.json to gs://dovetail-bench-4656e65b/benchmarks/reval_8fad45f/linux_4v/pgwire_telemetry/cancel_ckpt_51.json
+Copying file:///opt/dovetail-bench/reval_8fad45f/out_linux_4v/pgwire_telemetry/groupby_50_scaling.csv to gs://dovetail-bench-4656e65b/benchmarks/reval_8fad45f/linux_4v/pgwire_telemetry/groupby_50_scaling.csv
+Copying file:///opt/dovetail-bench/reval_8fad45f/out_linux_4v/pgwire_telemetry/streaming_49_rounds.csv to gs://dovetail-bench-4656e65b/benchmarks/reval_8fad45f/linux_4v/pgwire_telemetry/streaming_49_rounds.csv
+Copying file:///opt/dovetail-bench/reval_8fad45f/out_linux_4v/stage_status.txt to gs://dovetail-bench-4656e65b/benchmarks/reval_8fad45f/linux_4v/stage_status.txt

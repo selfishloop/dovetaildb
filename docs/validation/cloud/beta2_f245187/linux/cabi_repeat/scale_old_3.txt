@@ -1,0 +1,15 @@
+==============================================================================================================
+  DovetailDB v0.2.0-beta.1 vs SQLite 3.45.1 — Standard Benchmark Harness
+  Platform: linux-x86_64 | CPUs: 4 | Suite: scale | Rounds: 3 | p99-scale: 1x
+  SQLite: page_size=4096B | cache=equal-total | writer=busy-timeout | OS page cache: warm/unflushed (isolated proc/run)
+==============================================================================================================
+
+[scale ] 1M SQL INSERT (4096/txn)+ckpt   | DT    883.0ms  SQ   1267.2ms ( 1.44x) | Peak   85.5 vs   71.4 MiB | Disk  87.8 vs  72.2 MiB | DT:WA=2.77x SA=1.12x syncs=6
+[scale ] 1M SQL SELECT * (5 col, 64M)    | DT    117.0ms  SQ    224.3ms ( 1.92x) | Peak   69.8 vs   71.1 MiB | Disk  87.8 vs  72.1 MiB | DT:RA=1.12x hit=0.0% OS:warm-unflushed
+[scale ] 1M SQL SELECT * (5 col, 16M)    | DT     97.7ms  SQ    207.7ms ( 2.12x) | Peak   21.2 vs   21.2 MiB | Disk  87.8 vs  72.1 MiB | DT:RA=1.12x hit=0.0% OS:warm-unflushed
+[scale ] 1M SQL COUNT+SUM & GROUP BY     | DT    148.9ms  SQ    427.7ms ( 2.87x) | Peak   70.0 vs  116.8 MiB | Disk  87.8 vs  72.1 MiB | DT:agg=75.9ms gb=73.1ms
+[scale ] 1M SQL ORDER BY DESC LIMIT 20   | DT     75.7ms  SQ    101.0ms ( 1.33x) | Peak   69.8 vs   71.1 MiB | Disk  87.8 vs  72.1 MiB | DT:ORDER BY score DESC LIMIT 20
+[scale ] 1M SQL SELECT * LIMIT 10        | DT      0.4ms  SQ      0.3ms ( 0.88x) | Peak    5.4 vs    4.7 MiB | Disk  87.8 vs  72.1 MiB | DT:100x prepared LIMIT 10 (all 5 cols)
+
+Wrote Markdown report: /opt/dovetail-bench/val_f245187/cabi/scale_old_3.md
+Wrote JSON report: /opt/dovetail-bench/val_f245187/cabi/scale_old_3.json

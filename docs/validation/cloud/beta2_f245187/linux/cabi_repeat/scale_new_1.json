@@ -1,0 +1,23 @@
+{
+  "dovetail_version": "0.2.0-beta.1",
+  "sqlite_version": "3.45.1",
+  "sqlite_page_size": 4096,
+  "sqlite_cache_mode": "equal-total",
+  "sqlite_writer_mode": "busy-timeout",
+  "sqlite_compile_options": "ATOMIC_INTRINSICS=1, COMPILER=gcc-13.3.0, DEFAULT_AUTOVACUUM, DEFAULT_CACHE_SIZE=-2000, DEFAULT_FILE_FORMAT=4, DEFAULT_JOURNAL_SIZE_LIMIT=-1, DEFAULT_MMAP_SIZE=0, DEFAULT_PAGE_SIZE=4096, DEFAULT_PCACHE_INITSZ=20, DEFAULT_RECURSIVE_TRIGGERS, DEFAULT_SECTOR_SIZE=4096, DEFAULT_SYNCHRONOUS=2, DEFAULT_WAL_AUTOCHECKPOINT=1000, DEFAULT_WAL_SYNCHRONOUS=2, DEFAULT_WORKER_THREADS=0, DIRECT_OVERFLOW_READ, ENABLE_COLUMN_METADATA, ENABLE_DBSTAT_VTAB, ENABLE_FTS3, ENABLE_FTS3_PARENTHESIS, ENABLE_FTS3_TOKENIZER, ENABLE_FTS4, ENABLE_FTS5, ENABLE_LOAD_EXTENSION, ENABLE_MATH_FUNCTIONS, ENABLE_PREUPDATE_HOOK, ENABLE_RTREE, ENABLE_SESSION, ENABLE_STMTVTAB, ENABLE_UNLOCK_NOTIFY, ENABLE_UPDATE_DELETE_LIMIT, HAVE_ISNAN, LIKE_DOESNT_MATCH_BLOBS, MALLOC_SOFT_LIMIT=1024, MAX_ATTACHED=10, MAX_COLUMN=2000, MAX_COMPOUND_SELECT=500, MAX_DEFAULT_PAGE_SIZE=32768, MAX_EXPR_DEPTH=1000, MAX_FUNCTION_ARG=127, MAX_LENGTH=1000000000, MAX_LIKE_PATTERN_LENGTH=50000, MAX_MMAP_SIZE=0x7fff0000, MAX_PAGE_COUNT=0xfffffffe, MAX_PAGE_SIZE=65536, MAX_SCHEMA_RETRY=25, MAX_SQL_LENGTH=1000000000, MAX_TRIGGER_DEPTH=1000, MAX_VARIABLE_NUMBER=250000, MAX_VDBE_OP=250000000, MAX_WORKER_THREADS=8, MUTEX_PTHREADS, SECURE_DELETE, SOUNDEX, SYSTEM_MALLOC, TEMP_STORE=1, THREADSAFE=1, USE_URI",
+  "os_page_cache": "warm_unflushed",
+  "p99_scale": 1,
+  "aa_noise": false,
+  "platform": "linux-x86_64",
+  "cpus": 4,
+  "suite": "scale",
+  "rounds": 3,
+  "results": [
+    {"id":"scale_1m_insert","suite":"scale","title":"1M SQL INSERT (4096/txn)+ckpt","dt_ms":1148.427,"dt_p25_ms":1148.427,"dt_p75_ms":1159.901,"sq_ms":1276.484,"sq_p25_ms":1276.484,"sq_p75_ms":1280.343,"speedup":1.112,"dt_p99_ms":0.0000,"sq_p99_ms":0.0000,"dt_peak_mib":86.59,"sq_peak_mib":71.51,"dt_live_mib":84.58,"sq_live_mib":71.51,"dt_disk_mib":87.80,"sq_disk_mib":72.23,"dt_note":"WA=3.39x SA=1.12x syncs=6","sq_note":"WAL+NORMAL 64MiB","dt_err":null,"sq_err":null},
+    {"id":"scale_1m_select_64m","suite":"scale","title":"1M SQL SELECT * (5 col, 64M)","dt_ms":118.303,"dt_p25_ms":118.303,"dt_p75_ms":119.518,"sq_ms":227.214,"sq_p25_ms":227.214,"sq_p75_ms":228.181,"speedup":1.921,"dt_p99_ms":0.0000,"sq_p99_ms":0.0000,"dt_peak_mib":69.88,"sq_peak_mib":70.99,"dt_live_mib":69.88,"sq_live_mib":70.99,"dt_disk_mib":87.80,"sq_disk_mib":72.11,"dt_note":"RA=1.12x hit=0.0% OS:warm-unflushed","sq_note":"5-col step OS:warm-unflushed","dt_err":null,"sq_err":null},
+    {"id":"scale_1m_select_16m","suite":"scale","title":"1M SQL SELECT * (5 col, 16M)","dt_ms":100.168,"dt_p25_ms":100.168,"dt_p75_ms":101.380,"sq_ms":210.834,"sq_p25_ms":210.834,"sq_p75_ms":211.536,"speedup":2.105,"dt_p99_ms":0.0000,"sq_p99_ms":0.0000,"dt_peak_mib":21.33,"sq_peak_mib":21.19,"dt_live_mib":21.33,"sq_live_mib":21.19,"dt_disk_mib":87.80,"sq_disk_mib":72.11,"dt_note":"RA=1.12x hit=0.0% OS:warm-unflushed","sq_note":"5-col step OS:warm-unflushed","dt_err":null,"sq_err":null},
+    {"id":"scale_1m_agg_groupby","suite":"scale","title":"1M SQL COUNT+SUM & GROUP BY","dt_ms":151.250,"dt_p25_ms":151.250,"dt_p75_ms":151.898,"sq_ms":434.151,"sq_p25_ms":434.151,"sq_p75_ms":434.425,"speedup":2.870,"dt_p99_ms":0.0000,"sq_p99_ms":0.0000,"dt_peak_mib":70.12,"sq_peak_mib":116.72,"dt_live_mib":70.12,"sq_live_mib":116.72,"dt_disk_mib":87.80,"sq_disk_mib":72.11,"dt_note":"agg=77.6ms gb=73.7ms","sq_note":"agg=91.9ms gb=342.5ms","dt_err":null,"sq_err":null},
+    {"id":"scale_1m_topk_orderby","suite":"scale","title":"1M SQL ORDER BY DESC LIMIT 20","dt_ms":79.702,"dt_p25_ms":79.702,"dt_p75_ms":79.900,"sq_ms":100.855,"sq_p25_ms":100.855,"sq_p75_ms":102.178,"speedup":1.265,"dt_p99_ms":0.0000,"sq_p99_ms":0.0000,"dt_peak_mib":70.16,"sq_peak_mib":70.97,"dt_live_mib":70.16,"sq_live_mib":70.97,"dt_disk_mib":87.80,"sq_disk_mib":72.11,"dt_note":"ORDER BY score DESC LIMIT 20","sq_note":"ORDER BY score DESC LIMIT 20","dt_err":null,"sq_err":null},
+    {"id":"scale_1m_limit10","suite":"scale","title":"1M SQL SELECT * LIMIT 10","dt_ms":0.390,"dt_p25_ms":0.390,"dt_p75_ms":0.416,"sq_ms":0.322,"sq_p25_ms":0.322,"sq_p75_ms":0.323,"speedup":0.826,"dt_p99_ms":0.0000,"sq_p99_ms":0.0000,"dt_peak_mib":5.81,"sq_peak_mib":4.71,"dt_live_mib":5.81,"sq_live_mib":4.71,"dt_disk_mib":87.80,"sq_disk_mib":72.11,"dt_note":"100x prepared LIMIT 10 (all 5 cols)","sq_note":"100x prepared LIMIT 10 (all 5 cols)","dt_err":null,"sq_err":null}
+  ]
+}

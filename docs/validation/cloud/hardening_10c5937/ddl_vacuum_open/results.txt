@@ -1,0 +1,56 @@
+== ce79d1d
+mode=ddl0 runs=40 bad=0
+  it=0 OPEN FAILED: Corruption("Unexpected EOF reading page at offset 229376")
+  it=1 OPEN FAILED: Corruption("Unexpected EOF reading page at offset 229376")
+  it=2 OPEN FAILED: Corruption("Unexpected EOF reading page at offset 229376")
+mode=ddl1 runs=40 bad=40
+  it=0 acked=1140 lost=709 vacuum=Ok(()) writer_err=None ["ok"]
+  it=1 acked=1108 lost=634 vacuum=Ok(()) writer_err=None ["ok"]
+  it=2 acked=1277 lost=722 vacuum=Ok(()) writer_err=None ["ok"]
+mode=vac runs=40 bad=40
+
+== daaa21b + e5e306b (local Windows)
+-- ddl0
+mode=ddl0 runs=40 bad=0
+rc=0
+-- ddl1
+mode=ddl1 runs=100 bad=0
+rc=0
+-- vac
+mode=vac runs=100 bad=0
+rc=0
+-- ck
+mode=ckpt images=848 checkpoints_done=819 bad=0 leaked_uncommitted=0 lost_committed=0 integrity_bad=0 rolled_back_txns=52398
+rc=0
+-- dd
+mode=ddl images=40 bad=0
+rc=0
+-- e2e
+iterations=8 bad=0 stale_reads=0 errs=0 total_mismatch=0 updates=11792
+rc=0
+-- fac
+pool=64 ckpt=true writers=4 iterations=8 bad=0 lost=0 errs=0
+rc=0
+-- ins
+mode=txn iterations=60 live_bad=0 live_lost=0 recovered_bad=0
+rc=0
+-- insa
+mode=auto iterations=60 live_bad=0 live_lost=0 recovered_bad=0
+rc=0
+
+== regression tests on ce79d1d (expected to fail)
+test ddl_inside_its_own_transaction_survives_a_crash ... FAILED
+test vacuum_with_an_open_write_transaction_survives_a_crash ... FAILED
+test ddl_survives_a_crash_while_a_write_transaction_is_open ... FAILED
+test table_rewrites_are_durable_or_refused ... FAILED
+test vacuum_keeps_concurrent_autocommit_writes ... FAILED
+test vacuum_keeps_concurrent_autocommit_and_transaction_writes ... FAILED
+test result: FAILED. 0 passed; 6 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.03s
+
+== speed, ops/s, 3 runs each, local Windows, 1.2 s per case
+get_raw_1 ce79d1d 2437639 2333700 2494894 fixed 2339904 2259925 2362780
+get_prep_1 ce79d1d 1294233 1264559 1463355 fixed 1440443 1626248 1543185
+insert_1 ce79d1d 156091 155147 194903 fixed 149752 177941 176137
+get_raw_8 ce79d1d 4461925 4382889 4301825 fixed 4281403 4257258 4263699
+get_prep_8 ce79d1d 4902826 4782827 4798367 fixed 4996734 4864405 4886220
+insert_8 ce79d1d 46411 46048 44566 fixed 46317 45832 46247

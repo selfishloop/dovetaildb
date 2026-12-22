@@ -1,0 +1,78 @@
+== ce79d1d
+no_index   expected=1 everywhere | UPDATE: while_open=1 older_snapshot=1 | DELETE: while_open=1 older_snapshot=1
+btree      expected=1 everywhere | UPDATE: while_open=0 older_snapshot=0 | DELETE: while_open=0 older_snapshot=0
+composite  expected=1 everywhere | UPDATE: while_open=0 older_snapshot=0 | DELETE: while_open=0 older_snapshot=0
+json_path  expected=1 everywhere | UPDATE: while_open=0 older_snapshot=0 | DELETE: while_open=0 older_snapshot=0
+gin        expected=1 everywhere | UPDATE: while_open=1 older_snapshot=0 | DELETE: while_open=1 older_snapshot=0
+fts        expected=1 everywhere | UPDATE: while_open=1 older_snapshot=0 | DELETE: while_open=1 older_snapshot=0
+rc=0
+== addb4cd
+no_index   expected=1 everywhere | UPDATE: while_open=1 older_snapshot=1 | DELETE: while_open=1 older_snapshot=1
+btree      expected=1 everywhere | UPDATE: while_open=0 older_snapshot=0 | DELETE: while_open=0 older_snapshot=0
+composite  expected=1 everywhere | UPDATE: while_open=0 older_snapshot=0 | DELETE: while_open=0 older_snapshot=0
+json_path  expected=1 everywhere | UPDATE: while_open=0 older_snapshot=0 | DELETE: while_open=0 older_snapshot=0
+gin        expected=1 everywhere | UPDATE: while_open=1 older_snapshot=0 | DELETE: while_open=1 older_snapshot=0
+fts        expected=1 everywhere | UPDATE: while_open=1 older_snapshot=0 | DELETE: while_open=1 older_snapshot=0
+rc=0
+
+== 72a4893 (snap)
+no_index   expected=1 everywhere | UPDATE: while_open=1 older_snapshot=1 | DELETE: while_open=1 older_snapshot=1
+btree      expected=1 everywhere | UPDATE: while_open=1 older_snapshot=1 | DELETE: while_open=1 older_snapshot=1
+composite  expected=1 everywhere | UPDATE: while_open=1 older_snapshot=1 | DELETE: while_open=1 older_snapshot=1
+json_path  expected=1 everywhere | UPDATE: while_open=1 older_snapshot=1 | DELETE: while_open=1 older_snapshot=1
+gin        expected=1 everywhere | UPDATE: while_open=1 older_snapshot=1 | DELETE: while_open=1 older_snapshot=1
+fts        expected=1 everywhere | UPDATE: while_open=1 older_snapshot=1 | DELETE: while_open=1 older_snapshot=1
+
+== 72a4893 (conc.rs, 1.5 s per case, every read must return 20 rows; auto = no transaction, txn = inside a transaction)
+none      auto_other_col writes= 30513 auto_reads=35776 bad=12 | txn_reads=17465 bad=0
+none      txn_swap       writes= 20964 auto_reads=32270 bad=0 | txn_reads=22364 bad=0
+none      txn_rollback   writes= 21451 auto_reads=35879 bad=1081 | txn_reads=21076 bad=150
+btree     auto_other_col writes=162157 auto_reads=39900 bad=33 | txn_reads=37864 bad=0
+btree     txn_swap       writes= 73376 auto_reads=41709 bad=2 | txn_reads=39410 bad=0
+btree     txn_rollback   writes= 88891 auto_reads=53419 bad=0 | txn_reads=50675 bad=0
+composite auto_other_col writes=165112 auto_reads=38013 bad=31 | txn_reads=36178 bad=0
+composite txn_swap       writes= 75888 auto_reads=40313 bad=0 | txn_reads=38883 bad=0
+composite txn_rollback   writes= 88862 auto_reads=48960 bad=0 | txn_reads=47479 bad=0
+path      auto_other_col writes=188613 auto_reads=32424 bad=25 | txn_reads=30552 bad=0
+path      txn_swap       writes= 80011 auto_reads=32811 bad=8 | txn_reads=31162 bad=0
+path      txn_rollback   writes= 90873 auto_reads=42327 bad=0 | txn_reads=41678 bad=0
+gin       auto_other_col writes=158665 auto_reads=32515 bad=17 | txn_reads=31153 bad=0
+gin       txn_swap       writes= 75271 auto_reads=32661 bad=0 | txn_reads=31676 bad=0
+gin       txn_rollback   writes=103486 auto_reads=39672 bad=0 | txn_reads=38326 bad=0
+fts       auto_other_col writes=141782 auto_reads=40394 bad=21 | txn_reads=39773 bad=0
+fts       txn_swap       writes= 68792 auto_reads=41576 bad=3 | txn_reads=38559 bad=0
+fts       txn_rollback   writes=103239 auto_reads=54162 bad=0 | txn_reads=51992 bad=0
+
+== 72a4893: tests, probes, speed (old = addb4cd, new = 72a4893, median of 3, ops/s, local Windows)
+workspace rc 0
+passed 121 failed 0
+build head 0
+build v5 0
+== txck
+mode=ckpt images=444 checkpoints_done=428 bad=0 leaked_uncommitted=0 lost_committed=0 integrity_bad=0 rolled_back_txns=23523
+mode=ddl images=40 bad=0
+== probe
+mode=ddl1 runs=20 bad=0
+mode=vac runs=20 bad=0
+== e2e
+iterations=4 bad=0 stale_reads=0 errs=0 total_mismatch=0 updates=8569
+== speed (alone, alternating)
+get_raw_1                    old    2482870 new    2429375  -2%  old[2613535, 2482870, 2276599] new[2429375, 2504246, 2171224]
+get_prep_1                   old    1738829 new    1814322  +4%  old[1813036, 1695320, 1738829] new[1845877, 1814322, 1617319]
+insert_1                     old     244754 new     233931  -4%  old[244754, 245838, 243944] new[207274, 244449, 233931]
+get_raw_8                    old    4646294 new    4583558  -1%  old[4646294, 4739520, 4575446] new[4583558, 4693294, 4430265]
+get_prep_8                   old    5441390 new    5344341  -2%  old[5388707, 5554802, 5441390] new[5344341, 5618573, 5292570]
+insert_8                     old     110605 new     119078  +8%  old[119639, 110605, 91007] new[115323, 119612, 119078]
+read_btree_idle              old      91406 new      87506  -4%  old[91406, 94119, 80434] new[87506, 88274, 87222]
+read_gin_idle                old      60061 new      58574  -2%  old[60061, 61474, 53327] new[61451, 58327, 58574]
+read_fts_idle                old      78240 new      76259  -3%  old[78240, 80383, 71050] new[78280, 76259, 73305]
+update_autocommit            old      41738 new      40955  -2%  old[41844, 41738, 34692] new[41847, 40955, 39509]
+read_btree_100_old_versions  old      88286 new      21058  -76%  old[88286, 91138, 77774] new[21474, 21058, 19450]
+read_gin_100_old_versions    old      58944 new      10701  -82%  old[58944, 59951, 54513] new[11040, 10394, 10701]
+read_fts_100_old_versions    old      76332 new       9392  -88%  old[76332, 77794, 69578] new[9628, 8958, 9392]
+read_btree_10000_old_versions old      70537 new        177  -100%  old[70537, 71998, 65974] new[177, 180, 177]
+read_gin_10000_old_versions  old      48866 new        103  -100%  old[49229, 48866, 46466] new[104, 103, 101]
+read_fts_10000_old_versions  old      62506 new         90  -100%  old[62506, 64065, 58417] new[90, 89, 91]
+ALLDONE
+
+[exited with code 0]

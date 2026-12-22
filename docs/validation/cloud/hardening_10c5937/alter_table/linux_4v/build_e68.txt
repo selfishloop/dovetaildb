@@ -1,0 +1,10 @@
+     Locking 7 packages to highest compatible versions
+   Compiling dovetail-common v0.2.0-beta.1 (/opt/dovetail-bench/val_f245187/e68/crates/dovetail-common)
+   Compiling dovetail-wal v0.2.0-beta.1 (/opt/dovetail-bench/val_f245187/e68/crates/dovetail-wal)
+   Compiling dovetail-txn v0.2.0-beta.1 (/opt/dovetail-bench/val_f245187/e68/crates/dovetail-txn)
+   Compiling dovetail-storage v0.2.0-beta.1 (/opt/dovetail-bench/val_f245187/e68/crates/dovetail-storage)
+   Compiling dovetail-json v0.2.0-beta.1 (/opt/dovetail-bench/val_f245187/e68/crates/dovetail-json)
+   Compiling dovetail-sql v0.2.0-beta.1 (/opt/dovetail-bench/val_f245187/e68/crates/dovetail-sql)
+   Compiling dovetail-db v0.2.0-beta.1 (/opt/dovetail-bench/val_f245187/e68/crates/dovetail-db)
+   Compiling starve v0.0.0 (/opt/dovetail-bench/val_f245187/p_e68)
+    Finished `release` profile [optimized] target(s) in 26.35s

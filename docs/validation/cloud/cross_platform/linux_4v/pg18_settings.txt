@@ -1,0 +1,25 @@
+ max_connections 
+-----------------
+ 300
+(1 row)
+
+ fsync 
+-------
+ on
+(1 row)
+
+ synchronous_commit 
+--------------------
+ on
+(1 row)
+
+ full_page_writes 
+------------------
+ on
+(1 row)
+
+ shared_buffers 
+----------------
+ 128MB
+(1 row)
+

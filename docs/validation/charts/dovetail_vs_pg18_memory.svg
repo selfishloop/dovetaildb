@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="440" viewBox="0 0 920 440" font-family="Segoe UI, Arial, sans-serif">
+  <rect width="920" height="440" fill="#ffffff" rx="8"/>
+  <text x="85" y="30" font-size="17" font-weight="700" fill="#0f172a">DovetailDB vs PostgreSQL 18 Memory Footprint (100 Idle Connections)</text>
+  <text x="85" y="50" font-size="12" fill="#475569">Linux PSS (MiB) & Windows Private Bytes (MiB) — Lower is better</text>
+  <line x1="85" y1="345.0" x2="890" y2="345.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="77" y="349.0" font-size="11" fill="#64748b" text-anchor="end">0</text>
+  <line x1="85" y1="291.0" x2="890" y2="291.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="77" y="295.0" font-size="11" fill="#64748b" text-anchor="end">109</text>
+  <line x1="85" y1="237.0" x2="890" y2="237.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="77" y="241.0" font-size="11" fill="#64748b" text-anchor="end">218</text>
+  <line x1="85" y1="183.0" x2="890" y2="183.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="77" y="187.0" font-size="11" fill="#64748b" text-anchor="end">327</text>
+  <line x1="85" y1="129.0" x2="890" y2="129.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="77" y="133.0" font-size="11" fill="#64748b" text-anchor="end">437</text>
+  <line x1="85" y1="75.0" x2="890" y2="75.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="77" y="79.0" font-size="11" fill="#64748b" text-anchor="end">546</text>
+  <text x="18" y="210.0" font-size="12" fill="#334155" transform="rotate(-90 18 210.0)" text-anchor="middle">Memory (MiB)</text>
+  <rect x="149.6" y="291.1" width="34.0" height="53.9" fill="#2563eb" rx="2"/>
+  <text x="166.6" y="287.1" font-size="9" fill="#334155" text-anchor="middle">109</text>
+  <rect x="185.6" y="258.4" width="34.0" height="86.6" fill="#10b981" rx="2"/>
+  <text x="202.6" y="254.4" font-size="9" fill="#334155" text-anchor="middle">175</text>
+  <text x="185.6" y="361" font-size="10.5" fill="#1e293b" text-anchor="end" transform="rotate(-25 185.6 361)">Linux 100 Idle (Total)</text>
+  <rect x="350.9" y="343.6" width="34.0" height="1.4" fill="#2563eb" rx="2"/>
+  <text x="367.9" y="339.6" font-size="9" fill="#334155" text-anchor="middle">2.8</text>
+  <rect x="386.9" y="281.3" width="34.0" height="63.7" fill="#10b981" rx="2"/>
+  <text x="403.9" y="277.3" font-size="9" fill="#334155" text-anchor="middle">129</text>
+  <text x="386.9" y="361" font-size="10.5" fill="#1e293b" text-anchor="end" transform="rotate(-25 386.9 361)">Linux Delta/100c</text>
+  <rect x="552.1" y="293.7" width="34.0" height="51.3" fill="#2563eb" rx="2"/>
+  <text x="569.1" y="289.7" font-size="9" fill="#334155" text-anchor="middle">104</text>
+  <rect x="588.1" y="110.2" width="34.0" height="234.8" fill="#10b981" rx="2"/>
+  <text x="605.1" y="106.2" font-size="9" fill="#334155" text-anchor="middle">475</text>
+  <text x="588.1" y="361" font-size="10.5" fill="#1e293b" text-anchor="end" transform="rotate(-25 588.1 361)">Windows 100 Idle (Total)</text>
+  <rect x="753.4" y="342.7" width="34.0" height="2.3" fill="#2563eb" rx="2"/>
+  <text x="770.4" y="338.7" font-size="9" fill="#334155" text-anchor="middle">4.6</text>
+  <rect x="789.4" y="125.2" width="34.0" height="219.8" fill="#10b981" rx="2"/>
+  <text x="806.4" y="121.2" font-size="9" fill="#334155" text-anchor="middle">444</text>
+  <text x="789.4" y="361" font-size="10.5" fill="#1e293b" text-anchor="end" transform="rotate(-25 789.4 361)">Windows Delta/100c</text>
+  <rect x="85" y="412" width="12" height="12" fill="#2563eb" rx="2"/>
+  <text x="101" y="422" font-size="11.5" fill="#1e293b">DovetailDB</text>
+  <rect x="189" y="412" width="12" height="12" fill="#10b981" rx="2"/>
+  <text x="205" y="422" font-size="11.5" fill="#1e293b">PostgreSQL 18</text>
+</svg>

@@ -1,0 +1,9 @@
+{
+  "driver": "psycopg3",
+  "version": "ERROR",
+  "target": "dovetail",
+  "rc": 1,
+  "stderr": "Traceback (most recent call last):\n  File \"C:\\DovetailBench\\drivers_47\\test_psycopg3.py\", line 2, in <module>\n    import psycopg\nModuleNotFoundError: No module named 'psycopg'\n",
+  "stdout": "",
+  "results": []
+}

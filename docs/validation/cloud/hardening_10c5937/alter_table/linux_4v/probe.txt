@@ -1,0 +1,2 @@
+mode=ddl1 runs=20 bad=0
+mode=vac runs=20 bad=0

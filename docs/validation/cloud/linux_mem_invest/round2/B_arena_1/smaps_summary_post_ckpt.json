@@ -1,0 +1,14 @@
+{
+  "heap_rss_mib": 20.129,
+  "main_stack_rss_mib": 0.043,
+  "thread_stack_rss_mib": 0.504,
+  "thread_stack_count": 21,
+  "arena_64m_rss_mib": 0.000,
+  "arena_64m_count": 0,
+  "other_anon_rss_mib": 0.258,
+  "other_anon_count": 28,
+  "file_backed_rss_mib": 4.836,
+  "top_anon_mappings": [
+    {"rss_mib": 0.230, "priv_dirty_mib": 0.230, "vsize_mib": 0.23, "name": "[anon]"}
+  ]
+}

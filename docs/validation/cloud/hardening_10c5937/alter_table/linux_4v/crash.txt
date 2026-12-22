@@ -1,0 +1,11 @@
+=== §4A P0: Deterministic Failpoint Crash Recovery (9 Failpoints) ===
+  [FP  wal_append_mid                 ] PASS | rc99=true acked=200 found=200 lost=0 ambig=0 idx_ok=true fk_orph=0 rec=0.4ms ic=true
+  [FP  wal_before_sync                ] PASS | rc99=true acked=200 found=220 lost=0 ambig=20 idx_ok=true fk_orph=0 rec=0.5ms ic=true
+  [FP  wal_after_sync_before_ack      ] PASS | rc99=true acked=200 found=220 lost=0 ambig=20 idx_ok=true fk_orph=0 rec=0.4ms ic=true
+  [FP  dwb_mid_write                  ] PASS | rc99=true acked=250 found=250 lost=0 ambig=0 idx_ok=true fk_orph=0 rec=0.5ms ic=true
+  [FP  dwb_after_sync_mid_data_flush  ] PASS | rc99=true acked=250 found=250 lost=0 ambig=0 idx_ok=true fk_orph=0 rec=1.4ms ic=true
+  [FP  btree_mid_split                ] PASS | rc99=true acked=200 found=200 lost=0 ambig=0 idx_ok=true fk_orph=0 rec=0.2ms ic=true
+  [FP  ckpt_after_data_before_wal_reset] PASS | rc99=true acked=250 found=250 lost=0 ambig=0 idx_ok=true fk_orph=0 rec=0.2ms ic=true
+  [FP  vacuum_mid_rebuild             ] PASS | rc99=true acked=100 found=100 lost=0 ambig=0 idx_ok=true fk_orph=0 rec=1.8ms ic=true
+  [FP  recovery_second_crash          ] PASS | crash_rc=Some(99) rows=250/250 idx=250 gin=70 rec=0.5ms ic=true
+Wrote §4A crash failpoint JSON: /opt/dovetail-bench/val_f245187/res/crash.json

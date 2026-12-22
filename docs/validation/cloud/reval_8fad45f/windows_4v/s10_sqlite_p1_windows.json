@@ -1,0 +1,23 @@
+{
+  "dovetail_version": "0.2.0-beta.1",
+  "sqlite_version": "3.49.1",
+  "sqlite_page_size": 4096,
+  "sqlite_cache_mode": "equal-total",
+  "sqlite_writer_mode": "busy-timeout",
+  "sqlite_compile_options": "ATOMIC_INTRINSICS=0, COMPILER=msvc-1943, DEFAULT_AUTOVACUUM, DEFAULT_CACHE_SIZE=-2000, DEFAULT_FILE_FORMAT=4, DEFAULT_JOURNAL_SIZE_LIMIT=-1, DEFAULT_MMAP_SIZE=0, DEFAULT_PAGE_SIZE=4096, DEFAULT_PCACHE_INITSZ=20, DEFAULT_RECURSIVE_TRIGGERS, DEFAULT_SECTOR_SIZE=4096, DEFAULT_SYNCHRONOUS=2, DEFAULT_WAL_AUTOCHECKPOINT=1000, DEFAULT_WAL_SYNCHRONOUS=2, DEFAULT_WORKER_THREADS=0, DIRECT_OVERFLOW_READ, ENABLE_FTS3, ENABLE_FTS4, ENABLE_FTS5, ENABLE_MATH_FUNCTIONS, ENABLE_RTREE, MALLOC_SOFT_LIMIT=1024, MAX_ATTACHED=10, MAX_COLUMN=2000, MAX_COMPOUND_SELECT=500, MAX_DEFAULT_PAGE_SIZE=8192, MAX_EXPR_DEPTH=1000, MAX_FUNCTION_ARG=1000, MAX_LENGTH=1000000000, MAX_LIKE_PATTERN_LENGTH=50000, MAX_MMAP_SIZE=0x7fff0000, MAX_PAGE_COUNT=0xfffffffe, MAX_PAGE_SIZE=65536, MAX_SQL_LENGTH=1000000000, MAX_TRIGGER_DEPTH=1000, MAX_VARIABLE_NUMBER=32766, MAX_VDBE_OP=250000000, MAX_WORKER_THREADS=8, MUTEX_W32, OMIT_AUTOINIT, SYSTEM_MALLOC, TEMP_STORE=1, THREADSAFE=1",
+  "os_page_cache": "warm_unflushed",
+  "p99_scale": 1,
+  "aa_noise": false,
+  "platform": "windows-x86_64",
+  "cpus": 4,
+  "suite": "p1",
+  "rounds": 1,
+  "results": [
+    {"id":"p1_large_join_groupby_spill","suite":"p1","title":"300Kx50K JOIN+GB+Sort (16M)","dt_ms":157.991,"dt_p25_ms":157.991,"dt_p75_ms":157.991,"sq_ms":539.128,"sq_p25_ms":539.128,"sq_p75_ms":539.128,"speedup":3.412,"dt_p99_ms":0.0000,"sq_p99_ms":0.0000,"dt_peak_mib":28.29,"sq_peak_mib":35.54,"dt_live_mib":23.29,"sq_live_mib":22.73,"dt_disk_mib":19.28,"sq_disk_mib":15.79,"dt_note":"join+gb=70.6ms sort300k=87.4ms tot=152850000 sid=1251350","sq_note":"join+gb=262.6ms sort300k=276.6ms tot=152850000 sid=1251350","dt_err":null,"sq_err":null},
+    {"id":"p1_s3fifo_scan_resistance","suite":"p1","title":"S3-FIFO 128M Scan vs 8M Hot","dt_ms":98.812,"dt_p25_ms":98.812,"dt_p75_ms":98.812,"sq_ms":311.560,"sq_p25_ms":311.560,"sq_p75_ms":311.560,"speedup":3.153,"dt_p99_ms":0.0000,"sq_p99_ms":0.0000,"dt_peak_mib":77.58,"sq_peak_mib":75.39,"dt_live_mib":21.56,"sq_live_mib":21.97,"dt_disk_mib":140.62,"sq_disk_mib":172.34,"dt_note":"hotA=9.8ms(100%) scan=66.6ms postScanA=11.4ms(100%) hotB=11.0ms(100%)","sq_note":"hotA=61.9ms scan=114.4ms postScanA=72.2ms hotB=63.1ms","dt_err":null,"sq_err":null},
+    {"id":"p1_multiprocess_locking","suite":"p1","title":"Multi-Proc Lock + Kill Release","dt_ms":12.862,"dt_p25_ms":12.862,"dt_p75_ms":12.862,"sq_ms":7.228,"sq_p25_ms":7.228,"sq_p75_ms":7.228,"speedup":0.562,"dt_p99_ms":0.0000,"sq_p99_ms":0.0000,"dt_peak_mib":4.14,"sq_peak_mib":4.33,"dt_live_mib":4.14,"sq_live_mib":4.33,"dt_disk_mib":0.30,"sq_disk_mib":0.05,"dt_note":"excl_lock_block=0.17ms kill_reopen+100ins=12.7ms rows=200 integrity=OK","sq_note":"writer_busy_block=0.01ms kill_reopen+100ins=7.2ms rows=200 integrity=OK","dt_err":null,"sq_err":null},
+    {"id":"p1_encryption_aead","suite":"p1","title":"ChaCha20-Poly1305 AEAD vs Plain","dt_ms":587.692,"dt_p25_ms":587.692,"dt_p75_ms":587.692,"sq_ms":501.712,"sq_p25_ms":501.712,"sq_p75_ms":501.712,"speedup":0.854,"dt_p99_ms":8.8067,"sq_p99_ms":6.3788,"dt_peak_mib":12.45,"sq_peak_mib":12.51,"dt_live_mib":11.33,"sq_live_mib":11.26,"dt_disk_mib":3.32,"sq_disk_mib":3.31,"dt_note":"load=120.5ms rd10k=18.5ms p99=8.81ms disk=3.3M / AEAD:leak=0 wrong_key=REJ tamper=REJ swap=REJ","sq_note":"load=82.0ms rd10k=9.7ms p99=6.38ms disk=3.3M / DT-Plaintext baseline (SQLite has no built-in AEAD)","dt_err":null,"sq_err":null},
+    {"id":"p1_gin_fts_churn","suite":"p1","title":"GIN+FTS 15K->5K Upd->5K Del+VAC","dt_ms":462.297,"dt_p25_ms":462.297,"dt_p75_ms":462.297,"sq_ms":561.325,"sq_p25_ms":561.325,"sq_p75_ms":561.325,"speedup":1.214,"dt_p99_ms":0.0000,"sq_p99_ms":0.0000,"dt_peak_mib":18.14,"sq_peak_mib":10.21,"dt_live_mib":13.62,"sq_live_mib":8.34,"dt_disk_mib":2.17,"sq_disk_mib":1.95,"dt_note":"q=5.93ms gin=666 fts=20 vac=173.0ms disk:5.9M->2.2M","sq_note":"q=3.22ms json=666 fts=20 vac=49.6ms disk:2.5M->2.0M","dt_err":null,"sq_err":null},
+    {"id":"p1_steady_state_openloop","suite":"p1","title":"Steady-State AutoCkpt Open-Loop","dt_ms":2129.714,"dt_p25_ms":2129.714,"dt_p75_ms":2129.714,"sq_ms":2870.568,"sq_p25_ms":2870.568,"sq_p75_ms":2870.568,"speedup":1.348,"dt_p99_ms":1421.2162,"sq_p99_ms":2154.9049,"dt_peak_mib":21.28,"sq_peak_mib":15.36,"dt_live_mib":17.43,"sq_live_mib":15.36,"dt_disk_mib":12.81,"sq_disk_mib":10.81,"dt_note":"ol_p50=709.11ms ol_p99=1421.22ms max=1431.8ms w=604 syncs=604 w1/w4=537/527ms","sq_note":"ol_p50=992.21ms ol_p99=2154.90ms max=2172.7ms w=604 w1/w4=583/759ms","dt_err":null,"sq_err":null}
+  ]
+}

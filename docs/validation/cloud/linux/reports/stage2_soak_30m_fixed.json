@@ -1,0 +1,7 @@
+{
+  "os": "linux-x86_64",
+  "profile": "quick",
+  "results": [
+    {"id": 48, "name": "Soak medium (fixed)", "category": "reliability", "status": "PASS", "elapsed_ms": 1800012.517, "primary_metric": "34960 ops/s (1800s, 32c)", "p50_us": 96.107, "p95_us": 4845.470, "p99_us": 6261.427, "server_rss_mib": 158.621, "server_peak_rss_mib": 164.609, "server_cpu_ms": 2414960.000, "server_threads": 1, "server_handles": 8, "details": "wk=fixed rows=100000/100000 ops=62929313 err=0 drainSnaps=0 drainConns=1 ckpt=20.4ms walAfterCkpt=0B vsAfterCkpt=0B reopen=0.2ms ic=OK | rss 4.3->160.8->postCkpt 158.7M thr 1->1 hnd 7->8 | csv=/opt/dovetail-bench/telemetry/soak_48_fixed_medium_32c.csv"}
+  ]
+}

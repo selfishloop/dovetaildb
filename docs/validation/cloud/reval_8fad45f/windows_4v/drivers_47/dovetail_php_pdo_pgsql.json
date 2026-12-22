@@ -1,0 +1,145 @@
+{
+  "driver": "PHP PDO PostgreSQL",
+  "version": "PHP 8.6.1 / pdo_pgsql",
+  "target": "dovetail",
+  "results": [
+    {
+      "id": 1,
+      "name": "Connection startup",
+      "status": "PASS",
+      "detail": "connected"
+    },
+    {
+      "id": 2,
+      "name": "Authentication",
+      "status": "PASS",
+      "detail": "bad pw rejected + good pw ok"
+    },
+    {
+      "id": 3,
+      "name": "SELECT 1",
+      "status": "PASS",
+      "detail": "1"
+    },
+    {
+      "id": 4,
+      "name": "CREATE TABLE",
+      "status": "PASS",
+      "detail": "drv_php_41295"
+    },
+    {
+      "id": 5,
+      "name": "Parameterized INSERT",
+      "status": "PASS",
+      "detail": "inserted id=1"
+    },
+    {
+      "id": 6,
+      "name": "Prepared statement reuse",
+      "status": "PASS",
+      "detail": "reused 4x"
+    },
+    {
+      "id": 7,
+      "name": "SELECT and result decoding",
+      "status": "PASS",
+      "detail": "decoded"
+    },
+    {
+      "id": 8,
+      "name": "UPDATE",
+      "status": "PASS",
+      "detail": "updated"
+    },
+    {
+      "id": 9,
+      "name": "DELETE",
+      "status": "PASS",
+      "detail": "deleted id=5"
+    },
+    {
+      "id": 10,
+      "name": "NULL handling",
+      "status": "PASS",
+      "detail": "all NULLs preserved"
+    },
+    {
+      "id": 11,
+      "name": "UTF-8 and Turkish characters",
+      "status": "PASS",
+      "detail": "UTF-8/Turkish exact"
+    },
+    {
+      "id": 12,
+      "name": "INT32/INT64/FLOAT64/BOOLEAN",
+      "status": "PASS",
+      "detail": "exact"
+    },
+    {
+      "id": 13,
+      "name": "NUMERIC precision and scale",
+      "status": "PASS",
+      "detail": "precision/scale exact"
+    },
+    {
+      "id": 14,
+      "name": "TEXT[] and BYTEA",
+      "status": "PASS",
+      "detail": "TEXT[] + BYTEA exact"
+    },
+    {
+      "id": 15,
+      "name": "Timestamp",
+      "status": "PASS",
+      "detail": "2026-06-15 12:34:56"
+    },
+    {
+      "id": 16,
+      "name": "BEGIN / COMMIT",
+      "status": "PASS",
+      "detail": "committed visible"
+    },
+    {
+      "id": 17,
+      "name": "ROLLBACK",
+      "status": "PASS",
+      "detail": "rollback clean"
+    },
+    {
+      "id": 18,
+      "name": "Duplicate PRIMARY KEY (23505)",
+      "status": "PASS",
+      "detail": "23505 + original preserved"
+    },
+    {
+      "id": 19,
+      "name": "Error recovery",
+      "status": "PASS",
+      "detail": "recovered after error+rollback"
+    },
+    {
+      "id": 20,
+      "name": "Connection pooling",
+      "status": "PASS",
+      "detail": "persistent PDO connections ok"
+    },
+    {
+      "id": 21,
+      "name": "Query cancellation",
+      "status": "NOT APPLICABLE",
+      "detail": "PHP PDO_PGSQL does not expose async PQcancel API"
+    },
+    {
+      "id": 22,
+      "name": "Metadata discovery",
+      "status": "PASS",
+      "detail": "found drv_php_41295"
+    },
+    {
+      "id": 23,
+      "name": "Clean disconnect",
+      "status": "PASS",
+      "detail": "closed cleanly"
+    }
+  ]
+}

@@ -1,0 +1,17 @@
+19:54:35 start rustc 1.99.0 (b940084d7 2026-09-28) sqlite C:\Python312\DLLs\sqlite3.dll
+19:56:53 build new rc 0
+19:58:44 build old rc 0
+20:00:57 pg new round 1 rc 0
+20:03:10 pg old round 1 rc 0
+20:05:25 pg old round 2 rc 0
+20:07:37 pg new round 2 rc 0
+20:09:50 pg new round 3 rc 0
+20:12:04 pg old round 3 rc 0
+20:14:30 sqlite new rc 0
+20:16:51 sqlite old rc 0
+20:16:51 COMPARED
+20:31:09 workspace rc 0
+20:33:06 suite build rc 0
+20:33:42 durability rc 0
+20:33:44 crash rc 0
+21:37:14 alter 2000 seeds rc 0

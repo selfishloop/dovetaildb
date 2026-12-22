@@ -1,0 +1,401 @@
+=================================================================
+ DovetailDB Production Hardening (P0+P1) — Linux x64 4 vCPU
+ Started: 2026-12-22T11:40:54Z | Commit: 53cefed | ulimit -n=65536
+=================================================================
+Copying gs://dovetail-bench-4656e65b/staging/hardening_53cefed/dovetaildb-53cefed.tar.gz to file:///opt/dovetail-bench/hardening_53cefed/dovetaildb-53cefed.tar.gz
+  
+
+
+Average throughput: 173.2MiB/s
+Copying gs://dovetail-bench-4656e65b/staging/hardening_53cefed/hardening_suite.rs to file:///opt/dovetail-bench/hardening_53cefed/hardening_suite.rs
+  
+
+Copying gs://dovetail-bench-4656e65b/staging/hardening_53cefed/c_abi_validation.c to file:///opt/dovetail-bench/hardening_53cefed/c_abi_validation.c
+  
+
+[2026-12-22T11:40:59Z] Building production release binaries (WITHOUT failpoints)...
+   Compiling dovetail-common v0.2.0-beta.1 (/opt/dovetail-bench/hardening_53cefed/src/crates/dovetail-common)
+   Compiling dovetail-txn v0.2.0-beta.1 (/opt/dovetail-bench/hardening_53cefed/src/crates/dovetail-txn)
+   Compiling dovetail-wal v0.2.0-beta.1 (/opt/dovetail-bench/hardening_53cefed/src/crates/dovetail-wal)
+   Compiling dovetail-storage v0.2.0-beta.1 (/opt/dovetail-bench/hardening_53cefed/src/crates/dovetail-storage)
+   Compiling dovetail-sql v0.2.0-beta.1 (/opt/dovetail-bench/hardening_53cefed/src/crates/dovetail-sql)
+   Compiling dovetail-json v0.2.0-beta.1 (/opt/dovetail-bench/hardening_53cefed/src/crates/dovetail-json)
+   Compiling dovetail-db v0.2.0-beta.1 (/opt/dovetail-bench/hardening_53cefed/src/crates/dovetail-db)
+   Compiling dovetail-pgwire v0.2.0-beta.1 (/opt/dovetail-bench/hardening_53cefed/src/crates/dovetail-pgwire)
+warning: unused import: `HashMap`
+  --> crates/dovetail-pgwire/examples/hardening_suite.rs:30:24
+   |
+30 | use std::collections::{HashMap, HashSet};
+   |                        ^^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: field `baseline_metrics` is never read
+  --> crates/dovetail-pgwire/examples/pgwire_bench/server_proc.rs:50:9
+   |
+46 | pub struct ServerProcess {
+   |            ------------- field in this struct
+...
+50 |     pub baseline_metrics: ProcMetrics,
+   |         ^^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `dovetail-pgwire` (example "hardening_suite") generated 2 warnings (run `cargo fix --example "hardening_suite" -p dovetail-pgwire` to apply 1 suggestion)
+    Finished `release` profile [optimized] target(s) in 1m 04s
+   Compiling dovetail-db v0.2.0-beta.1 (/opt/dovetail-bench/hardening_53cefed/src/crates/dovetail-db)
+    Finished `release` profile [optimized] target(s) in 29.19s
+   Compiling dovetail-common v0.2.0-beta.1 (/opt/dovetail-bench/hardening_53cefed/src/crates/dovetail-common)
+   Compiling dovetail-sql v0.2.0-beta.1 (/opt/dovetail-bench/hardening_53cefed/src/crates/dovetail-sql)
+   Compiling dovetail-wal v0.2.0-beta.1 (/opt/dovetail-bench/hardening_53cefed/src/crates/dovetail-wal)
+   Compiling dovetail-txn v0.2.0-beta.1 (/opt/dovetail-bench/hardening_53cefed/src/crates/dovetail-txn)
+   Compiling dovetail-json v0.2.0-beta.1 (/opt/dovetail-bench/hardening_53cefed/src/crates/dovetail-json)
+   Compiling dovetail-storage v0.2.0-beta.1 (/opt/dovetail-bench/hardening_53cefed/src/crates/dovetail-storage)
+   Compiling dovetail-db v0.2.0-beta.1 (/opt/dovetail-bench/hardening_53cefed/src/crates/dovetail-db)
+   Compiling dovetail-ffi v0.2.0-beta.1 (/opt/dovetail-bench/hardening_53cefed/src/crates/dovetail-ffi)
+    Finished `release` profile [optimized] target(s) in 31.45s
+[2026-12-22T11:43:06Z] Building isolated failpoint crash binary (--features dovetail-db/failpoints)...
+   Compiling dovetail-common v0.2.0-beta.1 (/opt/dovetail-bench/hardening_53cefed/src/crates/dovetail-common)
+   Compiling dovetail-txn v0.2.0-beta.1 (/opt/dovetail-bench/hardening_53cefed/src/crates/dovetail-txn)
+   Compiling dovetail-json v0.2.0-beta.1 (/opt/dovetail-bench/hardening_53cefed/src/crates/dovetail-json)
+   Compiling dovetail-sql v0.2.0-beta.1 (/opt/dovetail-bench/hardening_53cefed/src/crates/dovetail-sql)
+   Compiling dovetail-storage v0.2.0-beta.1 (/opt/dovetail-bench/hardening_53cefed/src/crates/dovetail-storage)
+   Compiling dovetail-wal v0.2.0-beta.1 (/opt/dovetail-bench/hardening_53cefed/src/crates/dovetail-wal)
+   Compiling dovetail-db v0.2.0-beta.1 (/opt/dovetail-bench/hardening_53cefed/src/crates/dovetail-db)
+   Compiling dovetail-pgwire v0.2.0-beta.1 (/opt/dovetail-bench/hardening_53cefed/src/crates/dovetail-pgwire)
+warning: unused import: `HashMap`
+  --> crates/dovetail-pgwire/examples/hardening_suite.rs:30:24
+   |
+30 | use std::collections::{HashMap, HashSet};
+   |                        ^^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: field `baseline_metrics` is never read
+  --> crates/dovetail-pgwire/examples/pgwire_bench/server_proc.rs:50:9
+   |
+46 | pub struct ServerProcess {
+   |            ------------- field in this struct
+...
+50 |     pub baseline_metrics: ProcMetrics,
+   |         ^^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `dovetail-pgwire` (example "hardening_suite") generated 2 warnings (run `cargo fix --example "hardening_suite" -p dovetail-pgwire` to apply 1 suggestion)
+    Finished `release` profile [optimized] target(s) in 46.06s
+[2026-12-22T11:43:52Z] STAGE 1: cargo test --release --workspace + C-ABI 22/22
+[C-ABI] 22/22 checks PASS | 100K PK: 73.4 ms (1362654 QPS, p99=1.1us) | 10K prep/fin: 22.5 ms | 100K cursor: 21.1 ms | Peak RSS: 20.9 MiB
+[2026-12-22T11:50:24Z] Syncing /opt/dovetail-bench/hardening_53cefed/out_linux_4v -> gs://dovetail-bench-4656e65b/benchmarks/hardening_53cefed/linux_4v ...
+At file:///opt/dovetail-bench/hardening_53cefed/out_linux_4v/**, worker process 4416 thread 125119680411456 listed 6...
+Copying file:///opt/dovetail-bench/hardening_53cefed/out_linux_4v/hardware_env.txt to gs://dovetail-bench-4656e65b/benchmarks/hardening_53cefed/linux_4v/hardware_env.txt
+Copying file:///opt/dovetail-bench/hardening_53cefed/out_linux_4v/orchestrator.log to gs://dovetail-bench-4656e65b/benchmarks/hardening_53cefed/linux_4v/orchestrator.log
+  
+Copying file:///opt/dovetail-bench/hardening_53cefed/out_linux_4v/s7_c_abi.json to gs://dovetail-bench-4656e65b/benchmarks/hardening_53cefed/linux_4v/s7_c_abi.json
+Copying file:///opt/dovetail-bench/hardening_53cefed/out_linux_4v/stage1_cargo_test.log to gs://dovetail-bench-4656e65b/benchmarks/hardening_53cefed/linux_4v/stage1_cargo_test.log
+Copying file:///opt/dovetail-bench/hardening_53cefed/out_linux_4v/stage1_smoke.log to gs://dovetail-bench-4656e65b/benchmarks/hardening_53cefed/linux_4v/stage1_smoke.log
+Copying file:///opt/dovetail-bench/hardening_53cefed/out_linux_4v/stage_status.txt to gs://dovetail-bench-4656e65b/benchmarks/hardening_53cefed/linux_4v/stage_status.txt
+.
+
+Average throughput: 7.3MiB/s
+[2026-12-22T11:50:26Z] STAGE 2: §2 P0 Durability Suite (9 scenarios, WAL+FULL)
+=== §2 P0: Transaction & Durability Verification (9 Scenarios, WAL+FULL) ===
+  [DUR 100k_single_txn       ] PASS | 40.7ms | txns=1 | wal_syncs=1 wal_bytes=4004356 dwb_bytes=3772944 dirty=229 ckpt=27.7ms reopen=100000/100000 ic=true
+  [DUR 1m_4096_per_txn       ] PASS | 955.4ms | txns=245 | wal_syncs=246 wal_bytes=37021560 dwb_bytes=34382832 dirty=193 ckpt=16.3ms reopen=1000000/1000000 ic=true
+  [DUR 10k_autocommit_ins    ] PASS | 4682.1ms (0.47ms/fsync) | wal_syncs=10000 (req>=10000) wal_bytes=1110000 ckpt=7.2ms reopen=10000/10000 ic=true
+  [DUR mid_txn_constraint    ] PASS | cnt=2/2 sum=30/30 ic=true
+  [DUR explicit_rollback     ] PASS | cnt=500/500 sum=125250/125250 ic=true
+  [DUR pre_commit_kill       ] PASS | acked=100 found=100 lost=0 ambig=0 uncmt_leak=0 rec=0.3ms ic=OK
+  [DUR post_commit_kill      ] PASS | acked=193 found=193 lost=0 ambig=0 uncmt_leak=0 rec=0.3ms ic=OK
+  [DUR mid_checkpoint_kill   ] PASS | acked=10000 found=10500 lost=0 ambig=500 uncmt_leak=0 rec=0.5ms ic=OK
+  [DUR mid_group_commit_kill ] PASS | acked=716 found=723 lost=0 ambig=7 uncmt_leak=0 rec=0.8ms ic=OK
+Wrote §2 durability JSON: /opt/dovetail-bench/hardening_53cefed/out_linux_4v/s2_durability_linux.json
+[2026-12-22T11:50:32Z] Syncing /opt/dovetail-bench/hardening_53cefed/out_linux_4v -> gs://dovetail-bench-4656e65b/benchmarks/hardening_53cefed/linux_4v ...
+At file:///opt/dovetail-bench/hardening_53cefed/out_linux_4v/**, worker process 4647 thread 128733800511296 listed 7...
+At gs://dovetail-bench-4656e65b/benchmarks/hardening_53cefed/linux_4v/**, worker process 4647 thread 128733800511296 listed 6...
+Copying file:///opt/dovetail-bench/hardening_53cefed/out_linux_4v/orchestrator.log to gs://dovetail-bench-4656e65b/benchmarks/hardening_53cefed/linux_4v/orchestrator.log
+Copying file:///opt/dovetail-bench/hardening_53cefed/out_linux_4v/s2_durability_linux.json to gs://dovetail-bench-4656e65b/benchmarks/hardening_53cefed/linux_4v/s2_durability_linux.json
+  
+Copying file:///opt/dovetail-bench/hardening_53cefed/out_linux_4v/stage_status.txt to gs://dovetail-bench-4656e65b/benchmarks/hardening_53cefed/linux_4v/stage_status.txt
+.
+
+Average throughput: 525.5kiB/s
+[2026-12-22T11:50:34Z] STAGE 3: §3 P0 Concurrent Correctness
+=== §3 P0: Concurrent Correctness (Native + PG Wire, 1/8/16/32/64 Writers) ===
+  [CONC same_pk native  1w] PASS | cmt=60 actual=60 lost=0 conf=0 ret=0 exh=0 p99=1.2ms ic=true
+  [CONC same_pk native  8w] FAIL | cmt=478 actual=478 lost=0 conf=160 ret=160 exh=2 p99=39.2ms ic=true
+  [CONC same_pk native 16w] FAIL | cmt=949 actual=949 lost=0 conf=621 ret=621 exh=11 p99=111.5ms ic=true
+  [CONC same_pk native 32w] FAIL | cmt=1243 actual=1243 lost=0 conf=1545 ret=1545 exh=37 p99=126.8ms ic=true
+  [CONC same_pk native 64w] FAIL | cmt=2375 actual=2375 lost=0 conf=6648 ret=6648 exh=185 p99=152.1ms ic=true
+  [CONC same_pk pgwire  1w] PASS | cmt=60 actual=60 lost=0 conf=0 ret=0 exh=0 p99=1.1ms ic=true
+  [CONC same_pk pgwire  8w] FAIL | cmt=479 actual=479 lost=0 conf=302 ret=302 exh=1 p99=64.0ms ic=true
+  [CONC same_pk pgwire 16w] FAIL | cmt=956 actual=956 lost=0 conf=1110 ret=1110 exh=4 p99=140.3ms ic=true
+  [CONC same_pk pgwire 32w] FAIL | cmt=1264 actual=1264 lost=0 conf=2976 ret=2976 exh=16 p99=161.8ms ic=true
+  [CONC same_pk pgwire 64w] FAIL | cmt=2435 actual=2435 lost=0 conf=10877 ret=10877 exh=125 p99=178.5ms ic=true
+  [CONC zipfian         ] FAIL | cmt=2558 mismatch=0 conf=4866 ic=true
+  [CONC disjoint        ] PASS | cmt=2560 mismatch=0 conf=0 ic=true
+  [CONC money_transfer   ] FAIL | cmt=956 sum_bal=400000/400000 conf=1871 ic=true
+  [CONC complex_races    ] FAIL | pk_race=true ups=640/640 snap_frozen=false ghost_rb=0 ic=true
+  [CONC write_skew_probe ] PASS (documented) | isolation=SNAPSHOT_ISOLATION(REPEATABLE_READ) t1_cmt=true t2_cmt=true final_active=0 write_skew_observed=true
+Wrote §3 concurrency JSON: /opt/dovetail-bench/hardening_53cefed/out_linux_4v/s3_concurrency_linux.json
+[2026-12-22T11:50:42Z] Syncing /opt/dovetail-bench/hardening_53cefed/out_linux_4v -> gs://dovetail-bench-4656e65b/benchmarks/hardening_53cefed/linux_4v ...
+At file:///opt/dovetail-bench/hardening_53cefed/out_linux_4v/**, worker process 5446 thread 129954808502080 listed 8...
+At gs://dovetail-bench-4656e65b/benchmarks/hardening_53cefed/linux_4v/**, worker process 5446 thread 129954808502080 listed 7...
+Copying file:///opt/dovetail-bench/hardening_53cefed/out_linux_4v/orchestrator.log to gs://dovetail-bench-4656e65b/benchmarks/hardening_53cefed/linux_4v/orchestrator.log
+Copying file:///opt/dovetail-bench/hardening_53cefed/out_linux_4v/s3_concurrency_linux.json to gs://dovetail-bench-4656e65b/benchmarks/hardening_53cefed/linux_4v/s3_concurrency_linux.json
+  
+Copying file:///opt/dovetail-bench/hardening_53cefed/out_linux_4v/stage_status.txt to gs://dovetail-bench-4656e65b/benchmarks/hardening_53cefed/linux_4v/stage_status.txt
+..
+
+Average throughput: 56.8kiB/s
+[2026-12-22T11:50:43Z] STAGE 4: §4A P0 Crash Recovery (9 deterministic failpoints)
+=== §4A P0: Deterministic Failpoint Crash Recovery (9 Failpoints) ===
+  [FP  wal_append_mid                 ] PASS | rc99=true acked=200 found=200 lost=0 ambig=0 idx_ok=true fk_orph=0 rec=0.4ms ic=true
+  [FP  wal_before_sync                ] PASS | rc99=true acked=200 found=220 lost=0 ambig=20 idx_ok=true fk_orph=0 rec=0.5ms ic=true
+  [FP  wal_after_sync_before_ack      ] PASS | rc99=true acked=200 found=220 lost=0 ambig=20 idx_ok=true fk_orph=0 rec=0.4ms ic=true
+  [FP  dwb_mid_write                  ] FAIL | rc99=false acked=250 found=250 lost=0 ambig=0 idx_ok=true fk_orph=0 rec=0.3ms ic=true
+  [FP  dwb_after_sync_mid_data_flush  ] FAIL | rc99=false acked=250 found=250 lost=0 ambig=0 idx_ok=true fk_orph=0 rec=0.2ms ic=true
+  [FP  btree_mid_split                ] PASS | rc99=true acked=200 found=200 lost=0 ambig=0 idx_ok=true fk_orph=0 rec=0.3ms ic=true
+  [FP  ckpt_after_data_before_wal_reset] PASS | rc99=true acked=250 found=250 lost=0 ambig=0 idx_ok=true fk_orph=0 rec=0.3ms ic=true
+  [FP  vacuum_mid_rebuild             ] PASS | rc99=true acked=100 found=100 lost=0 ambig=0 idx_ok=true fk_orph=0 rec=2.1ms ic=true
+  [FP  recovery_second_crash          ] PASS | crash_rc=Some(99) rows=250/250 idx=250 gin=70 rec=0.5ms ic=true
+Wrote §4A crash failpoint JSON: /opt/dovetail-bench/hardening_53cefed/out_linux_4v/s4a_crash_failpoints_linux.json
+[2026-12-22T11:50:43Z] Syncing /opt/dovetail-bench/hardening_53cefed/out_linux_4v -> gs://dovetail-bench-4656e65b/benchmarks/hardening_53cefed/linux_4v ...
+At file:///opt/dovetail-bench/hardening_53cefed/out_linux_4v/**, worker process 5670 thread 127225549989696 listed 9...
+At gs://dovetail-bench-4656e65b/benchmarks/hardening_53cefed/linux_4v/**, worker process 5670 thread 127225549989696 listed 8...
+Copying file:///opt/dovetail-bench/hardening_53cefed/out_linux_4v/orchestrator.log to gs://dovetail-bench-4656e65b/benchmarks/hardening_53cefed/linux_4v/orchestrator.log
+Copying file:///opt/dovetail-bench/hardening_53cefed/out_linux_4v/s4a_crash_failpoints_linux.json to gs://dovetail-bench-4656e65b/benchmarks/hardening_53cefed/linux_4v/s4a_crash_failpoints_linux.json
+  
+Copying file:///opt/dovetail-bench/hardening_53cefed/out_linux_4v/stage_status.txt to gs://dovetail-bench-4656e65b/benchmarks/hardening_53cefed/linux_4v/stage_status.txt
+...
+
+Average throughput: 39.6kiB/s
+[2026-12-22T11:50:45Z] STAGE 5: §4B P0 Disk-Full Resilience (8 MiB isolated tmpfs)
+=== §4B P0: Disk-Full Resilience on Isolated Mount (/tmp/dt_diskfull_mnt) ===
+  [DISKFULL isolated_mnt ] PASS | ins_err=true cmt_err=true ckpt_safe=true vac_err=true resume_ok=true base500=true ic_reopen=true
+Wrote §4B disk-full JSON: /opt/dovetail-bench/hardening_53cefed/out_linux_4v/s4b_diskfull_linux.json
+[2026-12-22T11:50:45Z] Syncing /opt/dovetail-bench/hardening_53cefed/out_linux_4v -> gs://dovetail-bench-4656e65b/benchmarks/hardening_53cefed/linux_4v ...
+At file:///opt/dovetail-bench/hardening_53cefed/out_linux_4v/**, worker process 5889 thread 123414680516416 listed 10...
+At gs://dovetail-bench-4656e65b/benchmarks/hardening_53cefed/linux_4v/**, worker process 5889 thread 123414680516416 listed 9...
+Copying file:///opt/dovetail-bench/hardening_53cefed/out_linux_4v/orchestrator.log to gs://dovetail-bench-4656e65b/benchmarks/hardening_53cefed/linux_4v/orchestrator.log
+Copying file:///opt/dovetail-bench/hardening_53cefed/out_linux_4v/s4b_diskfull_linux.json to gs://dovetail-bench-4656e65b/benchmarks/hardening_53cefed/linux_4v/s4b_diskfull_linux.json
+  
+Copying file:///opt/dovetail-bench/hardening_53cefed/out_linux_4v/stage_status.txt to gs://dovetail-bench-4656e65b/benchmarks/hardening_53cefed/linux_4v/stage_status.txt
+.
+
+Average throughput: 1.8MiB/s
+[2026-12-22T11:50:47Z] STAGE 6: §6 P1 Dirty Checkpoint Validation
+=== §6 P1: Dirty Checkpoint Validation (100K/1M/10M x 1%/10%/50%/100% x 16M/64M Pool) ===
+  [DCKPT   100000r  1% pool=16M] ckpt=   24.8ms dirty_pg=  227 dwb=  3.6M wa=2.02x r_p99=0.00ms w_p99=11.45ms max_stall=11.4ms snap=OK
+  [DCKPT   100000r 10% pool=16M] ckpt=   31.9ms dirty_pg=  227 dwb=  3.6M wa=2.02x r_p99=0.00ms w_p99=7.32ms max_stall=7.3ms snap=OK
+  [DCKPT   100000r 50% pool=16M] ckpt=   19.2ms dirty_pg=  227 dwb=  3.6M wa=2.02x r_p99=0.00ms w_p99=7.39ms max_stall=7.4ms snap=OK
+  [DCKPT   100000r 100% pool=16M] ckpt=   29.6ms dirty_pg=  227 dwb=  3.6M wa=2.02x r_p99=0.00ms w_p99=7.25ms max_stall=7.2ms snap=OK
+  [DCKPT reopen 100000r 16M] rec=0.2ms ic=true
+  [DCKPT   100000r 10% pool=64M] ckpt=   16.8ms dirty_pg=  227 dwb=  3.6M wa=2.02x r_p99=0.00ms w_p99=6.99ms max_stall=7.0ms snap=OK
+  [DCKPT   100000r 50% pool=64M] ckpt=   17.5ms dirty_pg=  227 dwb=  3.6M wa=2.02x r_p99=0.00ms w_p99=6.44ms max_stall=6.4ms snap=OK
+  [DCKPT   100000r 100% pool=64M] ckpt=   31.9ms dirty_pg=  227 dwb=  3.6M wa=2.02x r_p99=0.00ms w_p99=9.87ms max_stall=9.9ms snap=OK
+  [DCKPT reopen 100000r 64M] rec=0.2ms ic=true
+  [DCKPT  1000000r  1% pool=16M] ckpt=   87.0ms dirty_pg=  828 dwb= 13.0M wa=2.01x r_p99=0.00ms w_p99=48.05ms max_stall=48.0ms snap=OK
+  [DCKPT  1000000r 10% pool=16M] ckpt=   32.0ms dirty_pg=  270 dwb=  4.3M wa=2.02x r_p99=0.00ms w_p99=4.79ms max_stall=4.8ms snap=OK
+  [DCKPT  1000000r 50% pool=16M] ckpt=  217.4ms dirty_pg=  220 dwb=  3.5M wa=2.04x r_p99=0.00ms w_p99=1.56ms max_stall=5.1ms snap=OK
+  [DCKPT reopen 1000000r 16M] rec=0.2ms ic=true
+  [DCKPT  1000000r  1% pool=64M] ckpt=  263.9ms dirty_pg= 2268 dwb= 35.5M wa=2.00x r_p99=0.00ms w_p99=60.85ms max_stall=127.3ms snap=OK
+  [DCKPT  1000000r 10% pool=64M] ckpt=  249.4ms dirty_pg= 2268 dwb= 35.5M wa=2.00x r_p99=0.00ms w_p99=53.61ms max_stall=115.1ms snap=OK
+  [DCKPT  1000000r 50% pool=64M] ckpt=  254.4ms dirty_pg= 2268 dwb= 35.5M wa=2.00x r_p99=0.00ms w_p99=41.20ms max_stall=105.9ms snap=OK
+  [DCKPT  1000000r 100% pool=64M] ckpt=   38.0ms dirty_pg=  364 dwb=  5.7M wa=2.02x r_p99=0.00ms w_p99=18.77ms max_stall=18.8ms snap=OK
+  [DCKPT reopen 1000000r 64M] rec=0.2ms ic=true
+  [DCKPT 10000000r  1% pool=64M] ckpt=  408.3ms dirty_pg= 3220 dwb= 50.4M wa=2.00x r_p99=0.00ms w_p99=148.12ms max_stall=180.7ms snap=OK
+  [DCKPT 10000000r 10% pool=64M] ckpt=  446.1ms dirty_pg= 3636 dwb= 57.0M wa=2.00x r_p99=0.00ms w_p99=116.23ms max_stall=173.6ms snap=OK
+  [DCKPT reopen 10000000r 64M] rec=0.2ms ic=true
+Wrote §6 dirty checkpoint JSON: /opt/dovetail-bench/hardening_53cefed/out_linux_4v/s6_dirty_ckpt_linux.json
+[2026-12-22T11:51:17Z] Syncing /opt/dovetail-bench/hardening_53cefed/out_linux_4v -> gs://dovetail-bench-4656e65b/benchmarks/hardening_53cefed/linux_4v ...
+At file:///opt/dovetail-bench/hardening_53cefed/out_linux_4v/**, worker process 6144 thread 139749313771328 listed 11...
+At gs://dovetail-bench-4656e65b/benchmarks/hardening_53cefed/linux_4v/**, worker process 6144 thread 139749313771328 listed 10...
+Copying file:///opt/dovetail-bench/hardening_53cefed/out_linux_4v/orchestrator.log to gs://dovetail-bench-4656e65b/benchmarks/hardening_53cefed/linux_4v/orchestrator.log
+Copying file:///opt/dovetail-bench/hardening_53cefed/out_linux_4v/s6_dirty_ckpt_linux.json to gs://dovetail-bench-4656e65b/benchmarks/hardening_53cefed/linux_4v/s6_dirty_ckpt_linux.json
+  
+Copying file:///opt/dovetail-bench/hardening_53cefed/out_linux_4v/stage_status.txt to gs://dovetail-bench-4656e65b/benchmarks/hardening_53cefed/linux_4v/stage_status.txt
+
+
+Average throughput: 2.4MiB/s
+[2026-12-22T11:51:18Z] STAGE 7: §8 P1 Fair Memory Audit (DovetailDB vs PG18)
+=== §8 P1: Fair Memory Audit (DovetailDB vs PostgreSQL 18 — 100 idle / 100 active / 256 active) ===
+  [MEM 100_idle  ] DT: procs=1 pss=8.5M priv=8.4M rss=10.7M | PG18(100c): procs=109 pss=182.3M priv=158.0M rss_sum_inflated=1859.3M
+  [MEM 100_active] DT: procs=1 pss=9.1M priv=9.0M rss=11.2M | PG18(100c): procs=109 pss=182.3M priv=157.8M rss_sum_inflated=1880.0M
+  [MEM 256_active] DT: procs=1 pss=17.3M priv=17.2M rss=19.4M | PG18(256c): procs=265 pss=396.8M priv=371.4M rss_sum_inflated=4636.8M
+Wrote §8 memory audit JSON: /opt/dovetail-bench/hardening_53cefed/out_linux_4v/s8_mem_audit_linux.json
+[2026-12-22T11:51:26Z] Syncing /opt/dovetail-bench/hardening_53cefed/out_linux_4v -> gs://dovetail-bench-4656e65b/benchmarks/hardening_53cefed/linux_4v ...
+At file:///opt/dovetail-bench/hardening_53cefed/out_linux_4v/**, worker process 7277 thread 135788735457088 listed 12...
+At gs://dovetail-bench-4656e65b/benchmarks/hardening_53cefed/linux_4v/**, worker process 7277 thread 135788735457088 listed 11...
+Copying file:///opt/dovetail-bench/hardening_53cefed/out_linux_4v/orchestrator.log to gs://dovetail-bench-4656e65b/benchmarks/hardening_53cefed/linux_4v/orchestrator.log
+Copying file:///opt/dovetail-bench/hardening_53cefed/out_linux_4v/s8_mem_audit_linux.json to gs://dovetail-bench-4656e65b/benchmarks/hardening_53cefed/linux_4v/s8_mem_audit_linux.json
+  
+Copying file:///opt/dovetail-bench/hardening_53cefed/out_linux_4v/stage_status.txt to gs://dovetail-bench-4656e65b/benchmarks/hardening_53cefed/linux_4v/stage_status.txt
+
+
+Average throughput: 1.9MiB/s
+[2026-12-22T11:51:27Z] STAGE 8: §5 P1 Controlled 5-Round A/B Regression Audit (1558138 vs 53cefed)
+Copying gs://dovetail-bench-4656e65b/staging/cross_platform/dovetaildb_1558138.tar.gz to file:///opt/dovetail-bench/hardening_53cefed/base_1558138/dovetaildb_1558138.tar.gz
+  
+
+
+Average throughput: 201.3MiB/s
+   Compiling dovetail-common v0.2.0-beta.1 (/opt/dovetail-bench/hardening_53cefed/base_1558138/crates/dovetail-common)
+   Compiling dovetail-storage v0.2.0-beta.1 (/opt/dovetail-bench/hardening_53cefed/base_1558138/crates/dovetail-storage)
+   Compiling dovetail-json v0.2.0-beta.1 (/opt/dovetail-bench/hardening_53cefed/base_1558138/crates/dovetail-json)
+   Compiling dovetail-sql v0.2.0-beta.1 (/opt/dovetail-bench/hardening_53cefed/base_1558138/crates/dovetail-sql)
+   Compiling dovetail-wal v0.2.0-beta.1 (/opt/dovetail-bench/hardening_53cefed/base_1558138/crates/dovetail-wal)
+   Compiling dovetail-txn v0.2.0-beta.1 (/opt/dovetail-bench/hardening_53cefed/base_1558138/crates/dovetail-txn)
+   Compiling dovetail-db v0.2.0-beta.1 (/opt/dovetail-bench/hardening_53cefed/base_1558138/crates/dovetail-db)
+   Compiling dovetail-pgwire v0.2.0-beta.1 (/opt/dovetail-bench/hardening_53cefed/base_1558138/crates/dovetail-pgwire)
+    Finished `release` profile [optimized] target(s) in 42.58s
+   Compiling dovetail-db v0.2.0-beta.1 (/opt/dovetail-bench/hardening_53cefed/base_1558138/crates/dovetail-db)
+    Finished `release` profile [optimized] target(s) in 28.71s
+  [AB base_r1] pk=45439qps sel32=131934qps wr32=15398tps batch=461539r/s
+  [AB new_r1] pk=48851qps sel32=133522qps wr32=15457tps batch=474162r/s
+==============================================================================================================
+  DovetailDB v0.2.0-beta.1 vs SQLite 3.45.1 — Standard Benchmark Harness
+  Platform: linux-x86_64 | CPUs: 4 | Suite: p1 | Rounds: 1 | p99-scale: 1x
+  SQLite: page_size=4096B | cache=equal-total | writer=busy-timeout | OS page cache: warm/unflushed (isolated proc/run)
+==============================================================================================================
+
+[p1    ] Steady-State AutoCkpt Open-Loop | DT    699.7ms  SQ    699.7ms ( 1.00x) | Peak   21.1 vs   15.4 MiB | Disk  10.8 vs  10.8 MiB | DT:ol_p50=0.36ms ol_p99=12.93ms max=14.9ms w=604 syncs=604 w1/w4=175/172ms
+Wrote JSON report: /opt/dovetail-bench/hardening_53cefed/out_linux_4v/ab_regression/ol_base_r1.json
+==============================================================================================================
+  DovetailDB v0.2.0-beta.1 vs SQLite 3.45.1 — Standard Benchmark Harness
+  Platform: linux-x86_64 | CPUs: 4 | Suite: p1 | Rounds: 1 | p99-scale: 1x
+  SQLite: page_size=4096B | cache=equal-total | writer=busy-timeout | OS page cache: warm/unflushed (isolated proc/run)
+==============================================================================================================
+
+[p1    ] Steady-State AutoCkpt Open-Loop | DT    700.0ms  SQ    699.7ms ( 1.00x) | Peak   22.6 vs   15.4 MiB | Disk  12.8 vs  10.8 MiB | DT:ol_p50=0.41ms ol_p99=3.96ms max=5.2ms w=604 syncs=604 w1/w4=175/171ms
+Wrote JSON report: /opt/dovetail-bench/hardening_53cefed/out_linux_4v/ab_regression/ol_new_r1.json
+  [AB new_r2] pk=50023qps sel32=133499qps wr32=17442tps batch=467372r/s
+  [AB base_r2] pk=48565qps sel32=131640qps wr32=16203tps batch=454559r/s
+==============================================================================================================
+  DovetailDB v0.2.0-beta.1 vs SQLite 3.45.1 — Standard Benchmark Harness
+  Platform: linux-x86_64 | CPUs: 4 | Suite: p1 | Rounds: 1 | p99-scale: 1x
+  SQLite: page_size=4096B | cache=equal-total | writer=busy-timeout | OS page cache: warm/unflushed (isolated proc/run)
+==============================================================================================================
+
+[p1    ] Steady-State AutoCkpt Open-Loop | DT    699.8ms  SQ    699.7ms ( 1.00x) | Peak   22.3 vs   15.4 MiB | Disk  12.8 vs  10.8 MiB | DT:ol_p50=0.51ms ol_p99=3.31ms max=4.3ms w=604 syncs=604 w1/w4=175/171ms
+Wrote JSON report: /opt/dovetail-bench/hardening_53cefed/out_linux_4v/ab_regression/ol_new_r2.json
+==============================================================================================================
+  DovetailDB v0.2.0-beta.1 vs SQLite 3.45.1 — Standard Benchmark Harness
+  Platform: linux-x86_64 | CPUs: 4 | Suite: p1 | Rounds: 1 | p99-scale: 1x
+  SQLite: page_size=4096B | cache=equal-total | writer=busy-timeout | OS page cache: warm/unflushed (isolated proc/run)
+==============================================================================================================
+
+[p1    ] Steady-State AutoCkpt Open-Loop | DT    699.7ms  SQ    699.7ms ( 1.00x) | Peak   20.9 vs   15.3 MiB | Disk  10.8 vs  10.8 MiB | DT:ol_p50=0.44ms ol_p99=2.98ms max=4.4ms w=604 syncs=604 w1/w4=175/171ms
+Wrote JSON report: /opt/dovetail-bench/hardening_53cefed/out_linux_4v/ab_regression/ol_base_r2.json
+  [AB base_r3] pk=46257qps sel32=131813qps wr32=16205tps batch=481226r/s
+  [AB new_r3] pk=47235qps sel32=133558qps wr32=16796tps batch=465231r/s
+==============================================================================================================
+  DovetailDB v0.2.0-beta.1 vs SQLite 3.45.1 — Standard Benchmark Harness
+  Platform: linux-x86_64 | CPUs: 4 | Suite: p1 | Rounds: 1 | p99-scale: 1x
+  SQLite: page_size=4096B | cache=equal-total | writer=busy-timeout | OS page cache: warm/unflushed (isolated proc/run)
+==============================================================================================================
+
+[p1    ] Steady-State AutoCkpt Open-Loop | DT    699.7ms  SQ    699.7ms ( 1.00x) | Peak   21.1 vs   15.5 MiB | Disk  10.8 vs  10.8 MiB | DT:ol_p50=0.28ms ol_p99=2.48ms max=3.6ms w=604 syncs=604 w1/w4=175/171ms
+Wrote JSON report: /opt/dovetail-bench/hardening_53cefed/out_linux_4v/ab_regression/ol_base_r3.json
+==============================================================================================================
+  DovetailDB v0.2.0-beta.1 vs SQLite 3.45.1 — Standard Benchmark Harness
+  Platform: linux-x86_64 | CPUs: 4 | Suite: p1 | Rounds: 1 | p99-scale: 1x
+  SQLite: page_size=4096B | cache=equal-total | writer=busy-timeout | OS page cache: warm/unflushed (isolated proc/run)
+==============================================================================================================
+
+[p1    ] Steady-State AutoCkpt Open-Loop | DT    699.7ms  SQ    699.7ms ( 1.00x) | Peak   22.6 vs   15.7 MiB | Disk  12.8 vs  10.8 MiB | DT:ol_p50=0.36ms ol_p99=2.54ms max=3.7ms w=604 syncs=604 w1/w4=175/171ms
+Wrote JSON report: /opt/dovetail-bench/hardening_53cefed/out_linux_4v/ab_regression/ol_new_r3.json
+  [AB new_r4] pk=39469qps sel32=134830qps wr32=16182tps batch=419671r/s
+  [AB base_r4] pk=40692qps sel32=128253qps wr32=15976tps batch=461911r/s
+==============================================================================================================
+  DovetailDB v0.2.0-beta.1 vs SQLite 3.45.1 — Standard Benchmark Harness
+  Platform: linux-x86_64 | CPUs: 4 | Suite: p1 | Rounds: 1 | p99-scale: 1x
+  SQLite: page_size=4096B | cache=equal-total | writer=busy-timeout | OS page cache: warm/unflushed (isolated proc/run)
+==============================================================================================================
+
+[p1    ] Steady-State AutoCkpt Open-Loop | DT    699.7ms  SQ    699.7ms ( 1.00x) | Peak   22.5 vs   15.4 MiB | Disk  12.8 vs  10.8 MiB | DT:ol_p50=0.41ms ol_p99=6.11ms max=9.0ms w=604 syncs=604 w1/w4=175/171ms
+Wrote JSON report: /opt/dovetail-bench/hardening_53cefed/out_linux_4v/ab_regression/ol_new_r4.json
+==============================================================================================================
+  DovetailDB v0.2.0-beta.1 vs SQLite 3.45.1 — Standard Benchmark Harness
+  Platform: linux-x86_64 | CPUs: 4 | Suite: p1 | Rounds: 1 | p99-scale: 1x
+  SQLite: page_size=4096B | cache=equal-total | writer=busy-timeout | OS page cache: warm/unflushed (isolated proc/run)
+==============================================================================================================
+
+[p1    ] Steady-State AutoCkpt Open-Loop | DT    699.7ms  SQ    699.7ms ( 1.00x) | Peak   21.2 vs   15.5 MiB | Disk  10.8 vs  10.8 MiB | DT:ol_p50=0.29ms ol_p99=2.38ms max=3.9ms w=604 syncs=604 w1/w4=175/173ms
+Wrote JSON report: /opt/dovetail-bench/hardening_53cefed/out_linux_4v/ab_regression/ol_base_r4.json
+  [AB base_r5] pk=46742qps sel32=131914qps wr32=16396tps batch=488696r/s
+  [AB new_r5] pk=48796qps sel32=133562qps wr32=16655tps batch=475869r/s
+==============================================================================================================
+  DovetailDB v0.2.0-beta.1 vs SQLite 3.45.1 — Standard Benchmark Harness
+  Platform: linux-x86_64 | CPUs: 4 | Suite: p1 | Rounds: 1 | p99-scale: 1x
+  SQLite: page_size=4096B | cache=equal-total | writer=busy-timeout | OS page cache: warm/unflushed (isolated proc/run)
+==============================================================================================================
+
+[p1    ] Steady-State AutoCkpt Open-Loop | DT    699.7ms  SQ    699.7ms ( 1.00x) | Peak   21.1 vs   15.4 MiB | Disk  10.8 vs  10.8 MiB | DT:ol_p50=0.34ms ol_p99=2.26ms max=3.4ms w=604 syncs=604 w1/w4=175/173ms
+Wrote JSON report: /opt/dovetail-bench/hardening_53cefed/out_linux_4v/ab_regression/ol_base_r5.json
+==============================================================================================================
+  DovetailDB v0.2.0-beta.1 vs SQLite 3.45.1 — Standard Benchmark Harness
+  Platform: linux-x86_64 | CPUs: 4 | Suite: p1 | Rounds: 1 | p99-scale: 1x
+  SQLite: page_size=4096B | cache=equal-total | writer=busy-timeout | OS page cache: warm/unflushed (isolated proc/run)
+==============================================================================================================
+
+[p1    ] Steady-State AutoCkpt Open-Loop | DT    699.7ms  SQ    699.7ms ( 1.00x) | Peak   22.6 vs   15.5 MiB | Disk  12.8 vs  10.8 MiB | DT:ol_p50=0.41ms ol_p99=2.52ms max=3.3ms w=604 syncs=604 w1/w4=175/172ms
+Wrote JSON report: /opt/dovetail-bench/hardening_53cefed/out_linux_4v/ab_regression/ol_new_r5.json
+[2026-12-22T11:54:45Z] Syncing /opt/dovetail-bench/hardening_53cefed/out_linux_4v -> gs://dovetail-bench-4656e65b/benchmarks/hardening_53cefed/linux_4v ...
+At file:///opt/dovetail-bench/hardening_53cefed/out_linux_4v/**, worker process 9063 thread 140596907312960 listed 32...
+At gs://dovetail-bench-4656e65b/benchmarks/hardening_53cefed/linux_4v/**, worker process 9063 thread 140596907312960 listed 12...
+Copying file:///opt/dovetail-bench/hardening_53cefed/out_linux_4v/ab_regression/ol_base_r1.json to gs://dovetail-bench-4656e65b/benchmarks/hardening_53cefed/linux_4v/ab_regression/ol_base_r1.json
+Copying file:///opt/dovetail-bench/hardening_53cefed/out_linux_4v/ab_regression/ol_base_r2.json to gs://dovetail-bench-4656e65b/benchmarks/hardening_53cefed/linux_4v/ab_regression/ol_base_r2.json
+  
+Copying file:///opt/dovetail-bench/hardening_53cefed/out_linux_4v/ab_regression/ol_base_r3.json to gs://dovetail-bench-4656e65b/benchmarks/hardening_53cefed/linux_4v/ab_regression/ol_base_r3.json
+Copying file:///opt/dovetail-bench/hardening_53cefed/out_linux_4v/ab_regression/ol_base_r4.json to gs://dovetail-bench-4656e65b/benchmarks/hardening_53cefed/linux_4v/ab_regression/ol_base_r4.json
+Copying file:///opt/dovetail-bench/hardening_53cefed/out_linux_4v/ab_regression/ol_base_r5.json to gs://dovetail-bench-4656e65b/benchmarks/hardening_53cefed/linux_4v/ab_regression/ol_base_r5.json
+Copying file:///opt/dovetail-bench/hardening_53cefed/out_linux_4v/ab_regression/ol_new_r1.json to gs://dovetail-bench-4656e65b/benchmarks/hardening_53cefed/linux_4v/ab_regression/ol_new_r1.json
+Copying file:///opt/dovetail-bench/hardening_53cefed/out_linux_4v/ab_regression/ol_new_r2.json to gs://dovetail-bench-4656e65b/benchmarks/hardening_53cefed/linux_4v/ab_regression/ol_new_r2.json
+Copying file:///opt/dovetail-bench/hardening_53cefed/out_linux_4v/ab_regression/ol_new_r3.json to gs://dovetail-bench-4656e65b/benchmarks/hardening_53cefed/linux_4v/ab_regression/ol_new_r3.json
+Copying file:///opt/dovetail-bench/hardening_53cefed/out_linux_4v/ab_regression/ol_new_r4.json to gs://dovetail-bench-4656e65b/benchmarks/hardening_53cefed/linux_4v/ab_regression/ol_new_r4.json
+Copying file:///opt/dovetail-bench/hardening_53cefed/out_linux_4v/ab_regression/ol_new_r5.json to gs://dovetail-bench-4656e65b/benchmarks/hardening_53cefed/linux_4v/ab_regression/ol_new_r5.json
+Copying file:///opt/dovetail-bench/hardening_53cefed/out_linux_4v/ab_regression/pgw_base_r1.json to gs://dovetail-bench-4656e65b/benchmarks/hardening_53cefed/linux_4v/ab_regression/pgw_base_r1.json
+Copying file:///opt/dovetail-bench/hardening_53cefed/out_linux_4v/ab_regression/pgw_base_r2.json to gs://dovetail-bench-4656e65b/benchmarks/hardening_53cefed/linux_4v/ab_regression/pgw_base_r2.json
+Copying file:///opt/dovetail-bench/hardening_53cefed/out_linux_4v/ab_regression/pgw_base_r3.json to gs://dovetail-bench-4656e65b/benchmarks/hardening_53cefed/linux_4v/ab_regression/pgw_base_r3.json
+Copying file:///opt/dovetail-bench/hardening_53cefed/out_linux_4v/ab_regression/pgw_base_r4.json to gs://dovetail-bench-4656e65b/benchmarks/hardening_53cefed/linux_4v/ab_regression/pgw_base_r4.json
+Copying file:///opt/dovetail-bench/hardening_53cefed/out_linux_4v/ab_regression/pgw_base_r5.json to gs://dovetail-bench-4656e65b/benchmarks/hardening_53cefed/linux_4v/ab_regression/pgw_base_r5.json
+Copying file:///opt/dovetail-bench/hardening_53cefed/out_linux_4v/ab_regression/pgw_new_r1.json to gs://dovetail-bench-4656e65b/benchmarks/hardening_53cefed/linux_4v/ab_regression/pgw_new_r1.json
+Copying file:///opt/dovetail-bench/hardening_53cefed/out_linux_4v/ab_regression/pgw_new_r2.json to gs://dovetail-bench-4656e65b/benchmarks/hardening_53cefed/linux_4v/ab_regression/pgw_new_r2.json
+Copying file:///opt/dovetail-bench/hardening_53cefed/out_linux_4v/ab_regression/pgw_new_r3.json to gs://dovetail-bench-4656e65b/benchmarks/hardening_53cefed/linux_4v/ab_regression/pgw_new_r3.json
+Copying file:///opt/dovetail-bench/hardening_53cefed/out_linux_4v/ab_regression/pgw_new_r4.json to gs://dovetail-bench-4656e65b/benchmarks/hardening_53cefed/linux_4v/ab_regression/pgw_new_r4.json
+Copying file:///opt/dovetail-bench/hardening_53cefed/out_linux_4v/ab_regression/pgw_new_r5.json to gs://dovetail-bench-4656e65b/benchmarks/hardening_53cefed/linux_4v/ab_regression/pgw_new_r5.json
+Copying file:///opt/dovetail-bench/hardening_53cefed/out_linux_4v/orchestrator.log to gs://dovetail-bench-4656e65b/benchmarks/hardening_53cefed/linux_4v/orchestrator.log
+Copying file:///opt/dovetail-bench/hardening_53cefed/out_linux_4v/stage_status.txt to gs://dovetail-bench-4656e65b/benchmarks/hardening_53cefed/linux_4v/stage_status.txt
+.
+
+Average throughput: 779.9kiB/s
+[2026-12-22T11:54:47Z] STAGE 9: §7 P1 Linux SQLite 3.49.1 Build & Core Suite Parity
+==============================================================================================================
+  DovetailDB v0.2.0-beta.1 vs SQLite 3.49.1 — Standard Benchmark Harness
+  Platform: linux-x86_64 | CPUs: 4 | Suite: core | Rounds: 3 | p99-scale: 1x
+  SQLite: page_size=4096B | cache=equal-total | writer=busy-timeout | OS page cache: warm/unflushed (isolated proc/run)
+==============================================================================================================
+
+[core  ] 10K Prepared SQL PK Reads       | DT      4.0ms  SQ     13.3ms ( 3.35x) | Peak    7.6 vs    5.5 MiB | Disk   1.1 vs   0.2 MiB | DT:sum=50231778 tb=60000
+[core  ] 10K PK Reads (C-ABI vs C-ABI)   | DT      5.7ms  SQ     13.3ms ( 2.34x) | Peak    8.4 vs    5.4 MiB | Disk   1.1 vs   0.2 MiB | DT:C-ABI sum=50231778 tb=60000
+[core  ] 10K SQL INSERT (1 Txn, FULL)    | DT      7.2ms  SQ      7.1ms ( 0.99x) | Peak    9.0 vs    6.4 MiB | Disk   1.1 vs   0.4 MiB | DT:reopen=10000
+[core  ] Durable Commit 1W x 400 (FULL)  | DT    192.0ms  SQ    533.0ms ( 2.78x) | Peak    5.7 vs    5.6 MiB | Disk   0.3 vs   0.0 MiB | DT:syncs=400 (1.0tx/s) p99=1.51ms ckpt=1.8ms ok=400
+[core  ] Durable Commit 8W x 50 (FULL)   | DT     55.7ms  SQ    802.2ms (14.39x) | Peak    5.9 vs    6.8 MiB | Disk   0.3 vs   0.0 MiB | DT:syncs=99 (4.0tx/s) p99=2.08ms ckpt=2.4ms ok=400
+[core  ] Durable Commit 8W (SQ AppMutex) | DT     51.4ms  SQ    570.5ms (11.11x) | Peak    5.9 vs    6.8 MiB | Disk   0.3 vs   0.0 MiB | DT:syncs=97 (4.1tx/s) p99=2.11ms ckpt=1.7ms ok=400
+[core  ] 3-Table Star JOIN + GROUP BY    | DT      5.5ms  SQ     23.1ms ( 4.24x) | Peak   15.9 vs    7.5 MiB | Disk   2.1 vs   0.9 MiB | DT:groups=50 qty=120000
+[core  ] 50K JSONB Load + @> Filter      | DT     39.9ms  SQ     38.5ms ( 0.96x) | Peak   21.2 vs   14.8 MiB | Disk   4.1 vs   3.0 MiB | DT:query=4.6ms hits=10000
+[core  ] 50K FTS Index Build + Top-20    | DT    109.4ms  SQ    145.2ms ( 1.33x) | Peak   41.7 vs   30.0 MiB | Disk  13.6 vs  10.4 MiB | DT:top20=0.44ms
+
+Wrote Markdown report: /opt/dovetail-bench/hardening_53cefed/out_linux_4v/s7_sqlite3491_core_linux.md
+Wrote JSON report: /opt/dovetail-bench/hardening_53cefed/out_linux_4v/s7_sqlite3491_core_linux.json
+[2026-12-22T11:55:37Z] Syncing /opt/dovetail-bench/hardening_53cefed/out_linux_4v -> gs://dovetail-bench-4656e65b/benchmarks/hardening_53cefed/linux_4v ...
+At file:///opt/dovetail-bench/hardening_53cefed/out_linux_4v/**, worker process 9487 thread 128741058484032 listed 36...
+At gs://dovetail-bench-4656e65b/benchmarks/hardening_53cefed/linux_4v/**, worker process 9487 thread 128741058484032 listed 32...
+Copying file:///opt/dovetail-bench/hardening_53cefed/out_linux_4v/.hardening_linux_done to gs://dovetail-bench-4656e65b/benchmarks/hardening_53cefed/linux_4v/.hardening_linux_done
+Copying file:///opt/dovetail-bench/hardening_53cefed/out_linux_4v/SHA256SUMS.txt to gs://dovetail-bench-4656e65b/benchmarks/hardening_53cefed/linux_4v/SHA256SUMS.txt
+  
+Copying file:///opt/dovetail-bench/hardening_53cefed/out_linux_4v/orchestrator.log to gs://dovetail-bench-4656e65b/benchmarks/hardening_53cefed/linux_4v/orchestrator.log
+Copying file:///opt/dovetail-bench/hardening_53cefed/out_linux_4v/s7_sqlite3491_core_linux.json to gs://dovetail-bench-4656e65b/benchmarks/hardening_53cefed/linux_4v/s7_sqlite3491_core_linux.json
+Copying file:///opt/dovetail-bench/hardening_53cefed/out_linux_4v/s7_sqlite3491_core_linux.md to gs://dovetail-bench-4656e65b/benchmarks/hardening_53cefed/linux_4v/s7_sqlite3491_core_linux.md
+Copying file:///opt/dovetail-bench/hardening_53cefed/out_linux_4v/stage_status.txt to gs://dovetail-bench-4656e65b/benchmarks/hardening_53cefed/linux_4v/stage_status.txt

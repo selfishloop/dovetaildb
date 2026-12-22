@@ -1,0 +1,9 @@
+=== VM Hard Reset Round 1/3 ===
+  Round 1: 100 acked commits persisted externally — triggering GCP VM HARD RESET NOW...
+Traceback (most recent call last):
+  File "D:\Vibeprojects\dovetaildb\docs\validation\cloud\hardening_10c5937\linux_4v_recheck\scripts\vm_hard_reset_recheck.py", line 323, in <module>
+    main()
+  File "D:\Vibeprojects\dovetaildb\docs\validation\cloud\hardening_10c5937\linux_4v_recheck\scripts\vm_hard_reset_recheck.py", line 273, in main
+    vdata = json.loads(rv.stdout.strip().splitlines()[-1])
+                       ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^
+IndexError: list index out of range

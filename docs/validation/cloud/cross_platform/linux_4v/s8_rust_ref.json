@@ -1,0 +1,10 @@
+{
+  "os": "linux-x86_64",
+  "cycles": {
+    "pk_100k": {"ops":100000,"elapsed_ms":64.694,"qps":1545728.48,"ns_per_op":646.94,"p50_us":0.53,"p95_us":0.76,"p99_us":0.99,"checksum":15001672239},
+    "prepare_finalize_10k": {"ops":10000,"elapsed_ms":19.434,"ops_per_sec":514572.35,"ns_per_op":1943.36},
+    "result_alloc_free_5k_x100": {"cycles":5000,"rows":500000,"elapsed_ms":86922.891,"cycles_per_sec":57.52},
+    "long_cursor_100k": {"rows":100000,"elapsed_ms":17.682,"rows_per_sec":5655461.16}
+  },
+  "memory_mib": {"rss_end":11.75,"peak_rss":13.72}
+}

@@ -1,0 +1,7 @@
+{
+  "tag": "v53c_r3",
+  "prepared_pk": {"qps":54101.9,"p50_us":18.13,"p95_us":20.23,"p99_us":26.62,"p999_us":34.86,"cpu_us_op":12.00},
+  "concurrent_select_32c": {"qps":141951.2,"p50_us":212.48,"p95_us":332.37,"p99_us":399.91,"p999_us":934.62,"cpu_us_op":18.27},
+  "durable_write_32c": {"tps":23144.9,"p50_us":1423.27,"p95_us":1711.88,"p99_us":1903.90,"p999_us":2423.43,"cpu_us_op":39.73},
+  "batch_insert_100k": {"rows_per_sec":512348.6,"elapsed_ms":195.18}
+}

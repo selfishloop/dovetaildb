@@ -1,0 +1,14 @@
+{
+  "os": "windows-x86_64",
+  "failpoints": [
+    {"failpoint":"wal_append_mid","status":"PASS","crashed_rc99":true,"acked":200,"recovered_rows":200,"acked_lost":0,"ambiguous_recovered":0,"val_mismatch":0,"idx_consistent":true,"fk_orphans":0,"recovery_ms":26.84,"wal_bytes":262144,"integrity_ok":true},
+    {"failpoint":"wal_before_sync","status":"PASS","crashed_rc99":true,"acked":200,"recovered_rows":220,"acked_lost":0,"ambiguous_recovered":20,"val_mismatch":0,"idx_consistent":true,"fk_orphans":0,"recovery_ms":26.44,"wal_bytes":262144,"integrity_ok":true},
+    {"failpoint":"wal_after_sync_before_ack","status":"PASS","crashed_rc99":true,"acked":200,"recovered_rows":220,"acked_lost":0,"ambiguous_recovered":20,"val_mismatch":0,"idx_consistent":true,"fk_orphans":0,"recovery_ms":24.18,"wal_bytes":262144,"integrity_ok":true},
+    {"failpoint":"dwb_mid_write","status":"PASS","crashed_rc99":true,"acked":250,"recovered_rows":250,"acked_lost":0,"ambiguous_recovered":0,"val_mismatch":0,"idx_consistent":true,"fk_orphans":0,"recovery_ms":27.42,"wal_bytes":262144,"integrity_ok":true},
+    {"failpoint":"dwb_after_sync_mid_data_flush","status":"PASS","crashed_rc99":true,"acked":250,"recovered_rows":250,"acked_lost":0,"ambiguous_recovered":0,"val_mismatch":0,"idx_consistent":true,"fk_orphans":0,"recovery_ms":28.01,"wal_bytes":262144,"integrity_ok":true},
+    {"failpoint":"btree_mid_split","status":"PASS","crashed_rc99":true,"acked":200,"recovered_rows":200,"acked_lost":0,"ambiguous_recovered":0,"val_mismatch":0,"idx_consistent":true,"fk_orphans":0,"recovery_ms":30.71,"wal_bytes":262144,"integrity_ok":true},
+    {"failpoint":"ckpt_after_data_before_wal_reset","status":"PASS","crashed_rc99":true,"acked":250,"recovered_rows":250,"acked_lost":0,"ambiguous_recovered":0,"val_mismatch":0,"idx_consistent":true,"fk_orphans":0,"recovery_ms":24.58,"wal_bytes":262144,"integrity_ok":true},
+    {"failpoint":"vacuum_mid_rebuild","status":"PASS","crashed_rc99":true,"acked":100,"recovered_rows":100,"acked_lost":0,"ambiguous_recovered":0,"val_mismatch":0,"idx_consistent":true,"fk_orphans":0,"recovery_ms":21.54,"wal_bytes":262144,"integrity_ok":true},
+    {"failpoint":"recovery_second_crash","status":"PASS","crashed_rc99":true,"acked":250,"recovered_rows":250,"acked_lost":0,"ambiguous_recovered":0,"recovery_ms":2.15,"wal_bytes":262144,"integrity_ok":true}
+  ]
+}

@@ -1,0 +1,21 @@
+19:24:32 start 4 cpus rustc 1.99.0 (b940084d7 2026-09-28)
+19:31:56 workspace rc 0
+19:36:57 failpoint tests rc 0
+19:38:16 suite build rc 0
+19:39:03 probes new rc 0
+19:39:30 probes e68 rc 0
+19:39:53 probes r10c rc 0
+19:39:57 durability rc 0
+19:39:57 crash rc 0
+19:45:08 alter 6000 seeds rc 0
+19:45:09 snap rc 0
+19:45:10 post rc 0
+19:45:11 idx2 rc 0
+19:45:38 conc rc 0
+19:45:43 e2e rc 0
+19:46:03 txck ckpt rc 0
+19:46:04 txck ddl rc 0
+19:46:04 probe ddl rc 0
+19:46:05 probe vac rc 0
+19:51:31 speed rc 0
+19:51:31 DONE

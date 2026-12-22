@@ -1,0 +1,2227 @@
+[2026-12-20T18:50:40Z] === STAGE: 00_install_system_packages ===
+Hit:1 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble InRelease
+Get:2 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates InRelease [126 kB]
+Get:3 http://security.ubuntu.com/ubuntu noble-security InRelease [126 kB]
+Get:4 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-backports InRelease [126 kB]
+Get:5 https://ppa.launchpadcontent.net/cloud-images/google-cloud/ubuntu noble InRelease [17.8 kB]
+Get:6 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble/universe amd64 Packages [15.0 MB]
+Get:7 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble/universe Translation-en [5982 kB]
+Get:8 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble/universe amd64 Components [3871 kB]
+Get:9 https://ppa.launchpadcontent.net/cloud-images/google-cloud/ubuntu noble/main amd64 Packages [1348 B]
+Get:10 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble/universe amd64 c-n-f Metadata [301 kB]
+Get:11 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble/multiverse amd64 Packages [269 kB]
+Get:12 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble/multiverse Translation-en [118 kB]
+Get:13 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble/multiverse amd64 Components [35.0 kB]
+Get:14 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble/multiverse amd64 c-n-f Metadata [8328 B]
+Get:15 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 Packages [1554 kB]
+Get:16 https://ppa.launchpadcontent.net/cloud-images/google-cloud/ubuntu noble/main Translation-en [524 B]
+Get:17 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main Translation-en [331 kB]
+Get:18 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 Components [189 kB]
+Get:19 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/universe amd64 Packages [1761 kB]
+Get:20 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/universe Translation-en [365 kB]
+Get:21 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/universe amd64 Components [389 kB]
+Get:22 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/universe amd64 c-n-f Metadata [34.9 kB]
+Get:23 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/multiverse amd64 Packages [50.7 kB]
+Get:24 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/multiverse Translation-en [14.9 kB]
+Get:25 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/multiverse amd64 Components [940 B]
+Get:26 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/multiverse amd64 c-n-f Metadata [656 B]
+Get:27 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-backports/main amd64 Packages [64.9 kB]
+Get:28 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-backports/main Translation-en [9172 B]
+Get:29 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-backports/main amd64 Components [5760 B]
+Get:30 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-backports/main amd64 c-n-f Metadata [368 B]
+Get:31 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-backports/universe amd64 Packages [34.8 kB]
+Get:32 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-backports/universe Translation-en [18.6 kB]
+Get:33 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-backports/universe amd64 Components [12.6 kB]
+Get:34 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-backports/universe amd64 c-n-f Metadata [1588 B]
+Get:35 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-backports/restricted amd64 Components [212 B]
+Get:36 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-backports/restricted amd64 c-n-f Metadata [116 B]
+Get:37 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-backports/multiverse amd64 Packages [748 B]
+Get:38 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-backports/multiverse Translation-en [340 B]
+Get:39 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-backports/multiverse amd64 Components [212 B]
+Get:40 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-backports/multiverse amd64 c-n-f Metadata [116 B]
+Get:41 http://security.ubuntu.com/ubuntu noble-security/main amd64 Packages [1316 kB]
+Get:42 http://security.ubuntu.com/ubuntu noble-security/main Translation-en [261 kB]
+Get:43 http://security.ubuntu.com/ubuntu noble-security/main amd64 Components [55.1 kB]
+Get:44 http://security.ubuntu.com/ubuntu noble-security/universe amd64 Packages [1292 kB]
+Get:45 http://security.ubuntu.com/ubuntu noble-security/universe Translation-en [275 kB]
+Get:46 http://security.ubuntu.com/ubuntu noble-security/universe amd64 Components [76.9 kB]
+Get:47 http://security.ubuntu.com/ubuntu noble-security/universe amd64 c-n-f Metadata [24.2 kB]
+Get:48 http://security.ubuntu.com/ubuntu noble-security/multiverse amd64 Packages [54.3 kB]
+Get:49 http://security.ubuntu.com/ubuntu noble-security/multiverse Translation-en [13.5 kB]
+Get:50 http://security.ubuntu.com/ubuntu noble-security/multiverse amd64 Components [208 B]
+Get:51 http://security.ubuntu.com/ubuntu noble-security/multiverse amd64 c-n-f Metadata [468 B]
+Fetched 34.2 MB in 4s (8799 kB/s)
+Reading package lists...
+Reading package lists...
+Building dependency tree...
+Reading state information...
+ca-certificates is already the newest version (20261130ubuntu0.24.04.1).
+ca-certificates set to manually installed.
+gnupg is already the newest version (2.4.4-2ubuntu17.7).
+gnupg set to manually installed.
+lsb-release is already the newest version (12.0-2).
+lsb-release set to manually installed.
+git is already the newest version (1:2.43.0-1ubuntu7.5).
+git set to manually installed.
+python3 is already the newest version (3.12.3-0ubuntu2.1).
+python3 set to manually installed.
+sysstat is already the newest version (12.6.1-2).
+sysstat set to manually installed.
+jq is already the newest version (1.7.1-3ubuntu0.24.04.3).
+jq set to manually installed.
+The following additional packages will be installed:
+  aspnetcore-runtime-8.0 aspnetcore-targeting-pack-8.0 binutils
+  binutils-common binutils-x86-64-linux-gnu bzip2 ca-certificates-java cpp
+  cpp-13 cpp-13-x86-64-linux-gnu cpp-x86-64-linux-gnu dotnet-apphost-pack-8.0
+  dotnet-host-8.0 dotnet-hostfxr-8.0 dotnet-runtime-8.0
+  dotnet-targeting-pack-8.0 dotnet-templates-8.0 dpkg-dev g++ g++-13
+  g++-13-x86-64-linux-gnu g++-x86-64-linux-gnu gcc gcc-13 gcc-13-base
+  gcc-13-x86-64-linux-gnu gcc-x86-64-linux-gnu java-common libasan8 libatomic1
+  libbinutils libc-dev-bin libc6-dev libcc1-0 libcrypt-dev libctf-nobfd0
+  libctf0 libcurl3t64-gnutls libcurl4t64 libdpkg-perl libgcc-13-dev libgomp1
+  libgprofng0 libhwasan0 libisl23 libitm1 libjpeg-turbo8 libjpeg8 liblcms2-2
+  liblsan0 liblttng-ust-common1t64 liblttng-ust-ctl5t64 liblttng-ust1t64
+  libmpc3 libnspr4 libnss3 libpcsclite1 libpkgconf3 libpq5 libquadmath0
+  libsframe1 libstdc++-13-dev libtsan2 libubsan1 linux-libc-dev
+  lto-disabled-list make netstandard-targeting-pack-2.1-8.0
+  openjdk-21-jre-headless php-common php8.3-cli php8.3-common php8.3-opcache
+  php8.3-pgsql php8.3-readline pkgconf pkgconf-bin python3-pip-whl
+  python3-setuptools-whl python3-wheel python3.12-venv rpcsvc-proto
+Suggested packages:
+  aspnetcore-runtime-dbg-8.0 binutils-doc gprofng-gui bzip2-doc cpp-doc
+  gcc-13-locales cpp-13-doc dotnet-runtime-dbg-8.0 dotnet-sdk-dbg-8.0
+  debian-keyring g++-multilib g++-13-multilib gcc-13-doc gcc-multilib
+  manpages-dev autoconf automake libtool flex bison gdb gcc-doc
+  gcc-13-multilib gdb-x86-64-linux-gnu default-jre glibc-doc bzr
+  liblcms2-utils pcscd postgresql-doc-16 libssl-doc libstdc++-13-doc make-doc
+  openjdk-21-demo openjdk-21-source libnss-mdns fonts-dejavu-extra
+  fonts-ipafont-gothic fonts-ipafont-mincho fonts-wqy-microhei
+  | fonts-wqy-zenhei fonts-indic php-pear zip
+Recommended packages:
+  fakeroot libalgorithm-merge-perl manpages-dev libc-devtools
+  libfile-fcntllock-perl libcups2t64 libfontconfig1 libharfbuzz0b
+  libasound2t64 python3-dev
+The following NEW packages will be installed:
+  aspnetcore-runtime-8.0 aspnetcore-targeting-pack-8.0 binutils
+  binutils-common binutils-x86-64-linux-gnu build-essential bzip2
+  ca-certificates-java cpp cpp-13 cpp-13-x86-64-linux-gnu cpp-x86-64-linux-gnu
+  dotnet-apphost-pack-8.0 dotnet-host-8.0 dotnet-hostfxr-8.0
+  dotnet-runtime-8.0 dotnet-sdk-8.0 dotnet-targeting-pack-8.0
+  dotnet-templates-8.0 dpkg-dev g++ g++-13 g++-13-x86-64-linux-gnu
+  g++-x86-64-linux-gnu gcc gcc-13 gcc-13-base gcc-13-x86-64-linux-gnu
+  gcc-x86-64-linux-gnu java-common libasan8 libatomic1 libbinutils
+  libc-dev-bin libc6-dev libcc1-0 libcrypt-dev libctf-nobfd0 libctf0
+  libdpkg-perl libgcc-13-dev libgomp1 libgprofng0 libhwasan0 libisl23 libitm1
+  libjpeg-turbo8 libjpeg8 liblcms2-2 liblsan0 liblttng-ust-common1t64
+  liblttng-ust-ctl5t64 liblttng-ust1t64 libmpc3 libnspr4 libnss3 libpcsclite1
+  libpkgconf3 libpq-dev libpq5 libquadmath0 libsframe1 libssl-dev
+  libstdc++-13-dev libtsan2 libubsan1 linux-libc-dev lto-disabled-list make
+  netstandard-targeting-pack-2.1-8.0 openjdk-21-jdk-headless
+  openjdk-21-jre-headless php-cli php-common php-pgsql php8.3-cli
+  php8.3-common php8.3-opcache php8.3-pgsql php8.3-readline pkg-config pkgconf
+  pkgconf-bin python3-pip python3-pip-whl python3-setuptools-whl python3-venv
+  python3-wheel python3.12-venv rpcsvc-proto unzip
+The following packages will be upgraded:
+  curl libcurl3t64-gnutls libcurl4t64
+3 upgraded, 91 newly installed, 0 to remove and 4 not upgraded.
+Need to get 349 MB of archives.
+After this operation, 1094 MB of additional disk space will be used.
+Get:1 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 dotnet-host-8.0 amd64 8.0.34-0ubuntu1~24.04.1 [189 kB]
+Get:2 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 dotnet-hostfxr-8.0 amd64 8.0.34-0ubuntu1~24.04.1 [144 kB]
+Get:3 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble/main amd64 liblttng-ust-common1t64 amd64 2.13.7-1.1ubuntu2 [27.5 kB]
+Get:4 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble/main amd64 liblttng-ust-ctl5t64 amd64 2.13.7-1.1ubuntu2 [74.9 kB]
+Get:5 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble/main amd64 liblttng-ust1t64 amd64 2.13.7-1.1ubuntu2 [185 kB]
+Get:6 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 dotnet-runtime-8.0 amd64 8.0.34-0ubuntu1~24.04.1 [24.0 MB]
+Get:7 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 aspnetcore-runtime-8.0 amd64 8.0.34-0ubuntu1~24.04.1 [8421 kB]
+Get:8 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 aspnetcore-targeting-pack-8.0 amd64 8.0.34-0ubuntu1~24.04.1 [1929 kB]
+Get:9 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 binutils-common amd64 2.42-4ubuntu2.12 [241 kB]
+Get:10 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 libsframe1 amd64 2.42-4ubuntu2.12 [16.6 kB]
+Get:11 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 libbinutils amd64 2.42-4ubuntu2.12 [578 kB]
+Get:12 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 libctf-nobfd0 amd64 2.42-4ubuntu2.12 [98.9 kB]
+Get:13 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 libctf0 amd64 2.42-4ubuntu2.12 [94.5 kB]
+Get:14 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 libgprofng0 amd64 2.42-4ubuntu2.12 [849 kB]
+Get:15 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 binutils-x86-64-linux-gnu amd64 2.42-4ubuntu2.12 [2463 kB]
+Get:16 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 binutils amd64 2.42-4ubuntu2.12 [18.1 kB]
+Get:17 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 libc-dev-bin amd64 2.39-0ubuntu8.13 [20.4 kB]
+Get:18 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 linux-libc-dev amd64 6.8.0-155.155 [1634 kB]
+Get:19 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble/main amd64 libcrypt-dev amd64 1:4.4.36-4build1 [112 kB]
+Get:20 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble/main amd64 rpcsvc-proto amd64 1.4.2-0ubuntu7 [67.4 kB]
+Get:21 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 libc6-dev amd64 2.39-0ubuntu8.13 [2124 kB]
+Get:22 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 gcc-13-base amd64 13.3.0-6ubuntu2~24.04.2 [51.8 kB]
+Get:23 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 libisl23 amd64 0.26-3build1.1 [680 kB]
+Get:24 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 libmpc3 amd64 1.3.1-1build1.1 [54.6 kB]
+Get:25 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 cpp-13-x86-64-linux-gnu amd64 13.3.0-6ubuntu2~24.04.2 [10.7 MB]
+Get:26 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 cpp-13 amd64 13.3.0-6ubuntu2~24.04.2 [1042 B]
+Get:27 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble/main amd64 cpp-x86-64-linux-gnu amd64 4:13.2.0-7ubuntu1 [5326 B]
+Get:28 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble/main amd64 cpp amd64 4:13.2.0-7ubuntu1 [22.4 kB]
+Get:29 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 libcc1-0 amd64 14.2.0-4ubuntu2~24.04.2 [48.1 kB]
+Get:30 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 libgomp1 amd64 14.2.0-4ubuntu2~24.04.2 [148 kB]
+Get:31 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 libitm1 amd64 14.2.0-4ubuntu2~24.04.2 [29.7 kB]
+Get:32 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 libatomic1 amd64 14.2.0-4ubuntu2~24.04.2 [10.5 kB]
+Get:33 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 libasan8 amd64 14.2.0-4ubuntu2~24.04.2 [3027 kB]
+Get:34 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 liblsan0 amd64 14.2.0-4ubuntu2~24.04.2 [1322 kB]
+Get:35 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 libtsan2 amd64 14.2.0-4ubuntu2~24.04.2 [2772 kB]
+Get:36 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 libubsan1 amd64 14.2.0-4ubuntu2~24.04.2 [1184 kB]
+Get:37 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 libhwasan0 amd64 14.2.0-4ubuntu2~24.04.2 [1641 kB]
+Get:38 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 libquadmath0 amd64 14.2.0-4ubuntu2~24.04.2 [153 kB]
+Get:39 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 libgcc-13-dev amd64 13.3.0-6ubuntu2~24.04.2 [2681 kB]
+Get:40 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 gcc-13-x86-64-linux-gnu amd64 13.3.0-6ubuntu2~24.04.2 [21.1 MB]
+Get:41 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 gcc-13 amd64 13.3.0-6ubuntu2~24.04.2 [494 kB]
+Get:42 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble/main amd64 gcc-x86-64-linux-gnu amd64 4:13.2.0-7ubuntu1 [1212 B]
+Get:43 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble/main amd64 gcc amd64 4:13.2.0-7ubuntu1 [5018 B]
+Get:44 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 libstdc++-13-dev amd64 13.3.0-6ubuntu2~24.04.2 [2420 kB]
+Get:45 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 g++-13-x86-64-linux-gnu amd64 13.3.0-6ubuntu2~24.04.2 [12.2 MB]
+Get:46 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 g++-13 amd64 13.3.0-6ubuntu2~24.04.2 [16.1 kB]
+Get:47 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble/main amd64 g++-x86-64-linux-gnu amd64 4:13.2.0-7ubuntu1 [964 B]
+Get:48 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble/main amd64 g++ amd64 4:13.2.0-7ubuntu1 [1100 B]
+Get:49 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble/main amd64 make amd64 4.3-4.1build2 [180 kB]
+Get:50 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 libdpkg-perl all 1.22.6ubuntu6.7 [268 kB]
+Get:51 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 bzip2 amd64 1.0.8-5.1ubuntu0.1 [34.6 kB]
+Get:52 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble/main amd64 lto-disabled-list all 47 [12.4 kB]
+Get:53 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 dpkg-dev all 1.22.6ubuntu6.7 [1074 kB]
+Get:54 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble/main amd64 build-essential amd64 12.10ubuntu1 [4928 B]
+Get:55 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 ca-certificates-java all 20240118ubuntu0.24.04.2 [12.4 kB]
+Get:56 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 curl amd64 8.5.0-2ubuntu10.17 [226 kB]
+Get:57 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 libcurl4t64 amd64 8.5.0-2ubuntu10.17 [345 kB]
+Get:58 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 dotnet-apphost-pack-8.0 amd64 8.0.34-0ubuntu1~24.04.1 [3895 kB]
+Get:59 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 dotnet-targeting-pack-8.0 amd64 8.0.34-0ubuntu1~24.04.1 [2955 kB]
+Get:60 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 dotnet-templates-8.0 amd64 8.0.134-0ubuntu1~24.04.1 [2197 kB]
+Get:61 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 netstandard-targeting-pack-2.1-8.0 amd64 8.0.134-0ubuntu1~24.04.1 [1395 kB]
+Get:62 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 dotnet-sdk-8.0 amd64 8.0.134-0ubuntu1~24.04.1 [90.9 MB]
+Get:63 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble/main amd64 java-common all 0.75+exp1 [6798 B]
+Get:64 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 libcurl3t64-gnutls amd64 8.5.0-2ubuntu10.17 [337 kB]
+Get:65 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble/main amd64 libjpeg-turbo8 amd64 2.1.5-2ubuntu2 [150 kB]
+Get:66 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble/main amd64 libjpeg8 amd64 8c-2ubuntu11 [2148 B]
+Get:67 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 liblcms2-2 amd64 2.14-2ubuntu0.1 [161 kB]
+Get:68 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble/main amd64 libnspr4 amd64 2:4.35-1.1build1 [117 kB]
+Get:69 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 libnss3 amd64 2:3.98-1ubuntu0.3 [1445 kB]
+Get:70 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble/main amd64 libpcsclite1 amd64 2.0.3-1build1 [21.4 kB]
+Get:71 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble/main amd64 libpkgconf3 amd64 1.8.1-2build1 [30.7 kB]
+Get:72 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 libpq5 amd64 16.16-0ubuntu0.24.04.1 [155 kB]
+Get:73 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 libssl-dev amd64 3.0.13-0ubuntu3.18 [2410 kB]
+Get:74 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 libpq-dev amd64 16.16-0ubuntu0.24.04.1 [152 kB]
+Get:75 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 openjdk-21-jre-headless amd64 21.0.13.1+2-1~24.04.1 [46.7 MB]
+Get:76 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 openjdk-21-jdk-headless amd64 21.0.13.1+2-1~24.04.1 [83.0 MB]
+Get:77 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble/main amd64 php-common all 2:93ubuntu2 [13.9 kB]
+Get:78 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 php8.3-common amd64 8.3.6-0ubuntu0.24.04.14 [749 kB]
+Get:79 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 php8.3-opcache amd64 8.3.6-0ubuntu0.24.04.14 [372 kB]
+Get:80 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 php8.3-readline amd64 8.3.6-0ubuntu0.24.04.14 [13.6 kB]
+Get:81 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 php8.3-cli amd64 8.3.6-0ubuntu0.24.04.14 [1931 kB]
+Get:82 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble/main amd64 php-cli all 2:8.3+93ubuntu2 [4584 B]
+Get:83 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 php8.3-pgsql amd64 8.3.6-0ubuntu0.24.04.14 [63.0 kB]
+Get:84 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble/main amd64 php-pgsql all 2:8.3+93ubuntu2 [1846 B]
+Get:85 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble/main amd64 pkgconf-bin amd64 1.8.1-2build1 [20.7 kB]
+Get:86 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble/main amd64 pkgconf amd64 1.8.1-2build1 [16.8 kB]
+Get:87 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble/main amd64 pkg-config amd64 1.8.1-2build1 [7264 B]
+Get:88 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble/universe amd64 python3-wheel all 0.42.0-2 [53.1 kB]
+Get:89 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/universe amd64 python3-pip all 24.0+dfsg-1ubuntu1.3 [1320 kB]
+Get:90 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/universe amd64 python3-pip-whl all 24.0+dfsg-1ubuntu1.3 [1707 kB]
+Get:91 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/universe amd64 python3-setuptools-whl all 68.1.2-2ubuntu1.3 [717 kB]
+Get:92 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/universe amd64 python3.12-venv amd64 3.12.3-1ubuntu0.19 [5680 B]
+Get:93 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/universe amd64 python3-venv amd64 3.12.3-0ubuntu2.1 [1032 B]
+Get:94 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 unzip amd64 6.0-28ubuntu4.1 [174 kB]
+Fetched 349 MB in 7s (48.5 MB/s)
+Selecting previously unselected package dotnet-host-8.0.
+(Reading database ... (Reading database ... 5%(Reading database ... 10%(Reading database ... 15%(Reading database ... 20%(Reading database ... 25%(Reading database ... 30%(Reading database ... 35%(Reading database ... 40%(Reading database ... 45%(Reading database ... 50%(Reading database ... 55%(Reading database ... 60%(Reading database ... 65%(Reading database ... 70%(Reading database ... 75%(Reading database ... 80%(Reading database ... 85%(Reading database ... 90%(Reading database ... 95%(Reading database ... 100%(Reading database ... 80370 files and directories currently installed.)
+Preparing to unpack .../00-dotnet-host-8.0_8.0.34-0ubuntu1~24.04.1_amd64.deb ...
+Unpacking dotnet-host-8.0 (8.0.34-0ubuntu1~24.04.1) ...
+Selecting previously unselected package dotnet-hostfxr-8.0.
+Preparing to unpack .../01-dotnet-hostfxr-8.0_8.0.34-0ubuntu1~24.04.1_amd64.deb ...
+Unpacking dotnet-hostfxr-8.0 (8.0.34-0ubuntu1~24.04.1) ...
+Selecting previously unselected package liblttng-ust-common1t64:amd64.
+Preparing to unpack .../02-liblttng-ust-common1t64_2.13.7-1.1ubuntu2_amd64.deb ...
+Unpacking liblttng-ust-common1t64:amd64 (2.13.7-1.1ubuntu2) ...
+Selecting previously unselected package liblttng-ust-ctl5t64:amd64.
+Preparing to unpack .../03-liblttng-ust-ctl5t64_2.13.7-1.1ubuntu2_amd64.deb ...
+Unpacking liblttng-ust-ctl5t64:amd64 (2.13.7-1.1ubuntu2) ...
+Selecting previously unselected package liblttng-ust1t64:amd64.
+Preparing to unpack .../04-liblttng-ust1t64_2.13.7-1.1ubuntu2_amd64.deb ...
+Unpacking liblttng-ust1t64:amd64 (2.13.7-1.1ubuntu2) ...
+Selecting previously unselected package dotnet-runtime-8.0.
+Preparing to unpack .../05-dotnet-runtime-8.0_8.0.34-0ubuntu1~24.04.1_amd64.deb ...
+Unpacking dotnet-runtime-8.0 (8.0.34-0ubuntu1~24.04.1) ...
+Selecting previously unselected package aspnetcore-runtime-8.0.
+Preparing to unpack .../06-aspnetcore-runtime-8.0_8.0.34-0ubuntu1~24.04.1_amd64.deb ...
+Unpacking aspnetcore-runtime-8.0 (8.0.34-0ubuntu1~24.04.1) ...
+Selecting previously unselected package aspnetcore-targeting-pack-8.0.
+Preparing to unpack .../07-aspnetcore-targeting-pack-8.0_8.0.34-0ubuntu1~24.04.1_amd64.deb ...
+Unpacking aspnetcore-targeting-pack-8.0 (8.0.34-0ubuntu1~24.04.1) ...
+Selecting previously unselected package binutils-common:amd64.
+Preparing to unpack .../08-binutils-common_2.42-4ubuntu2.12_amd64.deb ...
+Unpacking binutils-common:amd64 (2.42-4ubuntu2.12) ...
+Selecting previously unselected package libsframe1:amd64.
+Preparing to unpack .../09-libsframe1_2.42-4ubuntu2.12_amd64.deb ...
+Unpacking libsframe1:amd64 (2.42-4ubuntu2.12) ...
+Selecting previously unselected package libbinutils:amd64.
+Preparing to unpack .../10-libbinutils_2.42-4ubuntu2.12_amd64.deb ...
+Unpacking libbinutils:amd64 (2.42-4ubuntu2.12) ...
+Selecting previously unselected package libctf-nobfd0:amd64.
+Preparing to unpack .../11-libctf-nobfd0_2.42-4ubuntu2.12_amd64.deb ...
+Unpacking libctf-nobfd0:amd64 (2.42-4ubuntu2.12) ...
+Selecting previously unselected package libctf0:amd64.
+Preparing to unpack .../12-libctf0_2.42-4ubuntu2.12_amd64.deb ...
+Unpacking libctf0:amd64 (2.42-4ubuntu2.12) ...
+Selecting previously unselected package libgprofng0:amd64.
+Preparing to unpack .../13-libgprofng0_2.42-4ubuntu2.12_amd64.deb ...
+Unpacking libgprofng0:amd64 (2.42-4ubuntu2.12) ...
+Selecting previously unselected package binutils-x86-64-linux-gnu.
+Preparing to unpack .../14-binutils-x86-64-linux-gnu_2.42-4ubuntu2.12_amd64.deb ...
+Unpacking binutils-x86-64-linux-gnu (2.42-4ubuntu2.12) ...
+Selecting previously unselected package binutils.
+Preparing to unpack .../15-binutils_2.42-4ubuntu2.12_amd64.deb ...
+Unpacking binutils (2.42-4ubuntu2.12) ...
+Selecting previously unselected package libc-dev-bin.
+Preparing to unpack .../16-libc-dev-bin_2.39-0ubuntu8.13_amd64.deb ...
+Unpacking libc-dev-bin (2.39-0ubuntu8.13) ...
+Selecting previously unselected package linux-libc-dev:amd64.
+Preparing to unpack .../17-linux-libc-dev_6.8.0-155.155_amd64.deb ...
+Unpacking linux-libc-dev:amd64 (6.8.0-155.155) ...
+Selecting previously unselected package libcrypt-dev:amd64.
+Preparing to unpack .../18-libcrypt-dev_1%3a4.4.36-4build1_amd64.deb ...
+Unpacking libcrypt-dev:amd64 (1:4.4.36-4build1) ...
+Selecting previously unselected package rpcsvc-proto.
+Preparing to unpack .../19-rpcsvc-proto_1.4.2-0ubuntu7_amd64.deb ...
+Unpacking rpcsvc-proto (1.4.2-0ubuntu7) ...
+Selecting previously unselected package libc6-dev:amd64.
+Preparing to unpack .../20-libc6-dev_2.39-0ubuntu8.13_amd64.deb ...
+Unpacking libc6-dev:amd64 (2.39-0ubuntu8.13) ...
+Selecting previously unselected package gcc-13-base:amd64.
+Preparing to unpack .../21-gcc-13-base_13.3.0-6ubuntu2~24.04.2_amd64.deb ...
+Unpacking gcc-13-base:amd64 (13.3.0-6ubuntu2~24.04.2) ...
+Selecting previously unselected package libisl23:amd64.
+Preparing to unpack .../22-libisl23_0.26-3build1.1_amd64.deb ...
+Unpacking libisl23:amd64 (0.26-3build1.1) ...
+Selecting previously unselected package libmpc3:amd64.
+Preparing to unpack .../23-libmpc3_1.3.1-1build1.1_amd64.deb ...
+Unpacking libmpc3:amd64 (1.3.1-1build1.1) ...
+Selecting previously unselected package cpp-13-x86-64-linux-gnu.
+Preparing to unpack .../24-cpp-13-x86-64-linux-gnu_13.3.0-6ubuntu2~24.04.2_amd64.deb ...
+Unpacking cpp-13-x86-64-linux-gnu (13.3.0-6ubuntu2~24.04.2) ...
+Selecting previously unselected package cpp-13.
+Preparing to unpack .../25-cpp-13_13.3.0-6ubuntu2~24.04.2_amd64.deb ...
+Unpacking cpp-13 (13.3.0-6ubuntu2~24.04.2) ...
+Selecting previously unselected package cpp-x86-64-linux-gnu.
+Preparing to unpack .../26-cpp-x86-64-linux-gnu_4%3a13.2.0-7ubuntu1_amd64.deb ...
+Unpacking cpp-x86-64-linux-gnu (4:13.2.0-7ubuntu1) ...
+Selecting previously unselected package cpp.
+Preparing to unpack .../27-cpp_4%3a13.2.0-7ubuntu1_amd64.deb ...
+Unpacking cpp (4:13.2.0-7ubuntu1) ...
+Selecting previously unselected package libcc1-0:amd64.
+Preparing to unpack .../28-libcc1-0_14.2.0-4ubuntu2~24.04.2_amd64.deb ...
+Unpacking libcc1-0:amd64 (14.2.0-4ubuntu2~24.04.2) ...
+Selecting previously unselected package libgomp1:amd64.
+Preparing to unpack .../29-libgomp1_14.2.0-4ubuntu2~24.04.2_amd64.deb ...
+Unpacking libgomp1:amd64 (14.2.0-4ubuntu2~24.04.2) ...
+Selecting previously unselected package libitm1:amd64.
+Preparing to unpack .../30-libitm1_14.2.0-4ubuntu2~24.04.2_amd64.deb ...
+Unpacking libitm1:amd64 (14.2.0-4ubuntu2~24.04.2) ...
+Selecting previously unselected package libatomic1:amd64.
+Preparing to unpack .../31-libatomic1_14.2.0-4ubuntu2~24.04.2_amd64.deb ...
+Unpacking libatomic1:amd64 (14.2.0-4ubuntu2~24.04.2) ...
+Selecting previously unselected package libasan8:amd64.
+Preparing to unpack .../32-libasan8_14.2.0-4ubuntu2~24.04.2_amd64.deb ...
+Unpacking libasan8:amd64 (14.2.0-4ubuntu2~24.04.2) ...
+Selecting previously unselected package liblsan0:amd64.
+Preparing to unpack .../33-liblsan0_14.2.0-4ubuntu2~24.04.2_amd64.deb ...
+Unpacking liblsan0:amd64 (14.2.0-4ubuntu2~24.04.2) ...
+Selecting previously unselected package libtsan2:amd64.
+Preparing to unpack .../34-libtsan2_14.2.0-4ubuntu2~24.04.2_amd64.deb ...
+Unpacking libtsan2:amd64 (14.2.0-4ubuntu2~24.04.2) ...
+Selecting previously unselected package libubsan1:amd64.
+Preparing to unpack .../35-libubsan1_14.2.0-4ubuntu2~24.04.2_amd64.deb ...
+Unpacking libubsan1:amd64 (14.2.0-4ubuntu2~24.04.2) ...
+Selecting previously unselected package libhwasan0:amd64.
+Preparing to unpack .../36-libhwasan0_14.2.0-4ubuntu2~24.04.2_amd64.deb ...
+Unpacking libhwasan0:amd64 (14.2.0-4ubuntu2~24.04.2) ...
+Selecting previously unselected package libquadmath0:amd64.
+Preparing to unpack .../37-libquadmath0_14.2.0-4ubuntu2~24.04.2_amd64.deb ...
+Unpacking libquadmath0:amd64 (14.2.0-4ubuntu2~24.04.2) ...
+Selecting previously unselected package libgcc-13-dev:amd64.
+Preparing to unpack .../38-libgcc-13-dev_13.3.0-6ubuntu2~24.04.2_amd64.deb ...
+Unpacking libgcc-13-dev:amd64 (13.3.0-6ubuntu2~24.04.2) ...
+Selecting previously unselected package gcc-13-x86-64-linux-gnu.
+Preparing to unpack .../39-gcc-13-x86-64-linux-gnu_13.3.0-6ubuntu2~24.04.2_amd64.deb ...
+Unpacking gcc-13-x86-64-linux-gnu (13.3.0-6ubuntu2~24.04.2) ...
+Selecting previously unselected package gcc-13.
+Preparing to unpack .../40-gcc-13_13.3.0-6ubuntu2~24.04.2_amd64.deb ...
+Unpacking gcc-13 (13.3.0-6ubuntu2~24.04.2) ...
+Selecting previously unselected package gcc-x86-64-linux-gnu.
+Preparing to unpack .../41-gcc-x86-64-linux-gnu_4%3a13.2.0-7ubuntu1_amd64.deb ...
+Unpacking gcc-x86-64-linux-gnu (4:13.2.0-7ubuntu1) ...
+Selecting previously unselected package gcc.
+Preparing to unpack .../42-gcc_4%3a13.2.0-7ubuntu1_amd64.deb ...
+Unpacking gcc (4:13.2.0-7ubuntu1) ...
+Selecting previously unselected package libstdc++-13-dev:amd64.
+Preparing to unpack .../43-libstdc++-13-dev_13.3.0-6ubuntu2~24.04.2_amd64.deb ...
+Unpacking libstdc++-13-dev:amd64 (13.3.0-6ubuntu2~24.04.2) ...
+Selecting previously unselected package g++-13-x86-64-linux-gnu.
+Preparing to unpack .../44-g++-13-x86-64-linux-gnu_13.3.0-6ubuntu2~24.04.2_amd64.deb ...
+Unpacking g++-13-x86-64-linux-gnu (13.3.0-6ubuntu2~24.04.2) ...
+Selecting previously unselected package g++-13.
+Preparing to unpack .../45-g++-13_13.3.0-6ubuntu2~24.04.2_amd64.deb ...
+Unpacking g++-13 (13.3.0-6ubuntu2~24.04.2) ...
+Selecting previously unselected package g++-x86-64-linux-gnu.
+Preparing to unpack .../46-g++-x86-64-linux-gnu_4%3a13.2.0-7ubuntu1_amd64.deb ...
+Unpacking g++-x86-64-linux-gnu (4:13.2.0-7ubuntu1) ...
+Selecting previously unselected package g++.
+Preparing to unpack .../47-g++_4%3a13.2.0-7ubuntu1_amd64.deb ...
+Unpacking g++ (4:13.2.0-7ubuntu1) ...
+Selecting previously unselected package make.
+Preparing to unpack .../48-make_4.3-4.1build2_amd64.deb ...
+Unpacking make (4.3-4.1build2) ...
+Selecting previously unselected package libdpkg-perl.
+Preparing to unpack .../49-libdpkg-perl_1.22.6ubuntu6.7_all.deb ...
+Unpacking libdpkg-perl (1.22.6ubuntu6.7) ...
+Selecting previously unselected package bzip2.
+Preparing to unpack .../50-bzip2_1.0.8-5.1ubuntu0.1_amd64.deb ...
+Unpacking bzip2 (1.0.8-5.1ubuntu0.1) ...
+Selecting previously unselected package lto-disabled-list.
+Preparing to unpack .../51-lto-disabled-list_47_all.deb ...
+Unpacking lto-disabled-list (47) ...
+Selecting previously unselected package dpkg-dev.
+Preparing to unpack .../52-dpkg-dev_1.22.6ubuntu6.7_all.deb ...
+Unpacking dpkg-dev (1.22.6ubuntu6.7) ...
+Selecting previously unselected package build-essential.
+Preparing to unpack .../53-build-essential_12.10ubuntu1_amd64.deb ...
+Unpacking build-essential (12.10ubuntu1) ...
+Selecting previously unselected package ca-certificates-java.
+Preparing to unpack .../54-ca-certificates-java_20240118ubuntu0.24.04.2_all.deb ...
+Unpacking ca-certificates-java (20240118ubuntu0.24.04.2) ...
+Preparing to unpack .../55-curl_8.5.0-2ubuntu10.17_amd64.deb ...
+Unpacking curl (8.5.0-2ubuntu10.17) over (8.5.0-2ubuntu10.16) ...
+Preparing to unpack .../56-libcurl4t64_8.5.0-2ubuntu10.17_amd64.deb ...
+Unpacking libcurl4t64:amd64 (8.5.0-2ubuntu10.17) over (8.5.0-2ubuntu10.16) ...
+Selecting previously unselected package dotnet-apphost-pack-8.0.
+Preparing to unpack .../57-dotnet-apphost-pack-8.0_8.0.34-0ubuntu1~24.04.1_amd64.deb ...
+Unpacking dotnet-apphost-pack-8.0 (8.0.34-0ubuntu1~24.04.1) ...
+Selecting previously unselected package dotnet-targeting-pack-8.0.
+Preparing to unpack .../58-dotnet-targeting-pack-8.0_8.0.34-0ubuntu1~24.04.1_amd64.deb ...
+Unpacking dotnet-targeting-pack-8.0 (8.0.34-0ubuntu1~24.04.1) ...
+Selecting previously unselected package dotnet-templates-8.0.
+Preparing to unpack .../59-dotnet-templates-8.0_8.0.134-0ubuntu1~24.04.1_amd64.deb ...
+Unpacking dotnet-templates-8.0 (8.0.134-0ubuntu1~24.04.1) ...
+Selecting previously unselected package netstandard-targeting-pack-2.1-8.0.
+Preparing to unpack .../60-netstandard-targeting-pack-2.1-8.0_8.0.134-0ubuntu1~24.04.1_amd64.deb ...
+Unpacking netstandard-targeting-pack-2.1-8.0 (8.0.134-0ubuntu1~24.04.1) ...
+Selecting previously unselected package dotnet-sdk-8.0.
+Preparing to unpack .../61-dotnet-sdk-8.0_8.0.134-0ubuntu1~24.04.1_amd64.deb ...
+Unpacking dotnet-sdk-8.0 (8.0.134-0ubuntu1~24.04.1) ...
+Selecting previously unselected package java-common.
+Preparing to unpack .../62-java-common_0.75+exp1_all.deb ...
+Unpacking java-common (0.75+exp1) ...
+Preparing to unpack .../63-libcurl3t64-gnutls_8.5.0-2ubuntu10.17_amd64.deb ...
+Unpacking libcurl3t64-gnutls:amd64 (8.5.0-2ubuntu10.17) over (8.5.0-2ubuntu10.16) ...
+Selecting previously unselected package libjpeg-turbo8:amd64.
+Preparing to unpack .../64-libjpeg-turbo8_2.1.5-2ubuntu2_amd64.deb ...
+Unpacking libjpeg-turbo8:amd64 (2.1.5-2ubuntu2) ...
+Selecting previously unselected package libjpeg8:amd64.
+Preparing to unpack .../65-libjpeg8_8c-2ubuntu11_amd64.deb ...
+Unpacking libjpeg8:amd64 (8c-2ubuntu11) ...
+Selecting previously unselected package liblcms2-2:amd64.
+Preparing to unpack .../66-liblcms2-2_2.14-2ubuntu0.1_amd64.deb ...
+Unpacking liblcms2-2:amd64 (2.14-2ubuntu0.1) ...
+Selecting previously unselected package libnspr4:amd64.
+Preparing to unpack .../67-libnspr4_2%3a4.35-1.1build1_amd64.deb ...
+Unpacking libnspr4:amd64 (2:4.35-1.1build1) ...
+Selecting previously unselected package libnss3:amd64.
+Preparing to unpack .../68-libnss3_2%3a3.98-1ubuntu0.3_amd64.deb ...
+Unpacking libnss3:amd64 (2:3.98-1ubuntu0.3) ...
+Selecting previously unselected package libpcsclite1:amd64.
+Preparing to unpack .../69-libpcsclite1_2.0.3-1build1_amd64.deb ...
+Unpacking libpcsclite1:amd64 (2.0.3-1build1) ...
+Selecting previously unselected package libpkgconf3:amd64.
+Preparing to unpack .../70-libpkgconf3_1.8.1-2build1_amd64.deb ...
+Unpacking libpkgconf3:amd64 (1.8.1-2build1) ...
+Selecting previously unselected package libpq5:amd64.
+Preparing to unpack .../71-libpq5_16.16-0ubuntu0.24.04.1_amd64.deb ...
+Unpacking libpq5:amd64 (16.16-0ubuntu0.24.04.1) ...
+Selecting previously unselected package libssl-dev:amd64.
+Preparing to unpack .../72-libssl-dev_3.0.13-0ubuntu3.18_amd64.deb ...
+Unpacking libssl-dev:amd64 (3.0.13-0ubuntu3.18) ...
+Selecting previously unselected package libpq-dev.
+Preparing to unpack .../73-libpq-dev_16.16-0ubuntu0.24.04.1_amd64.deb ...
+Unpacking libpq-dev (16.16-0ubuntu0.24.04.1) ...
+Selecting previously unselected package openjdk-21-jre-headless:amd64.
+Preparing to unpack .../74-openjdk-21-jre-headless_21.0.13.1+2-1~24.04.1_amd64.deb ...
+Unpacking openjdk-21-jre-headless:amd64 (21.0.13.1+2-1~24.04.1) ...
+Selecting previously unselected package openjdk-21-jdk-headless:amd64.
+Preparing to unpack .../75-openjdk-21-jdk-headless_21.0.13.1+2-1~24.04.1_amd64.deb ...
+Unpacking openjdk-21-jdk-headless:amd64 (21.0.13.1+2-1~24.04.1) ...
+Selecting previously unselected package php-common.
+Preparing to unpack .../76-php-common_2%3a93ubuntu2_all.deb ...
+Unpacking php-common (2:93ubuntu2) ...
+Selecting previously unselected package php8.3-common.
+Preparing to unpack .../77-php8.3-common_8.3.6-0ubuntu0.24.04.14_amd64.deb ...
+Unpacking php8.3-common (8.3.6-0ubuntu0.24.04.14) ...
+Selecting previously unselected package php8.3-opcache.
+Preparing to unpack .../78-php8.3-opcache_8.3.6-0ubuntu0.24.04.14_amd64.deb ...
+Unpacking php8.3-opcache (8.3.6-0ubuntu0.24.04.14) ...
+Selecting previously unselected package php8.3-readline.
+Preparing to unpack .../79-php8.3-readline_8.3.6-0ubuntu0.24.04.14_amd64.deb ...
+Unpacking php8.3-readline (8.3.6-0ubuntu0.24.04.14) ...
+Selecting previously unselected package php8.3-cli.
+Preparing to unpack .../80-php8.3-cli_8.3.6-0ubuntu0.24.04.14_amd64.deb ...
+Unpacking php8.3-cli (8.3.6-0ubuntu0.24.04.14) ...
+Selecting previously unselected package php-cli.
+Preparing to unpack .../81-php-cli_2%3a8.3+93ubuntu2_all.deb ...
+Unpacking php-cli (2:8.3+93ubuntu2) ...
+Selecting previously unselected package php8.3-pgsql.
+Preparing to unpack .../82-php8.3-pgsql_8.3.6-0ubuntu0.24.04.14_amd64.deb ...
+Unpacking php8.3-pgsql (8.3.6-0ubuntu0.24.04.14) ...
+Selecting previously unselected package php-pgsql.
+Preparing to unpack .../83-php-pgsql_2%3a8.3+93ubuntu2_all.deb ...
+Unpacking php-pgsql (2:8.3+93ubuntu2) ...
+Selecting previously unselected package pkgconf-bin.
+Preparing to unpack .../84-pkgconf-bin_1.8.1-2build1_amd64.deb ...
+Unpacking pkgconf-bin (1.8.1-2build1) ...
+Selecting previously unselected package pkgconf:amd64.
+Preparing to unpack .../85-pkgconf_1.8.1-2build1_amd64.deb ...
+Unpacking pkgconf:amd64 (1.8.1-2build1) ...
+Selecting previously unselected package pkg-config:amd64.
+Preparing to unpack .../86-pkg-config_1.8.1-2build1_amd64.deb ...
+Unpacking pkg-config:amd64 (1.8.1-2build1) ...
+Selecting previously unselected package python3-wheel.
+Preparing to unpack .../87-python3-wheel_0.42.0-2_all.deb ...
+Unpacking python3-wheel (0.42.0-2) ...
+Selecting previously unselected package python3-pip.
+Preparing to unpack .../88-python3-pip_24.0+dfsg-1ubuntu1.3_all.deb ...
+Unpacking python3-pip (24.0+dfsg-1ubuntu1.3) ...
+Selecting previously unselected package python3-pip-whl.
+Preparing to unpack .../89-python3-pip-whl_24.0+dfsg-1ubuntu1.3_all.deb ...
+Unpacking python3-pip-whl (24.0+dfsg-1ubuntu1.3) ...
+Selecting previously unselected package python3-setuptools-whl.
+Preparing to unpack .../90-python3-setuptools-whl_68.1.2-2ubuntu1.3_all.deb ...
+Unpacking python3-setuptools-whl (68.1.2-2ubuntu1.3) ...
+Selecting previously unselected package python3.12-venv.
+Preparing to unpack .../91-python3.12-venv_3.12.3-1ubuntu0.19_amd64.deb ...
+Unpacking python3.12-venv (3.12.3-1ubuntu0.19) ...
+Selecting previously unselected package python3-venv.
+Preparing to unpack .../92-python3-venv_3.12.3-0ubuntu2.1_amd64.deb ...
+Unpacking python3-venv (3.12.3-0ubuntu2.1) ...
+Selecting previously unselected package unzip.
+Preparing to unpack .../93-unzip_6.0-28ubuntu4.1_amd64.deb ...
+Unpacking unzip (6.0-28ubuntu4.1) ...
+Setting up liblcms2-2:amd64 (2.14-2ubuntu0.1) ...
+Setting up php-common (2:93ubuntu2) ...
+Created symlink /etc/systemd/system/timers.target.wants/phpsessionclean.timer → /usr/lib/systemd/system/phpsessionclean.timer.
+Setting up dotnet-targeting-pack-8.0 (8.0.34-0ubuntu1~24.04.1) ...
+Setting up python3-setuptools-whl (68.1.2-2ubuntu1.3) ...
+Setting up lto-disabled-list (47) ...
+Setting up java-common (0.75+exp1) ...
+Setting up libcurl4t64:amd64 (8.5.0-2ubuntu10.17) ...
+Setting up python3-pip-whl (24.0+dfsg-1ubuntu1.3) ...
+Setting up netstandard-targeting-pack-2.1-8.0 (8.0.134-0ubuntu1~24.04.1) ...
+Setting up unzip (6.0-28ubuntu4.1) ...
+Setting up liblttng-ust-common1t64:amd64 (2.13.7-1.1ubuntu2) ...
+Setting up binutils-common:amd64 (2.42-4ubuntu2.12) ...
+Setting up libpq5:amd64 (16.16-0ubuntu0.24.04.1) ...
+Setting up libcurl3t64-gnutls:amd64 (8.5.0-2ubuntu10.17) ...
+Setting up linux-libc-dev:amd64 (6.8.0-155.155) ...
+Setting up libctf-nobfd0:amd64 (2.42-4ubuntu2.12) ...
+Setting up aspnetcore-targeting-pack-8.0 (8.0.34-0ubuntu1~24.04.1) ...
+Setting up php8.3-common (8.3.6-0ubuntu0.24.04.14) ...
+
+Creating config file /etc/php/8.3/mods-available/calendar.ini with new version
+
+Creating config file /etc/php/8.3/mods-available/ctype.ini with new version
+
+Creating config file /etc/php/8.3/mods-available/exif.ini with new version
+
+Creating config file /etc/php/8.3/mods-available/fileinfo.ini with new version
+
+Creating config file /etc/php/8.3/mods-available/ffi.ini with new version
+
+Creating config file /etc/php/8.3/mods-available/ftp.ini with new version
+
+Creating config file /etc/php/8.3/mods-available/gettext.ini with new version
+
+Creating config file /etc/php/8.3/mods-available/iconv.ini with new version
+
+Creating config file /etc/php/8.3/mods-available/pdo.ini with new version
+
+Creating config file /etc/php/8.3/mods-available/phar.ini with new version
+
+Creating config file /etc/php/8.3/mods-available/posix.ini with new version
+
+Creating config file /etc/php/8.3/mods-available/shmop.ini with new version
+
+Creating config file /etc/php/8.3/mods-available/sockets.ini with new version
+
+Creating config file /etc/php/8.3/mods-available/sysvmsg.ini with new version
+
+Creating config file /etc/php/8.3/mods-available/sysvsem.ini with new version
+
+Creating config file /etc/php/8.3/mods-available/sysvshm.ini with new version
+
+Creating config file /etc/php/8.3/mods-available/tokenizer.ini with new version
+Setting up libgomp1:amd64 (14.2.0-4ubuntu2~24.04.2) ...
+Setting up bzip2 (1.0.8-5.1ubuntu0.1) ...
+Setting up python3-wheel (0.42.0-2) ...
+Setting up libsframe1:amd64 (2.42-4ubuntu2.12) ...
+Setting up libpkgconf3:amd64 (1.8.1-2build1) ...
+Setting up rpcsvc-proto (1.4.2-0ubuntu7) ...
+Setting up gcc-13-base:amd64 (13.3.0-6ubuntu2~24.04.2) ...
+Setting up php8.3-readline (8.3.6-0ubuntu0.24.04.14) ...
+
+Creating config file /etc/php/8.3/mods-available/readline.ini with new version
+Setting up make (4.3-4.1build2) ...
+Setting up libnspr4:amd64 (2:4.35-1.1build1) ...
+Setting up dotnet-apphost-pack-8.0 (8.0.34-0ubuntu1~24.04.1) ...
+Setting up libquadmath0:amd64 (14.2.0-4ubuntu2~24.04.2) ...
+Setting up libssl-dev:amd64 (3.0.13-0ubuntu3.18) ...
+Setting up libmpc3:amd64 (1.3.1-1build1.1) ...
+Setting up libatomic1:amd64 (14.2.0-4ubuntu2~24.04.2) ...
+Setting up libpcsclite1:amd64 (2.0.3-1build1) ...
+Setting up pkgconf-bin (1.8.1-2build1) ...
+Setting up python3-pip (24.0+dfsg-1ubuntu1.3) ...
+Setting up libjpeg-turbo8:amd64 (2.1.5-2ubuntu2) ...
+Setting up libdpkg-perl (1.22.6ubuntu6.7) ...
+Setting up libubsan1:amd64 (14.2.0-4ubuntu2~24.04.2) ...
+Setting up libhwasan0:amd64 (14.2.0-4ubuntu2~24.04.2) ...
+Setting up libcrypt-dev:amd64 (1:4.4.36-4build1) ...
+Setting up libasan8:amd64 (14.2.0-4ubuntu2~24.04.2) ...
+Setting up curl (8.5.0-2ubuntu10.17) ...
+Setting up libtsan2:amd64 (14.2.0-4ubuntu2~24.04.2) ...
+Setting up liblttng-ust-ctl5t64:amd64 (2.13.7-1.1ubuntu2) ...
+Setting up ca-certificates-java (20240118ubuntu0.24.04.2) ...
+No JRE found. Skipping Java certificates setup.
+Setting up php8.3-opcache (8.3.6-0ubuntu0.24.04.14) ...
+
+Creating config file /etc/php/8.3/mods-available/opcache.ini with new version
+Setting up libbinutils:amd64 (2.42-4ubuntu2.12) ...
+Setting up libisl23:amd64 (0.26-3build1.1) ...
+Setting up libc-dev-bin (2.39-0ubuntu8.13) ...
+Setting up libcc1-0:amd64 (14.2.0-4ubuntu2~24.04.2) ...
+Setting up liblsan0:amd64 (14.2.0-4ubuntu2~24.04.2) ...
+Setting up libitm1:amd64 (14.2.0-4ubuntu2~24.04.2) ...
+Setting up dotnet-host-8.0 (8.0.34-0ubuntu1~24.04.1) ...
+Setting up libctf0:amd64 (2.42-4ubuntu2.12) ...
+Setting up libjpeg8:amd64 (8c-2ubuntu11) ...
+Setting up dotnet-hostfxr-8.0 (8.0.34-0ubuntu1~24.04.1) ...
+Setting up python3.12-venv (3.12.3-1ubuntu0.19) ...
+Setting up cpp-13-x86-64-linux-gnu (13.3.0-6ubuntu2~24.04.2) ...
+Setting up php8.3-pgsql (8.3.6-0ubuntu0.24.04.14) ...
+
+Creating config file /etc/php/8.3/mods-available/pgsql.ini with new version
+
+Creating config file /etc/php/8.3/mods-available/pdo_pgsql.ini with new version
+Setting up libpq-dev (16.16-0ubuntu0.24.04.1) ...
+Setting up libnss3:amd64 (2:3.98-1ubuntu0.3) ...
+Setting up php8.3-cli (8.3.6-0ubuntu0.24.04.14) ...
+update-alternatives: using /usr/bin/php8.3 to provide /usr/bin/php (php) in auto mode
+update-alternatives: using /usr/bin/phar8.3 to provide /usr/bin/phar (phar) in auto mode
+update-alternatives: using /usr/bin/phar.phar8.3 to provide /usr/bin/phar.phar (phar.phar) in auto mode
+
+Creating config file /etc/php/8.3/cli/php.ini with new version
+Setting up pkgconf:amd64 (1.8.1-2build1) ...
+Setting up dotnet-templates-8.0 (8.0.134-0ubuntu1~24.04.1) ...
+Setting up libgprofng0:amd64 (2.42-4ubuntu2.12) ...
+Setting up python3-venv (3.12.3-0ubuntu2.1) ...
+Setting up liblttng-ust1t64:amd64 (2.13.7-1.1ubuntu2) ...
+Setting up php-pgsql (2:8.3+93ubuntu2) ...
+Setting up pkg-config:amd64 (1.8.1-2build1) ...
+Setting up php-cli (2:8.3+93ubuntu2) ...
+update-alternatives: using /usr/bin/php.default to provide /usr/bin/php (php) in auto mode
+update-alternatives: using /usr/bin/phar.default to provide /usr/bin/phar (phar) in auto mode
+update-alternatives: using /usr/bin/phar.phar.default to provide /usr/bin/phar.phar (phar.phar) in auto mode
+Setting up libgcc-13-dev:amd64 (13.3.0-6ubuntu2~24.04.2) ...
+Setting up libc6-dev:amd64 (2.39-0ubuntu8.13) ...
+Setting up dotnet-runtime-8.0 (8.0.34-0ubuntu1~24.04.1) ...
+Setting up libstdc++-13-dev:amd64 (13.3.0-6ubuntu2~24.04.2) ...
+Setting up binutils-x86-64-linux-gnu (2.42-4ubuntu2.12) ...
+Setting up cpp-x86-64-linux-gnu (4:13.2.0-7ubuntu1) ...
+Setting up openjdk-21-jre-headless:amd64 (21.0.13.1+2-1~24.04.1) ...
+update-alternatives: using /usr/lib/jvm/java-21-openjdk-amd64/bin/java to provide /usr/bin/java (java) in auto mode
+update-alternatives: using /usr/lib/jvm/java-21-openjdk-amd64/bin/jpackage to provide /usr/bin/jpackage (jpackage) in auto mode
+update-alternatives: using /usr/lib/jvm/java-21-openjdk-amd64/bin/keytool to provide /usr/bin/keytool (keytool) in auto mode
+update-alternatives: using /usr/lib/jvm/java-21-openjdk-amd64/bin/rmiregistry to provide /usr/bin/rmiregistry (rmiregistry) in auto mode
+update-alternatives: using /usr/lib/jvm/java-21-openjdk-amd64/lib/jexec to provide /usr/bin/jexec (jexec) in auto mode
+Setting up cpp-13 (13.3.0-6ubuntu2~24.04.2) ...
+Setting up gcc-13-x86-64-linux-gnu (13.3.0-6ubuntu2~24.04.2) ...
+Setting up binutils (2.42-4ubuntu2.12) ...
+Setting up dpkg-dev (1.22.6ubuntu6.7) ...
+Setting up gcc-13 (13.3.0-6ubuntu2~24.04.2) ...
+Setting up cpp (4:13.2.0-7ubuntu1) ...
+Setting up aspnetcore-runtime-8.0 (8.0.34-0ubuntu1~24.04.1) ...
+Setting up dotnet-sdk-8.0 (8.0.134-0ubuntu1~24.04.1) ...
+Setting up g++-13-x86-64-linux-gnu (13.3.0-6ubuntu2~24.04.2) ...
+Setting up gcc-x86-64-linux-gnu (4:13.2.0-7ubuntu1) ...
+Setting up gcc (4:13.2.0-7ubuntu1) ...
+Setting up g++-x86-64-linux-gnu (4:13.2.0-7ubuntu1) ...
+Setting up g++-13 (13.3.0-6ubuntu2~24.04.2) ...
+Setting up g++ (4:13.2.0-7ubuntu1) ...
+update-alternatives: using /usr/bin/g++ to provide /usr/bin/c++ (c++) in auto mode
+Setting up build-essential (12.10ubuntu1) ...
+Processing triggers for libc-bin (2.39-0ubuntu8.13) ...
+Processing triggers for man-db (2.12.0-4build2) ...
+Processing triggers for ca-certificates-java (20240118ubuntu0.24.04.2) ...
+Adding debian:ACCVRAIZ1.pem
+Adding debian:AC_RAIZ_FNMT-RCM.pem
+Adding debian:AC_RAIZ_FNMT-RCM_SERVIDORES_SEGUROS.pem
+Adding debian:ANF_Secure_Server_Root_CA.pem
+Adding debian:Actalis_Authentication_Root_CA.pem
+Adding debian:Amazon_Root_CA_1.pem
+Adding debian:Amazon_Root_CA_2.pem
+Adding debian:Amazon_Root_CA_3.pem
+Adding debian:Amazon_Root_CA_4.pem
+Adding debian:Atos_TrustedRoot_Root_CA_ECC_TLS_2021.pem
+Adding debian:Atos_TrustedRoot_Root_CA_RSA_TLS_2021.pem
+Adding debian:Autoridad_de_Certificacion_Firmaprofesional_CIF_A62634068.pem
+Adding debian:BJCA_Global_Root_CA1.pem
+Adding debian:BJCA_Global_Root_CA2.pem
+Adding debian:CA_Disig_Root_R2.pem
+Adding debian:CFCA_EV_ROOT.pem
+Adding debian:COMODO_ECC_Certification_Authority.pem
+Adding debian:COMODO_RSA_Certification_Authority.pem
+Adding debian:Certainly_Root_E1.pem
+Adding debian:Certainly_Root_R1.pem
+Adding debian:Certum_EC-384_CA.pem
+Adding debian:Certum_Trusted_Network_CA.pem
+Adding debian:Certum_Trusted_Network_CA_2.pem
+Adding debian:Certum_Trusted_Root_CA.pem
+Adding debian:D-TRUST_BR_Root_CA_1_2020.pem
+Adding debian:D-TRUST_BR_Root_CA_2_2023.pem
+Adding debian:D-TRUST_EV_Root_CA_1_2020.pem
+Adding debian:D-TRUST_EV_Root_CA_2_2023.pem
+Adding debian:D-TRUST_Root_Class_3_CA_2_2009.pem
+Adding debian:D-TRUST_Root_Class_3_CA_2_EV_2009.pem
+Adding debian:DigiCert_Assured_ID_Root_G2.pem
+Adding debian:DigiCert_Assured_ID_Root_G3.pem
+Adding debian:DigiCert_Global_Root_G2.pem
+Adding debian:DigiCert_Global_Root_G3.pem
+Adding debian:DigiCert_TLS_ECC_P384_Root_G5.pem
+Adding debian:DigiCert_TLS_RSA4096_Root_G5.pem
+Adding debian:DigiCert_Trusted_Root_G4.pem
+Adding debian:GDCA_TrustAUTH_R5_ROOT.pem
+Adding debian:GTS_Root_R1.pem
+Adding debian:GTS_Root_R3.pem
+Adding debian:GTS_Root_R4.pem
+Adding debian:GlobalSign_ECC_Root_CA_-_R4.pem
+Adding debian:GlobalSign_ECC_Root_CA_-_R5.pem
+Adding debian:GlobalSign_Root_CA_-_R3.pem
+Adding debian:GlobalSign_Root_CA_-_R6.pem
+Adding debian:GlobalSign_Root_E46.pem
+Adding debian:GlobalSign_Root_R46.pem
+Adding debian:Go_Daddy_Root_Certificate_Authority_-_G2.pem
+Adding debian:HARICA_TLS_ECC_Root_CA_2021.pem
+Adding debian:HARICA_TLS_RSA_Root_CA_2021.pem
+Adding debian:Hellenic_Academic_and_Research_Institutions_ECC_RootCA_2015.pem
+Adding debian:Hellenic_Academic_and_Research_Institutions_RootCA_2015.pem
+Adding debian:HiPKI_Root_CA_-_G1.pem
+Adding debian:Hongkong_Post_Root_CA_3.pem
+Adding debian:ISRG_Root_X1.pem
+Adding debian:ISRG_Root_X2.pem
+Adding debian:IdenTrust_Commercial_Root_CA_1.pem
+Adding debian:IdenTrust_Public_Sector_Root_CA_1.pem
+Adding debian:Izenpe.com.pem
+Adding debian:Microsec_e-Szigno_Root_CA_2009.pem
+Adding debian:Microsoft_ECC_Root_Certificate_Authority_2017.pem
+Adding debian:Microsoft_RSA_Root_Certificate_Authority_2017.pem
+Adding debian:NAVER_Global_Root_Certification_Authority.pem
+Adding debian:NetLock_Arany_=Class_Gold=_Főtanúsítvány.pem
+Adding debian:OISTE_Server_Root_ECC_G1.pem
+Adding debian:OISTE_Server_Root_RSA_G1.pem
+Adding debian:OISTE_WISeKey_Global_Root_GB_CA.pem
+Adding debian:OISTE_WISeKey_Global_Root_GC_CA.pem
+Adding debian:QuoVadis_Root_CA_2_G3.pem
+Adding debian:SECOM_TLS_ECC_Root_CA_2024.pem
+Adding debian:SECOM_TLS_RSA_Root_CA_2024.pem
+Adding debian:SSL.com_EV_Root_Certification_Authority_ECC.pem
+Adding debian:SSL.com_EV_Root_Certification_Authority_RSA_R2.pem
+Adding debian:SSL.com_Root_Certification_Authority_ECC.pem
+Adding debian:SSL.com_Root_Certification_Authority_RSA.pem
+Adding debian:SSL.com_TLS_ECC_Root_CA_2022.pem
+Adding debian:SSL.com_TLS_RSA_Root_CA_2022.pem
+Adding debian:SZAFIR_ROOT_CA2.pem
+Adding debian:Sectigo_Public_Server_Authentication_Root_E46.pem
+Adding debian:Sectigo_Public_Server_Authentication_Root_R46.pem
+Adding debian:SecureSign_Root_CA14.pem
+Adding debian:SecureSign_Root_CA15.pem
+Adding debian:Security_Communication_ECC_RootCA1.pem
+Adding debian:Security_Communication_RootCA2.pem
+Adding debian:Starfield_Root_Certificate_Authority_-_G2.pem
+Adding debian:Starfield_Services_Root_Certificate_Authority_-_G2.pem
+Adding debian:SwissSign_RSA_TLS_Root_CA_2022_-_1.pem
+Adding debian:T-TeleSec_GlobalRoot_Class_2.pem
+Adding debian:T-TeleSec_GlobalRoot_Class_3.pem
+Adding debian:TUBITAK_Kamu_SM_SSL_Kok_Sertifikasi_-_Surum_1.pem
+Adding debian:TWCA_CYBER_Root_CA.pem
+Adding debian:TWCA_Global_Root_CA.pem
+Adding debian:TWCA_Root_Certification_Authority.pem
+Adding debian:Telekom_Security_TLS_ECC_Root_2020.pem
+Adding debian:Telekom_Security_TLS_RSA_Root_2023.pem
+Adding debian:Telia_EC_TLS_Root_CA_v3.pem
+Adding debian:Telia_RSA_TLS_Root_CA_v3.pem
+Adding debian:Telia_Root_CA_v2.pem
+Adding debian:TrustAsia_Global_Root_CA_G3.pem
+Adding debian:TrustAsia_Global_Root_CA_G4.pem
+Adding debian:TrustAsia_TLS_ECC_Root_CA.pem
+Adding debian:TrustAsia_TLS_RSA_Root_CA.pem
+Adding debian:TunTrust_Root_CA.pem
+Adding debian:UCA_Extended_Validation_Root.pem
+Adding debian:UCA_Global_G2_Root.pem
+Adding debian:USERTrust_ECC_Certification_Authority.pem
+Adding debian:USERTrust_RSA_Certification_Authority.pem
+Adding debian:certSIGN_Root_CA_G2.pem
+Adding debian:e-Szigno_Root_CA_2017.pem
+Adding debian:e-Szigno_TLS_Root_CA_2023.pem
+Adding debian:vTrus_ECC_Root_CA.pem
+Adding debian:vTrus_Root_CA.pem
+done.
+Setting up openjdk-21-jdk-headless:amd64 (21.0.13.1+2-1~24.04.1) ...
+update-alternatives: using /usr/lib/jvm/java-21-openjdk-amd64/bin/jar to provide /usr/bin/jar (jar) in auto mode
+update-alternatives: using /usr/lib/jvm/java-21-openjdk-amd64/bin/jarsigner to provide /usr/bin/jarsigner (jarsigner) in auto mode
+update-alternatives: using /usr/lib/jvm/java-21-openjdk-amd64/bin/javac to provide /usr/bin/javac (javac) in auto mode
+update-alternatives: using /usr/lib/jvm/java-21-openjdk-amd64/bin/javadoc to provide /usr/bin/javadoc (javadoc) in auto mode
+update-alternatives: using /usr/lib/jvm/java-21-openjdk-amd64/bin/javap to provide /usr/bin/javap (javap) in auto mode
+update-alternatives: using /usr/lib/jvm/java-21-openjdk-amd64/bin/jcmd to provide /usr/bin/jcmd (jcmd) in auto mode
+update-alternatives: using /usr/lib/jvm/java-21-openjdk-amd64/bin/jdb to provide /usr/bin/jdb (jdb) in auto mode
+update-alternatives: using /usr/lib/jvm/java-21-openjdk-amd64/bin/jdeprscan to provide /usr/bin/jdeprscan (jdeprscan) in auto mode
+update-alternatives: using /usr/lib/jvm/java-21-openjdk-amd64/bin/jdeps to provide /usr/bin/jdeps (jdeps) in auto mode
+update-alternatives: using /usr/lib/jvm/java-21-openjdk-amd64/bin/jfr to provide /usr/bin/jfr (jfr) in auto mode
+update-alternatives: using /usr/lib/jvm/java-21-openjdk-amd64/bin/jimage to provide /usr/bin/jimage (jimage) in auto mode
+update-alternatives: using /usr/lib/jvm/java-21-openjdk-amd64/bin/jinfo to provide /usr/bin/jinfo (jinfo) in auto mode
+update-alternatives: using /usr/lib/jvm/java-21-openjdk-amd64/bin/jlink to provide /usr/bin/jlink (jlink) in auto mode
+update-alternatives: using /usr/lib/jvm/java-21-openjdk-amd64/bin/jmap to provide /usr/bin/jmap (jmap) in auto mode
+update-alternatives: using /usr/lib/jvm/java-21-openjdk-amd64/bin/jmod to provide /usr/bin/jmod (jmod) in auto mode
+update-alternatives: using /usr/lib/jvm/java-21-openjdk-amd64/bin/jps to provide /usr/bin/jps (jps) in auto mode
+update-alternatives: using /usr/lib/jvm/java-21-openjdk-amd64/bin/jrunscript to provide /usr/bin/jrunscript (jrunscript) in auto mode
+update-alternatives: using /usr/lib/jvm/java-21-openjdk-amd64/bin/jshell to provide /usr/bin/jshell (jshell) in auto mode
+update-alternatives: using /usr/lib/jvm/java-21-openjdk-amd64/bin/jstack to provide /usr/bin/jstack (jstack) in auto mode
+update-alternatives: using /usr/lib/jvm/java-21-openjdk-amd64/bin/jstat to provide /usr/bin/jstat (jstat) in auto mode
+update-alternatives: using /usr/lib/jvm/java-21-openjdk-amd64/bin/jstatd to provide /usr/bin/jstatd (jstatd) in auto mode
+update-alternatives: using /usr/lib/jvm/java-21-openjdk-amd64/bin/jwebserver to provide /usr/bin/jwebserver (jwebserver) in auto mode
+update-alternatives: using /usr/lib/jvm/java-21-openjdk-amd64/bin/serialver to provide /usr/bin/serialver (serialver) in auto mode
+update-alternatives: using /usr/lib/jvm/java-21-openjdk-amd64/bin/jhsdb to provide /usr/bin/jhsdb (jhsdb) in auto mode
+Processing triggers for php8.3-cli (8.3.6-0ubuntu0.24.04.14) ...
+
+Running kernel seems to be up-to-date.
+
+Restarting services...
+ systemctl restart packagekit.service
+
+No containers need to be restarted.
+
+No user sessions are running outdated binaries.
+
+No VM guests are running outdated hypervisor (qemu) binaries on this host.
+[38;5;79m2026-12-20 18:51:19 - Installing pre-requisites[0m
+
+WARNING: apt does not have a stable CLI interface. Use with caution in scripts.
+
+Hit:1 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble InRelease
+Hit:2 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates InRelease
+Hit:3 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-backports InRelease
+Hit:4 http://security.ubuntu.com/ubuntu noble-security InRelease
+Hit:5 https://ppa.launchpadcontent.net/cloud-images/google-cloud/ubuntu noble InRelease
+Reading package lists...
+Building dependency tree...
+Reading state information...
+4 packages can be upgraded. Run 'apt list --upgradable' to see them.
+
+WARNING: apt does not have a stable CLI interface. Use with caution in scripts.
+
+Reading package lists...
+Building dependency tree...
+Reading state information...
+ca-certificates is already the newest version (20261130ubuntu0.24.04.1).
+curl is already the newest version (8.5.0-2ubuntu10.17).
+curl set to manually installed.
+gnupg is already the newest version (2.4.4-2ubuntu17.7).
+The following NEW packages will be installed:
+  apt-transport-https
+0 upgraded, 1 newly installed, 0 to remove and 4 not upgraded.
+Need to get 26.2 kB of archives.
+After this operation, 36.9 kB of additional disk space will be used.
+Get:1 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/universe amd64 apt-transport-https all 2.8.4ubuntu0.1 [26.2 kB]
+Fetched 26.2 kB in 0s (675 kB/s)
+Selecting previously unselected package apt-transport-https.
+(Reading database ... (Reading database ... 5%(Reading database ... 10%(Reading database ... 15%(Reading database ... 20%(Reading database ... 25%(Reading database ... 30%(Reading database ... 35%(Reading database ... 40%(Reading database ... 45%(Reading database ... 50%(Reading database ... 55%(Reading database ... 60%(Reading database ... 65%(Reading database ... 70%(Reading database ... 75%(Reading database ... 80%(Reading database ... 85%(Reading database ... 90%(Reading database ... 95%(Reading database ... 100%(Reading database ... 90406 files and directories currently installed.)
+Preparing to unpack .../apt-transport-https_2.8.4ubuntu0.1_all.deb ...
+Unpacking apt-transport-https (2.8.4ubuntu0.1) ...
+Setting up apt-transport-https (2.8.4ubuntu0.1) ...
+
+Running kernel seems to be up-to-date.
+
+No services need to be restarted.
+
+No containers need to be restarted.
+
+No user sessions are running outdated binaries.
+
+No VM guests are running outdated hypervisor (qemu) binaries on this host.
+
+WARNING: apt does not have a stable CLI interface. Use with caution in scripts.
+
+Hit:1 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble InRelease
+Hit:2 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates InRelease
+Hit:3 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-backports InRelease
+Hit:4 http://security.ubuntu.com/ubuntu noble-security InRelease
+Get:5 https://deb.nodesource.com/node_22.x nodistro InRelease [12.1 kB]
+Hit:6 https://ppa.launchpadcontent.net/cloud-images/google-cloud/ubuntu noble InRelease
+Get:7 https://deb.nodesource.com/node_22.x nodistro/main amd64 Packages [13.6 kB]
+Fetched 25.7 kB in 0s (75.7 kB/s)
+Reading package lists...
+Building dependency tree...
+Reading state information...
+4 packages can be upgraded. Run 'apt list --upgradable' to see them.
+[1;34m2026-12-20 18:51:24 - Repository configured successfully.[0m
+[38;5;79m2026-12-20 18:51:24 - To install Node.js, run: apt install nodejs -y[0m
+[38;5;79m2026-12-20 18:51:24 - You can use N|solid Runtime as a node.js alternative[0m
+[1;32m2026-12-20 18:51:24 - To install N|solid Runtime, run: apt install nsolid -y 
+[0m
+Reading package lists...
+Building dependency tree...
+Reading state information...
+The following NEW packages will be installed:
+  nodejs
+0 upgraded, 1 newly installed, 0 to remove and 4 not upgraded.
+Need to get 38.0 MB of archives.
+After this operation, 236 MB of additional disk space will be used.
+Get:1 https://deb.nodesource.com/node_22.x nodistro/main amd64 nodejs amd64 22.24.0-1nodesource1 [38.0 MB]
+Fetched 38.0 MB in 1s (60.0 MB/s)
+Selecting previously unselected package nodejs.
+(Reading database ... (Reading database ... 5%(Reading database ... 10%(Reading database ... 15%(Reading database ... 20%(Reading database ... 25%(Reading database ... 30%(Reading database ... 35%(Reading database ... 40%(Reading database ... 45%(Reading database ... 50%(Reading database ... 55%(Reading database ... 60%(Reading database ... 65%(Reading database ... 70%(Reading database ... 75%(Reading database ... 80%(Reading database ... 85%(Reading database ... 90%(Reading database ... 95%(Reading database ... 100%(Reading database ... 90410 files and directories currently installed.)
+Preparing to unpack .../nodejs_22.24.0-1nodesource1_amd64.deb ...
+Unpacking nodejs (22.24.0-1nodesource1) ...
+Setting up nodejs (22.24.0-1nodesource1) ...
+Processing triggers for man-db (2.12.0-4build2) ...
+
+Running kernel seems to be up-to-date.
+
+No services need to be restarted.
+
+No containers need to be restarted.
+
+No user sessions are running outdated binaries.
+
+No VM guests are running outdated hypervisor (qemu) binaries on this host.
+Hit:1 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble InRelease
+Hit:2 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates InRelease
+Hit:3 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-backports InRelease
+Get:4 https://apt.postgresql.org/pub/repos/apt noble-pgdg InRelease [189 kB]
+Hit:5 https://ppa.launchpadcontent.net/cloud-images/google-cloud/ubuntu noble InRelease
+Hit:6 https://deb.nodesource.com/node_22.x nodistro InRelease
+Hit:7 http://security.ubuntu.com/ubuntu noble-security InRelease
+Get:8 https://apt.postgresql.org/pub/repos/apt noble-pgdg/main amd64 Packages [1312 kB]
+Fetched 1501 kB in 1s (2375 kB/s)
+Reading package lists...
+Reading package lists...
+Building dependency tree...
+Reading state information...
+The following additional packages will be installed:
+  libcommon-sense-perl libjson-perl libjson-xs-perl libpq-dev libpq5
+  libtypes-serialiser-perl liburing2 postgresql-18-jit
+  postgresql-client-common postgresql-common ssl-cert
+Suggested packages:
+  postgresql-doc-19 libpq-oauth postgresql-doc-18
+The following NEW packages will be installed:
+  libcommon-sense-perl libjson-perl libjson-xs-perl libtypes-serialiser-perl
+  liburing2 postgresql-18 postgresql-18-jit postgresql-client-18
+  postgresql-client-common postgresql-common ssl-cert
+The following packages will be upgraded:
+  libpq-dev libpq5
+2 upgraded, 11 newly installed, 0 to remove and 4 not upgraded.
+Need to get 20.6 MB of archives.
+After this operation, 75.5 MB of additional disk space will be used.
+Get:1 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble/main amd64 libjson-perl all 4.10000-1 [81.9 kB]
+Get:2 https://apt.postgresql.org/pub/repos/apt noble-pgdg/main amd64 postgresql-client-common all 297.pgdg24.04+1 [49.0 kB]
+Get:3 https://apt.postgresql.org/pub/repos/apt noble-pgdg/main amd64 postgresql-common all 297.pgdg24.04+1 [108 kB]
+Get:4 https://apt.postgresql.org/pub/repos/apt noble-pgdg/main amd64 libpq-dev amd64 19.0-2.pgdg24.04+1 [168 kB]
+Get:5 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble/main amd64 ssl-cert all 1.1.2ubuntu1 [17.8 kB]
+Get:6 https://apt.postgresql.org/pub/repos/apt noble-pgdg/main amd64 libpq5 amd64 19.0-2.pgdg24.04+1 [262 kB]
+Get:7 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble/main amd64 libcommon-sense-perl amd64 3.75-3build3 [20.4 kB]
+Get:8 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble/main amd64 libtypes-serialiser-perl all 1.01-1 [11.6 kB]
+Get:9 https://apt.postgresql.org/pub/repos/apt noble-pgdg/main amd64 postgresql-client-18 amd64 18.7-1.pgdg24.04+5 [2119 kB]
+Get:10 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 libjson-xs-perl amd64 4.040-0ubuntu0.24.04.1 [83.7 kB]
+Get:11 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble/main amd64 liburing2 amd64 2.5-1build1 [21.1 kB]
+Get:12 https://apt.postgresql.org/pub/repos/apt noble-pgdg/main amd64 postgresql-18 amd64 18.7-1.pgdg24.04+5 [7658 kB]
+Get:13 https://apt.postgresql.org/pub/repos/apt noble-pgdg/main amd64 postgresql-18-jit amd64 18.7-1.pgdg24.04+5 [9963 kB]
+Preconfiguring packages ...
+Fetched 20.6 MB in 0s (112 MB/s)
+Selecting previously unselected package libjson-perl.
+(Reading database ... (Reading database ... 5%(Reading database ... 10%(Reading database ... 15%(Reading database ... 20%(Reading database ... 25%(Reading database ... 30%(Reading database ... 35%(Reading database ... 40%(Reading database ... 45%(Reading database ... 50%(Reading database ... 55%(Reading database ... 60%(Reading database ... 65%(Reading database ... 70%(Reading database ... 75%(Reading database ... 80%(Reading database ... 85%(Reading database ... 90%(Reading database ... 95%(Reading database ... 100%(Reading database ... 96271 files and directories currently installed.)
+Preparing to unpack .../00-libjson-perl_4.10000-1_all.deb ...
+Unpacking libjson-perl (4.10000-1) ...
+Selecting previously unselected package postgresql-client-common.
+Preparing to unpack .../01-postgresql-client-common_297.pgdg24.04+1_all.deb ...
+Unpacking postgresql-client-common (297.pgdg24.04+1) ...
+Selecting previously unselected package ssl-cert.
+Preparing to unpack .../02-ssl-cert_1.1.2ubuntu1_all.deb ...
+Unpacking ssl-cert (1.1.2ubuntu1) ...
+Selecting previously unselected package postgresql-common.
+Preparing to unpack .../03-postgresql-common_297.pgdg24.04+1_all.deb ...
+Adding 'diversion of /usr/bin/pg_config to /usr/bin/pg_config.libpq-dev by postgresql-common'
+Unpacking postgresql-common (297.pgdg24.04+1) ...
+Selecting previously unselected package libcommon-sense-perl:amd64.
+Preparing to unpack .../04-libcommon-sense-perl_3.75-3build3_amd64.deb ...
+Unpacking libcommon-sense-perl:amd64 (3.75-3build3) ...
+Selecting previously unselected package libtypes-serialiser-perl.
+Preparing to unpack .../05-libtypes-serialiser-perl_1.01-1_all.deb ...
+Unpacking libtypes-serialiser-perl (1.01-1) ...
+Selecting previously unselected package libjson-xs-perl.
+Preparing to unpack .../06-libjson-xs-perl_4.040-0ubuntu0.24.04.1_amd64.deb ...
+Unpacking libjson-xs-perl (4.040-0ubuntu0.24.04.1) ...
+Preparing to unpack .../07-libpq-dev_19.0-2.pgdg24.04+1_amd64.deb ...
+Unpacking libpq-dev (19.0-2.pgdg24.04+1) over (16.16-0ubuntu0.24.04.1) ...
+Preparing to unpack .../08-libpq5_19.0-2.pgdg24.04+1_amd64.deb ...
+Unpacking libpq5:amd64 (19.0-2.pgdg24.04+1) over (16.16-0ubuntu0.24.04.1) ...
+Selecting previously unselected package liburing2:amd64.
+Preparing to unpack .../09-liburing2_2.5-1build1_amd64.deb ...
+Unpacking liburing2:amd64 (2.5-1build1) ...
+Selecting previously unselected package postgresql-client-18.
+Preparing to unpack .../10-postgresql-client-18_18.7-1.pgdg24.04+5_amd64.deb ...
+Unpacking postgresql-client-18 (18.7-1.pgdg24.04+5) ...
+Selecting previously unselected package postgresql-18.
+Preparing to unpack .../11-postgresql-18_18.7-1.pgdg24.04+5_amd64.deb ...
+Unpacking postgresql-18 (18.7-1.pgdg24.04+5) ...
+Selecting previously unselected package postgresql-18-jit.
+Preparing to unpack .../12-postgresql-18-jit_18.7-1.pgdg24.04+5_amd64.deb ...
+Unpacking postgresql-18-jit (18.7-1.pgdg24.04+5) ...
+Setting up postgresql-client-common (297.pgdg24.04+1) ...
+Setting up libpq5:amd64 (19.0-2.pgdg24.04+1) ...
+Setting up libcommon-sense-perl:amd64 (3.75-3build3) ...
+Setting up libpq-dev (19.0-2.pgdg24.04+1) ...
+Setting up ssl-cert (1.1.2ubuntu1) ...
+Created symlink /etc/systemd/system/multi-user.target.wants/ssl-cert.service → /usr/lib/systemd/system/ssl-cert.service.
+Setting up libtypes-serialiser-perl (1.01-1) ...
+Setting up libjson-perl (4.10000-1) ...
+Setting up liburing2:amd64 (2.5-1build1) ...
+Setting up libjson-xs-perl (4.040-0ubuntu0.24.04.1) ...
+Setting up postgresql-client-18 (18.7-1.pgdg24.04+5) ...
+update-alternatives: using /usr/share/postgresql/18/man/man1/psql.1.gz to provide /usr/share/man/man1/psql.1.gz (psql.1.gz) in auto mode
+Setting up postgresql-common (297.pgdg24.04+1) ...
+
+Creating config file /etc/postgresql-common/createcluster.conf with new version
+Building PostgreSQL dictionaries from installed myspell/hunspell packages...
+Removing obsolete dictionary files:
+Creating group 'postgres' with GID 988.
+Creating user 'postgres' (PostgreSQL administrator) with UID 988 and GID 988.
+Created symlink /etc/systemd/system/multi-user.target.wants/postgresql.service → /usr/lib/systemd/system/postgresql.service.
+Setting up postgresql-18 (18.7-1.pgdg24.04+5) ...
+Creating new PostgreSQL cluster 18/main ...
+/usr/lib/postgresql/18/bin/initdb -D /var/lib/postgresql/18/main --auth-local peer --auth-host scram-sha-256 --no-instructions
+The files belonging to this database system will be owned by user "postgres".
+This user must also own the server process.
+
+The database cluster will be initialized with locale "C.UTF-8".
+The default database encoding has accordingly been set to "UTF8".
+The default text search configuration will be set to "english".
+
+Data page checksums are enabled.
+
+fixing permissions on existing directory /var/lib/postgresql/18/main ... ok
+creating subdirectories ... ok
+selecting dynamic shared memory implementation ... posix
+selecting default "max_connections" ... 100
+selecting default "shared_buffers" ... 128MB
+selecting default time zone ... Etc/UTC
+creating configuration files ... ok
+running bootstrap script ... ok
+performing post-bootstrap initialization ... ok
+syncing data to disk ... ok
+Setting up postgresql-18-jit (18.7-1.pgdg24.04+5) ...
+Processing triggers for libc-bin (2.39-0ubuntu8.13) ...
+Processing triggers for man-db (2.12.0-4build2) ...
+
+Running kernel seems to be up-to-date.
+
+No services need to be restarted.
+
+No containers need to be restarted.
+
+No user sessions are running outdated binaries.
+
+No VM guests are running outdated hypervisor (qemu) binaries on this host.
+ALTER ROLE
+CREATE DATABASE
+                                                               version                                                               
+-------------------------------------------------------------------------------------------------------------------------------------
+ PostgreSQL 18.7 (Ubuntu 18.7-1.pgdg24.04+5) on x86_64-pc-linux-gnu, compiled by gcc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0, 64-bit
+(1 row)
+
+[2026-12-20T18:51:48Z] === STAGE: 01_install_rust_and_build ===
+info: downloading installer
+info: profile set to minimal
+info: default host tuple is x86_64-unknown-linux-gnu
+info: syncing channel updates for stable-x86_64-unknown-linux-gnu
+info: latest update on 2026-11-27 for version 1.100.1 (20ddd0171 2026-11-25)
+info: downloading 3 components
+info: default toolchain set to stable-x86_64-unknown-linux-gnu
+
+  stable-x86_64-unknown-linux-gnu installed - rustc 1.100.1 (20ddd0171 2026-11-25)
+
+
+Rust is installed now. Great!
+
+To get started you may need to restart your current shell.
+This would reload your PATH environment variable to include
+Cargo's bin directory ($HOME/.cargo/bin).
+
+To configure your current shell, you need to source the
+corresponding env file under $HOME/.cargo.
+
+Consider running the right command for your shell (note the leading DOT):
+. "$HOME/.cargo/env" # For sh/ash/dash/pdksh/bash
+cargo:rerun-if-env-changed=CC_x86_64-unknown-linux-gnu
+CC_x86_64-unknown-linux-gnu = None
+cargo:rerun-if-env-changed=CC_x86_64_unknown_linux_gnu
+CC_x86_64_unknown_linux_gnu = None
+cargo:rerun-if-env-changed=HOST_CC
+HOST_CC = None
+cargo:rerun-if-env-changed=CC
+CC = None
+cargo:rerun-if-env-changed=CC_ENABLE_DEBUG_OUTPUT
+cargo:rerun-if-env-changed=CPATH
+cargo:rerun-if-env-changed=C_INCLUDE_PATH
+cargo:rerun-if-env-changed=CPLUS_INCLUDE_PATH
+cargo:rerun-if-env-changed=OBJC_INCLUDE_PATH
+cargo:rerun-if-env-changed=OBJCPLUS_INCLUDE_PATH
+cargo:rerun-if-env-changed=COMPILER_PATH
+cargo:rerun-if-env-changed=SOURCE_DATE_EPOCH
+cargo:rerun-if-env-changed=GCC_EXEC_PREFIX
+cargo:rerun-if-env-changed=CRATE_CC_NO_DEFAULTS
+CRATE_CC_NO_DEFAULTS = None
+cargo:rerun-if-env-changed=CPPFLAGS
+CPPFLAGS = None
+cargo:rerun-if-env-changed=HOST_CPPFLAGS
+HOST_CPPFLAGS = None
+cargo:rerun-if-env-changed=CPPFLAGS_x86_64_unknown_linux_gnu
+CPPFLAGS_x86_64_unknown_linux_gnu = None
+cargo:rerun-if-env-changed=CPPFLAGS_x86_64-unknown-linux-gnu
+CPPFLAGS_x86_64-unknown-linux-gnu = None
+cargo:rerun-if-env-changed=CFLAGS
+CFLAGS = None
+cargo:rerun-if-env-changed=HOST_CFLAGS
+HOST_CFLAGS = None
+cargo:rerun-if-env-changed=CFLAGS_x86_64_unknown_linux_gnu
+CFLAGS_x86_64_unknown_linux_gnu = None
+cargo:rerun-if-env-changed=CFLAGS_x86_64-unknown-linux-gnu
+CFLAGS_x86_64-unknown-linux-gnu = None
+info: syncing channel updates for 1.99.0-x86_64-unknown-linux-gnu
+info: latest update on 2026-10-01 for version 1.99.0 (b940084d7 2026-09-28)
+info: downloading 3 components
+
+  1.99.0-x86_64-unknown-linux-gnu installed - rustc 1.99.0 (b940084d7 2026-09-28)
+
+info: checking for self-update (current version: 1.29.4)
+info: using existing install for 1.99.0-x86_64-unknown-linux-gnu
+info: default toolchain set to 1.99.0-x86_64-unknown-linux-gnu
+
+  1.99.0-x86_64-unknown-linux-gnu unchanged - rustc 1.99.0 (b940084d7 2026-09-28)
+
+rustc 1.99.0 (b940084d7 2026-09-28)
+cargo 1.99.0 (5f94df478 2026-08-27)
+/opt/dovetail-bench/scripts/linux_runner.sh: line 169: gcloud: command not found
+[2026-12-20T18:58:34Z] === STAGE: 00_install_system_packages ===
+Hit:1 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble InRelease
+Hit:2 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates InRelease
+Hit:3 https://apt.postgresql.org/pub/repos/apt noble-pgdg InRelease
+Hit:4 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-backports InRelease
+Hit:5 https://ppa.launchpadcontent.net/cloud-images/google-cloud/ubuntu noble InRelease
+Hit:6 https://deb.nodesource.com/node_22.x nodistro InRelease
+Hit:7 http://security.ubuntu.com/ubuntu noble-security InRelease
+Reading package lists...
+Reading package lists...
+Building dependency tree...
+Reading state information...
+ca-certificates is already the newest version (20261130ubuntu0.24.04.1).
+curl is already the newest version (8.5.0-2ubuntu10.17).
+gnupg is already the newest version (2.4.4-2ubuntu17.7).
+lsb-release is already the newest version (12.0-2).
+git is already the newest version (1:2.43.0-1ubuntu7.5).
+build-essential is already the newest version (12.10ubuntu1).
+pkg-config is already the newest version (1.8.1-2build1).
+libssl-dev is already the newest version (3.0.13-0ubuntu3.18).
+libpq-dev is already the newest version (19.0-2.pgdg24.04+1).
+python3 is already the newest version (3.12.3-0ubuntu2.1).
+python3-venv is already the newest version (3.12.3-0ubuntu2.1).
+python3-pip is already the newest version (24.0+dfsg-1ubuntu1.3).
+sysstat is already the newest version (12.6.1-2).
+jq is already the newest version (1.7.1-3ubuntu0.24.04.3).
+unzip is already the newest version (6.0-28ubuntu4.1).
+openjdk-21-jdk-headless is already the newest version (21.0.13.1+2-1~24.04.1).
+php-cli is already the newest version (2:8.3+93ubuntu2).
+php-pgsql is already the newest version (2:8.3+93ubuntu2).
+dotnet-sdk-8.0 is already the newest version (8.0.134-0ubuntu1~24.04.1).
+0 upgraded, 0 newly installed, 0 to remove and 4 not upgraded.
+Hit:1 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble InRelease
+Hit:2 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates InRelease
+Hit:3 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-backports InRelease
+Hit:4 https://apt.postgresql.org/pub/repos/apt noble-pgdg InRelease
+Hit:5 http://security.ubuntu.com/ubuntu noble-security InRelease
+Hit:6 https://deb.nodesource.com/node_22.x nodistro InRelease
+Hit:7 https://ppa.launchpadcontent.net/cloud-images/google-cloud/ubuntu noble InRelease
+Reading package lists...
+Reading package lists...
+Building dependency tree...
+Reading state information...
+postgresql-18 is already the newest version (18.7-1.pgdg24.04+5).
+postgresql-client-18 is already the newest version (18.7-1.pgdg24.04+5).
+0 upgraded, 0 newly installed, 0 to remove and 4 not upgraded.
+ALTER ROLE
+                                                               version                                                               
+-------------------------------------------------------------------------------------------------------------------------------------
+ PostgreSQL 18.7 (Ubuntu 18.7-1.pgdg24.04+5) on x86_64-pc-linux-gnu, compiled by gcc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0, 64-bit
+(1 row)
+
+[2026-12-20T18:58:43Z] === STAGE: 01_install_rust_and_build ===
+info: syncing channel updates for 1.99.0-x86_64-unknown-linux-gnu
+
+  1.99.0-x86_64-unknown-linux-gnu unchanged - rustc 1.99.0 (b940084d7 2026-09-28)
+
+info: checking for self-update (current version: 1.29.4)
+info: using existing install for 1.99.0-x86_64-unknown-linux-gnu
+info: default toolchain set to 1.99.0-x86_64-unknown-linux-gnu
+
+  1.99.0-x86_64-unknown-linux-gnu unchanged - rustc 1.99.0 (b940084d7 2026-09-28)
+
+rustc 1.99.0 (b940084d7 2026-09-28)
+cargo 1.99.0 (5f94df478 2026-08-27)
+Copying gs://dovetail-bench-4656e65b/source/dovetaildb-a3854d2.tar.gz to file:///opt/dovetail-bench/dovetaildb-a3854d2.tar.gz
+  
+
+
+Average throughput: 224.5MiB/s
+Copying gs://dovetail-bench-4656e65b/source/drivers_47.tar.gz to file:///opt/dovetail-bench/drivers_47.tar.gz
+  
+
+   Compiling dovetail-common v0.2.0-beta.1 (/opt/dovetail-bench/src/crates/dovetail-common)
+   Compiling dovetail-json v0.2.0-beta.1 (/opt/dovetail-bench/src/crates/dovetail-json)
+   Compiling dovetail-wal v0.2.0-beta.1 (/opt/dovetail-bench/src/crates/dovetail-wal)
+   Compiling dovetail-txn v0.2.0-beta.1 (/opt/dovetail-bench/src/crates/dovetail-txn)
+   Compiling dovetail-storage v0.2.0-beta.1 (/opt/dovetail-bench/src/crates/dovetail-storage)
+   Compiling dovetail-sql v0.2.0-beta.1 (/opt/dovetail-bench/src/crates/dovetail-sql)
+   Compiling dovetail-db v0.2.0-beta.1 (/opt/dovetail-bench/src/crates/dovetail-db)
+   Compiling dovetail-pgwire v0.2.0-beta.1 (/opt/dovetail-bench/src/crates/dovetail-pgwire)
+warning: unused variable: `dt_build`
+   --> crates/dovetail-db/examples/bench_fts_vs_sqlite.rs:210:9
+    |
+210 |     let dt_build = t0.elapsed();
+    |         ^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_dt_build`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `dt_q1_cnt`
+   --> crates/dovetail-db/examples/bench_fts_vs_sqlite.rs:216:9
+    |
+216 |     let dt_q1_cnt = db.query_fts(tid, "idx_articles_fts", "rust wal").unwrap().len();
+    |         ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_dt_q1_cnt`
+
+warning: unused variable: `dt_q1`
+   --> crates/dovetail-db/examples/bench_fts_vs_sqlite.rs:221:9
+    |
+221 |     let dt_q1 = t0.elapsed() / iters;
+    |         ^^^^^ help: if this is intentional, prefix it with an underscore: `_dt_q1`
+
+warning: unused variable: `dt_q2_cnt`
+   --> crates/dovetail-db/examples/bench_fts_vs_sqlite.rs:224:9
+    |
+224 |     let dt_q2_cnt = db
+    |         ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_dt_q2_cnt`
+
+warning: unused variable: `dt_q2`
+   --> crates/dovetail-db/examples/bench_fts_vs_sqlite.rs:234:9
+    |
+234 |     let dt_q2 = t0.elapsed() / iters;
+    |         ^^^^^ help: if this is intentional, prefix it with an underscore: `_dt_q2`
+
+warning: unused variable: `dt_q3_cnt`
+   --> crates/dovetail-db/examples/bench_fts_vs_sqlite.rs:240:9
+    |
+240 |     let dt_q3_cnt = db.execute_prepared(&q3_stmt, &[]).unwrap().rows.len();
+    |         ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_dt_q3_cnt`
+
+warning: unused variable: `dt_q3_sql`
+   --> crates/dovetail-db/examples/bench_fts_vs_sqlite.rs:245:9
+    |
+245 |     let dt_q3_sql = t0.elapsed() / iters;
+    |         ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_dt_q3_sql`
+
+warning: unused variable: `dt_q3_idx`
+   --> crates/dovetail-db/examples/bench_fts_vs_sqlite.rs:253:9
+    |
+253 |     let dt_q3_idx = t0.elapsed() / iters;
+    |         ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_dt_q3_idx`
+
+warning: unused variable: `dt_q4_cnt`
+   --> crates/dovetail-db/examples/bench_fts_vs_sqlite.rs:256:9
+    |
+256 |     let dt_q4_cnt = db
+    |         ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_dt_q4_cnt`
+
+warning: unused variable: `dt_q4`
+   --> crates/dovetail-db/examples/bench_fts_vs_sqlite.rs:266:9
+    |
+266 |     let dt_q4 = t0.elapsed() / iters;
+    |         ^^^^^ help: if this is intentional, prefix it with an underscore: `_dt_q4`
+
+warning: unused variable: `dt_3join`
+   --> crates/dovetail-db/examples/bench_sql_joins_vs_sqlite.rs:283:9
+    |
+283 |     let dt_3join = t0.elapsed();
+    |         ^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_dt_3join`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `dt_b1_sum`
+   --> crates/dovetail-db/examples/bench_sql_joins_vs_sqlite.rs:284:9
+    |
+284 |     let dt_b1_sum: i64 = res1
+    |         ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_dt_b1_sum`
+
+warning: unused variable: `dt_bloom`
+   --> crates/dovetail-db/examples/bench_sql_joins_vs_sqlite.rs:303:9
+    |
+303 |     let dt_bloom = t0.elapsed();
+    |         ^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_dt_bloom`
+
+warning: unused variable: `dt_b2_sum`
+   --> crates/dovetail-db/examples/bench_sql_joins_vs_sqlite.rs:304:9
+    |
+304 |     let dt_b2_sum: i64 = res2
+    |         ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_dt_b2_sum`
+
+warning: unused variable: `dt_jjoin`
+   --> crates/dovetail-db/examples/bench_sql_joins_vs_sqlite.rs:323:9
+    |
+323 |     let dt_jjoin = t0.elapsed();
+    |         ^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_dt_jjoin`
+
+warning: unused variable: `dt_b3_sum`
+   --> crates/dovetail-db/examples/bench_sql_joins_vs_sqlite.rs:324:9
+    |
+324 |     let dt_b3_sum: i64 = res3
+    |         ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_dt_b3_sum`
+
+warning: unused variable: `dt_pk`
+   --> crates/dovetail-db/examples/bench_sql_joins_vs_sqlite.rs:343:9
+    |
+343 |     let dt_pk = t0.elapsed();
+    |         ^^^^^ help: if this is intentional, prefix it with an underscore: `_dt_pk`
+
+warning: variable `raw_text_bytes` is assigned to, but never used
+   --> crates/dovetail-db/examples/bench_mvcc_json_vs_sqlite.rs:140:9
+    |
+140 |     let mut raw_text_bytes = 0usize;
+    |         ^^^^^^^^^^^^^^^^^^
+    |
+    = note: consider using `_raw_text_bytes` instead
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable `djb_bytes_total` is assigned to, but never used
+   --> crates/dovetail-db/examples/bench_mvcc_json_vs_sqlite.rs:188:9
+    |
+188 |     let mut djb_bytes_total = 0usize;
+    |         ^^^^^^^^^^^^^^^^^^^
+    |
+    = note: consider using `_djb_bytes_total` instead
+
+warning: unused variable: `dt_load`
+   --> crates/dovetail-db/examples/bench_mvcc_json_vs_sqlite.rs:198:9
+    |
+198 |     let dt_load = t0.elapsed();
+    |         ^^^^^^^ help: if this is intentional, prefix it with an underscore: `_dt_load`
+
+warning: unused variable: `dt_path_scan`
+   --> crates/dovetail-db/examples/bench_mvcc_json_vs_sqlite.rs:205:9
+    |
+205 |     let dt_path_scan = t0.elapsed();
+    |         ^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_dt_path_scan`
+
+warning: unused variable: `dt_contains_scan`
+   --> crates/dovetail-db/examples/bench_mvcc_json_vs_sqlite.rs:211:9
+    |
+211 |     let dt_contains_scan = t0.elapsed();
+    |         ^^^^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_dt_contains_scan`
+
+warning: unused variable: `dt_expr_lookup`
+   --> crates/dovetail-db/examples/bench_mvcc_json_vs_sqlite.rs:227:9
+    |
+227 |     let dt_expr_lookup = t0.elapsed() / 100;
+    |         ^^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_dt_expr_lookup`
+
+warning: unused variable: `dt_gin_lookup`
+   --> crates/dovetail-db/examples/bench_mvcc_json_vs_sqlite.rs:238:9
+    |
+238 |     let dt_gin_lookup = t0.elapsed() / 100;
+    |         ^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_dt_gin_lookup`
+
+warning: unused variable: `dt_mvcc_mixed`
+   --> crates/dovetail-db/examples/bench_mvcc_json_vs_sqlite.rs:282:9
+    |
+282 |     let dt_mvcc_mixed = t0.elapsed();
+    |         ^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_dt_mvcc_mixed`
+
+warning: value assigned to `raw_text_bytes` is never read
+   --> crates/dovetail-db/examples/bench_mvcc_json_vs_sqlite.rs:155:9
+    |
+155 |         raw_text_bytes += json.len();
+    |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = help: maybe it is overwritten before being read?
+    = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+
+warning: value assigned to `djb_bytes_total` is never read
+   --> crates/dovetail-db/examples/bench_mvcc_json_vs_sqlite.rs:193:13
+    |
+193 |             djb_bytes_total += b.len();
+    |             ^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = help: maybe it is overwritten before being read?
+
+warning: `dovetail-db` (example "bench_sql_joins_vs_sqlite") generated 7 warnings (run `cargo fix --example "bench_sql_joins_vs_sqlite" -p dovetail-db` to apply 7 suggestions)
+warning: `dovetail-db` (example "bench_fts_vs_sqlite") generated 10 warnings (run `cargo fix --example "bench_fts_vs_sqlite" -p dovetail-db` to apply 10 suggestions)
+warning: unused variable: `dt_cnt`
+   --> crates/dovetail-db/examples/bench_vs_sqlite.rs:200:10
+    |
+200 |     let (dt_cnt, dt_sum) = db.scan_filter_sum_i64(tid, 1, 50_000, 2).unwrap();
+    |          ^^^^^^ help: if this is intentional, prefix it with an underscore: `_dt_cnt`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `dt_sum`
+   --> crates/dovetail-db/examples/bench_vs_sqlite.rs:200:18
+    |
+200 |     let (dt_cnt, dt_sum) = db.scan_filter_sum_i64(tid, 1, 50_000, 2).unwrap();
+    |                  ^^^^^^ help: if this is intentional, prefix it with an underscore: `_dt_sum`
+
+warning: unused variable: `dt_wal_bytes`
+   --> crates/dovetail-db/examples/bench_vs_sqlite.rs:204:9
+    |
+204 |     let dt_wal_bytes = db.wal_stats().wal_bytes_written;
+    |         ^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_dt_wal_bytes`
+
+warning: `dovetail-db` (example "bench_mvcc_json_vs_sqlite") generated 10 warnings (run `cargo fix --example "bench_mvcc_json_vs_sqlite" -p dovetail-db` to apply 6 suggestions)
+warning: `dovetail-db` (example "bench_vs_sqlite") generated 3 warnings (run `cargo fix --example "bench_vs_sqlite" -p dovetail-db` to apply 3 suggestions)
+    Finished `release` profile [optimized] target(s) in 1m 17s
+go: downloading go1.24.0 (linux/amd64)
+go: downloading github.com/jackc/pgx/v5 v5.7.4
+go: downloading github.com/jackc/pgpassfile v1.0.0
+go: downloading github.com/jackc/pgservicefile v0.0.0-20240606120523-5a60cdf6a761
+go: downloading golang.org/x/crypto v0.31.0
+go: downloading golang.org/x/text v0.21.0
+go: downloading github.com/jackc/puddle/v2 v2.2.2
+go: downloading golang.org/x/sync v0.10.0
+
+Welcome to .NET 8.0!
+---------------------
+SDK Version: 8.0.134
+
+----------------
+Installed an ASP.NET Core HTTPS development certificate.
+To trust the certificate, view the instructions: https://aka.ms/dotnet-https-linux
+
+----------------
+Write your first app: https://aka.ms/dotnet-hello-world
+Find out what's new: https://aka.ms/dotnet-whats-new
+Explore documentation: https://aka.ms/dotnet-docs
+Report issues and find source on GitHub: https://github.com/dotnet/core
+Use 'dotnet --help' to see available commands or visit: https://aka.ms/dotnet-cli
+--------------------------------------------------------------------------------------
+  Determining projects to restore...
+  Restored /opt/dovetail-bench/drivers_47/dotnet_npgsql/dotnet_npgsql.csproj (in 1.05 sec).
+  dotnet_npgsql -> /opt/dovetail-bench/drivers_47/dotnet_npgsql/bin/Release/net8.0/dotnet_npgsql.dll
+  dotnet_npgsql -> /opt/dovetail-bench/drivers_47/dotnet_npgsql/publish/
+    Updating crates.io index
+ Downloading crates ...
+  Downloaded generic-array v0.14.7
+  Downloaded pin-project-lite v0.2.19
+  Downloaded atoi v2.0.0
+  Downloaded async-trait v0.1.92
+  Downloaded futures-executor v0.3.34
+  Downloaded cmov v0.5.4
+  Downloaded allocator-api2 v0.2.22
+  Downloaded sha1 v0.10.7
+  Downloaded block-buffer v0.10.4
+  Downloaded futures-core v0.3.34
+  Downloaded futures-io v0.3.34
+  Downloaded form_urlencoded v1.2.3
+  Downloaded crc v3.4.0
+  Downloaded crypto-common v0.1.7
+  Downloaded equivalent v1.0.3
+  Downloaded block-buffer v0.12.3
+  Downloaded byteorder v1.5.1
+  Downloaded cfg-if v1.0.5
+  Downloaded autocfg v1.5.2
+  Downloaded base64ct v1.8.3
+  Downloaded futures-sink v0.3.34
+  Downloaded itoa v1.0.19
+  Downloaded parking v2.2.1
+  Downloaded phf_shared v0.13.1
+  Downloaded serde_derive v1.0.230
+  Downloaded digest v0.10.7
+  Downloaded foldhash v0.1.5
+  Downloaded cpufeatures v0.2.17
+  Downloaded errno v0.3.15
+  Downloaded futures-task v0.3.34
+  Downloaded idna_adapter v1.2.2
+  Downloaded version_check v0.9.5
+  Downloaded cpufeatures v0.3.2
+  Downloaded crypto-common v0.2.2
+  Downloaded digest v0.11.3
+  Downloaded either v1.19.0
+  Downloaded percent-encoding v2.3.2
+  Downloaded dotenvy v0.15.7
+  Downloaded fallible-iterator v0.2.0
+  Downloaded heck v0.5.0
+  Downloaded hex v0.4.3
+  Downloaded lazy_static v1.5.1
+  Downloaded md-5 v0.10.6
+  Downloaded crossbeam-utils v0.8.23
+  Downloaded lock_api v0.4.14
+  Downloaded num-iter v0.1.46
+  Downloaded chacha20 v0.10.2
+  Downloaded crossbeam-queue v0.3.14
+  Downloaded sha2 v0.10.9
+  Downloaded home v0.5.12
+  Downloaded displaydoc v0.2.7
+  Downloaded pem-rfc7468 v0.7.0
+  Downloaded pkg-config v0.3.34
+  Downloaded postgres-protocol v0.6.13
+  Downloaded ryu v1.0.23
+  Downloaded crc-catalog v2.5.0
+  Downloaded futures-channel v0.3.34
+  Downloaded getrandom v0.2.17
+  Downloaded hmac v0.13.0
+  Downloaded litemap v0.8.3
+  Downloaded md-5 v0.11.0
+  Downloaded parking_lot_core v0.9.12
+  Downloaded pkcs8 v0.10.2
+  Downloaded rand_chacha v0.3.1
+  Downloaded bitflags v2.13.2
+  Downloaded const-oid v0.9.6
+  Downloaded ctutils v0.4.9
+  Downloaded potential_utf v0.1.6
+  Downloaded ppv-lite86 v0.2.21
+  Downloaded hashlink v0.10.0
+  Downloaded num-integer v0.1.47
+  Downloaded parking_lot v0.12.5
+  Downloaded phf v0.13.1
+  Downloaded postgres-types v0.2.15
+  Downloaded event-listener v5.4.2
+  Downloaded pkcs1 v0.7.5
+  Downloaded const-oid v0.10.3
+  Downloaded getrandom v0.4.4
+  Downloaded hmac v0.12.1
+  Downloaded once_cell v1.21.4
+  Downloaded base64 v0.22.1
+  Downloaded base64 v0.23.1
+  Downloaded flume v0.11.1
+  Downloaded hybrid-array v0.4.16
+  Downloaded num-traits v0.2.19
+  Downloaded log v0.4.35
+  Downloaded icu_locale_core v2.4.0
+  Downloaded icu_normalizer_data v2.4.0
+  Downloaded bytes v1.12.2
+  Downloaded der v0.7.10
+  Downloaded futures-intrusive v0.5.0
+  Downloaded icu_provider v2.4.0
+  Downloaded indexmap v2.15.0
+  Downloaded sqlx-macros v0.8.6
+  Downloaded subtle v2.6.1
+  Downloaded serde_urlencoded v0.7.1
+  Downloaded stable_deref_trait v1.2.1
+  Downloaded scopeguard v1.2.0
+  Downloaded signature v2.2.0
+  Downloaded siphasher v1.0.5
+  Downloaded zerofrom v0.1.8
+  Downloaded zerofrom-derive v0.1.8
+  Downloaded icu_collections v2.4.0
+  Downloaded memchr v2.8.4
+  Downloaded mio v1.2.6
+  Downloaded num-bigint-dig v0.8.6
+  Downloaded utf8_iter v1.1.0
+  Downloaded hashbrown v0.15.5
+  Downloaded yoke-derive v0.8.4
+  Downloaded idna v1.1.0
+  Downloaded synstructure v0.14.0
+  Downloaded tinystr v0.8.5
+  Downloaded futures-util v0.3.34
+  Downloaded hashbrown v0.17.2
+  Downloaded hkdf v0.12.4
+  Downloaded icu_properties v2.4.0
+  Downloaded icu_properties_data v2.4.0
+  Downloaded libm v0.2.16
+  Downloaded sqlx-macros-core v0.8.6
+  Downloaded thiserror v2.0.21
+  Downloaded tokio-macros v2.7.2
+  Downloaded rand_core v0.6.4
+  Downloaded serde_json v1.0.157
+  Downloaded signal-hook-registry v1.4.9
+  Downloaded spki v0.7.3
+  Downloaded rand_core v0.10.1
+  Downloaded zeroize v1.9.2
+  Downloaded thiserror-impl v2.0.21
+  Downloaded whoami v2.1.3
+  Downloaded slab v0.4.12
+  Downloaded writeable v0.6.4
+  Downloaded zerovec-derive v0.11.7
+  Downloaded zmij v1.0.23
+  Downloaded quote v1.0.47
+  Downloaded smallvec v1.16.7
+  Downloaded stringprep v0.1.5
+  Downloaded whoami v1.6.1
+  Downloaded spin v0.9.9
+  Downloaded tracing-attributes v0.1.32
+  Downloaded sha2 v0.11.3
+  Downloaded tokio-stream v0.1.19
+  Downloaded unicode-ident v1.0.27
+  Downloaded utf_types v1.0.0
+  Downloaded yoke v0.8.4
+  Downloaded socket2 v0.6.7
+  Downloaded serde_core v1.0.230
+  Downloaded tracing-core v0.1.37
+  Downloaded unicode-properties v0.1.5
+  Downloaded proc-macro2 v1.0.107
+  Downloaded sqlx-mysql v0.8.6
+  Downloaded tinyvec v1.13.3
+  Downloaded unicode-bidi v0.3.18
+  Downloaded serde v1.0.230
+  Downloaded rand v0.8.8
+  Downloaded rsa v0.9.10
+  Downloaded sqlx-sqlite v0.8.6
+  Downloaded tokio-postgres v0.7.19
+  Downloaded rand v0.10.5
+  Downloaded tracing v0.1.45
+  Downloaded typenum v1.20.1
+  Downloaded url v2.5.9
+  Downloaded zerotrie v0.2.5
+  Downloaded sqlx-core v0.8.6
+  Downloaded unicode-normalization v0.1.26
+  Downloaded zerovec v0.11.9
+  Downloaded sqlx-postgres v0.8.6
+  Downloaded tokio-util v0.7.20
+  Downloaded icu_normalizer v2.4.0
+  Downloaded libc v0.2.192
+  Downloaded sqlx v0.8.6
+  Downloaded vcpkg v0.2.15
+  Downloaded zerocopy v0.8.66
+  Downloaded syn v2.0.119
+  Downloaded syn v3.0.10
+  Downloaded tokio v1.54.2
+  Downloaded libsqlite3-sys v0.30.1
+   Compiling proc-macro2 v1.0.107
+   Compiling unicode-ident v1.0.27
+   Compiling quote v1.0.47
+   Compiling libc v0.2.192
+   Compiling serde_core v1.0.230
+   Compiling serde v1.0.230
+   Compiling version_check v0.9.5
+   Compiling cfg-if v1.0.5
+   Compiling typenum v1.20.1
+   Compiling generic-array v0.14.7
+   Compiling icu_properties_data v2.4.0
+   Compiling icu_normalizer_data v2.4.0
+   Compiling parking_lot_core v0.9.12
+   Compiling syn v3.0.10
+   Compiling stable_deref_trait v1.2.1
+   Compiling zerocopy v0.8.66
+   Compiling zmij v1.0.23
+   Compiling crossbeam-utils v0.8.23
+   Compiling utf_types v1.0.0
+   Compiling litemap v0.8.3
+   Compiling writeable v0.6.4
+   Compiling autocfg v1.5.2
+   Compiling utf8_iter v1.1.0
+   Compiling num-traits v0.2.19
+   Compiling thiserror v2.0.21
+   Compiling serde_json v1.0.157
+   Compiling crypto-common v0.1.7
+   Compiling block-buffer v0.10.4
+   Compiling synstructure v0.14.0
+   Compiling scopeguard v1.2.0
+   Compiling pin-project-lite v0.2.19
+   Compiling subtle v2.6.1
+   Compiling lock_api v0.4.14
+   Compiling digest v0.10.7
+   Compiling hybrid-array v0.4.16
+   Compiling bytes v1.12.2
+   Compiling futures-core v0.3.34
+   Compiling errno v0.3.15
+   Compiling cpufeatures v0.3.2
+   Compiling cmov v0.5.4
+   Compiling memchr v2.8.4
+   Compiling equivalent v1.0.3
+   Compiling zerofrom-derive v0.1.8
+   Compiling yoke-derive v0.8.4
+   Compiling serde_derive v1.0.230
+   Compiling zerovec-derive v0.11.7
+   Compiling displaydoc v0.2.7
+   Compiling zerofrom v0.1.8
+   Compiling yoke v0.8.4
+   Compiling zerotrie v0.2.5
+   Compiling tracing-attributes v0.1.32
+   Compiling zerovec v0.11.9
+   Compiling tinystr v0.8.5
+   Compiling icu_locale_core v2.4.0
+   Compiling potential_utf v0.1.6
+   Compiling icu_collections v2.4.0
+   Compiling smallvec v1.16.7
+   Compiling icu_provider v2.4.0
+   Compiling thiserror-impl v2.0.21
+   Compiling parking_lot v0.12.5
+   Compiling icu_properties v2.4.0
+   Compiling icu_normalizer v2.4.0
+   Compiling tokio-macros v2.7.2
+   Compiling ctutils v0.4.9
+   Compiling crypto-common v0.2.2
+   Compiling block-buffer v0.12.3
+   Compiling idna_adapter v1.2.2
+   Compiling signal-hook-registry v1.4.9
+   Compiling getrandom v0.2.17
+   Compiling socket2 v0.6.7
+   Compiling mio v1.2.6
+   Compiling percent-encoding v2.3.2
+   Compiling allocator-api2 v0.2.22
+   Compiling futures-sink v0.3.34
+   Compiling tinyvec v1.13.3
+   Compiling foldhash v0.1.5
+   Compiling const-oid v0.10.3
+   Compiling hashbrown v0.15.5
+   Compiling digest v0.11.3
+   Compiling tokio v1.54.2
+   Compiling unicode-normalization v0.1.26
+   Compiling form_urlencoded v1.2.3
+   Compiling rand_core v0.6.4
+   Compiling ppv-lite86 v0.2.21
+   Compiling idna v1.1.0
+   Compiling parking v2.2.1
+   Compiling unicode-bidi v0.3.18
+   Compiling unicode-properties v0.1.5
+   Compiling log v0.4.35
+   Compiling rand_core v0.10.1
+   Compiling cpufeatures v0.2.17
+   Compiling itoa v1.0.19
+   Compiling futures-task v0.3.34
+   Compiling hashbrown v0.17.2
+   Compiling futures-io v0.3.34
+   Compiling getrandom v0.4.4
+   Compiling tracing-core v0.1.37
+   Compiling crc-catalog v2.5.0
+   Compiling slab v0.4.12
+   Compiling indexmap v2.15.0
+   Compiling crc v3.4.0
+   Compiling futures-util v0.3.34
+   Compiling tracing v0.1.45
+   Compiling sha2 v0.10.9
+   Compiling stringprep v0.1.5
+   Compiling tokio-stream v0.1.19
+   Compiling event-listener v5.4.2
+   Compiling futures-intrusive v0.5.0
+   Compiling url v2.5.9
+   Compiling rand_chacha v0.3.1
+   Compiling crossbeam-queue v0.3.14
+   Compiling hashlink v0.10.0
+   Compiling either v1.19.0
+   Compiling hmac v0.12.1
+   Compiling byteorder v1.5.1
+   Compiling once_cell v1.21.4
+   Compiling base64 v0.22.1
+   Compiling sqlx-core v0.8.6
+   Compiling hkdf v0.12.4
+   Compiling rand v0.8.8
+   Compiling atoi v2.0.0
+   Compiling chacha20 v0.10.2
+   Compiling futures-channel v0.3.34
+   Compiling md-5 v0.10.6
+   Compiling dotenvy v0.15.7
+   Compiling hex v0.4.3
+   Compiling whoami v1.6.1
+   Compiling home v0.5.12
+   Compiling bitflags v2.13.2
+   Compiling sqlx-postgres v0.8.6
+   Compiling rand v0.10.5
+   Compiling sha2 v0.11.3
+   Compiling hmac v0.13.0
+   Compiling md-5 v0.11.0
+   Compiling syn v2.0.119
+   Compiling heck v0.5.0
+   Compiling base64 v0.23.1
+   Compiling fallible-iterator v0.2.0
+   Compiling siphasher v1.0.5
+   Compiling postgres-protocol v0.6.13
+   Compiling phf_shared v0.13.1
+   Compiling sqlx-macros-core v0.8.6
+   Compiling postgres-types v0.2.15
+   Compiling sqlx-macros v0.8.6
+   Compiling phf v0.13.1
+   Compiling tokio-util v0.7.20
+   Compiling async-trait v0.1.92
+   Compiling whoami v2.1.3
+   Compiling tokio-postgres v0.7.19
+   Compiling sqlx v0.8.6
+   Compiling rust_drivers v0.1.0 (/opt/dovetail-bench/drivers_47/rust_drivers)
+    Finished `release` profile [optimized] target(s) in 1m 02s
+{
+  "git_commit": "a3854d2",
+  "build_profile": "release",
+  "os": "Linux-7.0.0-1021-gcp-x86_64-with-glibc2.39",
+  "kernel": "7.0.0-1021-gcp",
+  "cpu_model": "Intel(R) Xeon(R) CPU @ 2.60GHz\n                           CPU @ 2.0GHz",
+  "vcpus": 4,
+  "ram_total": "15Gi",
+  "rustc": "rustc 1.99.0 (b940084d7 2026-09-28)",
+  "cargo": "cargo 1.99.0 (5f94df478 2026-08-27)",
+  "gcc": "gcc (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0",
+  "pg18": "PostgreSQL 18.7 (Ubuntu 18.7-1.pgdg24.04+5) on x86_64-pc-linux-gnu, compiled by gcc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0, 64-bit",
+  "python": "Python 3.12.3",
+  "node": "v22.24.0",
+  "go": "go version go1.23.6 linux/amd64",
+  "dotnet": "8.0.134",
+  "java": "openjdk version \"21.0.13.1\" 2026-11-17",
+  "php": "PHP 8.3.6 (cli) (built: Nov 18 2026 23:42:07) (NTS)"
+}
+[2026-12-20T19:01:42Z] === STAGE: 02_stage1_smoke_and_harness ===
+   Compiling dovetail-common v0.2.0-beta.1 (/opt/dovetail-bench/src/crates/dovetail-common)
+   Compiling dovetail-cli v0.2.0-beta.1 (/opt/dovetail-bench/src/cli/dovetail-cli)
+   Compiling dovetail-pgwire v0.2.0-beta.1 (/opt/dovetail-bench/src/crates/dovetail-pgwire)
+   Compiling dovetail-wal v0.2.0-beta.1 (/opt/dovetail-bench/src/crates/dovetail-wal)
+   Compiling dovetail-txn v0.2.0-beta.1 (/opt/dovetail-bench/src/crates/dovetail-txn)
+   Compiling dovetail-storage v0.2.0-beta.1 (/opt/dovetail-bench/src/crates/dovetail-storage)
+   Compiling dovetail-sql v0.2.0-beta.1 (/opt/dovetail-bench/src/crates/dovetail-sql)
+   Compiling dovetail-json v0.2.0-beta.1 (/opt/dovetail-bench/src/crates/dovetail-json)
+   Compiling dovetail-db v0.2.0-beta.1 (/opt/dovetail-bench/src/crates/dovetail-db)
+   Compiling dovetail-ffi v0.2.0-beta.1 (/opt/dovetail-bench/src/crates/dovetail-ffi)
+warning: unused variable: `dt_build`
+   --> crates/dovetail-db/examples/bench_fts_vs_sqlite.rs:210:9
+    |
+210 |     let dt_build = t0.elapsed();
+    |         ^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_dt_build`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `dt_q1_cnt`
+   --> crates/dovetail-db/examples/bench_fts_vs_sqlite.rs:216:9
+    |
+216 |     let dt_q1_cnt = db.query_fts(tid, "idx_articles_fts", "rust wal").unwrap().len();
+    |         ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_dt_q1_cnt`
+
+warning: unused variable: `dt_q1`
+   --> crates/dovetail-db/examples/bench_fts_vs_sqlite.rs:221:9
+    |
+221 |     let dt_q1 = t0.elapsed() / iters;
+    |         ^^^^^ help: if this is intentional, prefix it with an underscore: `_dt_q1`
+
+warning: unused variable: `dt_q2_cnt`
+   --> crates/dovetail-db/examples/bench_fts_vs_sqlite.rs:224:9
+    |
+224 |     let dt_q2_cnt = db
+    |         ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_dt_q2_cnt`
+
+warning: unused variable: `dt_q2`
+   --> crates/dovetail-db/examples/bench_fts_vs_sqlite.rs:234:9
+    |
+234 |     let dt_q2 = t0.elapsed() / iters;
+    |         ^^^^^ help: if this is intentional, prefix it with an underscore: `_dt_q2`
+
+warning: unused variable: `dt_q3_cnt`
+   --> crates/dovetail-db/examples/bench_fts_vs_sqlite.rs:240:9
+    |
+240 |     let dt_q3_cnt = db.execute_prepared(&q3_stmt, &[]).unwrap().rows.len();
+    |         ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_dt_q3_cnt`
+
+warning: unused variable: `dt_q3_sql`
+   --> crates/dovetail-db/examples/bench_fts_vs_sqlite.rs:245:9
+    |
+245 |     let dt_q3_sql = t0.elapsed() / iters;
+    |         ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_dt_q3_sql`
+
+warning: unused variable: `dt_q3_idx`
+   --> crates/dovetail-db/examples/bench_fts_vs_sqlite.rs:253:9
+    |
+253 |     let dt_q3_idx = t0.elapsed() / iters;
+    |         ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_dt_q3_idx`
+
+warning: unused variable: `dt_q4_cnt`
+   --> crates/dovetail-db/examples/bench_fts_vs_sqlite.rs:256:9
+    |
+256 |     let dt_q4_cnt = db
+    |         ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_dt_q4_cnt`
+
+warning: unused variable: `dt_q4`
+   --> crates/dovetail-db/examples/bench_fts_vs_sqlite.rs:266:9
+    |
+266 |     let dt_q4 = t0.elapsed() / iters;
+    |         ^^^^^ help: if this is intentional, prefix it with an underscore: `_dt_q4`
+
+warning: variable `raw_text_bytes` is assigned to, but never used
+   --> crates/dovetail-db/examples/bench_mvcc_json_vs_sqlite.rs:140:9
+    |
+140 |     let mut raw_text_bytes = 0usize;
+    |         ^^^^^^^^^^^^^^^^^^
+    |
+    = note: consider using `_raw_text_bytes` instead
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable `djb_bytes_total` is assigned to, but never used
+   --> crates/dovetail-db/examples/bench_mvcc_json_vs_sqlite.rs:188:9
+    |
+188 |     let mut djb_bytes_total = 0usize;
+    |         ^^^^^^^^^^^^^^^^^^^
+    |
+    = note: consider using `_djb_bytes_total` instead
+
+warning: unused variable: `dt_load`
+   --> crates/dovetail-db/examples/bench_mvcc_json_vs_sqlite.rs:198:9
+    |
+198 |     let dt_load = t0.elapsed();
+    |         ^^^^^^^ help: if this is intentional, prefix it with an underscore: `_dt_load`
+
+warning: unused variable: `dt_path_scan`
+   --> crates/dovetail-db/examples/bench_mvcc_json_vs_sqlite.rs:205:9
+    |
+205 |     let dt_path_scan = t0.elapsed();
+    |         ^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_dt_path_scan`
+
+warning: unused variable: `dt_contains_scan`
+   --> crates/dovetail-db/examples/bench_mvcc_json_vs_sqlite.rs:211:9
+    |
+211 |     let dt_contains_scan = t0.elapsed();
+    |         ^^^^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_dt_contains_scan`
+
+warning: unused variable: `dt_expr_lookup`
+   --> crates/dovetail-db/examples/bench_mvcc_json_vs_sqlite.rs:227:9
+    |
+227 |     let dt_expr_lookup = t0.elapsed() / 100;
+    |         ^^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_dt_expr_lookup`
+
+warning: unused variable: `dt_gin_lookup`
+   --> crates/dovetail-db/examples/bench_mvcc_json_vs_sqlite.rs:238:9
+    |
+238 |     let dt_gin_lookup = t0.elapsed() / 100;
+    |         ^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_dt_gin_lookup`
+
+warning: unused variable: `dt_mvcc_mixed`
+   --> crates/dovetail-db/examples/bench_mvcc_json_vs_sqlite.rs:282:9
+    |
+282 |     let dt_mvcc_mixed = t0.elapsed();
+    |         ^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_dt_mvcc_mixed`
+
+warning: value assigned to `raw_text_bytes` is never read
+   --> crates/dovetail-db/examples/bench_mvcc_json_vs_sqlite.rs:155:9
+    |
+155 |         raw_text_bytes += json.len();
+    |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = help: maybe it is overwritten before being read?
+    = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+
+warning: value assigned to `djb_bytes_total` is never read
+   --> crates/dovetail-db/examples/bench_mvcc_json_vs_sqlite.rs:193:13
+    |
+193 |             djb_bytes_total += b.len();
+    |             ^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = help: maybe it is overwritten before being read?
+
+warning: unused variable: `dt_cnt`
+   --> crates/dovetail-db/examples/bench_vs_sqlite.rs:200:10
+    |
+200 |     let (dt_cnt, dt_sum) = db.scan_filter_sum_i64(tid, 1, 50_000, 2).unwrap();
+    |          ^^^^^^ help: if this is intentional, prefix it with an underscore: `_dt_cnt`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `dt_sum`
+   --> crates/dovetail-db/examples/bench_vs_sqlite.rs:200:18
+    |
+200 |     let (dt_cnt, dt_sum) = db.scan_filter_sum_i64(tid, 1, 50_000, 2).unwrap();
+    |                  ^^^^^^ help: if this is intentional, prefix it with an underscore: `_dt_sum`
+
+warning: unused variable: `dt_wal_bytes`
+   --> crates/dovetail-db/examples/bench_vs_sqlite.rs:204:9
+    |
+204 |     let dt_wal_bytes = db.wal_stats().wal_bytes_written;
+    |         ^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_dt_wal_bytes`
+
+warning: `dovetail-db` (example "bench_mvcc_json_vs_sqlite") generated 10 warnings (run `cargo fix --example "bench_mvcc_json_vs_sqlite" -p dovetail-db` to apply 6 suggestions)
+warning: `dovetail-db` (example "bench_vs_sqlite") generated 3 warnings (run `cargo fix --example "bench_vs_sqlite" -p dovetail-db` to apply 3 suggestions)
+warning: unused variable: `dt_3join`
+   --> crates/dovetail-db/examples/bench_sql_joins_vs_sqlite.rs:283:9
+    |
+283 |     let dt_3join = t0.elapsed();
+    |         ^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_dt_3join`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `dt_b1_sum`
+   --> crates/dovetail-db/examples/bench_sql_joins_vs_sqlite.rs:284:9
+    |
+284 |     let dt_b1_sum: i64 = res1
+    |         ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_dt_b1_sum`
+
+warning: unused variable: `dt_bloom`
+   --> crates/dovetail-db/examples/bench_sql_joins_vs_sqlite.rs:303:9
+    |
+303 |     let dt_bloom = t0.elapsed();
+    |         ^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_dt_bloom`
+
+warning: unused variable: `dt_b2_sum`
+   --> crates/dovetail-db/examples/bench_sql_joins_vs_sqlite.rs:304:9
+    |
+304 |     let dt_b2_sum: i64 = res2
+    |         ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_dt_b2_sum`
+
+warning: unused variable: `dt_jjoin`
+   --> crates/dovetail-db/examples/bench_sql_joins_vs_sqlite.rs:323:9
+    |
+323 |     let dt_jjoin = t0.elapsed();
+    |         ^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_dt_jjoin`
+
+warning: unused variable: `dt_b3_sum`
+   --> crates/dovetail-db/examples/bench_sql_joins_vs_sqlite.rs:324:9
+    |
+324 |     let dt_b3_sum: i64 = res3
+    |         ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_dt_b3_sum`
+
+warning: unused variable: `dt_pk`
+   --> crates/dovetail-db/examples/bench_sql_joins_vs_sqlite.rs:343:9
+    |
+343 |     let dt_pk = t0.elapsed();
+    |         ^^^^^ help: if this is intentional, prefix it with an underscore: `_dt_pk`
+
+warning: `dovetail-db` (example "bench_fts_vs_sqlite") generated 10 warnings (run `cargo fix --example "bench_fts_vs_sqlite" -p dovetail-db` to apply 10 suggestions)
+warning: `dovetail-db` (example "bench_sql_joins_vs_sqlite") generated 7 warnings (run `cargo fix --example "bench_sql_joins_vs_sqlite" -p dovetail-db` to apply 7 suggestions)
+    Finished `release` profile [optimized] target(s) in 3m 41s
+     Running unittests src/main.rs (target/release/deps/dovetail_cli-30003163cefb9186)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/cli_flags.rs (target/release/deps/cli_flags-012d7ac24e3caf8e)
+
+running 1 test
+test cli_help_and_short_h_exit_zero_and_create_zero_files ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/release/deps/dovetail_common-b4e131a422e1a56c)
+
+running 8 tests
+test checksum::tests::standard_test_vector ... ok
+test crypto::tests::rfc8439_chacha20_poly1305_official_test_vector ... ok
+test checksum::tests::hw_matches_sw_across_lengths ... ok
+test decimal::tests::exact_decimal_arithmetic_and_16byte_roundtrip ... ok
+test decimal::tests::uuid_date_time_roundtrips ... ok
+test german_string::tests::inline_and_out_of_line_roundtrip ... ok
+test schema::tests::computes_o1_fixed_and_varlen_offsets ... ok
+test crypto::tests::lz_compress_roundtrip_and_high_json_compression_ratio ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/release/deps/dovetail_db-2f157246a3b0c4cc)
+
+running 14 tests
+test fts::tests::turkish_tokenizer_query_dsl_bm25_and_snippet ... ok
+test tests::full_text_search_index_bm25_turkish_phrases_updates_and_persistence ... ok
+test tests::end_to_end_sql_joins_aggregates_jsonb_and_explain ... ok
+test tests::end_to_end_crash_recovery_without_checkpoint ... ok
+test tests::grup2_cte_subqueries_set_ops_lateral_json_and_schema_evolution ... ok
+test tests::grup6_window_frames_string_json_agg_datetime_math_regex_sys_and_copy ... ok
+test tests::grup4_upsert_returning_windows_recursive_views_savepoints_composite_fk ... ok
+test tests::grup2_polish_decimal_date_time_uuid_array_unique_index_and_connection_txn_parity ... ok
+test tests::json_expression_index_gin_index_and_dict_persistence ... ok
+test tests::mvcc_snapshot_isolation_rollback_and_conflict_detection ... ok
+test tests::multi_statement_batch_execute_for_database_connection_triggers_and_prepared ... ok
+test tests::grup5_ddl_constraints_triggers_partial_idx_and_advanced_joins_queries ... ok
+test tests::production_hardening_persistent_indexes_overflow_sessions_and_vacuum ... ok
+test tests::vacuum_into_hot_online_snapshot_backup_full_catalog_and_encrypted ... ok
+
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.19s
+
+     Running tests/crash_fuzz_and_security.rs (target/release/deps/crash_fuzz_and_security-333a2764f949bf2f)
+
+running 8 tests
+test database_os_file_lock_prevents_concurrent_open ... ok
+test encrypted_database_zero_plaintext_compression_and_tamper_detection ... ok
+test persisted_serial_default_unique_and_read_only_shared_readers ... ok
+test pragma_integrity_check_detects_silent_disk_bit_flip ... ok
+test deterministic_crash_fuzz_with_torn_wal_writes_and_oracle ... ok
+test no_steal_uncommitted_crash_never_leaks_dirty_pages ... ok
+test torn_16kb_data_page_recovered_via_doublewrite_buffer ... ok
+test torn_meta_page_ab_slot_recovery ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.16s
+
+     Running tests/differential_sqlite_fuzzer.rs (target/release/deps/differential_sqlite_fuzzer-314f12a2e5e35dcb)
+
+running 1 test
+test differential_sql_fuzzer_matches_sqlite_across_250_queries_and_txns ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.14s
+
+     Running tests/nulls_order_and_correctness.rs (target/release/deps/nulls_order_and_correctness-41a24d017512db39)
+
+running 4 tests
+test group_by_and_order_by_nulls_first_last_asc_desc_and_multi_col ... ok
+test fts_equal_bm25_scores_have_deterministic_tie_break ... ok
+test gin_nested_jsonb_excludes_split_array_elements_and_matches_full_scan ... ok
+test null_three_valued_logic_for_in_and_not_in ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+     Running tests/pk_uniqueness.rs (target/release/deps/pk_uniqueness-6a70f2a07408f684)
+
+running 3 tests
+test pk_uniqueness_normal_on_conflict_upsert_and_prepared ... ok
+test pk_uniqueness_multirow_atomicity_indexes_and_reopen_recovery ... ok
+test pk_uniqueness_concurrent_insert_race_exactly_one_winner ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+
+     Running tests/streaming_and_eviction.rs (target/release/deps/streaming_and_eviction-4e878b984942e1f8)
+
+running 11 tests
+test gin_fts_batched_txn_ryow_savepoint_rollback ... ok
+test batch_dirty_eviction_tiny_pool_durability_and_reopen ... ok
+test key8_leaf_prefix_downgrade_null_transitions_and_large_varlen_rows ... ok
+test mvcc_concurrent_hotspot_rollback_never_hides_live_rows ... ok
+test batch_ops_wal_single_pass_and_encrypted_crash_recovery ... ok
+test streaming_cursor_mvcc_limit_offset_and_early_stop ... ok
+test streaming_single_table_aggregates_and_empty_table_semantics ... ok
+test streaming_topk_order_by_limit_offset_and_nulls ... ok
+test uncommitted_spill_large_txn_tiny_pool_and_rollback ... ok
+test key17_secondary_index_prefix_boundaries_and_compaction ... ok
+test vacuum_physically_shrinks_file_and_preserves_data ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.20s
+
+     Running unittests src/lib.rs (target/release/deps/dovetail_ffi-95cf6fa65b06153c)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/release/deps/dovetail_json-ce344c1b35f77800)
+
+running 1 test
+test tests::full_postgresql_jsonb_operator_parity_and_gin_tokens ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/release/deps/dovetail_pgwire-6e2f460e232788ad)
+
+running 3 tests
+test tests::pgwire_binary_numeric_array_and_protocol_hardening ... ok
+test tests::dbeaver_jdbc_and_psql_introspection_compatibility ... ok
+test tests::pgwire_v3_end_to_end_simple_extended_auth_txns_and_catalog ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.71s
+
+     Running unittests src/main.rs (target/release/deps/dovetail_pgwire-a9ce8a06c59eb913)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/pg_differential.rs (target/release/deps/pg_differential-cef0f5b0e0686594)
+
+running 1 test
+test pg_differential_protocol_regression ... FAILED
+
+failures:
+
+---- pg_differential_protocol_regression stdout ----
+
+thread 'pg_differential_protocol_regression' (21441) panicked at crates/dovetail-pgwire/tests/pg_differential.rs:581:14:
+Live PostgreSQL reference trace suite failed: "unsupported auth code 10"
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    pg_differential_protocol_regression
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+error: test failed, to rerun pass `-p dovetail-pgwire --test pg_differential`
+[2026-12-20T19:05:25Z] cargo test exit=101
+=== DovetailDB PG Wire Harness | OS=linux-x86_64 | profile=full | server=/opt/dovetail-bench/src/target/release/dovetail-pgwire ===
+[#34 Native vs PG Wire           ] PASS    |   4050.0 ms | PG p50=19.1us (+19.0us vs nat)   | p50=   19.1us p99=    33.2us | srvRSS=  5.0/  5.0MiB thr=2   hnd=9    | n=100000 err=0 | simple: nat=0.7us pg=18.7us (+18.0us) | prep: nat=0.1us pg=19.1us (+19.0us, p99=33.2us)
+[#31 Idle Connection Memory      ] PASS    |  50458.4 ms | 50.9 KiB/conn | idleCPU=0.00%    | p50=    0.0us p99=     0.0us | srvRSS= 53.9/ 53.9MiB thr=1001 hnd=2008 | base=4.2M postClose=23.1M(thr=1,hnd=8) err=0 | N=1:RSS=5.2M(+992.0KiB/c,priv=0.6M,thr=2,cpu=0.00%) | N=10:RSS=5.6M(+146.0KiB/c,priv=1.1M,thr=11,cpu=0.00%) | N=100:RSS=10.2M(+61.4KiB/c,priv=5.6M,thr=101,cpu=0.00%) | N=500:RSS=29.5M(+51.9KiB/c,priv=25.0M,thr=501,cpu=0.00%) | N=1000:RSS=53.9M(+50.9KiB/c,priv=49.4M,thr=1001,cpu=0.00%)
+[#39 Concurrent Readers          ] PASS    |  45179.7 ms | peak 158676 QPS @8c (1c=44813)   | p50=   49.7us p99=    84.4us | srvRSS= 28.6/ 35.9MiB thr=1   hnd=7    | err=0 | 1c:44813qps(eff=100%,p99=0.0ms) 2c:63966qps(eff=71%,p99=0.0ms) 4c:158589qps(eff=88%,p99=0.0ms) 8c:158676qps(eff=44%,p99=0.1ms) 16c:155960qps(eff=22%,p99=0.2ms) 32c:150991qps(eff=11%,p99=0.4ms) 64c:140104qps(eff=5%,p99=0.8ms) 128c:134928qps(eff=2%,p99=1.6ms) 256c:123532qps(eff=1%,p99=3.4ms)
+[#40 Concurrent Writers          ] PASS    |  32214.8 ms | peak 27728 TPS @128w             | p50= 4245.2us p99=  9496.6us | srvRSS= 48.2/ 51.3MiB thr=1   hnd=8    | reopen=OK(ev=407662/407662,hot=400/400,retries=1817) disk=27.8M err=0 | 1w:2244tps(p99=1.2ms) 2w:2219tps(p99=1.9ms) 4w:4813tps(p99=1.8ms) 8w:7998tps(p99=2.0ms) 16w:13852tps(p99=2.2ms) 32w:18688tps(p99=2.6ms) 64w:23787tps(p99=4.4ms) 128w:27728tps(p99=9.5ms)
+[#42 Slow Client Backpressure    ] PASS    |  12488.2 ms | p99 -62.8% (1.0->0.4ms)          | p50=  207.4us p99=   380.7us | srvRSS= 42.1/ 42.5MiB thr=1   hnd=7    | fastQPS 145324->149845 | srvRSS 41.8->42.1->post:42.1M (+0.3M) | slowRead=1450r/101KiB
+[#44 Transaction Disconnect      ] PASS    |    505.8 ms | 1000 aborts + 200 postCmt | sum=20001 | p50=    0.0us p99=     0.0us | srvRSS=  5.6/  5.6MiB thr=2   hnd=8    | rollback=OK atomic=OK(b1=9341,b2=10660) | thr d=+0 hnd d=+0
+[#29 Connection Latency          ] PASS    |    160.8 ms | p50=142us (1st=474us)            | p50=  141.6us p99=   245.5us | srvRSS=  5.2/  5.2MiB thr=1   hnd=8    | n=1000 err=0 | tcp p50=21us | startup p50=84us | sel1 p50=30us | p95=198us
+[#30 Connection Storm            ] PASS    |    283.2 ms | peak 8333 conn/s (err=0)         | p50=21461.3us p99= 34435.9us | srvRSS=  6.4/  6.7MiB thr=2   hnd=8    | canary=OK cap53300=OK | N=10:10/10 (7143/s,p99=1.0ms) N=50:50/50 (8139/s,p99=3.7ms) N=100:100/100 (8333/s,p99=7.2ms) N=500:500/500 (7996/s,p99=34.4ms)
+[#32 Connection Churn            ] PASS    |   1700.2 ms | 11763 conn/s (n=20000)           | p50= 1009.7us p99=  3268.1us | srvRSS=  6.6/  7.2MiB thr=1   hnd=8    | err=0 | rss 4.5->6.6M | thr 1->1 (d=+0) | hnd 8->8 (d=+0)
+[#33 Session Isolation           ] PASS    |     12.2 ms | 32 sessions | leaks=0 rows=16    | p50=    0.0us p99=     0.0us | srvRSS=  7.1/  7.3MiB thr=2   hnd=10   | 32x same stmt name + GUCs + MVCC commit/rollback isolation verified
+[#35 Prepared PK Lookup          ] PASS    |   2178.6 ms | 45900 QPS (nat 941662)           | p50=   20.3us p99=    39.3us | srvRSS= 51.9/ 51.9MiB thr=2   hnd=9    | rows=1000000 lookups=100000 cksum=OK err=0 | nat p50=0.9us p99=1.6us | pg p50=20.3us p99=39.3us
+[#36 Simple vs Extended Proto    ] PASS    |   3381.4 ms | simp=1291 ext=1159 reuse=931ms   | p50=   18.0us p99=    29.6us | srvRSS= 15.3/ 15.3MiB thr=2   hnd=10   | n=50000 err=0 | p50(us): simple=22.9 ext=22.6 reuse=18.0 | parse_cost~4.6us
+[#37 Text vs Binary Protocol     ] PASS    |   1029.1 ms | txt=80MB/s bin=131MB/s           | p50=    0.0us p99=     0.0us | srvRSS= 63.2/ 63.2MiB thr=2   hnd=10   | rows=500000 | txt:52.8M/664ms(cpu=660ms) | bin:46.9M/359ms(cpu=350ms) | decodeFails=0 
+  [#38 Audit] Depth | Queries | Uninst QPS | Inst QPS | Ov% | Amort(us) | Indiv p50/p95/p99/p99.9/max(us) | Batch p50/p99/max(us) | TTFR p50/p99(us) | TTLR p50/p99(us)
+  [#38 Audit] d=1   | 100000  |      52292 |    43769 | +16.3% |     19.12 |   24.6/  26.3/  34.1/  45.5/  193.8 |   24.8/  34.3/  194.5 |   24.6/  34.1 |   24.6/  34.1
+  [#38 Audit] d=8   | 100000  |     202371 |   180635 | +10.7% |      4.94 |   36.5/  55.2/  62.8/  71.6/   96.1 |   37.4/  64.4/   97.4 |   36.2/  62.3 |   37.3/  64.3
+  [#38 Audit] d=32  | 100000  |     344790 |   344837 | -0.0% |      2.90 |   87.9/  98.2/ 110.0/ 143.8/  151.2 |   91.2/ 113.8/  153.6 |   86.7/ 108.5 |   91.1/ 113.7
+  [#38 Audit] d=128 | 100096  |     407178 |   390659 | +4.1% |      2.46 |  312.1/ 333.3/ 351.9/ 402.3/  408.1 |  325.8/ 367.2/  421.9 |  306.7/ 343.3 |  325.7/ 366.9
+  [#38 Audit] d=512 | 100352  |     448015 |   441260 | +1.5% |      2.23 |  870.0/1120.1/1135.2/1150.1/ 1161.6 | 1158.2/1194.9/ 1229.0 |  473.9/ 520.0 | 1158.1/1194.8
+[#38 Query Pipelining            ] PASS    |   6797.9 ms | peak 448015 QPS (d=512 indiv p50=870us) | p50=  870.0us p99=  1135.2us | srvRSS=  7.4/  7.4MiB thr=2   hnd=10   | orderErr=0 midErrRec=true postOK=true | d=1:uninst=52292/inst=43769QPS(amort=19.12us,indiv_p50=25/p99=34us,batch_p50=25us) | d=8:uninst=202371/inst=180635QPS(amort=4.94us,indiv_p50=36/p99=63us,batch_p50=37us) | d=32:uninst=344790/inst=344837QPS(amort=2.90us,indiv_p50=88/p99=110us,batch_p50=91us) | d=128:uninst=407178/inst=390659QPS(amort=2.46us,indiv_p50=312/p99=352us,batch_p50=326us) | d=512:uninst=448015/inst=441260QPS(amort=2.23us,indiv_p50=870/p99=1135us,batch_p50=1158us)
+[#41 Mixed OLTP (80/10/5/5)      ] PASS    |  11007.4 ms | 51258 ops/s (32c)                | p50=   49.2us p99=   186.7us | srvRSS= 11.5/ 12.3MiB thr=2   hnd=7    | minCli=1548/s retry=226 err=0 | R p50/p99=49/187us | W p50/p99=2871/5062us | OL(500/s) p99=245us
+[#43 Large Result Streaming      ] PASS    |   1080.4 ms | 94 MB/s (TTFR=0.2ms)             | p50=  246.8us p99=     0.0us | srvRSS= 70.2/ 72.2MiB thr=2   hnd=9    | rows=1000000 (75.7M in 802ms) | blobs=2000 (358MB/s) | portalSuspended(100/1K/10K)=OK
+[#45 Protocol Error Recovery     ] PASS    |     10.0 ms | 9/9 checks passed                | p50=    0.0us p99=     0.0us | srvRSS=  5.8/  5.8MiB thr=3   hnd=10   | all SQLSTATEs, 25P02, COMMIT-on-abort, Sync skip, 42P05 verified
+[#46 Query Cancellation          ] PASS    |    151.0 ms | cancel 0.7 ms (57014)            | p50=  724.1us p99=     0.0us | srvRSS=  7.4/  7.4MiB thr=2   hnd=9    | SQLSTATE 57014 in 0.7ms, session reusable=OK
+[#49 Stream vs Mat Aggregate     ] PASS    |  10282.6 ms | n=10: Mat 318.5M(353ms) vs Strm 5.9M(93ms) | p50=  653.5us p99=     0.0us | srvRSS=  5.9/318.5MiB thr=2   hnd=9    | rounds=10 eq=true | Mat=352.9+/-5.4ms(dRSS +314.2M) Strm=93.3+/-1.8ms(dRSS +1.6M) speedup=3.78x mem=191.3x | cancel@60ms Mat=11.69ms Strm=0.65ms | guard=94.5+/-3.4->95.0+/-1.8ms (+0.63%) | csv=/opt/dovetail-bench/telemetry/streaming_49_rounds.csv
+[#50 High-Card GROUP BY          ] PASS    |   8856.9 ms | max 1000000g (~275 B/grp) spill=NO | p50=    0.0us p99=     0.0us | srvRSS=266.3/266.3MiB thr=0   hnd=0    | maxCard=1000000 ok=true work_mem(16/64/256M)=verified | card_10:10g/61ms(+44.6M,4673126B/g) card_1k:1000g/62ms(+44.7M,46842B/g) card_100k:100000g/188ms(+62.7M,658B/g) card_200k:200000g/256ms(+81.6M,428B/g) card_skew:2001g/64ms(+44.9M,23526B/g) card_1m:1000000g/802ms(+262.0M,275B/g) | csv=/opt/dovetail-bench/telemetry/groupby_50_scaling.csv
+[#51 Cancel During Checkpoint    ] PASS    |   1518.4 ms | 1000/1000 overlaps (p99=0.60ms) ckpt=422 | p50=  306.3us p99=   600.5us | srvRSS=  8.2/  8.2MiB thr=3   hnd=8    | att=1000 spill=0 wCommit=1796/1796 wErr=0 wP99=2.47ms rErr=0 ckAvg=1.52ms ckP99=2.27ms walMax=0.0M rec=0.2ms ic=OK
+[#52 PG Wire Trace Diff          ] FAIL    |      6.7 ms | 9/10 traces identical            | p50=    0.0us p99=     0.0us | srvRSS=  5.5/  5.5MiB thr=2   hnd=8    | vs PostgreSQL @127.0.0.1:15432 | DIFFS: PG ref conn err: connect 127.0.0.1:15432: Unsupported PG auth method 10
+[#53 Repeated Cancellation       ] PASS    |  55166.1 ms | 10000/10000 57014 (p99=7.30ms p99.9=8.58ms) | p50=  570.5us p99=  7298.1us | srvRSS= 21.7/ 21.7MiB thr=1   hnd=7    | p99.9=8582.1us late=0 timeout=0 spill=0 wrongSess=0 | canary=6674/0err | rss+17.5M thr d=+0 hnd d=+0 | [full_table_scan=1667/1667 cross_join=1667/1667 group_by=1667/1667 order_by=1667/1667 large_stream=1666/1666 complex_agg=1666/1666] | csv=/opt/dovetail-bench/telemetry/cancel_53_telemetry.csv
+=== DONE: 22/23 PASS (1 FAIL) ===
+Wrote Markdown report: /opt/dovetail-bench/reports/stage1_pgwire_full.md
+Wrote JSON report: /opt/dovetail-bench/reports/stage1_pgwire_full.json
+[2026-12-20T19:09:48Z] pgwire_bench full exit=0
+=== DovetailDB PG Wire Harness | OS=linux-x86_64 | profile=quick | server=/opt/dovetail-bench/src/target/release/dovetail-pgwire ===
+[#48 Soak smoke (fixed)          ] PASS    |  15007.2 ms | 23869 ops/s (15s, 16c)           | p50=   70.4us p99=  3784.9us | srvRSS= 13.9/ 16.7MiB thr=1   hnd=8    | wk=fixed rows=100000/100000 ops=358204 err=0 drainSnaps=0 drainConns=1 ckpt=23.3ms walAfterCkpt=0B vsAfterCkpt=0B reopen=0.2ms ic=OK | rss 4.2->12.8->postCkpt 14.0M thr 1->1 hnd 7->8 | csv=/opt/dovetail-bench/telemetry/soak_48_fixed_smoke_16c.csv
+=== DONE: 1/1 PASS (0 FAIL) ===
+Wrote Markdown report: /opt/dovetail-bench/reports/stage1_soak_smoke.md
+Wrote JSON report: /opt/dovetail-bench/reports/stage1_soak_smoke.json
+[2026-12-20T19:10:04Z] soak smoke exit=0
+=== Running 9 drivers against pg18 (127.0.0.1:15432) ===
+  -> psycopg3 (3.3.10): 23 PASS / 0 N/A / 0 FAIL (rc=0)
+  -> node_pg (8.23.1): 23 PASS / 0 N/A / 0 FAIL (rc=0)
+  -> go_pgx (v5.7.4): 23 PASS / 0 N/A / 0 FAIL (rc=0)
+  -> dotnet_npgsql (9.0.5.0): 23 PASS / 0 N/A / 0 FAIL (rc=0)
+  -> tokio_postgres (0.7): 23 PASS / 0 N/A / 0 FAIL (rc=0)
+  -> sqlx (0.8): 22 PASS / 1 N/A / 0 FAIL (rc=0)
+  -> libpq (libpq 180007): 23 PASS / 0 N/A / 0 FAIL (rc=0)
+  -> java_jdbc (42.7): 23 PASS / 0 N/A / 0 FAIL (rc=0)
+  -> php_pdo_pgsql (PHP 8.3.6 / pdo_pgsql): 22 PASS / 1 N/A / 0 FAIL (rc=0)
+=== Running 9 drivers against dovetail (127.0.0.1:15433) ===
+  -> psycopg3 (3.3.10): 23 PASS / 0 N/A / 0 FAIL (rc=0)
+  -> node_pg (8.23.1): 23 PASS / 0 N/A / 0 FAIL (rc=0)
+  -> go_pgx (v5.7.4): 23 PASS / 0 N/A / 0 FAIL (rc=0)
+  -> dotnet_npgsql (9.0.5.0): 23 PASS / 0 N/A / 0 FAIL (rc=0)
+  -> tokio_postgres (0.7): 23 PASS / 0 N/A / 0 FAIL (rc=0)
+  -> sqlx (0.8): 22 PASS / 1 N/A / 0 FAIL (rc=0)
+  -> libpq (libpq 180007): 23 PASS / 0 N/A / 0 FAIL (rc=0)
+  -> java_jdbc (42.7): 22 PASS / 0 N/A / 1 FAIL (rc=0)
+  -> php_pdo_pgsql (PHP 8.3.6 / pdo_pgsql): 22 PASS / 1 N/A / 0 FAIL (rc=0)
+=== Driver summary written to /opt/dovetail-bench/reports/drivers_47/driver_matrix_summary.md ===
+[2026-12-20T19:10:14Z] drivers_47 exit=0
+[2026-12-20T19:10:20Z] === STAGE: 03_stage2_soak_30m_fixed ===
+=== DovetailDB PG Wire Harness | OS=linux-x86_64 | profile=quick | server=/opt/dovetail-bench/src/target/release/dovetail-pgwire ===
+[#48 Soak medium (fixed)         ] PASS    | 1800012.5 ms | 34960 ops/s (1800s, 32c)         | p50=   96.1us p99=  6261.4us | srvRSS=158.6/164.6MiB thr=1   hnd=8    | wk=fixed rows=100000/100000 ops=62929313 err=0 drainSnaps=0 drainConns=1 ckpt=20.4ms walAfterCkpt=0B vsAfterCkpt=0B reopen=0.2ms ic=OK | rss 4.3->160.8->postCkpt 158.7M thr 1->1 hnd 7->8 | csv=/opt/dovetail-bench/telemetry/soak_48_fixed_medium_32c.csv
+=== DONE: 1/1 PASS (0 FAIL) ===
+Wrote Markdown report: /opt/dovetail-bench/reports/stage2_soak_30m_fixed.md
+Wrote JSON report: /opt/dovetail-bench/reports/stage2_soak_30m_fixed.json
+[2026-12-20T19:40:26Z] === STAGE: 04_stage3_soak_30m_growing ===
+=== DovetailDB PG Wire Harness | OS=linux-x86_64 | profile=quick | server=/opt/dovetail-bench/src/target/release/dovetail-pgwire ===
+[#48 Soak medium (growing)       ] PASS    | 1800015.1 ms | 33875 ops/s (1800s, 32c)         | p50=  665.9us p99=  3323.6us | srvRSS=250.0/250.5MiB thr=1   hnd=8    | wk=growing rows=4049726/4049726 ops=60974792 err=0 drainSnaps=0 drainConns=1 ckpt=211.8ms walAfterCkpt=0B vsAfterCkpt=96B reopen=0.2ms ic=OK | rss 4.2->249.9->postCkpt 250.1M thr 1->1 hnd 7->8 | csv=/opt/dovetail-bench/telemetry/soak_48_growing_medium_32c.csv
+=== DONE: 1/1 PASS (0 FAIL) ===
+Wrote Markdown report: /opt/dovetail-bench/reports/stage3_soak_30m_growing.md
+Wrote JSON report: /opt/dovetail-bench/reports/stage3_soak_30m_growing.json
+[2026-12-20T20:10:34Z] === STAGE: 05_stage4_soak_2h_fixed ===
+=== DovetailDB PG Wire Harness | OS=linux-x86_64 | profile=quick | server=/opt/dovetail-bench/src/target/release/dovetail-pgwire ===
+[#48 Soak extended (fixed)       ] PASS    | 7200013.1 ms | 38230 ops/s (7200s, 32c)         | p50=   79.1us p99=  3891.2us | srvRSS=168.4/183.7MiB thr=1   hnd=8    | wk=fixed rows=100000/100000 ops=275255923 err=0 drainSnaps=0 drainConns=1 ckpt=21.4ms walAfterCkpt=0B vsAfterCkpt=0B reopen=0.2ms ic=OK | rss 4.2->170.7->postCkpt 174.7M thr 1->1 hnd 7->8 | csv=/opt/dovetail-bench/telemetry/soak_48_fixed_extended_32c.csv
+=== DONE: 1/1 PASS (0 FAIL) ===
+Wrote Markdown report: /opt/dovetail-bench/reports/stage4_soak_2h_fixed.md
+Wrote JSON report: /opt/dovetail-bench/reports/stage4_soak_2h_fixed.json
+[2026-12-20T22:10:40Z] === STAGE: 06_stage5_soak_2h_growing ===
+=== DovetailDB PG Wire Harness | OS=linux-x86_64 | profile=quick | server=/opt/dovetail-bench/src/target/release/dovetail-pgwire ===
+[#48 Soak extended (growing)     ] PASS    | 7200011.1 ms | 33499 ops/s (7200s, 32c)         | p50=  630.7us p99=  3356.3us | srvRSS=273.4/287.1MiB thr=1   hnd=8    | wk=growing rows=13052172/13052172 ops=241189753 err=0 drainSnaps=0 drainConns=1 ckpt=236.4ms walAfterCkpt=0B vsAfterCkpt=0B reopen=0.2ms ic=OK | rss 4.2->285.9->postCkpt 273.5M thr 1->1 hnd 7->8 | csv=/opt/dovetail-bench/telemetry/soak_48_growing_extended_32c.csv
+=== DONE: 1/1 PASS (0 FAIL) ===
+Wrote Markdown report: /opt/dovetail-bench/reports/stage5_soak_2h_growing.md
+Wrote JSON report: /opt/dovetail-bench/reports/stage5_soak_2h_growing.json
+[2026-12-21T00:10:45Z] === STAGE: COMPLETE ===
+[2026-12-21T00:10:45Z] ALL 5 STAGES COMPLETE! Prepared 8h/24h/48h profile runner at /opt/dovetail-bench/scripts/linux_run_profile.sh

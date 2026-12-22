@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="440" viewBox="0 0 920 440" font-family="Segoe UI, Arial, sans-serif">
+  <rect width="920" height="440" fill="#ffffff" rx="8"/>
+  <text x="85" y="30" font-size="17" font-weight="700" fill="#0f172a">Embedded DovetailDB vs SQLite Speedup (>1.0x = DovetailDB Faster)</text>
+  <text x="85" y="50" font-size="12" fill="#475569">3 alternating A/B rounds, WAL+FULL durability (Commit 1558138)</text>
+  <line x1="85" y1="345.0" x2="890" y2="345.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="77" y="349.0" font-size="11" fill="#64748b" text-anchor="end">0.00</text>
+  <line x1="85" y1="291.0" x2="890" y2="291.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="77" y="295.0" font-size="11" fill="#64748b" text-anchor="end">0.23</text>
+  <line x1="85" y1="237.0" x2="890" y2="237.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="77" y="241.0" font-size="11" fill="#64748b" text-anchor="end">0.46</text>
+  <line x1="85" y1="183.0" x2="890" y2="183.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="77" y="187.0" font-size="11" fill="#64748b" text-anchor="end">0.69</text>
+  <line x1="85" y1="129.0" x2="890" y2="129.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="77" y="133.0" font-size="11" fill="#64748b" text-anchor="end">0.92</text>
+  <line x1="85" y1="75.0" x2="890" y2="75.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="77" y="79.0" font-size="11" fill="#64748b" text-anchor="end">1.15</text>
+  <text x="18" y="210.0" font-size="12" fill="#334155" transform="rotate(-90 18 210.0)" text-anchor="middle">Speedup Ratio (SQLite ms / DovetailDB ms)</text>
+  <rect x="85" y="412" width="12" height="12" fill="#2563eb" rx="2"/>
+  <text x="101" y="422" font-size="11.5" fill="#1e293b">Linux 4v (GCP N2)</text>
+  <rect x="238" y="412" width="12" height="12" fill="#10b981" rx="2"/>
+  <text x="254" y="422" font-size="11.5" fill="#1e293b">Windows 4v (Azure Dv5)</text>
+</svg>

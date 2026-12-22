@@ -1,0 +1,12 @@
+0 3ae77a6 acked=905 rows=912 lost_in_scan=0 lost_by_id=1 integrity=BAD
+14 3ae77a6 acked=914 rows=916 lost_in_scan=0 lost_by_id=1 integrity=BAD
+20 3ae77a6 acked=876 rows=881 lost_in_scan=0 lost_by_id=1 integrity=BAD
+24 3ae77a6 acked=867 rows=874 lost_in_scan=0 lost_by_id=1 integrity=BAD
+47 3ae77a6 acked=920 rows=921 lost_in_scan=0 lost_by_id=1 integrity=BAD
+55 3ae77a6 acked=902 rows=905 lost_in_scan=0 lost_by_id=1 integrity=BAD
+62 3ae77a6 acked=920 rows=922 lost_in_scan=0 lost_by_id=1 integrity=BAD
+89 3ae77a6 acked=897 rows=898 lost_in_scan=0 lost_by_id=1 integrity=BAD
+91 3ae77a6 acked=883 rows=889 lost_in_scan=0 lost_by_id=1 integrity=BAD
+crash_images=100 acked_rows=89671
+3ae77a6: bad=9/100 lost_in_scan=0 lost_by_id=9
+fixed: bad=0/100 lost_in_scan=0 lost_by_id=0

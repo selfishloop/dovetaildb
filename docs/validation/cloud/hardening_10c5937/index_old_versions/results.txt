@@ -1,0 +1,319 @@
+Local Windows. before = ac63aea, after = e68fac2
+
+== speed, medians of 4 runs in alternating order
+read_btree_idle                  old     79760 new     80418  +1%
+read_gin_idle                    old     54538 new     53950  -1%
+read_fts_idle                    old     68998 new     69873  +1%
+update_autocommit                old     35122 new     35424  +1%
+read_btree_100_old_versions      old     17960 new     73864  +311%
+read_gin_100_old_versions        old      9039 new     50698  +461%
+read_fts_100_old_versions        old      7664 new     62844  +720%
+read_btree_10000_old_versions    old       212 new     58868  +27603%
+read_gin_10000_old_versions      old       105 new     41282  +39216%
+read_fts_10000_old_versions      old        90 new     41418  +45666%
+scan_2r_0w_reads                 old      1338 new      1482  +11%
+scan_2r_2w_reads                 old      1269 new      1298  +2%
+scan_2r_2w_writes                old       890 new       897  +1%
+scan_2r_2w_txn_reads             old      1155 new      1129  -2%
+scan_2r_2w_txn_writes            old       976 new      1020  +5%
+index_4r_0w_reads                old    219696 new    204784  -7%
+index_2r_2w_reads                old     81432 new     78216  -4%
+index_2r_2w_writes               old    113556 new    113162  -0%
+index_2r_2w_txn_reads            old     69279 new     83823  +21%
+index_2r_2w_txn_writes           old     92760 new     91884  -1%
+point_2r_2w_reads                old   2349732 new   2627052  +12%
+point_2r_2w_writes               old    111802 new    112180  +0%
+point_2r_2w_txn_reads            old   2426092 new   2458936  +1%
+point_2r_2w_txn_writes           old     89982 new     88480  -2%
+write_0r_2w_writes               old    137433 new    138188  +1%
+write_0r_2w_txn_writes           old    113685 new    114208  +0%
+
+== raw before
+read_btree_idle              79098
+read_gin_idle                54173
+read_fts_idle                70248
+update_autocommit            35177
+read_btree_100_old_versions  18139
+read_gin_100_old_versions    9288
+read_fts_100_old_versions    8246
+read_btree_10000_old_versions 221
+read_gin_10000_old_versions  106
+read_fts_10000_old_versions  91
+scan_2r_0w_reads 1317
+scan_2r_2w_reads 1259
+scan_2r_2w_writes 830
+scan_2r_2w_txn_reads 1136
+scan_2r_2w_txn_writes 964
+index_4r_0w_reads 178527
+index_2r_2w_reads 81215
+index_2r_2w_writes 112398
+index_2r_2w_txn_reads 69458
+index_2r_2w_txn_writes 92330
+point_2r_2w_reads 2330231
+point_2r_2w_writes 112262
+point_2r_2w_txn_reads 2426224
+point_2r_2w_txn_writes 89246
+write_0r_2w_writes 133689
+write_0r_2w_txn_writes 114205
+read_btree_idle              79518
+read_gin_idle                55127
+read_fts_idle                67748
+update_autocommit            32251
+read_btree_100_old_versions  14420
+read_gin_100_old_versions    8113
+read_fts_100_old_versions    7609
+read_btree_10000_old_versions 203
+read_gin_10000_old_versions  101
+read_fts_10000_old_versions  92
+scan_2r_0w_reads 1175
+scan_2r_2w_reads 1279
+scan_2r_2w_writes 871
+scan_2r_2w_txn_reads 1174
+scan_2r_2w_txn_writes 970
+index_4r_0w_reads 224108
+index_2r_2w_reads 80613
+index_2r_2w_writes 112089
+index_2r_2w_txn_reads 70941
+index_2r_2w_txn_writes 92700
+point_2r_2w_reads 2349436
+point_2r_2w_writes 111341
+point_2r_2w_txn_reads 2400545
+point_2r_2w_txn_writes 90144
+write_0r_2w_writes 136862
+write_0r_2w_txn_writes 113165
+read_btree_idle              80001
+read_gin_idle                51307
+read_fts_idle                64885
+update_autocommit            35068
+read_btree_100_old_versions  17782
+read_gin_100_old_versions    8790
+read_fts_100_old_versions    7515
+read_btree_10000_old_versions 222
+read_gin_10000_old_versions  104
+read_fts_10000_old_versions  85
+scan_2r_0w_reads 1359
+scan_2r_2w_reads 1372
+scan_2r_2w_writes 941
+scan_2r_2w_txn_reads 1123
+scan_2r_2w_txn_writes 982
+index_4r_0w_reads 219896
+index_2r_2w_reads 81650
+index_2r_2w_writes 114715
+index_2r_2w_txn_reads 69100
+index_2r_2w_txn_writes 92820
+point_2r_2w_reads 2350028
+point_2r_2w_writes 112591
+point_2r_2w_txn_reads 2425961
+point_2r_2w_txn_writes 89821
+write_0r_2w_writes 139847
+write_0r_2w_txn_writes 105639
+read_btree_idle              80745
+read_gin_idle                54903
+read_fts_idle                72196
+update_autocommit            36243
+read_btree_100_old_versions  18152
+read_gin_100_old_versions    9438
+read_fts_100_old_versions    7718
+read_btree_10000_old_versions 204
+read_gin_10000_old_versions  107
+read_fts_10000_old_versions  90
+scan_2r_0w_reads 1465
+scan_2r_2w_reads 1230
+scan_2r_2w_writes 908
+scan_2r_2w_txn_reads 1190
+scan_2r_2w_txn_writes 1057
+index_4r_0w_reads 219495
+index_2r_2w_reads 82009
+index_2r_2w_writes 115251
+index_2r_2w_txn_reads 68892
+index_2r_2w_txn_writes 93011
+point_2r_2w_reads 2372588
+point_2r_2w_writes 110778
+point_2r_2w_txn_reads 2457240
+point_2r_2w_txn_writes 90517
+write_0r_2w_writes 138004
+write_0r_2w_txn_writes 116312
+== raw after
+read_btree_idle              79004
+read_gin_idle                51388
+read_fts_idle                62352
+update_autocommit            34003
+read_btree_100_old_versions  71770
+read_gin_100_old_versions    50121
+read_fts_100_old_versions    62465
+read_btree_10000_old_versions 57121
+read_gin_10000_old_versions  40635
+read_fts_10000_old_versions  41364
+scan_2r_0w_reads 1294
+scan_2r_2w_reads 1300
+scan_2r_2w_writes 857
+scan_2r_2w_txn_reads 1255
+scan_2r_2w_txn_writes 1034
+index_4r_0w_reads 200394
+index_2r_2w_reads 76135
+index_2r_2w_writes 113332
+index_2r_2w_txn_reads 82935
+index_2r_2w_txn_writes 94025
+point_2r_2w_reads 2192782
+point_2r_2w_writes 111752
+point_2r_2w_txn_reads 2243205
+point_2r_2w_txn_writes 89577
+write_0r_2w_writes 137643
+write_0r_2w_txn_writes 113266
+read_btree_idle              79410
+read_gin_idle                53310
+read_fts_idle                71442
+update_autocommit            36333
+read_btree_100_old_versions  83044
+read_gin_100_old_versions    51603
+read_fts_100_old_versions    63223
+read_btree_10000_old_versions 61421
+read_gin_10000_old_versions  41928
+read_fts_10000_old_versions  42522
+scan_2r_0w_reads 1611
+scan_2r_2w_reads 1218
+scan_2r_2w_writes 942
+scan_2r_2w_txn_reads 1133
+scan_2r_2w_txn_writes 1051
+index_4r_0w_reads 210273
+index_2r_2w_reads 78667
+index_2r_2w_writes 116523
+index_2r_2w_txn_reads 83575
+index_2r_2w_txn_writes 91847
+point_2r_2w_reads 2637502
+point_2r_2w_writes 114491
+point_2r_2w_txn_reads 2393382
+point_2r_2w_txn_writes 82416
+write_0r_2w_writes 137793
+write_0r_2w_txn_writes 113928
+read_btree_idle              81427
+read_gin_idle                54591
+read_fts_idle                68904
+update_autocommit            35240
+read_btree_100_old_versions  69722
+read_gin_100_old_versions    47220
+read_fts_100_old_versions    58533
+read_btree_10000_old_versions 57124
+read_gin_10000_old_versions  37589
+read_fts_10000_old_versions  40175
+scan_2r_0w_reads 1353
+scan_2r_2w_reads 1319
+scan_2r_2w_writes 918
+scan_2r_2w_txn_reads 1079
+scan_2r_2w_txn_writes 871
+index_4r_0w_reads 206649
+index_2r_2w_reads 77765
+index_2r_2w_writes 112607
+index_2r_2w_txn_reads 84290
+index_2r_2w_txn_writes 91252
+point_2r_2w_reads 2616602
+point_2r_2w_writes 112124
+point_2r_2w_txn_reads 2524489
+point_2r_2w_txn_writes 87577
+write_0r_2w_writes 139958
+write_0r_2w_txn_writes 114489
+read_btree_idle              83873
+read_gin_idle                55925
+read_fts_idle                70842
+update_autocommit            35609
+read_btree_100_old_versions  75958
+read_gin_100_old_versions    51274
+read_fts_100_old_versions    63881
+read_btree_10000_old_versions 60613
+read_gin_10000_old_versions  42356
+read_fts_10000_old_versions  41472
+scan_2r_0w_reads 1670
+scan_2r_2w_reads 1296
+scan_2r_2w_writes 876
+scan_2r_2w_txn_reads 1125
+scan_2r_2w_txn_writes 1007
+index_4r_0w_reads 202919
+index_2r_2w_reads 79727
+index_2r_2w_writes 112991
+index_2r_2w_txn_reads 84071
+index_2r_2w_txn_writes 91922
+point_2r_2w_reads 2727837
+point_2r_2w_writes 112237
+point_2r_2w_txn_reads 2599887
+point_2r_2w_txn_writes 89383
+write_0r_2w_writes 138583
+write_0r_2w_txn_writes 115210
+
+== first query after versions piled up (first.rs), after; the panic at the end also happens before
+1000 versions btree: first/2nd/3rd 0.408ms 0.010ms 0.005ms
+1000 versions gin: first/2nd/3rd 0.837ms 0.010ms 0.008ms
+1000 versions fts: first/2nd/3rd 1.783ms 0.012ms 0.008ms
+10000 versions btree: first/2nd/3rd 5.098ms 0.019ms 0.005ms
+10000 versions gin: first/2nd/3rd 10.181ms 0.029ms 0.009ms
+10000 versions fts: first/2nd/3rd 24.058ms 0.038ms 0.011ms
+100000 versions btree: first/2nd/3rd 72.107ms 0.032ms 0.006ms
+100000 versions gin: first/2nd/3rd 199.305ms 0.051ms 0.014ms
+100000 versions fts: first/2nd/3rd 392.965ms 0.051ms 0.014ms
+numeric json: index=0 scan=1
+before alter Ok([[Int64(7)]])
+alter add: Ok(())
+after alter Ok([])
+
+thread 'main' (66916) panicked at D:\Vibeprojects\dovetaildb\crates\dovetail-storage\src\row.rs:765:23:
+range start index 28536 out of range for slice of length 54
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+== conc.rs after
+none      auto_other_col writes= 25253 auto_reads=28217 bad=0 | txn_reads=14500 bad=0
+none      txn_swap       writes= 17353 auto_reads=26589 bad=0 | txn_reads=19144 bad=0
+none      txn_rollback   writes= 18173 auto_reads=28136 bad=0 | txn_reads=18454 bad=0
+btree     auto_other_col writes=135271 auto_reads=35586 bad=0 | txn_reads=34735 bad=0
+btree     txn_swap       writes= 55484 auto_reads=32748 bad=0 | txn_reads=30069 bad=0
+btree     txn_rollback   writes= 66972 auto_reads=36278 bad=0 | txn_reads=35212 bad=0
+composite auto_other_col writes=132240 auto_reads=32189 bad=0 | txn_reads=30997 bad=0
+composite txn_swap       writes= 58653 auto_reads=29784 bad=0 | txn_reads=28574 bad=0
+composite txn_rollback   writes= 64169 auto_reads=32840 bad=0 | txn_reads=32256 bad=0
+path      auto_other_col writes=147111 auto_reads=27198 bad=0 | txn_reads=26162 bad=0
+path      txn_swap       writes= 60141 auto_reads=24112 bad=0 | txn_reads=23196 bad=0
+path      txn_rollback   writes= 64513 auto_reads=31775 bad=0 | txn_reads=31480 bad=0
+gin       auto_other_col writes=124676 auto_reads=24525 bad=0 | txn_reads=24251 bad=0
+gin       txn_swap       writes= 55357 auto_reads=21203 bad=0 | txn_reads=20734 bad=0
+gin       txn_rollback   writes= 68535 auto_reads=28543 bad=0 | txn_reads=28783 bad=0
+fts       auto_other_col writes=110210 auto_reads=33672 bad=0 | txn_reads=32862 bad=0
+fts       txn_swap       writes= 51289 auto_reads=29549 bad=0 | txn_reads=28376 bad=0
+fts       txn_rollback   writes= 78828 auto_reads=39695 bad=0 | txn_reads=39259 bad=0
+
+== workspace: passed 128 failed 0
+== failpoints and durability, final code
+      9 crash.json:"status":"PASS"
+      9 dur.json:"status":"PASS"
+mode=ckpt images=526 checkpoints_done=503 bad=0 leaked_uncommitted=0 lost_committed=0 integrity_bad=0 rolled_back_txns=23647
+mode=ddl images=40 bad=0
+mode=ddl1 runs=20 bad=0
+mode=vac runs=20 bad=0
+iterations=4 bad=0 stale_reads=0 errs=0 total_mismatch=0 updates=9014
+
+== dropcol.rs on ac63aea
+CREATE TABLE p (id BIGINT PRIMARY KEY, g BIGINT, k BIGINT) -> Ok([])
+INSERT INTO p VALUES (1,1,1) -> Ok([])
+CREATE INDEX pp ON p (g) WHERE k = 2 -> Ok([])
+SELECT id FROM p WHERE g = 1 -> Ok([[Int64(1)]])
+SELECT id FROM p WHERE g + 0 = 1 -> Ok([[Int64(1)]])
+CREATE TABLE t (id BIGINT PRIMARY KEY, k BIGINT, s TEXT, d JSONB) -> Ok([])
+INSERT INTO t VALUES (1,1,'a','{"g": "1"}') -> Ok([])
+CREATE INDEX ig ON t USING gin (d) -> Ok([])
+UPDATE t SET k = 7, d = '{"g": "2"}' WHERE id = 1 -> Ok([])
+ALTER TABLE t DROP COLUMN k -> Ok([])
+ALTER TABLE t ADD COLUMN z TEXT DEFAULT 'new' -> Ok([])
+UPDATE t SET s = 'b' WHERE id = 1 -> Err("Data corruption: Invalid DJB binary header")
+SELECT id FROM t WHERE d @> '{"g": "2"}' -> Ok([[Int64(1)]])
+
+== dropidx.rs, after (same code as before)
+CREATE TABLE t (id BIGINT PRIMARY KEY, k BIGINT, g BIGINT, h BIGINT) -> Ok([])
+CREATE INDEX ig ON t (g) -> Ok([])
+INSERT INTO t VALUES (1,0,10,20) -> Ok([])
+ALTER TABLE t DROP COLUMN k -> Ok([])
+INSERT INTO t VALUES (2,11,21) -> Ok([])
+SELECT id FROM t WHERE g = 11 -> Ok([[Int64(2)]])
+SELECT id FROM t WHERE g + 0 = 11 -> Ok([[Int64(2)]])
+SELECT id FROM t WHERE h = 20 -> Ok([])
+SELECT id FROM t WHERE h + 0 = 20 -> Ok([[Int64(1)]])
+PRAGMA integrity_check -> Ok([[Text("ok")]])
+-- reopened
+SELECT id FROM t WHERE g = 11 -> Ok([[Int64(2)]])
+SELECT id FROM t WHERE h = 20 -> Ok([])

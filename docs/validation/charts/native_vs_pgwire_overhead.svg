@@ -1,0 +1,80 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="440" viewBox="0 0 920 440" font-family="Segoe UI, Arial, sans-serif">
+  <rect width="920" height="440" fill="#ffffff" rx="8"/>
+  <text x="85" y="30" font-size="17" font-weight="700" fill="#0f172a">Native Embedded vs PG Wire TCP Latency (Linux & Windows 4 vCPU)</text>
+  <text x="85" y="50" font-size="12" fill="#475569">Log scale (µs/op, lower is better)</text>
+  <line x1="85" y1="345.0" x2="890" y2="345.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="77" y="349.0" font-size="11" fill="#64748b" text-anchor="end">1</text>
+  <line x1="85" y1="291.0" x2="890" y2="291.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="77" y="295.0" font-size="11" fill="#64748b" text-anchor="end">9</text>
+  <line x1="85" y1="237.0" x2="890" y2="237.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="77" y="241.0" font-size="11" fill="#64748b" text-anchor="end">79</text>
+  <line x1="85" y1="183.0" x2="890" y2="183.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="77" y="187.0" font-size="11" fill="#64748b" text-anchor="end">708</text>
+  <line x1="85" y1="129.0" x2="890" y2="129.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="77" y="133.0" font-size="11" fill="#64748b" text-anchor="end">6,315</text>
+  <line x1="85" y1="75.0" x2="890" y2="75.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="77" y="79.0" font-size="11" fill="#64748b" text-anchor="end">56,290</text>
+  <text x="18" y="210.0" font-size="12" fill="#334155" transform="rotate(-90 18 210.0)" text-anchor="middle">Latency (µs/op, log10)</text>
+  <rect x="103.8" y="345.0" width="22.1" height="0.5" fill="#2563eb" rx="2"/>
+  <text x="114.9" y="341.0" font-size="9" fill="#334155" text-anchor="middle">0.2</text>
+  <rect x="127.9" y="267.7" width="22.1" height="77.3" fill="#10b981" rx="2"/>
+  <text x="139.0" y="263.7" font-size="9" fill="#334155" text-anchor="middle">22.9</text>
+  <rect x="152.1" y="345.0" width="22.1" height="0.5" fill="#f59e0b" rx="2"/>
+  <text x="163.2" y="341.0" font-size="9" fill="#334155" text-anchor="middle">0.3</text>
+  <rect x="176.2" y="253.9" width="22.1" height="91.1" fill="#ef4444" rx="2"/>
+  <text x="187.3" y="249.9" font-size="9" fill="#334155" text-anchor="middle">40.0</text>
+  <text x="152.1" y="361" font-size="10.5" fill="#1e293b" text-anchor="end" transform="rotate(-25 152.1 361)">select_1</text>
+  <rect x="237.9" y="345.0" width="22.1" height="0.5" fill="#2563eb" rx="2"/>
+  <text x="249.0" y="341.0" font-size="9" fill="#334155" text-anchor="middle">0.8</text>
+  <rect x="262.1" y="270.5" width="22.1" height="74.5" fill="#10b981" rx="2"/>
+  <text x="273.2" y="266.5" font-size="9" fill="#334155" text-anchor="middle">20.4</text>
+  <rect x="286.2" y="344.3" width="22.1" height="0.7" fill="#f59e0b" rx="2"/>
+  <text x="297.3" y="340.3" font-size="9" fill="#334155" text-anchor="middle">1.0</text>
+  <rect x="310.4" y="253.9" width="22.1" height="91.1" fill="#ef4444" rx="2"/>
+  <text x="321.5" y="249.9" font-size="9" fill="#334155" text-anchor="middle">40.1</text>
+  <text x="286.2" y="361" font-size="10.5" fill="#1e293b" text-anchor="end" transform="rotate(-25 286.2 361)">prepared_pk</text>
+  <rect x="372.1" y="199.9" width="22.1" height="145.1" fill="#2563eb" rx="2"/>
+  <text x="383.2" y="195.9" font-size="9" fill="#334155" text-anchor="middle">358</text>
+  <rect x="396.3" y="198.4" width="22.1" height="146.6" fill="#10b981" rx="2"/>
+  <text x="407.3" y="194.4" font-size="9" fill="#334155" text-anchor="middle">379</text>
+  <rect x="420.4" y="158.0" width="22.1" height="187.0" fill="#f59e0b" rx="2"/>
+  <text x="431.5" y="154.0" font-size="9" fill="#334155" text-anchor="middle">1,948</text>
+  <rect x="444.6" y="159.7" width="22.1" height="185.3" fill="#ef4444" rx="2"/>
+  <text x="455.6" y="155.7" font-size="9" fill="#334155" text-anchor="middle">1,818</text>
+  <text x="420.4" y="361" font-size="10.5" fill="#1e293b" text-anchor="end" transform="rotate(-25 420.4 361)">insert_durable</text>
+  <rect x="506.3" y="197.3" width="22.1" height="147.7" fill="#2563eb" rx="2"/>
+  <text x="517.4" y="193.3" font-size="9" fill="#334155" text-anchor="middle">397</text>
+  <rect x="530.4" y="197.8" width="22.1" height="147.2" fill="#10b981" rx="2"/>
+  <text x="541.5" y="193.8" font-size="9" fill="#334155" text-anchor="middle">389</text>
+  <rect x="554.6" y="158.5" width="22.1" height="186.5" fill="#f59e0b" rx="2"/>
+  <text x="565.7" y="154.5" font-size="9" fill="#334155" text-anchor="middle">1,910</text>
+  <rect x="578.7" y="159.2" width="22.1" height="185.8" fill="#ef4444" rx="2"/>
+  <text x="589.8" y="155.2" font-size="9" fill="#334155" text-anchor="middle">1,861</text>
+  <text x="554.6" y="361" font-size="10.5" fill="#1e293b" text-anchor="end" transform="rotate(-25 554.6 361)">update_durable</text>
+  <rect x="640.4" y="154.7" width="22.1" height="190.3" fill="#2563eb" rx="2"/>
+  <text x="651.5" y="150.7" font-size="9" fill="#334155" text-anchor="middle">2,230</text>
+  <rect x="664.6" y="155.1" width="22.1" height="189.9" fill="#10b981" rx="2"/>
+  <text x="675.7" y="151.1" font-size="9" fill="#334155" text-anchor="middle">2,194</text>
+  <rect x="688.7" y="160.1" width="22.1" height="184.9" fill="#f59e0b" rx="2"/>
+  <text x="699.8" y="156.1" font-size="9" fill="#334155" text-anchor="middle">1,793</text>
+  <rect x="712.9" y="156.0" width="22.1" height="189.0" fill="#ef4444" rx="2"/>
+  <text x="724.0" y="152.0" font-size="9" fill="#334155" text-anchor="middle">2,116</text>
+  <text x="688.8" y="361" font-size="10.5" fill="#1e293b" text-anchor="end" transform="rotate(-25 688.8 361)">count_sum_100k</text>
+  <rect x="774.6" y="110.5" width="22.1" height="234.5" fill="#2563eb" rx="2"/>
+  <text x="785.7" y="106.5" font-size="9" fill="#334155" text-anchor="middle">13,343</text>
+  <rect x="798.8" y="108.6" width="22.1" height="236.4" fill="#10b981" rx="2"/>
+  <text x="809.8" y="104.6" font-size="9" fill="#334155" text-anchor="middle">14,419</text>
+  <rect x="822.9" y="100.9" width="22.1" height="244.1" fill="#f59e0b" rx="2"/>
+  <text x="834.0" y="96.9" font-size="9" fill="#334155" text-anchor="middle">19,751</text>
+  <rect x="847.1" y="99.5" width="22.1" height="245.5" fill="#ef4444" rx="2"/>
+  <text x="858.1" y="95.5" font-size="9" fill="#334155" text-anchor="middle">20,824</text>
+  <text x="822.9" y="361" font-size="10.5" fill="#1e293b" text-anchor="end" transform="rotate(-25 822.9 361)">range_scan_1k</text>
+  <rect x="85" y="412" width="12" height="12" fill="#2563eb" rx="2"/>
+  <text x="101" y="422" font-size="11.5" fill="#1e293b">Linux Native</text>
+  <rect x="203" y="412" width="12" height="12" fill="#10b981" rx="2"/>
+  <text x="219" y="422" font-size="11.5" fill="#1e293b">Linux PG Wire</text>
+  <rect x="328" y="412" width="12" height="12" fill="#f59e0b" rx="2"/>
+  <text x="344" y="422" font-size="11.5" fill="#1e293b">Win Native</text>
+  <rect x="432" y="412" width="12" height="12" fill="#ef4444" rx="2"/>
+  <text x="448" y="422" font-size="11.5" fill="#1e293b">Win PG Wire</text>
+</svg>

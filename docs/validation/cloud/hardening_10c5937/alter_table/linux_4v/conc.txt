@@ -1,0 +1,18 @@
+none      auto_other_col writes= 32256 auto_reads=30854 bad=0 | txn_reads=14633 bad=0
+none      txn_swap       writes= 18257 auto_reads=29000 bad=0 | txn_reads=19311 bad=0
+none      txn_rollback   writes= 17768 auto_reads=26892 bad=0 | txn_reads=18639 bad=0
+btree     auto_other_col writes=108236 auto_reads=24229 bad=0 | txn_reads=21767 bad=0
+btree     txn_swap       writes= 52837 auto_reads=24620 bad=0 | txn_reads=23628 bad=0
+btree     txn_rollback   writes= 55055 auto_reads=30110 bad=0 | txn_reads=29164 bad=0
+composite auto_other_col writes=116170 auto_reads=22990 bad=0 | txn_reads=21459 bad=0
+composite txn_swap       writes= 52472 auto_reads=23252 bad=0 | txn_reads=22767 bad=0
+composite txn_rollback   writes= 54378 auto_reads=29701 bad=0 | txn_reads=28487 bad=0
+path      auto_other_col writes=147359 auto_reads=21921 bad=0 | txn_reads=21091 bad=0
+path      txn_swap       writes= 59196 auto_reads=21021 bad=0 | txn_reads=20432 bad=0
+path      txn_rollback   writes= 56682 auto_reads=27841 bad=0 | txn_reads=27421 bad=0
+gin       auto_other_col writes=121093 auto_reads=21320 bad=0 | txn_reads=21056 bad=0
+gin       txn_swap       writes= 56354 auto_reads=18118 bad=0 | txn_reads=18030 bad=0
+gin       txn_rollback   writes= 63214 auto_reads=25992 bad=0 | txn_reads=24801 bad=0
+fts       auto_other_col writes= 97040 auto_reads=26148 bad=0 | txn_reads=24808 bad=0
+fts       txn_swap       writes= 47884 auto_reads=27355 bad=0 | txn_reads=26696 bad=0
+fts       txn_rollback   writes= 65709 auto_reads=33127 bad=0 | txn_reads=32798 bad=0

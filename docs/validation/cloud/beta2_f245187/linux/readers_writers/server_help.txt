@@ -1,0 +1,21 @@
+DovetailDB PostgreSQL Wire Protocol v3.0 Adapter (dovetail-pgwire)
+
+USAGE:
+  dovetail-pgwire <database.dtdb> [OPTIONS]
+
+OPTIONS:
+  --host <ADDR>             Bind host address (default: 127.0.0.1)
+  --port <PORT>             TCP port (default: 5432)
+  --unix-socket <PATH>      Optional Unix Domain Socket path (Linux/Unix, e.g. /tmp/.s.PGSQL.5432)
+  --user <USER>             Username for auth (default: postgres)
+  --password <PASS>         Optional cleartext password (default: trust local)
+  --encryption-key <HEX64>  Optional 64-hex-char ChaCha20-Poly1305 AEAD key
+  --max-connections <N>     Maximum concurrent client sessions (default: 1024)
+  --read-only               Open database in shared read-only mode
+  --log-queries             Log incoming SQL queries and errors to stderr
+  --no-allocator-tuning     Disable automatic Linux/glibc M_ARENA_MAX tuning (or set DOVETAIL_DISABLE_ALLOCATOR_TUNING=1)
+  -h, --help                Show this help message
+
+EXAMPLES:
+  dovetail-pgwire app.dtdb --port 5432
+  psql -h 127.0.0.1 -p 5432 -U postgres -d dovetail

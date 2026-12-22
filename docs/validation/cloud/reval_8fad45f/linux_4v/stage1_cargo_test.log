@@ -1,0 +1,107 @@
+   Compiling dovetail-db v0.2.0-beta.1 (/opt/dovetail-bench/reval_8fad45f/src/crates/dovetail-db)
+   Compiling dovetail-pgwire v0.2.0-beta.1 (/opt/dovetail-bench/reval_8fad45f/src/crates/dovetail-pgwire)
+   Compiling dovetail-cli v0.2.0-beta.1 (/opt/dovetail-bench/reval_8fad45f/src/cli/dovetail-cli)
+warning: field `baseline_metrics` is never read
+  --> crates/dovetail-pgwire/examples/pgwire_bench/server_proc.rs:50:9
+   |
+46 | pub struct ServerProcess {
+   |            ------------- field in this struct
+...
+50 |     pub baseline_metrics: ProcMetrics,
+   |         ^^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: method `metrics` is never used
+   --> crates/dovetail-pgwire/examples/pgwire_bench/server_proc.rs:136:12
+    |
+ 53 | impl ServerProcess {
+    | ------------------ method in this implementation
+...
+136 |     pub fn metrics(&self) -> ProcMetrics {
+    |            ^^^^^^^
+
+warning: `dovetail-pgwire` (example "pg18_and_scaling_bench") generated 2 warnings
+error[E0308]: mismatched types
+   --> crates/dovetail-pgwire/src/lib.rs:955:26
+    |
+955 |             send_startup(&mut u, "postgres", "dovetail");
+    |             ------------ ^^^^^^ expected `&mut TcpStream`, found `&mut UnixStream`
+    |             |
+    |             arguments to this function are incorrect
+    |
+    = note: expected mutable reference `&mut std::net::TcpStream`
+               found mutable reference `&mut UnixStream`
+note: function defined here
+   --> crates/dovetail-pgwire/src/lib.rs:397:8
+    |
+397 |     fn send_startup(s: &mut TcpStream, user: &str, db: &str) {
+    |        ^^^^^^^^^^^^ -----------------
+
+error[E0308]: mismatched types
+   --> crates/dovetail-pgwire/src/lib.rs:956:47
+    |
+956 |             let (_, ready) = read_until_ready(&mut u);
+    |                              ---------------- ^^^^^^ expected `&mut TcpStream`, found `&mut UnixStream`
+    |                              |
+    |                              arguments to this function are incorrect
+    |
+    = note: expected mutable reference `&mut std::net::TcpStream`
+               found mutable reference `&mut UnixStream`
+note: function defined here
+   --> crates/dovetail-pgwire/src/lib.rs:425:8
+    |
+425 |     fn read_until_ready(s: &mut TcpStream) -> (Vec<(u8, Vec<u8>)>, u8) {
+    |        ^^^^^^^^^^^^^^^^ -----------------
+
+error[E0308]: mismatched types
+   --> crates/dovetail-pgwire/src/lib.rs:959:31
+    |
+959 |             send_simple_query(&mut u, "SELECT 1 + 41 AS ans;");
+    |             ----------------- ^^^^^^ expected `&mut TcpStream`, found `&mut UnixStream`
+    |             |
+    |             arguments to this function are incorrect
+    |
+    = note: expected mutable reference `&mut std::net::TcpStream`
+               found mutable reference `&mut UnixStream`
+note: function defined here
+   --> crates/dovetail-pgwire/src/lib.rs:419:8
+    |
+419 |     fn send_simple_query(s: &mut TcpStream, sql: &str) {
+    |        ^^^^^^^^^^^^^^^^^ -----------------
+
+error[E0308]: mismatched types
+   --> crates/dovetail-pgwire/src/lib.rs:960:51
+    |
+960 |             let (msgs, ready2) = read_until_ready(&mut u);
+    |                                  ---------------- ^^^^^^ expected `&mut TcpStream`, found `&mut UnixStream`
+    |                                  |
+    |                                  arguments to this function are incorrect
+    |
+    = note: expected mutable reference `&mut std::net::TcpStream`
+               found mutable reference `&mut UnixStream`
+note: function defined here
+   --> crates/dovetail-pgwire/src/lib.rs:425:8
+    |
+425 |     fn read_until_ready(s: &mut TcpStream) -> (Vec<(u8, Vec<u8>)>, u8) {
+    |        ^^^^^^^^^^^^^^^^ -----------------
+
+error[E0308]: mismatched types
+   --> crates/dovetail-pgwire/src/lib.rs:964:22
+    |
+964 |             send_msg(&mut u, b'X', &[]);
+    |             -------- ^^^^^^ expected `&mut TcpStream`, found `&mut UnixStream`
+    |             |
+    |             arguments to this function are incorrect
+    |
+    = note: expected mutable reference `&mut std::net::TcpStream`
+               found mutable reference `&mut UnixStream`
+note: function defined here
+   --> crates/dovetail-pgwire/src/lib.rs:412:8
+    |
+412 |     fn send_msg(s: &mut TcpStream, tag: u8, payload: &[u8]) {
+    |        ^^^^^^^^ -----------------
+
+For more information about this error, try `rustc --explain E0308`.
+error: could not compile `dovetail-pgwire` (lib test) due to 5 previous errors
+warning: build failed, waiting for other jobs to finish...

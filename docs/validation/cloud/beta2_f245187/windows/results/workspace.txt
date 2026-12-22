@@ -1,0 +1,419 @@
+   Compiling dovetail-common v0.2.0-beta.1 (C:\DovetailBench\val_f245187\new\crates\dovetail-common)
+   Compiling dovetail-cli v0.2.0-beta.1 (C:\DovetailBench\val_f245187\new\cli\dovetail-cli)
+   Compiling dovetail-pgwire v0.2.0-beta.1 (C:\DovetailBench\val_f245187\new\crates\dovetail-pgwire)
+   Compiling dovetail-sql v0.2.0-beta.1 (C:\DovetailBench\val_f245187\new\crates\dovetail-sql)
+   Compiling dovetail-txn v0.2.0-beta.1 (C:\DovetailBench\val_f245187\new\crates\dovetail-txn)
+   Compiling dovetail-storage v0.2.0-beta.1 (C:\DovetailBench\val_f245187\new\crates\dovetail-storage)
+   Compiling dovetail-json v0.2.0-beta.1 (C:\DovetailBench\val_f245187\new\crates\dovetail-json)
+   Compiling dovetail-wal v0.2.0-beta.1 (C:\DovetailBench\val_f245187\new\crates\dovetail-wal)
+   Compiling dovetail-db v0.2.0-beta.1 (C:\DovetailBench\val_f245187\new\crates\dovetail-db)
+   Compiling dovetail-ffi v0.2.0-beta.1 (C:\DovetailBench\val_f245187\new\crates\dovetail-ffi)
+warning: unused import: `HashMap`
+  --> crates\dovetail-pgwire\examples\hardening_suite.rs:30:24
+   |
+30 | use std::collections::{HashMap, HashSet};
+   |                        ^^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: field `baseline_metrics` is never read
+  --> crates\dovetail-pgwire\examples\pgwire_bench\server_proc.rs:50:9
+   |
+46 | pub struct ServerProcess {
+   |            ------------- field in this struct
+...
+50 |     pub baseline_metrics: ProcMetrics,
+   |         ^^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `dovetail-pgwire` (example "hardening_suite") generated 2 warnings (run `cargo fix --example "hardening_suite" -p dovetail-pgwire` to apply 1 suggestion)
+warning: method `metrics` is never used
+   --> crates\dovetail-pgwire\examples\pgwire_bench\server_proc.rs:136:12
+    |
+ 53 | impl ServerProcess {
+    | ------------------ method in this implementation
+...
+136 |     pub fn metrics(&self) -> ProcMetrics {
+    |            ^^^^^^^
+
+warning: `dovetail-pgwire` (example "pg18_and_scaling_bench") generated 2 warnings (1 duplicate)
+    Finished `release` profile [optimized] target(s) in 10m 53s
+     Running unittests src\main.rs (target\release\deps\dovetail_cli-16c2e4a76bd93cdd.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\cli_flags.rs (target\release\deps\cli_flags-44d05cd9a4a9cd50.exe)
+
+running 1 test
+test cli_help_and_short_h_exit_zero_and_create_zero_files ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.14s
+
+     Running unittests src\lib.rs (target\release\deps\dovetail_common-8ea548bbd5b60a3c.exe)
+
+running 8 tests
+test checksum::tests::standard_test_vector ... ok
+test crypto::tests::rfc8439_chacha20_poly1305_official_test_vector ... ok
+test checksum::tests::hw_matches_sw_across_lengths ... ok
+test decimal::tests::exact_decimal_arithmetic_and_16byte_roundtrip ... ok
+test german_string::tests::inline_and_out_of_line_roundtrip ... ok
+test crypto::tests::lz_compress_roundtrip_and_high_json_compression_ratio ... ok
+test decimal::tests::uuid_date_time_roundtrips ... ok
+test schema::tests::computes_o1_fixed_and_varlen_offsets ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (target\release\deps\dovetail_db-7e4ce6ad4b59956b.exe)
+
+running 16 tests
+test fts::tests::turkish_tokenizer_query_dsl_bm25_and_snippet ... ok
+test tests::full_text_search_index_bm25_turkish_phrases_updates_and_persistence ... ok
+test tests::end_to_end_sql_joins_aggregates_jsonb_and_explain ... ok
+test tests::end_to_end_crash_recovery_without_checkpoint ... ok
+test tests::grup2_cte_subqueries_set_ops_lateral_json_and_schema_evolution ... ok
+test tests::grup2_polish_decimal_date_time_uuid_array_unique_index_and_connection_txn_parity ... ok
+test tests::first_write_of_a_transaction_waits_for_a_running_checkpoint ... ok
+test tests::grup4_upsert_returning_windows_recursive_views_savepoints_composite_fk ... ok
+test tests::grup6_window_frames_string_json_agg_datetime_math_regex_sys_and_copy ... ok
+test tests::integrity_check_compares_the_contents_of_every_index ... ok
+test tests::json_expression_index_gin_index_and_dict_persistence ... ok
+test tests::mvcc_snapshot_isolation_rollback_and_conflict_detection ... ok
+test tests::multi_statement_batch_execute_for_database_connection_triggers_and_prepared ... ok
+test tests::production_hardening_persistent_indexes_overflow_sessions_and_vacuum ... ok
+test tests::grup5_ddl_constraints_triggers_partial_idx_and_advanced_joins_queries ... ok
+test tests::vacuum_into_hot_online_snapshot_backup_full_catalog_and_encrypted ... ok
+
+test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.95s
+
+     Running tests\alter_table.rs (target\release\deps\alter_table-b90b597ee6410bfe.exe)
+
+running 8 tests
+test failed_add_column_changes_nothing ... ok
+test json_path_indexes_find_every_kind_of_value ... ok
+test constraints_follow_their_columns ... ok
+test partial_indexes_follow_renamed_columns ... ok
+test open_transactions_and_cursors_survive_alter_table ... ok
+test drop_column_keeps_the_indexes_of_other_columns ... ok
+test renames_survive_a_reopen ... ok
+test random_changes_agree_with_a_model has been running for over 60 seconds
+test random_changes_agree_with_a_model ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 77.48s
+
+     Running tests\concurrent_index_writes.rs (target\release\deps\concurrent_index_writes-d2a8b5b7ce35cf32.exe)
+
+running 1 test
+test concurrent_writers_keep_all_gin_and_full_text_entries ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.32s
+
+     Running tests\concurrent_write_atomicity.rs (target\release\deps\concurrent_write_atomicity-22ac8c899d0a000e.exe)
+
+running 8 tests
+test concurrent_upsert_on_conflict_do_update_and_do_nothing_atomicity ... ok
+test autocommit_update_connection_zero_lost_updates_per_key_and_reopen ... ok
+test multi_row_update_in_explicit_txn_is_statement_atomic_on_conflict ... ok
+test autocommit_update_direct_database_zero_lost_updates_per_key ... ok
+test disjoint_keys_update_concurrently_without_global_lock_conflicts ... ok
+test concurrent_delete_returning_and_update_vs_delete_atomicity ... ok
+test prepared_update_and_fast_pk_update_atomicity ... ok
+test update_returning_concurrent_sequence_is_exact_and_gapless ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 9.93s
+
+     Running tests\crash_fuzz_and_security.rs (target\release\deps\crash_fuzz_and_security-002b54220bb891ba.exe)
+
+running 8 tests
+test database_os_file_lock_prevents_concurrent_open ... ok
+test persisted_serial_default_unique_and_read_only_shared_readers ... ok
+test encrypted_database_zero_plaintext_compression_and_tamper_detection ... ok
+test deterministic_crash_fuzz_with_torn_wal_writes_and_oracle ... ok
+test pragma_integrity_check_detects_silent_disk_bit_flip ... ok
+test no_steal_uncommitted_crash_never_leaks_dirty_pages ... ok
+test torn_16kb_data_page_recovered_via_doublewrite_buffer ... ok
+test torn_meta_page_ab_slot_recovery ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.60s
+
+     Running tests\ddl_vacuum_crash.rs (target\release\deps\ddl_vacuum_crash-cc8aceca2a23b2a6.exe)
+
+running 6 tests
+test ddl_inside_its_own_transaction_survives_a_crash ... ok
+test ddl_survives_a_crash_while_a_write_transaction_is_open ... ok
+test vacuum_keeps_concurrent_autocommit_and_transaction_writes ... ok
+test vacuum_with_an_open_write_transaction_survives_a_crash ... ok
+test vacuum_keeps_concurrent_autocommit_writes ... ok
+test table_rewrites_are_durable_or_refused ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 25.26s
+
+     Running tests\differential_sqlite_fuzzer.rs (target\release\deps\differential_sqlite_fuzzer-ed19c89ef7fa0ec8.exe)
+
+running 1 test
+test differential_sql_fuzzer_matches_sqlite_across_250_queries_and_txns ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.64s
+
+     Running tests\index_build_concurrency.rs (target\release\deps\index_build_concurrency-742a29d54cd66a72.exe)
+
+running 3 tests
+test create_unique_index_sees_uncommitted_duplicates ... ok
+test create_index_covers_rows_changed_by_an_open_transaction ... ok
+test create_index_covers_concurrent_autocommit_writes ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 59.12s
+
+     Running tests\index_old_versions.rs (target\release\deps\index_old_versions-3b2836e989c86f5c.exe)
+
+running 3 tests
+test index_queries_survive_alter_table_next_to_old_versions ... ok
+test index_queries_stay_fast_while_old_versions_pile_up ... ok
+test indexes_agree_with_scans_for_every_snapshot ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.66s
+
+     Running tests\index_snapshot_reads.rs (target\release\deps\index_snapshot_reads-5ab4a233f4aeb72a.exe)
+
+running 4 tests
+test foreign_keys_see_children_that_are_still_visible ... ok
+test a_rolled_back_delete_leaves_no_version_behind ... ok
+test readers_find_the_row_versions_they_must_see ... ok
+test concurrent_changes_never_hide_rows_from_index_queries ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.22s
+
+     Running tests\nulls_order_and_correctness.rs (target\release\deps\nulls_order_and_correctness-9c6b3a666444b06b.exe)
+
+running 4 tests
+test group_by_and_order_by_nulls_first_last_asc_desc_and_multi_col ... ok
+test fts_equal_bm25_scores_have_deterministic_tie_break ... ok
+test null_three_valued_logic_for_in_and_not_in ... ok
+test gin_nested_jsonb_excludes_split_array_elements_and_matches_full_scan ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.32s
+
+     Running tests\p0_fixes.rs (target\release\deps\p0_fixes-ae3e66d7c6310b3d.exe)
+
+running 7 tests
+test p0_crash_after_dirty_eviction_preserves_page_count_and_integrity ... ok
+test p0_vacuum_crash_recovery_from_ready_marker ... ok
+test parameterized_pk_range_pushdown_across_all_scan_and_stream_paths ... ok
+test clean_checkpoint_is_zero_fsync_noop_and_preflush_checkpoint_preserves_concurrent_writes ... ok
+test secondary_index_covering_range_scan_reclaims_version_store_immediately_after_update ... ok
+test stateless_database_rejects_explicit_txn_control_sql ... ok
+test p0_mvcc_snapshot_survives_delete_reinsert_and_batch_overwrite ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.63s
+
+     Running tests\p1_optimizations.rs (target\release\deps\p1_optimizations-01028049a032ce1d.exe)
+
+running 2 tests
+test pipelined_star_join_arithmetic_agg_int_float_and_nulls ... ok
+test bulk_update_delete_churn_autocommit_and_explicit_txn_consistency ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.18s
+
+     Running tests\pk_uniqueness.rs (target\release\deps\pk_uniqueness-95682c855aad1f39.exe)
+
+running 3 tests
+test pk_uniqueness_normal_on_conflict_upsert_and_prepared ... ok
+test pk_uniqueness_multirow_atomicity_indexes_and_reopen_recovery ... ok
+test pk_uniqueness_concurrent_insert_race_exactly_one_winner ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.47s
+
+     Running tests\scan_snapshot_reads.rs (target\release\deps\scan_snapshot_reads-fd5d17fb90abb4a7.exe)
+
+running 4 tests
+test foreign_keys_without_an_index_see_all_visible_rows ... ok
+test a_deleted_and_reinserted_row_never_makes_two ... ok
+test updates_of_other_columns_never_hide_rows ... ok
+test rollbacks_never_change_query_results ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.61s
+
+     Running tests\streaming_and_eviction.rs (target\release\deps\streaming_and_eviction-7a825d147a6999e3.exe)
+
+running 11 tests
+test batch_dirty_eviction_tiny_pool_durability_and_reopen ... ok
+test gin_fts_batched_txn_ryow_savepoint_rollback ... ok
+test batch_ops_wal_single_pass_and_encrypted_crash_recovery ... ok
+test mvcc_concurrent_hotspot_rollback_never_hides_live_rows ... ok
+test key8_leaf_prefix_downgrade_null_transitions_and_large_varlen_rows ... ok
+test streaming_cursor_mvcc_limit_offset_and_early_stop ... ok
+test key17_secondary_index_prefix_boundaries_and_compaction ... ok
+test streaming_single_table_aggregates_and_empty_table_semantics ... ok
+test streaming_topk_order_by_limit_offset_and_nulls ... ok
+test uncommitted_spill_large_txn_tiny_pool_and_rollback ... ok
+test vacuum_physically_shrinks_file_and_preserves_data ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.30s
+
+     Running tests\timestamp_parsing.rs (target\release\deps\timestamp_parsing-12e9a1310d8503f1.exe)
+
+running 3 tests
+test jdbc_seconds_preserved_across_all_tz_formats ... ok
+test invalid_dates_times_and_timestamps_never_default_to_zero ... ok
+test sql_timestamp_and_timestamptz_columns_and_casts_persist_across_reopen ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+
+     Running unittests src\lib.rs (target\release\deps\dovetail_ffi-0983bd6e25656f00.exe)
+
+running 1 test
+test tests::ffi_timestamp_contract_unix_seconds_and_iso_text ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+
+     Running unittests src\lib.rs (target\release\deps\dovetail_json-0ad1618cdfe98709.exe)
+
+running 1 test
+test tests::full_postgresql_jsonb_operator_parity_and_gin_tokens ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (target\release\deps\dovetail_pgwire-5a7a8a1453d1b481.exe)
+
+running 5 tests
+test tests::pgwire_unix_domain_socket_behavior ... ok
+test wire::tests::append_data_row_matches_legacy_encoding_across_all_types_and_formats ... ok
+test tests::pgwire_binary_numeric_array_and_protocol_hardening ... ok
+test tests::pgwire_v3_end_to_end_simple_extended_auth_txns_and_catalog ... ok
+test tests::dbeaver_jdbc_and_psql_introspection_compatibility ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.26s
+
+     Running unittests src\bin\dovetail-bench.rs (target\release\deps\dovetail_bench-95c45acf95007687.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\main.rs (target\release\deps\dovetail_pgwire-4b5be3f433050d87.exe)
+
+running 2 tests
+test tests::allocator_tuning_applies_tiered_policy_up_to_8_vcpus_when_unguarded ... ok
+test tests::allocator_tuning_respects_all_override_and_safety_guards ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\metadata_persistence.rs (target\release\deps\metadata_persistence-d28652feeca422b0.exe)
+
+running 2 tests
+test embedded_created_table_preserves_narrow_oids_in_pgwire ... ok
+test narrow_pg_oids_persist_across_session_restart_and_reopen ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.23s
+
+     Running tests\pg_differential.rs (target\release\deps\pg_differential-747a34a914ccae5d.exe)
+
+running 1 test
+test pg_differential_protocol_regression ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.13s
+
+     Running unittests src\lib.rs (target\release\deps\dovetail_sql-979a503a41bc73d8.exe)
+
+running 7 tests
+test tests::parses_decimal_date_time_uuid_array_and_unique_index ... ok
+test tests::parses_cte_subqueries_set_ops_lateral_json_tvf_and_alter_table ... ok
+test tests::parses_grup4_upsert_returning_windows_recursive_views_savepoints_composite_fk ... ok
+test tests::parses_complex_join_and_postgresql_jsonb_sql ... ok
+test tests::parses_grup6_window_frames_datetime_regex_system_catalog_and_copy ... ok
+test tests::parses_grup5_ddl_constraints_triggers_partial_idx_and_advanced_joins_queries ... ok
+test tests::splits_and_parses_multi_statement_sql_batches ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (target\release\deps\dovetail_storage-b69c08da4e81503b.exe)
+
+running 12 tests
+test btree::tests::overflow_large_values_and_vacuum_reclamation ... ok
+test btree::tests::btree_splits_point_lookups_range_scan_and_delete ... ok
+test buffer_pool::tests::frame_pinned_after_victim_selection_is_not_reused ... ok
+test btree::tests::insert_batch_with_interleaved_ranges_keeps_keys_in_the_right_leaf ... ok
+test buffer_pool::tests::s3_fifo_resists_scan_pollution ... ok
+test lockfile::tests::exclusive_os_file_lock_blocks_concurrent_opener_and_releases_on_drop ... ok
+test row::tests::compact_row_v3_i32_implicit_varlen_frozen_and_patch ... ok
+test row::tests::encode_decode_row_with_inline_and_out_of_line_german_strings ... ok
+test row::tests::i64_key_preserves_signed_order ... ok
+test buffer_pool::tests::flush_does_not_skip_pages_reloaded_by_readers ... ok
+test buffer_pool::tests::concurrent_writers_under_eviction_never_lose_updates ... ok
+test buffer_pool::tests::readers_never_see_stale_pages_during_flush ... ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.52s
+
+     Running unittests src\lib.rs (target\release\deps\dovetail_txn-52e0cba8b37f88d4.exe)
+
+running 2 tests
+test tests::snapshot_isolation_visibility_and_gc ... ok
+test tests::txn_statuses_pruned_and_bounded ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running unittests src\lib.rs (target\release\deps\dovetail_wal-f75b583c4ce4b518.exe)
+
+running 3 tests
+test wal_manager::tests::group_commit_flush_error_never_acknowledges_followers ... ok
+test wal_manager::tests::group_commit_32_threads_double_buffer_and_2cv_recovery ... ok
+test recovery::tests::group_commit_and_torn_write_crash_recovery ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.80s
+
+   Doc-tests dovetail_common
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests dovetail_db
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests dovetail_ffi
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests dovetail_json
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests dovetail_pgwire
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests dovetail_sql
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests dovetail_storage
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests dovetail_txn
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests dovetail_wal
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

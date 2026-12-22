@@ -1,0 +1,23 @@
+{
+  "dovetail_version": "0.2.0-beta.1",
+  "sqlite_version": "3.49.1",
+  "sqlite_page_size": 4096,
+  "sqlite_cache_mode": "equal-total",
+  "sqlite_writer_mode": "busy-timeout",
+  "sqlite_compile_options": "ATOMIC_INTRINSICS=0, COMPILER=msvc-1943, DEFAULT_AUTOVACUUM, DEFAULT_CACHE_SIZE=-2000, DEFAULT_FILE_FORMAT=4, DEFAULT_JOURNAL_SIZE_LIMIT=-1, DEFAULT_MMAP_SIZE=0, DEFAULT_PAGE_SIZE=4096, DEFAULT_PCACHE_INITSZ=20, DEFAULT_RECURSIVE_TRIGGERS, DEFAULT_SECTOR_SIZE=4096, DEFAULT_SYNCHRONOUS=2, DEFAULT_WAL_AUTOCHECKPOINT=1000, DEFAULT_WAL_SYNCHRONOUS=2, DEFAULT_WORKER_THREADS=0, DIRECT_OVERFLOW_READ, ENABLE_FTS3, ENABLE_FTS4, ENABLE_FTS5, ENABLE_MATH_FUNCTIONS, ENABLE_RTREE, MALLOC_SOFT_LIMIT=1024, MAX_ATTACHED=10, MAX_COLUMN=2000, MAX_COMPOUND_SELECT=500, MAX_DEFAULT_PAGE_SIZE=8192, MAX_EXPR_DEPTH=1000, MAX_FUNCTION_ARG=1000, MAX_LENGTH=1000000000, MAX_LIKE_PATTERN_LENGTH=50000, MAX_MMAP_SIZE=0x7fff0000, MAX_PAGE_COUNT=0xfffffffe, MAX_PAGE_SIZE=65536, MAX_SQL_LENGTH=1000000000, MAX_TRIGGER_DEPTH=1000, MAX_VARIABLE_NUMBER=32766, MAX_VDBE_OP=250000000, MAX_WORKER_THREADS=8, MUTEX_W32, OMIT_AUTOINIT, SYSTEM_MALLOC, TEMP_STORE=1, THREADSAFE=1",
+  "os_page_cache": "warm_unflushed",
+  "p99_scale": 1,
+  "aa_noise": false,
+  "platform": "windows-x86_64",
+  "cpus": 4,
+  "suite": "scale",
+  "rounds": 3,
+  "results": [
+    {"id":"scale_1m_insert","suite":"scale","title":"1M SQL INSERT (4096/txn)+ckpt","dt_ms":1995.828,"dt_p25_ms":1995.828,"dt_p75_ms":2009.214,"sq_ms":2400.815,"sq_p25_ms":2400.815,"sq_p75_ms":2464.383,"speedup":1.203,"dt_p99_ms":0.0000,"sq_p99_ms":0.0000,"dt_peak_mib":86.33,"sq_peak_mib":75.22,"dt_live_mib":83.45,"sq_live_mib":75.22,"dt_disk_mib":87.80,"sq_disk_mib":72.23,"dt_note":"WA=3.39x SA=1.12x syncs=6","sq_note":"WAL+NORMAL 64MiB","dt_err":null,"sq_err":null},
+    {"id":"scale_1m_select_64m","suite":"scale","title":"1M SQL SELECT * (5 col, 64M)","dt_ms":147.111,"dt_p25_ms":147.111,"dt_p75_ms":147.632,"sq_ms":280.404,"sq_p25_ms":280.404,"sq_p75_ms":284.276,"speedup":1.906,"dt_p99_ms":0.0000,"sq_p99_ms":0.0000,"dt_peak_mib":68.49,"sq_peak_mib":74.77,"dt_live_mib":68.49,"sq_live_mib":74.77,"dt_disk_mib":87.80,"sq_disk_mib":72.11,"dt_note":"RA=1.12x hit=0.0% OS:warm-unflushed","sq_note":"5-col step OS:warm-unflushed","dt_err":null,"sq_err":null},
+    {"id":"scale_1m_select_16m","suite":"scale","title":"1M SQL SELECT * (5 col, 16M)","dt_ms":125.155,"dt_p25_ms":125.155,"dt_p75_ms":126.347,"sq_ms":262.544,"sq_p25_ms":262.544,"sq_p75_ms":264.086,"speedup":2.098,"dt_p99_ms":0.0000,"sq_p99_ms":0.0000,"dt_peak_mib":19.76,"sq_peak_mib":21.72,"dt_live_mib":19.76,"sq_live_mib":21.72,"dt_disk_mib":87.80,"sq_disk_mib":72.11,"dt_note":"RA=1.12x hit=0.0% OS:warm-unflushed","sq_note":"5-col step OS:warm-unflushed","dt_err":null,"sq_err":null},
+    {"id":"scale_1m_agg_groupby","suite":"scale","title":"1M SQL COUNT+SUM & GROUP BY","dt_ms":197.644,"dt_p25_ms":197.644,"dt_p75_ms":199.221,"sq_ms":626.601,"sq_p25_ms":626.601,"sq_p75_ms":629.097,"speedup":3.170,"dt_p99_ms":0.0000,"sq_p99_ms":0.0000,"dt_peak_mib":68.74,"sq_peak_mib":120.75,"dt_live_mib":68.74,"sq_live_mib":76.09,"dt_disk_mib":87.80,"sq_disk_mib":72.11,"dt_note":"agg=110.4ms gb=88.8ms","sq_note":"agg=138.8ms gb=487.8ms","dt_err":null,"sq_err":null},
+    {"id":"scale_1m_topk_orderby","suite":"scale","title":"1M SQL ORDER BY DESC LIMIT 20","dt_ms":106.088,"dt_p25_ms":106.088,"dt_p75_ms":106.573,"sq_ms":149.356,"sq_p25_ms":149.356,"sq_p75_ms":150.492,"speedup":1.408,"dt_p99_ms":0.0000,"sq_p99_ms":0.0000,"dt_peak_mib":68.54,"sq_peak_mib":74.81,"dt_live_mib":68.54,"sq_live_mib":74.81,"dt_disk_mib":87.80,"sq_disk_mib":72.11,"dt_note":"ORDER BY score DESC LIMIT 20","sq_note":"ORDER BY score DESC LIMIT 20","dt_err":null,"sq_err":null},
+    {"id":"scale_1m_limit10","suite":"scale","title":"1M SQL SELECT * LIMIT 10","dt_ms":0.632,"dt_p25_ms":0.632,"dt_p75_ms":0.634,"sq_ms":0.483,"sq_p25_ms":0.483,"sq_p75_ms":0.488,"speedup":0.764,"dt_p99_ms":0.0000,"sq_p99_ms":0.0000,"dt_peak_mib":3.89,"sq_peak_mib":3.90,"dt_live_mib":3.89,"sq_live_mib":3.90,"dt_disk_mib":87.80,"sq_disk_mib":72.11,"dt_note":"100x prepared LIMIT 10 (all 5 cols)","sq_note":"100x prepared LIMIT 10 (all 5 cols)","dt_err":null,"sq_err":null}
+  ]
+}

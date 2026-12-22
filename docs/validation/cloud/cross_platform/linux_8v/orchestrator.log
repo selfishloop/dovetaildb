@@ -1,0 +1,129 @@
+=================================================================
+ DovetailDB Scaling & Allocator — Linux x64 8 vCPU (Phase 3)
+ Started: 2026-12-21T23:21:36Z
+=================================================================
+[2026-12-21T23:21:38Z] STAGE 1: §13 Linux Allocator Scaling (8 vCPU)
+=== §13 LINUX ALLOCATOR CPU SCALING (cpus=8) ===
+  [ALLOC default_glibc] TPS=  57914 | R_p99= 153.8us W_p99= 2858.7us | Peak= 83.0M Idle= 83.0M PostCKPT= 83.0M | CPU=34.35us/op | lost=0 ok=true
+  [ALLOC arena_2   ] TPS=  56379 | R_p99= 177.5us W_p99= 2911.9us | Peak= 27.0M Idle= 26.6M PostCKPT= 26.7M | CPU=37.72us/op | lost=0 ok=true
+  [ALLOC arena_4   ] TPS=  58394 | R_p99= 160.8us W_p99= 2765.6us | Peak= 37.7M Idle= 37.0M PostCKPT= 37.1M | CPU=36.05us/op | lost=0 ok=true
+  [ALLOC arena_8   ] TPS=  58650 | R_p99= 158.3us W_p99= 2774.6us | Peak= 51.0M Idle= 50.5M PostCKPT= 50.5M | CPU=35.37us/op | lost=0 ok=true
+  Selected top-2 profiles for 3-round confirmation: "arena_4", "arena_8"
+  [ALLOC arena_4_r1] TPS=  58146 | R_p99= 160.8us W_p99= 2799.8us | Peak= 37.9M Idle= 37.5M PostCKPT= 37.5M | CPU=35.91us/op | lost=0 ok=true
+  [ALLOC arena_4_r2] TPS=  58536 | R_p99= 167.7us W_p99= 2801.9us | Peak= 38.0M Idle= 37.5M PostCKPT= 37.6M | CPU=36.17us/op | lost=0 ok=true
+  [ALLOC arena_4_r3] TPS=  58817 | R_p99= 159.2us W_p99= 2762.4us | Peak= 38.2M Idle= 37.7M PostCKPT= 37.8M | CPU=35.70us/op | lost=0 ok=true
+  [ALLOC arena_8_r1] TPS=  59898 | R_p99= 150.7us W_p99= 2703.4us | Peak= 54.0M Idle= 47.4M PostCKPT= 47.4M | CPU=34.60us/op | lost=0 ok=true
+  [ALLOC arena_8_r2] TPS=  57841 | R_p99= 157.5us W_p99= 2815.8us | Peak= 49.4M Idle= 49.4M PostCKPT= 49.5M | CPU=35.12us/op | lost=0 ok=true
+  [ALLOC arena_8_r3] TPS=  61675 | R_p99= 136.0us W_p99= 2639.1us | Peak= 49.3M Idle= 48.9M PostCKPT= 48.9M | CPU=33.42us/op | lost=0 ok=true
+Wrote §13 allocator scaling JSON: /opt/dovetail-bench/cross_platform/out_linux_8v/s13_allocator_8v.json
+[2026-12-21T23:50:48Z] Syncing /opt/dovetail-bench/cross_platform/out_linux_8v -> gs://dovetail-bench-4656e65b/benchmarks/cross_platform/linux_8v ...
+At file:///opt/dovetail-bench/cross_platform/out_linux_8v/**, worker process 2666 thread 132940729419584 listed 4...
+Copying file:///opt/dovetail-bench/cross_platform/out_linux_8v/hardware_env.txt to gs://dovetail-bench-4656e65b/benchmarks/cross_platform/linux_8v/hardware_env.txt
+Copying file:///opt/dovetail-bench/cross_platform/out_linux_8v/orchestrator.log to gs://dovetail-bench-4656e65b/benchmarks/cross_platform/linux_8v/orchestrator.log
+  
+Copying file:///opt/dovetail-bench/cross_platform/out_linux_8v/s13_allocator_8v.json to gs://dovetail-bench-4656e65b/benchmarks/cross_platform/linux_8v/s13_allocator_8v.json
+Copying file:///opt/dovetail-bench/cross_platform/out_linux_8v/stage_status.txt to gs://dovetail-bench-4656e65b/benchmarks/cross_platform/linux_8v/stage_status.txt
+
+
+Average throughput: 2.4MiB/s
+[2026-12-21T23:50:50Z] STAGE 2A: §14 8-vCPU Scaling — Embedded
+=== §14 CPU SCALABILITY | target=embedded | cpus=8 | warmup=10s measure=30s ===
+  [EMB read  c=  1]   2024850 ops/s | p50=   0.5us p95=    0.6us p99=     0.9us | CPU=0.5us/op | conf=0 | RSS=68.4M
+  [EMB read  c=  8]   3176754 ops/s | p50=   2.4us p95=    3.6us p99=     4.4us | CPU=2.5us/op | conf=0 | RSS=117.7M
+  [EMB read  c= 16]   3176960 ops/s | p50=   2.4us p95=    3.6us p99=     4.3us | CPU=2.5us/op | conf=0 | RSS=147.2M
+  [EMB read  c= 32]   3176322 ops/s | p50=   2.4us p95=    3.6us p99=     4.3us | CPU=2.5us/op | conf=0 | RSS=171.3M
+  [EMB read  c= 64]   3170238 ops/s | p50=   2.4us p95=    3.6us p99=     4.3us | CPU=2.5us/op | conf=0 | RSS=196.9M
+  [EMB write c=  1]      2752 ops/s | p50= 333.2us p95=  471.1us p99=  1271.2us | CPU=35.0us/op | conf=0 | RSS=196.6M
+  [EMB write c=  8]      8979 ops/s | p50= 740.5us p95= 1630.5us p99=  1834.8us | CPU=41.7us/op | conf=51 | RSS=196.6M
+  [EMB write c= 16]     14562 ops/s | p50= 903.1us p95= 1768.2us p99=  1982.0us | CPU=43.1us/op | conf=132 | RSS=196.6M
+  [EMB write c= 32]     22548 ops/s | p50=1491.6us p95= 1832.3us p99=  2020.3us | CPU=38.5us/op | conf=668 | RSS=196.6M
+  [EMB write c= 64]     29177 ops/s | p50=2207.0us p95= 3018.9us p99=  3475.6us | CPU=40.6us/op | conf=2447 | RSS=196.6M
+  [EMB mixed c=  1]      8835 ops/s | p50=   1.6us p95=  406.8us p99=   544.1us | CPU=11.4us/op | conf=0 | RSS=196.6M
+  [EMB mixed c=  8]     29864 ops/s | p50=   2.4us p95= 1352.2us p99=  1701.5us | CPU=15.5us/op | conf=37 | RSS=196.6M
+  [EMB mixed c= 16]     54535 ops/s | p50=   2.0us p95= 1391.5us p99=  1596.0us | CPU=14.2us/op | conf=144 | RSS=202.7M
+  [EMB mixed c= 32]     77801 ops/s | p50=   1.9us p95= 1615.3us p99=  1818.6us | CPU=13.7us/op | conf=599 | RSS=211.2M
+  [EMB mixed c= 64]     99369 ops/s | p50=   2.0us p95= 2571.5us p99=  2920.7us | CPU=14.7us/op | conf=2192 | RSS=225.8M
+Wrote §14 scaling JSON: /opt/dovetail-bench/cross_platform/out_linux_8v/s14_scaling_8v_embedded.json
+[2026-12-22T00:01:28Z] Syncing /opt/dovetail-bench/cross_platform/out_linux_8v -> gs://dovetail-bench-4656e65b/benchmarks/cross_platform/linux_8v ...
+At file:///opt/dovetail-bench/cross_platform/out_linux_8v/**, worker process 3550 thread 135660198426432 listed 5...
+At gs://dovetail-bench-4656e65b/benchmarks/cross_platform/linux_8v/**, worker process 3550 thread 135660198426432 listed 4...
+Copying file:///opt/dovetail-bench/cross_platform/out_linux_8v/orchestrator.log to gs://dovetail-bench-4656e65b/benchmarks/cross_platform/linux_8v/orchestrator.log
+Copying file:///opt/dovetail-bench/cross_platform/out_linux_8v/s14_scaling_8v_embedded.json to gs://dovetail-bench-4656e65b/benchmarks/cross_platform/linux_8v/s14_scaling_8v_embedded.json
+  
+Copying file:///opt/dovetail-bench/cross_platform/out_linux_8v/stage_status.txt to gs://dovetail-bench-4656e65b/benchmarks/cross_platform/linux_8v/stage_status.txt
+
+
+Average throughput: 720.8kiB/s
+[2026-12-22T00:01:29Z] STAGE 2B: §14 8-vCPU Scaling — PG Wire
+=== §14 CPU SCALABILITY | target=pgwire | cpus=8 | warmup=10s measure=30s ===
+  [pgwire read  c=  1]     50510 ops/s | p50=  19.0us p95=   23.6us p99=    31.4us | srvCPU=11.5us/op cliCPU=13500ms | PSS=11.8M | conf=0 cerr=0
+  [pgwire read  c=  4]    139647 ops/s | p50=  28.2us p95=   31.9us p99=    39.2us | srvCPU=17.1us/op cliCPU=52930ms | PSS=11.9M | conf=0 cerr=0
+  [pgwire read  c=  8]    363682 ops/s | p50=  21.6us p95=   23.8us p99=    30.0us | srvCPU=13.8us/op cliCPU=89790ms | PSS=12.2M | conf=0 cerr=0
+  [pgwire read  c= 16]    355176 ops/s | p50=  44.4us p95=   61.8us p99=    73.7us | srvCPU=13.7us/op cliCPU=94300ms | PSS=12.6M | conf=0 cerr=0
+  [pgwire read  c= 32]    343280 ops/s | p50=  90.6us p95=  139.2us p99=   160.1us | srvCPU=14.1us/op cliCPU=94570ms | PSS=13.3M | conf=0 cerr=0
+  [pgwire read  c= 64]    328968 ops/s | p50= 184.4us p95=  290.3us p99=   329.0us | srvCPU=14.7us/op cliCPU=94630ms | PSS=14.6M | conf=0 cerr=0
+  [pgwire read  c=128]    308748 ops/s | p50= 392.4us p95=  606.3us p99=   678.8us | srvCPU=15.8us/op cliCPU=93790ms | PSS=17.4M | conf=0 cerr=0
+  [pgwire read  c=256]    292247 ops/s | p50= 813.1us p95= 1303.1us p99=  1474.3us | srvCPU=16.7us/op cliCPU=93790ms | PSS=24.8M | conf=0 cerr=0
+  [pgwire write c=  1]      2475 ops/s | p50= 374.0us p95=  517.7us p99=  1241.8us | srvCPU=58.7us/op cliCPU=1430ms | PSS=24.4M | conf=0 cerr=0
+  [pgwire write c=  4]      5482 ops/s | p50= 651.0us p95= 1398.9us p99=  1585.9us | srvCPU=64.0us/op cliCPU=3530ms | PSS=31.8M | conf=4 cerr=0
+  [pgwire write c=  8]      9262 ops/s | p50= 724.1us p95= 1589.5us p99=  1819.3us | srvCPU=64.4us/op cliCPU=4680ms | PSS=46.7M | conf=47 cerr=0
+  [pgwire write c= 16]     15653 ops/s | p50= 837.6us p95= 1612.1us p99=  1768.5us | srvCPU=64.6us/op cliCPU=7860ms | PSS=66.2M | conf=134 cerr=0
+  [pgwire write c= 32]     22934 ops/s | p50=1474.8us p95= 1788.2us p99=  1961.4us | srvCPU=60.9us/op cliCPU=11100ms | PSS=87.5M | conf=605 cerr=0
+  [pgwire write c= 64]     31081 ops/s | p50=2124.4us p95= 2673.0us p99=  2922.1us | srvCPU=59.5us/op cliCPU=14980ms | PSS=122.7M | conf=2073 cerr=0
+  [pgwire write c=128]     48945 ops/s | p50=2627.1us p95= 3229.8us p99=  3653.2us | srvCPU=64.8us/op cliCPU=23270ms | PSS=163.2M | conf=7705 cerr=0
+  [pgwire write c=256]     69200 ops/s | p50=3428.7us p95= 5805.5us p99=  6957.6us | srvCPU=59.1us/op cliCPU=34590ms | PSS=205.3M | conf=25774 cerr=0
+  [pgwire mixed c=  1]      7281 ops/s | p50=  25.9us p95=  431.4us p99=   539.9us | srvCPU=25.9us/op cliCPU=2700ms | PSS=206.0M | conf=0 cerr=0
+  [pgwire mixed c=  4]     17496 ops/s | p50=  34.3us p95=  780.1us p99=  1453.7us | srvCPU=30.3us/op cliCPU=7300ms | PSS=207.5M | conf=8 cerr=0
+  [pgwire mixed c=  8]     32539 ops/s | p50=  34.5us p95= 1184.5us p99=  1470.4us | srvCPU=30.7us/op cliCPU=13320ms | PSS=211.3M | conf=15 cerr=0
+  [pgwire mixed c= 16]     50633 ops/s | p50=  40.2us p95= 1423.6us p99=  1632.0us | srvCPU=32.6us/op cliCPU=21610ms | PSS=214.3M | conf=128 cerr=0
+  [pgwire mixed c= 32]     69546 ops/s | p50=  49.2us p95= 1729.8us p99=  1934.9us | srvCPU=31.9us/op cliCPU=29380ms | PSS=219.8M | conf=411 cerr=0
+  [pgwire mixed c= 64]     89588 ops/s | p50=  61.6us p95= 2723.8us p99=  3168.2us | srvCPU=31.1us/op cliCPU=37420ms | PSS=223.6M | conf=1567 cerr=0
+  [pgwire mixed c=128]    130864 ops/s | p50=  72.8us p95= 3820.0us p99=  4716.6us | srvCPU=30.9us/op cliCPU=53520ms | PSS=229.2M | conf=6131 cerr=0
+  [pgwire mixed c=256]    143351 ops/s | p50= 109.6us p95= 7377.9us p99= 10134.8us | srvCPU=30.4us/op cliCPU=58750ms | PSS=236.0M | conf=19182 cerr=0
+Wrote §14 scaling JSON: /opt/dovetail-bench/cross_platform/out_linux_8v/s14_scaling_8v_pgwire.json
+[2026-12-22T00:17:30Z] Syncing /opt/dovetail-bench/cross_platform/out_linux_8v -> gs://dovetail-bench-4656e65b/benchmarks/cross_platform/linux_8v ...
+At file:///opt/dovetail-bench/cross_platform/out_linux_8v/**, worker process 7206 thread 139459841369920 listed 6...
+At gs://dovetail-bench-4656e65b/benchmarks/cross_platform/linux_8v/**, worker process 7206 thread 139459841369920 listed 5...
+Copying file:///opt/dovetail-bench/cross_platform/out_linux_8v/orchestrator.log to gs://dovetail-bench-4656e65b/benchmarks/cross_platform/linux_8v/orchestrator.log
+Copying file:///opt/dovetail-bench/cross_platform/out_linux_8v/s14_scaling_8v_pgwire.json to gs://dovetail-bench-4656e65b/benchmarks/cross_platform/linux_8v/s14_scaling_8v_pgwire.json
+  
+Copying file:///opt/dovetail-bench/cross_platform/out_linux_8v/stage_status.txt to gs://dovetail-bench-4656e65b/benchmarks/cross_platform/linux_8v/stage_status.txt
+
+
+Average throughput: 1.2MiB/s
+[2026-12-22T00:17:31Z] STAGE 2C: §14 8-vCPU Scaling — PostgreSQL 18
+=== §14 CPU SCALABILITY | target=pg18 | cpus=8 | warmup=10s measure=30s ===
+  [pg18 read  c=  1]     35617 ops/s | p50=  26.3us p95=   37.3us p99=    42.4us | srvCPU=0.0us/op cliCPU=9960ms | PSS=37.1M | conf=0 cerr=0
+  [pg18 read  c=  4]     97964 ops/s | p50=  39.6us p95=   46.9us p99=    58.8us | srvCPU=0.0us/op cliCPU=40550ms | PSS=39.6M | conf=0 cerr=0
+  [pg18 read  c=  8]    233408 ops/s | p50=  33.4us p95=   39.6us p99=    44.3us | srvCPU=0.0us/op cliCPU=73810ms | PSS=39.6M | conf=0 cerr=0
+  [pg18 read  c= 16]    220450 ops/s | p50=  70.8us p95=   87.2us p99=   116.1us | srvCPU=0.0us/op cliCPU=71790ms | PSS=39.6M | conf=0 cerr=0
+  [pg18 read  c= 32]    204031 ops/s | p50= 154.1us p95=  234.7us p99=   335.8us | srvCPU=0.0us/op cliCPU=67140ms | PSS=39.6M | conf=0 cerr=0
+  [pg18 read  c= 64]    183624 ops/s | p50= 337.3us p95=  533.1us p99=   744.6us | srvCPU=0.0us/op cliCPU=62480ms | PSS=44.4M | conf=0 cerr=0
+  [pg18 read  c=128]    177156 ops/s | p50= 702.0us p95= 1055.1us p99=  1697.3us | srvCPU=0.0us/op cliCPU=64410ms | PSS=47.6M | conf=0 cerr=0
+  [pg18 read  c=256]    156664 ops/s | p50=1509.3us p95= 2906.1us p99=  5662.6us | srvCPU=0.0us/op cliCPU=65190ms | PSS=47.6M | conf=0 cerr=0
+  [pg18 write c=  1]      2078 ops/s | p50= 474.2us p95=  599.7us p99=   683.3us | srvCPU=0.0us/op cliCPU=1380ms | PSS=43.5M | conf=0 cerr=0
+  [pg18 write c=  4]      5146 ops/s | p50= 765.2us p95=  961.3us p99=  1098.3us | srvCPU=0.0us/op cliCPU=3560ms | PSS=35.0M | conf=0 cerr=0
+  [pg18 write c=  8]     10617 ops/s | p50= 744.9us p95=  939.7us p99=  1040.5us | srvCPU=0.0us/op cliCPU=6320ms | PSS=47.6M | conf=0 cerr=0
+  [pg18 write c= 16]     21134 ops/s | p50= 741.0us p95=  949.8us p99=  1069.5us | srvCPU=0.0us/op cliCPU=10040ms | PSS=48.4M | conf=0 cerr=0
+  [pg18 write c= 32]     41545 ops/s | p50= 757.1us p95=  971.3us p99=  1114.0us | srvCPU=0.0us/op cliCPU=19140ms | PSS=42.5M | conf=0 cerr=0
+  [pg18 write c= 64]     58405 ops/s | p50=1050.1us p95= 1589.8us p99=  1956.7us | srvCPU=0.0us/op cliCPU=27590ms | PSS=44.6M | conf=0 cerr=0
+  [pg18 write c=128]     69449 ops/s | p50=1699.2us p95= 3148.4us p99=  4003.1us | srvCPU=0.0us/op cliCPU=34580ms | PSS=49.5M | conf=0 cerr=0
+  [pg18 write c=256]     65172 ops/s | p50=3453.2us p95= 8190.2us p99= 10920.5us | srvCPU=0.0us/op cliCPU=38260ms | PSS=49.7M | conf=0 cerr=0
+  [pg18 mixed c=  1]      5933 ops/s | p50=  45.5us p95=  528.6us p99=   613.3us | srvCPU=0.0us/op cliCPU=2350ms | PSS=46.2M | conf=0 cerr=0
+  [pg18 mixed c=  4]     16883 ops/s | p50=  54.1us p95=  797.2us p99=   921.3us | srvCPU=0.0us/op cliCPU=7590ms | PSS=42.8M | conf=0 cerr=0
+  [pg18 mixed c=  8]     33777 ops/s | p50=  55.6us p95=  779.8us p99=   897.1us | srvCPU=0.0us/op cliCPU=15010ms | PSS=35.4M | conf=0 cerr=0
+  [pg18 mixed c= 16]     63980 ops/s | p50=  67.1us p95=  794.8us p99=   921.5us | srvCPU=0.0us/op cliCPU=28270ms | PSS=44.8M | conf=0 cerr=0
+  [pg18 mixed c= 32]     95029 ops/s | p50= 123.0us p95= 1007.5us p99=  1224.7us | srvCPU=0.0us/op cliCPU=39850ms | PSS=46.3M | conf=0 cerr=0
+  [pg18 mixed c= 64]    110062 ops/s | p50= 265.3us p95= 1810.2us p99=  2594.7us | srvCPU=0.0us/op cliCPU=44390ms | PSS=49.7M | conf=0 cerr=0
+  [pg18 mixed c=128]    113415 ops/s | p50= 650.8us p95= 3810.0us p99=  5746.4us | srvCPU=0.0us/op cliCPU=47700ms | PSS=49.7M | conf=0 cerr=0
+  [pg18 mixed c=256]    100010 ops/s | p50=1826.0us p95= 7661.3us p99= 11613.4us | srvCPU=0.0us/op cliCPU=48660ms | PSS=49.8M | conf=0 cerr=0
+Wrote §14 scaling JSON: /opt/dovetail-bench/cross_platform/out_linux_8v/s14_scaling_8v_pg18.json
+[2026-12-22T00:34:05Z] Syncing /opt/dovetail-bench/cross_platform/out_linux_8v -> gs://dovetail-bench-4656e65b/benchmarks/cross_platform/linux_8v ...
+At file:///opt/dovetail-bench/cross_platform/out_linux_8v/**, worker process 11000 thread 134039943751488 listed 9...
+At gs://dovetail-bench-4656e65b/benchmarks/cross_platform/linux_8v/**, worker process 11000 thread 134039943751488 listed 6...
+Copying file:///opt/dovetail-bench/cross_platform/out_linux_8v/.phase3_linux_8v_done to gs://dovetail-bench-4656e65b/benchmarks/cross_platform/linux_8v/.phase3_linux_8v_done
+Copying file:///opt/dovetail-bench/cross_platform/out_linux_8v/SHA256SUMS.txt to gs://dovetail-bench-4656e65b/benchmarks/cross_platform/linux_8v/SHA256SUMS.txt
+  
+Copying file:///opt/dovetail-bench/cross_platform/out_linux_8v/orchestrator.log to gs://dovetail-bench-4656e65b/benchmarks/cross_platform/linux_8v/orchestrator.log
+Copying file:///opt/dovetail-bench/cross_platform/out_linux_8v/s14_scaling_8v_pg18.json to gs://dovetail-bench-4656e65b/benchmarks/cross_platform/linux_8v/s14_scaling_8v_pg18.json
+Copying file:///opt/dovetail-bench/cross_platform/out_linux_8v/stage_status.txt to gs://dovetail-bench-4656e65b/benchmarks/cross_platform/linux_8v/stage_status.txt

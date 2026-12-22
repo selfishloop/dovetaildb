@@ -1,0 +1,8 @@
+﻿
+00_install_system_packages (2026-12-20T19:38:46.6553301Z)
+01_install_rust_and_build (2026-12-20T19:46:28.4299549Z)
+02_stage1_smoke_and_harness (test=101 full=101 smoke=0 drv=0) (2026-12-20T19:56:39.9880272Z)
+03_stage2_soak_30m_fixed (rc=101) (2026-12-20T20:26:44.9188273Z)
+04_stage3_soak_30m_growing (rc=0) (2026-12-20T20:56:54.7611533Z)
+05_stage4_soak_2h_fixed (rc=0) (2026-12-20T22:56:59.8560663Z)
+06_stage5_soak_2h_growing (rc=0) (2026-12-21T00:57:10.7007386Z)

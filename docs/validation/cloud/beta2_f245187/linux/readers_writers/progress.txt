@@ -1,0 +1,8 @@
+20:03:19 gcc rc 0
+20:17:24 embedded rc 0
+20:17:26 setup pg18 rc 0
+20:17:27 setup dovetail rc 0
+20:19:27 wire rc 0
+20:21:13 pg new round 4 rc 0
+20:23:01 pg old round 4 rc 0
+20:23:01 DONE

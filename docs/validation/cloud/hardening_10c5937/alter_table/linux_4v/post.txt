@@ -1,0 +1,6 @@
+btree  explicit_txn=false runs_with_missing_rows=0/10 missing_rows=0 reported_by_integrity_check=0
+btree  explicit_txn=true runs_with_missing_rows=0/10 missing_rows=0 reported_by_integrity_check=0
+gin    explicit_txn=false runs_with_missing_rows=0/10 missing_rows=0 reported_by_integrity_check=0
+gin    explicit_txn=true runs_with_missing_rows=0/10 missing_rows=0 reported_by_integrity_check=0
+fts    explicit_txn=false runs_with_missing_rows=0/10 missing_rows=0 reported_by_integrity_check=0
+fts    explicit_txn=true runs_with_missing_rows=0/10 missing_rows=0 reported_by_integrity_check=0

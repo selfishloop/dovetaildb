@@ -1,0 +1,16 @@
+{
+  "git_commit": "4972a63",
+  "commits": [
+    "6fb7991 fix(txn): enforce atomic Snapshot Isolation on autocommit UPDATE, DELETE, UPSERT, and prepared UPDATE",
+    "aff952b fix(sql,pgwire): strict TIMESTAMP/TIMESTAMPTZ parsing, JDBC seconds preservation, and PG18 parity",
+    "4972a63 perf(pgwire): add guarded Linux/glibc mallopt(M_ARENA_MAX=2) tuning for <=4 vCPU hosts"
+  ],
+  "os": "Linux-7.0.0-1021-gcp-x86_64-with-glibc2.39",
+  "kernel": "7.0.0-1021-gcp",
+  "cpu": "Model name:                              Intel(R) Xeon(R) CPU @ 2.60GHz",
+  "vcpus": "4",
+  "glibc": "ldd (Ubuntu GLIBC 2.39-0ubuntu8.13) 2.39",
+  "rustc": "rustc 1.99.0 (b940084d7 2026-09-28)",
+  "jemalloc_pkg": "5.3.0-2build1",
+  "postgres_ref": "psql (PostgreSQL) 18.7 (Ubuntu 18.7-1.pgdg24.04+5)"
+}

@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="440" viewBox="0 0 920 440" font-family="Segoe UI, Arial, sans-serif">
+  <rect width="920" height="440" fill="#ffffff" rx="8"/>
+  <text x="85" y="30" font-size="17" font-weight="700" fill="#0f172a">Server CPU Time per Operation (µs/op) at 32 Clients (Mixed 70/30)</text>
+  <text x="85" y="50" font-size="12" fill="#475569">Embedded vs PG Wire across Linux 4v, Linux 8v, Windows 4v</text>
+  <line x1="85" y1="345.0" x2="890" y2="345.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="77" y="349.0" font-size="11" fill="#64748b" text-anchor="end">0</text>
+  <line x1="85" y1="291.0" x2="890" y2="291.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="77" y="295.0" font-size="11" fill="#64748b" text-anchor="end">8</text>
+  <line x1="85" y1="237.0" x2="890" y2="237.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="77" y="241.0" font-size="11" fill="#64748b" text-anchor="end">15</text>
+  <line x1="85" y1="183.0" x2="890" y2="183.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="77" y="187.0" font-size="11" fill="#64748b" text-anchor="end">23</text>
+  <line x1="85" y1="129.0" x2="890" y2="129.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="77" y="133.0" font-size="11" fill="#64748b" text-anchor="end">30</text>
+  <line x1="85" y1="75.0" x2="890" y2="75.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="77" y="79.0" font-size="11" fill="#64748b" text-anchor="end">38</text>
+  <text x="18" y="210.0" font-size="12" fill="#334155" transform="rotate(-90 18 210.0)" text-anchor="middle">CPU Time (µs/op)</text>
+  <rect x="134.1" y="256.5" width="34.0" height="88.5" fill="#2563eb" rx="2"/>
+  <text x="151.1" y="252.5" font-size="9" fill="#334155" text-anchor="middle">12.4</text>
+  <text x="152.1" y="361" font-size="10.5" fill="#1e293b" text-anchor="end" transform="rotate(-25 152.1 361)">Linux 4v Emb</text>
+  <rect x="268.2" y="247.2" width="34.0" height="97.8" fill="#2563eb" rx="2"/>
+  <text x="285.2" y="243.2" font-size="9" fill="#334155" text-anchor="middle">13.7</text>
+  <text x="286.2" y="361" font-size="10.5" fill="#1e293b" text-anchor="end" transform="rotate(-25 286.2 361)">Linux 8v Emb</text>
+  <rect x="402.4" y="241.0" width="34.0" height="104.0" fill="#2563eb" rx="2"/>
+  <text x="419.4" y="237.0" font-size="9" fill="#334155" text-anchor="middle">14.6</text>
+  <text x="420.4" y="361" font-size="10.5" fill="#1e293b" text-anchor="end" transform="rotate(-25 420.4 361)">Win 4v Emb</text>
+  <rect x="536.6" y="140.3" width="34.0" height="204.7" fill="#2563eb" rx="2"/>
+  <text x="553.6" y="136.3" font-size="9" fill="#334155" text-anchor="middle">28.7</text>
+  <text x="554.6" y="361" font-size="10.5" fill="#1e293b" text-anchor="end" transform="rotate(-25 554.6 361)">Linux 4v PGW</text>
+  <rect x="670.8" y="117.7" width="34.0" height="227.3" fill="#2563eb" rx="2"/>
+  <text x="687.8" y="113.7" font-size="9" fill="#334155" text-anchor="middle">31.9</text>
+  <text x="688.8" y="361" font-size="10.5" fill="#1e293b" text-anchor="end" transform="rotate(-25 688.8 361)">Linux 8v PGW</text>
+  <rect x="804.9" y="110.2" width="34.0" height="234.8" fill="#2563eb" rx="2"/>
+  <text x="821.9" y="106.2" font-size="9" fill="#334155" text-anchor="middle">33.0</text>
+  <text x="822.9" y="361" font-size="10.5" fill="#1e293b" text-anchor="end" transform="rotate(-25 822.9 361)">Win 4v PGW</text>
+  <rect x="85" y="412" width="12" height="12" fill="#2563eb" rx="2"/>
+  <text x="101" y="422" font-size="11.5" fill="#1e293b">CPU µs/op</text>
+</svg>

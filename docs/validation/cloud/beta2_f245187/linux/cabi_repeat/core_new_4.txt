@@ -1,0 +1,18 @@
+==============================================================================================================
+  DovetailDB v0.2.0-beta.1 vs SQLite 3.45.1 — Standard Benchmark Harness
+  Platform: linux-x86_64 | CPUs: 4 | Suite: core | Rounds: 3 | p99-scale: 1x
+  SQLite: page_size=4096B | cache=equal-total | writer=busy-timeout | OS page cache: warm/unflushed (isolated proc/run)
+==============================================================================================================
+
+[core  ] 10K Prepared SQL PK Reads       | DT      4.0ms  SQ     14.8ms ( 3.65x) | Peak    7.1 vs    5.2 MiB | Disk   1.1 vs   0.2 MiB | DT:sum=50231778 tb=60000
+[core  ] 10K PK Reads (C-ABI vs C-ABI)   | DT      5.8ms  SQ     14.6ms ( 2.52x) | Peak    8.5 vs    5.1 MiB | Disk   1.1 vs   0.2 MiB | DT:C-ABI sum=50231778 tb=60000
+[core  ] 10K SQL INSERT (1 Txn, FULL)    | DT      6.0ms  SQ      6.3ms ( 1.05x) | Peak    8.9 vs    6.0 MiB | Disk   1.1 vs   0.4 MiB | DT:reopen=10000
+[core  ] Durable Commit 1W x 400 (FULL)  | DT    118.7ms  SQ    331.6ms ( 2.79x) | Peak    5.4 vs    5.2 MiB | Disk   0.3 vs   0.0 MiB | DT:syncs=400 (1.0tx/s) p99=0.89ms ckpt=1.3ms ok=400
+[core  ] Durable Commit 8W x 50 (FULL)   | DT     34.2ms  SQ    574.9ms (16.83x) | Peak    5.6 vs    6.4 MiB | Disk   0.3 vs   0.0 MiB | DT:syncs=97 (4.1tx/s) p99=1.30ms ckpt=1.2ms ok=400
+[core  ] Durable Commit 8W (SQ AppMutex) | DT     33.5ms  SQ    354.9ms (10.59x) | Peak    5.7 vs    6.4 MiB | Disk   0.3 vs   0.0 MiB | DT:syncs=95 (4.2tx/s) p99=1.21ms ckpt=1.3ms ok=400
+[core  ] 3-Table Star JOIN + GROUP BY    | DT      5.4ms  SQ     24.8ms ( 4.63x) | Peak   15.5 vs    7.2 MiB | Disk   2.1 vs   0.9 MiB | DT:groups=50 qty=120000
+[core  ] 50K JSONB Load + @> Filter      | DT     37.8ms  SQ     41.7ms ( 1.10x) | Peak   20.8 vs   14.5 MiB | Disk   4.1 vs   3.0 MiB | DT:query=4.4ms hits=10000
+[core  ] 50K FTS Index Build + Top-20    | DT    102.6ms  SQ    150.9ms ( 1.47x) | Peak   41.7 vs   29.7 MiB | Disk  13.6 vs  10.4 MiB | DT:top20=0.45ms
+
+Wrote Markdown report: /opt/dovetail-bench/val_f245187/cabi/core_new_4.md
+Wrote JSON report: /opt/dovetail-bench/val_f245187/cabi/core_new_4.json

@@ -1,0 +1,504 @@
+   Compiling dovetail-pgwire v0.2.0-beta.1 (/opt/dovetail-bench/cross_platform/src/crates/dovetail-pgwire)
+   Compiling dovetail-db v0.2.0-beta.1 (/opt/dovetail-bench/cross_platform/src/crates/dovetail-db)
+   Compiling dovetail-cli v0.2.0-beta.1 (/opt/dovetail-bench/cross_platform/src/cli/dovetail-cli)
+warning: field `baseline_metrics` is never read
+  --> crates/dovetail-pgwire/examples/pgwire_bench/server_proc.rs:50:9
+   |
+46 | pub struct ServerProcess {
+   |            ------------- field in this struct
+...
+50 |     pub baseline_metrics: ProcMetrics,
+   |         ^^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: method `metrics` is never used
+   --> crates/dovetail-pgwire/examples/pgwire_bench/server_proc.rs:136:12
+    |
+ 53 | impl ServerProcess {
+    | ------------------ method in this implementation
+...
+136 |     pub fn metrics(&self) -> ProcMetrics {
+    |            ^^^^^^^
+
+warning: `dovetail-pgwire` (example "pg18_and_scaling_bench") generated 2 warnings
+warning: unused variable: `dt_cnt`
+   --> crates/dovetail-db/examples/bench_vs_sqlite.rs:200:10
+    |
+200 |     let (dt_cnt, dt_sum) = db.scan_filter_sum_i64(tid, 1, 50_000, 2).unwrap();
+    |          ^^^^^^ help: if this is intentional, prefix it with an underscore: `_dt_cnt`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `dt_sum`
+   --> crates/dovetail-db/examples/bench_vs_sqlite.rs:200:18
+    |
+200 |     let (dt_cnt, dt_sum) = db.scan_filter_sum_i64(tid, 1, 50_000, 2).unwrap();
+    |                  ^^^^^^ help: if this is intentional, prefix it with an underscore: `_dt_sum`
+
+warning: unused variable: `dt_wal_bytes`
+   --> crates/dovetail-db/examples/bench_vs_sqlite.rs:204:9
+    |
+204 |     let dt_wal_bytes = db.wal_stats().wal_bytes_written;
+    |         ^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_dt_wal_bytes`
+
+warning: unused variable: `dt_build`
+   --> crates/dovetail-db/examples/bench_fts_vs_sqlite.rs:210:9
+    |
+210 |     let dt_build = t0.elapsed();
+    |         ^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_dt_build`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `dt_q1_cnt`
+   --> crates/dovetail-db/examples/bench_fts_vs_sqlite.rs:216:9
+    |
+216 |     let dt_q1_cnt = db.query_fts(tid, "idx_articles_fts", "rust wal").unwrap().len();
+    |         ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_dt_q1_cnt`
+
+warning: unused variable: `dt_q1`
+   --> crates/dovetail-db/examples/bench_fts_vs_sqlite.rs:221:9
+    |
+221 |     let dt_q1 = t0.elapsed() / iters;
+    |         ^^^^^ help: if this is intentional, prefix it with an underscore: `_dt_q1`
+
+warning: unused variable: `dt_q2_cnt`
+   --> crates/dovetail-db/examples/bench_fts_vs_sqlite.rs:224:9
+    |
+224 |     let dt_q2_cnt = db
+    |         ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_dt_q2_cnt`
+
+warning: unused variable: `dt_q2`
+   --> crates/dovetail-db/examples/bench_fts_vs_sqlite.rs:234:9
+    |
+234 |     let dt_q2 = t0.elapsed() / iters;
+    |         ^^^^^ help: if this is intentional, prefix it with an underscore: `_dt_q2`
+
+warning: unused variable: `dt_q3_cnt`
+   --> crates/dovetail-db/examples/bench_fts_vs_sqlite.rs:240:9
+    |
+240 |     let dt_q3_cnt = db.execute_prepared(&q3_stmt, &[]).unwrap().rows.len();
+    |         ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_dt_q3_cnt`
+
+warning: unused variable: `dt_q3_sql`
+   --> crates/dovetail-db/examples/bench_fts_vs_sqlite.rs:245:9
+    |
+245 |     let dt_q3_sql = t0.elapsed() / iters;
+    |         ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_dt_q3_sql`
+
+warning: unused variable: `dt_q3_idx`
+   --> crates/dovetail-db/examples/bench_fts_vs_sqlite.rs:253:9
+    |
+253 |     let dt_q3_idx = t0.elapsed() / iters;
+    |         ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_dt_q3_idx`
+
+warning: unused variable: `dt_q4_cnt`
+   --> crates/dovetail-db/examples/bench_fts_vs_sqlite.rs:256:9
+    |
+256 |     let dt_q4_cnt = db
+    |         ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_dt_q4_cnt`
+
+warning: unused variable: `dt_q4`
+   --> crates/dovetail-db/examples/bench_fts_vs_sqlite.rs:266:9
+    |
+266 |     let dt_q4 = t0.elapsed() / iters;
+    |         ^^^^^ help: if this is intentional, prefix it with an underscore: `_dt_q4`
+
+warning: `dovetail-db` (example "bench_vs_sqlite") generated 3 warnings (run `cargo fix --example "bench_vs_sqlite" -p dovetail-db` to apply 3 suggestions)
+warning: unused variable: `dt_3join`
+   --> crates/dovetail-db/examples/bench_sql_joins_vs_sqlite.rs:283:9
+    |
+283 |     let dt_3join = t0.elapsed();
+    |         ^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_dt_3join`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `dt_b1_sum`
+   --> crates/dovetail-db/examples/bench_sql_joins_vs_sqlite.rs:284:9
+    |
+284 |     let dt_b1_sum: i64 = res1
+    |         ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_dt_b1_sum`
+
+warning: unused variable: `dt_bloom`
+   --> crates/dovetail-db/examples/bench_sql_joins_vs_sqlite.rs:303:9
+    |
+303 |     let dt_bloom = t0.elapsed();
+    |         ^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_dt_bloom`
+
+warning: unused variable: `dt_b2_sum`
+   --> crates/dovetail-db/examples/bench_sql_joins_vs_sqlite.rs:304:9
+    |
+304 |     let dt_b2_sum: i64 = res2
+    |         ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_dt_b2_sum`
+
+warning: unused variable: `dt_jjoin`
+   --> crates/dovetail-db/examples/bench_sql_joins_vs_sqlite.rs:323:9
+    |
+323 |     let dt_jjoin = t0.elapsed();
+    |         ^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_dt_jjoin`
+
+warning: unused variable: `dt_b3_sum`
+   --> crates/dovetail-db/examples/bench_sql_joins_vs_sqlite.rs:324:9
+    |
+324 |     let dt_b3_sum: i64 = res3
+    |         ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_dt_b3_sum`
+
+warning: unused variable: `dt_pk`
+   --> crates/dovetail-db/examples/bench_sql_joins_vs_sqlite.rs:343:9
+    |
+343 |     let dt_pk = t0.elapsed();
+    |         ^^^^^ help: if this is intentional, prefix it with an underscore: `_dt_pk`
+
+warning: `dovetail-db` (example "bench_fts_vs_sqlite") generated 10 warnings (run `cargo fix --example "bench_fts_vs_sqlite" -p dovetail-db` to apply 10 suggestions)
+warning: variable `raw_text_bytes` is assigned to, but never used
+   --> crates/dovetail-db/examples/bench_mvcc_json_vs_sqlite.rs:140:9
+    |
+140 |     let mut raw_text_bytes = 0usize;
+    |         ^^^^^^^^^^^^^^^^^^
+    |
+    = note: consider using `_raw_text_bytes` instead
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable `djb_bytes_total` is assigned to, but never used
+   --> crates/dovetail-db/examples/bench_mvcc_json_vs_sqlite.rs:188:9
+    |
+188 |     let mut djb_bytes_total = 0usize;
+    |         ^^^^^^^^^^^^^^^^^^^
+    |
+    = note: consider using `_djb_bytes_total` instead
+
+warning: unused variable: `dt_load`
+   --> crates/dovetail-db/examples/bench_mvcc_json_vs_sqlite.rs:198:9
+    |
+198 |     let dt_load = t0.elapsed();
+    |         ^^^^^^^ help: if this is intentional, prefix it with an underscore: `_dt_load`
+
+warning: unused variable: `dt_path_scan`
+   --> crates/dovetail-db/examples/bench_mvcc_json_vs_sqlite.rs:205:9
+    |
+205 |     let dt_path_scan = t0.elapsed();
+    |         ^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_dt_path_scan`
+
+warning: unused variable: `dt_contains_scan`
+   --> crates/dovetail-db/examples/bench_mvcc_json_vs_sqlite.rs:211:9
+    |
+211 |     let dt_contains_scan = t0.elapsed();
+    |         ^^^^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_dt_contains_scan`
+
+warning: unused variable: `dt_expr_lookup`
+   --> crates/dovetail-db/examples/bench_mvcc_json_vs_sqlite.rs:227:9
+    |
+227 |     let dt_expr_lookup = t0.elapsed() / 100;
+    |         ^^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_dt_expr_lookup`
+
+warning: unused variable: `dt_gin_lookup`
+   --> crates/dovetail-db/examples/bench_mvcc_json_vs_sqlite.rs:238:9
+    |
+238 |     let dt_gin_lookup = t0.elapsed() / 100;
+    |         ^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_dt_gin_lookup`
+
+warning: unused variable: `dt_mvcc_mixed`
+   --> crates/dovetail-db/examples/bench_mvcc_json_vs_sqlite.rs:282:9
+    |
+282 |     let dt_mvcc_mixed = t0.elapsed();
+    |         ^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_dt_mvcc_mixed`
+
+warning: value assigned to `raw_text_bytes` is never read
+   --> crates/dovetail-db/examples/bench_mvcc_json_vs_sqlite.rs:155:9
+    |
+155 |         raw_text_bytes += json.len();
+    |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = help: maybe it is overwritten before being read?
+    = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+
+warning: value assigned to `djb_bytes_total` is never read
+   --> crates/dovetail-db/examples/bench_mvcc_json_vs_sqlite.rs:193:13
+    |
+193 |             djb_bytes_total += b.len();
+    |             ^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = help: maybe it is overwritten before being read?
+
+warning: `dovetail-db` (example "bench_sql_joins_vs_sqlite") generated 7 warnings (run `cargo fix --example "bench_sql_joins_vs_sqlite" -p dovetail-db` to apply 7 suggestions)
+warning: `dovetail-db` (example "bench_mvcc_json_vs_sqlite") generated 10 warnings (run `cargo fix --example "bench_mvcc_json_vs_sqlite" -p dovetail-db` to apply 6 suggestions)
+   Compiling dovetail-storage v0.2.0-beta.1 (/opt/dovetail-bench/cross_platform/src/crates/dovetail-storage)
+   Compiling dovetail-wal v0.2.0-beta.1 (/opt/dovetail-bench/cross_platform/src/crates/dovetail-wal)
+   Compiling dovetail-txn v0.2.0-beta.1 (/opt/dovetail-bench/cross_platform/src/crates/dovetail-txn)
+   Compiling dovetail-sql v0.2.0-beta.1 (/opt/dovetail-bench/cross_platform/src/crates/dovetail-sql)
+   Compiling dovetail-json v0.2.0-beta.1 (/opt/dovetail-bench/cross_platform/src/crates/dovetail-json)
+   Compiling dovetail-common v0.2.0-beta.1 (/opt/dovetail-bench/cross_platform/src/crates/dovetail-common)
+    Finished `release` profile [optimized] target(s) in 4m 14s
+     Running unittests src/main.rs (target/release/deps/dovetail_cli-30003163cefb9186)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/cli_flags.rs (target/release/deps/cli_flags-012d7ac24e3caf8e)
+
+running 1 test
+test cli_help_and_short_h_exit_zero_and_create_zero_files ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/release/deps/dovetail_common-b4e131a422e1a56c)
+
+running 8 tests
+test checksum::tests::standard_test_vector ... ok
+test crypto::tests::rfc8439_chacha20_poly1305_official_test_vector ... ok
+test checksum::tests::hw_matches_sw_across_lengths ... ok
+test decimal::tests::exact_decimal_arithmetic_and_16byte_roundtrip ... ok
+test decimal::tests::uuid_date_time_roundtrips ... ok
+test german_string::tests::inline_and_out_of_line_roundtrip ... ok
+test schema::tests::computes_o1_fixed_and_varlen_offsets ... ok
+test crypto::tests::lz_compress_roundtrip_and_high_json_compression_ratio ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/release/deps/dovetail_db-2f157246a3b0c4cc)
+
+running 14 tests
+test fts::tests::turkish_tokenizer_query_dsl_bm25_and_snippet ... ok
+test tests::full_text_search_index_bm25_turkish_phrases_updates_and_persistence ... ok
+test tests::end_to_end_sql_joins_aggregates_jsonb_and_explain ... ok
+test tests::end_to_end_crash_recovery_without_checkpoint ... ok
+test tests::grup2_cte_subqueries_set_ops_lateral_json_and_schema_evolution ... ok
+test tests::grup6_window_frames_string_json_agg_datetime_math_regex_sys_and_copy ... ok
+test tests::grup2_polish_decimal_date_time_uuid_array_unique_index_and_connection_txn_parity ... ok
+test tests::grup4_upsert_returning_windows_recursive_views_savepoints_composite_fk ... ok
+test tests::json_expression_index_gin_index_and_dict_persistence ... ok
+test tests::mvcc_snapshot_isolation_rollback_and_conflict_detection ... ok
+test tests::multi_statement_batch_execute_for_database_connection_triggers_and_prepared ... ok
+test tests::grup5_ddl_constraints_triggers_partial_idx_and_advanced_joins_queries ... ok
+test tests::production_hardening_persistent_indexes_overflow_sessions_and_vacuum ... ok
+test tests::vacuum_into_hot_online_snapshot_backup_full_catalog_and_encrypted ... ok
+
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.17s
+
+     Running tests/concurrent_write_atomicity.rs (target/release/deps/concurrent_write_atomicity-fb4c9c60865f619a)
+
+running 8 tests
+test concurrent_upsert_on_conflict_do_update_and_do_nothing_atomicity ... ok
+test autocommit_update_connection_zero_lost_updates_per_key_and_reopen ... ok
+test autocommit_update_direct_database_zero_lost_updates_per_key ... ok
+test multi_row_update_in_explicit_txn_is_statement_atomic_on_conflict ... ok
+test concurrent_delete_returning_and_update_vs_delete_atomicity ... ok
+test disjoint_keys_update_concurrently_without_global_lock_conflicts ... ok
+test prepared_update_and_fast_pk_update_atomicity ... ok
+test update_returning_concurrent_sequence_is_exact_and_gapless ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.19s
+
+     Running tests/crash_fuzz_and_security.rs (target/release/deps/crash_fuzz_and_security-333a2764f949bf2f)
+
+running 8 tests
+test database_os_file_lock_prevents_concurrent_open ... ok
+test encrypted_database_zero_plaintext_compression_and_tamper_detection ... ok
+test persisted_serial_default_unique_and_read_only_shared_readers ... ok
+test pragma_integrity_check_detects_silent_disk_bit_flip ... ok
+test deterministic_crash_fuzz_with_torn_wal_writes_and_oracle ... ok
+test no_steal_uncommitted_crash_never_leaks_dirty_pages ... ok
+test torn_16kb_data_page_recovered_via_doublewrite_buffer ... ok
+test torn_meta_page_ab_slot_recovery ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.15s
+
+     Running tests/differential_sqlite_fuzzer.rs (target/release/deps/differential_sqlite_fuzzer-314f12a2e5e35dcb)
+
+running 1 test
+test differential_sql_fuzzer_matches_sqlite_across_250_queries_and_txns ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.12s
+
+     Running tests/nulls_order_and_correctness.rs (target/release/deps/nulls_order_and_correctness-41a24d017512db39)
+
+running 4 tests
+test group_by_and_order_by_nulls_first_last_asc_desc_and_multi_col ... ok
+test null_three_valued_logic_for_in_and_not_in ... ok
+test fts_equal_bm25_scores_have_deterministic_tie_break ... ok
+test gin_nested_jsonb_excludes_split_array_elements_and_matches_full_scan ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+     Running tests/pk_uniqueness.rs (target/release/deps/pk_uniqueness-6a70f2a07408f684)
+
+running 3 tests
+test pk_uniqueness_normal_on_conflict_upsert_and_prepared ... ok
+test pk_uniqueness_multirow_atomicity_indexes_and_reopen_recovery ... ok
+test pk_uniqueness_concurrent_insert_race_exactly_one_winner ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+
+     Running tests/streaming_and_eviction.rs (target/release/deps/streaming_and_eviction-4e878b984942e1f8)
+
+running 11 tests
+test gin_fts_batched_txn_ryow_savepoint_rollback ... ok
+test batch_dirty_eviction_tiny_pool_durability_and_reopen ... ok
+test key8_leaf_prefix_downgrade_null_transitions_and_large_varlen_rows ... ok
+test batch_ops_wal_single_pass_and_encrypted_crash_recovery ... ok
+test streaming_cursor_mvcc_limit_offset_and_early_stop ... ok
+test mvcc_concurrent_hotspot_rollback_never_hides_live_rows ... ok
+test streaming_single_table_aggregates_and_empty_table_semantics ... ok
+test streaming_topk_order_by_limit_offset_and_nulls ... ok
+test uncommitted_spill_large_txn_tiny_pool_and_rollback ... ok
+test key17_secondary_index_prefix_boundaries_and_compaction ... ok
+test vacuum_physically_shrinks_file_and_preserves_data ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.20s
+
+     Running tests/timestamp_parsing.rs (target/release/deps/timestamp_parsing-3d34f15300d1a935)
+
+running 3 tests
+test jdbc_seconds_preserved_across_all_tz_formats ... ok
+test invalid_dates_times_and_timestamps_never_default_to_zero ... ok
+test sql_timestamp_and_timestamptz_columns_and_casts_persist_across_reopen ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running unittests src/lib.rs (target/release/deps/dovetail_ffi-95cf6fa65b06153c)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/release/deps/dovetail_json-ce344c1b35f77800)
+
+running 1 test
+test tests::full_postgresql_jsonb_operator_parity_and_gin_tokens ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/release/deps/dovetail_pgwire-6e2f460e232788ad)
+
+running 3 tests
+test tests::pgwire_binary_numeric_array_and_protocol_hardening ... ok
+test tests::dbeaver_jdbc_and_psql_introspection_compatibility ... ok
+test tests::pgwire_v3_end_to_end_simple_extended_auth_txns_and_catalog ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.71s
+
+     Running unittests src/bin/dovetail-bench.rs (target/release/deps/dovetail_bench-69b23fff2f9b086c)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/main.rs (target/release/deps/dovetail_pgwire-a9ce8a06c59eb913)
+
+running 2 tests
+test tests::allocator_tuning_applies_on_le_4_vcpus_when_unguarded ... ok
+test tests::allocator_tuning_respects_all_override_and_safety_guards ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/metadata_persistence.rs (target/release/deps/metadata_persistence-1568c0044ac305f6)
+
+running 2 tests
+test embedded_created_table_preserves_narrow_oids_in_pgwire ... ok
+test narrow_pg_oids_persist_across_session_restart_and_reopen ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+
+     Running tests/pg_differential.rs (target/release/deps/pg_differential-6d64612ce0e8a342)
+
+running 1 test
+test pg_differential_protocol_regression ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+
+     Running unittests src/lib.rs (target/release/deps/dovetail_sql-2ba218f18fc27c88)
+
+running 7 tests
+test tests::parses_complex_join_and_postgresql_jsonb_sql ... ok
+test tests::parses_decimal_date_time_uuid_array_and_unique_index ... ok
+test tests::parses_cte_subqueries_set_ops_lateral_json_tvf_and_alter_table ... ok
+test tests::parses_grup4_upsert_returning_windows_recursive_views_savepoints_composite_fk ... ok
+test tests::parses_grup5_ddl_constraints_triggers_partial_idx_and_advanced_joins_queries ... ok
+test tests::parses_grup6_window_frames_datetime_regex_system_catalog_and_copy ... ok
+test tests::splits_and_parses_multi_statement_sql_batches ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/release/deps/dovetail_storage-0bb0d21e125cde5a)
+
+running 7 tests
+test lockfile::tests::exclusive_os_file_lock_blocks_concurrent_opener_and_releases_on_drop ... ok
+test row::tests::compact_row_v3_i32_implicit_varlen_frozen_and_patch ... ok
+test row::tests::encode_decode_row_with_inline_and_out_of_line_german_strings ... ok
+test row::tests::i64_key_preserves_signed_order ... ok
+test btree::tests::overflow_large_values_and_vacuum_reclamation ... ok
+test buffer_pool::tests::s3_fifo_resists_scan_pollution ... ok
+test btree::tests::btree_splits_point_lookups_range_scan_and_delete ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+
+     Running unittests src/lib.rs (target/release/deps/dovetail_txn-9a331d8a0b958619)
+
+running 2 tests
+test tests::snapshot_isolation_visibility_and_gc ... ok
+test tests::txn_statuses_pruned_and_bounded ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running unittests src/lib.rs (target/release/deps/dovetail_wal-d641b1f2d29377e1)
+
+running 1 test
+test recovery::tests::group_commit_and_torn_write_crash_recovery ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+   Doc-tests dovetail_common
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests dovetail_db
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests dovetail_ffi
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests dovetail_json
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests dovetail_pgwire
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests dovetail_sql
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests dovetail_storage
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests dovetail_txn
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests dovetail_wal
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

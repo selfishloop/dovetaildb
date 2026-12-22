@@ -1,0 +1,24 @@
+{
+  "os": "linux-x86_64",
+  "target": "embedded",
+  "cpus": 4,
+  "warmup_s": 10,
+  "measure_s": 30,
+  "results": [
+    {"target":"embedded","cpus":4,"workload":"read","clients":1,"ops":54105728,"throughput":1802547.63,"p50_us":0.52,"p95_us":0.78,"p99_us":1.04,"server_cpu_ms":30010.0,"client_cpu_ms":0.0,"cpu_us_per_op":0.555,"peak_rss_mib":62.70,"pss_mib":37.20,"conflicts":0},
+    {"target":"embedded","cpus":4,"workload":"read","clients":8,"ops":81754915,"throughput":2722430.23,"p50_us":1.37,"p95_us":2.01,"p99_us":2.48,"server_cpu_ms":119970.0,"client_cpu_ms":0.0,"cpu_us_per_op":1.467,"peak_rss_mib":107.52,"pss_mib":107.52,"conflicts":0},
+    {"target":"embedded","cpus":4,"workload":"read","clients":16,"ops":80832277,"throughput":2692260.58,"p50_us":1.38,"p95_us":2.02,"p99_us":2.46,"server_cpu_ms":119970.0,"client_cpu_ms":0.0,"cpu_us_per_op":1.484,"peak_rss_mib":127.26,"pss_mib":127.26,"conflicts":0},
+    {"target":"embedded","cpus":4,"workload":"read","clients":32,"ops":82127174,"throughput":2735340.63,"p50_us":1.38,"p95_us":1.99,"p99_us":2.36,"server_cpu_ms":119960.0,"client_cpu_ms":0.0,"cpu_us_per_op":1.461,"peak_rss_mib":148.44,"pss_mib":148.44,"conflicts":0},
+    {"target":"embedded","cpus":4,"workload":"read","clients":64,"ops":83592024,"throughput":2783435.94,"p50_us":1.36,"p95_us":1.97,"p99_us":2.32,"server_cpu_ms":119980.0,"client_cpu_ms":0.0,"cpu_us_per_op":1.435,"peak_rss_mib":167.80,"pss_mib":167.80,"conflicts":0},
+    {"target":"embedded","cpus":4,"workload":"write","clients":1,"ops":77772,"throughput":2592.37,"p50_us":354.71,"p95_us":532.20,"p99_us":1262.70,"server_cpu_ms":3170.0,"client_cpu_ms":0.0,"cpu_us_per_op":40.760,"peak_rss_mib":167.90,"pss_mib":128.63,"conflicts":0},
+    {"target":"embedded","cpus":4,"workload":"write","clients":8,"ops":263196,"throughput":8767.66,"p50_us":773.23,"p95_us":1707.99,"p99_us":1988.03,"server_cpu_ms":10040.0,"client_cpu_ms":0.0,"cpu_us_per_op":38.146,"peak_rss_mib":167.90,"pss_mib":136.30,"conflicts":30},
+    {"target":"embedded","cpus":4,"workload":"write","clients":16,"ops":432658,"throughput":14412.22,"p50_us":925.87,"p95_us":1842.00,"p99_us":2143.53,"server_cpu_ms":15570.0,"client_cpu_ms":0.0,"cpu_us_per_op":35.987,"peak_rss_mib":167.90,"pss_mib":137.96,"conflicts":168},
+    {"target":"embedded","cpus":4,"workload":"write","clients":32,"ops":652141,"throughput":21720.35,"p50_us":1531.32,"p95_us":1977.39,"p99_us":2277.63,"server_cpu_ms":22580.0,"client_cpu_ms":0.0,"cpu_us_per_op":34.624,"peak_rss_mib":167.90,"pss_mib":139.79,"conflicts":623},
+    {"target":"embedded","cpus":4,"workload":"write","clients":64,"ops":853986,"throughput":28439.71,"p50_us":2289.27,"p95_us":3000.25,"p99_us":3415.17,"server_cpu_ms":29820.0,"client_cpu_ms":0.0,"cpu_us_per_op":34.919,"peak_rss_mib":167.90,"pss_mib":144.14,"conflicts":2523},
+    {"target":"embedded","cpus":4,"workload":"mixed","clients":1,"ops":250193,"throughput":8339.70,"p50_us":1.74,"p95_us":438.95,"p99_us":603.41,"server_cpu_ms":3280.0,"client_cpu_ms":0.0,"cpu_us_per_op":13.110,"peak_rss_mib":167.90,"pss_mib":144.82,"conflicts":0},
+    {"target":"embedded","cpus":4,"workload":"mixed","clients":8,"ops":890582,"throughput":29667.62,"p50_us":1.93,"p95_us":1367.30,"p99_us":1733.76,"server_cpu_ms":11690.0,"client_cpu_ms":0.0,"cpu_us_per_op":13.126,"peak_rss_mib":167.90,"pss_mib":147.40,"conflicts":39},
+    {"target":"embedded","cpus":4,"workload":"mixed","clients":16,"ops":1362112,"throughput":45369.55,"p50_us":2.12,"p95_us":1699.27,"p99_us":2029.36,"server_cpu_ms":20080.0,"client_cpu_ms":0.0,"cpu_us_per_op":14.742,"peak_rss_mib":167.90,"pss_mib":150.33,"conflicts":138},
+    {"target":"embedded","cpus":4,"workload":"mixed","clients":32,"ops":2072434,"throughput":69024.93,"p50_us":1.76,"p95_us":1865.73,"p99_us":2205.23,"server_cpu_ms":25740.0,"client_cpu_ms":0.0,"cpu_us_per_op":12.420,"peak_rss_mib":167.90,"pss_mib":151.77,"conflicts":640},
+    {"target":"embedded","cpus":4,"workload":"mixed","clients":64,"ops":2755831,"throughput":91778.11,"p50_us":1.71,"p95_us":2783.32,"p99_us":3214.84,"server_cpu_ms":33740.0,"client_cpu_ms":0.0,"cpu_us_per_op":12.243,"peak_rss_mib":167.90,"pss_mib":153.35,"conflicts":2383}
+  ]
+}

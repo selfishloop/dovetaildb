@@ -1,0 +1,17 @@
+== before (ce79d1d)
+btree  explicit_txn=false runs_with_missing_rows=0/10 missing_rows=0 reported_by_integrity_check=0
+btree  explicit_txn=true runs_with_missing_rows=0/10 missing_rows=0 reported_by_integrity_check=0
+gin    explicit_txn=false runs_with_missing_rows=10/10 missing_rows=434 reported_by_integrity_check=0
+gin    explicit_txn=true runs_with_missing_rows=10/10 missing_rows=684 reported_by_integrity_check=0
+fts    explicit_txn=false runs_with_missing_rows=10/10 missing_rows=1351 reported_by_integrity_check=0
+fts    explicit_txn=true runs_with_missing_rows=10/10 missing_rows=1547 reported_by_integrity_check=0
+
+== 72a4893
+btree  explicit_txn=false runs_with_missing_rows=0/10 missing_rows=0 reported_by_integrity_check=0
+btree  explicit_txn=true runs_with_missing_rows=0/10 missing_rows=0 reported_by_integrity_check=0
+gin    explicit_txn=false runs_with_missing_rows=0/10 missing_rows=0 reported_by_integrity_check=0
+gin    explicit_txn=true runs_with_missing_rows=0/10 missing_rows=0 reported_by_integrity_check=0
+fts    explicit_txn=false runs_with_missing_rows=0/10 missing_rows=0 reported_by_integrity_check=0
+fts    explicit_txn=true runs_with_missing_rows=0/10 missing_rows=0 reported_by_integrity_check=0
+
+Regression test concurrent_index_writes: FAILED on addb4cd, passes on 9924d5e (workspace 117/117).

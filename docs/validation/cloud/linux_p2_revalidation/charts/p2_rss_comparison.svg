@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="860" height="380" viewBox="0 0 860 380" style="font-family:Segoe UI,Arial,sans-serif;background:#ffffff">
+<text x="430" y="30" text-anchor="middle" font-size="16" font-weight="bold" fill="#111827">DovetailDB P2 Revalidation (4972a63) — Linux RSS by Allocator (3-Round Medians)</text>
+<text x="430" y="50" text-anchor="middle" font-size="12" fill="#4b5563">GCP n2-standard-4 (4 vCPU / 16 GiB) | 100K Fixed Dataset | 32 Clients | 70/30 R/W | WAL+FULL | 0 Lost Updates</text>
+<line x1="80" y1="295.0" x2="820" y2="295.0" stroke="#e5e7eb" stroke-width="1" />
+<text x="72" y="299.0" text-anchor="end" font-size="10" fill="#374151">0 MiB</text>
+<line x1="80" y1="249.6" x2="820" y2="249.6" stroke="#10b981" stroke-width="1" stroke-dasharray="4,4"/>
+<text x="72" y="253.6" text-anchor="end" font-size="10" fill="#374151">32 MiB (Ideal)</text>
+<line x1="80" y1="204.2" x2="820" y2="204.2" stroke="#f59e0b" stroke-width="1" stroke-dasharray="4,4"/>
+<text x="72" y="208.2" text-anchor="end" font-size="10" fill="#374151">64 MiB (Target)</text>
+<line x1="80" y1="158.7" x2="820" y2="158.7" stroke="#e5e7eb" stroke-width="1" />
+<text x="72" y="162.7" text-anchor="end" font-size="10" fill="#374151">96 MiB</text>
+<line x1="80" y1="113.3" x2="820" y2="113.3" stroke="#e5e7eb" stroke-width="1" />
+<text x="72" y="117.3" text-anchor="end" font-size="10" fill="#374151">128 MiB</text>
+<line x1="80" y1="82.1" x2="820" y2="82.1" stroke="#e5e7eb" stroke-width="1" />
+<text x="72" y="86.1" text-anchor="end" font-size="10" fill="#374151">150 MiB</text>
+<rect x="106.0" y="104.2" width="38" height="190.8" fill="#dc2626" fill-opacity="1.0" rx="3"/>
+<text x="125.0" y="99.2" text-anchor="middle" font-size="10" font-weight="bold" fill="#111827">134.4</text>
+<rect x="150.0" y="104.8" width="38" height="190.2" fill="#dc2626" fill-opacity="0.72" rx="3"/>
+<text x="169.0" y="99.8" text-anchor="middle" font-size="10" font-weight="bold" fill="#111827">134.0</text>
+<rect x="194.0" y="112.8" width="38" height="182.2" fill="#dc2626" fill-opacity="0.45" rx="3"/>
+<text x="213.0" y="107.8" text-anchor="middle" font-size="10" font-weight="bold" fill="#111827">128.4</text>
+<text x="168.0" y="315" text-anchor="middle" font-size="11" font-weight="bold" fill="#111827">Default glibc</text>
+<text x="168.0" y="330" text-anchor="middle" font-size="10" fill="#6b7280">61,026 TPS | 0 lost</text>
+<rect x="291.0" y="261.8" width="38" height="33.2" fill="#2563eb" fill-opacity="1.0" rx="3"/>
+<text x="310.0" y="256.8" text-anchor="middle" font-size="10" font-weight="bold" fill="#111827">23.4</text>
+<rect x="335.0" y="261.8" width="38" height="33.2" fill="#2563eb" fill-opacity="0.72" rx="3"/>
+<text x="354.0" y="256.8" text-anchor="middle" font-size="10" font-weight="bold" fill="#111827">23.4</text>
+<rect x="379.0" y="262.2" width="38" height="32.8" fill="#2563eb" fill-opacity="0.45" rx="3"/>
+<text x="398.0" y="257.2" text-anchor="middle" font-size="10" font-weight="bold" fill="#111827">23.1</text>
+<text x="353.0" y="315" text-anchor="middle" font-size="11" font-weight="bold" fill="#111827">MALLOC_ARENA_MAX=2</text>
+<text x="353.0" y="330" text-anchor="middle" font-size="10" fill="#6b7280">61,824 TPS | 0 lost</text>
+<rect x="476.0" y="261.7" width="38" height="33.3" fill="#059669" fill-opacity="1.0" rx="3"/>
+<text x="495.0" y="256.7" text-anchor="middle" font-size="10" font-weight="bold" fill="#111827">23.4</text>
+<rect x="520.0" y="261.7" width="38" height="33.3" fill="#059669" fill-opacity="0.72" rx="3"/>
+<text x="539.0" y="256.7" text-anchor="middle" font-size="10" font-weight="bold" fill="#111827">23.4</text>
+<rect x="564.0" y="262.2" width="38" height="32.8" fill="#059669" fill-opacity="0.45" rx="3"/>
+<text x="583.0" y="257.2" text-anchor="middle" font-size="10" font-weight="bold" fill="#111827">23.1</text>
+<text x="538.0" y="315" text-anchor="middle" font-size="11" font-weight="bold" fill="#111827">mallopt(M_ARENA_MAX, 2)</text>
+<text x="538.0" y="330" text-anchor="middle" font-size="10" fill="#6b7280">61,440 TPS | 0 lost</text>
+<rect x="661.0" y="251.7" width="38" height="43.3" fill="#7c3aed" fill-opacity="1.0" rx="3"/>
+<text x="680.0" y="246.7" text-anchor="middle" font-size="10" font-weight="bold" fill="#111827">30.5</text>
+<rect x="705.0" y="260.3" width="38" height="34.7" fill="#7c3aed" fill-opacity="0.72" rx="3"/>
+<text x="724.0" y="255.3" text-anchor="middle" font-size="10" font-weight="bold" fill="#111827">24.4</text>
+<rect x="749.0" y="266.6" width="38" height="28.4" fill="#7c3aed" fill-opacity="0.45" rx="3"/>
+<text x="768.0" y="261.6" text-anchor="middle" font-size="10" font-weight="bold" fill="#111827">20.0</text>
+<text x="723.0" y="315" text-anchor="middle" font-size="11" font-weight="bold" fill="#111827">jemalloc (LD_PRELOAD)</text>
+<text x="723.0" y="330" text-anchor="middle" font-size="10" fill="#6b7280">62,204 TPS | 0 lost</text>
+<text x="430" y="365" text-anchor="middle" font-size="11" fill="#374151">Bars per group (left to right): Peak RSS (dark), Live RSS (mid), Post-Checkpoint RSS (light)</text>
+</svg>

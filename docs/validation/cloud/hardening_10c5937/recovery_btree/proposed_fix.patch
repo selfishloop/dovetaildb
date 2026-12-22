@@ -1,0 +1,79 @@
+diff --git a/crates/dovetail-storage/src/btree.rs b/crates/dovetail-storage/src/btree.rs
+index e1a9d8d..0d48741 100644
+--- a/crates/dovetail-storage/src/btree.rs
++++ b/crates/dovetail-storage/src/btree.rs
+@@ -1775,6 +1775,7 @@ impl BTree {
+     }
+ 
+     /// Internal helper: inserts while `tree_latch.write()` is already held.
++    /// Returns the leaf that received `key` if it is the rightmost leaf of the tree.
+     fn insert_stored_under_write_lock(
+         &self,
+         key: &[u8],
+@@ -1828,7 +1829,10 @@ impl BTree {
+         if lsn > right_leaf.lsn() {
+             right_leaf.set_lsn(lsn);
+         }
+-        let right_is_rightmost = right_leaf.next_page_id() == INVALID_PAGE_ID;
++        // Callers continue appending after `key` in the returned leaf, so it must be the leaf that
++        // actually received `key`: only the right half when `key` is not below the separator.
++        let key_in_rightmost =
++            right_leaf.next_page_id() == INVALID_PAGE_ID && key >= promoted_key.as_slice();
+         drop(leaf);
+         drop(right_leaf);
+ 
+@@ -1848,7 +1852,7 @@ impl BTree {
+                 if lsn > parent.lsn() {
+                     parent.set_lsn(lsn);
+                 }
+-                return Ok(if right_is_rightmost { Some(right_id) } else { None });
++                return Ok(if key_in_rightmost { Some(right_id) } else { None });
+             }
+ 
+             let (new_internal_id, mut right_internal) =
+@@ -1877,7 +1881,7 @@ impl BTree {
+         drop(new_root);
+ 
+         self.root_page_id.store(new_root_id, AtomicOrdering::Release);
+-        Ok(if right_is_rightmost { Some(right_id) } else { None })
++        Ok(if key_in_rightmost { Some(right_id) } else { None })
+     }
+ 
+     /// Deletes a key from the B+Tree and frees any associated Overflow page chain.
+@@ -2794,6 +2798,36 @@ mod tests {
+     use crate::pager::Pager;
+     use crate::row::{decode_i64_key, encode_i64_key};
+ 
++    /// Regression: when a key splits the rightmost leaf but lands in the LEFT half, `insert_batch` must
++    /// not send the next larger key to the right half. WAL recovery replays interleaved keys this way.
++    #[test]
++    fn insert_batch_with_interleaved_ranges_keeps_keys_in_the_right_leaf() {
++        for value_len in 1..=8usize {
++            let path = std::env::temp_dir().join(format!(
++                "dovetail_btree_batch_interleaved_{}_{}.dtdb",
++                std::process::id(),
++                value_len
++            ));
++            let _ = std::fs::remove_file(&path);
++            let pool = Arc::new(BufferPool::new(Arc::new(Pager::open(&path).unwrap()), 256));
++            let tree = BTree::create(pool).unwrap();
++            let keys: Vec<[u8; 8]> = (0..4_000u64)
++                .flat_map(|k| [1_000_000 + k, 2 * k, 2 * k + 1])
++                .map(|k| k.to_be_bytes())
++                .collect();
++            let value = vec![7u8; value_len];
++            tree.insert_batch(keys.iter().map(|k| (&k[..], &value[..])), 1, true)
++                .unwrap();
++            let issues = tree.verify_integrity("t", true);
++            assert!(issues.is_empty(), "{issues:?}");
++            for k in &keys {
++                assert!(tree.get(k).unwrap().is_some(), "key {k:?} is unreachable");
++            }
++            drop(tree);
++            let _ = std::fs::remove_file(&path);
++        }
++    }
++
+     #[test]
+     fn btree_splits_point_lookups_range_scan_and_delete() {
+         let path = std::env::temp_dir().join("dovetail_test_btree.dtdb");

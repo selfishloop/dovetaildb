@@ -1,0 +1,9 @@
+{
+  "driver": "libpq",
+  "version": "ERROR",
+  "target": "dovetail",
+  "rc": 1,
+  "stderr": "Traceback (most recent call last):\n  File \"C:\\DovetailBench\\drivers_47\\test_libpq.py\", line 5, in <module>\n    from psycopg import pq\nModuleNotFoundError: No module named 'psycopg'\n",
+  "stdout": "",
+  "results": []
+}
