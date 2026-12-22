@@ -1151,6 +1151,8 @@ pub struct BTree {
     /// Packed `(page_id: u32) << 32 | (frame_id: u32)` hint (`0` = unset, `u32::MAX` = unknown frame_id).
     rightmost_leaf_hint: AtomicU64,
     tree_latch: RwLock<()>,
+    /// See `lock_for_update`.
+    update_lock: std::sync::Mutex<()>,
 }
 
 #[inline]
@@ -1169,6 +1171,7 @@ impl BTree {
             root_page_id: AtomicU32::new(root_id),
             rightmost_leaf_hint: AtomicU64::new(pack_hint(root_id, u32::MAX)),
             tree_latch: RwLock::new(()),
+            update_lock: std::sync::Mutex::new(()),
         })
     }
 
@@ -1178,6 +1181,7 @@ impl BTree {
             root_page_id: AtomicU32::new(root_page_id),
             rightmost_leaf_hint: AtomicU64::new(0),
             tree_latch: RwLock::new(()),
+            update_lock: std::sync::Mutex::new(()),
         }
     }
 
@@ -2063,6 +2067,12 @@ impl BTree {
         let final_root = self.root_page_id.load(AtomicOrdering::Acquire);
         self.collect_tree_pages(final_root, &mut new_pages, &mut _dummy)?;
         Ok(old_page_count.saturating_sub(new_pages.len()))
+    }
+
+    /// Serializes callers that read a value, change it and write it back, for example a list shared by
+    /// many rows. Single operations do not need it and are not blocked by it.
+    pub fn lock_for_update(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.update_lock.lock().unwrap()
     }
 
     /// Returns every page of this tree, including overflow chains.

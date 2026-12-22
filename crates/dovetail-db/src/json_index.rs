@@ -565,6 +565,13 @@ impl JsonIndex {
         Ok(())
     }
 
+    /// GIN and full-text entries hold lists shared by many rows, which concurrent writers would
+    /// otherwise overwrite for each other. The B-tree kinds have one entry per row.
+    fn lock_posting_lists(&self) -> Option<std::sync::MutexGuard<'_, ()>> {
+        matches!(self.kind, JsonIndexKind::Gin | JsonIndexKind::Fts)
+            .then(|| self.tree.lock_for_update())
+    }
+
     /// Inserts index entries for a single row.
     pub fn index_row(
         &self,
@@ -573,6 +580,7 @@ impl JsonIndex {
         row_bytes: &[u8],
         lsn: u64,
     ) -> Result<()> {
+        let _update = self.lock_posting_lists();
         if matches!(self.kind, JsonIndexKind::Fts) {
             if !self.row_matches_predicate(schema, row_bytes)? {
                 return Ok(());
@@ -644,6 +652,7 @@ impl JsonIndex {
         old_row_bytes: &[u8],
         lsn: u64,
     ) -> Result<()> {
+        let _update = self.lock_posting_lists();
         if matches!(self.kind, JsonIndexKind::Fts) {
             if !self.row_matches_predicate(schema, old_row_bytes)? {
                 return Ok(());
@@ -715,6 +724,7 @@ impl JsonIndex {
     where
         I: IntoIterator<Item = (&'a [u8; 8], &'a [u8])>,
     {
+        let _update = self.lock_posting_lists();
         self.index_batch_inner(schema, rows, lsn, false)
     }
 
@@ -727,6 +737,7 @@ impl JsonIndex {
         deltas: &[([u8; 8], Option<Vec<u8>>, Option<Vec<u8>>)],
         lsn: u64,
     ) -> Result<()> {
+        let _update = self.lock_posting_lists();
         if deltas.is_empty() {
             return Ok(());
         }
