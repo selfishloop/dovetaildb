@@ -194,3 +194,18 @@ fn open_transactions_and_cursors_survive_alter_table() {
         }
     }
 }
+
+#[test]
+fn renames_survive_a_reopen() {
+    let dir = TempDb::new("renames");
+    let mut db = dir.open();
+    run(&db, "CREATE TABLE t (id BIGINT PRIMARY KEY, a TEXT)");
+    // The checkpoint of the first change leaves nothing else for the second one to write.
+    run(&db, "ALTER TABLE t ADD COLUMN b BIGINT");
+    run(&db, "ALTER TABLE t RENAME COLUMN a TO c");
+    run(&db, "ALTER TABLE t RENAME TO u");
+    run(&db, "INSERT INTO u VALUES (1, 'x', 2)");
+    drop(db);
+    db = dir.open();
+    assert_eq!(ids(&db, "SELECT id FROM u WHERE c = 'x' AND b = 2"), [1]);
+}

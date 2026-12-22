@@ -2320,7 +2320,6 @@ impl Database {
             let new_name = new_names.get(name).unwrap_or(name);
             let kept = idx.without_column(new_name, drop_idx, col_name);
             if kept.is_none() || new_name != name {
-                self.catalog_ahead.store(true, Ordering::Release);
                 self.delete_index_entry(tid, name, lsn)?;
             }
             if let Some(idx) = kept {
@@ -2370,7 +2369,6 @@ impl Database {
             });
             if let Some(new_index) = renamed {
                 if !old_entry.constraints.temporary {
-                    self.catalog_ahead.store(true, Ordering::Release);
                     self.delete_index_entry(tid, name, lsn)?;
                 }
                 let copy = idx.copy(&new_index);
@@ -2436,7 +2434,6 @@ impl Database {
         for (name, idx) in old_entry.json_indexes.read().unwrap().iter() {
             let new_name = if *name == old_uq_name {
                 if !old_entry.constraints.temporary {
-                    self.catalog_ahead.store(true, Ordering::Release);
                     self.delete_index_entry(tid, name, lsn)?;
                 }
                 format!("__unique_{}_{}", table_name, new_col)
@@ -4144,6 +4141,8 @@ impl Database {
                     .into(),
             ));
         }
+        // A change of names alone leaves no dirty page that would make the checkpoint write it.
+        self.catalog_ahead.store(true, Ordering::Release);
         self.rewriting_tables.store(true, Ordering::Relaxed);
         let result = rewrite();
         self.rewriting_tables.store(false, Ordering::Relaxed);
@@ -4938,7 +4937,8 @@ impl Database {
 
     #[inline]
     fn is_clean_for_checkpoint(&self) -> bool {
-        !self.pool.has_dirty_pages()
+        !self.catalog_ahead.load(Ordering::Acquire)
+            && !self.pool.has_dirty_pages()
             && !self.pool.has_deferred_frees()
             && self.wal.stats().wal_bytes_written == 0
             && self.json_dict.len() == self.persisted_dict_len.load(Ordering::Acquire)
