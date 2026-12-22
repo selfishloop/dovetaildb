@@ -35,6 +35,8 @@ pub struct JsonIndex {
     pub predicate: Option<(String, dovetail_sql::Expr, Arc<JsonKeyDict>)>,
     /// True for `CREATE UNIQUE INDEX` (enforces uniqueness on insert/update/backfill).
     pub unique: bool,
+    /// `Database::ddl_epoch` that `CREATE INDEX` ended with; 0 if no transaction can predate the index.
+    pub(crate) created_epoch: u64,
 }
 
 pub type SecondaryIndex = JsonIndex;

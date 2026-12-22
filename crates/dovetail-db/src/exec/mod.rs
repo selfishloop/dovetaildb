@@ -147,7 +147,10 @@ pub struct PreparedStatement {
 pub(crate) fn runs_exclusively(stmt: &Statement) -> bool {
     matches!(
         stmt,
-        Statement::Vacuum | Statement::AlterTable { .. } | Statement::TruncateTable { .. }
+        Statement::Vacuum
+            | Statement::CreateIndex(_)
+            | Statement::AlterTable { .. }
+            | Statement::TruncateTable { .. }
     )
 }
 
@@ -576,7 +579,10 @@ impl Database {
                 self.rewrite_tables(|| self.truncate_table(name))?;
                 Ok(QueryResult::empty(0))
             }
-            Statement::CreateIndex(ci) => self.exec_create_index(ci),
+            Statement::CreateIndex(ci) => {
+                let _exclusive = self.ops.exclusive_unless_nested();
+                self.exec_create_index(ci)
+            }
             Statement::DropIndex { name, if_exists } => {
                 self.drop_index(name, *if_exists)?;
                 Ok(QueryResult::empty(0))

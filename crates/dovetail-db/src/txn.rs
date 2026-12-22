@@ -558,7 +558,10 @@ impl<'a> Transaction<'a> {
             match entry {
                 UndoEntry::DeleteInserted { table_id, key } => {
                     if let Ok(tbl) = self.db.get_table(table_id) {
-                        let cur_row = tbl.tree.get(&key).ok().flatten();
+                        // A deleted row is in no index anymore.
+                        let cur_row = tbl.tree.get(&key).ok().flatten().filter(|b| {
+                            row_xmin_xmax(b).map_or(true, |(_, xmax)| xmax == 0)
+                        });
                         let _ = tbl.tree.delete(&key, cur_lsn);
                         if let Some(ref cb) = cur_row {
                             let idxs = tbl
@@ -582,7 +585,10 @@ impl<'a> Transaction<'a> {
                 } => {
                     // Restore previous version into B+Tree FIRST, then pop from VersionStore.
                     if let Ok(tbl) = self.db.get_table(table_id) {
-                        let cur_row = tbl.tree.get(&key).ok().flatten();
+                        // A deleted row is in no index anymore.
+                        let cur_row = tbl.tree.get(&key).ok().flatten().filter(|b| {
+                            row_xmin_xmax(b).map_or(true, |(_, xmax)| xmax == 0)
+                        });
                         let _ = tbl.tree.insert(&key, &prev_bytes, cur_lsn, true);
                         let idxs = tbl
                             .json_indexes

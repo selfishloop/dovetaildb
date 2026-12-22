@@ -181,6 +181,8 @@ struct ActiveSessionTxn {
     last_table: Option<(String, TableId, Arc<TableEntry>, bool)>, // (name, tid, entry, has_indexes)
     pending_gin_fts: Vec<PendingGinFtsDelta>,
     gin_fts_flushed_watermark: usize,
+    /// `Database::ddl_epoch` up to which this transaction accounts for new indexes.
+    seen_ddl_epoch: u64,
     has_written: bool,
 }
 
@@ -231,6 +233,7 @@ impl Connection {
             last_table: None,
             pending_gin_fts: Vec::new(),
             gin_fts_flushed_watermark: 0,
+            seen_ddl_epoch: self.db.ddl_epoch.load(AtomicOrdering::Acquire),
             has_written: false,
         });
         Ok(())
@@ -274,6 +277,9 @@ impl Connection {
 
     /// Rolls back uncommitted mutations back to `SAVEPOINT name` while keeping the outer transaction active!
     pub fn rollback_to_savepoint(&mut self, name: &str) -> Result<()> {
+        let db = self.db.clone();
+        let _op = db.ops.enter();
+        self.sync_active_txn()?;
         let (target_undo_len, target_wal_len, target_arena_len, sp_idx) = {
             let Some(ref tx) = self.active else {
                 return Err(DovetailError::TxnAborted(
@@ -308,6 +314,28 @@ impl Connection {
         // Keep the named savepoint itself alive (PostgreSQL standard), discard nested savepoints after it
         tx.savepoints.truncate(sp_idx + 1);
         Ok(())
+    }
+
+    /// Accounts for indexes created since the transaction's last operation. They already contain all
+    /// its changes so far, so the changes still pending for older GIN and FTS indexes are applied to
+    /// those only. Must run before the transaction changes or undoes anything else.
+    fn sync_new_indexes(db: &Database, tx: &mut ActiveSessionTxn) -> Result<()> {
+        let epoch = db.ddl_epoch.load(AtomicOrdering::Acquire);
+        if epoch == tx.seen_ddl_epoch {
+            return Ok(());
+        }
+        tx.last_table = None;
+        let flushed = Self::flush_pending_gin_fts_state(db, tx);
+        tx.gin_fts_flushed_watermark = tx.undo_log.len();
+        tx.seen_ddl_epoch = epoch;
+        flushed
+    }
+
+    fn sync_active_txn(&mut self) -> Result<()> {
+        match self.active {
+            Some(ref mut tx) => Self::sync_new_indexes(&self.db, tx),
+            None => Ok(()),
+        }
     }
 
     fn flush_pending_gin_fts_state(db: &Database, tx: &mut ActiveSessionTxn) -> Result<()> {
@@ -350,7 +378,7 @@ impl Connection {
                         idx.kind,
                         crate::json_index::JsonIndexKind::Gin
                             | crate::json_index::JsonIndexKind::Fts
-                    )
+                    ) && idx.created_epoch <= tx.seen_ddl_epoch
                 })
                 .cloned()
                 .collect();
@@ -391,7 +419,9 @@ impl Connection {
         let Some(mut tx) = self.active.take() else {
             return Err(DovetailError::TxnAborted("No active transaction to commit".into()));
         };
-        if let Err(e) = Self::flush_pending_gin_fts_state(&self.db, &mut tx) {
+        if let Err(e) = Self::sync_new_indexes(&self.db, &mut tx)
+            .and_then(|_| Self::flush_pending_gin_fts_state(&self.db, &mut tx))
+        {
             self.rollback_state(&mut tx);
             return Err(e);
         }
@@ -621,7 +651,10 @@ impl Connection {
                         del_batch_keys.push(key);
                     } else {
                         flush_del_batch(&cached_tbl, &mut del_batch_tid, &mut del_batch_keys);
-                        let cur_row = tbl.tree.get(&key).ok().flatten();
+                        // A deleted row is in no index anymore.
+                        let cur_row = tbl.tree.get(&key).ok().flatten().filter(|b| {
+                            row_xmin_xmax(b).map_or(true, |(_, xmax)| xmax == 0)
+                        });
                         let _ = tbl.tree.delete(&key, cur_lsn);
                         if let Some(ref cb) = cur_row {
                             let idxs = tbl
@@ -674,7 +707,10 @@ impl Connection {
                     if !*has_idxs {
                         let _ = tbl.tree.insert(&key, &prev_bytes, cur_lsn, true);
                     } else {
-                        let cur_row = tbl.tree.get(&key).ok().flatten();
+                        // A deleted row is in no index anymore.
+                        let cur_row = tbl.tree.get(&key).ok().flatten().filter(|b| {
+                            row_xmin_xmax(b).map_or(true, |(_, xmax)| xmax == 0)
+                        });
                         let _ = tbl.tree.insert(&key, &prev_bytes, cur_lsn, true);
                         let idxs = tbl
                             .json_indexes
@@ -717,6 +753,7 @@ impl Connection {
         let had_undo = !tx.undo_log.is_empty();
         let cur_lsn = self.db.wal.current_lsn();
         let txn_id = tx.snapshot.txn_id;
+        let _ = Self::sync_new_indexes(&self.db, tx);
         tx.pending_gin_fts.clear();
         Self::apply_undo_entries(
             &self.db,
@@ -800,6 +837,9 @@ impl Connection {
             let db = self.db.clone();
             let _op = (prepared.fast_insert.is_some() || prepared.fast_pk_update.is_some())
                 .then(|| db.ops.enter());
+            if _op.is_some() {
+                self.sync_active_txn()?;
+            }
             // Fast Path 2: Precompiled 1:1 parameterized INSERT inside active explicit transaction
             if self.active.is_some() {
                 if let Some(ref ins_plan) = prepared.fast_insert {
@@ -921,7 +961,12 @@ impl Connection {
         prepared: &PreparedStatement,
         params: &[Value],
     ) -> Result<crate::SqlRowCursor> {
-        self.flush_pending_gin_fts()?;
+        {
+            let db = self.db.clone();
+            let _op = db.ops.enter();
+            self.sync_active_txn()?;
+            self.flush_pending_gin_fts()?;
+        }
         if prepared.extra_stmts.is_empty() && prepared.fast_pk_select.is_none() {
             if let Statement::Select(ref sel) = prepared.stmt {
                 let db = self.db.clone();
@@ -999,6 +1044,11 @@ impl Connection {
     pub fn execute_stmt(&mut self, stmt: &Statement, params: &[Value]) -> Result<QueryResult> {
         let db = self.db.clone();
         let _op = (!crate::exec::runs_exclusively(stmt)).then(|| db.ops.enter());
+        {
+            // Statements that run exclusively enter only for this step.
+            let _op = db.ops.enter();
+            self.sync_active_txn()?;
+        }
         match stmt {
             Statement::Begin => {
                 self.begin()?;

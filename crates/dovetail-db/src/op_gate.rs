@@ -1,5 +1,6 @@
 //! Statement-level barrier: every statement enters shared; operations that replace or rewrite whole
-//! tables outside the WAL (`VACUUM`, `ALTER TABLE`, `TRUNCATE`) run exclusively.
+//! tables outside the WAL (`VACUUM`, `ALTER TABLE`, `TRUNCATE`) and
+//! `CREATE INDEX`, which must not miss a concurrent write, run exclusively.
 //!
 //! Lock order: `OpGate` -> `Database::checkpoint_lock` -> `Database::checkpoint_gate`.
 
@@ -55,6 +56,12 @@ impl OpGate {
         let guard = self.lock.write().unwrap();
         self.owner.store(thread_token(), Ordering::Relaxed);
         Ok(ExclusiveGuard { gate: self, _guard: guard })
+    }
+
+    /// Like `exclusive`, but does nothing inside a statement of this thread, such as the `CREATE TABLE`
+    /// or `ALTER TABLE` that an index is created for.
+    pub(crate) fn exclusive_unless_nested(&self) -> Option<ExclusiveGuard<'_>> {
+        self.exclusive().ok()
     }
 
     /// True if the calling thread holds this gate exclusively.

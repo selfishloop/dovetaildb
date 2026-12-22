@@ -747,8 +747,10 @@ pub struct Database {
     json_dict: Arc<JsonKeyDict>,
     persisted_dict_len: AtomicUsize,
     auto_checkpoint_threshold: u64,
-    /// Shared by all statements; exclusive for `VACUUM`, `ALTER TABLE` and `TRUNCATE`.
+    /// Shared by all statements; exclusive for `VACUUM`, `CREATE INDEX`, `ALTER TABLE` and `TRUNCATE`.
     pub(crate) ops: op_gate::OpGate,
+    /// Set while `rewrite_tables` holds `ops` exclusively.
+    rewriting_tables: std::sync::atomic::AtomicBool,
     /// Held by checkpoints and by every change to `catalog_tree`.
     checkpoint_lock: std::sync::Mutex<()>,
     /// The in-memory catalog references pages that only the next full checkpoint writes.
@@ -935,6 +937,7 @@ impl Database {
                     tree: Arc::new(tree),
                     predicate,
                     unique: imeta.unique,
+                    created_epoch: 0,
                 });
                 if unbuilt {
                     to_rebuild.push((entry.clone(), idx));
@@ -1189,6 +1192,7 @@ impl Database {
             persisted_dict_len: AtomicUsize::new(initial_dict_len),
             auto_checkpoint_threshold: opts.wal_checkpoint_threshold_bytes,
             ops: op_gate::OpGate::default(),
+            rewriting_tables: std::sync::atomic::AtomicBool::new(false),
             checkpoint_lock: std::sync::Mutex::new(()),
             catalog_ahead: std::sync::atomic::AtomicBool::new(false),
             unbuilt_indexes: std::sync::Mutex::new(unbuilt_indexes),
@@ -2403,6 +2407,7 @@ impl Database {
                     tree: idx.tree.clone(),
                     predicate: idx.predicate.clone(),
                     unique: idx.unique,
+                    created_epoch: 0,
                 });
                 new_idxs.insert(new_iname, new_idx);
             } else {
@@ -2496,6 +2501,7 @@ impl Database {
                 tree: old_idx.tree.clone(),
                 predicate: old_idx.predicate.clone(),
                 unique: old_idx.unique,
+                created_epoch: 0,
             });
             new_idxs.insert(new_uq_name, renamed_idx);
         }
@@ -2644,6 +2650,7 @@ impl Database {
                 tree: fresh_tree,
                 predicate: idx.predicate.clone(),
                 unique: idx.unique,
+                created_epoch: 0,
             });
             new_idxs.insert(iname, fresh_idx);
         }
@@ -3684,7 +3691,7 @@ impl Database {
         predicate: Option<(String, dovetail_sql::Expr)>,
         unique: bool,
     ) -> Result<()> {
-        let _op = self.ops.enter();
+        let _exclusive = self.ops.exclusive_unless_nested();
         self.ensure_writable()?;
         let entry = self.get_table(table_id)?;
         let name = index_name.into();
@@ -3696,6 +3703,7 @@ impl Database {
             tree,
             predicate: predicate.map(|(s, e)| (s, e, self.json_dict.clone())),
             unique,
+            created_epoch: self.ddl_epoch.load(Ordering::Acquire) + 1,
         });
         self.backfill_json_index(&entry, &idx)?;
         if !entry.constraints.temporary {
@@ -3734,7 +3742,7 @@ impl Database {
         predicate: Option<(String, dovetail_sql::Expr)>,
         unique: bool,
     ) -> Result<()> {
-        let _op = self.ops.enter();
+        let _exclusive = self.ops.exclusive_unless_nested();
         self.ensure_writable()?;
         let entry = self.get_table(table_id)?;
         let name = index_name.into();
@@ -3750,6 +3758,7 @@ impl Database {
             tree,
             predicate: predicate.map(|(s, e)| (s, e, self.json_dict.clone())),
             unique,
+            created_epoch: self.ddl_epoch.load(Ordering::Acquire) + 1,
         });
         self.backfill_json_index(&entry, &idx)?;
         if !entry.constraints.temporary {
@@ -3778,7 +3787,7 @@ impl Database {
         json_col_idx: usize,
         predicate: Option<(String, dovetail_sql::Expr)>,
     ) -> Result<()> {
-        let _op = self.ops.enter();
+        let _exclusive = self.ops.exclusive_unless_nested();
         self.ensure_writable()?;
         let entry = self.get_table(table_id)?;
         let name = index_name.into();
@@ -3790,6 +3799,7 @@ impl Database {
             tree,
             predicate: predicate.map(|(s, e)| (s, e, self.json_dict.clone())),
             unique: false,
+            created_epoch: self.ddl_epoch.load(Ordering::Acquire) + 1,
         });
         self.backfill_json_index(&entry, &idx)?;
         if !entry.constraints.temporary {
@@ -3819,7 +3829,7 @@ impl Database {
         predicate: Option<(String, dovetail_sql::Expr)>,
         unique: bool,
     ) -> Result<()> {
-        let _op = self.ops.enter();
+        let _exclusive = self.ops.exclusive_unless_nested();
         self.ensure_writable()?;
         if col_indices.is_empty() {
             return Err(DovetailError::InvalidSchema(
@@ -3837,6 +3847,7 @@ impl Database {
             tree,
             predicate: predicate.map(|(s, e)| (s, e, self.json_dict.clone())),
             unique,
+            created_epoch: self.ddl_epoch.load(Ordering::Acquire) + 1,
         });
         self.backfill_json_index(&entry, &idx)?;
         if !entry.constraints.temporary {
@@ -3865,7 +3876,7 @@ impl Database {
         text_col_idx: usize,
         predicate: Option<(String, dovetail_sql::Expr)>,
     ) -> Result<()> {
-        let _op = self.ops.enter();
+        let _exclusive = self.ops.exclusive_unless_nested();
         self.ensure_writable()?;
         let entry = self.get_table(table_id)?;
         if entry.schema.columns[text_col_idx].data_type != DataType::Text {
@@ -3882,6 +3893,7 @@ impl Database {
             tree,
             predicate: predicate.map(|(s, e)| (s, e, self.json_dict.clone())),
             unique: false,
+            created_epoch: self.ddl_epoch.load(Ordering::Acquire) + 1,
         });
         self.backfill_json_index(&entry, &idx)?;
         if !entry.constraints.temporary {
@@ -3957,7 +3969,7 @@ impl Database {
     }
 
     fn persist_index_entry(&self, table_id: TableId, idx: &JsonIndex) -> Result<()> {
-        if self.ops.is_exclusive_here() {
+        if self.rewriting_tables.load(Ordering::Relaxed) && self.ops.is_exclusive_here() {
             return Ok(()); // Part of ALTER TABLE, whose final checkpoint writes the index.
         }
         let ik = json_index::index_catalog_key(table_id, &idx.name);
@@ -4028,19 +4040,17 @@ impl Database {
                     .into(),
             ));
         }
-        rewrite()
+        self.rewriting_tables.store(true, Ordering::Relaxed);
+        let result = rewrite();
+        self.rewriting_tables.store(false, Ordering::Relaxed);
+        result
     }
 
     fn backfill_json_index(&self, entry: &TableEntry, idx: &JsonIndex) -> Result<()> {
-        let snap = self.txn_mgr.read_only_snapshot();
-        let vis = self.txn_mgr.visibility_guard();
+        // An index follows the current version of each row, committed or not: writes update it at once,
+        // and a rollback takes them back out.
         let lsn = self.wal.current_lsn();
-        idx.backfill_streaming(
-            &entry.tree,
-            &entry.schema,
-            |xmin, xmax| vis.is_visible(xmin, xmax, &snap),
-            lsn,
-        )
+        idx.backfill_streaming(&entry.tree, &entry.schema, |_, xmax| xmax == 0, lsn)
     }
 
     /// O(log N) lookup using a JSON Path Expression B+Tree index for `doc->>'$.path' = target`.
@@ -4430,6 +4440,7 @@ impl Database {
                         tree: Arc::new(BTree::open(self.pool.clone(), imeta.root_page_id)),
                         predicate,
                         unique: imeta.unique,
+                        created_epoch: 0,
                     });
                     entry.json_indexes.write().unwrap().insert(imeta.name, idx);
                 }
