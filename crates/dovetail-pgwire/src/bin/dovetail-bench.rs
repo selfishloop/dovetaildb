@@ -493,8 +493,19 @@ fn execute_steps(steps: &[StepCmd], dry_run: bool) -> Result<(), String> {
             continue;
         }
         let t0 = Instant::now();
-        let status = Command::new(&step.program)
-            .args(&step.args)
+        let mut cmd = Command::new(&step.program);
+        cmd.args(&step.args);
+        // On Windows, `cargo test -p dovetail-pgwire` rebuilds binaries in the shared target dir
+        // and fails with `Access is denied (os error 5)` when trying to overwrite the currently
+        // running `dovetail-bench.exe`. Isolate cargo test outputs in a cached sibling dir!
+        if cfg!(windows)
+            && step.program == "cargo"
+            && step.args.first().map(|s| s.as_str()) == Some("test")
+            && std::env::var_os("CARGO_TARGET_DIR").is_none()
+        {
+            cmd.env("CARGO_TARGET_DIR", "target/bench-tests");
+        }
+        let status = cmd
             .status()
             .map_err(|e| format!("Failed to spawn '{}': {}", step.program, e))?;
         if !status.success() {

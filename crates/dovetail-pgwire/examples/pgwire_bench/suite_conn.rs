@@ -424,14 +424,25 @@ pub fn run_32_connection_churn(cfg: &BenchConfig) -> ScenarioReport {
     };
 
     // Windows default ephemeral range is 49152..65535 (16,384 ports per local IP, TIME_WAIT=120s).
-    // Without modifying any OS TCP registry settings, split 20K churn cleanly across 127.0.0.1 and
-    // 127.0.0.2 (two 10K epochs on the same database) when >12K connections are requested on Windows
-    // so we test 20,000 real graceful TCP lifecycles without hitting WSAEADDRINUSE (10048).
-    let hosts: Vec<&str> = if cfg!(windows) && total_conns > 12_000 {
-        if std::net::TcpListener::bind("127.0.0.2:0").is_ok() {
-            vec!["127.0.0.1", "127.0.0.2"]
-        } else {
+    // Prior scenarios (especially #53 10K cancellations) leave thousands of TIME_WAIT sockets on
+    // 127.0.0.1. Without modifying any OS TCP registry settings, bind fresh loopback IPs starting
+    // at 127.0.0.2..127.0.0.4 (<= 8,000 conns per IP) when > 8K connections are requested on Windows
+    // so we test 20,000 real graceful TCP lifecycles with ZERO WSAEADDRINUSE (10048) collisions!
+    let hosts: Vec<&str> = if cfg!(windows) && total_conns > 8_000 {
+        let mut chosen = Vec::new();
+        let needed_epochs = (total_conns + 7_999) / 8_000;
+        for cand in ["127.0.0.2", "127.0.0.3", "127.0.0.4", "127.0.0.5"] {
+            if chosen.len() >= needed_epochs {
+                break;
+            }
+            if std::net::TcpListener::bind(format!("{}:0", cand)).is_ok() {
+                chosen.push(cand);
+            }
+        }
+        if chosen.is_empty() {
             vec!["127.0.0.1"]
+        } else {
+            chosen
         }
     } else {
         vec!["127.0.0.1"]

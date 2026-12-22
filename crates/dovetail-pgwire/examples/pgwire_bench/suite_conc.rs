@@ -74,7 +74,28 @@ pub fn run_39_concurrent_readers(cfg: &BenchConfig) -> ScenarioReport {
             let st = stop.clone();
             let b = barrier.clone();
             joins.push(thread::spawn(move || {
-                let Ok(mut c) = PgClient::connect_with_timeout(addr, "postgres", None, "dovetail", Duration::from_secs(10)) else {
+                // Retry transient burst-connect SYN drops (e.g. 256 simultaneous threads on 4-vCPU Windows)
+                // BEFORE the measurement barrier so steady-state query metrics stay clean.
+                let mut conn_opt = None;
+                for attempt in 0..4u64 {
+                    match PgClient::connect_with_timeout(
+                        addr,
+                        "postgres",
+                        None,
+                        "dovetail",
+                        Duration::from_secs(10),
+                    ) {
+                        Ok(c) => {
+                            conn_opt = Some(c);
+                            break;
+                        }
+                        Err(_) if attempt < 3 => {
+                            thread::sleep(Duration::from_millis(15 * (attempt + 1) + ((cid as u64) % 10)));
+                        }
+                        Err(_) => break,
+                    }
+                }
+                let Some(mut c) = conn_opt else {
                     b.wait();
                     return (0usize, 1usize, Vec::new());
                 };
