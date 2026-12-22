@@ -373,6 +373,12 @@ impl S3FifoState {
         }
     }
 
+    /// Returns a selected but still-in-use victim to the main queue.
+    fn requeue(&mut self, frame_id: usize, frames: &[BufferFrame]) {
+        frames[frame_id].queue.store(QUEUE_MAIN, Ordering::Relaxed);
+        self.main.push_back(frame_id);
+    }
+
     /// Selects a victim frame with pin_count == 0 using S3-FIFO rules,
     /// enforcing NO-STEAL by never evicting a dirty page modified in the active uncommitted epoch.
     fn select_victim(
@@ -663,6 +669,63 @@ impl BufferPool {
         self.pager.read_page(page_id, &mut tmp)
     }
 
+    /// Selects a victim frame, saves its dirty contents to `.dtspill`, and returns it pinned and unmapped.
+    ///
+    /// `select_victim` only observes `pin_count == 0`; a page-table hit can still pin the frame before
+    /// it is unmapped. Hits pin under the shard read lock, so re-checking the pin count under the shard
+    /// WRITE lock and unmapping in that same critical section makes the claim atomic. Without this the
+    /// late pinner would keep using a frame that is being refilled with a different page.
+    fn claim_victim_frame(&self, evictor: &mut S3FifoState) -> Result<usize> {
+        for _ in 0..self.frames.len().saturating_mul(4).max(16) {
+            let uncommitted_ep = self.current_uncommitted_epoch();
+            let fid = match evictor.select_victim(&self.frames, uncommitted_ep) {
+                Some(f) => f,
+                None => evictor
+                    .select_unpinned_for_spill(&self.frames)
+                    .ok_or(DovetailError::BufferPoolFull)?,
+            };
+            let frame = &self.frames[fid];
+            let old_pid = frame.page_id.load(Ordering::Acquire);
+            if old_pid == INVALID_PAGE_ID {
+                frame.pin_count.fetch_add(1, Ordering::AcqRel);
+                return Ok(fid);
+            }
+
+            let mut old_map = self.page_table[shard_index(old_pid)].write().unwrap();
+            // `try_write` also excludes `try_fetch_frame_write`, which pins without the page table
+            // and re-validates `page_id` once it owns the page latch.
+            let latch = if frame.pin_count.load(Ordering::Acquire) == 0 {
+                frame.page.try_write().ok()
+            } else {
+                None
+            };
+            let Some(page_guard) = latch else {
+                drop(old_map);
+                evictor.requeue(fid, &self.frames);
+                continue;
+            };
+            if frame.dirty.load(Ordering::Acquire) {
+                // Never write evicted dirty pages to `.dtdb` before an atomic checkpoint: spill them.
+                // Spill BEFORE unmapping so a failed spill leaves the only current copy reachable.
+                let old_ep = frame.uncommitted_epoch.load(Ordering::Acquire);
+                if let Some(page) = page_guard.as_deref() {
+                    if let Err(e) = evictor.spill.spill_page(old_pid, old_ep, page) {
+                        drop(page_guard);
+                        drop(old_map);
+                        evictor.requeue(fid, &self.frames);
+                        return Err(e);
+                    }
+                }
+                frame.dirty.store(false, Ordering::Release);
+            }
+            old_map.remove(&old_pid);
+            frame.page_id.store(INVALID_PAGE_ID, Ordering::Release);
+            frame.pin_count.fetch_add(1, Ordering::AcqRel);
+            return Ok(fid);
+        }
+        Err(DovetailError::BufferPoolFull)
+    }
+
     /// Pins a page in the buffer pool (loading from disk on cache miss) and returns its frame id.
     fn pin_page(&self, page_id: PageId) -> Result<usize> {
         if page_id == INVALID_PAGE_ID {
@@ -703,42 +766,8 @@ impl BufferPool {
             }
         }
 
-        let uncommitted_ep = self.current_uncommitted_epoch();
-        let (fid, _spilled_victim) = match evictor.select_victim(&self.frames, uncommitted_ep) {
-            Some(f) => (f, false),
-            None => (
-                evictor
-                    .select_unpinned_for_spill(&self.frames)
-                    .ok_or(DovetailError::BufferPoolFull)?,
-                true,
-            ),
-        };
-
+        let fid = self.claim_victim_frame(&mut evictor)?;
         let frame = &self.frames[fid];
-        // Pin immediately so no concurrent thread can touch this victim.
-        frame.pin_count.fetch_add(1, Ordering::AcqRel);
-
-        let old_pid = frame.page_id.load(Ordering::Acquire);
-        if old_pid != INVALID_PAGE_ID {
-            let old_shard = shard_index(old_pid);
-            let mut old_map = self.page_table[old_shard].write().unwrap();
-            old_map.remove(&old_pid);
-            drop(old_map);
-
-            if frame.dirty.load(Ordering::Acquire) {
-                // Logical WAL crash-safety invariant: NEVER partially mutate `.dtdb` on dirty
-                // eviction before an atomic checkpoint (otherwise `catalog_tree` or split parent
-                // pages could land in `.dtdb` while their newly-allocated child/root pages remain
-                // only in RAM). Spill ALL evicted dirty pages to `.dtspill` (zero fsync) and flush
-                // everything atomically through `.dtdwb` + `MetaHeader` at `checkpoint()`.
-                let old_ep = frame.uncommitted_epoch.load(Ordering::Acquire);
-                let page_guard = frame.page.read().unwrap();
-                if let Some(page) = page_guard.as_deref() {
-                    evictor.spill.spill_page(old_pid, old_ep, page)?;
-                }
-                frame.dirty.store(false, Ordering::Release);
-            }
-        }
 
         // Load requested page from private spill store (if spilled) or `.dtdb` on disk.
         let restored_spill_epoch = {
@@ -841,34 +870,8 @@ impl BufferPool {
 
         let fid = {
             let mut evictor = self.evictor.lock().unwrap();
-            let uncommitted_ep = self.current_uncommitted_epoch();
-            let (fid, _spilled_victim) = match evictor.select_victim(&self.frames, uncommitted_ep) {
-                Some(f) => (f, false),
-                None => (
-                    evictor
-                        .select_unpinned_for_spill(&self.frames)
-                        .ok_or(DovetailError::BufferPoolFull)?,
-                    true,
-                ),
-            };
+            let fid = self.claim_victim_frame(&mut evictor)?;
             let frame = &self.frames[fid];
-            frame.pin_count.fetch_add(1, Ordering::AcqRel);
-
-            let old_pid = frame.page_id.load(Ordering::Acquire);
-            if old_pid != INVALID_PAGE_ID {
-                let old_shard = shard_index(old_pid);
-                self.page_table[old_shard].write().unwrap().remove(&old_pid);
-                if frame.dirty.load(Ordering::Acquire) {
-                    // Spill ALL evicted dirty pages to `.dtspill` to keep `.dtdb` at a 100%
-                    // structurally consistent checkpoint snapshot between atomic checkpoints.
-                    let old_ep = frame.uncommitted_epoch.load(Ordering::Acquire);
-                    let page_guard = frame.page.read().unwrap();
-                    if let Some(page) = page_guard.as_deref() {
-                        evictor.spill.spill_page(old_pid, old_ep, page)?;
-                    }
-                    frame.dirty.store(false, Ordering::Release);
-                }
-            }
 
             {
                 let mut page_guard = frame.page.write().unwrap();
@@ -1422,5 +1425,123 @@ mod tests {
         );
 
         let _ = std::fs::remove_file(&dir);
+    }
+
+    /// Deterministic regression: pins a frame through the page table at the exact moment the evictor
+    /// has already selected it as a victim, and checks that the frame is not reused underneath the pin.
+    #[test]
+    fn frame_pinned_after_victim_selection_is_not_reused() {
+        let dir = std::env::temp_dir().join(format!(
+            "dovetail_test_late_pin_{}.dtdb",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&dir);
+        let pool = BufferPool::new(Arc::new(Pager::open(&dir).unwrap()), 4);
+        let pids: Vec<PageId> = (0..5)
+            .map(|_| pool.new_page(PageType::BTreeLeaf).unwrap().0)
+            .collect();
+        let is_mapped =
+            |pid: PageId| pool.page_table[shard_index(pid)].read().unwrap().contains_key(&pid);
+        let evicted = *pids.iter().find(|&&pid| !is_mapped(pid)).unwrap();
+
+        std::thread::scope(|sc| {
+            // Holding every shard read lock stops the evictor right before it unmaps its victim.
+            let maps: Vec<_> = pool.page_table.iter().map(|m| m.read().unwrap()).collect();
+            let miss = sc.spawn(|| pool.fetch_page_read(evicted).map(|g| g.page_id()));
+
+            // Selection detaches the victim from its queue.
+            let victim = loop {
+                let selected = pool
+                    .frames
+                    .iter()
+                    .position(|f| f.queue.load(Ordering::Acquire) == QUEUE_NONE);
+                match selected {
+                    Some(fid) => break fid,
+                    None => std::thread::yield_now(),
+                }
+            };
+            let frame = &pool.frames[victim];
+            let victim_pid = frame.page_id.load(Ordering::Acquire);
+            assert_eq!(maps[shard_index(victim_pid)].get(&victim_pid), Some(&victim));
+            frame.pin_count.fetch_add(1, Ordering::AcqRel);
+            drop(maps);
+
+            assert_eq!(miss.join().unwrap().unwrap(), evicted);
+            assert_eq!(
+                frame.page.read().unwrap().as_deref().unwrap().page_id(),
+                victim_pid,
+                "pinned frame was refilled with another page"
+            );
+            frame.pin_count.fetch_sub(1, Ordering::Release);
+        });
+
+        drop(pool);
+        let _ = std::fs::remove_file(&dir);
+    }
+
+    /// Regression: a page-table hit racing with eviction must never end up with a guard on a frame
+    /// that was refilled with another page (lost updates / writes to the wrong page).
+    #[test]
+    fn concurrent_writers_under_eviction_never_lose_updates() {
+        const PAGES: usize = 48;
+        const FRAMES: usize = 16;
+        const THREADS: u32 = 8;
+        const OPS: u32 = 10_000;
+
+        let dir = std::env::temp_dir().join(format!(
+            "dovetail_test_evict_race_{}.dtdb",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&dir);
+        let pool = BufferPool::new(Arc::new(Pager::open(&dir).unwrap()), FRAMES);
+        let pids: Vec<PageId> = (0..PAGES)
+            .map(|_| pool.new_page(PageType::BTreeLeaf).unwrap().0)
+            .collect();
+
+        let wrong_page = AtomicU64::new(0);
+        std::thread::scope(|sc| {
+            for t in 0..THREADS {
+                let (pool, pids, wrong_page) = (&pool, &pids, &wrong_page);
+                sc.spawn(move || {
+                    let mut hints = [None; PAGES];
+                    let mut x = 0x9E37_79B9u32.wrapping_mul(t + 1);
+                    for _ in 0..OPS {
+                        x ^= x << 13;
+                        x ^= x >> 17;
+                        x ^= x << 5;
+                        let i = x as usize % PAGES;
+                        // Even threads also exercise the cached-frame path used by B+Tree hints.
+                        let hinted = hints[i]
+                            .filter(|_| t % 2 == 0)
+                            .and_then(|fid| pool.try_fetch_frame_write(fid, pids[i]));
+                        let mut g = match hinted {
+                            Some(g) => g,
+                            None => {
+                                let (fid, g) = pool.fetch_page_write_with_fid(pids[i]).unwrap();
+                                hints[i] = Some(fid);
+                                g
+                            }
+                        };
+                        if g.page_id() != pids[i] {
+                            wrong_page.fetch_add(1, Ordering::Relaxed);
+                        }
+                        let n = u32::from_le_bytes(g.data[64..68].try_into().unwrap());
+                        g.data[64..68].copy_from_slice(&(n + 1).to_le_bytes());
+                    }
+                });
+            }
+        });
+
+        let total: u64 = pids
+            .iter()
+            .map(|&pid| {
+                let g = pool.fetch_page_read(pid).unwrap();
+                u32::from_le_bytes(g.data[64..68].try_into().unwrap()) as u64
+            })
+            .sum();
+        drop(pool);
+        let _ = std::fs::remove_file(&dir);
+        assert_eq!(wrong_page.into_inner(), 0, "guards returned for the wrong page");
+        assert_eq!(total, THREADS as u64 * OPS as u64, "updates were lost");
     }
 }
