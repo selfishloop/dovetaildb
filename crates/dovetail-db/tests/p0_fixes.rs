@@ -469,3 +469,63 @@ fn p0_mvcc_snapshot_survives_delete_reinsert_and_batch_overwrite() {
     drop(db);
     cleanup_db(&path);
 }
+
+#[test]
+fn p0_crash_after_dirty_eviction_preserves_page_count_and_integrity() {
+    let path = temp_db_path("evict_crash_src");
+    let copy_path = temp_db_path("evict_crash_copy");
+    {
+        // Tiny 64-page (1 MiB) buffer pool forces heavy dirty-page eviction BEFORE checkpoint()!
+        let mut opts = DatabaseOptions::default();
+        opts.buffer_pool_pages = 64;
+        let db = Arc::new(Database::open(&path, opts).unwrap());
+        let mut conn = Connection::new(db.clone());
+        conn.execute_sql("CREATE TABLE dur (id BIGINT PRIMARY KEY, v BIGINT, txt TEXT);")
+            .unwrap();
+        let ins = db.prepare("INSERT INTO dur VALUES ($1, $2, $3)").unwrap();
+        let pad = "C".repeat(512);
+        for batch in 0..10i64 {
+            conn.begin().unwrap();
+            for j in 1..=400i64 {
+                let id = batch * 400 + j;
+                conn.execute_prepared(
+                    &ins,
+                    &[
+                        Value::Int64(id),
+                        Value::Int64(id * 10),
+                        Value::Text(pad.clone()),
+                    ],
+                )
+                .unwrap();
+            }
+            conn.commit().unwrap();
+        }
+        // Snapshot live `.dtdb` + `.dtwal` BEFORE closing/checkpointing (simulates instant SIGKILL!)
+        std::fs::copy(&path, &copy_path).unwrap();
+        let src_wal = format!("{}.dtwal", path.display());
+        let dst_wal = format!("{}.dtwal", copy_path.display());
+        if PathBuf::from(&src_wal).exists() {
+            std::fs::copy(&src_wal, &dst_wal).unwrap();
+        }
+        drop(conn);
+        drop(db);
+    }
+
+    // Reopen crash snapshot: MUST recover all 4,000 rows AND pass deep verify_integrity(false)!
+    {
+        let db2 = Database::open(&copy_path, DatabaseOptions::default()).unwrap();
+        let ic = db2.verify_integrity(false);
+        assert_eq!(
+            ic,
+            vec!["ok".to_string()],
+            "Deep integrity_check failed after dirty-eviction crash: {:?}",
+            ic
+        );
+        assert_eq!(
+            db2.execute_sql("SELECT COUNT(*) FROM dur;").unwrap().rows[0][0],
+            Value::Int64(4_000)
+        );
+    }
+    cleanup_db(&path);
+    cleanup_db(&copy_path);
+}

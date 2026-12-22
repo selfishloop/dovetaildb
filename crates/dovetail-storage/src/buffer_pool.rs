@@ -704,7 +704,7 @@ impl BufferPool {
         }
 
         let uncommitted_ep = self.current_uncommitted_epoch();
-        let (fid, spilled_victim) = match evictor.select_victim(&self.frames, uncommitted_ep) {
+        let (fid, _spilled_victim) = match evictor.select_victim(&self.frames, uncommitted_ep) {
             Some(f) => (f, false),
             None => (
                 evictor
@@ -726,17 +726,17 @@ impl BufferPool {
             drop(old_map);
 
             if frame.dirty.load(Ordering::Acquire) {
+                // Logical WAL crash-safety invariant: NEVER partially mutate `.dtdb` on dirty
+                // eviction before an atomic checkpoint (otherwise `catalog_tree` or split parent
+                // pages could land in `.dtdb` while their newly-allocated child/root pages remain
+                // only in RAM). Spill ALL evicted dirty pages to `.dtspill` (zero fsync) and flush
+                // everything atomically through `.dtdwb` + `MetaHeader` at `checkpoint()`.
                 let old_ep = frame.uncommitted_epoch.load(Ordering::Acquire);
-                let is_uncommitted = uncommitted_ep.map_or(false, |ep| old_ep == ep);
-                if spilled_victim || is_uncommitted {
-                    let page_guard = frame.page.read().unwrap();
-                    if let Some(page) = page_guard.as_deref() {
-                        evictor.spill.spill_page(old_pid, old_ep, page)?;
-                    }
-                    frame.dirty.store(false, Ordering::Release);
-                } else {
-                    self.flush_victim_and_cold_dirty_batch(&evictor, fid, old_pid)?;
+                let page_guard = frame.page.read().unwrap();
+                if let Some(page) = page_guard.as_deref() {
+                    evictor.spill.spill_page(old_pid, old_ep, page)?;
                 }
+                frame.dirty.store(false, Ordering::Release);
             }
         }
 
@@ -842,7 +842,7 @@ impl BufferPool {
         let fid = {
             let mut evictor = self.evictor.lock().unwrap();
             let uncommitted_ep = self.current_uncommitted_epoch();
-            let (fid, spilled_victim) = match evictor.select_victim(&self.frames, uncommitted_ep) {
+            let (fid, _spilled_victim) = match evictor.select_victim(&self.frames, uncommitted_ep) {
                 Some(f) => (f, false),
                 None => (
                     evictor
@@ -859,17 +859,14 @@ impl BufferPool {
                 let old_shard = shard_index(old_pid);
                 self.page_table[old_shard].write().unwrap().remove(&old_pid);
                 if frame.dirty.load(Ordering::Acquire) {
+                    // Spill ALL evicted dirty pages to `.dtspill` to keep `.dtdb` at a 100%
+                    // structurally consistent checkpoint snapshot between atomic checkpoints.
                     let old_ep = frame.uncommitted_epoch.load(Ordering::Acquire);
-                    let is_uncommitted = uncommitted_ep.map_or(false, |ep| old_ep == ep);
-                    if spilled_victim || is_uncommitted {
-                        let page_guard = frame.page.read().unwrap();
-                        if let Some(page) = page_guard.as_deref() {
-                            evictor.spill.spill_page(old_pid, old_ep, page)?;
-                        }
-                        frame.dirty.store(false, Ordering::Release);
-                    } else {
-                        self.flush_victim_and_cold_dirty_batch(&evictor, fid, old_pid)?;
+                    let page_guard = frame.page.read().unwrap();
+                    if let Some(page) = page_guard.as_deref() {
+                        evictor.spill.spill_page(old_pid, old_ep, page)?;
                     }
+                    frame.dirty.store(false, Ordering::Release);
                 }
             }
 
@@ -943,6 +940,7 @@ impl BufferPool {
     /// Preserves full doublewrite torn-page safety, NO-STEAL semantics, and <= 2 MiB transient
     /// flush memory while amortizing NTFS/POSIX `.dtdwb` create+fsync+delete overhead by ~250-1000x
     /// when write working sets exceed the buffer pool capacity.
+    #[allow(dead_code)]
     fn flush_victim_and_cold_dirty_batch(
         &self,
         evictor: &S3FifoState,
@@ -1318,6 +1316,22 @@ impl BufferPool {
             if prepared.len() >= CHUNK_PAGES {
                 self.pager.write_prepared_direct(&prepared)?;
                 prepared.clear();
+            }
+        }
+        // Also drain any spilled dirty pages from `.dtspill` when compacting large DBs in a small pool.
+        {
+            let mut evictor = self.evictor.lock().unwrap();
+            let spill_pids: Vec<PageId> = evictor.spill.slots.keys().copied().collect();
+            let mut tmp_page = Page::new();
+            for pid in spill_pids {
+                if evictor.spill.take_page(pid, &mut tmp_page)?.is_some() {
+                    let item = self.pager.prepare_disk_frame(pid, &mut tmp_page)?;
+                    prepared.push(item);
+                    if prepared.len() >= CHUNK_PAGES {
+                        self.pager.write_prepared_direct(&prepared)?;
+                        prepared.clear();
+                    }
+                }
             }
         }
         if !prepared.is_empty() {

@@ -366,7 +366,20 @@ impl Pager {
             }
             let mut page = Page::new();
             read_exact_at(&file, &mut page.data, 0)?;
-            MetaHeader::decode(&page, encryption_key.as_ref())?
+            let mut decoded = MetaHeader::decode(&page, encryption_key.as_ref())?;
+            // Defense-in-depth: never let `meta.page_count` trail complete pages already on disk.
+            let disk_pages = if decoded.encrypted {
+                1u32.saturating_add(
+                    (file_len.saturating_sub(PAGE_SIZE as u64)
+                        / (ENCRYPTED_PAGE_DISK_SIZE as u64)) as u32,
+                )
+            } else {
+                (file_len / (PAGE_SIZE as u64)) as u32
+            };
+            if disk_pages > decoded.page_count {
+                decoded.page_count = disk_pages;
+            }
+            decoded
         };
 
         // Jump nonce counter forward across restarts to guarantee strict uniqueness even after uncheckpointed crashes.
@@ -736,6 +749,14 @@ impl Pager {
         {
             let dwb_file = dwb_guard.file.as_mut().unwrap();
             dwb_file.seek(SeekFrom::Start(0))?;
+            // Truncate partial write on failpoint before DWB_DONE footer is persisted!
+            #[cfg(feature = "failpoints")]
+            if dovetail_common::failpoint::is_armed("dwb_mid_write") && buf.len() > DWB_HEADER_LEN {
+                let half = (buf.len() / 2).max(DWB_HEADER_LEN);
+                let _ = dwb_file.write_all(&buf[..half]);
+                let _ = dwb_file.sync_data();
+                dovetail_common::failpoint::check("dwb_mid_write");
+            }
             dwb_file.write_all(&buf)?;
             self.dwb_bytes_written
                 .fetch_add(buf.len() as u64, Ordering::Relaxed);
@@ -745,6 +766,15 @@ impl Pager {
         dwb_guard.active_flush = true;
 
         for (_, offset, payload) in frames {
+            #[cfg(feature = "failpoints")]
+            if dovetail_common::failpoint::is_armed("dwb_after_sync_mid_data_flush")
+                && payload.len() >= 4096
+            {
+                let torn = vec![0xA5u8; 4096];
+                let _ = write_all_at(&self.file, &torn, *offset);
+                let _ = self.file.sync_data();
+                dovetail_common::failpoint::check("dwb_after_sync_mid_data_flush");
+            }
             write_all_at(&self.file, payload, *offset)?;
             self.bytes_written
                 .fetch_add(payload.len() as u64, Ordering::Relaxed);

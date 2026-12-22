@@ -3697,8 +3697,9 @@ impl Database {
         let encoded = encode_catalog_entry(&entry.schema, new_root, &entry.constraints);
         self.catalog_tree
             .insert(&entry.schema.table_id.to_be_bytes(), &encoded, lsn, true)?;
-        let cat_root = self.catalog_tree.root_page_id();
-        self.pager.update_meta(|m| m.catalog_root_page = cat_root)?;
+        // NOTE: Do NOT call `pager.update_meta()` mid-DML before `checkpoint()` flushes all dirty
+        // B+Tree & catalog pages through `.dtdwb`; otherwise Page 0 could reference an unflushed
+        // `catalog_root_page` or advance `page_count` ahead of `.dtdb` on crash.
         Ok(())
     }
 
@@ -4776,20 +4777,17 @@ impl Database {
             }
         }
 
-        // Phase 1 (Non-Blocking Pre-Flush): when a large batch of dirty pages (>= 128 pages / ~2 MiB)
-        // has accumulated, flush committed dirty pages through `.dtdwb` -> `.dtdb` BEFORE acquiring
-        // `checkpoint_gate.write()` so concurrent writers never stall behind a multi-second NTFS/ext4
-        // doublewrite + fsync burst! Small checkpoints (< 128 pages) skip Phase 1 to avoid an extra
-        // fsync pair. Strictly NO-STEAL and 100% crash-safe (WAL & checkpoint_lsn stay unchanged until Phase 2).
-        if self.pool.dirty_page_count() >= 128 {
-            let _ = self.pool.pre_flush_committed_dirty_pages()?;
-        }
-
-        // Phase 2 (Short Exclusive Finalization): hold `checkpoint_gate.write()` ONLY for the small
-        // delta dirtied during Phase 1, catalog metadata sync, A/B MetaHeader update, and WAL reset!
+        // Atomic Checkpoint under `checkpoint_gate.write()`:
+        // Logical row-level WAL requires `.dtdb` on disk to transition ONLY between complete,
+        // structurally consistent B+Tree snapshots (catalog + all table/index pages + MetaHeader
+        // flushed together through `.dtdwb` in one atomic `.dtdb` fsync). Never flush fuzzy/partial
+        // pages outside `checkpoint_gate.write()` or while an active explicit write transaction
+        // holds uncommitted dirty B+Tree splits (strict NO-STEAL).
         let _gate = self.checkpoint_gate.write().unwrap();
 
-        let has_uncommitted = self.pool.has_active_write_txns();
+        if self.pool.has_active_write_txns() {
+            return Ok(());
+        }
         let ckpt_lsn = self.wal.current_lsn();
         let tables = self.tables_by_id.read().unwrap();
         for entry in tables.values() {
@@ -4827,18 +4825,7 @@ impl Database {
 
         let cat_root = self.catalog_tree.root_page_id();
         let next_txn = self.txn_mgr.next_txn_id_hint();
-        // Flush committed dirty pages + alternating A/B MetaHeader slot atomically with ONE `.dtdb` fsync!
-        if has_uncommitted {
-            // Active explicit write transactions still hold dirty pages in RAM:
-            // keep checkpoint_lsn and WAL untouched so nothing can be lost on crash.
-            self.pool.flush_all_with_meta_hook(|| {
-                self.pager.update_meta(|m| {
-                    m.catalog_root_page = cat_root;
-                    m.next_txn_id = next_txn;
-                })
-            })?;
-            return Ok(());
-        }
+        // Flush ALL committed dirty + spilled pages + alternating A/B MetaHeader slot atomically with ONE `.dtdb` fsync!
         self.pool.flush_all_with_meta_hook(|| {
             self.pager.update_meta(|m| {
                 m.catalog_root_page = cat_root;
