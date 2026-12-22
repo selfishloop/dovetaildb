@@ -163,10 +163,30 @@ impl BufferFrame {
 struct UncommittedSpillStore {
     path: PathBuf,
     file: Option<File>,
-    /// `page_id -> (slot_idx, uncommitted_epoch)`
-    slots: HashMap<PageId, (u64, u64)>,
+    slots: HashMap<PageId, SpillSlot>,
     free_slots: Vec<u64>,
     next_slot: u64,
+    next_gen: u64,
+}
+
+#[derive(Clone, Copy)]
+struct SpillSlot {
+    slot: u64,
+    epoch: u64,
+    /// Unique per spill, so a flush can tell whether the copy it wrote is still the current one.
+    gen: u64,
+}
+
+/// Where a flush copied a dirty page from; used to mark exactly that version clean afterwards.
+enum FlushedCopy {
+    Frame { fid: usize, version: u64 },
+    Spill { gen: u64 },
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum FlushMode {
+    Doublewrite,
+    Direct { sync: bool },
 }
 
 impl UncommittedSpillStore {
@@ -182,6 +202,7 @@ impl UncommittedSpillStore {
             slots: HashMap::new(),
             free_slots: Vec::new(),
             next_slot: 0,
+            next_gen: 0,
         }
     }
 
@@ -199,8 +220,8 @@ impl UncommittedSpillStore {
     }
 
     fn spill_page(&mut self, pid: PageId, epoch: u64, page: &Page) -> Result<()> {
-        let slot = if let Some((existing_slot, _)) = self.slots.get(&pid).copied() {
-            existing_slot
+        let slot = if let Some(existing) = self.slots.get(&pid) {
+            existing.slot
         } else if let Some(reused) = self.free_slots.pop() {
             reused
         } else {
@@ -211,13 +232,26 @@ impl UncommittedSpillStore {
         let offset = slot * (PAGE_SIZE as u64);
         let f = self.ensure_file()?;
         spill_write_all_at(f, &page.data, offset)?;
-        self.slots.insert(pid, (slot, epoch));
+        let gen = self.next_gen;
+        self.next_gen += 1;
+        self.slots.insert(pid, SpillSlot { slot, epoch, gen });
         Ok(())
+    }
+
+    /// Reads a spilled page without removing it, so it stays the current version until flushed.
+    fn peek_page(&self, pid: PageId, page: &mut Page) -> Result<Option<SpillSlot>> {
+        let Some(entry) = self.slots.get(&pid).copied() else {
+            return Ok(None);
+        };
+        if let Some(ref f) = self.file {
+            spill_read_exact_at(f, &mut page.data, entry.slot * (PAGE_SIZE as u64))?;
+        }
+        Ok(Some(entry))
     }
 
     /// Reads and removes a spilled page from `.dtspill` if present, returning `Some(spill_epoch)`.
     fn take_page(&mut self, pid: PageId, page: &mut Page) -> Result<Option<u64>> {
-        let Some((slot, epoch)) = self.slots.remove(&pid) else {
+        let Some(SpillSlot { slot, epoch, .. }) = self.slots.remove(&pid) else {
             return Ok(None);
         };
         let offset = slot * (PAGE_SIZE as u64);
@@ -232,7 +266,7 @@ impl UncommittedSpillStore {
     }
 
     fn remove_if_present(&mut self, pid: PageId) {
-        if let Some((slot, _)) = self.slots.remove(&pid) {
+        if let Some(SpillSlot { slot, .. }) = self.slots.remove(&pid) {
             self.free_slots.push(slot);
             if self.slots.is_empty() {
                 self.reset_file();
@@ -466,6 +500,8 @@ pub struct BufferPool {
     page_table: Vec<RwLock<PageTableMap>>,
     evictor: Mutex<S3FifoState>,
     pending_frees: Mutex<Vec<PageId>>,
+    /// Serialises flushes so an older copy of a page can never overwrite a newer one on disk.
+    flush_lock: Mutex<()>,
     /// NO-STEAL tracking: number of explicit uncommitted write transactions currently open.
     active_write_txns: AtomicUsize,
     /// Monotonic epoch bumped whenever `active_write_txns` drops back to 0.
@@ -570,6 +606,7 @@ impl BufferPool {
             page_table,
             evictor: Mutex::new(S3FifoState::new(capacity, &spill_base)),
             pending_frees: Mutex::new(Vec::new()),
+            flush_lock: Mutex::new(()),
             active_write_txns: AtomicUsize::new(0),
             committed_epoch: AtomicU64::new(1),
             sync_on_evict: AtomicBool::new(true),
@@ -1111,184 +1148,26 @@ impl BufferPool {
         !self.pending_frees.lock().unwrap().is_empty()
     }
 
-    /// Non-blocking Phase-1 pre-flush for checkpoints: flushes all currently committed dirty pages
-    /// safely through `.dtdwb` -> `.dtdb` WITHOUT advancing `checkpoint_lsn` or resetting `.dtwal`,
-    /// so callers do NOT need to hold `checkpoint_gate.write()` while bulk disk I/O runs!
-    /// Strictly enforces NO-STEAL by re-checking `current_uncommitted_epoch()` under each page latch.
+    /// Flushes all currently committed dirty pages through `.dtdwb` -> `.dtdb` without touching meta or WAL.
     pub fn pre_flush_committed_dirty_pages(&self) -> Result<usize> {
-        const DWB_CHUNK_PAGES: usize = 128; // ~2 MiB peak flush buffer
-        let mut prepared = Vec::with_capacity(DWB_CHUNK_PAGES);
-        let mut dwb_stream: Option<crate::pager::DoublewriteStream<'_>> = None;
-        let mut total_flushed = 0usize;
-
-        for frame in &self.frames {
-            let pid = frame.page_id.load(Ordering::Acquire);
-            if pid == INVALID_PAGE_ID || !frame.dirty.load(Ordering::Acquire) {
-                continue;
-            }
-            if let Some(ep) = self.current_uncommitted_epoch() {
-                if frame.uncommitted_epoch.load(Ordering::Acquire) == ep {
-                    continue;
-                }
-            }
-            let mut page = frame.page.write().unwrap();
-            if frame.page_id.load(Ordering::Acquire) == pid
-                && frame.dirty.load(Ordering::Acquire)
-            {
-                // Re-check NO-STEAL guard under the exclusive page latch in case a concurrent
-                // write transaction started and dirtied this page mid-pre-flush!
-                if let Some(ep) = self.current_uncommitted_epoch() {
-                    if frame.uncommitted_epoch.load(Ordering::Acquire) == ep {
-                        continue;
-                    }
-                }
-                if let Some(p) = page.as_deref_mut() {
-                    let item = self.pager.prepare_disk_frame(pid, p)?;
-                    frame.dirty.store(false, Ordering::Release);
-                    prepared.push(item);
-                    total_flushed += 1;
-                }
-            }
-            drop(page);
-            if prepared.len() >= DWB_CHUNK_PAGES {
-                if dwb_stream.is_none() {
-                    dwb_stream = Some(self.pager.begin_doublewrite_stream()?);
-                }
-                dwb_stream.as_mut().unwrap().push_chunk(&prepared)?;
-                prepared.clear();
-            }
-        }
-
-        // Also drain any committed spilled pages from `.dtspill`.
-        {
-            let mut evictor = self.evictor.lock().unwrap();
-            let uncommitted_ep = self.current_uncommitted_epoch();
-            let spill_pids: Vec<PageId> = evictor
-                .spill
-                .slots
-                .iter()
-                .filter(|(_, &(_, ep))| uncommitted_ep.map_or(true, |ue| ep != ue))
-                .map(|(&pid, _)| pid)
-                .collect();
-            let mut tmp_page = Page::new();
-            for pid in spill_pids {
-                if evictor.spill.take_page(pid, &mut tmp_page)?.is_some() {
-                    let item = self.pager.prepare_disk_frame(pid, &mut tmp_page)?;
-                    prepared.push(item);
-                    total_flushed += 1;
-                    if prepared.len() >= DWB_CHUNK_PAGES {
-                        if dwb_stream.is_none() {
-                            dwb_stream = Some(self.pager.begin_doublewrite_stream()?);
-                        }
-                        dwb_stream.as_mut().unwrap().push_chunk(&prepared)?;
-                        prepared.clear();
-                    }
-                }
-            }
-        }
-
-        if total_flushed == 0 {
-            return Ok(0);
-        }
-        if let Some(mut stream) = dwb_stream {
-            if !prepared.is_empty() {
-                stream.push_chunk(&prepared)?;
-                prepared.clear();
-            }
-            stream.commit_with_hook(|| Ok(()))?;
-        } else if !prepared.is_empty() {
-            self.pager.write_prepared_doublewritten(&prepared)?;
-        }
-        Ok(total_flushed)
+        self.flush_dirty(FlushMode::Doublewrite, || Ok(()))
     }
 
-    /// Flushes all committed dirty resident pages atomically in bounded chunks (~2 MiB per batch)
-    /// through the Doublewrite Buffer (`.dtdwb`), invokes `after_data_before_sync` (e.g. writing
-    /// the alternating A/B Meta Page slot), and issues ONE `.dtdb` `sync_data()` before removing `.dtdwb`.
+    /// Flushes all committed dirty pages (resident and spilled) atomically in bounded chunks through
+    /// the Doublewrite Buffer (`.dtdwb`), invokes `after_data_before_sync` (e.g. writing the
+    /// alternating A/B Meta Page slot), and issues ONE `.dtdb` `sync_data()` before removing `.dtdwb`.
     /// Respects NO-STEAL: any dirty page belonging to an active uncommitted write transaction is skipped.
     pub fn flush_all_with_meta_hook<F>(&self, after_data_before_sync: F) -> Result<()>
     where
         F: FnOnce() -> Result<()>,
     {
-        const DWB_CHUNK_PAGES: usize = 128; // ~2 MiB peak flush buffer
-        let uncommitted_ep = self.current_uncommitted_epoch();
-        let mut prepared = Vec::with_capacity(DWB_CHUNK_PAGES);
-        let mut dwb_stream: Option<crate::pager::DoublewriteStream<'_>> = None;
-        for frame in &self.frames {
-            let pid = frame.page_id.load(Ordering::Acquire);
-            if pid == INVALID_PAGE_ID || !frame.dirty.load(Ordering::Acquire) {
-                continue;
-            }
-            if let Some(ep) = uncommitted_ep {
-                if frame.uncommitted_epoch.load(Ordering::Acquire) == ep {
-                    continue;
-                }
-            }
-            let mut page = frame.page.write().unwrap();
-            if frame.page_id.load(Ordering::Acquire) == pid
-                && frame.dirty.load(Ordering::Acquire)
-            {
-                if let Some(ep) = uncommitted_ep {
-                    if frame.uncommitted_epoch.load(Ordering::Acquire) == ep {
-                        continue;
-                    }
-                }
-                if let Some(p) = page.as_deref_mut() {
-                    let item = self.pager.prepare_disk_frame(pid, p)?;
-                    frame.dirty.store(false, Ordering::Release);
-                    prepared.push(item);
-                }
-            }
-            drop(page);
-            if prepared.len() >= DWB_CHUNK_PAGES {
-                if dwb_stream.is_none() {
-                    dwb_stream = Some(self.pager.begin_doublewrite_stream()?);
-                }
-                dwb_stream.as_mut().unwrap().push_chunk(&prepared)?;
-                prepared.clear();
-            }
-        }
-        // Also drain any committed spilled pages from `.dtspill` into the same DoublewriteStream!
-        {
-            let mut evictor = self.evictor.lock().unwrap();
-            let spill_pids: Vec<PageId> = evictor
-                .spill
-                .slots
-                .iter()
-                .filter(|(_, &(_, ep))| uncommitted_ep.map_or(true, |ue| ep != ue))
-                .map(|(&pid, _)| pid)
-                .collect();
-            let mut tmp_page = Page::new();
-            for pid in spill_pids {
-                if evictor.spill.take_page(pid, &mut tmp_page)?.is_some() {
-                    let item = self.pager.prepare_disk_frame(pid, &mut tmp_page)?;
-                    prepared.push(item);
-                    if prepared.len() >= DWB_CHUNK_PAGES {
-                        if dwb_stream.is_none() {
-                            dwb_stream = Some(self.pager.begin_doublewrite_stream()?);
-                        }
-                        dwb_stream.as_mut().unwrap().push_chunk(&prepared)?;
-                        prepared.clear();
-                    }
-                }
-            }
-        }
-        if let Some(mut stream) = dwb_stream {
-            if !prepared.is_empty() {
-                stream.push_chunk(&prepared)?;
-                prepared.clear();
-            }
-            stream.commit_with_hook(after_data_before_sync)?;
-        } else {
-            self.pager
-                .write_prepared_doublewritten_with_hook(&prepared, after_data_before_sync)?;
-        }
+        self.flush_dirty(FlushMode::Doublewrite, after_data_before_sync)?;
         Ok(())
     }
 
     /// Direct flush for brand-new compaction targets (`VACUUM` / `VACUUM INTO`):
     /// skips `.dtdwb` doublewrite (since target file is brand-new and never modified in-place),
-    /// writes all dirty frames directly in bounded chunks, runs `after_data_before_sync`,
+    /// writes all dirty pages directly in bounded chunks, runs `after_data_before_sync`,
     /// and optionally issues ONE `sync()` (skipped for internal throwaway `VACUUM` temp files).
     pub fn flush_all_direct_with_meta_hook<F>(
         &self,
@@ -1298,54 +1177,150 @@ impl BufferPool {
     where
         F: FnOnce() -> Result<()>,
     {
-        const CHUNK_PAGES: usize = 128;
-        let mut prepared = Vec::with_capacity(CHUNK_PAGES);
-        for frame in &self.frames {
-            let pid = frame.page_id.load(Ordering::Acquire);
-            if pid == INVALID_PAGE_ID || !frame.dirty.load(Ordering::Acquire) {
+        self.flush_dirty(FlushMode::Direct { sync: do_sync }, after_data_before_sync)?;
+        Ok(())
+    }
+
+    /// Writes every dirty page and returns how many were written.
+    ///
+    /// Readers may evict and reload pages at any point during the flush, so pages move between frames
+    /// and `.dtspill`. The set of dirty pages is therefore fixed up front by page id, only copies are
+    /// written, and pages stay dirty until the write has succeeded. That way a moved page is never
+    /// skipped, nobody reloads an outdated version from `.dtdb`, and a failed flush loses nothing.
+    fn flush_dirty<F>(&self, mode: FlushMode, after_data_before_sync: F) -> Result<usize>
+    where
+        F: FnOnce() -> Result<()>,
+    {
+        const CHUNK_PAGES: usize = 128; // ~2 MiB peak flush buffer
+        let _flush = self.flush_lock.lock().unwrap();
+        let uncommitted_ep = match mode {
+            FlushMode::Doublewrite => self.current_uncommitted_epoch(),
+            FlushMode::Direct { .. } => None,
+        };
+
+        let mut pids: Vec<PageId> = {
+            // Pages only move while the evictor lock is held.
+            let evictor = self.evictor.lock().unwrap();
+            self.frames
+                .iter()
+                .filter(|f| f.dirty.load(Ordering::Acquire))
+                .map(|f| f.page_id.load(Ordering::Acquire))
+                .filter(|&pid| pid != INVALID_PAGE_ID)
+                .chain(evictor.spill.slots.keys().copied())
+                .collect()
+        };
+        pids.sort_unstable();
+
+        let mut flushed = Vec::with_capacity(pids.len());
+        let mut prepared = Vec::with_capacity(CHUNK_PAGES.min(pids.len()));
+        let mut dwb_stream: Option<crate::pager::DoublewriteStream<'_>> = None;
+        let mut copy = Page::new();
+        for pid in pids {
+            let Some(source) = self.copy_dirty_page(pid, uncommitted_ep, &mut copy)? else {
                 continue;
-            }
-            let mut page = frame.page.write().unwrap();
-            if frame.page_id.load(Ordering::Acquire) == pid
-                && frame.dirty.load(Ordering::Acquire)
-            {
-                if let Some(p) = page.as_deref_mut() {
-                    let item = self.pager.prepare_disk_frame(pid, p)?;
-                    frame.dirty.store(false, Ordering::Release);
-                    prepared.push(item);
-                }
-            }
-            drop(page);
+            };
+            prepared.push(self.pager.prepare_disk_frame(pid, &mut copy)?);
+            flushed.push((pid, source));
             if prepared.len() >= CHUNK_PAGES {
-                self.pager.write_prepared_direct(&prepared)?;
+                if mode == FlushMode::Doublewrite {
+                    if dwb_stream.is_none() {
+                        dwb_stream = Some(self.pager.begin_doublewrite_stream()?);
+                    }
+                    dwb_stream.as_mut().unwrap().push_chunk(&prepared)?;
+                } else {
+                    self.pager.write_prepared_direct(&prepared)?;
+                }
                 prepared.clear();
             }
         }
-        // Also drain any spilled dirty pages from `.dtspill` when compacting large DBs in a small pool.
-        {
-            let mut evictor = self.evictor.lock().unwrap();
-            let spill_pids: Vec<PageId> = evictor.spill.slots.keys().copied().collect();
-            let mut tmp_page = Page::new();
-            for pid in spill_pids {
-                if evictor.spill.take_page(pid, &mut tmp_page)?.is_some() {
-                    let item = self.pager.prepare_disk_frame(pid, &mut tmp_page)?;
-                    prepared.push(item);
-                    if prepared.len() >= CHUNK_PAGES {
-                        self.pager.write_prepared_direct(&prepared)?;
-                        prepared.clear();
+
+        match (mode, dwb_stream) {
+            (FlushMode::Direct { sync }, _) => {
+                if !prepared.is_empty() {
+                    self.pager.write_prepared_direct(&prepared)?;
+                }
+                after_data_before_sync()?;
+                if sync {
+                    self.pager.sync()?;
+                }
+            }
+            (FlushMode::Doublewrite, Some(mut stream)) => {
+                stream.push_chunk(&prepared)?;
+                stream.commit_with_hook(after_data_before_sync)?;
+            }
+            (FlushMode::Doublewrite, None) => self
+                .pager
+                .write_prepared_doublewritten_with_hook(&prepared, after_data_before_sync)?,
+        }
+
+        for (pid, source) in &flushed {
+            self.mark_clean_if_unchanged(*pid, source);
+        }
+        Ok(flushed.len())
+    }
+
+    /// Pins `page_id` if it is resident. The pin keeps it in its frame until released.
+    fn pin_resident(&self, page_id: PageId) -> Option<(usize, PageReadGuard<'_>)> {
+        let fid = {
+            let map = self.page_table[shard_index(page_id)].read().unwrap();
+            let fid = *map.get(&page_id)?;
+            self.frames[fid].pin_count.fetch_add(1, Ordering::AcqRel);
+            fid
+        };
+        let frame = &self.frames[fid];
+        let guard = frame.page.read().unwrap();
+        Some((fid, PageReadGuard { frame, guard }))
+    }
+
+    /// Copies the current version of a dirty page from its frame or from `.dtspill`.
+    /// Returns `None` if it is no longer dirty or belongs to the uncommitted epoch.
+    fn copy_dirty_page(
+        &self,
+        pid: PageId,
+        uncommitted_ep: Option<u64>,
+        out: &mut Page,
+    ) -> Result<Option<FlushedCopy>> {
+        loop {
+            if let Some((fid, page)) = self.pin_resident(pid) {
+                let frame = &self.frames[fid];
+                if frame.page_id.load(Ordering::Acquire) != pid
+                    || !frame.dirty.load(Ordering::Acquire)
+                    || uncommitted_ep == Some(frame.uncommitted_epoch.load(Ordering::Acquire))
+                {
+                    return Ok(None);
+                }
+                out.data.copy_from_slice(&page.data);
+                return Ok(Some(FlushedCopy::Frame { fid, version: page.version() }));
+            }
+            let evictor = self.evictor.lock().unwrap();
+            if self.page_table[shard_index(pid)].read().unwrap().contains_key(&pid) {
+                continue; // Reloaded into a frame in the meantime.
+            }
+            return Ok(match evictor.spill.peek_page(pid, out)? {
+                Some(s) if uncommitted_ep != Some(s.epoch) => Some(FlushedCopy::Spill { gen: s.gen }),
+                _ => None,
+            });
+        }
+    }
+
+    /// Marks a page clean only if the version that was just written is still the current one.
+    /// A page that moved meanwhile stays dirty, which merely causes one redundant write later.
+    fn mark_clean_if_unchanged(&self, pid: PageId, source: &FlushedCopy) {
+        match *source {
+            FlushedCopy::Frame { fid, version } => {
+                if let Some((cur_fid, page)) = self.pin_resident(pid) {
+                    if cur_fid == fid && page.version() == version {
+                        self.frames[fid].dirty.store(false, Ordering::Release);
                     }
                 }
             }
+            FlushedCopy::Spill { gen } => {
+                let mut evictor = self.evictor.lock().unwrap();
+                if evictor.spill.slots.get(&pid).is_some_and(|s| s.gen == gen) {
+                    evictor.spill.remove_if_present(pid);
+                }
+            }
         }
-        if !prepared.is_empty() {
-            self.pager.write_prepared_direct(&prepared)?;
-            prepared.clear();
-        }
-        after_data_before_sync()?;
-        if do_sync {
-            self.pager.sync()?;
-        }
-        Ok(())
     }
 
     pub fn flush_all(&self) -> Result<()> {
@@ -1477,6 +1452,82 @@ mod tests {
 
         drop(pool);
         let _ = std::fs::remove_file(&dir);
+    }
+
+    /// Fills a 4-frame pool with 8 dirty pages (4 resident, 4 spilled), starts a flush that stalls on
+    /// the page held in the highest-numbered frame, runs `during` while it is stalled, then lets it finish.
+    fn with_stalled_flush(tag: &str, during: impl FnOnce(&BufferPool, &[PageId])) {
+        const VALUE_AT: usize = 64;
+        let dir = std::env::temp_dir().join(format!(
+            "dovetail_test_flush_{}_{}.dtdb",
+            tag,
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&dir);
+        let pool = BufferPool::new(Arc::new(Pager::open(&dir).unwrap()), 4);
+        let pids: Vec<PageId> = (0..8)
+            .map(|_| pool.new_page(PageType::BTreeLeaf).unwrap().0)
+            .collect();
+        // Persist an old version of every page, then dirty them all with the new version.
+        for value in [1u8, 2] {
+            for &pid in &pids {
+                pool.fetch_page_write(pid).unwrap().data[VALUE_AT] = value;
+            }
+            if value == 1 {
+                pool.flush_all().unwrap();
+            }
+        }
+
+        let last = &pool.frames[3];
+        std::thread::scope(|sc| {
+            last.pin_count.fetch_add(1, Ordering::AcqRel);
+            let latch = last.page.write().unwrap();
+            let flush = sc.spawn(|| pool.flush_all());
+            // Everything the flush can process before the stalled page is done well within this time.
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            during(&pool, &pids);
+            drop(latch);
+            last.pin_count.fetch_sub(1, Ordering::Release);
+            flush.join().unwrap().unwrap();
+        });
+
+        for &pid in &pids {
+            let mut on_disk = Page::new();
+            pool.pager.read_page(pid, &mut on_disk).unwrap();
+            assert_eq!(on_disk.data[VALUE_AT], 2, "flush skipped dirty page {pid}");
+            assert_eq!(pool.fetch_page_read(pid).unwrap().data[VALUE_AT], 2);
+        }
+        drop(pool);
+        let _ = std::fs::remove_file(&dir);
+    }
+
+    /// Regression: a reader that reloads a spilled dirty page during a flush must not hide it from
+    /// that flush; the WAL is reset afterwards, so a skipped page would be lost on crash.
+    #[test]
+    fn flush_does_not_skip_pages_reloaded_by_readers() {
+        with_stalled_flush("skip", |pool, pids| {
+            let spilled: Vec<PageId> =
+                pool.evictor.lock().unwrap().spill.slots.keys().copied().collect();
+            assert!(!spilled.is_empty() && spilled.iter().all(|p| pids.contains(p)));
+            for pid in spilled {
+                drop(pool.fetch_page_read(pid).unwrap());
+            }
+        });
+    }
+
+    /// Regression: while a flush is in flight, readers that evict and reload a page must still see its
+    /// latest contents instead of the old version in `.dtdb`.
+    #[test]
+    fn readers_never_see_stale_pages_during_flush() {
+        with_stalled_flush("stale", |pool, pids| {
+            let held = pool.frames[3].page_id.load(Ordering::Acquire);
+            for _ in 0..3 {
+                for &pid in pids.iter().filter(|&&pid| pid != held) {
+                    let seen = pool.fetch_page_read(pid).unwrap().data[64];
+                    assert_eq!(seen, 2, "stale read of page {pid} during flush");
+                }
+            }
+        });
     }
 
     /// Regression: a page-table hit racing with eviction must never end up with a guard on a frame
