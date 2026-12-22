@@ -372,6 +372,13 @@ impl<'a> VisibilityGuard<'a> {
         matches!(self.status_of(xmax), TxnStatus::Aborted)
     }
 
+    /// For a row version that is not visible: true if `snapshot` may see an older one. It cannot if
+    /// this version was created before the snapshot, because then the row has been deleted.
+    #[inline]
+    pub fn may_have_older_version(&self, xmin: TxnId, snapshot: &Snapshot) -> bool {
+        !self.is_visible(xmin, 0, snapshot)
+    }
+
     #[inline]
     pub fn is_visible(&self, xmin: TxnId, xmax: TxnId, snapshot: &Snapshot) -> bool {
         let created_visible = if snapshot.txn_id != 0 && xmin == snapshot.txn_id {

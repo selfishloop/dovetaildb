@@ -2,7 +2,7 @@ use std::cmp::Ordering;
 use std::collections::{BinaryHeap, VecDeque};
 use std::sync::Arc;
 
-use dovetail_common::{DataType, Result, TableId, Value, ValueRef};
+use dovetail_common::{DataType, Result, Value, ValueRef};
 use dovetail_sql::{BinaryOp, Expr, Literal, SelectItem, SelectStmt, Statement, TableFactor};
 use dovetail_storage::{BTreeScanCursor, RowView};
 use dovetail_txn::Snapshot;
@@ -199,7 +199,6 @@ enum StreamProjection {
 }
 
 pub(crate) struct BTreeStreamState {
-    tid: TableId,
     entry: Arc<TableEntry>,
     snapshot: Snapshot,
     btree_cursor: BTreeScanCursor,
@@ -398,7 +397,6 @@ impl BTreeStreamState {
         Ok(Some((
             out_cols,
             Self {
-                tid,
                 entry,
                 snapshot: snap.clone(),
                 btree_cursor,
@@ -547,7 +545,7 @@ impl BTreeStreamState {
                                     return false;
                                 }
                             }
-                        } else {
+                        } else if vis.may_have_older_version(view.xmin(), snap) {
                             page_items.push(LeafSlotItem::FallbackKey(k.to_vec()));
                         }
                     }
@@ -567,12 +565,7 @@ impl BTreeStreamState {
                 let maybe_row = match item {
                     LeafSlotItem::Projected(r) => Some(r),
                     LeafSlotItem::FallbackKey(k) => {
-                        if let Some(old_bytes) = db.version_store.find_visible(
-                            self.tid,
-                            &k,
-                            &self.snapshot,
-                            &db.txn_mgr,
-                        ) {
+                        if let Some(old_bytes) = db.find_older_version(&self.entry, &k, &self.snapshot)? {
                             if let Ok(view) = RowView::new(&old_bytes, &schema) {
                                 Self::project_from_view(
                                     self.fast_pred.as_ref(),
@@ -1113,7 +1106,7 @@ pub(crate) fn try_exec_streaming_topk_select(
                     if let Ok(view) = RowView::new(bytes, schema) {
                         if vis.is_visible(view.xmin(), view.xmax(), snap) {
                             consider_view(&view, &mut heap, &mut seq);
-                        } else {
+                        } else if vis.may_have_older_version(view.xmin(), snap) {
                             fallback_keys.push(k.to_vec());
                         }
                     }
@@ -1125,7 +1118,7 @@ pub(crate) fn try_exec_streaming_topk_select(
             }
             for k in fallback_keys {
                 if let Some(old_bytes) =
-                    db.version_store.find_visible(tid, &k, snap, &db.txn_mgr)
+                    db.find_older_version(&entry, &k, snap)?
                 {
                     if let Ok(view) = RowView::new(&old_bytes, schema) {
                         consider_view(&view, &mut heap, &mut seq);
@@ -1557,7 +1550,7 @@ pub(crate) fn try_exec_external_sort_single_table(
                             return false;
                         }
                     }
-                } else {
+                } else if vis.may_have_older_version(view.xmin(), snap) {
                     fallback_keys.push(k.to_vec());
                 }
             }
@@ -1578,7 +1571,7 @@ pub(crate) fn try_exec_external_sort_single_table(
         if k.len() != 8 {
             return Ok(None);
         }
-        if let Some(old_bytes) = db.version_store.find_visible(tid, &k, snap, &db.txn_mgr) {
+        if let Some(old_bytes) = db.find_older_version(&entry, &k, snap)? {
             if let Ok(view) = RowView::new(&old_bytes, schema) {
                 if let Some(ref fp) = fast_pred {
                     if !fp.eval_view(&view) {
@@ -2147,7 +2140,7 @@ pub(crate) fn try_exec_streaming_single_table_agg(
                                     acc.update_view(spec, &view);
                                 }
                             }
-                        } else {
+                        } else if vis.may_have_older_version(view.xmin(), snap) {
                             fallback_keys.push(k.to_vec());
                         }
                     }
@@ -2159,8 +2152,7 @@ pub(crate) fn try_exec_streaming_single_table_agg(
             }
             for k in fallback_keys {
                 if let Some(old_bytes) =
-                    db.version_store
-                        .find_visible(tid, &k, snap, &db.txn_mgr)
+                    db.find_older_version(&entry, &k, snap)?
                 {
                     if let Ok(view) = RowView::new(&old_bytes, schema) {
                         if fast_pred.as_ref().map_or(true, |fp| fp.eval_view(&view)) {
@@ -2391,7 +2383,7 @@ pub(crate) fn try_exec_streaming_single_table_agg(
                                     if let Ok(view) = RowView::new(bytes, schema) {
                                         if vis.is_visible(view.xmin(), view.xmax(), snap) {
                                             update_text_view(&view, &mut text_groups, &mut null_group);
-                                        } else {
+                                        } else if vis.may_have_older_version(view.xmin(), snap) {
                                             fallback_keys.push(k.to_vec());
                                         }
                                     }
@@ -2402,9 +2394,7 @@ pub(crate) fn try_exec_streaming_single_table_agg(
                                 }
                             }
                             for k in fallback_keys {
-                                if let Some(old_bytes) = db
-                                    .version_store
-                                    .find_visible(tid, &k, snap, &db.txn_mgr)
+                                if let Some(old_bytes) = db.find_older_version(&entry, &k, snap)?
                                 {
                                     if let Ok(view) = RowView::new(&old_bytes, schema) {
                                         update_text_view(&view, &mut text_groups, &mut null_group);
@@ -2480,7 +2470,7 @@ pub(crate) fn try_exec_streaming_single_table_agg(
                                     if let Ok(view) = RowView::new(bytes, schema) {
                                         if vis.is_visible(view.xmin(), view.xmax(), snap) {
                                             update_int_view(&view, &mut int_groups);
-                                        } else {
+                                        } else if vis.may_have_older_version(view.xmin(), snap) {
                                             fallback_keys.push(k.to_vec());
                                         }
                                     }
@@ -2491,9 +2481,7 @@ pub(crate) fn try_exec_streaming_single_table_agg(
                                 }
                             }
                             for k in fallback_keys {
-                                if let Some(old_bytes) = db
-                                    .version_store
-                                    .find_visible(tid, &k, snap, &db.txn_mgr)
+                                if let Some(old_bytes) = db.find_older_version(&entry, &k, snap)?
                                 {
                                     if let Ok(view) = RowView::new(&old_bytes, schema) {
                                         update_int_view(&view, &mut int_groups);
@@ -2754,7 +2742,7 @@ pub(crate) fn try_exec_streaming_single_table_agg(
                         scan_err = Some(e);
                         return false;
                     }
-                } else {
+                } else if vis.may_have_older_version(view.xmin(), snap) {
                     fallback_keys.push(k.to_vec());
                 }
             }
@@ -2766,7 +2754,7 @@ pub(crate) fn try_exec_streaming_single_table_agg(
     }
 
     for k in fallback_keys {
-        if let Some(old_bytes) = db.version_store.find_visible(tid, &k, snap, &db.txn_mgr) {
+        if let Some(old_bytes) = db.find_older_version(&entry, &k, snap)? {
             if let Ok(view) = RowView::new(&old_bytes, schema) {
                 if let Some(ref fp) = fast_pred {
                     if !fp.eval_view(&view) {
@@ -3044,7 +3032,7 @@ impl Database {
                                                 stopped = true;
                                                 return false;
                                             }
-                                        } else {
+                                        } else if vis.may_have_older_version(view.xmin(), &snap) {
                                             fallback_keys.push(k.to_vec());
                                         }
                                     }
@@ -3054,12 +3042,7 @@ impl Database {
 
                             if !stopped {
                                 for k in fallback_keys {
-                                    if let Some(old_bytes) = self.version_store.find_visible(
-                                        state.tid,
-                                        &k,
-                                        &snap,
-                                        &self.txn_mgr,
-                                    ) {
+                                    if let Some(old_bytes) = self.find_older_version(&state.entry, &k, &snap)? {
                                         if let Ok(view) = RowView::new(&old_bytes, schema) {
                                             if !emit_view(
                                                 &view,

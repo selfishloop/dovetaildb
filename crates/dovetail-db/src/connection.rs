@@ -8,7 +8,7 @@ use dovetail_sql::{
     Literal, Statement, TriggerEvent, TriggerTiming, UpdateStmt,
 };
 use dovetail_storage::{
-    decode_i64_key, encode_i64_key, encode_row, row_xmin_xmax, tombstone_row_bytes,
+    encode_i64_key, encode_row, row_xmin_xmax, tombstone_row_bytes,
     try_patch_fixed_i64_in_place, RowView,
 };
 use dovetail_txn::Snapshot;
@@ -1300,11 +1300,7 @@ impl Connection {
             drop(vis);
             if in_tree == Some(true) && copied {
                 true
-            } else if let Some(old_b) = self
-                .db
-                .version_store
-                .find_visible(table_id, &key, &snap, &self.db.txn_mgr)
-            {
+            } else if let Some(old_b) = self.db.find_older_version(&entry, &key, &snap)? {
                 self.scratch_row_buf.clear();
                 self.scratch_row_buf.extend_from_slice(&old_b);
                 true
@@ -2103,27 +2099,8 @@ impl Connection {
                     continue;
                 }
 
-                let vis = self.db.txn_mgr.visibility_guard();
-                let mut matching_children: Vec<(i64, Vec<Value>)> = Vec::new();
-                child.tree.scan_range(None, None, |k, bytes| {
-                    if k.len() == 8 {
-                        if let Ok(view) = RowView::new(bytes, &child.schema) {
-                            if vis.is_visible(view.xmin(), view.xmax(), snap) {
-                                let crow = view.decode_all();
-                                if crate::exec::expr::compare_values(&crow[fk.col_idx], old_val)
-                                    == Some(std::cmp::Ordering::Equal)
-                                {
-                                    let mut pk_be = [0u8; 8];
-                                    pk_be.copy_from_slice(k);
-                                    let cpk = decode_i64_key(&pk_be);
-                                    matching_children.push((cpk, crow));
-                                }
-                            }
-                        }
-                    }
-                    true
-                })?;
-                drop(vis);
+                let matching_children =
+                    self.db.find_matching_fk_child_rows(child, fk.col_idx, old_val, snap)?;
 
                 if matching_children.is_empty() {
                     continue;
@@ -2656,7 +2633,7 @@ impl Connection {
                                             let mut pk_be = [0u8; 8];
                                             pk_be.copy_from_slice(k);
                                             pks.push(dovetail_storage::decode_i64_key(&pk_be));
-                                        } else {
+                                        } else if vis.may_have_older_version(view.xmin(), &snap) {
                                             fallback_keys.push(k.to_vec());
                                         }
                                     }
@@ -2667,10 +2644,7 @@ impl Connection {
                         drop(vis);
                         for k in fallback_keys {
                             if k.len() == 8
-                                && self
-                                    .db
-                                    .version_store
-                                    .find_visible(tid, &k, &snap, &self.db.txn_mgr)
+                                && self.db.find_older_version(&entry, &k, &snap)?
                                     .is_some()
                             {
                                 let mut pk_be = [0u8; 8];

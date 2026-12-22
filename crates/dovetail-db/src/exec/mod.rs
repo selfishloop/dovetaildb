@@ -1947,7 +1947,7 @@ impl Database {
                                             let mut pk_be = [0u8; 8];
                                             pk_be.copy_from_slice(k);
                                             pks.push(decode_i64_key(&pk_be));
-                                        } else {
+                                        } else if vis.may_have_older_version(view.xmin(), &snap) {
                                             fallback_keys.push(k.to_vec());
                                         }
                                     }
@@ -1958,9 +1958,7 @@ impl Database {
                         drop(vis);
                         for k in fallback_keys {
                             if k.len() == 8
-                                && self
-                                    .version_store
-                                    .find_visible(tid, &k, &snap, &self.txn_mgr)
+                                && self.find_older_version(&entry, &k, &snap)?
                                     .is_some()
                             {
                                 let mut pk_be = [0u8; 8];
@@ -3435,7 +3433,7 @@ impl Database {
                                 pk_be.copy_from_slice(k);
                                 out.push((decode_i64_key(&pk_be), row));
                             }
-                        } else {
+                        } else if vis.may_have_older_version(view.xmin(), snap) {
                             fallback_keys.push(k.to_vec());
                         }
                     }
@@ -3448,8 +3446,7 @@ impl Database {
         for k in fallback_keys {
             if k.len() == 8 {
                 if let Some(old_bytes) =
-                    self.version_store
-                        .find_visible(tid, &k, snap, &self.txn_mgr)
+                    self.find_older_version(&entry, &k, snap)?
                 {
                     if let Ok(view) = RowView::new(&old_bytes, schema) {
                         let row = view.decode_all();
@@ -3729,7 +3726,7 @@ impl Database {
                             out.push(row);
                         }
                     }
-                } else {
+                } else if vis.may_have_older_version(view.xmin(), snap) {
                     fallback_keys.push(k.to_vec());
                 }
             }
@@ -3742,8 +3739,7 @@ impl Database {
 
         for k in fallback_keys {
             if let Some(old_bytes) =
-                self.version_store
-                    .find_visible(tid, &k, snap, &self.txn_mgr)
+                self.find_older_version(&entry, &k, snap)?
             {
                 if let Ok(view) = RowView::new(&old_bytes, schema) {
                     let row = view.decode_all();

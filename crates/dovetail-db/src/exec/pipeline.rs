@@ -447,6 +447,8 @@ pub fn try_exec_pipelined_star_join_agg(
 
         let mut keys_collected: Vec<i64> = Vec::with_capacity(1024);
         let mut duplicate_key = false;
+        // The snapshot may see an older version of a row: leave that to the general engine.
+        let mut needs_older_version = false;
         let vis = db.txn_mgr.visibility_guard();
         let mut map: FxHashMap<i64, u32> =
             FxHashMap::with_capacity_and_hasher(1024, Default::default());
@@ -457,7 +459,8 @@ pub fn try_exec_pipelined_star_join_agg(
             }
             if let Ok(view) = RowView::new(bytes, d_schema) {
                 if !vis.is_visible(view.xmin(), view.xmax(), snap) {
-                    return true;
+                    needs_older_version = vis.may_have_older_version(view.xmin(), snap);
+                    return !needs_older_version;
                 }
                 if let Some((fc, target)) = fast_str_pred {
                     if !view.eq_str(fc, target) {
@@ -506,7 +509,7 @@ pub fn try_exec_pipelined_star_join_agg(
         })?;
         drop(vis);
 
-        if duplicate_key {
+        if duplicate_key || needs_older_version {
             return Ok(None); // non-unique dim key -> use general Hash Join
         }
 
@@ -670,6 +673,7 @@ pub fn try_exec_pipelined_star_join_agg(
     }
 
     let mut scan_err: Option<DovetailError> = None;
+    let mut needs_older_version = false;
     let mut scanned_rows = 0usize;
 
     fact_entry.tree.scan_range(None, None, |_k, bytes| {
@@ -683,7 +687,8 @@ pub fn try_exec_pipelined_star_join_agg(
             return true;
         };
         if !vis.is_visible(view.xmin(), view.xmax(), snap) {
-            return true;
+            needs_older_version = vis.may_have_older_version(view.xmin(), snap);
+            return !needs_older_version;
         }
         // 1. Pushed fact filter directly on zero-copy RowView!
         if let Some((col, op, rhs)) = fact_fast_pred {
@@ -790,6 +795,9 @@ pub fn try_exec_pipelined_star_join_agg(
         true
     })?;
     drop(vis);
+    if needs_older_version {
+        return Ok(None);
+    }
     if let Some(e) = scan_err {
         return Err(e);
     }

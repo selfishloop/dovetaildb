@@ -1715,27 +1715,17 @@ impl Database {
         }
 
         // Unindexed fallback: check only `fk_col_idx` before decoding the full row!
-        let vis = self.txn_mgr.visibility_guard();
         let mut matching_children: Vec<(i64, Vec<Value>)> = Vec::new();
-        child.tree.scan_range(None, None, |k, bytes| {
-            if k.len() == 8 {
-                if let Ok(view) = RowView::new(bytes, &child.schema) {
-                    if vis.is_visible(view.xmin(), view.xmax(), snap) {
-                        let col_val = view.get_value(fk_col_idx).to_owned();
-                        if crate::exec::expr::compare_values(&col_val, target_val)
-                            == Some(std::cmp::Ordering::Equal)
-                        {
-                            let mut pk_be = [0u8; 8];
-                            pk_be.copy_from_slice(k);
-                            let cpk = dovetail_storage::decode_i64_key(&pk_be);
-                            matching_children.push((cpk, view.decode_all()));
-                        }
-                    }
+        self.scan_visible_rows(child, snap, |k, view| {
+            let col_val = view.get_value(fk_col_idx).to_owned();
+            if crate::exec::expr::compare_values(&col_val, target_val)
+                == Some(std::cmp::Ordering::Equal)
+            {
+                if let Ok(pk_be) = <[u8; 8]>::try_from(k) {
+                    matching_children.push((decode_i64_key(&pk_be), view.decode_all()));
                 }
             }
-            true
         })?;
-        drop(vis);
         Ok(matching_children)
     }
 
@@ -1966,27 +1956,8 @@ impl Database {
                     continue;
                 }
 
-                let vis = self.txn_mgr.visibility_guard();
-                let mut matching_children: Vec<(i64, Vec<Value>)> = Vec::new();
-                child.tree.scan_range(None, None, |k, bytes| {
-                    if k.len() == 8 {
-                        if let Ok(view) = RowView::new(bytes, &child.schema) {
-                            if vis.is_visible(view.xmin(), view.xmax(), snap) {
-                                let crow = view.decode_all();
-                                if crate::exec::expr::compare_values(&crow[fk.col_idx], old_val)
-                                    == Some(std::cmp::Ordering::Equal)
-                                {
-                                    let mut pk_be = [0u8; 8];
-                                    pk_be.copy_from_slice(k);
-                                    let cpk = dovetail_storage::decode_i64_key(&pk_be);
-                                    matching_children.push((cpk, crow));
-                                }
-                            }
-                        }
-                    }
-                    true
-                })?;
-                drop(vis);
+                let matching_children =
+                    self.find_matching_fk_child_rows(child, fk.col_idx, old_val, snap)?;
 
                 if matching_children.is_empty() {
                     continue;
@@ -3570,41 +3541,73 @@ impl Database {
     fn row_bytes_at_snapshot(
         &self,
         entry: &TableEntry,
-        pk: i64,
+        key: &[u8],
         snapshot: &Snapshot,
     ) -> Result<Option<Vec<u8>>> {
-        let key = encode_i64_key(pk);
-        let mut last_invisible: Option<(u64, u64)> = None;
         loop {
+            let rollbacks = self.version_store.rollbacks();
             let current = {
                 let vis = self.txn_mgr.visibility_guard();
-                entry.tree.get_with(&key, |bytes| {
-                    let view = RowView::new(bytes, &entry.schema).ok()?;
-                    let version = (view.xmin(), view.xmax());
-                    Some(if vis.is_visible(version.0, version.1, snapshot) {
-                        Ok(bytes.to_vec())
-                    } else {
-                        Err(version)
-                    })
+                entry.tree.get_with(key, |bytes| {
+                    let (xmin, xmax) = row_xmin_xmax(bytes)?;
+                    vis.is_visible(xmin, xmax, snapshot).then(|| bytes.to_vec())
                 })?
             };
-            let version = match current.flatten() {
-                Some(Ok(bytes)) => return Ok(Some(bytes)),
-                Some(Err(version)) => Some(version),
-                None => None,
-            };
-            let old = self.version_store.find_visible(
-                entry.schema.table_id,
-                &key,
-                snapshot,
-                &self.txn_mgr,
-            );
-            // Look again if the row changed in the meantime, for example by a rollback.
-            if old.is_some() || version.is_none() || version == last_invisible {
+            if let Some(Some(bytes)) = current {
+                return Ok(Some(bytes));
+            }
+            let tid = entry.schema.table_id;
+            let old = self.version_store.find_visible(tid, key, snapshot, &self.txn_mgr);
+            // A rollback puts the old version back into the tree and then removes it from the store.
+            // If one did so between the two lookups, both missed it.
+            if old.is_some() || self.version_store.rollbacks() == rollbacks {
                 return Ok(old);
             }
-            last_invisible = version;
         }
+    }
+
+    /// The version that `snapshot` sees of a row whose version in the tree was not visible during a
+    /// scan. It is usually in the version store, but a rollback may have put it back into the tree.
+    pub(crate) fn find_older_version(
+        &self,
+        entry: &TableEntry,
+        key: &[u8],
+        snapshot: &Snapshot,
+    ) -> Result<Option<Vec<u8>>> {
+        let tid = entry.schema.table_id;
+        match self.version_store.find_visible(tid, key, snapshot, &self.txn_mgr) {
+            Some(old) => Ok(Some(old)),
+            None => self.row_bytes_at_snapshot(entry, key, snapshot),
+        }
+    }
+
+    /// Calls `f` with the key and the version that `snapshot` sees of every row, in no fixed order.
+    pub(crate) fn scan_visible_rows(
+        &self,
+        entry: &TableEntry,
+        snapshot: &Snapshot,
+        mut f: impl FnMut(&[u8], &RowView<'_>),
+    ) -> Result<()> {
+        let mut fallback_keys: Vec<Vec<u8>> = Vec::new();
+        {
+            let vis = self.txn_mgr.visibility_guard();
+            entry.tree.scan_range(None, None, |k, bytes| {
+                if let Ok(view) = RowView::new(bytes, &entry.schema) {
+                    if vis.is_visible(view.xmin(), view.xmax(), snapshot) {
+                        f(k, &view);
+                    } else if vis.may_have_older_version(view.xmin(), snapshot) {
+                        fallback_keys.push(k.to_vec());
+                    }
+                }
+                true
+            })?;
+        }
+        for k in fallback_keys {
+            if let Some(old_bytes) = self.find_older_version(entry, &k, snapshot)? {
+                f(&k, &RowView::new(&old_bytes, &entry.schema)?);
+            }
+        }
+        Ok(())
     }
 
     /// Runs an index `lookup` and adds the rows that the index cannot return.
@@ -3766,7 +3769,7 @@ impl Database {
                             }
                         }
                     }
-                } else {
+                } else if vis.may_have_older_version(view.xmin(), snapshot) {
                     fallback_keys.push(k.to_vec());
                 }
             }
@@ -3777,8 +3780,7 @@ impl Database {
         // Resolve only the rare keys concurrently modified after `snapshot.read_ts` via VersionStore!
         for k in fallback_keys {
             if let Some(old_bytes) =
-                self.version_store
-                    .find_visible(table_id, &k, snapshot, &self.txn_mgr)
+                self.find_older_version(&entry, &k, snapshot)?
             {
                 if let Ok(view) = RowView::new(&old_bytes, schema) {
                     if let Some(fval) = view.get_i64(filter_col) {
@@ -4088,7 +4090,7 @@ impl Database {
                 verified.push((pk, scores[&pk]));
                 continue;
             }
-            let Some(row) = self.row_bytes_at_snapshot(&entry, pk, &snap)? else {
+            let Some(row) = self.row_bytes_at_snapshot(&entry, &encode_i64_key(pk), &snap)? else {
                 continue;
             };
             if (changed || needs_phrase_check) && !matches(&row)? {
@@ -4254,7 +4256,7 @@ impl Database {
         })?;
         let mut verified = Vec::with_capacity(candidates.pks.len());
         for pk in candidates.pks {
-            if let Some(row) = self.row_bytes_at_snapshot(&entry, pk, &snap)? {
+            if let Some(row) = self.row_bytes_at_snapshot(&entry, &encode_i64_key(pk), &snap)? {
                 if matches(&row)? {
                     verified.push(pk);
                 }
@@ -4304,7 +4306,7 @@ impl Database {
         let snap = self.txn_mgr.read_only_snapshot();
         let mut verified = Vec::new();
         for pk in self.index_candidates(entry, &snap, &matches, lookup)?.pks {
-            if let Some(row) = self.row_bytes_at_snapshot(entry, pk, &snap)? {
+            if let Some(row) = self.row_bytes_at_snapshot(entry, &encode_i64_key(pk), &snap)? {
                 if matches(&row)? {
                     verified.push(pk);
                 }
@@ -4328,25 +4330,18 @@ impl Database {
             return Ok(0);
         };
         let snap = self.txn_mgr.read_only_snapshot();
-        let vis = self.txn_mgr.visibility_guard();
-        let schema = &entry.schema;
         let mut count = 0u64;
 
-        entry.tree.scan_range(None, None, |_k, bytes| {
-            if let Ok(view) = RowView::new(bytes, schema) {
-                if vis.is_visible(view.xmin(), view.xmax(), &snap) {
-                    if let Some(djb_bytes) = view.get_bytes(json_col_idx) {
-                        if let Ok(doc) = DjbRef::new(djb_bytes) {
-                            if let Some(val) = doc.extract_compiled_path(&compiled) {
-                                if val.as_str() == Some(target) {
-                                    count += 1;
-                                }
-                            }
+        self.scan_visible_rows(&entry, &snap, |_k, view| {
+            if let Some(djb_bytes) = view.get_bytes(json_col_idx) {
+                if let Ok(doc) = DjbRef::new(djb_bytes) {
+                    if let Some(val) = doc.extract_compiled_path(&compiled) {
+                        if val.as_str() == Some(target) {
+                            count += 1;
                         }
                     }
                 }
             }
-            true
         })?;
         Ok(count)
     }
@@ -4363,23 +4358,16 @@ impl Database {
         let probe_bytes = parse_json_to_djb(probe_json, &self.json_dict)?;
         let probe = DjbRef::new(&probe_bytes)?;
         let snap = self.txn_mgr.read_only_snapshot();
-        let vis = self.txn_mgr.visibility_guard();
-        let schema = &entry.schema;
         let mut count = 0u64;
 
-        entry.tree.scan_range(None, None, |_k, bytes| {
-            if let Ok(view) = RowView::new(bytes, schema) {
-                if vis.is_visible(view.xmin(), view.xmax(), &snap) {
-                    if let Some(djb_bytes) = view.get_bytes(json_col_idx) {
-                        if let Ok(doc) = DjbRef::new(djb_bytes) {
-                            if op_contains(doc, probe) {
-                                count += 1;
-                            }
-                        }
+        self.scan_visible_rows(&entry, &snap, |_k, view| {
+            if let Some(djb_bytes) = view.get_bytes(json_col_idx) {
+                if let Ok(doc) = DjbRef::new(djb_bytes) {
+                    if op_contains(doc, probe) {
+                        count += 1;
                     }
                 }
             }
-            true
         })?;
         Ok(count)
     }
@@ -4754,7 +4742,7 @@ impl Database {
                                     return false;
                                 }
                             }
-                        } else {
+                        } else if vis.may_have_older_version(xmin, &snap) {
                             fallback_keys.push(k.to_vec());
                         }
                         true
@@ -4768,8 +4756,7 @@ impl Database {
                 for fk in fallback_keys {
                     if fk.len() == 8 {
                         if let Some(old_bytes) =
-                            self.version_store
-                                .find_visible(src_tid, &fk, &snap, &self.txn_mgr)
+                            self.find_older_version(&entry, &fk, &snap)?
                         {
                             if row_xmin_xmax(&old_bytes).is_some() {
                                 let mut kb = [0u8; 8];
