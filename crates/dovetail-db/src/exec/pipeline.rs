@@ -1,8 +1,8 @@
 use std::cmp::Ordering;
 use std::collections::HashMap;
 
-use dovetail_common::{DataType, Result, TableId, Value};
-use dovetail_sql::{BinaryOp, Expr, JoinType, Literal, SelectItem, SelectStmt};
+use dovetail_common::{DataType, DovetailError, Result, TableId, Value};
+use dovetail_sql::{BinaryOp, Expr, JoinType, Literal, SelectItem, SelectStmt, UnaryOp};
 use dovetail_storage::RowView;
 use dovetail_txn::Snapshot;
 
@@ -167,6 +167,34 @@ pub fn try_exec_pipelined_star_join_agg(
         Dim { dim_idx: usize, col_idx: usize },
     }
 
+    #[derive(Clone)]
+    enum PipeExpr {
+        Col(ColSource),
+        IntLit(i64),
+        FloatLit(f64),
+        Neg(Box<PipeExpr>),
+        Binary {
+            left: Box<PipeExpr>,
+            op: BinaryOp,
+            right: Box<PipeExpr>,
+        },
+    }
+
+    let is_numeric_src = |src: ColSource| -> bool {
+        let dt = match src {
+            ColSource::Fact(ci) => fact_entry.schema.columns[ci].data_type,
+            ColSource::Dim { dim_idx, col_idx } => {
+                // Resolved later against dim schema; accept Int64/Float64/Timestamp
+                let _ = (dim_idx, col_idx);
+                return true;
+            }
+        };
+        matches!(
+            dt,
+            DataType::Int64 | DataType::Float64 | DataType::Timestamp | DataType::TimestampTz
+        )
+    };
+
     let resolve_col = |expr: &Expr| -> Option<ColSource> {
         let Expr::Column { table, name } = expr else {
             return None;
@@ -204,11 +232,83 @@ pub fn try_exec_pipelined_star_join_agg(
         }
     };
 
+    fn compile_pipe_expr(
+        expr: &Expr,
+        params: &[Value],
+        resolve_col: &dyn Fn(&Expr) -> Option<ColSource>,
+        is_numeric_src: &dyn Fn(ColSource) -> bool,
+    ) -> Option<PipeExpr> {
+        match expr {
+            Expr::Column { .. } => {
+                let src = resolve_col(expr)?;
+                if !is_numeric_src(src) {
+                    return None;
+                }
+                Some(PipeExpr::Col(src))
+            }
+            Expr::Literal(Literal::Int(n)) => Some(PipeExpr::IntLit(*n)),
+            Expr::Literal(Literal::Float(f)) => Some(PipeExpr::FloatLit(*f)),
+            Expr::Param(idx) => match params.get(idx.saturating_sub(1))? {
+                Value::Int64(n) => Some(PipeExpr::IntLit(*n)),
+                Value::Float64(f) => Some(PipeExpr::FloatLit(*f)),
+                _ => None,
+            },
+            Expr::UnaryOp {
+                op: UnaryOp::Neg,
+                expr: inner,
+            } => Some(PipeExpr::Neg(Box::new(compile_pipe_expr(
+                inner,
+                params,
+                resolve_col,
+                is_numeric_src,
+            )?))),
+            Expr::BinaryOp { left, op, right }
+                if matches!(
+                    op,
+                    BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div
+                ) =>
+            {
+                let l = compile_pipe_expr(left, params, resolve_col, is_numeric_src)?;
+                let r = compile_pipe_expr(right, params, resolve_col, is_numeric_src)?;
+                Some(PipeExpr::Binary {
+                    left: Box::new(l),
+                    op: *op,
+                    right: Box::new(r),
+                })
+            }
+            _ => None,
+        }
+    }
+
+    fn collect_pipe_dims(expr: &PipeExpr, needed: &mut [Vec<usize>]) {
+        match expr {
+            PipeExpr::Col(ColSource::Dim { dim_idx, col_idx }) => {
+                if !needed[*dim_idx].contains(col_idx) {
+                    needed[*dim_idx].push(*col_idx);
+                }
+            }
+            PipeExpr::Col(ColSource::Fact(_)) | PipeExpr::IntLit(_) | PipeExpr::FloatLit(_) => {}
+            PipeExpr::Neg(inner) => collect_pipe_dims(inner, needed),
+            PipeExpr::Binary { left, right, .. } => {
+                collect_pipe_dims(left, needed);
+                collect_pipe_dims(right, needed);
+            }
+        }
+    }
+
     let mut group_sources = Vec::with_capacity(sel.group_by.len());
     for g in &sel.group_by {
         let Some(src) = resolve_col(g) else {
             return Ok(None);
         };
+        if let ColSource::Fact(ci) = src {
+            if !matches!(
+                fact_entry.schema.columns[ci].data_type,
+                DataType::Text | DataType::Int64 | DataType::Timestamp | DataType::TimestampTz
+            ) {
+                return Ok(None);
+            }
+        }
         group_sources.push(src);
     }
 
@@ -220,7 +320,7 @@ pub fn try_exec_pipelined_star_join_agg(
 
     let mut out_cols = Vec::with_capacity(sel.projection.len());
     let mut proj_items = Vec::with_capacity(sel.projection.len());
-    let mut agg_specs: Vec<(AggKind, Option<ColSource>)> = Vec::new();
+    let mut agg_specs: Vec<(AggKind, Option<PipeExpr>)> = Vec::new();
 
     for item in &sel.projection {
         let SelectItem::Expr { expr, alias } = item else {
@@ -247,18 +347,18 @@ pub fn try_exec_pipelined_star_join_agg(
             if matches!(kind, AggKind::StringAgg | AggKind::JsonbAgg) {
                 return Ok(None);
             }
-            let arg_src = if args.len() == 1
+            let arg_expr = if args.len() == 1
                 && !matches!(&args[0], Expr::Column { table: None, name } if name == "*")
             {
-                let Some(src) = resolve_col(&args[0]) else {
+                let Some(pe) = compile_pipe_expr(&args[0], params, &resolve_col, &is_numeric_src)
+                else {
                     return Ok(None);
                 };
-                // Only support numeric fact/dim columns in fast pipeline
-                Some(src)
+                Some(pe)
             } else {
                 None
             };
-            agg_specs.push((kind, arg_src));
+            agg_specs.push((kind, arg_expr));
             out_cols.push(col_name);
             proj_items.push(ProjItem::Agg);
         } else {
@@ -267,27 +367,31 @@ pub fn try_exec_pipelined_star_join_agg(
     }
 
     // Build compact dictionary-encoded Dimension Hash Tables + Bloom Filters!
-    // Each dimension stores ONLY its needed columns as compact u32/i64 arrays indexed by `dim_row_id`!
+    // Each dimension stores ONLY its needed columns as compact arrays indexed by `dim_row_id`!
     struct BuiltDim {
         fact_fk_col: usize,
         bloom: JoinBloomFilter,
         /// Maps dim_key (i64) -> row_idx (u32). If duplicate keys exist, bails out cleanly to general join!
         map: FxHashMap<i64, u32>,
-        /// For each column index of this dim used as a TEXT group key, stores compact `u32` string IDs per row!
-        str_col_ids: HashMap<usize, (Vec<u32>, Vec<String>)>,
-        /// For each column index of this dim used as an Int64 value, stores `i64` per row!
-        i64_cols: HashMap<usize, Vec<i64>>,
+        /// For each column index of this dim used as a TEXT group key, stores compact `Option<u32>` string IDs!
+        str_col_ids: HashMap<usize, (Vec<Option<u32>>, Vec<String>)>,
+        /// For each Int64/Timestamp column index of this dim, stores `Option<i64>` per row!
+        i64_cols: HashMap<usize, Vec<Option<i64>>>,
+        /// For each Float64 column index of this dim, stores `Option<f64>` per row!
+        f64_cols: HashMap<usize, Vec<Option<f64>>>,
     }
 
     let mut needed_dim_cols: Vec<Vec<usize>> = vec![Vec::new(); dim_specs.len()];
-    for src in group_sources
-        .iter()
-        .chain(agg_specs.iter().filter_map(|(_, a)| a.as_ref()))
-    {
+    for src in &group_sources {
         if let ColSource::Dim { dim_idx, col_idx } = *src {
             if !needed_dim_cols[dim_idx].contains(&col_idx) {
                 needed_dim_cols[dim_idx].push(col_idx);
             }
+        }
+    }
+    for (_, arg_expr) in &agg_specs {
+        if let Some(pe) = arg_expr {
+            collect_pipe_dims(pe, &mut needed_dim_cols);
         }
     }
 
@@ -316,9 +420,10 @@ pub fn try_exec_pipelined_star_join_agg(
             _ => None,
         });
 
-        let mut str_maps: HashMap<usize, (HashMap<String, u32>, Vec<String>, Vec<u32>)> =
+        let mut str_maps: HashMap<usize, (HashMap<String, u32>, Vec<String>, Vec<Option<u32>>)> =
             HashMap::new();
-        let mut i64_cols: HashMap<usize, Vec<i64>> = HashMap::new();
+        let mut i64_cols: HashMap<usize, Vec<Option<i64>>> = HashMap::new();
+        let mut f64_cols: HashMap<usize, Vec<Option<f64>>> = HashMap::new();
         for &c in &needed_dim_cols[di] {
             match d_schema.columns[c].data_type {
                 DataType::Text => {
@@ -326,6 +431,15 @@ pub fn try_exec_pipelined_star_join_agg(
                 }
                 DataType::Int64 | DataType::Timestamp | DataType::TimestampTz => {
                     i64_cols.insert(c, Vec::new());
+                }
+                DataType::Float64 => {
+                    // Float64 is allowed in aggregate expressions, not packed u64 group keys.
+                    if group_sources.iter().any(|gs| {
+                        matches!(gs, ColSource::Dim { dim_idx, col_idx } if *dim_idx == di && *col_idx == c)
+                    }) {
+                        return Ok(None);
+                    }
+                    f64_cols.insert(c, Vec::new());
                 }
                 _ => return Ok(None),
             }
@@ -367,19 +481,25 @@ pub fn try_exec_pipelined_star_join_agg(
                 keys_collected.push(dk);
 
                 for (&c, (s2id, id2s, col_vec)) in &mut str_maps {
-                    let s = view.get_str(c).unwrap_or("");
-                    let sid = if let Some(&id) = s2id.get(s) {
-                        id
+                    if let Some(s) = view.get_str(c) {
+                        let sid = if let Some(&id) = s2id.get(s) {
+                            id
+                        } else {
+                            let id = id2s.len() as u32;
+                            id2s.push(s.to_owned());
+                            s2id.insert(s.to_owned(), id);
+                            id
+                        };
+                        col_vec.push(Some(sid));
                     } else {
-                        let id = id2s.len() as u32;
-                        id2s.push(s.to_owned());
-                        s2id.insert(s.to_owned(), id);
-                        id
-                    };
-                    col_vec.push(sid);
+                        col_vec.push(None);
+                    }
                 }
                 for (&c, col_vec) in &mut i64_cols {
-                    col_vec.push(view.get_i64(c).unwrap_or(0));
+                    col_vec.push(view.get_i64(c));
+                }
+                for (&c, col_vec) in &mut f64_cols {
+                    col_vec.push(view.get_f64(c));
                 }
             }
             true
@@ -406,7 +526,120 @@ pub fn try_exec_pipelined_star_join_agg(
             map,
             str_col_ids,
             i64_cols,
+            f64_cols,
         });
+    }
+
+    #[derive(Clone, Copy)]
+    enum PipeVal {
+        Int(i64),
+        Float(f64),
+    }
+
+    #[inline]
+    fn eval_pipe_expr(
+        expr: &PipeExpr,
+        fact_view: &RowView<'_>,
+        fact_schema: &dovetail_common::TableSchema,
+        dim_row_ids: &[u32; 8],
+        built_dims: &[BuiltDim],
+    ) -> Result<Option<PipeVal>> {
+        match expr {
+            PipeExpr::IntLit(n) => Ok(Some(PipeVal::Int(*n))),
+            PipeExpr::FloatLit(f) => Ok(Some(PipeVal::Float(*f))),
+            PipeExpr::Col(ColSource::Fact(ci)) => match fact_schema.columns[*ci].data_type {
+                DataType::Float64 => Ok(fact_view.get_f64(*ci).map(PipeVal::Float)),
+                _ => Ok(fact_view.get_i64(*ci).map(PipeVal::Int)),
+            },
+            PipeExpr::Col(ColSource::Dim { dim_idx, col_idx }) => {
+                let rid = dim_row_ids[*dim_idx] as usize;
+                let dim = &built_dims[*dim_idx];
+                if let Some(vec) = dim.i64_cols.get(col_idx) {
+                    Ok(vec[rid].map(PipeVal::Int))
+                } else if let Some(vec) = dim.f64_cols.get(col_idx) {
+                    Ok(vec[rid].map(PipeVal::Float))
+                } else {
+                    Ok(None)
+                }
+            }
+            PipeExpr::Neg(inner) => {
+                let Some(v) =
+                    eval_pipe_expr(inner, fact_view, fact_schema, dim_row_ids, built_dims)?
+                else {
+                    return Ok(None);
+                };
+                Ok(Some(match v {
+                    PipeVal::Int(n) => PipeVal::Int(n.wrapping_neg()),
+                    PipeVal::Float(f) => PipeVal::Float(-f),
+                }))
+            }
+            PipeExpr::Binary { left, op, right } => {
+                let Some(lv) =
+                    eval_pipe_expr(left, fact_view, fact_schema, dim_row_ids, built_dims)?
+                else {
+                    return Ok(None);
+                };
+                let Some(rv) =
+                    eval_pipe_expr(right, fact_view, fact_schema, dim_row_ids, built_dims)?
+                else {
+                    return Ok(None);
+                };
+                match (op, lv, rv) {
+                    (BinaryOp::Add, PipeVal::Int(a), PipeVal::Int(b)) => {
+                        Ok(Some(PipeVal::Int(a.wrapping_add(b))))
+                    }
+                    (BinaryOp::Add, PipeVal::Float(a), PipeVal::Float(b)) => {
+                        Ok(Some(PipeVal::Float(a + b)))
+                    }
+                    (BinaryOp::Add, PipeVal::Int(a), PipeVal::Float(b)) => {
+                        Ok(Some(PipeVal::Float(a as f64 + b)))
+                    }
+                    (BinaryOp::Add, PipeVal::Float(a), PipeVal::Int(b)) => {
+                        Ok(Some(PipeVal::Float(a + b as f64)))
+                    }
+                    (BinaryOp::Sub, PipeVal::Int(a), PipeVal::Int(b)) => {
+                        Ok(Some(PipeVal::Int(a.wrapping_sub(b))))
+                    }
+                    (BinaryOp::Sub, PipeVal::Float(a), PipeVal::Float(b)) => {
+                        Ok(Some(PipeVal::Float(a - b)))
+                    }
+                    (BinaryOp::Sub, PipeVal::Int(a), PipeVal::Float(b)) => {
+                        Ok(Some(PipeVal::Float(a as f64 - b)))
+                    }
+                    (BinaryOp::Sub, PipeVal::Float(a), PipeVal::Int(b)) => {
+                        Ok(Some(PipeVal::Float(a - b as f64)))
+                    }
+                    (BinaryOp::Mul, PipeVal::Int(a), PipeVal::Int(b)) => {
+                        Ok(Some(PipeVal::Int(a.wrapping_mul(b))))
+                    }
+                    (BinaryOp::Mul, PipeVal::Float(a), PipeVal::Float(b)) => {
+                        Ok(Some(PipeVal::Float(a * b)))
+                    }
+                    (BinaryOp::Mul, PipeVal::Int(a), PipeVal::Float(b)) => {
+                        Ok(Some(PipeVal::Float(a as f64 * b)))
+                    }
+                    (BinaryOp::Mul, PipeVal::Float(a), PipeVal::Int(b)) => {
+                        Ok(Some(PipeVal::Float(a * b as f64)))
+                    }
+                    (BinaryOp::Div, PipeVal::Int(_), PipeVal::Int(0)) => {
+                        Err(DovetailError::InvalidArgument("Division by zero".into()))
+                    }
+                    (BinaryOp::Div, PipeVal::Int(a), PipeVal::Int(b)) => {
+                        Ok(Some(PipeVal::Int(a / b)))
+                    }
+                    (BinaryOp::Div, PipeVal::Float(a), PipeVal::Float(b)) => {
+                        Ok(Some(PipeVal::Float(a / b)))
+                    }
+                    (BinaryOp::Div, PipeVal::Int(a), PipeVal::Float(b)) => {
+                        Ok(Some(PipeVal::Float(a as f64 / b)))
+                    }
+                    (BinaryOp::Div, PipeVal::Float(a), PipeVal::Int(b)) => {
+                        Ok(Some(PipeVal::Float(a / b as f64)))
+                    }
+                    _ => unreachable!(),
+                }
+            }
+        }
     }
 
     // Prepare fact string dictionary if any GROUP BY col is a fact TEXT column
@@ -419,8 +652,15 @@ pub fn try_exec_pipelined_star_join_agg(
         }
     }
 
+    #[derive(Clone, Copy, PartialEq, Eq, Hash)]
+    struct PackedGroupKey {
+        null_mask: u8,
+        v0: u64,
+        v1: u64,
+    }
+
     // STREAMING ZERO-ALLOCATION FACT PROBE + HASH AGGREGATE!
-    let mut groups: FxHashMap<u128, Vec<AggAcc>> =
+    let mut groups: FxHashMap<PackedGroupKey, Vec<AggAcc>> =
         FxHashMap::with_capacity_and_hasher(64, Default::default());
     let fact_schema = &fact_entry.schema;
     let vis = db.txn_mgr.visibility_guard();
@@ -429,7 +669,16 @@ pub fn try_exec_pipelined_star_join_agg(
         return Ok(None);
     }
 
+    let mut scan_err: Option<DovetailError> = None;
+    let mut scanned_rows = 0usize;
+
     fact_entry.tree.scan_range(None, None, |_k, bytes| {
+        if (scanned_rows & 1023) == 0 && dovetail_common::check_query_canceled().is_err() {
+            scan_err = Some(DovetailError::QueryCanceled);
+            return false;
+        }
+        scanned_rows += 1;
+
         let Ok(view) = RowView::new(bytes, fact_schema) else {
             return true;
         };
@@ -470,37 +719,53 @@ pub fn try_exec_pipelined_star_join_agg(
             dim_row_ids[di] = rid;
         }
 
-        // 3. Pack up to 2 group-by keys into a single `u128` (ZERO heap allocations!)
-        let mut gkey: u128 = 0;
+        // 3. Pack up to 2 group-by keys with exact SQL NULL bitmask (ZERO heap allocations!)
+        let mut gkey = PackedGroupKey {
+            null_mask: 0,
+            v0: 0,
+            v1: 0,
+        };
         for (gi, src) in group_sources.iter().enumerate() {
-            let part: u64 = match *src {
+            let part_opt: Option<u64> = match *src {
                 ColSource::Dim { dim_idx, col_idx } => {
                     let rid = dim_row_ids[dim_idx] as usize;
                     if let Some((vec, _)) = built_dims[dim_idx].str_col_ids.get(&col_idx) {
-                        vec[rid] as u64
+                        vec[rid].map(|id| id as u64)
                     } else if let Some(vec) = built_dims[dim_idx].i64_cols.get(&col_idx) {
-                        vec[rid] as u64
+                        vec[rid].map(|v| v as u64)
                     } else {
-                        0
+                        None
                     }
                 }
                 ColSource::Fact(col_idx) => {
                     if let Some((s2id, id2s)) = fact_str_dicts.get_mut(&col_idx) {
-                        let s = view.get_str(col_idx).unwrap_or("");
-                        if let Some(&id) = s2id.get(s) {
-                            id as u64
-                        } else {
-                            let id = id2s.len() as u32;
-                            id2s.push(s.to_owned());
-                            s2id.insert(s.to_owned(), id);
-                            id as u64
-                        }
+                        view.get_str(col_idx).map(|s| {
+                            if let Some(&id) = s2id.get(s) {
+                                id as u64
+                            } else {
+                                let id = id2s.len() as u32;
+                                id2s.push(s.to_owned());
+                                s2id.insert(s.to_owned(), id);
+                                id as u64
+                            }
+                        })
                     } else {
-                        view.get_i64(col_idx).unwrap_or(0) as u64
+                        view.get_i64(col_idx).map(|v| v as u64)
                     }
                 }
             };
-            gkey |= (part as u128) << (gi * 64);
+            match part_opt {
+                Some(part) => {
+                    if gi == 0 {
+                        gkey.v0 = part;
+                    } else {
+                        gkey.v1 = part;
+                    }
+                }
+                None => {
+                    gkey.null_mask |= 1u8 << gi;
+                }
+            }
         }
 
         // 4. Update aggregate accumulators directly in-place!
@@ -508,27 +773,43 @@ pub fn try_exec_pipelined_star_join_agg(
             .entry(gkey)
             .or_insert_with(|| agg_specs.iter().map(|(k, _)| AggAcc::new(*k, false)).collect());
 
-        for ((_, arg_src), acc) in agg_specs.iter().zip(accs.iter_mut()) {
-            match arg_src {
+        for ((_, arg_expr), acc) in agg_specs.iter().zip(accs.iter_mut()) {
+            match arg_expr {
                 None => acc.update(&Value::Int64(1)),
-                Some(ColSource::Fact(ci)) => {
-                    if let Some(v) = view.get_i64(*ci) {
-                        acc.update(&Value::Int64(v));
+                Some(pe) => match eval_pipe_expr(pe, &view, fact_schema, &dim_row_ids, &built_dims) {
+                    Ok(Some(PipeVal::Int(v))) => acc.update(&Value::Int64(v)),
+                    Ok(Some(PipeVal::Float(v))) => acc.update(&Value::Float64(v)),
+                    Ok(None) => {}
+                    Err(e) => {
+                        scan_err = Some(e);
+                        return false;
                     }
-                }
-                Some(ColSource::Dim { dim_idx, col_idx }) => {
-                    let rid = dim_row_ids[*dim_idx] as usize;
-                    if let Some(vec) = built_dims[*dim_idx].i64_cols.get(col_idx) {
-                        acc.update(&Value::Int64(vec[rid]));
-                    }
-                }
+                },
             }
         }
         true
     })?;
     drop(vis);
+    if let Some(e) = scan_err {
+        return Err(e);
+    }
 
     // Materialize ONLY the small set of final grouped rows!
+    if groups.is_empty() && group_sources.is_empty() {
+        let mut row = Vec::with_capacity(proj_items.len());
+        let mut agg_i = 0usize;
+        for item in &proj_items {
+            if let ProjItem::Agg = item {
+                row.push(AggAcc::new(agg_specs[agg_i].0, false).finalize());
+                agg_i += 1;
+            }
+        }
+        return Ok(Some(QueryResult {
+            columns: out_cols,
+            rows: vec![row],
+            rows_affected: 0,
+        }));
+    }
     let mut out_rows = Vec::with_capacity(groups.len());
     for (gkey, accs) in groups {
         let mut row = Vec::with_capacity(proj_items.len());
@@ -536,7 +817,11 @@ pub fn try_exec_pipelined_star_join_agg(
         for item in &proj_items {
             match item {
                 ProjItem::GroupCol(gi) => {
-                    let part = ((gkey >> (*gi * 64)) & 0xFFFF_FFFF_FFFF_FFFF) as u64;
+                    if (gkey.null_mask & (1u8 << *gi)) != 0 {
+                        row.push(Value::Null);
+                        continue;
+                    }
+                    let part = if *gi == 0 { gkey.v0 } else { gkey.v1 };
                     let val = match group_sources[*gi] {
                         ColSource::Dim { dim_idx, col_idx } => {
                             if let Some((_, id2s)) = built_dims[dim_idx].str_col_ids.get(&col_idx) {
