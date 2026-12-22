@@ -471,9 +471,16 @@ impl WalRecord {
         out[start..start + 4].copy_from_slice(&crc.to_le_bytes());
     }
 
-    /// Serializes the WAL record directly into `out`, computing hardware-accelerated CRC32C.
-    pub fn encode_into(&self, out: &mut Vec<u8>) {
-        let payload_len = self.payload.encoded_len();
+    /// Serializes a borrowed WAL payload directly into `out`, computing hardware-accelerated CRC32C
+    /// without cloning `WalPayload` buffers.
+    pub fn encode_ref_into(
+        lsn: Lsn,
+        txn_id: TxnId,
+        prev_lsn: Lsn,
+        payload: &WalPayload,
+        out: &mut Vec<u8>,
+    ) {
+        let payload_len = payload.encoded_len();
         let total_len = WAL_RECORD_HEADER_SIZE + payload_len;
         let start = out.len();
         out.reserve(total_len);
@@ -481,13 +488,13 @@ impl WalRecord {
         // Placeholder for crc32c (filled after payload is written)
         out.extend_from_slice(&0u32.to_le_bytes());
         out.extend_from_slice(&(total_len as u32).to_le_bytes());
-        out.extend_from_slice(&self.lsn.to_le_bytes());
-        out.extend_from_slice(&self.txn_id.to_le_bytes());
-        out.extend_from_slice(&self.prev_lsn.to_le_bytes());
-        out.push(self.payload.op_type() as u8);
+        out.extend_from_slice(&lsn.to_le_bytes());
+        out.extend_from_slice(&txn_id.to_le_bytes());
+        out.extend_from_slice(&prev_lsn.to_le_bytes());
+        out.push(payload.op_type() as u8);
         out.extend_from_slice(&[0u8; 3]);
 
-        match &self.payload {
+        match payload {
             WalPayload::BeginTxn | WalPayload::CommitTxn | WalPayload::AbortTxn => {}
             WalPayload::PutRow {
                 table_id,
@@ -515,6 +522,12 @@ impl WalRecord {
 
         let crc = crc32c(&out[start + 4..start + total_len]);
         out[start..start + 4].copy_from_slice(&crc.to_le_bytes());
+    }
+
+    /// Serializes the WAL record directly into `out`, computing hardware-accelerated CRC32C.
+    #[inline]
+    pub fn encode_into(&self, out: &mut Vec<u8>) {
+        Self::encode_ref_into(self.lsn, self.txn_id, self.prev_lsn, &self.payload, out);
     }
 
     /// Encrypts a contiguous buffer of encoded plaintext WAL records with RFC 8439 ChaCha20-Poly1305,

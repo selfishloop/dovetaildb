@@ -58,9 +58,15 @@ impl WalHeader {
 
 struct GroupCommitState {
     staging: Vec<u8>,
+    /// Pre-allocated double-buffer swapped with `staging` on flush so 32–256 concurrent writers
+    /// never trigger `Vec::new()` -> repeated `realloc()` growth while holding `group_state`!
+    spare_staging: Vec<u8>,
     staged_max_lsn: Lsn,
+    flushing_max_lsn: Lsn,
     flushed_lsn: Lsn,
     flush_in_progress: bool,
+    flush_gen: usize,
+    chunked_waiters: usize,
     flushes_count: u64,
     batches_merged: u64,
 }
@@ -95,7 +101,10 @@ pub struct WalManager {
     encryption_key: Option<[u8; 32]>,
     next_lsn: AtomicU64,
     group_state: Mutex<GroupCommitState>,
-    group_cv: Condvar,
+    /// Two-slot generation condvars: `group_cvs[flush_gen & 1]` holds waiters for the currently
+    /// flushing batch (woken with `notify_all`), while `group_cvs[(flush_gen + 1) & 1]` holds
+    /// waiters staged for the next batch (woken with `notify_one` to pick a single leader!).
+    group_cvs: [Condvar; 2],
     disk: Mutex<WalDiskState>,
     total_wal_bytes_written: AtomicU64,
     sync_calls: AtomicU64,
@@ -122,13 +131,17 @@ impl WalManager {
             next_lsn: AtomicU64::new(start_lsn),
             group_state: Mutex::new(GroupCommitState {
                 staging: Vec::new(),
+                spare_staging: Vec::new(),
                 staged_max_lsn: flushed,
+                flushing_max_lsn: flushed,
                 flushed_lsn: flushed,
                 flush_in_progress: false,
+                flush_gen: 0,
+                chunked_waiters: 0,
                 flushes_count: 0,
                 batches_merged: 0,
             }),
-            group_cv: Condvar::new(),
+            group_cvs: [Condvar::new(), Condvar::new()],
             disk: Mutex::new(WalDiskState {
                 file: None,
                 write_pos: WAL_HEADER_SIZE as u64,
@@ -216,13 +229,17 @@ impl WalManager {
             next_lsn: AtomicU64::new(start_lsn),
             group_state: Mutex::new(GroupCommitState {
                 staging: Vec::with_capacity(64 * 1024),
+                spare_staging: Vec::with_capacity(64 * 1024),
                 staged_max_lsn: flushed,
+                flushing_max_lsn: flushed,
                 flushed_lsn: flushed,
                 flush_in_progress: false,
+                flush_gen: 0,
+                chunked_waiters: 0,
                 flushes_count: 0,
                 batches_merged: 0,
             }),
-            group_cv: Condvar::new(),
+            group_cvs: [Condvar::new(), Condvar::new()],
             disk: Mutex::new(WalDiskState {
                 file: Some(file),
                 write_pos,
@@ -277,28 +294,26 @@ impl WalManager {
     }
 
     /// Zero-allocation streaming batch commit: lets the caller encode PutRow records directly into
-    /// the staging buffer using a contiguous pre-reserved LSN range, followed by CommitTxn + Group Commit!
+    /// the staging buffer using a contiguous pre-reserved LSN range, followed by CommitTxn + Group Commit
+    /// under a SINGLE fused `group_state` lock acquisition!
     pub fn commit_streaming_batch<F>(&self, txn_id: TxnId, record_count: usize, encoder: F) -> Result<Lsn>
     where
         F: FnOnce(Lsn, &mut Vec<u8>) -> Result<()>,
     {
         let total_lsns = (record_count as u64) + 1; // records + CommitTxn
-        let commit_lsn = {
-            let mut g = self.group_state.lock().unwrap();
-            let first_lsn = self.next_lsn.fetch_add(total_lsns, Ordering::AcqRel);
-            let commit_lsn = first_lsn + (record_count as u64);
-            let prev_len = g.staging.len();
-            if let Err(e) = encoder(first_lsn, &mut g.staging) {
-                g.staging.truncate(prev_len);
-                return Err(e);
-            }
-            let prev_lsn = if record_count > 0 { commit_lsn - 1 } else { 0 };
-            WalRecord::encode_commit_into(commit_lsn, txn_id, prev_lsn, &mut g.staging);
-            g.staged_max_lsn = commit_lsn;
-            g.batches_merged += 1;
-            commit_lsn
-        };
-        self.flush_to_lsn(commit_lsn)?;
+        let mut g = self.group_state.lock().unwrap();
+        let first_lsn = self.next_lsn.fetch_add(total_lsns, Ordering::AcqRel);
+        let commit_lsn = first_lsn + (record_count as u64);
+        let prev_len = g.staging.len();
+        if let Err(e) = encoder(first_lsn, &mut g.staging) {
+            g.staging.truncate(prev_len);
+            return Err(e);
+        }
+        let prev_lsn = if record_count > 0 { commit_lsn - 1 } else { 0 };
+        WalRecord::encode_commit_into(commit_lsn, txn_id, prev_lsn, &mut g.staging);
+        g.staged_max_lsn = commit_lsn;
+        g.batches_merged += 1;
+        self.flush_to_lsn_locked(g, commit_lsn)?;
         Ok(commit_lsn)
     }
 
@@ -323,9 +338,12 @@ impl WalManager {
         // Wait for any active flush leader, then take exclusive flush ownership across our streamed chunks.
         let (first_lsn, commit_lsn) = {
             let mut g = self.group_state.lock().unwrap();
+            g.chunked_waiters += 1;
             while g.flush_in_progress {
-                g = self.group_cv.wait(g).unwrap();
+                let slot = g.flush_gen & 1;
+                g = self.group_cvs[slot].wait(g).unwrap();
             }
+            g.chunked_waiters -= 1;
             g.flush_in_progress = true;
             let total_lsns = (record_count as u64) + 1;
             let first = self.next_lsn.fetch_add(total_lsns, Ordering::AcqRel);
@@ -333,6 +351,7 @@ impl WalManager {
             if commit > g.staged_max_lsn {
                 g.staged_max_lsn = commit;
             }
+            g.flushing_max_lsn = commit;
             g.batches_merged += 1;
             (first, commit)
         };
@@ -417,109 +436,132 @@ impl WalManager {
 
         let mut g_post = self.group_state.lock().unwrap();
         g_post.flush_in_progress = false;
+        let done_slot = g_post.flush_gen & 1;
+        g_post.flush_gen = g_post.flush_gen.wrapping_add(1);
+        let next_slot = g_post.flush_gen & 1;
         if io_res.is_ok() {
             if commit_lsn > g_post.flushed_lsn {
                 g_post.flushed_lsn = commit_lsn;
             }
             g_post.flushes_count += 1;
         }
-        self.group_cv.notify_all();
+        self.group_cvs[done_slot].notify_all();
+        self.group_cvs[next_slot].notify_all();
         drop(g_post);
         io_res?;
         Ok(commit_lsn)
     }
 
     /// Appends a batch of payloads belonging to one transaction atomically into the WAL staging buffer
-    /// (with monotonic LSNs) and flushes via Leader-Follower Group Commit.
+    /// (with monotonic LSNs) and flushes via Leader-Follower Group Commit (zero payload cloning!).
     /// Returns the commit LSN.
     pub fn append_batch_and_commit(
         &self,
         txn_id: TxnId,
         payloads: &[WalPayload],
     ) -> Result<Lsn> {
-        let commit_lsn = {
-            let mut g = self.group_state.lock().unwrap();
-            let mut prev_lsn = 0u64;
-            for payload in payloads {
-                let lsn = self.next_lsn.fetch_add(1, Ordering::AcqRel);
-                let rec = WalRecord {
-                    lsn,
-                    txn_id,
-                    prev_lsn,
-                    payload: payload.clone(),
-                };
-                rec.encode_into(&mut g.staging);
-                prev_lsn = lsn;
-            }
-            // Append CommitTxn record
-            let commit_lsn = self.next_lsn.fetch_add(1, Ordering::AcqRel);
-            let commit_rec = WalRecord {
-                lsn: commit_lsn,
-                txn_id,
-                prev_lsn,
-                payload: WalPayload::CommitTxn,
-            };
-            commit_rec.encode_into(&mut g.staging);
-            g.staged_max_lsn = commit_lsn;
-            g.batches_merged += 1;
-            commit_lsn
-        };
-
-        self.flush_to_lsn(commit_lsn)?;
+        let mut g = self.group_state.lock().unwrap();
+        let mut prev_lsn = 0u64;
+        for payload in payloads {
+            let lsn = self.next_lsn.fetch_add(1, Ordering::AcqRel);
+            WalRecord::encode_ref_into(lsn, txn_id, prev_lsn, payload, &mut g.staging);
+            prev_lsn = lsn;
+        }
+        // Append CommitTxn record
+        let commit_lsn = self.next_lsn.fetch_add(1, Ordering::AcqRel);
+        WalRecord::encode_commit_into(commit_lsn, txn_id, prev_lsn, &mut g.staging);
+        g.staged_max_lsn = commit_lsn;
+        g.batches_merged += 1;
+        self.flush_to_lsn_locked(g, commit_lsn)?;
         Ok(commit_lsn)
     }
 
     /// Ensures all WAL records up to at least `target_lsn` are durably written via Group Commit.
     pub fn flush_to_lsn(&self, target_lsn: Lsn) -> Result<()> {
-        let mut g = self.group_state.lock().unwrap();
+        let g = self.group_state.lock().unwrap();
+        self.flush_to_lsn_locked(g, target_lsn)
+    }
+
+    fn flush_to_lsn_locked<'a>(
+        &'a self,
+        mut g: std::sync::MutexGuard<'a, GroupCommitState>,
+        target_lsn: Lsn,
+    ) -> Result<()> {
         loop {
             if g.flushed_lsn >= target_lsn {
                 return Ok(());
             }
             if g.flush_in_progress {
-                // Another thread is actively flushing; sleep until it finishes.
-                g = self.group_cv.wait(g).unwrap();
+                // Sleep on the generation slot matching whether our LSN is in the in-flight batch
+                // or the next queued batch (eliminates thundering-herd wakeups on 32-256 writers!).
+                let slot = if target_lsn <= g.flushing_max_lsn {
+                    g.flush_gen & 1
+                } else {
+                    (g.flush_gen + 1) & 1
+                };
+                g = self.group_cvs[slot].wait(g).unwrap();
                 continue;
             }
-            // Become the Flush Leader!
+            // Become the Flush Leader! Swap with pre-allocated spare buffer (ZERO heap realloc!).
             g.flush_in_progress = true;
-            let mut batch = Vec::new();
+            let mut batch = std::mem::take(&mut g.spare_staging);
+            batch.clear();
             std::mem::swap(&mut batch, &mut g.staging);
             let batch_max_lsn = g.staged_max_lsn;
+            g.flushing_max_lsn = batch_max_lsn;
             // Release group_state lock while doing disk I/O so incoming threads can stage concurrently!
             drop(g);
 
             let io_res = if !batch.is_empty() {
-                self.write_batch_to_disk(&batch)
+                self.write_batch_to_disk(&mut batch)
             } else {
                 Ok(())
             };
 
             let mut g_post = self.group_state.lock().unwrap();
             g_post.flush_in_progress = false;
-            if g_post.staging.is_empty() && batch.capacity() <= 4 * 1024 * 1024 {
+            if batch.capacity() <= 4 * 1024 * 1024 {
                 batch.clear();
-                g_post.staging = batch;
+                g_post.spare_staging = batch;
+            } else {
+                g_post.spare_staging = Vec::with_capacity(64 * 1024);
             }
+            let done_slot = g_post.flush_gen & 1;
+            g_post.flush_gen = g_post.flush_gen.wrapping_add(1);
+            let next_slot = g_post.flush_gen & 1;
+            let has_more_staged = g_post.staged_max_lsn > batch_max_lsn;
+            let wake_all_next = g_post.chunked_waiters > 0 || io_res.is_err();
             if io_res.is_ok() {
                 if batch_max_lsn > g_post.flushed_lsn {
                     g_post.flushed_lsn = batch_max_lsn;
                 }
                 g_post.flushes_count += 1;
             }
-            self.group_cv.notify_all();
+            self.group_cvs[done_slot].notify_all();
+            if wake_all_next {
+                self.group_cvs[next_slot].notify_all();
+            } else if has_more_staged {
+                // Wake exactly ONE next Flush Leader instead of all 32-256 queued followers!
+                self.group_cvs[next_slot].notify_one();
+            }
             g = g_post;
             io_res?;
         }
     }
 
-    fn write_batch_to_disk(&self, batch: &[u8]) -> Result<()> {
-        let encrypted_storage: Vec<u8>;
-        let to_write: &[u8] = if let Some(ref key) = self.encryption_key {
+    fn write_batch_to_disk(&self, batch: &mut Vec<u8>) -> Result<()> {
+        let mut encrypted_storage: Vec<u8>;
+        let payload_len: usize;
+        let to_write_with_sentinel: &[u8] = if let Some(ref key) = self.encryption_key {
             encrypted_storage = WalRecord::encrypt_batch(batch, key);
+            payload_len = encrypted_storage.len();
+            // Append 8-byte zero sentinel so payload + sentinel flush in ONE single `write_all` syscall!
+            encrypted_storage.extend_from_slice(&[0u8; 8]);
             &encrypted_storage
         } else {
-            batch
+            payload_len = batch.len();
+            batch.extend_from_slice(&[0u8; 8]);
+            batch.as_slice()
         };
 
         let mut disk_guard = self.disk.lock().unwrap();
@@ -529,7 +571,7 @@ impl WalManager {
                 "Database is opened in read-only mode".into(),
             ));
         };
-        let needed_end = disk.write_pos + to_write.len() as u64 + 8;
+        let needed_end = disk.write_pos + to_write_with_sentinel.len() as u64;
         if needed_end > disk.prealloc_size {
             // Grow linearly in 1 MiB steps (avoids exponential 2x bloat while minimizing OS metadata updates).
             const GROW_STEP: u64 = 1024 * 1024;
@@ -540,16 +582,14 @@ impl WalManager {
 
         let write_pos = disk.write_pos;
         file.seek(SeekFrom::Start(write_pos))?;
-        file.write_all(to_write)?;
-        // Write 8-byte zero sentinel right after this batch so torn/stale tails never decode.
-        file.write_all(&[0u8; 8])?;
+        file.write_all(to_write_with_sentinel)?;
         self.total_wal_bytes_written
-            .fetch_add(to_write.len() as u64 + 8, Ordering::Relaxed);
+            .fetch_add(to_write_with_sentinel.len() as u64, Ordering::Relaxed);
         if self.sync_mode == SyncMode::Full {
             file.sync_data()?;
             self.sync_calls.fetch_add(1, Ordering::Relaxed);
         }
-        disk.write_pos += to_write.len() as u64;
+        disk.write_pos += payload_len as u64;
         Ok(())
     }
 
@@ -617,5 +657,78 @@ impl WalManager {
         }
         disk.write_pos = WAL_HEADER_SIZE as u64;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+
+    #[test]
+    fn group_commit_32_threads_double_buffer_and_2cv_recovery() {
+        let dir = std::env::temp_dir().join(format!(
+            "dovetail_wal_gc32_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let wal_path = dir.join("test.dtwal");
+
+        let wal = Arc::new(
+            WalManager::open(&wal_path, SyncMode::Full, 1, DEFAULT_PREALLOC_BYTES).unwrap(),
+        );
+        const THREADS: usize = 32;
+        const ITERS: usize = 25;
+        let barrier = Arc::new(std::sync::Barrier::new(THREADS));
+        let mut handles = Vec::with_capacity(THREADS);
+        for t in 0..THREADS {
+            let wal = wal.clone();
+            let barrier = barrier.clone();
+            handles.push(std::thread::spawn(move || {
+                barrier.wait();
+                for i in 0..ITERS {
+                    let txn_id = ((t * 1000) + i + 1) as u64;
+                    let key = (txn_id).to_be_bytes();
+                    let val = [t as u8; 32];
+                    if i % 2 == 0 {
+                        wal.commit_streaming_batch(txn_id, 1, |lsn, out| {
+                            WalRecord::encode_put_row_into(lsn, txn_id, 0, 1, &key, &val, out);
+                            Ok(())
+                        })
+                        .unwrap();
+                    } else {
+                        wal.append_batch_and_commit(
+                            txn_id,
+                            &[WalPayload::PutRow {
+                                table_id: 1,
+                                key: key.to_vec(),
+                                value: val.to_vec(),
+                            }],
+                        )
+                        .unwrap();
+                    }
+                }
+            }));
+        }
+        for h in handles {
+            h.join().unwrap();
+        }
+        let stats = wal.stats();
+        assert_eq!(stats.batches_merged, (THREADS * ITERS) as u64);
+        assert!(
+            stats.flushes_count < stats.batches_merged,
+            "expected group commit batching (flushes={} < batches={})",
+            stats.flushes_count,
+            stats.batches_merged
+        );
+        drop(wal);
+
+        // Verify full WAL recovery decodes every single committed txn with valid CRC32C
+        let rec = crate::recovery::analyze_wal_for_recovery(&wal_path, 0).unwrap();
+        assert_eq!(rec.committed_txns.len(), THREADS * ITERS);
+        assert_eq!(rec.redo_records.len(), THREADS * ITERS);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
