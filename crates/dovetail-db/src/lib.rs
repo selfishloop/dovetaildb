@@ -4862,6 +4862,11 @@ impl Database {
         self.wal.stats()
     }
 
+    /// Returns the number of currently dirty (unflushed) pages in the BufferPool.
+    pub fn dirty_page_count(&self) -> usize {
+        self.pool.dirty_page_count()
+    }
+
     /// Returns the currently active A/B meta slot offset (0 or 8192) inside Page 0.
     pub fn active_meta_slot_offset(&self) -> u64 {
         self.pager.active_meta_slot_offset()
