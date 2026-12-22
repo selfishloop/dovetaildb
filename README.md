@@ -9,9 +9,9 @@
 <br/>
 
 [![CI](https://img.shields.io/github/actions/workflow/status/selfishloop/dovetaildb/ci.yml?branch=main&style=for-the-badge&logo=githubactions&logoColor=white&label=CI)](https://github.com/selfishloop/dovetaildb/actions/workflows/ci.yml)
-[![Release: v0.2.0-beta.1](https://img.shields.io/badge/Release-v0.2.0--beta.1-F7941D?style=for-the-badge)](https://github.com/selfishloop/dovetaildb/releases)
+[![Release: v0.2.0-beta.2](https://img.shields.io/badge/Release-v0.2.0--beta.2-F7941D?style=for-the-badge)](https://github.com/selfishloop/dovetaildb/releases)
 [![Language: Rust](https://img.shields.io/badge/Rust-Zero_Dependencies-0A2240?style=for-the-badge&logo=rust&logoColor=white)](Cargo.toml)
-[![Tests: 66/66 Passing](https://img.shields.io/badge/Tests-66%2F66_Passing-10B981?style=for-the-badge)](#build-test--benchmarks)
+[![Tests: 137/137 Passing](https://img.shields.io/badge/Tests-137%2F137_Passing-10B981?style=for-the-badge)](#build-test--benchmarks)
 [![C-ABI](https://img.shields.io/badge/C--ABI-dovetail.h%20%7C%20Python%20%7C%20Node.js-0066CC?style=for-the-badge)](include/dovetail.h)
 [![PG Wire v3](https://img.shields.io/badge/PostgreSQL_Wire-v3.0_Experimental-0099E5?style=for-the-badge&logo=postgresql&logoColor=white)](crates/dovetail-pgwire)
 [![Encryption](https://img.shields.io/badge/AEAD-ChaCha20--Poly1305-F7941D?style=for-the-badge)](#data-integrity--power-loss-durability)
@@ -22,7 +22,32 @@
 
 </div>
 
-> **Note (`v0.2.0-beta.1` Pre-release):** This release introduces Compact Row v3 (`COMPACT_I32`, `IMPLICIT_VARLEN`, `FROZEN` 1B MVCC headers), `LEAF_FLAG_KEY8_PREFIX` / `LEAF_FLAG_KEY17_PREFIX` B+Tree leaves, and `BatchOps` WAL encoding. On-disk database files created with `v0.1.x` are **not** compatible and must be recreated or migrated.
+> **Note (`v0.2.0-beta.2` Pre-release):** This release fixes data loss, wrong query results and crash recovery bugs that `v0.2.0-beta.1` has. Please upgrade, and read this first:
+>
+> - Back up the database before you upgrade. `beta.1` cannot always open a file that `beta.2` has written, because indexes on JSON paths have a new format.
+> - Indexes that `beta.1` damaged are mostly not repaired by the upgrade. Run `PRAGMA integrity_check`, which now compares the contents of indexes with their tables, then drop and recreate the indexes it reports.
+> - Index reads next to concurrent writers, and those writes, are about half as fast as in an earlier build that could return wrong rows. This is a target for the next beta.
+> - Open limits and all fixes: [KNOWN_LIMITATIONS.md](docs/validation/KNOWN_LIMITATIONS.md). No long soak test has been run yet.
+>
+> **Since `v0.2.0-beta.1`:** That release introduced Compact Row v3 (`COMPACT_I32`, `IMPLICIT_VARLEN`, `FROZEN` 1B MVCC headers), `LEAF_FLAG_KEY8_PREFIX` / `LEAF_FLAG_KEY17_PREFIX` B+Tree leaves, and `BatchOps` WAL encoding. On-disk database files created with `v0.1.x` are **not** compatible and must be recreated or migrated.
+
+---
+
+## ⚡ `v0.2.0-beta.2` at a glance
+
+Median results on 4 vCPU cloud machines. All scenarios, both systems and the raw data: [BETA2_COMPARISON.md](docs/validation/BETA2_COMPARISON.md).
+
+| Workload (Linux, per second) | DovetailDB | Compared with | |
+| :--- | ---: | ---: | ---: |
+| 32 connections, reads | **154,937** | PostgreSQL 18: 92,780 | **1.67×** |
+| 32 connections, 70% reads and 30% writes | **73,610** | PostgreSQL 18: 61,631 | **1.19×** (Windows: 0.51×) |
+| Join of 3 tables, 50K rows | **146** | PostgreSQL 18: 57 | **2.54×** |
+| 32 connections, durable writes | 25,018 | PostgreSQL 18: **35,989** | 0.70× |
+| Embedded, writes next to index reads | **99,298** | SQLite: 37,024 | **2.7×** |
+| Embedded, index reads next to writes | 54,402 | SQLite: **164,785** | 0.33× |
+| Embedded, writes next to full table scans | 1,386 | SQLite: **58,099** | 0.02× |
+
+Against SQLite, DovetailDB is at least as fast in 24 of 32 benchmark scenarios on Linux and 25 of 32 on Windows.
 
 ---
 
@@ -272,7 +297,7 @@ dt_close(db);
 ## 🧪 Build, Test & Benchmarks
 
 ```powershell
-# Run full workspace unit, integration, differential SQLite fuzzer, crash-fuzz & AEAD tests (66/66)
+# Run full workspace unit, integration, differential SQLite fuzzer, crash-fuzz & AEAD tests (137/137)
 cargo test --workspace
 
 # Build optimized release binaries (dovetail_ffi, dovetail-cli, dovetail-pgwire)
