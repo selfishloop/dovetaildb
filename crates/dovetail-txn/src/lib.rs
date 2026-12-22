@@ -54,12 +54,12 @@ mod tests {
         assert!(vs.find_visible(1, b"k1", &r2, &tm).is_none());
 
         // GC cannot reclaim v1 while R1 is still active
-        assert_eq!(vs.gc(tm.oldest_active_read_ts(), &tm), 0);
+        assert_eq!(vs.gc(tm.oldest_needed_ts(), &tm), 0);
 
         // Once R1 ends, GC reclaims v1 cleanly!
         tm.commit(r1.txn_id);
         tm.commit(r2.txn_id);
-        let reclaimed = vs.gc(tm.oldest_active_read_ts(), &tm);
+        let reclaimed = vs.gc(tm.oldest_needed_ts(), &tm);
         assert_eq!(reclaimed, 1);
     }
 

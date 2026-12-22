@@ -1857,7 +1857,7 @@ pub(crate) fn try_exec_streaming_single_table_agg(
     // ---- Ultra-fast Covering Index-Only Scan for pure Int64 ScalarBTree range aggregates ----
     // Safe when zero active write txns & empty VersionStore (PostgreSQL Visibility-Map equivalent):
     // every entry `[0x01][val_be: 8B][pk_be: 8B]` in the non-partial ScalarBTree is committed & live!
-    let settled = db.settled_indexes();
+    let settled = db.settled_indexes(snap);
     if sel.group_by.is_empty()
         && sel.having.is_none()
         && sel.order_by.is_empty()
@@ -1989,7 +1989,7 @@ pub(crate) fn try_exec_streaming_single_table_agg(
                                 }
                             })?;
                         }
-                        if db.settled_indexes() != settled {
+                        if db.settled_indexes(snap) != settled {
                             return Ok(None); // Rows changed during the scan.
                         }
                         let mut out_rows = vec![accs.iter().map(FastNumAcc::finalize).collect()];
@@ -2906,7 +2906,7 @@ impl Database {
         if prepared.extra_stmts.is_empty() && prepared.fast_pk_select.is_none() {
             if let Statement::Select(ref sel) = prepared.stmt {
                 let _op = self.ops.enter();
-                let snap = self.txn_mgr.read_only_snapshot();
+                let snap = self.txn_mgr.read_snapshot();
                 if let Some((cols, mut state)) =
                     BTreeStreamState::try_prepare(self, sel, params, &snap)?
                 {
@@ -2959,7 +2959,7 @@ impl Database {
         if prepared.extra_stmts.is_empty() && prepared.fast_pk_select.is_none() {
             if let Statement::Select(ref sel) = prepared.stmt {
                 let _op = self.ops.enter();
-                let snap = self.txn_mgr.read_only_snapshot();
+                let snap = self.txn_mgr.read_snapshot();
                 if let Some((cols, state)) =
                     BTreeStreamState::try_prepare(self, sel, params, &snap)?
                 {

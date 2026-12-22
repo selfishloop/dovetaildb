@@ -539,8 +539,11 @@ impl Database {
         if prepared.extra_stmts.is_empty() {
             if let Some(ref pk_plan) = prepared.fast_pk_select {
                 let _op = self.ops.enter();
-                let snap = self.txn_mgr.read_only_snapshot();
-                if let Some(res) = self.exec_fast_pk_select(pk_plan, params, &snap)? {
+                let res = self.read_one_row(
+                    |snap| self.exec_fast_pk_select(pk_plan, params, snap),
+                    |res| res.as_ref().is_some_and(|r| r.rows.is_empty()),
+                )?;
+                if let Some(res) = res {
                     return Ok(res);
                 }
             }
@@ -1180,7 +1183,14 @@ impl Database {
         let empty_layout = RowLayout {
             columns: Vec::new(),
         };
-        let snap = self.txn_mgr.read_only_snapshot();
+        // Only queries and foreign key checks read rows here.
+        let registered = (matches!(ins.source, InsertSource::Query(_))
+            || !entry.constraints.foreign_keys.is_empty())
+            .then(|| self.txn_mgr.read_snapshot());
+        let snap = match &registered {
+            Some(snap) => **snap,
+            None => self.txn_mgr.read_only_snapshot(),
+        };
 
         let col_map: Option<Vec<usize>> = match &ins.columns {
             Some(names) => {
@@ -2474,6 +2484,7 @@ impl Database {
             return Ok(None);
         }
 
+        let settled = self.settled_indexes(snap);
         let mut scored: Vec<(i64, f64)> = Vec::new();
         let candidates = self.index_candidates(&entry, snap, |_| Ok(false), || {
             scored = idx.lookup_fts(&fts_q)?.0;
@@ -2482,6 +2493,7 @@ impl Database {
         if !candidates.changed.is_empty() {
             return Ok(None); // The index may miss or misjudge rows: rank them all.
         }
+        let all_visible = settled.is_some() && self.settled_indexes(snap) == settled;
         let offset = sel.offset.unwrap_or(0);
         let need = offset.saturating_add(limit);
         let cmp_score = |a: &(i64, f64), b: &(i64, f64)| {
@@ -2495,9 +2507,9 @@ impl Database {
         }
         scored.sort_unstable_by(cmp_score);
 
-        // Index-only fast path if selecting ONLY the primary key column and no active explicit txns!
+        // Index-only fast path if selecting ONLY the primary key column and all entries are visible!
         let pk_name = &entry.schema.columns[entry.schema.primary_key_col].name;
-        if sel.projection.len() == 1 && !self.txn_mgr.has_active_txns() {
+        if sel.projection.len() == 1 && all_visible {
             if let SelectItem::Expr {
                 expr,
                 alias: col_alias,
@@ -2540,7 +2552,7 @@ impl Database {
     }
 
     fn exec_select(&self, sel: &SelectStmt, params: &[Value]) -> Result<QueryResult> {
-        let snap = self.txn_mgr.read_only_snapshot();
+        let snap = self.txn_mgr.read_snapshot();
         self.exec_select_at_snapshot(sel, params, &snap)
     }
 

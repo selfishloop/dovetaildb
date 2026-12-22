@@ -569,11 +569,8 @@ impl Connection {
             .lock_mgr
             .release_all_8(tx.snapshot.txn_id, &tx.locked_keys, tx.locked_shard_mask);
 
-        if !tx.undo_log.is_empty()
-            && (self.db.version_store.len() >= 256 || !self.db.txn_mgr.has_active_txns())
-        {
-            let wm = self.db.txn_mgr.oldest_active_read_ts();
-            let _ = self.db.version_store.gc(wm, &self.db.txn_mgr);
+        if !tx.undo_log.is_empty() {
+            self.db.collect_old_versions();
         }
         self.db.maybe_auto_checkpoint();
         Ok(())
@@ -826,11 +823,14 @@ impl Connection {
             // Fast Path 1: Precompiled PK point-read (zero planner/layout/AST-clone/unused-col-decode!)
             if let Some(ref pk_plan) = prepared.fast_pk_select {
                 let _op = self.db.ops.enter();
-                let snap = match &self.active {
-                    Some(tx) => tx.snapshot,
-                    None => self.db.txn_mgr.read_only_snapshot(),
+                let res = match &self.active {
+                    Some(tx) => self.db.exec_fast_pk_select(pk_plan, params, &tx.snapshot)?,
+                    None => self.db.read_one_row(
+                        |snap| self.db.exec_fast_pk_select(pk_plan, params, snap),
+                        |res| res.as_ref().is_some_and(|r| r.rows.is_empty()),
+                    )?,
                 };
-                if let Some(res) = self.db.exec_fast_pk_select(pk_plan, params, &snap)? {
+                if let Some(res) = res {
                     return Ok(res);
                 }
             }

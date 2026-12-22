@@ -539,11 +539,8 @@ impl<'a> Transaction<'a> {
         self.finished = true;
 
         // Opportunistic lightweight GC when versions accumulate or no other txn is active
-        if !self.undo_log.is_empty()
-            && (self.db.version_store.len() >= 256 || !self.db.txn_mgr.has_active_txns())
-        {
-            let watermark = self.db.txn_mgr.oldest_active_read_ts();
-            let _ = self.db.version_store.gc(watermark, &self.db.txn_mgr);
+        if !self.undo_log.is_empty() {
+            self.db.collect_old_versions();
         }
         self.db.maybe_auto_checkpoint();
         Ok(())

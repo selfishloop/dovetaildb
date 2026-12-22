@@ -1464,7 +1464,7 @@ impl Database {
 
         match cp.direction {
             CopyDirection::To => {
-                let snap = self.txn_mgr.read_only_snapshot();
+                let snap = self.txn_mgr.read_snapshot();
                 let layout = RowLayout::from_schema(&cp.table_name, schema);
                 let rows =
                     self.scan_table_rows_with_filter(tid, &entry, &layout, None, &[], &snap)?;
@@ -1496,7 +1496,7 @@ impl Database {
                 self.ensure_writable()?;
                 let file = File::open(&cp.path)?;
                 let reader = BufReader::new(file);
-                let snap = self.txn_mgr.read_only_snapshot();
+                let snap = self.txn_mgr.read_snapshot();
                 let mut batch: Vec<(i64, Vec<Value>)> = Vec::new();
 
                 for (line_no, line_res) in reader.lines().enumerate() {

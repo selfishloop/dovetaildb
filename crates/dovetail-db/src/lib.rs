@@ -2883,7 +2883,7 @@ impl Database {
 
         let idxs: Vec<Arc<JsonIndex>> =
             entry.json_indexes.read().unwrap().values().cloned().collect();
-        let need_mvcc_old = self.txn_mgr.has_active_txns();
+        let need_mvcc_old = self.txn_mgr.has_snapshots();
         let old_row = if !allow_overwrite || !idxs.is_empty() || need_mvcc_old {
             entry.tree.get(&key)?
         } else {
@@ -2922,7 +2922,7 @@ impl Database {
             )?;
             let _commit_ts = self.txn_mgr.commit_reserved(txn_id);
 
-            let need_mvcc_now = need_mvcc_old || self.txn_mgr.has_active_txns();
+            let need_mvcc_now = need_mvcc_old || self.txn_mgr.has_snapshots();
             let old_row = if need_mvcc_now && old_row.is_none() {
                 entry.tree.get(&key)?
             } else {
@@ -2970,6 +2970,7 @@ impl Database {
                 idx.index_row(&entry.schema, &key, &row_buf, lsn)?;
             }
         }
+        self.collect_old_versions();
         self.maybe_auto_checkpoint();
         Ok(())
     }
@@ -3134,7 +3135,7 @@ impl Database {
             // Capture any overwritten rows/tombstones when secondary indexes OR active MVCC snapshots exist!
             let idxs: Vec<Arc<JsonIndex>> =
                 entry.json_indexes.read().unwrap().values().cloned().collect();
-            let need_mvcc_old = self.txn_mgr.has_active_txns();
+            let need_mvcc_old = self.txn_mgr.has_snapshots();
             let mut overwritten_old: Vec<([u8; 8], Vec<u8>)> = Vec::new();
             if !idxs.is_empty() || need_mvcc_old {
                 for (k, _, _) in &row_spans {
@@ -3196,6 +3197,7 @@ impl Database {
             }
         }
         drop(lock_guard.take());
+        self.collect_old_versions();
         self.maybe_auto_checkpoint();
         Ok(())
     }
@@ -3235,7 +3237,7 @@ impl Database {
             let _ckpt_guard = self.checkpoint_gate.read().unwrap();
             let idxs: Vec<Arc<JsonIndex>> =
                 entry.json_indexes.read().unwrap().values().cloned().collect();
-            let need_mvcc_old = self.txn_mgr.has_active_txns();
+            let need_mvcc_old = self.txn_mgr.has_snapshots();
             let old_row = entry.tree.get(&key)?;
             let is_live = match old_row.as_deref() {
                 Some(old_b) => match dovetail_storage::row_xmin_xmax(old_b) {
@@ -3259,7 +3261,7 @@ impl Database {
                 )?;
                 let _commit_ts = self.txn_mgr.commit_reserved(txn_id);
 
-                if need_mvcc_old || self.txn_mgr.has_active_txns() {
+                if need_mvcc_old || self.txn_mgr.has_snapshots() {
                     if let Some(ref old_b) = old_row {
                         if let Ok(ov) = RowView::new(old_b, &entry.schema) {
                             if ov.xmax() == 0 {
@@ -3289,6 +3291,7 @@ impl Database {
                 true
             }
         };
+        self.collect_old_versions();
         self.maybe_auto_checkpoint();
         Ok(deleted)
     }
@@ -3366,11 +3369,14 @@ impl Database {
 
             let idxs: Vec<Arc<JsonIndex>> =
                 entry.json_indexes.read().unwrap().values().cloned().collect();
-            let need_mvcc_old = self.txn_mgr.has_active_txns();
+            let need_mvcc_old = self.txn_mgr.has_snapshots();
             let mut old_rows: Vec<([u8; 8], Vec<u8>)> = Vec::new();
             if !idxs.is_empty() || need_mvcc_old {
                 for &k in &keys {
-                    if let Some(old_b) = entry.tree.get(&k)? {
+                    let old_row = entry.tree.get(&k)?;
+                    // Rows deleted earlier are not deleted again.
+                    let is_live = |b: &Vec<u8>| row_xmin_xmax(b).map_or(true, |(_, xmax)| xmax == 0);
+                    if let Some(old_b) = old_row.filter(is_live) {
                         if need_mvcc_old {
                             if let Ok(ov) = RowView::new(&old_b, &entry.schema) {
                                 if ov.xmax() == 0 {
@@ -3412,6 +3418,7 @@ impl Database {
             count
         };
         drop(lock_guard);
+        self.collect_old_versions();
         self.maybe_auto_checkpoint();
         Ok(deleted)
     }
@@ -3660,21 +3667,42 @@ impl Database {
         }
     }
 
-    /// `Some` if every index entry belongs to a committed row that all new snapshots see. If the value
-    /// is the same before and after reading an index, that was true all along.
-    pub(crate) fn settled_indexes(&self) -> Option<dovetail_common::TxnId> {
+    /// `Some` if every index entry belongs to a row that `snapshot` sees. If the value is the same
+    /// before and after reading an index, that was true all along.
+    pub(crate) fn settled_indexes(&self, snapshot: &Snapshot) -> Option<dovetail_common::TxnId> {
         let next_txn = self.txn_mgr.next_txn_id_hint();
-        let settled = !self.txn_mgr.has_active_txns()
-            && self.version_store.is_empty()
-            && !self.version_store.has_index_changes();
+        if self.txn_mgr.has_active_txns() || self.version_store.has_index_changes() {
+            return None;
+        }
+        if !self.version_store.is_empty() {
+            self.collect_old_versions();
+        }
+        let settled = self.version_store.is_empty()
+            && self.txn_mgr.current_commit_ts() == snapshot.read_ts;
         settled.then_some(next_txn)
+    }
+
+    /// Reads a single row outside a transaction without the cost of registering a snapshot.
+    ///
+    /// If the row changed after the snapshot was taken, the version it sees may be gone and the row
+    /// looks missing. In that case the read is repeated with a registered snapshot.
+    pub(crate) fn read_one_row<R>(
+        &self,
+        read: impl Fn(&Snapshot) -> Result<R>,
+        is_missing: impl Fn(&R) -> bool,
+    ) -> Result<R> {
+        let snap = self.txn_mgr.read_only_snapshot();
+        let result = read(&snap)?;
+        if !is_missing(&result) || self.txn_mgr.current_commit_ts() == snap.read_ts {
+            return Ok(result);
+        }
+        read(&self.txn_mgr.read_snapshot())
     }
 
     /// Autocommit snapshot-consistent point lookup decoding all columns.
     pub fn get_row_i64(&self, table_id: TableId, pk: i64) -> Result<Option<Vec<Value>>> {
         let _op = self.ops.enter();
-        let snap = self.txn_mgr.read_only_snapshot();
-        self.get_row_i64_at_snapshot(table_id, pk, &snap)
+        self.read_one_row(|snap| self.get_row_i64_at_snapshot(table_id, pk, snap), Option::is_none)
     }
 
     pub(crate) fn fast_get_i64_col_at_snapshot(
@@ -3739,8 +3767,10 @@ impl Database {
         col_idx: usize,
     ) -> Result<Option<i64>> {
         let _op = self.ops.enter();
-        let snap = self.txn_mgr.read_only_snapshot();
-        self.fast_get_i64_col_at_snapshot(table_id, pk, col_idx, &snap)
+        self.read_one_row(
+            |snap| self.fast_get_i64_col_at_snapshot(table_id, pk, col_idx, snap),
+            Option::is_none,
+        )
     }
 
     pub(crate) fn scan_filter_sum_i64_at_snapshot(
@@ -3807,7 +3837,7 @@ impl Database {
         sum_col: usize,
     ) -> Result<(u64, i64)> {
         let _op = self.ops.enter();
-        let snap = self.txn_mgr.read_only_snapshot();
+        let snap = self.txn_mgr.read_snapshot();
         self.scan_filter_sum_i64_at_snapshot(table_id, filter_col, min_exclusive, sum_col, &snap)
     }
 
@@ -4067,12 +4097,13 @@ impl Database {
             .ok_or_else(|| {
                 DovetailError::InvalidSchema(format!("FTS index '{}' not found", index_name))
             })?;
-        let snap = self.txn_mgr.read_only_snapshot();
+        let snap = self.txn_mgr.read_snapshot();
         let matches = |row: &[u8]| -> Result<bool> {
             let text = RowView::new(row, &entry.schema)?.get_str(idx.json_col_idx);
             Ok(idx.row_matches_predicate(&entry.schema, row)?
                 && text.is_some_and(|t| fts::fts_match_doc(t, query)))
         };
+        let settled = self.settled_indexes(&snap);
         let mut needs_phrase_check = false;
         let mut scores: HashMap<i64, f64> = HashMap::new();
         let candidates = self.index_candidates(&entry, &snap, matches, || {
@@ -4082,7 +4113,7 @@ impl Database {
             scores.extend(scored);
             Ok(pks)
         })?;
-        let check_visibility = self.txn_mgr.has_active_txns();
+        let check_visibility = settled.is_none() || self.settled_indexes(&snap) != settled;
         let mut verified: Vec<(i64, f64)> = Vec::with_capacity(candidates.pks.len());
         for pk in candidates.pks {
             let changed = candidates.changed.contains(&pk);
@@ -4246,7 +4277,7 @@ impl Database {
         let probe_bytes = parse_json_to_djb(probe_json, &self.json_dict)?;
         let probe = DjbRef::new(&probe_bytes)?;
         // Candidates only share tokens with the probe, so every row is checked.
-        let snap = self.txn_mgr.read_only_snapshot();
+        let snap = self.txn_mgr.read_snapshot();
         let matches = |row: &[u8]| -> Result<bool> {
             Ok(idx.row_matches_predicate(&entry.schema, row)?
                 && json_index::verify_contains_on_row(row, &entry.schema, idx.json_col_idx, probe))
@@ -4297,13 +4328,13 @@ impl Database {
         matches: impl Fn(&[u8]) -> Result<bool>,
         mut lookup: impl FnMut() -> Result<Vec<i64>>,
     ) -> Result<Vec<i64>> {
-        if let Some(settled) = self.settled_indexes() {
+        let snap = self.txn_mgr.read_snapshot();
+        if let Some(settled) = self.settled_indexes(&snap) {
             let pks = lookup()?;
-            if self.settled_indexes() == Some(settled) {
+            if self.settled_indexes(&snap) == Some(settled) {
                 return Ok(pks);
             }
         }
-        let snap = self.txn_mgr.read_only_snapshot();
         let mut verified = Vec::new();
         for pk in self.index_candidates(entry, &snap, &matches, lookup)?.pks {
             if let Some(row) = self.row_bytes_at_snapshot(entry, &encode_i64_key(pk), &snap)? {
@@ -4329,7 +4360,7 @@ impl Database {
         let Some(compiled) = compile_json_path(json_path, &self.json_dict) else {
             return Ok(0);
         };
-        let snap = self.txn_mgr.read_only_snapshot();
+        let snap = self.txn_mgr.read_snapshot();
         let mut count = 0u64;
 
         self.scan_visible_rows(&entry, &snap, |_k, view| {
@@ -4357,7 +4388,7 @@ impl Database {
         let entry = self.get_table(table_id)?;
         let probe_bytes = parse_json_to_djb(probe_json, &self.json_dict)?;
         let probe = DjbRef::new(&probe_bytes)?;
-        let snap = self.txn_mgr.read_only_snapshot();
+        let snap = self.txn_mgr.read_snapshot();
         let mut count = 0u64;
 
         self.scan_visible_rows(&entry, &snap, |_k, view| {
@@ -4389,6 +4420,16 @@ impl Database {
             }
         }
         Ok(())
+    }
+
+    /// Drops old row versions that no snapshot needs, if enough of them have piled up.
+    pub(crate) fn collect_old_versions(&self) {
+        const MIN_VERSIONS: usize = 64;
+        let versions = self.version_store.len();
+        if versions >= MIN_VERSIONS || (versions > 0 && !self.txn_mgr.has_active_txns()) {
+            let oldest = self.txn_mgr.oldest_needed_ts();
+            let _ = self.version_store.gc(oldest, &self.txn_mgr);
+        }
     }
 
     /// Opportunistically triggers an automatic checkpoint when WAL bytes exceed `wal_checkpoint_threshold_bytes`.
@@ -4639,7 +4680,7 @@ impl Database {
         }
 
         // Capture a single consistent MVCC snapshot across ALL tables!
-        let snap = self.txn_mgr.read_only_snapshot();
+        let snap = self.txn_mgr.read_snapshot();
 
         let backup_opts = DatabaseOptions {
             buffer_pool_pages: 256, // 4 MiB pool keeps VACUUM Peak RAM flat while streaming sequentially
@@ -5049,7 +5090,7 @@ impl Database {
         self.wal.reset_after_checkpoint(ckpt_lsn)?;
         let _ = self
             .version_store
-            .gc(self.txn_mgr.oldest_active_read_ts(), &self.txn_mgr);
+            .gc(self.txn_mgr.oldest_needed_ts(), &self.txn_mgr);
         let _ = self.txn_mgr.prune_committed();
         self.last_checkpoint_us
             .store(t_ckpt.elapsed().as_micros() as u64, Ordering::Release);

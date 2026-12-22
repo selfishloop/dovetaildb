@@ -274,15 +274,18 @@ impl VersionStore {
         }
     }
 
-    /// Garbage-collects all historical versions whose `xmax` committed strictly before `oldest_active_read_ts`.
+    /// Garbage-collects all historical versions whose `xmax` committed strictly before `oldest_needed_ts`.
     /// Returns the number of reclaimed versions.
     /// Enforces global lock order `txn_mgr.statuses` -> `version_store.shard` (prevents 3-thread RwLock deadlock).
-    pub fn gc(&self, oldest_active_read_ts: Timestamp, txn_mgr: &TxnManager) -> usize {
+    pub fn gc(&self, oldest_needed_ts: Timestamp, txn_mgr: &TxnManager) -> usize {
         if self.total_versions.load(Ordering::Relaxed) == 0 {
             return 0;
         }
         let prev_wm = self.last_gc_watermark.load(Ordering::Acquire);
-        if oldest_active_read_ts <= prev_wm {
+        // Nothing new can be dropped, except versions added since then by writes that had committed
+        // before. Look for those only while that is cheap.
+        const ALWAYS_COLLECT: usize = 64;
+        if oldest_needed_ts <= prev_wm && self.len() > ALWAYS_COLLECT {
             return 0;
         }
         // Prevent 32-thread GC thundering herd across all 64 shards under heavy write concurrency.
@@ -312,7 +315,7 @@ impl VersionStore {
                 let before = chain.len();
                 chain.retain(|v| match vis.commit_ts_of(v.xmax) {
                     // Version was superseded before every active snapshot -> safe to drop!
-                    Some(cts) if cts < oldest_active_read_ts => false,
+                    Some(cts) if cts < oldest_needed_ts => false,
                     _ => true,
                 });
                 reclaimed += before - chain.len();
@@ -324,7 +327,7 @@ impl VersionStore {
             self.total_versions.fetch_sub(reclaimed, Ordering::Relaxed);
         }
         self.last_gc_watermark
-            .fetch_max(oldest_active_read_ts, Ordering::Release);
+            .fetch_max(oldest_needed_ts, Ordering::Release);
         reclaimed
     }
 }

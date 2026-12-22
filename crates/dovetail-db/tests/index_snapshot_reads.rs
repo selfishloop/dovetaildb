@@ -261,16 +261,21 @@ fn concurrent_changes_never_hide_rows_from_index_queries() {
                 })
                 .collect();
             let readers: Vec<_> = (0..2)
-                .map(|_| {
+                .map(|reader| {
                     let (db, stop) = (db.clone(), stop.clone());
                     std::thread::spawn(move || {
                         let mut c = Connection::new(db);
                         let (mut reads, mut wrong) = (0, 0);
                         while !stop.load(Ordering::Relaxed) {
                             for sql in queries(index, reads % 10) {
-                                c.begin().unwrap();
+                                let in_txn = reader == 0;
+                                if in_txn {
+                                    c.begin().unwrap();
+                                }
                                 let got = c.execute_sql(&sql).unwrap().rows.len() as i64;
-                                c.commit().unwrap();
+                                if in_txn {
+                                    c.commit().unwrap();
+                                }
                                 wrong += (got != ROWS / 10) as i64;
                             }
                             reads += 1;

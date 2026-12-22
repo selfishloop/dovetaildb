@@ -201,6 +201,46 @@ fn rollbacks_never_change_query_results() {
 }
 
 #[test]
+fn updates_of_other_columns_never_hide_rows() {
+    check_with_writers("scan_autocommit", |_, db, id| {
+        db.execute_sql(&format!("UPDATE t SET n = n + 1 WHERE id = {id}")).unwrap();
+    });
+}
+
+#[test]
+fn a_deleted_and_reinserted_row_never_makes_two() {
+    // The number of rows is 200 or 199 for each writer, never anything else.
+    let (_tmp, db) = TempDb::new("scan_delete");
+    setup(&db);
+    let t = db.table_id("t").unwrap();
+    let stop = AtomicBool::new(false);
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            while !stop.load(Ordering::Relaxed) {
+                // Exactly one of the rows 0 and 199 is missing at any time after the first delete.
+                for (gone, back) in [(0, 199), (199, 0)] {
+                    let row = [back, back % 10, 0].map(Value::Int64);
+                    let mut row = row.to_vec();
+                    row.extend([Value::Text("x".into()), Value::Null]);
+                    if db.get_row_i64(t, back).unwrap().is_none() {
+                        db.insert_row_i64_strict(t, back, &row).unwrap();
+                    }
+                    db.delete_row_i64(t, gone).unwrap();
+                }
+            }
+        });
+        for _ in 0..20_000 {
+            let n = db.execute_sql("SELECT COUNT(*) FROM t").unwrap().rows[0][0].clone();
+            if !matches!(n, Value::Int64(199 | 200)) {
+                stop.store(true, Ordering::Relaxed);
+                panic!("{n:?} rows");
+            }
+        }
+        stop.store(true, Ordering::Relaxed);
+    });
+}
+
+#[test]
 fn foreign_keys_without_an_index_see_all_visible_rows() {
     let (_tmp, db) = TempDb::new("scan_fk");
     db.execute_sql("CREATE TABLE p (id BIGINT PRIMARY KEY, code BIGINT UNIQUE)").unwrap();

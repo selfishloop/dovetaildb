@@ -1,6 +1,7 @@
-use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{RwLock, RwLockReadGuard};
+use std::collections::{BTreeMap, HashMap};
+use std::ops::Deref;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Mutex, RwLock, RwLockReadGuard};
 
 use dovetail_common::TxnId;
 
@@ -34,6 +35,38 @@ pub struct TxnManager {
     /// All transactions with `txn_id <= committed_before_watermark` that were NOT aborted are
     /// guaranteed committed before any currently active snapshot.
     pruned_watermark: AtomicU64,
+    /// Snapshots of running reads outside a transaction: a lower bound of each `read_ts`, counted.
+    /// Never lock `statuses` while holding this lock: readers drop their snapshot while they hold it.
+    readers: Mutex<BTreeMap<Timestamp, usize>>,
+    reader_count: AtomicUsize,
+}
+
+/// Snapshot of a read outside a transaction. While it exists, writers keep the row versions it sees.
+pub struct ReadSnapshot<'a> {
+    txn_mgr: &'a TxnManager,
+    snapshot: Snapshot,
+    registered_ts: Timestamp,
+}
+
+impl Deref for ReadSnapshot<'_> {
+    type Target = Snapshot;
+
+    fn deref(&self) -> &Snapshot {
+        &self.snapshot
+    }
+}
+
+impl Drop for ReadSnapshot<'_> {
+    fn drop(&mut self) {
+        let mut readers = self.txn_mgr.readers.lock().unwrap();
+        if let Some(count) = readers.get_mut(&self.registered_ts) {
+            *count -= 1;
+            if *count == 0 {
+                readers.remove(&self.registered_ts);
+            }
+        }
+        self.txn_mgr.reader_count.fetch_sub(1, Ordering::Release);
+    }
 }
 
 impl TxnManager {
@@ -45,6 +78,8 @@ impl TxnManager {
             active_txns: RwLock::new(HashMap::new()),
             statuses: RwLock::new(HashMap::new()),
             pruned_watermark: AtomicU64::new(start.saturating_sub(1)),
+            readers: Mutex::new(BTreeMap::new()),
+            reader_count: AtomicUsize::new(0),
         }
     }
 
@@ -71,7 +106,25 @@ impl TxnManager {
         Snapshot { txn_id, read_ts }
     }
 
-    /// Lightweight read-only snapshot (for autocommit reads without allocating a full write txn).
+    /// Snapshot for a read outside a transaction that looks at more than one row.
+    pub fn read_snapshot(&self) -> ReadSnapshot<'_> {
+        let registered_ts = {
+            let mut readers = self.readers.lock().unwrap();
+            // Counted before `read_ts` is taken: a writer that commits after that sees the reader.
+            self.reader_count.fetch_add(1, Ordering::AcqRel);
+            let ts = self.commit_ts.load(Ordering::Acquire);
+            *readers.entry(ts).or_insert(0) += 1;
+            ts
+        };
+        ReadSnapshot {
+            txn_mgr: self,
+            snapshot: self.read_only_snapshot(),
+            registered_ts,
+        }
+    }
+
+    /// Lightweight read-only snapshot that is not registered: writers do not keep the row versions it
+    /// sees. Use it only for single rows, and see `read_snapshot` for everything else.
     #[inline]
     pub fn read_only_snapshot(&self) -> Snapshot {
         let _st = self.statuses.read().unwrap();
@@ -163,6 +216,7 @@ impl TxnManager {
         let safe_ts = active
             .values()
             .copied()
+            .chain(self.readers.lock().unwrap().keys().next().copied())
             .min()
             .unwrap_or(cur_ts)
             .min(cur_ts.saturating_sub(SAFETY_WINDOW));
@@ -193,22 +247,28 @@ impl TxnManager {
         !self.active_txns.read().unwrap().is_empty()
     }
 
+    /// True if a transaction or a registered read may still need old row versions. Writers must ask
+    /// after they have committed: snapshots taken later see the new version.
+    #[inline]
+    pub fn has_snapshots(&self) -> bool {
+        self.reader_count.load(Ordering::Acquire) != 0 || self.has_active_txns()
+    }
+
     /// Returns the number of currently active explicit/snapshot transactions.
     #[inline]
     pub fn active_txn_count(&self) -> usize {
         self.active_txns.read().unwrap().len()
     }
 
-    /// Returns the minimum `read_ts` across all currently active transactions, or `commit_ts + 1`
-    /// when no transactions are active (since any future snapshot will have `read_ts >= commit_ts`,
-    /// making every version superseded at `cts <= commit_ts` immediately unreachable and GC-eligible).
-    pub fn oldest_active_read_ts(&self) -> Timestamp {
+    /// Row versions superseded before this commit timestamp are not needed by any running or future
+    /// transaction or registered read.
+    pub fn oldest_needed_ts(&self) -> Timestamp {
         let active = self.active_txns.read().unwrap();
-        active
-            .values()
-            .copied()
-            .min()
-            .unwrap_or_else(|| self.commit_ts.load(Ordering::Acquire).saturating_add(1))
+        let readers = self.readers.lock().unwrap();
+        let oldest_reader = readers.keys().next().copied();
+        let oldest = active.values().copied().chain(oldest_reader).min();
+        // A snapshot sees everything that was committed up to and including its `read_ts`.
+        oldest.unwrap_or_else(|| self.commit_ts.load(Ordering::Acquire)) + 1
     }
 
     /// Resolves commit timestamp of `txn_id` if committed.
