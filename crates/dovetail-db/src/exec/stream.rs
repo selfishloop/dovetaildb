@@ -203,6 +203,8 @@ pub(crate) struct BTreeStreamState {
     entry: Arc<TableEntry>,
     snapshot: Snapshot,
     btree_cursor: BTreeScanCursor,
+    pk_start: Option<[u8; 8]>,
+    pk_end: Option<[u8; 8]>,
     fast_pred: Option<FastRowPred>,
     bound_filter: Option<BoundExpr>,
     projection: StreamProjection,
@@ -285,9 +287,21 @@ impl BTreeStreamState {
         }
 
         let layout = RowLayout::from_schema(eff_alias, &entry.schema);
-        let bound_filter = match &sel.where_clause {
-            Some(w) => Some(bind_expr(w, &layout, params)?),
-            None => None,
+        let pk_range = sel
+            .where_clause
+            .as_ref()
+            .and_then(|w| super::try_extract_pk_range(w, &entry, eff_alias, params));
+        let (pk_start, pk_end, pk_exact) = match pk_range {
+            Some((s, e, exact)) => (s, e, exact),
+            None => (None, None, false),
+        };
+        let bound_filter = if pk_exact {
+            None
+        } else {
+            match &sel.where_clause {
+                Some(w) => Some(bind_expr(w, &layout, params)?),
+                None => None,
+            }
         };
         let fast_pred = bound_filter
             .as_ref()
@@ -372,14 +386,24 @@ impl BTreeStreamState {
             StreamProjection::Exprs(exprs)
         };
 
-        let exhausted = sel.limit == Some(0);
+        let empty_range = match (pk_start, pk_end) {
+            (Some(s), Some(e)) => s >= e,
+            _ => false,
+        };
+        let exhausted = sel.limit == Some(0) || empty_range;
+        let btree_cursor = BTreeScanCursor::with_range(
+            pk_start.as_ref().map(|k| k.as_slice()),
+            pk_end.as_ref().map(|k| k.as_slice()),
+        );
         Ok(Some((
             out_cols,
             Self {
                 tid,
                 entry,
                 snapshot: snap.clone(),
-                btree_cursor: BTreeScanCursor::default(),
+                btree_cursor,
+                pk_start,
+                pk_end,
                 fast_pred,
                 bound_filter,
                 projection,
@@ -2942,7 +2966,7 @@ impl Database {
                 {
                     if let StreamProjection::DirectCols(ref proj_cols) = state.projection {
                         if state.bound_filter.is_none() || state.fast_pred.is_some() {
-                            if state.limit_remaining == Some(0) {
+                            if state.exhausted || state.limit_remaining == Some(0) {
                                 return Ok((cols, 0));
                             }
                             let schema = &state.entry.schema;
@@ -2994,7 +3018,10 @@ impl Database {
 
                             {
                                 let vis = self.txn_mgr.visibility_guard();
-                                state.entry.tree.scan_range(None, None, |k, bytes| {
+                                state.entry.tree.scan_range(
+                                    state.pk_start.as_ref().map(|k| k.as_slice()),
+                                    state.pk_end.as_ref().map(|k| k.as_slice()),
+                                    |k, bytes| {
                                     if let Ok(view) = RowView::new(bytes, schema) {
                                         if vis.is_visible(view.xmin(), view.xmax(), &snap) {
                                             if !emit_view(

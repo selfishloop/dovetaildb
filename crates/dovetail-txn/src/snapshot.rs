@@ -199,15 +199,16 @@ impl TxnManager {
         self.active_txns.read().unwrap().len()
     }
 
-    /// Returns the minimum `read_ts` across all currently active transactions (or current commit_ts if none).
-    /// Any old row version whose `xmax` committed strictly before this watermark can be safely GC'd.
+    /// Returns the minimum `read_ts` across all currently active transactions, or `commit_ts + 1`
+    /// when no transactions are active (since any future snapshot will have `read_ts >= commit_ts`,
+    /// making every version superseded at `cts <= commit_ts` immediately unreachable and GC-eligible).
     pub fn oldest_active_read_ts(&self) -> Timestamp {
         let active = self.active_txns.read().unwrap();
         active
             .values()
             .copied()
             .min()
-            .unwrap_or_else(|| self.commit_ts.load(Ordering::Acquire))
+            .unwrap_or_else(|| self.commit_ts.load(Ordering::Acquire).saturating_add(1))
     }
 
     /// Resolves commit timestamp of `txn_id` if committed.

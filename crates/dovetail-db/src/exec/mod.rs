@@ -641,7 +641,9 @@ impl Database {
             | Statement::Rollback
             | Statement::Savepoint(_)
             | Statement::RollbackToSavepoint(_)
-            | Statement::ReleaseSavepoint(_) => Ok(QueryResult::empty(0)),
+            | Statement::ReleaseSavepoint(_) => Err(DovetailError::InvalidArgument(
+                "Explicit transaction control (BEGIN/COMMIT/ROLLBACK/SAVEPOINT) requires a stateful Connection (use Connection::new(db))".into(),
+            )),
             Statement::Explain(inner) => self.exec_explain(inner, params),
             Statement::ExplainAnalyze(inner) => {
                 let mut plan = self.exec_explain(inner, params)?;
@@ -3592,10 +3594,24 @@ impl Database {
             }
         }
 
-        // 4. Full MVCC Leaf Scan with late materialization for simple i64 filter predicates!
-        let bound_filter = match where_expr {
-            Some(w) => Some(bind_expr(w, layout, params)?),
-            None => None,
+        // 4. PK-Range-Pushed MVCC Leaf Scan with late materialization for simple i64 filter predicates!
+        let pk_range = where_expr.and_then(|w| try_extract_pk_range(w, entry, alias, params));
+        let (pk_start, pk_end, pk_exact) = match pk_range {
+            Some((s, e, exact)) => (s, e, exact),
+            None => (None, None, false),
+        };
+        if let (Some(s), Some(e)) = (pk_start, pk_end) {
+            if s >= e {
+                return Ok(Vec::new());
+            }
+        }
+        let bound_filter = if pk_exact {
+            None
+        } else {
+            match where_expr {
+                Some(w) => Some(bind_expr(w, layout, params)?),
+                None => None,
+            }
         };
 
         let vis = self.txn_mgr.visibility_guard();
@@ -3627,7 +3643,10 @@ impl Database {
 
         let mut cancel_tick = 0u32;
         let mut canceled = false;
-        entry.tree.scan_range(None, None, |k, bytes| {
+        entry.tree.scan_range(
+            pk_start.as_ref().map(|k| k.as_slice()),
+            pk_end.as_ref().map(|k| k.as_slice()),
+            |k, bytes| {
             cancel_tick = cancel_tick.wrapping_add(1);
             if (cancel_tick & 1023) == 0 && dovetail_common::check_query_canceled().is_err() {
                 canceled = true;
@@ -5046,9 +5065,23 @@ pub(crate) fn try_match_scalar_btree_index(
                         hi = Some(hi.map_or(h, |cur| cur.min(h)));
                     }
                 }
-                Expr::BinaryOp { left, op, right } if matches_col(left, alias, col_name) => {
-                    if let Some(v) = eval_const_i64(right, params) {
-                        match op {
+                Expr::BinaryOp { left, op, right } => {
+                    let (eff_op, val_opt) = if matches_col(left, alias, col_name) {
+                        (*op, eval_const_i64(right, params))
+                    } else if matches_col(right, alias, col_name) {
+                        let flipped = match op {
+                            BinaryOp::Lt => BinaryOp::Gt,
+                            BinaryOp::Le => BinaryOp::Ge,
+                            BinaryOp::Gt => BinaryOp::Lt,
+                            BinaryOp::Ge => BinaryOp::Le,
+                            _ => continue,
+                        };
+                        (flipped, eval_const_i64(left, params))
+                    } else {
+                        continue;
+                    };
+                    if let Some(v) = val_opt {
+                        match eff_op {
                             BinaryOp::Ge => lo = Some(lo.map_or(v, |cur| cur.max(v))),
                             BinaryOp::Gt => {
                                 let v1 = v.saturating_add(1);

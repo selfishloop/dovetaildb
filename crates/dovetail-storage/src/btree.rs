@@ -1107,6 +1107,10 @@ pub struct BTreeScanCursor {
     pub prev_page_id: PageId,
     pub next_page_hint: PageId,
     pub last_key: Option<Vec<u8>>,
+    /// Optional inclusive lower bound for range scans (seeked once on first chunk).
+    pub start_key: Option<Vec<u8>>,
+    /// Optional exclusive upper bound for range scans (stops immediately once `k >= end_key`).
+    pub end_key: Option<Vec<u8>>,
     pub done: bool,
 }
 
@@ -1116,7 +1120,26 @@ impl Default for BTreeScanCursor {
             prev_page_id: INVALID_PAGE_ID,
             next_page_hint: INVALID_PAGE_ID,
             last_key: None,
+            start_key: None,
+            end_key: None,
             done: false,
+        }
+    }
+}
+
+impl BTreeScanCursor {
+    pub fn with_range(start_inclusive: Option<&[u8]>, end_exclusive: Option<&[u8]>) -> Self {
+        let done = match (start_inclusive, end_exclusive) {
+            (Some(s), Some(e)) => s >= e,
+            _ => false,
+        };
+        Self {
+            prev_page_id: INVALID_PAGE_ID,
+            next_page_hint: INVALID_PAGE_ID,
+            last_key: None,
+            start_key: start_inclusive.map(|k| k.to_vec()),
+            end_key: end_exclusive.map(|k| k.to_vec()),
+            done,
         }
     }
 }
@@ -2167,9 +2190,10 @@ impl BTree {
         let _tree_guard = self.tree_latch.read().unwrap();
         let leaves_budget = max_leaves.max(1);
 
-        // 1. Locate starting leaf (O(1) hint when sibling link is unchanged; seek fallback on split).
+        // 1. Locate starting leaf (O(1) hint when sibling link is unchanged; seek fallback on split or start_key).
         let mut page_id = INVALID_PAGE_ID;
         let mut need_key_skip = false;
+        let mut need_start_seek = false;
         if cursor.next_page_hint != INVALID_PAGE_ID {
             let candidate = self.pool.fetch_page_read(cursor.next_page_hint)?;
             if candidate.page_type() == Some(PageType::BTreeLeaf)
@@ -2179,6 +2203,10 @@ impl BTree {
             }
         }
         if page_id == INVALID_PAGE_ID {
+            let seek_target = cursor
+                .last_key
+                .as_deref()
+                .or(cursor.start_key.as_deref());
             let mut pid = self.root_page_id.load(AtomicOrdering::Acquire);
             loop {
                 let page = self.pool.fetch_page_read(pid)?;
@@ -2188,7 +2216,7 @@ impl BTree {
                         break;
                     }
                     Some(PageType::BTreeInternal) => {
-                        pid = match cursor.last_key.as_deref() {
+                        pid = match seek_target {
                             Some(k) => internal_find_child(&page, k),
                             None => internal_leftmost(&page),
                         };
@@ -2201,7 +2229,11 @@ impl BTree {
                     }
                 }
             }
-            need_key_skip = cursor.last_key.is_some();
+            if cursor.last_key.is_some() {
+                need_key_skip = true;
+            } else if cursor.start_key.is_some() {
+                need_start_seek = true;
+            }
         }
 
         // 2. Scan up to `leaves_budget` leaf pages without buffering the whole table.
@@ -2218,6 +2250,14 @@ impl BTree {
                     },
                     None => 0,
                 }
+            } else if need_start_seek {
+                need_start_seek = false;
+                match cursor.start_key.as_deref() {
+                    Some(sk) => match leaf_search(&page, sk) {
+                        Ok(i) | Err(i) => i, // >= start_key (inclusive)
+                    },
+                    None => 0,
+                }
             } else {
                 0
             };
@@ -2229,6 +2269,16 @@ impl BTree {
                 if let Some(lk) = cursor.last_key.as_deref() {
                     if k <= lk {
                         continue;
+                    }
+                } else if let Some(sk) = cursor.start_key.as_deref() {
+                    if k < sk {
+                        continue;
+                    }
+                }
+                if let Some(ek) = cursor.end_key.as_deref() {
+                    if k >= ek {
+                        cursor.done = true;
+                        return Ok(());
                     }
                 }
                 let (vkind, raw_val) = leaf_entry_val(&page, idx);
