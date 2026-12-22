@@ -2856,8 +2856,13 @@ impl Database {
     ) -> Result<SqlRowCursor> {
         if prepared.extra_stmts.is_empty() && prepared.fast_pk_select.is_none() {
             if let Statement::Select(ref sel) = prepared.stmt {
-                let snap = db.txn_mgr.begin();
-                match BTreeStreamState::try_prepare(&db, sel, params, &snap) {
+                let (snap, stream) = {
+                    let _op = db.ops.enter();
+                    let snap = db.txn_mgr.begin();
+                    let stream = BTreeStreamState::try_prepare(&db, sel, params, &snap);
+                    (snap, stream)
+                };
+                match stream {
                     Ok(Some((cols, state))) => {
                         return Ok(SqlRowCursor::from_stream(
                             db,
@@ -2908,6 +2913,7 @@ impl Database {
     {
         if prepared.extra_stmts.is_empty() && prepared.fast_pk_select.is_none() {
             if let Statement::Select(ref sel) = prepared.stmt {
+                let _op = self.ops.enter();
                 let snap = self.txn_mgr.read_only_snapshot();
                 if let Some((cols, mut state)) =
                     BTreeStreamState::try_prepare(self, sel, params, &snap)?
@@ -2960,6 +2966,7 @@ impl Database {
     {
         if prepared.extra_stmts.is_empty() && prepared.fast_pk_select.is_none() {
             if let Statement::Select(ref sel) = prepared.stmt {
+                let _op = self.ops.enter();
                 let snap = self.txn_mgr.read_only_snapshot();
                 if let Some((cols, state)) =
                     BTreeStreamState::try_prepare(self, sel, params, &snap)?

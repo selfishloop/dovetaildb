@@ -218,6 +218,7 @@ impl Connection {
                 "Transaction already active on this connection".into(),
             ));
         }
+        let _op = self.db.ops.enter();
         let snapshot = self.db.txn_mgr.begin();
         self.active = Some(ActiveSessionTxn {
             snapshot,
@@ -385,6 +386,8 @@ impl Connection {
 
     /// Atomically commits the active transaction via streaming Group Commit WAL (`COMMIT`).
     pub fn commit(&mut self) -> Result<()> {
+        let db = self.db.clone();
+        let _op = db.ops.enter();
         let Some(mut tx) = self.active.take() else {
             return Err(DovetailError::TxnAborted("No active transaction to commit".into()));
         };
@@ -710,6 +713,7 @@ impl Connection {
     }
 
     fn rollback_state(&self, tx: &mut ActiveSessionTxn) {
+        let _op = self.db.ops.enter();
         let had_undo = !tx.undo_log.is_empty();
         let cur_lsn = self.db.wal.current_lsn();
         let txn_id = tx.snapshot.txn_id;
@@ -784,6 +788,7 @@ impl Connection {
         if prepared.extra_stmts.is_empty() {
             // Fast Path 1: Precompiled PK point-read (zero planner/layout/AST-clone/unused-col-decode!)
             if let Some(ref pk_plan) = prepared.fast_pk_select {
+                let _op = self.db.ops.enter();
                 let snap = match &self.active {
                     Some(tx) => tx.snapshot,
                     None => self.db.txn_mgr.read_only_snapshot(),
@@ -792,6 +797,9 @@ impl Connection {
                     return Ok(res);
                 }
             }
+            let db = self.db.clone();
+            let _op = (prepared.fast_insert.is_some() || prepared.fast_pk_update.is_some())
+                .then(|| db.ops.enter());
             // Fast Path 2: Precompiled 1:1 parameterized INSERT inside active explicit transaction
             if self.active.is_some() {
                 if let Some(ref ins_plan) = prepared.fast_insert {
@@ -916,6 +924,8 @@ impl Connection {
         self.flush_pending_gin_fts()?;
         if prepared.extra_stmts.is_empty() && prepared.fast_pk_select.is_none() {
             if let Statement::Select(ref sel) = prepared.stmt {
+                let db = self.db.clone();
+                let _op = db.ops.enter();
                 let (snap, owned_reader_txn) = match &self.active {
                     Some(tx) => (tx.snapshot, None),
                     None => {
@@ -967,6 +977,8 @@ impl Connection {
         params: &[Value],
         raw_sql: Option<&str>,
     ) -> Result<QueryResult> {
+        let db = self.db.clone();
+        let _op = (!crate::exec::runs_exclusively(stmt)).then(|| db.ops.enter());
         if let Statement::CreateView {
             ref name,
             or_replace,
@@ -985,6 +997,8 @@ impl Connection {
     }
 
     pub fn execute_stmt(&mut self, stmt: &Statement, params: &[Value]) -> Result<QueryResult> {
+        let db = self.db.clone();
+        let _op = (!crate::exec::runs_exclusively(stmt)).then(|| db.ops.enter());
         match stmt {
             Statement::Begin => {
                 self.begin()?;
@@ -1261,7 +1275,6 @@ impl Connection {
             encode_row(schema, snap.txn_id, 0, &vals, &mut self.scratch_row_buf)?;
         }
 
-        let old_root = entry.tree.root_page_id();
         let db = &self.db;
         let vis = db.txn_mgr.visibility_guard();
         let mut pushed_vs = false;
@@ -1290,10 +1303,6 @@ impl Connection {
                 Ok(())
             })?;
         drop(vis);
-        let new_root = entry.tree.root_page_id();
-        if new_root != old_root {
-            self.db.persist_table_root(entry, new_root, cur_lsn)?;
-        }
 
         let tx = self.active.as_mut().unwrap();
         match prev_opt {
@@ -1397,7 +1406,6 @@ impl Connection {
         {
             Ok(None)
         } else {
-            let old_root = entry.tree.root_page_id();
             let db = &self.db;
             // Acquire statuses read guard BEFORE latching any B+Tree page to match the global
             // lock order (`statuses` -> `tree_latch` -> `page_latch`) and prevent SRWLock inversion.
@@ -1445,12 +1453,6 @@ impl Connection {
                     Ok(())
                 });
             drop(vis);
-            if prev.is_ok() {
-                let new_root = entry.tree.root_page_id();
-                if new_root != old_root {
-                    self.db.persist_table_root(entry, new_root, cur_lsn)?;
-                }
-            }
             prev
         };
         let prev_opt = match prev_res {

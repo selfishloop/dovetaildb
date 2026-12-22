@@ -2,9 +2,10 @@ pub mod connection;
 pub mod exec;
 pub mod fts;
 pub mod json_index;
+mod op_gate;
 pub mod txn;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock};
@@ -35,6 +36,13 @@ pub use txn::Transaction;
 const JSON_DICT_CATALOG_KEY: [u8; 4] = u32::MAX.to_be_bytes();
 const VIEW_CATALOG_PREFIX: [u8; 2] = [0xFE, 0x02];
 const TRIGGER_CATALOG_PREFIX: [u8; 2] = [0xFE, 0x03];
+/// Marks an index created after the last checkpoint: its pages are not on disk yet, so recovery
+/// rebuilds it from the table. Followed by the rest of the index's own catalog key.
+const UNBUILT_INDEX_CATALOG_PREFIX: [u8; 2] = [0xFE, 0x04];
+
+fn unbuilt_index_key(index_key: &[u8]) -> Vec<u8> {
+    [&UNBUILT_INDEX_CATALOG_PREFIX, &index_key[2..]].concat()
+}
 
 #[derive(Debug, Clone)]
 pub struct DatabaseOptions {
@@ -739,7 +747,14 @@ pub struct Database {
     json_dict: Arc<JsonKeyDict>,
     persisted_dict_len: AtomicUsize,
     auto_checkpoint_threshold: u64,
+    /// Shared by all statements; exclusive for `ALTER TABLE` and `TRUNCATE`.
+    pub(crate) ops: op_gate::OpGate,
+    /// Held by checkpoints and by every change to `catalog_tree`.
     checkpoint_lock: std::sync::Mutex<()>,
+    /// The in-memory catalog references pages that only the next full checkpoint writes.
+    catalog_ahead: std::sync::atomic::AtomicBool,
+    /// Catalog keys of indexes created since the last checkpoint (see `UNBUILT_INDEX_CATALOG_PREFIX`).
+    unbuilt_indexes: std::sync::Mutex<HashSet<Vec<u8>>>,
     /// Atomic checkpoint barrier: WAL commits hold `.read()`, checkpoint holds `.write()`
     /// so no concurrent commit can race between `pool.flush_all()` and `wal.reset_after_checkpoint()`.
     pub(crate) checkpoint_gate: RwLock<()>,
@@ -802,6 +817,7 @@ impl Database {
         let mut table_ids_by_name = HashMap::new();
         let mut loaded_dict: Option<JsonKeyDict> = None;
         let mut persisted_indexes: Vec<json_index::PersistedIndexMeta> = Vec::new();
+        let mut unbuilt_indexes: HashSet<Vec<u8>> = HashSet::new();
         let mut loaded_views: HashMap<String, dovetail_sql::SelectStmt> = HashMap::new();
         let mut loaded_triggers: HashMap<String, Arc<TriggerDef>> = HashMap::new();
         catalog_tree.scan_range(None, None, |k, v| {
@@ -841,6 +857,10 @@ impl Database {
                 }
                 return true;
             }
+            if k.starts_with(&UNBUILT_INDEX_CATALOG_PREFIX) {
+                unbuilt_indexes.insert([&json_index::INDEX_CATALOG_PREFIX, &k[2..]].concat());
+                return true;
+            }
             if k.starts_with(&json_index::INDEX_CATALOG_PREFIX) {
                 if let Ok(meta) = json_index::decode_index_catalog_entry(v) {
                     persisted_indexes.push(meta);
@@ -866,6 +886,8 @@ impl Database {
         })?;
         let json_dict = Arc::new(loaded_dict.unwrap_or_default());
 
+        // Indexes to rebuild from their table once the WAL has been replayed.
+        let mut to_rebuild: Vec<(Arc<TableEntry>, Arc<JsonIndex>)> = Vec::new();
         // Restore all persisted secondary indexes (ScalarBTree, PathExpression, GIN) onto their tables!
         for imeta in persisted_indexes {
             if let Some(entry) = tables_by_id.get(&imeta.table_id) {
@@ -899,15 +921,26 @@ impl Database {
                         .ok()
                         .map(|ast| (ps, ast, json_dict.clone()))
                 });
+                let unbuilt = unbuilt_indexes
+                    .contains(&json_index::index_catalog_key(imeta.table_id, &imeta.name));
+                let tree = if unbuilt {
+                    BTree::create(pool.clone())?
+                } else {
+                    BTree::open(pool.clone(), imeta.root_page_id)
+                };
                 let idx = Arc::new(JsonIndex {
                     name: imeta.name.clone(),
                     json_col_idx: imeta.col_idx,
                     kind,
-                    tree: Arc::new(BTree::open(pool.clone(), imeta.root_page_id)),
+                    tree: Arc::new(tree),
                     predicate,
                     unique: imeta.unique,
                 });
-                entry.json_indexes.write().unwrap().insert(imeta.name, idx);
+                if unbuilt {
+                    to_rebuild.push((entry.clone(), idx));
+                } else {
+                    entry.json_indexes.write().unwrap().insert(imeta.name, idx);
+                }
             }
         }
 
@@ -1069,21 +1102,11 @@ impl Database {
         // Keep `.dtwal` intact on disk after streaming replay instead of blocking `open()` on a full
         // doublewrite checkpoint (matches SQLite's lazy WAL recovery; idempotent on repeated crash,
         // and persisted atomically on the next `checkpoint()` or auto-checkpoint!).
-        if summary.replayed_records > 0 && !opts.read_only {
-            for (tid, entry) in &tables_by_id {
-                let encoded = encode_catalog_entry(
-                    &entry.schema,
-                    entry.tree.root_page_id(),
-                    &entry.constraints,
-                );
-                catalog_tree.insert(&tid.to_be_bytes(), &encoded, summary.max_lsn, true)?;
-                let idxs = entry.json_indexes.read().unwrap();
-                for idx in idxs.values() {
-                    let ik = json_index::index_catalog_key(*tid, &idx.name);
-                    let iv = json_index::encode_index_catalog_entry(*tid, idx);
-                    catalog_tree.insert(&ik, &iv, summary.max_lsn, true)?;
-                }
-            }
+        // The catalog keeps the roots of the last checkpoint until then.
+        for (entry, idx) in to_rebuild {
+            // Everything recovered is committed; only deleted rows are left out.
+            idx.backfill_streaming(&entry.tree, &entry.schema, |_, xmax| xmax == 0, summary.max_lsn)?;
+            entry.json_indexes.write().unwrap().insert(idx.name.clone(), idx);
         }
 
         // Synchronize SERIAL / AUTO_INCREMENT counters above max existing key (even after uncheckpointed crashes!)
@@ -1165,7 +1188,10 @@ impl Database {
             json_dict,
             persisted_dict_len: AtomicUsize::new(initial_dict_len),
             auto_checkpoint_threshold: opts.wal_checkpoint_threshold_bytes,
+            ops: op_gate::OpGate::default(),
             checkpoint_lock: std::sync::Mutex::new(()),
+            catalog_ahead: std::sync::atomic::AtomicBool::new(false),
+            unbuilt_indexes: std::sync::Mutex::new(unbuilt_indexes),
             checkpoint_gate: RwLock::new(()),
             checkpoint_in_progress: std::sync::atomic::AtomicBool::new(false),
             checkpoints_completed: AtomicU64::new(0),
@@ -1204,6 +1230,7 @@ impl Database {
 
     /// Starts an explicit ACID Snapshot-Isolation Transaction (`BEGIN`).
     pub fn begin_txn(&self) -> Transaction<'_> {
+        let _op = self.ops.enter();
         let snapshot = self.txn_mgr.begin();
         Transaction::new(self, snapshot)
     }
@@ -1214,6 +1241,7 @@ impl Database {
         columns: Vec<ColumnDef>,
         primary_key_col: usize,
     ) -> Result<TableId> {
+        let _op = self.ops.enter();
         self.ensure_writable()?;
         let name = name.into();
         if self.table_ids_by_name.read().unwrap().contains_key(&name) {
@@ -1241,13 +1269,9 @@ impl Database {
         let num_cols = schema.columns.len();
         let constraints = TableConstraints::empty(num_cols);
         let cat_val = encode_catalog_entry(&schema, root_id, &constraints);
-        let lsn = self.wal.current_lsn();
-        self.catalog_tree
-            .insert(&table_id.to_be_bytes(), &cat_val, lsn, true)?;
-
-        let cat_root = self.catalog_tree.root_page_id();
-        self.pager.update_meta(|m| m.catalog_root_page = cat_root)?;
-        self.pool.flush_all()?;
+        self.persist_catalog(&[root_id], |catalog, lsn| {
+            catalog.insert(&table_id.to_be_bytes(), &cat_val, lsn, true)
+        })?;
 
         let entry = Arc::new(TableEntry {
             schema,
@@ -1341,9 +1365,10 @@ impl Database {
             has_triggers: std::sync::atomic::AtomicBool::new(false),
         });
         if !temporary {
-            let lsn = self.wal.current_lsn();
-            self.persist_table_root(&entry, root_id, lsn)?;
-            self.pool.flush_all()?;
+            let encoded = encode_catalog_entry(&entry.schema, root_id, &entry.constraints);
+            self.persist_catalog(&[root_id], |catalog, lsn| {
+                catalog.insert(&table_id.to_be_bytes(), &encoded, lsn, true)
+            })?;
         }
         self.tables_by_id.write().unwrap().insert(table_id, entry);
         self.table_ids_by_name
@@ -1418,11 +1443,9 @@ impl Database {
             let mut key = Vec::with_capacity(2 + lower.len());
             key.extend_from_slice(&TRIGGER_CATALOG_PREFIX);
             key.extend_from_slice(lower.as_bytes());
-            let lsn = self.wal.current_lsn();
-            self.catalog_tree.insert(&key, sql.as_bytes(), lsn, true)?;
-            let cat_root = self.catalog_tree.root_page_id();
-            self.pager.update_meta(|m| m.catalog_root_page = cat_root)?;
-            self.pool.flush_all()?;
+            self.persist_catalog(&[], |catalog, lsn| {
+                catalog.insert(&key, sql.as_bytes(), lsn, true)
+            })?;
         }
         Ok(())
     }
@@ -1462,12 +1485,7 @@ impl Database {
         let mut key = Vec::with_capacity(2 + lower.len());
         key.extend_from_slice(&TRIGGER_CATALOG_PREFIX);
         key.extend_from_slice(lower.as_bytes());
-        let lsn = self.wal.current_lsn();
-        let _ = self.catalog_tree.delete(&key, lsn)?;
-        let cat_root = self.catalog_tree.root_page_id();
-        self.pager.update_meta(|m| m.catalog_root_page = cat_root)?;
-        self.pool.flush_all()?;
-        Ok(())
+        self.persist_catalog(&[], |catalog, lsn| catalog.delete(&key, lsn).map(|_| ()))
     }
 
     pub(crate) fn triggers_for(
@@ -1513,11 +1531,9 @@ impl Database {
             let mut key = Vec::with_capacity(2 + lower.len());
             key.extend_from_slice(&VIEW_CATALOG_PREFIX);
             key.extend_from_slice(lower.as_bytes());
-            let lsn = self.wal.current_lsn();
-            self.catalog_tree.insert(&key, sql.as_bytes(), lsn, true)?;
-            let cat_root = self.catalog_tree.root_page_id();
-            self.pager.update_meta(|m| m.catalog_root_page = cat_root)?;
-            self.pool.flush_all()?;
+            self.persist_catalog(&[], |catalog, lsn| {
+                catalog.insert(&key, sql.as_bytes(), lsn, true)
+            })?;
         }
         Ok(())
     }
@@ -1539,12 +1555,7 @@ impl Database {
         let mut key = Vec::with_capacity(2 + lower.len());
         key.extend_from_slice(&VIEW_CATALOG_PREFIX);
         key.extend_from_slice(lower.as_bytes());
-        let lsn = self.wal.current_lsn();
-        let _ = self.catalog_tree.delete(&key, lsn)?;
-        let cat_root = self.catalog_tree.root_page_id();
-        self.pager.update_meta(|m| m.catalog_root_page = cat_root)?;
-        self.pool.flush_all()?;
-        Ok(())
+        self.persist_catalog(&[], |catalog, lsn| catalog.delete(&key, lsn).map(|_| ()))
     }
 
     pub(crate) fn get_view(&self, name: &str) -> Option<dovetail_sql::SelectStmt> {
@@ -2150,7 +2161,6 @@ impl Database {
                 old_entry.has_triggers.load(Ordering::Acquire),
             ),
         });
-        self.persist_table_root(&new_entry, new_entry.tree.root_page_id(), lsn)?;
         self.tables_by_id.write().unwrap().insert(tid, new_entry);
         if unique {
             let idx_name = format!(
@@ -2159,7 +2169,7 @@ impl Database {
             );
             self.create_scalar_index_with_pred(tid, idx_name, new_col_idx, None, true)?;
         }
-        self.checkpoint()?;
+        self.checkpoint_inner()?;
         Ok(())
     }
 
@@ -2247,8 +2257,8 @@ impl Database {
         let mut kept_idxs = HashMap::new();
         for (iname, idx) in old_entry.json_indexes.read().unwrap().iter() {
             if idx.json_col_idx == drop_idx {
-                let ik = json_index::index_catalog_key(tid, iname);
-                let _ = self.catalog_tree.delete(&ik, lsn)?;
+                self.catalog_ahead.store(true, Ordering::Release);
+                self.delete_index_entry(tid, iname, lsn)?;
             } else {
                 kept_idxs.insert(iname.clone(), idx.clone());
             }
@@ -2317,9 +2327,8 @@ impl Database {
                 old_entry.has_triggers.load(Ordering::Acquire),
             ),
         });
-        self.persist_table_root(&new_entry, new_entry.tree.root_page_id(), lsn)?;
         self.tables_by_id.write().unwrap().insert(tid, new_entry);
-        self.checkpoint()?;
+        self.checkpoint_inner()?;
         Ok(())
     }
 
@@ -2367,8 +2376,8 @@ impl Database {
             };
             if let Some(new_iname) = renamed {
                 if !old_entry.constraints.temporary {
-                    let old_ik = json_index::index_catalog_key(tid, &iname);
-                    let _ = self.catalog_tree.delete(&old_ik, lsn)?;
+                    self.catalog_ahead.store(true, Ordering::Release);
+                    self.delete_index_entry(tid, &iname, lsn)?;
                 }
                 let cloned_kind = match &idx.kind {
                     JsonIndexKind::ScalarBTree => JsonIndexKind::ScalarBTree,
@@ -2395,9 +2404,6 @@ impl Database {
                     predicate: idx.predicate.clone(),
                     unique: idx.unique,
                 });
-                if !old_entry.constraints.temporary {
-                    self.persist_index_entry(tid, &new_idx)?;
-                }
                 new_idxs.insert(new_iname, new_idx);
             } else {
                 new_idxs.insert(iname, idx);
@@ -2430,9 +2436,6 @@ impl Database {
                 old_entry.has_triggers.load(Ordering::Acquire),
             ),
         });
-        if !new_entry.constraints.temporary {
-            self.persist_table_root(&new_entry, new_entry.tree.root_page_id(), lsn)?;
-        }
         self.tables_by_id.write().unwrap().insert(tid, new_entry);
         {
             let mut names = self.table_ids_by_name.write().unwrap();
@@ -2440,7 +2443,7 @@ impl Database {
             names.insert(new_name.to_owned(), tid);
         }
         if !old_entry.constraints.temporary {
-            self.checkpoint()?;
+            self.checkpoint_inner()?;
         }
         Ok(())
     }
@@ -2483,9 +2486,8 @@ impl Database {
         let mut new_idxs = old_entry.json_indexes.read().unwrap().clone();
         if let Some(old_idx) = new_idxs.remove(&old_uq_name) {
             if !old_entry.constraints.temporary {
-                let _ = self
-                    .catalog_tree
-                    .delete(&json_index::index_catalog_key(tid, &old_uq_name), lsn)?;
+                self.catalog_ahead.store(true, Ordering::Release);
+                self.delete_index_entry(tid, &old_uq_name, lsn)?;
             }
             let renamed_idx = Arc::new(JsonIndex {
                 name: new_uq_name.clone(),
@@ -2495,9 +2497,6 @@ impl Database {
                 predicate: old_idx.predicate.clone(),
                 unique: old_idx.unique,
             });
-            if !old_entry.constraints.temporary {
-                self.persist_index_entry(tid, &renamed_idx)?;
-            }
             new_idxs.insert(new_uq_name, renamed_idx);
         }
 
@@ -2527,12 +2526,9 @@ impl Database {
                 old_entry.has_triggers.load(Ordering::Acquire),
             ),
         });
-        if !new_entry.constraints.temporary {
-            self.persist_table_root(&new_entry, new_entry.tree.root_page_id(), lsn)?;
-        }
         self.tables_by_id.write().unwrap().insert(tid, new_entry);
         if !old_entry.constraints.temporary {
-            self.checkpoint()?;
+            self.checkpoint_inner()?;
         }
         Ok(())
     }
@@ -2552,12 +2548,9 @@ impl Database {
             if removed.is_some() {
                 self.bump_ddl_epoch();
                 if !entry.constraints.temporary {
-                    let lsn = self.wal.current_lsn();
-                    let ik = json_index::index_catalog_key(entry.schema.table_id, index_name);
-                    let _ = self.catalog_tree.delete(&ik, lsn)?;
-                    let cat_root = self.catalog_tree.root_page_id();
-                    self.pager.update_meta(|m| m.catalog_root_page = cat_root)?;
-                    self.pool.flush_all()?;
+                    self.persist_catalog(&[], |_, lsn| {
+                        self.delete_index_entry(entry.schema.table_id, index_name, lsn)
+                    })?;
                 }
                 return Ok(());
             }
@@ -2619,7 +2612,6 @@ impl Database {
         }
 
         let new_tree = Arc::new(BTree::create(self.pool.clone())?);
-        let lsn = self.wal.current_lsn();
         let old_idxs: Vec<(String, Arc<JsonIndex>)> = old_entry
             .json_indexes
             .read()
@@ -2653,9 +2645,6 @@ impl Database {
                 predicate: idx.predicate.clone(),
                 unique: idx.unique,
             });
-            if !old_entry.constraints.temporary {
-                self.persist_index_entry(tid, &fresh_idx)?;
-            }
             new_idxs.insert(iname, fresh_idx);
         }
 
@@ -2681,18 +2670,16 @@ impl Database {
                 old_entry.has_triggers.load(Ordering::Acquire),
             ),
         });
-        if !new_entry.constraints.temporary {
-            self.persist_table_root(&new_entry, new_tree.root_page_id(), lsn)?;
-        }
         self.tables_by_id.write().unwrap().insert(tid, new_entry);
         if !old_entry.constraints.temporary {
-            self.checkpoint()?;
+            self.checkpoint_inner()?;
         }
         Ok(())
     }
 
     /// `ANALYZE [table_name]`: refreshes exact row count statistics for Cost-Based Optimization.
     pub fn analyze(&self, table_name: Option<&str>) -> Result<Vec<(String, u64)>> {
+        let _op = self.ops.enter();
         let targets: Vec<Arc<TableEntry>> = match table_name {
             Some(name) => {
                 let tid = self.table_id(name).ok_or_else(|| {
@@ -2820,25 +2807,16 @@ impl Database {
         self.bump_ddl_epoch();
         let removed = self.tables_by_id.write().unwrap().remove(&table_id);
         self.table_ids_by_name.write().unwrap().remove(name);
-        let lsn = self.wal.current_lsn();
-        let _ = self.catalog_tree.delete(&table_id.to_be_bytes(), lsn)?;
-        if let Some(entry) = removed {
-            let idx_names: Vec<String> = entry
-                .json_indexes
-                .read()
-                .unwrap()
-                .keys()
-                .cloned()
-                .collect();
-            for iname in idx_names {
-                let ik = json_index::index_catalog_key(table_id, &iname);
-                let _ = self.catalog_tree.delete(&ik, lsn)?;
-            }
-            if !entry.constraints.temporary {
-                let cat_root = self.catalog_tree.root_page_id();
-                self.pager.update_meta(|m| m.catalog_root_page = cat_root)?;
-                self.pool.flush_all()?;
-            }
+        if let Some(entry) = removed.filter(|e| !e.constraints.temporary) {
+            let idx_names: Vec<String> =
+                entry.json_indexes.read().unwrap().keys().cloned().collect();
+            self.persist_catalog(&[], |catalog, lsn| {
+                catalog.delete(&table_id.to_be_bytes(), lsn)?;
+                for name in &idx_names {
+                    self.delete_index_entry(table_id, name, lsn)?;
+                }
+                Ok(())
+            })?;
         }
         Ok(())
     }
@@ -2870,6 +2848,7 @@ impl Database {
         values: &[Value],
         allow_overwrite: bool,
     ) -> Result<()> {
+        let _op = self.ops.enter();
         self.ensure_writable()?;
         let entry = self.get_table(table_id)?;
         let key = encode_i64_key(pk);
@@ -2969,12 +2948,7 @@ impl Database {
                 }
             }
 
-            let old_root = entry.tree.root_page_id();
             entry.tree.insert(&key, &row_buf, lsn, true)?;
-            let new_root = entry.tree.root_page_id();
-            if new_root != old_root {
-                self.persist_table_root(&entry, new_root, lsn)?;
-            }
 
             // Maintain any secondary indexes (cleaning stale entries if overwriting a live row!)
             let old_is_live_indexed = old_row
@@ -2997,12 +2971,14 @@ impl Database {
     /// High-speed transactional batch upsert (all rows committed atomically in 1 WAL Group Commit
     /// with ZERO per-row heap allocations and cached rightmost-leaf B+Tree bulk insert).
     pub fn insert_batch_i64(&self, table_id: TableId, rows: &[(i64, Vec<Value>)]) -> Result<()> {
+        let _op = self.ops.enter();
         self.insert_batch_i64_inner(table_id, rows, true)
     }
 
     /// Atomic multi-row strict INSERT: rejects intra-batch OR existing live PK collisions with
     /// `DovetailError::DuplicateKey` (SQLSTATE `23505`) BEFORE writing WAL, B+Tree, or indexes.
     pub fn insert_batch_i64_strict(&self, table_id: TableId, rows: &[(i64, Vec<Value>)]) -> Result<()> {
+        let _op = self.ops.enter();
         self.insert_batch_i64_inner(table_id, rows, false)
     }
 
@@ -3182,7 +3158,6 @@ impl Database {
                 }
             }
 
-            let old_root = entry.tree.root_page_id();
             entry.tree.insert_batch(
                 row_spans
                     .iter()
@@ -3190,10 +3165,6 @@ impl Database {
                 lsn,
                 true,
             )?;
-            let new_root = entry.tree.root_page_id();
-            if new_root != old_root {
-                self.persist_table_root(&entry, new_root, lsn)?;
-            }
 
             // Batch-maintain secondary Scalar / JSON Expression / GIN indexes (skipping dead tombstones!)
             for idx in idxs {
@@ -3220,6 +3191,7 @@ impl Database {
 
     /// Durable single-row autocommit delete by i64 primary key.
     pub fn delete_row_i64(&self, table_id: TableId, pk: i64) -> Result<bool> {
+        let _op = self.ops.enter();
         self.ensure_writable()?;
         let entry = self.get_table(table_id)?;
         let key = encode_i64_key(pk);
@@ -3310,6 +3282,7 @@ impl Database {
 
     /// High-throughput atomic batch delete by primary key: 1 streaming WAL commit + 1 `BTree::delete_batch_8`.
     pub fn delete_batch_i64(&self, table_id: TableId, pks: &[i64]) -> Result<usize> {
+        let _op = self.ops.enter();
         self.ensure_writable()?;
         if pks.is_empty() {
             return Ok(0);
@@ -3548,6 +3521,7 @@ impl Database {
 
     /// Autocommit snapshot-consistent point lookup decoding all columns.
     pub fn get_row_i64(&self, table_id: TableId, pk: i64) -> Result<Option<Vec<Value>>> {
+        let _op = self.ops.enter();
         let snap = self.txn_mgr.read_only_snapshot();
         self.get_row_i64_at_snapshot(table_id, pk, &snap)
     }
@@ -3613,6 +3587,7 @@ impl Database {
         pk: i64,
         col_idx: usize,
     ) -> Result<Option<i64>> {
+        let _op = self.ops.enter();
         let snap = self.txn_mgr.read_only_snapshot();
         self.fast_get_i64_col_at_snapshot(table_id, pk, col_idx, &snap)
     }
@@ -3681,26 +3656,9 @@ impl Database {
         min_exclusive: i64,
         sum_col: usize,
     ) -> Result<(u64, i64)> {
+        let _op = self.ops.enter();
         let snap = self.txn_mgr.read_only_snapshot();
         self.scan_filter_sum_i64_at_snapshot(table_id, filter_col, min_exclusive, sum_col, &snap)
-    }
-
-    pub(crate) fn persist_table_root(
-        &self,
-        entry: &TableEntry,
-        new_root: PageId,
-        lsn: u64,
-    ) -> Result<()> {
-        if entry.constraints.temporary {
-            return Ok(());
-        }
-        let encoded = encode_catalog_entry(&entry.schema, new_root, &entry.constraints);
-        self.catalog_tree
-            .insert(&entry.schema.table_id.to_be_bytes(), &encoded, lsn, true)?;
-        // NOTE: Do NOT call `pager.update_meta()` mid-DML before `checkpoint()` flushes all dirty
-        // B+Tree & catalog pages through `.dtdwb`; otherwise Page 0 could reference an unflushed
-        // `catalog_root_page` or advance `page_count` ahead of `.dtdb` on crash.
-        Ok(())
     }
 
     // ========================================================================
@@ -3726,6 +3684,7 @@ impl Database {
         predicate: Option<(String, dovetail_sql::Expr)>,
         unique: bool,
     ) -> Result<()> {
+        let _op = self.ops.enter();
         self.ensure_writable()?;
         let entry = self.get_table(table_id)?;
         let name = index_name.into();
@@ -3775,6 +3734,7 @@ impl Database {
         predicate: Option<(String, dovetail_sql::Expr)>,
         unique: bool,
     ) -> Result<()> {
+        let _op = self.ops.enter();
         self.ensure_writable()?;
         let entry = self.get_table(table_id)?;
         let name = index_name.into();
@@ -3818,6 +3778,7 @@ impl Database {
         json_col_idx: usize,
         predicate: Option<(String, dovetail_sql::Expr)>,
     ) -> Result<()> {
+        let _op = self.ops.enter();
         self.ensure_writable()?;
         let entry = self.get_table(table_id)?;
         let name = index_name.into();
@@ -3858,6 +3819,7 @@ impl Database {
         predicate: Option<(String, dovetail_sql::Expr)>,
         unique: bool,
     ) -> Result<()> {
+        let _op = self.ops.enter();
         self.ensure_writable()?;
         if col_indices.is_empty() {
             return Err(DovetailError::InvalidSchema(
@@ -3903,6 +3865,7 @@ impl Database {
         text_col_idx: usize,
         predicate: Option<(String, dovetail_sql::Expr)>,
     ) -> Result<()> {
+        let _op = self.ops.enter();
         self.ensure_writable()?;
         let entry = self.get_table(table_id)?;
         if entry.schema.columns[text_col_idx].data_type != DataType::Text {
@@ -3938,6 +3901,7 @@ impl Database {
         index_name: &str,
         query: &str,
     ) -> Result<Vec<(i64, f64)>> {
+        let _op = self.ops.enter();
         let entry = self.get_table(table_id)?;
         let idx = entry
             .json_indexes
@@ -3993,17 +3957,78 @@ impl Database {
     }
 
     fn persist_index_entry(&self, table_id: TableId, idx: &JsonIndex) -> Result<()> {
-        let lsn = self.wal.current_lsn();
+        if self.ops.is_exclusive_here() {
+            return Ok(()); // Part of ALTER TABLE, whose final checkpoint writes the index.
+        }
         let ik = json_index::index_catalog_key(table_id, &idx.name);
         let iv = json_index::encode_index_catalog_entry(table_id, idx);
-        self.catalog_tree.insert(&ik, &iv, lsn, true)?;
-        let dict_bytes = self.json_dict.encode();
-        self.catalog_tree
-            .insert(&JSON_DICT_CATALOG_KEY, &dict_bytes, lsn, true)?;
-        let cat_root = self.catalog_tree.root_page_id();
-        self.pager.update_meta(|m| m.catalog_root_page = cat_root)?;
-        self.pool.flush_all()?;
+        self.persist_catalog(&[], |catalog, lsn| {
+            self.unbuilt_indexes.lock().unwrap().insert(ik.clone());
+            catalog.insert(&unbuilt_index_key(&ik), &[1], lsn, true)?;
+            catalog.insert(&ik, &iv, lsn, true)?;
+            catalog.insert(&JSON_DICT_CATALOG_KEY, &self.json_dict.encode(), lsn, true)
+        })
+    }
+
+    /// Removes an index from the in-memory catalog. The caller holds `checkpoint_lock`.
+    fn delete_index_entry(&self, table_id: TableId, name: &str, lsn: u64) -> Result<()> {
+        let ik = json_index::index_catalog_key(table_id, name);
+        self.catalog_tree.delete(&ik, lsn)?;
+        if self.unbuilt_indexes.lock().unwrap().remove(&ik) {
+            self.catalog_tree.delete(&unbuilt_index_key(&ik), lsn)?;
+        }
         Ok(())
+    }
+
+    /// Changes the catalog and makes the change durable, together with the empty root pages `new_roots`.
+    fn persist_catalog(
+        &self,
+        new_roots: &[PageId],
+        edit: impl FnOnce(&BTree, u64) -> Result<()>,
+    ) -> Result<()> {
+        let _guard = self.checkpoint_lock.lock().unwrap();
+        self.persist_catalog_locked(new_roots, edit)
+    }
+
+    /// Writes only catalog pages, not table or index pages: those may hold uncommitted rows, and with
+    /// a row-level WAL they must stay exactly as the last checkpoint left them. This works because the
+    /// catalog refers to the roots of that checkpoint until the next one updates them.
+    fn persist_catalog_locked(
+        &self,
+        new_roots: &[PageId],
+        edit: impl FnOnce(&BTree, u64) -> Result<()>,
+    ) -> Result<()> {
+        if self.catalog_ahead.load(Ordering::Acquire) {
+            self.checkpoint_inner()?;
+            if self.catalog_ahead.load(Ordering::Acquire) {
+                return Err(DovetailError::TxnAborted(
+                    "Schema changes need a checkpoint after an earlier failure; \
+                     retry when no write transaction is open"
+                        .into(),
+                ));
+            }
+        }
+        edit(&self.catalog_tree, self.wal.current_lsn())?;
+        let mut pages = self.catalog_tree.all_pages()?;
+        pages.extend_from_slice(new_roots);
+        let cat_root = self.catalog_tree.root_page_id();
+        self.pool.flush_pages_with_meta_hook(pages, || {
+            self.pager.update_meta(|m| m.catalog_root_page = cat_root)
+        })
+    }
+
+    /// Runs `ALTER TABLE` / `TRUNCATE`: these rewrite rows outside the WAL and are made durable by the
+    /// checkpoint at their end, which an open write transaction would prevent.
+    pub(crate) fn rewrite_tables<R>(&self, rewrite: impl FnOnce() -> Result<R>) -> Result<R> {
+        let _exclusive = self.ops.exclusive()?;
+        let _guard = self.checkpoint_lock.lock().unwrap();
+        if self.pool.has_active_write_txns() {
+            return Err(DovetailError::TxnAborted(
+                "ALTER TABLE and TRUNCATE cannot run while a transaction has uncommitted writes"
+                    .into(),
+            ));
+        }
+        rewrite()
     }
 
     fn backfill_json_index(&self, entry: &TableEntry, idx: &JsonIndex) -> Result<()> {
@@ -4025,6 +4050,7 @@ impl Database {
         index_name: &str,
         target: &str,
     ) -> Result<Vec<i64>> {
+        let _op = self.ops.enter();
         let entry = self.get_table(table_id)?;
         let idx = entry
             .json_indexes
@@ -4045,6 +4071,7 @@ impl Database {
         index_name: &str,
         probe_json: &str,
     ) -> Result<Vec<i64>> {
+        let _op = self.ops.enter();
         let entry = self.get_table(table_id)?;
         let idx = entry
             .json_indexes
@@ -4099,6 +4126,7 @@ impl Database {
         index_name: &str,
         key: &str,
     ) -> Result<Vec<i64>> {
+        let _op = self.ops.enter();
         let entry = self.get_table(table_id)?;
         let idx = entry
             .json_indexes
@@ -4121,6 +4149,7 @@ impl Database {
         json_path: &str,
         target: &str,
     ) -> Result<u64> {
+        let _op = self.ops.enter();
         let entry = self.get_table(table_id)?;
         let Some(compiled) = compile_json_path(json_path, &self.json_dict) else {
             return Ok(0);
@@ -4156,6 +4185,7 @@ impl Database {
         json_col_idx: usize,
         probe_json: &str,
     ) -> Result<u64> {
+        let _op = self.ops.enter();
         let entry = self.get_table(table_id)?;
         let probe_bytes = parse_json_to_djb(probe_json, &self.json_dict)?;
         let probe = DjbRef::new(&probe_bytes)?;
@@ -4190,13 +4220,10 @@ impl Database {
             let _guard = self.checkpoint_lock.lock().unwrap();
             let cur_len = self.json_dict.len();
             if cur_len > self.persisted_dict_len.load(Ordering::Acquire) {
-                let lsn = self.wal.current_lsn();
                 let dict_bytes = self.json_dict.encode();
-                self.catalog_tree
-                    .insert(&JSON_DICT_CATALOG_KEY, &dict_bytes, lsn, true)?;
-                let cat_root = self.catalog_tree.root_page_id();
-                self.pager.update_meta(|m| m.catalog_root_page = cat_root)?;
-                self.pool.flush_all()?;
+                self.persist_catalog_locked(&[], |catalog, lsn| {
+                    catalog.insert(&JSON_DICT_CATALOG_KEY, &dict_bytes, lsn, true)
+                })?;
                 self.persisted_dict_len.store(cur_len, Ordering::Release);
             }
         }
@@ -4317,6 +4344,7 @@ impl Database {
             let mut persisted_indexes: Vec<json_index::PersistedIndexMeta> = Vec::new();
             self.catalog_tree.scan_range(None, None, |k, v| {
                 if k == JSON_DICT_CATALOG_KEY
+                    || k.starts_with(&UNBUILT_INDEX_CATALOG_PREFIX)
                     || k.starts_with(&VIEW_CATALOG_PREFIX)
                     || k.starts_with(&TRIGGER_CATALOG_PREFIX)
                 {
@@ -4406,6 +4434,8 @@ impl Database {
             *self.tables_by_id.write().unwrap() = new_by_id;
             *self.table_ids_by_name.write().unwrap() = new_by_name;
             self.ddl_epoch.fetch_add(1, Ordering::Release);
+            self.unbuilt_indexes.lock().unwrap().clear();
+            self.catalog_ahead.store(false, Ordering::Release);
             self.wal.reset_and_truncate(new_meta.checkpoint_lsn)?;
             new_meta.page_count as usize
         };
@@ -4425,6 +4455,7 @@ impl Database {
     /// Preserves all tables, constraints, `SERIAL` counters, secondary/unique/partial/GIN/FTS indexes,
     /// views, triggers, JSON key dictionary, and AEAD encryption key. Returns total rows backed up.
     pub fn vacuum_into(&self, target_path: impl AsRef<Path>) -> Result<u64> {
+        let _op = self.ops.enter();
         self.vacuum_into_inner(target_path.as_ref(), false)
     }
 
@@ -4489,7 +4520,6 @@ impl Database {
                     entry.constraints.pg_col_oids.clone(),
                 )?;
                 let dst_entry = backup.get_table(dst_tid)?;
-                let old_dst_root = dst_entry.tree.root_page_id();
 
                 // Zero-decode, zero-temp-WAL raw byte streaming into `dst_entry.tree` in bounded chunks
                 // (<= 4,096 rows AND <= 2 MiB), stamping frozen `xmin = freeze_txn_id, xmax = 0`.
@@ -4580,10 +4610,6 @@ impl Database {
                     }
                 }
                 flush_raw(&mut raw_arena, &mut raw_ranges)?;
-                let new_dst_root = dst_entry.tree.root_page_id();
-                if new_dst_root != old_dst_root {
-                    backup.persist_table_root(&dst_entry, new_dst_root, 1)?;
-                }
                 total_rows += row_cnt;
 
                 // Preserve exact SERIAL / synthetic_pk counter and row stats
@@ -4798,6 +4824,10 @@ impl Database {
             return Ok(());
         }
         let ckpt_lsn = self.wal.current_lsn();
+        self.catalog_ahead.store(true, Ordering::Release);
+        for ik in self.unbuilt_indexes.lock().unwrap().iter() {
+            self.catalog_tree.delete(&unbuilt_index_key(ik), ckpt_lsn)?;
+        }
         let tables = self.tables_by_id.read().unwrap();
         for entry in tables.values() {
             if entry.constraints.temporary {
@@ -4842,6 +4872,8 @@ impl Database {
                 m.next_txn_id = next_txn;
             })
         })?;
+        self.unbuilt_indexes.lock().unwrap().clear();
+        self.catalog_ahead.store(false, Ordering::Release);
         let _ = self.pool.reclaim_deferred_frees()?;
         dovetail_common::failpoint::check("ckpt_after_data_before_wal_reset");
         self.wal.reset_after_checkpoint(ckpt_lsn)?;
@@ -4857,6 +4889,10 @@ impl Database {
 
     fn flush_fresh_compacted(&self, do_sync: bool) -> Result<()> {
         let ckpt_lsn = self.wal.current_lsn();
+        self.catalog_ahead.store(true, Ordering::Release);
+        for ik in self.unbuilt_indexes.lock().unwrap().iter() {
+            self.catalog_tree.delete(&unbuilt_index_key(ik), ckpt_lsn)?;
+        }
         let tables = self.tables_by_id.read().unwrap();
         for entry in tables.values() {
             if entry.constraints.temporary {
@@ -4897,6 +4933,8 @@ impl Database {
                 m.next_txn_id = next_txn;
             })
         })?;
+        self.unbuilt_indexes.lock().unwrap().clear();
+        self.catalog_ahead.store(false, Ordering::Release);
         Ok(())
     }
 
@@ -4935,6 +4973,7 @@ impl Database {
     /// (`PRAGMA integrity_check` / `PRAGMA quick_check`).
     /// Returns `vec!["ok".into()]` if zero errors are found, or a list of exact diagnostics.
     pub fn verify_integrity(&self, quick: bool) -> Vec<String> {
+        let _op = self.ops.enter();
         let mut errors = Vec::new();
         let mut global_owned: HashMap<PageId, String> = HashMap::new();
 

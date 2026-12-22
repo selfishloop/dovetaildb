@@ -143,9 +143,18 @@ pub struct PreparedStatement {
     pub(crate) fast_pk_update: Option<FastPkUpdatePlan>,
 }
 
+/// Statements that take `Database::ops` exclusively themselves instead of entering it shared.
+pub(crate) fn runs_exclusively(stmt: &Statement) -> bool {
+    matches!(
+        stmt,
+        Statement::AlterTable { .. } | Statement::TruncateTable { .. }
+    )
+}
+
 impl Database {
     /// Parses and prepares a SQL statement (or multi-statement batch) once for fast repeated execution.
     pub fn prepare(&self, sql: &str) -> Result<PreparedStatement> {
+        let _op = self.ops.enter();
         let mut parsed = parse_sql_batch(sql)?;
         if parsed.is_empty() {
             return Err(DovetailError::InvalidArgument("Empty SQL statement".into()));
@@ -526,6 +535,7 @@ impl Database {
     ) -> Result<QueryResult> {
         if prepared.extra_stmts.is_empty() {
             if let Some(ref pk_plan) = prepared.fast_pk_select {
+                let _op = self.ops.enter();
                 let snap = self.txn_mgr.read_only_snapshot();
                 if let Some(res) = self.exec_fast_pk_select(pk_plan, params, &snap)? {
                     return Ok(res);
@@ -555,12 +565,15 @@ impl Database {
         params: &[Value],
         raw_sql: Option<&str>,
     ) -> Result<QueryResult> {
+        let _op = (!runs_exclusively(stmt)).then(|| self.ops.enter());
         match stmt {
             Statement::CreateTable(ct) => self.exec_create_table(ct, params),
             Statement::DropTable { name, if_exists } => self.exec_drop_table(name, *if_exists),
-            Statement::AlterTable { name, op } => self.exec_alter_table(name, op),
+            Statement::AlterTable { name, op } => {
+                self.rewrite_tables(|| self.exec_alter_table(name, op))
+            }
             Statement::TruncateTable { name } => {
-                self.truncate_table(name)?;
+                self.rewrite_tables(|| self.truncate_table(name))?;
                 Ok(QueryResult::empty(0))
             }
             Statement::CreateIndex(ci) => self.exec_create_index(ci),

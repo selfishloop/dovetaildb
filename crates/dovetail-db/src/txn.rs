@@ -91,6 +91,7 @@ impl<'a> Transaction<'a> {
 
     /// Inserts or updates a row inside this transaction under Snapshot Isolation.
     pub fn put_row_i64(&mut self, table_id: TableId, pk: i64, values: &[Value]) -> Result<()> {
+        let _op = self.db.ops.enter();
         let entry = self.db.get_table(table_id)?;
         let has_indexes = !entry.json_indexes.read().unwrap().is_empty();
         self.write_row_i64_entry(table_id, &entry, has_indexes, pk, values, true)
@@ -115,6 +116,7 @@ impl<'a> Transaction<'a> {
         pk: i64,
         values: &[Value],
     ) -> Result<()> {
+        let _op = self.db.ops.enter();
         let entry = self.db.get_table(table_id)?;
         let has_indexes = !entry.json_indexes.read().unwrap().is_empty();
         self.write_row_i64_entry(table_id, &entry, has_indexes, pk, values, false)
@@ -165,7 +167,6 @@ impl<'a> Transaction<'a> {
             self.db.begin_write_txn();
         }
 
-        let old_root = entry.tree.root_page_id();
         let cur_lsn = self.db.wal.current_lsn();
         let snap = self.snapshot;
         let db = self.db;
@@ -227,11 +228,6 @@ impl<'a> Transaction<'a> {
             }
         };
 
-        let new_root = entry.tree.root_page_id();
-        if new_root != old_root {
-            self.db.persist_table_root(entry, new_root, cur_lsn)?;
-        }
-
         // Maintain secondary indexes live (restored on rollback!); skip unindexing dead tombstones.
         if has_indexes {
             let prev_is_live_indexed = prev_opt
@@ -282,6 +278,7 @@ impl<'a> Transaction<'a> {
 
     /// Logically deletes a row inside this transaction (marks xmax = txn_id so older snapshots still see it).
     pub fn delete_row_i64(&mut self, table_id: TableId, pk: i64) -> Result<bool> {
+        let _op = self.db.ops.enter();
         let entry = self.db.get_table(table_id)?;
         let has_indexes = !entry.json_indexes.read().unwrap().is_empty();
         self.delete_row_i64_entry(table_id, &entry, has_indexes, pk)
@@ -396,6 +393,7 @@ impl<'a> Transaction<'a> {
 
     /// Snapshot-consistent point lookup returning decoded values.
     pub fn get_row_i64(&self, table_id: TableId, pk: i64) -> Result<Option<Vec<Value>>> {
+        let _op = self.db.ops.enter();
         self.ensure_active()?;
         self.db
             .get_row_i64_at_snapshot(table_id, pk, &self.snapshot)
@@ -408,6 +406,7 @@ impl<'a> Transaction<'a> {
         pk: i64,
         col_idx: usize,
     ) -> Result<Option<i64>> {
+        let _op = self.db.ops.enter();
         self.ensure_active()?;
         self.db
             .fast_get_i64_col_at_snapshot(table_id, pk, col_idx, &self.snapshot)
@@ -421,6 +420,7 @@ impl<'a> Transaction<'a> {
         min_exclusive: i64,
         sum_col: usize,
     ) -> Result<(u64, i64)> {
+        let _op = self.db.ops.enter();
         self.ensure_active()?;
         self.db.scan_filter_sum_i64_at_snapshot(
             table_id,
@@ -433,6 +433,7 @@ impl<'a> Transaction<'a> {
 
     /// Atomically commits this transaction via Group Commit WAL, assigns CommitTS, and releases row locks.
     pub fn commit(mut self) -> Result<()> {
+        let _op = self.db.ops.enter();
         self.ensure_active()?;
         if !self.wal_entries.is_empty() {
             if let Err(e) = self.db.flush_json_dict_if_dirty() {
@@ -550,6 +551,7 @@ impl<'a> Transaction<'a> {
         if self.finished {
             return;
         }
+        let _op = self.db.ops.enter();
         let had_undo = !self.undo_log.is_empty();
         let cur_lsn = self.db.wal.current_lsn();
         while let Some(entry) = self.undo_log.pop() {

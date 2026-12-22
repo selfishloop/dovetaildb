@@ -1150,7 +1150,7 @@ impl BufferPool {
 
     /// Flushes all currently committed dirty pages through `.dtdwb` -> `.dtdb` without touching meta or WAL.
     pub fn pre_flush_committed_dirty_pages(&self) -> Result<usize> {
-        self.flush_dirty(FlushMode::Doublewrite, || Ok(()))
+        self.flush_dirty(FlushMode::Doublewrite, None, || Ok(()))
     }
 
     /// Flushes all committed dirty pages (resident and spilled) atomically in bounded chunks through
@@ -1161,7 +1161,22 @@ impl BufferPool {
     where
         F: FnOnce() -> Result<()>,
     {
-        self.flush_dirty(FlushMode::Doublewrite, after_data_before_sync)?;
+        self.flush_dirty(FlushMode::Doublewrite, None, after_data_before_sync)?;
+        Ok(())
+    }
+
+    /// Like `flush_all_with_meta_hook`, but writes only the dirty pages among `pages`, even if a write
+    /// transaction is open. The caller guarantees that they hold no uncommitted changes and that the
+    /// result is consistent with the pages left unwritten.
+    pub fn flush_pages_with_meta_hook<F>(
+        &self,
+        pages: Vec<PageId>,
+        after_data_before_sync: F,
+    ) -> Result<()>
+    where
+        F: FnOnce() -> Result<()>,
+    {
+        self.flush_dirty(FlushMode::Doublewrite, Some(pages), after_data_before_sync)?;
         Ok(())
     }
 
@@ -1177,28 +1192,35 @@ impl BufferPool {
     where
         F: FnOnce() -> Result<()>,
     {
-        self.flush_dirty(FlushMode::Direct { sync: do_sync }, after_data_before_sync)?;
+        self.flush_dirty(FlushMode::Direct { sync: do_sync }, None, after_data_before_sync)?;
         Ok(())
     }
 
-    /// Writes every dirty page and returns how many were written.
+    /// Writes every dirty page (or those among `only`) and returns how many were written.
     ///
     /// Readers may evict and reload pages at any point during the flush, so pages move between frames
     /// and `.dtspill`. The set of dirty pages is therefore fixed up front by page id, only copies are
     /// written, and pages stay dirty until the write has succeeded. That way a moved page is never
     /// skipped, nobody reloads an outdated version from `.dtdb`, and a failed flush loses nothing.
-    fn flush_dirty<F>(&self, mode: FlushMode, after_data_before_sync: F) -> Result<usize>
+    fn flush_dirty<F>(
+        &self,
+        mode: FlushMode,
+        only: Option<Vec<PageId>>,
+        after_data_before_sync: F,
+    ) -> Result<usize>
     where
         F: FnOnce() -> Result<()>,
     {
         const CHUNK_PAGES: usize = 128; // ~2 MiB peak flush buffer
         let _flush = self.flush_lock.lock().unwrap();
         let uncommitted_ep = match mode {
-            FlushMode::Doublewrite => self.current_uncommitted_epoch(),
-            FlushMode::Direct { .. } => None,
+            FlushMode::Doublewrite if only.is_none() => self.current_uncommitted_epoch(),
+            _ => None,
         };
 
-        let mut pids: Vec<PageId> = {
+        let mut pids: Vec<PageId> = if let Some(pages) = only {
+            pages
+        } else {
             // Pages only move while the evictor lock is held.
             let evictor = self.evictor.lock().unwrap();
             self.frames

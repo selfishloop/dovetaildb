@@ -2064,6 +2064,32 @@ impl BTree {
         Ok(old_page_count.saturating_sub(new_pages.len()))
     }
 
+    /// Returns every page of this tree, including overflow chains.
+    pub fn all_pages(&self) -> Result<Vec<PageId>> {
+        let _tree_guard = self.tree_latch.read().unwrap();
+        let mut pages = Vec::new();
+        self.collect_tree_pages(self.root_page_id.load(AtomicOrdering::Acquire), &mut pages, &mut 0)?;
+        let mut overflow = Vec::new();
+        for &pid in &pages {
+            let page = self.pool.fetch_page_read(pid)?;
+            if page.page_type() != Some(PageType::BTreeLeaf) {
+                continue;
+            }
+            for idx in 0..page.slot_count() as usize {
+                if let (LeafValKind::Overflow, raw) = leaf_entry_val(&page, idx) {
+                    overflow.push(decode_overflow_ptr(raw).1);
+                }
+            }
+        }
+        for mut pid in overflow {
+            while pid != INVALID_PAGE_ID {
+                pages.push(pid);
+                pid = self.pool.fetch_page_read(pid)?.next_page_id();
+            }
+        }
+        Ok(pages)
+    }
+
     fn collect_tree_pages(
         &self,
         page_id: PageId,
