@@ -1,6 +1,6 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::RwLock;
+use std::sync::{Mutex, RwLock};
 
 use dovetail_common::{TableId, TxnId};
 
@@ -53,6 +53,25 @@ pub struct VersionStore {
     total_versions: AtomicUsize,
     last_gc_watermark: AtomicU64,
     gc_in_progress: AtomicBool,
+    /// Incremented before a rollback removes a version.
+    rollbacks: AtomicU64,
+    /// Rows of autocommit writes that may be committed already but are not fully indexed yet.
+    index_changes: Mutex<HashMap<u64, (TableId, Vec<[u8; 8]>)>>,
+    index_change_count: AtomicUsize,
+    next_index_change: AtomicU64,
+}
+
+/// Announces that the index entries of some rows are changing, until dropped.
+pub struct IndexChange<'a> {
+    store: &'a VersionStore,
+    id: u64,
+}
+
+impl Drop for IndexChange<'_> {
+    fn drop(&mut self) {
+        self.store.index_changes.lock().unwrap().remove(&self.id);
+        self.store.index_change_count.fetch_sub(1, Ordering::Release);
+    }
 }
 
 impl Default for VersionStore {
@@ -72,6 +91,10 @@ impl VersionStore {
             total_versions: AtomicUsize::new(0),
             last_gc_watermark: AtomicU64::new(0),
             gc_in_progress: AtomicBool::new(false),
+            rollbacks: AtomicU64::new(0),
+            index_changes: Mutex::new(HashMap::new()),
+            index_change_count: AtomicUsize::new(0),
+            next_index_change: AtomicU64::new(0),
         }
     }
 
@@ -138,6 +161,7 @@ impl VersionStore {
         let shard = version_shard(table_id, key);
         let lk = VersionKey::from_slice(table_id, key);
         let mut map = self.shards[shard].write().unwrap();
+        self.rollbacks.fetch_add(1, Ordering::Release);
         let popped = if let Some(chain) = map.get_mut(&lk) {
             if let Some(pos) = chain.iter().position(|v| v.xmax == aborted_txn_id) {
                 chain.remove(pos)
@@ -181,6 +205,73 @@ impl VersionStore {
             }
         }
         None
+    }
+
+    /// Number of versions removed by rollbacks so far. If it is the same before and after a reader has
+    /// looked at an index and at this store, no version moved back into the index unnoticed.
+    pub fn rollbacks(&self) -> u64 {
+        self.rollbacks.load(Ordering::Acquire)
+    }
+
+    /// Calls `f` with every row of `table_id` (8-byte keys) whose version visible to `snapshot` has been
+    /// superseded and is kept here. No locks are held during the calls.
+    pub fn for_each_visible<E>(
+        &self,
+        table_id: TableId,
+        snapshot: &Snapshot,
+        txn_mgr: &TxnManager,
+        mut f: impl FnMut([u8; 8], &[u8]) -> Result<(), E>,
+    ) -> Result<(), E> {
+        if self.is_empty() {
+            return Ok(());
+        }
+        let mut found: Vec<([u8; 8], Vec<u8>)> = Vec::new();
+        for shard in &self.shards {
+            {
+                let vis = txn_mgr.visibility_guard();
+                let map = shard.read().unwrap();
+                for (key, chain) in map.iter() {
+                    let VersionKey::Key8(tid, key) = key else {
+                        continue;
+                    };
+                    if *tid != table_id {
+                        continue;
+                    }
+                    if let Some(v) = chain.iter().find(|v| vis.is_visible(v.xmin, v.xmax, snapshot)) {
+                        found.push((*key, v.row_bytes.clone()));
+                    }
+                }
+            }
+            for (key, row) in found.drain(..) {
+                f(key, &row)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Announces index changes for `keys`. Autocommit writes commit first and update the indexes
+    /// afterwards, so they must call this before they commit.
+    pub fn begin_index_change(&self, table_id: TableId, keys: Vec<[u8; 8]>) -> IndexChange<'_> {
+        let id = self.next_index_change.fetch_add(1, Ordering::Relaxed);
+        self.index_change_count.fetch_add(1, Ordering::Release);
+        self.index_changes.lock().unwrap().insert(id, (table_id, keys));
+        IndexChange { store: self, id }
+    }
+
+    pub fn has_index_changes(&self) -> bool {
+        self.index_change_count.load(Ordering::Acquire) != 0
+    }
+
+    /// Calls `f` with the rows of `table_id` whose index entries are changing right now.
+    pub fn for_each_index_change(&self, table_id: TableId, mut f: impl FnMut(&[u8; 8])) {
+        if !self.has_index_changes() {
+            return;
+        }
+        for (tid, keys) in self.index_changes.lock().unwrap().values() {
+            if *tid == table_id {
+                keys.iter().for_each(&mut f);
+            }
+        }
     }
 
     /// Garbage-collects all historical versions whose `xmax` committed strictly before `oldest_active_read_ts`.

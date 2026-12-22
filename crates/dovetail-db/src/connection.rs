@@ -1646,6 +1646,17 @@ impl Connection {
 
         let cur_lsn = self.db.wal.current_lsn();
         let has_indexes = !entry.json_indexes.read().unwrap().is_empty();
+        // Indexes no longer return the row, and a later insert of the same key replaces it.
+        let keep_old_version = prev_xmin != snap.txn_id;
+        if keep_old_version {
+            self.db.version_store.push_old_version(
+                table_id,
+                &key,
+                prev_xmin,
+                snap.txn_id,
+                existing.clone(),
+            );
+        }
         entry.tree.insert(&key, &tombstoned, cur_lsn, true)?;
         let mut has_gin_fts = false;
         if has_indexes {
@@ -1676,7 +1687,7 @@ impl Connection {
             table_id,
             key,
             prev_bytes: existing,
-            pushed_to_version_store: false,
+            pushed_to_version_store: keep_old_version,
         });
         tx.wal_entries.push(SessionWalEntry {
             table_id,

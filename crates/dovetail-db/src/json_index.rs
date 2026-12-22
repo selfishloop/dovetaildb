@@ -409,6 +409,42 @@ impl JsonIndex {
     }
 
     /// Extracts all B+Tree index key(s) produced by `row_bytes` for this index.
+    /// True if `lookup_expr_str(target)` on an up-to-date index would return this row.
+    pub(crate) fn row_matches_expr_str(
+        &self,
+        schema: &TableSchema,
+        row_bytes: &[u8],
+        target: &str,
+    ) -> Result<bool> {
+        let pk_be = [0u8; 8];
+        let mut keys = Vec::new();
+        self.extract_keys_for_row(schema, &pk_be, row_bytes, &mut keys)?;
+        Ok(keys.contains(&encode_expr_str_key(target, &pk_be)))
+    }
+
+    /// True if `lookup_gin_key_exists(key)` on an up-to-date index would return this row.
+    pub(crate) fn row_matches_gin_key(
+        &self,
+        schema: &TableSchema,
+        row_bytes: &[u8],
+        key: &str,
+        dict: &JsonKeyDict,
+    ) -> Result<bool> {
+        let Some(kid) = dict.lookup(key) else {
+            return Ok(false);
+        };
+        if !self.row_matches_predicate(schema, row_bytes)? {
+            return Ok(false);
+        }
+        match RowView::new(row_bytes, schema)?.get_bytes(self.json_col_idx) {
+            Some(djb) => {
+                let token = gin_key_exists_token(kid);
+                Ok(extract_gin_doc_tokens(DjbRef::new(djb)?).iter().any(|t| t[..] == token[..]))
+            }
+            None => Ok(false),
+        }
+    }
+
     fn extract_keys_for_row(
         &self,
         schema: &TableSchema,

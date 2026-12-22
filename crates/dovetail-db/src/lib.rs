@@ -18,8 +18,8 @@ use dovetail_json::{
     compile_json_path, op_contains, parse_json_to_djb, DjbRef, JsonKeyDict,
 };
 use dovetail_storage::{
-    encode_i64_key, encode_row, rewrite_row_mvcc, row_xmin_xmax, BTree, BufferPool, FileLock,
-    Pager, RowView,
+    decode_i64_key, encode_i64_key, encode_row, rewrite_row_mvcc, row_xmin_xmax, BTree, BufferPool,
+    FileLock, Pager, RowView,
 };
 use dovetail_txn::{RowLockManager, Snapshot, TxnManager, VersionStore};
 use dovetail_wal::{
@@ -722,6 +722,14 @@ fn recover_interrupted_vacuum(db_path: &Path, wal_path: &Path) -> Result<()> {
         let _ = std::fs::remove_file(format!("{}{}", stage_path.display(), s));
     }
     Ok(())
+}
+
+/// Result of `Database::index_candidates`.
+pub(crate) struct IndexCandidates {
+    /// Rows to check, without duplicates.
+    pub(crate) pks: Vec<i64>,
+    /// Rows for which the index may not describe the version that the snapshot sees.
+    pub(crate) changed: HashSet<i64>,
 }
 
 /// DovetailDB Embedded Storage & MVCC Transaction Engine.
@@ -1659,20 +1667,38 @@ impl Database {
                 .cloned()
         };
         if let Some(idx) = idx_opt {
-            let candidate_pks: Option<Vec<i64>> = match target_val {
-                Value::Int64(v)
-                | Value::Timestamp(v)
-                | Value::TimestampTz(v)
-                | Value::Time(v) => {
-                    Some(idx.lookup_expr_i64(*v)?)
-                }
-                Value::Date(d) => Some(idx.lookup_expr_i64(*d as i64)?),
-                Value::Text(s) => Some(idx.lookup_expr_str(s)?),
-                Value::Bool(b) => Some(idx.lookup_bool(*b)?),
-                Value::Float64(f) => Some(idx.lookup_f64(*f)?),
-                _ => None,
+            let lookup = || -> Result<Option<Vec<i64>>> {
+                Ok(match target_val {
+                    Value::Int64(v)
+                    | Value::Timestamp(v)
+                    | Value::TimestampTz(v)
+                    | Value::Time(v) => {
+                        Some(idx.lookup_expr_i64(*v)?)
+                    }
+                    Value::Date(d) => Some(idx.lookup_expr_i64(*d as i64)?),
+                    Value::Text(s) => Some(idx.lookup_expr_str(s)?),
+                    Value::Bool(b) => Some(idx.lookup_bool(*b)?),
+                    Value::Float64(f) => Some(idx.lookup_f64(*f)?),
+                    _ => None,
+                })
             };
-            if let Some(pks) = candidate_pks {
+            let mut supported = true;
+            let candidates = self.index_candidates(
+                child,
+                snap,
+                |row| {
+                    let value = RowView::new(row, &child.schema)?.get_value(fk_col_idx).to_owned();
+                    Ok(crate::exec::expr::compare_values(&value, target_val)
+                        == Some(std::cmp::Ordering::Equal))
+                },
+                || {
+                    let found = lookup()?;
+                    supported = found.is_some();
+                    Ok(found.unwrap_or_default())
+                },
+            )?;
+            if supported {
+                let pks = candidates.pks;
                 let mut matching = Vec::with_capacity(pks.len());
                 let ctid = child.schema.table_id;
                 for cpk in pks {
@@ -2859,6 +2885,8 @@ impl Database {
         self.ensure_writable()?;
         let entry = self.get_table(table_id)?;
         let key = encode_i64_key(pk);
+        let _index_change = (!entry.json_indexes.read().unwrap().is_empty())
+            .then(|| self.version_store.begin_index_change(table_id, vec![key]));
         let txn_id = self.txn_mgr.reserve_txn_id();
 
         struct SingleLockGuard<'a> {
@@ -3025,6 +3053,11 @@ impl Database {
             }
         }
 
+        let _index_change = (!entry.json_indexes.read().unwrap().is_empty())
+            .then(|| {
+                let keys = rows.iter().map(|(pk, _)| encode_i64_key(*pk)).collect();
+                self.version_store.begin_index_change(table_id, keys)
+            });
         let txn_id = self.txn_mgr.reserve_txn_id();
 
         struct BatchLockGuard<'a> {
@@ -3202,6 +3235,8 @@ impl Database {
         self.ensure_writable()?;
         let entry = self.get_table(table_id)?;
         let key = encode_i64_key(pk);
+        let _index_change = (!entry.json_indexes.read().unwrap().is_empty())
+            .then(|| self.version_store.begin_index_change(table_id, vec![key]));
         let txn_id = self.txn_mgr.reserve_txn_id();
 
         struct SingleLockGuard<'a> {
@@ -3295,6 +3330,11 @@ impl Database {
             return Ok(0);
         }
         let entry = self.get_table(table_id)?;
+        let _index_change = (!entry.json_indexes.read().unwrap().is_empty())
+            .then(|| {
+                let keys = pks.iter().map(|&pk| encode_i64_key(pk)).collect();
+                self.version_store.begin_index_change(table_id, keys)
+            });
         let txn_id = self.txn_mgr.reserve_txn_id();
         let keys: Vec<[u8; 8]> = pks.iter().map(|&pk| encode_i64_key(pk)).collect();
 
@@ -3524,6 +3564,107 @@ impl Database {
                 Some(None) => return Ok(None),
             }
         }
+    }
+
+    /// The version of a row that `snapshot` sees, as encoded bytes.
+    fn row_bytes_at_snapshot(
+        &self,
+        entry: &TableEntry,
+        pk: i64,
+        snapshot: &Snapshot,
+    ) -> Result<Option<Vec<u8>>> {
+        let key = encode_i64_key(pk);
+        let mut last_invisible: Option<(u64, u64)> = None;
+        loop {
+            let current = {
+                let vis = self.txn_mgr.visibility_guard();
+                entry.tree.get_with(&key, |bytes| {
+                    let view = RowView::new(bytes, &entry.schema).ok()?;
+                    let version = (view.xmin(), view.xmax());
+                    Some(if vis.is_visible(version.0, version.1, snapshot) {
+                        Ok(bytes.to_vec())
+                    } else {
+                        Err(version)
+                    })
+                })?
+            };
+            let version = match current.flatten() {
+                Some(Ok(bytes)) => return Ok(Some(bytes)),
+                Some(Err(version)) => Some(version),
+                None => None,
+            };
+            let old = self.version_store.find_visible(
+                entry.schema.table_id,
+                &key,
+                snapshot,
+                &self.txn_mgr,
+            );
+            // Look again if the row changed in the meantime, for example by a rollback.
+            if old.is_some() || version.is_none() || version == last_invisible {
+                return Ok(old);
+            }
+            last_invisible = version;
+        }
+    }
+
+    /// Runs an index `lookup` and adds the rows that the index cannot return.
+    ///
+    /// An index only covers the current version of each row. If `snapshot` sees an older version, or if
+    /// an autocommit write is still updating the index, a matching row may be missing from the result,
+    /// and a row that does not match may be in it. Callers must therefore check the condition again on
+    /// the version that `snapshot` sees, at least for the rows in `IndexCandidates::changed`.
+    pub(crate) fn index_candidates(
+        &self,
+        entry: &TableEntry,
+        snapshot: &Snapshot,
+        matches: impl Fn(&[u8]) -> Result<bool>,
+        mut lookup: impl FnMut() -> Result<Vec<i64>>,
+    ) -> Result<IndexCandidates> {
+        let tid = entry.schema.table_id;
+        let mut pks: Vec<i64> = Vec::new();
+        let mut changed: HashSet<i64> = HashSet::new();
+        loop {
+            let rollbacks = self.version_store.rollbacks();
+            let mut extra: Vec<i64> = Vec::new();
+            // Changes may end or begin during the lookup, so collect them before and after it.
+            self.version_store
+                .for_each_index_change(tid, |k| extra.push(decode_i64_key(k)));
+            let found = lookup()?;
+            self.version_store
+                .for_each_index_change(tid, |k| extra.push(decode_i64_key(k)));
+            changed.extend(&extra);
+            self.version_store
+                .for_each_visible(tid, snapshot, &self.txn_mgr, |k, row| -> Result<()> {
+                    let pk = decode_i64_key(&k);
+                    changed.insert(pk);
+                    if matches(row)? {
+                        extra.push(pk);
+                    }
+                    Ok(())
+                })?;
+            if pks.is_empty() {
+                pks = found;
+            } else {
+                extra.extend(found);
+            }
+            if !extra.is_empty() {
+                let mut known: HashSet<i64> = pks.iter().copied().collect();
+                pks.extend(extra.into_iter().filter(|pk| known.insert(*pk)));
+            }
+            if self.version_store.rollbacks() == rollbacks {
+                return Ok(IndexCandidates { pks, changed });
+            }
+        }
+    }
+
+    /// `Some` if every index entry belongs to a committed row that all new snapshots see. If the value
+    /// is the same before and after reading an index, that was true all along.
+    pub(crate) fn settled_indexes(&self) -> Option<dovetail_common::TxnId> {
+        let next_txn = self.txn_mgr.next_txn_id_hint();
+        let settled = !self.txn_mgr.has_active_txns()
+            && self.version_store.is_empty()
+            && !self.version_store.has_index_changes();
+        settled.then_some(next_txn)
     }
 
     /// Autocommit snapshot-consistent point lookup decoding all columns.
@@ -3924,42 +4065,45 @@ impl Database {
             .ok_or_else(|| {
                 DovetailError::InvalidSchema(format!("FTS index '{}' not found", index_name))
             })?;
-        let (candidates, needs_phrase_check) = idx.lookup_fts(query)?;
-        if candidates.is_empty() {
-            return Ok(Vec::new());
-        }
-        // Fast-path: when no concurrent explicit transactions are active and phrases were already
-        // verified in-index from packed token positions, all postings are committed & visible!
-        let mut verified = if !needs_phrase_check && !self.txn_mgr.has_active_txns() {
-            candidates
-        } else {
-            let snap = self.txn_mgr.read_only_snapshot();
-            let vis = self.txn_mgr.visibility_guard();
-            let mut out = Vec::with_capacity(candidates.len());
-            for (pk, score) in candidates {
-                let key = encode_i64_key(pk);
-                let ok = entry
-                    .tree
-                    .get_with(&key, |bytes| {
-                        if let Ok(view) = RowView::new(bytes, &entry.schema) {
-                            if vis.is_visible(view.xmin(), view.xmax(), &snap) {
-                                if !needs_phrase_check {
-                                    return true;
-                                }
-                                if let Some(txt) = view.get_str(idx.json_col_idx) {
-                                    return fts::fts_match_doc(txt, query);
-                                }
-                            }
-                        }
-                        false
-                    })?
-                    .unwrap_or(false);
-                if ok {
-                    out.push((pk, score));
-                }
-            }
-            out
+        let snap = self.txn_mgr.read_only_snapshot();
+        let matches = |row: &[u8]| -> Result<bool> {
+            let text = RowView::new(row, &entry.schema)?.get_str(idx.json_col_idx);
+            Ok(idx.row_matches_predicate(&entry.schema, row)?
+                && text.is_some_and(|t| fts::fts_match_doc(t, query)))
         };
+        let mut needs_phrase_check = false;
+        let mut scores: HashMap<i64, f64> = HashMap::new();
+        let candidates = self.index_candidates(&entry, &snap, matches, || {
+            let (scored, phrase) = idx.lookup_fts(query)?;
+            needs_phrase_check = phrase;
+            let pks = scored.iter().map(|&(pk, _)| pk).collect();
+            scores.extend(scored);
+            Ok(pks)
+        })?;
+        let check_visibility = self.txn_mgr.has_active_txns();
+        let mut verified: Vec<(i64, f64)> = Vec::with_capacity(candidates.pks.len());
+        for pk in candidates.pks {
+            let changed = candidates.changed.contains(&pk);
+            if !changed && !needs_phrase_check && !check_visibility {
+                verified.push((pk, scores[&pk]));
+                continue;
+            }
+            let Some(row) = self.row_bytes_at_snapshot(&entry, pk, &snap)? else {
+                continue;
+            };
+            if (changed || needs_phrase_check) && !matches(&row)? {
+                continue;
+            }
+            let score = match scores.get(&pk) {
+                Some(score) if !changed => *score,
+                // The index has no score for an older version: rank it by its own text.
+                _ => {
+                    let text = RowView::new(&row, &entry.schema)?.get_str(idx.json_col_idx);
+                    fts::fts_rank_doc(text.unwrap_or(""), query)
+                }
+            };
+            verified.push((pk, score));
+        }
         verified.sort_unstable_by(|a, b| {
             b.1.partial_cmp(&a.1)
                 .unwrap_or(std::cmp::Ordering::Equal)
@@ -4071,7 +4215,11 @@ impl Database {
             .ok_or_else(|| {
                 DovetailError::InvalidSchema(format!("JSON index '{}' not found", index_name))
             })?;
-        idx.lookup_expr_str(target)
+        self.checked_index_lookup(
+            &entry,
+            |row| idx.row_matches_expr_str(&entry.schema, row, target),
+            || idx.lookup_expr_str(target),
+        )
     }
 
     /// O(log N) GIN Inverted Path Index query for PostgreSQL `@>` containment with exact MVCC recheck.
@@ -4095,35 +4243,21 @@ impl Database {
 
         let probe_bytes = parse_json_to_djb(probe_json, &self.json_dict)?;
         let probe = DjbRef::new(&probe_bytes)?;
-        let candidates = idx.lookup_gin_contains_candidates(probe)?;
-        if candidates.is_empty() {
-            return Ok(Vec::new());
-        }
-
-        // Exact MVCC + containment recheck on only the tiny candidate set!
+        // Candidates only share tokens with the probe, so every row is checked.
         let snap = self.txn_mgr.read_only_snapshot();
-        let vis = self.txn_mgr.visibility_guard();
-        let mut verified = Vec::with_capacity(candidates.len());
-        for pk in candidates {
-            let key = encode_i64_key(pk);
-            let matched = entry
-                .tree
-                .get_with(&key, |bytes| {
-                    if let Ok(view) = RowView::new(bytes, &entry.schema) {
-                        if vis.is_visible(view.xmin(), view.xmax(), &snap) {
-                            return json_index::verify_contains_on_row(
-                                bytes,
-                                &entry.schema,
-                                idx.json_col_idx,
-                                probe,
-                            );
-                        }
-                    }
-                    false
-                })?
-                .unwrap_or(false);
-            if matched {
-                verified.push(pk);
+        let matches = |row: &[u8]| -> Result<bool> {
+            Ok(idx.row_matches_predicate(&entry.schema, row)?
+                && json_index::verify_contains_on_row(row, &entry.schema, idx.json_col_idx, probe))
+        };
+        let candidates = self.index_candidates(&entry, &snap, matches, || {
+            idx.lookup_gin_contains_candidates(probe)
+        })?;
+        let mut verified = Vec::with_capacity(candidates.pks.len());
+        for pk in candidates.pks {
+            if let Some(row) = self.row_bytes_at_snapshot(&entry, pk, &snap)? {
+                if matches(&row)? {
+                    verified.push(pk);
+                }
             }
         }
         Ok(verified)
@@ -4147,7 +4281,36 @@ impl Database {
             .ok_or_else(|| {
                 DovetailError::InvalidSchema(format!("JSON GIN index '{}' not found", index_name))
             })?;
-        idx.lookup_gin_key_exists(key, &self.json_dict)
+        self.checked_index_lookup(
+            &entry,
+            |row| idx.row_matches_gin_key(&entry.schema, row, key, &self.json_dict),
+            || idx.lookup_gin_key_exists(key, &self.json_dict),
+        )
+    }
+
+    /// Index lookup returning exactly the rows whose committed version satisfies `matches`.
+    fn checked_index_lookup(
+        &self,
+        entry: &TableEntry,
+        matches: impl Fn(&[u8]) -> Result<bool>,
+        mut lookup: impl FnMut() -> Result<Vec<i64>>,
+    ) -> Result<Vec<i64>> {
+        if let Some(settled) = self.settled_indexes() {
+            let pks = lookup()?;
+            if self.settled_indexes() == Some(settled) {
+                return Ok(pks);
+            }
+        }
+        let snap = self.txn_mgr.read_only_snapshot();
+        let mut verified = Vec::new();
+        for pk in self.index_candidates(entry, &snap, &matches, lookup)?.pks {
+            if let Some(row) = self.row_bytes_at_snapshot(entry, pk, &snap)? {
+                if matches(&row)? {
+                    verified.push(pk);
+                }
+            }
+        }
+        Ok(verified)
     }
 
     /// Zero-copy compiled-path full table scan: compiles `json_path` ONCE into integer `KeyId`s

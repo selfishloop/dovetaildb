@@ -362,6 +362,17 @@ impl<'a> Transaction<'a> {
             self.db.begin_write_txn();
         }
         let cur_lsn = self.db.wal.current_lsn();
+        // Indexes no longer return the row, and a later insert of the same key replaces it.
+        let keep_old_version = prev_xmin != self.snapshot.txn_id;
+        if keep_old_version {
+            self.db.version_store.push_old_version(
+                table_id,
+                &key,
+                prev_xmin,
+                self.snapshot.txn_id,
+                existing.clone(),
+            );
+        }
         entry.tree.insert(&key, &tombstoned, cur_lsn, true)?;
         if has_indexes {
             let idxs = entry
@@ -379,7 +390,7 @@ impl<'a> Transaction<'a> {
             table_id,
             key,
             prev_bytes: existing,
-            pushed_to_version_store: false,
+            pushed_to_version_store: keep_old_version,
         });
         self.wal_entries.push(TxnWalEntry {
             table_id,

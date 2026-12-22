@@ -2476,7 +2476,14 @@ impl Database {
             return Ok(None);
         }
 
-        let (mut scored, _) = idx.lookup_fts(&fts_q)?;
+        let mut scored: Vec<(i64, f64)> = Vec::new();
+        let candidates = self.index_candidates(&entry, snap, |_| Ok(false), || {
+            scored = idx.lookup_fts(&fts_q)?.0;
+            Ok(Vec::new())
+        })?;
+        if !candidates.changed.is_empty() {
+            return Ok(None); // The index may miss or misjudge rows: rank them all.
+        }
         let offset = sel.offset.unwrap_or(0);
         let need = offset.saturating_add(limit);
         let cmp_score = |a: &(i64, f64), b: &(i64, f64)| {
@@ -2519,9 +2526,10 @@ impl Database {
         let layout = RowLayout::from_schema(alias, &entry.schema);
         let mut top_rows = Vec::with_capacity(limit);
         for (pk, _) in scored.into_iter().skip(offset).take(limit) {
-            if let Some(row) = self.get_row_i64_at_snapshot(tid, pk, snap)? {
-                top_rows.push(row);
-            }
+            let Some(row) = self.get_row_i64_at_snapshot(tid, pk, snap)? else {
+                return Ok(None); // Not visible, but it may have displaced a row that is.
+            };
+            top_rows.push(row);
         }
         let empty_ctes = HashMap::new();
         let (cols, rows) =
@@ -3461,6 +3469,57 @@ impl Database {
         Ok(out)
     }
 
+    fn encoded_row_matches(
+        &self,
+        entry: &TableEntry,
+        filter: &BoundExpr,
+        row_bytes: &[u8],
+    ) -> Result<bool> {
+        let row = RowView::new(row_bytes, &entry.schema)?.decode_all();
+        Ok(is_truthy(&eval_bound(filter, &row, &self.json_dict)?))
+    }
+
+    /// Rows that satisfy `filter` at `snap`, found through an index `lookup`.
+    fn fetch_index_rows(
+        &self,
+        entry: &TableEntry,
+        filter: &BoundExpr,
+        snap: &Snapshot,
+        lookup: impl FnMut() -> Result<Vec<i64>>,
+    ) -> Result<Vec<Vec<Value>>> {
+        let candidates = self.index_candidates(
+            entry,
+            snap,
+            |row| self.encoded_row_matches(entry, filter, row),
+            lookup,
+        )?;
+        self.fetch_candidates(entry, filter, snap, true, candidates)
+    }
+
+    /// Loads candidates and applies `filter` to all of them, or only to those the index may be wrong
+    /// about if it answers the condition exactly.
+    fn fetch_candidates(
+        &self,
+        entry: &TableEntry,
+        filter: &BoundExpr,
+        snap: &Snapshot,
+        check_all: bool,
+        candidates: crate::IndexCandidates,
+    ) -> Result<Vec<Vec<Value>>> {
+        let mut rows = Vec::with_capacity(candidates.pks.len());
+        for pk in candidates.pks {
+            let Some(row) = self.get_row_i64_at_snapshot(entry.schema.table_id, pk, snap)? else {
+                continue;
+            };
+            if !(check_all || candidates.changed.contains(&pk))
+                || is_truthy(&eval_bound(filter, &row, &self.json_dict)?)
+            {
+                rows.push(row);
+            }
+        }
+        Ok(rows)
+    }
+
     /// Scans a single table using OLTP PK Fast-Path, Scalar B+Tree Index, JSON Expression Index, GIN Index, or MVCC Leaf Scan!
     pub(crate) fn scan_table_rows_with_filter(
         &self,
@@ -3495,17 +3554,10 @@ impl Database {
             {
                 let idx_opt = entry.json_indexes.read().unwrap().get(&idx_name).cloned();
                 if let Some(idx) = idx_opt {
-                    let pks = idx.lookup_composite_prefix(&prefix_vals)?;
                     let bound = bind_expr(w, layout, params)?;
-                    let mut rows = Vec::with_capacity(pks.len());
-                    for pk in pks {
-                        if let Some(row) = self.get_row_i64_at_snapshot(tid, pk, snap)? {
-                            if is_truthy(&eval_bound(&bound, &row, &self.json_dict)?) {
-                                rows.push(row);
-                            }
-                        }
-                    }
-                    return Ok(rows);
+                    return self.fetch_index_rows(entry, &bound, snap, || {
+                        idx.lookup_composite_prefix(&prefix_vals)
+                    });
                 }
             }
 
@@ -3515,41 +3567,29 @@ impl Database {
             {
                 let idx_opt = entry.json_indexes.read().unwrap().get(&idx_name).cloned();
                 if let Some(idx) = idx_opt {
-                    let mut pks = match scalar_q {
-                        ScalarIndexQuery::EqStr(s) => idx.lookup_expr_str(&s)?,
-                        ScalarIndexQuery::EqI64(n) => idx.lookup_expr_i64(n)?,
-                        ScalarIndexQuery::EqBool(b) => idx.lookup_bool(b)?,
-                        ScalarIndexQuery::RangeI64(lo, hi) => idx.range_scan_i64(lo, hi)?,
-                    };
-                    if pks.len() > 1 {
-                        pks.sort_unstable();
-                    }
                     let bound = bind_expr(w, layout, params)?;
-                    let mut rows = Vec::with_capacity(pks.len());
-                    for pk in pks {
-                        if let Some(row) = self.get_row_i64_at_snapshot(tid, pk, snap)? {
-                            if is_truthy(&eval_bound(&bound, &row, &self.json_dict)?) {
-                                rows.push(row);
-                            }
-                        }
-                    }
-                    return Ok(rows);
+                    return self.fetch_index_rows(entry, &bound, snap, || {
+                        let mut pks = match &scalar_q {
+                            ScalarIndexQuery::EqStr(s) => idx.lookup_expr_str(s)?,
+                            ScalarIndexQuery::EqI64(n) => idx.lookup_expr_i64(*n)?,
+                            ScalarIndexQuery::EqBool(b) => idx.lookup_bool(*b)?,
+                            ScalarIndexQuery::RangeI64(lo, hi) => idx.range_scan_i64(*lo, *hi)?,
+                        };
+                        pks.sort_unstable();
+                        Ok(pks)
+                    });
                 }
             }
 
             // 3. JSON Expression B+Tree Index Scan: `WHERE doc ->> '$.path' = 'val'`!
             if let Some((idx_name, val)) = try_match_json_expr_index(w, entry, alias, params) {
-                let pks = self.query_json_path_eq_str(tid, &idx_name, &val)?;
-                let bound = bind_expr(w, layout, params)?;
-                let mut rows = Vec::with_capacity(pks.len());
-                for pk in pks {
-                    if let Some(row) = self.get_row_i64_at_snapshot(tid, pk, snap)? {
-                        if is_truthy(&eval_bound(&bound, &row, &self.json_dict)?) {
-                            rows.push(row);
-                        }
-                    }
+                let idx_opt = entry.json_indexes.read().unwrap().get(&idx_name).cloned();
+                if let Some(idx) = idx_opt {
+                    let bound = bind_expr(w, layout, params)?;
+                    return self.fetch_index_rows(entry, &bound, snap, || {
+                        idx.lookup_expr_str(&val)
+                    });
                 }
-                return Ok(rows);
             }
 
             // 3. JSON GIN Inverted Path Index Scan: `WHERE doc @> '{...}'` or `WHERE doc ? 'key'`!
@@ -3559,27 +3599,22 @@ impl Database {
             if let Some((idx_name, gin_q)) = try_match_json_gin_index(w, entry, alias, params) {
                 let idx_opt = entry.json_indexes.read().unwrap().get(&idx_name).cloned();
                 if let Some(idx) = idx_opt {
-                    let pks = match gin_q {
+                    let bound = bind_expr(w, layout, params)?;
+                    let probe_bytes = match &gin_q {
                         GinQueryKind::Contains(probe) => {
-                            let probe_bytes =
-                                dovetail_json::parse_json_to_djb(&probe, &self.json_dict)?;
-                            let probe_ref = dovetail_json::DjbRef::new(&probe_bytes)?;
-                            idx.lookup_gin_contains_candidates(probe_ref)?
+                            dovetail_json::parse_json_to_djb(probe, &self.json_dict)?
+                        }
+                        GinQueryKind::KeyExists(_) => Vec::new(),
+                    };
+                    return self.fetch_index_rows(entry, &bound, snap, || match &gin_q {
+                        GinQueryKind::Contains(_) => {
+                            let probe = dovetail_json::DjbRef::new(&probe_bytes)?;
+                            idx.lookup_gin_contains_candidates(probe)
                         }
                         GinQueryKind::KeyExists(key) => {
-                            idx.lookup_gin_key_exists(&key, &self.json_dict)?
+                            idx.lookup_gin_key_exists(key, &self.json_dict)
                         }
-                    };
-                    let bound = bind_expr(w, layout, params)?;
-                    let mut rows = Vec::with_capacity(pks.len());
-                    for pk in pks {
-                        if let Some(row) = self.get_row_i64_at_snapshot(tid, pk, snap)? {
-                            if is_truthy(&eval_bound(&bound, &row, &self.json_dict)?) {
-                                rows.push(row);
-                            }
-                        }
-                    }
-                    return Ok(rows);
+                    });
                 }
             }
 
@@ -3589,26 +3624,20 @@ impl Database {
             {
                 let idx_opt = entry.json_indexes.read().unwrap().get(&idx_name).cloned();
                 if let Some(idx) = idx_opt {
-                    let (scored_pks, needs_phrase_recheck) = idx.lookup_fts(&fts_q)?;
-                    let need_eval = has_extra_conjuncts || needs_phrase_recheck;
-                    let bound = if need_eval {
-                        Some(bind_expr(w, layout, params)?)
-                    } else {
-                        None
-                    };
-                    let mut rows = Vec::with_capacity(scored_pks.len());
-                    for (pk, _score) in scored_pks {
-                        if let Some(row) = self.get_row_i64_at_snapshot(tid, pk, snap)? {
-                            if let Some(ref bf) = bound {
-                                if is_truthy(&eval_bound(bf, &row, &self.json_dict)?) {
-                                    rows.push(row);
-                                }
-                            } else {
-                                rows.push(row);
-                            }
-                        }
-                    }
-                    return Ok(rows);
+                    let bound = bind_expr(w, layout, params)?;
+                    let mut needs_phrase_recheck = false;
+                    let candidates = self.index_candidates(
+                        entry,
+                        snap,
+                        |row| self.encoded_row_matches(entry, &bound, row),
+                        || {
+                            let (scored, phrase) = idx.lookup_fts(&fts_q)?;
+                            needs_phrase_recheck = phrase;
+                            Ok(scored.into_iter().map(|(pk, _)| pk).collect())
+                        },
+                    )?;
+                    let check_all = has_extra_conjuncts || needs_phrase_recheck;
+                    return self.fetch_candidates(entry, &bound, snap, check_all, candidates);
                 }
             }
         }
