@@ -170,9 +170,10 @@ struct WalDiskState {
 }
 
 impl WalDiskState {
-    /// Writes zeros ahead of the log, whose next record ends at `needed_end`. On Linux, syncing a
-    /// record that was written into a hole of the file also has to commit the journal of the file
-    /// system, which takes about as long again as the record itself.
+    /// Writes zeros ahead of the log, whose next record ends at `needed_end`. Syncing a record that
+    /// reached a part of the file for the first time also has to write metadata of the file: on Linux
+    /// that a hole was filled, on Windows how far the file has valid data. That takes about as long
+    /// again as the record itself.
     fn fill_ahead(&mut self, needed_end: u64) {
         const MIN_STEP: u64 = 64 * 1024;
         const MAX_STEP: u64 = 1024 * 1024;
@@ -184,7 +185,7 @@ impl WalDiskState {
         let step = needed_end.clamp(MIN_STEP, MAX_STEP);
         let target = (needed_end + step).min(self.prealloc_size);
         self.filled_to = needed_end;
-        if !cfg!(any(target_os = "linux", test)) || needed_end - self.write_pos >= MIN_STEP {
+        if !cfg!(any(target_os = "linux", windows, test)) || needed_end - self.write_pos >= MIN_STEP {
             return;
         }
         let Some(file) = &mut self.file else { return };
