@@ -33,6 +33,21 @@
 
 **FIXED in `addb4cd` (local commit, 2026-12-22) — `CREATE INDEX` missed rows being changed.** Rows changed by an open transaction, or written by other connections during the build, were missing from the index, so queries using it silently returned incomplete results. Local Windows, writes during the build: 15/15 indexes incomplete before, 0/15 fixed (B-tree and full-text each). Regression tests compare every index type with a freshly built one. Indexes that are already incomplete are not repaired: drop and recreate them. **All statements now wait while `CREATE INDEX` runs.** Evidence: [index_open_txn/](cloud/hardening_10c5937/index_open_txn/). Linux cloud: PASS (see the start of §0).
 
+**IMPROVED in `480f99c`, `011fc20`, `788610c`, `e5eafef` (local commits, 2026-12-23) — index reads.** Every row found through an index was looked up from the root of the tree, simple queries paid for the setup of complex ones, and reads next to writers locked all shards of the version store. Linux cloud (4 vCPU), `WHERE g = constant` with 10 matching rows, reads per second, medians of 5:
+
+| Query | Writers | `1847f1b` | `e5eafef` | SQLite 3.45.1 |
+|---|---|---:|---:|---:|
+| Index has all columns, SQL text | none | 175,412 | 577,217 | 320,236 |
+| Index has all columns, SQL text | 2 | 61,108 | 104,728 | 166,750 |
+| Index has all columns, prepared | none | 209,359 | 995,699 | 1,134,128 |
+| Index has all columns, prepared | 2 | 64,318 | 125,479 | 300,817 |
+| Table needed, SQL text | none | 176,791 | 307,410 | 289,881 |
+| Table needed, SQL text | 2 | 61,184 | 114,113 | 84,421 |
+| Table needed, prepared | none | 206,479 | 408,393 | 628,226 |
+| Table needed, prepared | 2 | 65,434 | 126,222 | 99,771 |
+
+Still slower than SQLite: next to writers if the index has all columns (0.42× to 0.63×), and prepared queries without writers (0.65× to 0.88×). Next to writers, DovetailDB commits 3 to 6 times as many writes at the same time. The short path covers one equality condition without `ORDER BY` or `LIMIT`; other index queries only gain from reading rows in one pass. Full table scans without writers are 3% slower (3,361/s to 3,275/s). Checks on Linux at `e5eafef`: workspace tests 156/156, failpoint build 123/123, durability 9/9, crash 9/9, and 4,429,344 index reads next to 1,136,967 commits without an inconsistent result. Windows cloud: `NOT RUN`. Evidence: [index_reads_e5eafef/](cloud/index_reads_e5eafef/).
+
 **FIXED in `1847f1b` (local commit, 2026-12-23) — writes waited for running table scans.** Every commit waited until the scans that were running had finished, so writes became slower the larger the table was. Linux cloud, 2 scanning and 2 writing connections, 20,000 rows, median of 5: 755 writes/s before, 187,004 after (SQLite 3.45.1: 56,970 to 70,023); with 200,000 rows 141 before, 202,820 after. Scans next to writers went from 1,651/s to 1,476/s, because the writers now use the CPU. 36,657 scans next to 24,756 commits and rollbacks all saw one point in time. Windows cloud: `NOT RUN`. Evidence: [scan_writes_1847f1b/](cloud/scan_writes_1847f1b/).
 
 **FIXED in `c1774cb` (local commit, 2026-12-23) — P0: duplicates in `UNIQUE` columns and unique indexes. Affects `v0.2.0-beta.2`, probably every earlier version (`NOT RUN`).** Connections that inserted the same value at the same time could all succeed: 4 connections stored 1,128 rows for 300 distinct values. A value freed by an uncommitted `DELETE` or `UPDATE` could be taken by another connection, or missed by `CREATE UNIQUE INDEX`; after a rollback both rows had it (40/40 cases). `integrity_check` still reported `ok`. Local Windows after the fix: 0 duplicates, regression tests repeated 40/40, workspace tests 148/148. Linux cloud (GCP, at `1847f1b`, which includes this fix): workspace tests 152/152, regression tests 40/40, failpoint build 119/119, durability 9/9, crash 9/9. Windows cloud: `NOT RUN`.
@@ -128,7 +143,7 @@
 |---|---:|---:|---|
 | **Uncompressed Disk Size** | `~1.3×–2.5×` | SQLite 3.49.1 (`1.0×`) | `16 KiB` pages + fixed 16B MVCC header (`xmin`/`xmax`) vs SQLite `4 KiB` pages + varints |
 | **Writes next to full table scans (Linux 4v)** | `1,386/s` | SQLite 3.45.1 (`58,099/s`, `0.02×`) | `v0.2.0-beta.2` only. Fixed in `1847f1b`: `187,004/s`, see §0 |
-| **Index reads inside the application (Linux 4v)** | `203K/s`, next to writers `54K/s` | SQLite 3.45.1 (`338K/s` and `165K/s`) | Next to writers: `72a4893` and `ac63aea` (§0); otherwise not investigated |
+| **Index reads inside the application (Linux 4v)** | `203K/s`, next to writers `54K/s` | SQLite 3.45.1 (`338K/s` and `165K/s`) | `v0.2.0-beta.2` only. Improved up to `e5eafef`: `577K/s`, next to writers `105K/s`, see §0 |
 | **32c Durable Write** | `25,018 TPS` Linux, `4,830 TPS` Windows | PostgreSQL 18 (`35,989`, `0.70×`; `8,892`, `0.54×`) | Single WAL group-commit leader vs PG multi-slot WAL insertion |
 | **Mixed 70/30, 32 connections (Windows)** | `15,693/s` | PostgreSQL 18 (`30,712/s`, `0.51×`; Linux `1.19×`) | Not investigated |
 | **Replay of 100K rows from the WAL** | `18.2 ms` Linux, `30.3 ms` Windows | SQLite (`3.4 ms`, `14.6 ms`) | Not investigated |

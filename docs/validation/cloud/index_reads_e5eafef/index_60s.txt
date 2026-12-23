@@ -1,0 +1,19 @@
+   Compiling dovetail-common v0.2.0-beta.2 (/opt/dovetail-bench/val_index/new/crates/dovetail-common)
+   Compiling dovetail-txn v0.2.0-beta.2 (/opt/dovetail-bench/val_index/new/crates/dovetail-txn)
+   Compiling dovetail-sql v0.2.0-beta.2 (/opt/dovetail-bench/val_index/new/crates/dovetail-sql)
+   Compiling dovetail-wal v0.2.0-beta.2 (/opt/dovetail-bench/val_index/new/crates/dovetail-wal)
+   Compiling dovetail-json v0.2.0-beta.2 (/opt/dovetail-bench/val_index/new/crates/dovetail-json)
+   Compiling dovetail-storage v0.2.0-beta.2 (/opt/dovetail-bench/val_index/new/crates/dovetail-storage)
+   Compiling dovetail-db v0.2.0-beta.2 (/opt/dovetail-bench/val_index/new/crates/dovetail-db)
+    Finished `release` profile [optimized] target(s) in 54.83s
+     Running tests/index_select.rs (target/release/deps/index_select-c2420815805ef2ba)
+
+running 3 tests
+test parameters_views_and_changed_tables ... ok
+test same_result_as_the_general_executor ... ok
+test groups_are_consistent_next_to_writers has been running for over 60 seconds
+1136967 commits, 4429344 reads
+test groups_are_consistent_next_to_writers ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 60.02s
+

@@ -1,0 +1,12 @@
+05:54:02 start 4 cpus rustc 1.99.0 (b940084d7 2026-09-28)
+05:54:02 gcc rc 0
+05:54:29 bench build new rc 0
+05:54:54 bench build old rc 0
+06:02:33 speed rc 0
+06:10:36 workspace rc 0
+06:12:31 index 60s rc 0
+06:18:15 failpoint tests rc 0
+06:19:36 suite build rc 0
+06:19:40 durability rc 0
+06:19:40 crash rc 0
+06:19:40 DONE
