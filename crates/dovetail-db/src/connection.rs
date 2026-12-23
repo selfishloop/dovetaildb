@@ -8,7 +8,7 @@ use dovetail_sql::{
     Literal, Statement, TriggerEvent, TriggerTiming, UpdateStmt,
 };
 use dovetail_storage::{
-    encode_i64_key, encode_row, row_xmin_xmax, tombstone_row_bytes,
+    encode_i64_key, encode_row, rewrite_row_mvcc, row_xmin_xmax, tombstone_row_bytes,
     try_patch_fixed_i64_in_place, RowView,
 };
 use dovetail_txn::Snapshot;
@@ -30,6 +30,10 @@ enum SessionUndo {
         pushed_to_version_store: bool,
     },
 }
+
+/// Rows, and bytes, that an UPDATE encodes before it writes them.
+const UPDATE_BATCH: usize = 512;
+const UPDATE_BATCH_BYTES: usize = 256 * 1024;
 
 #[derive(Clone, Copy)]
 struct SessionWalEntry {
@@ -1625,6 +1629,105 @@ impl Connection {
         Ok(())
     }
 
+    /// Deletes rows of a table without indexes, or replaces them by `new_rows`: their encoded bytes and the
+    /// end of each. Returns the number of rows changed. Keys in order are fastest. After an error the caller
+    /// must undo the statement.
+    fn write_rows_in_active_txn(
+        &mut self,
+        table_id: TableId,
+        entry: &TableEntry,
+        keys: &[[u8; 8]],
+        new_rows: Option<(&[u8], &[usize])>,
+    ) -> Result<u64> {
+        self.db.ensure_writable()?;
+        if keys.is_empty() {
+            return Ok(0);
+        }
+        let db = &self.db;
+        let tx = self.active.as_mut().unwrap();
+        let snap = tx.snapshot;
+        // As in `write_row_in_active_txn_entry`.
+        if !tx.has_written {
+            tx.has_written = true;
+            db.begin_write_txn();
+        }
+        let vis = db.txn_mgr.visibility_guard();
+        let conflicts = |xmin, xmax| {
+            vis.has_write_conflict(xmin, &snap) || (xmax != 0 && vis.has_write_conflict(xmax, &snap))
+        };
+        let mut changed = 0;
+        let mut recorded = None;
+        entry.tree.update_many(keys, db.wal.current_lsn(), |i, old, out| {
+            let key = keys[i];
+            let newly_locked = db.lock_mgr.try_lock_8(table_id, key, snap.txn_id)?;
+            if let Some(shard) = newly_locked {
+                tx.locked_keys.push((table_id, key));
+                tx.locked_shard_mask |= 1u64 << shard;
+            }
+            let versions = old.and_then(row_xmin_xmax);
+            if versions.is_some_and(|(xmin, xmax)| conflicts(xmin, xmax)) {
+                return Err(DovetailError::TxnAborted(
+                    "Snapshot Isolation write-write conflict (First-Committer-Wins)".into(),
+                ));
+            }
+            match new_rows {
+                Some((bytes, ends)) => {
+                    let start = i.checked_sub(1).map_or(0, |previous| ends[previous]);
+                    out.extend_from_slice(&bytes[start..ends[i]]);
+                }
+                None => match (old, versions) {
+                    (Some(old), Some((xmin, xmax))) if vis.is_visible(xmin, xmax, &snap) => {
+                        rewrite_row_mvcc(old, xmin, snap.txn_id, out);
+                    }
+                    _ => {
+                        if newly_locked.is_some() {
+                            db.lock_mgr.unlock_one_8(table_id, key, snap.txn_id);
+                            tx.locked_keys.pop();
+                        }
+                        return Ok(false);
+                    }
+                },
+            }
+            if recorded == Some(i) {
+                return Ok(true);
+            }
+            let (start, end) = match new_rows {
+                Some(_) => tx.wal_arena.push(out)?,
+                None => (0, 0),
+            };
+            // Snapshot readers must find the old version before it leaves the tree.
+            tx.undo_log.push(match old {
+                Some(old) => {
+                    let prev_bytes: Arc<[u8]> = old.into();
+                    let (xmin, _) = versions.unwrap_or((snap.txn_id, 0));
+                    let keep = xmin != snap.txn_id;
+                    if keep {
+                        let old_row = prev_bytes.clone();
+                        db.version_store.push_old_version(table_id, &key, xmin, snap.txn_id, old_row);
+                    }
+                    SessionUndo::RestorePrevious {
+                        table_id,
+                        key,
+                        prev_bytes,
+                        pushed_to_version_store: keep,
+                    }
+                }
+                None => SessionUndo::DeleteInserted { table_id, key },
+            });
+            tx.wal_entries.push(SessionWalEntry {
+                table_id,
+                key,
+                start,
+                end,
+                is_delete: new_rows.is_none(),
+            });
+            changed += 1;
+            recorded = Some(i);
+            Ok(true)
+        })?;
+        Ok(changed)
+    }
+
     fn delete_row_in_active_txn(&mut self, table_id: TableId, pk: i64) -> Result<bool> {
         self.db.ensure_writable()?;
         let entry = self.db.get_table(table_id)?;
@@ -2331,6 +2434,15 @@ impl Connection {
                 bound_assigns.push((col_idx, entry.schema.columns[col_idx].data_type, be));
             }
             let need_old_row = has_triggers || has_fks;
+            let constraints = &entry.constraints;
+            // Nothing but the row itself has to be read or changed.
+            let in_batches = matched.len() > 1
+                && !need_old_row
+                && !has_indexes
+                && constraints.foreign_keys.is_empty()
+                && constraints.unique_cols.is_empty()
+                && constraints.unique_groups.is_empty()
+                && !bound_assigns.iter().any(|(col, _, _)| *col == entry.schema.primary_key_col);
             (|| {
                 let mut updated_rows = if need_returning {
                     Vec::with_capacity(matched.len())
@@ -2339,7 +2451,10 @@ impl Connection {
                 };
                 let mut updated_count = 0u64;
                 let mut eval_vals: Vec<Value> = Vec::with_capacity(bound_assigns.len());
-                for (old_pk, mut row) in matched {
+                let mut keys: Vec<[u8; 8]> = Vec::new();
+                let (mut new_rows, mut ends) = (Vec::new(), Vec::new());
+                let last = matched.len().wrapping_sub(1);
+                for (i, (old_pk, mut row)) in matched.enumerate() {
                     eval_vals.clear();
                     for &(_, dt, ref be) in &bound_assigns {
                         let raw = eval_bound(be, &row, self.db.json_dict())?;
@@ -2359,6 +2474,24 @@ impl Connection {
                     };
                     for ((col_idx, _, _), val) in bound_assigns.iter().zip(eval_vals.drain(..)) {
                         row[*col_idx] = val;
+                    }
+                    if in_batches {
+                        self.db.enforce_check_constraints(&entry, &row)?;
+                        encode_row(&entry.schema, snap.txn_id, 0, &row, &mut self.scratch_row_buf)?;
+                        keys.push(encode_i64_key(old_pk));
+                        new_rows.extend_from_slice(&self.scratch_row_buf);
+                        ends.push(new_rows.len());
+                        if need_returning {
+                            updated_rows.push(row);
+                        }
+                        if i == last || keys.len() == UPDATE_BATCH || new_rows.len() >= UPDATE_BATCH_BYTES {
+                            let batch = Some((&new_rows[..], &ends[..]));
+                            updated_count += self.write_rows_in_active_txn(tid, &entry, &keys, batch)?;
+                            keys.clear();
+                            new_rows.clear();
+                            ends.clear();
+                        }
+                        continue;
                     }
                     let new_pk = if entry.constraints.synthetic_pk {
                         old_pk
@@ -2649,6 +2782,7 @@ impl Connection {
 
         let has_triggers = self.db.trigger_count.load(AtomicOrdering::Acquire) > 0;
         let has_fks = self.db.has_foreign_keys.load(AtomicOrdering::Acquire);
+        let has_indexes = !entry.json_indexes.read().unwrap().is_empty();
         let need_returning = del.returning.is_some();
 
         // Snapshot statement-level undo boundary so multi-row DELETE rolls back atomically on ANY error!
@@ -2676,7 +2810,7 @@ impl Connection {
                     if exact_match {
                         let vis = self.db.txn_mgr.visibility_guard();
                         let schema = &entry.schema;
-                        let mut pks: Vec<i64> = Vec::new();
+                        let mut pks: Vec<[u8; 8]> = Vec::new();
                         let mut fallback_keys: Vec<Vec<u8>> = Vec::new();
                         entry.tree.scan_range(
                             start_k.as_ref().map(|k| k.as_slice()),
@@ -2687,7 +2821,7 @@ impl Connection {
                                         if vis.is_visible(view.xmin(), view.xmax(), &snap) {
                                             let mut pk_be = [0u8; 8];
                                             pk_be.copy_from_slice(k);
-                                            pks.push(dovetail_storage::decode_i64_key(&pk_be));
+                                            pks.push(pk_be);
                                         } else if vis.may_have_older_version(view.xmin(), &snap) {
                                             fallback_keys.push(k.to_vec());
                                         }
@@ -2704,12 +2838,16 @@ impl Connection {
                             {
                                 let mut pk_be = [0u8; 8];
                                 pk_be.copy_from_slice(&k);
-                                pks.push(dovetail_storage::decode_i64_key(&pk_be));
+                                pks.push(pk_be);
                             }
                         }
                         let del_res: Result<u64> = (|| {
+                            if !has_indexes {
+                                return self.write_rows_in_active_txn(tid, &entry, &pks, None);
+                            }
                             let mut deleted = 0u64;
                             for pk in pks {
+                                let pk = dovetail_storage::decode_i64_key(&pk);
                                 if self.delete_row_in_active_txn(tid, pk)? {
                                     deleted += 1;
                                 }
@@ -2842,6 +2980,10 @@ impl Connection {
         };
 
         let stmt_res: Result<(u64, Vec<Vec<Value>>)> = (|| {
+            if !has_fks && !has_triggers && !need_returning && !has_indexes {
+                let keys = matched.into_keys();
+                return Ok((self.write_rows_in_active_txn(tid, &entry, &keys, None)?, Vec::new()));
+            }
             let mut deleted_rows = if need_returning {
                 Vec::with_capacity(matched.len())
             } else {

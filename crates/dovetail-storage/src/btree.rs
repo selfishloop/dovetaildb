@@ -1449,6 +1449,140 @@ impl BTree {
         Ok(())
     }
 
+    /// Changes the values of many keys. Calls `f` for each, in the given order, with its position, its
+    /// value, and an empty buffer; if `f` returns `true`, the buffer becomes the new value. Keys on the same
+    /// leaf share one visit, so sorted keys are much faster than single changes. `f` must not use this tree.
+    /// If a value does not fit in its leaf, `f` is called a second time for it, whose result counts.
+    /// After an error the keys before it stay changed.
+    pub fn update_many<K: AsRef<[u8]>>(
+        &self,
+        keys: &[K],
+        lsn: Lsn,
+        mut f: impl FnMut(usize, Option<&[u8]>, &mut Vec<u8>) -> Result<bool>,
+    ) -> Result<()> {
+        let mut replaced = Vec::new();
+        let mut done = 0;
+        let result = loop {
+            match self.update_many_in_leaves(keys, &mut done, lsn, &mut f, &mut replaced) {
+                Ok(()) if done < keys.len() => {}
+                result => break result,
+            }
+            if let Err(e) = self.update_with_split(keys[done].as_ref(), done, lsn, &mut f) {
+                break Err(e);
+            }
+            done += 1;
+        };
+        for first_pid in replaced {
+            let _ = free_overflow_chain(&self.pool, first_pid);
+        }
+        result
+    }
+
+    /// `update_many` from position `done` on, until a value does not fit in its leaf.
+    fn update_many_in_leaves<K: AsRef<[u8]>>(
+        &self,
+        keys: &[K],
+        done: &mut usize,
+        lsn: Lsn,
+        f: &mut impl FnMut(usize, Option<&[u8]>, &mut Vec<u8>) -> Result<bool>,
+        replaced: &mut Vec<PageId>,
+    ) -> Result<()> {
+        let _tree_guard = self.tree_latch.read().unwrap();
+        let root = self.root_page_id.load(AtomicOrdering::Acquire);
+        // As in `get_many`.
+        let mut path: Vec<(PageId, PageReadGuard<'_>)> = Vec::new();
+        let mut leaf: Option<(PageId, crate::buffer_pool::PageWriteGuard<'_>)> = None;
+        let mut value = Vec::new();
+        while let Some(key) = keys.get(*done) {
+            let key = key.as_ref();
+            let mut page_id = root;
+            let mut depth = 0;
+            loop {
+                if let Some((id, page)) = path.get(depth) {
+                    if *id == page_id {
+                        page_id = internal_find_child(page, key);
+                        depth += 1;
+                        continue;
+                    }
+                }
+                if leaf.as_ref().is_some_and(|(id, _)| *id == page_id) {
+                    break;
+                }
+                // Never wait for a page while holding a leaf.
+                leaf = None;
+                path.truncate(depth);
+                let page = self.pool.fetch_page_read(page_id)?;
+                match page.page_type() {
+                    Some(PageType::BTreeLeaf) => {
+                        drop(page);
+                        leaf = Some((page_id, self.pool.fetch_page_write(page_id)?));
+                        break;
+                    }
+                    Some(PageType::BTreeInternal) => path.push((page_id, page)),
+                    other => {
+                        return Err(DovetailError::Corruption(format!(
+                            "Unexpected page type {:?} in B+Tree page {}",
+                            other, page_id
+                        )));
+                    }
+                }
+            }
+            let Some((_, page)) = &mut leaf else { unreachable!() };
+            value.clear();
+            let change = match leaf_search(page, key) {
+                Err(_) => f(*done, None, &mut value)?,
+                Ok(idx) => match leaf_entry_val(page, idx) {
+                    (LeafValKind::Inline, raw) => f(*done, Some(raw), &mut value)?,
+                    (LeafValKind::InlineCompressed, raw) => {
+                        f(*done, Some(&lz_decompress(raw)?), &mut value)?
+                    }
+                    // Reads other pages.
+                    (LeafValKind::Overflow, _) => return Ok(()),
+                },
+            };
+            if change {
+                if value.len() > INLINE_VALUE_MAX {
+                    // May need pages of its own.
+                    return Ok(());
+                }
+                let prepared = self.prepare_leaf_value(&value, lsn)?;
+                let (stored_value, kind) = prepared.as_parts();
+                let (fits, overflow) = leaf_try_insert(page, key, stored_value, kind, true)?;
+                if !fits {
+                    return Ok(());
+                }
+                replaced.extend(overflow);
+                if lsn > page.lsn() {
+                    page.set_lsn(lsn);
+                }
+            }
+            *done += 1;
+        }
+        Ok(())
+    }
+
+    /// `update_many` for one key whose leaf may have to be split.
+    fn update_with_split(
+        &self,
+        key: &[u8],
+        position: usize,
+        lsn: Lsn,
+        f: &mut impl FnMut(usize, Option<&[u8]>, &mut Vec<u8>) -> Result<bool>,
+    ) -> Result<()> {
+        let _tree_guard = self.tree_latch.write().unwrap();
+        let old = self.get_under_lock(key)?;
+        let mut value = Vec::new();
+        if !f(position, old.as_deref(), &mut value)? {
+            return Ok(());
+        }
+        let prepared = self.prepare_leaf_value(&value, lsn)?;
+        let (stored_value, kind) = prepared.as_parts();
+        if let Some(pid) = self.insert_stored_under_write_lock(key, stored_value, kind, lsn, true)? {
+            self.rightmost_leaf_hint.store(pack_hint(pid, u32::MAX), AtomicOrdering::Relaxed);
+        }
+        Ok(())
+    }
+
     pub fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>> {
         self.get_with(key, |v| v.to_vec())
     }

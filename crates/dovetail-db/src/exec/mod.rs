@@ -5336,6 +5336,18 @@ pub(crate) enum MatchedRows {
     Encoded(EncodedRows),
 }
 
+impl MatchedRows {
+    /// The primary keys of the remaining rows.
+    pub(crate) fn into_keys(self) -> Vec<[u8; 8]> {
+        match self {
+            MatchedRows::Decoded(rows) => rows.map(|(pk, _)| dovetail_storage::encode_i64_key(pk)).collect(),
+            MatchedRows::Encoded(rows) => {
+                rows.rows[rows.next..].iter().map(|&(pk, _)| dovetail_storage::encode_i64_key(pk)).collect()
+            }
+        }
+    }
+}
+
 impl From<Vec<(i64, Vec<Value>)>> for MatchedRows {
     fn from(rows: Vec<(i64, Vec<Value>)>) -> Self {
         MatchedRows::Decoded(rows.into_iter())
