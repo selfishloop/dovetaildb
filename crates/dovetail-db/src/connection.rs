@@ -177,7 +177,8 @@ struct ActiveSessionTxn {
     undo_log: Vec<SessionUndo>,
     wal_entries: Vec<SessionWalEntry>,
     wal_arena: SpillableWalArena,
-    savepoints: Vec<(String, usize, usize, u64)>, // (name, undo_log_len, wal_entries_len, wal_arena_len)
+    /// (name, undo_log_len, wal_entries_len, wal_arena_len, `Database::ddl_epoch`)
+    savepoints: Vec<(String, usize, usize, u64, u64)>,
     last_table: Option<(String, TableId, Arc<TableEntry>, bool)>, // (name, tid, entry, has_indexes)
     pending_gin_fts: Vec<PendingGinFtsDelta>,
     gin_fts_flushed_watermark: usize,
@@ -247,12 +248,13 @@ impl Connection {
             ));
         };
         tx.savepoints
-            .retain(|(n, _, _, _)| !n.eq_ignore_ascii_case(name));
+            .retain(|(n, ..)| !n.eq_ignore_ascii_case(name));
         tx.savepoints.push((
             name.to_owned(),
             tx.undo_log.len(),
             tx.wal_entries.len(),
             tx.wal_arena.len(),
+            self.db.ddl_epoch.load(AtomicOrdering::Acquire),
         ));
         Ok(())
     }
@@ -267,7 +269,7 @@ impl Connection {
         let pos = tx
             .savepoints
             .iter()
-            .rposition(|(n, _, _, _)| n.eq_ignore_ascii_case(name))
+            .rposition(|(n, ..)| n.eq_ignore_ascii_case(name))
             .ok_or_else(|| {
                 DovetailError::InvalidArgument(format!("Savepoint '{}' does not exist", name))
             })?;
@@ -289,11 +291,29 @@ impl Connection {
             let pos = tx
                 .savepoints
                 .iter()
-                .rposition(|(n, _, _, _)| n.eq_ignore_ascii_case(name))
+                .rposition(|(n, ..)| n.eq_ignore_ascii_case(name))
                 .ok_or_else(|| {
                     DovetailError::InvalidArgument(format!("Savepoint '{}' does not exist", name))
                 })?;
-            let (_, ulen, wlen, alen) = tx.savepoints[pos];
+            let (_, ulen, wlen, alen, epoch) = tx.savepoints[pos];
+            // The transaction holds no locks on the unique keys that its rows had in between, so other
+            // rows may have them by now.
+            let restores_unlocked = tx.undo_log[ulen..].iter().any(|undo| match undo {
+                SessionUndo::RestorePrevious { table_id, pushed_to_version_store: false, .. } => {
+                    db.get_table(*table_id).is_ok_and(|table| {
+                        let indexes = table.json_indexes.read().unwrap();
+                        indexes.values().any(|idx| idx.unique && idx.created_epoch > epoch)
+                    })
+                }
+                _ => false,
+            });
+            if restores_unlocked {
+                return Err(DovetailError::TxnAborted(
+                    "ROLLBACK TO SAVEPOINT cannot undo changes made before a unique index was created; \
+                     roll back the whole transaction"
+                        .into(),
+                ));
+            }
             (ulen, wlen, alen, pos)
         };
         let cur_lsn = self.db.wal.current_lsn();
@@ -726,13 +746,13 @@ impl Connection {
                             {
                                 continue;
                             }
-                            if let Some(ref cb) = cur_row {
-                                let _ = idx.unindex_row(&tbl.schema, &key, cb, cur_lsn);
-                            }
                             let prev_is_tombstone = row_xmin_xmax(&prev_bytes)
                                 .map_or(false, |(_, xmax)| xmax != 0);
+                            let cur = cur_row.as_deref();
                             if !prev_is_tombstone {
-                                let _ = idx.index_row(&tbl.schema, &key, &prev_bytes, cur_lsn);
+                                let _ = idx.replace_row(&tbl.schema, &key, cur, &prev_bytes, cur_lsn);
+                            } else if let Some(cb) = cur {
+                                let _ = idx.unindex_row(&tbl.schema, &key, cb, cur_lsn);
                             }
                         }
                     }
@@ -743,6 +763,30 @@ impl Connection {
             }
         }
         flush_del_batch(&cached_tbl, &mut del_batch_tid, &mut del_batch_keys);
+    }
+
+    /// Releases the locks taken since the transaction held `count` of them.
+    fn unlock_since(&mut self, count: usize) {
+        let tx = self.active.as_mut().unwrap();
+        for (table_id, key) in tx.locked_keys.drain(count..) {
+            self.db.lock_mgr.unlock_one_8(table_id, key, tx.snapshot.txn_id);
+        }
+    }
+
+    /// `Database::lock_unique_keys` for a change of the active transaction.
+    fn lock_unique_keys(
+        &mut self,
+        entry: &TableEntry,
+        key: &[u8; 8],
+        old_row: Option<&[u8]>,
+        new_row: Option<&[u8]>,
+    ) -> Result<()> {
+        let tx = self.active.as_mut().unwrap();
+        let txn_id = tx.snapshot.txn_id;
+        self.db.lock_unique_keys(entry, key, old_row, new_row, txn_id, |lock, shard| {
+            tx.locked_keys.push(lock);
+            tx.locked_shard_mask |= 1u64 << shard;
+        })
     }
 
     fn rollback_state(&self, tx: &mut ActiveSessionTxn) {
@@ -1417,6 +1461,7 @@ impl Connection {
         let key = encode_i64_key(pk);
         let snap = self.active.as_ref().unwrap().snapshot;
 
+        let locks_before = self.active.as_ref().unwrap().locked_keys.len();
         let newly_locked = self.db.lock_mgr.try_lock_8(table_id, key, snap.txn_id)?;
         if let Some(shard) = newly_locked {
             let tx = self.active.as_mut().unwrap();
@@ -1435,11 +1480,20 @@ impl Connection {
 
         // Encode into reusable scratch buffer (ZERO per-row heap allocation!)
         if let Err(e) = encode_row(&entry.schema, snap.txn_id, 0, values, &mut self.scratch_row_buf) {
-            if newly_locked.is_some() {
-                self.db.lock_mgr.unlock_one_8(table_id, key, snap.txn_id);
-                self.active.as_mut().unwrap().locked_keys.pop();
-            }
+            self.unlock_since(locks_before);
             return Err(e);
+        }
+
+        if has_indexes && entry.has_unique_index() {
+            let new_row = std::mem::take(&mut self.scratch_row_buf);
+            let locked = entry.tree.get(&key).and_then(|old_row| {
+                self.lock_unique_keys(entry, &key, old_row.as_deref(), Some(&new_row))
+            });
+            self.scratch_row_buf = new_row;
+            if let Err(e) = locked {
+                self.unlock_since(locks_before);
+                return Err(e);
+            }
         }
 
         let cur_lsn = self.db.wal.current_lsn();
@@ -1504,10 +1558,7 @@ impl Connection {
         let prev_opt = match prev_res {
             Ok(p) => p,
             Err(e) => {
-                if newly_locked.is_some() {
-                    self.db.lock_mgr.unlock_one_8(table_id, key, snap.txn_id);
-                    self.active.as_mut().unwrap().locked_keys.pop();
-                }
+                self.unlock_since(locks_before);
                 return Err(e);
             }
         };
@@ -1530,12 +1581,8 @@ impl Connection {
                     has_gin_fts = true;
                     continue;
                 }
-                if prev_is_live_indexed {
-                    if let Some(ref old_b) = prev_opt {
-                        idx.unindex_row(&entry.schema, &key, old_b, cur_lsn)?;
-                    }
-                }
-                idx.index_row(&entry.schema, &key, &self.scratch_row_buf, cur_lsn)?;
+                let old_row = prev_opt.as_deref().filter(|_| prev_is_live_indexed);
+                idx.replace_row(&entry.schema, &key, old_row, &self.scratch_row_buf, cur_lsn)?;
             }
         }
 
@@ -1584,6 +1631,7 @@ impl Connection {
         let key = encode_i64_key(pk);
         let snap = self.active.as_ref().unwrap().snapshot;
 
+        let locks_before = self.active.as_ref().unwrap().locked_keys.len();
         let newly_locked = self.db.lock_mgr.try_lock_8(table_id, key, snap.txn_id)?;
         if let Some(shard) = newly_locked {
             let tx = self.active.as_mut().unwrap();
@@ -1626,6 +1674,13 @@ impl Connection {
                     self.active.as_mut().unwrap().locked_keys.pop();
                 }
                 return Ok(false);
+            }
+        }
+
+        if entry.has_unique_index() {
+            if let Err(e) = self.lock_unique_keys(&entry, &key, Some(&existing), None) {
+                self.unlock_since(locks_before);
+                return Err(e);
             }
         }
 

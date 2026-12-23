@@ -122,6 +122,28 @@ impl<'a> Transaction<'a> {
         self.write_row_i64_entry(table_id, &entry, has_indexes, pk, values, false)
     }
 
+    /// Releases the locks taken since the transaction held `count` of them.
+    fn unlock_since(&mut self, count: usize) {
+        for (table_id, key) in self.locked_keys.drain(count..) {
+            self.db.lock_mgr.unlock_one_8(table_id, key, self.snapshot.txn_id);
+        }
+    }
+
+    /// `Database::lock_unique_keys` for a change of this transaction.
+    fn lock_unique_keys(
+        &mut self,
+        entry: &TableEntry,
+        key: &[u8; 8],
+        old_row: Option<&[u8]>,
+        new_row: Option<&[u8]>,
+    ) -> Result<()> {
+        let txn_id = self.snapshot.txn_id;
+        self.db.lock_unique_keys(entry, key, old_row, new_row, txn_id, |lock, shard| {
+            self.locked_keys.push(lock);
+            self.locked_shard_mask |= 1u64 << shard;
+        })
+    }
+
     fn write_row_i64_entry(
         &mut self,
         table_id: TableId,
@@ -136,6 +158,7 @@ impl<'a> Transaction<'a> {
         let key = encode_i64_key(pk);
 
         // Acquire fine-grained exclusive row lock (fails fast on conflict with another active writer).
+        let locks_before = self.locked_keys.len();
         let newly_locked = self
             .db
             .lock_mgr
@@ -153,18 +176,25 @@ impl<'a> Transaction<'a> {
             values,
             &mut self.scratch_row_buf,
         ) {
-            if newly_locked.is_some() {
-                self.db
-                    .lock_mgr
-                    .unlock_one_8(table_id, key, self.snapshot.txn_id);
-                self.locked_keys.pop();
-            }
+            self.unlock_since(locks_before);
             return Err(e);
         }
 
         if !self.has_written {
             self.has_written = true;
             self.db.begin_write_txn();
+        }
+
+        if has_indexes && entry.has_unique_index() {
+            let new_row = std::mem::take(&mut self.scratch_row_buf);
+            let locked = entry.tree.get(&key).and_then(|old_row| {
+                self.lock_unique_keys(entry, &key, old_row.as_deref(), Some(&new_row))
+            });
+            self.scratch_row_buf = new_row;
+            if let Err(e) = locked {
+                self.unlock_since(locks_before);
+                return Err(e);
+            }
         }
 
         let cur_lsn = self.db.wal.current_lsn();
@@ -218,12 +248,7 @@ impl<'a> Transaction<'a> {
         let prev_opt = match prev_res {
             Ok(p) => p,
             Err(e) => {
-                if newly_locked.is_some() {
-                    self.db
-                        .lock_mgr
-                        .unlock_one_8(table_id, key, self.snapshot.txn_id);
-                    self.locked_keys.pop();
-                }
+                self.unlock_since(locks_before);
                 return Err(e);
             }
         };
@@ -242,12 +267,8 @@ impl<'a> Transaction<'a> {
                 .cloned()
                 .collect::<Vec<_>>();
             for idx in idxs {
-                if prev_is_live_indexed {
-                    if let Some(ref prev_bytes) = prev_opt {
-                        idx.unindex_row(&entry.schema, &key, prev_bytes, cur_lsn)?;
-                    }
-                }
-                idx.index_row(&entry.schema, &key, &self.scratch_row_buf, cur_lsn)?;
+                let old_row = prev_opt.as_deref().filter(|_| prev_is_live_indexed);
+                idx.replace_row(&entry.schema, &key, old_row, &self.scratch_row_buf, cur_lsn)?;
             }
         }
 
@@ -295,6 +316,7 @@ impl<'a> Transaction<'a> {
         self.db.ensure_writable()?;
         let key = encode_i64_key(pk);
 
+        let locks_before = self.locked_keys.len();
         let newly_locked = self
             .db
             .lock_mgr
@@ -351,6 +373,13 @@ impl<'a> Transaction<'a> {
                     self.locked_keys.pop();
                 }
                 return Ok(false);
+            }
+        }
+
+        if has_indexes && entry.has_unique_index() {
+            if let Err(e) = self.lock_unique_keys(entry, &key, Some(&existing), None) {
+                self.unlock_since(locks_before);
+                return Err(e);
             }
         }
 
@@ -606,13 +635,13 @@ impl<'a> Transaction<'a> {
                             .cloned()
                             .collect::<Vec<_>>();
                         for idx in idxs {
-                            if let Some(ref cb) = cur_row {
-                                let _ = idx.unindex_row(&tbl.schema, &key, cb, cur_lsn);
-                            }
                             let prev_is_tombstone = row_xmin_xmax(&prev_bytes)
                                 .map_or(false, |(_, xmax)| xmax != 0);
+                            let cur = cur_row.as_deref();
                             if !prev_is_tombstone {
-                                let _ = idx.index_row(&tbl.schema, &key, &prev_bytes, cur_lsn);
+                                let _ = idx.replace_row(&tbl.schema, &key, cur, &prev_bytes, cur_lsn);
+                            } else if let Some(cb) = cur {
+                                let _ = idx.unindex_row(&tbl.schema, &key, cb, cur_lsn);
                             }
                         }
                     }

@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 use dovetail_common::{DovetailError, Result, TableId, TxnId};
@@ -74,6 +75,9 @@ impl FastShard {
 pub struct RowLockManager {
     fast_shards: Vec<Mutex<FastShard>>,
     shards: Vec<Mutex<HashMap<(TableId, Vec<u8>), TxnId>>>,
+    /// Locks taken by `lock_for`, which their owners do not know about.
+    foreign: Mutex<HashMap<TxnId, Vec<(TableId, [u8; 8])>>>,
+    foreign_owners: AtomicUsize,
 }
 
 impl Default for RowLockManager {
@@ -93,7 +97,20 @@ impl RowLockManager {
         Self {
             fast_shards,
             shards,
+            foreign: Mutex::new(HashMap::new()),
+            foreign_owners: AtomicUsize::new(0),
         }
+    }
+
+    /// Takes a lock on behalf of another open transaction that has already written something. It is
+    /// released with the locks of that transaction.
+    pub fn lock_for(&self, table_id: TableId, key: [u8; 8], owner: TxnId) -> Result<()> {
+        if self.try_lock_8(table_id, key, owner)?.is_some() {
+            let mut foreign = self.foreign.lock().unwrap();
+            foreign.entry(owner).or_default().push((table_id, key));
+            self.foreign_owners.store(foreign.len(), Ordering::Release);
+        }
+        Ok(())
     }
 
     /// Zero-allocation fast path for 8-byte `[u8; 8]` primary keys.
@@ -149,6 +166,13 @@ impl RowLockManager {
     pub fn release_all_8(&self, txn_id: TxnId, keys: &[(TableId, [u8; 8])], shard_mask: u64) {
         if keys.is_empty() {
             return;
+        }
+        if self.foreign_owners.load(Ordering::Acquire) != 0 {
+            let mut foreign = self.foreign.lock().unwrap();
+            for (table_id, key) in foreign.remove(&txn_id).into_iter().flatten() {
+                self.unlock_one_8(table_id, key, txn_id);
+            }
+            self.foreign_owners.store(foreign.len(), Ordering::Release);
         }
         if keys.len() >= 128 {
             let mut mask = shard_mask;

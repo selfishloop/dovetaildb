@@ -156,7 +156,46 @@ pub(crate) struct TableEntry {
     pub(crate) has_triggers: std::sync::atomic::AtomicBool,
 }
 
+/// Set in the table number of locks on unique keys, which must not collide with row locks.
+const UNIQUE_KEY_LOCKS: TableId = 1 << 31;
+
+/// Locks of an autocommit write, released on drop.
+struct HeldLocks<'a> {
+    mgr: &'a RowLockManager,
+    txn_id: dovetail_common::TxnId,
+    keys: Vec<(TableId, [u8; 8])>,
+    shard_mask: u64,
+}
+
+impl<'a> HeldLocks<'a> {
+    fn new(mgr: &'a RowLockManager, txn_id: dovetail_common::TxnId) -> Self {
+        Self { mgr, txn_id, keys: Vec::new(), shard_mask: 0 }
+    }
+
+    fn add(&mut self, lock: (TableId, [u8; 8]), shard: usize) {
+        self.keys.push(lock);
+        self.shard_mask |= 1u64 << shard;
+    }
+
+    fn lock_row(&mut self, table_id: TableId, key: [u8; 8]) -> Result<()> {
+        if let Some(shard) = self.mgr.try_lock_8(table_id, key, self.txn_id)? {
+            self.add((table_id, key), shard);
+        }
+        Ok(())
+    }
+}
+
+impl Drop for HeldLocks<'_> {
+    fn drop(&mut self) {
+        self.mgr.release_all_8(self.txn_id, &self.keys, self.shard_mask);
+    }
+}
+
 impl TableEntry {
+    fn has_unique_index(&self) -> bool {
+        self.json_indexes.read().unwrap().values().any(|idx| idx.unique)
+    }
+
     /// The same table after a change of its schema, indexes or constraints.
     fn altered(
         &self,
@@ -983,7 +1022,8 @@ impl Database {
                     kind,
                     tree: Arc::new(tree),
                     predicate,
-                    unique: imeta.unique,
+                    // Files of early versions do not mark the indexes of UNIQUE constraints.
+                    unique: imeta.unique || imeta.name.starts_with("__unique_"),
                     created_epoch: 0,
                     old_keys: Default::default(),
                 });
@@ -1156,7 +1196,7 @@ impl Database {
         // The catalog keeps the roots of the last checkpoint until then.
         for (entry, idx) in to_rebuild {
             // Everything recovered is committed; only deleted rows are left out.
-            idx.backfill_streaming(&entry.tree, &entry.schema, |_, xmax| xmax == 0, summary.max_lsn)?;
+            idx.backfill_streaming(&entry.tree, &entry.schema, |_, xmax| xmax == 0, true, summary.max_lsn)?;
             entry.json_indexes.write().unwrap().insert(idx.name.clone(), idx);
         }
 
@@ -2028,6 +2068,93 @@ impl Database {
         Ok(())
     }
 
+    /// Locks the unique keys that a row gains and loses until the end of transaction `txn_id`, and fails
+    /// if another row has a new one. Without the locks, two transactions could take the same key at the
+    /// same time, or one could take a key that comes back when the other is rolled back.
+    ///
+    /// The row must be locked. `locked` receives each new lock; the caller releases them, also after an
+    /// error, but not before the indexes are up to date.
+    pub(crate) fn lock_unique_keys(
+        &self,
+        entry: &TableEntry,
+        key: &[u8; 8],
+        old_row: Option<&[u8]>,
+        new_row: Option<&[u8]>,
+        txn_id: dovetail_common::TxnId,
+        mut locked: impl FnMut((TableId, [u8; 8]), usize),
+    ) -> Result<()> {
+        // Deleted rows are in no index.
+        let old_row = old_row.filter(|b| row_xmin_xmax(b).map_or(true, |(_, xmax)| xmax == 0));
+        let table = entry.schema.table_id | UNIQUE_KEY_LOCKS;
+        for idx in entry.json_indexes.read().unwrap().values().filter(|idx| idx.unique) {
+            let key_of = |row: Option<&[u8]>| match row {
+                Some(row) => idx.unique_key(&entry.schema, row),
+                None => Ok(None),
+            };
+            let (old_key, new_key) = (key_of(old_row)?, key_of(new_row)?);
+            if old_key == new_key {
+                continue;
+            }
+            for unique_key in [&old_key, &new_key].into_iter().flatten() {
+                let lock = idx.unique_key_lock(unique_key);
+                if let Some(shard) = self.lock_mgr.try_lock_8(table, lock, txn_id)? {
+                    locked((table, lock), shard);
+                }
+            }
+            if let Some(new_key) = new_key {
+                if idx.other_row_with(&new_key, key)?.is_some() {
+                    return Err(DovetailError::DuplicateKey);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Like `lock_unique_keys` for rows that are all written at once.
+    fn lock_unique_keys_of_batch<'r>(
+        &self,
+        entry: &TableEntry,
+        new_rows: impl Iterator<Item = (&'r [u8; 8], &'r [u8])> + Clone,
+        locks: &mut HeldLocks<'_>,
+    ) -> Result<()> {
+        let table = entry.schema.table_id | UNIQUE_KEY_LOCKS;
+        for idx in entry.json_indexes.read().unwrap().values().filter(|idx| idx.unique) {
+            let mut taken: HashMap<Vec<u8>, [u8; 8]> = HashMap::new();
+            let mut taken_before: Vec<[u8; 8]> = Vec::new();
+            for (key, new_row) in new_rows.clone() {
+                let old_row = entry
+                    .tree
+                    .get(key)?
+                    .filter(|b| row_xmin_xmax(b).map_or(true, |(_, xmax)| xmax == 0));
+                let old_key = match &old_row {
+                    Some(old_row) => idx.unique_key(&entry.schema, old_row)?,
+                    None => None,
+                };
+                let new_key = idx.unique_key(&entry.schema, new_row)?;
+                for unique_key in [&old_key, &new_key].into_iter().flatten() {
+                    let lock = idx.unique_key_lock(unique_key);
+                    if let Some(shard) = self.lock_mgr.try_lock_8(table, lock, locks.txn_id)? {
+                        locks.add((table, lock), shard);
+                    }
+                }
+                if let Some(new_key) = new_key {
+                    taken_before.extend(idx.other_row_with(&new_key, key)?);
+                    if taken.insert(new_key, *key).is_some_and(|other| other != *key) {
+                        return Err(DovetailError::DuplicateKey);
+                    }
+                }
+            }
+            // A row that is itself replaced gives up its key; `taken` has the one it gets.
+            if !taken_before.is_empty() {
+                let replaced: HashSet<&[u8; 8]> = new_rows.clone().map(|(key, _)| key).collect();
+                if taken_before.iter().any(|key| !replaced.contains(key)) {
+                    return Err(DovetailError::DuplicateKey);
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Enforces single-column `UNIQUE`, multi-column composite `PRIMARY KEY` / `UNIQUE (a, b)`,
     /// AND explicit `CREATE UNIQUE INDEX` (including composite, expression, and partial unique indexes).
     pub(crate) fn enforce_unique_constraints(
@@ -2089,7 +2216,13 @@ impl Database {
                 }
             }
         }
-        // 2. Enforce ALL unique secondary indexes (including CREATE UNIQUE INDEX & partial unique indexes)
+        // 2. The write itself checks the unique indexes, see `lock_unique_keys`. Triggers and foreign key
+        // actions run before it, so a duplicate must be found earlier if there are any.
+        if self.trigger_count.load(Ordering::Acquire) == 0
+            && !self.has_foreign_keys.load(Ordering::Acquire)
+        {
+            return Ok(());
+        }
         for idx in indexes.values() {
             if !idx.unique {
                 continue;
@@ -2784,26 +2917,9 @@ impl Database {
             .then(|| self.version_store.begin_index_change(table_id, vec![key]));
         let txn_id = self.txn_mgr.reserve_txn_id();
 
-        struct SingleLockGuard<'a> {
-            mgr: &'a RowLockManager,
-            table_id: TableId,
-            key: [u8; 8],
-            txn_id: dovetail_common::TxnId,
-        }
-        impl Drop for SingleLockGuard<'_> {
-            fn drop(&mut self) {
-                self.mgr.unlock_one_8(self.table_id, self.key, self.txn_id);
-            }
-        }
-
         // Acquire exclusive row lock BEFORE PK check & WAL commit -> ZERO check-then-insert race!
-        self.lock_mgr.try_lock_8(table_id, key, txn_id)?;
-        let _row_lock = SingleLockGuard {
-            mgr: &self.lock_mgr,
-            table_id,
-            key,
-            txn_id,
-        };
+        let mut locks = HeldLocks::new(&self.lock_mgr, txn_id);
+        locks.lock_row(table_id, key)?;
 
         let idxs: Vec<Arc<JsonIndex>> =
             entry.json_indexes.read().unwrap().values().cloned().collect();
@@ -2829,6 +2945,12 @@ impl Database {
 
         let mut row_buf = Vec::with_capacity(entry.schema.payload_arena_offset + 64);
         encode_row(&entry.schema, txn_id, 0, values, &mut row_buf)?;
+        if entry.has_unique_index() {
+            let old = old_row.as_deref();
+            self.lock_unique_keys(&entry, &key, old, Some(&row_buf), txn_id, |lock, shard| {
+                locks.add(lock, shard)
+            })?;
+        }
 
         // Ensure any newly interned JSON key IDs are durable on disk before WAL commit!
         self.flush_json_dict_if_dirty()?;
@@ -2886,12 +3008,8 @@ impl Database {
                 .and_then(dovetail_storage::row_xmin_xmax)
                 .map_or(old_row.is_some(), |(_, xmax)| xmax == 0);
             for idx in idxs {
-                if old_is_live_indexed {
-                    if let Some(ref old_b) = old_row {
-                        idx.unindex_row(&entry.schema, &key, old_b, lsn)?;
-                    }
-                }
-                idx.index_row(&entry.schema, &key, &row_buf, lsn)?;
+                let old = old_row.as_deref().filter(|_| old_is_live_indexed);
+                idx.replace_row(&entry.schema, &key, old, &row_buf, lsn)?;
             }
         }
         self.collect_old_versions();
@@ -2956,37 +3074,17 @@ impl Database {
             });
         let txn_id = self.txn_mgr.reserve_txn_id();
 
-        struct BatchLockGuard<'a> {
-            mgr: &'a RowLockManager,
-            txn_id: dovetail_common::TxnId,
-            keys: Vec<(TableId, [u8; 8])>,
-            shard_mask: u64,
-        }
-        impl Drop for BatchLockGuard<'_> {
-            fn drop(&mut self) {
-                self.mgr.release_all_8(self.txn_id, &self.keys, self.shard_mask);
-            }
-        }
 
         // 2. Strict mode: hold exclusive row locks on ALL batch keys across PK check + WAL + B+Tree insert!
-        let mut lock_guard = if !allow_overwrite {
-            let mut g = BatchLockGuard {
-                mgr: &self.lock_mgr,
-                txn_id,
-                keys: Vec::with_capacity(rows.len()),
-                shard_mask: 0,
-            };
+        //    So must every batch that changes unique keys.
+        let mut locks = HeldLocks::new(&self.lock_mgr, txn_id);
+        let has_unique_index = entry.has_unique_index();
+        if !allow_overwrite || has_unique_index {
+            locks.keys.reserve(rows.len());
             for (pk, _) in rows {
-                let key = encode_i64_key(*pk);
-                if let Some(shard) = self.lock_mgr.try_lock_8(table_id, key, txn_id)? {
-                    g.keys.push((table_id, key));
-                    g.shard_mask |= 1u64 << shard;
-                }
+                locks.lock_row(table_id, encode_i64_key(*pk))?;
             }
-            Some(g)
-        } else {
-            None
-        };
+        }
 
         // 3. Strict mode: verify NO key already has a live row in the B+Tree BEFORE touching WAL!
         //    O(1) fast path when `min_pk` is strictly after the rightmost key in the B+Tree!
@@ -3021,6 +3119,11 @@ impl Database {
             row_arena.extend_from_slice(&scratch);
             let end = row_arena.len();
             row_spans.push((key, start, end));
+        }
+
+        if has_unique_index {
+            let new_rows = row_spans.iter().map(|(k, s, e)| (k, &row_arena[*s..*e]));
+            self.lock_unique_keys_of_batch(&entry, new_rows, &mut locks)?;
         }
 
         self.flush_json_dict_if_dirty()?;
@@ -3120,7 +3223,7 @@ impl Database {
                 )?;
             }
         }
-        drop(lock_guard.take());
+        drop(locks);
         self.collect_old_versions();
         self.maybe_auto_checkpoint();
         Ok(())
@@ -3136,26 +3239,9 @@ impl Database {
             .then(|| self.version_store.begin_index_change(table_id, vec![key]));
         let txn_id = self.txn_mgr.reserve_txn_id();
 
-        struct SingleLockGuard<'a> {
-            mgr: &'a RowLockManager,
-            table_id: TableId,
-            key: [u8; 8],
-            txn_id: dovetail_common::TxnId,
-        }
-        impl Drop for SingleLockGuard<'_> {
-            fn drop(&mut self) {
-                self.mgr.unlock_one_8(self.table_id, self.key, self.txn_id);
-            }
-        }
-
         // Acquire exclusive row lock BEFORE deleting -> prevents lost deletes & resurrection races!
-        self.lock_mgr.try_lock_8(table_id, key, txn_id)?;
-        let _row_lock = SingleLockGuard {
-            mgr: &self.lock_mgr,
-            table_id,
-            key,
-            txn_id,
-        };
+        let mut locks = HeldLocks::new(&self.lock_mgr, txn_id);
+        locks.lock_row(table_id, key)?;
 
         let deleted = {
             let _ckpt_guard = self.checkpoint_gate.read().unwrap();
@@ -3176,6 +3262,12 @@ impl Database {
             if !is_live {
                 false
             } else {
+                if entry.has_unique_index() {
+                    let old = old_row.as_deref();
+                    self.lock_unique_keys(&entry, &key, old, None, txn_id, |lock, shard| {
+                        locks.add(lock, shard)
+                    })?;
+                }
                 let lsn = self.wal.append_batch_and_commit(
                     txn_id,
                     &[WalPayload::DeleteRow {
@@ -3236,27 +3328,17 @@ impl Database {
         let txn_id = self.txn_mgr.reserve_txn_id();
         let keys: Vec<[u8; 8]> = pks.iter().map(|&pk| encode_i64_key(pk)).collect();
 
-        struct BatchLockGuard<'a> {
-            mgr: &'a RowLockManager,
-            txn_id: dovetail_common::TxnId,
-            keys: Vec<(TableId, [u8; 8])>,
-            shard_mask: u64,
-        }
-        impl Drop for BatchLockGuard<'_> {
-            fn drop(&mut self) {
-                self.mgr.release_all_8(self.txn_id, &self.keys, self.shard_mask);
-            }
-        }
-        let mut lock_guard = BatchLockGuard {
-            mgr: &self.lock_mgr,
-            txn_id,
-            keys: Vec::with_capacity(keys.len()),
-            shard_mask: 0,
-        };
+        let mut locks = HeldLocks::new(&self.lock_mgr, txn_id);
+        locks.keys.reserve(keys.len());
         for &key in &keys {
-            if let Some(shard) = self.lock_mgr.try_lock_8(table_id, key, txn_id)? {
-                lock_guard.keys.push((table_id, key));
-                lock_guard.shard_mask |= 1u64 << shard;
+            locks.lock_row(table_id, key)?;
+        }
+        if entry.has_unique_index() {
+            for key in &keys {
+                let old_row = entry.tree.get(key)?;
+                self.lock_unique_keys(&entry, key, old_row.as_deref(), None, txn_id, |lock, shard| {
+                    locks.add(lock, shard)
+                })?;
             }
         }
 
@@ -3341,7 +3423,7 @@ impl Database {
             }
             count
         };
-        drop(lock_guard);
+        drop(locks);
         self.collect_old_versions();
         self.maybe_auto_checkpoint();
         Ok(deleted)
@@ -4154,7 +4236,37 @@ impl Database {
         // An index follows the current version of each row, committed or not: writes update it at once,
         // and a rollback takes them back out.
         let lsn = self.wal.current_lsn();
-        idx.backfill_streaming(&entry.tree, &entry.schema, |_, xmax| xmax == 0, lsn)
+        idx.backfill_streaming(&entry.tree, &entry.schema, |_, xmax| xmax == 0, false, lsn)?;
+        if idx.unique {
+            self.lock_uncommitted_unique_keys(entry, idx)?;
+        }
+        Ok(())
+    }
+
+    /// Locks the keys of a new unique index that rows get back if the transactions that are changing
+    /// them now are rolled back. Fails if another row has such a key.
+    fn lock_uncommitted_unique_keys(&self, entry: &TableEntry, idx: &JsonIndex) -> Result<()> {
+        let table_id = entry.schema.table_id;
+        let mut restorable: HashMap<Vec<u8>, ([u8; 8], dovetail_common::TxnId)> = HashMap::new();
+        for (pk, txn_id, row) in self.version_store.uncommitted_changes(table_id, &self.txn_mgr) {
+            let Some(unique_key) = idx.unique_key(&entry.schema, &row)? else {
+                continue;
+            };
+            if idx.other_row_with(&unique_key, &pk)?.is_some()
+                || restorable.insert(unique_key, (pk, txn_id)).is_some_and(|(other, _)| other != pk)
+            {
+                return Err(DovetailError::TxnAborted(
+                    "Cannot create a unique index: rows would have the same key if an open transaction \
+                     were rolled back; commit it first"
+                        .into(),
+                ));
+            }
+        }
+        for (unique_key, (_, txn_id)) in restorable {
+            let lock = idx.unique_key_lock(&unique_key);
+            self.lock_mgr.lock_for(table_id | UNIQUE_KEY_LOCKS, lock, txn_id)?;
+        }
+        Ok(())
     }
 
     /// O(log N) lookup using a JSON Path Expression B+Tree index for `doc->>'$.path' = target`.
@@ -4600,7 +4712,8 @@ impl Database {
                         kind,
                         tree: Arc::new(BTree::open(self.pool.clone(), imeta.root_page_id)),
                         predicate,
-                        unique: imeta.unique,
+                        // Files of early versions do not mark the indexes of UNIQUE constraints.
+                        unique: imeta.unique || imeta.name.starts_with("__unique_"),
                         created_epoch: 0,
                         old_keys: Default::default(),
                     });
@@ -5268,6 +5381,14 @@ impl Database {
                 let Some(expected) = expected.filter(|_| idx_ok) else {
                     continue;
                 };
+                match idx.find_duplicate(&entry.schema, &entry.tree) {
+                    Ok(None) => {}
+                    Ok(Some((a, b))) => errors.push(format!(
+                        "{}: rows {} and {} have the same unique key",
+                        ilabel, a, b
+                    )),
+                    Err(e) => errors.push(format!("{}: scan error: {}", ilabel, e)),
+                }
                 match idx.stored_entries() {
                     Ok(stored) if stored == expected => {}
                     Ok(stored) => errors.push(format!(
@@ -5295,6 +5416,51 @@ impl Database {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Files written by earlier versions may have duplicates in a unique index. The check must name them,
+    /// and the database must still open when it has to build the index again.
+    #[test]
+    fn integrity_check_reports_duplicates_in_unique_indexes() {
+        let path = std::env::temp_dir().join(format!("dovetail_unique_dup_{}.dtdb", std::process::id()));
+        let remove = || {
+            for suffix in ["", ".dtwal", ".dtdwb", ".lock"] {
+                let _ = std::fs::remove_file(format!("{}{}", path.display(), suffix));
+            }
+        };
+        remove();
+        let open = || Database::open(&path, DatabaseOptions::default()).unwrap();
+        let expected = ["index 't.u': rows 1 and 2 have the same unique key"];
+        {
+            let db = open();
+            db.execute_sql("CREATE TABLE t (id BIGINT PRIMARY KEY, v TEXT)").unwrap();
+            db.execute_sql("INSERT INTO t VALUES (1, 'a'), (2, 'a'), (3, 'b')").unwrap();
+            let entry = db.get_table(db.table_id("t").unwrap()).unwrap();
+            assert!(db.execute_sql("CREATE UNIQUE INDEX u ON t (v)").is_err());
+            let idx = Arc::new(JsonIndex {
+                name: "u".into(),
+                json_col_idx: 1,
+                kind: JsonIndexKind::ScalarBTree,
+                tree: Arc::new(BTree::create(db.pool.clone()).unwrap()),
+                predicate: None,
+                unique: true,
+                created_epoch: 0,
+                old_keys: Default::default(),
+            });
+            idx.backfill_streaming(&entry.tree, &entry.schema, |_, xmax| xmax == 0, true, 0).unwrap();
+            // Like an index created since the last checkpoint: it is built again after a crash.
+            db.persist_index_entry(entry.schema.table_id, &idx).unwrap();
+            entry.json_indexes.write().unwrap().insert("u".into(), idx);
+            assert_eq!(db.verify_integrity(false), expected);
+            // Closing does not write a checkpoint.
+        }
+        let db = open();
+        assert_eq!(db.verify_integrity(false), expected);
+        db.execute_sql("DELETE FROM t WHERE id = 2").unwrap();
+        assert_eq!(db.verify_integrity(false), ["ok"]);
+        assert!(db.execute_sql("INSERT INTO t VALUES (4, 'a')").is_err());
+        drop(db);
+        remove();
+    }
 
     /// Regression: the check never looked into GIN and full-text indexes, compared only the number of
     /// entries of the others, and checked none of them while a transaction was open.

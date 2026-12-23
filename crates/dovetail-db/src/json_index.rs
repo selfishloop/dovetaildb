@@ -769,6 +769,110 @@ impl JsonIndex {
         Ok(entries)
     }
 
+    /// What no other row may share with this one in a unique index: the index key without the row's own
+    /// key. `None` if the row is not restricted.
+    pub(crate) fn unique_key(&self, schema: &TableSchema, row_bytes: &[u8]) -> Result<Option<Vec<u8>>> {
+        if !self.unique {
+            return Ok(None);
+        }
+        if let JsonIndexKind::CompositeBTree { col_indices } = &self.kind {
+            let view = RowView::new(row_bytes, schema)?;
+            if col_indices.iter().any(|&c| view.is_null(c)) {
+                return Ok(None);
+            }
+        }
+        let mut keys = Vec::new();
+        self.extract_keys_for_row(schema, &[0; 8], row_bytes, &mut keys)?;
+        Ok(keys.pop().map(|mut key| {
+            key.truncate(key.len() - 8);
+            key
+        }))
+    }
+
+    /// Another row than `pk_be` that currently has `unique_key`.
+    pub(crate) fn other_row_with(&self, unique_key: &[u8], pk_be: &[u8; 8]) -> Result<Option<[u8; 8]>> {
+        let mut other = None;
+        let end = prefix_upper_bound(unique_key);
+        self.tree.scan_range(Some(unique_key), end.as_deref(), |k, _| {
+            if k.len() == unique_key.len() + 8 && k.starts_with(unique_key) {
+                other = <[u8; 8]>::try_from(&k[unique_key.len()..]).ok().filter(|pk| pk != pk_be);
+            }
+            other.is_none()
+        })?;
+        Ok(other)
+    }
+
+    /// Identifies `unique_key` of this index for the lock manager.
+    pub(crate) fn unique_key_lock(&self, unique_key: &[u8]) -> [u8; 8] {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        // ALTER TABLE replaces the index but keeps its tree.
+        (Arc::as_ptr(&self.tree) as usize).hash(&mut hasher);
+        unique_key.hash(&mut hasher);
+        hasher.finish().to_be_bytes()
+    }
+
+    /// Two rows with the same unique key, for `integrity_check`.
+    pub(crate) fn find_duplicate(&self, schema: &TableSchema, table: &BTree) -> Result<Option<(i64, i64)>> {
+        if !self.unique {
+            return Ok(None);
+        }
+        let mut pairs: Vec<(i64, i64)> = Vec::new();
+        let mut previous: Vec<u8> = Vec::new();
+        self.tree.scan_range(None, None, |k, _| {
+            let same = k.len() > 8
+                && k.len() == previous.len()
+                && k[..k.len() - 8] == previous[..k.len() - 8];
+            if same {
+                let pk = |key: &[u8]| decode_i64_key(&key[key.len() - 8..]);
+                pairs.push((pk(&previous), pk(k)));
+            }
+            previous.clear();
+            previous.extend_from_slice(k);
+            true
+        })?;
+        // Keys with NULL may repeat.
+        for (a, b) in pairs {
+            if let Some(row) = table.get(&encode_i64_key(a))? {
+                if self.unique_key(schema, &row)?.is_some() {
+                    return Ok(Some((a, b)));
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    /// Replaces the entries of the old version of a row by those of the new one. Entries that both have
+    /// stay in the index all the time, so that a unique key is never missing in between.
+    pub(crate) fn replace_row(
+        &self,
+        schema: &TableSchema,
+        pk_be: &[u8; 8],
+        old_row_bytes: Option<&[u8]>,
+        new_row_bytes: &[u8],
+        lsn: u64,
+    ) -> Result<()> {
+        let Some(old_row_bytes) = old_row_bytes else {
+            return self.index_row(schema, pk_be, new_row_bytes, lsn);
+        };
+        if !matches!(self.kind, JsonIndexKind::Gin | JsonIndexKind::Fts) {
+            let (mut old, mut new) = (Vec::new(), Vec::new());
+            self.extract_keys_for_row(schema, pk_be, old_row_bytes, &mut old)?;
+            self.extract_keys_for_row(schema, pk_be, new_row_bytes, &mut new)?;
+            if old != new {
+                for k in &old {
+                    let _ = self.tree.delete(k, lsn)?;
+                }
+                for k in &new {
+                    self.tree.insert(k, &[], lsn, true)?;
+                }
+            }
+            return Ok(());
+        }
+        self.unindex_row(schema, pk_be, old_row_bytes, lsn)?;
+        self.index_row(schema, pk_be, new_row_bytes, lsn)
+    }
+
     /// GIN and full-text entries hold lists shared by many rows, which concurrent writers would
     /// otherwise overwrite for each other. The B-tree kinds have one entry per row.
     fn lock_posting_lists(&self) -> Option<std::sync::MutexGuard<'_, ()>> {
@@ -1203,7 +1307,8 @@ impl JsonIndex {
                 keys_to_insert.push((k, has_null));
             }
         }
-        self.insert_sorted_keys(keys_to_insert, lsn)
+        // The rows are in the table already, and writers have checked them.
+        self.insert_sorted_keys(keys_to_insert, true, lsn)
     }
 
     pub(crate) fn flush_gin_token_map(
@@ -1287,11 +1392,12 @@ impl JsonIndex {
     pub(crate) fn insert_sorted_keys(
         &self,
         mut keys_to_insert: Vec<(Vec<u8>, bool)>,
+        allow_duplicates: bool,
         lsn: u64,
     ) -> Result<()> {
         keys_to_insert.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         keys_to_insert.dedup_by(|a, b| a.0 == b.0);
-        if self.unique {
+        if self.unique && !allow_duplicates {
             // Every B+Tree key ends with 8-byte pk_be; identical prefix across distinct PKs = DuplicateKey
             // (SQL standard: tuples containing NULL never violate UNIQUE).
             for win in keys_to_insert.windows(2) {
@@ -1314,12 +1420,16 @@ impl JsonIndex {
         Ok(())
     }
 
+    /// Fills a new index from its table. An existing index that is built again must allow duplicates:
+    /// earlier versions could let some into a unique index, and the database has to open.
+    ///
     /// Streams a brand-new index backfill directly from `table_tree` with ZERO full-row byte cloning!
     pub(crate) fn backfill_streaming<F>(
         &self,
         table_tree: &BTree,
         schema: &TableSchema,
         is_visible: F,
+        allow_duplicates: bool,
         lsn: u64,
     ) -> Result<()>
     where
@@ -1471,7 +1581,7 @@ impl JsonIndex {
                 if let Some(e) = err_opt {
                     return Err(e);
                 }
-                self.insert_sorted_keys(keys_to_insert, lsn)
+                self.insert_sorted_keys(keys_to_insert, allow_duplicates, lsn)
             }
         }
     }

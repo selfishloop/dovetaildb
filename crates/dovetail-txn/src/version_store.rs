@@ -4,7 +4,7 @@ use std::sync::{Mutex, RwLock};
 
 use dovetail_common::{TableId, TxnId};
 
-use crate::snapshot::{Snapshot, Timestamp, TxnManager};
+use crate::snapshot::{Snapshot, Timestamp, TxnManager, TxnStatus};
 
 const VERSION_SHARDS: usize = 64;
 
@@ -291,6 +291,35 @@ impl VersionStore {
             }
         }
         Ok(())
+    }
+
+    /// Key, superseding transaction and row of every version of `table_id` that a rollback may restore.
+    pub fn uncommitted_changes(
+        &self,
+        table_id: TableId,
+        txn_mgr: &TxnManager,
+    ) -> Vec<([u8; 8], TxnId, Vec<u8>)> {
+        let mut found = Vec::new();
+        if self.is_empty() {
+            return found;
+        }
+        let vis = txn_mgr.visibility_guard();
+        for shard in &self.shards {
+            for (key, chain) in &shard.read().unwrap().chains {
+                let VersionKey::Key8(tid, key) = key else {
+                    continue;
+                };
+                if *tid != table_id {
+                    continue;
+                }
+                for v in chain {
+                    if matches!(vis.status_of(v.xmax), TxnStatus::Active) {
+                        found.push((*key, v.xmax, v.row_bytes.clone()));
+                    }
+                }
+            }
+        }
+        found
     }
 
     /// Number of versions ever added. If it is unchanged, `for_each_added` has nothing new.
