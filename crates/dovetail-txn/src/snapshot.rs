@@ -39,7 +39,7 @@ pub struct TxnManager {
     /// All transactions with `txn_id <= committed_before_watermark` that were NOT aborted are
     /// guaranteed committed before any currently active snapshot.
     pruned_watermark: AtomicU64,
-    /// Snapshots of running reads outside a transaction: a lower bound of each `read_ts`, counted.
+    /// Snapshots of running reads outside a transaction: each `read_ts`, counted.
     readers: Mutex<BTreeMap<Timestamp, usize>>,
     reader_count: AtomicUsize,
 }
@@ -61,7 +61,22 @@ impl Drop for ApplyingWrite<'_> {
 pub struct ReadSnapshot<'a> {
     txn_mgr: &'a TxnManager,
     snapshot: Snapshot,
-    registered_ts: Timestamp,
+}
+
+/// What the running transactions and registered reads, and all later ones, may still see.
+pub(crate) struct NeededSnapshots {
+    /// Every `read_ts` in use, ascending.
+    read_ts: Vec<Timestamp>,
+    /// Later snapshots have at least this `read_ts`.
+    later: Timestamp,
+}
+
+impl NeededSnapshots {
+    /// Whether one of them sees a row version that was created and superseded at these commit timestamps.
+    pub(crate) fn see(&self, created: Timestamp, superseded: Timestamp) -> bool {
+        let first = self.read_ts.partition_point(|&ts| ts < created);
+        superseded > self.later || self.read_ts.get(first).is_some_and(|&ts| ts < superseded)
+    }
 }
 
 impl Deref for ReadSnapshot<'_> {
@@ -75,10 +90,10 @@ impl Deref for ReadSnapshot<'_> {
 impl Drop for ReadSnapshot<'_> {
     fn drop(&mut self) {
         let mut readers = self.txn_mgr.readers.lock().unwrap();
-        if let Some(count) = readers.get_mut(&self.registered_ts) {
+        if let Some(count) = readers.get_mut(&self.snapshot.read_ts) {
             *count -= 1;
             if *count == 0 {
-                readers.remove(&self.registered_ts);
+                readers.remove(&self.snapshot.read_ts);
             }
         }
         self.txn_mgr.reader_count.fetch_sub(1, Ordering::Release);
@@ -125,7 +140,7 @@ impl TxnManager {
 
     /// Snapshot for a read outside a transaction that looks at more than one row.
     pub fn read_snapshot(&self) -> ReadSnapshot<'_> {
-        let registered_ts = {
+        let read_ts = {
             let mut readers = self.readers.lock().unwrap();
             // Counted before `read_ts` is taken: a writer that commits after that sees the reader.
             // `SeqCst` here, in `publish_commit` and in `has_snapshots`: one of the two sees the other.
@@ -136,8 +151,8 @@ impl TxnManager {
         };
         ReadSnapshot {
             txn_mgr: self,
-            snapshot: self.read_only_snapshot(),
-            registered_ts,
+            // Exactly what is registered: garbage collection keeps only what registered snapshots see.
+            snapshot: Snapshot { txn_id: 0, read_ts },
         }
     }
 
@@ -292,6 +307,16 @@ impl TxnManager {
         let oldest = active.values().copied().chain(oldest_reader).min();
         // A snapshot sees everything that was committed up to and including its `read_ts`.
         oldest.unwrap_or_else(|| self.commit_ts.load(Ordering::Acquire)) + 1
+    }
+
+    pub(crate) fn needed_snapshots(&self) -> NeededSnapshots {
+        let active = self.active_txns.read().unwrap();
+        let readers = self.readers.lock().unwrap();
+        let mut read_ts: Vec<Timestamp> = active.values().chain(readers.keys()).copied().collect();
+        read_ts.sort_unstable();
+        read_ts.dedup();
+        // Snapshots are taken under the same locks.
+        NeededSnapshots { read_ts, later: self.commit_ts.load(Ordering::SeqCst) }
     }
 
     /// Resolves commit timestamp of `txn_id` if committed.

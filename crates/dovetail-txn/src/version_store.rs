@@ -109,7 +109,12 @@ impl Chain {
                     *self = Chain::Many(Vec::new());
                 }
             }
-            Chain::Many(versions) => versions.retain(keep),
+            Chain::Many(versions) => {
+                versions.retain(keep);
+                if versions.len() == 1 {
+                    *self = Chain::One(versions.remove(0));
+                }
+            }
         }
         before - self.as_slice().len()
     }
@@ -226,6 +231,8 @@ pub struct VersionStore {
     /// Number of versions ever added, incremented after each of them.
     additions: AtomicU64,
     last_gc_watermark: AtomicU64,
+    /// Number of versions that the last garbage collection left.
+    left_by_gc: AtomicUsize,
     gc_in_progress: AtomicBool,
     /// Incremented before a rollback removes a version.
     rollbacks: AtomicU64,
@@ -269,6 +276,7 @@ impl VersionStore {
             total_versions: AtomicUsize::new(0),
             additions: AtomicU64::new(0),
             last_gc_watermark: AtomicU64::new(0),
+            left_by_gc: AtomicUsize::new(0),
             gc_in_progress: AtomicBool::new(false),
             rollbacks: AtomicU64::new(0),
             index_changes: Mutex::new(HashMap::new()),
@@ -735,17 +743,23 @@ impl VersionStore {
         }
     }
 
-    /// Garbage-collects all historical versions whose `xmax` committed strictly before `oldest_needed_ts`.
+    /// Drops the versions that no running or later snapshot sees, also those between two snapshots: next
+    /// to a transaction that stays open, a row keeps one version for it and not one for each change.
+    /// Does nothing if there is probably little to drop, which `oldest_needed_ts` helps to tell.
     /// Returns the number of reclaimed versions.
     pub fn gc(&self, oldest_needed_ts: Timestamp, txn_mgr: &TxnManager) -> usize {
         if self.total_versions.load(Ordering::Relaxed) == 0 {
             return 0;
         }
         let prev_wm = self.last_gc_watermark.load(Ordering::Acquire);
-        // Nothing new can be dropped, except versions added since then by writes that had committed
-        // before. Look for those only while that is cheap.
+        // While the oldest snapshot stays, only versions between snapshots can be dropped, and those added
+        // since then by writes that had committed before. Look for them while that is cheap, and when
+        // there are so many new versions that looking at all takes no longer than adding those did.
         const ALWAYS_COLLECT: usize = 64;
-        if oldest_needed_ts <= prev_wm && self.len() > ALWAYS_COLLECT {
+        const MIN_GROWTH: usize = 1024;
+        let len = self.len();
+        let grown = len >= MIN_GROWTH.max(2 * self.left_by_gc.load(Ordering::Relaxed));
+        if oldest_needed_ts <= prev_wm && len > ALWAYS_COLLECT && !grown {
             return 0;
         }
         // Prevent 32-thread GC thundering herd across all 64 shards under heavy write concurrency.
@@ -764,12 +778,24 @@ impl VersionStore {
         }
         let _gc_guard = GcGuard(&self.gc_in_progress);
 
+        let snapshots = txn_mgr.needed_snapshots();
         let vis = txn_mgr.visibility_guard();
+        let needed = |xmin: TxnId, xmax: TxnId| match vis.commit_ts_of(xmax) {
+            // If it is unknown when the version was created, any snapshot before `xmax` may see it.
+            Some(superseded) => snapshots.see(vis.commit_ts_of(xmin).unwrap_or(0), superseded),
+            None => true,
+        };
         let mut reclaimed = 0usize;
         if self.has_runs() {
             let mut runs = self.runs.write().unwrap();
             runs.retain(|run| {
-                let keep = !vis.commit_ts_of(run.xmax).is_some_and(|cts| cts < oldest_needed_ts);
+                // Neighbors usually have the same `xmin`.
+                let mut last = REMOVED;
+                let keep = run.xmins.iter().any(|&xmin| {
+                    let new = xmin != last && xmin != REMOVED;
+                    last = xmin;
+                    new && needed(xmin, run.xmax)
+                });
                 if !keep {
                     reclaimed += run.left;
                 }
@@ -786,11 +812,7 @@ impl VersionStore {
                 continue;
             }
             chains.retain(|_, chain| {
-                let dropped = chain.retain(|v| match vis.commit_ts_of(v.xmax) {
-                    // Version was superseded before every active snapshot -> safe to drop!
-                    Some(cts) if cts < oldest_needed_ts => false,
-                    _ => true,
-                });
+                let dropped = chain.retain(|v| needed(v.xmin, v.xmax));
                 reclaimed += dropped;
                 *versions -= dropped;
                 !chain.is_empty()
@@ -804,6 +826,7 @@ impl VersionStore {
         if reclaimed > 0 {
             self.total_versions.fetch_sub(reclaimed, Ordering::Relaxed);
         }
+        self.left_by_gc.store(self.len(), Ordering::Relaxed);
         self.last_gc_watermark
             .fetch_max(oldest_needed_ts, Ordering::Release);
         reclaimed
@@ -855,6 +878,93 @@ mod tests {
             assert!(shard.chains.is_empty());
             assert!(shard.chains.capacity() <= KEEP_CAPACITY && shard.added.capacity() <= KEEP_CAPACITY);
         }
+    }
+
+    #[test]
+    fn collecting_between_snapshots_changes_no_answer() {
+        const ROWS: u64 = 40;
+        let txns = TxnManager::new(1);
+        let (collected, complete) = (VersionStore::new(), VersionStore::new());
+        let key = |i: u64| i.to_be_bytes();
+        let mut state = 0x9E37_79B9_7F4A_7C15u64;
+        let mut random = move |n: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state % n
+        };
+        let mut current = [0u64; ROWS as usize];
+        let mut open = Vec::new();
+        let mut reads = Vec::new();
+        let (mut most, mut dropped) = (0, 0);
+        for step in 0..6000u64 {
+            match random(8) {
+                0 if open.len() < 5 => open.push(txns.begin()),
+                1 if reads.len() < 5 => reads.push(txns.read_snapshot()),
+                2 if !open.is_empty() => {
+                    let snapshot = open.swap_remove(random(open.len() as u64) as usize);
+                    txns.end_read_only(snapshot.txn_id);
+                }
+                3 if !reads.is_empty() => drop(reads.swap_remove(random(reads.len() as u64) as usize)),
+                _ => {
+                    let writer = txns.begin();
+                    let in_run = random(2) == 0;
+                    for i in (random(4)..ROWS).step_by(1 + random(9) as usize) {
+                        let (xmin, row) = (current[i as usize], step.to_be_bytes());
+                        if !in_run || !collected.push_to_run(1, key(i), xmin, writer.txn_id, &row) {
+                            collected.push_old_version(1, &key(i), xmin, writer.txn_id, &row[..]);
+                        }
+                        complete.push_old_version(1, &key(i), xmin, writer.txn_id, &row[..]);
+                        current[i as usize] = writer.txn_id;
+                    }
+                    txns.commit(writer.txn_id);
+                }
+            }
+            if step % 3 == 0 {
+                // As if there were many new versions.
+                collected.left_by_gc.store(0, Ordering::Relaxed);
+                dropped += collected.gc(txns.oldest_needed_ts(), &txns);
+                most = most.max(collected.len());
+            }
+            if step % 20 == 0 {
+                for snapshot in open.iter().copied().chain(reads.iter().map(|read| **read)) {
+                    for i in 0..ROWS {
+                        assert_eq!(
+                            collected.find_visible(1, &key(i), &snapshot, &txns),
+                            complete.find_visible(1, &key(i), &snapshot, &txns),
+                            "step {step}, row {i}"
+                        );
+                    }
+                }
+            }
+        }
+        assert!(dropped > 10_000 && most < 2000, "{dropped} dropped, at most {most} kept");
+    }
+
+    #[test]
+    fn a_long_transaction_keeps_one_version_of_each_row() {
+        let txns = TxnManager::new(1);
+        let store = VersionStore::new();
+        let old = txns.begin();
+        let mut previous = 0;
+        let mut most = 0;
+        for change in 0..50u8 {
+            let writer = txns.begin();
+            for i in 0..1000u64 {
+                store.push_old_version(1, &i.to_be_bytes(), previous, writer.txn_id, vec![change]);
+            }
+            txns.commit(writer.txn_id);
+            previous = writer.txn_id;
+            store.gc(txns.oldest_needed_ts(), &txns);
+            most = most.max(store.len());
+        }
+        assert!(most <= 2000, "{most} versions");
+        for i in 0..1000u64 {
+            assert_eq!(store.find_visible(1, &i.to_be_bytes(), &old, &txns), Some(vec![0]));
+        }
+        txns.end_read_only(old.txn_id);
+        store.gc(txns.oldest_needed_ts(), &txns);
+        assert!(store.is_empty());
     }
 
     #[test]
