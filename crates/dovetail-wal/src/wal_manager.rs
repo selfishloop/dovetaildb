@@ -166,6 +166,8 @@ struct WalDiskState {
     initial_prealloc_size: u64,
     /// Everything before this offset has been written, so it has blocks on the disk.
     filled_to: u64,
+    /// Nothing has been written since the log was opened.
+    just_opened: bool,
     header: WalHeader,
 }
 
@@ -185,6 +187,11 @@ impl WalDiskState {
         let step = needed_end.clamp(MIN_STEP, MAX_STEP);
         let target = (needed_end + step).min(self.prealloc_size);
         self.filled_to = needed_end;
+        // A program that opens the database for one commit would wait for zeros nobody uses, and
+        // after an earlier run this part of the file often has its blocks already.
+        if std::mem::take(&mut self.just_opened) {
+            return;
+        }
         if !cfg!(any(target_os = "linux", windows, test)) || needed_end - self.write_pos >= MIN_STEP {
             return;
         }
@@ -281,6 +288,7 @@ impl WalManager {
                 prealloc_size: 0,
                 initial_prealloc_size: 0,
                 filled_to: 0,
+                just_opened: true,
                 header: WalHeader {
                     epoch: 1,
                     base_lsn: start_lsn,
@@ -388,6 +396,7 @@ impl WalManager {
                 prealloc_size: prealloc_size.max(file_len),
                 initial_prealloc_size: prealloc_size,
                 filled_to: write_pos,
+                just_opened: true,
                 header,
             }),
             staged_commits: AtomicUsize::new(0),
