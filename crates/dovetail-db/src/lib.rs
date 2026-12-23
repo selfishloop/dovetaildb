@@ -23,7 +23,7 @@ use dovetail_storage::{
 };
 use dovetail_txn::{RowLockManager, Snapshot, TxnManager, VersionStore};
 use dovetail_wal::{
-    replay_wal_streaming_borrowed_with_key, BorrowedWalPayload, SyncMode, WalManager, WalPayload,
+    replay_wal_batches_with_key, BorrowedWalPayload, SyncMode, WalManager, WalPayload,
     WalStats, DEFAULT_PREALLOC_BYTES,
 };
 
@@ -191,7 +191,61 @@ impl Drop for HeldLocks<'_> {
     }
 }
 
+/// How many of the first rows have different keys.
+fn distinct_keys(rows: &[(&[u8], &[u8])]) -> usize {
+    let ascending = 1 + rows.windows(2).take_while(|w| w[0].0 < w[1].0).count();
+    if ascending >= rows.len() {
+        return rows.len();
+    }
+    let mut seen: HashSet<&[u8]> = rows[..ascending].iter().map(|(k, _)| *k).collect();
+    ascending + rows[ascending..].iter().take_while(|(k, _)| seen.insert(k)).count()
+}
+
 impl TableEntry {
+    /// Applies rows of one committed transaction from the log to the table and its indexes.
+    fn redo_puts(&self, run: &[BorrowedWalPayload<'_>], lsn: u64) -> Result<()> {
+        let rows: Vec<(&[u8], &[u8])> = run
+            .iter()
+            .filter_map(|op| match *op {
+                BorrowedWalPayload::PutRow { key, value, .. } => Some((key, value)),
+                BorrowedWalPayload::DeleteRow { .. } => None,
+            })
+            .collect();
+        let idxs: Vec<Arc<JsonIndex>> = self.json_indexes.read().unwrap().values().cloned().collect();
+        if idxs.is_empty() {
+            return self.tree.insert_batch(rows, lsn, true);
+        }
+        let mut rest = rows.as_slice();
+        while !rest.is_empty() {
+            // The indexes need the version of each row before this batch, so no key may come twice.
+            let (batch, after) = rest.split_at(distinct_keys(rest));
+            rest = after;
+            let min_key = batch.iter().map(|(k, _)| *k).min().unwrap_or_default();
+            let mut old_rows: Vec<(&[u8], Vec<u8>)> = Vec::new();
+            if !self.tree.is_strictly_after_max(min_key)? {
+                for &(key, _) in batch {
+                    if let Some(old) = self.tree.get(key)? {
+                        if dovetail_storage::row_xmin_xmax(&old).map_or(true, |(_, xmax)| xmax == 0) {
+                            old_rows.push((key, old));
+                        }
+                    }
+                }
+            }
+            self.tree.insert_batch(batch.iter().copied(), lsn, true)?;
+            for idx in &idxs {
+                for (key, old) in &old_rows {
+                    if let Ok(pk_be) = <&[u8; 8]>::try_from(*key) {
+                        idx.unindex_row(&self.schema, pk_be, old, lsn)?;
+                    }
+                }
+                let new_rows =
+                    batch.iter().filter_map(|&(k, v)| Some((<&[u8; 8]>::try_from(k).ok()?, v)));
+                idx.index_batch(&self.schema, new_rows, lsn)?;
+            }
+        }
+        Ok(())
+    }
+
     fn has_unique_index(&self) -> bool {
         self.json_indexes.read().unwrap().values().any(|idx| idx.unique)
     }
@@ -1043,6 +1097,8 @@ impl Database {
 
         // ARIES-lite Bounded-RAM Zero-Alloc Streaming Crash Recovery: replay committed WAL records in batches!
         const REDO_BATCH_CAP: usize = 4096;
+        // Shorter runs of rows are collected over several transactions first.
+        const REDO_DIRECT_RUN: usize = 64;
         let table_has_idxs: HashMap<TableId, bool> = tables_by_id
             .iter()
             .map(|(&tid, e)| (tid, !e.json_indexes.read().unwrap().is_empty()))
@@ -1078,83 +1134,29 @@ impl Database {
             Ok(())
         };
 
-        let summary = replay_wal_streaming_borrowed_with_key(
+        let summary = replay_wal_batches_with_key(
             &wal_path,
             meta.checkpoint_lsn,
             opts.encryption_key.as_ref(),
-            |lsn, txn_id, payload| {
+            |lsn, txn_id, ops| {
                 dovetail_common::failpoint::check("recovery_second_crash");
                 if txn_id >= max_recovered_txn {
                     max_recovered_txn = txn_id + 1;
                 }
-                match payload {
-                    BorrowedWalPayload::PutRow {
-                        table_id,
-                        key,
-                        value,
-                    } => {
-                        if let Some(entry) = tables_by_id.get(&table_id) {
-                            let has_idxs = *table_has_idxs.get(&table_id).unwrap_or(&false);
-                            if !has_idxs {
-                                if pending_tid != Some(table_id)
-                                    || pending_ranges.len() >= REDO_BATCH_CAP
-                                {
-                                    flush_pending_puts(
-                                        &mut pending_tid,
-                                        pending_lsn,
-                                        &mut pending_arena,
-                                        &mut pending_ranges,
-                                        &tables_by_id,
-                                    )?;
-                                    pending_tid = Some(table_id);
-                                }
-                                pending_lsn = lsn;
-                                let ks = pending_arena.len() as u32;
-                                pending_arena.extend_from_slice(key);
-                                let ke = pending_arena.len() as u32;
-                                pending_arena.extend_from_slice(value);
-                                let ve = pending_arena.len() as u32;
-                                pending_ranges.push((ks, ke, ke, ve));
-                            } else {
-                                flush_pending_puts(
-                                    &mut pending_tid,
-                                    pending_lsn,
-                                    &mut pending_arena,
-                                    &mut pending_ranges,
-                                    &tables_by_id,
-                                )?;
-                                let old_row = entry.tree.get(key)?;
-                                entry.tree.insert(key, value, lsn, true)?;
-                                if key.len() == 8 {
-                                    let mut pk_be = [0u8; 8];
-                                    pk_be.copy_from_slice(key);
-                                    let idxs = entry.json_indexes.read().unwrap();
-                                    for idx in idxs.values() {
-                                        if let Some(ref old_b) = old_row {
-                                            let old_is_tombstone =
-                                                dovetail_storage::row_xmin_xmax(old_b)
-                                                    .map_or(false, |(_, xmax)| xmax != 0);
-                                            if !old_is_tombstone {
-                                                let _ = idx.unindex_row(
-                                                    &entry.schema,
-                                                    &pk_be,
-                                                    old_b,
-                                                    lsn,
-                                                );
-                                            }
-                                        }
-                                        let _ = idx.index_row(
-                                            &entry.schema,
-                                            &pk_be,
-                                            value,
-                                            lsn,
-                                        );
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    BorrowedWalPayload::DeleteRow { table_id, key } => {
+                let mut rest = ops;
+                while let [op, ..] = rest {
+                    let run_len = match *op {
+                        BorrowedWalPayload::PutRow { table_id, .. } => rest
+                            .iter()
+                            .take_while(|o| matches!(o, BorrowedWalPayload::PutRow { table_id: t, .. } if *t == table_id))
+                            .count(),
+                        BorrowedWalPayload::DeleteRow { .. } => 1,
+                    };
+                    if run_len >= REDO_DIRECT_RUN {
+                        let (run, after) = rest.split_at(run_len);
+                        rest = after;
+                        let BorrowedWalPayload::PutRow { table_id, .. } = *op else { continue };
+                        let Some(entry) = tables_by_id.get(&table_id) else { continue };
                         flush_pending_puts(
                             &mut pending_tid,
                             pending_lsn,
@@ -1162,21 +1164,101 @@ impl Database {
                             &mut pending_ranges,
                             &tables_by_id,
                         )?;
-                        if let Some(entry) = tables_by_id.get(&table_id) {
-                            let has_idxs = *table_has_idxs.get(&table_id).unwrap_or(&false);
-                            let old_row = if has_idxs {
-                                entry.tree.get(key)?
-                            } else {
-                                None
-                            };
-                            let _ = entry.tree.delete(key, lsn)?;
-                            if has_idxs && key.len() == 8 {
-                                if let Some(ref old_b) = old_row {
-                                    let mut pk_be = [0u8; 8];
-                                    pk_be.copy_from_slice(key);
-                                    let idxs = entry.json_indexes.read().unwrap();
-                                    for idx in idxs.values() {
-                                        let _ = idx.unindex_row(&entry.schema, &pk_be, old_b, lsn);
+                        entry.redo_puts(run, lsn)?;
+                        continue;
+                    }
+                    rest = &rest[1..];
+                    match *op {
+                        BorrowedWalPayload::PutRow {
+                            table_id,
+                            key,
+                            value,
+                        } => {
+                            if let Some(entry) = tables_by_id.get(&table_id) {
+                                let has_idxs = *table_has_idxs.get(&table_id).unwrap_or(&false);
+                                if !has_idxs {
+                                    if pending_tid != Some(table_id)
+                                        || pending_ranges.len() >= REDO_BATCH_CAP
+                                    {
+                                        flush_pending_puts(
+                                            &mut pending_tid,
+                                            pending_lsn,
+                                            &mut pending_arena,
+                                            &mut pending_ranges,
+                                            &tables_by_id,
+                                        )?;
+                                        pending_tid = Some(table_id);
+                                    }
+                                    pending_lsn = lsn;
+                                    let ks = pending_arena.len() as u32;
+                                    pending_arena.extend_from_slice(key);
+                                    let ke = pending_arena.len() as u32;
+                                    pending_arena.extend_from_slice(value);
+                                    let ve = pending_arena.len() as u32;
+                                    pending_ranges.push((ks, ke, ke, ve));
+                                } else {
+                                    flush_pending_puts(
+                                        &mut pending_tid,
+                                        pending_lsn,
+                                        &mut pending_arena,
+                                        &mut pending_ranges,
+                                        &tables_by_id,
+                                    )?;
+                                    let old_row = entry.tree.get(key)?;
+                                    entry.tree.insert(key, value, lsn, true)?;
+                                    if key.len() == 8 {
+                                        let mut pk_be = [0u8; 8];
+                                        pk_be.copy_from_slice(key);
+                                        let idxs = entry.json_indexes.read().unwrap();
+                                        for idx in idxs.values() {
+                                            if let Some(ref old_b) = old_row {
+                                                let old_is_tombstone =
+                                                    dovetail_storage::row_xmin_xmax(old_b)
+                                                        .map_or(false, |(_, xmax)| xmax != 0);
+                                                if !old_is_tombstone {
+                                                    let _ = idx.unindex_row(
+                                                        &entry.schema,
+                                                        &pk_be,
+                                                        old_b,
+                                                        lsn,
+                                                    );
+                                                }
+                                            }
+                                            let _ = idx.index_row(
+                                                &entry.schema,
+                                                &pk_be,
+                                                value,
+                                                lsn,
+                                            );
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        BorrowedWalPayload::DeleteRow { table_id, key } => {
+                            flush_pending_puts(
+                                &mut pending_tid,
+                                pending_lsn,
+                                &mut pending_arena,
+                                &mut pending_ranges,
+                                &tables_by_id,
+                            )?;
+                            if let Some(entry) = tables_by_id.get(&table_id) {
+                                let has_idxs = *table_has_idxs.get(&table_id).unwrap_or(&false);
+                                let old_row = if has_idxs {
+                                    entry.tree.get(key)?
+                                } else {
+                                    None
+                                };
+                                let _ = entry.tree.delete(key, lsn)?;
+                                if has_idxs && key.len() == 8 {
+                                    if let Some(ref old_b) = old_row {
+                                        let mut pk_be = [0u8; 8];
+                                        pk_be.copy_from_slice(key);
+                                        let idxs = entry.json_indexes.read().unwrap();
+                                        for idx in idxs.values() {
+                                            let _ = idx.unindex_row(&entry.schema, &pk_be, old_b, lsn);
+                                        }
                                     }
                                 }
                             }

@@ -234,13 +234,17 @@ pub fn scan_wal_tail_with_key(
     Ok((WAL_HEADER_SIZE as u64 + valid_bytes, max_lsn))
 }
 
-/// Zero-allocation, bounded-RAM (< 1 MiB) 2-pass streaming ARIES-lite WAL recovery with optional
-/// ChaCha20-Poly1305 decryption.
-///
-/// - Pass 1 validates headers & CRC32C in-place (zero `Vec<u8>` payload allocations for plaintext WAL)
-///   and collects committed/aborted `TxnId`s and `valid_end_offset`.
-/// - Pass 2 streams committed redo records (`lsn > effective_checkpoint`) as borrowed slices directly
-///   into `on_redo` without recomputing CRC32C on already-verified plaintext records!
+/// The operations of a `BatchOps` payload.
+fn batch_ops(payload: &[u8]) -> Result<Vec<BorrowedWalPayload<'_>>> {
+    let mut ops = Vec::new();
+    WalRecord::for_each_batch_op(payload, |op| {
+        ops.push(op);
+        Ok(())
+    })?;
+    Ok(ops)
+}
+
+/// Like `replay_wal_batches_with_key`, but hands over one operation at a time.
 pub fn replay_wal_streaming_borrowed_with_key<F>(
     wal_path: impl AsRef<Path>,
     db_checkpoint_lsn: Lsn,
@@ -249,6 +253,27 @@ pub fn replay_wal_streaming_borrowed_with_key<F>(
 ) -> Result<StreamingRecoverySummary>
 where
     F: FnMut(Lsn, TxnId, BorrowedWalPayload<'_>) -> Result<()>,
+{
+    replay_wal_batches_with_key(wal_path, db_checkpoint_lsn, key, |lsn, txn_id, ops| {
+        ops.iter().try_for_each(|&op| on_redo(lsn, txn_id, op))
+    })
+}
+
+/// Zero-allocation, bounded-RAM (< 1 MiB) 2-pass streaming ARIES-lite WAL recovery with optional
+/// ChaCha20-Poly1305 decryption.
+///
+/// - Pass 1 validates headers & CRC32C in-place (zero `Vec<u8>` payload allocations for plaintext WAL)
+///   and collects committed/aborted `TxnId`s and `valid_end_offset`.
+/// - Pass 2 streams committed redo records (`lsn > effective_checkpoint`) as borrowed slices directly
+///   into `on_redo` without recomputing CRC32C on already-verified plaintext records!
+pub fn replay_wal_batches_with_key<F>(
+    wal_path: impl AsRef<Path>,
+    db_checkpoint_lsn: Lsn,
+    key: Option<&[u8; 32]>,
+    mut on_redo: F,
+) -> Result<StreamingRecoverySummary>
+where
+    F: FnMut(Lsn, TxnId, &[BorrowedWalPayload<'_>]) -> Result<()>,
 {
     let path = wal_path.as_ref();
     if !path.exists() {
@@ -288,13 +313,24 @@ where
     }
 
     const SINGLE_PASS_STAGE_BUDGET: usize = 8 * 1024 * 1024; // 8 MiB max in-flight staging RAM
+    /// Records from this size on keep the buffer they were read into.
+    const OWN_BUFFER_SIZE: usize = 4096;
+    enum StagedPayload {
+        /// Range in the arena of the transaction.
+        InArena(usize, usize),
+        /// The whole record.
+        Record(Vec<u8>),
+    }
+    #[derive(Default)]
     struct StagedTxn {
-        /// `(lsn, op_type, payload_bytes)` — stored verbatim in a single flat arena!
         arena: Vec<u8>,
-        entries: Vec<(Lsn, WalOpType, u32, u32)>,
+        entries: Vec<(Lsn, WalOpType, StagedPayload)>,
+        bytes: usize,
     }
 
-    let mut reader = BufReader::with_capacity(256 * 1024, file);
+    // Large records are read past this buffer.
+    let mut reader = BufReader::with_capacity(64 * 1024, file);
+    let mut spare_buf: Vec<u8> = Vec::new();
     let mut rec_buf: Vec<u8> = Vec::with_capacity(4096);
     let mut committed_txns: HashSet<TxnId> = HashSet::new();
     let mut aborted_txns: HashSet<TxnId> = HashSet::new();
@@ -327,11 +363,11 @@ where
                 on_redo(
                     lsn,
                     txn_id,
-                    BorrowedWalPayload::PutRow {
+                    &[BorrowedWalPayload::PutRow {
                         table_id,
                         key: k,
                         value: v,
-                    },
+                    }],
                 )?;
                 *replayed += 1;
             }
@@ -342,16 +378,14 @@ where
                 on_redo(
                     lsn,
                     txn_id,
-                    BorrowedWalPayload::DeleteRow { table_id, key: k },
+                    &[BorrowedWalPayload::DeleteRow { table_id, key: k }],
                 )?;
                 *replayed += 1;
             }
             WalOpType::BatchOps => {
-                WalRecord::for_each_batch_op(payload, |sub| {
-                    on_redo(lsn, txn_id, sub)?;
-                    *replayed += 1;
-                    Ok(())
-                })?;
+                let ops = batch_ops(payload)?;
+                on_redo(lsn, txn_id, &ops)?;
+                *replayed += ops.len();
             }
             _ => {}
         }
@@ -389,17 +423,26 @@ where
                             committed_txns.insert(txn_id);
                             if !overflowed_single_pass {
                                 if let Some(st) = staged.remove(&txn_id) {
-                                    staged_bytes = staged_bytes.saturating_sub(st.arena.len());
+                                    staged_bytes = staged_bytes.saturating_sub(st.bytes);
                                     if !aborted_txns.contains(&txn_id) {
-                                        for (op_lsn, op, s, e) in st.entries {
+                                        for (op_lsn, op, staged_payload) in st.entries {
+                                            let payload = match &staged_payload {
+                                                StagedPayload::InArena(s, e) => &st.arena[*s..*e],
+                                                StagedPayload::Record(rec) => {
+                                                    &rec[WAL_RECORD_HEADER_SIZE..]
+                                                }
+                                            };
                                             replay_single_payload(
                                                 op_lsn,
                                                 txn_id,
                                                 op,
-                                                &st.arena[s as usize..e as usize],
+                                                payload,
                                                 &mut replayed,
                                                 &mut on_redo,
                                             )?;
+                                            if let StagedPayload::Record(rec) = staged_payload {
+                                                spare_buf = rec;
+                                            }
                                         }
                                         already_replayed_txns.insert(txn_id);
                                     }
@@ -409,22 +452,27 @@ where
                         WalOpType::AbortTxn => {
                             aborted_txns.insert(txn_id);
                             if let Some(st) = staged.remove(&txn_id) {
-                                staged_bytes = staged_bytes.saturating_sub(st.arena.len());
+                                staged_bytes = staged_bytes.saturating_sub(st.bytes);
                             }
                         }
                         WalOpType::PutRow | WalOpType::DeleteRow | WalOpType::BatchOps => {
                             if !overflowed_single_pass && lsn > effective_checkpoint {
-                                let payload = &rec_buf[WAL_RECORD_HEADER_SIZE..total_len];
-                                if staged_bytes + payload.len() <= SINGLE_PASS_STAGE_BUDGET {
-                                    let st = staged.entry(txn_id).or_insert_with(|| StagedTxn {
-                                        arena: Vec::with_capacity(payload.len()),
-                                        entries: Vec::with_capacity(4),
-                                    });
-                                    let s = st.arena.len() as u32;
-                                    st.arena.extend_from_slice(payload);
-                                    let e = st.arena.len() as u32;
-                                    st.entries.push((lsn, op_type, s, e));
-                                    staged_bytes += payload.len();
+                                let payload_len = total_len - WAL_RECORD_HEADER_SIZE;
+                                if staged_bytes + payload_len <= SINGLE_PASS_STAGE_BUDGET {
+                                    let st = staged.entry(txn_id).or_default();
+                                    let payload = if payload_len >= OWN_BUFFER_SIZE {
+                                        let spare = std::mem::take(&mut spare_buf);
+                                        StagedPayload::Record(std::mem::replace(&mut rec_buf, spare))
+                                    } else {
+                                        let s = st.arena.len();
+                                        st.arena.extend_from_slice(
+                                            &rec_buf[WAL_RECORD_HEADER_SIZE..total_len],
+                                        );
+                                        StagedPayload::InArena(s, st.arena.len())
+                                    };
+                                    st.entries.push((lsn, op_type, payload));
+                                    st.bytes += payload_len;
+                                    staged_bytes += payload_len;
                                 } else {
                                     overflowed_single_pass = true;
                                     staged.clear();
@@ -519,11 +567,11 @@ where
                             on_redo(
                                 rec.lsn,
                                 rec.txn_id,
-                                BorrowedWalPayload::PutRow {
+                                &[BorrowedWalPayload::PutRow {
                                     table_id,
                                     key,
                                     value,
-                                },
+                                }],
                             )?;
                             replayed += 1;
                         }
@@ -531,16 +579,14 @@ where
                             on_redo(
                                 rec.lsn,
                                 rec.txn_id,
-                                BorrowedWalPayload::DeleteRow { table_id, key },
+                                &[BorrowedWalPayload::DeleteRow { table_id, key }],
                             )?;
                             replayed += 1;
                         }
                         WalPayload::BatchOps(ref raw) => {
-                            WalRecord::for_each_batch_op(raw, |sub| {
-                                on_redo(rec.lsn, rec.txn_id, sub)?;
-                                replayed += 1;
-                                Ok(())
-                            })?;
+                            let ops = batch_ops(raw)?;
+                            on_redo(rec.lsn, rec.txn_id, &ops)?;
+                            replayed += ops.len();
                         }
                         _ => {}
                     }

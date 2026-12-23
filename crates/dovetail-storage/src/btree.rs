@@ -606,7 +606,11 @@ fn leaf_try_insert(
         } else {
             let key_lo = key_low_bytes(key);
             let tuple_size = stored_value.len();
-            match leaf_search(page, key) {
+            let count = page.slot_count() as usize;
+            // Keys often arrive in order.
+            let after_last =
+                count > 0 && Slot::read(page, LEAF_KEY8_SLOTS_START, count - 1).hint < key_lo;
+            match if after_last { Err(count) } else { leaf_search(page, key) } {
                 Ok(idx) => {
                     if !upsert {
                         return Err(DovetailError::DuplicateKey);
