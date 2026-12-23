@@ -765,6 +765,7 @@ impl Pager {
         }
         dwb_guard.active_flush = true;
 
+        let mut pages = PageRunWriter::new(self);
         for (_, offset, payload) in frames {
             #[cfg(feature = "failpoints")]
             if dovetail_common::failpoint::is_armed("dwb_after_sync_mid_data_flush")
@@ -775,10 +776,9 @@ impl Pager {
                 let _ = self.file.sync_data();
                 dovetail_common::failpoint::check("dwb_after_sync_mid_data_flush");
             }
-            write_all_at(&self.file, payload, *offset)?;
-            self.bytes_written
-                .fetch_add(payload.len() as u64, Ordering::Relaxed);
+            pages.write(payload, *offset)?;
         }
+        pages.finish()?;
         after_data_before_sync()?;
         self.file.sync_data()?;
         self.sync_calls.fetch_add(1, Ordering::Relaxed);
@@ -827,17 +827,16 @@ impl Pager {
             return Ok(());
         }
         let _dwb = self.dwb_lock.lock().unwrap();
+        let mut pages = PageRunWriter::new(self);
         for (pid, offset, payload) in frames {
             if *pid == 0 || *offset < PAGE_SIZE as u64 {
                 return Err(DovetailError::InvalidArgument(
                     "Invalid page 0 target in direct batch write".into(),
                 ));
             }
-            write_all_at(&self.file, payload, *offset)?;
-            self.bytes_written
-                .fetch_add(payload.len() as u64, Ordering::Relaxed);
+            pages.write(payload, *offset)?;
         }
-        Ok(())
+        pages.finish()
     }
 
     /// Updates the page's CRC32C checksum, encrypts with ChaCha20-Poly1305 if enabled,
@@ -960,6 +959,44 @@ impl Drop for Pager {
     }
 }
 
+/// Writes pages to the database file, those that lie next to each other with one call.
+struct PageRunWriter<'a> {
+    pager: &'a Pager,
+    offset: u64,
+    run: Vec<u8>,
+}
+
+impl<'a> PageRunWriter<'a> {
+    const MAX_RUN: usize = 512 * 1024;
+
+    fn new(pager: &'a Pager) -> Self {
+        Self { pager, offset: 0, run: Vec::new() }
+    }
+
+    fn write(&mut self, payload: &[u8], offset: u64) -> Result<()> {
+        if self.offset + self.run.len() as u64 != offset
+            || self.run.len() + payload.len() > Self::MAX_RUN
+        {
+            self.finish()?;
+            self.offset = offset;
+        }
+        self.run.extend_from_slice(payload);
+        Ok(())
+    }
+
+    /// Has to be called after the last page.
+    fn finish(&mut self) -> Result<()> {
+        if !self.run.is_empty() {
+            write_all_at(&self.pager.file, &self.run, self.offset)?;
+            self.pager
+                .bytes_written
+                .fetch_add(self.run.len() as u64, Ordering::Relaxed);
+            self.run.clear();
+        }
+        Ok(())
+    }
+}
+
 /// Streaming Doublewrite Buffer batch writer keeping RAM bounded (<= 2 MiB) while reusing
 /// the persistent `.dtdwb` file handle (ZERO create/unlink churn across checkpoints).
 pub struct DoublewriteStream<'a> {
@@ -1040,6 +1077,7 @@ impl<'a> DoublewriteStream<'a> {
             let mut reader = BufReader::with_capacity(256 * 1024, dwb_file);
             let mut rec_hdr = [0u8; DWB_RECORD_HDR_LEN];
             let mut payload = Vec::with_capacity(ENCRYPTED_PAGE_DISK_SIZE);
+            let mut pages = PageRunWriter::new(self.pager);
             for _ in 0..self.total_count {
                 reader.read_exact(&mut rec_hdr)?;
                 let offset = u64::from_le_bytes(rec_hdr[4..12].try_into().unwrap());
@@ -1054,11 +1092,9 @@ impl<'a> DoublewriteStream<'a> {
                     let _ = self.pager.file.sync_data();
                     dovetail_common::failpoint::check("dwb_after_sync_mid_data_flush");
                 }
-                write_all_at(&self.pager.file, &payload, offset)?;
-                self.pager
-                    .bytes_written
-                    .fetch_add(plen as u64, Ordering::Relaxed);
+                pages.write(&payload, offset)?;
             }
+            pages.finish()?;
         }
         after_data_before_sync()?;
         self.pager.file.sync_data()?;
