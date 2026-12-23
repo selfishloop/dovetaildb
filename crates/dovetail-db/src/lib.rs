@@ -4352,9 +4352,7 @@ impl Database {
         let mut pages = self.catalog_tree.all_pages()?;
         pages.extend_from_slice(new_roots);
         let cat_root = self.catalog_tree.root_page_id();
-        self.pool.flush_pages_with_meta_hook(pages, || {
-            self.pager.update_meta(|m| m.catalog_root_page = cat_root)
-        })
+        self.pool.flush_pages_with_meta(pages, |m| m.catalog_root_page = cat_root)
     }
 
     /// Runs `ALTER TABLE` / `TRUNCATE`: these rewrite rows outside the WAL and are made durable by the
@@ -5305,12 +5303,10 @@ impl Database {
         let cat_root = self.catalog_tree.root_page_id();
         let next_txn = self.txn_mgr.next_txn_id_hint();
         // Flush ALL committed dirty + spilled pages + alternating A/B MetaHeader slot atomically with ONE `.dtdb` fsync!
-        self.pool.flush_all_with_meta_hook(|| {
-            self.pager.update_meta(|m| {
-                m.catalog_root_page = cat_root;
-                m.checkpoint_lsn = ckpt_lsn;
-                m.next_txn_id = next_txn;
-            })
+        self.pool.flush_all_with_meta(|m| {
+            m.catalog_root_page = cat_root;
+            m.checkpoint_lsn = ckpt_lsn;
+            m.next_txn_id = next_txn;
         })?;
         self.unbuilt_indexes.lock().unwrap().clear();
         self.catalog_ahead.store(false, Ordering::Release);
@@ -5366,12 +5362,10 @@ impl Database {
 
         let cat_root = self.catalog_tree.root_page_id();
         let next_txn = self.txn_mgr.next_txn_id_hint();
-        self.pool.flush_all_direct_with_meta_hook(do_sync, || {
-            self.pager.update_meta(|m| {
-                m.catalog_root_page = cat_root;
-                m.checkpoint_lsn = ckpt_lsn;
-                m.next_txn_id = next_txn;
-            })
+        self.pool.flush_all_direct_with_meta(do_sync, |m| {
+            m.catalog_root_page = cat_root;
+            m.checkpoint_lsn = ckpt_lsn;
+            m.next_txn_id = next_txn;
         })?;
         self.unbuilt_indexes.lock().unwrap().clear();
         self.catalog_ahead.store(false, Ordering::Release);

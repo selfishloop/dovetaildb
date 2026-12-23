@@ -79,7 +79,7 @@ fn spill_read_exact_at(file: &File, mut buf: &mut [u8], mut offset: u64) -> std:
 use dovetail_common::{DovetailError, PageId, Result, INVALID_PAGE_ID};
 
 use crate::page::{Page, PageType, PAGE_SIZE};
-use crate::pager::Pager;
+use crate::pager::{MetaHeader, Pager};
 
 const PAGE_TABLE_SHARDS: usize = 64;
 
@@ -1196,49 +1196,49 @@ impl BufferPool {
 
     /// Flushes all currently committed dirty pages through `.dtdwb` -> `.dtdb` without touching meta or WAL.
     pub fn pre_flush_committed_dirty_pages(&self) -> Result<usize> {
-        self.flush_dirty(FlushMode::Doublewrite, None, || Ok(()))
+        self.flush_dirty(FlushMode::Doublewrite, None, |_| ())
     }
 
     /// Flushes all committed dirty pages (resident and spilled) atomically in bounded chunks through
-    /// the Doublewrite Buffer (`.dtdwb`), invokes `after_data_before_sync` (e.g. writing the
+    /// the Doublewrite Buffer (`.dtdwb`), invokes `change_meta` (e.g. writing the
     /// alternating A/B Meta Page slot), and issues ONE `.dtdb` `sync_data()` before removing `.dtdwb`.
     /// Respects NO-STEAL: any dirty page belonging to an active uncommitted write transaction is skipped.
-    pub fn flush_all_with_meta_hook<F>(&self, after_data_before_sync: F) -> Result<()>
+    pub fn flush_all_with_meta<F>(&self, change_meta: F) -> Result<()>
     where
-        F: FnOnce() -> Result<()>,
+        F: Fn(&mut MetaHeader),
     {
-        self.flush_dirty(FlushMode::Doublewrite, None, after_data_before_sync)?;
+        self.flush_dirty(FlushMode::Doublewrite, None, change_meta)?;
         Ok(())
     }
 
-    /// Like `flush_all_with_meta_hook`, but writes only the dirty pages among `pages`, even if a write
+    /// Like `flush_all_with_meta`, but writes only the dirty pages among `pages`, even if a write
     /// transaction is open. The caller guarantees that they hold no uncommitted changes and that the
     /// result is consistent with the pages left unwritten.
-    pub fn flush_pages_with_meta_hook<F>(
+    pub fn flush_pages_with_meta<F>(
         &self,
         pages: Vec<PageId>,
-        after_data_before_sync: F,
+        change_meta: F,
     ) -> Result<()>
     where
-        F: FnOnce() -> Result<()>,
+        F: Fn(&mut MetaHeader),
     {
-        self.flush_dirty(FlushMode::Doublewrite, Some(pages), after_data_before_sync)?;
+        self.flush_dirty(FlushMode::Doublewrite, Some(pages), change_meta)?;
         Ok(())
     }
 
     /// Direct flush for brand-new compaction targets (`VACUUM` / `VACUUM INTO`):
     /// skips `.dtdwb` doublewrite (since target file is brand-new and never modified in-place),
-    /// writes all dirty pages directly in bounded chunks, runs `after_data_before_sync`,
+    /// writes all dirty pages directly in bounded chunks, runs `change_meta`,
     /// and optionally issues ONE `sync()` (skipped for internal throwaway `VACUUM` temp files).
-    pub fn flush_all_direct_with_meta_hook<F>(
+    pub fn flush_all_direct_with_meta<F>(
         &self,
         do_sync: bool,
-        after_data_before_sync: F,
+        change_meta: F,
     ) -> Result<()>
     where
-        F: FnOnce() -> Result<()>,
+        F: Fn(&mut MetaHeader),
     {
-        self.flush_dirty(FlushMode::Direct { sync: do_sync }, None, after_data_before_sync)?;
+        self.flush_dirty(FlushMode::Direct { sync: do_sync }, None, change_meta)?;
         Ok(())
     }
 
@@ -1252,10 +1252,10 @@ impl BufferPool {
         &self,
         mode: FlushMode,
         only: Option<Vec<PageId>>,
-        after_data_before_sync: F,
+        change_meta: F,
     ) -> Result<usize>
     where
-        F: FnOnce() -> Result<()>,
+        F: Fn(&mut MetaHeader),
     {
         const CHUNK_PAGES: usize = 128; // ~2 MiB peak flush buffer
         let _flush = self.flush_lock.lock().unwrap();
@@ -1307,18 +1307,18 @@ impl BufferPool {
                 if !prepared.is_empty() {
                     self.pager.write_prepared_direct(&prepared)?;
                 }
-                after_data_before_sync()?;
+                self.pager.update_meta(change_meta)?;
                 if sync {
                     self.pager.sync()?;
                 }
             }
             (FlushMode::Doublewrite, Some(mut stream)) => {
                 stream.push_chunk(&prepared)?;
-                stream.commit_with_hook(after_data_before_sync)?;
+                stream.commit_with_meta(change_meta)?;
             }
             (FlushMode::Doublewrite, None) => self
                 .pager
-                .write_prepared_doublewritten_with_hook(&prepared, after_data_before_sync)?,
+                .write_prepared_doublewritten_with_meta(&prepared, change_meta)?,
         }
 
         for (pid, source) in &flushed {
@@ -1392,7 +1392,7 @@ impl BufferPool {
     }
 
     pub fn flush_all(&self) -> Result<()> {
-        self.flush_all_with_meta_hook(|| self.pager.flush_meta())
+        self.flush_all_with_meta(|_| ())
     }
 
     /// Invalidates all cached frames in the buffer pool (caller must hold exclusive checkpoint/vacuum gate

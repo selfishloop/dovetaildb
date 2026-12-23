@@ -24,6 +24,9 @@ const ENCRYPTED_PAGE_DISK_SIZE: usize = 12 + PAGE_SIZE + 16;
 const DWB_MAGIC: &[u8; 8] = b"DTDWB001";
 const DWB_FOOTER: &[u8; 8] = b"DWB_DONE";
 const DWB_HEADER_LEN: usize = 16; // 8B magic + 4B count + 4B hdr_crc32c
+/// The used part of a meta slot, which each batch contains as a record for page 0. Without it, a crash
+/// while the batch is applied would leave new pages with an old free list and an old catalog root.
+const DWB_META_LEN: usize = 128;
 const DWB_RECORD_HDR_LEN: usize = 20; // 4B page_id + 8B offset + 4B len + 4B payload_crc32c
 /// Largest `.dtdwb` that keeps its size after a checkpoint (256 KiB).
 /// Avoids NTFS truncate + reallocate metadata churn on steady-state auto-checkpoints while
@@ -483,7 +486,19 @@ impl Pager {
         match valid_records {
             Some(records) => {
                 for (offset, payload) in &records {
-                    write_all_at(db_file, payload, *offset)?;
+                    if *offset >= PAGE_SIZE as u64 {
+                        write_all_at(db_file, payload, *offset)?;
+                        continue;
+                    }
+                    // The slot may be newer than the batch, if its removal did not reach the disk.
+                    let mut slot = [0u8; META_SLOT_SIZE];
+                    slot[..DWB_META_LEN].copy_from_slice(payload);
+                    let mut current = [0u8; META_SLOT_SIZE];
+                    read_exact_at(db_file, &mut current, *offset)?;
+                    let generation = |slot: &[u8]| MetaHeader::decode_v2_slot_raw(slot).map(|m| m.meta_gen);
+                    if generation(&slot) > generation(&current) {
+                        write_all_at(db_file, &slot, *offset)?;
+                    }
                 }
                 if !records.is_empty() {
                     db_file.sync_data()?;
@@ -526,9 +541,13 @@ impl Pager {
             let stored_crc = u32::from_le_bytes(data[cursor + 16..cursor + 20].try_into().ok()?);
             cursor += DWB_RECORD_HDR_LEN;
 
-            if pid == 0
-                || offset < PAGE_SIZE as u64
-                || (payload_len != PAGE_SIZE && payload_len != ENCRYPTED_PAGE_DISK_SIZE)
+            let valid = if pid == 0 {
+                payload_len == DWB_META_LEN && offset % META_SLOT_SIZE as u64 == 0 && offset < PAGE_SIZE as u64
+            } else {
+                offset >= PAGE_SIZE as u64
+                    && (payload_len == PAGE_SIZE || payload_len == ENCRYPTED_PAGE_DISK_SIZE)
+            };
+            if !valid
                 || cursor + payload_len > max_records_end
             {
                 return None;
@@ -585,6 +604,23 @@ impl Pager {
         let slot_offset = (meta.meta_gen & 1) * (META_SLOT_SIZE as u64);
         write_all_at(&self.file, &slot, slot_offset)?;
         Ok(())
+    }
+
+    /// Appends the meta slot that `change` leads to, as a record of a doublewrite batch.
+    fn push_meta_record(&self, change: &impl Fn(&mut MetaHeader), out: &mut Vec<u8>) {
+        // The header in memory changes only once the batch is safe, as others may write it before.
+        let mut meta = self.meta_snapshot();
+        change(&mut meta);
+        meta.meta_gen = meta.meta_gen.saturating_add(1);
+        meta.nonce_counter = self.nonce_gen.load(Ordering::Acquire);
+        let slot = meta.encode_slot(self.encryption_key.as_ref());
+        debug_assert!(slot[DWB_META_LEN..].iter().all(|&b| b == 0));
+        let payload = &slot[..DWB_META_LEN];
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&((meta.meta_gen & 1) * META_SLOT_SIZE as u64).to_le_bytes());
+        out.extend_from_slice(&(DWB_META_LEN as u32).to_le_bytes());
+        out.extend_from_slice(&crc32c(payload).to_le_bytes());
+        out.extend_from_slice(payload);
     }
 
     /// Returns the byte offset (0 or 8192) of the currently active A/B meta slot in Page 0.
@@ -698,23 +734,18 @@ impl Pager {
     }
 
     /// Atomically persists a batch of prepared page frames through the Doublewrite Buffer (`.dtdwb`):
-    /// 1. Write all complete frames + `DWB_DONE` footer to `.dtdwb` and `fsync` it.
-    /// 2. Write all frames to `.dtdb` at their exact offsets and `fsync` `.dtdb`.
+    /// 1. Write all complete frames, the new meta slot and the `DWB_DONE` footer to `.dtdwb` and `fsync` it.
+    /// 2. Write all frames and the meta slot to `.dtdb` at their exact offsets and `fsync` `.dtdb`.
     /// 3. Delete `.dtdwb`.
     /// A crash at any point either leaves `.dtdb` untouched or replays the complete `.dtdwb` on reopen.
-    /// Same as `write_prepared_doublewritten`, but invokes `after_data_before_sync` (e.g. writing
-    /// the alternating A/B MetaHeader slot) BEFORE the single `.dtdb` `sync_data()` and `.dtdwb` removal,
-    /// eliminating a redundant second `.dtdb` fsync while keeping full torn-page & A/B meta safety!
-    pub fn write_prepared_doublewritten_with_hook<F>(
+    /// `change_meta` is applied to the meta header as part of the batch.
+    pub fn write_prepared_doublewritten_with_meta(
         &self,
         frames: &[(PageId, u64, Vec<u8>)],
-        after_data_before_sync: F,
-    ) -> Result<()>
-    where
-        F: FnOnce() -> Result<()>,
-    {
+        change_meta: impl Fn(&mut MetaHeader),
+    ) -> Result<()> {
         if frames.is_empty() {
-            after_data_before_sync()?;
+            self.update_meta(change_meta)?;
             self.file.sync_data()?;
             return Ok(());
         }
@@ -725,10 +756,12 @@ impl Pager {
         let total_len = DWB_HEADER_LEN
             + frames.len() * DWB_RECORD_HDR_LEN
             + total_payload_bytes
+            + DWB_RECORD_HDR_LEN
+            + DWB_META_LEN
             + DWB_FOOTER.len();
         let mut buf = Vec::with_capacity(total_len);
         buf.extend_from_slice(DWB_MAGIC);
-        buf.extend_from_slice(&(frames.len() as u32).to_le_bytes());
+        buf.extend_from_slice(&(frames.len() as u32 + 1).to_le_bytes());
         let hdr_crc = crc32c(&buf[0..12]);
         buf.extend_from_slice(&hdr_crc.to_le_bytes());
 
@@ -744,6 +777,7 @@ impl Pager {
             buf.extend_from_slice(&crc32c(payload).to_le_bytes());
             buf.extend_from_slice(payload);
         }
+        self.push_meta_record(&change_meta, &mut buf);
         buf.extend_from_slice(DWB_FOOTER);
 
         {
@@ -779,7 +813,7 @@ impl Pager {
             pages.write(payload, *offset)?;
         }
         pages.finish()?;
-        after_data_before_sync()?;
+        self.update_meta(change_meta)?;
         self.file.sync_data()?;
         self.sync_calls.fetch_add(1, Ordering::Relaxed);
         Self::invalidate_dwb_file(&mut dwb_guard, buf.len() as u64);
@@ -790,7 +824,7 @@ impl Pager {
         if frames.is_empty() {
             return Ok(());
         }
-        self.write_prepared_doublewritten_with_hook(frames, || Ok(()))
+        self.write_prepared_doublewritten_with_meta(frames, |_| ())
     }
 
     /// Opens a streaming Doublewrite Buffer session that keeps peak RAM bounded (<= 2 MiB)
@@ -855,9 +889,16 @@ impl Pager {
         if meta.free_list_head != 0 {
             let reused_id = meta.free_list_head;
             let mut page = Page::new();
-            self.read_page(reused_id, &mut page)?;
-            meta.free_list_head = page.next_page_id();
-            return Ok(reused_id);
+            match self.read_page(reused_id, &mut page) {
+                Ok(()) if page.page_type() == Some(PageType::Free) => {
+                    meta.free_list_head = page.next_page_id();
+                    return Ok(reused_id);
+                }
+                Err(e @ DovetailError::Io(_)) => return Err(e),
+                // Files of early versions can list pages that are in use, after a crash during a
+                // checkpoint. The rest of such a list stays unused until the next `VACUUM`.
+                _ => meta.free_list_head = 0,
+            }
         }
 
         let new_id = meta.page_count;
@@ -1041,14 +1082,12 @@ impl<'a> DoublewriteStream<'a> {
         Ok(())
     }
 
-    pub fn commit_with_hook<F>(mut self, after_data_before_sync: F) -> Result<()>
-    where
-        F: FnOnce() -> Result<()>,
-    {
+    /// `change_meta` is applied to the meta header as part of the batch.
+    pub fn commit_with_meta(mut self, change_meta: impl Fn(&mut MetaHeader)) -> Result<()> {
         self.committed = true;
         if self.total_count == 0 {
             Pager::invalidate_dwb_file(&mut self.guard, self.written_len);
-            after_data_before_sync()?;
+            self.pager.update_meta(change_meta)?;
             self.pager.file.sync_data()?;
             self.pager.sync_calls.fetch_add(1, Ordering::Relaxed);
             return Ok(());
@@ -1056,11 +1095,14 @@ impl<'a> DoublewriteStream<'a> {
         // Finalize `.dtdwb` with footer + real 16-byte header and ONE fsync!
         {
             let dwb_file = self.guard.file.as_mut().unwrap();
-            dwb_file.write_all(DWB_FOOTER)?;
-            self.written_len += DWB_FOOTER.len() as u64;
+            let mut end = Vec::new();
+            self.pager.push_meta_record(&change_meta, &mut end);
+            end.extend_from_slice(DWB_FOOTER);
+            dwb_file.write_all(&end)?;
+            self.written_len += end.len() as u64;
             let mut hdr = [0u8; DWB_HEADER_LEN];
             hdr[0..8].copy_from_slice(DWB_MAGIC);
-            hdr[8..12].copy_from_slice(&self.total_count.to_le_bytes());
+            hdr[8..12].copy_from_slice(&(self.total_count + 1).to_le_bytes());
             let hdr_crc = crc32c(&hdr[0..12]);
             hdr[12..16].copy_from_slice(&hdr_crc.to_le_bytes());
             dwb_file.seek(SeekFrom::Start(0))?;
@@ -1096,7 +1138,7 @@ impl<'a> DoublewriteStream<'a> {
             }
             pages.finish()?;
         }
-        after_data_before_sync()?;
+        self.pager.update_meta(change_meta)?;
         self.pager.file.sync_data()?;
         self.pager.sync_calls.fetch_add(1, Ordering::Relaxed);
         Pager::invalidate_dwb_file(&mut self.guard, self.written_len);
@@ -1104,7 +1146,7 @@ impl<'a> DoublewriteStream<'a> {
     }
 
     pub fn commit(self) -> Result<()> {
-        self.commit_with_hook(|| Ok(()))
+        self.commit_with_meta(|_| ())
     }
 }
 

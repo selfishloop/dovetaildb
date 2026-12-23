@@ -1,0 +1,101 @@
+//! Crashes in the middle of a checkpoint. Run with `--features failpoints`.
+#![cfg(feature = "failpoints")]
+
+use dovetail_common::Value;
+use dovetail_db::{Connection, Database, DatabaseOptions};
+use std::path::Path;
+use std::process::Command;
+use std::sync::Arc;
+
+const CRASH_DB: &str = "DOVETAIL_CHECKPOINT_CRASH_DB";
+
+fn open(path: &Path, encrypted: bool) -> Arc<Database> {
+    let options = DatabaseOptions {
+        wal_checkpoint_threshold_bytes: 0,
+        encryption_key: encrypted.then_some([7; 32]),
+        ..Default::default()
+    };
+    Arc::new(Database::open(path, options).unwrap())
+}
+
+fn insert(db: &Arc<Database>, ids: impl Iterator<Item = i64>) {
+    let mut conn = Connection::new(db.clone());
+    let stmt = db.prepare("INSERT INTO t VALUES ($1, $2)").unwrap();
+    conn.begin().unwrap();
+    for id in ids {
+        let row = [Value::Int64(id), Value::Text(format!("row_{id:0100}"))];
+        conn.execute_prepared(&stmt, &row).unwrap();
+    }
+    conn.commit().unwrap();
+}
+
+fn assert_state(db: &Database, rows: i64, step: &str) {
+    assert_eq!(db.verify_integrity(false), ["ok"], "{step}");
+    let count = db.execute_sql("SELECT COUNT(*) FROM t").unwrap().rows;
+    assert_eq!(count, [[Value::Int64(rows)]], "{step}");
+}
+
+/// Text that does not get smaller by compression.
+fn noise(seed: u64, len: usize) -> String {
+    let mut x = seed * 7919 + 1;
+    let letters = (0..len).map(|_| {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        char::from(b'a' + (x % 26) as u8)
+    });
+    letters.collect()
+}
+
+/// The part that crashes, run by the test below in its own process.
+#[test]
+fn child_that_crashes() {
+    let Ok(path) = std::env::var(CRASH_DB) else { return };
+    let (path, failpoint) = path.split_once('|').unwrap();
+    let db = open(Path::new(path), failpoint.starts_with("encrypted "));
+    db.execute_sql("CREATE TABLE t (id BIGINT PRIMARY KEY, s TEXT)").unwrap();
+    db.execute_sql("CREATE TABLE large (id BIGINT PRIMARY KEY, s TEXT)").unwrap();
+    insert(&db, (0..20_000).step_by(10));
+    for id in 0..60 {
+        db.execute_sql(&format!("INSERT INTO large VALUES ({id}, '{}')", noise(id, 60_000))).unwrap();
+    }
+    db.checkpoint().unwrap();
+    // Fills the free list, from which the rows below then take their pages.
+    db.execute_sql("UPDATE large SET s = 'small'").unwrap();
+    db.checkpoint().unwrap();
+    insert(&db, (1..20_000).step_by(2));
+    std::env::set_var("DOVETAIL_FAILPOINT", failpoint.trim_start_matches("encrypted "));
+    let _ = db.checkpoint();
+    panic!("did not crash");
+}
+
+#[test]
+fn a_crash_during_a_checkpoint_loses_nothing() {
+    for failpoint in [
+        "dwb_mid_write",
+        "dwb_after_sync_mid_data_flush",
+        "encrypted dwb_after_sync_mid_data_flush",
+        "ckpt_after_data_before_wal_reset",
+    ] {
+        let dir = std::env::temp_dir().join(format!("dovetail_ckpt_crash_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.dtdb");
+        let status = Command::new(std::env::current_exe().unwrap())
+            .args(["child_that_crashes", "--exact", "--nocapture"])
+            .env(CRASH_DB, format!("{}|{failpoint}", path.display()))
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(99), "{failpoint}");
+
+        let encrypted = failpoint.starts_with("encrypted ");
+        let db = open(&path, encrypted);
+        assert_state(&db, 12_000, &format!("{failpoint}: reopened"));
+        insert(&db, 100_000..130_000);
+        assert_state(&db, 42_000, &format!("{failpoint}: more rows"));
+        db.checkpoint().unwrap();
+        drop(db);
+        assert_state(&open(&path, encrypted), 42_000, &format!("{failpoint}: reopened again"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
