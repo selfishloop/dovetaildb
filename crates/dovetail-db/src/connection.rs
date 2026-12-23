@@ -1507,8 +1507,6 @@ impl Connection {
             Ok(None)
         } else {
             let db = &self.db;
-            // Acquire statuses read guard BEFORE latching any B+Tree page to match the global
-            // lock order (`statuses` -> `tree_latch` -> `page_latch`) and prevent SRWLock inversion.
             let vis = db.txn_mgr.visibility_guard();
             let prev = entry
                 .tree

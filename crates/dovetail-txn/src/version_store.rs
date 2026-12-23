@@ -232,7 +232,6 @@ impl VersionStore {
     }
 
     /// Walks the version chain for `(table_id, key)` to find the exact historical version visible to `snapshot`.
-    /// Enforces global lock order `txn_mgr.statuses` -> `version_store.shard` (prevents 3-thread RwLock deadlock).
     pub fn find_visible(
         &self,
         table_id: TableId,
@@ -419,7 +418,6 @@ impl VersionStore {
 
     /// Garbage-collects all historical versions whose `xmax` committed strictly before `oldest_needed_ts`.
     /// Returns the number of reclaimed versions.
-    /// Enforces global lock order `txn_mgr.statuses` -> `version_store.shard` (prevents 3-thread RwLock deadlock).
     pub fn gc(&self, oldest_needed_ts: Timestamp, txn_mgr: &TxnManager) -> usize {
         if self.total_versions.load(Ordering::Relaxed) == 0 {
             return 0;

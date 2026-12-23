@@ -1,9 +1,11 @@
 use std::collections::{BTreeMap, HashMap};
 use std::ops::Deref;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Mutex, RwLock, RwLockReadGuard};
+use std::sync::{Mutex, RwLock};
 
 use dovetail_common::TxnId;
+
+use crate::status_table::{StatusTable, StatusView};
 
 pub type Timestamp = u64;
 
@@ -28,15 +30,16 @@ pub struct TxnManager {
     commit_ts: AtomicU64,
     /// Map of active `txn_id -> read_ts` for GC watermark computation.
     active_txns: RwLock<HashMap<TxnId, Timestamp>>,
-    /// Map of recent `txn_id -> TxnStatus` (Committed(ts) / Aborted / Active).
+    /// Held while `statuses` and `commit_ts` change. Locked after `active_txns`.
+    commits: Mutex<()>,
+    /// Status of recent transactions (Committed(ts) / Aborted / Active).
     /// Historical transactions whose commit_ts <= `pruned_watermark` are treated as committed
     /// at timestamp 0 (visible to every active and future snapshot!).
-    statuses: RwLock<HashMap<TxnId, TxnStatus>>,
+    statuses: StatusTable,
     /// All transactions with `txn_id <= committed_before_watermark` that were NOT aborted are
     /// guaranteed committed before any currently active snapshot.
     pruned_watermark: AtomicU64,
     /// Snapshots of running reads outside a transaction: a lower bound of each `read_ts`, counted.
-    /// Never lock `statuses` while holding this lock: readers drop their snapshot while they hold it.
     readers: Mutex<BTreeMap<Timestamp, usize>>,
     reader_count: AtomicUsize,
 }
@@ -76,7 +79,8 @@ impl TxnManager {
             next_txn_id: AtomicU64::new(start),
             commit_ts: AtomicU64::new(1),
             active_txns: RwLock::new(HashMap::new()),
-            statuses: RwLock::new(HashMap::new()),
+            commits: Mutex::new(()),
+            statuses: StatusTable::default(),
             pruned_watermark: AtomicU64::new(start.saturating_sub(1)),
             readers: Mutex::new(BTreeMap::new()),
             reader_count: AtomicUsize::new(0),
@@ -98,10 +102,10 @@ impl TxnManager {
     /// needed by this snapshot and `read_ts` never observes a half-committed transaction.
     pub fn begin(&self) -> Snapshot {
         let mut active = self.active_txns.write().unwrap();
-        let mut st = self.statuses.write().unwrap();
+        let _commits = self.commits.lock().unwrap();
         let txn_id = self.next_txn_id.fetch_add(1, Ordering::AcqRel);
         let read_ts = self.commit_ts.load(Ordering::Acquire);
-        st.insert(txn_id, TxnStatus::Active);
+        self.statuses.set(txn_id, TxnStatus::Active);
         active.insert(txn_id, read_ts);
         Snapshot { txn_id, read_ts }
     }
@@ -111,8 +115,9 @@ impl TxnManager {
         let registered_ts = {
             let mut readers = self.readers.lock().unwrap();
             // Counted before `read_ts` is taken: a writer that commits after that sees the reader.
-            self.reader_count.fetch_add(1, Ordering::AcqRel);
-            let ts = self.commit_ts.load(Ordering::Acquire);
+            // `SeqCst` here, in `publish_commit` and in `has_snapshots`: one of the two sees the other.
+            self.reader_count.fetch_add(1, Ordering::SeqCst);
+            let ts = self.commit_ts.load(Ordering::SeqCst);
             *readers.entry(ts).or_insert(0) += 1;
             ts
         };
@@ -127,21 +132,30 @@ impl TxnManager {
     /// sees. Use it only for single rows, and see `read_snapshot` for everything else.
     #[inline]
     pub fn read_only_snapshot(&self) -> Snapshot {
-        let _st = self.statuses.read().unwrap();
         Snapshot {
             txn_id: 0,
             read_ts: self.commit_ts.load(Ordering::Acquire),
         }
     }
 
+    /// Gives a transaction the next commit timestamp.
+    fn publish_commit(&self, txn_id: impl FnOnce() -> TxnId) -> (TxnId, Timestamp) {
+        let _commits = self.commits.lock().unwrap();
+        let txn_id = txn_id();
+        let ts = self.commit_ts.load(Ordering::Relaxed) + 1;
+        // Readers take no lock. The status comes first, so that whoever sees the new `commit_ts` also
+        // sees that the transaction has committed; until then its timestamp is newer than any snapshot.
+        self.statuses.set(txn_id, TxnStatus::Committed(ts));
+        self.commit_ts.fetch_add(1, Ordering::SeqCst);
+        (txn_id, ts)
+    }
+
     /// Atomically assigns a fresh monotonic CommitTS, publishes `Committed(ts)`, and removes
-    /// `txn_id` from `active_txns` under consistent lock order (`active_txns` -> `statuses`).
+    /// `txn_id` from `active_txns` under consistent lock order (`active_txns` -> `commits`).
     pub fn commit(&self, txn_id: TxnId) -> Timestamp {
         let ts = {
             let mut active = self.active_txns.write().unwrap();
-            let mut st = self.statuses.write().unwrap();
-            let ts = self.commit_ts.fetch_add(1, Ordering::AcqRel) + 1;
-            st.insert(txn_id, TxnStatus::Committed(ts));
+            let ts = self.publish_commit(|| txn_id).1;
             active.remove(&txn_id);
             ts
         };
@@ -154,8 +168,8 @@ impl TxnManager {
     /// Marks `txn_id` aborted and removes it from the active set atomically.
     pub fn abort(&self, txn_id: TxnId) {
         let mut active = self.active_txns.write().unwrap();
-        let mut st = self.statuses.write().unwrap();
-        st.insert(txn_id, TxnStatus::Aborted);
+        let _commits = self.commits.lock().unwrap();
+        self.statuses.set(txn_id, TxnStatus::Aborted);
         active.remove(&txn_id);
     }
 
@@ -163,20 +177,14 @@ impl TxnManager {
     /// Safe iff no B+Tree row or VersionStore entry ever received `xmin == txn_id` or `xmax == txn_id`.
     pub fn end_read_only(&self, txn_id: TxnId) {
         let mut active = self.active_txns.write().unwrap();
-        let mut st = self.statuses.write().unwrap();
+        let _commits = self.commits.lock().unwrap();
         active.remove(&txn_id);
-        st.remove(&txn_id);
+        self.statuses.remove(txn_id);
     }
 
     /// Marks an autocommit transaction committed (used by single-op fast paths like `put_row_i64`).
     pub fn commit_autocommit(&self) -> (TxnId, Timestamp) {
-        let (txn_id, ts) = {
-            let mut st = self.statuses.write().unwrap();
-            let txn_id = self.next_txn_id.fetch_add(1, Ordering::AcqRel);
-            let ts = self.commit_ts.fetch_add(1, Ordering::AcqRel) + 1;
-            st.insert(txn_id, TxnStatus::Committed(ts));
-            (txn_id, ts)
-        };
+        let (txn_id, ts) = self.publish_commit(|| self.reserve_txn_id());
         if (ts & 0x7FFF) == 0 {
             let _ = self.prune_committed();
         }
@@ -193,12 +201,7 @@ impl TxnManager {
     /// Publishes a previously reserved autocommit `TxnId` as committed.
     #[inline]
     pub fn commit_reserved(&self, txn_id: TxnId) -> Timestamp {
-        let ts = {
-            let mut st = self.statuses.write().unwrap();
-            let ts = self.commit_ts.fetch_add(1, Ordering::AcqRel) + 1;
-            st.insert(txn_id, TxnStatus::Committed(ts));
-            ts
-        };
+        let ts = self.publish_commit(|| txn_id).1;
         if (ts & 0x7FFF) == 0 {
             let _ = self.prune_committed();
         }
@@ -208,7 +211,7 @@ impl TxnManager {
     /// Reclaims old `Committed(ts)` entries strictly older than every active snapshot AND
     /// outside a 16,384-commit safety window for short-lived autocommit reads.
     /// Never removes `Active` or `Aborted` entries, preserving 100% MVCC visibility & PK semantics.
-    /// Acquires locks in global order (`active_txns` -> `statuses`) to prevent deadlocks.
+    /// Acquires locks in global order (`active_txns` -> `commits`) to prevent deadlocks.
     pub fn prune_committed(&self) -> usize {
         const SAFETY_WINDOW: u64 = 16_384;
         let active = self.active_txns.read().unwrap();
@@ -220,25 +223,14 @@ impl TxnManager {
             .min()
             .unwrap_or(cur_ts)
             .min(cur_ts.saturating_sub(SAFETY_WINDOW));
-        let mut st = self.statuses.write().unwrap();
-        let before = st.len();
-        if before <= (SAFETY_WINDOW as usize) {
-            return 0;
-        }
-        st.retain(|_, status| match *status {
-            TxnStatus::Committed(cts) => cts > safe_ts,
-            TxnStatus::Active | TxnStatus::Aborted => true,
-        });
-        if st.capacity() > 65_536 && st.len() * 4 < st.capacity() {
-            st.shrink_to(32_768);
-        }
-        before.saturating_sub(st.len())
+        let _commits = self.commits.lock().unwrap();
+        self.statuses.prune(safe_ts)
     }
 
     /// Current number of entries retained in the transaction status table.
     #[inline]
     pub fn status_table_len(&self) -> usize {
-        self.statuses.read().unwrap().len()
+        self.statuses.len()
     }
 
     /// Returns true if any explicit `BEGIN` transaction is currently in flight.
@@ -251,7 +243,7 @@ impl TxnManager {
     /// after they have committed: snapshots taken later see the new version.
     #[inline]
     pub fn has_snapshots(&self) -> bool {
-        self.reader_count.load(Ordering::Acquire) != 0 || self.has_active_txns()
+        self.reader_count.load(Ordering::SeqCst) != 0 || self.has_active_txns()
     }
 
     /// Returns the number of currently active explicit/snapshot transactions.
@@ -281,9 +273,8 @@ impl TxnManager {
         if txn_id <= self.pruned_watermark.load(Ordering::Acquire) {
             return Some(0);
         }
-        let st = self.statuses.read().unwrap();
-        match st.get(&txn_id) {
-            Some(TxnStatus::Committed(ts)) => Some(*ts),
+        match self.statuses.get(txn_id) {
+            Some(TxnStatus::Committed(ts)) => Some(ts),
             Some(TxnStatus::Active) | Some(TxnStatus::Aborted) => None,
             // Loaded from disk after reopen -> already durably committed before this session!
             None => Some(0),
@@ -295,8 +286,7 @@ impl TxnManager {
         if txn_id == 0 || txn_id <= self.pruned_watermark.load(Ordering::Acquire) {
             return TxnStatus::Committed(0);
         }
-        let st = self.statuses.read().unwrap();
-        st.get(&txn_id).copied().unwrap_or(TxnStatus::Committed(0))
+        self.statuses.get(txn_id).unwrap_or(TxnStatus::Committed(0))
     }
 
     /// Core Snapshot Isolation visibility check for a tuple `(xmin, xmax)` under `snapshot`.
@@ -336,12 +326,12 @@ impl TxnManager {
         }
     }
 
-    /// Acquires a single shared read guard over the transaction status table so bulk scans
-    /// can perform 100K+ MVCC visibility checks with ZERO per-row lock acquisitions.
+    /// Lets bulk scans check the visibility of many rows without a lock per row. Transactions can end
+    /// meanwhile, which does not change what a snapshot sees.
     #[inline]
     pub fn visibility_guard(&self) -> VisibilityGuard<'_> {
         VisibilityGuard {
-            statuses: self.statuses.read().unwrap(),
+            statuses: self.statuses.view(),
             pruned_watermark: self.pruned_watermark.load(Ordering::Acquire),
         }
     }
@@ -363,7 +353,7 @@ impl TxnManager {
 
 /// Lock-amortized MVCC visibility evaluator for high-speed table scans and vectorized batches.
 pub struct VisibilityGuard<'a> {
-    statuses: RwLockReadGuard<'a, HashMap<TxnId, TxnStatus>>,
+    statuses: StatusView<'a>,
     pruned_watermark: u64,
 }
 
@@ -373,8 +363,8 @@ impl<'a> VisibilityGuard<'a> {
         if txn_id == 0 || txn_id <= self.pruned_watermark {
             return Some(0);
         }
-        match self.statuses.get(&txn_id) {
-            Some(TxnStatus::Committed(ts)) => Some(*ts),
+        match self.statuses.get(txn_id) {
+            Some(TxnStatus::Committed(ts)) => Some(ts),
             Some(TxnStatus::Active) | Some(TxnStatus::Aborted) => None,
             None => Some(0),
         }
@@ -388,7 +378,7 @@ impl<'a> VisibilityGuard<'a> {
         if row_xmin <= self.pruned_watermark {
             return false;
         }
-        match self.statuses.get(&row_xmin).copied().unwrap_or(TxnStatus::Committed(0)) {
+        match self.statuses.get(row_xmin).unwrap_or(TxnStatus::Committed(0)) {
             TxnStatus::Active => true,
             TxnStatus::Committed(cts) => cts > snapshot.read_ts,
             TxnStatus::Aborted => false,
@@ -401,8 +391,7 @@ impl<'a> VisibilityGuard<'a> {
             return TxnStatus::Committed(0);
         }
         self.statuses
-            .get(&txn_id)
-            .copied()
+            .get(txn_id)
             .unwrap_or(TxnStatus::Committed(0))
     }
 

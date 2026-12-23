@@ -1,5 +1,6 @@
 pub mod lock_manager;
 pub mod snapshot;
+mod status_table;
 pub mod version_store;
 
 pub use lock_manager::RowLockManager;
@@ -93,5 +94,67 @@ mod tests {
         assert_eq!(tm.status_of(aborted.txn_id), TxnStatus::Aborted);
         let fresh_snap = tm.read_only_snapshot();
         assert!(tm.is_visible(first_after_reader, 0, &fresh_snap));
+    }
+
+    /// Regression: a commit waited until a running scan had released its visibility guard.
+    #[test]
+    fn commits_do_not_wait_for_scans() {
+        let tm = TxnManager::new(1);
+        let old = tm.begin();
+        let snapshot = tm.read_snapshot();
+        let scan = tm.visibility_guard();
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                tm.commit(old.txn_id);
+                for _ in 0..100_000 {
+                    tm.commit_autocommit();
+                }
+            });
+        });
+        assert!(!scan.is_visible(old.txn_id, 0, &snapshot));
+        let newest = tm.next_txn_id_hint() - 1;
+        assert!(!scan.is_visible(newest, 0, &snapshot));
+        assert!(scan.is_visible(newest, 0, &tm.read_only_snapshot()));
+    }
+
+    /// Every snapshot sees all transactions up to its `read_ts` and none after it.
+    #[test]
+    fn snapshots_are_consistent_while_others_commit() {
+        let tm = TxnManager::new(1);
+        // The newest transaction that has ended; 0 in the end.
+        let ended = std::sync::atomic::AtomicU64::new(tm.commit_autocommit().0);
+        let order = std::sync::atomic::Ordering::SeqCst;
+        std::thread::scope(|s| {
+            for _ in 0..3 {
+                s.spawn(|| loop {
+                    let vis = tm.visibility_guard();
+                    let ended_before = ended.load(order);
+                    let snapshot = tm.read_snapshot();
+                    for _ in 0..3 {
+                        let now = ended.load(order);
+                        if now == 0 || ended_before == 0 {
+                            return;
+                        }
+                        for id in ended_before.saturating_sub(300).max(1)..=now {
+                            let visible = vis.is_visible(id, 0, &snapshot);
+                            assert!(visible || id > ended_before, "{id} is missing");
+                            assert_eq!(visible, tm.is_visible(id, 0, &snapshot));
+                            assert_eq!(visible, vis.commit_ts_of(id).unwrap() <= snapshot.read_ts);
+                        }
+                    }
+                });
+            }
+            for i in 0..200_000 {
+                let id = if i % 3 == 0 {
+                    let txn = tm.begin();
+                    tm.commit(txn.txn_id);
+                    txn.txn_id
+                } else {
+                    tm.commit_autocommit().0
+                };
+                ended.store(id, order);
+            }
+            ended.store(0, order);
+        });
     }
 }
