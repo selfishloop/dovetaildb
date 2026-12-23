@@ -3488,7 +3488,7 @@ impl Database {
         snap: &Snapshot,
         lookup: impl FnMut(IndexKeys<'_>) -> Result<Vec<i64>>,
     ) -> Result<Vec<Vec<Value>>> {
-        let pks = self.unchecked_candidates(entry, index, lookup)?;
+        let pks = self.unchecked_candidates(entry, index, snap, lookup)?;
         let candidates = crate::IndexCandidates { pks, changed: HashSet::new() };
         self.fetch_candidates(entry, filter, snap, true, candidates)
     }

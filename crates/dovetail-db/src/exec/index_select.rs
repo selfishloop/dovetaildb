@@ -149,9 +149,9 @@ impl Database {
         if let (true, Lookup::Scalar(ScalarIndexQuery::EqI64(value))) = (exact_int, &query) {
             let pk_column = (!entry.constraints.synthetic_pk).then_some(schema.primary_key_col);
             if columns.iter().all(|c| *c == column || Some(*c) == pk_column) {
-                if let Some(settled) = self.settled_indexes(snap) {
+                if let Some(settled) = index.settled_keys(snap, &self.txn_mgr) {
                     let pks = lookup(index.current_keys())?;
-                    if self.settled_indexes(snap) == Some(settled) {
+                    if index.keys_unchanged(settled) {
                         let row = |pk| {
                             let value = |c: &usize| if *c == column { *value } else { pk };
                             columns.iter().map(|c| Value::Int64(value(c))).collect()
@@ -162,7 +162,7 @@ impl Database {
             }
         }
 
-        let pks = self.unchecked_candidates(&entry, &index, lookup)?;
+        let pks = self.unchecked_candidates(&entry, &index, snap, lookup)?;
         let rows = self.rows_at_snapshot(&entry, &pks, snap, |_, row| {
             let compared = [row.get_value(column).to_owned()];
             if !is_truthy(&eval_bound(&condition, &compared, &self.json_dict)?) {

@@ -235,3 +235,166 @@ fn groups_are_consistent_next_to_writers() {
     drop(db);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The index alone answers `SELECT id`, also next to writers that do not touch its column. Every other
+/// way to change its keys must be noticed.
+#[test]
+fn keys_that_change_are_noticed() {
+    let (dir, db) = open("settled", 4096);
+    db.execute_sql("CREATE TABLE s (id BIGINT PRIMARY KEY, g BIGINT, v BIGINT)").unwrap();
+    let table = db.table_id("s").unwrap();
+    let put = |id: i64, g: i64, v: i64| db.put_row_i64(table, id, &[id, g, v].map(Value::Int64)).unwrap();
+    for id in 0..10 {
+        put(id, 1, 0);
+    }
+    let sql = "SELECT id FROM s WHERE g = 1";
+    let ids = |rows: Vec<Vec<Value>>| -> Vec<i64> {
+        let id = |row: Vec<Value>| match row[0] {
+            Value::Int64(id) => id,
+            _ => panic!("{row:?}"),
+        };
+        let mut ids: Vec<i64> = rows.into_iter().map(id).collect();
+        ids.sort_unstable();
+        ids
+    };
+    let now = || {
+        let first = ids(db.execute_sql(sql).unwrap().rows);
+        assert_eq!(ids(db.execute_sql(sql).unwrap().rows), first);
+        first
+    };
+    let seen_by = |conn: &mut Connection| ids(conn.execute_sql(sql).unwrap().rows);
+    let conn = || Connection::new(db.clone());
+
+    // A transaction that began before the index has uncommitted rows in it.
+    let mut early = conn();
+    early.begin().unwrap();
+    early.execute_sql("INSERT INTO s VALUES (100, 1, 0)").unwrap();
+    early.execute_sql("UPDATE s SET g = 2 WHERE id = 0").unwrap();
+    db.execute_sql("CREATE INDEX sg ON s (g)").unwrap();
+    assert_eq!(now(), (0..10).collect::<Vec<_>>());
+    early.rollback().unwrap();
+    assert_eq!(now(), (0..10).collect::<Vec<_>>());
+
+    // Open transactions: with another column, with the indexed one, and a savepoint.
+    let (mut old, mut other, mut writer) = (conn(), conn(), conn());
+    old.begin().unwrap();
+    assert_eq!(seen_by(&mut old).len(), 10);
+    other.begin().unwrap();
+    other.execute_sql("UPDATE s SET v = 7 WHERE id = 1").unwrap();
+    assert_eq!(now().len(), 10);
+    writer.begin().unwrap();
+    writer.execute_sql("UPDATE s SET v = 8 WHERE id = 2").unwrap();
+    writer.execute_sql("SAVEPOINT a").unwrap();
+    writer.execute_sql("UPDATE s SET g = 2 WHERE id = 2").unwrap();
+    writer.execute_sql("DELETE FROM s WHERE id = 3").unwrap();
+    writer.execute_sql("INSERT INTO s VALUES (50, 1, 0)").unwrap();
+    assert_eq!(now(), (0..10).collect::<Vec<_>>());
+    assert_eq!(seen_by(&mut writer), [0, 1, 4, 5, 6, 7, 8, 9, 50]);
+    writer.execute_sql("ROLLBACK TO SAVEPOINT a").unwrap();
+    assert_eq!(seen_by(&mut writer), (0..10).collect::<Vec<_>>());
+    writer.execute_sql("DELETE FROM s WHERE id = 4").unwrap();
+    assert_eq!(now(), (0..10).collect::<Vec<_>>());
+    writer.commit().unwrap();
+    let after = vec![0, 1, 2, 3, 5, 6, 7, 8, 9];
+    assert_eq!(now(), after);
+    assert_eq!(seen_by(&mut other), (0..10).collect::<Vec<_>>());
+    other.commit().unwrap();
+    assert_eq!(now(), after);
+
+    // Autocommit writes, while `old` still sees everything as it was.
+    put(5, 2, 0);
+    assert_eq!(now(), [0, 1, 2, 3, 6, 7, 8, 9]);
+    db.delete_row_i64(table, 6).unwrap();
+    assert_eq!(now(), [0, 1, 2, 3, 7, 8, 9]);
+    db.delete_batch_i64(table, &[7, 8]).unwrap();
+    assert_eq!(now(), [0, 1, 2, 3, 9]);
+    let row = |id: i64, g: i64| (id, [id, g, 0].map(Value::Int64).to_vec());
+    db.insert_batch_i64(table, &[row(9, 2), row(60, 1), row(4, 1)]).unwrap();
+    assert_eq!(now(), [0, 1, 2, 3, 4, 60]);
+    put(60, 1, 5);
+    assert_eq!(now(), [0, 1, 2, 3, 4, 60]);
+    assert_eq!(seen_by(&mut old), (0..10).collect::<Vec<_>>());
+    old.commit().unwrap();
+    db.execute_sql("ALTER TABLE s DROP COLUMN v").unwrap();
+    assert_eq!(now(), [0, 1, 2, 3, 4, 60]);
+    assert_eq!(db.verify_integrity(false), ["ok"]);
+    drop((old, other, writer, early));
+    let _ = conn;
+    drop(db);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Rows move between two groups with autocommit writes and in transactions, next to writers that change
+/// other columns, so that the index is settled now and then. No reader may see a row twice or miss one.
+#[test]
+fn rows_that_move_between_groups() {
+    const ROWS: i64 = 40;
+    let (dir, db) = open("moving", 4096);
+    db.execute_sql("CREATE TABLE m (id BIGINT PRIMARY KEY, g BIGINT, v BIGINT)").unwrap();
+    db.execute_sql("CREATE INDEX mg ON m (g)").unwrap();
+    let table = db.table_id("m").unwrap();
+    for id in 0..ROWS {
+        db.put_row_i64(table, id, &[id, id % 2, 0].map(Value::Int64)).unwrap();
+    }
+    let seconds = std::env::var("INDEX_TEST_SECONDS").ok().and_then(|s| s.parse().ok());
+    let until = Instant::now() + seconds.map_or(Duration::from_millis(1500), Duration::from_secs);
+    let (moves, reads) = (AtomicU64::new(0), AtomicU64::new(0));
+    std::thread::scope(|s| {
+        // Swaps the groups of two rows at once: each group always has the same number of rows.
+        let (db, moves, reads) = (&db, &moves, &reads);
+        s.spawn(move || {
+            let mut conn = Connection::new(db.clone());
+            let mut n = 0i64;
+            while Instant::now() < until {
+                n += 1;
+                let a = n * 2 % ROWS;
+                let swapped = n / (ROWS / 2) % 2;
+                let rows = [(a, 1 - swapped), (a + 1, swapped)];
+                if n % 3 == 0 {
+                    let row = |(id, g): (i64, i64)| (id, [id, g, n].map(Value::Int64).to_vec());
+                    db.insert_batch_i64(table, &rows.map(row)).unwrap();
+                } else {
+                    conn.begin().unwrap();
+                    for (id, g) in rows {
+                        conn.execute_sql(&format!("UPDATE m SET g = {g} WHERE id = {id}")).unwrap();
+                    }
+                    conn.commit().unwrap();
+                }
+                moves.fetch_add(1, Relaxed);
+                if n % 4 == 0 {
+                    std::thread::sleep(Duration::from_micros(200));
+                }
+            }
+        });
+        s.spawn(move || {
+            let mut conn = Connection::new(db.clone());
+            db.execute_sql("INSERT INTO m VALUES (1000, 77, 0)").unwrap();
+            while Instant::now() < until {
+                conn.execute_sql("UPDATE m SET v = v + 1 WHERE id = 1000").unwrap();
+            }
+        });
+        for r in 0..2 {
+            s.spawn(move || {
+                let mut conn = Connection::new(db.clone());
+                while Instant::now() < until {
+                    for columns in ["id", "id, v"] {
+                        let sql = |g: i64| format!("SELECT {columns} FROM m WHERE g = {g}");
+                        let one = db.execute_sql(&sql(r)).unwrap().rows;
+                        assert_eq!(one.len() as i64, ROWS / 2, "{columns}");
+                        conn.begin().unwrap();
+                        let mut both = conn.execute_sql(&sql(0)).unwrap().rows;
+                        both.extend(conn.execute_sql(&sql(1)).unwrap().rows);
+                        conn.commit().unwrap();
+                        let ids: Vec<_> = sorted(both).into_iter().map(|row| row[0].clone()).collect();
+                        assert_eq!(ids, (0..ROWS).map(Value::Int64).collect::<Vec<_>>());
+                        reads.fetch_add(3, Relaxed);
+                    }
+                }
+            });
+        }
+    });
+    println!("{moves:?} moves, {reads:?} reads");
+    assert_eq!(db.verify_integrity(false), ["ok"]);
+    drop(db);
+    let _ = std::fs::remove_dir_all(&dir);
+}

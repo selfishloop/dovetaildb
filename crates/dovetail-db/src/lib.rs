@@ -196,6 +196,11 @@ impl TableEntry {
         self.json_indexes.read().unwrap().values().any(|idx| idx.unique)
     }
 
+    /// For autocommit writes that change all their rows in every index.
+    fn begin_key_changes(&self) -> Vec<json_index::KeyChange> {
+        self.json_indexes.read().unwrap().values().map(|idx| idx.begin_key_change()).collect()
+    }
+
     /// The same table after a change of its schema, indexes or constraints.
     fn altered(
         &self,
@@ -1026,6 +1031,7 @@ impl Database {
                     unique: imeta.unique || imeta.name.starts_with("__unique_"),
                     created_epoch: 0,
                     old_keys: Default::default(),
+                    key_changes: Default::default(),
                 });
                 if unbuilt {
                     to_rebuild.push((entry.clone(), idx));
@@ -1763,7 +1769,7 @@ impl Database {
                 })
             };
             let mut supported = true;
-            let pks = self.unchecked_candidates(child, &idx, |keys| {
+            let pks = self.unchecked_candidates(child, &idx, snap, |keys| {
                 let found = lookup(keys)?;
                 supported = found.is_some();
                 Ok(found.unwrap_or_default())
@@ -2704,6 +2710,7 @@ impl Database {
                 unique: idx.unique,
                 created_epoch: 0,
                 old_keys: Default::default(),
+                key_changes: Default::default(),
             });
             new_idxs.insert(iname, fresh_idx);
         }
@@ -2976,6 +2983,16 @@ impl Database {
         // Ensure any newly interned JSON key IDs are durable on disk before WAL commit!
         self.flush_json_dict_if_dirty()?;
 
+        let live_row = old_row
+            .as_deref()
+            .filter(|old| dovetail_storage::row_xmin_xmax(old).map_or(true, |(_, xmax)| xmax == 0));
+        let mut key_changes = Vec::new();
+        for idx in &idxs {
+            if idx.has_other_keys(&entry.schema, &key, live_row, &row_buf)? {
+                key_changes.push(idx.begin_key_change());
+            }
+        }
+
         {
             let _ckpt_guard = self.checkpoint_gate.read().unwrap();
             // Write-Ahead: log compact physiological record & commit via Group Commit BEFORE page mutation!
@@ -3073,6 +3090,7 @@ impl Database {
             }
         }
 
+        let _key_changes = entry.begin_key_changes();
         let _index_change = (!entry.json_indexes.read().unwrap().is_empty())
             .then(|| {
                 let keys = rows.iter().map(|(pk, _)| encode_i64_key(*pk)).collect();
@@ -3223,6 +3241,7 @@ impl Database {
         let key = encode_i64_key(pk);
         let _index_change = (!entry.json_indexes.read().unwrap().is_empty())
             .then(|| self.version_store.begin_index_change(table_id, vec![key]));
+        let _key_changes = entry.begin_key_changes();
         let txn_id = self.txn_mgr.reserve_txn_id();
 
         // Acquire exclusive row lock BEFORE deleting -> prevents lost deletes & resurrection races!
@@ -3293,6 +3312,7 @@ impl Database {
             return Ok(0);
         }
         let entry = self.get_table(table_id)?;
+        let _key_changes = entry.begin_key_changes();
         let _index_change = (!entry.json_indexes.read().unwrap().is_empty())
             .then(|| {
                 let keys = pks.iter().map(|&pk| encode_i64_key(pk)).collect();
@@ -3644,13 +3664,20 @@ impl Database {
         Ok(IndexCandidates { pks, changed })
     }
 
-    /// Like `index_candidates`, for callers that check the condition on every row.
+    /// Like `index_candidates`, for callers that check the condition on every row as `snapshot` sees it.
     pub(crate) fn unchecked_candidates(
         &self,
         entry: &TableEntry,
         index: &JsonIndex,
-        lookup: impl FnMut(IndexKeys<'_>) -> Result<Vec<i64>>,
+        snapshot: &Snapshot,
+        mut lookup: impl FnMut(IndexKeys<'_>) -> Result<Vec<i64>>,
     ) -> Result<Vec<i64>> {
+        if let Some(settled) = index.settled_keys(snapshot, &self.txn_mgr) {
+            let pks = lookup(index.current_keys())?;
+            if index.keys_unchanged(settled) {
+                return Ok(pks);
+            }
+        }
         self.find_candidates(entry, index, lookup, None)
     }
 
@@ -3910,6 +3937,7 @@ impl Database {
             unique,
             created_epoch: self.ddl_epoch.load(Ordering::Acquire) + 1,
             old_keys: Default::default(),
+            key_changes: Default::default(),
         });
         self.backfill_json_index(&entry, &idx)?;
         if !entry.constraints.temporary {
@@ -3966,6 +3994,7 @@ impl Database {
             unique,
             created_epoch: self.ddl_epoch.load(Ordering::Acquire) + 1,
             old_keys: Default::default(),
+            key_changes: Default::default(),
         });
         self.backfill_json_index(&entry, &idx)?;
         if !entry.constraints.temporary {
@@ -4008,6 +4037,7 @@ impl Database {
             unique: false,
             created_epoch: self.ddl_epoch.load(Ordering::Acquire) + 1,
             old_keys: Default::default(),
+            key_changes: Default::default(),
         });
         self.backfill_json_index(&entry, &idx)?;
         if !entry.constraints.temporary {
@@ -4057,6 +4087,7 @@ impl Database {
             unique,
             created_epoch: self.ddl_epoch.load(Ordering::Acquire) + 1,
             old_keys: Default::default(),
+            key_changes: Default::default(),
         });
         self.backfill_json_index(&entry, &idx)?;
         if !entry.constraints.temporary {
@@ -4104,6 +4135,7 @@ impl Database {
             unique: false,
             created_epoch: self.ddl_epoch.load(Ordering::Acquire) + 1,
             old_keys: Default::default(),
+            key_changes: Default::default(),
         });
         self.backfill_json_index(&entry, &idx)?;
         if !entry.constraints.temporary {
@@ -4373,7 +4405,7 @@ impl Database {
             Ok(idx.row_matches_predicate(&entry.schema, row)?
                 && json_index::verify_contains_on_row(row, &entry.schema, idx.json_col_idx, probe))
         };
-        let candidates = self.unchecked_candidates(&entry, &idx, |keys| {
+        let candidates = self.unchecked_candidates(&entry, &idx, &snap, |keys| {
             keys.lookup_gin_contains_candidates(probe)
         })?;
         let mut verified = Vec::with_capacity(candidates.len());
@@ -4429,7 +4461,7 @@ impl Database {
             }
         }
         let mut verified = Vec::new();
-        for pk in self.unchecked_candidates(entry, index, lookup)? {
+        for pk in self.unchecked_candidates(entry, index, &snap, lookup)? {
             if let Some(row) = self.row_bytes_at_snapshot(entry, &encode_i64_key(pk), &snap)? {
                 if matches(&row)? {
                     verified.push(pk);
@@ -4746,6 +4778,7 @@ impl Database {
                         unique: imeta.unique || imeta.name.starts_with("__unique_"),
                         created_epoch: 0,
                         old_keys: Default::default(),
+                        key_changes: Default::default(),
                     });
                     entry.json_indexes.write().unwrap().insert(imeta.name, idx);
                 }
@@ -5475,6 +5508,7 @@ mod tests {
                 unique: true,
                 created_epoch: 0,
                 old_keys: Default::default(),
+                key_changes: Default::default(),
             });
             idx.backfill_streaming(&entry.tree, &entry.schema, |_, xmax| xmax == 0, true, 0).unwrap();
             // Like an index created since the last checkpoint: it is built again after a crash.

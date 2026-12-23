@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 use std::ops::Bound;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, RwLock, RwLockReadGuard};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard};
 
 use dovetail_common::{DataType, DovetailError, PageId, Result, TableId, TableSchema};
 use dovetail_json::{
@@ -10,7 +10,7 @@ use dovetail_json::{
 };
 use crate::fts::FtsNode;
 use dovetail_storage::{decode_i64_key, encode_i64_key, BTree, RowView};
-use dovetail_txn::{VersionPositions, VersionStore};
+use dovetail_txn::{Snapshot, TxnManager, VersionPositions, VersionStore};
 
 /// Secondary index kind backed by DovetailDB's 16KB Hinted B+Tree.
 #[derive(Clone)]
@@ -44,6 +44,45 @@ pub struct JsonIndex {
     /// `Database::ddl_epoch` that `CREATE INDEX` ended with; 0 if no transaction can predate the index.
     pub(crate) created_epoch: u64,
     pub(crate) old_keys: OldKeys,
+    pub(crate) key_changes: KeyChanges,
+}
+
+/// Tells readers whether the current keys of an index are exactly those that their snapshot sees. That is
+/// so most of the time, because most writes do not change indexed columns, and then the old row versions
+/// do not matter. Not maintained for GIN and full-text indexes.
+#[repr(align(64))]
+pub(crate) struct KeyChanges {
+    /// Incremented before each change of the keys.
+    changes: AtomicU64,
+    /// Autocommit writes that change keys and have not committed yet. Unlike other transactions, they
+    /// are not in the list of active ones.
+    open: AtomicU64,
+    /// All transactions that made this many `changes` have ended, none after `settled_ts`.
+    settled: AtomicU64,
+    settled_ts: AtomicU64,
+    /// A number of `changes`, and a transaction id that is higher than those of who made them.
+    seen: Mutex<(u64, u64)>,
+}
+
+impl Default for KeyChanges {
+    fn default() -> Self {
+        Self {
+            changes: AtomicU64::new(1),
+            open: AtomicU64::new(0),
+            settled: AtomicU64::new(0),
+            settled_ts: AtomicU64::new(0),
+            seen: Mutex::new((0, 0)),
+        }
+    }
+}
+
+/// An autocommit write that changes keys of an index. To be dropped after it has committed.
+pub(crate) struct KeyChange(Arc<JsonIndex>);
+
+impl Drop for KeyChange {
+    fn drop(&mut self) {
+        self.0.key_changes.open.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 /// Index keys of the old row versions in the version store, so that a lookup finds those as quickly as
@@ -429,6 +468,7 @@ impl JsonIndex {
             unique: self.unique,
             created_epoch: self.created_epoch,
             old_keys: OldKeys::default(),
+            key_changes: KeyChanges::default(),
         }
     }
 
@@ -842,6 +882,64 @@ impl JsonIndex {
         Ok(None)
     }
 
+    /// Must be called before an autocommit write changes keys.
+    pub(crate) fn begin_key_change(self: &Arc<Self>) -> KeyChange {
+        self.key_changes.open.fetch_add(1, Ordering::SeqCst);
+        self.keys_change();
+        KeyChange(self.clone())
+    }
+
+    fn keys_change(&self) {
+        self.key_changes.changes.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// `Some` if `current_keys` are exactly the keys of the row versions that `snapshot` sees. The lookup
+    /// that follows is only valid if `keys_unchanged` says so afterwards.
+    pub(crate) fn settled_keys(&self, snapshot: &Snapshot, txn_mgr: &TxnManager) -> Option<u64> {
+        if matches!(self.kind, JsonIndexKind::Gin | JsonIndexKind::Fts) {
+            return None;
+        }
+        let state = &self.key_changes;
+        let changes = state.changes.load(Ordering::SeqCst);
+        if state.open.load(Ordering::SeqCst) != 0 {
+            return None;
+        }
+        if state.settled.load(Ordering::Acquire) != changes {
+            let mut seen = state.seen.try_lock().ok()?;
+            if seen.0 != changes {
+                *seen = (changes, txn_mgr.next_txn_id_hint());
+            }
+            let ts = txn_mgr.all_ended_before(seen.1)?;
+            state.settled_ts.fetch_max(ts, Ordering::AcqRel);
+            state.settled.store(changes, Ordering::Release);
+        }
+        (state.settled_ts.load(Ordering::Acquire) <= snapshot.read_ts).then_some(changes)
+    }
+
+    pub(crate) fn keys_unchanged(&self, settled: u64) -> bool {
+        self.key_changes.changes.load(Ordering::SeqCst) == settled
+    }
+
+    /// Whether `replace_row` would change keys.
+    pub(crate) fn has_other_keys(
+        &self,
+        schema: &TableSchema,
+        pk_be: &[u8; 8],
+        old_row_bytes: Option<&[u8]>,
+        new_row_bytes: &[u8],
+    ) -> Result<bool> {
+        let Some(old_row_bytes) = old_row_bytes else {
+            return Ok(true);
+        };
+        if matches!(self.kind, JsonIndexKind::Gin | JsonIndexKind::Fts) {
+            return Ok(true);
+        }
+        let (mut old, mut new) = (Vec::new(), Vec::new());
+        self.extract_keys_for_row(schema, pk_be, old_row_bytes, &mut old)?;
+        self.extract_keys_for_row(schema, pk_be, new_row_bytes, &mut new)?;
+        Ok(old != new)
+    }
+
     /// Replaces the entries of the old version of a row by those of the new one. Entries that both have
     /// stay in the index all the time, so that a unique key is never missing in between.
     pub(crate) fn replace_row(
@@ -860,6 +958,7 @@ impl JsonIndex {
             self.extract_keys_for_row(schema, pk_be, old_row_bytes, &mut old)?;
             self.extract_keys_for_row(schema, pk_be, new_row_bytes, &mut new)?;
             if old != new {
+                self.keys_change();
                 for k in &old {
                     let _ = self.tree.delete(k, lsn)?;
                 }
@@ -888,6 +987,7 @@ impl JsonIndex {
         row_bytes: &[u8],
         lsn: u64,
     ) -> Result<()> {
+        self.keys_change();
         let _update = self.lock_posting_lists();
         if matches!(self.kind, JsonIndexKind::Fts) {
             if !self.row_matches_predicate(schema, row_bytes)? {
@@ -960,6 +1060,7 @@ impl JsonIndex {
         old_row_bytes: &[u8],
         lsn: u64,
     ) -> Result<()> {
+        self.keys_change();
         let _update = self.lock_posting_lists();
         if matches!(self.kind, JsonIndexKind::Fts) {
             if !self.row_matches_predicate(schema, old_row_bytes)? {
@@ -1045,6 +1146,7 @@ impl JsonIndex {
         deltas: &[([u8; 8], Option<Vec<u8>>, Option<Vec<u8>>)],
         lsn: u64,
     ) -> Result<()> {
+        self.keys_change();
         let _update = self.lock_posting_lists();
         if deltas.is_empty() {
             return Ok(());
@@ -1395,6 +1497,7 @@ impl JsonIndex {
         allow_duplicates: bool,
         lsn: u64,
     ) -> Result<()> {
+        self.keys_change();
         keys_to_insert.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         keys_to_insert.dedup_by(|a, b| a.0 == b.0);
         if self.unique && !allow_duplicates {

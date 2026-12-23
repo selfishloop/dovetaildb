@@ -273,6 +273,16 @@ impl TxnManager {
         self.active_txns.read().unwrap().len()
     }
 
+    /// If every explicit transaction with an id below `txn_id` has ended, a timestamp that none of them
+    /// committed after. `None` also if that is not known without waiting.
+    pub fn all_ended_before(&self, txn_id: TxnId) -> Option<Timestamp> {
+        let active = self.active_txns.try_read().ok()?;
+        active
+            .keys()
+            .all(|&id| id >= txn_id)
+            .then(|| self.commit_ts.load(Ordering::Acquire))
+    }
+
     /// Row versions superseded before this commit timestamp are not needed by any running or future
     /// transaction or registered read.
     pub fn oldest_needed_ts(&self) -> Timestamp {
