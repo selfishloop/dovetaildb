@@ -6,7 +6,7 @@ use dovetail_common::{
     lz_compress, lz_decompress, DovetailError, Lsn, PageId, Result, INVALID_PAGE_ID,
 };
 
-use crate::buffer_pool::{BufferPool, PageReadGuard};
+use crate::buffer_pool::{BufferPool, PageReadGuard, PageWriteGuard};
 use crate::overflow::{
     decode_overflow_ptr, encode_overflow_ptr, free_overflow_chain, read_overflow_chain,
     write_overflow_chain_with_compressed, INLINE_COMPRESSED_FLAG, INLINE_COMPRESS_THRESHOLD,
@@ -1912,7 +1912,11 @@ impl BTree {
         I: IntoIterator<Item = (&'a [u8], &'a [u8])>,
     {
         let _tree_guard = self.tree_latch.write().unwrap();
-        let mut cached_rightmost_leaf: Option<(PageId, Vec<u8>)> = None;
+        // The rightmost leaf, if it received the previous key: larger keys belong there too. It stays
+        // latched as long as they fit.
+        let mut rightmost: Option<PageWriteGuard<'_>> = None;
+        let mut rightmost_id: Option<PageId> = None;
+        let mut previous_key: &[u8] = &[];
 
         for (key, value) in items {
             if key.len() > 2048 {
@@ -1921,38 +1925,39 @@ impl BTree {
                 ));
             }
 
+            if value.len() >= INLINE_COMPRESS_THRESHOLD {
+                // May need new pages for the value.
+                rightmost = None;
+            }
             let prepared = self.prepare_leaf_value(value, lsn)?;
             let (stored_value, val_kind) = prepared.as_parts();
 
-            if let Some((leaf_id, ref mut last_key)) = cached_rightmost_leaf {
-                if key > last_key.as_slice() {
-                    let mut leaf = self.pool.fetch_page_write(leaf_id)?;
-                    if leaf.next_page_id() == INVALID_PAGE_ID {
-                        let (ok, replaced_ovf) =
-                            leaf_try_insert(&mut leaf, key, stored_value, val_kind, upsert)?;
-                        if ok {
-                            if lsn > leaf.lsn() {
-                                leaf.set_lsn(lsn);
-                            }
-                            drop(leaf);
-                            if let Some(old_pid) = replaced_ovf {
-                                let _ = free_overflow_chain(&self.pool, old_pid);
-                            }
-                            last_key.clear();
-                            last_key.extend_from_slice(key);
-                            continue;
-                        }
+            if key <= previous_key {
+                rightmost_id = None;
+            }
+            if let Some(leaf_id) = rightmost_id {
+                let leaf = match &mut rightmost {
+                    Some(leaf) => leaf,
+                    None => rightmost.insert(self.pool.fetch_page_write(leaf_id)?),
+                };
+                let (ok, replaced_ovf) = leaf_try_insert(leaf, key, stored_value, val_kind, upsert)?;
+                if ok {
+                    if lsn > leaf.lsn() {
+                        leaf.set_lsn(lsn);
                     }
+                    if let Some(old_pid) = replaced_ovf {
+                        rightmost = None;
+                        let _ = free_overflow_chain(&self.pool, old_pid);
+                    }
+                    previous_key = key;
+                    continue;
                 }
             }
 
-            let target_leaf =
+            rightmost = None;
+            rightmost_id =
                 self.insert_stored_under_write_lock(key, stored_value, val_kind, lsn, upsert)?;
-            if let Some(leaf_id) = target_leaf {
-                cached_rightmost_leaf = Some((leaf_id, key.to_vec()));
-            } else {
-                cached_rightmost_leaf = None;
-            }
+            previous_key = key;
         }
         Ok(())
     }
