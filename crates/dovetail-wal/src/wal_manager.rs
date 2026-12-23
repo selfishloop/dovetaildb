@@ -1,8 +1,9 @@
 use std::fs::{File, OpenOptions};
 use std::io::{Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 use dovetail_common::{crc32c, DovetailError, Lsn, Result, TxnId};
 
@@ -13,6 +14,9 @@ const WAL_MAGIC: &[u8; 8] = b"DTWAL001";
 /// Default pre-allocated WAL segment size (256 KiB): avoids tiny 4KB-by-4KB OS growth stalls
 /// while keeping small databases compact (high-throughput workloads can raise via `DatabaseOptions`).
 pub const DEFAULT_PREALLOC_BYTES: u64 = 256 * 1024;
+
+/// The longest time that a flush leader waits for more commits.
+const MAX_GATHER_TIME: Duration = Duration::from_millis(1);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SyncMode {
@@ -74,6 +78,85 @@ struct GroupCommitState {
     chunked_waiters: usize,
     flushes_count: u64,
     batches_merged: u64,
+    /// Commits staged for the next flush.
+    staged_commits: usize,
+    /// Commits of the last flush and commits staged while it ran: the writers that are likely to
+    /// commit again soon.
+    recent_writers: usize,
+    last_flush_end: Instant,
+    /// Duration of the last flush.
+    last_flush_time: Duration,
+    gather: GatherChoice,
+}
+
+/// Decides whether flush leaders wait for more commits. Waiting doubles the throughput of writers
+/// that commit again at once, but slows down those that do other work first. So this measures: now
+/// and then it tries the other way for some flushes, and keeps it if clearly more commits per
+/// second were flushed.
+struct GatherChoice {
+    /// The way in use, or the one on trial.
+    wait: bool,
+    on_trial: bool,
+    /// Commits per second of the way in use, before the trial.
+    rate: f64,
+    /// Flushes since the last change, and after how many of them the next one is due.
+    flushes: u32,
+    period: u32,
+    /// Flushes between the last two trials.
+    trial_distance: u32,
+    commits: usize,
+    since: Instant,
+}
+
+impl GatherChoice {
+    /// Flushes whose rate is compared.
+    const MEASURED: u32 = 16;
+    /// Flushes after a change that are not measured.
+    const SETTLE: u32 = 4;
+    const MIN_DISTANCE: u32 = Self::SETTLE + Self::MEASURED;
+    const MAX_DISTANCE: u32 = 640;
+
+    fn new() -> Self {
+        Self {
+            wait: false,
+            on_trial: false,
+            rate: 0.0,
+            flushes: 0,
+            period: Self::MIN_DISTANCE,
+            trial_distance: Self::MIN_DISTANCE,
+            commits: 0,
+            since: Instant::now(),
+        }
+    }
+
+    fn flushed(&mut self, commits: usize, now: Instant) {
+        self.flushes += 1;
+        self.commits += commits;
+        if self.flushes + Self::MEASURED == self.period {
+            self.commits = 0;
+            self.since = now;
+        }
+        if self.flushes < self.period {
+            return;
+        }
+        let rate = self.commits as f64 / (now - self.since).as_secs_f64().max(1e-9);
+        self.flushes = 0;
+        if !self.on_trial {
+            self.rate = rate;
+            self.on_trial = true;
+            self.wait = !self.wait;
+            self.period = Self::MIN_DISTANCE;
+            return;
+        }
+        self.on_trial = false;
+        if rate > self.rate * 1.1 {
+            self.trial_distance = Self::MIN_DISTANCE;
+        } else {
+            self.wait = !self.wait;
+            self.trial_distance = (self.trial_distance * 2).min(Self::MAX_DISTANCE);
+        }
+        self.period = self.trial_distance;
+    }
 }
 
 struct WalDiskState {
@@ -111,6 +194,8 @@ pub struct WalManager {
     /// waiters staged for the next batch (woken with `notify_one` to pick a single leader!).
     group_cvs: [Condvar; 2],
     disk: Mutex<WalDiskState>,
+    /// Copy of `GroupCommitState::staged_commits` for the leader that waits for more commits.
+    staged_commits: AtomicUsize,
     total_wal_bytes_written: AtomicU64,
     sync_calls: AtomicU64,
 }
@@ -147,6 +232,11 @@ impl WalManager {
                 chunked_waiters: 0,
                 flushes_count: 0,
                 batches_merged: 0,
+                staged_commits: 0,
+                recent_writers: 0,
+                last_flush_end: Instant::now(),
+                last_flush_time: Duration::ZERO,
+                gather: GatherChoice::new(),
             }),
             group_cvs: [Condvar::new(), Condvar::new()],
             disk: Mutex::new(WalDiskState {
@@ -160,6 +250,7 @@ impl WalManager {
                     checkpoint_lsn: 0,
                 },
             }),
+            staged_commits: AtomicUsize::new(0),
             total_wal_bytes_written: AtomicU64::new(0),
             sync_calls: AtomicU64::new(0),
         }
@@ -247,6 +338,11 @@ impl WalManager {
                 chunked_waiters: 0,
                 flushes_count: 0,
                 batches_merged: 0,
+                staged_commits: 0,
+                recent_writers: 0,
+                last_flush_end: Instant::now(),
+                last_flush_time: Duration::ZERO,
+                gather: GatherChoice::new(),
             }),
             group_cvs: [Condvar::new(), Condvar::new()],
             disk: Mutex::new(WalDiskState {
@@ -256,6 +352,7 @@ impl WalManager {
                 initial_prealloc_size: prealloc_size,
                 header,
             }),
+            staged_commits: AtomicUsize::new(0),
             total_wal_bytes_written: AtomicU64::new(0),
             sync_calls: AtomicU64::new(0),
         })
@@ -322,6 +419,8 @@ impl WalManager {
         WalRecord::encode_commit_into(commit_lsn, txn_id, prev_lsn, &mut g.staging);
         g.staged_max_lsn = commit_lsn;
         g.batches_merged += 1;
+        g.staged_commits += 1;
+        self.staged_commits.store(g.staged_commits, Ordering::Release);
         self.flush_to_lsn_locked(g, commit_lsn)?;
         Ok(commit_lsn)
     }
@@ -481,6 +580,8 @@ impl WalManager {
         WalRecord::encode_commit_into(commit_lsn, txn_id, prev_lsn, &mut g.staging);
         g.staged_max_lsn = commit_lsn;
         g.batches_merged += 1;
+        g.staged_commits += 1;
+        self.staged_commits.store(g.staged_commits, Ordering::Release);
         self.flush_to_lsn_locked(g, commit_lsn)?;
         Ok(commit_lsn)
     }
@@ -520,15 +621,19 @@ impl WalManager {
             }
             // Become the Flush Leader! Swap with pre-allocated spare buffer (ZERO heap realloc!).
             g.flush_in_progress = true;
+            g = self.gather_commits(g);
             let mut batch = std::mem::take(&mut g.spare_staging);
             batch.clear();
             std::mem::swap(&mut batch, &mut g.staging);
             let batch_max_lsn = g.staged_max_lsn;
             g.flushing_max_lsn = batch_max_lsn;
+            let batch_commits = std::mem::take(&mut g.staged_commits);
+            self.staged_commits.store(0, Ordering::Release);
             // Release group_state lock while doing disk I/O so incoming threads can stage concurrently!
             drop(g);
 
             let had_bytes = !batch.is_empty();
+            let flush_start = Instant::now();
             let io_res = if had_bytes {
                 self.write_batch_to_disk(&mut batch)
             } else {
@@ -537,6 +642,11 @@ impl WalManager {
 
             let mut g_post = self.group_state.lock().unwrap();
             g_post.flush_in_progress = false;
+            g_post.recent_writers = batch_commits + g_post.staged_commits;
+            let flush_end = Instant::now();
+            g_post.last_flush_end = flush_end;
+            g_post.last_flush_time = flush_end - flush_start;
+            g_post.gather.flushed(batch_commits, flush_end);
             if batch.capacity() <= 4 * 1024 * 1024 {
                 batch.clear();
                 g_post.spare_staging = batch;
@@ -581,6 +691,34 @@ impl WalManager {
             }
             g = g_post;
         }
+    }
+
+    /// Called by the flush leader before it takes the staged commits. The writers of the last flush
+    /// were released just now. If the leader leaves at once, their next commits miss this flush, so
+    /// that every commit takes two of them. If `GatherChoice` found it faster, the leader waits for
+    /// them, but at most half as long as a flush takes. A single writer never waits.
+    fn gather_commits<'a>(
+        &'a self,
+        mut g: std::sync::MutexGuard<'a, GroupCommitState>,
+    ) -> std::sync::MutexGuard<'a, GroupCommitState> {
+        let expected = g.recent_writers;
+        let max_wait = (g.last_flush_time / 2).min(MAX_GATHER_TIME);
+        if !g.gather.wait
+            || self.sync_mode != SyncMode::Full
+            || g.staged_commits == 0
+            || g.staged_commits >= expected
+            || g.last_flush_end.elapsed() >= max_wait
+        {
+            return g;
+        }
+        // Commits staged from now on belong to this flush.
+        g.flushing_max_lsn = Lsn::MAX;
+        drop(g);
+        let start = Instant::now();
+        while self.staged_commits.load(Ordering::Acquire) < expected && start.elapsed() < max_wait {
+            std::thread::yield_now();
+        }
+        self.group_state.lock().unwrap()
     }
 
     fn write_batch_to_disk(&self, batch: &mut Vec<u8>) -> Result<()> {
@@ -783,6 +921,31 @@ mod tests {
         assert_eq!(rec.redo_records.len(), THREADS * ITERS);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn leaders_wait_for_commits_only_while_that_is_faster() {
+        let mut choice = GatherChoice::new();
+        let mut now = Instant::now();
+        // Returns how many of `flushes` were made after waiting.
+        let mut run = |choice: &mut GatherChoice, flushes: u32, rate_waiting: usize| {
+            let mut waited = 0;
+            for _ in 0..flushes {
+                now += Duration::from_micros(500);
+                waited += choice.wait as u32;
+                let commits = if choice.wait { rate_waiting } else { 100 };
+                choice.flushed(commits, now);
+            }
+            waited
+        };
+        assert!(run(&mut choice, 1000, 200) > 850);
+        // The writers changed: waiting is slower now.
+        run(&mut choice, 1000, 80);
+        assert!(run(&mut choice, 6600, 80) < 330);
+        // No clear difference: do not wait.
+        assert!(run(&mut choice, 6600, 105) < 330);
+        run(&mut choice, 1000, 200);
+        assert!(run(&mut choice, 6600, 200) > 6270);
     }
 
     #[test]
