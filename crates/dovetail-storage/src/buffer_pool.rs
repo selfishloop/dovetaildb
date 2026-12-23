@@ -129,6 +129,8 @@ struct BufferFrame {
     /// NO-STEAL guard: if equal to `BufferPool::committed_epoch` while `active_write_txns > 0`,
     /// this dirty page holds uncommitted modifications and MUST NOT be evicted or flushed to `.dtdb`.
     uncommitted_epoch: AtomicU64,
+    /// Requests for a page in this frame that were served from memory.
+    hits: AtomicU64,
     /// Lazily heap-allocated 16KB page buffer (avoids reserving 64 MiB upfront for small databases).
     page: RwLock<Option<Box<Page>>>,
 }
@@ -143,6 +145,7 @@ impl BufferFrame {
             queue: AtomicU8::new(QUEUE_NONE),
             version: AtomicU64::new(0),
             uncommitted_epoch: AtomicU64::new(0),
+            hits: AtomicU64::new(0),
             page: RwLock::new(None),
         }
     }
@@ -154,6 +157,7 @@ impl BufferFrame {
         if f < 3 {
             self.freq.store(f + 1, Ordering::Relaxed);
         }
+        self.hits.fetch_add(1, Ordering::Relaxed);
     }
 }
 
@@ -501,8 +505,6 @@ impl S3FifoState {
 #[repr(align(64))]
 struct PageTableShard {
     map: RwLock<PageTableMap>,
-    /// Page requests served from memory. One counter for the whole pool would slow down all threads.
-    hits: AtomicU64,
 }
 
 impl Deref for PageTableShard {
@@ -517,6 +519,9 @@ pub struct BufferPool {
     pager: Arc<Pager>,
     frames: Vec<BufferFrame>,
     page_table: Vec<PageTableShard>,
+    /// The frame each page was last found in, by hash of the page id. Entries may be wrong, so the frame
+    /// must be checked. Spares readers the locks of the page table.
+    frame_hints: Vec<AtomicU32>,
     evictor: Mutex<S3FifoState>,
     pending_frees: Mutex<Vec<PageId>>,
     /// Serialises flushes so an older copy of a page can never overwrite a newer one on disk.
@@ -540,6 +545,7 @@ pub struct BufferPoolStats {
 
 pub struct PageReadGuard<'a> {
     frame: &'a BufferFrame,
+    pinned: bool,
     guard: RwLockReadGuard<'a, Option<Box<Page>>>,
 }
 
@@ -562,7 +568,9 @@ impl<'a> Deref for PageReadGuard<'a> {
 
 impl<'a> Drop for PageReadGuard<'a> {
     fn drop(&mut self) {
-        self.frame.pin_count.fetch_sub(1, Ordering::Release);
+        if self.pinned {
+            self.frame.pin_count.fetch_sub(1, Ordering::Release);
+        }
     }
 }
 
@@ -622,6 +630,7 @@ impl BufferPool {
             pager,
             frames,
             page_table,
+            frame_hints: (0..2 * capacity.next_power_of_two()).map(|_| AtomicU32::new(0)).collect(),
             evictor: Mutex::new(S3FifoState::new(capacity, &spill_base)),
             pending_frees: Mutex::new(Vec::new()),
             flush_lock: Mutex::new(()),
@@ -689,7 +698,7 @@ impl BufferPool {
     pub fn stats(&self) -> BufferPoolStats {
         BufferPoolStats {
             capacity_frames: self.frames.len(),
-            hits: self.page_table.iter().map(|shard| shard.hits.load(Ordering::Relaxed)).sum(),
+            hits: self.frames.iter().map(|frame| frame.hits.load(Ordering::Relaxed)).sum(),
             misses: self.misses.load(Ordering::Relaxed),
         }
     }
@@ -741,6 +750,11 @@ impl BufferPool {
             let frame = &self.frames[fid];
             let old_pid = frame.page_id.load(Ordering::Acquire);
             if old_pid == INVALID_PAGE_ID {
+                // A reader without a pin may still hold the latch of the page that was freed here.
+                if frame.page.try_write().is_err() {
+                    evictor.requeue(fid, &self.frames);
+                    continue;
+                }
                 frame.pin_count.fetch_add(1, Ordering::AcqRel);
                 return Ok(fid);
             }
@@ -797,7 +811,7 @@ impl BufferPool {
                 frame.pin_count.fetch_add(1, Ordering::AcqRel);
                 if frame.page_id.load(Ordering::Acquire) == page_id {
                     frame.record_hit();
-                    self.page_table[shard].hits.fetch_add(1, Ordering::Relaxed);
+                    self.frame_hint(page_id).store(fid as u32, Ordering::Relaxed);
                     return Ok(fid);
                 }
                 // Raced with eviction; unpin and fall through to slow path.
@@ -865,11 +879,26 @@ impl BufferPool {
         Ok(fid)
     }
 
+    #[inline]
+    fn frame_hint(&self, page_id: PageId) -> &AtomicU32 {
+        let hash = page_id.wrapping_mul(0x9E37_79B9) as usize;
+        &self.frame_hints[hash & (self.frame_hints.len() - 1)]
+    }
+
     pub fn fetch_page_read(&self, page_id: PageId) -> Result<PageReadGuard<'_>> {
+        let frame = &self.frames[self.frame_hint(page_id).load(Ordering::Relaxed) as usize];
+        if page_id != INVALID_PAGE_ID && frame.page_id.load(Ordering::Acquire) == page_id {
+            let guard = frame.page.read().unwrap();
+            // The latch alone keeps the page in its frame: eviction needs it for writing.
+            if frame.page_id.load(Ordering::Acquire) == page_id {
+                frame.record_hit();
+                return Ok(PageReadGuard { frame, pinned: false, guard });
+            }
+        }
         let fid = self.pin_page(page_id)?;
         let frame = &self.frames[fid];
         let guard = frame.page.read().unwrap();
-        Ok(PageReadGuard { frame, guard })
+        Ok(PageReadGuard { frame, pinned: true, guard })
     }
 
     pub fn fetch_page_write(&self, page_id: PageId) -> Result<PageWriteGuard<'_>> {
@@ -1308,7 +1337,7 @@ impl BufferPool {
         };
         let frame = &self.frames[fid];
         let guard = frame.page.read().unwrap();
-        Some((fid, PageReadGuard { frame, guard }))
+        Some((fid, PageReadGuard { frame, pinned: true, guard }))
     }
 
     /// Copies the current version of a dirty page from its frame or from `.dtspill`.
@@ -1633,5 +1662,100 @@ mod tests {
         let _ = std::fs::remove_file(&dir);
         assert_eq!(wrong_page.into_inner(), 0, "guards returned for the wrong page");
         assert_eq!(total, THREADS as u64 * OPS as u64, "updates were lost");
+    }
+
+    /// Readers find frames without the page table while pages are constantly evicted and reloaded.
+    #[test]
+    fn readers_get_the_right_page_while_frames_are_reused() {
+        const PAGES: u32 = 40;
+        let path = std::env::temp_dir().join(format!("dovetail_hints_{}.dtdb", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let pool = BufferPool::new(Arc::new(Pager::open(&path).unwrap()), 8);
+        // Every page holds its own id and a counter, twice.
+        let write = |page: &mut Page, pid: PageId, n: u32| {
+            for at in [1000, 15_000] {
+                page.data[at..at + 4].copy_from_slice(&pid.to_le_bytes());
+                page.data[at + 4..at + 8].copy_from_slice(&n.to_le_bytes());
+            }
+        };
+        let read = |page: &Page, at: usize| {
+            let number = |at: usize| u32::from_le_bytes(page.data[at..at + 4].try_into().unwrap());
+            (number(at), number(at + 4))
+        };
+        let pids: Vec<PageId> = (0..PAGES)
+            .map(|_| {
+                let (pid, mut page) = pool.new_page(PageType::BTreeLeaf).unwrap();
+                write(&mut page, pid, 0);
+                pid
+            })
+            .collect();
+        let stop = AtomicBool::new(false);
+        std::thread::scope(|s| {
+            for r in 0..4usize {
+                let (pool, pids, stop, read) = (&pool, &pids, &stop, &read);
+                s.spawn(move || {
+                    let mut last = vec![0; pids.len()];
+                    let mut x = r + 1;
+                    while !stop.load(Ordering::Relaxed) {
+                        x = x.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                        // Some pages are read much more often than others.
+                        let i = (x >> 8) % if x & 1 == 0 { 4 } else { pids.len() };
+                        let page = pool.fetch_page_read(pids[i]).unwrap();
+                        let (pid, n) = read(&page, 1000);
+                        assert_eq!((pid, n), read(&page, 15_000));
+                        assert_eq!(pid, pids[i]);
+                        assert!(n >= last[i], "page {pid} went back from {} to {n}", last[i]);
+                        last[i] = n;
+                    }
+                });
+            }
+            for n in 1..=20_000u32 {
+                let pid = pids[(n.wrapping_mul(2_654_435_761) >> 16) as usize % pids.len()];
+                write(&mut pool.fetch_page_write(pid).unwrap(), pid, n);
+                if n % 1000 == 0 {
+                    pool.flush_all().unwrap();
+                }
+            }
+            stop.store(true, Ordering::Relaxed);
+        });
+        let stats = pool.stats();
+        assert!(stats.hits > 1000 && stats.misses > 1000, "{stats:?}");
+        assert!(pool.frames.iter().all(|f| f.pin_count.load(Ordering::Relaxed) == 0));
+        drop(pool);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// A reader may still hold the latch of a page that was freed meanwhile. Its frame must not be
+    /// waited for, because the reader itself may need another frame before it lets go.
+    #[test]
+    fn frame_of_a_freed_page_is_not_reused_while_it_is_read() {
+        let (done, finished) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let path = std::env::temp_dir().join(format!("dovetail_freed_{}.dtdb", std::process::id()));
+            let _ = std::fs::remove_file(&path);
+            let pool = BufferPool::new(Arc::new(Pager::open(&path).unwrap()), 4);
+            let pid = pool.new_page(PageType::BTreeLeaf).unwrap().0;
+            drop(pool.fetch_page_read(pid).unwrap()); // remembers the frame
+            let page = pool.fetch_page_read(pid).unwrap();
+            assert!(!page.pinned);
+            pool.free_page(pid).unwrap();
+            let fid = pool.frames.iter().position(|f| std::ptr::eq(f, page.frame)).unwrap();
+            {
+                // Makes it the next victim.
+                let mut evictor = pool.evictor.lock().unwrap();
+                evictor.small.retain(|&f| f != fid);
+                evictor.main.retain(|&f| f != fid);
+                evictor.free_frames.push(fid);
+            }
+            let other = pool.new_page(PageType::BTreeLeaf).unwrap().0;
+            assert_ne!(pool.page_table[shard_index(other)].read().unwrap()[&other], fid);
+            drop(page);
+            drop(pool);
+            let _ = std::fs::remove_file(&path);
+            done.send(()).unwrap();
+        });
+        finished
+            .recv_timeout(std::time::Duration::from_secs(20))
+            .expect("waits for a frame that is still being read");
     }
 }
