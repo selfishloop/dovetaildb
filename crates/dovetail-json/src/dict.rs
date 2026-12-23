@@ -53,6 +53,19 @@ impl JsonKeyDict {
         id
     }
 
+    /// `intern` for a key that follows `previous` in its object. Ids are given in order of appearance, so
+    /// documents of one kind mostly have consecutive ones, which are found without hashing.
+    pub fn intern_after(&self, previous: Option<KeyId>, key: &str) -> KeyId {
+        if let Some(previous) = previous {
+            let next = previous.wrapping_add(1);
+            let r = self.inner.read().unwrap();
+            if r.id_to_str.get(next as usize).is_some_and(|k| k == key) {
+                return next;
+            }
+        }
+        self.intern(key)
+    }
+
     /// Looks up an existing `KeyId` without mutating the dictionary (returns `None` if never seen).
     #[inline]
     pub fn lookup(&self, key: &str) -> Option<KeyId> {

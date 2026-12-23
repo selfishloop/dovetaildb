@@ -157,15 +157,13 @@ pub fn encode_djb_into(val: &JsonValue, dict: &JsonKeyDict, out: &mut Vec<u8>) {
         }
         JsonValue::String(s) => encode_str_compact(s.as_bytes(), out),
         JsonValue::Array(items) => {
-            let count = items.len();
-            // Encode elements into temporary payload slice to know exact total size for compact vs 32-bit header!
-            let mut payload = Vec::with_capacity(count * 8);
-            let mut rel_offsets: Vec<usize> = Vec::with_capacity(count);
+            let start = out.len();
+            let mut offsets: Vec<usize> = Vec::with_capacity(items.len());
             for item in items {
-                rel_offsets.push(payload.len());
-                encode_djb_into(item, dict, &mut payload);
+                offsets.push(out.len() - start);
+                encode_djb_into(item, dict, out);
             }
-            emit_array_from_parts(count, &rel_offsets, &payload, out);
+            close_array(out, start, offsets.into_iter());
         }
         JsonValue::Object(map) => {
             let mut keyed: Vec<(KeyId, &JsonValue)> = Vec::with_capacity(map.len());
@@ -174,77 +172,76 @@ pub fn encode_djb_into(val: &JsonValue, dict: &JsonKeyDict, out: &mut Vec<u8>) {
             }
             keyed.sort_unstable_by_key(|(kid, _)| *kid);
 
-            let mut payload = Vec::with_capacity(keyed.len() * 8);
+            let start = out.len();
             let mut entries: Vec<(KeyId, usize)> = Vec::with_capacity(keyed.len());
             for (kid, v) in keyed {
-                entries.push((kid, payload.len()));
-                encode_djb_into(v, dict, &mut payload);
+                entries.push((kid, out.len() - start));
+                encode_djb_into(v, dict, out);
             }
-            emit_object_from_parts(&entries, &payload, out);
+            close_object(out, start, &entries);
         }
     }
 }
 
-#[inline]
-fn emit_array_from_parts(
-    count: usize,
-    rel_offsets: &[usize],
-    payload: &[u8],
-    out: &mut Vec<u8>,
-) {
-    let compact_hdr = 1 + 2 + 1 + count * 2;
-    let compact_total = compact_hdr + payload.len();
-    if count <= 255 && compact_total <= u16::MAX as usize {
-        out.reserve(compact_total);
-        out.push(WIRE_ARR16);
-        out.extend_from_slice(&(compact_total as u16).to_le_bytes());
-        out.push(count as u8);
-        for &off in rel_offsets {
-            out.extend_from_slice(&((compact_hdr + off) as u16).to_le_bytes());
+/// Makes room for a header of `len` bytes in front of `out[start..]`.
+fn open_header(out: &mut Vec<u8>, start: usize, len: usize) -> &mut [u8] {
+    let end = out.len();
+    out.resize(end + len, 0);
+    out.copy_within(start..end, start + len);
+    &mut out[start..start + len]
+}
+
+/// Turns the elements `out[start..]` into an array, whose `offsets` are relative to `start`.
+fn close_array(out: &mut Vec<u8>, start: usize, offsets: impl ExactSizeIterator<Item = usize>) {
+    let count = offsets.len();
+    let payload = out.len() - start;
+    let compact = 4 + count * 2;
+    if count <= 255 && compact + payload <= u16::MAX as usize {
+        let header = open_header(out, start, compact);
+        header[0] = WIRE_ARR16;
+        header[1..3].copy_from_slice(&((compact + payload) as u16).to_le_bytes());
+        header[3] = count as u8;
+        for (slot, offset) in header[4..].chunks_exact_mut(2).zip(offsets) {
+            slot.copy_from_slice(&((compact + offset) as u16).to_le_bytes());
         }
-        out.extend_from_slice(payload);
     } else {
-        let full_hdr = 1 + 4 + 4 + count * 4;
-        let full_total = full_hdr + payload.len();
-        out.reserve(full_total);
-        out.push(WIRE_ARR32);
-        out.extend_from_slice(&(full_total as u32).to_le_bytes());
-        out.extend_from_slice(&(count as u32).to_le_bytes());
-        for &off in rel_offsets {
-            out.extend_from_slice(&((full_hdr + off) as u32).to_le_bytes());
+        let full = 9 + count * 4;
+        let header = open_header(out, start, full);
+        header[0] = WIRE_ARR32;
+        header[1..5].copy_from_slice(&((full + payload) as u32).to_le_bytes());
+        header[5..9].copy_from_slice(&(count as u32).to_le_bytes());
+        for (slot, offset) in header[9..].chunks_exact_mut(4).zip(offsets) {
+            slot.copy_from_slice(&((full + offset) as u32).to_le_bytes());
         }
-        out.extend_from_slice(payload);
     }
 }
 
-#[inline]
-fn emit_object_from_parts(entries: &[(KeyId, usize)], payload: &[u8], out: &mut Vec<u8>) {
+/// Turns the values `out[start..]` into an object, whose `entries` are sorted by key, with offsets
+/// relative to `start`.
+fn close_object(out: &mut Vec<u8>, start: usize, entries: &[(KeyId, usize)]) {
     let count = entries.len();
-    let max_kid = entries.last().map(|(k, _)| *k).unwrap_or(0);
-    let compact_hdr = 1 + 2 + 1 + count * 4;
-    let compact_total = compact_hdr + payload.len();
-    if count <= 255 && max_kid <= u16::MAX as u32 && compact_total <= u16::MAX as usize {
-        out.reserve(compact_total);
-        out.push(WIRE_OBJ16);
-        out.extend_from_slice(&(compact_total as u16).to_le_bytes());
-        out.push(count as u8);
-        for &(kid, off) in entries {
-            out.extend_from_slice(&(kid as u16).to_le_bytes());
-            out.extend_from_slice(&((compact_hdr + off) as u16).to_le_bytes());
+    let max_kid = entries.last().map_or(0, |(k, _)| *k);
+    let payload = out.len() - start;
+    let compact = 4 + count * 4;
+    if count <= 255 && max_kid <= u16::MAX as u32 && compact + payload <= u16::MAX as usize {
+        let header = open_header(out, start, compact);
+        header[0] = WIRE_OBJ16;
+        header[1..3].copy_from_slice(&((compact + payload) as u16).to_le_bytes());
+        header[3] = count as u8;
+        for (slot, &(kid, offset)) in header[4..].chunks_exact_mut(4).zip(entries) {
+            slot[..2].copy_from_slice(&(kid as u16).to_le_bytes());
+            slot[2..].copy_from_slice(&((compact + offset) as u16).to_le_bytes());
         }
-        out.extend_from_slice(payload);
     } else {
-        let full_hdr = 1 + 4 + 4 + count * 8;
-        let full_total = full_hdr + payload.len();
-        out.reserve(full_total);
-        out.push(WIRE_OBJ32);
-        out.extend_from_slice(&(full_total as u32).to_le_bytes());
-        out.extend_from_slice(&(count as u32).to_le_bytes());
-        for &(kid, off) in entries {
-            out.extend_from_slice(&kid.to_le_bytes());
-            out.extend_from_slice(&((full_hdr + off) as u32).to_le_bytes());
+        let full = 9 + count * 8;
+        let header = open_header(out, start, full);
+        header[0] = WIRE_OBJ32;
+        header[1..5].copy_from_slice(&((full + payload) as u32).to_le_bytes());
+        header[5..9].copy_from_slice(&(count as u32).to_le_bytes());
+        for (slot, &(kid, offset)) in header[9..].chunks_exact_mut(8).zip(entries) {
+            slot[..4].copy_from_slice(&kid.to_le_bytes());
+            slot[4..].copy_from_slice(&((full + offset) as u32).to_le_bytes());
         }
-        out.extend_from_slice(payload);
     }
 }
 
@@ -260,6 +257,7 @@ pub fn parse_json_to_djb(json_text: &str, dict: &JsonKeyDict) -> Result<Vec<u8>>
         bytes: json_text.as_bytes(),
         pos: 0,
         dict,
+        open: Vec::with_capacity(16),
     };
     p.skip_ws();
     match p.parse_value_into(&mut out, 0) {
@@ -286,6 +284,8 @@ struct DirectDjbParser<'a> {
     bytes: &'a [u8],
     pos: usize,
     dict: &'a JsonKeyDict,
+    /// Entries of the objects and arrays being parsed, the innermost last. Arrays have no keys.
+    open: Vec<(KeyId, usize)>,
 }
 
 impl<'a> DirectDjbParser<'a> {
@@ -456,14 +456,13 @@ impl<'a> DirectDjbParser<'a> {
         self.skip_ws();
         if self.peek() == Some(b']') {
             self.pos += 1;
-            emit_array_from_parts(0, &[], &[], out);
+            close_array(out, out.len(), [].into_iter());
             return Ok(true);
         }
-        let mut payload = Vec::with_capacity(32);
-        let mut rel_offsets = Vec::with_capacity(8);
+        let (start, first) = (out.len(), self.open.len());
         loop {
-            rel_offsets.push(payload.len());
-            if !self.parse_value_into(&mut payload, depth)? {
+            self.open.push((0, out.len() - start));
+            if !self.parse_value_into(out, depth)? {
                 return Ok(false);
             }
             self.skip_ws();
@@ -471,7 +470,8 @@ impl<'a> DirectDjbParser<'a> {
                 Some(b',') => self.pos += 1,
                 Some(b']') => {
                     self.pos += 1;
-                    emit_array_from_parts(rel_offsets.len(), &rel_offsets, &payload, out);
+                    close_array(out, start, self.open[first..].iter().map(|&(_, offset)| offset));
+                    self.open.truncate(first);
                     return Ok(true);
                 }
                 _ => {
@@ -489,12 +489,11 @@ impl<'a> DirectDjbParser<'a> {
         self.skip_ws();
         if self.peek() == Some(b'}') {
             self.pos += 1;
-            emit_object_from_parts(&[], &[], out);
+            close_object(out, out.len(), &[]);
             return Ok(true);
         }
 
-        let mut payload = Vec::with_capacity(64);
-        let mut entries: Vec<(KeyId, usize)> = Vec::with_capacity(8);
+        let (start, first) = (out.len(), self.open.len());
         let mut has_dups = false;
 
         loop {
@@ -508,7 +507,8 @@ impl<'a> DirectDjbParser<'a> {
             let Some(key_str) = self.parse_unescaped_str_slice()? else {
                 return Ok(false);
             };
-            let kid = self.dict.intern(key_str);
+            let previous = self.open[first..].last().map(|(k, _)| *k);
+            let kid = self.dict.intern_after(previous, key_str);
 
             self.skip_ws();
             if self.peek() != Some(b':') {
@@ -519,15 +519,15 @@ impl<'a> DirectDjbParser<'a> {
             }
             self.pos += 1;
 
-            let val_off = payload.len();
-            if !self.parse_value_into(&mut payload, depth)? {
+            let val_off = out.len() - start;
+            if !self.parse_value_into(out, depth)? {
                 return Ok(false);
             }
             // Track insertion order so duplicate keys keep the last value (PostgreSQL jsonb semantics)
-            if entries.iter().any(|(k, _)| *k == kid) {
+            if self.open[first..].iter().any(|(k, _)| *k == kid) {
                 has_dups = true;
             }
-            entries.push((kid, val_off));
+            self.open.push((kid, val_off));
 
             self.skip_ws();
             match self.peek() {
@@ -536,18 +536,20 @@ impl<'a> DirectDjbParser<'a> {
                     self.pos += 1;
                     if has_dups {
                         // Keep only the last occurrence of each KeyId
-                        let mut deduped: Vec<(KeyId, usize)> = Vec::with_capacity(entries.len());
-                        for (k, off) in entries {
+                        let mut deduped: Vec<(KeyId, usize)> = Vec::new();
+                        for (k, off) in self.open.drain(first..) {
                             if let Some(slot) = deduped.iter_mut().find(|(ek, _)| *ek == k) {
                                 slot.1 = off;
                             } else {
                                 deduped.push((k, off));
                             }
                         }
-                        entries = deduped;
+                        self.open.append(&mut deduped);
                     }
+                    let entries = &mut self.open[first..];
                     entries.sort_unstable_by_key(|(k, _)| *k);
-                    emit_object_from_parts(&entries, &payload, out);
+                    close_object(out, start, entries);
+                    self.open.truncate(first);
                     return Ok(true);
                 }
                 _ => {

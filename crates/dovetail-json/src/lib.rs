@@ -26,6 +26,67 @@ pub use value::JsonValue;
 mod tests {
     use super::*;
 
+    /// Parsing directly must give the same bytes as encoding the parsed value, for all header sizes.
+    #[test]
+    fn direct_parser_agrees_with_encoder() {
+        let long = "x".repeat(40_000);
+        let list = |n: usize| (0..n).map(|i| i.to_string()).collect::<Vec<_>>().join(",");
+        // Sorted, as the encoder writes the values in key order.
+        let object = |n: usize, value: &str| {
+            let fields: Vec<_> = (0..n).map(|i| format!(r#""k{i:05}":{value}"#)).collect();
+            format!("{{{}}}", fields.join(","))
+        };
+        let mut docs = vec!["[]".into(), "{}".into(), "[[],{},[{}]]".into(), " [ 1 , -2.5e3 , \"a\" , null ] ".into()];
+        for n in [1, 5, 255, 256, 300] {
+            docs.push(format!("[{}]", list(n)));
+            docs.push(object(n, "7"));
+            docs.push(object(n, &format!("[{}]", list(n))));
+            docs.push(format!(r#"{{"k00000":[{},{}],"k00001":{}}}"#, object(n, "[true]"), list(n), object(3, "{}")));
+        }
+        docs.push(format!(r#"{{"k00000":"{long}","k00001":{{"k00000":"{long}"}},"k00002":[1,"{long}"]}}"#));
+        // Around the largest size of the short headers.
+        for n in 65_520..65_540 {
+            docs.push(format!(r#"["{}"]"#, "y".repeat(n)));
+            docs.push(format!(r#"{{"k00000":"{}"}}"#, "y".repeat(n)));
+        }
+        for first_key in [0, 65_400] {
+            let dict = JsonKeyDict::new();
+            for i in 0..first_key {
+                dict.intern(&format!("other{i}"));
+            }
+            for i in 0..300 {
+                dict.intern(&format!("k{i:05}"));
+            }
+            for doc in &docs {
+                let direct = parse_json_to_djb(doc, &dict).unwrap();
+                let value = JsonValue::parse(doc).unwrap();
+                let encoded = encode_djb(&value, &dict);
+                assert!(direct == encoded, "{:.100}", doc);
+                let djb = DjbRef::new(&direct).unwrap();
+                assert!(djb.encoded_len() == direct.len(), "{:.100}", doc);
+                assert!(djb.to_owned_value(&dict) == value, "{:.100}", doc);
+            }
+        }
+    }
+
+    #[test]
+    fn repeated_and_unordered_keys() {
+        let dict = JsonKeyDict::new();
+        for doc in [
+            r#"{"a":1,"b":{"c":2,"a":3},"d":4}"#,
+            r#"{"d":4,"b":{"a":3,"c":2},"a":1}"#,
+            r#"{"d":0,"b":[9,{"a":1}],"b":{"c":0,"a":3,"c":2},"a":1,"d":4}"#,
+        ] {
+            let djb = parse_json_to_djb(doc, &dict).unwrap();
+            let value = DjbRef::new(&djb).unwrap().to_owned_value(&dict);
+            assert_eq!(value, JsonValue::parse(r#"{"a":1,"b":{"a":3,"c":2},"d":4}"#).unwrap());
+        }
+        assert_eq!(dict.len(), 4);
+        for broken in [r#"{"a":1"#, r#"[1,{"a":2]"#, r#"{"a"}"#, "[1,", "[1] 2"] {
+            assert!(parse_json_to_djb(broken, &dict).is_err(), "{broken}");
+        }
+    }
+
     #[test]
     fn full_postgresql_jsonb_operator_parity_and_gin_tokens() {
         let dict = JsonKeyDict::new();
