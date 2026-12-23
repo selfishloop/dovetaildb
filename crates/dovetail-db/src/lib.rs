@@ -2890,6 +2890,28 @@ impl Database {
             .ok_or_else(|| DovetailError::InvalidSchema(format!("Table {} not found", table_id)))
     }
 
+    /// Keeps the row that the autocommit write `txn_id` is about to replace, for everyone who does not see
+    /// that write. This includes snapshots that are taken before it commits, so it is always necessary.
+    /// Returns whether the row was live.
+    fn keep_superseded_row(
+        &self,
+        table_id: TableId,
+        key: &[u8; 8],
+        old_row: &[u8],
+        txn_id: dovetail_common::TxnId,
+    ) -> bool {
+        let Some((xmin, xmax)) = dovetail_storage::row_xmin_xmax(old_row) else {
+            return false;
+        };
+        if xmax == 0 {
+            self.version_store.push_old_version(table_id, key, xmin, txn_id, old_row.to_vec());
+        } else if xmax != txn_id && self.txn_mgr.has_snapshots() {
+            // Only snapshots older than the deletion see a deleted row.
+            self.version_store.push_old_version(table_id, key, xmin, xmax, old_row.to_vec());
+        }
+        xmax == 0
+    }
+
     /// Durable single-row autocommit upsert using Group Commit WAL + MVCC + B+Tree.
     pub fn put_row_i64(&self, table_id: TableId, pk: i64, values: &[Value]) -> Result<()> {
         self.write_row_i64_inner(table_id, pk, values, true)
@@ -2922,8 +2944,8 @@ impl Database {
 
         let idxs: Vec<Arc<JsonIndex>> =
             entry.json_indexes.read().unwrap().values().cloned().collect();
-        let need_mvcc_old = self.txn_mgr.has_snapshots();
-        let old_row = if !allow_overwrite || !idxs.is_empty() || need_mvcc_old {
+        let old_row_known = !allow_overwrite || !idxs.is_empty();
+        let old_row = if old_row_known {
             entry.tree.get(&key)?
         } else {
             None
@@ -2965,41 +2987,22 @@ impl Database {
                     value: row_buf.clone(),
                 }],
             )?;
-            let _commit_ts = self.txn_mgr.commit_reserved(txn_id);
+            let applying = self.txn_mgr.apply_reserved(txn_id);
 
-            let need_mvcc_now = need_mvcc_old || self.txn_mgr.has_snapshots();
-            let old_row = if need_mvcc_now && old_row.is_none() {
-                entry.tree.get(&key)?
-            } else {
-                old_row
-            };
-            if need_mvcc_now {
+            let mut superseded = false;
+            if old_row_known {
                 if let Some(ref old_b) = old_row {
-                    if let Some((old_xmin, old_xmax)) = dovetail_storage::row_xmin_xmax(old_b) {
-                        if old_xmax == 0 {
-                            self.version_store.push_old_version(
-                                table_id,
-                                &key,
-                                old_xmin,
-                                txn_id,
-                                old_b.clone(),
-                            );
-                        } else if old_xmax != txn_id {
-                            // Preserve committed tombstone's pre-delete row version for any active
-                            // snapshot whose read_ts predates `old_xmax`!
-                            self.version_store.push_old_version(
-                                table_id,
-                                &key,
-                                old_xmin,
-                                old_xmax,
-                                old_b.clone(),
-                            );
-                        }
-                    }
+                    superseded = self.keep_superseded_row(table_id, &key, old_b, txn_id);
                 }
+                entry.tree.insert(&key, &row_buf, lsn, true)?;
+            } else {
+                entry.tree.upsert_checked(&key, &row_buf, lsn, |old_b| {
+                    if !superseded {
+                        superseded = self.keep_superseded_row(table_id, &key, old_b, txn_id);
+                    }
+                    Ok(())
+                })?;
             }
-
-            entry.tree.insert(&key, &row_buf, lsn, true)?;
 
             // Maintain any secondary indexes (cleaning stale entries if overwriting a live row!)
             let old_is_live_indexed = old_row
@@ -3009,6 +3012,10 @@ impl Database {
             for idx in idxs {
                 let old = old_row.as_deref().filter(|_| old_is_live_indexed);
                 idx.replace_row(&entry.schema, &key, old, &row_buf, lsn)?;
+            }
+            drop(applying);
+            if superseded && !self.txn_mgr.has_snapshots() {
+                self.version_store.drop_version(table_id, &key, txn_id);
             }
         }
         self.collect_old_versions();
@@ -3156,39 +3163,19 @@ impl Database {
                     Ok(())
                 },
             )?;
-            let _commit_ts = self.txn_mgr.commit_reserved(txn_id);
+            let _applying = self.txn_mgr.apply_reserved(txn_id);
 
-            // Capture any overwritten rows/tombstones when secondary indexes OR active MVCC snapshots exist!
+            // Capture any overwritten rows/tombstones. A strict insert overwrites tombstones at most.
             let idxs: Vec<Arc<JsonIndex>> =
                 entry.json_indexes.read().unwrap().values().cloned().collect();
-            let need_mvcc_old = self.txn_mgr.has_snapshots();
             let mut overwritten_old: Vec<([u8; 8], Vec<u8>)> = Vec::new();
-            if !idxs.is_empty() || need_mvcc_old {
+            let min_key = row_spans.iter().map(|(k, _, _)| *k).min().unwrap_or_default();
+            if (allow_overwrite || !idxs.is_empty() || self.txn_mgr.has_snapshots())
+                && !entry.tree.is_strictly_after_max(&min_key)?
+            {
                 for (k, _, _) in &row_spans {
                     if let Some(old_b) = entry.tree.get(k)? {
-                        if need_mvcc_old {
-                            if let Some((old_xmin, old_xmax)) =
-                                dovetail_storage::row_xmin_xmax(&old_b)
-                            {
-                                if old_xmax == 0 {
-                                    self.version_store.push_old_version(
-                                        table_id,
-                                        k,
-                                        old_xmin,
-                                        txn_id,
-                                        old_b.clone(),
-                                    );
-                                } else if old_xmax != txn_id {
-                                    self.version_store.push_old_version(
-                                        table_id,
-                                        k,
-                                        old_xmin,
-                                        old_xmax,
-                                        old_b.clone(),
-                                    );
-                                }
-                            }
-                        }
+                        self.keep_superseded_row(table_id, k, &old_b, txn_id);
                         if !idxs.is_empty() {
                             overwritten_old.push((*k, old_b));
                         }
@@ -3246,7 +3233,6 @@ impl Database {
             let _ckpt_guard = self.checkpoint_gate.read().unwrap();
             let idxs: Vec<Arc<JsonIndex>> =
                 entry.json_indexes.read().unwrap().values().cloned().collect();
-            let need_mvcc_old = self.txn_mgr.has_snapshots();
             let old_row = entry.tree.get(&key)?;
             let is_live = match old_row.as_deref() {
                 Some(old_b) => match dovetail_storage::row_xmin_xmax(old_b) {
@@ -3274,34 +3260,22 @@ impl Database {
                         key: key.to_vec(),
                     }],
                 )?;
-                let _commit_ts = self.txn_mgr.commit_reserved(txn_id);
-
-                if need_mvcc_old || self.txn_mgr.has_snapshots() {
-                    if let Some(ref old_b) = old_row {
-                        if let Ok(ov) = RowView::new(old_b, &entry.schema) {
-                            if ov.xmax() == 0 {
-                                self.version_store.push_old_version(
-                                    table_id,
-                                    &key,
-                                    ov.xmin(),
-                                    txn_id,
-                                    old_b.clone(),
-                                );
-                            }
-                        }
-                        // Stamp tombstone in B+Tree while active txns exist so concurrent writers
-                        // detect the delete via First-Committer-Wins instead of resurrecting the row!
-                        let tombstoned = dovetail_storage::tombstone_row_bytes(old_b, txn_id);
-                        entry.tree.insert(&key, &tombstoned, lsn, true)?;
-                    }
-                } else {
-                    let _ = entry.tree.delete(&key, lsn)?;
-                }
+                let applying = self.txn_mgr.apply_reserved(txn_id);
 
                 if let Some(ref old_b) = old_row {
+                    self.keep_superseded_row(table_id, &key, old_b, txn_id);
+                    // Stamp tombstone in B+Tree so that scans look for the old version, and concurrent
+                    // writers detect the delete via First-Committer-Wins instead of resurrecting the row!
+                    let tombstoned = dovetail_storage::tombstone_row_bytes(old_b, txn_id);
+                    entry.tree.insert(&key, &tombstoned, lsn, true)?;
                     for idx in idxs {
                         idx.unindex_row(&entry.schema, &key, old_b, lsn)?;
                     }
+                }
+                drop(applying);
+                if !self.txn_mgr.has_snapshots() {
+                    let _ = entry.tree.delete(&key, lsn)?;
+                    self.version_store.drop_version(table_id, &key, txn_id);
                 }
                 true
             }
@@ -3370,55 +3344,29 @@ impl Database {
                     Ok(())
                 },
             )?;
-            let _commit_ts = self.txn_mgr.commit_reserved(txn_id);
+            let applying = self.txn_mgr.apply_reserved(txn_id);
 
             let idxs: Vec<Arc<JsonIndex>> =
                 entry.json_indexes.read().unwrap().values().cloned().collect();
-            let need_mvcc_old = self.txn_mgr.has_snapshots();
-            let mut old_rows: Vec<([u8; 8], Vec<u8>)> = Vec::new();
-            if !idxs.is_empty() || need_mvcc_old {
-                for &k in &keys {
-                    let old_row = entry.tree.get(&k)?;
-                    // Rows deleted earlier are not deleted again.
-                    let is_live = |b: &Vec<u8>| row_xmin_xmax(b).map_or(true, |(_, xmax)| xmax == 0);
-                    if let Some(old_b) = old_row.filter(is_live) {
-                        if need_mvcc_old {
-                            if let Ok(ov) = RowView::new(&old_b, &entry.schema) {
-                                if ov.xmax() == 0 {
-                                    self.version_store.push_old_version(
-                                        table_id,
-                                        &k,
-                                        ov.xmin(),
-                                        txn_id,
-                                        old_b.clone(),
-                                    );
-                                }
-                            }
-                        }
-                        if !idxs.is_empty() || need_mvcc_old {
-                            old_rows.push((k, old_b));
-                        }
-                    }
+            let mut count = 0usize;
+            for k in &keys {
+                let old_row = entry.tree.get(k)?;
+                // Rows deleted earlier, or listed twice, are not deleted again.
+                let is_live = |b: &Vec<u8>| row_xmin_xmax(b).map_or(true, |(_, xmax)| xmax == 0);
+                let Some(old_b) = old_row.filter(is_live) else {
+                    continue;
+                };
+                self.keep_superseded_row(table_id, k, &old_b, txn_id);
+                let tombstoned = dovetail_storage::tombstone_row_bytes(&old_b, txn_id);
+                entry.tree.insert(k, &tombstoned, lsn, true)?;
+                for idx in &idxs {
+                    idx.unindex_row(&entry.schema, k, &old_b, lsn)?;
                 }
+                count += 1;
             }
-
-            let count = if need_mvcc_old {
-                let mut n = 0usize;
-                for (k, old_b) in &old_rows {
-                    let tombstoned = dovetail_storage::tombstone_row_bytes(old_b, txn_id);
-                    entry.tree.insert(k, &tombstoned, lsn, true)?;
-                    n += 1;
-                }
-                n
-            } else {
-                entry.tree.delete_batch_8(&keys, lsn)?
-            };
-            if !idxs.is_empty() {
-                for idx in idxs {
-                    for (k, old_b) in &old_rows {
-                        idx.unindex_row(&entry.schema, k, old_b, lsn)?;
-                    }
-                }
+            drop(applying);
+            if !self.txn_mgr.has_snapshots() {
+                entry.tree.delete_batch_8(&keys, lsn)?;
             }
             count
         };

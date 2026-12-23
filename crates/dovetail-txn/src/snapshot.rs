@@ -44,6 +44,19 @@ pub struct TxnManager {
     reader_count: AtomicUsize,
 }
 
+/// An autocommit write that is in the log, but not completely in the tables and indexes yet.
+#[must_use]
+pub struct ApplyingWrite<'a> {
+    txn_mgr: &'a TxnManager,
+    txn_id: TxnId,
+}
+
+impl Drop for ApplyingWrite<'_> {
+    fn drop(&mut self) {
+        self.txn_mgr.commit_reserved(self.txn_id);
+    }
+}
+
 /// Snapshot of a read outside a transaction. While it exists, writers keep the row versions it sees.
 pub struct ReadSnapshot<'a> {
     txn_mgr: &'a TxnManager,
@@ -196,6 +209,14 @@ impl TxnManager {
     #[inline]
     pub fn reserve_txn_id(&self) -> TxnId {
         self.next_txn_id.fetch_add(1, Ordering::AcqRel)
+    }
+
+    /// To be called when the log has the commit of a reserved `TxnId`, and before its changes are applied.
+    /// Nobody sees them until the result is dropped, which commits the transaction for all others.
+    pub fn apply_reserved(&self, txn_id: TxnId) -> ApplyingWrite<'_> {
+        let _commits = self.commits.lock().unwrap();
+        self.statuses.set(txn_id, TxnStatus::Active);
+        ApplyingWrite { txn_mgr: self, txn_id }
     }
 
     /// Publishes a previously reserved autocommit `TxnId` as committed.

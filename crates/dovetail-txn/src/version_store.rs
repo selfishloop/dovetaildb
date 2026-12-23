@@ -90,7 +90,7 @@ pub struct VersionStore {
     gc_in_progress: AtomicBool,
     /// Incremented before a rollback removes a version.
     rollbacks: AtomicU64,
-    /// Rows of autocommit writes that may be committed already but are not fully indexed yet.
+    /// Rows of autocommit writes that are about to change index entries, or have not committed since.
     index_changes: Mutex<HashMap<u64, (TableId, Vec<[u8; 8]>)>>,
     index_change_count: AtomicUsize,
     next_index_change: AtomicU64,
@@ -199,6 +199,24 @@ impl VersionStore {
         });
         self.total_versions.fetch_add(1, Ordering::Relaxed);
         self.additions.fetch_add(1, Ordering::Release);
+    }
+
+    /// Drops the version that `xmax` superseded, if no snapshot needs it.
+    pub fn drop_version(&self, table_id: TableId, key: &[u8], xmax: TxnId) {
+        let lk = VersionKey::from_slice(table_id, key);
+        let mut shard = self.shards[version_shard(table_id, key)].write().unwrap();
+        let Shard { chains, versions, .. } = &mut *shard;
+        let Some(chain) = chains.get_mut(&lk) else {
+            return;
+        };
+        let before = chain.len();
+        chain.retain(|v| v.xmax != xmax);
+        let dropped = before - chain.len();
+        if chain.is_empty() {
+            chains.remove(&lk);
+        }
+        *versions -= dropped;
+        self.total_versions.fetch_sub(dropped, Ordering::Relaxed);
     }
 
     /// Removes the most recent version pushed by `aborted_txn_id` (used during `ROLLBACK`).
