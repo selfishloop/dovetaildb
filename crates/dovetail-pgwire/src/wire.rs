@@ -1,6 +1,6 @@
 use std::io::{self, Read, Write};
 
-use dovetail_common::{
+use dovetail_common::{ValueRef, 
     format_date_days, format_time_micros, format_uuid, parse_date_str, parse_time_str,
     parse_uuid_str, DataType, Decimal, DovetailError, Value,
 };
@@ -370,83 +370,83 @@ fn append_i64_ascii(out: &mut Vec<u8>, n: i64) {
     out.extend_from_slice(&tmp[i..]);
 }
 
-/// Encodes a non-null `Value` directly into `out` (zero intermediate heap allocation on hot types!).
+/// Encodes a non-null value directly into `out` (zero intermediate heap allocation on hot types!).
 #[inline]
 pub fn append_pg_value_with_oid(
     out: &mut Vec<u8>,
-    val: &Value,
+    val: ValueRef<'_>,
     format_code: i16,
     type_oid: i32,
     dict: &JsonKeyDict,
 ) {
     if format_code == 1 {
         match (val, type_oid) {
-            (Value::Int64(n), OID_INT4 | OID_OID | OID_REGCLASS) => {
-                out.extend_from_slice(&(*n as i32).to_be_bytes());
+            (ValueRef::Int64(n), OID_INT4 | OID_OID | OID_REGCLASS) => {
+                out.extend_from_slice(&(n as i32).to_be_bytes());
                 return;
             }
-            (Value::Int64(n), OID_INT2) => {
-                out.extend_from_slice(&(*n as i16).to_be_bytes());
+            (ValueRef::Int64(n), OID_INT2) => {
+                out.extend_from_slice(&(n as i16).to_be_bytes());
                 return;
             }
-            (Value::Float64(f), OID_FLOAT4) => {
-                out.extend_from_slice(&(*f as f32).to_be_bytes());
+            (ValueRef::Float64(f), OID_FLOAT4) => {
+                out.extend_from_slice(&(f as f32).to_be_bytes());
                 return;
             }
             _ => {}
         }
         match val {
-            Value::Bool(b) => out.push(if *b { 1 } else { 0 }),
-            Value::Int64(n) => out.extend_from_slice(&n.to_be_bytes()),
-            Value::Float64(f) => out.extend_from_slice(&f.to_be_bytes()),
-            Value::Blob(b) => out.extend_from_slice(b),
-            Value::Uuid(u) => out.extend_from_slice(u),
-            Value::Jsonb(b) => {
+            ValueRef::Bool(b) => out.push(if b { 1 } else { 0 }),
+            ValueRef::Int64(n) => out.extend_from_slice(&n.to_be_bytes()),
+            ValueRef::Float64(f) => out.extend_from_slice(&f.to_be_bytes()),
+            ValueRef::Blob(b) => out.extend_from_slice(b),
+            ValueRef::Uuid(u) => out.extend_from_slice(&u),
+            ValueRef::Jsonb(b) => {
                 out.push(1u8);
                 if let Ok(d) = DjbRef::new(b) {
                     let s = d.to_owned_value(dict).to_json_string();
                     out.extend_from_slice(s.as_bytes());
                 }
             }
-            Value::Date(days_unix) => {
+            ValueRef::Date(days_unix) => {
                 let pg_days = days_unix - 10_957;
                 out.extend_from_slice(&pg_days.to_be_bytes());
             }
-            Value::Time(micros) => out.extend_from_slice(&micros.to_be_bytes()),
-            Value::Timestamp(unix_secs) | Value::TimestampTz(unix_secs) => {
+            ValueRef::Time(micros) => out.extend_from_slice(&micros.to_be_bytes()),
+            ValueRef::Timestamp(unix_secs) | ValueRef::TimestampTz(unix_secs) => {
                 let pg_micros = (unix_secs - 946_684_800).saturating_mul(1_000_000);
                 out.extend_from_slice(&pg_micros.to_be_bytes());
             }
-            Value::Text(s) => out.extend_from_slice(s.as_bytes()),
-            Value::Decimal(d) => out.extend_from_slice(&encode_pg_numeric_binary(*d)),
-            Value::Array(b) => out.extend_from_slice(&encode_pg_array_binary(b, dict)),
-            Value::Null => {}
+            ValueRef::Text(s) => out.extend_from_slice(s.as_bytes()),
+            ValueRef::Decimal(d) => out.extend_from_slice(&encode_pg_numeric_binary(d)),
+            ValueRef::Array(b) => out.extend_from_slice(&encode_pg_array_binary(b, dict)),
+            ValueRef::Null => {}
         }
         return;
     }
 
     // Standard PostgreSQL Text Wire Format (format_code == 0)
     match val {
-        Value::Null => {}
-        Value::Bool(b) => out.push(if *b { b't' } else { b'f' }),
-        Value::Int64(n) => append_i64_ascii(out, *n),
-        Value::Float64(f) => {
+        ValueRef::Null => {}
+        ValueRef::Bool(b) => out.push(if b { b't' } else { b'f' }),
+        ValueRef::Int64(n) => append_i64_ascii(out, n),
+        ValueRef::Float64(f) => {
             let _ = write!(out, "{}", f);
         }
-        Value::Text(s) => out.extend_from_slice(s.as_bytes()),
-        Value::Decimal(d) => {
+        ValueRef::Text(s) => out.extend_from_slice(s.as_bytes()),
+        ValueRef::Decimal(d) => {
             let _ = write!(out, "{}", d);
         }
-        Value::Date(d) => out.extend_from_slice(format_date_days(*d).as_bytes()),
-        Value::Time(t) => out.extend_from_slice(format_time_micros(*t).as_bytes()),
-        Value::Uuid(u) => out.extend_from_slice(format_uuid(u).as_bytes()),
-        Value::Timestamp(secs) => {
-            out.extend_from_slice(dovetail_common::format_timestamp_iso(*secs).as_bytes());
+        ValueRef::Date(d) => out.extend_from_slice(format_date_days(d).as_bytes()),
+        ValueRef::Time(t) => out.extend_from_slice(format_time_micros(t).as_bytes()),
+        ValueRef::Uuid(u) => out.extend_from_slice(format_uuid(&u).as_bytes()),
+        ValueRef::Timestamp(secs) => {
+            out.extend_from_slice(dovetail_common::format_timestamp_iso(secs).as_bytes());
         }
-        Value::TimestampTz(secs) => {
-            out.extend_from_slice(dovetail_common::format_timestamptz_iso(*secs).as_bytes());
+        ValueRef::TimestampTz(secs) => {
+            out.extend_from_slice(dovetail_common::format_timestamptz_iso(secs).as_bytes());
         }
-        Value::Blob(b) => {
+        ValueRef::Blob(b) => {
             const HEX: &[u8; 16] = b"0123456789abcdef";
             out.reserve(2 + b.len() * 2);
             out.extend_from_slice(b"\\x");
@@ -455,13 +455,13 @@ pub fn append_pg_value_with_oid(
                 out.push(HEX[(byte & 0x0F) as usize]);
             }
         }
-        Value::Jsonb(b) => {
+        ValueRef::Jsonb(b) => {
             if let Ok(d) = DjbRef::new(b) {
                 let s = d.to_owned_value(dict).to_json_string();
                 out.extend_from_slice(s.as_bytes());
             }
         }
-        Value::Array(b) => {
+        ValueRef::Array(b) => {
             let s = format_pg_array_text(b, dict);
             out.extend_from_slice(s.as_bytes());
         }
@@ -470,9 +470,9 @@ pub fn append_pg_value_with_oid(
 
 /// Appends a complete PostgreSQL `DataRow ('D')` frame directly into `buf` with ZERO per-row or
 /// per-cell heap allocations for primitive, text, and blob columns!
-pub fn append_data_row(
+pub fn append_data_row<'a>(
     buf: &mut Vec<u8>,
-    row: &[Value],
+    row: impl ExactSizeIterator<Item = ValueRef<'a>>,
     cols: &[PgColumnDesc],
     dict: &JsonKeyDict,
 ) {
@@ -481,8 +481,8 @@ pub fn append_data_row(
     buf.push(b'D');
     buf.extend_from_slice(&[0u8; 4]); // placeholder for total message length
     buf.extend_from_slice(&(row.len() as i16).to_be_bytes());
-    for (idx, val) in row.iter().enumerate() {
-        if matches!(val, Value::Null) {
+    for (idx, val) in row.enumerate() {
+        if matches!(val, ValueRef::Null) {
             buf.extend_from_slice(&(-1i32).to_be_bytes());
             continue;
         }
@@ -508,7 +508,7 @@ pub fn write_data_row<W: Write>(
     dict: &JsonKeyDict,
 ) -> io::Result<()> {
     let mut buf = Vec::with_capacity(7 + row.len() * 16);
-    append_data_row(&mut buf, row, cols, dict);
+    append_data_row(&mut buf, row.iter().map(Value::as_ref), cols, dict);
     w.write_all(&buf)
 }
 
@@ -1316,7 +1316,7 @@ mod tests {
 
             // Zero-alloc frame
             let mut actual_frame = Vec::new();
-            append_data_row(&mut actual_frame, &vals, &cols, &dict);
+            append_data_row(&mut actual_frame, vals.iter().map(Value::as_ref), &cols, &dict);
 
             assert_eq!(actual_frame, expected_frame, "DataRow mismatch for fmt={}", fmt);
         }

@@ -678,7 +678,7 @@ impl PgSession {
                         write_row_description(writer, &cols)?;
                         self.row_buf.clear();
                         for row in &res.rows {
-                            append_data_row(&mut self.row_buf, row, &cols, self.db.json_dict());
+                            append_data_row(&mut self.row_buf, row.iter().map(Value::as_ref), &cols, self.db.json_dict());
                             if self.row_buf.len() >= DATA_ROW_FLUSH_THRESHOLD {
                                 writer.write_all(&self.row_buf)?;
                                 self.row_buf.clear();
@@ -735,7 +735,7 @@ impl PgSession {
                         write_row_description(writer, &cols)?;
                         self.row_buf.clear();
                         if let Some(r0) = first_row {
-                            append_data_row(&mut self.row_buf, &r0, &cols, self.db.json_dict());
+                            append_data_row(&mut self.row_buf, r0.iter().map(Value::as_ref), &cols, self.db.json_dict());
                             row_count += 1;
                             if self.row_buf.len() >= DATA_ROW_FLUSH_THRESHOLD {
                                 writer.write_all(&self.row_buf)?;
@@ -744,25 +744,20 @@ impl PgSession {
                         }
                         let mut stream_err = None;
                         loop {
-                            if (row_count & 1023) == 0 && self.cancel_flag.load(Ordering::Relaxed) {
+                            if self.cancel_flag.load(Ordering::Relaxed) {
                                 stream_err = Some(DovetailError::QueryCanceled);
                                 break;
                             }
-                            match cur.next_row() {
-                                Ok(Some(row)) => {
-                                    append_data_row(
-                                        &mut self.row_buf,
-                                        &row,
-                                        &cols,
-                                        self.db.json_dict(),
-                                    );
-                                    row_count += 1;
+                            let (row_buf, dict) = (&mut self.row_buf, self.db.json_dict());
+                            match cur.visit_rows(|row| append_data_row(row_buf, row.iter().copied(), &cols, dict)) {
+                                Ok(rows) if rows > 0 => {
+                                    row_count += rows;
                                     if self.row_buf.len() >= DATA_ROW_FLUSH_THRESHOLD {
                                         writer.write_all(&self.row_buf)?;
                                         self.row_buf.clear();
                                     }
                                 }
-                                Ok(None) => break,
+                                Ok(_) => break,
                                 Err(e) => {
                                     stream_err = Some(e);
                                     break;
@@ -1342,7 +1337,7 @@ impl PgSession {
                     };
                     self.row_buf.clear();
                     for row in &rows[*next_idx..end_idx] {
-                        append_data_row(&mut self.row_buf, row, &cur.cols, self.db.json_dict());
+                        append_data_row(&mut self.row_buf, row.iter().map(Value::as_ref), &cur.cols, self.db.json_dict());
                         if self.row_buf.len() >= DATA_ROW_FLUSH_THRESHOLD {
                             writer.write_all(&self.row_buf)?;
                             self.row_buf.clear();
@@ -1368,9 +1363,29 @@ impl PgSession {
                     let mut stream_err = None;
                     self.row_buf.clear();
                     while max_rows == 0 || batch_sent < max_rows {
-                        if (batch_sent & 1023) == 0 && self.cancel_flag.load(Ordering::Relaxed) {
+                        if self.cancel_flag.load(Ordering::Relaxed) {
                             stream_err = Some(DovetailError::QueryCanceled);
                             break;
+                        }
+                        if max_rows == 0 && peeked.is_none() && !*done {
+                            let (row_buf, dict) = (&mut self.row_buf, self.db.json_dict());
+                            let cols = &cur.cols;
+                            match cursor.visit_rows(|row| append_data_row(row_buf, row.iter().copied(), cols, dict)) {
+                                Ok(rows) => {
+                                    *rows_sent += rows;
+                                    batch_sent += rows;
+                                    *done = rows == 0;
+                                }
+                                Err(e) => {
+                                    stream_err = Some(e);
+                                    break;
+                                }
+                            }
+                            if self.row_buf.len() >= DATA_ROW_FLUSH_THRESHOLD {
+                                writer.write_all(&self.row_buf)?;
+                                self.row_buf.clear();
+                            }
+                            continue;
                         }
                         let next_opt = if let Some(r) = peeked.take() {
                             Some(r)
@@ -1392,7 +1407,7 @@ impl PgSession {
                         let Some(row) = next_opt else {
                             break;
                         };
-                        append_data_row(&mut self.row_buf, &row, &cur.cols, self.db.json_dict());
+                        append_data_row(&mut self.row_buf, row.iter().map(Value::as_ref), &cur.cols, self.db.json_dict());
                         *rows_sent += 1;
                         batch_sent += 1;
                         if self.row_buf.len() >= DATA_ROW_FLUSH_THRESHOLD {

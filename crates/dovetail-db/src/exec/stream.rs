@@ -202,8 +202,6 @@ pub(crate) struct BTreeStreamState {
     entry: Arc<TableEntry>,
     snapshot: Snapshot,
     btree_cursor: BTreeScanCursor,
-    pk_start: Option<[u8; 8]>,
-    pk_end: Option<[u8; 8]>,
     fast_pred: Option<FastRowPred>,
     bound_filter: Option<BoundExpr>,
     projection: StreamProjection,
@@ -401,8 +399,6 @@ impl BTreeStreamState {
                 entry,
                 snapshot: snap.clone(),
                 btree_cursor,
-                pk_start,
-                pk_end,
                 fast_pred,
                 bound_filter,
                 projection,
@@ -491,6 +487,19 @@ impl BTreeStreamState {
 
     /// Reads 1 leaf page at a time (~100-150 rows, ~20 KiB) until at least 1 row is buffered or EOF.
     fn refill(&mut self, db: &Database) -> Result<()> {
+        self.refill_or_visit(db, None).map(|_| ())
+    }
+
+    /// `refill` that hands rows to `visit` without copying them, as long as they are visible in the table
+    /// itself; the rest of the page is buffered. Stops after a page with rows, or for good when `visit`
+    /// returns `false`. Returns the number of rows visited, which come before the buffered ones.
+    fn refill_or_visit(
+        &mut self,
+        db: &Database,
+        mut visit: Option<&mut dyn FnMut(&[ValueRef<'_>]) -> bool>,
+    ) -> Result<usize> {
+        let mut visited = 0;
+        let mut stopped = false;
         let _op = db.ops.enter();
         // `ALTER TABLE` may have changed the row layout since the cursor was opened.
         let current = db.get_table(self.entry.schema.table_id)?;
@@ -501,7 +510,7 @@ impl BTreeStreamState {
             )));
         }
         let schema = self.entry.schema.clone();
-        while self.buffer.is_empty() && !self.exhausted {
+        while self.buffer.is_empty() && visited == 0 && !self.exhausted {
             dovetail_common::check_query_canceled()?;
             if self.btree_cursor.done || self.limit_remaining == Some(0) {
                 self.exhausted = true;
@@ -527,9 +536,27 @@ impl BTreeStreamState {
                 let bound_filter = self.bound_filter.as_ref();
                 let projection = &self.projection;
                 let btree_cursor = &mut self.btree_cursor;
+                let (offset, limit) = (&mut self.offset_remaining, &mut self.limit_remaining);
                 tree.scan_next_chunk(btree_cursor, 1, |k, bytes| {
                     if let Ok(view) = RowView::new(bytes, &schema) {
                         if vis.is_visible(view.xmin(), view.xmax(), snap) {
+                            if let (Some(visit), StreamProjection::DirectCols(cols), true) =
+                                (&mut visit, projection, page_items.is_empty())
+                            {
+                                if !fast_pred.map_or(true, |fp| fp.eval_view(&view)) {
+                                    return true;
+                                }
+                                if *offset > 0 {
+                                    *offset -= 1;
+                                    return true;
+                                }
+                                stopped = !with_refs(cols.iter().map(|&ci| view.get_value(ci)), visit);
+                                visited += 1;
+                                if let Some(left) = limit {
+                                    *left -= 1;
+                                }
+                                return !stopped && *limit != Some(0);
+                            }
                             match Self::project_from_view(
                                 fast_pred,
                                 bound_filter,
@@ -566,6 +593,10 @@ impl BTreeStreamState {
                 return Err(e);
             }
 
+            if stopped {
+                self.exhausted = true;
+                break;
+            }
             self.buffer.reserve(page_items.len());
             for item in page_items {
                 if self.limit_remaining == Some(0) {
@@ -612,7 +643,12 @@ impl BTreeStreamState {
                 self.exhausted = true;
             }
         }
-        Ok(())
+        Ok(visited)
+    }
+
+    /// Whether `refill_or_visit` may visit rows.
+    fn can_visit(&self) -> bool {
+        self.buffer.is_empty() && (self.bound_filter.is_none() || self.fast_pred.is_some())
     }
 
     fn next_row(&mut self, db: &Database) -> Result<Option<Vec<Value>>> {
@@ -725,6 +761,28 @@ impl SqlRowCursor {
             }
             CursorKind::Materialized { rows, .. } => Ok(rows.next()),
         }
+    }
+
+    /// Calls `visit` for the next rows, at most those of one page, mostly without copying them. Returns their
+    /// number, 0 at the end. `visit` must not use the database.
+    pub fn visit_rows(&mut self, mut visit: impl FnMut(&[ValueRef<'_>])) -> Result<usize> {
+        if let CursorKind::Streaming { db, state, .. } = &mut self.kind {
+            if state.can_visit() {
+                let mut visit = |row: &[ValueRef<'_>]| {
+                    visit(row);
+                    true
+                };
+                let visited = state.refill_or_visit(db, Some(&mut visit))?;
+                if visited > 0 {
+                    return Ok(visited);
+                }
+            }
+        }
+        let Some(row) = self.next_row()? else {
+            return Ok(0);
+        };
+        with_refs(row.iter().map(value_as_ref), &mut visit);
+        Ok(1)
     }
 
     /// Pulls up to `max_rows` rows (`0` means pull up to a reasonable chunk of 256 rows).
@@ -2970,105 +3028,21 @@ impl Database {
             if let Statement::Select(ref sel) = prepared.stmt {
                 let _op = self.ops.enter();
                 let snap = self.txn_mgr.read_snapshot();
-                if let Some((cols, state)) =
+                if let Some((cols, mut state)) =
                     BTreeStreamState::try_prepare(self, sel, params, &snap)?
                 {
-                    if let StreamProjection::DirectCols(ref proj_cols) = state.projection {
-                        if state.bound_filter.is_none() || state.fast_pred.is_some() {
-                            if state.exhausted || state.limit_remaining == Some(0) {
-                                return Ok((cols, 0));
-                            }
-                            let schema = &state.entry.schema;
-                            let fast_pred = state.fast_pred.as_ref();
-                            let mut offset_rem = state.offset_remaining;
-                            let mut limit_rem = state.limit_remaining;
-                            let ncols = proj_cols.len();
-                            let mut fallback_keys: Vec<Vec<u8>> = Vec::new();
-                            let mut stopped = false;
-
-                            let emit_view = |view: &RowView<'_>,
-                                             offset_rem: &mut usize,
-                                             limit_rem: &mut Option<usize>,
-                                             on_row: &mut F|
-                             -> bool {
-                                if let Some(fp) = fast_pred {
-                                    if !fp.eval_view(view) {
-                                        return true;
-                                    }
-                                }
-                                if *offset_rem > 0 {
-                                    *offset_rem -= 1;
-                                    return true;
-                                }
-                                if let Some(ref mut rem) = limit_rem {
-                                    if *rem == 0 {
-                                        return false;
-                                    }
-                                    *rem -= 1;
-                                }
-                                let keep = if ncols <= 16 {
-                                    let mut stack_buf = [ValueRef::Null; 16];
-                                    for (i, &ci) in proj_cols.iter().enumerate() {
-                                        stack_buf[i] = view.get_value(ci);
-                                    }
-                                    on_row(&stack_buf[..ncols])
-                                } else {
-                                    let mut heap_buf = Vec::with_capacity(ncols);
-                                    for &ci in proj_cols {
-                                        heap_buf.push(view.get_value(ci));
-                                    }
-                                    on_row(&heap_buf)
-                                };
-                                if !keep {
-                                    return false;
-                                }
-                                *limit_rem != Some(0)
-                            };
-
-                            {
-                                let vis = self.txn_mgr.visibility_guard();
-                                state.entry.tree.scan_range(
-                                    state.pk_start.as_ref().map(|k| k.as_slice()),
-                                    state.pk_end.as_ref().map(|k| k.as_slice()),
-                                    |k, bytes| {
-                                    if let Ok(view) = RowView::new(bytes, schema) {
-                                        if vis.is_visible(view.xmin(), view.xmax(), &snap) {
-                                            if !emit_view(
-                                                &view,
-                                                &mut offset_rem,
-                                                &mut limit_rem,
-                                                &mut on_row,
-                                            ) {
-                                                stopped = true;
-                                                return false;
-                                            }
-                                        } else if vis.may_have_older_version(view.xmin(), &snap) {
-                                            fallback_keys.push(k.to_vec());
-                                        }
-                                    }
-                                    true
-                                })?;
-                            }
-
-                            if !stopped {
-                                for k in fallback_keys {
-                                    if let Some(old_bytes) = self.find_older_version(&state.entry, &k, &snap)? {
-                                        if let Ok(view) = RowView::new(&old_bytes, schema) {
-                                            if !emit_view(
-                                                &view,
-                                                &mut offset_rem,
-                                                &mut limit_rem,
-                                                &mut on_row,
-                                            ) {
-                                                break;
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            return Ok((cols, 0));
+                    loop {
+                        if state.can_visit() && state.refill_or_visit(self, Some(&mut on_row))? > 0 {
+                            continue;
+                        }
+                        let Some(row) = state.next_row(self)? else {
+                            break;
+                        };
+                        if !with_refs(row.iter().map(value_as_ref), &mut on_row) {
+                            break;
                         }
                     }
+                    return Ok((cols, 0));
                 }
             }
         }
@@ -3078,6 +3052,24 @@ impl Database {
             let refs: Vec<ValueRef<'_>> = row.iter().map(value_as_ref).collect();
             on_row(&refs)
         })
+    }
+}
+
+/// Calls `visit` with the values of a row.
+#[inline]
+fn with_refs<'a, R>(
+    values: impl ExactSizeIterator<Item = ValueRef<'a>>,
+    mut visit: impl FnMut(&[ValueRef<'_>]) -> R,
+) -> R {
+    let len = values.len();
+    let mut few = [ValueRef::Null; 16];
+    if len <= few.len() {
+        for (slot, value) in few.iter_mut().zip(values) {
+            *slot = value;
+        }
+        visit(&few[..len])
+    } else {
+        visit(&values.collect::<Vec<_>>())
     }
 }
 
