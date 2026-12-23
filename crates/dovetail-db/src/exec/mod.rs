@@ -1,6 +1,7 @@
 pub mod expr;
 pub mod functions;
 pub mod hash_join;
+mod index_select;
 pub mod pipeline;
 pub mod stream;
 pub mod sys;
@@ -2559,6 +2560,9 @@ impl Database {
         params: &[Value],
         snap: &Snapshot,
     ) -> Result<QueryResult> {
+        if let Some(result) = self.try_exec_index_select(sel, params, snap)? {
+            return Ok(result);
+        }
         let empty_ctes = HashMap::new();
         self.exec_select_with_ctes(sel, params, snap, &empty_ctes)
     }
