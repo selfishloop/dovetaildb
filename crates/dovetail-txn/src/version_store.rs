@@ -56,7 +56,6 @@ struct Shard {
     versions: usize,
     /// Versions of rows with 8-byte keys in the order they were added. May still list removed ones.
     added: VecDeque<(u64, TableId, [u8; 8])>,
-    next_seq: u64,
 }
 
 impl Shard {
@@ -82,6 +81,8 @@ impl Default for VersionPositions {
 /// Sharded in-memory MVCC version chain store with watermark-based garbage collection.
 pub struct VersionStore {
     shards: Vec<RwLock<Shard>>,
+    /// Next `seq` of each shard. Changed only while the shard is locked for writing.
+    next_seqs: [AtomicU64; VERSION_SHARDS],
     total_versions: AtomicUsize,
     /// Number of versions ever added, incremented after each of them.
     additions: AtomicU64,
@@ -122,6 +123,7 @@ impl VersionStore {
         }
         Self {
             shards,
+            next_seqs: [const { AtomicU64::new(0) }; VERSION_SHARDS],
             total_versions: AtomicUsize::new(0),
             additions: AtomicU64::new(0),
             last_gc_watermark: AtomicU64::new(0),
@@ -176,11 +178,12 @@ impl VersionStore {
         row_bytes: Vec<u8>,
     ) {
         let shard = version_shard(table_id, key);
+        let next_seq = &self.next_seqs[shard];
         let lk = VersionKey::from_slice(table_id, key);
         let mut shard = self.shards[shard].write().unwrap();
         let shard = &mut *shard;
-        let seq = shard.next_seq;
-        shard.next_seq += 1;
+        let seq = next_seq.load(Ordering::Relaxed);
+        next_seq.store(seq + 1, Ordering::Release);
         if let VersionKey::Key8(_, key) = lk {
             if shard.added.len() > 2 * shard.versions + 64 {
                 shard.forget_removed();
@@ -336,12 +339,15 @@ impl VersionStore {
         mut f: impl FnMut(&[u8; 8], &[u8]) -> Result<(), E>,
     ) -> Result<(), E> {
         let mut found: Vec<([u8; 8], Vec<u8>)> = Vec::new();
-        for (shard, position) in self.shards.iter().zip(&mut positions.0) {
+        for ((shard, next_seq), position) in
+            self.shards.iter().zip(&self.next_seqs).zip(&mut positions.0)
+        {
+            // Usually only a few shards have new versions, so do not lock the others.
+            if next_seq.load(Ordering::Acquire) == *position {
+                continue;
+            }
             let next = {
                 let shard = shard.read().unwrap();
-                if shard.next_seq == *position {
-                    continue;
-                }
                 let start = shard.added.partition_point(|&(seq, ..)| seq < *position);
                 for &(seq, tid, key) in shard.added.range(start..) {
                     if tid != table_id {
@@ -352,7 +358,7 @@ impl VersionStore {
                         found.push((key, v.row_bytes.clone()));
                     }
                 }
-                shard.next_seq
+                next_seq.load(Ordering::Relaxed)
             };
             for (key, row) in found.drain(..) {
                 f(&key, &row)?;

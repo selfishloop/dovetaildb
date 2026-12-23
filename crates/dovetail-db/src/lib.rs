@@ -1763,13 +1763,12 @@ impl Database {
                 })
             };
             let mut supported = true;
-            let candidates = self.index_candidates(child, &idx, |keys| {
+            let pks = self.unchecked_candidates(child, &idx, |keys| {
                 let found = lookup(keys)?;
                 supported = found.is_some();
                 Ok(found.unwrap_or_default())
             })?;
             if supported {
-                let pks = candidates.pks;
                 let mut matching = Vec::with_capacity(pks.len());
                 let ctid = child.schema.table_id;
                 for cpk in pks {
@@ -3690,11 +3689,32 @@ impl Database {
         &self,
         entry: &TableEntry,
         index: &JsonIndex,
-        mut lookup: impl FnMut(IndexKeys<'_>) -> Result<Vec<i64>>,
+        lookup: impl FnMut(IndexKeys<'_>) -> Result<Vec<i64>>,
     ) -> Result<IndexCandidates> {
+        let mut changed = HashSet::new();
+        let pks = self.find_candidates(entry, index, lookup, Some(&mut changed))?;
+        Ok(IndexCandidates { pks, changed })
+    }
+
+    /// Like `index_candidates`, for callers that check the condition on every row.
+    pub(crate) fn unchecked_candidates(
+        &self,
+        entry: &TableEntry,
+        index: &JsonIndex,
+        lookup: impl FnMut(IndexKeys<'_>) -> Result<Vec<i64>>,
+    ) -> Result<Vec<i64>> {
+        self.find_candidates(entry, index, lookup, None)
+    }
+
+    fn find_candidates(
+        &self,
+        entry: &TableEntry,
+        index: &JsonIndex,
+        mut lookup: impl FnMut(IndexKeys<'_>) -> Result<Vec<i64>>,
+        mut changed: Option<&mut HashSet<i64>>,
+    ) -> Result<Vec<i64>> {
         let tid = entry.schema.table_id;
         let mut pks: Vec<i64> = Vec::new();
-        let mut changed: HashSet<i64> = HashSet::new();
         loop {
             let rollbacks = self.version_store.rollbacks();
             let mut extra: Vec<i64> = Vec::new();
@@ -3706,12 +3726,16 @@ impl Database {
                 .for_each_index_change(tid, |k| extra.push(decode_i64_key(k)));
             if !self.version_store.is_empty() {
                 extra.extend(lookup(index.old_keys(&self.version_store, &entry.schema)?.keys())?);
-                let keys = found.iter().map(|pk| encode_i64_key(*pk));
-                self.version_store.for_each_with_versions(tid, keys, |k| {
-                    changed.insert(decode_i64_key(&k));
-                });
+                if let Some(changed) = changed.as_deref_mut() {
+                    let keys = found.iter().map(|pk| encode_i64_key(*pk));
+                    self.version_store.for_each_with_versions(tid, keys, |k| {
+                        changed.insert(decode_i64_key(&k));
+                    });
+                }
             }
-            changed.extend(&extra);
+            if let Some(changed) = changed.as_deref_mut() {
+                changed.extend(&extra);
+            }
             if pks.is_empty() {
                 pks = found;
             } else {
@@ -3722,7 +3746,7 @@ impl Database {
                 pks.extend(extra.into_iter().filter(|pk| known.insert(*pk)));
             }
             if self.version_store.rollbacks() == rollbacks {
-                return Ok(IndexCandidates { pks, changed });
+                return Ok(pks);
             }
         }
     }
@@ -4401,11 +4425,11 @@ impl Database {
             Ok(idx.row_matches_predicate(&entry.schema, row)?
                 && json_index::verify_contains_on_row(row, &entry.schema, idx.json_col_idx, probe))
         };
-        let candidates = self.index_candidates(&entry, &idx, |keys| {
+        let candidates = self.unchecked_candidates(&entry, &idx, |keys| {
             keys.lookup_gin_contains_candidates(probe)
         })?;
-        let mut verified = Vec::with_capacity(candidates.pks.len());
-        for pk in candidates.pks {
+        let mut verified = Vec::with_capacity(candidates.len());
+        for pk in candidates {
             if let Some(row) = self.row_bytes_at_snapshot(&entry, &encode_i64_key(pk), &snap)? {
                 if matches(&row)? {
                     verified.push(pk);
@@ -4457,7 +4481,7 @@ impl Database {
             }
         }
         let mut verified = Vec::new();
-        for pk in self.index_candidates(entry, index, lookup)?.pks {
+        for pk in self.unchecked_candidates(entry, index, lookup)? {
             if let Some(row) = self.row_bytes_at_snapshot(entry, &encode_i64_key(pk), &snap)? {
                 if matches(&row)? {
                     verified.push(pk);

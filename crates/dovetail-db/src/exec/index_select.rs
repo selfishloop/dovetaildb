@@ -162,8 +162,8 @@ impl Database {
             }
         }
 
-        let candidates = self.index_candidates(&entry, &index, lookup)?;
-        let rows = self.rows_at_snapshot(&entry, &candidates.pks, snap, |_, row| {
+        let pks = self.unchecked_candidates(&entry, &index, lookup)?;
+        let rows = self.rows_at_snapshot(&entry, &pks, snap, |_, row| {
             let compared = [row.get_value(column).to_owned()];
             if !is_truthy(&eval_bound(&condition, &compared, &self.json_dict)?) {
                 return Ok(None);
