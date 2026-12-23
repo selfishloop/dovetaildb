@@ -60,10 +60,125 @@ pub fn chacha20_block(key: &[u8; 32], counter: u32, nonce: &[u8; 12]) -> [u8; 64
     out
 }
 
+/// Eight ChaCha20 blocks at a time.
+#[cfg(target_arch = "x86_64")]
+mod avx2 {
+    use std::arch::x86_64::*;
+
+    const GROUP: usize = 8 * 64;
+
+    /// Encrypts the whole groups of eight blocks in `data`. Returns the number of bytes done.
+    #[target_feature(enable = "avx2")]
+    pub(super) unsafe fn xor_groups(key: &[u8; 32], counter: u32, nonce: &[u8; 12], data: &mut [u8]) -> usize {
+        let word = |bytes: &[u8], i: usize| i32::from_le_bytes(bytes[i * 4..i * 4 + 4].try_into().unwrap());
+        // One vector per word of the state, with that word of all eight blocks.
+        let mut state = [_mm256_setzero_si256(); 16];
+        // "expand 32-byte k"
+        for (i, constant) in [0x6170_7865, 0x3320_646e, 0x7962_2d32, 0x6b20_6574].into_iter().enumerate() {
+            state[i] = _mm256_set1_epi32(constant);
+        }
+        for i in 0..8 {
+            state[4 + i] = _mm256_set1_epi32(word(key, i));
+        }
+        for i in 0..3 {
+            state[13 + i] = _mm256_set1_epi32(word(nonce, i));
+        }
+        state[12] = _mm256_add_epi32(_mm256_set1_epi32(counter as i32), _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7));
+
+        let mut done = 0;
+        for group in data.chunks_exact_mut(GROUP) {
+            let mut v = state;
+            for _ in 0..10 {
+                quarter_round(&mut v, 0, 4, 8, 12);
+                quarter_round(&mut v, 1, 5, 9, 13);
+                quarter_round(&mut v, 2, 6, 10, 14);
+                quarter_round(&mut v, 3, 7, 11, 15);
+                quarter_round(&mut v, 0, 5, 10, 15);
+                quarter_round(&mut v, 1, 6, 11, 12);
+                quarter_round(&mut v, 2, 7, 8, 13);
+                quarter_round(&mut v, 3, 4, 9, 14);
+            }
+            for (v, s) in v.iter_mut().zip(&state) {
+                *v = _mm256_add_epi32(*v, *s);
+            }
+            let first: [__m256i; 8] = v[..8].try_into().unwrap();
+            let second: [__m256i; 8] = v[8..].try_into().unwrap();
+            let halves = [transpose(first), transpose(second)];
+            for (block, bytes) in group.chunks_exact_mut(64).enumerate() {
+                for (half, bytes) in bytes.chunks_exact_mut(32).enumerate() {
+                    // SAFETY: `bytes` has the 32 bytes read and written, which need no alignment.
+                    unsafe {
+                        let at = bytes.as_mut_ptr().cast::<__m256i>();
+                        let plain = _mm256_loadu_si256(at);
+                        _mm256_storeu_si256(at, _mm256_xor_si256(plain, halves[half][block]));
+                    }
+                }
+            }
+            state[12] = _mm256_add_epi32(state[12], _mm256_set1_epi32(8));
+            done += GROUP;
+        }
+        done
+    }
+
+    #[inline]
+    #[target_feature(enable = "avx2")]
+    unsafe fn quarter_round(v: &mut [__m256i; 16], a: usize, b: usize, c: usize, d: usize) {
+        let by_16 = _mm256_setr_epi8(
+            2, 3, 0, 1, 6, 7, 4, 5, 10, 11, 8, 9, 14, 15, 12, 13, //
+            2, 3, 0, 1, 6, 7, 4, 5, 10, 11, 8, 9, 14, 15, 12, 13,
+        );
+        let by_8 = _mm256_setr_epi8(
+            3, 0, 1, 2, 7, 4, 5, 6, 11, 8, 9, 10, 15, 12, 13, 14, //
+            3, 0, 1, 2, 7, 4, 5, 6, 11, 8, 9, 10, 15, 12, 13, 14,
+        );
+        v[a] = _mm256_add_epi32(v[a], v[b]);
+        v[d] = _mm256_shuffle_epi8(_mm256_xor_si256(v[d], v[a]), by_16);
+        v[c] = _mm256_add_epi32(v[c], v[d]);
+        let x = _mm256_xor_si256(v[b], v[c]);
+        v[b] = _mm256_or_si256(_mm256_slli_epi32::<12>(x), _mm256_srli_epi32::<20>(x));
+        v[a] = _mm256_add_epi32(v[a], v[b]);
+        v[d] = _mm256_shuffle_epi8(_mm256_xor_si256(v[d], v[a]), by_8);
+        v[c] = _mm256_add_epi32(v[c], v[d]);
+        let x = _mm256_xor_si256(v[b], v[c]);
+        v[b] = _mm256_or_si256(_mm256_slli_epi32::<7>(x), _mm256_srli_epi32::<25>(x));
+    }
+
+    /// Turns vectors of one word of eight blocks into vectors of eight words of one block.
+    #[inline]
+    #[target_feature(enable = "avx2")]
+    unsafe fn transpose(v: [__m256i; 8]) -> [__m256i; 8] {
+        let mut pairs = v;
+        for i in (0..8).step_by(2) {
+            pairs[i] = _mm256_unpacklo_epi32(v[i], v[i + 1]);
+            pairs[i + 1] = _mm256_unpackhi_epi32(v[i], v[i + 1]);
+        }
+        let mut fours = pairs;
+        for i in [0, 4] {
+            fours[i] = _mm256_unpacklo_epi64(pairs[i], pairs[i + 2]);
+            fours[i + 1] = _mm256_unpackhi_epi64(pairs[i], pairs[i + 2]);
+            fours[i + 2] = _mm256_unpacklo_epi64(pairs[i + 1], pairs[i + 3]);
+            fours[i + 3] = _mm256_unpackhi_epi64(pairs[i + 1], pairs[i + 3]);
+        }
+        let mut blocks = fours;
+        for i in 0..4 {
+            blocks[i] = _mm256_permute2x128_si256::<0x20>(fours[i], fours[i + 4]);
+            blocks[i + 4] = _mm256_permute2x128_si256::<0x31>(fours[i], fours[i + 4]);
+        }
+        blocks
+    }
+}
+
 /// Applies RFC 8439 ChaCha20 XOR stream cipher in-place starting at `initial_counter`.
 pub fn chacha20_xor_in_place(key: &[u8; 32], initial_counter: u32, nonce: &[u8; 12], data: &mut [u8]) {
-    let mut counter = initial_counter;
-    for chunk in data.chunks_mut(64) {
+    #[allow(unused_mut)]
+    let mut done = 0;
+    #[cfg(target_arch = "x86_64")]
+    if std::arch::is_x86_feature_detected!("avx2") {
+        // SAFETY: the processor has AVX2.
+        done = unsafe { avx2::xor_groups(key, initial_counter, nonce, data) };
+    }
+    let mut counter = initial_counter.wrapping_add((done / 64) as u32);
+    for chunk in data[done..].chunks_mut(64) {
         let block = chacha20_block(key, counter, nonce);
         for (b, k) in chunk.iter_mut().zip(block.iter()) {
             *b ^= *k;
@@ -72,146 +187,111 @@ pub fn chacha20_xor_in_place(key: &[u8; 32], initial_counter: u32, nonce: &[u8; 
     }
 }
 
-/// Computes the 16-byte RFC 8439 Poly1305 MAC using 26-bit limb arithmetic (constant-time, no bigint crate).
-pub fn poly1305_mac(one_time_key: &[u8; 32], msg: &[u8]) -> [u8; 16] {
-    // Clamp r according to RFC 8439 Section 2.5
-    let mut r_bytes = [0u8; 16];
-    r_bytes.copy_from_slice(&one_time_key[0..16]);
-    r_bytes[3] &= 15;
-    r_bytes[7] &= 15;
-    r_bytes[11] &= 15;
-    r_bytes[15] &= 15;
-    r_bytes[4] &= 252;
-    r_bytes[8] &= 252;
-    r_bytes[12] &= 252;
+/// RFC 8439 Poly1305 with limbs of 44, 44 and 42 bits. Takes the same time for all secrets.
+struct Poly1305 {
+    r: [u64; 3],
+    h: [u64; 3],
+    pad: [u64; 2],
+}
 
-    let t0 = u32::from_le_bytes(r_bytes[0..4].try_into().unwrap());
-    let t1 = u32::from_le_bytes(r_bytes[4..8].try_into().unwrap());
-    let t2 = u32::from_le_bytes(r_bytes[8..12].try_into().unwrap());
-    let t3 = u32::from_le_bytes(r_bytes[12..16].try_into().unwrap());
+const MASK_44: u64 = (1 << 44) - 1;
+const MASK_42: u64 = (1 << 42) - 1;
 
-    let r0 = (t0 & 0x03ff_ffff) as u64;
-    let r1 = (((t0 >> 26) | (t1 << 6)) & 0x03ff_ffff) as u64;
-    let r2 = (((t1 >> 20) | (t2 << 12)) & 0x03ff_ffff) as u64;
-    let r3 = (((t2 >> 14) | (t3 << 18)) & 0x03ff_ffff) as u64;
-    let r4 = (t3 >> 8) as u64;
+/// The low 44, middle 44 and high 40 bits of 16 bytes.
+#[inline(always)]
+fn poly1305_limbs(block: &[u8; 16]) -> [u64; 3] {
+    let low = u64::from_le_bytes(block[..8].try_into().unwrap());
+    let high = u64::from_le_bytes(block[8..].try_into().unwrap());
+    [low & MASK_44, ((low >> 44) | (high << 20)) & MASK_44, high >> 24]
+}
 
-    let s1 = r1 * 5;
-    let s2 = r2 * 5;
-    let s3 = r3 * 5;
-    let s4 = r4 * 5;
-
-    let mut h0: u64 = 0;
-    let mut h1: u64 = 0;
-    let mut h2: u64 = 0;
-    let mut h3: u64 = 0;
-    let mut h4: u64 = 0;
-
-    for chunk in msg.chunks(16) {
-        let mut block = [0u8; 17];
-        block[..chunk.len()].copy_from_slice(chunk);
-        block[chunk.len()] = 1; // hibit
-
-        let b0 = u32::from_le_bytes(block[0..4].try_into().unwrap()) as u64;
-        let b1 = u32::from_le_bytes(block[4..8].try_into().unwrap()) as u64;
-        let b2 = u32::from_le_bytes(block[8..12].try_into().unwrap()) as u64;
-        let b3 = u32::from_le_bytes(block[12..16].try_into().unwrap()) as u64;
-        let b4 = block[16] as u64;
-
-        h0 += b0 & 0x03ff_ffff;
-        h1 += ((b0 >> 26) | (b1 << 6)) & 0x03ff_ffff;
-        h2 += ((b1 >> 20) | (b2 << 12)) & 0x03ff_ffff;
-        h3 += ((b2 >> 14) | (b3 << 18)) & 0x03ff_ffff;
-        h4 += (b3 >> 8) | (b4 << 24);
-
-        let d0 = h0 * r0 + h1 * s4 + h2 * s3 + h3 * s2 + h4 * s1;
-        let mut d1 = h0 * r1 + h1 * r0 + h2 * s4 + h3 * s3 + h4 * s2;
-        let mut d2 = h0 * r2 + h1 * r1 + h2 * r0 + h3 * s4 + h4 * s3;
-        let mut d3 = h0 * r3 + h1 * r2 + h2 * r1 + h3 * r0 + h4 * s4;
-        let mut d4 = h0 * r4 + h1 * r3 + h2 * r2 + h3 * r1 + h4 * r0;
-
-        let mut c = d0 >> 26;
-        h0 = d0 & 0x03ff_ffff;
-        d1 += c;
-        c = d1 >> 26;
-        h1 = d1 & 0x03ff_ffff;
-        d2 += c;
-        c = d2 >> 26;
-        h2 = d2 & 0x03ff_ffff;
-        d3 += c;
-        c = d3 >> 26;
-        h3 = d3 & 0x03ff_ffff;
-        d4 += c;
-        c = d4 >> 26;
-        h4 = d4 & 0x03ff_ffff;
-        h0 += c * 5;
-        c = h0 >> 26;
-        h0 &= 0x03ff_ffff;
-        h1 += c;
+impl Poly1305 {
+    fn new(one_time_key: &[u8; 32]) -> Self {
+        let mut r: [u8; 16] = one_time_key[..16].try_into().unwrap();
+        // Clamp r according to RFC 8439 Section 2.5
+        for i in [3, 7, 11, 15] {
+            r[i] &= 15;
+        }
+        for i in [4, 8, 12] {
+            r[i] &= 252;
+        }
+        let pad = |from: usize| u64::from_le_bytes(one_time_key[from..from + 8].try_into().unwrap());
+        Self { r: poly1305_limbs(&r), h: [0; 3], pad: [pad(16), pad(24)] }
     }
 
-    // Final carry propagation & conditional subtraction mod (2^130 - 5)
-    let mut c = h1 >> 26;
-    h1 &= 0x03ff_ffff;
-    h2 += c;
-    c = h2 >> 26;
-    h2 &= 0x03ff_ffff;
-    h3 += c;
-    c = h3 >> 26;
-    h3 &= 0x03ff_ffff;
-    h4 += c;
-    c = h4 >> 26;
-    h4 &= 0x03ff_ffff;
-    h0 += c * 5;
-    c = h0 >> 26;
-    h0 &= 0x03ff_ffff;
-    h1 += c;
+    /// Adds a block; `top` is what comes above its 128 bits, in units of 2^128.
+    #[inline(always)]
+    fn block(&mut self, block: &[u8; 16], top: u64) {
+        let [r0, r1, r2] = self.r;
+        // 2^132 is 20 modulo 2^130 - 5.
+        let (s1, s2) = (r1 * 20, r2 * 20);
+        let m = poly1305_limbs(block);
+        let h0 = self.h[0] + m[0];
+        let h1 = self.h[1] + m[1];
+        let h2 = self.h[2] + (m[2] | top << 40);
+        let mul = |a: u64, b: u64| a as u128 * b as u128;
 
-    // Compute g = h + 5 - 2^130
-    let mut g0 = h0 + 5;
-    c = g0 >> 26;
-    g0 &= 0x03ff_ffff;
-    let mut g1 = h1 + c;
-    c = g1 >> 26;
-    g1 &= 0x03ff_ffff;
-    let mut g2 = h2 + c;
-    c = g2 >> 26;
-    g2 &= 0x03ff_ffff;
-    let mut g3 = h3 + c;
-    c = g3 >> 26;
-    g3 &= 0x03ff_ffff;
-    let g4 = h4.wrapping_add(c).wrapping_sub(1 << 26);
+        let d0 = mul(h0, r0) + mul(h1, s2) + mul(h2, s1);
+        let d1 = mul(h0, r1) + mul(h1, r0) + mul(h2, s2) + (d0 >> 44);
+        let d2 = mul(h0, r2) + mul(h1, r1) + mul(h2, r0) + (d1 >> 44);
+        let h0 = (d0 as u64 & MASK_44) + (d2 >> 42) as u64 * 5;
+        self.h = [h0 & MASK_44, (d1 as u64 & MASK_44) + (h0 >> 44), d2 as u64 & MASK_42];
+    }
 
-    // Select h if g4 borrowed (bit 63 set), else select g
-    let mask = (g4 >> 63).wrapping_sub(1);
-    let nmask = !mask;
-    h0 = (h0 & nmask) | (g0 & mask);
-    h1 = (h1 & nmask) | (g1 & mask);
-    h2 = (h2 & nmask) | (g2 & mask);
-    h3 = (h3 & nmask) | (g3 & mask);
-    h4 = (h4 & nmask) | (g4 & mask);
+    /// Adds `bytes`, filled up with zeros to whole blocks.
+    fn update_padded(&mut self, bytes: &[u8]) {
+        let mut blocks = bytes.chunks_exact(16);
+        for block in &mut blocks {
+            self.block(block.try_into().unwrap(), 1);
+        }
+        let rest = blocks.remainder();
+        if !rest.is_empty() {
+            let mut block = [0u8; 16];
+            block[..rest.len()].copy_from_slice(rest);
+            self.block(&block, 1);
+        }
+    }
 
-    // Reassemble 128-bit h and add s = one_time_key[16..32] mod 2^128
-    let f0 = ((h0) | (h1 << 26)) as u32;
-    let f1 = ((h1 >> 6) | (h2 << 20)) as u32;
-    let f2 = ((h2 >> 12) | (h3 << 14)) as u32;
-    let f3 = ((h3 >> 18) | (h4 << 8)) as u32;
+    fn finish(self) -> [u8; 16] {
+        let [mut h0, mut h1, mut h2] = self.h;
+        // Twice, as the first carry out of the top may reach it again.
+        for _ in 0..2 {
+            h2 += h1 >> 44;
+            h1 &= MASK_44;
+            h0 += (h2 >> 42) * 5;
+            h2 &= MASK_42;
+            h1 += h0 >> 44;
+            h0 &= MASK_44;
+        }
 
-    let mut acc: u64 = f0 as u64 + u32::from_le_bytes(one_time_key[16..20].try_into().unwrap()) as u64;
-    let out0 = acc as u32;
-    acc = (acc >> 32) + f1 as u64 + u32::from_le_bytes(one_time_key[20..24].try_into().unwrap()) as u64;
-    let out1 = acc as u32;
-    acc = (acc >> 32) + f2 as u64 + u32::from_le_bytes(one_time_key[24..28].try_into().unwrap()) as u64;
-    let out2 = acc as u32;
-    acc = (acc >> 32) + f3 as u64 + u32::from_le_bytes(one_time_key[28..32].try_into().unwrap()) as u64;
-    let out3 = acc as u32;
+        // g = h - (2^130 - 5), taken unless it is negative.
+        let g0 = h0 + 5;
+        let g1 = h1 + (g0 >> 44);
+        let g2 = (h2 + (g1 >> 44)).wrapping_sub(1 << 42);
+        let take = (g2 >> 63).wrapping_sub(1);
+        let h0 = (h0 & !take) | (g0 & MASK_44 & take);
+        let h1 = (h1 & !take) | (g1 & MASK_44 & take);
+        let h2 = (h2 & !take) | (g2 & take);
 
-    let mut tag = [0u8; 16];
-    tag[0..4].copy_from_slice(&out0.to_le_bytes());
-    tag[4..8].copy_from_slice(&out1.to_le_bytes());
-    tag[8..12].copy_from_slice(&out2.to_le_bytes());
-    tag[12..16].copy_from_slice(&out3.to_le_bytes());
-    tag
+        let hash = h0 as u128 | (h1 as u128) << 44 | (h2 as u128) << 88;
+        let pad = self.pad[0] as u128 | (self.pad[1] as u128) << 64;
+        hash.wrapping_add(pad).to_le_bytes()
+    }
+}
+
+/// Computes the 16-byte RFC 8439 Poly1305 MAC.
+pub fn poly1305_mac(one_time_key: &[u8; 32], msg: &[u8]) -> [u8; 16] {
+    let mut mac = Poly1305::new(one_time_key);
+    let whole = msg.len() / 16 * 16;
+    mac.update_padded(&msg[..whole]);
+    let rest = &msg[whole..];
+    if !rest.is_empty() {
+        let mut block = [0u8; 16];
+        block[..rest.len()].copy_from_slice(rest);
+        block[rest.len()] = 1;
+        mac.block(&block, 0);
+    }
+    mac.finish()
 }
 
 /// Computes the RFC 8439 ChaCha20-Poly1305 authentication tag over `aad` and `ciphertext`.
@@ -222,20 +302,14 @@ pub fn aead_poly1305_tag(
     ciphertext: &[u8],
 ) -> [u8; 16] {
     let block0 = chacha20_block(key, 0, nonce);
-    let mut otk = [0u8; 32];
-    otk.copy_from_slice(&block0[0..32]);
-
-    let aad_pad = (16 - (aad.len() % 16)) % 16;
-    let ct_pad = (16 - (ciphertext.len() % 16)) % 16;
-    let mut mac_data = Vec::with_capacity(aad.len() + aad_pad + ciphertext.len() + ct_pad + 16);
-    mac_data.extend_from_slice(aad);
-    mac_data.resize(mac_data.len() + aad_pad, 0);
-    mac_data.extend_from_slice(ciphertext);
-    mac_data.resize(mac_data.len() + ct_pad, 0);
-    mac_data.extend_from_slice(&(aad.len() as u64).to_le_bytes());
-    mac_data.extend_from_slice(&(ciphertext.len() as u64).to_le_bytes());
-
-    poly1305_mac(&otk, &mac_data)
+    let mut mac = Poly1305::new(block0[..32].try_into().unwrap());
+    mac.update_padded(aad);
+    mac.update_padded(ciphertext);
+    let mut lengths = [0u8; 16];
+    lengths[..8].copy_from_slice(&(aad.len() as u64).to_le_bytes());
+    lengths[8..].copy_from_slice(&(ciphertext.len() as u64).to_le_bytes());
+    mac.block(&lengths, 1);
+    mac.finish()
 }
 
 #[inline]
@@ -494,6 +568,48 @@ pub fn lz_decompress(compressed: &[u8]) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wide_chacha20_is_the_block_function() {
+        let key: [u8; 32] = std::array::from_fn(|i| (i * 7) as u8);
+        let nonce: [u8; 12] = std::array::from_fn(|i| (i * 11) as u8);
+        for counter in [0, 1, u32::MAX - 9] {
+            for len in (0..1200).chain([16_384]) {
+                let data: Vec<u8> = (0..len).map(|i| (i % 251) as u8).collect();
+                let expected: Vec<u8> = data
+                    .chunks(64)
+                    .enumerate()
+                    .flat_map(|(i, chunk)| {
+                        let block = chacha20_block(&key, counter.wrapping_add(i as u32), &nonce);
+                        chunk.iter().zip(block).map(|(b, k)| b ^ k).collect::<Vec<_>>()
+                    })
+                    .collect();
+                let mut wide = data;
+                chacha20_xor_in_place(&key, counter, &nonce, &mut wide);
+                assert!(wide == expected, "{len} bytes from block {counter}");
+            }
+        }
+    }
+
+    /// Vectors 7 to 11 of RFC 8439 A.3, which need every carry and the final reduction.
+    #[test]
+    fn poly1305_carries_and_reduces() {
+        let bytes = |first: u8, rest: u8| {
+            let mut block = [rest; 16];
+            block[0] = first;
+            block
+        };
+        let check = |r: [u8; 16], s: [u8; 16], msg: &[[u8; 16]], tag: [u8; 16]| {
+            let key: Vec<u8> = [r, s].concat();
+            assert_eq!(poly1305_mac(key.as_slice().try_into().unwrap(), &msg.concat()), tag);
+        };
+        let (one, two, zero) = (bytes(1, 0), bytes(2, 0), [0; 16]);
+        check(two, zero, &[[0xff; 16]], bytes(3, 0));
+        check(two, [0xff; 16], &[two], bytes(3, 0));
+        check(one, zero, &[[0xff; 16], bytes(0xf0, 0xff), bytes(0x11, 0)], bytes(5, 0));
+        check(one, zero, &[[0xff; 16], bytes(0xfb, 0xfe), [1; 16]], zero);
+        check(two, zero, &[bytes(0xfd, 0xff)], bytes(0xfa, 0xff));
+    }
 
     #[test]
     fn rfc8439_chacha20_poly1305_official_test_vector() {
