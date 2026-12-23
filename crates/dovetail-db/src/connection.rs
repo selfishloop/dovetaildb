@@ -49,125 +49,102 @@ struct SessionWalEntry {
     is_delete: bool,
 }
 
-/// Spill threshold for per-transaction WAL row staging buffer (2 MiB).
-/// Transactions <= 2 MiB stay 100% in RAM with zero syscall overhead; larger single transactions
-/// transparently spill to a private RAII temp file so Peak RSS stays strictly bounded!
+/// The rows that a transaction has written, kept until they go to the WAL at commit. Up to this
+/// size they stay in memory, larger transactions move them to a temporary file.
 const WAL_ARENA_SPILL_THRESHOLD: usize = 2 * 1024 * 1024;
+/// How much is collected before it is appended to the temporary file.
+const WAL_ARENA_SPILL_CHUNK: usize = 256 * 1024;
 static TXN_WAL_SPILL_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
-struct SpilledWalFile {
-    path: std::path::PathBuf,
-    writer: std::io::BufWriter<std::fs::File>,
-}
-
-impl Drop for SpilledWalFile {
-    fn drop(&mut self) {
-        // Close handle before removing on Windows (best-effort; file removed right after writer drop).
-        let _ = std::io::Write::flush(&mut self.writer);
-        let p = std::mem::take(&mut self.path);
-        // On Windows, remove happens cleanly once the outer struct finishes dropping; see `SpillableWalArena::drop`.
-        if !p.as_os_str().is_empty() {
-            let _ = std::fs::remove_file(&p);
-        }
+/// Creates the file for the rows of a large transaction. It has no name that could be left behind:
+/// the system removes it when the handle is closed, also after a crash. It is opened only once,
+/// because opening a file is slow on Windows, above all one that was just written.
+fn create_spill_file() -> Result<std::fs::File> {
+    let path = std::env::temp_dir().join(format!(
+        "dovetail_txnwal_{}_{}.tmp",
+        std::process::id(),
+        TXN_WAL_SPILL_SEQ.fetch_add(1, AtomicOrdering::Relaxed)
+    ));
+    let mut options = std::fs::OpenOptions::new();
+    options.create(true).truncate(true).read(true).write(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_ATTRIBUTE_TEMPORARY: u32 = 0x100;
+        const FILE_FLAG_DELETE_ON_CLOSE: u32 = 0x0400_0000;
+        const FILE_SHARE_READ_DELETE: u32 = 0x1 | 0x4;
+        options
+            .attributes(FILE_ATTRIBUTE_TEMPORARY)
+            .custom_flags(FILE_FLAG_DELETE_ON_CLOSE)
+            .share_mode(FILE_SHARE_READ_DELETE);
     }
+    let file = options.open(&path)?;
+    #[cfg(not(windows))]
+    std::fs::remove_file(&path)?;
+    Ok(file)
 }
 
+#[derive(Default)]
 struct SpillableWalArena {
+    /// Everything, or what comes after the first `in_file` bytes.
     ram: Vec<u8>,
-    spilled: Option<SpilledWalFile>,
-    spill_path_cleanup: Option<std::path::PathBuf>,
-    total_len: u64,
+    in_file: u64,
+    file: Option<std::fs::File>,
 }
 
 impl SpillableWalArena {
-    fn new() -> Self {
-        Self {
-            ram: Vec::new(),
-            spilled: None,
-            spill_path_cleanup: None,
-            total_len: 0,
-        }
-    }
-
     #[inline]
     fn len(&self) -> u64 {
-        self.total_len
-    }
-
-    #[inline]
-    fn is_spilled(&self) -> bool {
-        self.spilled.is_some()
+        self.in_file + self.ram.len() as u64
     }
 
     #[inline]
     fn push(&mut self, bytes: &[u8]) -> Result<(u64, u64)> {
-        use std::io::Write;
-        let start = self.total_len;
-        if let Some(ref mut sp) = self.spilled {
-            sp.writer.write_all(bytes)?;
-            self.total_len += bytes.len() as u64;
-            return Ok((start, self.total_len));
+        let limit = match self.file {
+            Some(_) => WAL_ARENA_SPILL_CHUNK,
+            None => WAL_ARENA_SPILL_THRESHOLD,
+        };
+        if self.ram.len() + bytes.len() > limit {
+            self.spill()?;
         }
-        if self.ram.len() + bytes.len() > WAL_ARENA_SPILL_THRESHOLD {
-            let seq = TXN_WAL_SPILL_SEQ.fetch_add(1, AtomicOrdering::Relaxed);
-            let path = std::env::temp_dir().join(format!(
-                "dovetail_txnwal_{}_{}.tmp",
-                std::process::id(),
-                seq
-            ));
-            let file = std::fs::OpenOptions::new()
-                .create(true)
-                .truncate(true)
-                .read(true)
-                .write(true)
-                .open(&path)?;
-            let mut writer = std::io::BufWriter::with_capacity(64 * 1024, file);
-            if !self.ram.is_empty() {
-                writer.write_all(&self.ram)?;
-                // Release RAM buffer immediately!
-                self.ram = Vec::new();
-            }
-            writer.write_all(bytes)?;
-            self.total_len += bytes.len() as u64;
-            self.spill_path_cleanup = Some(path.clone());
-            self.spilled = Some(SpilledWalFile { path: std::path::PathBuf::new(), writer });
-            return Ok((start, self.total_len));
-        }
+        let start = self.len();
         self.ram.extend_from_slice(bytes);
-        self.total_len = self.ram.len() as u64;
-        Ok((start, self.total_len))
+        Ok((start, self.len()))
+    }
+
+    /// Moves everything to the file. After an error nothing has changed.
+    #[cold]
+    fn spill(&mut self) -> Result<()> {
+        use std::io::{Seek, SeekFrom, Write};
+        if self.file.is_none() {
+            self.file = Some(create_spill_file()?);
+        }
+        let file = self.file.as_mut().unwrap();
+        file.seek(SeekFrom::Start(self.in_file))?;
+        file.write_all(&self.ram)?;
+        self.in_file += self.ram.len() as u64;
+        if self.ram.capacity() > 2 * WAL_ARENA_SPILL_CHUNK {
+            self.ram = Vec::new();
+        }
+        self.ram.clear();
+        Ok(())
     }
 
     fn truncate(&mut self, new_len: u64) {
-        use std::io::{Seek, SeekFrom, Write};
-        if let Some(ref mut sp) = self.spilled {
-            let _ = sp.writer.flush();
-            let f = sp.writer.get_mut();
-            let _ = f.set_len(new_len);
-            let _ = f.seek(SeekFrom::Start(new_len));
-            self.total_len = new_len;
-        } else {
-            self.ram.truncate(new_len as usize);
-            self.total_len = self.ram.len() as u64;
-        }
+        self.ram.truncate(new_len.saturating_sub(self.in_file) as usize);
+        self.in_file = self.in_file.min(new_len);
     }
 
-    fn flush_spilled(&mut self) -> Result<std::path::PathBuf> {
-        use std::io::Write;
-        if let Some(ref mut sp) = self.spilled {
-            sp.writer.flush()?;
+    /// The file, positioned at its start, if the rows do not fit in memory.
+    fn spilled(&mut self) -> Result<Option<&std::fs::File>> {
+        use std::io::{Seek, SeekFrom};
+        if self.file.is_none() {
+            return Ok(None);
         }
-        Ok(self.spill_path_cleanup.clone().unwrap())
-    }
-}
-
-impl Drop for SpillableWalArena {
-    fn drop(&mut self) {
-        // Drop the BufWriter/File handle FIRST (mandatory on Windows before unlink!), then remove file.
-        self.spilled = None;
-        if let Some(p) = self.spill_path_cleanup.take() {
-            let _ = std::fs::remove_file(p);
-        }
+        self.spill()?;
+        let file = self.file.as_mut().unwrap();
+        file.seek(SeekFrom::Start(0))?;
+        Ok(Some(file))
     }
 }
 
@@ -238,7 +215,7 @@ impl Connection {
             locked_shard_mask: 0,
             undo_log: Vec::new(),
             wal_entries: Vec::new(),
-            wal_arena: SpillableWalArena::new(),
+            wal_arena: SpillableWalArena::default(),
             savepoints: Vec::new(),
             last_table: None,
             pending_gin_fts: Vec::new(),
@@ -469,12 +446,18 @@ impl Connection {
             } else {
                 entries.len()
             };
-            let wal_res = if tx.wal_arena.is_spilled() {
+            let spilled = match tx.wal_arena.spilled() {
+                Ok(file) => file,
+                Err(e) => {
+                    drop(_ckpt_guard);
+                    self.rollback_state(&mut tx);
+                    return Err(e);
+                }
+            };
+            let wal_res = if let Some(f) = spilled {
                 // Bounded-RAM chunked WAL streaming: reads spilled arena sequentially in small chunks!
                 const SPILL_CHUNK: usize = 1024;
                 let spill_chunks = (entries.len() + SPILL_CHUNK - 1) / SPILL_CHUNK;
-                let spill_path = tx.wal_arena.flush_spilled()?;
-                let f = std::fs::File::open(&spill_path)?;
                 let mut rdr = std::io::BufReader::with_capacity(64 * 1024, f);
                 let mut row_scratch: Vec<u8> = Vec::with_capacity(2048);
                 let mut cursor_pos = 0u64;
