@@ -4748,14 +4748,16 @@ impl Database {
             return Ok(total_reclaimed);
         }
 
-        let vacuum_res = self.vacuum_into_inner(&tmp_path, true);
-        if let Err(e) = vacuum_res {
-            let _ = std::fs::remove_file(&ready_path);
-            for s in ["", ".dtwal", ".dtdwb", ".lock", ".dtspill"] {
-                let _ = std::fs::remove_file(format!("{}{}", tmp_path.display(), s));
+        let compacted = match self.vacuum_into_inner(&tmp_path, true) {
+            Ok((_, file)) => file,
+            Err(e) => {
+                let _ = std::fs::remove_file(&ready_path);
+                for s in ["", ".dtwal", ".dtdwb", ".lock", ".dtspill"] {
+                    let _ = std::fs::remove_file(format!("{}{}", tmp_path.display(), s));
+                }
+                return Err(e);
             }
-            return Err(e);
-        }
+        };
         // Durable commit marker for the compacted image: if the process crashes anytime during
         // `replace_with_compacted_file` or before `wal.reset_and_truncate`, `Database::open` replays
         // `<db>.dtvacuum` cleanly into `<db>` with zero corruption or data loss!
@@ -4763,7 +4765,7 @@ impl Database {
 
         let new_pages = {
             let _ckpt_w = self.checkpoint_gate.write().unwrap();
-            let new_meta = self.pager.replace_with_compacted_file(&tmp_path)?;
+            let new_meta = self.pager.replace_with_compacted_file(compacted)?;
             self.pool.invalidate_all_clean();
             self.catalog_tree.set_root_page_id(new_meta.catalog_root_page);
 
@@ -4889,10 +4891,11 @@ impl Database {
     /// views, triggers, JSON key dictionary, and AEAD encryption key. Returns total rows backed up.
     pub fn vacuum_into(&self, target_path: impl AsRef<Path>) -> Result<u64> {
         let _op = self.ops.enter();
-        self.vacuum_into_inner(target_path.as_ref(), false)
+        Ok(self.vacuum_into_inner(target_path.as_ref(), false)?.0)
     }
 
-    fn vacuum_into_inner(&self, target: &Path, is_internal_temp: bool) -> Result<u64> {
+    /// Returns the number of rows and the new file, which is complete on disk.
+    fn vacuum_into_inner(&self, target: &Path, is_internal_temp: bool) -> Result<(u64, std::fs::File)> {
         if target.as_os_str().is_empty() {
             return Err(DovetailError::InvalidArgument(
                 "VACUUM INTO target path cannot be empty".into(),
@@ -4918,7 +4921,7 @@ impl Database {
             encryption_key: self.encryption_key,
         };
         let backup = Database::open(target, backup_opts)?;
-        let backup_res: Result<u64> = (|| {
+        let backup_res: Result<(u64, std::fs::File)> = (|| {
             // 1. Copy JsonKeyDict in exact KeyId order so all DJB JSONB & ARRAY bytes remain bit-for-bit valid!
             for k in self.json_dict.all_keys_in_order() {
                 backup.json_dict.intern(&k);
@@ -5175,11 +5178,10 @@ impl Database {
                 }
             }
 
-            // 4. Flush directly into the brand-new `.dtdb` file (skipping redundant `.dtdwb` doublewrite
-            // and, for internal throwaway `VACUUM` temp files, skipping redundant temp-file fsync since
-            // `replace_with_compacted_file` fsyncs the live `.dtdb`!).
-            backup.flush_fresh_compacted(!is_internal_temp)?;
-            Ok(total_rows)
+            // 4. Flush directly into the brand-new `.dtdb` file (skipping redundant `.dtdwb` doublewrite).
+            // `VACUUM` needs the sync as well: its ready marker makes recovery trust this file.
+            backup.flush_fresh_compacted()?;
+            Ok((total_rows, backup.pager.try_clone_file()?))
         })();
 
         // Always release file handles & lock before cleaning up auxiliary files
@@ -5323,7 +5325,7 @@ impl Database {
         Ok(())
     }
 
-    fn flush_fresh_compacted(&self, do_sync: bool) -> Result<()> {
+    fn flush_fresh_compacted(&self) -> Result<()> {
         let ckpt_lsn = self.wal.current_lsn();
         self.catalog_ahead.store(true, Ordering::Release);
         for ik in self.unbuilt_indexes.lock().unwrap().iter() {
@@ -5362,7 +5364,7 @@ impl Database {
 
         let cat_root = self.catalog_tree.root_page_id();
         let next_txn = self.txn_mgr.next_txn_id_hint();
-        self.pool.flush_all_direct_with_meta(do_sync, |m| {
+        self.pool.flush_all_direct_with_meta(true, |m| {
             m.catalog_root_page = cat_root;
             m.checkpoint_lsn = ckpt_lsn;
             m.next_txn_id = next_txn;

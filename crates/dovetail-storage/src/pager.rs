@@ -943,6 +943,12 @@ impl Pager {
         Ok(())
     }
 
+    /// Another handle to the database file. It costs less than opening the file again, which on
+    /// Windows can make a virus scanner read all of it.
+    pub fn try_clone_file(&self) -> Result<File> {
+        Ok(self.file.try_clone()?)
+    }
+
     pub fn sync(&self) -> Result<()> {
         self.file.sync_data()?;
         self.sync_calls.fetch_add(1, Ordering::Relaxed);
@@ -952,9 +958,9 @@ impl Pager {
     /// Replaces the open `.dtdb` file contents in-place from a freshly compacted database file,
     /// truncates `.dtdb` to the new smaller size (`set_len`), fsyncs, and reloads `MetaHeader`.
     /// Works seamlessly on both Windows (where open files cannot be unlinked/renamed over) and Linux!
-    pub fn replace_with_compacted_file(&self, compacted_path: &Path) -> Result<MetaHeader> {
+    pub fn replace_with_compacted_file(&self, mut src: File) -> Result<MetaHeader> {
         let _dwb = self.dwb_lock.lock().unwrap();
-        let mut src = OpenOptions::new().read(true).open(compacted_path)?;
+        src.seek(SeekFrom::Start(0))?;
         let new_len = src.metadata()?.len();
         if new_len < PAGE_SIZE as u64 {
             return Err(DovetailError::Corruption(
