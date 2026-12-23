@@ -115,6 +115,8 @@ const QUEUE_NONE: u8 = 0;
 const QUEUE_SMALL: u8 = 1;
 const QUEUE_MAIN: u8 = 2;
 
+/// Aligned so that pages used by different threads do not share a cache line.
+#[repr(align(64))]
 struct BufferFrame {
     page_id: AtomicU32,
     pin_count: AtomicU32,
@@ -494,10 +496,27 @@ impl S3FifoState {
     }
 }
 
+/// One shard of the page table, on its own cache lines.
+#[derive(Default)]
+#[repr(align(64))]
+struct PageTableShard {
+    map: RwLock<PageTableMap>,
+    /// Page requests served from memory. One counter for the whole pool would slow down all threads.
+    hits: AtomicU64,
+}
+
+impl Deref for PageTableShard {
+    type Target = RwLock<PageTableMap>;
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        &self.map
+    }
+}
+
 pub struct BufferPool {
     pager: Arc<Pager>,
     frames: Vec<BufferFrame>,
-    page_table: Vec<RwLock<PageTableMap>>,
+    page_table: Vec<PageTableShard>,
     evictor: Mutex<S3FifoState>,
     pending_frees: Mutex<Vec<PageId>>,
     /// Serialises flushes so an older copy of a page can never overwrite a newer one on disk.
@@ -509,7 +528,6 @@ pub struct BufferPool {
     /// When true (`SyncMode::Full`), dirty evictions flush via DoublewriteStream + 2x fsync.
     /// When false (`SyncMode::Normal`), dirty evictions write directly to OS cache and defer fsync to `checkpoint()`.
     sync_on_evict: AtomicBool,
-    hits: AtomicU64,
     misses: AtomicU64,
 }
 
@@ -597,7 +615,7 @@ impl BufferPool {
         }
         let mut page_table = Vec::with_capacity(PAGE_TABLE_SHARDS);
         for _ in 0..PAGE_TABLE_SHARDS {
-            page_table.push(RwLock::new(PageTableMap::default()));
+            page_table.push(PageTableShard::default());
         }
         let spill_base = pager.path().to_path_buf();
         Self {
@@ -610,7 +628,6 @@ impl BufferPool {
             active_write_txns: AtomicUsize::new(0),
             committed_epoch: AtomicU64::new(1),
             sync_on_evict: AtomicBool::new(true),
-            hits: AtomicU64::new(0),
             misses: AtomicU64::new(0),
         }
     }
@@ -672,7 +689,7 @@ impl BufferPool {
     pub fn stats(&self) -> BufferPoolStats {
         BufferPoolStats {
             capacity_frames: self.frames.len(),
-            hits: self.hits.load(Ordering::Relaxed),
+            hits: self.page_table.iter().map(|shard| shard.hits.load(Ordering::Relaxed)).sum(),
             misses: self.misses.load(Ordering::Relaxed),
         }
     }
@@ -780,7 +797,7 @@ impl BufferPool {
                 frame.pin_count.fetch_add(1, Ordering::AcqRel);
                 if frame.page_id.load(Ordering::Acquire) == page_id {
                     frame.record_hit();
-                    self.hits.fetch_add(1, Ordering::Relaxed);
+                    self.page_table[shard].hits.fetch_add(1, Ordering::Relaxed);
                     return Ok(fid);
                 }
                 // Raced with eviction; unpin and fall through to slow path.
