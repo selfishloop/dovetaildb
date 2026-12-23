@@ -1,0 +1,30 @@
+rows=  2000 scanners=0 writes/s= 402185 scans/s=     0 worst_write_ms=9.1
+rows=  2000 scanners=2 writes/s= 107410 scans/s= 13264 worst_write_ms=0.2
+rows= 20000 scanners=0 writes/s= 382259 scans/s=     0 worst_write_ms=12.5
+rows= 20000 scanners=2 writes/s= 209205 scans/s=  1580 worst_write_ms=16.1
+rows=200000 scanners=0 writes/s= 386354 scans/s=     0 worst_write_ms=33.8
+rows=200000 scanners=2 writes/s= 201378 scans/s=   147 worst_write_ms=37.9
+rows=  2000 scanners=0 writes/s= 411214 scans/s=     0 worst_write_ms=8.2
+rows=  2000 scanners=2 writes/s= 111118 scans/s= 13222 worst_write_ms=0.3
+rows= 20000 scanners=0 writes/s= 400789 scans/s=     0 worst_write_ms=12.4
+rows= 20000 scanners=2 writes/s= 215993 scans/s=  1594 worst_write_ms=14.9
+rows=200000 scanners=0 writes/s= 399276 scans/s=     0 worst_write_ms=34.1
+rows=200000 scanners=2 writes/s= 209394 scans/s=   148 worst_write_ms=36.8
+rows=  2000 scanners=0 writes/s= 416968 scans/s=     0 worst_write_ms=7.9
+rows=  2000 scanners=2 writes/s= 111771 scans/s= 13298 worst_write_ms=0.3
+rows= 20000 scanners=0 writes/s= 397161 scans/s=     0 worst_write_ms=12.7
+rows= 20000 scanners=2 writes/s= 211811 scans/s=  1589 worst_write_ms=15.3
+rows=200000 scanners=0 writes/s= 383405 scans/s=     0 worst_write_ms=34.7
+rows=200000 scanners=2 writes/s= 203772 scans/s=   147 worst_write_ms=35.9
+rows=  2000 scanners=0 writes/s= 412862 scans/s=     0 worst_write_ms=8.3
+rows=  2000 scanners=2 writes/s= 112524 scans/s= 13314 worst_write_ms=0.3
+rows= 20000 scanners=0 writes/s= 393568 scans/s=     0 worst_write_ms=11.9
+rows= 20000 scanners=2 writes/s= 206066 scans/s=  1533 worst_write_ms=14.0
+rows=200000 scanners=0 writes/s= 376366 scans/s=     0 worst_write_ms=32.6
+rows=200000 scanners=2 writes/s= 180125 scans/s=   135 worst_write_ms=37.0
+rows=  2000 scanners=0 writes/s= 390417 scans/s=     0 worst_write_ms=8.9
+rows=  2000 scanners=2 writes/s= 107139 scans/s= 13266 worst_write_ms=0.7
+rows= 20000 scanners=0 writes/s= 394961 scans/s=     0 worst_write_ms=12.6
+rows= 20000 scanners=2 writes/s= 204853 scans/s=  1578 worst_write_ms=13.2
+rows=200000 scanners=0 writes/s= 384167 scans/s=     0 worst_write_ms=33.9
+rows=200000 scanners=2 writes/s= 202820 scans/s=   148 worst_write_ms=37.0

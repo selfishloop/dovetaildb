@@ -1,0 +1,50 @@
+none insert|948497
+none update other col|358561
+none update key|291570
+none batch insert|217167
+none delete|496617
+unique insert|416203
+unique update other col|302664
+unique update key|206956
+unique batch insert|226914
+unique delete|413872
+none insert|965482
+none update other col|356530
+none update key|292346
+none batch insert|301299
+none delete|490428
+unique insert|412500
+unique update other col|311179
+unique update key|213619
+unique batch insert|234919
+unique delete|412502
+none insert|975770
+none update other col|347767
+none update key|283900
+none batch insert|297641
+none delete|481253
+unique insert|409871
+unique update other col|301461
+unique update key|204807
+unique batch insert|216637
+unique delete|409448
+none insert|968104
+none update other col|350818
+none update key|283867
+none batch insert|297810
+none delete|480419
+unique insert|395101
+unique update other col|298367
+unique update key|199282
+unique batch insert|207903
+unique delete|404480
+none insert|977467
+none update other col|357888
+none update key|287727
+none batch insert|322390
+none delete|498550
+unique insert|409748
+unique update other col|301781
+unique update key|208974
+unique batch insert|239175
+unique delete|427053

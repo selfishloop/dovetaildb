@@ -1,0 +1,15 @@
+
+running 10 tests
+test direct_writes_are_checked ... ok
+test locks_do_not_outlive_their_use ... ok
+test nulls_may_repeat ... ok
+test own_transaction_may_fill_a_column_and_index_it ... ok
+test savepoint_older_than_the_index_cannot_bring_back_a_taken_key ... ok
+test new_index_counts_rows_that_a_rollback_restores ... ok
+test new_index_protects_keys_of_open_transactions ... ok
+test updates_of_other_columns_keep_the_key ... ok
+test simultaneous_writers_cannot_share_a_key ... ok
+test keys_of_uncommitted_changes_cannot_be_taken ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.72s
+

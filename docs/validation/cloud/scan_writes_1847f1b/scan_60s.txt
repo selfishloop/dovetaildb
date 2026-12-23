@@ -1,0 +1,17 @@
+   Compiling dovetail-common v0.2.0-beta.2 (/opt/dovetail-bench/val_1847f1b/new/crates/dovetail-common)
+   Compiling dovetail-storage v0.2.0-beta.2 (/opt/dovetail-bench/val_1847f1b/new/crates/dovetail-storage)
+   Compiling dovetail-sql v0.2.0-beta.2 (/opt/dovetail-bench/val_1847f1b/new/crates/dovetail-sql)
+   Compiling dovetail-json v0.2.0-beta.2 (/opt/dovetail-bench/val_1847f1b/new/crates/dovetail-json)
+   Compiling dovetail-txn v0.2.0-beta.2 (/opt/dovetail-bench/val_1847f1b/new/crates/dovetail-txn)
+   Compiling dovetail-wal v0.2.0-beta.2 (/opt/dovetail-bench/val_1847f1b/new/crates/dovetail-wal)
+   Compiling dovetail-db v0.2.0-beta.2 (/opt/dovetail-bench/val_1847f1b/new/crates/dovetail-db)
+    Finished `release` profile [optimized] target(s) in 55.50s
+     Running tests/scan_next_to_writers.rs (target/release/deps/scan_next_to_writers-6f53faaab3b685d6)
+
+running 1 test
+test scans_see_one_point_in_time has been running for over 60 seconds
+24756 commits, 36657 scans
+test scans_see_one_point_in_time ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 60.03s
+
