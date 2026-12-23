@@ -134,6 +134,23 @@ enum LeafValKind {
     Overflow,
 }
 
+impl LeafValKind {
+    /// Length field of a value of this kind.
+    fn len_field(self, stored_value: &[u8]) -> u16 {
+        let len = stored_value.len() as u16;
+        match self {
+            LeafValKind::Overflow => OVERFLOW_LEN_FLAG | len,
+            LeafValKind::InlineCompressed => INLINE_COMPRESSED_FLAG | len,
+            LeafValKind::Inline => len,
+        }
+    }
+}
+
+/// What the slots of a `LEAF_FLAG_KEY8_PREFIX` leaf hold of an 8-byte key.
+fn key_low_bytes(key: &[u8]) -> u32 {
+    u32::from_be_bytes(key[4..8].try_into().unwrap())
+}
+
 enum PreparedVal<'a> {
     Inline(&'a [u8]),
     InlineCompressed(Vec<u8>),
@@ -517,11 +534,7 @@ fn leaf_try_insert(
     kind: LeafValKind,
     upsert: bool,
 ) -> Result<(bool, Option<PageId>)> {
-    let raw_len_field: u16 = match kind {
-        LeafValKind::Overflow => OVERFLOW_LEN_FLAG | (stored_value.len() as u16),
-        LeafValKind::InlineCompressed => INLINE_COMPRESSED_FLAG | (stored_value.len() as u16),
-        LeafValKind::Inline => stored_value.len() as u16,
-    };
+    let raw_len_field = kind.len_field(stored_value);
 
     // Auto-promote empty leaf pages to compact `LEAF_FLAG_KEY8_PREFIX` (8B keys)
     // or `LEAF_FLAG_KEY17_PREFIX` (17B empty-value secondary index keys)!
@@ -591,7 +604,7 @@ fn leaf_try_insert(
                 return Ok((false, None)); // Must split!
             }
         } else {
-            let key_lo = u32::from_be_bytes(key[4..8].try_into().unwrap());
+            let key_lo = key_low_bytes(key);
             let tuple_size = stored_value.len();
             match leaf_search(page, key) {
                 Ok(idx) => {
@@ -825,7 +838,26 @@ fn leaf_split_and_insert(
         }
     }
 
-    // General split: materialize sorted entries + new entry and split 50/50 by byte weight.
+    if is_key8_leaf(left) && count > 0 && key.len() == 8 && key[0..4] == leaf_key8_prefix(left) {
+        return leaf_split_key8(left, right, key, stored_value, kind, upsert);
+    }
+    leaf_split_general(left, right, key, stored_value, kind, upsert)
+}
+
+/// Materializes the sorted entries and the new one, and splits them 50/50 by byte weight.
+fn leaf_split_general(
+    left: &mut Page,
+    right: &mut Page,
+    key: &[u8],
+    stored_value: &[u8],
+    kind: LeafValKind,
+    upsert: bool,
+) -> Result<(Vec<u8>, Option<PageId>)> {
+    let count = left.slot_count() as usize;
+    let left_id = left.page_id();
+    let right_id = right.page_id();
+    let old_next = left.next_page_id();
+    let lsn = left.lsn();
     let mut entries: Vec<(Vec<u8>, Vec<u8>, LeafValKind)> = Vec::with_capacity(count + 1);
     for idx in 0..count {
         let k = leaf_entry_key(left, idx).as_slice().to_vec();
@@ -926,6 +958,83 @@ fn leaf_split_and_insert(
     }
 
     Ok((entries[split_idx].0.clone(), replaced_ovf_pid))
+}
+
+/// Splits a `LEAF_FLAG_KEY8_PREFIX` leaf and adds an entry with the same key prefix, without
+/// allocating memory for every entry. Same result as the general split.
+fn leaf_split_key8(
+    left: &mut Page,
+    right: &mut Page,
+    key: &[u8],
+    stored_value: &[u8],
+    kind: LeafValKind,
+    upsert: bool,
+) -> Result<(Vec<u8>, Option<PageId>)> {
+    let old = left.clone();
+    let count = old.slot_count() as usize;
+    let new_slot = Slot { offset: 0, key_len: kind.len_field(stored_value), hint: key_low_bytes(key) };
+    let (pos, replaces) = match leaf_search(&old, key) {
+        Ok(_) if !upsert => return Err(DovetailError::DuplicateKey),
+        Ok(idx) => (idx, true),
+        Err(idx) => (idx, false),
+    };
+    let entry = |i: usize| -> (Slot, &[u8]) {
+        if i == pos {
+            return (new_slot, stored_value);
+        }
+        let idx = if i > pos && !replaces { i - 1 } else { i };
+        let slot = Slot::read(&old, LEAF_KEY8_SLOTS_START, idx);
+        let start = slot.offset as usize;
+        (slot, &old.data[start..start + leaf_stored_val_len(slot.key_len)])
+    };
+    let total = if replaces { count } else { count + 1 };
+
+    let total_bytes: usize = (0..total).map(|i| SLOT_SIZE + entry(i).1.len()).sum();
+    let mut split_idx = total / 2;
+    let mut acc = 0usize;
+    for i in 0..total {
+        acc += SLOT_SIZE + entry(i).1.len();
+        if acc >= total_bytes / 2 && i > 0 {
+            split_idx = i;
+            break;
+        }
+    }
+    let split_idx = split_idx.clamp(1, total - 1);
+
+    let fill = |page: &mut Page, page_id: PageId, prev: PageId, next: PageId, range: std::ops::Range<usize>| {
+        page.init(page_id, PageType::BTreeLeaf);
+        page.set_lsn(old.lsn());
+        page.set_prev_page_id(prev);
+        page.set_next_page_id(next);
+        page.set_flags(LEAF_FLAG_KEY8_PREFIX);
+        page.data[LEAF_KEY8_PREFIX_OFFSET..LEAF_KEY8_SLOTS_START].copy_from_slice(&key[0..4]);
+        let slots_end = LEAF_KEY8_SLOTS_START + range.len() * SLOT_SIZE;
+        let mut end = PAGE_SIZE;
+        for (idx, i) in range.clone().enumerate() {
+            let (mut slot, value) = entry(i);
+            if slots_end + value.len() > end {
+                return Err(DovetailError::PageFull { page_id });
+            }
+            end -= value.len();
+            page.data[end..end + value.len()].copy_from_slice(value);
+            slot.offset = end as u16;
+            slot.write(page, LEAF_KEY8_SLOTS_START, idx);
+        }
+        page.set_slot_count(range.len() as u16);
+        page.set_free_space_start(slots_end as u16);
+        page.set_free_space_end(end as u16);
+        Ok(())
+    };
+    let (left_id, right_id) = (old.page_id(), right.page_id());
+    fill(left, left_id, old.prev_page_id(), right_id, 0..split_idx)?;
+    fill(right, right_id, left_id, old.next_page_id(), split_idx..total)?;
+
+    let replaced = replaces.then(|| leaf_entry_val(&old, pos));
+    let replaced_ovf_pid = match replaced {
+        Some((LeafValKind::Overflow, pointer)) => Some(decode_overflow_ptr(pointer).1),
+        _ => None,
+    };
+    Ok((leaf_entry_key(right, 0).as_slice().to_vec(), replaced_ovf_pid))
 }
 
 // ---------- Internal Page Helpers ----------
@@ -1473,7 +1582,7 @@ impl BTree {
                     }
                 } else if is_key8_leaf(&leaf) {
                     if key.len() == 8 && key[0..4] == leaf_key8_prefix(&leaf) {
-                        let key_lo = u32::from_be_bytes(key[4..8].try_into().unwrap());
+                        let key_lo = key_low_bytes(key);
                         let last_slot = Slot::read(&leaf, LEAF_KEY8_SLOTS_START, count - 1);
                         if key_lo > last_slot.hint {
                             let tuple_size = value.len();
@@ -1601,17 +1710,18 @@ impl BTree {
 
     /// Single-traversal MVCC-friendly upsert:
     /// - Fast-path O(1) rightmost-leaf append when inserting monotonically increasing keys (ZERO root/internal traversal!).
-    /// - If `key` already exists, invokes `check_old(existing_bytes)?` BEFORE mutating the page and returns `Ok(Some(old_bytes))`.
+    /// - If `key` already exists, invokes `check_old(existing_bytes)?` BEFORE mutating the page and returns its result.
+    ///   If the leaf must be split, `check_old` is called a second time, whose result counts.
     /// - If `key` is new, inserts in a SINGLE leaf lookup and returns `Ok(None)` with ZERO extra `get()` traversal!
-    pub fn upsert_checked<F>(
+    pub fn upsert_checked<T, F>(
         &self,
         key: &[u8],
         value: &[u8],
         lsn: Lsn,
         mut check_old: F,
-    ) -> Result<Option<Vec<u8>>>
+    ) -> Result<Option<T>>
     where
-        F: FnMut(&[u8]) -> Result<()>,
+        F: FnMut(&[u8]) -> Result<T>,
     {
         if key.len() > 2048 {
             return Err(DovetailError::InvalidArgument(
@@ -1636,19 +1746,21 @@ impl BTree {
                     Some(PageType::BTreeLeaf) => {
                         drop(page);
                         let mut leaf = self.pool.fetch_page_write(page_id)?;
-                        let old_bytes_opt: Option<Vec<u8>> = match leaf_search(&leaf, key) {
+                        let old = match leaf_search(&leaf, key) {
                             Ok(idx) => {
                                 let (old_kind, raw_val) = leaf_entry_val(&leaf, idx);
-                                let old_vec = match old_kind {
-                                    LeafValKind::Inline => raw_val.to_vec(),
-                                    LeafValKind::InlineCompressed => lz_decompress(raw_val)?,
+                                Some(match old_kind {
+                                    LeafValKind::Inline => check_old(raw_val)?,
+                                    LeafValKind::InlineCompressed => {
+                                        check_old(&lz_decompress(raw_val)?)?
+                                    }
                                     LeafValKind::Overflow => {
                                         let (total_len, first_pid) = decode_overflow_ptr(raw_val);
-                                        read_overflow_chain(&self.pool, first_pid, total_len)?
+                                        check_old(&read_overflow_chain(
+                                            &self.pool, first_pid, total_len,
+                                        )?)?
                                     }
-                                };
-                                check_old(&old_vec)?;
-                                Some(old_vec)
+                                })
                             }
                             Err(_) => None,
                         };
@@ -1666,7 +1778,7 @@ impl BTree {
                             if let Some(old_pid) = replaced_ovf {
                                 let _ = free_overflow_chain(&self.pool, old_pid);
                             }
-                            return Ok(old_bytes_opt);
+                            return Ok(old);
                         }
                         break; // Leaf needs split -> slow path below
                     }
@@ -1685,17 +1797,17 @@ impl BTree {
 
         // Slow path: exclusive tree lock for leaf split
         let _tree_guard = self.tree_latch.write().unwrap();
-        let old_bytes_opt = self.get_under_lock(key)?;
-        if let Some(ref old_b) = old_bytes_opt {
-            check_old(old_b)?;
-        }
+        let old = match self.get_under_lock(key)? {
+            Some(old_bytes) => Some(check_old(&old_bytes)?),
+            None => None,
+        };
         let target_rightmost =
             self.insert_stored_under_write_lock(key, stored_value, val_kind, lsn, true)?;
         if let Some(rm_pid) = target_rightmost {
             self.rightmost_leaf_hint
                 .store(pack_hint(rm_pid, u32::MAX), AtomicOrdering::Relaxed);
         }
-        Ok(old_bytes_opt)
+        Ok(old)
     }
 
     fn get_under_lock(&self, key: &[u8]) -> Result<Option<Vec<u8>>> {
@@ -2930,6 +3042,74 @@ mod tests {
             drop(tree);
             let _ = std::fs::remove_file(&path);
         }
+    }
+
+    #[test]
+    fn split_of_8_byte_keys_equals_the_general_split() {
+        type Entry = (Vec<u8>, LeafValKind, Vec<u8>);
+        let entries = |page: &Page| -> Vec<Entry> {
+            (0..page.slot_count() as usize)
+                .map(|i| {
+                    let (kind, value) = leaf_entry_val(page, i);
+                    (leaf_entry_key(page, i).as_slice().to_vec(), kind, value.to_vec())
+                })
+                .collect()
+        };
+        let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+        let mut random = |below: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % below
+        };
+        let (mut replaced, mut inserted, mut freed) = (0, 0, 0);
+        for round in 0..3_000 {
+            let max_len = [1, 60, 700, 4096][round % 4];
+            let value = |random: &mut dyn FnMut(u64) -> u64| match random(8) {
+                0 => (LeafValKind::Overflow, encode_overflow_ptr(9_000, 1 + random(99) as PageId).to_vec()),
+                1 => (LeafValKind::InlineCompressed, vec![random(256) as u8; random(max_len) as usize]),
+                _ => (LeafValKind::Inline, vec![random(256) as u8; random(max_len) as usize]),
+            };
+            let mut left = Page::new();
+            left.init(5, PageType::BTreeLeaf);
+            left.set_prev_page_id(4);
+            left.set_next_page_id(6);
+            left.set_lsn(77);
+            // Fill the page until an entry does not fit.
+            let (key, kind, new_value) = loop {
+                let key = (7_000_000_000 + random(4_000)).to_be_bytes();
+                let (kind, value) = value(&mut random);
+                if !leaf_try_insert(&mut left, &key, &value, kind, true).unwrap().0 {
+                    break (key, kind, value);
+                }
+            };
+            assert!(is_key8_leaf(&left));
+            let (mut general, mut right, mut general_right) = (left.clone(), Page::new(), Page::new());
+            right.init(9, PageType::BTreeLeaf);
+            general_right.init(9, PageType::BTreeLeaf);
+            let is_new = leaf_search(&left, &key).is_err();
+            let same = leaf_split_key8(&mut left, &mut right, &key, &new_value, kind, true).unwrap();
+            let expected =
+                leaf_split_general(&mut general, &mut general_right, &key, &new_value, kind, true).unwrap();
+            assert_eq!(same, expected);
+            for (page, expected) in [(&left, &general), (&right, &general_right)] {
+                assert_eq!(entries(page), entries(expected));
+                assert!(is_key8_leaf(page));
+                assert_eq!(
+                    (page.page_id(), page.prev_page_id(), page.next_page_id(), page.lsn(), page.free_bytes()),
+                    (
+                        expected.page_id(),
+                        expected.prev_page_id(),
+                        expected.next_page_id(),
+                        expected.lsn(),
+                        expected.free_bytes()
+                    )
+                );
+            }
+            *(if is_new { &mut inserted } else { &mut replaced }) += 1;
+            freed += expected.1.is_some() as u32;
+        }
+        assert!(replaced > 50 && inserted > 50 && freed > 5, "{replaced} {inserted} {freed}");
     }
 
     #[test]

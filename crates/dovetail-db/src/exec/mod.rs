@@ -1602,7 +1602,7 @@ impl Database {
         // matched rows 3x (`r_clone`, `old_row.clone()`, `updated_rows`) during bulk churn!
         if upd.from.is_none() {
             let layout = RowLayout::from_schema(target_alias, &entry.schema);
-            let matched = self.scan_table_rows_with_pk_and_filter(
+            let matched = self.find_matching_rows(
                 tid,
                 &entry,
                 &layout,
@@ -1984,7 +1984,7 @@ impl Database {
             }
         }
 
-        let matched: Vec<(i64, Vec<Value>)> = if let Some(ref using_factor) = del.using {
+        let matched: MatchedRows = if let Some(ref using_factor) = del.using {
             // Multi-table `DELETE FROM tbl [alias] USING other [JOIN ...] WHERE ...`
             let target_layout = RowLayout::from_schema(target_alias, &entry.schema);
             let all_target = self.scan_table_rows_with_pk_and_filter(
@@ -2056,10 +2056,10 @@ impl Database {
                     }
                 }
             }
-            out
+            out.into()
         } else {
             let layout = RowLayout::from_schema(target_alias, &entry.schema);
-            self.scan_table_rows_with_pk_and_filter(
+            self.find_matching_rows(
                 tid,
                 &entry,
                 &layout,
@@ -3389,6 +3389,20 @@ impl Database {
         params: &[Value],
         snap: &Snapshot,
     ) -> Result<Vec<(i64, Vec<Value>)>> {
+        Ok(self.find_matching_rows(tid, entry, layout, where_expr, params, snap)?.collect())
+    }
+
+    /// Like `scan_table_rows_with_pk_and_filter`, but decodes the rows one at a time as they are used.
+    /// Statements that change many rows need much less memory this way.
+    pub(crate) fn find_matching_rows(
+        &self,
+        tid: TableId,
+        entry: &TableEntry,
+        layout: &RowLayout,
+        where_expr: Option<&Expr>,
+        params: &[Value],
+        snap: &Snapshot,
+    ) -> Result<MatchedRows> {
         let alias = layout
             .columns
             .first()
@@ -3400,10 +3414,10 @@ impl Database {
                 let bound = bind_expr(w, layout, params)?;
                 if let Some(row) = self.get_row_i64_at_snapshot(tid, pk, snap)? {
                     if is_truthy(&eval_bound(&bound, &row, &self.json_dict)?) {
-                        return Ok(vec![(pk, row)]);
+                        return Ok(vec![(pk, row)].into());
                     }
                 }
-                return Ok(Vec::new());
+                return Ok(Vec::new().into());
             }
         }
 
@@ -3423,7 +3437,11 @@ impl Database {
         };
         let vis = self.txn_mgr.visibility_guard();
         let schema = &entry.schema;
-        let mut out = Vec::new();
+        let mut out = EncodedRows::new(entry.schema.clone());
+        let passes = |view: &RowView<'_>| match &bound_filter {
+            Some(bf) => Ok(is_truthy(&eval_bound(bf, &view.decode_all(), &self.json_dict)?)),
+            None => Ok::<bool, DovetailError>(true),
+        };
         let mut fallback_keys: Vec<Vec<u8>> = Vec::new();
 
         entry.tree.scan_range(
@@ -3433,18 +3451,8 @@ impl Database {
                 if k.len() == 8 {
                     if let Ok(view) = RowView::new(bytes, schema) {
                         if vis.is_visible(view.xmin(), view.xmax(), snap) {
-                            let row = view.decode_all();
-                            let pass = match &bound_filter {
-                                Some(bf) => matches!(
-                                    eval_bound(bf, &row, &self.json_dict),
-                                    Ok(v) if is_truthy(&v)
-                                ),
-                                None => true,
-                            };
-                            if pass {
-                                let mut pk_be = [0u8; 8];
-                                pk_be.copy_from_slice(k);
-                                out.push((decode_i64_key(&pk_be), row));
+                            if passes(&view).unwrap_or(false) {
+                                out.push(k.try_into().unwrap(), bytes);
                             }
                         } else if vis.may_have_older_version(view.xmin(), snap) {
                             fallback_keys.push(k.to_vec());
@@ -3462,21 +3470,14 @@ impl Database {
                     self.find_older_version(&entry, &k, snap)?
                 {
                     if let Ok(view) = RowView::new(&old_bytes, schema) {
-                        let row = view.decode_all();
-                        let pass = match &bound_filter {
-                            Some(bf) => is_truthy(&eval_bound(bf, &row, &self.json_dict)?),
-                            None => true,
-                        };
-                        if pass {
-                            let mut pk_be = [0u8; 8];
-                            pk_be.copy_from_slice(&k);
-                            out.push((decode_i64_key(&pk_be), row));
+                        if passes(&view)? {
+                            out.push(k.as_slice().try_into().unwrap(), &old_bytes);
                         }
                     }
                 }
             }
         }
-        Ok(out)
+        Ok(MatchedRows::Encoded(out))
     }
 
     /// Rows that satisfy `filter` at `snap`, found through an index `lookup`.
@@ -5327,4 +5328,66 @@ fn try_match_pk_inlj(
         }
     }
     None
+}
+
+/// Rows found by `Database::find_matching_rows`.
+pub(crate) enum MatchedRows {
+    Decoded(std::vec::IntoIter<(i64, Vec<Value>)>),
+    Encoded(EncodedRows),
+}
+
+impl From<Vec<(i64, Vec<Value>)>> for MatchedRows {
+    fn from(rows: Vec<(i64, Vec<Value>)>) -> Self {
+        MatchedRows::Decoded(rows.into_iter())
+    }
+}
+
+impl Iterator for MatchedRows {
+    type Item = (i64, Vec<Value>);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        match self {
+            MatchedRows::Decoded(rows) => rows.next(),
+            MatchedRows::Encoded(rows) => rows.next(),
+        }
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let left = match self {
+            MatchedRows::Decoded(rows) => rows.len(),
+            MatchedRows::Encoded(rows) => rows.rows.len() - rows.next,
+        };
+        (left, Some(left))
+    }
+}
+
+impl ExactSizeIterator for MatchedRows {}
+
+/// Encoded rows in one buffer.
+pub(crate) struct EncodedRows {
+    schema: Arc<dovetail_common::TableSchema>,
+    bytes: Vec<u8>,
+    /// Primary key and end in `bytes` of each row.
+    rows: Vec<(i64, usize)>,
+    next: usize,
+}
+
+impl EncodedRows {
+    fn new(schema: Arc<dovetail_common::TableSchema>) -> Self {
+        Self { schema, bytes: Vec::new(), rows: Vec::new(), next: 0 }
+    }
+
+    /// `row` must be valid for the schema.
+    fn push(&mut self, key: [u8; 8], row: &[u8]) {
+        self.bytes.extend_from_slice(row);
+        self.rows.push((decode_i64_key(&key), self.bytes.len()));
+    }
+
+    fn next(&mut self) -> Option<(i64, Vec<Value>)> {
+        let &(pk, end) = self.rows.get(self.next)?;
+        let start = self.next.checked_sub(1).map_or(0, |previous| self.rows[previous].1);
+        self.next += 1;
+        let view = RowView::new(&self.bytes[start..end], &self.schema).expect("the row was read before");
+        Some((pk, view.decode_all()))
+    }
 }

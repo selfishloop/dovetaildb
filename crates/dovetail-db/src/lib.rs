@@ -2911,10 +2911,10 @@ impl Database {
             return false;
         };
         if xmax == 0 {
-            self.version_store.push_old_version(table_id, key, xmin, txn_id, old_row.to_vec());
+            self.version_store.push_old_version(table_id, key, xmin, txn_id, old_row);
         } else if xmax != txn_id && self.txn_mgr.has_snapshots() {
             // Only snapshots older than the deletion see a deleted row.
-            self.version_store.push_old_version(table_id, key, xmin, xmax, old_row.to_vec());
+            self.version_store.push_old_version(table_id, key, xmin, xmax, old_row);
         }
         xmax == 0
     }

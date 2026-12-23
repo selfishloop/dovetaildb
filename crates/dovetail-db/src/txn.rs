@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use dovetail_common::{DovetailError, Result, TableId, TxnId, Value};
 use dovetail_storage::{
     encode_i64_key, encode_row, row_xmin_xmax, tombstone_row_bytes, RowView,
@@ -16,7 +18,7 @@ enum UndoEntry {
     RestorePrevious {
         table_id: TableId,
         key: [u8; 8],
-        prev_bytes: Vec<u8>,
+        prev_bytes: Arc<[u8]>,
         pushed_to_version_store: bool,
     },
 }
@@ -200,7 +202,7 @@ impl<'a> Transaction<'a> {
         let cur_lsn = self.db.wal.current_lsn();
         let snap = self.snapshot;
         let db = self.db;
-        let mut pushed_vs = false;
+        let mut kept: Option<Arc<[u8]>> = None;
         let vis = db.txn_mgr.visibility_guard();
         let prev_res = entry
             .tree
@@ -218,30 +220,31 @@ impl<'a> Transaction<'a> {
                             "Snapshot Isolation write-write conflict (First-Committer-Wins)".into(),
                         ));
                     }
-                    if !pushed_vs && prev_xmin != snap.txn_id {
+                    if kept.is_none() && prev_xmin != snap.txn_id {
                         if prev_xmax == 0 {
+                            let old_row: Arc<[u8]> = prev_bytes.into();
                             db.version_store.push_old_version(
                                 table_id,
                                 &key,
                                 prev_xmin,
                                 snap.txn_id,
-                                prev_bytes.to_vec(),
+                                old_row.clone(),
                             );
-                            pushed_vs = true;
+                            kept = Some(old_row);
                         } else if prev_xmax != snap.txn_id && db.txn_mgr.active_txn_count() > 1 {
                             db.version_store.push_old_version(
                                 table_id,
                                 &key,
                                 prev_xmin,
                                 prev_xmax,
-                                prev_bytes.to_vec(),
+                                prev_bytes,
                             );
                         }
                     }
                 } else if !allow_overwrite {
                     return Err(DovetailError::DuplicateKey);
                 }
-                Ok(())
+                Ok(kept.clone().unwrap_or_else(|| prev_bytes.into()))
             });
         drop(vis);
 
@@ -276,8 +279,8 @@ impl<'a> Transaction<'a> {
             self.undo_log.push(UndoEntry::RestorePrevious {
                 table_id,
                 key,
+                pushed_to_version_store: kept.is_some(),
                 prev_bytes,
-                pushed_to_version_store: pushed_vs,
             });
         } else {
             self.undo_log
@@ -326,7 +329,7 @@ impl<'a> Transaction<'a> {
             self.locked_shard_mask |= 1u64 << shard;
         }
 
-        let existing = match entry.tree.get(&key)? {
+        let existing = match entry.tree.get_with(&key, |row| Arc::<[u8]>::from(row))? {
             Some(b) => b,
             None => {
                 if newly_locked.is_some() {

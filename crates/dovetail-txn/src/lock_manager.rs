@@ -8,12 +8,13 @@ use dovetail_common::{DovetailError, Result, TableId, TxnId};
 const LOCK_SHARDS: usize = 64;
 
 #[derive(Default)]
-struct FxHasher(u64);
+pub(crate) struct FxHasher(u64);
 
 impl Hasher for FxHasher {
     #[inline]
     fn finish(&self) -> u64 {
-        self.0
+        // The tables use the low bits, which otherwise ignore the high bits of the key.
+        self.0 ^ (self.0 >> 32)
     }
     #[inline]
     fn write(&mut self, bytes: &[u8]) {
@@ -65,6 +66,19 @@ impl FastShard {
             map: FastLockMap::default(),
             sole_owner: None,
             mixed: false,
+        }
+    }
+
+    /// To be called after locks were released.
+    fn released(&mut self) {
+        /// A map with at most this capacity keeps its memory when it becomes empty.
+        const KEEP_CAPACITY: usize = 128;
+        if self.map.is_empty() {
+            self.sole_owner = None;
+            self.mixed = false;
+            if self.map.capacity() > KEEP_CAPACITY {
+                self.map = FastLockMap::default();
+            }
         }
     }
 }
@@ -154,10 +168,7 @@ impl RowLockManager {
         let mut st = self.fast_shards[shard].lock().unwrap();
         if st.map.get(&(table_id, k)) == Some(&txn_id) {
             st.map.remove(&(table_id, k));
-            if st.map.is_empty() {
-                st.sole_owner = None;
-                st.mixed = false;
-            }
+            st.released();
         }
     }
 
@@ -182,14 +193,10 @@ impl RowLockManager {
                 let mut st = self.fast_shards[shard].lock().unwrap();
                 if !st.mixed && st.sole_owner == Some(txn_id) {
                     st.map.clear();
-                    st.sole_owner = None;
                 } else {
                     st.map.retain(|_, holder| *holder != txn_id);
-                    if st.map.is_empty() {
-                        st.sole_owner = None;
-                        st.mixed = false;
-                    }
                 }
+                st.released();
             }
             return;
         }
@@ -199,10 +206,7 @@ impl RowLockManager {
             let mut st = self.fast_shards[shard].lock().unwrap();
             if st.map.get(&(table_id, k)) == Some(&txn_id) {
                 st.map.remove(&(table_id, k));
-                if st.map.is_empty() {
-                    st.sole_owner = None;
-                    st.mixed = false;
-                }
+                st.released();
             }
         }
     }
@@ -241,10 +245,7 @@ impl RowLockManager {
                 let mut st = self.fast_shards[shard].lock().unwrap();
                 if st.map.get(&(*table_id, k)) == Some(&txn_id) {
                     st.map.remove(&(*table_id, k));
-                    if st.map.is_empty() {
-                        st.sole_owner = None;
-                        st.mixed = false;
-                    }
+                    st.released();
                 }
                 continue;
             }

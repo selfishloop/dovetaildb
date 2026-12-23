@@ -26,7 +26,7 @@ enum SessionUndo {
     RestorePrevious {
         table_id: TableId,
         key: [u8; 8],
-        prev_bytes: Vec<u8>,
+        prev_bytes: Arc<[u8]>,
         pushed_to_version_store: bool,
     },
 }
@@ -1277,7 +1277,7 @@ impl Connection {
                 if !vis.is_visible(prev_xmin, prev_xmax, &snap) {
                     return Ok(None);
                 }
-                let prev_vec = row_bytes.to_vec();
+                let old_row: Arc<[u8]> = Arc::from(&*row_bytes);
                 if !try_patch_fixed_i64_in_place(row_bytes, schema, snap.txn_id, &patch_vals) {
                     return Ok(None);
                 }
@@ -1287,13 +1287,13 @@ impl Connection {
                         &key,
                         prev_xmin,
                         snap.txn_id,
-                        prev_vec.clone(),
+                        old_row.clone(),
                     );
                     pushed_vs = true;
                 }
                 scratch.clear();
                 scratch.extend_from_slice(row_bytes);
-                Ok(Some(prev_vec))
+                Ok(Some(old_row))
             });
             drop(vis);
             let in_place = match in_place_res {
@@ -1367,7 +1367,7 @@ impl Connection {
 
         let db = &self.db;
         let vis = db.txn_mgr.visibility_guard();
-        let mut pushed_vs = false;
+        let mut kept: Option<Arc<[u8]>> = None;
         let prev_opt = entry
             .tree
             .upsert_checked(&key, &self.scratch_row_buf, cur_lsn, |prev_bytes| {
@@ -1379,18 +1379,19 @@ impl Connection {
                             "Snapshot Isolation write-write conflict (First-Committer-Wins)".into(),
                         ));
                     }
-                    if !pushed_vs && prev_xmin != snap.txn_id && prev_xmax == 0 {
+                    if kept.is_none() && prev_xmin != snap.txn_id && prev_xmax == 0 {
+                        let old_row: Arc<[u8]> = prev_bytes.into();
                         db.version_store.push_old_version(
                             table_id,
                             &key,
                             prev_xmin,
                             snap.txn_id,
-                            prev_bytes.to_vec(),
+                            old_row.clone(),
                         );
-                        pushed_vs = true;
+                        kept = Some(old_row);
                     }
                 }
-                Ok(())
+                Ok(kept.clone().unwrap_or_else(|| prev_bytes.into()))
             })?;
         drop(vis);
 
@@ -1400,8 +1401,8 @@ impl Connection {
                 tx.undo_log.push(SessionUndo::RestorePrevious {
                     table_id,
                     key,
+                    pushed_to_version_store: kept.is_some(),
                     prev_bytes,
-                    pushed_to_version_store: pushed_vs,
                 });
             }
             None => {
@@ -1498,7 +1499,7 @@ impl Connection {
 
         let cur_lsn = self.db.wal.current_lsn();
         // Fast-path A: O(1) rightmost-leaf append for strict INSERTs (key guaranteed strictly > max key).
-        let mut pushed_vs = false;
+        let mut kept: Option<Arc<[u8]>> = None;
         let prev_res = if !allow_overwrite
             && entry
                 .tree
@@ -1525,30 +1526,31 @@ impl Connection {
                         }
                         // Publish old version into VersionStore BEFORE overwriting B+Tree leaf so
                         // concurrent snapshot readers NEVER observe a gap between B+Tree and VersionStore!
-                        if !pushed_vs && prev_xmin != snap.txn_id {
+                        if kept.is_none() && prev_xmin != snap.txn_id {
                             if prev_xmax == 0 {
+                                let old_row: Arc<[u8]> = prev_bytes.into();
                                 db.version_store.push_old_version(
                                     table_id,
                                     &key,
                                     prev_xmin,
                                     snap.txn_id,
-                                    prev_bytes.to_vec(),
+                                    old_row.clone(),
                                 );
-                                pushed_vs = true;
+                                kept = Some(old_row);
                             } else if prev_xmax != snap.txn_id && db.txn_mgr.active_txn_count() > 1 {
                                 db.version_store.push_old_version(
                                     table_id,
                                     &key,
                                     prev_xmin,
                                     prev_xmax,
-                                    prev_bytes.to_vec(),
+                                    prev_bytes,
                                 );
                             }
                         }
                     } else if !allow_overwrite {
                         return Err(DovetailError::DuplicateKey);
                     }
-                    Ok(())
+                    Ok(kept.clone().unwrap_or_else(|| prev_bytes.into()))
                 });
             drop(vis);
             prev
@@ -1591,7 +1593,7 @@ impl Connection {
                 table_id,
                 key,
                 old_bytes: if prev_is_live_indexed {
-                    prev_opt.clone()
+                    prev_opt.as_deref().map(<[u8]>::to_vec)
                 } else {
                     None
                 },
@@ -1604,8 +1606,8 @@ impl Connection {
                 tx.undo_log.push(SessionUndo::RestorePrevious {
                     table_id,
                     key,
+                    pushed_to_version_store: kept.is_some(),
                     prev_bytes,
-                    pushed_to_version_store: pushed_vs,
                 });
             }
         } else {
@@ -1637,7 +1639,7 @@ impl Connection {
             tx.locked_shard_mask |= 1u64 << shard;
         }
 
-        let Some(existing) = entry.tree.get(&key)? else {
+        let Some(existing) = entry.tree.get_with(&key, |row| Arc::<[u8]>::from(row))? else {
             if newly_locked.is_some() {
                 self.db.lock_mgr.unlock_one_8(table_id, key, snap.txn_id);
                 self.active.as_mut().unwrap().locked_keys.pop();
@@ -1727,7 +1729,7 @@ impl Connection {
             tx.pending_gin_fts.push(PendingGinFtsDelta {
                 table_id,
                 key,
-                old_bytes: Some(existing.clone()),
+                old_bytes: Some(existing.to_vec()),
                 new_bytes: None,
                 undo_idx,
             });
@@ -2312,7 +2314,7 @@ impl Connection {
 
         let stmt_res: Result<(u64, Vec<Vec<Value>>)> = if upd.from.is_none() {
             let layout = RowLayout::from_schema(target_alias, &entry.schema);
-            let matched = self.db.scan_table_rows_with_pk_and_filter(
+            let matched = self.db.find_matching_rows(
                 tid,
                 &entry,
                 &layout,
@@ -2745,7 +2747,7 @@ impl Connection {
             }
         }
 
-        let matched: Vec<(i64, Vec<Value>)> = if let Some(ref using_factor) = del.using {
+        let matched: crate::exec::MatchedRows = if let Some(ref using_factor) = del.using {
             let target_layout = RowLayout::from_schema(target_alias, &entry.schema);
             let all_target = self.db.scan_table_rows_with_pk_and_filter(
                 tid,
@@ -2826,10 +2828,10 @@ impl Connection {
                     }
                 }
             }
-            out
+            out.into()
         } else {
             let layout = RowLayout::from_schema(target_alias, &entry.schema);
-            self.db.scan_table_rows_with_pk_and_filter(
+            self.db.find_matching_rows(
                 tid,
                 &entry,
                 &layout,
