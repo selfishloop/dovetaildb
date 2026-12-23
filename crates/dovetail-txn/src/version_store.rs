@@ -152,12 +152,63 @@ impl Shard {
     }
 }
 
+/// Rows of one table that one transaction changed in key order. Takes the row and 20 bytes for each
+/// version, and is dropped as a whole.
+struct Run {
+    id: u64,
+    table_id: TableId,
+    xmax: TxnId,
+    /// Ascending.
+    keys: Vec<[u8; 8]>,
+    /// `REMOVED` if a rollback took the version back.
+    xmins: Vec<TxnId>,
+    /// Where each row ends in `rows`.
+    ends: Vec<u32>,
+    rows: Vec<u8>,
+    /// Versions that are not removed.
+    left: usize,
+}
+
+const REMOVED: TxnId = TxnId::MAX;
+
+impl Run {
+    const MAX_VERSIONS: usize = 16 * 1024;
+    const MAX_BYTES: usize = 2 * 1024 * 1024;
+
+    fn row(&self, i: usize) -> &[u8] {
+        let start = i.checked_sub(1).map_or(0, |previous| self.ends[previous] as usize);
+        &self.rows[start..self.ends[i] as usize]
+    }
+
+    fn takes(&self, key: &[u8; 8], len: usize) -> bool {
+        self.keys.len() < Self::MAX_VERSIONS
+            && self.rows.len() + len <= Self::MAX_BYTES
+            && self.keys.last().is_none_or(|last| last < key)
+    }
+
+    fn position(&self, table_id: TableId, key: &[u8; 8]) -> Option<usize> {
+        if self.table_id != table_id || self.keys.last()? < key || &self.keys[0] > key {
+            return None;
+        }
+        let i = self.keys.binary_search(key).ok()?;
+        (self.xmins[i] != REMOVED).then_some(i)
+    }
+
+    fn present(&self) -> impl Iterator<Item = usize> + '_ {
+        (0..self.keys.len()).filter(|&i| self.xmins[i] != REMOVED)
+    }
+}
+
 /// Which versions `VersionStore::for_each_added` has already reported.
-pub struct VersionPositions([u64; VERSION_SHARDS]);
+pub struct VersionPositions {
+    shards: [u64; VERSION_SHARDS],
+    /// Number of versions by run.
+    runs: HashMap<u64, usize>,
+}
 
 impl Default for VersionPositions {
     fn default() -> Self {
-        Self([0; VERSION_SHARDS])
+        Self { shards: [0; VERSION_SHARDS], runs: HashMap::new() }
     }
 }
 
@@ -166,6 +217,11 @@ pub struct VersionStore {
     shards: Vec<RwLock<Shard>>,
     /// Next `seq` of each shard. Changed only while the shard is locked for writing.
     next_seqs: [AtomicU64; VERSION_SHARDS],
+    /// Versions of large statements. A version is either here or in `shards`.
+    runs: RwLock<Vec<Run>>,
+    /// Length of `runs`, changed while it is locked.
+    run_count: AtomicUsize,
+    next_run_id: AtomicU64,
     total_versions: AtomicUsize,
     /// Number of versions ever added, incremented after each of them.
     additions: AtomicU64,
@@ -207,6 +263,9 @@ impl VersionStore {
         Self {
             shards,
             next_seqs: [const { AtomicU64::new(0) }; VERSION_SHARDS],
+            runs: RwLock::new(Vec::new()),
+            run_count: AtomicUsize::new(0),
+            next_run_id: AtomicU64::new(0),
             total_versions: AtomicUsize::new(0),
             additions: AtomicU64::new(0),
             last_gc_watermark: AtomicU64::new(0),
@@ -234,6 +293,12 @@ impl VersionStore {
             return 0;
         }
         let mut total = 0usize;
+        for run in self.runs.read().unwrap().iter() {
+            total += run.rows.capacity()
+                + run.keys.capacity() * std::mem::size_of::<[u8; 8]>()
+                + run.xmins.capacity() * std::mem::size_of::<TxnId>()
+                + run.ends.capacity() * std::mem::size_of::<u32>();
+        }
         for shard in &self.shards {
             let shard = shard.read().unwrap();
             total += shard.added.capacity() * std::mem::size_of::<(u64, TableId, [u8; 8])>();
@@ -286,7 +351,83 @@ impl VersionStore {
         self.additions.fetch_add(1, Ordering::Release);
     }
 
-    /// Drops the version that `xmax` superseded, if no snapshot needs it.
+    /// `push_old_version` for a transaction that changes many rows in key order. Returns `false` without
+    /// adding the version if there are too many runs to search. Undone by `remove_from_run`.
+    pub fn push_to_run(
+        &self,
+        table_id: TableId,
+        key: [u8; 8],
+        xmin: TxnId,
+        xmax: TxnId,
+        row: &[u8],
+    ) -> bool {
+        const MAX_RUNS: usize = 256;
+        let mut runs = self.runs.write().unwrap();
+        let current = runs
+            .iter()
+            .rposition(|run| run.xmax == xmax && run.table_id == table_id)
+            .filter(|&i| runs[i].takes(&key, row.len()));
+        let i = match current {
+            Some(i) => i,
+            None => {
+                if runs.len() >= MAX_RUNS || row.len() > Run::MAX_BYTES {
+                    return false;
+                }
+                runs.push(Run {
+                    id: self.next_run_id.fetch_add(1, Ordering::Relaxed),
+                    table_id,
+                    xmax,
+                    keys: Vec::new(),
+                    xmins: Vec::new(),
+                    ends: Vec::new(),
+                    rows: Vec::new(),
+                    left: 0,
+                });
+                self.run_count.store(runs.len(), Ordering::Release);
+                runs.len() - 1
+            }
+        };
+        let run = &mut runs[i];
+        run.keys.push(key);
+        run.xmins.push(xmin);
+        run.rows.extend_from_slice(row);
+        run.ends.push(run.rows.len() as u32);
+        run.left += 1;
+        self.total_versions.fetch_add(1, Ordering::Relaxed);
+        self.additions.fetch_add(1, Ordering::Release);
+        true
+    }
+
+    /// The row that `xmax` superseded, if `push_to_run` added it.
+    pub fn row_in_run(&self, table_id: TableId, key: &[u8; 8], xmax: TxnId) -> Option<Vec<u8>> {
+        let runs = self.runs.read().unwrap();
+        runs.iter().rev().filter(|run| run.xmax == xmax).find_map(|run| {
+            run.position(table_id, key).map(|i| run.row(i).to_vec())
+        })
+    }
+
+    /// Removes a version that `push_to_run` added, for `ROLLBACK`.
+    pub fn remove_from_run(&self, table_id: TableId, key: &[u8; 8], xmax: TxnId) {
+        let mut runs = self.runs.write().unwrap();
+        self.rollbacks.fetch_add(1, Ordering::Release);
+        let found = runs.iter().enumerate().rev().filter(|(_, run)| run.xmax == xmax).find_map(
+            |(r, run)| run.position(table_id, key).map(|i| (r, i)),
+        );
+        let Some((r, i)) = found else { return };
+        runs[r].xmins[i] = REMOVED;
+        runs[r].left -= 1;
+        if runs[r].left == 0 {
+            runs.remove(r);
+            self.run_count.store(runs.len(), Ordering::Release);
+        }
+        self.total_versions.fetch_sub(1, Ordering::Relaxed);
+    }
+
+    fn has_runs(&self) -> bool {
+        self.run_count.load(Ordering::Acquire) != 0
+    }
+
+    /// Drops the version that `xmax` superseded, if no snapshot needs it. Not for `push_to_run`.
     pub fn drop_version(&self, table_id: TableId, key: &[u8], xmax: TxnId) {
         let lk = VersionKey::from_slice(table_id, key);
         let mut shard = self.shards[version_shard(table_id, key)].write().unwrap();
@@ -347,13 +488,24 @@ impl VersionStore {
             return None;
         }
         let vis = txn_mgr.visibility_guard();
-        let shard = version_shard(table_id, key);
         let lk = VersionKey::from_slice(table_id, key);
-        let shard = self.shards[shard].read().unwrap();
-        let chain = shard.chains.get(&lk)?;
-        for v in chain.as_slice().iter().rev() {
-            if vis.is_visible(v.xmin, v.xmax, snapshot) {
-                return Some(v.row_bytes.to_vec());
+        {
+            let shard = self.shards[version_shard(table_id, key)].read().unwrap();
+            let chain = shard.chains.get(&lk).map_or(&[][..], Chain::as_slice);
+            for v in chain.iter().rev() {
+                if vis.is_visible(v.xmin, v.xmax, snapshot) {
+                    return Some(v.row_bytes.to_vec());
+                }
+            }
+        }
+        // A snapshot sees at most one version of a row, so it does not matter which are newer.
+        if let (VersionKey::Key8(_, key), true) = (&lk, self.has_runs()) {
+            for run in self.runs.read().unwrap().iter() {
+                if let Some(i) = run.position(table_id, key) {
+                    if vis.is_visible(run.xmins[i], run.xmax, snapshot) {
+                        return Some(run.row(i).to_vec());
+                    }
+                }
             }
         }
         None
@@ -384,6 +536,22 @@ impl VersionStore {
                 }
             }
         }
+        let mut converted_runs: HashMap<u64, (Vec<u8>, Vec<u32>)> = HashMap::new();
+        for run in self.runs.read().unwrap().iter().filter(|run| run.table_id == table_id) {
+            let (mut rows, mut ends) = (Vec::new(), Vec::new());
+            for i in 0..run.keys.len() {
+                if run.xmins[i] != REMOVED {
+                    rows.extend_from_slice(&convert(run.row(i))?);
+                }
+                ends.push(rows.len() as u32);
+            }
+            converted_runs.insert(run.id, (rows, ends));
+        }
+        for run in self.runs.write().unwrap().iter_mut() {
+            if let Some((rows, ends)) = converted_runs.remove(&run.id) {
+                (run.rows, run.ends) = (rows, ends);
+            }
+        }
         for (i, shard) in self.shards.iter().enumerate() {
             for chain in shard.write().unwrap().chains.values_mut() {
                 for v in chain.as_mut_slice() {
@@ -407,6 +575,11 @@ impl VersionStore {
             return found;
         }
         let vis = txn_mgr.visibility_guard();
+        for run in self.runs.read().unwrap().iter() {
+            if run.table_id == table_id && matches!(vis.status_of(run.xmax), TxnStatus::Active) {
+                found.extend(run.present().map(|i| (run.keys[i], run.xmax, run.row(i).to_vec())));
+            }
+        }
         for shard in &self.shards {
             for (key, chain) in &shard.read().unwrap().chains {
                 let VersionKey::Key8(tid, key) = key else {
@@ -441,7 +614,7 @@ impl VersionStore {
     ) -> Result<(), E> {
         let mut found: Vec<([u8; 8], Arc<[u8]>)> = Vec::new();
         for ((shard, next_seq), position) in
-            self.shards.iter().zip(&self.next_seqs).zip(&mut positions.0)
+            self.shards.iter().zip(&self.next_seqs).zip(&mut positions.shards)
         {
             // Usually only a few shards have new versions, so do not lock the others.
             if next_seq.load(Ordering::Acquire) == *position {
@@ -466,6 +639,35 @@ impl VersionStore {
             }
             *position = next;
         }
+        if !self.has_runs() {
+            positions.runs.clear();
+            return Ok(());
+        }
+        let lens: HashMap<u64, usize> = {
+            let runs = self.runs.read().unwrap();
+            runs.iter().filter(|run| run.table_id == table_id).map(|run| (run.id, run.keys.len())).collect()
+        };
+        positions.runs.retain(|id, _| lens.contains_key(id));
+        for (id, len) in lens {
+            let seen = positions.runs.entry(id).or_default();
+            if *seen == len {
+                continue;
+            }
+            let mut added: Vec<([u8; 8], usize)> = Vec::new();
+            let mut rows: Vec<u8> = Vec::new();
+            if let Some(run) = self.runs.read().unwrap().iter().find(|run| run.id == id) {
+                for i in (*seen..len).filter(|&i| run.xmins[i] != REMOVED) {
+                    rows.extend_from_slice(run.row(i));
+                    added.push((run.keys[i], rows.len()));
+                }
+            }
+            let mut start = 0;
+            for (key, end) in added {
+                f(&key, &rows[start..end])?;
+                start = end;
+            }
+            *seen = len;
+        }
         Ok(())
     }
 
@@ -481,14 +683,24 @@ impl VersionStore {
         }
         if keys.len() <= self.len() {
             for key in keys {
-                let shard = self.shards[version_shard(table_id, &key)].read().unwrap();
-                if shard.chains.contains_key(&VersionKey::Key8(table_id, key)) {
+                let in_chains = {
+                    let shard = self.shards[version_shard(table_id, &key)].read().unwrap();
+                    shard.chains.contains_key(&VersionKey::Key8(table_id, key))
+                };
+                let in_runs = || {
+                    let runs = self.runs.read().unwrap();
+                    runs.iter().any(|run| run.position(table_id, &key).is_some())
+                };
+                if in_chains || (self.has_runs() && in_runs()) {
                     f(key);
                 }
             }
             return;
         }
         let mut changed: HashSet<[u8; 8]> = HashSet::new();
+        for run in self.runs.read().unwrap().iter().filter(|run| run.table_id == table_id) {
+            changed.extend(run.present().map(|i| run.keys[i]));
+        }
         for shard in &self.shards {
             changed.extend(shard.read().unwrap().chains.keys().filter_map(|key| match key {
                 VersionKey::Key8(tid, key) if *tid == table_id => Some(*key),
@@ -554,6 +766,17 @@ impl VersionStore {
 
         let vis = txn_mgr.visibility_guard();
         let mut reclaimed = 0usize;
+        if self.has_runs() {
+            let mut runs = self.runs.write().unwrap();
+            runs.retain(|run| {
+                let keep = !vis.commit_ts_of(run.xmax).is_some_and(|cts| cts < oldest_needed_ts);
+                if !keep {
+                    reclaimed += run.left;
+                }
+                keep
+            });
+            self.run_count.store(runs.len(), Ordering::Release);
+        }
         for shard in &self.shards {
             let mut shard = shard.write().unwrap();
             let Shard { chains, versions, added, .. } = &mut *shard;
@@ -632,5 +855,113 @@ mod tests {
             assert!(shard.chains.is_empty());
             assert!(shard.chains.capacity() <= KEEP_CAPACITY && shard.added.capacity() <= KEEP_CAPACITY);
         }
+    }
+
+    #[test]
+    fn runs_answer_like_single_versions() {
+        let runs = VersionStore::new();
+        let single = VersionStore::new();
+        let txns = TxnManager::new(1);
+        let key = |i: u64| (i * 3).to_be_bytes();
+        let row = |i: u64, version: u64| vec![(i + version) as u8; (i % 50) as usize];
+        const ROWS: u64 = 40_000;
+        let (mut from_runs, mut from_single) = (VersionPositions::default(), VersionPositions::default());
+        let added = |store: &VersionStore, positions: &mut VersionPositions| {
+            let mut rows = Vec::new();
+            store
+                .for_each_added(1, positions, |key, row| {
+                    rows.push((*key, row.to_vec()));
+                    Ok::<_, ()>(())
+                })
+                .unwrap();
+            rows.sort();
+            rows
+        };
+        let mut readers = vec![txns.begin()];
+        let mut previous = 0;
+        // Two statements of each transaction overlap. The last transaction stays open.
+        let mut last = readers[0].txn_id;
+        for version in 0..3 {
+            let writer = txns.begin();
+            last = writer.txn_id;
+            for i in (version * 100..ROWS / 2).chain(ROWS / 2..ROWS) {
+                assert!(runs.push_to_run(1, key(i), previous, last, &row(i, version)));
+                single.push_old_version(1, &key(i), previous, last, row(i, version));
+                if i == 1000 || i == ROWS - 1 {
+                    assert_eq!(added(&runs, &mut from_runs), added(&single, &mut from_single));
+                }
+            }
+            if version < 2 {
+                txns.commit(last);
+                readers.push(txns.begin());
+                previous = last;
+            }
+        }
+        // Another table and another transaction in between.
+        let other = txns.begin();
+        assert!(runs.push_to_run(2, key(7), 0, other.txn_id, b"other"));
+        single.push_old_version(2, &key(7), 0, other.txn_id, b"other".to_vec());
+
+        let same = |what: &str, readers: &[Snapshot]| {
+            assert_eq!(runs.len(), single.len(), "{what}");
+            for reader in readers {
+                for i in (0..ROWS + 5).step_by(37) {
+                    for table in [1, 2] {
+                        assert_eq!(
+                            runs.find_visible(table, &key(i), reader, &txns),
+                            single.find_visible(table, &key(i), reader, &txns),
+                            "{what}: row {i}"
+                        );
+                    }
+                }
+            }
+            let uncommitted = |store: &VersionStore| {
+                let mut rows = store.uncommitted_changes(1, &txns);
+                rows.sort();
+                rows
+            };
+            assert_eq!(uncommitted(&runs), uncommitted(&single), "{what}");
+            for count in [50, 3 * ROWS] {
+                let found = |store: &VersionStore| {
+                    let mut found = Vec::new();
+                    let keys: Vec<_> = (0..count).map(|i| (i * 2).to_be_bytes()).collect();
+                    store.for_each_with_versions(1, keys.into_iter(), |key| found.push(key));
+                    found
+                };
+                assert_eq!(found(&runs), found(&single), "{what}");
+            }
+        };
+        same("all versions", &readers);
+        for i in (300..ROWS).rev().step_by(2) {
+            let popped = single.pop_version_by_xmax(1, &key(i), last).unwrap();
+            assert_eq!(runs.row_in_run(1, &key(i), last).as_deref(), Some(&popped.row_bytes[..]));
+            runs.remove_from_run(1, &key(i), last);
+            assert_eq!(runs.row_in_run(1, &key(i), last), None);
+        }
+        same("half of a transaction undone", &readers);
+        for store in [&runs, &single] {
+            store.convert_rows(1, |row| Ok::<_, ()>([row, b"new"].concat())).unwrap();
+            assert!(store.convert_rows(1, |_| Err::<Vec<u8>, _>(())).is_err());
+        }
+        same("converted", &readers);
+        txns.end_read_only(readers.remove(0).txn_id);
+        for store in [&runs, &single] {
+            store.gc(txns.oldest_needed_ts(), &txns);
+        }
+        same("after collecting some", &readers);
+        assert_eq!(runs.runs.read().unwrap().iter().filter(|run| run.table_id == 1).count(), 6);
+        for id in readers.drain(..).map(|reader| reader.txn_id) {
+            txns.end_read_only(id);
+        }
+        txns.commit(last);
+        txns.commit(other.txn_id);
+        runs.gc(txns.oldest_needed_ts(), &txns);
+        assert!(runs.is_empty() && !runs.has_runs() && runs.approx_bytes() == 0);
+        assert!(added(&runs, &mut from_runs).is_empty() && from_runs.runs.is_empty());
+
+        // Too many runs to search: the caller keeps the version the other way.
+        let writer = txns.begin();
+        let placed = (0..1000u64).rev().filter(|&i| runs.push_to_run(1, key(i), 0, writer.txn_id, b"x")).count();
+        assert_eq!((placed, runs.len()), (256, 256));
     }
 }

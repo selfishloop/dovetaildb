@@ -29,6 +29,11 @@ enum SessionUndo {
         prev_bytes: Arc<[u8]>,
         pushed_to_version_store: bool,
     },
+    /// The row before is in a run of the version store.
+    RestoreFromRun {
+        table_id: TableId,
+        key: [u8; 8],
+    },
 }
 
 /// Rows, and bytes, that an UPDATE encodes before it writes them.
@@ -647,7 +652,32 @@ impl Connection {
                 break;
             };
             let undo_gin_fts = entry_idx < gin_fts_flushed_watermark;
+            let mut in_run = false;
+            let entry = match entry {
+                SessionUndo::RestoreFromRun { table_id, key } => {
+                    let Some(row) = db.version_store.row_in_run(table_id, &key, txn_id) else {
+                        debug_assert!(false, "the version of an open transaction is missing");
+                        continue;
+                    };
+                    in_run = true;
+                    SessionUndo::RestorePrevious {
+                        table_id,
+                        key,
+                        prev_bytes: row.into(),
+                        pushed_to_version_store: true,
+                    }
+                }
+                entry => entry,
+            };
+            let forget_version = |table_id, key: &[u8; 8]| {
+                if in_run {
+                    db.version_store.remove_from_run(table_id, key, txn_id);
+                } else {
+                    let _ = db.version_store.pop_version_by_xmax(table_id, key, txn_id);
+                }
+            };
             match entry {
+                SessionUndo::RestoreFromRun { .. } => unreachable!("replaced above"),
                 SessionUndo::DeleteInserted { table_id, key } => {
                     let need_load = cached_tbl
                         .as_ref()
@@ -717,7 +747,7 @@ impl Connection {
                         } else {
                             cached_tbl = None;
                             if pushed_to_version_store {
-                                let _ = db.version_store.pop_version_by_xmax(table_id, &key, txn_id);
+                                forget_version(table_id, &key);
                             }
                             continue;
                         }
@@ -761,7 +791,7 @@ impl Connection {
                         }
                     }
                     if pushed_to_version_store {
-                        let _ = db.version_store.pop_version_by_xmax(table_id, &key, txn_id);
+                        forget_version(table_id, &key);
                     }
                 }
             }
@@ -1655,6 +1685,8 @@ impl Connection {
         let conflicts = |xmin, xmax| {
             vis.has_write_conflict(xmin, &snap) || (xmax != 0 && vis.has_write_conflict(xmax, &snap))
         };
+        const MIN_RUN: usize = 64;
+        let mut in_run = keys.len() >= MIN_RUN && keys.is_sorted();
         let mut changed = 0;
         let mut recorded = None;
         entry.tree.update_many(keys, db.wal.current_lsn(), |i, old, out| {
@@ -1698,18 +1730,24 @@ impl Connection {
             // Snapshot readers must find the old version before it leaves the tree.
             tx.undo_log.push(match old {
                 Some(old) => {
-                    let prev_bytes: Arc<[u8]> = old.into();
                     let (xmin, _) = versions.unwrap_or((snap.txn_id, 0));
                     let keep = xmin != snap.txn_id;
-                    if keep {
-                        let old_row = prev_bytes.clone();
-                        db.version_store.push_old_version(table_id, &key, xmin, snap.txn_id, old_row);
-                    }
-                    SessionUndo::RestorePrevious {
-                        table_id,
-                        key,
-                        prev_bytes,
-                        pushed_to_version_store: keep,
+                    in_run = in_run
+                        && (!keep || db.version_store.push_to_run(table_id, key, xmin, snap.txn_id, old));
+                    if keep && in_run {
+                        SessionUndo::RestoreFromRun { table_id, key }
+                    } else {
+                        let prev_bytes: Arc<[u8]> = old.into();
+                        if keep {
+                            let old_row = prev_bytes.clone();
+                            db.version_store.push_old_version(table_id, &key, xmin, snap.txn_id, old_row);
+                        }
+                        SessionUndo::RestorePrevious {
+                            table_id,
+                            key,
+                            prev_bytes,
+                            pushed_to_version_store: keep,
+                        }
                     }
                 }
                 None => SessionUndo::DeleteInserted { table_id, key },
