@@ -164,7 +164,42 @@ struct WalDiskState {
     write_pos: u64,
     prealloc_size: u64,
     initial_prealloc_size: u64,
+    /// Everything before this offset has been written, so it has blocks on the disk.
+    filled_to: u64,
     header: WalHeader,
+}
+
+impl WalDiskState {
+    /// Writes zeros ahead of the log, whose next record ends at `needed_end`. On Linux, syncing a
+    /// record that was written into a hole of the file also has to commit the journal of the file
+    /// system, which takes about as long again as the record itself.
+    fn fill_ahead(&mut self, needed_end: u64) {
+        const MIN_STEP: u64 = 64 * 1024;
+        const MAX_STEP: u64 = 1024 * 1024;
+        static ZEROS: [u8; MIN_STEP as usize] = [0; MIN_STEP as usize];
+        if needed_end <= self.filled_to {
+            return;
+        }
+        // Large batches gain nothing: they would only write everything twice.
+        let step = needed_end.clamp(MIN_STEP, MAX_STEP);
+        let target = (needed_end + step).min(self.prealloc_size);
+        self.filled_to = needed_end;
+        if !cfg!(any(target_os = "linux", test)) || needed_end - self.write_pos >= MIN_STEP {
+            return;
+        }
+        let Some(file) = &mut self.file else { return };
+        // Only makes syncs faster, so the log goes on without it if the disk is full.
+        if file.seek(SeekFrom::Start(needed_end)).is_err() {
+            return;
+        }
+        while self.filled_to < target {
+            let n = (target - self.filled_to).min(MIN_STEP);
+            if file.write_all(&ZEROS[..n as usize]).is_err() {
+                return;
+            }
+            self.filled_to += n;
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -244,6 +279,7 @@ impl WalManager {
                 write_pos: WAL_HEADER_SIZE as u64,
                 prealloc_size: 0,
                 initial_prealloc_size: 0,
+                filled_to: 0,
                 header: WalHeader {
                     epoch: 1,
                     base_lsn: start_lsn,
@@ -350,6 +386,7 @@ impl WalManager {
                 write_pos,
                 prealloc_size: prealloc_size.max(file_len),
                 initial_prealloc_size: prealloc_size,
+                filled_to: write_pos,
                 header,
             }),
             staged_commits: AtomicUsize::new(0),
@@ -751,6 +788,12 @@ impl WalManager {
             file.set_len(rounded)?;
             disk.prealloc_size = rounded;
         }
+        if self.sync_mode == SyncMode::Full {
+            disk.fill_ahead(needed_end);
+        }
+        let Some(ref mut file) = disk.file else {
+            unreachable!("checked above");
+        };
 
         let write_pos = disk.write_pos;
         file.seek(SeekFrom::Start(write_pos))?;
@@ -809,6 +852,7 @@ impl WalManager {
         if disk.prealloc_size > disk.initial_prealloc_size && disk.initial_prealloc_size >= 64 * 1024 {
             file.set_len(disk.initial_prealloc_size)?;
             disk.prealloc_size = disk.initial_prealloc_size;
+            disk.filled_to = disk.filled_to.min(disk.prealloc_size);
         }
         if self.sync_mode == SyncMode::Full {
             file.sync_data()?;
@@ -842,6 +886,7 @@ impl WalManager {
         let min_len = (WAL_HEADER_SIZE + 8) as u64;
         file.set_len(min_len)?;
         disk.prealloc_size = min_len;
+        disk.filled_to = min_len;
         if self.sync_mode == SyncMode::Full {
             file.sync_data()?;
             self.sync_calls.fetch_add(1, Ordering::Relaxed);
@@ -921,6 +966,52 @@ mod tests {
         assert_eq!(rec.redo_records.len(), THREADS * ITERS);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn filling_ahead_keeps_the_log_intact() {
+        let dir = std::env::temp_dir().join(format!("dt_wal_fill_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("fill.dtwal");
+        let commit = |wal: &WalManager, txn: u64, len: usize| {
+            let put = WalPayload::PutRow {
+                table_id: 1,
+                key: txn.to_be_bytes().to_vec(),
+                value: vec![txn as u8; len],
+            };
+            wal.append_batch_and_commit(txn, &[put]).unwrap();
+        };
+        let mut checkpoint_lsn = 0;
+        let (mut first, mut next) = (1u64, 1u64);
+        // Reopened once with a log and once after a checkpoint. Small and large records.
+        for round in 0..3 {
+            let wal = WalManager::open(&path, SyncMode::Full, 1, DEFAULT_PREALLOC_BYTES).unwrap();
+            for i in 0..150 {
+                commit(&wal, next, if i % 40 == 7 { 200_000 } else { 3000 });
+                next += 1;
+                let disk = wal.disk.lock().unwrap();
+                assert!(disk.write_pos <= disk.filled_to && disk.filled_to <= disk.prealloc_size);
+                assert_eq!(disk.file.as_ref().unwrap().metadata().unwrap().len(), disk.prealloc_size);
+            }
+            if round == 1 {
+                checkpoint_lsn = wal.current_lsn();
+                wal.reset_after_checkpoint(checkpoint_lsn).unwrap();
+                first = next;
+            }
+            drop(wal);
+            let mut seen = Vec::new();
+            crate::recovery::replay_wal_streaming_borrowed_with_key(&path, checkpoint_lsn, None, |_, txn, op| {
+                if let crate::record::BorrowedWalPayload::PutRow { value, .. } = op {
+                    assert!(value.iter().all(|&b| b == txn as u8));
+                    seen.push(txn);
+                }
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(seen, (first..next).collect::<Vec<_>>(), "round {round}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
