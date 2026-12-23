@@ -5,6 +5,7 @@ pub mod error;
 pub mod failpoint;
 pub mod german_string;
 pub mod schema;
+pub mod sync;
 pub mod types;
 
 pub use checksum::{crc32c, crc32c_append};
@@ -20,6 +21,7 @@ pub use decimal::{
 pub use error::{check_query_canceled, DovetailError, QueryCancelGuard, Result};
 pub use german_string::{GermanHeader, GERMAN_HEADER_SIZE, GERMAN_INLINE_MAX};
 pub use schema::{ColumnDef, ColumnLayout, ColumnStorage, TableSchema};
+pub use sync::sync_file_data;
 pub use types::{
     ColumnId, DataType, Lsn, PageId, TableId, TxnId, Value, ValueRef, INVALID_LSN,
     INVALID_PAGE_ID, TXN_HEADER_SIZE,

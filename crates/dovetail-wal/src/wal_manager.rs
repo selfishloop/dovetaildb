@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use dovetail_common::{crc32c, DovetailError, Lsn, Result, TxnId};
+use dovetail_common::{crc32c, sync_file_data, DovetailError, Lsn, Result, TxnId};
 
 use crate::record::{WalPayload, WalRecord};
 
@@ -573,7 +573,7 @@ impl WalManager {
             file.write_all(&[0u8; 8])?;
             self.total_wal_bytes_written.fetch_add(8, Ordering::Relaxed);
             if self.sync_mode == SyncMode::Full {
-                file.sync_data()?;
+                sync_file_data(file)?;
                 self.sync_calls.fetch_add(1, Ordering::Relaxed);
             }
             Ok(())
@@ -801,7 +801,7 @@ impl WalManager {
         if dovetail_common::failpoint::is_armed("wal_append_mid") && to_write_with_sentinel.len() > 8 {
             let half = (to_write_with_sentinel.len() / 2).max(4);
             let _ = file.write_all(&to_write_with_sentinel[..half]);
-            let _ = file.sync_data();
+            let _ = sync_file_data(file);
             dovetail_common::failpoint::check("wal_append_mid");
         }
         if let Err(e) = file.write_all(to_write_with_sentinel) {
@@ -815,7 +815,7 @@ impl WalManager {
         self.total_wal_bytes_written
             .fetch_add(to_write_with_sentinel.len() as u64, Ordering::Relaxed);
         if self.sync_mode == SyncMode::Full {
-            if let Err(e) = file.sync_data() {
+            if let Err(e) = sync_file_data(file) {
                 let _ = file.seek(SeekFrom::Start(write_pos));
                 let _ = file.write_all(&[0u8; 8]);
                 return Err(e.into());
@@ -855,7 +855,7 @@ impl WalManager {
             disk.filled_to = disk.filled_to.min(disk.prealloc_size);
         }
         if self.sync_mode == SyncMode::Full {
-            file.sync_data()?;
+            sync_file_data(file)?;
             self.sync_calls.fetch_add(1, Ordering::Relaxed);
         }
         disk.write_pos = WAL_HEADER_SIZE as u64;
@@ -888,7 +888,7 @@ impl WalManager {
         disk.prealloc_size = min_len;
         disk.filled_to = min_len;
         if self.sync_mode == SyncMode::Full {
-            file.sync_data()?;
+            sync_file_data(file)?;
             self.sync_calls.fetch_add(1, Ordering::Relaxed);
         }
         disk.write_pos = WAL_HEADER_SIZE as u64;
