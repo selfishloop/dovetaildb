@@ -285,7 +285,8 @@ impl BTreeStreamState {
             }
         }
 
-        let layout = RowLayout::from_schema(eff_alias, &entry.schema);
+        // Copies all names, which short queries on columns need not pay for.
+        let layout = std::cell::LazyCell::new(|| RowLayout::from_schema(eff_alias, &entry.schema));
         let pk_range = sel
             .where_clause
             .as_ref()
@@ -407,7 +408,7 @@ impl BTreeStreamState {
                 projection,
                 offset_remaining: sel.offset.unwrap_or(0),
                 limit_remaining: sel.limit,
-                buffer: VecDeque::with_capacity(160),
+                buffer: VecDeque::new(),
                 exhausted,
             },
         )))
@@ -511,13 +512,12 @@ impl BTreeStreamState {
                 Projected(Vec<Value>),
                 FallbackKey(Vec<u8>),
             }
-            let mut page_items: Vec<LeafSlotItem> = Vec::with_capacity(140);
+            let wanted = self.limit_remaining.map(|l| l.saturating_add(self.offset_remaining));
+            let mut page_items: Vec<LeafSlotItem> = Vec::with_capacity(wanted.unwrap_or(140).min(140));
             let mut scan_err: Option<dovetail_common::DovetailError> = None;
             let fast_only_no_fallback =
                 !db.txn_mgr.has_active_txns() && self.limit_remaining.is_some();
-            let mut budget = self
-                .limit_remaining
-                .map(|l| l.saturating_add(self.offset_remaining));
+            let mut budget = wanted;
 
             {
                 let vis = db.txn_mgr.visibility_guard();
@@ -566,6 +566,7 @@ impl BTreeStreamState {
                 return Err(e);
             }
 
+            self.buffer.reserve(page_items.len());
             for item in page_items {
                 if self.limit_remaining == Some(0) {
                     self.exhausted = true;
