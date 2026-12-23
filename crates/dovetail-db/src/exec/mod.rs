@@ -3498,18 +3498,12 @@ impl Database {
         check_all: bool,
         candidates: crate::IndexCandidates,
     ) -> Result<Vec<Vec<Value>>> {
-        let mut rows = Vec::with_capacity(candidates.pks.len());
-        for pk in candidates.pks {
-            let Some(row) = self.get_row_i64_at_snapshot(entry.schema.table_id, pk, snap)? else {
-                continue;
-            };
-            if !(check_all || candidates.changed.contains(&pk))
-                || is_truthy(&eval_bound(filter, &row, &self.json_dict)?)
-            {
-                rows.push(row);
-            }
-        }
-        Ok(rows)
+        self.rows_at_snapshot(entry, &candidates.pks, snap, |pk, view| {
+            let row = view.decode_all();
+            let matches = !(check_all || candidates.changed.contains(&pk))
+                || is_truthy(&eval_bound(filter, &row, &self.json_dict)?);
+            Ok(matches.then_some(row))
+        })
     }
 
     /// Scans a single table using OLTP PK Fast-Path, Scalar B+Tree Index, JSON Expression Index, GIN Index, or MVCC Leaf Scan!

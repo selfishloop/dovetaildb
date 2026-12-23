@@ -6,7 +6,7 @@ use dovetail_common::{
     lz_compress, lz_decompress, DovetailError, Lsn, PageId, Result, INVALID_PAGE_ID,
 };
 
-use crate::buffer_pool::BufferPool;
+use crate::buffer_pool::{BufferPool, PageReadGuard};
 use crate::overflow::{
     decode_overflow_ptr, encode_overflow_ptr, free_overflow_chain, read_overflow_chain,
     write_overflow_chain_with_compressed, INLINE_COMPRESSED_FLAG, INLINE_COMPRESS_THRESHOLD,
@@ -1267,6 +1267,73 @@ impl BTree {
                 }
             }
         }
+    }
+
+    /// Looks up many keys. Calls `f` for each, in the given order, with its position and value, until it
+    /// returns `false`. Pages shared with the previous key are not fetched again, so this is faster than
+    /// single lookups, most of all for sorted keys. `f` must not use this tree.
+    pub fn get_many<K: AsRef<[u8]>>(
+        &self,
+        keys: impl IntoIterator<Item = K>,
+        mut f: impl FnMut(usize, Option<&[u8]>) -> bool,
+    ) -> Result<()> {
+        let _tree_guard = self.tree_latch.read().unwrap();
+        let root = self.root_page_id.load(AtomicOrdering::Acquire);
+        // Internal pages from the root down to the parent of `leaf`. Holding them blocks no other user of
+        // the tree: they only change under `tree_latch.write()`.
+        let mut path: Vec<(PageId, PageReadGuard<'_>)> = Vec::new();
+        let mut leaf: Option<(PageId, PageReadGuard<'_>)> = None;
+        for (i, key) in keys.into_iter().enumerate() {
+            let key = key.as_ref();
+            let mut page_id = root;
+            let mut depth = 0;
+            loop {
+                if let Some((id, page)) = path.get(depth) {
+                    if *id == page_id {
+                        page_id = internal_find_child(page, key);
+                        depth += 1;
+                        continue;
+                    }
+                }
+                if leaf.as_ref().is_some_and(|(id, _)| *id == page_id) {
+                    break;
+                }
+                // Never wait for a page while holding a leaf.
+                leaf = None;
+                path.truncate(depth);
+                let page = self.pool.fetch_page_read(page_id)?;
+                match page.page_type() {
+                    Some(PageType::BTreeLeaf) => {
+                        leaf = Some((page_id, page));
+                        break;
+                    }
+                    Some(PageType::BTreeInternal) => path.push((page_id, page)),
+                    other => {
+                        return Err(DovetailError::Corruption(format!(
+                            "Unexpected page type {:?} in B+Tree page {}",
+                            other, page_id
+                        )));
+                    }
+                }
+            }
+            let Some((_, page)) = &leaf else { unreachable!() };
+            let go_on = match leaf_search(page, key) {
+                Err(_) => f(i, None),
+                Ok(idx) => match leaf_entry_val(page, idx) {
+                    (LeafValKind::Inline, raw) => f(i, Some(raw)),
+                    (LeafValKind::InlineCompressed, raw) => f(i, Some(&lz_decompress(raw)?)),
+                    (LeafValKind::Overflow, raw) => {
+                        let (total_len, first_pid) = decode_overflow_ptr(raw);
+                        leaf = None;
+                        f(i, Some(&read_overflow_chain(&self.pool, first_pid, total_len)?))
+                    }
+                },
+            };
+            if !go_on {
+                break;
+            }
+        }
+        Ok(())
     }
 
     pub fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>> {
@@ -3009,6 +3076,50 @@ mod tests {
 
         drop(tree2);
         drop(pool2);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn get_many_equals_single_lookups() {
+        let path = std::env::temp_dir().join(format!("dovetail_get_many_{}.dtdb", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        // Fewer pages than the tree has.
+        let pool = Arc::new(BufferPool::new(Arc::new(Pager::open(&path).unwrap()), 32));
+        let tree = BTree::create(pool).unwrap();
+        // Long keys make the tree more than two levels deep.
+        let key = |i: usize| format!("{:0>900}", i * 2).into_bytes();
+        let value = |i: usize| match i % 50 {
+            0 => (0..40_000).map(|n| ((n * n + i) % 251) as u8).collect(),
+            1 => vec![b'x'; 5000],
+            _ => format!("value {i}").into_bytes(),
+        };
+        for i in 0..1500 {
+            tree.insert(&key(i), &value(i), 1, true).unwrap();
+        }
+        let missing = format!("{:0>900}", 777).into_bytes();
+        let sorted: Vec<Vec<u8>> = (0..1500).map(key).collect();
+        let mixed: Vec<Vec<u8>> = (0..3000)
+            .map(|i| if i % 9 == 0 { missing.clone() } else { key(i * 7919 % 1600) })
+            .collect();
+        for keys in [sorted, mixed, Vec::new()] {
+            let mut found = Vec::new();
+            tree.get_many(&keys, |i, value| {
+                assert_eq!(i, found.len());
+                found.push(value.map(<[u8]>::to_vec));
+                true
+            })
+            .unwrap();
+            let single: Vec<_> = keys.iter().map(|k| tree.get(k).unwrap()).collect();
+            assert!(found == single);
+        }
+        let mut calls = 0;
+        tree.get_many((0..100).map(key), |i, _| {
+            calls += 1;
+            i < 9
+        })
+        .unwrap();
+        assert_eq!(calls, 10);
+        drop(tree);
         let _ = std::fs::remove_file(&path);
     }
 }

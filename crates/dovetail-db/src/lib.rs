@@ -3579,6 +3579,64 @@ impl Database {
         }
     }
 
+    /// Reads many rows by key: the results of `read` for the versions that `snapshot` sees, in the order
+    /// of `pks`. Missing rows, and those for which `read` returns `None`, are left out.
+    pub(crate) fn rows_at_snapshot<R>(
+        &self,
+        entry: &TableEntry,
+        pks: &[i64],
+        snapshot: &Snapshot,
+        mut read: impl FnMut(i64, &RowView<'_>) -> Result<Option<R>>,
+    ) -> Result<Vec<R>> {
+        /// Splits of pages wait while a chunk is read.
+        const CHUNK: usize = 256;
+        let mut rows = Vec::with_capacity(pks.len());
+        let mut not_visible: Vec<usize> = Vec::new();
+        for chunk in pks.chunks(CHUNK) {
+            let first = rows.len();
+            // Positions in `chunk` of the rows found so far, needed only if some are not visible.
+            let mut positions: Vec<usize> = Vec::new();
+            not_visible.clear();
+            let mut error = None;
+            {
+                let vis = self.txn_mgr.visibility_guard();
+                let keys = chunk.iter().map(|pk| encode_i64_key(*pk));
+                entry.tree.get_many(keys, |i, bytes| {
+                    let view = bytes.and_then(|bytes| RowView::new(bytes, &entry.schema).ok());
+                    match view {
+                        Some(view) if vis.is_visible(view.xmin(), view.xmax(), snapshot) => {
+                            match read(chunk[i], &view) {
+                                Ok(Some(row)) => {
+                                    rows.push(row);
+                                    positions.push(i);
+                                }
+                                Ok(None) => {}
+                                Err(e) => error = Some(e),
+                            }
+                        }
+                        _ => not_visible.push(i),
+                    }
+                    error.is_none()
+                })?;
+            }
+            if let Some(e) = error {
+                return Err(e);
+            }
+            for &i in &not_visible {
+                let key = encode_i64_key(chunk[i]);
+                let Some(bytes) = self.find_older_version(entry, &key, snapshot)? else {
+                    continue;
+                };
+                if let Some(row) = read(chunk[i], &RowView::new(&bytes, &entry.schema)?)? {
+                    let at = positions.partition_point(|p| *p < i);
+                    positions.insert(at, i);
+                    rows.insert(first + at, row);
+                }
+            }
+        }
+        Ok(rows)
+    }
+
     /// The version that `snapshot` sees of a row whose version in the tree was not visible during a
     /// scan. It is usually in the version store, but a rollback may have put it back into the tree.
     pub(crate) fn find_older_version(
