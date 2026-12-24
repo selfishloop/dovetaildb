@@ -385,15 +385,12 @@ fn decode_gin_bucket_pks(bucket_hi: u64, bytes: &[u8], out: &mut Vec<i64>) {
     }
 }
 
+/// The first key behind all keys that start with `prefix`.
 pub(crate) fn prefix_upper_bound(prefix: &[u8]) -> Option<Vec<u8>> {
-    let mut end = prefix.to_vec();
-    for b in end.iter_mut().rev() {
-        if *b < 0xFF {
-            *b += 1;
-            return Some(end);
-        }
-    }
-    None
+    let last = prefix.iter().rposition(|&b| b < 0xFF)?;
+    let mut end = prefix[..=last].to_vec();
+    end[last] += 1;
+    Some(end)
 }
 
 // ---------- Persistent Index Catalog Encoding ----------

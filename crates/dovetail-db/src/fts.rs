@@ -1028,7 +1028,7 @@ where
 /// Reads all 256-doc posting buckets for `term` in ascending PK order and scores with true corpus Okapi BM25.
 fn scan_exact_term(tree: &BTree, term: &str, total_docs: f64, avgdl: f64) -> Result<Vec<(i64, f64)>> {
     let prefix = encode_term_exact_prefix(term);
-    let end = prefix_upper_bound(&prefix);
+    let end = crate::json_index::prefix_upper_bound(&prefix);
     let mut buckets: Vec<Vec<u8>> = Vec::new();
     let mut total_df: u64 = 0;
     tree.scan_range(Some(&prefix), end.as_deref(), |k, v| {
@@ -1055,17 +1055,6 @@ fn scan_exact_term(tree: &BTree, term: &str, total_docs: f64, avgdl: f64) -> Res
     Ok(out)
 }
 
-fn prefix_upper_bound(prefix: &[u8]) -> Option<Vec<u8>> {
-    let mut end = prefix.to_vec();
-    for b in end.iter_mut().rev() {
-        if *b < 0xFF {
-            *b += 1;
-            return Some(end);
-        }
-    }
-    None
-}
-
 /// Scans ALL unique terms starting with `prefix*` across their 256-doc posting buckets in a single B+Tree range scan!
 fn scan_prefix_term(
     tree: &BTree,
@@ -1074,7 +1063,7 @@ fn scan_prefix_term(
     avgdl: f64,
 ) -> Result<Vec<(i64, f64)>> {
     let start = encode_term_prefix(prefix);
-    let end = prefix_upper_bound(&start);
+    let end = crate::json_index::prefix_upper_bound(&start);
 
     let mut matched_lists: Vec<Vec<(i64, f64)>> = Vec::new();
     let mut cur_term: Vec<u8> = Vec::new();
@@ -1187,7 +1176,7 @@ fn scan_phrase_in_index(
     let mut word_lists: Vec<FlatPostings> = Vec::with_capacity(words.len());
     for w in words {
         let prefix = encode_term_exact_prefix(w);
-        let end = prefix_upper_bound(&prefix);
+        let end = crate::json_index::prefix_upper_bound(&prefix);
         let mut flat = FlatPostings {
             docs: Vec::new(),
             positions: Vec::new(),
