@@ -83,6 +83,7 @@ fn run_file(path: &Path, outcome: &Mutex<Outcome>) {
     let name = path.file_stem().unwrap().to_string_lossy().into_owned();
     let text = std::fs::read_to_string(path).unwrap().replace('\r', "");
     let dir = std::env::temp_dir().join(format!("dovetail_embedded_sql_{}_{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let db = Arc::new(Database::open(dir.join("t.dtdb"), DatabaseOptions::default()).unwrap());
     let mut c = Connection::new(db.clone());

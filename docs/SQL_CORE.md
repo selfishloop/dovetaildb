@@ -14,8 +14,8 @@ How a statement is executed, and why it is built this way. The reference for res
 3. **Executor**: runs the plan. Rows are pushed from node to node, so `LIMIT` stops the scan. There is one
    implementation for each operation.
 4. **Shortcuts**: special code for common simple statements. A shortcut may only be taken for a statement
-   whose plan proves that it gives the same result, and tests run the same statements with shortcuts
-   disabled (`DOVETAIL_NO_SHORTCUTS=1`) and compare.
+   whose plan proves that it gives the same result. There is no switch that turns them off; the suite
+   compares their answers with those of PostgreSQL.
 
 `INSERT`, `UPDATE` and `DELETE` compute and check their rows in one place, inside and outside transactions.
 
@@ -71,3 +71,47 @@ endings).
 - As in PostgreSQL, `I` becomes `i` and not `ı`, so `IŞIK` is not found with `ışık`.
 - Not there, with a clear error: other languages, an index on `to_tsvector(...)` itself, `ts_headline`, `ts_rewrite`,
   `ts_debug`, `ts_parse`, `ts_lexize`, the binary format of the two types, `ORDER BY` a `tsvector`.
+
+## Enumeration types
+
+`CREATE TYPE .. AS ENUM`, `ALTER TYPE` (add a value, rename a value, rename the type, change its schema) and
+`DROP TYPE`. A row holds a number for each label, and the numbers are in the order of the labels, so comparisons,
+indexes and `ORDER BY` need no names. New labels get a number between their neighbours. After 32 new labels at the
+same place there is no room left, and the next one gets `0A000`.
+
+Outside of the engine a label is a text: in results, as a parameter and in `COPY`. The typed row API
+(`get_row_i64` and similar) sees the numbers.
+
+Different from PostgreSQL:
+
+* A value that was added in a transaction can be used in the same one (PostgreSQL: `55P04`).
+* `DROP TYPE .. CASCADE` is refused if it would take the last column of a table.
+* No temporary types, and no row type of a table as the type of a column.
+
+## Indexes on expressions
+
+`CREATE INDEX .. ON t (lower(mail))`, several keys, `UNIQUE`, `WHERE`, `INCLUDE (..)` and
+`ON CONFLICT (lower(mail))`. An index is used if the statement has the same expression. The expression may only use
+functions whose result depends on nothing but their arguments.
+
+## Depth of a statement
+
+A statement may have 5000 levels, JSON 500; deeper ones get `54001`. Functions that call themselves ask how much of
+the stack is left and go on in a new one (`dovetail_common::stack`). Builds without optimization need much more stack
+for each level, so their limits are 500 and 200.
+
+## Files of older versions
+
+Files of 0.2.0-beta.1 and 0.2.0-beta.2 are opened and upgraded, also after a crash. Older versions cannot open them
+afterwards. Times that beta.1 stored for `TIMESTAMPTZ` without regard to the time zone stay as they are.
+
+## How it is tested
+
+| Suite | What it compares |
+|---|---|
+| `dovetail-pgwire/tests/sql/*.txt` | answers of PostgreSQL 18 to the same statements, through the wire and embedded |
+| `dovetail-pgwire/tests/protocol/*.txt` | the messages of PostgreSQL 18, and what common drivers send |
+| `dovetail-db/tests` | crashes, recovery, locks, snapshots, indexes next to writers, deep statements |
+
+Statements whose answer differs are listed in `known_failures.txt` and `sql_known_failures.txt`. A test fails if
+another one differs, and also if one of these no longer does. An expected answer is never changed to pass a test.

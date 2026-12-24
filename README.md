@@ -16,7 +16,7 @@
 [![PG Wire v3](https://img.shields.io/badge/PostgreSQL_Wire-v3.0_Experimental-0099E5?style=for-the-badge&logo=postgresql&logoColor=white)](crates/dovetail-pgwire)
 [![Encryption](https://img.shields.io/badge/AEAD-ChaCha20--Poly1305-F7941D?style=for-the-badge)](#data-integrity--power-loss-durability)
 
-**A modern, zero-external-dependency embedded RDBMS written in Rust** — engineered from scratch with a 16 KB Hinted B+Tree (`KEY8`/`KEY17` prefix-compressed leaves & Compact Row v3), Group-Commit Physiological WAL, MVCC Snapshot Isolation, Scan-Resistant S3-FIFO Buffer Pool, K-Way External Merge-Sort Spill, Native Binary JSONB (`DJB`) + Bucketed GIN, Okapi BM25 Full-Text Search, Persistent Doublewrite Buffer (`.dtdwb`), ChaCha20-Poly1305 AEAD encryption, native C-ABI, and an experimental PostgreSQL Wire Protocol v3.0 adapter.
+**A modern, zero-external-dependency embedded RDBMS written in Rust** — engineered from scratch with a 16 KB Hinted B+Tree (`KEY8`/`KEY17` prefix-compressed leaves & Compact Row v3), Group-Commit Physiological WAL, MVCC with PostgreSQL's isolation levels, Scan-Resistant S3-FIFO Buffer Pool, K-Way External Merge-Sort Spill, Native Binary JSONB (`DJB`) + Bucketed GIN, Okapi BM25 Full-Text Search, Persistent Doublewrite Buffer (`.dtdwb`), ChaCha20-Poly1305 AEAD encryption, native C-ABI, and an experimental PostgreSQL Wire Protocol v3.0 adapter.
 
 [Benchmarks](#-benchmarks-vs-sqlite-wal-v020-beta1) · [Architecture](#-architecture) · [Power-Loss Durability](#-data-integrity--power-loss-durability) · [Quickstart](#-quickstart) · [Full 32-Scenario Report (Linux & Windows)](docs/BENCHMARKS.md)
 
@@ -128,7 +128,7 @@ flowchart TB
     subgraph Query["Query & Transaction Engine (dovetail-sql · dovetail-db · dovetail-txn)"]
         SQL["Zero-Dep SQL Parser & Planner<br/>CTEs · Windows · UPSERT · Triggers · Views"]
         JOIN["Bloom-Filtered Hash Join<br/>Index Nested Loop · Pipelined Star-Join"]
-        MVCC["MVCC Snapshot Isolation<br/>64-Shard RowLockManager · VersionStore GC"]
+        MVCC["MVCC: Read Committed · Repeatable Read · Serializable<br/>64-Shard RowLockManager · VersionStore GC"]
         JSONFTS["Native Binary JSON (DJB + GIN)<br/>& Positional BM25 FTS Engine"]
     end
 
@@ -282,9 +282,10 @@ dt_close(db);
 | [`crates/dovetail-common`](crates/dovetail-common) | Core types (`Value`, `Decimal`, `Date`, `Time`, `Uuid`), `TableSchema` O(1) layout, `GermanHeader`, hardware SSE4.2 CRC32C, RFC 8439 ChaCha20-Poly1305 AEAD, fast LZ block codec |
 | [`crates/dovetail-storage`](crates/dovetail-storage) | 16 KB positional-I/O `Pager` (A/B Meta Page, `.dtdwb` Doublewrite Buffer, AEAD), OS `FileLock`, NO-STEAL S3-FIFO `BufferPool`, LZ `Overflow`, `RowView`, Hinted `BTree` + integrity verifier |
 | [`crates/dovetail-wal`](crates/dovetail-wal) | Pre-allocated physiological WAL (with optional AEAD), Leader-Follower Group Commit, ARIES-lite recovery |
-| [`crates/dovetail-txn`](crates/dovetail-txn) | MVCC Snapshot Isolation, 64-shard `RowLockManager`, HyPer-style `VersionStore` & watermark GC |
+| [`crates/dovetail-txn`](crates/dovetail-txn) | MVCC snapshots, 64-shard `RowLockManager`, HyPer-style `VersionStore` & watermark GC |
 | [`crates/dovetail-json`](crates/dovetail-json) | Compact `DJB` v2 binary JSON codec, `JsonKeyDict`, full PostgreSQL JSONB operators & GIN tokenizer |
 | [`crates/dovetail-sql`](crates/dovetail-sql) | Zero-dependency SQL lexer, AST, statement splitter, and recursive-descent parser |
+| [`crates/dovetail-query`](crates/dovetail-query) | Typed analyzer, optimizer, executor and SQL functions ([design](docs/SQL_CORE.md)) |
 | [`crates/dovetail-db`](crates/dovetail-db) | Embedded `Database`, `Connection`, `Transaction`, SQL planner/executor, Bloom Hash Join, Secondary/GIN/FTS indexes, `VACUUM INTO`, crash-fuzz & security test suite |
 | [`crates/dovetail-ffi`](crates/dovetail-ffi) | Native C-ABI shared/static library + [`include/dovetail.h`](include/dovetail.h) |
 | [`crates/dovetail-pgwire`](crates/dovetail-pgwire) | Zero-dependency PostgreSQL Wire Protocol v3.0 TCP server (`Simple` + `Extended` queries, `pg_catalog`, `md5`/cleartext auth) |

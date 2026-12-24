@@ -15,7 +15,10 @@ const RESERVE: usize = if cfg!(debug_assertions) { 640 << 10 } else { 256 << 10 
 const SIZE: usize = 64 << 20;
 
 /// The most levels of a statement: those of its nesting and the links of its chains (`1 + 1 + 1`).
-pub const MAX_LEVELS: usize = 5000;
+///
+/// Code that the compiler writes, such as that which frees an expression, does not ask [`is_low`]. All
+/// levels must fit on a stack of 1 MB for it, and without optimization each takes much more.
+pub const MAX_LEVELS: usize = if cfg!(debug_assertions) { 500 } else { 5000 };
 
 thread_local! {
     /// The lowest address that the stack of this thread may reach, or 0 if nobody has asked yet.

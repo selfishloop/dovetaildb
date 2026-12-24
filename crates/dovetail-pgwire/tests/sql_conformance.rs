@@ -300,6 +300,7 @@ fn results_match_postgresql() {
         let name = path.file_stem().unwrap().to_string_lossy().into_owned();
         let text = std::fs::read_to_string(&path).unwrap().replace('\r', "");
         let dir = std::env::temp_dir().join(format!("dovetail_sql_{}_{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let mut server = Server::start(dir.join("t.dtdb"));
         let mut c = server.connect();

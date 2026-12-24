@@ -358,6 +358,7 @@ fn check(file: &str) {
     }
 
     let dir = std::env::temp_dir().join(format!("{database}_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let db = Arc::new(Database::open(dir.join("t.dtdb"), DatabaseOptions::default()).unwrap());
     let config = PgServerConfig { host: "127.0.0.1".into(), port: 0, ..PgServerConfig::default() };

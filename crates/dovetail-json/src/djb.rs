@@ -330,7 +330,7 @@ pub fn parse_json_to_djb(json_text: &str, dict: &JsonKeyDict) -> Result<Vec<u8>>
     Ok(out)
 }
 
-const MAX_NESTING: usize = 500;
+const MAX_NESTING: usize = if cfg!(debug_assertions) { 200 } else { 500 };
 
 struct Parser<'a> {
     text: &'a str,
