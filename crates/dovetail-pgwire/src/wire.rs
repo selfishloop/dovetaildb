@@ -38,6 +38,29 @@ pub const OID_UUID: i32 = 2950;
 pub const OID_JSON: i32 = 114;
 pub const OID_JSONB: i32 = 3802;
 
+/// PostgreSQL array types as `(element type, array type)`.
+const ARRAY_OIDS: [(i32, i32); 14] = [
+    (OID_BOOL, 1000),
+    (OID_INT2, 1005),
+    (OID_INT4, 1007),
+    (OID_TEXT, OID_TEXT_ARRAY),
+    (OID_BPCHAR, 1014),
+    (OID_VARCHAR, 1015),
+    (OID_INT8, 1016),
+    (OID_FLOAT4, 1021),
+    (OID_FLOAT8, 1022),
+    (OID_TIMESTAMP, 1115),
+    (OID_DATE, 1182),
+    (OID_TIMESTAMPTZ, 1185),
+    (OID_NUMERIC, 1231),
+    (OID_UUID, 2951),
+];
+
+/// The type of an array of `element`.
+pub fn array_oid(element: i32) -> Option<i32> {
+    ARRAY_OIDS.iter().find(|(e, _)| *e == element).map(|(_, array)| *array)
+}
+
 /// Maximum incoming PG protocol packet length (64 MiB guard against malformed frames).
 const MAX_PACKET_LEN: usize = 64 * 1024 * 1024;
 
@@ -963,7 +986,7 @@ pub fn decode_pg_array_binary(raw: &[u8], dict: &JsonKeyDict) -> dovetail_common
     }
     let ndim = i32::from_be_bytes(raw[0..4].try_into().unwrap());
     let _has_null = i32::from_be_bytes(raw[4..8].try_into().unwrap());
-    let _elem_oid = i32::from_be_bytes(raw[8..12].try_into().unwrap());
+    let elem_oid = i32::from_be_bytes(raw[8..12].try_into().unwrap());
     if ndim == 0 {
         return dovetail_json::parse_json_to_djb("[]", dict);
     }
@@ -980,7 +1003,7 @@ pub fn decode_pg_array_binary(raw: &[u8], dict: &JsonKeyDict) -> dovetail_common
         ));
     }
     let mut pos = 20usize;
-    let mut items = Vec::with_capacity(dim_len as usize);
+    let mut items = Vec::with_capacity((dim_len as usize).min(raw.len() / 4));
     for _ in 0..dim_len {
         if pos + 4 > raw.len() {
             return Err(DovetailError::InvalidArgument(
@@ -998,10 +1021,28 @@ pub fn decode_pg_array_binary(raw: &[u8], dict: &JsonKeyDict) -> dovetail_common
                     "Truncated binary ARRAY element payload".into(),
                 ));
             }
-            let s = std::str::from_utf8(&raw[pos..pos + ulen]).map_err(|_| {
-                DovetailError::InvalidArgument("Invalid UTF-8 in binary ARRAY element".into())
-            })?;
-            items.push(dovetail_json::JsonValue::String(s.to_owned()));
+            let item = decode_pg_param(&raw[pos..pos + ulen], 1, elem_oid, dict)?;
+            items.push(match item {
+                Value::Int64(n) => dovetail_json::JsonValue::Int(n),
+                Value::Float64(f) => dovetail_json::JsonValue::Float(f),
+                Value::Bool(b) => dovetail_json::JsonValue::Bool(b),
+                Value::Text(s) => dovetail_json::JsonValue::String(s),
+                Value::Decimal(d) => dovetail_json::JsonValue::String(d.to_string()),
+                Value::Uuid(u) => dovetail_json::JsonValue::String(dovetail_common::format_uuid(&u)),
+                Value::Date(d) => dovetail_json::JsonValue::String(dovetail_common::format_date_days(d)),
+                Value::Timestamp(t) => {
+                    dovetail_json::JsonValue::String(dovetail_common::format_timestamp_iso(t))
+                }
+                Value::TimestampTz(t) => {
+                    dovetail_json::JsonValue::String(dovetail_common::format_timestamptz_iso(t))
+                }
+                _ => {
+                    return Err(DovetailError::InvalidArgument(format!(
+                        "Unsupported binary ARRAY element OID {}",
+                        elem_oid
+                    )));
+                }
+            });
             pos += ulen;
         }
     }
@@ -1147,7 +1188,9 @@ pub fn decode_pg_param(
                 Ok(Value::TimestampTz(pg_micros.div_euclid(1_000_000) + 946_684_800))
             }
             OID_NUMERIC => Ok(Value::Decimal(decode_pg_numeric_binary(raw)?)),
-            OID_TEXT_ARRAY => Ok(Value::Array(decode_pg_array_binary(raw, dict)?)),
+            oid if ARRAY_OIDS.iter().any(|(_, array)| *array == oid) => {
+                Ok(Value::Array(decode_pg_array_binary(raw, dict)?))
+            }
             OID_BYTEA => Ok(Value::Blob(raw.to_vec())),
             OID_JSON => {
                 let s = std::str::from_utf8(raw)

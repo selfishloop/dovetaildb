@@ -9,7 +9,7 @@ use dovetail_db::{Connection, Database, PreparedStatement, QueryResult, SqlRowCu
 use dovetail_sql::{parse_sql, split_sql_statements, Statement};
 
 use crate::wire::{
-    append_data_row, command_tag_for, constant_time_eq, decode_pg_param,
+    append_data_row, array_oid, command_tag_for, constant_time_eq, decode_pg_param,
     pg_type_info_for_datatype, pg_type_info_for_value, read_cstr, read_frontend_message,
     read_frontend_message_into, read_i16, read_i32, read_startup_packet, sqlstate_for_error,
     write_auth_cleartext, write_auth_ok, write_backend_key_data, write_bind_complete,
@@ -2234,7 +2234,17 @@ fn infer_param_oids(
                 walk_expr(low, schema, col_oids, param_oids);
                 walk_expr(high, schema, col_oids, param_oids);
             }
-            dovetail_sql::Expr::Function { args, filter, .. } => {
+            dovetail_sql::Expr::Function { name, args, filter, .. } => {
+                // `column = ANY($1)`
+                if let ("__quantified", [dovetail_sql::Expr::Column { name, .. }, dovetail_sql::Expr::Param(p), ..]) =
+                    (name.as_str(), args.as_slice())
+                {
+                    if *p >= 1 && *p <= param_oids.len() && param_oids[*p - 1] == 0 {
+                        if let Some(oid) = col_oid(name, schema, col_oids).and_then(array_oid) {
+                            param_oids[*p - 1] = oid;
+                        }
+                    }
+                }
                 for a in args {
                     walk_expr(a, schema, col_oids, param_oids);
                 }

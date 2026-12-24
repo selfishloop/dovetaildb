@@ -862,6 +862,31 @@ mod tests {
             "[\"fast\",\"rust\",null,\"a,b\"]"
         );
 
+        // Typed binary arrays, as drivers send them for `= ANY($1)`
+        let binary = |elem_oid: i32, items: &[&[u8]]| {
+            let mut raw = Vec::new();
+            for n in [1, 0, elem_oid, items.len() as i32, 1] {
+                raw.extend_from_slice(&n.to_be_bytes());
+            }
+            for item in items {
+                raw.extend_from_slice(&(item.len() as i32).to_be_bytes());
+                raw.extend_from_slice(item);
+            }
+            raw
+        };
+        for (array_oid, raw, want) in [
+            (1007, binary(23, &[&7i32.to_be_bytes(), &(-1i32).to_be_bytes()]), "[7,-1]"),
+            (1016, binary(20, &[&(1i64 << 40).to_be_bytes()]), "[1099511627776]"),
+            (1015, binary(1043, &[b"a", b"b,c"]), "[\"a\",\"b,c\"]"),
+            (1182, binary(1082, &[&0i32.to_be_bytes()]), "[\"2000-01-01\"]"),
+            (2951, binary(2950, &[&[0x11; 16]]), "[\"11111111-1111-1111-1111-111111111111\"]"),
+        ] {
+            let Ok(dovetail_common::Value::Array(djb)) = crate::wire::decode_pg_param(&raw, 1, array_oid, &dict) else {
+                panic!("array type {array_oid}");
+            };
+            assert_eq!(dovetail_json::DjbRef::new(&djb).unwrap().to_owned_value(&dict).to_json_string(), want);
+        }
+
         // 3. max_connections (53300), trust username check (28000), and read_only GUC
         let db_path = std::env::temp_dir().join("dovetail_pgwire_hardening.dtdb");
         let _ = std::fs::remove_file(&db_path);

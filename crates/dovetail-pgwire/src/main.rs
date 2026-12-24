@@ -20,7 +20,7 @@ fn print_usage() {
     println!("  --max-connections <N>     Maximum concurrent client sessions (default: 1024)");
     println!("  --read-only               Open database in shared read-only mode");
     println!("  --log-queries             Log incoming SQL queries and errors to stderr");
-    println!("  --no-allocator-tuning     Disable automatic Linux/glibc M_ARENA_MAX tuning (or set DOVETAIL_DISABLE_ALLOCATOR_TUNING=1)");
+    println!("  --no-allocator-tuning     Disable automatic Linux/glibc M_ARENA_MAX tuning and memory trimming (or set DOVETAIL_DISABLE_ALLOCATOR_TUNING=1)");
     println!("  -h, --help                Show this help message");
     println!();
     println!("EXAMPLES:");
@@ -158,6 +158,70 @@ fn maybe_configure_allocator(_cli_disabled: bool) -> String {
     "system default (non-linux-gnu target)".to_string()
 }
 
+/// Decides when the memory that glibc keeps after large queries is given back to the system.
+struct TrimPolicy {
+    /// The least memory in use after a trim, in bytes.
+    lowest: u64,
+    /// Checks to skip because the last trim freed little.
+    skip: u32,
+}
+
+impl TrimPolicy {
+    const SLACK: u64 = 32 << 20;
+    const SKIP_AFTER_USELESS_TRIM: u32 = 6;
+
+    fn wants_trim(&mut self, resident: u64) -> bool {
+        if self.skip > 0 {
+            self.skip -= 1;
+            return false;
+        }
+        resident > self.lowest.saturating_add(Self::SLACK)
+    }
+
+    fn trimmed(&mut self, before: u64, after: u64) {
+        self.lowest = if self.lowest == 0 { after } else { self.lowest.min(after) };
+        if before.saturating_sub(after) < Self::SLACK / 4 {
+            self.skip = Self::SKIP_AFTER_USELESS_TRIM;
+        }
+    }
+}
+
+/// glibc returns only the end of its heaps by itself. One small block that is still in use there
+/// keeps everything a large query has freed in front of it.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn spawn_memory_trimmer() {
+    extern "C" {
+        fn malloc_trim(pad: usize) -> i32;
+    }
+    fn resident() -> Option<u64> {
+        let status = std::fs::read_to_string("/proc/self/status").ok()?;
+        let kib = status.lines().find_map(|l| l.strip_prefix("VmRSS:"))?;
+        Some(kib.trim().strip_suffix("kB")?.trim().parse::<u64>().ok()? << 10)
+    }
+    let trimmer = || {
+        let mut policy = TrimPolicy { lowest: 0, skip: 0 };
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(5));
+            let Some(before) = resident() else { return };
+            if policy.wants_trim(before) {
+                // SAFETY: may be called at any time from any thread.
+                unsafe { malloc_trim(0) };
+                policy.trimmed(before, resident().unwrap_or(before));
+            }
+        }
+    };
+    let _ = std::thread::Builder::new()
+        .name("memory-trimmer".into())
+        .stack_size(64 << 10)
+        .spawn(trimmer);
+}
+
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+fn spawn_memory_trimmer() {
+    let _ = (TrimPolicy::wants_trim, TrimPolicy::trimmed);
+    let _ = TrimPolicy { lowest: 0, skip: 0 };
+}
+
 fn main() {
     // Apply guarded glibc arena tuning BEFORE opening the database, allocating the buffer pool,
     // or spawning any worker threads!
@@ -165,6 +229,10 @@ fn main() {
         .skip(1)
         .any(|a| a == "--no-allocator-tuning");
     let allocator_status = maybe_configure_allocator(cli_disable_allocator_tuning);
+    let disable_env = std::env::var("DOVETAIL_DISABLE_ALLOCATOR_TUNING").ok();
+    if !cli_disable_allocator_tuning && !disable_env_is_truthy(disable_env.as_deref()) {
+        spawn_memory_trimmer();
+    }
 
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.is_empty() || args.iter().any(|a| a == "-h" || a == "--help") {
@@ -337,6 +405,26 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::{decide_glibc_allocator_tuning, AllocatorTuningDecision};
+
+    #[test]
+    fn memory_is_trimmed_after_growth_and_not_again_while_that_frees_nothing() {
+        use super::TrimPolicy;
+        const MIB: u64 = 1 << 20;
+        let mut policy = TrimPolicy { lowest: 0, skip: 0 };
+        assert!(!policy.wants_trim(20 * MIB));
+        assert!(policy.wants_trim(90 * MIB));
+        policy.trimmed(90 * MIB, 88 * MIB); // the buffer pool, still in use
+        for _ in 0..TrimPolicy::SKIP_AFTER_USELESS_TRIM {
+            assert!(!policy.wants_trim(400 * MIB));
+        }
+        assert!(policy.wants_trim(400 * MIB));
+        policy.trimmed(400 * MIB, 95 * MIB);
+        assert!(!policy.wants_trim(110 * MIB));
+        assert!(policy.wants_trim(130 * MIB));
+        // Trimmed while a large query ran: tried again after it has ended, without more growth.
+        policy.trimmed(400 * MIB, 380 * MIB);
+        assert!(policy.wants_trim(380 * MIB));
+    }
 
     #[test]
     fn allocator_tuning_applies_tiered_policy_up_to_8_vcpus_when_unguarded() {
