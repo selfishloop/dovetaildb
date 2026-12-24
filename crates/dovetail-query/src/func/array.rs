@@ -69,7 +69,7 @@ fn or_empty(a: &Args, i: usize) -> Result<Array> {
 }
 
 fn append(a: &Args, array: usize, item: usize) -> Result<Value> {
-    let (mut target, value) = (or_empty(a, array)?, a.values[item].clone());
+    let (mut target, value) = (or_empty(a, array)?, a.value(item).clone());
     one_dimension(&target)?;
     if target.dims.is_empty() {
         return Ok(Array::from_items(vec![value]).into_value());
@@ -81,8 +81,8 @@ fn append(a: &Args, array: usize, item: usize) -> Result<Value> {
 
 fn cat(a: &Args) -> Result<Value> {
     match (a.is_null(0), a.is_null(1)) {
-        (true, _) => Ok(a.values[1].clone()),
-        (_, true) => Ok(a.values[0].clone()),
+        (true, _) => Ok(a.value(1).clone()),
+        (_, true) => Ok(a.value(0).clone()),
         _ => Ok(concat(a.array(0)?, a.array(1)?)?.into_value()),
     }
 }
@@ -97,7 +97,7 @@ fn positions(a: &Args) -> Result<impl Iterator<Item = i64>> {
     if array.dims.len() > 1 {
         return Err(DovetailError::sql("0A000", "searching for elements in multidimensional arrays is not supported"));
     }
-    let wanted = a.values[1].clone();
+    let wanted = a.value(1).clone();
     let lower = array.dims.first().map_or(1, |d| d.1) as i64;
     let items = array.items.into_iter().enumerate();
     Ok(items.filter(move |(_, v)| compare_nullable(v, &wanted).is_eq()).map(move |(i, _)| i as i64 + lower))
@@ -125,7 +125,7 @@ fn fill(a: &Args) -> Result<Value> {
     if count == 0 || dims.is_empty() {
         return Ok(Array::default().into_value());
     }
-    Ok(Array { dims, items: vec![a.values[0].clone(); count] }.into_value())
+    Ok(Array { dims, items: vec![a.value(0).clone(); count] }.into_value())
 }
 
 fn to_string(a: &Args) -> Result<Value> {
@@ -193,7 +193,7 @@ pub const FUNCTIONS: &[Def] = &[
             let message = "removing elements from multidimensional arrays is not supported";
             return Err(DovetailError::sql("0A000", message));
         }
-        array.items.retain(|v| compare_nullable(v, &a.values[1]).is_ne());
+        array.items.retain(|v| compare_nullable(v, a.value(1)).is_ne());
         Ok(Array::from_items(array.items).into_value())
     }),
     ("?array_replace", "anyarray,anyelement,anyelement", "anyarray", |a| {
@@ -201,8 +201,8 @@ pub const FUNCTIONS: &[Def] = &[
             return Ok(Value::Null);
         }
         let mut array = a.array(0)?;
-        for item in array.items.iter_mut().filter(|v| compare_nullable(v, &a.values[1]).is_eq()) {
-            *item = a.values[2].clone();
+        for item in array.items.iter_mut().filter(|v| compare_nullable(v, a.value(1)).is_eq()) {
+            *item = a.value(2).clone();
         }
         Ok(array.into_value())
     }),

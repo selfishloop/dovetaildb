@@ -134,7 +134,7 @@ fn round(a: &Args, how: fn(Decimal, u8) -> Result<Decimal>) -> Result<Value> {
 }
 
 fn width_bucket(a: &Args) -> Result<Value> {
-    let numbers = |i: usize| match &a.values[i] {
+    let numbers = |i: usize| match a.value(i) {
         Value::Decimal(d) => Ok(d.to_f64()),
         _ => a.float(i),
     };
@@ -202,7 +202,7 @@ pub const FUNCTIONS: &[Def] = &[
         let (x, y) = (a.decimal(0)?, a.decimal(1)?);
         decimal(x.checked_sub(x.checked_rem(y)?)?.checked_div(y)?.trunc(0))
     }),
-    ("+", "int2;int4;int8;float4;float8;numeric", "int2;int4;int8;float4;float8;numeric", |a| Ok(a.values[0].clone())),
+    ("+", "int2;int4;int8;float4;float8;numeric", "int2;int4;int8;float4;float8;numeric", |a| Ok(a.value(0).clone())),
     ("-", "int2;int4;int8", "int2;int4;int8", |a| check_int(-(a.int(0)? as i128), a.ret)),
     ("-", "float4;float8", "float4;float8", |a| float(-a.float(0)?)),
     ("-", "numeric", "numeric", |a| decimal(a.decimal(0)?.neg())),

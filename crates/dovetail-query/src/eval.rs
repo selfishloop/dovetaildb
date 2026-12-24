@@ -1,18 +1,50 @@
 //! What a running statement knows, and the evaluation of expressions.
 
-use std::cell::Cell;
+use std::borrow::Cow;
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasher, Hasher, RandomState};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicI64, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
 use dovetail_common::datetime::now_micros;
-use dovetail_common::{check_query_canceled, Result, SqlType, Value};
+use dovetail_common::{check_query_canceled, DovetailError, Result, SqlType, Value};
 use dovetail_json::JsonKeyDict;
 
-use crate::cast::Names;
+use crate::array::Array;
+use crate::cast::{cast, value_text, Names};
+use crate::exec::{self, HashTable};
+use crate::func::{array as arrays, Args, Kind};
+use crate::plan::{Access, Call, Expr, Order, Relation, Row, Subquery, SubqueryKind, Table};
+use crate::text::push_record_field;
+use crate::value::{compare, compare_nullable, push_key};
+
+/// The rows and columns of a table that a query wants.
+pub struct ScanRequest<'a> {
+    pub table: &'a Table,
+    pub access: &'a Access<Value>,
+    pub order: Option<Order>,
+    /// The columns to read, first those that the filter needs.
+    pub columns: &'a [usize],
+    pub filter_columns: usize,
+    /// The slot of column 0.
+    pub offset: usize,
+    /// The slot for the key of the row in storage.
+    pub key_slot: Option<usize>,
+    /// If the filter may run while pages are locked.
+    pub filter_is_pure: bool,
+}
+
+/// Gets a row and returns false if it wants no more.
+pub type Emit<'a> = &'a mut dyn FnMut(&mut Row) -> Result<bool>;
 
 /// What queries need from the database.
 pub trait Database: Names {
+    /// The table or view that a name in a query stands for.
+    fn relation(&self, name: &str) -> Result<Option<Relation>>;
+    /// Writes the rows into the slots of `row` and calls `emit` for those that `filter` accepts.
+    fn scan(&self, request: &ScanRequest, row: &mut Row, filter: &mut dyn FnMut(&Row) -> Result<bool>, emit: Emit) -> Result<()>;
     /// Calls a function that depends on the database or the session, such as `nextval`.
     fn system(&self, name: &str, args: &[Value]) -> Result<Value>;
     /// When the transaction started.
@@ -30,6 +62,34 @@ pub struct Env<'a> {
     pub params: &'a [Value],
     now: i64,
     started: i64,
+    subqueries: RefCell<HashMap<usize, Memo>>,
+    sets: RefCell<HashMap<usize, Rc<ValueSet>>>,
+    /// Rows of CTEs, recursions and joins.
+    pub(crate) rows: RefCell<HashMap<usize, Rc<Vec<Row>>>>,
+    pub(crate) tables: RefCell<HashMap<usize, Rc<HashTable>>>,
+}
+
+/// Results of a subquery by the values of the columns around it.
+#[derive(Default)]
+struct Memo {
+    answers: HashMap<Vec<u8>, Rc<Answer>>,
+    lookups: usize,
+    hits: usize,
+}
+
+enum Answer {
+    One(Value),
+    Set(ValueSet),
+    Rows(Vec<Row>),
+}
+
+/// The right side of an IN.
+#[derive(Default)]
+struct ValueSet {
+    keys: HashSet<Vec<u8>>,
+    has_null: bool,
+    /// All rows if they have several columns, for comparisons with NULL.
+    rows: Vec<Row>,
 }
 
 impl Names for Env<'_> {
@@ -48,7 +108,16 @@ impl Names for Env<'_> {
 
 impl<'a> Env<'a> {
     pub fn new(db: &'a dyn Database, params: &'a [Value]) -> Env<'a> {
-        Env { db, params, now: db.transaction_time(), started: now_micros() }
+        Env {
+            db,
+            params,
+            now: db.transaction_time(),
+            started: now_micros(),
+            subqueries: RefCell::default(),
+            sets: RefCell::default(),
+            rows: RefCell::default(),
+            tables: RefCell::default(),
+        }
     }
 
     /// The time of the transaction, which does not change until its end.
@@ -100,5 +169,409 @@ impl<'a> Env<'a> {
             std::thread::sleep(rest.min(Duration::from_millis(10)));
         }
         Ok(())
+    }
+}
+
+/// The current row and those of the queries around.
+#[derive(Clone, Copy)]
+pub struct Scope<'a> {
+    pub row: &'a [Value],
+    pub parent: Option<&'a Scope<'a>>,
+}
+
+impl<'a> Scope<'a> {
+    pub const EMPTY: Scope<'static> = Scope { row: &[], parent: None };
+
+    pub fn new(row: &'a [Value], parent: Option<&'a Scope<'a>>) -> Scope<'a> {
+        Scope { row, parent }
+    }
+
+    fn outer(&self, level: usize) -> &'a [Value] {
+        let (mut row, mut next) = (self.row, self.parent);
+        for _ in 0..level {
+            let Some(scope) = next else { return &[] };
+            (row, next) = (scope.row, scope.parent);
+        }
+        row
+    }
+}
+
+fn internal(what: &str) -> DovetailError {
+    DovetailError::sql("XX000", format!("internal error: {what}"))
+}
+
+impl ValueSet {
+    fn add(&mut self, row: &[Value]) {
+        if row.contains(&Value::Null) {
+            self.has_null = true;
+        } else {
+            self.keys.insert(row_key(row));
+        }
+        if row.len() > 1 {
+            self.rows.push(row.to_vec());
+        }
+    }
+
+    /// `row IN (..)`
+    fn contains(&self, row: &[Cow<Value>]) -> Option<bool> {
+        if self.keys.is_empty() && !self.has_null {
+            return Some(false);
+        }
+        let known = row.iter().all(|v| **v != Value::Null);
+        if known {
+            let mut key = vec![];
+            row.iter().for_each(|v| push_key(v, &mut key));
+            if self.keys.contains(&key) {
+                return Some(true);
+            }
+            if !self.has_null {
+                return Some(false);
+            }
+        }
+        // Unknown if a row could be equal, with other values in place of NULL.
+        let possible = |other: &Row| row.iter().zip(other).all(|(a, b)| **a == Value::Null || *b == Value::Null || compare(a, b).is_eq());
+        (row.len() > 1 && !self.rows.iter().any(possible)).then_some(false)
+    }
+}
+
+/// Bytes that are the same for equal rows.
+pub(crate) fn row_key(row: &[Value]) -> Vec<u8> {
+    let mut key = Vec::with_capacity(row.len() * 9);
+    row.iter().for_each(|v| push_key(v, &mut key));
+    key
+}
+
+fn to_truth(value: &Value) -> Result<Option<bool>> {
+    match value {
+        Value::Bool(b) => Ok(Some(*b)),
+        Value::Null => Ok(None),
+        other => Err(internal(&format!("{other:?} is not a truth value"))),
+    }
+}
+
+fn from_truth(b: Option<bool>) -> Cow<'static, Value> {
+    Cow::Owned(b.map_or(Value::Null, Value::Bool))
+}
+
+/// The result of `ANY` or `ALL` for the results of the single comparisons.
+fn quantify(results: impl Iterator<Item = Result<Option<bool>>>, all: bool) -> Result<Option<bool>> {
+    let mut unknown = false;
+    for result in results {
+        match result? {
+            Some(b) if b != all => return Ok(Some(b)),
+            Some(_) => {}
+            None => unknown = true,
+        }
+    }
+    Ok(if unknown { None } else { Some(all) })
+}
+
+impl Call {
+    fn call<'v>(&'v self, values: &[Cow<'v, Value>], env: &'v Env<'v>) -> Result<Cow<'v, Value>> {
+        let Kind::Scalar { call, strict } = &self.function.0.kind else {
+            return Err(internal(&format!("{} is not a plain function", self.function.0.name)));
+        };
+        if *strict && values.iter().any(|v| **v == Value::Null) {
+            return Ok(Cow::Owned(Value::Null));
+        }
+        call(&Args { values, types: &self.types, ret: &self.ret, columns: &[], env }).map(Cow::Owned)
+    }
+}
+
+impl Expr {
+    pub fn eval<'v>(&'v self, scope: &Scope<'v>, env: &'v Env<'v>) -> Result<Cow<'v, Value>> {
+        Ok(match self {
+            Expr::Const(value) => Cow::Borrowed(value),
+            Expr::Column(i) => Cow::Borrowed(scope.row.get(*i).ok_or_else(|| internal("no such column"))?),
+            Expr::Outer { level, index } => {
+                Cow::Borrowed(scope.outer(*level).get(*index).ok_or_else(|| internal("no such outer column"))?)
+            }
+            Expr::Param(i) => {
+                let missing = || DovetailError::sql("08P01", format!("there is no parameter ${}", i + 1));
+                Cow::Borrowed(env.params.get(*i).ok_or_else(missing)?)
+            }
+            Expr::Call(call) => match &call.args[..] {
+                [] => call.call(&[], env)?,
+                [a] => call.call(&[a.eval(scope, env)?], env)?,
+                [a, b] => call.call(&[a.eval(scope, env)?, b.eval(scope, env)?], env)?,
+                [a, b, c] => call.call(&[a.eval(scope, env)?, b.eval(scope, env)?, c.eval(scope, env)?], env)?,
+                args => call.call(&args.iter().map(|a| a.eval(scope, env)).collect::<Result<Vec<_>>>()?, env)?,
+            },
+            Expr::Cast { expr, from, to, explicit } => match expr.eval(scope, env)? {
+                value if *value == Value::Null => value,
+                value => Cow::Owned(cast(value.into_owned(), from, to, *explicit, env)?),
+            },
+            Expr::Compare { .. }
+            | Expr::And(_)
+            | Expr::Or(_)
+            | Expr::Not(_)
+            | Expr::IsNull { .. }
+            | Expr::IsBool { .. }
+            | Expr::Distinct { .. }
+            | Expr::InList { .. }
+            | Expr::InArray { .. }
+            | Expr::Quantified { .. } => from_truth(self.test(scope, env)?),
+            Expr::Let { value, body } => {
+                let row = [value.eval(scope, env)?.into_owned()];
+                Cow::Owned(eval_owned(body, &Scope::new(&row, Some(scope)), env)?)
+            }
+            Expr::Case { whens, otherwise } => {
+                for (when, then) in whens {
+                    if when.test(scope, env)? == Some(true) {
+                        return then.eval(scope, env);
+                    }
+                }
+                otherwise.eval(scope, env)?
+            }
+            Expr::Coalesce(items) => {
+                for item in items {
+                    let value = item.eval(scope, env)?;
+                    if *value != Value::Null {
+                        return Ok(value);
+                    }
+                }
+                Cow::Owned(Value::Null)
+            }
+            Expr::Extreme { items, greatest } => {
+                let mut best: Cow<Value> = Cow::Owned(Value::Null);
+                for item in items {
+                    let value = item.eval(scope, env)?;
+                    if *value != Value::Null && (*best == Value::Null || compare(&value, &best).is_gt() == *greatest) {
+                        best = value;
+                    }
+                }
+                best
+            }
+            Expr::Array { items, item, nested } => {
+                let mut values = Vec::with_capacity(items.len());
+                for item in items {
+                    values.push(item.eval(scope, env)?.into_owned());
+                }
+                let read = |v: &Value| match v {
+                    Value::Array(bytes) => Array::read(bytes, item),
+                    _ => Ok(Array::default()),
+                };
+                let array = match nested {
+                    true => Array::nest(values.iter().map(read).collect::<Result<_>>()?)?,
+                    false => Array::from_items(values),
+                };
+                Cow::Owned(array.into_value())
+            }
+            Expr::Record { items, types } => {
+                let mut out = String::from("(");
+                for (i, (item, ty)) in items.iter().zip(types).enumerate() {
+                    if i > 0 {
+                        out.push(',');
+                    }
+                    let value = item.eval(scope, env)?;
+                    if *value != Value::Null {
+                        push_record_field(&value_text(&value, ty, env), &mut out);
+                    }
+                }
+                out.push(')');
+                Cow::Owned(Value::Text(out))
+            }
+            Expr::Subscript { array, item, indexes } => {
+                let array = array.eval(scope, env)?;
+                let Value::Array(bytes) = &*array else { return Ok(Cow::Owned(Value::Null)) };
+                let mut positions = vec![];
+                for index in indexes {
+                    match &*index.eval(scope, env)? {
+                        Value::Int64(n) => positions.push(*n),
+                        _ => return Ok(Cow::Owned(Value::Null)),
+                    }
+                }
+                Cow::Owned(arrays::subscript(&Array::read(bytes, item)?, &positions))
+            }
+            Expr::Slice { array, item, bounds } => {
+                let array = array.eval(scope, env)?;
+                let Value::Array(bytes) = &*array else { return Ok(Cow::Owned(Value::Null)) };
+                let mut positions = vec![];
+                for (low, high) in bounds {
+                    let mut ends = [None, None];
+                    for (end, bound) in ends.iter_mut().zip([low, high]) {
+                        let Some(bound) = bound else { continue };
+                        match &*bound.eval(scope, env)? {
+                            Value::Int64(n) => *end = Some(*n),
+                            _ => return Ok(Cow::Owned(Value::Null)),
+                        }
+                    }
+                    positions.push((ends[0], ends[1]));
+                }
+                Cow::Owned(arrays::slice(&Array::read(bytes, item)?, &positions).into_value())
+            }
+            Expr::Subquery(query) => query.eval(scope, env)?,
+            Expr::Grouping { column, values } => match scope.row.get(*column) {
+                Some(Value::Int64(set)) => Cow::Owned(Value::Int64(values[*set as usize])),
+                _ => return Err(internal("no grouping set")),
+            },
+            Expr::AggregateRef(_) | Expr::WindowRef(_) | Expr::SetRef(_) => return Err(internal("unplaced function")),
+        })
+    }
+
+    /// The value of a condition, `None` for NULL.
+    pub fn test(&self, scope: &Scope, env: &Env) -> Result<Option<bool>> {
+        match self {
+            Expr::Compare { op, left, right } => {
+                let left = left.eval(scope, env)?;
+                if *left == Value::Null {
+                    return Ok(None);
+                }
+                let right = right.eval(scope, env)?;
+                Ok((*right != Value::Null).then(|| op.holds(compare(&left, &right))))
+            }
+            Expr::And(items) => quantify(items.iter().map(|e| e.test(scope, env)), true),
+            Expr::Or(items) => quantify(items.iter().map(|e| e.test(scope, env)), false),
+            Expr::Not(expr) => Ok(expr.test(scope, env)?.map(|b| !b)),
+            Expr::IsNull { expr, negated } => Ok(Some((*expr.eval(scope, env)? == Value::Null) != *negated)),
+            Expr::IsBool { expr, value, negated } => Ok(Some((expr.test(scope, env)? == *value) != *negated)),
+            Expr::Distinct { left, right, negated } => {
+                let (left, right) = (left.eval(scope, env)?, right.eval(scope, env)?);
+                Ok(Some(compare_nullable(&left, &right).is_ne() != *negated))
+            }
+            Expr::InList { expr, items, id } => {
+                let value = expr.eval(scope, env)?;
+                if let Some(id) = id {
+                    let set = env.set(*id, || {
+                        let values = items.iter().map(|e| Ok(e.eval(scope, env)?.into_owned()));
+                        values.collect::<Result<Vec<_>>>()
+                    })?;
+                    return Ok(set.contains(&[value]));
+                }
+                if *value == Value::Null {
+                    return Ok(None);
+                }
+                let equal = |e: &Expr| {
+                    let item = e.eval(scope, env)?;
+                    Ok((*item != Value::Null).then(|| compare(&value, &item).is_eq()))
+                };
+                quantify(items.iter().map(equal), false)
+            }
+            Expr::InArray { expr, array, item, id } => {
+                let value = expr.eval(scope, env)?;
+                let array = array.eval(scope, env)?;
+                let Value::Array(bytes) = &*array else { return Ok(None) };
+                if let Some(id) = id {
+                    return Ok(env.set(*id, || Ok(Array::read(bytes, item)?.items))?.contains(&[value]));
+                }
+                let mut set = ValueSet::default();
+                Array::read(bytes, item)?.items.iter().for_each(|v| set.add(std::slice::from_ref(v)));
+                Ok(set.contains(&[value]))
+            }
+            Expr::Quantified { left, array, item, test, all } => {
+                let left = left.eval(scope, env)?.into_owned();
+                let array = array.eval(scope, env)?;
+                let Value::Array(bytes) = &*array else { return Ok(None) };
+                let mut row = vec![left, Value::Null];
+                let results = Array::read(bytes, item)?.items.into_iter().map(|value| {
+                    row[1] = value;
+                    test.test(&Scope::new(&row, Some(scope)), env)
+                });
+                quantify(results, *all)
+            }
+            Expr::Column(i) => to_truth(&scope.row[*i]),
+            _ => to_truth(&*self.eval(scope, env)?),
+        }
+    }
+}
+
+/// For results that must not refer to a row that ends here.
+pub(crate) fn eval_owned(expr: &Expr, scope: &Scope, env: &Env) -> Result<Value> {
+    Ok(expr.eval(scope, env)?.into_owned())
+}
+
+impl Env<'_> {
+    /// The set with this number, which `items` gives the first time.
+    fn set(&self, id: usize, items: impl FnOnce() -> Result<Vec<Value>>) -> Result<Rc<ValueSet>> {
+        if let Some(set) = self.sets.borrow().get(&id) {
+            return Ok(set.clone());
+        }
+        let mut set = ValueSet::default();
+        items()?.iter().for_each(|v| set.add(std::slice::from_ref(v)));
+        let set = Rc::new(set);
+        self.sets.borrow_mut().insert(id, set.clone());
+        Ok(set)
+    }
+}
+
+impl Subquery {
+    fn eval<'v>(&'v self, scope: &Scope<'v>, env: &'v Env<'v>) -> Result<Cow<'v, Value>> {
+        let answer = self.answer(scope, env)?;
+        Ok(match (&self.kind, &*answer) {
+            (_, Answer::One(value)) => Cow::Owned(value.clone()),
+            (SubqueryKind::In(left), Answer::Set(set)) => {
+                let left = left.iter().map(|e| e.eval(scope, env)).collect::<Result<Vec<_>>>()?;
+                from_truth(set.contains(&left))
+            }
+            (SubqueryKind::Quantified { test, all }, Answer::Rows(rows)) => {
+                from_truth(quantify(rows.iter().map(|row| test.test(&Scope::new(row, Some(scope)), env)), *all)?)
+            }
+            _ => return Err(internal("wrong result of a subquery")),
+        })
+    }
+
+    fn answer(&self, scope: &Scope, env: &Env) -> Result<Rc<Answer>> {
+        /// After this many lookups it is known if results are used again.
+        const TRIAL: usize = 1000;
+        const MAX_ANSWERS: usize = 20_000;
+        if !self.cached {
+            return self.run(scope, env).map(Rc::new);
+        }
+        let mut key = vec![];
+        for (level, index) in &self.outer {
+            push_key(scope.outer(*level).get(*index).ok_or_else(|| internal("no such outer column"))?, &mut key);
+        }
+        {
+            let mut subqueries = env.subqueries.borrow_mut();
+            let memo = subqueries.entry(self.id).or_default();
+            memo.lookups += 1;
+            if let Some(answer) = memo.answers.get(&key) {
+                memo.hits += 1;
+                return Ok(answer.clone());
+            }
+        }
+        let answer = Rc::new(self.run(scope, env)?);
+        let mut subqueries = env.subqueries.borrow_mut();
+        let memo = subqueries.entry(self.id).or_default();
+        if memo.lookups > TRIAL && memo.hits * 10 < memo.lookups || memo.answers.len() >= MAX_ANSWERS {
+            memo.answers.clear();
+        }
+        memo.answers.insert(key, answer.clone());
+        Ok(answer)
+    }
+
+    fn run(&self, scope: &Scope, env: &Env) -> Result<Answer> {
+        let mut rows = vec![];
+        let mut found = false;
+        let mut set = ValueSet::default();
+        exec::run(&self.plan, Some(scope), env, true, &mut |row| {
+            match &self.kind {
+                SubqueryKind::Exists => {
+                    found = true;
+                    return Ok(false);
+                }
+                SubqueryKind::Scalar if !rows.is_empty() => {
+                    return Err(DovetailError::sql("21000", "more than one row returned by a subquery used as an expression"));
+                }
+                SubqueryKind::In(_) => set.add(row),
+                _ => rows.push(std::mem::take(row)),
+            }
+            Ok(true)
+        })?;
+        let first = |row: Row| row.into_iter().next().unwrap_or(Value::Null);
+        Ok(match &self.kind {
+            SubqueryKind::Exists => Answer::One(Value::Bool(found)),
+            SubqueryKind::Scalar => Answer::One(rows.pop().map_or(Value::Null, first)),
+            SubqueryKind::Array { nested: None } => Answer::One(Array::from_items(rows.into_iter().map(first).collect()).into_value()),
+            SubqueryKind::Array { nested: Some(item) } => {
+                let read = |row: Row| match first(row) {
+                    Value::Array(bytes) => Array::read(&bytes, item),
+                    _ => Ok(Array::default()),
+                };
+                Answer::One(Array::nest(rows.into_iter().map(read).collect::<Result<_>>()?)?.into_value())
+            }
+            SubqueryKind::In(_) => Answer::Set(set),
+            SubqueryKind::Quantified { .. } => Answer::Rows(rows),
+        })
     }
 }

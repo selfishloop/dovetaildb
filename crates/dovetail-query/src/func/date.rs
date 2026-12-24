@@ -34,7 +34,7 @@ fn date_plus(a: &Args, date: usize, days: i64) -> Result<Value> {
 
 /// The moment in argument `i`, which may be a date.
 fn micros(a: &Args, i: usize) -> Result<i64> {
-    match (&a.values[i], a.int(i)?) {
+    match (a.value(i), a.int(i)?) {
         (Value::Date(i32::MAX), _) => Ok(INFINITY),
         (Value::Date(i32::MIN), _) => Ok(NEG_INFINITY),
         (Value::Date(_), days) => check_timestamp(days.saturating_mul(MICROS_PER_DAY)),
@@ -320,7 +320,7 @@ fn date_bin(a: &Args) -> Result<Value> {
 }
 
 fn zone(a: &Args, at: usize) -> Result<i64> {
-    Ok(match &a.values[at] {
+    Ok(match a.value(at) {
         Value::Interval(i) => i.micros,
         _ => parse_zone(a.text(at)?)? * MICROS_PER_SECOND,
     })

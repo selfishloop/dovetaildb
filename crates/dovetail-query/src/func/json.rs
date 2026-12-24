@@ -307,7 +307,7 @@ fn build_object_args(a: &Args) -> Result<Vec<(String, usize)>> {
     }
     let key = |i: usize| match a.is_null(i) {
         true => Err(invalid(format!("argument {}: key must not be null", i + 1))),
-        false => Ok((key_text(&a.values[i], &a.types[i], a.env)?, i + 1)),
+        false => Ok((key_text(a.value(i), &a.types[i], a.env)?, i + 1)),
     };
     (0..a.len()).step_by(2).map(key).collect()
 }
@@ -320,7 +320,7 @@ fn json_build_object(a: &Args, colon: &str, comma: &str) -> Result<Value> {
         }
         push_json_string(&key, &mut out);
         out.push_str(colon);
-        push_json(&a.values[value], &a.types[value], a.env, &mut out);
+        push_json(a.value(value), &a.types[value], a.env, &mut out);
     }
     out.push('}');
     text(out)
@@ -408,7 +408,7 @@ fn set_lax(a: &Args) -> Result<Value> {
         "delete_key" => {
             Ok(Value::Jsonb(json::op_delete_path(a.json(0)?, &strs(&a.texts(1)?), a.env.dict())?))
         }
-        "return_target" => Ok(a.values[0].clone()),
+        "return_target" => Ok(a.value(0).clone()),
         "raise_exception" => Err(DovetailError::sql("22004", "JSON value must not be null")),
         _ => Err(invalid("null_value_treatment must be \"delete_key\", \"return_target\", \"use_json_null\", or \"raise_exception\"")),
     }
@@ -544,13 +544,13 @@ pub const FUNCTIONS: &[Def] = &[
     ("jsonb_pretty", "jsonb", "text", |a| text(a.json(0)?.to_json_pretty(a.env.dict()))),
     ("~to_json", "anyelement", "json", |a| {
         let mut out = String::new();
-        push_json(&a.values[0], &a.types[0], a.env, &mut out);
+        push_json(a.value(0), &a.types[0], a.env, &mut out);
         text(out)
     }),
-    ("~to_jsonb", "anyelement", "jsonb", |a| Ok(Value::Jsonb(to_jsonb(&a.values[0], &a.types[0], a.env)?))),
+    ("~to_jsonb", "anyelement", "jsonb", |a| Ok(Value::Jsonb(to_jsonb(a.value(0), &a.types[0], a.env)?))),
     ("~array_to_json", "anyarray;anyarray,bool", "json", |a| {
         let mut out = String::new();
-        push_json(&a.values[0], &a.types[0], a.env, &mut out);
+        push_json(a.value(0), &a.types[0], a.env, &mut out);
         if a.len() > 1 && a.bool(1)? {
             let items: Vec<&str> = raw_parts(&out);
             out = format!("[{}]", items.join(",\n "));
@@ -563,13 +563,13 @@ pub const FUNCTIONS: &[Def] = &[
     ("?~json_build_object", "variadic any", "json", |a| json_build_object(a, " : ", ", ")),
     ("?~jsonb_build_object", "variadic any", "jsonb", |a| {
         let fields = build_object_args(a)?.into_iter();
-        let value = |i: usize| to_jsonb(&a.values[i], &a.types[i], a.env);
+        let value = |i: usize| to_jsonb(a.value(i), &a.types[i], a.env);
         let fields = fields.map(|(key, i)| Ok((key, value(i)?))).collect::<Result<_>>()?;
         Ok(Value::Jsonb(object(fields, a.env.dict())))
     }),
     ("?~json_build_array", "variadic any", "json", |a| {
         let mut out = String::from("[");
-        for (i, (value, ty)) in a.values.iter().zip(a.types).enumerate() {
+        for (i, (value, ty)) in a.values.iter().map(|v| &**v).zip(a.types).enumerate() {
             if i > 0 {
                 out.push_str(", ");
             }
@@ -580,7 +580,7 @@ pub const FUNCTIONS: &[Def] = &[
     // `JSON_ARRAY(..)` leaves out NULL.
     ("?~json_array", "variadic any", "json", |a| {
         let mut out = String::from("[");
-        for (value, ty) in a.values.iter().zip(a.types).filter(|(v, _)| **v != Value::Null) {
+        for (value, ty) in a.values.iter().map(|v| &**v).zip(a.types).filter(|(v, _)| **v != Value::Null) {
             if out.len() > 1 {
                 out.push_str(", ");
             }
@@ -589,7 +589,7 @@ pub const FUNCTIONS: &[Def] = &[
         text(out + "]")
     }),
     ("?~jsonb_build_array", "variadic any", "jsonb", |a| {
-        let items = a.values.iter().zip(a.types).map(|(v, ty)| to_jsonb(v, ty, a.env)).collect::<Result<Vec<_>>>()?;
+        let items = a.values.iter().map(|v| &**v).zip(a.types).map(|(v, ty)| to_jsonb(v, ty, a.env)).collect::<Result<Vec<_>>>()?;
         Ok(Value::Jsonb(build_array(items.iter().map(Vec::as_slice))))
     }),
     ("json_object", "text[];text[],text[]", "json", |a| {

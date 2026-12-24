@@ -1,6 +1,7 @@
 //! All functions, operators and aggregates with their signatures, and the choice between those of
 //! the same name by PostgreSQL's rules.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
@@ -26,7 +27,7 @@ mod to_char;
 /// The arguments of a call. Their number and types are those of the signature, so reading one as
 /// something else is a mistake in the table of functions.
 pub struct Args<'a> {
-    pub values: &'a [Value],
+    pub values: &'a [Cow<'a, Value>],
     pub types: &'a [SqlType],
     pub ret: &'a SqlType,
     /// The columns of the rows that the function must give.
@@ -43,23 +44,31 @@ impl<'a> Args<'a> {
         self.values.is_empty()
     }
 
+    fn get(&self, i: usize) -> Option<&'a Value> {
+        self.values.get(i).map(|v| &**v)
+    }
+
+    pub fn value(&self, i: usize) -> &'a Value {
+        &self.values[i]
+    }
+
     fn wrong(&self, i: usize) -> DovetailError {
-        DovetailError::sql("XX000", format!("argument {} is {:?}, not {:?}", i + 1, self.values.get(i), self.types.get(i)))
+        DovetailError::sql("XX000", format!("argument {} is {:?}, not {:?}", i + 1, self.get(i), self.types.get(i)))
     }
 
     pub fn is_null(&self, i: usize) -> bool {
-        matches!(self.values.get(i), None | Some(Value::Null))
+        matches!(self.get(i), None | Some(Value::Null))
     }
 
     pub fn text(&self, i: usize) -> Result<&'a str> {
-        match self.values.get(i) {
+        match self.get(i) {
             Some(Value::Text(s)) => Ok(s),
             _ => Err(self.wrong(i)),
         }
     }
 
     pub fn int(&self, i: usize) -> Result<i64> {
-        match self.values.get(i) {
+        match self.get(i) {
             Some(Value::Int64(n) | Value::Timestamp(n) | Value::TimestampTz(n) | Value::Time(n)) => Ok(*n),
             Some(Value::Date(n)) => Ok(*n as i64),
             _ => Err(self.wrong(i)),
@@ -67,49 +76,49 @@ impl<'a> Args<'a> {
     }
 
     pub fn float(&self, i: usize) -> Result<f64> {
-        match self.values.get(i) {
+        match self.get(i) {
             Some(Value::Float64(n)) => Ok(*n),
             _ => Err(self.wrong(i)),
         }
     }
 
     pub fn decimal(&self, i: usize) -> Result<Decimal> {
-        match self.values.get(i) {
+        match self.get(i) {
             Some(Value::Decimal(n)) => Ok(*n),
             _ => Err(self.wrong(i)),
         }
     }
 
     pub fn bool(&self, i: usize) -> Result<bool> {
-        match self.values.get(i) {
+        match self.get(i) {
             Some(Value::Bool(b)) => Ok(*b),
             _ => Err(self.wrong(i)),
         }
     }
 
     pub fn bytes(&self, i: usize) -> Result<&'a [u8]> {
-        match self.values.get(i) {
+        match self.get(i) {
             Some(Value::Blob(b)) => Ok(b),
             _ => Err(self.wrong(i)),
         }
     }
 
     pub fn interval(&self, i: usize) -> Result<Interval> {
-        match self.values.get(i) {
+        match self.get(i) {
             Some(Value::Interval(v)) => Ok(*v),
             _ => Err(self.wrong(i)),
         }
     }
 
     pub fn json(&self, i: usize) -> Result<DjbRef<'a>> {
-        match self.values.get(i) {
+        match self.get(i) {
             Some(Value::Jsonb(b)) => DjbRef::new(b),
             _ => Err(self.wrong(i)),
         }
     }
 
     pub fn array(&self, i: usize) -> Result<Array> {
-        match (self.values.get(i), self.types.get(i)) {
+        match (self.get(i), self.types.get(i)) {
             (Some(Value::Array(b)), Some(SqlType::Array(item))) => Array::read(b, item),
             _ => Err(self.wrong(i)),
         }
@@ -128,7 +137,7 @@ impl<'a> Args<'a> {
 
     /// Any value as text, as a client sees it.
     pub fn show(&self, i: usize) -> String {
-        value_text(&self.values[i], &self.types[i], self.env)
+        value_text(self.value(i), &self.types[i], self.env)
     }
 }
 

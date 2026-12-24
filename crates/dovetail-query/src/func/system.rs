@@ -61,7 +61,7 @@ fn random_uuid(a: &Args, version: u8) -> [u8; 16] {
 }
 
 fn uuid(a: &Args) -> Result<[u8; 16]> {
-    match a.values[0] {
+    match *a.value(0) {
         Value::Uuid(u) => Ok(u),
         _ => Err(DovetailError::sql("XX000", "argument is not a uuid")),
     }
@@ -90,7 +90,7 @@ fn column_size(value: &Value, ty: &SqlType) -> i64 {
 /// `ask!("name")` gives a function that asks the database.
 macro_rules! ask {
     ($name:literal) => {
-        |a: &Args| a.env.system($name, a.values)
+        |a: &Args| a.env.system($name, &a.values.iter().map(|v| v.clone().into_owned()).collect::<Vec<_>>())
     };
 }
 
@@ -162,7 +162,7 @@ pub const FUNCTIONS: &[Def] = &[
     ("pg_size_pretty", "int8", "text", |a| text(size_pretty(a.int(0)? as i128))),
     ("pg_size_pretty", "numeric", "text", |a| text(size_pretty(a.decimal(0)?.trunc(0).mantissa))),
     ("pg_size_bytes", "text", "int8", |a| size_bytes(a.text(0)?)),
-    ("pg_column_size", "any", "int4", |a| Ok(Value::Int64(column_size(&a.values[0], &a.types[0])))),
+    ("pg_column_size", "any", "int4", |a| Ok(Value::Int64(column_size(a.value(0), &a.types[0])))),
     // Definitions
     ("~pg_get_indexdef", "oid;oid,int4,bool", "text", ask!("pg_get_indexdef")),
     ("~pg_get_constraintdef", "oid;oid,bool", "text", ask!("pg_get_constraintdef")),
@@ -176,7 +176,7 @@ pub const FUNCTIONS: &[Def] = &[
     ("~pg_get_partkeydef", "oid", "text", |_| Ok(Value::Null)),
     ("~pg_get_statisticsobjdef", "oid", "text", |_| Ok(Value::Null)),
     // Expressions are kept as text.
-    ("~pg_get_expr", "text,oid;text,oid,bool", "text", |a| Ok(a.values[0].clone())),
+    ("~pg_get_expr", "text,oid;text,oid,bool", "text", |a| Ok(a.value(0).clone())),
     ("~pg_get_userbyid", "oid", "name", ask!("current_user")),
     ("?~format_type", "oid,int4", "text", format_type),
     ("?~pg_typeof", "any", "regtype", |a| Ok(Value::Int64(a.types[0].oid() as i64))),
@@ -190,7 +190,7 @@ pub const FUNCTIONS: &[Def] = &[
     ("~pg_encoding_to_char", "int4", "name", |a| text(if a.int(0)? == 6 { "UTF8" } else { "" })),
     ("~pg_char_to_encoding", "name", "int4", |a| Ok(Value::Int64(if a.text(0)?.starts_with("UTF") { 6 } else { -1 }))),
     ("~pg_client_encoding", "", "name", |_| text("UTF8")),
-    ("~pg_relation_filenode", "regclass", "oid", |a| Ok(a.values[0].clone())),
+    ("~pg_relation_filenode", "regclass", "oid", |a| Ok(a.value(0).clone())),
     ("~pg_relation_is_publishable", "regclass", "bool", |_| Ok(Value::Bool(true))),
     ("~pg_relation_is_updatable", "regclass,bool", "int4", |_| Ok(Value::Int64(28))),
     ("~pg_column_is_updatable", "regclass,int2,bool", "bool", |_| Ok(Value::Bool(true))),
