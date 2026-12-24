@@ -7,6 +7,7 @@ members = [
     "crates/dovetail-txn",
     "crates/dovetail-json",
     "crates/dovetail-sql",
+    "crates/dovetail-query",
     "crates/dovetail-db",
     "crates/dovetail-ffi",
     "crates/dovetail-pgwire",

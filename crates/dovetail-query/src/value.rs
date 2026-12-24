@@ -1,0 +1,263 @@
+//! The one rule for when two values are equal and which comes first. `=`, `IN`, joins, `GROUP BY`,
+//! `DISTINCT`, `ORDER BY` and unique indexes all use it.
+
+use std::cmp::Ordering;
+
+use dovetail_common::{Decimal, SqlType, Value};
+use dovetail_json::{DjbRef, DjbTag};
+
+use crate::array::Array;
+
+/// Compares two values of the same type that are not NULL. Numbers of different kinds are compared
+/// by their exact value.
+pub fn compare(a: &Value, b: &Value) -> Ordering {
+    match (a, b) {
+        (Value::Int64(a), Value::Int64(b)) => a.cmp(b),
+        (Value::Text(a), Value::Text(b)) => a.as_bytes().cmp(b.as_bytes()),
+        (Value::Float64(a), Value::Float64(b)) => compare_floats(*a, *b),
+        (Value::Decimal(a), Value::Decimal(b)) => a.cmp(b),
+        (Value::Int64(a), Value::Decimal(b)) => Decimal::from_i64(*a).cmp(b),
+        (Value::Decimal(a), Value::Int64(b)) => a.cmp(&Decimal::from_i64(*b)),
+        (Value::Int64(a), Value::Float64(b)) => compare_int_float(*a, *b),
+        (Value::Float64(a), Value::Int64(b)) => compare_int_float(*b, *a).reverse(),
+        (Value::Decimal(a), Value::Float64(b)) => compare_floats(a.to_f64(), *b),
+        (Value::Float64(a), Value::Decimal(b)) => compare_floats(*a, b.to_f64()),
+        (Value::Bool(a), Value::Bool(b)) => a.cmp(b),
+        (Value::Timestamp(a) | Value::TimestampTz(a), Value::Timestamp(b) | Value::TimestampTz(b)) => a.cmp(b),
+        (Value::Date(a), Value::Date(b)) => a.cmp(b),
+        (Value::Time(a), Value::Time(b)) => a.cmp(b),
+        (Value::Interval(a), Value::Interval(b)) => a.cmp(b),
+        (Value::Uuid(a), Value::Uuid(b)) => a.cmp(b),
+        (Value::Blob(a), Value::Blob(b)) => a.cmp(b),
+        (Value::Jsonb(a), Value::Jsonb(b)) => match (DjbRef::new(a), DjbRef::new(b)) {
+            (Ok(a), Ok(b)) => compare_json(a, b),
+            _ => a.cmp(b),
+        },
+        (Value::Array(a), Value::Array(b)) => compare_arrays(a, b),
+        _ => rank(a).cmp(&rank(b)),
+    }
+}
+
+/// `compare` where NULL comes after all other values and is equal to itself.
+pub fn compare_nullable(a: &Value, b: &Value) -> Ordering {
+    match (a, b) {
+        (Value::Null, Value::Null) => Ordering::Equal,
+        (Value::Null, _) => Ordering::Greater,
+        (_, Value::Null) => Ordering::Less,
+        _ => compare(a, b),
+    }
+}
+
+fn rank(v: &Value) -> u8 {
+    v.data_type().map_or(255, |t| t as u8)
+}
+
+/// NaN is equal to itself and greater than all other numbers, and there is only one zero.
+pub fn compare_floats(a: f64, b: f64) -> Ordering {
+    a.partial_cmp(&b).unwrap_or_else(|| a.is_nan().cmp(&b.is_nan()))
+}
+
+fn compare_int_float(a: i64, b: f64) -> Ordering {
+    if b.is_nan() || b >= 9_223_372_036_854_775_808.0 {
+        return Ordering::Less;
+    }
+    if b < -9_223_372_036_854_775_808.0 {
+        return Ordering::Greater;
+    }
+    let whole = b.trunc();
+    a.cmp(&(whole as i64)).then_with(|| compare_floats(0.0, b - whole))
+}
+
+fn compare_arrays(a: &[u8], b: &[u8]) -> Ordering {
+    // Only arrays of older files need the type, and both have the same one here.
+    let (Ok(a), Ok(b)) = (Array::read(a, &SqlType::Text), Array::read(b, &SqlType::Text)) else { return a.cmp(b) };
+    for (x, y) in a.items.iter().zip(&b.items) {
+        let order = compare_nullable(x, y);
+        if order.is_ne() {
+            return order;
+        }
+    }
+    a.items.len().cmp(&b.items.len()).then_with(|| a.dims.len().cmp(&b.dims.len())).then_with(|| a.dims.cmp(&b.dims))
+}
+
+/// PostgreSQL's order: null, string, number, boolean, array, object.
+fn compare_json(a: DjbRef<'_>, b: DjbRef<'_>) -> Ordering {
+    let rank = |tag| match tag {
+        DjbTag::Null => 0,
+        DjbTag::String => 1,
+        DjbTag::Int64 | DjbTag::Float64 => 2,
+        DjbTag::False | DjbTag::True => 3,
+        DjbTag::Array => 4,
+        DjbTag::Object => 5,
+    };
+    let (x, y) = (a.tag(), b.tag());
+    match (x, y) {
+        (DjbTag::String, DjbTag::String) => a.as_str().cmp(&b.as_str()),
+        (DjbTag::Int64, DjbTag::Int64) => a.as_i64().cmp(&b.as_i64()),
+        _ if rank(x) == 2 && rank(y) == 2 => compare(&json_number(a), &json_number(b)),
+        (DjbTag::Array, DjbTag::Array) => {
+            let by_length = a.array_len().cmp(&b.array_len());
+            let items = a.array_iter().into_iter().flatten().zip(b.array_iter().into_iter().flatten());
+            items.map(|(x, y)| compare_json(x, y)).fold(by_length, Ordering::then)
+        }
+        (DjbTag::Object, DjbTag::Object) => {
+            let by_length = a.object_len().cmp(&b.object_len());
+            let entries = a.object_entries().into_iter().flatten().zip(b.object_entries().into_iter().flatten());
+            entries
+                .map(|((ka, va), (kb, vb))| ka.cmp(&kb).then_with(|| compare_json(va, vb)))
+                .fold(by_length, Ordering::then)
+        }
+        _ => rank(x).cmp(&rank(y)).then_with(|| (x == DjbTag::True).cmp(&(y == DjbTag::True))),
+    }
+}
+
+fn json_number(v: DjbRef<'_>) -> Value {
+    match v.tag() {
+        DjbTag::Int64 => Value::Int64(v.as_i64().unwrap_or(0)),
+        _ => Value::Float64(v.as_f64().unwrap_or(0.0)),
+    }
+}
+
+/// Appends bytes that are the same for two values exactly if [`compare`] finds them equal. All
+/// numbers of a column must have the same type. NULL has bytes of its own.
+pub fn push_key(value: &Value, out: &mut Vec<u8>) {
+    let mut fixed = |tag: u8, bytes: &[u8]| {
+        out.push(tag);
+        out.extend_from_slice(bytes);
+    };
+    match value {
+        Value::Null => fixed(0, &[]),
+        Value::Bool(b) => fixed(1, &[*b as u8]),
+        Value::Int64(n) => fixed(2, &n.to_le_bytes()),
+        Value::Float64(n) => fixed(3, &float_key(*n)),
+        Value::Decimal(d) => {
+            let d = d.normalize();
+            fixed(4, &d.mantissa.to_le_bytes());
+            out.push(d.scale);
+        }
+        Value::Timestamp(t) | Value::TimestampTz(t) => fixed(5, &t.to_le_bytes()),
+        Value::Date(d) => fixed(6, &d.to_le_bytes()),
+        Value::Time(t) => fixed(7, &t.to_le_bytes()),
+        Value::Interval(i) => fixed(8, &i.total_micros().to_le_bytes()),
+        Value::Uuid(u) => fixed(9, u),
+        Value::Text(s) => push_bytes(10, s.as_bytes(), out),
+        Value::Blob(b) => push_bytes(11, b, out),
+        Value::Jsonb(b) => match DjbRef::new(b) {
+            Ok(json) => {
+                out.push(12);
+                push_json_key(json, out);
+            }
+            Err(_) => push_bytes(13, b, out),
+        },
+        Value::Array(b) => match Array::read(b, &SqlType::Text) {
+            Ok(array) => {
+                out.push(14);
+                out.extend((array.dims.len() as u32).to_le_bytes());
+                for (len, lower) in &array.dims {
+                    out.extend((*len as u32).to_le_bytes());
+                    out.extend(lower.to_le_bytes());
+                }
+                array.items.iter().for_each(|item| push_key(item, out));
+            }
+            Err(_) => push_bytes(15, b, out),
+        },
+    }
+}
+
+fn push_bytes(tag: u8, bytes: &[u8], out: &mut Vec<u8>) {
+    out.push(tag);
+    out.extend((bytes.len() as u32).to_le_bytes());
+    out.extend(bytes);
+}
+
+fn float_key(n: f64) -> [u8; 8] {
+    let n = if n.is_nan() { f64::NAN } else if n == 0.0 { 0.0 } else { n };
+    n.to_le_bytes()
+}
+
+fn push_json_key(json: DjbRef<'_>, out: &mut Vec<u8>) {
+    match json.tag() {
+        DjbTag::Null => out.push(0),
+        DjbTag::False => out.push(1),
+        DjbTag::True => out.push(2),
+        DjbTag::Int64 => {
+            out.push(3);
+            out.extend(json.as_i64().unwrap_or(0).to_le_bytes());
+        }
+        DjbTag::Float64 => {
+            let n = json.as_f64().unwrap_or(0.0);
+            // `1.0` is equal to `1`.
+            if compare_int_float(n as i64, n).is_eq() {
+                out.push(3);
+                out.extend((n as i64).to_le_bytes());
+            } else {
+                out.push(4);
+                out.extend(float_key(n));
+            }
+        }
+        DjbTag::String => push_bytes(5, json.as_str().unwrap_or("").as_bytes(), out),
+        DjbTag::Array => {
+            out.push(6);
+            out.extend((json.array_len().unwrap_or(0) as u32).to_le_bytes());
+            json.array_iter().into_iter().flatten().for_each(|item| push_json_key(item, out));
+        }
+        DjbTag::Object => {
+            out.push(7);
+            out.extend((json.object_len().unwrap_or(0) as u32).to_le_bytes());
+            for (key, item) in json.object_entries().into_iter().flatten() {
+                out.extend(key.to_le_bytes());
+                push_json_key(item, out);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use dovetail_common::Interval;
+    use dovetail_json::{parse_json_to_djb, JsonKeyDict};
+
+    use super::*;
+
+    /// Lists of values in ascending order, those that are equal in one group.
+    #[test]
+    fn keys_are_equal_exactly_if_values_are() {
+        let dict = JsonKeyDict::new();
+        let json = |s: &str| Value::Jsonb(parse_json_to_djb(s, &dict).unwrap());
+        let number = |s: &str| Value::Decimal(Decimal::parse_str(s).unwrap());
+        let array = |items: &[i64]| Array::from_items(items.iter().map(|n| Value::Int64(*n)).collect()).into_value();
+        let float = Value::Float64;
+        let interval = |m, d, t| Value::Interval(Interval::new(m, d, t));
+        let lists: Vec<Vec<Vec<Value>>> = vec![
+            vec![vec![float(f64::NEG_INFINITY)], vec![float(-0.0), float(0.0)], vec![float(1.5)], vec![float(f64::NAN), float(-f64::NAN)]],
+            vec![vec![number("-1")], vec![number("1.50"), number("1.5")], vec![number("1.51")]],
+            vec![vec![interval(0, 29, 0)], vec![interval(1, 0, 0), interval(0, 30, 0)], vec![interval(1, 0, 1)]],
+            vec![vec![Value::Text("".into())], vec![Value::Text("Z".into())], vec![Value::Text("a".into())], vec![Value::Text("é".into())]],
+            vec![vec![array(&[])], vec![array(&[1])], vec![array(&[1, 2])], vec![array(&[2])]],
+            vec![vec![json("null")], vec![json("\"b\"")], vec![json("1"), json("1.0")], vec![json("1.5")], vec![json("false")],
+                 vec![json("true")], vec![json("[2]")], vec![json("[1,1]")], vec![json("{\"a\":1,\"b\":2}"), json("{\"b\":2,\"a\":1.0}")]],
+        ];
+        for list in lists {
+            let flat: Vec<(usize, &Value)> = list.iter().enumerate().flat_map(|(i, g)| g.iter().map(move |v| (i, v))).collect();
+            for (i, a) in &flat {
+                for (j, b) in &flat {
+                    assert_eq!(compare(a, b), i.cmp(j), "{a:?} and {b:?}");
+                    let key = |v| {
+                        let mut out = vec![];
+                        push_key(v, &mut out);
+                        out
+                    };
+                    assert_eq!(key(a) == key(b), i == j, "{a:?} and {b:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn integers_are_compared_with_floats_exactly() {
+        assert_eq!(compare(&Value::Int64(i64::MAX), &Value::Float64(9_223_372_036_854_775_808.0)), Ordering::Less);
+        assert_eq!(compare(&Value::Int64(9_007_199_254_740_993), &Value::Float64(9_007_199_254_740_992.0)), Ordering::Greater);
+        assert_eq!(compare(&Value::Int64(-1), &Value::Float64(-1.5)), Ordering::Greater);
+        assert_eq!(compare(&Value::Int64(1), &Value::Float64(f64::NAN)), Ordering::Less);
+    }
+}
