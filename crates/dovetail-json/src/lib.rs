@@ -11,7 +11,7 @@ pub use djb::{
 pub use gin::{extract_gin_contains_query_tokens, extract_gin_doc_tokens, gin_key_exists_token};
 pub use ops::{
     djb_equals, get_path, jsonb_insert, jsonb_set, jsonb_strip_nulls, op_concat, op_contains, op_delete_index,
-    op_delete_keys, op_delete_path, op_key_exists,
+    op_delete_keys, op_delete_path, op_key_exists, NULL_STEP,
 };
 
 #[cfg(test)]
@@ -125,7 +125,7 @@ mod tests {
             jsonb_insert(doc, &["a", "b", "0"], new, true, &dict).unwrap(),
             op_delete_path(doc, &["a", "b", "0"], &dict).unwrap(),
             op_delete_keys(doc, &["a", "zz"], &dict).unwrap(),
-            jsonb_strip_nulls(doc),
+            jsonb_strip_nulls(doc, false),
         ];
         let expected = [
             r#"{"a": {"b": [1, 9]}, "n": null}"#,

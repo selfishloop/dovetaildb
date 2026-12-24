@@ -207,6 +207,9 @@ pub const FUNCTIONS: &[Def] = &[
         Ok(array.into_value())
     }),
     ("?array_position", "anyarray,anyelement;anyarray,anyelement,int4", "int4", |a| {
+        if a.len() > 2 && a.is_null(2) {
+            return Err(DovetailError::sql("22004", "initial position must not be null"));
+        }
         let from = if a.len() > 2 { a.int(2)? } else { i64::MIN };
         let found = positions(a)?.find(|p| *p >= from);
         Ok(found.map_or(Value::Null, Value::Int64))
@@ -234,9 +237,20 @@ pub const FUNCTIONS: &[Def] = &[
     }),
     ("array_sort", "anyarray;anyarray,bool;anyarray,bool,bool", "anyarray", |a| {
         let mut array = a.array(0)?;
-        one_dimension(&array)?;
         let down = a.len() > 1 && a.bool(1)?;
         let nulls_first = if a.len() > 2 { a.bool(2)? } else { down };
+        if array.dims.len() > 1 {
+            // The parts along the first dimension are what is sorted.
+            let size = array.items.len() / array.dims[0].0;
+            let mut parts: Vec<Vec<Value>> = array.items.chunks(size).map(<[Value]>::to_vec).collect();
+            parts.sort_by(|x, y| {
+                let different = x.iter().zip(y).map(|(x, y)| compare_nullable(x, y)).find(|o| o.is_ne());
+                let order = different.unwrap_or(std::cmp::Ordering::Equal);
+                if down { order.reverse() } else { order }
+            });
+            array.items = parts.concat();
+            return Ok(array.into_value());
+        }
         array.items.sort_by(|x, y| match (x, y) {
             (Value::Null, _) | (_, Value::Null) if nulls_first => compare_nullable(x, y).reverse(),
             (Value::Null, _) | (_, Value::Null) => compare_nullable(x, y),

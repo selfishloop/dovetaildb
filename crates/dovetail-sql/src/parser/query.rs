@@ -389,7 +389,8 @@ impl Parser {
             self.expect_token(Token::LParen)?;
             let calls = self.comma_list(|p| {
                 let name = p.parse_function_name()?;
-                Ok((name, p.parse_table_function_args()?))
+                let args = p.parse_table_function_args(&name)?;
+                Ok((name, args))
             })?;
             self.expect_token(Token::RParen)?;
             calls
@@ -410,7 +411,8 @@ impl Parser {
             }
             self.rewind(start);
             let name = self.parse_function_name()?;
-            vec![(name, self.parse_table_function_args()?)]
+            let args = self.parse_table_function_args(&name)?;
+            vec![(name, args)]
         };
         let ordinality = self.consume_kws(&["WITH", "ORDINALITY"]);
         let mut column_types = vec![];
@@ -429,14 +431,14 @@ impl Parser {
         Ok(name.to_ascii_lowercase())
     }
 
-    fn parse_table_function_args(&mut self) -> Result<Vec<Expr>> {
+    fn parse_table_function_args(&mut self, function: &str) -> Result<Vec<Expr>> {
         self.expect_token(Token::LParen)?;
         let args = match self.peek() {
             Token::RParen => vec![],
-            _ => self.parse_expr_list()?,
+            _ => self.comma_list(Self::parse_argument)?,
         };
         self.expect_token(Token::RParen)?;
-        Ok(args)
+        super::parameters::arrange(function, args)
     }
 
     fn parse_group_by(&mut self, stmt: &mut SelectStmt) -> Result<()> {

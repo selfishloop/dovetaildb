@@ -158,7 +158,14 @@ impl Parser {
             }
             Token::DoubleColon if level::POSTFIX > above => {
                 self.advance();
-                let ty = self.parse_type()?;
+                let start = self.position();
+                let ty = match self.parse_type() {
+                    Err(e) if left == Expr::Literal(Literal::Null) && e.sqlstate() == "42704" => {
+                        self.rewind(start);
+                        return Ok((self.parse_null_row().ok_or(e)?, Some(level::POSTFIX)));
+                    }
+                    ty => ty?,
+                };
                 return Ok((cast(left, ty), Some(level::POSTFIX)));
             }
             Token::LBracket if level::POSTFIX > above => {
@@ -702,6 +709,30 @@ impl Parser {
         Ok(Expr::Case { operand, when_then, else_expr })
     }
 
+    /// An argument with its name in `name => value`.
+    pub(super) fn parse_argument(&mut self) -> Result<(Option<String>, Expr)> {
+        let mut name = None;
+        if matches!(self.peek_at(1), Token::Op("=>" | ":=")) {
+            if let Token::Ident(s) | Token::Quoted(s) = self.peek().clone() {
+                self.advance();
+                self.advance();
+                name = Some(s);
+            }
+        }
+        Ok((name, self.parse_expr()?))
+    }
+
+    /// `NULL::name` for a table, whose row type functions such as `jsonb_populate_record` take.
+    fn parse_null_row(&mut self) -> Option<Expr> {
+        let start = self.position();
+        let name = self.parse_qualified_name().ok();
+        if let Some(name) = name.filter(|_| matches!(self.peek(), Token::Comma)) {
+            return Some(Expr::call("__null_row", vec![text(name)]));
+        }
+        self.rewind(start);
+        None
+    }
+
     /// The arguments of a call and everything that may follow them.
     fn parse_call(&mut self, name: String) -> Result<Expr> {
         self.expect_token(Token::LParen)?;
@@ -714,17 +745,15 @@ impl Parser {
             if !call.distinct {
                 self.consume_kw("ALL");
             }
+            let mut args = vec![];
             loop {
                 call.variadic = self.consume_kw("VARIADIC");
-                let named = matches!(self.peek(), Token::Ident(_)) && matches!(self.peek_at(1), Token::Op("=>" | ":="));
-                if named {
-                    return Err(DovetailError::unsupported("a named argument"));
-                }
-                call.args.push(self.parse_expr()?);
+                args.push(self.parse_argument()?);
                 if !self.consume_token(&Token::Comma) {
                     break;
                 }
             }
+            call.args = super::parameters::arrange(&call.name, args)?;
             if self.consume_kw("ORDER") {
                 self.expect_kw("BY")?;
                 call.order_by = self.parse_order_by_list()?;

@@ -62,7 +62,7 @@ fn parse_number_format(format: &str) -> Result<NumFormat> {
             'L' | 'l' => Num::Currency,
             'V' | 'v' => Num::Shift,
             _ => {
-                let words = ["FM", "PR", "RN", "MI", "PL", "SG", "TH", "EEEE", "S"];
+                let words = ["FM", "PR", "RN", "MI", "PL", "SG", "SP", "TH", "EEEE", "S", "B", "C"];
                 let found = words.into_iter().find(|w| word(w));
                 length = found.map_or(length, str::len);
                 match found {
@@ -296,7 +296,7 @@ pub fn number_to_char(number: Number, format: &str) -> Result<String> {
             Num::Text(text) => out.push_str(text),
         }
     }
-    if sign_pending {
+    if sign_pending && before + after > 0 {
         out.push_str(sign_text);
     }
     if format.angle {

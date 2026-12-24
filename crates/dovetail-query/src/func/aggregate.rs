@@ -1,7 +1,9 @@
 //! Aggregates and window functions.
 
+use std::collections::HashSet;
+
 use dovetail_common::{Decimal, DovetailError, Interval, Result, SqlType, Value};
-use dovetail_json::{build_array, push_json_string};
+use dovetail_json::{build_array, build_null, push_json_string};
 
 use super::json::{key_text, object, push_json, to_jsonb};
 use crate::array::Array;
@@ -19,9 +21,10 @@ pub enum Aggregate {
     Max,
     StringAgg,
     ArrayAgg,
-    /// `json_agg`, or `jsonb_agg`
-    JsonAgg { binary: bool },
-    JsonObjectAgg { binary: bool },
+    /// `json_agg`, or `jsonb_agg` if `binary`. With `strict` NULL is left out.
+    JsonAgg { binary: bool, strict: bool },
+    /// With `unique` a key that comes twice is an error.
+    JsonObjectAgg { binary: bool, strict: bool, unique: bool },
     BoolAnd,
     BoolOr,
     BitAnd,
@@ -80,6 +83,10 @@ const fn variance(sample: bool, root: bool) -> Aggregate {
     Aggregate::Variance { sample, root }
 }
 
+const fn object_agg(binary: bool, strict: bool, unique: bool) -> Aggregate {
+    Aggregate::JsonObjectAgg { binary, strict, unique }
+}
+
 pub const AGGREGATES: &[AggregateDef] = &[
     ("count", "", "int8", Aggregate::CountAll),
     ("count", "any", "int8", Aggregate::Count),
@@ -90,10 +97,18 @@ pub const AGGREGATES: &[AggregateDef] = &[
     ("string_agg", "text,text;bytea,bytea", "text;bytea", Aggregate::StringAgg),
     ("array_agg", "anynonarray", "anyarray", Aggregate::ArrayAgg),
     ("array_agg", "anyarray", "anyarray", Aggregate::ArrayAgg),
-    ("json_agg", "anyelement", "json", Aggregate::JsonAgg { binary: false }),
-    ("jsonb_agg", "anyelement", "jsonb", Aggregate::JsonAgg { binary: true }),
-    ("json_object_agg", "any,any", "json", Aggregate::JsonObjectAgg { binary: false }),
-    ("jsonb_object_agg", "any,any", "jsonb", Aggregate::JsonObjectAgg { binary: true }),
+    ("json_agg", "anyelement", "json", Aggregate::JsonAgg { binary: false, strict: false }),
+    ("json_agg_strict", "anyelement", "json", Aggregate::JsonAgg { binary: false, strict: true }),
+    ("jsonb_agg", "anyelement", "jsonb", Aggregate::JsonAgg { binary: true, strict: false }),
+    ("jsonb_agg_strict", "anyelement", "jsonb", Aggregate::JsonAgg { binary: true, strict: true }),
+    ("json_object_agg", "any,any", "json", object_agg(false, false, false)),
+    ("json_object_agg_strict", "any,any", "json", object_agg(false, true, false)),
+    ("json_object_agg_unique", "any,any", "json", object_agg(false, false, true)),
+    ("json_object_agg_unique_strict", "any,any", "json", object_agg(false, true, true)),
+    ("jsonb_object_agg", "any,any", "jsonb", object_agg(true, false, false)),
+    ("jsonb_object_agg_strict", "any,any", "jsonb", object_agg(true, true, false)),
+    ("jsonb_object_agg_unique", "any,any", "jsonb", object_agg(true, false, true)),
+    ("jsonb_object_agg_unique_strict", "any,any", "jsonb", object_agg(true, true, true)),
     ("bool_and", "bool", "bool", Aggregate::BoolAnd),
     ("every", "bool", "bool", Aggregate::BoolAnd),
     ("bool_or", "bool", "bool", Aggregate::BoolOr),
@@ -146,10 +161,10 @@ impl Aggregate {
         matches!(self, Aggregate::PercentileCont | Aggregate::PercentileDisc | Aggregate::Mode)
     }
 
-    /// If the result can depend on the order of the rows.
+    /// If the result can depend on the order of the rows, for floats in the last digit.
     pub fn uses_order(self) -> bool {
         use Aggregate::*;
-        matches!(self, StringAgg | ArrayAgg | JsonAgg { .. } | JsonObjectAgg { .. } | AnyValue) || self.is_ordered_set()
+        matches!(self, Sum | Avg | Variance { .. } | Regression(_) | StringAgg | ArrayAgg | JsonAgg { .. } | JsonObjectAgg { .. } | AnyValue) || self.is_ordered_set()
     }
 
     /// If two equal values count like one, so that DISTINCT changes nothing.
@@ -208,6 +223,8 @@ pub enum State {
     Bytes(Vec<u8>),
     Items(Vec<Value>),
     Fields(Vec<(String, Vec<u8>)>),
+    /// The text of an object and its keys, of which none may come twice.
+    Unique(String, HashSet<String>),
     /// The sums of the values and of their squares.
     Exact { sum: Decimal, squares: Decimal, count: i64 },
     Moments(Moments),
@@ -221,6 +238,10 @@ pub struct Call<'a> {
     pub args: &'a [SqlType],
     pub ret: &'a SqlType,
     pub names: &'a dyn Names,
+}
+
+fn duplicate_key(key: &str) -> DovetailError {
+    DovetailError::sql("22030", format!("duplicate JSON object key value: \"{key}\""))
 }
 
 fn sum_float(sum: f64, x: f64, ty: &SqlType) -> Result<f64> {
@@ -303,36 +324,60 @@ impl State {
                 _ => {}
             },
             Aggregate::ArrayAgg => {
-                if args[0] == Value::Null && call.args[0].item().is_some() {
-                    return Err(DovetailError::sql("22004", "cannot accumulate null arrays"));
+                if let SqlType::Array(item) = &call.args[0] {
+                    self.check_shape(&args[0], item)?;
                 }
                 self.push(args[0].clone());
             }
-            Aggregate::JsonAgg { binary: true } => {
-                self.push(Value::Jsonb(to_jsonb(&args[0], &call.args[0], call.names)?));
-            }
-            Aggregate::JsonAgg { binary: false } => {
-                // Rows and arrays get lines of their own.
-                let lines = matches!(call.args[0], SqlType::Record | SqlType::Array(_));
-                let all = self.text_or(String::new);
-                all.push_str(if all.is_empty() { "[" } else if lines { ", \n " } else { ", " });
-                push_json(&args[0], &call.args[0], call.names, all);
-            }
-            Aggregate::JsonObjectAgg { binary } => {
-                if args[0] == Value::Null {
-                    return Err(DovetailError::sql("22004", "field name must not be null"));
-                }
-                let key = key_text(&args[0], &call.args[0], call.names)?;
-                if binary {
-                    let value = to_jsonb(&args[1], &call.args[1], call.names)?;
-                    match self {
-                        State::Fields(all) => all.push((key, value)),
-                        _ => *self = State::Fields(vec![(key, value)]),
+            Aggregate::JsonAgg { binary: true, strict } => {
+                if strict && nulls {
+                    if matches!(self, State::Empty) {
+                        *self = State::Items(vec![]);
                     }
                     return Ok(());
                 }
-                let all = self.text_or(String::new);
-                all.push_str(if all.is_empty() { "{ " } else { ", " });
+                self.push(Value::Jsonb(to_jsonb(&args[0], &call.args[0], call.names)?));
+            }
+            Aggregate::JsonAgg { binary: false, strict } => {
+                let all = self.text_or(|| "[".into());
+                if strict && nulls {
+                    return Ok(());
+                }
+                if all.len() > 1 {
+                    // Rows and arrays get lines of their own.
+                    let lines = !nulls && matches!(call.args[0], SqlType::Record | SqlType::Array(_));
+                    all.push_str(if lines { ", \n " } else { ", " });
+                }
+                push_json(&args[0], &call.args[0], call.names, all);
+            }
+            Aggregate::JsonObjectAgg { binary, strict, unique } => {
+                if args[0] == Value::Null {
+                    return Err(DovetailError::sql(if binary { "22023" } else { "22004" }, "field name must not be null"));
+                }
+                let key = key_text(&args[0], &call.args[0], call.names)?;
+                if binary {
+                    if matches!(self, State::Empty) {
+                        *self = State::Fields(vec![]);
+                    }
+                    let State::Fields(all) = self else { unreachable!() };
+                    if !strict || unique || args[1] != Value::Null {
+                        all.push((key, to_jsonb(&args[1], &call.args[1], call.names)?));
+                    }
+                    return Ok(());
+                }
+                if matches!(self, State::Empty) {
+                    *self = State::Unique("{ ".into(), HashSet::new());
+                }
+                let State::Unique(all, keys) = self else { unreachable!() };
+                if unique && !keys.insert(key.clone()) {
+                    return Err(duplicate_key(&key));
+                }
+                if strict && args[1] == Value::Null {
+                    return Ok(());
+                }
+                if all.len() > 2 {
+                    all.push_str(", ");
+                }
                 push_json_string(&key, all);
                 all.push_str(" : ");
                 push_json(&args[1], &call.args[1], call.names, all);
@@ -381,6 +426,25 @@ impl State {
             State::Text(s) => s,
             _ => unreachable!(),
         }
+    }
+
+    /// Arrays can only be collected if all have the same shape.
+    fn check_shape(&self, value: &Value, item: &SqlType) -> Result<()> {
+        let Value::Array(bytes) = value else {
+            return Err(DovetailError::sql("22004", "cannot accumulate null arrays"));
+        };
+        let dims = Array::read(bytes, item)?.dims;
+        if dims.is_empty() {
+            return Err(DovetailError::sql("2202E", "cannot accumulate empty arrays"));
+        }
+        if let State::Items(all) = self {
+            if let Some(Value::Array(first)) = all.first() {
+                if Array::read(first, item)?.dims != dims {
+                    return Err(DovetailError::sql("2202E", "cannot accumulate arrays of different dimensionality"));
+                }
+            }
+        }
+        Ok(())
     }
 
     fn push(&mut self, value: Value) {
@@ -438,7 +502,7 @@ impl State {
             (State::Interval { sum, count }, _) => Value::Interval(sum.checked_mul(1.0 / *count as f64)?),
             (State::One(value), _) => value.clone(),
             (State::Text(s), Aggregate::JsonAgg { .. }) => Value::Text(format!("{s}]")),
-            (State::Text(s), Aggregate::JsonObjectAgg { .. }) => Value::Text(format!("{s} }}")),
+            (State::Unique(s, _), _) => Value::Text(format!("{s} }}")),
             (State::Text(s), _) => Value::Text(s.clone()),
             (State::Bytes(b), _) => Value::Blob(b.clone()),
             (State::Items(items), Aggregate::ArrayAgg) => match &call.args[0] {
@@ -456,7 +520,18 @@ impl State {
             (State::Items(items), _) => {
                 Value::Jsonb(build_array(items.iter().filter_map(|v| if let Value::Jsonb(b) = v { Some(&b[..]) } else { None })))
             }
-            (State::Fields(fields), _) => Value::Jsonb(object(fields.clone(), call.names.dict())),
+            (State::Fields(fields), kind) => {
+                let mut fields = fields.clone();
+                if let Aggregate::JsonObjectAgg { strict, unique, .. } = kind {
+                    let mut keys = HashSet::new();
+                    if let Some((key, _)) = fields.iter().find(|(key, _)| unique && !keys.insert(key.as_str())) {
+                        return Err(duplicate_key(key));
+                    }
+                    let null = build_null();
+                    fields.retain(|(_, value)| !strict || *value != null);
+                }
+                Value::Jsonb(object(fields, call.names.dict()))
+            }
             (State::Exact { sum, squares, count, .. }, Aggregate::Variance { sample, root }) => {
                 let n = *count;
                 if sample && n <= 1 {

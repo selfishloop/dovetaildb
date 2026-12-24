@@ -623,6 +623,9 @@ impl<'a> Analyzer<'a> {
 
     /// A function in a FROM clause.
     fn set_call(&self, name: &str, args: &[Ast], alias: &TableAlias, types: &[SqlType], ctx: &mut Ctx) -> Result<SetCall> {
+        if name.starts_with("json") && name.contains("_populate_record") && (2..=3).contains(&args.len()) {
+            return self.populate_call(name, args, ctx);
+        }
         let args = args.iter().map(|e| self.expr(e, ctx)).collect::<Result<Vec<_>>>()?;
         let given: Vec<SqlType> = args.iter().map(|a| a.ty.clone()).collect();
         let resolved = func::resolve(name, &given)?;
@@ -640,6 +643,34 @@ impl<'a> Analyzer<'a> {
             return error("42601", "a column definition list is only allowed for functions returning \"record\"");
         }
         let args = args.into_iter().zip(&resolved.args).map(|(a, ty)| self.convert(a, ty, false)).collect::<Result<_>>()?;
+        Ok(SetCall { function: FunctionRef(resolved.function), args, types: resolved.args, ret: resolved.ret, columns })
+    }
+
+    /// `json_populate_record(NULL::t, json)` and its like: `json_to_record` with the columns of a table.
+    fn populate_call(&self, name: &str, args: &[Ast], ctx: &mut Ctx) -> Result<SetCall> {
+        let row = match &args[0] {
+            Ast::Function(call) if call.name == "__null_row" => match &call.args[..] {
+                [Ast::Literal(Literal::String(table))] => self.db.relation(table)?.ok_or_else(|| {
+                    DovetailError::sql("42704", format!("type \"{table}\" does not exist"))
+                })?,
+                _ => return Err(DovetailError::unsupported(name)),
+            },
+            other => {
+                let ty = self.expr(other, ctx)?.ty;
+                if ty == SqlType::Record {
+                    return Err(DovetailError::unsupported(format!("{name} with a row that is not NULL")));
+                }
+                return error("42804", format!("first argument of {name} must be a row type"));
+            }
+        };
+        let Relation::Table(table) = row else { return Err(DovetailError::unsupported(format!("{name} with a view"))) };
+        let rest = args[1..].iter().map(|e| self.expr(e, ctx)).collect::<Result<Vec<_>>>()?;
+        if rest.len() > 1 && (name.starts_with("jsonb") || !matches!(rest[1].ty, SqlType::Bool | SqlType::Unknown)) {
+            return error("42883", format!("function {name} does not exist with these arguments"));
+        }
+        let resolved = func::resolve(&name.replace("populate", "to"), &[rest[0].ty.clone()])?;
+        let columns = table.columns.iter().map(|c| (c.name.clone(), c.ty.clone())).collect();
+        let args = vec![self.convert(rest.into_iter().next().unwrap(), &resolved.args[0], false)?];
         Ok(SetCall { function: FunctionRef(resolved.function), args, types: resolved.args, ret: resolved.ret, columns })
     }
 

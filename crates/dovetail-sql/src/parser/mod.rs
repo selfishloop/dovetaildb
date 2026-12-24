@@ -1,6 +1,7 @@
 mod ddl;
 pub use ddl::is_path_key;
 mod expr;
+mod parameters;
 mod query;
 
 use dovetail_common::stack::{self, MAX_LEVELS};

@@ -30,12 +30,21 @@ pub fn compare(a: &Value, b: &Value) -> Ordering {
         (Value::Uuid(a), Value::Uuid(b)) => a.cmp(b),
         (Value::Blob(a), Value::Blob(b)) => a.cmp(b),
         (Value::Jsonb(a), Value::Jsonb(b)) => match (DjbRef::new(a), DjbRef::new(b)) {
-            (Ok(a), Ok(b)) => compare_json(a, b),
+            // As in PostgreSQL an empty array comes before a scalar, but only if it is all of the value.
+            (Ok(a), Ok(b)) => match (is_scalar(a) && b.array_len() == Some(0), is_scalar(b) && a.array_len() == Some(0)) {
+                (true, _) => Ordering::Greater,
+                (_, true) => Ordering::Less,
+                _ => compare_json(a, b),
+            },
             _ => a.cmp(b),
         },
         (Value::Array(a), Value::Array(b)) => compare_arrays(a, b),
         _ => rank(a).cmp(&rank(b)),
     }
+}
+
+fn is_scalar(json: DjbRef<'_>) -> bool {
+    !matches!(json.tag(), DjbTag::Array | DjbTag::Object)
 }
 
 /// `compare` where NULL comes after all other values and is equal to itself.

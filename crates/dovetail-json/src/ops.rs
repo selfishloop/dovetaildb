@@ -139,6 +139,9 @@ enum Edit {
     Insert(bool),
 }
 
+/// A step of a path that is NULL, which is an error where the path gets to it. No text has a zero character.
+pub const NULL_STEP: &str = "\0";
+
 /// `doc #- path`
 pub fn op_delete_path(doc: DjbRef<'_>, path: &[&str], dict: &JsonKeyDict) -> Result<Vec<u8>> {
     edit(doc, path, &[], Edit::Delete, dict)
@@ -162,6 +165,9 @@ fn edit(doc: DjbRef<'_>, path: &[&str], new: &[u8], how: Edit, dict: &JsonKeyDic
 fn edit_step(doc: DjbRef<'_>, path: &[&str], new: &[u8], how: Edit, dict: &JsonKeyDict) -> Result<Vec<u8>> {
     let unchanged = || Ok(doc.as_bytes().to_vec());
     let Some((step, rest)) = path.split_first() else { return unchanged() };
+    if *step == NULL_STEP {
+        return Err(DovetailError::sql("22004", "path element is null"));
+    }
     let last = rest.is_empty();
     match doc.tag() {
         DjbTag::Object => {
@@ -207,12 +213,14 @@ fn edit_step(doc: DjbRef<'_>, path: &[&str], new: &[u8], how: Edit, dict: &JsonK
 }
 
 /// Removes the members of objects that are null.
-pub fn jsonb_strip_nulls(doc: DjbRef<'_>) -> Vec<u8> {
+pub fn jsonb_strip_nulls(doc: DjbRef<'_>, in_arrays: bool) -> Vec<u8> {
     if let Some(items) = doc.array_iter() {
-        let items: Vec<_> = items.map(jsonb_strip_nulls).collect();
+        let kept = items.filter(|item| !in_arrays || !item.is_null());
+        let items: Vec<_> = kept.map(|item| jsonb_strip_nulls(item, in_arrays)).collect();
         return build_array(items.iter().map(Vec::as_slice));
     }
     let Some(entries) = doc.object_entries() else { return doc.as_bytes().to_vec() };
-    let entries: Vec<_> = entries.filter(|(_, v)| !v.is_null()).map(|(k, v)| (k, jsonb_strip_nulls(v))).collect();
+    let entries = entries.filter(|(_, v)| !v.is_null());
+    let entries: Vec<_> = entries.map(|(k, v)| (k, jsonb_strip_nulls(v, in_arrays))).collect();
     build_object(entries.iter().map(|(k, v)| (*k, v.as_slice())))
 }

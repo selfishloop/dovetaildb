@@ -332,6 +332,9 @@ fn object_from_texts(a: &Args) -> Result<Vec<(String, Option<String>)>> {
     let first = a.array(0)?;
     let items: Vec<(Value, Value)> = if a.len() > 1 {
         let second = a.array(1)?;
+        if first.dims.len() != second.dims.len() || first.dims.len() > 1 {
+            return Err(DovetailError::sql("2202E", "wrong number of array subscripts"));
+        }
         if first.items.len() != second.items.len() {
             return Err(DovetailError::sql("2202E", "mismatched array dimensions"));
         }
@@ -382,6 +385,30 @@ fn strs(items: &[String]) -> Vec<&str> {
     items.iter().map(String::as_str).collect()
 }
 
+/// The keys in an array of one dimension.
+fn key_list(a: &Args) -> Result<Vec<String>> {
+    if a.array(1)?.dims.len() > 1 {
+        return Err(DovetailError::sql("2202E", "wrong number of array subscripts"));
+    }
+    a.texts(1)
+}
+
+/// The steps to a place that is changed. A document without any place there needs no valid ones.
+fn steps(a: &Args) -> Result<Vec<String>> {
+    key_list(a)?;
+    let doc = doc(a, 0)?;
+    let is_empty = match doc.kind() {
+        "array" => doc.items().is_empty(),
+        "object" => doc.fields()?.is_empty(),
+        _ => false,
+    };
+    let items = a.array(1)?.items;
+    if is_empty && items.contains(&Value::Null) {
+        return Ok(vec![]);
+    }
+    Ok(items.into_iter().map(|v| if let Value::Text(s) = v { s } else { json::NULL_STEP.into() }).collect())
+}
+
 fn delete_keys(a: &Args, keys: &[&str]) -> Result<Value> {
     Ok(Value::Jsonb(json::op_delete_keys(a.json(0)?, keys, a.env.dict())?))
 }
@@ -393,12 +420,18 @@ fn has_keys(a: &Args, all: bool) -> Result<Value> {
 }
 
 fn set(a: &Args, new: DjbRef<'_>, create: bool) -> Result<Value> {
-    Ok(Value::Jsonb(json::jsonb_set(a.json(0)?, &strs(&a.texts(1)?), new, create, a.env.dict())?))
+    Ok(Value::Jsonb(json::jsonb_set(a.json(0)?, &strs(&steps(a)?), new, create, a.env.dict())?))
 }
+
+const LAX_CHOICES: &str =
+    "null_value_treatment must be \"delete_key\", \"return_target\", \"use_json_null\", or \"raise_exception\"";
 
 fn set_lax(a: &Args) -> Result<Value> {
     if a.is_null(0) || a.is_null(1) || (a.len() > 3 && a.is_null(3)) {
         return Ok(Value::Null);
+    }
+    if a.len() > 4 && a.is_null(4) {
+        return Err(invalid(LAX_CHOICES));
     }
     let create = if a.len() > 3 { a.bool(3)? } else { true };
     if !a.is_null(2) {
@@ -407,11 +440,11 @@ fn set_lax(a: &Args) -> Result<Value> {
     match if a.len() > 4 { a.text(4)? } else { "use_json_null" } {
         "use_json_null" => set(a, DjbRef::new(&build_null())?, create),
         "delete_key" => {
-            Ok(Value::Jsonb(json::op_delete_path(a.json(0)?, &strs(&a.texts(1)?), a.env.dict())?))
+            Ok(Value::Jsonb(json::op_delete_path(a.json(0)?, &strs(&steps(a)?), a.env.dict())?))
         }
         "return_target" => Ok(a.value(0).clone()),
         "raise_exception" => Err(DovetailError::sql("22004", "JSON value must not be null")),
-        _ => Err(invalid("null_value_treatment must be \"delete_key\", \"return_target\", \"use_json_null\", or \"raise_exception\"")),
+        _ => Err(invalid(LAX_CHOICES)),
     }
 }
 
@@ -426,7 +459,7 @@ fn array_length(a: &Args) -> Result<Value> {
 }
 
 /// Removes fields that are null from the text, which loses its blanks.
-fn strip_raw(doc: Doc<'_>, out: &mut String) -> Result<()> {
+fn strip_raw(doc: Doc<'_>, in_arrays: bool, out: &mut String) -> Result<()> {
     let mut first = true;
     let mut comma = |out: &mut String| {
         if !std::mem::take(&mut first) {
@@ -441,7 +474,7 @@ fn strip_raw(doc: Doc<'_>, out: &mut String) -> Result<()> {
                     comma(out);
                     push_json_string(&key, out);
                     out.push(':');
-                    strip_raw(value, out)?;
+                    strip_raw(value, in_arrays, out)?;
                 }
             }
             out.push('}');
@@ -449,8 +482,10 @@ fn strip_raw(doc: Doc<'_>, out: &mut String) -> Result<()> {
         "array" => {
             out.push('[');
             for item in doc.items() {
-                comma(out);
-                strip_raw(item, out)?;
+                if !in_arrays || item.kind() != "null" {
+                    comma(out);
+                    strip_raw(item, in_arrays, out)?;
+                }
             }
             out.push(']');
         }
@@ -548,10 +583,10 @@ pub const FUNCTIONS: &[Def] = &[
     ("?&", "jsonb,text[]", "bool", |a| has_keys(a, true)),
     ("||", "jsonb,jsonb", "jsonb", |a| Ok(Value::Jsonb(json::op_concat(a.json(0)?, a.json(1)?)))),
     ("-", "jsonb,text", "jsonb", |a| delete_keys(a, &[a.text(1)?])),
-    ("-", "jsonb,text[]", "jsonb", |a| delete_keys(a, &strs(&a.texts(1)?))),
+    ("-", "jsonb,text[]", "jsonb", |a| delete_keys(a, &strs(&key_list(a)?))),
     ("-", "jsonb,int4", "jsonb", |a| Ok(Value::Jsonb(json::op_delete_index(a.json(0)?, a.int(1)?)?))),
     ("#-", "jsonb,text[]", "jsonb", |a| {
-        Ok(Value::Jsonb(json::op_delete_path(a.json(0)?, &strs(&a.texts(1)?), a.env.dict())?))
+        Ok(Value::Jsonb(json::op_delete_path(a.json(0)?, &strs(&steps(a)?), a.env.dict())?))
     }),
     ("jsonb_set", "jsonb,text[],jsonb;jsonb,text[],jsonb,bool", "jsonb", |a| {
         set(a, a.json(2)?, if a.len() > 3 { a.bool(3)? } else { true })
@@ -559,7 +594,7 @@ pub const FUNCTIONS: &[Def] = &[
     ("?jsonb_set_lax", "jsonb,text[],jsonb;jsonb,text[],jsonb,bool;jsonb,text[],jsonb,bool,text", "jsonb", set_lax),
     ("jsonb_insert", "jsonb,text[],jsonb;jsonb,text[],jsonb,bool", "jsonb", |a| {
         let after = if a.len() > 3 { a.bool(3)? } else { false };
-        let path = a.texts(1)?;
+        let path = steps(a)?;
         Ok(Value::Jsonb(json::jsonb_insert(a.json(0)?, &strs(&path), a.json(2)?, after, a.env.dict())?))
     }),
     ("__is_json", "text,text,bool;json,text,bool;jsonb,text,bool", "bool", |a| {
@@ -588,12 +623,14 @@ pub const FUNCTIONS: &[Def] = &[
     ("jsonb_typeof", "jsonb", "text", |a| text(doc(a, 0)?.kind())),
     ("json_array_length", "json", "int4", array_length),
     ("jsonb_array_length", "jsonb", "int4", array_length),
-    ("json_strip_nulls", "json", "json", |a| {
+    ("json_strip_nulls", "json;json,bool", "json", |a| {
         let mut out = String::new();
-        strip_raw(doc(a, 0)?, &mut out)?;
+        strip_raw(doc(a, 0)?, a.len() > 1 && a.bool(1)?, &mut out)?;
         text(out)
     }),
-    ("jsonb_strip_nulls", "jsonb", "jsonb", |a| Ok(Value::Jsonb(json::jsonb_strip_nulls(a.json(0)?)))),
+    ("jsonb_strip_nulls", "jsonb;jsonb,bool", "jsonb", |a| {
+        Ok(Value::Jsonb(json::jsonb_strip_nulls(a.json(0)?, a.len() > 1 && a.bool(1)?)))
+    }),
     ("jsonb_pretty", "jsonb", "text", |a| text(a.json(0)?.to_json_pretty(a.env.dict()))),
     ("~to_json", "anyelement", "json", |a| {
         let mut out = String::new();
@@ -733,6 +770,12 @@ fn object_keys(a: &Args, emit: Emit) -> Result<()> {
     Ok(())
 }
 
+/// The one row of `json_to_record`. NULL gives a row of NULLs.
+fn one_record(a: &Args, emit: Emit) -> Result<()> {
+    let row = if a.is_null(0) { vec![Value::Null; a.columns.len()] } else { record(a, doc(a, 0)?)? };
+    emit(row).map(drop)
+}
+
 fn record(a: &Args, doc: Doc<'_>) -> Result<Vec<Value>> {
     if doc.kind() != "object" {
         return Err(invalid("cannot call a function that gives records on a value that is not an object"));
@@ -769,8 +812,8 @@ pub const SETS: &[SetDef] = &[
     ("json_object_keys", "json", "json_object_keys text", object_keys),
     ("jsonb_object_keys", "jsonb", "jsonb_object_keys text", object_keys),
     // The columns of these come from the query: `AS x(a int, b text)`.
-    ("json_to_record", "json", "", |a, emit| emit(record(a, doc(a, 0)?)?).map(drop)),
-    ("jsonb_to_record", "jsonb", "", |a, emit| emit(record(a, doc(a, 0)?)?).map(drop)),
+    ("?json_to_record", "json", "", one_record),
+    ("?jsonb_to_record", "jsonb", "", one_record),
     ("json_to_recordset", "json", "", records),
     ("jsonb_to_recordset", "jsonb", "", records),
     ("jsonb_path_query", PATH_ARGS, "jsonb_path_query jsonb", |a, emit| path_rows(a, false, emit)),

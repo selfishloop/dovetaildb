@@ -460,6 +460,9 @@ fn overlaps(a: &Args) -> Result<Value> {
 /// `x AT TIME ZONE zone`: from the time there to the moment, or from the moment to the time there.
 fn at_zone(a: &Args) -> Result<Value> {
     let t = a.int(a.len() - 1)?;
+    if is_infinite(t) {
+        return stamp(a, t);
+    }
     let zone = match a.value(0) {
         _ if a.len() == 1 => a.env.zone().clone(),
         Value::Interval(i) if i.months != 0 || i.days != 0 => {
@@ -469,9 +472,6 @@ fn at_zone(a: &Args) -> Result<Value> {
         Value::Interval(i) => Zone::fixed(i.micros / MICROS_PER_SECOND),
         _ => named_zone(a, 0, t)?,
     };
-    if is_infinite(t) {
-        return stamp(a, t);
-    }
     let to_zone = matches!(a.ret, SqlType::Timestamp(_));
     stamp(a, check_timestamp(if to_zone { zone.to_local(t) } else { zone.to_utc(t) })?)
 }

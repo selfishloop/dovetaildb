@@ -69,6 +69,7 @@ pub fn cast_kind(from: &SqlType, to: &SqlType) -> Option<CastKind> {
         (Text | Varchar(_), RegClass) => Implicit,
         (Text | Varchar(_) | Char(_), Name) => Implicit,
         (Bool, Int4) | (Int4, Bool) => Explicit,
+        (Int2 | Int4 | Int8, Bytea) | (Bytea, Int2 | Int4 | Int8) => Explicit,
         (Int2 | Int4 | Int8, t) if t.is_oid() => Implicit,
         (f, Oid) if f.is_oid() => Implicit,
         (Oid, t) if t.is_oid() => Implicit,
@@ -196,6 +197,18 @@ pub fn cast(value: Value, from: &SqlType, to: &SqlType, explicit: bool, names: &
     }
     let converted = match (value, to) {
         (value, _) if from.base() == to.base() => value,
+        (Value::Int64(n), Bytea) => {
+            let size = if *from == Int2 { 2 } else if *from == Int4 { 4 } else { 8 };
+            Value::Blob(n.to_be_bytes()[8 - size..].to_vec())
+        }
+        (Value::Blob(bytes), Int2 | Int4 | Int8) => {
+            let size = if *to == Int2 { 2 } else if *to == Int4 { 4 } else { 8 };
+            if bytes.len() > size {
+                return Err(out_of_range(to));
+            }
+            let n = bytes.iter().fold(0u64, |n, b| n << 8 | *b as u64);
+            Value::Int64(if size == 8 { n as i64 } else if size == 4 { n as i32 as i64 } else { n as i16 as i64 })
+        }
         (Value::Bool(b), Int4) => Value::Int64(b as i64),
         (Value::Bool(b), t) if t.is_string() && *t != Name => Value::Text(b.to_string()),
         (Value::Int64(n), Bool) => Value::Bool(n != 0),

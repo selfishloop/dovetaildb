@@ -905,9 +905,7 @@ impl<'a> DjbRef<'a> {
                     separate(out, i == 0, depth + 1);
                     item.write_json(dict, inner, out);
                 }
-                if self.array_len() != Some(0) {
-                    separate(out, true, depth);
-                }
+                separate(out, true, depth);
                 out.push(']');
             }
             DjbTag::Object => {
@@ -918,9 +916,7 @@ impl<'a> DjbRef<'a> {
                     out.push_str(": ");
                     value.write_json(dict, inner, out);
                 }
-                if self.object_len() != Some(0) {
-                    separate(out, true, depth);
-                }
+                separate(out, true, depth);
                 out.push('}');
             }
         }
