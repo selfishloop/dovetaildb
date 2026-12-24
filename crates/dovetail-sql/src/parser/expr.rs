@@ -446,7 +446,7 @@ impl Parser {
             self.rewind(after);
         }
         let name = parts.pop().unwrap();
-        Ok(Expr::Column { table: parts.pop(), name })
+        Ok(Expr::Column { table: parts.pop(), name, at: At(self.position() - 1) })
     }
 
     /// Expressions that start with a keyword.

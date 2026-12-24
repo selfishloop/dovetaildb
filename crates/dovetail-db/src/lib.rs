@@ -203,8 +203,6 @@ pub struct Database {
     schema_unlocked: Condvar,
     /// Trees that are in no table anymore, whose pages a checkpoint can give back.
     dropped: Mutex<Vec<Arc<BTree>>>,
-    /// Temporary tables of all connections.
-    temporary_tables: AtomicUsize,
     pub(crate) txn_mgr: TxnManager,
     pub(crate) lock_mgr: RowLockManager,
     pub(crate) shares: tx::Shares,
@@ -304,7 +302,6 @@ impl Database {
             schema_lock: Mutex::new(false),
             schema_unlocked: Condvar::new(),
             dropped: Mutex::new(dropped),
-            temporary_tables: AtomicUsize::new(0),
             txn_mgr: TxnManager::new(next_txn.max(1)),
             lock_mgr: RowLockManager::new(),
             shares: Default::default(),

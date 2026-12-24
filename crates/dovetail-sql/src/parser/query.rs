@@ -172,9 +172,10 @@ impl Parser {
             return Ok(SelectStmt { values, ..SelectStmt::default() });
         }
         if self.consume_kw("TABLE") {
+            let at = At(self.position());
             let name = self.parse_qualified_name()?;
-            let from = Some(TableFactor::Table { name, alias: TableAlias::default() });
-            return Ok(SelectStmt { projection: vec![SelectItem::Wildcard], from, ..SelectStmt::default() });
+            let from = Some(TableFactor::Table { name, alias: TableAlias::default(), at });
+            return Ok(SelectStmt { projection: vec![SelectItem::Wildcard(At(at.0 - 1))], from, ..SelectStmt::default() });
         }
         self.expect_kw("SELECT")?;
         let mut stmt = SelectStmt::default();
@@ -238,8 +239,9 @@ impl Parser {
 
     pub(super) fn parse_select_items(&mut self) -> Result<Vec<SelectItem>> {
         self.comma_list(|p| {
+            let at = At(p.position());
             if p.consume_token(&Token::Op("*")) {
-                return Ok(SelectItem::Wildcard);
+                return Ok(SelectItem::Wildcard(at));
             }
             if matches!(p.peek(), Token::Ident(_) | Token::Quoted(_)) && p.peek_at(1) == &Token::Dot {
                 let mut end = 2;
@@ -252,7 +254,7 @@ impl Parser {
                         table = p.parse_label()?;
                     }
                     p.advance();
-                    return Ok(SelectItem::QualifiedWildcard(table));
+                    return Ok(SelectItem::QualifiedWildcard(table, at));
                 }
             }
             let expr = p.parse_expr()?;
@@ -387,7 +389,7 @@ impl Parser {
                 if self.peek_kw("TABLESAMPLE") {
                     return Err(DovetailError::unsupported("TABLESAMPLE"));
                 }
-                return Ok(TableFactor::Table { name, alias });
+                return Ok(TableFactor::Table { name, alias, at: At(start) });
             }
             self.rewind(start);
             let name = self.parse_function_name()?;
@@ -670,7 +672,7 @@ impl Parser {
 /// `SELECT * FROM (inner)`
 fn as_table(inner: SelectStmt) -> SelectStmt {
     let from = TableFactor::Subquery { query: Box::new(inner), alias: TableAlias::default(), lateral: false };
-    SelectStmt { projection: vec![SelectItem::Wildcard], from: Some(from), ..SelectStmt::default() }
+    SelectStmt { projection: vec![SelectItem::Wildcard(At::NOWHERE)], from: Some(from), ..SelectStmt::default() }
 }
 
 impl SelectStmt {

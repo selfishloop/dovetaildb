@@ -386,9 +386,10 @@ pub(crate) fn parse_name(text: &str) -> Result<String> {
     }
     Ok(match &parts[..] {
         [name] => name.clone(),
-        [schema, name] => full_name(schema, name),
+        // `public` is kept, because the name without it may stand for something else.
+        [schema, name] => format!("{schema}.{name}"),
         // The first part is the name of the database.
-        [_, schema, name] => full_name(schema, name),
+        [_, schema, name] => format!("{schema}.{name}"),
         _ => return Err(invalid()),
     })
 }

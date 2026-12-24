@@ -2,7 +2,7 @@
 
 use dovetail_common::{DovetailError, Result, SqlType, Value};
 use dovetail_sql::{
-    BinaryOp, Expr as Ast, FrameExclude, FrameUnits, FunctionCall, Literal, SelectStmt, UnaryOp, WindowFrameBound, WindowSpec,
+    At, BinaryOp, Expr as Ast, FrameExclude, FrameUnits, FunctionCall, Literal, SelectStmt, UnaryOp, WindowFrameBound, WindowSpec,
 };
 
 use super::{check_sortable, error, one_of, sort_key, Analyzer, Ctes, Frame, Query, Typed};
@@ -224,7 +224,7 @@ impl Analyzer<'_> {
                 }
                 Typed::new(Expr::Param(*i), params[*i].clone())
             }
-            Ast::Column { table, name } => self.column(table.as_deref(), name, ctx)?,
+            Ast::Column { table, name, at } => self.column(table.as_deref(), name, *at, ctx)?,
             Ast::BinaryOp { left, op: op @ (BinaryOp::And | BinaryOp::Or), right } => {
                 let left = self.expr(left, ctx)?;
                 let left = self.truth(left, symbol(*op))?;
@@ -321,7 +321,7 @@ impl Analyzer<'_> {
             }
             Ast::Subscript { .. } | Ast::Slice { .. } => self.subscript(e, ctx)?,
             Ast::Field { expr, name } => match &**expr {
-                Ast::Column { table: None, name: table } => self.column(Some(table), name, ctx)?,
+                Ast::Column { table: None, name: table, .. } => self.column(Some(table), name, At::NOWHERE, ctx)?,
                 _ => return Err(DovetailError::unsupported(format!("the field \"{name}\" of an expression"))),
             },
             Ast::Collate { expr, collation } => {
@@ -387,7 +387,7 @@ impl Analyzer<'_> {
     // Names
     // -----------------------------------------------------------------------------------------
 
-    fn column(&self, table: Option<&str>, name: &str, ctx: &Ctx) -> Result<Typed> {
+    fn column(&self, table: Option<&str>, name: &str, at: At, ctx: &Ctx) -> Result<Typed> {
         let table = table.map(|t| t.rsplit('.').next().unwrap_or(t));
         let mut next = Some(ctx.frame);
         let mut level = 0;
@@ -407,6 +407,7 @@ impl Analyzer<'_> {
                     if let Place::Limit(what) = ctx.place {
                         return error("42P10", format!("argument of {what} must not contain variables"));
                     }
+                    self.note_column(at, frame, &c.value.expr);
                     return Ok(Typed::new(c.value.expr.clone().shifted(level), c.value.ty.clone()));
                 }
                 // The name of a table stands for its whole row.
@@ -435,7 +436,7 @@ impl Analyzer<'_> {
                 let named = items.iter().enumerate().map(|(i, e)| Ok((format!("f{}", i + 1), self.expr(e, ctx)?)));
                 named.collect::<Result<_>>()?
             }
-            Ast::Column { table: None, name } => {
+            Ast::Column { table: None, name, .. } => {
                 let mut next = Some(ctx.frame);
                 let mut level = 0;
                 loop {

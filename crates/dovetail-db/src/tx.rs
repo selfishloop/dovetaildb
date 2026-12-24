@@ -199,6 +199,10 @@ impl Tx {
         if !self.has_schema_lock {
             db.lock_schema()?;
             self.has_schema_lock = true;
+            // Rows that others have moved to new storage are not visible here.
+            if crate::ddl::is_outdated(db, &self.begun_with) {
+                return Err(DovetailError::StalePlan);
+            }
         }
         self.start_writing(db)?;
         Ok(match &self.catalog {
@@ -572,6 +576,13 @@ impl Tx {
             self.add(table, -(changed as i64));
         }
         Ok(changed)
+    }
+
+    /// Adds rows with new keys to a table without indexes.
+    pub fn add_many(&mut self, db: &Database, entry: &Arc<TableEntry>, keys: &[Key], rows: &[u8], ends: &[usize]) -> Result<()> {
+        let added = self.write_many(db, entry, keys, Some((rows, ends)))?;
+        self.add(entry.table_id(), added as i64);
+        Ok(())
     }
 
     /// Brings GIN and full-text indexes up to date. Must come before the transaction reads them.

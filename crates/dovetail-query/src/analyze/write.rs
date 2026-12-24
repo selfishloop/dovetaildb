@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use dovetail_common::{Result, SqlType, Value};
-use dovetail_sql::{Assignment, DeleteStmt, Expr as Ast, InsertSource, InsertStmt, OnConflictAction, OnConflictClause, SelectItem, SelectStmt, UpdateStmt};
+use dovetail_sql::{Assignment, At, DeleteStmt, Expr as Ast, InsertSource, InsertStmt, OnConflictAction, OnConflictClause, SelectItem, SelectStmt, UpdateStmt};
 use dovetail_sql::{JoinClause, TableAlias, TableFactor};
 
 use super::expr::{Ctx, Place};
@@ -360,7 +360,7 @@ impl Analyzer<'_> {
                     for name in &names {
                         let alias = TableAlias { name: Some("row".into()), columns: names.clone() };
                         let from = Some(TableFactor::Subquery { query: query.clone(), alias, lateral: false });
-                        let column = Ast::Column { table: Some("row".into()), name: name.clone() };
+                        let column = Ast::Column { table: Some("row".into()), name: name.clone(), at: At::NOWHERE };
                         let projection = vec![SelectItem::Expr { expr: column, alias: None }];
                         parts.push(Ast::ScalarSubquery(Box::new(SelectStmt { projection, from, ..SelectStmt::default() })));
                     }

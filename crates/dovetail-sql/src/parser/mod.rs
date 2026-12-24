@@ -240,15 +240,13 @@ impl Parser {
         Ok(names)
     }
 
-    /// The name of a table, view or index. `public.` and `main.` are left out, other schemas are kept.
+    /// The name of a table, view or index, with its schema if that is given. SQLite's `main` is `public`.
     fn parse_qualified_name(&mut self) -> Result<String> {
         let mut name = self.expect_ident()?;
         while self.consume_token(&Token::Dot) {
             let part = self.parse_label()?;
-            name = match name.to_ascii_lowercase().as_str() {
-                "public" | "main" => part,
-                _ => format!("{name}.{part}"),
-            };
+            let schema = if name == "main" { "public" } else { &name };
+            name = format!("{schema}.{part}");
         }
         Ok(name)
     }
@@ -375,6 +373,7 @@ impl Parser {
             }
             "CREATE" => self.parse_create()?,
             "ALTER" => self.parse_alter()?,
+            "COMMENT" => self.parse_comment()?,
             "DROP" => self.parse_drop()?,
             "TRUNCATE" => {
                 self.consume_kw("TABLE");
@@ -389,7 +388,7 @@ impl Parser {
             }
             _ => {
                 const KNOWN: &[&str] = &[
-                    "CALL", "CLOSE", "CLUSTER", "COMMENT", "DECLARE", "DO", "FETCH", "GRANT", "IMPORT", "LOAD", "LOCK",
+                    "CALL", "CLOSE", "CLUSTER", "DECLARE", "DO", "FETCH", "GRANT", "IMPORT", "LOAD", "LOCK",
                     "MERGE", "MOVE", "REASSIGN", "REFRESH", "REINDEX", "REVOKE", "SECURITY",
                 ];
                 self.rewind(self.pos - 1);

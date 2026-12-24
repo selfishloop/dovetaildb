@@ -55,6 +55,8 @@ fn expr_text(e: &Expr, table: Option<&TableEntry>) -> Option<String> {
         }
         Expr::IsNull { expr, negated } => format!("({} IS {}NULL)", text(expr)?, if *negated { "NOT " } else { "" }),
         Expr::Cast { expr, ty } => match &**expr {
+            // The name of a sequence is shown as a session finds it that did not change its search path.
+            Expr::Literal(Literal::String(s)) if *ty == SqlType::RegClass => format!("{}::{ty}", quote(s.strip_prefix("public.").unwrap_or(s))),
             Expr::Literal(Literal::String(s)) => format!("{}::{ty}", quote(s)),
             other => format!("({})::{ty}", text(other)?),
         },

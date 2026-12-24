@@ -22,7 +22,7 @@ impl Analyzer<'_> {
                 Ast::Literal(Literal::Int(n)) => outputs[self.position(*n, outputs.len(), "GROUP BY")?].1.clone(),
                 Ast::Literal(Literal::String(_) | Literal::Number(_)) => return error("42601", "non-integer constant in GROUP BY"),
                 // A column of a table comes before one of the result.
-                Ast::Column { table: None, name } if !is_column(name) && outputs.iter().any(|o| o.0 == name) => {
+                Ast::Column { table: None, name, .. } if !is_column(name) && outputs.iter().any(|o| o.0 == name) => {
                     let mut same = outputs.iter().filter(|o| o.0 == name);
                     let first = same.next().unwrap().1;
                     if same.any(|o| o.1 != first) {

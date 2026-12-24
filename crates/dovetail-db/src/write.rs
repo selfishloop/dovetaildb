@@ -15,7 +15,7 @@ use dovetail_query::eval::{eval_owned, Env, Scope};
 use dovetail_query::exec::{collect, run};
 use dovetail_query::plan::{Expr, Plan, Row, SubqueryKind, Table};
 use dovetail_sql::lexer::{tokenize, tokens_to_sql, Token};
-use dovetail_sql::{parse_sql, BinaryOp, DeleteStmt, Expr as Ast, ForeignKeyAction, Statement, TriggerEvent, TriggerTiming};
+use dovetail_sql::{parse_sql, At, BinaryOp, DeleteStmt, Expr as Ast, ForeignKeyAction, Statement, TriggerEvent, TriggerTiming};
 use dovetail_storage::{decode_i64_key, encode_i64_key, encode_row, row_xmin_xmax, RowView};
 use dovetail_txn::Snapshot;
 
@@ -660,7 +660,7 @@ impl<'w> Writer<'w> {
             Some(plan) => plan.clone(),
             None => {
                 let equal = columns.iter().enumerate().map(|(i, c)| Ast::BinaryOp {
-                    left: Box::new(Ast::Column { table: None, name: entry.schema.columns[*c].name.clone() }),
+                    left: Box::new(Ast::Column { table: None, name: entry.schema.columns[*c].name.clone(), at: At::NOWHERE }),
                     op: BinaryOp::Eq,
                     right: Box::new(Ast::Param(i)),
                 });

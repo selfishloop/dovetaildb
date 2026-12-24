@@ -43,6 +43,20 @@ impl Parser {
         if self.consume_kw("TRIGGER") {
             return self.parse_create_trigger();
         }
+        if self.consume_kw("SEQUENCE") {
+            let if_not_exists = self.parse_if_not_exists();
+            let name = self.parse_qualified_name()?;
+            let options = self.parse_sequence_options()?;
+            return Ok(Statement::CreateSequence { name, if_not_exists, temporary, options });
+        }
+        if self.consume_kw("SCHEMA") {
+            let if_not_exists = self.parse_if_not_exists();
+            let name = self.expect_ident()?;
+            if self.consume_kw("AUTHORIZATION") {
+                return Err(DovetailError::unsupported("AUTHORIZATION"));
+            }
+            return Ok(Statement::CreateSchema { name, if_not_exists });
+        }
         let unique = self.consume_kw("UNIQUE");
         if self.consume_kw("INDEX") {
             return self.parse_create_index(unique);
@@ -55,7 +69,7 @@ impl Parser {
 
     pub(super) fn parse_drop(&mut self) -> Result<Statement> {
         let what = self.parse_label()?.to_ascii_uppercase();
-        if !matches!(what.as_str(), "TABLE" | "VIEW" | "INDEX" | "TRIGGER") {
+        if !matches!(what.as_str(), "TABLE" | "VIEW" | "INDEX" | "TRIGGER" | "SEQUENCE" | "SCHEMA") {
             return Err(DovetailError::unsupported(format!("DROP {what}")));
         }
         if what == "INDEX" {
@@ -64,19 +78,110 @@ impl Parser {
         let if_exists = self.parse_if_exists();
         if what == "TRIGGER" {
             let name = self.expect_ident()?;
-            if self.consume_kw("ON") {
-                self.parse_qualified_name()?;
-            }
+            let table = match self.consume_kw("ON") {
+                true => Some(self.parse_qualified_name()?),
+                false => None,
+            };
             self.parse_cascade();
-            return Ok(Statement::DropTrigger { name, if_exists });
+            return Ok(Statement::DropTrigger { name, table, if_exists });
         }
         let names = self.comma_list(|p| p.parse_qualified_name())?;
         let cascade = self.parse_cascade();
         Ok(match what.as_str() {
             "TABLE" => Statement::DropTable { names, if_exists, cascade },
             "VIEW" => Statement::DropView { names, if_exists, cascade },
+            "SEQUENCE" => Statement::DropSequence { names, if_exists, cascade },
+            "SCHEMA" => Statement::DropSchema { names, if_exists, cascade },
             _ => Statement::DropIndex { names, if_exists },
         })
+    }
+
+    fn parse_signed(&mut self) -> Result<i64> {
+        let negative = self.consume_token(&Token::Op("-"));
+        match self.advance() {
+            Token::Number(n) => {
+                let text = if negative { format!("-{n}") } else { n };
+                text.parse().map_err(|_| DovetailError::sql("22003", format!("value \"{text}\" is out of range for type bigint")))
+            }
+            _ => Err(self.unexpected_before()),
+        }
+    }
+
+    fn parse_sequence_options(&mut self) -> Result<SequenceOptions> {
+        let mut options = SequenceOptions::default();
+        loop {
+            if self.consume_kw("AS") {
+                options.ty = Some(self.parse_type()?);
+            } else if self.consume_kw("INCREMENT") {
+                self.consume_kw("BY");
+                options.increment = Some(self.parse_signed()?);
+            } else if self.consume_kw("START") {
+                self.consume_kw("WITH");
+                options.start = Some(self.parse_signed()?);
+            } else if self.consume_kw("RESTART") {
+                let with = self.consume_kw("WITH") || matches!(self.peek(), Token::Number(_) | Token::Op("-"));
+                options.restart = Some(if with { Some(self.parse_signed()?) } else { None });
+            } else if self.consume_kw("MINVALUE") {
+                options.min = Some(Some(self.parse_signed()?));
+            } else if self.consume_kw("MAXVALUE") {
+                options.max = Some(Some(self.parse_signed()?));
+            } else if self.consume_kws(&["NO", "MINVALUE"]) {
+                options.min = Some(None);
+            } else if self.consume_kws(&["NO", "MAXVALUE"]) {
+                options.max = Some(None);
+            } else if self.consume_kws(&["NO", "CYCLE"]) {
+                options.cycle = Some(false);
+            } else if self.consume_kw("CYCLE") {
+                options.cycle = Some(true);
+            } else if self.consume_kw("CACHE") {
+                // How many values a session takes at once does not matter for what a sequence promises.
+                if self.parse_signed()? < 1 {
+                    return Err(DovetailError::sql("22023", "CACHE must be greater than zero"));
+                }
+            } else if self.consume_kws(&["OWNED", "BY"]) {
+                if self.consume_kw("NONE") {
+                    options.owner = Some(None);
+                    continue;
+                }
+                let name = self.parse_qualified_name()?;
+                let Some((table, column)) = name.rsplit_once('.') else {
+                    return Err(DovetailError::sql("42601", "invalid OWNED BY option"));
+                };
+                options.owner = Some(Some((table.to_owned(), column.to_owned())));
+            } else {
+                return Ok(options);
+            }
+        }
+    }
+
+    /// `COMMENT ON .. IS 'text'`
+    pub(super) fn parse_comment(&mut self) -> Result<Statement> {
+        self.expect_kw("ON")?;
+        let what = self.parse_label()?.to_ascii_uppercase();
+        let target = match what.as_str() {
+            "TABLE" | "VIEW" | "INDEX" | "SEQUENCE" => CommentTarget::Relation(self.parse_qualified_name()?),
+            "SCHEMA" => CommentTarget::Schema(self.expect_ident()?),
+            "COLUMN" => {
+                let name = self.parse_qualified_name()?;
+                let Some((table, column)) = name.rsplit_once('.') else {
+                    return Err(DovetailError::sql("42601", "column name must be qualified"));
+                };
+                CommentTarget::Column { table: table.to_owned(), column: column.to_owned() }
+            }
+            "CONSTRAINT" => {
+                let name = self.expect_ident()?;
+                self.expect_kw("ON")?;
+                CommentTarget::Constraint { name, table: self.parse_qualified_name()? }
+            }
+            _ => return Err(DovetailError::unsupported(format!("COMMENT ON {what}"))),
+        };
+        self.expect_kw("IS")?;
+        let text = match self.advance() {
+            Token::String(text) => Some(text).filter(|t| !t.is_empty()),
+            Token::Ident(word) if word.eq_ignore_ascii_case("null") => None,
+            _ => return Err(self.unexpected_before()),
+        };
+        Ok(Statement::Comment { target, text })
     }
 
     fn parse_stored_expr(&mut self) -> Result<StoredExpr> {
@@ -176,6 +281,7 @@ impl Parser {
             nullable: !serial,
             auto_increment: serial,
             identity_always: false,
+            identity: None,
             default: None,
             generated: None,
         };
@@ -220,15 +326,14 @@ impl Parser {
                 }
                 self.expect_kw("AS")?;
                 if self.consume_kw("IDENTITY") {
-                    if self.peek() == &Token::LParen {
-                        return Err(DovetailError::unsupported("a sequence option"));
-                    }
+                    let options = self.parse_identity_options()?;
                     if !column.ty.is_integer() {
                         let message = "identity column type must be smallint, integer, or bigint";
                         return Err(DovetailError::sql("22023", message));
                     }
                     column.auto_increment = true;
                     column.identity_always = always;
+                    column.identity = Some(options);
                     column.nullable = false;
                 } else {
                     self.expect_token(Token::LParen)?;
@@ -251,6 +356,15 @@ impl Parser {
                 return Ok(column);
             }
         }
+    }
+
+    fn parse_identity_options(&mut self) -> Result<SequenceOptions> {
+        if !self.consume_token(&Token::LParen) {
+            return Ok(SequenceOptions::default());
+        }
+        let options = self.parse_sequence_options()?;
+        self.expect_token(Token::RParen)?;
+        Ok(options)
     }
 
     fn parse_nulls_distinct(&mut self) -> bool {
@@ -400,8 +514,29 @@ impl Parser {
     }
 
     pub(super) fn parse_alter(&mut self) -> Result<Statement> {
-        if self.consume_kw("INDEX") || self.consume_kw("VIEW") || self.consume_kw("SEQUENCE") || !self.consume_kw("TABLE") {
-            return Err(DovetailError::unsupported("ALTER for anything but a TABLE"));
+        for (word, kind) in [("INDEX", RelationKind::Index), ("VIEW", RelationKind::View), ("SEQUENCE", RelationKind::Sequence)] {
+            if !self.consume_kw(word) {
+                continue;
+            }
+            let if_exists = self.parse_if_exists();
+            let name = self.parse_qualified_name()?;
+            if self.consume_kws(&["RENAME", "TO"]) {
+                return Ok(Statement::Rename { kind, name, if_exists, new_name: self.expect_ident()? });
+            }
+            if kind == RelationKind::Sequence {
+                let options = self.parse_sequence_options()?;
+                if options == SequenceOptions::default() {
+                    return Err(self.unexpected());
+                }
+                return Ok(Statement::AlterSequence { name, if_exists, options });
+            }
+            return Err(DovetailError::unsupported(format!("ALTER {word} other than RENAME TO")));
+        }
+        if !self.consume_kw("TABLE") {
+            return match self.peek().clone() {
+                Token::Ident(what) => Err(DovetailError::unsupported(format!("ALTER {}", what.to_uppercase()))),
+                _ => Err(self.unexpected()),
+            };
         }
         let if_exists = self.parse_if_exists();
         self.consume_kw("ONLY");
@@ -431,7 +566,7 @@ impl Parser {
             let name = self.expect_ident()?;
             let cascade = self.parse_cascade();
             return Ok(match constraint {
-                true => AlterTableOp::DropConstraint { name, if_exists },
+                true => AlterTableOp::DropConstraint { name, if_exists, cascade },
                 false => AlterTableOp::DropColumn { name, if_exists, cascade },
             });
         }
@@ -474,12 +609,66 @@ impl Parser {
                 };
                 return Ok(AlterTableOp::SetType { column, ty, using });
             }
+            if self.consume_kws(&["DROP", "IDENTITY"]) {
+                return Ok(AlterTableOp::DropIdentity { column, if_exists: self.parse_if_exists() });
+            }
+            if self.consume_kws(&["ADD", "GENERATED"]) {
+                let always = self.parse_identity_kind()?;
+                self.expect_kw("AS")?;
+                self.expect_kw("IDENTITY")?;
+                return Ok(AlterTableOp::AddIdentity { column, always, options: self.parse_identity_options()? });
+            }
+            if self.consume_kws(&["SET", "GENERATED"]) {
+                let always = Some(self.parse_identity_kind()?);
+                return Ok(AlterTableOp::SetIdentity { column, always, options: SequenceOptions::default() });
+            }
+            if self.peek_kw("RESTART") {
+                return Ok(AlterTableOp::SetIdentity { column, always: None, options: self.parse_sequence_options()? });
+            }
+            if self.consume_kws(&["SET", "STATISTICS"]) {
+                self.parse_signed()?;
+                return Ok(AlterTableOp::Nothing { column: Some(column) });
+            }
+        }
+        if self.consume_kws(&["OWNER", "TO"]) {
+            return Ok(AlterTableOp::OwnerTo(self.parse_label()?));
+        }
+        if self.consume_kws(&["SET", "SCHEMA"]) {
+            return Ok(AlterTableOp::SetSchema(self.expect_ident()?));
+        }
+        if self.consume_kws(&["REPLICA", "IDENTITY"]) {
+            if !["FULL", "DEFAULT", "NOTHING"].iter().any(|kw| self.consume_kw(kw)) {
+                return Err(DovetailError::unsupported("REPLICA IDENTITY USING INDEX"));
+            }
+            return Ok(AlterTableOp::Nothing { column: None });
+        }
+        if self.peek_kw("SET") && self.peek_at(1) == &Token::LParen {
+            // Storage parameters.
+            self.advance();
+            self.advance();
+            while self.peek() != &Token::RParen {
+                if self.advance() == Token::Eof {
+                    return Err(self.unexpected());
+                }
+            }
+            self.advance();
+            return Ok(AlterTableOp::Nothing { column: None });
         }
         let word = match self.peek() {
             Token::Ident(word) => word.to_uppercase(),
             _ => return Err(self.unexpected()),
         };
         Err(DovetailError::unsupported(format!("ALTER TABLE .. {word}")))
+    }
+
+    /// Whether it is `ALWAYS` and not `BY DEFAULT`.
+    fn parse_identity_kind(&mut self) -> Result<bool> {
+        if self.consume_kw("ALWAYS") {
+            return Ok(true);
+        }
+        self.expect_kw("BY")?;
+        self.expect_kw("DEFAULT")?;
+        Ok(false)
     }
 
     fn parse_create_index(&mut self, unique: bool) -> Result<Statement> {
@@ -517,9 +706,7 @@ impl Parser {
         if self.peek_kw("INCLUDE") {
             return Err(DovetailError::unsupported("INCLUDE in an index"));
         }
-        if self.parse_nulls_distinct() {
-            return Err(DovetailError::unsupported("NULLS NOT DISTINCT"));
-        }
+        let nulls_not_distinct = self.parse_nulls_distinct();
         let mut columns = vec![];
         let mut target = None;
         for item in &items {
@@ -545,7 +732,7 @@ impl Parser {
             false => None,
         };
         let target = target.unwrap_or(IndexTarget::Columns(columns));
-        Ok(Statement::CreateIndex(CreateIndexStmt { name, if_not_exists, table_name, unique, method, target, predicate }))
+        Ok(Statement::CreateIndex(CreateIndexStmt { name, if_not_exists, table_name, unique, method, nulls_not_distinct, target, predicate }))
     }
 }
 

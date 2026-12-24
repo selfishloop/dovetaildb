@@ -2,11 +2,12 @@
 //! of it. After that a query cannot fail because of its form, only because of its data.
 
 use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
 use dovetail_common::{DovetailError, Result, SqlType, Value};
-use dovetail_sql::{Expr as Ast, JoinClause, JoinType, Literal, SelectItem, SelectStmt, SetOpKind, TableAlias, TableFactor};
+use dovetail_sql::{At, Expr as Ast, JoinClause, JoinType, Literal, SelectItem, SelectStmt, SetOpKind, TableAlias, TableFactor};
 
 use crate::cast::{cast_kind, common_type, CastKind};
 use crate::eval::{Database, Env};
@@ -82,12 +83,27 @@ pub(crate) struct Cte {
 
 pub(crate) type Ctes = Vec<Rc<Cte>>;
 
+/// What the names in the text of a query stand for, by their place in it. A name in a view that the query
+/// uses is not here.
+#[derive(Debug, Default)]
+pub struct Notes {
+    /// What `*` stands for: names of columns, with the name of their table if that is known.
+    pub stars: BTreeMap<usize, Vec<(Option<String>, String)>>,
+    /// Tables and views as they are written, and if they have another name in the query.
+    pub relations: BTreeMap<usize, (String, bool)>,
+    /// OIDs of tables and numbers of their columns.
+    pub columns: BTreeMap<usize, (i64, usize)>,
+    /// Those of the columns that give a column of a result its name.
+    pub names: BTreeSet<usize>,
+}
+
 pub struct Analyzer<'a> {
     pub db: &'a dyn Database,
     /// The types of the parameters as far as they are known.
     params: RefCell<Vec<SqlType>>,
     next_id: Cell<usize>,
     views: Cell<usize>,
+    notes: Option<RefCell<Notes>>,
     env: Env<'a>,
 }
 
@@ -117,8 +133,31 @@ fn one_of<'c>(columns: impl Iterator<Item = &'c Column>, name: &str) -> Result<O
 impl<'a> Analyzer<'a> {
     /// `params` may have fewer types than there are parameters, or `Unknown` for some.
     pub fn new(db: &'a dyn Database, params: Vec<SqlType>) -> Analyzer<'a> {
-        Analyzer { db, params: RefCell::new(params), next_id: Cell::new(0), views: Cell::new(0), env: Env::new(db, &[]) }
+        Analyzer { db, params: RefCell::new(params), next_id: Cell::new(0), views: Cell::new(0), notes: None, env: Env::new(db, &[]) }
     }
+
+    /// Finds out what the names in a query stand for. `*` in its places is noted, too.
+    pub fn notes(db: &'a dyn Database, stmt: &SelectStmt) -> Result<(Query, Notes)> {
+        let mut analyzer = Analyzer::new(db, vec![]);
+        analyzer.notes = Some(RefCell::default());
+        let query = analyzer.select(stmt)?;
+        Ok((query, analyzer.notes.take().map(RefCell::into_inner).unwrap_or_default()))
+    }
+
+    fn note(&self, at: At, note: impl FnOnce(&mut Notes, usize)) {
+        if let (Some(notes), 0, true) = (&self.notes, self.views.get(), at.0 != usize::MAX) {
+            note(&mut notes.borrow_mut(), at.0);
+        }
+    }
+
+    fn note_column(&self, at: At, frame: &Frame, value: &Expr) {
+        let Expr::Column(slot) = value else { return };
+        let mut tables = frame.rels.iter().filter_map(|r| r.table.as_ref());
+        if let Some((table, offset)) = tables.find(|(t, offset)| (*offset..offset + t.columns.len()).contains(slot)) {
+            self.note(at, |notes, at| _ = notes.columns.insert(at, (table.oid, slot - offset)));
+        }
+    }
+
 
     /// The types of all parameters, once everything is analyzed.
     pub fn param_types(&self) -> Vec<SqlType> {
@@ -204,7 +243,7 @@ impl<'a> Analyzer<'a> {
         for item in &stmt.order_by {
             let found = match &item.expr {
                 Ast::Literal(Literal::Int(n)) => Some(self.position(*n, query.columns.len(), "ORDER BY")?),
-                Ast::Column { table: None, name } => query.columns.iter().position(|c| c.0 == *name),
+                Ast::Column { table: None, name, .. } => query.columns.iter().position(|c| c.0 == *name),
                 _ => return error("0A000", "invalid UNION/INTERSECT/EXCEPT ORDER BY clause"),
             };
             let Some(at) = found else {
@@ -504,7 +543,7 @@ impl<'a> Analyzer<'a> {
                     None => Ok((source, frame)),
                 }
             }
-            TableFactor::Table { name, .. } => {
+            TableFactor::Table { name, at, .. } => {
                 let short = alias.name.as_deref().unwrap_or_else(|| name.rsplit('.').next().unwrap_or(name));
                 if let Some(cte) = ctes.iter().rev().find(|c| c.name == *name) {
                     let Some(plan) = &cte.plan else {
@@ -519,6 +558,7 @@ impl<'a> Analyzer<'a> {
                     }
                     return of_query(Query { plan, columns: cte.columns.clone() }, short, width);
                 }
+                self.note(*at, |notes, at| _ = notes.relations.insert(at, (name.clone(), alias.name.is_some())));
                 match self.db.relation(name)? {
                     Some(Relation::Table(table)) => {
                         let all: Vec<_> = table.columns.iter().map(|c| (c.name.clone(), c.ty.clone())).collect();
@@ -613,13 +653,24 @@ impl<'a> Analyzer<'a> {
         let frame = ctx.frame;
         for item in items {
             match item {
-                SelectItem::Wildcard => {
+                SelectItem::Wildcard(at) => {
                     if frame.rels.is_empty() {
                         return error("42601", "SELECT * with no tables specified is not valid");
                     }
+                    self.note(*at, |notes, at| {
+                        let table = |c: &Column| {
+                            let has = |r: &&Rel| r.columns.iter().any(|own| own.name == c.name && own.value.expr == c.value.expr);
+                            frame.rels.iter().find(has).map(|r| r.name.clone()).filter(|n| !n.is_empty())
+                        };
+                        // What USING has merged is in no table alone.
+                        let is_single = |c: &Column| frame.rels.iter().filter(|r| r.columns.iter().any(|own| own.name == c.name)).count() < 2;
+                        let is_merged = |c: &Column| !is_single(c) && frame.visible.iter().filter(|v| v.name == c.name).count() == 1;
+                        let all = frame.visible.iter().map(|c| (if is_merged(c) { None } else { table(c) }, c.name.clone()));
+                        notes.stars.insert(at, all.collect());
+                    });
                     out.extend(frame.visible.iter().map(|c| (c.name.clone(), c.value.clone())));
                 }
-                SelectItem::QualifiedWildcard(name) => {
+                SelectItem::QualifiedWildcard(name, at) => {
                     let name = name.rsplit('.').next().unwrap_or(name);
                     let mut level = 0;
                     let mut next = Some(frame);
@@ -629,6 +680,10 @@ impl<'a> Analyzer<'a> {
                         };
                         if let Some(rel) = f.rels.iter().find(|r| !f.hidden && r.name == name) {
                             let shifted = |c: &Column| (c.name.clone(), Typed::new(c.value.expr.clone().shifted(level), c.value.ty.clone()));
+                            self.note(*at, |notes, at| {
+                                let all = rel.columns.iter().map(|c| (Some(rel.name.clone()), c.name.clone()));
+                                notes.stars.insert(at, all.collect());
+                            });
                             out.extend(rel.columns.iter().map(shifted));
                             break;
                         }
@@ -638,6 +693,9 @@ impl<'a> Analyzer<'a> {
                 }
                 SelectItem::Expr { expr, alias } => {
                     let typed = self.expr(expr, ctx)?;
+                    if let (Ast::Column { at, .. }, None) = (expr, alias) {
+                        self.note(*at, |notes, at| _ = notes.names.insert(at));
+                    }
                     let name = alias.clone().unwrap_or_else(|| expr::output_name(expr).unwrap_or("?column?").to_owned());
                     out.push((name, typed));
                 }
@@ -666,7 +724,7 @@ impl<'a> Analyzer<'a> {
             if let Ast::Literal(Literal::Int(n)) = e {
                 return self.position(*n, count, what);
             }
-            if let Ast::Column { table: None, name } = e {
+            if let Ast::Column { table: None, name, .. } = e {
                 let mut same = (0..count).filter(|i| items[*i].0 == *name);
                 if let Some(first) = same.next() {
                     if same.any(|other| items[other].1 != items[first].1) {

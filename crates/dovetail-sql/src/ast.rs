@@ -1,7 +1,61 @@
 use dovetail_common::SqlType;
 
+/// Where in its statement something is, counted in tokens. It does not matter for equality.
+#[derive(Debug, Clone, Copy)]
+pub struct At(pub usize);
+
+impl At {
+    /// Not in the text.
+    pub const NOWHERE: At = At(usize::MAX);
+}
+
+impl PartialEq for At {
+    fn eq(&self, _: &At) -> bool {
+        true
+    }
+}
+
+/// `CREATE SEQUENCE` and `ALTER SEQUENCE`; what is `None` was not given.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct SequenceOptions {
+    pub ty: Option<SqlType>,
+    pub start: Option<i64>,
+    /// `RESTART [WITH n]`
+    pub restart: Option<Option<i64>>,
+    pub increment: Option<i64>,
+    /// `Some(None)` is `NO MINVALUE`.
+    pub min: Option<Option<i64>>,
+    pub max: Option<Option<i64>>,
+    pub cycle: Option<bool>,
+    /// `OWNED BY table.column`, or `NONE`
+    pub owner: Option<Option<(String, String)>>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum CommentTarget {
+    Relation(String),
+    Column { table: String, column: String },
+    Constraint { name: String, table: String },
+    Schema(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RelationKind {
+    Index,
+    View,
+    Sequence,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Statement {
+    CreateSchema { name: String, if_not_exists: bool },
+    DropSchema { names: Vec<String>, if_exists: bool, cascade: bool },
+    CreateSequence { name: String, if_not_exists: bool, temporary: bool, options: SequenceOptions },
+    AlterSequence { name: String, if_exists: bool, options: SequenceOptions },
+    DropSequence { names: Vec<String>, if_exists: bool, cascade: bool },
+    /// `ALTER INDEX`, `VIEW` or `SEQUENCE .. RENAME TO`
+    Rename { kind: RelationKind, name: String, if_exists: bool, new_name: String },
+    Comment { target: CommentTarget, text: Option<String> },
     CreateTable(CreateTableStmt),
     DropTable { names: Vec<String>, if_exists: bool, cascade: bool },
     AlterTable { name: String, if_exists: bool, ops: Vec<AlterTableOp> },
@@ -11,7 +65,7 @@ pub enum Statement {
     CreateView { name: String, or_replace: bool, columns: Vec<String>, query: Box<SelectStmt>, sql: String },
     DropView { names: Vec<String>, if_exists: bool, cascade: bool },
     CreateTrigger(CreateTriggerStmt),
-    DropTrigger { name: String, if_exists: bool },
+    DropTrigger { name: String, table: Option<String>, if_exists: bool },
     Insert(InsertStmt),
     Update(UpdateStmt),
     Delete(DeleteStmt),
@@ -86,7 +140,15 @@ pub enum AlterTableOp {
     SetNullable { column: String, nullable: bool },
     SetType { column: String, ty: SqlType, using: Option<Expr> },
     AddConstraint(TableConstraint),
-    DropConstraint { name: String, if_exists: bool },
+    DropConstraint { name: String, if_exists: bool, cascade: bool },
+    AddIdentity { column: String, always: bool, options: SequenceOptions },
+    /// `SET GENERATED ..` and options of the sequence
+    SetIdentity { column: String, always: Option<bool>, options: SequenceOptions },
+    DropIdentity { column: String, if_exists: bool },
+    SetSchema(String),
+    OwnerTo(String),
+    /// Something that only changes how PostgreSQL stores or plans, for a column if one is given.
+    Nothing { column: Option<String> },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -165,6 +227,8 @@ pub struct SqlColumnDef {
     pub auto_increment: bool,
     /// `GENERATED ALWAYS AS IDENTITY`, which refuses values.
     pub identity_always: bool,
+    /// `GENERATED .. AS IDENTITY`
+    pub identity: Option<SequenceOptions>,
     pub default: Option<StoredExpr>,
     /// `GENERATED ALWAYS AS (expr) STORED`
     pub generated: Option<StoredExpr>,
@@ -185,6 +249,7 @@ pub struct CreateIndexStmt {
     pub table_name: String,
     pub unique: bool,
     pub method: IndexMethod,
+    pub nulls_not_distinct: bool,
     pub target: IndexTarget,
     pub predicate: Option<StoredExpr>,
 }
@@ -317,8 +382,8 @@ pub struct SelectStmt {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum SelectItem {
-    Wildcard,
-    QualifiedWildcard(String),
+    Wildcard(At),
+    QualifiedWildcard(String, At),
     Expr { expr: Expr, alias: Option<String> },
 }
 
@@ -334,6 +399,8 @@ pub enum TableFactor {
     Table {
         name: String,
         alias: TableAlias,
+        /// The first part of the name.
+        at: At,
     },
     Subquery {
         query: Box<SelectStmt>,
@@ -549,7 +616,8 @@ pub struct FunctionCall {
 pub enum Expr {
     Literal(Literal),
     Param(usize),
-    Column { table: Option<String>, name: String },
+    /// `at` is the last part of the name.
+    Column { table: Option<String>, name: String, at: At },
     BinaryOp { left: Box<Expr>, op: BinaryOp, right: Box<Expr> },
     UnaryOp { op: UnaryOp, expr: Box<Expr> },
     IsNull { expr: Box<Expr>, negated: bool },

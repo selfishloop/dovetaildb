@@ -174,7 +174,7 @@ impl Database {
         let _guard = self.checkpoint_lock.lock().unwrap();
 
         // Transactions and temporary tables need their pages where they are.
-        if self.txn_mgr.has_active_txns() || self.temporary_tables.load(Ordering::SeqCst) != 0 {
+        if self.txn_mgr.has_active_txns() || self.catalog().has_temporary() {
             let mut total_reclaimed = 0usize;
             for tree in self.catalog().trees() {
                 total_reclaimed += tree.vacuum_empty_leaves()?;

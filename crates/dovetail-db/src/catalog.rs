@@ -15,7 +15,7 @@ use dovetail_storage::BTree;
 
 use crate::json_index::{self, JsonIndex, JsonIndexKind};
 use crate::rules::{Predicate, Rules};
-use crate::session::split_name;
+use crate::session::{is_temporary, split_name};
 
 pub(crate) const DICT_KEY: [u8; 4] = u32::MAX.to_be_bytes();
 const VIEW_PREFIX: [u8; 2] = [0xFE, 0x02];
@@ -362,6 +362,23 @@ impl Catalog {
         tables.chain(others).chain(rest).max().map_or(1, |id| id + 1)
     }
 
+    pub fn has_temporary(&self) -> bool {
+        let start = crate::session::TEMPORARY;
+        // Names are in order.
+        let first = |name: Option<&String>| name.is_some_and(|n| is_temporary(n));
+        first(self.tables.range(start.to_owned()..).next().map(|e| e.0)) || first(self.sequences.range(start.to_owned()..).next().map(|e| e.0))
+    }
+
+    /// What is written to the log and the file.
+    pub fn without_temporary(&self) -> Catalog {
+        let mut kept = self.clone();
+        for table in self.tables.values().filter(|t| t.temporary) {
+            kept.remove_table(table);
+        }
+        kept.sequences.retain(|name, _| !is_temporary(name));
+        kept
+    }
+
     /// Trees of all tables and indexes.
     pub fn trees(&self) -> impl Iterator<Item = &Arc<BTree>> {
         self.tables.values().flat_map(|t| std::iter::once(&t.tree).chain(t.indexes.iter().map(|i| &i.tree)))
@@ -370,6 +387,9 @@ impl Catalog {
     /// All entries as a checkpoint stores them. The log is empty after it, so sequences must write to it
     /// again. The caller keeps them from doing that now.
     pub fn encode(&self) -> BTreeMap<Vec<u8>, Vec<u8>> {
+        if self.has_temporary() {
+            return self.without_temporary().encode();
+        }
         let mut all = BTreeMap::new();
         for table in self.tables.values() {
             all.insert(table.table_id().to_be_bytes().to_vec(), encode_table(table));
@@ -474,6 +494,9 @@ impl<'a> Change<'a> {
 /// right in it, because only a checkpoint writes the pages that they refer to: a table keeps the tree that
 /// its number has, and every index in it must be built again.
 pub(crate) fn difference(old: &Catalog, new: &Catalog) -> Vec<Vec<u8>> {
+    if old.has_temporary() || new.has_temporary() {
+        return difference(&old.without_temporary(), &new.without_temporary());
+    }
     let mut changes = vec![];
     let put = |key: Vec<u8>, value: Vec<u8>| Change::Put { key: &key, value: &value }.encode();
     let delete = |key: Vec<u8>| Change::Delete { key: &key }.encode();
@@ -1193,9 +1216,15 @@ pub(crate) fn load(
     Ok(loaded)
 }
 
+/// A name with its schema as it is written in SQL.
+pub(crate) fn written(name: &str) -> String {
+    let (schema, short) = split_name(name);
+    format!("{}.{}", quote_name(schema), quote_name(short))
+}
+
 /// The default of a column that counts.
 pub(crate) fn nextval(sequence: &str) -> String {
-    format!("nextval({}::regclass)", quote(&quote_name(sequence)))
+    format!("nextval({}::regclass)", quote(&written(sequence)))
 }
 
 #[derive(Default)]
