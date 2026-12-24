@@ -315,3 +315,28 @@ fn serializable_transactions_do_not_overlook_each_other() {
     run(&mut a, &["BEGIN ISOLATION LEVEL SERIALIZABLE", "UPDATE doctors SET on_call = true", "COMMIT"]);
     run(&mut b, &["COMMIT"]);
 }
+
+#[test]
+fn merge_and_statements_in_with_lose_nothing() {
+    const THREADS: i64 = 4;
+    const ROUNDS: i64 = 100;
+    let dir = tempdir::Dir::new();
+    let db = open(&dir, "CREATE TABLE t(id INT PRIMARY KEY, n INT); INSERT INTO t VALUES (1, 0), (2, 1000000); CREATE TABLE log(n INT)");
+    let merge = "MERGE INTO t USING (VALUES (1)) s(id) ON t.id = s.id WHEN MATCHED THEN UPDATE SET n = t.n + 1";
+    let with = "WITH taken AS (UPDATE t SET n = n - 1 WHERE id = 2 RETURNING n) INSERT INTO log SELECT n FROM taken";
+    let workers: Vec<_> = (0..THREADS)
+        .map(|_| {
+            let mut conn = Connection::new(db.clone());
+            thread::spawn(move || (0..ROUNDS).for_each(|_| run(&mut conn, &[merge, with])))
+        })
+        .collect();
+    workers.into_iter().for_each(|w| w.join().unwrap());
+    let mut conn = Connection::new(db.clone());
+    assert_eq!(number(&mut conn, "SELECT n FROM t WHERE id = 1"), THREADS * ROUNDS);
+    assert_eq!(number(&mut conn, "SELECT n FROM t WHERE id = 2"), 1_000_000 - THREADS * ROUNDS);
+    assert_eq!(number(&mut conn, "SELECT count(DISTINCT n) FROM log"), THREADS * ROUNDS);
+    // An error in one part undoes all of them.
+    assert_eq!(code(&mut conn, "WITH x AS (DELETE FROM log) INSERT INTO t VALUES (1, 1)"), "23505");
+    assert_eq!(number(&mut conn, "SELECT count(*) FROM log"), THREADS * ROUNDS);
+    assert_eq!(db.verify_integrity(false), ["ok"]);
+}

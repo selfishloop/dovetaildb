@@ -17,7 +17,7 @@ use dovetail_txn::Snapshot;
 use crate::catalog::Catalog;
 use crate::connection::{plan_for, Args, Client, PreparedStatement, QueryResult, Ready};
 use crate::session::{Context, Session};
-use crate::write::Planned;
+use crate::write::only_query;
 use crate::Database;
 
 /// A query with more rows runs in a thread, which waits while nobody takes them.
@@ -98,7 +98,7 @@ struct Job {
 impl Job {
     fn run(&self, batches: &SyncSender<Batch>) -> Result<()> {
         let db = &*self.view.db;
-        let Planned::Select(query) = &self.ready.planned else { return Err(DovetailError::StalePlan) };
+        let Some(query) = only_query(&self.ready.work) else { return Err(DovetailError::StalePlan) };
         let cx = Context::new(db, &self.session, self.catalog.clone(), self.view.snapshot, self.now);
         let mut op = Some(db.ops.enter());
         let mut batch = Vec::with_capacity(BATCH);
@@ -151,12 +151,12 @@ impl SqlRowCursor {
         let cx = Context::new(db, &client.session, catalog.clone(), snapshot, now);
         let args = Args::Values(params);
         let ready = plan_for(&cx, prepared, args)?;
-        if !ready.locked.is_empty() {
+        if ready.is_write {
             drop((cx, view, op));
             return client.all(db, prepared, params).map(Self::of);
         }
         let params = args.bind(&ready, &cx)?.into_owned();
-        let Planned::Select(query) = &ready.planned else { return Err(DovetailError::StalePlan) };
+        let Some(query) = only_query(&ready.work) else { return Err(DovetailError::StalePlan) };
         let can_restart = is_streaming(&query.plan) && !query.plan.is_volatile();
 
         let mut rows = vec![];

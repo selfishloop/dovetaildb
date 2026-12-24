@@ -300,29 +300,18 @@ impl Parser {
         Ok(match word.as_str() {
             "WITH" => {
                 let ctes = self.parse_ctes()?;
-                match self.peek().clone() {
-                    Token::Ident(w) if w.eq_ignore_ascii_case("INSERT") => {
-                        self.advance();
-                        Statement::Insert(self.parse_insert(ctes)?)
-                    }
-                    Token::Ident(w) if w.eq_ignore_ascii_case("UPDATE") => {
-                        self.advance();
-                        Statement::Update(self.parse_update(ctes)?)
-                    }
-                    Token::Ident(w) if w.eq_ignore_ascii_case("DELETE") => {
-                        self.advance();
-                        Statement::Delete(self.parse_delete(ctes)?)
-                    }
-                    _ => {
-                        let mut select = self.parse_select()?;
-                        select.ctes.splice(0..0, ctes);
-                        Statement::Select(select)
-                    }
+                if self.at_change() {
+                    self.parse_change(ctes)?
+                } else {
+                    let mut select = self.parse_select()?;
+                    select.ctes.splice(0..0, ctes);
+                    Statement::Select(select)
                 }
             }
             "INSERT" => Statement::Insert(self.parse_insert(vec![])?),
             "UPDATE" => Statement::Update(self.parse_update(vec![])?),
             "DELETE" => Statement::Delete(self.parse_delete(vec![])?),
+            "MERGE" => Statement::Merge(Box::new(self.parse_merge(vec![])?)),
             "EXPLAIN" => {
                 let analyze = self.consume_kw("ANALYZE");
                 self.consume_kw("VERBOSE");

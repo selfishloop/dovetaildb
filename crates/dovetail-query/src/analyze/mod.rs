@@ -8,12 +8,13 @@ use std::sync::Arc;
 
 use dovetail_common::stack;
 use dovetail_common::{DovetailError, Result, SqlType, Value};
-use dovetail_sql::{At, Expr as Ast, JoinClause, JoinType, Literal, LockWait, SelectItem, SelectStmt, SetOpKind, TableAlias, TableFactor};
+use dovetail_sql::{At, Expr as Ast, JoinClause, JoinType, Literal, LockWait, SelectItem, SelectStmt, SetOpKind, Statement, TableAlias, TableFactor};
 
 use crate::cast::{cast_kind, common_type, CastKind};
 use crate::eval::{Database, Env};
 use crate::func::{self, Kind};
 use crate::plan::*;
+use write::{Change, Main, Target, Work};
 
 mod expr;
 pub use expr::symbol;
@@ -81,9 +82,18 @@ pub(crate) struct Cte {
     /// How many frames are around it.
     depth: usize,
     used: Cell<bool>,
+    /// A statement without RETURNING.
+    is_silent: bool,
 }
 
 pub(crate) type Ctes = Vec<Rc<Cte>>;
+
+struct Part {
+    cte: Rc<Cte>,
+    /// Which of the queries before it are used by it.
+    needs: Vec<usize>,
+    change: Option<(usize, Change)>,
+}
 
 /// What the names in the text of a query stand for, by their place in it. A name in a view that the query
 /// uses is not here.
@@ -106,6 +116,10 @@ pub struct Analyzer<'a> {
     next_id: Cell<usize>,
     views: RefCell<Vec<String>>,
     notes: Option<RefCell<Notes>>,
+    /// If the next WITH clause is that of the statement itself and may change data.
+    may_change: Cell<bool>,
+    /// The queries of that WITH clause.
+    parts: RefCell<Vec<Part>>,
     env: Env<'a>,
 }
 
@@ -135,7 +149,7 @@ fn one_of<'c>(columns: impl Iterator<Item = &'c Column>, name: &str) -> Result<O
 impl<'a> Analyzer<'a> {
     /// `params` may have fewer types than there are parameters, or `Unknown` for some.
     pub fn new(db: &'a dyn Database, params: Vec<SqlType>) -> Analyzer<'a> {
-        Analyzer { db, params: RefCell::new(params), next_id: Cell::new(0), views: RefCell::default(), notes: None, env: Env::new(db, &[]) }
+        Analyzer { db, params: RefCell::new(params), next_id: Cell::new(0), views: RefCell::default(), notes: None, may_change: Cell::new(false), parts: RefCell::default(), env: Env::new(db, &[]) }
     }
 
     /// Finds out what the names in a query stand for. `*` in its places is noted, too.
@@ -173,6 +187,11 @@ impl<'a> Analyzer<'a> {
 
     /// Makes a plan for a complete query.
     pub fn select(&self, stmt: &SelectStmt) -> Result<Query> {
+        self.may_change.set(false);
+        self.whole_query(stmt)
+    }
+
+    fn whole_query(&self, stmt: &SelectStmt) -> Result<Query> {
         let mut query = self.query(stmt, None, &vec![])?;
         self.settle(&mut query)?;
         crate::optimize::finish(&mut query.plan);
@@ -367,15 +386,79 @@ impl<'a> Analyzer<'a> {
 
     /// Adds the queries of a WITH clause.
     fn with(&self, defs: &[dovetail_sql::CteDef], parent: Option<&Frame>, ctes: &Ctes) -> Result<Ctes> {
+        let may_change = self.may_change.replace(false);
         let mut ctes = ctes.clone();
         for def in defs {
-            let cte = self.cte(def, parent, &ctes)?;
-            ctes.push(Rc::new(cte));
+            if def.change.is_some() && !may_change {
+                return error("0A000", "WITH clause containing a data-modifying statement must be at the top level");
+            }
+            let mut change = None;
+            let cte = Rc::new(self.cte(def, parent, &ctes, &mut change)?);
+            ctes.push(cte.clone());
+            if may_change {
+                let mut parts = self.parts.borrow_mut();
+                // Only what is used from here on counts.
+                let needs = (0..parts.len()).filter(|i| parts[*i].cte.used.replace(false)).collect();
+                parts.push(Part { cte, needs, change });
+            }
         }
         Ok(ctes)
     }
 
-    fn cte(&self, def: &dovetail_sql::CteDef, parent: Option<&Frame>, ctes: &Ctes) -> Result<Cte> {
+    /// The statements of the WITH clause in the order in which they must run: those whose rows the
+    /// statement needs, and those that run after it. PostgreSQL starts the latter from the end.
+    fn changes(&self) -> (Vec<(usize, Change)>, Vec<(usize, Change)>) {
+        let mut parts = self.parts.take();
+        let mut wanted: Vec<bool> = parts.iter().map(|p| p.cte.used.get()).collect();
+        let mut take = |wanted: &mut Vec<bool>, out: &mut Vec<(usize, Change)>| {
+            for i in (0..parts.len()).rev() {
+                if wanted[i] {
+                    parts[i].needs.iter().for_each(|n| wanted[*n] = true);
+                }
+            }
+            out.extend(parts.iter_mut().zip(&*wanted).filter(|(_, wanted)| **wanted).filter_map(|(p, _)| p.change.take()));
+        };
+        let (mut first, mut last) = (vec![], vec![]);
+        take(&mut wanted, &mut first);
+        for i in (0..wanted.len()).rev() {
+            wanted[i] = true;
+            take(&mut wanted, &mut last);
+        }
+        (first, last)
+    }
+
+    /// The plan of a statement that reads or changes rows.
+    pub fn statement(&self, stmt: &Statement) -> Result<Work> {
+        self.may_change.set(true);
+        let main = match stmt {
+            Statement::Select(select) => Main::Select(self.whole_query(select)?),
+            Statement::Insert(_) | Statement::Update(_) | Statement::Delete(_) | Statement::Merge(_) => Main::Change(self.change(stmt, &vec![])?),
+            _ => return Err(DovetailError::unsupported("this statement here")),
+        };
+        let (first, last) = self.changes();
+        Ok(Work { first, main, last })
+    }
+
+    fn change(&self, stmt: &Statement, ctes: &Ctes) -> Result<Change> {
+        let name = match stmt {
+            Statement::Insert(s) => &s.table_name,
+            Statement::Update(s) => &s.table_name,
+            Statement::Delete(s) => &s.table_name,
+            Statement::Merge(s) => &s.table_name,
+            _ => return Err(DovetailError::unsupported("this statement here")),
+        };
+        let found = self.db.target(name)?;
+        let target = Target { table: &found.table, rules: &found.rules, primary_key: found.primary_key.as_deref() };
+        Ok(match stmt {
+            Statement::Insert(s) => Change::Insert(self.insert(s, target, ctes)?),
+            Statement::Update(s) => Change::Update(self.update(s, target, ctes)?),
+            Statement::Delete(s) => Change::Delete(self.delete(s, target, ctes)?),
+            Statement::Merge(s) => Change::Merge(Box::new(self.merge(s, target, ctes)?)),
+            _ => return Err(DovetailError::unsupported("this statement here")),
+        })
+    }
+
+    fn cte(&self, def: &dovetail_sql::CteDef, parent: Option<&Frame>, ctes: &Ctes, change: &mut Option<(usize, Change)>) -> Result<Cte> {
         let depth = parent.map_or(0, Frame::depth);
         let rename = |query: &mut Query| -> Result<()> {
             if def.columns.len() > query.columns.len() {
@@ -386,8 +469,22 @@ impl<'a> Analyzer<'a> {
             Ok(())
         };
         let known = |plan: Option<Plan>, columns: &[(String, SqlType)]| {
-            Rc::new(Cte { name: def.name.clone(), columns: columns.to_vec(), plan, depth, used: Cell::new(false) })
+            Rc::new(Cte { name: def.name.clone(), columns: columns.to_vec(), plan, depth, used: Cell::new(false), is_silent: false })
         };
+        if let Some(stmt) = &def.change {
+            let id = self.id();
+            let mut ctes = ctes.clone();
+            if def.recursive {
+                // It must not use itself.
+                ctes.push(known(None, &[]));
+            }
+            let made = self.change(stmt, &ctes)?;
+            let mut query = Query { plan: Plan::Changed { id }, columns: made.returning().map_or(vec![], |r| r.columns.clone()) };
+            let is_silent = made.returning().is_none();
+            *change = Some((id, made));
+            rename(&mut query)?;
+            return Ok(Cte { name: def.name.clone(), columns: query.columns, plan: Some(query.plan), depth, used: Cell::new(false), is_silent });
+        }
         let mut query = None;
         if def.recursive {
             let mut ctes = ctes.clone();
@@ -442,7 +539,7 @@ impl<'a> Analyzer<'a> {
         rename(&mut query)?;
         let cached = query.plan.outer_columns().is_empty() && !query.plan.uses_working_rows();
         let plan = Plan::Cte { id: self.id(), plan: Arc::new(query.plan), cached };
-        Ok(Cte { name: def.name.clone(), columns: query.columns, plan: Some(plan), depth, used: Cell::new(false) })
+        Ok(Cte { name: def.name.clone(), columns: query.columns, plan: Some(plan), depth, used: Cell::new(false), is_silent: false })
     }
 
     // -----------------------------------------------------------------------------------------
@@ -572,10 +669,13 @@ impl<'a> Analyzer<'a> {
                         let message = format!("recursive reference to query \"{name}\" must not appear within its non-recursive term");
                         return error("42P19", message);
                     };
+                    if cte.is_silent {
+                        return error("0A000", format!("WITH query \"{name}\" does not have a RETURNING clause"));
+                    }
                     cte.used.set(true);
                     let mut plan = plan.clone();
                     let by = around.depth() - cte.depth;
-                    if !matches!(plan, Plan::Cte { cached: true, .. } | Plan::Working { .. }) {
+                    if !matches!(plan, Plan::Cte { cached: true, .. } | Plan::Working { .. } | Plan::Changed { .. }) {
                         self.move_in(&mut plan, by);
                     }
                     return of_query(Query { plan, columns: cte.columns.clone() }, short, width);

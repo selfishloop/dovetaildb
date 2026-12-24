@@ -16,7 +16,7 @@ use crate::catalog::TableEntry;
 use crate::connection::{plan_for, Args, Client, Counter, PreparedStatement, QueryResult, Sink};
 use crate::json_index::JsonIndexKind;
 use crate::session::{no_relation, split_name, Context};
-use crate::write::Planned;
+use dovetail_query::analyze::write::{Change, Main};
 use crate::{definitions, Database};
 
 fn text(s: impl Into<String>) -> Value {
@@ -230,24 +230,19 @@ impl Client {
 
     fn explain(&mut self, db: &Database, stmt: &Statement, args: Args) -> Result<Vec<Vec<Value>>> {
         let prepared = PreparedStatement::new(stmt.clone(), "");
-        if !matches!(stmt, Statement::Select(_) | Statement::Insert(_) | Statement::Update(_) | Statement::Delete(_)) {
+        if !matches!(stmt, Statement::Select(_) | Statement::Insert(_) | Statement::Update(_) | Statement::Delete(_) | Statement::Merge(_)) {
             return Err(DovetailError::unsupported("EXPLAIN for this statement"));
         }
         self.reading(db, |cx| {
             let ready = plan_for(cx, &prepared, args)?;
             let mut lines = Lines(vec![]);
-            let change = match &ready.planned {
-                Planned::Select(query) => {
-                    lines.plan(&query.plan, 0);
-                    None
-                }
-                Planned::Insert(i) => Some(("Insert", &i.table, &i.plan)),
-                Planned::Update(u) => Some(("Update", &u.table, &u.plan)),
-                Planned::Delete(d) => Some(("Delete", &d.table, &d.plan)),
-            };
-            if let Some((what, table, plan)) = change {
-                lines.add(0, format!("{what} on {}", split_name(&table.name).1));
-                lines.plan(plan, 1);
+            match &ready.work.main {
+                Main::Change(change) => lines.change(change, 0),
+                Main::Select(query) => lines.plan(&query.plan, 0),
+            }
+            for (_, change) in ready.work.first.iter().chain(&ready.work.last) {
+                lines.add(0, "CTE".into());
+                lines.change(change, 1);
             }
             Ok(lines.0.into_iter().map(|line| vec![text(line)]).collect())
         })
@@ -360,6 +355,17 @@ impl Lines {
         });
     }
 
+    fn change(&mut self, change: &Change, depth: usize) {
+        let what = match change {
+            Change::Insert(_) => "Insert",
+            Change::Update(_) => "Update",
+            Change::Delete(_) => "Delete",
+            Change::Merge(_) => "Merge",
+        };
+        self.add(depth, format!("{what} on {}", split_name(&change.table().name).1));
+        self.plan(change.plan(), depth + 1);
+    }
+
     fn plan(&mut self, plan: &Plan, depth: usize) {
         if stack::is_low() {
             return stack::grow(|| self.plan(plan, depth));
@@ -383,6 +389,7 @@ impl Lines {
             Plan::Cte { plan, cached, .. } => (if *cached { "CTE Scan" } else { "Subquery Scan" }.into(), vec![plan]),
             Plan::Recursive { base, step, .. } => ("Recursive Union".into(), vec![base, step]),
             Plan::Working { .. } => ("WorkTable Scan".into(), vec![]),
+            Plan::Changed { .. } => ("CTE Scan".into(), vec![]),
         };
         self.add(depth, name);
         for input in inputs {

@@ -75,7 +75,7 @@ fn a_transaction_finds_old_versions_and_own_changes_by_key_list() {
     fill(&db, 100);
     let sum = "SELECT SUM(n), COUNT(*) FROM t WHERE id IN (2, 4, 6)";
     let mut old = Connection::new(db.clone());
-    old.execute_sql("BEGIN").unwrap();
+    old.execute_sql_batch("BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1").unwrap();
     let before = old.execute_sql(sum).unwrap().rows;
     let mut c = Connection::new(db.clone());
     c.execute_sql("BEGIN").unwrap();

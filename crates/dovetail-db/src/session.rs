@@ -9,6 +9,7 @@ use std::time::Duration;
 use dovetail_common::timezone::Zone;
 use dovetail_common::{DovetailError, Result, SqlType, TableId, Value};
 use dovetail_json::JsonKeyDict;
+use dovetail_query::analyze::write::TargetTable;
 use dovetail_query::cast::Names;
 use dovetail_query::eval::{Database as QueryDatabase, Emit, ScanRequest};
 use dovetail_query::plan::{LockedTable, Relation, Row, Table};
@@ -570,6 +571,12 @@ impl QueryDatabase for Context<'_> {
 
     fn transaction_time(&self) -> i64 {
         self.now
+    }
+
+    fn target(&self, name: &str) -> Result<TargetTable> {
+        let entry = self.table(name)?;
+        let primary_key = entry.primary_key().map(|(c, _)| c.name.clone());
+        Ok(TargetTable { table: self.plan_table(entry), rules: self.rules(entry)?.columns.clone(), primary_key })
     }
 
     fn lock_row(&self, locked: &LockedTable, key: i64) -> Result<bool> {

@@ -1,4 +1,4 @@
-//! Runs INSERT, UPDATE and DELETE: constraints, foreign keys and triggers.
+//! Runs INSERT, UPDATE, DELETE and MERGE: constraints, foreign keys and triggers.
 //!
 //! The rows are found before the first one is written, so that a statement does not see its own changes.
 //! Foreign keys are checked at the end of a statement, and what they and AFTER triggers change is done by
@@ -10,19 +10,19 @@ use std::sync::Arc;
 
 use dovetail_common::stack;
 use dovetail_common::{DovetailError, Result, SqlType, Value};
-use dovetail_query::analyze::write::{Arbiter, Delete, Insert, OnConflict, Returning, Update};
+use dovetail_query::analyze::write::{Arbiter, Change, Delete, Insert, Main, Merge, MergeStep, OnConflict, Returning, Update, Work};
 use dovetail_query::analyze::{Analyzer, Query};
 use dovetail_query::eval::{eval_owned, Env, Scope};
 use dovetail_query::exec::{collect, run};
 use dovetail_query::plan::{Expr, Plan, Row, SubqueryKind, Table};
 use dovetail_sql::lexer::{tokenize, tokens_to_sql, Token};
-use dovetail_sql::{parse_sql, At, BinaryOp, DeleteStmt, Expr as Ast, ForeignKeyAction, Statement, TriggerEvent, TriggerTiming};
+use dovetail_sql::{parse_sql, At, BinaryOp, DeleteStmt, Expr as Ast, ForeignKeyAction, MergeWhen, Statement, TriggerEvent, TriggerTiming};
 use dovetail_storage::{decode_i64_key, encode_i64_key, encode_row, row_xmin_xmax, RowView};
 use dovetail_txn::lock_manager::{lock_block, note_blocker, Blocker};
 use dovetail_txn::Snapshot;
 
 use crate::catalog::{ConstraintKind, ForeignKey, TableEntry, Trigger};
-use crate::rules::{key_text, storage_of, target, violation, Rules};
+use crate::rules::{key_text, storage_of, violation, Rules};
 use crate::session::{split_name, Context};
 use crate::tx::{conflict, Key, Put, Tx};
 
@@ -31,64 +31,44 @@ const MAX_DEPTH: usize = 16;
 /// Rows that are written at once if nothing else has to be done for them.
 const CHUNK: usize = 4096;
 
-#[derive(Debug, Clone)]
-pub(crate) enum Planned {
-    Select(Query),
-    Insert(Insert),
-    Update(Update),
-    Delete(Delete),
+/// Names and types of the rows that a statement returns.
+pub(crate) fn columns(work: &Work) -> &[(String, SqlType)] {
+    match &work.main {
+        Main::Select(query) => &query.columns,
+        Main::Change(change) => change.returning().map_or(&[], |r| &r.columns),
+    }
 }
 
-impl Planned {
-    /// Names and types of the rows that the statement returns.
-    pub fn columns(&self) -> &[(String, SqlType)] {
-        let returning = match self {
-            Planned::Select(query) => return &query.columns,
-            Planned::Insert(i) => &i.returning,
-            Planned::Update(u) => &u.returning,
-            Planned::Delete(d) => &d.returning,
-        };
-        returning.as_ref().map_or(&[], |r| &r.columns)
+/// The query, if the statement is nothing else.
+pub(crate) fn only_query(work: &Work) -> Option<&Query> {
+    match &work.main {
+        Main::Select(query) if work.first.is_empty() && work.last.is_empty() => Some(query),
+        _ => None,
     }
+}
 
-    /// What finds the rows.
-    pub fn plan(&self) -> &Plan {
-        match self {
-            Planned::Select(query) => &query.plan,
-            Planned::Insert(i) => &i.plan,
-            Planned::Update(u) => &u.plan,
-            Planned::Delete(d) => &d.plan,
-        }
-    }
+fn changes(work: &Work) -> impl Iterator<Item = &Change> {
+    let main = match &work.main {
+        Main::Select(_) => None,
+        Main::Change(change) => Some(change),
+    };
+    work.first.iter().map(|(_, c)| c).chain(main).chain(work.last.iter().map(|(_, c)| c))
+}
 
-    pub fn is_write(&self) -> bool {
-        !matches!(self, Planned::Select(_))
-    }
+/// All plans of a statement.
+pub(crate) fn plans(work: &Work) -> impl Iterator<Item = &Plan> {
+    let query = match &work.main {
+        Main::Select(query) => Some(&query.plan),
+        Main::Change(_) => None,
+    };
+    changes(work).map(Change::plan).chain(query)
 }
 
 /// Makes the plan of a query or a statement that changes rows, and finds the types of its parameters.
-pub(crate) fn plan(cx: &Context, stmt: &Statement, types: Vec<SqlType>) -> Result<(Planned, Vec<SqlType>)> {
+pub(crate) fn plan(cx: &Context, stmt: &Statement, types: Vec<SqlType>) -> Result<(Work, Vec<SqlType>)> {
     let analyzer = Analyzer::new(cx, types);
-    let name = match stmt {
-        Statement::Select(select) => {
-            let query = analyzer.select(select)?;
-            return Ok((Planned::Select(query), analyzer.param_types()));
-        }
-        Statement::Insert(s) => &s.table_name,
-        Statement::Update(s) => &s.table_name,
-        Statement::Delete(s) => &s.table_name,
-        _ => return Err(DovetailError::unsupported("this statement here")),
-    };
-    let entry = cx.table(name)?;
-    let (table, rules) = (cx.plan_table(entry), cx.rules(entry)?);
-    let target = target(entry, &table, &rules);
-    let planned = match stmt {
-        Statement::Insert(s) => Planned::Insert(analyzer.insert(s, target)?),
-        Statement::Update(s) => Planned::Update(analyzer.update(s, target)?),
-        Statement::Delete(s) => Planned::Delete(analyzer.delete(s, target)?),
-        _ => return Err(DovetailError::unsupported("this statement here")),
-    };
-    Ok((planned, analyzer.param_types()))
+    let work = analyzer.statement(stmt)?;
+    Ok((work, analyzer.param_types()))
 }
 
 pub(crate) struct Written {
@@ -148,8 +128,8 @@ fn compile(entry: &TableEntry, trigger: &Trigger) -> Result<Vec<Body>> {
             i += 1;
         }
         let statement = parse_sql(&tokens_to_sql(&tokens))?;
-        if !matches!(statement, Statement::Select(_) | Statement::Insert(_) | Statement::Update(_) | Statement::Delete(_)) {
-            return Err(DovetailError::unsupported("a trigger with other statements than SELECT, INSERT, UPDATE and DELETE"));
+        if !matches!(statement, Statement::Select(_) | Statement::Insert(_) | Statement::Update(_) | Statement::Delete(_) | Statement::Merge(_)) {
+            return Err(DovetailError::unsupported("a trigger with other statements than SELECT, INSERT, UPDATE, DELETE and MERGE"));
         }
         let types = params.iter().map(|(_, column)| entry.columns[*column].ty.clone()).collect();
         bodies.push(Body { statement, params, types });
@@ -168,20 +148,35 @@ fn reads(e: &Expr, table: &Table) -> bool {
 }
 
 fn plan_reads(plan: &Plan, table: &Table) -> bool {
+    let mut found = false;
+    read_tables(plan, &mut |read| found |= read.oid == table.oid);
+    found
+}
+
+/// Calls `f` for the tables that a plan and the subqueries in it read.
+fn read_tables(plan: &Plan, f: &mut dyn FnMut(&Arc<Table>)) {
     use dovetail_query::plan::Source;
-    fn in_source(source: &Source, table: &Table) -> bool {
+    fn in_source(source: &Source, f: &mut dyn FnMut(&Arc<Table>)) {
         if stack::is_low() {
-            return stack::grow(|| in_source(source, table));
+            return stack::grow(|| in_source(source, f));
         }
         match source {
-            Source::Scan(scan) => scan.table.oid == table.oid,
-            Source::Join(join) => in_source(&join.left, table) || in_source(&join.right, table),
-            Source::Lookup { source, .. } | Source::Filter { source, .. } => in_source(source, table),
+            Source::Scan(scan) => f(&scan.table),
+            Source::Join(join) => {
+                in_source(&join.left, f);
+                in_source(&join.right, f);
+            }
+            Source::Lookup { source, .. } | Source::Filter { source, .. } => in_source(source, f),
             // `any` finds those.
-            _ => false,
+            _ => {}
         }
     }
-    plan.any(&mut |p| matches!(p, Plan::Source { source, .. } if in_source(source, table)))
+    plan.any(&mut |p| {
+        if let Plan::Source { source, .. } = p {
+            in_source(source, f);
+        }
+        false
+    });
 }
 
 /// Subqueries that stand next to the rows a statement writes must see the table as it was before. Their
@@ -220,7 +215,7 @@ fn has_null(values: &[Value]) -> bool {
     values.iter().any(|v| *v == Value::Null)
 }
 
-fn key_in(row: &Row) -> Result<Key> {
+fn key_in(row: &[Value]) -> Result<Key> {
     match row.first() {
         Some(Value::Int64(n)) => Ok(encode_i64_key(*n)),
         _ => Err(DovetailError::sql("XX000", "the plan gives no key")),
@@ -235,22 +230,24 @@ pub(crate) struct Writer<'w> {
     bodies: HashMap<u32, Rc<Vec<Body>>>,
     /// How to find rows by the values of some columns, by the definition of the table.
     lookups: HashMap<(u64, Vec<usize>, Vec<SqlType>), Rc<Plan>>,
+    /// The rows that the parts of a statement have changed, if it has several.
+    changed: Option<HashSet<(u32, Key)>>,
 }
 
 impl<'w> Writer<'w> {
     /// After an error the caller must undo everything since the start of the statement.
-    pub fn run(cx: &'w Context<'w>, tx: &'w mut Tx, planned: &Planned, params: &[Value]) -> Result<Written> {
-        Writer::new(cx, tx, 0).statement(planned, params)
+    pub fn run(cx: &'w Context<'w>, tx: &'w mut Tx, work: &Work, params: &[Value]) -> Result<Written> {
+        Writer::new(cx, tx, 0).statement(work, params)
     }
 
     /// Runs an INSERT for each of many sets of parameters as one statement. Returns the number of rows.
     pub fn run_many(
         cx: &'w Context<'w>,
         tx: &'w mut Tx,
-        planned: &Planned,
+        work: &Work,
         next: &mut dyn FnMut() -> Result<Option<Vec<Value>>>,
     ) -> Result<u64> {
-        let Planned::Insert(insert) = planned else { return Err(DovetailError::sql("XX000", "not an INSERT")) };
+        let Main::Change(Change::Insert(insert)) = &work.main else { return Err(DovetailError::sql("XX000", "not an INSERT")) };
         let mut writer = Writer::new(cx, tx, 0);
         let mut affected = 0;
         while let Some(params) = next()? {
@@ -261,24 +258,101 @@ impl<'w> Writer<'w> {
     }
 
     fn new(cx: &'w Context<'w>, tx: &'w mut Tx, depth: usize) -> Self {
-        Writer { cx, tx, queue: VecDeque::new(), depth, bodies: HashMap::new(), lookups: HashMap::new() }
+        Writer { cx, tx, queue: VecDeque::new(), depth, bodies: HashMap::new(), lookups: HashMap::new(), changed: None }
     }
 
-    fn statement(&mut self, planned: &Planned, params: &[Value]) -> Result<Written> {
+    fn statement(&mut self, work: &Work, params: &[Value]) -> Result<Written> {
         // Queries may use indexes that are not up to date yet.
         self.tx.flush_deltas(self.cx.db)?;
         let env = Env::new(self.cx, params);
-        let written = match planned {
-            Planned::Select(query) => {
+        if !work.first.is_empty() || !work.last.is_empty() {
+            self.changed = Some(HashSet::new());
+            self.freeze(work, &env)?;
+        }
+        for (id, change) in &work.first {
+            let written = self.change(change, &env)?;
+            env.keep(*id, written.rows);
+        }
+        let written = match &work.main {
+            Main::Select(query) => {
                 let rows = collect(&query.plan, None, &env)?;
                 Written { affected: rows.len() as u64, rows }
             }
-            Planned::Insert(insert) => self.insert(insert, &env)?,
-            Planned::Update(update) => self.update(update, &env)?,
-            Planned::Delete(delete) => self.delete(delete, &env)?,
+            Main::Change(change) => self.change(change, &env)?,
         };
+        for (id, change) in &work.last {
+            let written = self.change(change, &env)?;
+            env.keep(*id, written.rows);
+        }
         self.finish()?;
         Ok(written)
+    }
+
+    /// All parts of a statement see the tables as they are before the first of them has changed anything.
+    fn freeze(&self, work: &Work, env: &Env) -> Result<()> {
+        let query = match &work.main {
+            Main::Select(query) => Some(&query.plan),
+            Main::Change(_) => None,
+        };
+        let count = work.first.len();
+        let mut written: Vec<&Arc<Table>> = vec![];
+        let mut has_triggers = false;
+        for (i, change) in changes(work).map(Some).chain([None]).enumerate() {
+            // The query comes behind the first statements.
+            for plan in query.iter().filter(|_| i == count) {
+                self.freeze_for(&[], Some(*plan), &written, has_triggers, env)?;
+            }
+            let Some(change) = change else { break };
+            self.freeze_for(&change.exprs(), Some(change.plan()), &written, has_triggers, env)?;
+            written.push(change.table());
+            let entry = self.entry(change.table())?;
+            has_triggers |= self.cx.catalog.triggers.keys().any(|(table, _)| *table == entry.id);
+        }
+        Ok(())
+    }
+
+    /// `written` are the tables that others change before the plan and the expressions are used. Triggers
+    /// may change any table.
+    fn freeze_for(&self, exprs: &[&Expr], plan: Option<&Plan>, written: &[&Arc<Table>], any: bool, env: &Env) -> Result<()> {
+        let mut tables = vec![];
+        let mut add = |plan: &Plan| {
+            read_tables(plan, &mut |table| {
+                if any || written.iter().any(|w| w.oid == table.oid) {
+                    tables.push(table.clone());
+                }
+            })
+        };
+        plan.into_iter().for_each(&mut add);
+        for e in exprs {
+            e.any(&mut |e, _| {
+                if let Expr::Subquery(q) = e {
+                    add(&q.plan);
+                }
+                false
+            });
+        }
+        tables.iter().try_for_each(|table| env.freeze(table))
+    }
+
+    fn change(&mut self, change: &Change, env: &Env) -> Result<Written> {
+        match change {
+            Change::Insert(insert) => self.insert(insert, env),
+            Change::Update(update) => self.update(update, env),
+            Change::Delete(delete) => self.delete(delete, env),
+            Change::Merge(merge) => self.merge(merge, env),
+        }
+    }
+
+    /// Notes that this part of the statement has changed a row.
+    fn note(&mut self, entry: &TableEntry, key: Key) {
+        if let Some(changed) = &mut self.changed {
+            changed.insert((entry.id, key));
+        }
+    }
+
+    /// If another part has changed the row. The first one counts, as in PostgreSQL.
+    fn is_changed(&self, entry: &TableEntry, key: Key) -> bool {
+        self.changed.as_ref().is_some_and(|changed| changed.contains(&(entry.id, key)))
     }
 
     fn entry(&self, table: &Table) -> Result<Arc<TableEntry>> {
@@ -346,7 +420,7 @@ impl<'w> Writer<'w> {
                 return Err(self.duplicate(entry, index, &row));
             };
             let Some(update) = &rule.update else { return Ok(()) };
-            if touched.contains(&other) {
+            if touched.contains(&other) || self.is_changed(entry, other) {
                 return Err(DovetailError::sql("21000", "ON CONFLICT DO UPDATE command cannot affect row a second time"));
             }
             self.tx.lock_row(db, entry, other)?;
@@ -365,12 +439,15 @@ impl<'w> Writer<'w> {
             }
             let Some((key, new)) = self.update_row(entry, rules, other, &old, new, env)? else { return Ok(()) };
             touched.insert(key);
+            self.note(entry, other);
+            self.note(entry, key);
             written.affected += 1;
             return self.give(&insert.returning, &new, &old, &[], env, written);
         };
         if insert.on_conflict.as_ref().is_some_and(|c| c.update.is_some()) {
             touched.insert(key);
         }
+        self.note(entry, key);
         written.affected += 1;
         if insert.returning.is_some() {
             let nothing = vec![Value::Null; row.len()];
@@ -425,7 +502,7 @@ impl<'w> Writer<'w> {
             update.columns.iter().zip(&row[1..]).for_each(|(c, v)| new[*c] = v.clone());
             new
         };
-        if rows.len() > 1 && update.returning.is_none() && self.is_plain(&entry) && !entry.key.is_some_and(|k| update.columns.contains(&k)) {
+        if rows.len() > 1 && update.returning.is_none() && self.changed.is_none() && self.is_plain(&entry) && !entry.key.is_some_and(|k| update.columns.contains(&k)) {
             for chunk in rows.chunks(CHUNK) {
                 let (mut keys, mut bytes, mut ends) = (vec![], vec![], vec![]);
                 let mut encoded = vec![];
@@ -444,10 +521,15 @@ impl<'w> Writer<'w> {
             return Ok(written);
         }
         for (key, row) in rows {
+            if self.is_changed(&entry, key) {
+                continue;
+            }
             // A trigger or a foreign key may have deleted it since.
             let Some(old) = self.read(&entry, key)? else { continue };
             let new = changed(&old, &row);
-            let Some((_, new)) = self.update_row(&entry, &rules, key, &old, new, env)? else { continue };
+            let Some((new_key, new)) = self.update_row(&entry, &rules, key, &old, new, env)? else { continue };
+            self.note(&entry, key);
+            self.note(&entry, new_key);
             written.affected += 1;
             self.give(&update.returning, &new, &old, &row[count + 1..], env, &mut written)?;
         }
@@ -460,14 +542,18 @@ impl<'w> Writer<'w> {
         self.tx.write_to(self.cx.db, &entry)?;
         let mut written = Written { affected: 0, rows: vec![] };
         let rows = self.target_rows(&delete.plan, env)?;
-        if rows.len() > 1 && delete.returning.is_none() && self.is_plain(&entry) {
+        if rows.len() > 1 && delete.returning.is_none() && self.changed.is_none() && self.is_plain(&entry) {
             let keys: Vec<Key> = rows.into_iter().map(|(key, _)| key).collect();
             written.affected = self.tx.write_many(self.cx.db, &entry, &keys, None)?;
             return Ok(written);
         }
         let needs_old = delete.returning.is_some();
         for (key, row) in rows {
+            if self.is_changed(&entry, key) {
+                continue;
+            }
             let Some(old) = self.delete_row(&entry, key, needs_old)? else { continue };
+            self.note(&entry, key);
             written.affected += 1;
             if needs_old {
                 let nothing = vec![Value::Null; old.len()];
@@ -475,6 +561,103 @@ impl<'w> Writer<'w> {
             }
         }
         Ok(written)
+    }
+
+    fn merge(&mut self, merge: &Merge, env: &Env) -> Result<Written> {
+        enum Step {
+            Update(Key, Vec<Value>),
+            Delete(Key),
+            Insert(Row),
+        }
+        let entry = self.entry(&merge.table)?;
+        let rules = self.cx.rules(&entry)?;
+        run_subqueries_first(merge.returning.iter().flat_map(|r| &r.exprs), &merge.table, env)?;
+        self.tx.write_to(self.cx.db, &entry)?;
+        let count = merge.table.columns.len();
+        // What to do is decided for all rows before the first one is written.
+        let mut steps = vec![];
+        run(&merge.plan, None, env, true, &mut |row| {
+            let when = match (&row[count], row.last()) {
+                (Value::Null, _) => MergeWhen::NotMatchedByTarget,
+                (_, Some(Value::Null) | None) => MergeWhen::NotMatchedBySource,
+                _ => MergeWhen::Matched,
+            };
+            let scope = Scope::new(row, None);
+            for case in merge.cases.iter().filter(|c| c.when == when) {
+                if case.condition.as_ref().map_or(Ok(Some(true)), |c| c.test(&scope, env))? != Some(true) {
+                    continue;
+                }
+                let values = |exprs: &[Expr]| exprs.iter().map(|e| eval_owned(e, &scope, env)).collect::<Result<Vec<_>>>();
+                let key = || key_in(&row[count..]);
+                let step = match &case.step {
+                    MergeStep::Nothing => break,
+                    MergeStep::Update(columns, exprs) => (Some(columns), Step::Update(key()?, values(exprs)?)),
+                    MergeStep::Delete => (None, Step::Delete(key()?)),
+                    MergeStep::Insert(exprs) => (None, Step::Insert(values(exprs)?)),
+                };
+                let others = if merge.returning.is_some() { row[count + 1..row.len() - 1].to_vec() } else { vec![] };
+                steps.push((step, others));
+                break;
+            }
+            Ok(true)
+        })?;
+        let mut written = Written { affected: 0, rows: vec![] };
+        let mut touched = HashSet::new();
+        let nothing = vec![Value::Null; count];
+        for ((columns, step), others) in steps {
+            if let Step::Update(key, _) | Step::Delete(key) = &step {
+                if self.is_changed(&entry, *key) && !touched.contains(key) {
+                    continue;
+                }
+                if !touched.insert(*key) {
+                    return Err(DovetailError::sql("21000", "MERGE command cannot affect row a second time"));
+                }
+            }
+            let (action, old, new) = match step {
+                Step::Insert(row) => ("INSERT", nothing.clone(), self.insert_row(&entry, &rules, row, env)?),
+                Step::Delete(key) => {
+                    let Some(old) = self.delete_row(&entry, key, true)? else { continue };
+                    self.note(&entry, key);
+                    ("DELETE", old, nothing.clone())
+                }
+                Step::Update(key, values) => {
+                    let Some(old) = self.read(&entry, key)? else { continue };
+                    let mut new = old.clone();
+                    columns.into_iter().flatten().zip(values).for_each(|(c, v)| new[*c] = v);
+                    let Some((new_key, new)) = self.update_row(&entry, &rules, key, &old, new, env)? else { continue };
+                    self.note(&entry, key);
+                    self.note(&entry, new_key);
+                    ("UPDATE", old, new)
+                }
+            };
+            written.affected += 1;
+            if merge.returning.is_some() {
+                let current = if action == "DELETE" { &old } else { &new };
+                let rest = [&others[..], &new, &[Value::Text(action.into())]].concat();
+                self.give(&merge.returning, current, &old, &rest, env, &mut written)?;
+            }
+        }
+        Ok(written)
+    }
+
+    /// Inserts a row that must not have a conflict with others.
+    fn insert_row(&mut self, entry: &Arc<TableEntry>, rules: &Rules, mut row: Row, env: &Env) -> Result<Row> {
+        self.fire(entry, TriggerTiming::Before, TriggerEvent::Insert, None, Some(&row))?;
+        rules.generate(&mut row, env)?;
+        rules.check(entry, &row, env)?;
+        let key = loop {
+            let key = self.new_key(entry, &row)?;
+            match self.tx.put(self.cx.db, entry, key, &row, false)? {
+                Put::Done => break key,
+                // The counter of a table without a key column was behind.
+                Put::Conflict { index: None, .. } if entry.key.is_none() => continue,
+                Put::Conflict { index, .. } => return Err(self.duplicate(entry, index, &row)),
+            }
+        };
+        self.note(entry, key);
+        self.refers(entry, key, None, &row);
+        self.after(entry, TriggerEvent::Insert, None, Some(&row));
+        Ok(row)
     }
 
     // -----------------------------------------------------------------------------------------
@@ -607,8 +790,8 @@ impl<'w> Writer<'w> {
                     row.map_or(Value::Null, |row| row[*column].clone())
                 };
                 let params: Vec<Value> = body.params.iter().map(value).collect();
-                let (planned, _) = plan(self.cx, &body.statement, body.types.clone())?;
-                Writer::new(self.cx, self.tx, self.depth + 1).statement(&planned, &params)?;
+                let (work, _) = plan(self.cx, &body.statement, body.types.clone())?;
+                Writer::new(self.cx, self.tx, self.depth + 1).statement(&work, &params)?;
             }
         }
         Ok(!triggers.is_empty())
@@ -702,14 +885,15 @@ impl<'w> Writer<'w> {
                     where_clause: all,
                     returning: None,
                 };
-                let (table, rules) = (latest.plan_table(entry), latest.rules(entry)?);
-                let plan = Analyzer::new(&latest, id.2.clone()).delete(&stmt, target(entry, &table, &rules))?.plan;
-                let plan = Rc::new(plan);
+                let Main::Change(Change::Delete(delete)) = plan(&latest, &Statement::Delete(stmt), id.2.clone())?.0.main else {
+                    return Err(DovetailError::sql("XX000", "the plan of a foreign key is not a DELETE"));
+                };
+                let plan = Rc::new(delete.plan);
                 self.lookups.insert(id, plan.clone());
                 plan
             }
         };
-        collect(&plan, None, &Env::new(&latest, values))?.iter().map(key_in).collect()
+        collect(&plan, None, &Env::new(&latest, values))?.iter().map(|row| key_in(row)).collect()
     }
 
     fn check_parent(&mut self, child: &Arc<TableEntry>, constraint: usize, keys: &[Key], values: &[Value]) -> Result<()> {

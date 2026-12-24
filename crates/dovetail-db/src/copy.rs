@@ -326,7 +326,7 @@ impl Client {
             if copy.header {
                 input.next()?;
             }
-            let written = Writer::run_many(&cx, tx, &ready.planned, &mut || {
+            let written = Writer::run_many(&cx, tx, &ready.work, &mut || {
                 check_query_canceled()?;
                 let Some(fields) = input.next()? else { return Ok(None) };
                 if fields.len() > columns.len() {

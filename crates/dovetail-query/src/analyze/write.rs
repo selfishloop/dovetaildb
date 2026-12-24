@@ -1,4 +1,4 @@
-//! INSERT, UPDATE and DELETE, and the expressions of constraints, defaults and partial indexes.
+//! INSERT, UPDATE, DELETE and MERGE, and the expressions of constraints, defaults and partial indexes.
 //!
 //! The plan of a statement finds or makes the rows. The database then writes them.
 
@@ -6,10 +6,10 @@ use std::sync::Arc;
 
 use dovetail_common::{Result, SqlType, Value};
 use dovetail_sql::{Assignment, At, DeleteStmt, Expr as Ast, InsertSource, InsertStmt, OnConflictAction, OnConflictClause, SelectItem, SelectStmt, UpdateStmt};
-use dovetail_sql::{JoinClause, TableAlias, TableFactor};
+use dovetail_sql::{JoinClause, MergeAction, MergeStmt, MergeWhen, TableAlias, TableFactor};
 
 use super::expr::{Ctx, Place};
-use super::{error, Analyzer, Column, Ctes, Frame, Rel, Typed};
+use super::{error, Analyzer, Column, Ctes, Frame, Query, Rel, Typed};
 use crate::cast::{cast_kind, CastKind};
 use crate::plan::{Expr, Join, JoinKind, Plan, Scan, Source, Table};
 
@@ -91,6 +91,121 @@ pub struct Delete {
     pub returning: Option<Returning>,
 }
 
+/// What a row of the target or the source leads to.
+#[derive(Debug, Clone)]
+pub enum MergeStep {
+    Nothing,
+    /// The new values of the columns.
+    Update(Vec<usize>, Vec<Expr>),
+    Delete,
+    /// Values for all columns.
+    Insert(Vec<Expr>),
+}
+
+#[derive(Debug, Clone)]
+pub struct MergeCase {
+    pub when: MergeWhen,
+    pub condition: Option<Expr>,
+    pub step: MergeStep,
+}
+
+#[derive(Debug, Clone)]
+pub struct Merge {
+    pub table: Arc<Table>,
+    /// Gives the row of the target with its key and then that of the source with TRUE behind it. All of
+    /// one of the two is NULL if there is none. The expressions of the cases are over it.
+    pub plan: Plan,
+    pub cases: Vec<MergeCase>,
+    /// Expressions over the row of the target that counts, the old row, that of the source, the new row
+    /// and the name of the action.
+    pub returning: Option<Returning>,
+}
+
+/// A statement that changes rows.
+#[derive(Debug, Clone)]
+pub enum Change {
+    Insert(Insert),
+    Update(Update),
+    Delete(Delete),
+    Merge(Box<Merge>),
+}
+
+impl Change {
+    pub fn table(&self) -> &Arc<Table> {
+        match self {
+            Change::Insert(c) => &c.table,
+            Change::Update(c) => &c.table,
+            Change::Delete(c) => &c.table,
+            Change::Merge(c) => &c.table,
+        }
+    }
+
+    /// What finds the rows.
+    pub fn plan(&self) -> &Plan {
+        match self {
+            Change::Insert(c) => &c.plan,
+            Change::Update(c) => &c.plan,
+            Change::Delete(c) => &c.plan,
+            Change::Merge(c) => &c.plan,
+        }
+    }
+
+    pub fn returning(&self) -> Option<&Returning> {
+        match self {
+            Change::Insert(c) => c.returning.as_ref(),
+            Change::Update(c) => c.returning.as_ref(),
+            Change::Delete(c) => c.returning.as_ref(),
+            Change::Merge(c) => c.returning.as_ref(),
+        }
+    }
+
+    /// The expressions outside of the plan.
+    pub fn exprs(&self) -> Vec<&Expr> {
+        let mut all: Vec<&Expr> = self.returning().iter().flat_map(|r| &r.exprs).collect();
+        match self {
+            Change::Insert(c) => {
+                let update = c.on_conflict.as_ref().and_then(|c| c.update.as_ref());
+                all.extend(update.iter().flat_map(|u| u.values.iter().chain(&u.filter)));
+            }
+            Change::Merge(c) => {
+                for case in &c.cases {
+                    all.extend(&case.condition);
+                    if let MergeStep::Update(_, values) | MergeStep::Insert(values) = &case.step {
+                        all.extend(values);
+                    }
+                }
+            }
+            _ => {}
+        }
+        all
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum Main {
+    Select(Query),
+    Change(Change),
+}
+
+/// A statement with those of its WITH clause that change data. All of them see the tables as they were
+/// before. The numbers are those of [`Plan::Changed`].
+#[derive(Debug, Clone)]
+pub struct Work {
+    pub first: Vec<(usize, Change)>,
+    pub main: Main,
+    pub last: Vec<(usize, Change)>,
+}
+
+/// What the database knows about a table to be written to.
+pub struct TargetTable {
+    pub table: Arc<Table>,
+    pub rules: Vec<ColumnRule>,
+    pub primary_key: Option<String>,
+}
+
+/// The name of a table that only `merge_action()` can find.
+pub(super) const MERGE_ACTION: &str = "merge_action()";
+
 /// Completes expressions that stand outside of a plan.
 fn finished(exprs: Vec<Expr>) -> Vec<Expr> {
     let mut plan = Plan::Values(vec![exprs]);
@@ -120,6 +235,61 @@ fn find_column(table: &Table, name: &str) -> Result<usize> {
         Some(i) => Ok(i),
         None => error("42703", format!("column \"{name}\" of relation \"{}\" does not exist", table.name)),
     }
+}
+
+/// The columns that an INSERT gives values for.
+struct InsertInto<'t> {
+    target: Target<'t>,
+    columns: Vec<usize>,
+    has_names: bool,
+    overriding: bool,
+}
+
+impl<'t> InsertInto<'t> {
+    fn new(target: Target<'t>, names: Option<&[String]>, overriding: bool) -> Result<InsertInto<'t>> {
+        let table = target.table;
+        let columns = match names {
+            Some(names) => {
+                let columns = names.iter().map(|n| find_column(table, n)).collect::<Result<Vec<_>>>()?;
+                if let Some(i) = (1..columns.len()).find(|i| columns[..*i].contains(&columns[*i])) {
+                    return error("42701", format!("column \"{}\" specified more than once", names[i]));
+                }
+                columns
+            }
+            None => (0..table.columns.len()).collect(),
+        };
+        Ok(InsertInto { target, columns, has_names: names.is_some(), overriding })
+    }
+
+    fn check_count(&self, count: usize) -> Result<()> {
+        if count > self.columns.len() {
+            return error("42601", "INSERT has more expressions than target columns");
+        }
+        if self.has_names && count < self.columns.len() {
+            return error("42601", "INSERT has more target columns than expressions");
+        }
+        Ok(())
+    }
+
+    /// If the column may have a value other than DEFAULT.
+    fn check(&self, column: usize) -> Result<()> {
+        let (rule, name) = (&self.target.rules[column], &self.target.table.columns[column].name);
+        if rule.generated || rule.identity_always && !self.overriding {
+            return error("428C9", format!("cannot insert a non-DEFAULT value into column \"{name}\""));
+        }
+        Ok(())
+    }
+}
+
+/// Moves the columns of a frame to other slots.
+fn move_columns(frame: &mut Frame, to: impl Fn(usize) -> usize) {
+    let columns = frame.rels.iter_mut().flat_map(|r| &mut r.columns).chain(&mut frame.visible);
+    columns.for_each(|c| {
+        c.value.expr.replace(&mut |e, depth| match e {
+            Expr::Column(i) if depth == 0 => Some(Expr::Column(to(*i))),
+            _ => None,
+        });
+    });
 }
 
 impl Analyzer<'_> {
@@ -181,39 +351,14 @@ impl Analyzer<'_> {
     // INSERT
     // -----------------------------------------------------------------------------------------
 
-    pub fn insert(&self, stmt: &InsertStmt, target: Target) -> Result<Insert> {
+    pub(super) fn insert(&self, stmt: &InsertStmt, target: Target, ctes: &Ctes) -> Result<Insert> {
         let table = target.table;
-        let columns = match &stmt.columns {
-            Some(names) => {
-                let columns = names.iter().map(|n| find_column(table, n)).collect::<Result<Vec<_>>>()?;
-                if let Some(i) = (1..columns.len()).find(|i| columns[..*i].contains(&columns[*i])) {
-                    return error("42701", format!("column \"{}\" specified more than once", names[i]));
-                }
-                columns
-            }
-            None => (0..table.columns.len()).collect(),
-        };
-        let check_count = |count: usize| {
-            if count > columns.len() {
-                return error("42601", "INSERT has more expressions than target columns");
-            }
-            if stmt.columns.is_some() && count < columns.len() {
-                return error("42601", "INSERT has more target columns than expressions");
-            }
-            Ok(())
-        };
-        let refused = |column: usize| {
-            let (rule, name) = (&target.rules[column], &table.columns[column].name);
-            if rule.generated || rule.identity_always && !stmt.overriding {
-                return error("428C9", format!("cannot insert a non-DEFAULT value into column \"{name}\""));
-            }
-            Ok(())
-        };
-        let ctes = self.with(&stmt.ctes, None, &vec![])?;
+        let into = InsertInto::new(target, stmt.columns.as_deref(), stmt.overriding)?;
+        let ctes = self.with(&stmt.ctes, None, ctes)?;
         let bare = Frame::below(None);
         let mut plan = match &stmt.source {
             InsertSource::DefaultValues => {
-                Plan::Values(vec![(0..table.columns.len()).map(|c| self.default_of(target, c)).collect::<Result<_>>()?])
+                Plan::Values(vec![self.with_defaults(target, vec![None; table.columns.len()])?])
             }
             InsertSource::Values(rows) => {
                 let mut all = Vec::with_capacity(rows.len());
@@ -221,26 +366,16 @@ impl Analyzer<'_> {
                     if row.len() != rows[0].len() {
                         return error("42601", "VALUES lists must all be the same length");
                     }
-                    check_count(row.len())?;
-                    let mut values: Vec<Option<Expr>> = vec![None; table.columns.len()];
-                    let mut ctx = Ctx::new(&bare, &ctes, Place::Clause("VALUES"));
-                    for (e, column) in row.iter().zip(&columns) {
-                        if *e != Ast::Default {
-                            refused(*column)?;
-                            values[*column] = Some(self.value_for(e, table, *column, &mut ctx)?);
-                        }
-                    }
-                    let complete = values.into_iter().enumerate().map(|(c, v)| v.map_or_else(|| self.default_of(target, c), Ok));
-                    all.push(complete.collect::<Result<Vec<_>>>()?);
+                    all.push(self.new_row(&into, row, &mut Ctx::new(&bare, &ctes, Place::Clause("VALUES")))?);
                 }
                 Plan::Values(all)
             }
             InsertSource::Query(select) => {
                 let mut query = self.query(select, None, &ctes)?;
-                check_count(query.columns.len())?;
+                into.check_count(query.columns.len())?;
                 let mut values: Vec<Option<Expr>> = vec![None; table.columns.len()];
-                for (i, column) in columns.iter().take(query.columns.len()).enumerate() {
-                    refused(*column)?;
+                for (i, column) in into.columns.iter().take(query.columns.len()).enumerate() {
+                    into.check(*column)?;
                     let to = &table.columns[*column];
                     if query.columns[i].1 == SqlType::Unknown {
                         self.set_output(&mut query, i, &to.ty.base())?;
@@ -248,8 +383,7 @@ impl Analyzer<'_> {
                     let value = Typed::new(Expr::Column(i), query.columns[i].1.clone());
                     values[*column] = Some(self.assigned(value, &to.name, &to.ty, "expression")?);
                 }
-                let complete = values.into_iter().enumerate().map(|(c, v)| v.map_or_else(|| self.default_of(target, c), Ok));
-                Plan::Project { input: Box::new(query.plan), exprs: complete.collect::<Result<_>>()? }
+                Plan::Project { input: Box::new(query.plan), exprs: self.with_defaults(target, values)? }
             }
         };
         crate::optimize::finish(&mut plan);
@@ -257,6 +391,24 @@ impl Analyzer<'_> {
         let on_conflict = stmt.on_conflict.as_ref().map(|c| self.on_conflict(c, target, name, &ctes)).transpose()?;
         let returning = self.returning(stmt.returning.as_deref(), table, name, Frame::default(), 0, false, &ctes)?;
         Ok(Insert { table: table.clone(), plan, or_replace: stmt.or_replace, on_conflict, returning })
+    }
+
+    /// Values for all columns from one row of VALUES.
+    fn new_row(&self, into: &InsertInto, row: &[Ast], ctx: &mut Ctx) -> Result<Vec<Expr>> {
+        into.check_count(row.len())?;
+        let table = into.target.table;
+        let mut values: Vec<Option<Expr>> = vec![None; table.columns.len()];
+        for (e, column) in row.iter().zip(&into.columns) {
+            if *e != Ast::Default {
+                into.check(*column)?;
+                values[*column] = Some(self.value_for(e, table, *column, ctx)?);
+            }
+        }
+        self.with_defaults(into.target, values)
+    }
+
+    fn with_defaults(&self, target: Target, values: Vec<Option<Expr>>) -> Result<Vec<Expr>> {
+        values.into_iter().enumerate().map(|(c, v)| v.map_or_else(|| self.default_of(target, c), Ok)).collect()
     }
 
     fn default_of(&self, target: Target, column: usize) -> Result<Expr> {
@@ -433,9 +585,9 @@ impl Analyzer<'_> {
         Ok((source, all, others, width))
     }
 
-    pub fn update(&self, stmt: &UpdateStmt, target: Target) -> Result<Update> {
+    pub(super) fn update(&self, stmt: &UpdateStmt, target: Target, ctes: &Ctes) -> Result<Update> {
         let table = target.table;
-        let ctes = self.with(&stmt.ctes, None, &vec![])?;
+        let ctes = self.with(&stmt.ctes, None, ctes)?;
         let name = stmt.alias.as_deref().unwrap_or(short_name(&stmt.table_name));
         let (source, frame, others, width) = self.joined_target(table, name, stmt.from.as_ref(), &stmt.joins, &ctes)?;
         let (columns, values) = self.assignments(&stmt.assignments, target, &frame, &ctes)?;
@@ -452,9 +604,9 @@ impl Analyzer<'_> {
         Ok(Update { table: table.clone(), plan, columns, returning })
     }
 
-    pub fn delete(&self, stmt: &DeleteStmt, target: Target) -> Result<Delete> {
+    pub(super) fn delete(&self, stmt: &DeleteStmt, target: Target, ctes: &Ctes) -> Result<Delete> {
         let table = target.table;
-        let ctes = self.with(&stmt.ctes, None, &vec![])?;
+        let ctes = self.with(&stmt.ctes, None, ctes)?;
         let name = stmt.alias.as_deref().unwrap_or(short_name(&stmt.table_name));
         let (source, frame, others, width) = self.joined_target(table, name, stmt.using.as_ref(), &stmt.joins, &ctes)?;
         let conditions = self.conditions(stmt.where_clause.as_ref(), &frame, &ctes)?;
@@ -483,13 +635,7 @@ impl Analyzer<'_> {
     fn returning(&self, items: Option<&[SelectItem]>, table: &Arc<Table>, name: &str, mut others: Frame<'static>, first: usize, deleted: bool, ctes: &Ctes) -> Result<Option<Returning>> {
         let Some(items) = items else { return Ok(None) };
         let count = table.columns.len();
-        let columns = others.rels.iter_mut().flat_map(|r| &mut r.columns).chain(&mut others.visible);
-        columns.for_each(|c| {
-            c.value.expr.replace(&mut |e, depth| match e {
-                Expr::Column(i) if depth == 0 => Some(Expr::Column(i - first + 2 * count)),
-                _ => None,
-            });
-        });
+        move_columns(&mut others, |i| i - first + 2 * count);
         let mut frame = frame_of(vec![rel_of(table, name, if deleted { count } else { 0 })]);
         frame.rels.extend(others.rels);
         frame.visible.extend(others.visible);
@@ -498,13 +644,121 @@ impl Analyzer<'_> {
                 frame.rels.push(rel_of(table, other, offset));
             }
         }
-        let mut ctx = Ctx::new(&frame, ctes, Place::Clause("RETURNING"));
+        self.returned(items, &frame, ctes).map(Some)
+    }
+
+    fn returned(&self, items: &[SelectItem], frame: &Frame, ctes: &Ctes) -> Result<Returning> {
+        let mut ctx = Ctx::new(frame, ctes, Place::Clause("RETURNING"));
         let (mut exprs, mut columns) = (vec![], vec![]);
         for (name, typed) in self.projection(items, &mut ctx)? {
             let ty = if typed.ty == SqlType::Unknown { SqlType::Text } else { typed.ty.clone() };
             exprs.push(self.convert(typed, &ty, false)?);
             columns.push((name, ty));
         }
-        Ok(Some(Returning { exprs: finished(exprs), columns }))
+        Ok(Returning { exprs: finished(exprs), columns })
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // MERGE
+    // -----------------------------------------------------------------------------------------
+
+    pub(super) fn merge(&self, stmt: &MergeStmt, target: Target, ctes: &Ctes) -> Result<Merge> {
+        let table = target.table;
+        let ctes = self.with(&stmt.ctes, None, ctes)?;
+        let name = stmt.alias.as_deref().unwrap_or(short_name(&stmt.table_name));
+        for when in [MergeWhen::Matched, MergeWhen::NotMatchedByTarget, MergeWhen::NotMatchedBySource] {
+            let mut same = stmt.clauses.iter().filter(|c| c.when == when).skip_while(|c| c.condition.is_some());
+            if same.nth(1).is_some() {
+                return error("42601", "unreachable WHEN clause specified after unconditional WHEN clause");
+            }
+        }
+        let count = table.columns.len();
+        let mut scan = Scan::new(table.clone(), 0);
+        scan.key_slot = Some(count);
+        let own = frame_of(vec![rel_of(table, name, 0)]);
+        // The source gets a column that tells if there is a row.
+        let mut width = 0;
+        let (source, mut others) = self.joined(&stmt.source, &[], Frame::default(), &ctes, &mut width)?;
+        if others.rels.iter().any(|r| r.name == name) {
+            return error("42712", format!("name \"{name}\" specified more than once"));
+        }
+        let mut exprs: Vec<Expr> = (0..width).map(Expr::Column).collect();
+        exprs.push(Expr::Const(Value::Bool(true)));
+        let plan = Plan::Project { input: Box::new(self.optimized(source, vec![], width)), exprs };
+        move_columns(&mut others, |i| i + count + 1);
+        others.rels.iter_mut().for_each(|r| r.table = None);
+        let mut both = own.clone();
+        both.rels.extend(others.rels.iter().cloned());
+        both.visible.extend(others.visible.iter().cloned());
+        let on = self.condition(&stmt.on, &mut Ctx::new(&both, &ctes, Place::Clause("JOIN conditions")), "JOIN/ON")?;
+        let has = |when| stmt.clauses.iter().any(|c| c.when == when);
+        let all = count + 1 + width + 1;
+        let source = Source::Join(Box::new(Join {
+            kind: match (has(MergeWhen::NotMatchedBySource), has(MergeWhen::NotMatchedByTarget)) {
+                (false, false) => JoinKind::Inner,
+                (true, false) => JoinKind::Left,
+                (false, true) => JoinKind::Right,
+                (true, true) => JoinKind::Full,
+            },
+            left: Source::Scan(Box::new(scan)),
+            right: Source::Query { plan: Box::new(plan), offset: count + 1, width: width + 1, filter: None, lateral: false },
+            keys: vec![],
+            on: Some(on),
+            left_slots: vec![],
+            right_slots: vec![],
+            dependent: false,
+            id: None,
+        }));
+        let mut plan = Plan::Project { input: Box::new(self.optimized(source, vec![], all)), exprs: (0..all).map(Expr::Column).collect() };
+        crate::optimize::finish(&mut plan);
+
+        let mut cases = vec![];
+        for clause in &stmt.clauses {
+            let frame = match clause.when {
+                MergeWhen::Matched => &both,
+                MergeWhen::NotMatchedByTarget => &others,
+                MergeWhen::NotMatchedBySource => &own,
+            };
+            let condition = match &clause.condition {
+                Some(e) => finished(vec![self.condition(e, &mut Ctx::new(frame, &ctes, Place::Clause("MERGE WHEN conditions")), "WHEN")?]).pop(),
+                None => None,
+            };
+            let step = match &clause.action {
+                MergeAction::Nothing => MergeStep::Nothing,
+                MergeAction::Delete => MergeStep::Delete,
+                MergeAction::Update(assignments) => {
+                    let (columns, values) = self.assignments(assignments, target, frame, &ctes)?;
+                    MergeStep::Update(columns, finished(values))
+                }
+                MergeAction::Insert { columns, overriding, values } => {
+                    let into = InsertInto::new(target, columns.as_deref(), *overriding)?;
+                    let mut ctx = Ctx::new(frame, &ctes, Place::Clause("VALUES"));
+                    MergeStep::Insert(finished(match values {
+                        Some(row) => self.new_row(&into, row, &mut ctx)?,
+                        None => self.with_defaults(target, vec![None; count])?,
+                    }))
+                }
+            };
+            cases.push(MergeCase { when: clause.when, condition, step });
+        }
+        let returning = match &stmt.returning {
+            Some(items) => {
+                let mut frame = others.clone();
+                move_columns(&mut frame, |i| i - (count + 1) + 2 * count);
+                let own = rel_of(table, name, 0);
+                frame.visible.extend(own.columns.iter().cloned());
+                frame.rels.push(own);
+                for (other, offset) in [("new", 2 * count + width), ("old", count)] {
+                    if frame.rels.iter().all(|r| r.name != other) {
+                        frame.rels.push(rel_of(table, other, offset));
+                    }
+                }
+                let action = Column { name: "action".into(), value: Typed::new(Expr::Column(3 * count + width), SqlType::Text) };
+                frame.rels.push(Rel { name: MERGE_ACTION.into(), columns: vec![action], table: None, is_value: false });
+                Some(self.returned(items, &frame, &ctes)?)
+            }
+            None => None,
+        };
+        Ok(Merge { table: table.clone(), plan, cases, returning })
     }
 }

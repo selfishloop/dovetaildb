@@ -19,7 +19,8 @@ use crate::catalog::{Catalog, TableEntry};
 pub use crate::cursor::SqlRowCursor;
 use crate::session::{are_current, Context, Session};
 use crate::tx::{conflict, Tx};
-use crate::write::{plan, Planned, Writer};
+use crate::write::{columns, only_query, plan, plans, Writer};
+use dovetail_query::analyze::write::{Main, Work};
 use crate::{ddl, Database};
 
 /// How often a statement is planned again because others change the schema.
@@ -101,7 +102,9 @@ fn merged(results: Vec<QueryResult>) -> QueryResult {
 
 /// A plan and what it was made for.
 pub(crate) struct Ready {
-    pub planned: Planned,
+    pub work: Work,
+    /// If the statement changes data or locks rows.
+    pub is_write: bool,
     /// The types that the caller has given for the parameters.
     declared: Vec<SqlType>,
     pub params: Vec<SqlType>,
@@ -233,18 +236,21 @@ impl<'a> Args<'a> {
 
 pub(crate) fn make_plan(cx: &Context, stmt: &Statement, declared: Vec<SqlType>) -> Result<Ready> {
     cx.used.borrow_mut().clear();
-    let (planned, params) = plan(cx, stmt, declared.clone())?;
+    let (work, params) = plan(cx, stmt, declared.clone())?;
     let session = if cx.catalog.has_temporary() { cx.session.id } else { 0 };
     let search_path = cx.session.setting("search_path").unwrap_or_default();
     let zone = cx.session.setting("timezone").unwrap_or_default();
     let mut locked = vec![];
-    planned.plan().any(&mut |p| {
-        if let Plan::Lock { tables, .. } = p {
-            locked.extend(tables.iter().map(|t| t.table.clone()));
-        }
-        false
-    });
-    Ok(Ready { planned, declared, params, version: cx.catalog.version, search_path, session, used: cx.used.take(), locked, zone })
+    for plan in plans(&work) {
+        plan.any(&mut |p| {
+            if let Plan::Lock { tables, .. } = p {
+                locked.extend(tables.iter().map(|t| t.table.clone()));
+            }
+            false
+        });
+    }
+    let is_write = !locked.is_empty() || only_query(&work).is_none();
+    Ok(Ready { work, is_write, declared, params, version: cx.catalog.version, search_path, session, used: cx.used.take(), locked, zone })
 }
 
 /// The plan of a statement: the last one if it is still good.
@@ -535,20 +541,20 @@ impl Client {
         let _op = db.ops.enter();
         match &prepared.stmt {
             Statement::Select(_) => {
-                let has_locks = self.reading(db, |cx| {
+                let is_write = self.reading(db, |cx| {
                     let ready = plan_for(cx, prepared, args)?;
-                    if !ready.locked.is_empty() {
+                    if ready.is_write {
                         return Ok(true);
                     }
                     let params = args.bind(&ready, cx)?;
-                    let Planned::Select(query) = &ready.planned else { return Err(DovetailError::StalePlan) };
+                    let Some(query) = only_query(&ready.work) else { return Err(DovetailError::StalePlan) };
                     sink.start(&query.columns)?;
                     run(&query.plan, None, &Env::new(cx, &params), true, &mut |row| sink.row(row, cx))?;
                     Ok(false)
                 })?;
-                if has_locks { self.change_rows(db, prepared, args, sink) } else { Ok(0) }
+                if is_write { self.change_rows(db, prepared, args, sink) } else { Ok(0) }
             }
-            Statement::Insert(_) | Statement::Update(_) | Statement::Delete(_) => self.change_rows(db, prepared, args, sink),
+            Statement::Insert(_) | Statement::Update(_) | Statement::Delete(_) | Statement::Merge(_) => self.change_rows(db, prepared, args, sink),
             Statement::Begin(modes) => {
                 if self.tx.is_some() {
                     self.notices.push(("25001", "there is already a transaction in progress".into()));
@@ -589,6 +595,7 @@ impl Client {
             Statement::Insert(_) => "INSERT",
             Statement::Update(_) => "UPDATE",
             Statement::Select(_) => "SELECT FOR UPDATE",
+            Statement::Merge(_) => "MERGE",
             _ => "DELETE",
         })?;
         let (ready, written) = self.writing(db, |session, tx, now| {
@@ -597,11 +604,11 @@ impl Client {
             let ready = plan_for(&cx, prepared, args)?;
             let params = args.bind(&ready, &cx)?;
             cx.allow_locks(tx, &ready.locked)?;
-            let written = Writer::run(&cx, tx, &ready.planned, &params);
+            let written = Writer::run(&cx, tx, &ready.work, &params);
             cx.end(tx);
             Ok((ready, written?))
         })?;
-        let columns = ready.planned.columns();
+        let columns = columns(&ready.work);
         if !columns.is_empty() {
             // Names of tables in the rows are those after the statement.
             self.reading(db, |cx| {
@@ -614,16 +621,16 @@ impl Client {
                 Ok(())
             })?;
         }
-        Ok(if ready.planned.is_write() { written.affected } else { 0 })
+        Ok(if matches!(ready.work.main, Main::Change(_)) { written.affected } else { 0 })
     }
 
     /// The types of the parameters and of the result, without running the statement.
     pub fn describe(&mut self, db: &Database, prepared: &PreparedStatement, declared: &[SqlType]) -> Result<Description> {
         let _op = db.ops.enter();
         match &prepared.stmt {
-            Statement::Select(_) | Statement::Insert(_) | Statement::Update(_) | Statement::Delete(_) => self.reading(db, |cx| {
+            Statement::Select(_) | Statement::Insert(_) | Statement::Update(_) | Statement::Delete(_) | Statement::Merge(_) => self.reading(db, |cx| {
                 let ready = plan_for(cx, prepared, Args::Typed { declared, values: &[] })?;
-                Ok(Description { params: ready.params.clone(), columns: ready.planned.columns().to_vec() })
+                Ok(Description { params: ready.params.clone(), columns: columns(&ready.work).to_vec() })
             }),
             stmt => Ok(Description { params: vec![], columns: self.utility_columns(stmt) }),
         }

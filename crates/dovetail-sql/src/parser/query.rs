@@ -56,15 +56,42 @@ impl Parser {
                 p.consume_kw("MATERIALIZED");
             }
             p.expect_token(Token::LParen)?;
-            if ["INSERT", "UPDATE", "DELETE"].iter().any(|kw| p.peek_kw(kw)) {
-                return Err(DovetailError::unsupported("a statement that changes data in WITH"));
+            let start = p.position();
+            let mut change = None;
+            if p.at_change() {
+                change = Some(p.nested(|p| p.parse_change(vec![]))?);
+            } else if p.consume_kw("WITH") {
+                let ctes = p.nested(|p| p.parse_ctes())?;
+                if p.at_change() {
+                    change = Some(p.nested(|p| p.parse_change(ctes))?);
+                } else {
+                    p.rewind(start);
+                }
             }
-            let query = p.parse_select()?;
+            let query = if change.is_some() { SelectStmt::default() } else { p.parse_select()? };
             p.expect_token(Token::RParen)?;
             if p.peek_kw("SEARCH") || p.peek_kw("CYCLE") {
                 return Err(DovetailError::unsupported("SEARCH and CYCLE"));
             }
-            Ok(CteDef { name, columns, query, recursive })
+            Ok(CteDef { name, columns, query, change: change.map(Box::new), recursive })
+        })
+    }
+
+    pub(super) fn at_change(&self) -> bool {
+        ["INSERT", "UPDATE", "DELETE", "MERGE"].iter().any(|kw| self.peek_kw(kw))
+    }
+
+    /// Must follow [`Self::at_change`].
+    pub(super) fn parse_change(&mut self, ctes: Vec<CteDef>) -> Result<Statement> {
+        Ok(if self.consume_kw("INSERT") {
+            Statement::Insert(self.parse_insert(ctes)?)
+        } else if self.consume_kw("UPDATE") {
+            Statement::Update(self.parse_update(ctes)?)
+        } else if self.consume_kw("DELETE") {
+            Statement::Delete(self.parse_delete(ctes)?)
+        } else {
+            self.expect_kw("MERGE")?;
+            Statement::Merge(Box::new(self.parse_merge(ctes)?))
         })
     }
 
@@ -600,14 +627,7 @@ impl Parser {
             Token::LParen if !self.at_query_after_parens() => Some(self.parse_ident_list()?),
             _ => None,
         };
-        let mut overriding = false;
-        if self.consume_kw("OVERRIDING") {
-            overriding = self.consume_kw("SYSTEM");
-            if !overriding {
-                return Err(DovetailError::unsupported("OVERRIDING USER VALUE"));
-            }
-            self.expect_kw("VALUE")?;
-        }
+        let overriding = self.parse_overriding()?;
         let source = if self.consume_kws(&["DEFAULT", "VALUES"]) {
             InsertSource::DefaultValues
         } else if self.peek_kw("VALUES") {
@@ -636,6 +656,78 @@ impl Parser {
         }
         let returning = self.parse_returning()?;
         Ok(InsertStmt { ctes, table_name, alias, columns, source, or_replace, overriding, on_conflict, returning })
+    }
+
+    fn parse_overriding(&mut self) -> Result<bool> {
+        if !self.consume_kw("OVERRIDING") {
+            return Ok(false);
+        }
+        if !self.consume_kw("SYSTEM") {
+            return Err(DovetailError::unsupported("OVERRIDING USER VALUE"));
+        }
+        self.expect_kw("VALUE")?;
+        Ok(true)
+    }
+
+    pub(super) fn parse_merge(&mut self, ctes: Vec<CteDef>) -> Result<MergeStmt> {
+        self.expect_kw("INTO")?;
+        self.consume_kw("ONLY");
+        let table_name = self.parse_qualified_name()?;
+        let alias = self.parse_alias()?;
+        self.expect_kw("USING")?;
+        let mut source = self.parse_table_factor()?;
+        let joins = self.parse_joins(false)?;
+        if !joins.is_empty() {
+            source = TableFactor::Nested { from: Box::new(source), joins, alias: TableAlias::default() };
+        }
+        self.expect_kw("ON")?;
+        let on = self.parse_expr()?;
+        let mut clauses = vec![];
+        while self.consume_kw("WHEN") {
+            let is_not = self.consume_kw("NOT");
+            self.expect_kw("MATCHED")?;
+            let when = if !is_not {
+                MergeWhen::Matched
+            } else if self.consume_kws(&["BY", "SOURCE"]) {
+                MergeWhen::NotMatchedBySource
+            } else {
+                self.consume_kws(&["BY", "TARGET"]);
+                MergeWhen::NotMatchedByTarget
+            };
+            let condition = if self.consume_kw("AND") { Some(self.parse_expr()?) } else { None };
+            self.expect_kw("THEN")?;
+            let inserts = when == MergeWhen::NotMatchedByTarget;
+            let action = if self.consume_kws(&["DO", "NOTHING"]) {
+                MergeAction::Nothing
+            } else if inserts {
+                self.expect_kw("INSERT")?;
+                let columns = if self.peek() == &Token::LParen { Some(self.parse_ident_list()?) } else { None };
+                let overriding = self.parse_overriding()?;
+                let values = if self.consume_kws(&["DEFAULT", "VALUES"]) {
+                    None
+                } else {
+                    self.expect_kw("VALUES")?;
+                    let mut rows = self.parse_value_rows()?;
+                    if rows.len() != 1 {
+                        return Err(self.unexpected());
+                    }
+                    rows.pop()
+                };
+                MergeAction::Insert { columns, overriding, values }
+            } else if self.consume_kw("DELETE") {
+                MergeAction::Delete
+            } else {
+                self.expect_kw("UPDATE")?;
+                self.expect_kw("SET")?;
+                MergeAction::Update(self.parse_assignments()?)
+            };
+            clauses.push(MergeClause { when, condition, action });
+        }
+        if clauses.is_empty() {
+            return Err(self.unexpected());
+        }
+        let returning = self.parse_returning()?;
+        Ok(MergeStmt { ctes, table_name, alias, source, on, clauses, returning })
     }
 
     fn parse_on_conflict(&mut self) -> Result<OnConflictClause> {

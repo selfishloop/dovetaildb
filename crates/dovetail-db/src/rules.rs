@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use dovetail_common::{DovetailError, Result, SqlType, TableId, TableSchema, Value, Violation};
 use dovetail_json::JsonKeyDict;
-use dovetail_query::analyze::write::{ColumnRule, Target};
+use dovetail_query::analyze::write::ColumnRule;
 use dovetail_query::analyze::Analyzer;
 use dovetail_query::cast::{value_text, Names};
 use dovetail_query::eval::{eval_owned, Database, Emit, Env, ScanRequest, Scope};
@@ -243,6 +243,3 @@ pub(crate) fn has_changed(before: u64, now: u64) -> bool {
     now > before * 4 || before > now * 4
 }
 
-pub(crate) fn target<'t>(entry: &'t TableEntry, table: &'t Arc<Table>, rules: &'t Rules) -> Target<'t> {
-    Target { table, rules: &rules.columns, primary_key: entry.primary_key().map(|(c, _)| &c.name[..]) }
-}

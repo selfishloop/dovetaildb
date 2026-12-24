@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 
 use dovetail_common::{DovetailError, Result, SqlType, Value};
 use dovetail_json::JsonKeyDict;
-use dovetail_query::analyze::write::{ColumnRule, Returning, Target};
+use dovetail_query::analyze::write::{Change, ColumnRule, Main, Returning, TargetTable, Work};
 use dovetail_query::analyze::Analyzer;
 use dovetail_query::cast::{value_text, Names};
 use dovetail_query::eval::{eval_owned, Database, Emit, Env, ScanRequest, Scope};
@@ -91,6 +91,11 @@ impl Database for Memory {
         dovetail_common::datetime::now_micros()
     }
 
+    fn target(&self, name: &str) -> Result<TargetTable> {
+        let stored = self.table(name)?;
+        Ok(TargetTable { table: stored.table.clone(), rules: stored.rules.clone(), primary_key: None })
+    }
+
     /// Nobody else is here.
     fn lock_row(&self, _: &dovetail_query::plan::LockedTable, _: i64) -> Result<bool> {
         Ok(true)
@@ -111,10 +116,6 @@ impl Memory {
 }
 
 impl Stored {
-    fn target(&self) -> Target<'_> {
-        Target { table: &self.table, rules: &self.rules, primary_key: None }
-    }
-
     fn rows(&self) -> &Rows {
         self.table.handle.downcast_ref().unwrap()
     }
@@ -155,13 +156,24 @@ fn answer(db: &Memory, sql: &str, tag: &str, count: usize, returning: &Option<Re
 /// `None` for statements that this database does not know.
 fn run(db: &Memory, sql: &str) -> Result<Option<(String, String)>> {
     let done = |tag: String| Ok(Some((tag, String::new())));
-    match dovetail_sql::parse_sql(sql)? {
-        Statement::Select(stmt) => {
-            let query = Analyzer::new(db, vec![]).select(&stmt)?;
+    let stmt = dovetail_sql::parse_sql(sql)?;
+    let work = match &stmt {
+        Statement::Insert(insert) if insert.on_conflict.is_some() || insert.or_replace => return Ok(None),
+        Statement::Select(_) | Statement::Insert(_) | Statement::Update(_) | Statement::Delete(_) => {
+            let Work { first, main, last } = Analyzer::new(db, vec![]).statement(&stmt)?;
+            if !first.is_empty() || !last.is_empty() {
+                return Ok(None);
+            }
+            Some(main)
+        }
+        _ => None,
+    };
+    match (stmt, work) {
+        (Statement::Select(_), Some(Main::Select(query))) => {
             let rows = collect(&query.plan, None, &Env::new(db, &[]))?;
             Ok(Some(rows_as_text(db, sql, &query.columns, &rows)))
         }
-        Statement::CreateTable(stmt) if stmt.as_query.is_none() => {
+        (Statement::CreateTable(stmt), _) if stmt.as_query.is_none() => {
             if db.tables.borrow().contains_key(&stmt.name) {
                 return Err(DovetailError::sql("42P07", "relation already exists"));
             }
@@ -194,17 +206,16 @@ fn run(db: &Memory, sql: &str) -> Result<Option<(String, String)>> {
             db.tables.borrow_mut().insert(stmt.name, stored);
             done("CREATE TABLE".into())
         }
-        Statement::DropTable { names, .. } => {
+        (Statement::DropTable { names, .. }, _) => {
             names.iter().for_each(|n| drop(db.tables.borrow_mut().remove(n)));
             done("DROP TABLE".into())
         }
-        Statement::CreateView { name, columns, query, .. } => {
+        (Statement::CreateView { name, columns, query, .. }, _) => {
             db.views.borrow_mut().insert(name, (columns, Arc::from(query)));
             done("CREATE VIEW".into())
         }
-        Statement::Insert(stmt) if stmt.on_conflict.is_none() && !stmt.or_replace => {
+        (Statement::Insert(stmt), Some(Main::Change(Change::Insert(insert)))) => {
             let stored = db.table(&stmt.table_name)?;
-            let insert = Analyzer::new(db, vec![]).insert(&stmt, stored.target())?;
             let env = Env::new(db, &[]);
             let new = collect(&insert.plan, None, &env)?;
             let mut all = stored.rows().lock().unwrap().clone();
@@ -218,9 +229,8 @@ fn run(db: &Memory, sql: &str) -> Result<Option<(String, String)>> {
             *stored.rows().lock().unwrap() = all;
             answer(db, sql, "INSERT 0", new.len(), &insert.returning, out)
         }
-        Statement::Update(stmt) => {
+        (Statement::Update(stmt), Some(Main::Change(Change::Update(update)))) => {
             let stored = db.table(&stmt.table_name)?;
-            let update = Analyzer::new(db, vec![]).update(&stmt, stored.target())?;
             let mut all = stored.rows().lock().unwrap().clone();
             let (mut done, mut out) = (HashSet::new(), vec![]);
             for found in collect(&update.plan, None, &Env::new(db, &[]))? {
@@ -238,9 +248,8 @@ fn run(db: &Memory, sql: &str) -> Result<Option<(String, String)>> {
             *stored.rows().lock().unwrap() = all;
             answer(db, sql, "UPDATE", done.len(), &update.returning, out)
         }
-        Statement::Delete(stmt) => {
+        (Statement::Delete(stmt), Some(Main::Change(Change::Delete(delete)))) => {
             let stored = db.table(&stmt.table_name)?;
-            let delete = Analyzer::new(db, vec![]).delete(&stmt, stored.target())?;
             let mut all: Vec<Option<Row>> = stored.rows().lock().unwrap().iter().cloned().map(Some).collect();
             let mut out = vec![];
             for found in collect(&delete.plan, None, &Env::new(db, &[]))? {

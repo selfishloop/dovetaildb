@@ -14,6 +14,7 @@ use dovetail_common::timezone::Zone;
 use dovetail_common::{check_query_canceled, DovetailError, Result, SqlType, Value};
 use dovetail_json::JsonKeyDict;
 
+use crate::analyze::write::TargetTable;
 use crate::array::Array;
 use crate::cast::{cast, value_text, Names};
 use crate::exec::{self, HashTable};
@@ -51,6 +52,10 @@ pub trait Database: Names {
     fn system(&self, name: &str, args: &[Value]) -> Result<Value>;
     /// When the transaction started.
     fn transaction_time(&self) -> i64;
+    /// A table that a statement in a WITH clause changes.
+    fn target(&self, name: &str) -> Result<TargetTable> {
+        Err(DovetailError::unsupported(format!("changing \"{name}\" here")))
+    }
     /// Locks the row with this key. The result is false if it must be skipped.
     fn lock_row(&self, locked: &LockedTable, _key: i64) -> Result<bool> {
         Err(DovetailError::unsupported(format!("{} here", locked.lock.sql())))
@@ -73,6 +78,8 @@ pub struct Env<'a> {
     /// Rows of CTEs, recursions and joins.
     pub(crate) rows: RefCell<HashMap<usize, Rc<Vec<Row>>>>,
     pub(crate) tables: RefCell<HashMap<usize, Rc<HashTable>>>,
+    /// Rows of tables, with their keys, as they were before the statement changed them; by OID.
+    pub(crate) frozen: RefCell<HashMap<i64, Rc<Vec<Row>>>>,
 }
 
 /// Results of a subquery by the values of the columns around it.
@@ -131,7 +138,39 @@ impl<'a> Env<'a> {
             sets: RefCell::default(),
             rows: RefCell::default(),
             tables: RefCell::default(),
+            frozen: RefCell::default(),
         }
+    }
+
+    /// From now on queries see the table as it is now, whatever happens to it.
+    pub fn freeze(&self, table: &Table) -> Result<()> {
+        if self.frozen.borrow().contains_key(&table.oid) {
+            return Ok(());
+        }
+        let count = table.columns.len();
+        let columns: Vec<usize> = (0..count).collect();
+        let request = ScanRequest {
+            table,
+            access: &Access::All,
+            order: None,
+            columns: &columns,
+            filter_columns: 0,
+            offset: 0,
+            key_slot: Some(count),
+            filter_is_pure: true,
+        };
+        let (mut rows, mut row) = (vec![], vec![Value::Null; count + 1]);
+        self.db.scan(&request, &mut row, &mut |_| Ok(true), &mut |row| {
+            rows.push(row.clone());
+            Ok(true)
+        })?;
+        self.frozen.borrow_mut().insert(table.oid, Rc::new(rows));
+        Ok(())
+    }
+
+    /// Gives the result of a statement in a WITH clause to those that read it.
+    pub fn keep(&self, id: usize, rows: Vec<Row>) {
+        self.rows.borrow_mut().insert(id, Rc::new(rows));
     }
 
     /// The time of the transaction, which does not change until its end.

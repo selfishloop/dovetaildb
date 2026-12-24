@@ -131,7 +131,7 @@ fn estimate_plan(plan: &Plan) -> f64 {
         Plan::SetOperation { left, right, .. } => estimate_plan(left) + estimate_plan(right),
         Plan::Cte { plan, .. } => estimate_plan(plan),
         Plan::Recursive { base, .. } => estimate_plan(base) * 10.0,
-        Plan::Working { .. } => 10.0,
+        Plan::Working { .. } | Plan::Changed { .. } => 10.0,
     }
 }
 
@@ -683,7 +683,7 @@ fn prune(plan: &mut Plan, wanted: Option<&Slots>, uses: &HashMap<usize, usize>, 
             slots.extend(source_slots(source));
             prune_source(source, &slots, uses, once);
         }
-        Plan::Values(_) | Plan::Working { .. } => {}
+        Plan::Values(_) | Plan::Working { .. } | Plan::Changed { .. } => {}
         Plan::Filter { input, condition } => {
             add(&mut std::iter::once(&*condition));
             prune(input, own.as_ref(), uses, once);

@@ -48,3 +48,11 @@ Different from PostgreSQL:
 * The wait has an end even without `lock_timeout`, and a statement outside of a transaction then gets `40001`.
 * `COPY FROM` in a transaction does not wait, because its input can be read only once.
 * `FOR UPDATE` for a view next to a `WITH` clause is refused.
+
+## Statements with several parts
+
+`WITH x AS (UPDATE ..)` makes a `Work`: the changes whose rows the statement needs, the statement itself and
+the changes that run after it. All of them see the tables as they were before. For that, a table that one part
+changes and a later one reads is copied first (`Env::freeze`), so its rows must fit into memory. A row that
+one part has changed is left alone by the others, as in PostgreSQL. `MERGE` decides for all rows what to do
+before it writes the first one.

@@ -70,6 +70,7 @@ pub enum Statement {
     Insert(InsertStmt),
     Update(UpdateStmt),
     Delete(DeleteStmt),
+    Merge(Box<MergeStmt>),
     Select(SelectStmt),
     Begin(TransactionModes),
     /// `chain` starts the next transaction.
@@ -337,10 +338,51 @@ pub struct DeleteStmt {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub struct MergeStmt {
+    pub ctes: Vec<CteDef>,
+    pub table_name: String,
+    pub alias: Option<String>,
+    pub source: TableRef,
+    pub on: Expr,
+    pub clauses: Vec<MergeClause>,
+    pub returning: Option<Vec<SelectItem>>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct MergeClause {
+    pub when: MergeWhen,
+    pub condition: Option<Expr>,
+    pub action: MergeAction,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MergeWhen {
+    Matched,
+    NotMatchedByTarget,
+    NotMatchedBySource,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum MergeAction {
+    Nothing,
+    Update(Vec<Assignment>),
+    Delete,
+    Insert {
+        columns: Option<Vec<String>>,
+        overriding: bool,
+        /// `None` for `DEFAULT VALUES`
+        values: Option<Vec<Expr>>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct CteDef {
     pub name: String,
     pub columns: Vec<String>,
+    /// Empty if there is a `change`.
     pub query: SelectStmt,
+    /// An INSERT, UPDATE, DELETE or MERGE, whose RETURNING gives the rows.
+    pub change: Option<Box<Statement>>,
     pub recursive: bool,
 }
 
@@ -864,6 +906,7 @@ impl Statement {
             Insert(_) => return format!("INSERT 0 {count}"),
             Update(_) => return format!("UPDATE {count}"),
             Delete(_) => return format!("DELETE {count}"),
+            Merge(_) => return format!("MERGE {count}"),
             Select(_) => return format!("SELECT {count}"),
             Copy(_) => return format!("COPY {count}"),
             CreateTable(stmt) if stmt.as_query.is_some() && stmt.with_data => return format!("SELECT {count}"),

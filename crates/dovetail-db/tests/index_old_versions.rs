@@ -16,6 +16,8 @@ impl TempDb {
         std::fs::create_dir_all(&dir).unwrap();
         let opts = DatabaseOptions {
             sync_mode: dovetail_wal::SyncMode::Normal,
+            // One thread has all connections, so nobody could end the waiting.
+            lock_wait: std::time::Duration::from_millis(1),
             ..Default::default()
         };
         let db = Database::open(dir.join("a.dtdb"), opts).unwrap();
@@ -135,7 +137,7 @@ fn indexes_agree_with_scans_for_every_snapshot() {
         let who = random(5) as usize;
         match random(12) {
             0 if who < 4 && !open[who] => {
-                conns[who].begin().unwrap();
+                conns[who].execute_sql_batch("BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1").unwrap();
                 open[who] = true;
             }
             1 if open[who] => {
@@ -187,7 +189,7 @@ fn index_queries_stay_fast_while_old_versions_pile_up() {
     let (_tmp, db) = TempDb::new("old_versions_speed");
     db.execute_sql(TABLE).unwrap();
     let mut writer = Connection::new(db.clone());
-    writer.begin().unwrap();
+    writer.execute_sql_batch("BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1").unwrap();
     for id in 0..ROWS {
         writer.execute_sql(&insert(id, id)).unwrap();
     }
@@ -216,10 +218,10 @@ fn index_queries_stay_fast_while_old_versions_pile_up() {
         ("gin", |g| format!("d @> '{{\"g\": \"{g}\"}}'")),
         ("fts", |g| format!("s @@ 'grp{g}'")),
     ];
-    old_reader.begin().unwrap();
+    old_reader.execute_sql_batch("BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1").unwrap();
     old_reader.execute_sql("SELECT id FROM t WHERE id = 0").unwrap();
     let before: Vec<Duration> = conditions.iter().map(|c| time(&mut old_reader, c.1)).collect();
-    writer.begin().unwrap();
+    writer.execute_sql_batch("BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1").unwrap();
     for id in 0..ROWS {
         writer.execute_sql(&update(id, id + 20_000)).unwrap();
     }
@@ -244,7 +246,7 @@ fn index_queries_survive_alter_table_next_to_old_versions() {
     }
     let set = |g: i64| format!("g = {g}, s = 'some text grp{g}', d = '{{\"g\": \"{g}\"}}'");
     let mut old_reader = Connection::new(db.clone());
-    old_reader.begin().unwrap();
+    old_reader.execute_sql_batch("BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1").unwrap();
     old_reader.execute_sql("SELECT id FROM t WHERE id = 0").unwrap();
     for id in 0..50 {
         run(&format!("UPDATE t SET {} WHERE id = {id}", set(id + 100)));

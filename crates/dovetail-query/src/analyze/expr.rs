@@ -6,6 +6,7 @@ use dovetail_sql::{
     At, BinaryOp, Expr as Ast, FrameExclude, FrameUnits, FunctionCall, Literal, SelectStmt, UnaryOp, WindowFrameBound, WindowSpec,
 };
 
+use super::write::MERGE_ACTION;
 use super::{check_sortable, error, one_of, sort_key, Analyzer, Ctes, Frame, Query, Typed};
 use crate::cast::{common_type, CastKind};
 use crate::func::aggregate::Aggregate;
@@ -897,6 +898,11 @@ impl Analyzer<'_> {
                     let equal = this.compare(CompareOp::Eq, first.clone(), Typed::new(second.expr.shifted(by), second.ty))?;
                     let whens = vec![(equal.expr, Expr::Const(Value::Null))];
                     Ok(Typed::new(this.fold(Expr::Case { whens, otherwise: Box::new(first.expr) }, true), first.ty))
+                });
+            }
+            "merge_action" if call.args.is_empty() => {
+                return self.column(Some(MERGE_ACTION), "action", At::NOWHERE, ctx).or_else(|_| {
+                    error("42601", "MERGE_ACTION() can only be used in the RETURNING list of a MERGE command")
                 });
             }
             "grouping" => {

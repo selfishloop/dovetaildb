@@ -932,6 +932,8 @@ pub enum Plan {
     Recursive { id: usize, base: Box<Plan>, step: Box<Plan>, distinct: bool },
     /// The rows that the last step of a recursion has found.
     Working { id: usize },
+    /// What RETURNING of a statement in the WITH clause gave.
+    Changed { id: usize },
 }
 
 /// A table whose rows a query locks.
@@ -967,7 +969,8 @@ impl Clone for Plan {
             Plan::SetOperation { kind, all, left, right } => Plan::SetOperation { kind: kind.clone(), all: all.clone(), left: left.clone(), right: right.clone() },
             Plan::Cte { id, plan, cached } => Plan::Cte { id: id.clone(), plan: plan.clone(), cached: cached.clone() },
             Plan::Recursive { id, base, step, distinct } => Plan::Recursive { id: id.clone(), base: base.clone(), step: step.clone(), distinct: distinct.clone() },
-            Plan::Working { id } => Plan::Working { id: id.clone() },
+            Plan::Working { id } => Plan::Working { id: *id },
+            Plan::Changed { id } => Plan::Changed { id: *id },
         }
     }
 }
@@ -1031,7 +1034,7 @@ impl Plan {
                 right.exprs(f);
             }
             Plan::Cte { plan, .. } => plan.exprs(f),
-            Plan::Working { .. } => {}
+            Plan::Working { .. } | Plan::Changed { .. } => {}
         }
     }
 
@@ -1095,7 +1098,7 @@ impl Plan {
                 right.exprs_mut(f);
             }
             Plan::Cte { plan, .. } => Arc::make_mut(plan).exprs_mut(f),
-            Plan::Working { .. } => {}
+            Plan::Working { .. } | Plan::Changed { .. } => {}
         }
     }
 
@@ -1117,7 +1120,7 @@ impl Plan {
         }
         match self {
             Plan::Source { source, .. } => in_source(source, f),
-            Plan::Values(_) | Plan::Working { .. } => {}
+            Plan::Values(_) | Plan::Working { .. } | Plan::Changed { .. } => {}
             Plan::Filter { input, .. }
             | Plan::Project { input, .. }
             | Plan::ProjectSet { input, .. }
@@ -1227,7 +1230,7 @@ impl Plan {
         }
         match self {
             Plan::Source { source, .. } => in_source(source, f),
-            Plan::Values(_) | Plan::Working { .. } => false,
+            Plan::Values(_) | Plan::Working { .. } | Plan::Changed { .. } => false,
             Plan::Filter { input, .. }
             | Plan::Project { input, .. }
             | Plan::ProjectSet { input, .. }

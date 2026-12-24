@@ -217,6 +217,11 @@ pub fn run(plan: &Plan, parent: Option<&Scope>, env: &Env, takes: bool, sink: Em
             let rows = env.rows.borrow().get(id).cloned().unwrap_or_default();
             emit_copies(&rows, sink)
         }
+        Plan::Changed { id } => {
+            let rows = env.rows.borrow().get(id).cloned();
+            let Some(rows) = rows else { return Err(DovetailError::sql("XX000", "a statement of the WITH clause has not run")) };
+            emit_copies(&rows, sink)
+        }
     }
 }
 
@@ -310,6 +315,21 @@ fn run_source(source: &Source, row: &mut Row, parent: Option<&Scope>, env: &Env,
                 key_slot: scan.key_slot,
                 filter_is_pure: scan.filter.as_ref().is_none_or(Expr::is_pure),
             };
+            let frozen = env.frozen.borrow().get(&scan.table.oid).cloned();
+            if let Some(rows) = frozen {
+                let count = scan.table.columns.len();
+                for found in rows.iter() {
+                    check_query_canceled()?;
+                    for c in request.columns {
+                        row[request.offset + c] = found[*c].clone();
+                    }
+                    request.key_slot.into_iter().for_each(|slot| row[slot] = found[count].clone());
+                    if accepts(&scan.filter, row, parent, env)? && !sink(row)? {
+                        return Ok(false);
+                    }
+                }
+                return Ok(true);
+            }
             let mut more = true;
             env.db.scan(&request, row, &mut |row| accepts(&scan.filter, row, parent, env), &mut |row| {
                 more = sink(row)?;
