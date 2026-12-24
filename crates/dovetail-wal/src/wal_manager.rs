@@ -240,6 +240,8 @@ pub struct WalManager {
     /// Copy of `GroupCommitState::staged_commits` for the leader that waits for more commits.
     staged_commits: AtomicUsize,
     total_wal_bytes_written: AtomicU64,
+    /// `write_pos` without the header, to be read without the locks.
+    wal_bytes: AtomicU64,
     sync_calls: AtomicU64,
 }
 
@@ -297,6 +299,7 @@ impl WalManager {
             }),
             staged_commits: AtomicUsize::new(0),
             total_wal_bytes_written: AtomicU64::new(0),
+            wal_bytes: AtomicU64::new(0),
             sync_calls: AtomicU64::new(0),
         }
     }
@@ -401,6 +404,7 @@ impl WalManager {
             }),
             staged_commits: AtomicUsize::new(0),
             total_wal_bytes_written: AtomicU64::new(0),
+            wal_bytes: AtomicU64::new(write_pos.saturating_sub(WAL_HEADER_SIZE as u64)),
             sync_calls: AtomicU64::new(0),
         })
     }
@@ -415,6 +419,18 @@ impl WalManager {
 
     pub fn current_lsn(&self) -> Lsn {
         self.next_lsn.load(Ordering::Acquire).saturating_sub(1)
+    }
+
+    /// The size of the log since the last checkpoint. Unlike `stats`, does not wait for a flush: every
+    /// commit asks for it, and whoever waits with `group_state` locked keeps all others from joining the
+    /// next flush.
+    #[inline]
+    pub fn wal_bytes(&self) -> u64 {
+        self.wal_bytes.load(Ordering::Acquire)
+    }
+
+    fn set_wal_bytes(&self, write_pos: u64) {
+        self.wal_bytes.store(write_pos.saturating_sub(WAL_HEADER_SIZE as u64), Ordering::Release);
     }
 
     pub fn stats(&self) -> WalStats {
@@ -588,6 +604,7 @@ impl WalManager {
             }
             Ok(())
         })();
+        self.set_wal_bytes(self.disk.lock().unwrap().write_pos);
 
         let mut g_post = self.group_state.lock().unwrap();
         g_post.flush_in_progress = false;
@@ -834,6 +851,7 @@ impl WalManager {
         }
         dovetail_common::failpoint::check("wal_after_sync_before_ack");
         disk.write_pos += payload_len as u64;
+        self.set_wal_bytes(disk.write_pos);
         Ok(())
     }
 
@@ -869,6 +887,7 @@ impl WalManager {
             self.sync_calls.fetch_add(1, Ordering::Relaxed);
         }
         disk.write_pos = WAL_HEADER_SIZE as u64;
+        self.set_wal_bytes(disk.write_pos);
         Ok(())
     }
 
@@ -902,6 +921,7 @@ impl WalManager {
             self.sync_calls.fetch_add(1, Ordering::Relaxed);
         }
         disk.write_pos = WAL_HEADER_SIZE as u64;
+        self.set_wal_bytes(disk.write_pos);
         Ok(())
     }
 }
@@ -910,6 +930,39 @@ impl WalManager {
 mod tests {
     use super::*;
     use std::sync::Arc;
+
+    /// Every commit asks for the size. While it waited for the running flush, nobody could join the next.
+    #[test]
+    fn the_log_size_is_known_during_a_flush() {
+        let path = std::env::temp_dir().join(format!("dovetail_wal_size_{}.dtwal", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let wal = Arc::new(WalManager::open(&path, SyncMode::Full, 1, DEFAULT_PREALLOC_BYTES).unwrap());
+        let put = |txn: TxnId, len: usize| {
+            let payload = WalPayload::PutRow { table_id: 1, key: vec![1; 8], value: vec![0; len] };
+            wal.append_batch_and_commit(txn, &[payload]).unwrap();
+        };
+        assert_eq!(wal.wal_bytes(), 0);
+        for txn in 1..4 {
+            put(txn, 100);
+            assert_eq!(wal.wal_bytes(), wal.stats().wal_bytes_written);
+        }
+        let flush = wal.disk.lock().unwrap(); // held until the data is on the disk
+        let (tx, rx) = std::sync::mpsc::channel();
+        let other = wal.clone();
+        std::thread::spawn(move || tx.send(other.wal_bytes()));
+        assert!(rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap() > 300);
+        drop(flush);
+        wal.reset_after_checkpoint(wal.current_lsn()).unwrap();
+        assert_eq!(wal.wal_bytes(), 0);
+        put(9, 5000);
+        let len = wal.wal_bytes();
+        assert!(len > 5000);
+        drop(wal);
+        let wal = WalManager::open(&path, SyncMode::Full, 1, DEFAULT_PREALLOC_BYTES).unwrap();
+        assert_eq!(wal.wal_bytes(), wal.stats().wal_bytes_written);
+        drop(wal);
+        let _ = std::fs::remove_file(&path);
+    }
 
     #[test]
     fn group_commit_32_threads_double_buffer_and_2cv_recovery() {
