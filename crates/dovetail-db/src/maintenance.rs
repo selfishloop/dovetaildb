@@ -276,6 +276,7 @@ impl Database {
             file_locking: !is_internal_temp,
             read_only: false,
             encryption_key: self.encryption_key,
+            lock_wait: self.lock_wait,
         };
         let backup = Database::open(target, backup_opts)?;
         let backup_res: Result<(u64, std::fs::File)> = (|| {

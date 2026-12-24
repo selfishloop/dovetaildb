@@ -57,6 +57,9 @@ pub struct DatabaseOptions {
     pub read_only: bool,
     /// Optional 32-byte RFC 8439 ChaCha20-Poly1305 AEAD encryption key for pages & WAL at rest.
     pub encryption_key: Option<[u8; 32]>,
+    /// How long a statement waits for the locks of other transactions, unless its session has set
+    /// `lock_timeout` (default: 5 seconds). Deadlocks end after this time too.
+    pub lock_wait: std::time::Duration,
 }
 
 /// How long a checkpoint keeps new write transactions waiting for the running ones.
@@ -74,6 +77,7 @@ impl Default for DatabaseOptions {
             file_locking: true,
             read_only: false,
             encryption_key: None,
+            lock_wait: std::time::Duration::from_secs(5),
         }
     }
 }
@@ -208,6 +212,7 @@ pub struct Database {
     dropped: Mutex<Vec<Arc<BTree>>>,
     pub(crate) txn_mgr: TxnManager,
     pub(crate) lock_mgr: RowLockManager,
+    pub(crate) lock_wait: std::time::Duration,
     pub(crate) shares: tx::Shares,
     pub(crate) advisory: system::AdvisoryLocks,
     /// For statements without a connection.
@@ -309,6 +314,7 @@ impl Database {
             dropped: Mutex::new(dropped),
             txn_mgr: TxnManager::new(next_txn.max(1)),
             lock_mgr: RowLockManager::new(),
+            lock_wait: opts.lock_wait,
             shares: Default::default(),
             advisory: Default::default(),
             idle_clients: Mutex::default(),

@@ -21,8 +21,6 @@ use crate::tx::{conflict, Tx};
 use crate::write::{plan, Planned, Writer};
 use crate::{ddl, Database};
 
-/// How long a statement outside of a transaction tries again if others change the same rows.
-const ROW_WAIT: Duration = Duration::from_secs(5);
 /// How often a statement is planned again because others change the schema.
 const MAX_PLANS: usize = 50;
 
@@ -412,13 +410,16 @@ impl Client {
     /// its way, it is undone and runs again as long as that helps.
     pub fn writing<R>(&mut self, db: &Database, mut f: impl FnMut(&Session, &mut Tx, i64) -> Result<R>) -> Result<R> {
         let is_own = self.tx.is_none();
-        let end = Instant::now() + ROW_WAIT;
+        let timeout = self.session.lock_timeout();
+        let wait = timeout.unwrap_or(db.lock_wait);
+        let end = Instant::now() + wait;
         let mut tries = 0;
         loop {
             if is_own {
                 self.start(db);
             }
             let Some(tx) = &mut self.tx else { return Err(DovetailError::sql("XX000", "there is no transaction")) };
+            tx.lock_wait = wait;
             let (mark, settings) = (tx.mark(), self.session.mark());
             let result = f(&self.session, tx, self.now);
             let error = match result {
@@ -443,6 +444,9 @@ impl Client {
                 DovetailError::StalePlan => return Err(conflict()),
                 e if e.sqlstate() == "40001" && is_own && Instant::now() < end => {
                     std::thread::sleep(Duration::from_micros(50 << tries.min(6)));
+                }
+                e if e.sqlstate() == "40001" && is_own && timeout.is_some() => {
+                    return Err(DovetailError::sql("55P03", "canceling statement due to lock timeout"));
                 }
                 e => return Err(e),
             }

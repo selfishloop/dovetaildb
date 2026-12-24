@@ -4,6 +4,7 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
+use std::time::Duration;
 
 use dovetail_common::timezone::Zone;
 use dovetail_common::{DovetailError, Result, SqlType, TableId, Value};
@@ -118,6 +119,14 @@ pub(crate) struct Session {
 }
 
 impl Session {
+    /// How long the settings let a statement wait for locks, or `None` if they say nothing.
+    pub fn lock_timeout(&self) -> Option<Duration> {
+        if self.is_set_to("lock_timeout", "0") {
+            return None;
+        }
+        self.setting("lock_timeout").and_then(|text| parse_duration(&text)).map(Duration::from_millis)
+    }
+
     pub fn new(id: u32) -> Session {
         let settings: BTreeMap<_, _> = SETTINGS.iter().map(|(name, value)| (name.to_string(), value.to_string())).collect();
         Session {

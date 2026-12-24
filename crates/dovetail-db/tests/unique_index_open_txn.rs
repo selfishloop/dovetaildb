@@ -12,7 +12,9 @@ impl TempDb {
         let dir = std::env::temp_dir().join(format!("dovetail_{name}_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let db = Database::open(dir.join("a.dtdb"), DatabaseOptions::default()).unwrap();
+        // Nearly every case ends with a conflict that no waiting would solve.
+        let opts = DatabaseOptions { lock_wait: std::time::Duration::from_millis(20), ..Default::default() };
+        let db = Database::open(dir.join("a.dtdb"), opts).unwrap();
         (Self(dir), Arc::new(db))
     }
 }
@@ -81,25 +83,44 @@ fn is_conflict<T>(result: &Result<T, DovetailError>) -> bool {
     matches!(result, Err(ref e) if e.sqlstate() == "40001")
 }
 
-/// Regression: the index was created, and the rollback brought the duplicate back.
+fn is_lock_timeout<T>(result: &Result<T, DovetailError>) -> bool {
+    matches!(result, Err(ref e) if e.sqlstate() == "55P03")
+}
+
+/// Regression: the index was created, and the rollback brought the duplicate back. As in PostgreSQL,
+/// others wait for the end of the transaction, which can create the index itself.
 #[test]
 fn new_index_counts_rows_that_a_rollback_restores() {
     for (i, create) in INDEXES.iter().enumerate() {
         for change in [delete(2), update(2, 9)] {
-            let case = format!("{create} / {change}");
-            let (_dir, db) = table_with(&format!("uq_new_{i}"), &[(1, 7), (2, 7), (3, 8)]);
-            let mut conn = begin(&db);
-            conn.execute_sql(&change).unwrap();
-            assert!(is_conflict(&db.execute_sql(create)), "{case}");
-            assert!(is_conflict(&conn.execute_sql(create)), "{case}: same transaction");
-            conn.commit().unwrap();
-            db.execute_sql(create).unwrap();
-            assert_unique(&db, &case);
+            for (own, commit) in [(false, false), (false, true), (true, false), (true, true)] {
+                let case = format!("{create} / {change} / in the transaction {own} / commit {commit}");
+                let (_dir, db) = table_with(&format!("uq_new_{i}"), &[(1, 7), (2, 7), (3, 8)]);
+                let mut conn = begin(&db);
+                conn.execute_sql(&change).unwrap();
+                assert!(is_lock_timeout(&db.execute_sql(create)), "{case}");
+                if own {
+                    conn.execute_sql(create).unwrap();
+                }
+                if commit {
+                    conn.commit().unwrap();
+                } else {
+                    // The index is gone too, and the duplicate is back.
+                    conn.rollback().unwrap();
+                    let again = db.execute_sql(create);
+                    assert!(matches!(again, Err(ref e) if e.sqlstate() == "23505"), "{case}");
+                    db.execute_sql(&change).unwrap();
+                }
+                if !(own && commit) {
+                    db.execute_sql(create).unwrap();
+                }
+                assert_unique(&db, &case);
+            }
         }
     }
 }
 
-/// A key that is free only until a rollback is protected although the index is newer than the change.
+/// A key that is free only until a rollback is protected, because the index waits for the change.
 #[test]
 fn new_index_protects_keys_of_open_transactions() {
     for (i, create) in INDEXES.iter().enumerate() {
@@ -109,13 +130,14 @@ fn new_index_protects_keys_of_open_transactions() {
                 let (_dir, db) = table_with(&format!("uq_protect_{i}"), &[(1, 7), (3, 8)]);
                 let mut conn = begin(&db);
                 conn.execute_sql(&change).unwrap();
-                db.execute_sql(create).unwrap();
-                assert!(is_conflict(&db.execute_sql(&insert(2, 7))), "{case}");
+                assert!(is_lock_timeout(&db.execute_sql(create)), "{case}");
                 if commit {
                     conn.commit().unwrap();
+                    db.execute_sql(create).unwrap();
                     db.execute_sql(&insert(2, 7)).unwrap();
                 } else {
                     conn.rollback().unwrap();
+                    db.execute_sql(create).unwrap();
                     let again = db.execute_sql(&insert(2, 7));
                     assert!(matches!(again, Err(ref e) if e.sqlstate() == "23505"), "{case}");
                 }
@@ -202,7 +224,7 @@ fn own_transaction_may_fill_a_column_and_index_it() {
     assert_unique(&db, "migration");
 }
 
-/// The value that a row had at the savepoint is not locked if the index was created later.
+/// The index is not created before the value that a row had at the savepoint is final.
 #[test]
 fn savepoint_older_than_the_index_cannot_bring_back_a_taken_key() {
     let (_dir, db) = table_with("uq_savepoint", &[(1, 7)]);
@@ -210,11 +232,13 @@ fn savepoint_older_than_the_index_cannot_bring_back_a_taken_key() {
     a.execute_sql(&update(1, 8)).unwrap();
     a.execute_sql("SAVEPOINT s").unwrap();
     a.execute_sql(&update(1, 9)).unwrap();
+    assert!(is_lock_timeout(&db.execute_sql(INDEXES[0])));
+    a.execute_sql("ROLLBACK TO SAVEPOINT s").unwrap();
+    a.commit().unwrap();
     db.execute_sql(INDEXES[0]).unwrap();
-    db.execute_sql(&insert(2, 8)).unwrap();
-    assert!(is_conflict(&a.execute_sql("ROLLBACK TO SAVEPOINT s")));
-    a.rollback().unwrap();
-    assert_eq!(values(&db), [7, 8]);
+    let again = db.execute_sql(&insert(2, 8));
+    assert!(matches!(again, Err(ref e) if e.sqlstate() == "23505"));
+    assert_eq!(values(&db), [8]);
     assert_unique(&db, "savepoint");
 }
 
@@ -328,4 +352,37 @@ fn nulls_may_repeat() {
     db.execute_sql("INSERT INTO t VALUES (5, 1, NULL)").unwrap();
     db.execute_sql("CREATE UNIQUE INDEX u ON t (w)").unwrap();
     assert_eq!(db.verify_integrity(false), ["ok"]);
+}
+
+/// The setting was accepted, but nothing used it.
+#[test]
+fn lock_timeout_ends_the_waiting() {
+    let dir = std::env::temp_dir().join(format!("dovetail_lock_timeout_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let db = Arc::new(Database::open(dir.join("a.dtdb"), DatabaseOptions::default()).unwrap());
+    db.execute_sql("CREATE TABLE t (id BIGINT PRIMARY KEY, v BIGINT)").unwrap();
+    db.execute_sql("INSERT INTO t VALUES (1, 1)").unwrap();
+    let mut a = begin(&db);
+    a.execute_sql("UPDATE t SET v = 2").unwrap();
+    let mut b = Connection::new(db.clone());
+    b.execute_sql("SET lock_timeout = '50ms'").unwrap();
+    for sql in ["UPDATE t SET v = 3", "ALTER TABLE t ADD COLUMN w INT"] {
+        let started = std::time::Instant::now();
+        let error = b.execute_sql(sql).unwrap_err();
+        assert_eq!(error.sqlstate(), "55P03", "{sql}: {error}");
+        let took = started.elapsed().as_millis();
+        assert!((50..2000).contains(&took), "{sql}: {took} ms");
+    }
+    // Without the end of the waiting, the statement runs as soon as the row is free.
+    b.execute_sql("SET lock_timeout = 0").unwrap();
+    std::thread::scope(|scope| {
+        let waiting = scope.spawn(|| b.execute_sql("UPDATE t SET v = v + 10").unwrap());
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        a.commit().unwrap();
+        waiting.join().unwrap();
+    });
+    assert_eq!(db.execute_sql("SELECT v FROM t").unwrap().rows, [[dovetail_common::Value::Int64(12)]]);
+    drop((a, b, db));
+    let _ = std::fs::remove_dir_all(&dir);
 }

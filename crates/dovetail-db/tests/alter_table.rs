@@ -19,6 +19,8 @@ impl TempDb {
     fn open(&self) -> Arc<Database> {
         let opts = DatabaseOptions {
             sync_mode: dovetail_wal::SyncMode::Normal,
+            // Many statements here must fail because of an open transaction.
+            lock_wait: std::time::Duration::from_millis(20),
             ..Default::default()
         };
         Arc::new(Database::open(self.0.join("a.dtdb"), opts).unwrap())
@@ -494,6 +496,8 @@ fn fuzz(seed: u64) {
                     s.conn.rollback().unwrap();
                 }
                 s.wrote = false;
+                // The next statement sees the table as it is now.
+                s.is_old = false;
             }
             12 if f.random(3) == 0 => {
                 f.log.push("-- reopen".into());

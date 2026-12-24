@@ -21,9 +21,6 @@ use crate::Database;
 
 pub(crate) type Key = [u8; 8];
 
-/// How long a statement waits for transactions that use a table it wants to change, and the other way
-/// round.
-const TABLE_WAIT: Duration = Duration::from_secs(5);
 /// Rows in one record of the log.
 const LOG_CHUNK: usize = 4096;
 /// The same if they come from a file.
@@ -83,6 +80,8 @@ pub(crate) struct Mark {
 
 pub(crate) struct Tx {
     pub snapshot: Snapshot,
+    /// How long to wait for the locks of others.
+    pub lock_wait: Duration,
     /// The committed catalog when the transaction began.
     pub begun_with: Arc<Catalog>,
     /// The catalog of the transaction, if it has changed the schema.
@@ -132,6 +131,7 @@ impl Tx {
         let (begun_with, snapshot) = db.begin_view();
         Tx {
             snapshot,
+            lock_wait: db.lock_wait,
             begun_with,
             catalog: None,
             tables: FxHashMap::default(),
@@ -180,7 +180,7 @@ impl Tx {
             return Ok(());
         }
         db.ensure_writable()?;
-        db.enter_table(entry, self.id())?;
+        db.enter_table(entry, self.id(), self.lock_wait)?;
         match self.tables.entry(entry.table_id()) {
             // Counted already.
             Entry::Occupied(_) => {
@@ -196,7 +196,7 @@ impl Tx {
     pub fn change_schema(&mut self, db: &Database) -> Result<Catalog> {
         db.ensure_writable()?;
         if !self.has_schema_lock {
-            db.lock_schema()?;
+            db.lock_schema(self.lock_wait)?;
             self.has_schema_lock = true;
             // Rows that others have moved to new storage are not visible here.
             if crate::ddl::is_outdated(db, &self.begun_with) {
@@ -220,7 +220,7 @@ impl Tx {
         state.changing.store(self.id(), Ordering::SeqCst);
         self.changing.push(state.clone());
         let own = self.tables.contains_key(&entry.table_id()) as usize;
-        let end = Instant::now() + TABLE_WAIT;
+        let end = Instant::now() + self.lock_wait;
         while state.writers.load(Ordering::SeqCst) > own {
             dovetail_common::error::check_query_canceled()?;
             if Instant::now() >= end {
@@ -900,9 +900,9 @@ impl Database {
 
     /// Counts a transaction, or 0 for a write outside of one, among the writers of a table. Waits for another one that changes its
     /// definition.
-    pub(crate) fn enter_table(&self, entry: &TableEntry, id: TxnId) -> Result<()> {
+    pub(crate) fn enter_table(&self, entry: &TableEntry, id: TxnId, wait: Duration) -> Result<()> {
         let state = &entry.state;
-        let end = Instant::now() + TABLE_WAIT;
+        let end = Instant::now() + wait;
         loop {
             // `SeqCst` here and in `Tx::lock_table`: one of the two sees the other.
             state.writers.fetch_add(1, Ordering::SeqCst);
@@ -926,9 +926,9 @@ impl Database {
         }
     }
 
-    fn lock_schema(&self) -> Result<()> {
+    fn lock_schema(&self, wait: Duration) -> Result<()> {
         let locked = self.schema_lock.lock().unwrap();
-        let (mut locked, waited) = self.schema_unlocked.wait_timeout_while(locked, TABLE_WAIT, |locked| *locked).unwrap();
+        let (mut locked, waited) = self.schema_unlocked.wait_timeout_while(locked, wait, |locked| *locked).unwrap();
         if waited.timed_out() {
             return Err(DovetailError::sql("55P03", "canceling statement due to lock timeout"));
         }

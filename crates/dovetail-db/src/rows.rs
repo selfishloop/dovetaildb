@@ -79,7 +79,7 @@ impl Database {
     fn table_to_write(&self, table: TableId) -> Result<(Arc<TableEntry>, Writing)> {
         loop {
             let entry = self.get_table(table)?;
-            match self.enter_table(&entry, 0) {
+            match self.enter_table(&entry, 0, self.lock_wait) {
                 Ok(()) => {
                     let writing = Writing(entry.state.clone());
                     return Ok((entry, writing));
