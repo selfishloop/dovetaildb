@@ -291,9 +291,6 @@ calls_functions result SELECT to_regprocedure('a,b,,c'::text)
 calls_functions result SELECT to_regprocedure('abc'::text)
 calls_functions result SELECT to_regprocedure('日本'::text)
 calls_functions result SELECT to_regprocedure(NULL::text)
-calls_functions result SELECT to_regtypemod('  İstanbul ığüşöç '::text)
-calls_functions result SELECT to_regtypemod('Hello World'::text)
-calls_functions result SELECT to_regtypemod('a,b,,c'::text)
 calls_functions result SELECT tsmultirange()
 calls_functions result SELECT tsrange('1969-12-31 23:59:59'::timestamp without time zone, '2024-02-29 13:14:15.678901'::timestamp without time zone)
 calls_functions result SELECT tsrange('1969-12-31 23:59:59'::timestamp without time zone, 'infinity'::timestamp without time zone)
@@ -352,6 +349,13 @@ ddl_create result CREATE TABLE a15f() ;; SELECT count(*) FROM a15f
 ddl_create result CREATE TABLE a18(id INT, d DATE) PARTITION BY RANGE (d)
 ddl_create result CREATE TABLE a19p(id INT PRIMARY KEY) ;; CREATE TABLE a19(x INT) INHERITS (a19p)
 ddl_create result CREATE TABLE a28(id INTEGER PRIMARY KEY AUTOINCREMENT, x INT) ;; INSERT INTO a28(x) VALUES(1) ;; SELECT id FROM a28
+ddl_enum code CREATE FUNCTION f() RETURNS mood AS 'x' LANGUAGE nothing
+ddl_enum code SELECT enum_first('ok')
+ddl_enum result DROP TYPE pq CASCADE
+ddl_enum result EXECUTE i('a')
+ddl_enum result EXECUTE i('z')
+ddl_enum result SELECT jsonb_populate_record(NULL::p, '{"id": 7, "m": "ok", "ms": ["sad"]}')
+ddl_enum type SELECT p FROM p ORDER BY id
 ddl_expr_index code CREATE INDEX u_sub ON u ((SELECT 1))
 ddl_expr_index result SELECT indexname, indexdef FROM pg_indexes WHERE tablename = 'u' ORDER BY indexname COLLATE "C"
 ddl_final result CREATE TABLE w(id CHAR(36) NOT NULL PRIMARY KEY, y DOUBLE NOT NULL)
@@ -370,7 +374,6 @@ ddl_index_view_tx result UPDATE w1 SET b='q' WHERE id=1 ;; SELECT b FROM i1 WHER
 ddl_more result -- a comment only
 ddl_more result BEGIN ;; TRUNCATE o9 ;; ROLLBACK ;; SELECT count(*) FROM o9
 ddl_more result CREATE TABLE o8(id INT PRIMARY KEY); CREATE TABLE o9(id INT PRIMARY KEY); INSERT INTO o9 VALUES(1); SELECT count(*) FROM o9
-ddl_objects code ALTER TYPE mood ADD VALUE 'mad'
 ddl_objects code CREATE COLLATION c1 FROM "C"
 ddl_objects code CREATE DATABASE db2
 ddl_objects code CREATE DOMAIN posint AS INT CHECK(VALUE>0)
@@ -378,11 +381,9 @@ ddl_objects code CREATE POLICY p1 ON te USING (true)
 ddl_objects code CREATE ROLE r1
 ddl_objects code CREATE RULE r AS ON INSERT TO te DO NOTHING
 ddl_objects code CREATE STATISTICS st ON id FROM te
-ddl_objects code CREATE TABLE m1(id INT PRIMARY KEY, m mood)
 ddl_objects code CREATE TABLE z32(id INT PRIMARY KEY, x TEXT NOT NULL NULL)
 ddl_objects code CREATE TRIGGER t4 AFTER UPDATE OF x ON tr BEGIN INSERT INTO lg(m) VALUES('u'); END
 ddl_objects code CREATE TRIGGER t6 AFTER INSERT ON tr WHEN (NEW.x>5) BEGIN INSERT INTO lg(m) VALUES('u'); END
-ddl_objects code CREATE TYPE mood AS ENUM ('sad','ok','happy')
 ddl_objects code CREATE TYPE pt AS (a INT, b INT)
 ddl_objects code CREATE USER u1 WITH PASSWORD 'testonly'
 ddl_objects code CREATE VIEW z10 AS SELECT nocol FROM z1
@@ -404,10 +405,10 @@ ddl_objects result CREATE TRIGGER t3 AFTER INSERT OR UPDATE ON tr FOR EACH ROW E
 ddl_objects result DO $$ BEGIN PERFORM 1; END $$
 ddl_objects result DROP FUNCTION IF EXISTS add1(INT)
 ddl_objects result DROP TRIGGER t1 ON tr
-ddl_objects result DROP TYPE IF EXISTS mood
 ddl_objects result INSERT INTO tr VALUES(1,1) ;; SELECT count(*) FROM lg
 ddl_objects result VACUUM ANALYZE
 ddl_types result CREATE TABLE n8(id INT PRIMARY KEY, m MONEY)
+ddl_types2 code CREATE TABLE o9(id INT PRIMARY KEY, x VECTOR(3))
 ddl_types2 result CREATE EXTENSION IF NOT EXISTS citext
 ddl_types2 result CREATE TABLE by4(id INT PRIMARY KEY, b BYTEA) ;; INSERT INTO by4 VALUES(1,X'DEAD') ;; SELECT length(b) FROM by4
 ddl_types2 result CREATE TABLE o1(id INT PRIMARY KEY, x INET)

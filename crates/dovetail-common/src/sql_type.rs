@@ -1,4 +1,6 @@
 use std::fmt;
+use std::hash::{Hash, Hasher};
+use std::sync::Arc;
 
 use crate::DataType;
 
@@ -59,6 +61,60 @@ pub enum SqlType {
     /// A row whose columns are known. The value is a text, as that of a `Record`.
     Row(Vec<(String, SqlType)>),
     Void,
+    /// The value is the number of the label.
+    Enum(Arc<EnumType>),
+    /// A name that only the catalog knows, as a query has it.
+    Named(String),
+}
+
+/// A type of `CREATE TYPE .. AS ENUM`.
+#[derive(Debug, Clone)]
+pub struct EnumType {
+    pub oid: i32,
+    pub array_oid: i32,
+    /// With the schema, unless that is `public`.
+    pub name: String,
+    /// The name as SQL has it.
+    pub shown: String,
+    /// In their order, which is that of the numbers.
+    pub labels: Vec<(i64, String)>,
+}
+
+/// Stored SQL texts have the number of such a type after this instead of its name, so that they stay right
+/// when it gets another one.
+pub const PINNED_TYPE: &str = "pg_type#";
+
+/// The distance between the numbers of labels that are added at the end. Others go in between.
+pub const LABEL_STEP: i64 = 1 << 32;
+
+impl EnumType {
+    pub fn label(&self, number: i64) -> Option<&str> {
+        self.labels.binary_search_by_key(&number, |l| l.0).ok().map(|i| &self.labels[i].1[..])
+    }
+
+    pub fn number(&self, label: &str) -> Option<i64> {
+        self.labels.iter().find(|l| l.1 == label).map(|l| l.0)
+    }
+
+    /// The name without the schema.
+    pub fn short_name(&self) -> &str {
+        self.name.split_once('.').map_or(&self.name, |(_, name)| name)
+    }
+}
+
+// The same type after a change of its labels or its name.
+impl PartialEq for EnumType {
+    fn eq(&self, other: &EnumType) -> bool {
+        self.oid == other.oid
+    }
+}
+
+impl Eq for EnumType {}
+
+impl Hash for EnumType {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.oid.hash(state)
+    }
 }
 
 use SqlType::*;
@@ -138,9 +194,11 @@ impl SqlType {
         match self {
             Array(item) => match &**item {
                 Vector(item) => if **item == Int2 { 1006 } else { 1013 },
+                Enum(ty) => ty.array_oid,
                 item => item.entry().3,
             },
             Vector(item) => if **item == Int2 { 22 } else { 30 },
+            Enum(ty) => ty.oid,
             _ => self.entry().2,
         }
     }
@@ -149,6 +207,7 @@ impl SqlType {
     pub fn size(&self) -> i16 {
         match self {
             Array(_) | Vector(_) => -1,
+            Enum(_) => 4,
             _ => self.entry().4,
         }
     }
@@ -262,11 +321,11 @@ impl SqlType {
     pub fn storage(&self) -> DataType {
         match self {
             Bool => DataType::Bool,
-            Int2 | Int4 | Int8 | Oid | RegClass | RegType | RegProc | RegNamespace | RegRole | RegConfig | Xid => DataType::Int64,
+            Int2 | Int4 | Int8 | Oid | RegClass | RegType | RegProc | RegNamespace | RegRole | RegConfig | Xid | Enum(_) => DataType::Int64,
             Float4 | Float8 => DataType::Float64,
             Numeric(_) => DataType::Decimal,
             // `json` keeps the text as it was written.
-            Unknown | Text | Varchar(_) | Char(_) | Name | Json | JsonPath | Record | Row(_) | Void => DataType::Text,
+            Unknown | Text | Varchar(_) | Char(_) | Name | Json | JsonPath | Record | Row(_) | Void | Named(_) => DataType::Text,
             InternalChar | NodeTree | AclItem | TsVector | TsQuery => DataType::Text,
             Interval => DataType::Interval,
             Bytea => DataType::Blob,
@@ -309,6 +368,15 @@ impl SqlType {
         matches!(self, Record | Row(_))
     }
 
+    /// The type whose labels the values are, or the items of the array.
+    pub fn enumeration(&self) -> Option<&Arc<EnumType>> {
+        match self {
+            Enum(ty) => Some(ty),
+            Array(item) => item.enumeration(),
+            _ => None,
+        }
+    }
+
     /// The type of the items of an array.
     pub fn item(&self) -> Option<&SqlType> {
         match self {
@@ -325,6 +393,9 @@ impl fmt::Display for SqlType {
         match self {
             Array(item) => write!(f, "{item}[]"),
             Vector(item) => f.write_str(if **item == Int2 { "int2vector" } else { "oidvector" }),
+            Enum(ty) => f.write_str(&ty.shown),
+            Named(name) if name.starts_with(PINNED_TYPE) => write!(f, "\"{name}\""),
+            Named(name) => f.write_str(name),
             Numeric(Some((p, s))) => write!(f, "{name}({p},{s})"),
             Varchar(Some(n)) | Char(Some(n)) => write!(f, "{name}({n})"),
             // The precision comes before `with time zone`.

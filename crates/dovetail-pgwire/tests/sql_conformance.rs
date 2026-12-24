@@ -9,7 +9,7 @@
 //! : 23
 //! ```
 //!
-//! `:` lists the type OIDs of the result columns. `~` marks a case whose result differs from run
+//! `:` lists the type OIDs of the result columns, `own` for those of `CREATE TYPE`. `~` marks a case whose result differs from run
 //! to run, which is not compared. Lines starting with `setup ` run first. Cases of one file run in
 //! order in one database.
 //!
@@ -133,6 +133,11 @@ impl Client {
     }
 }
 
+/// Types that somebody has made have other numbers in every database.
+fn type_number(oid: &i32) -> String {
+    if *oid < 16384 { oid.to_string() } else { "own".to_owned() }
+}
+
 /// Results without `ORDER BY` may come in any order.
 fn has_order(sql: &str) -> bool {
     sql.to_ascii_lowercase().contains("order by")
@@ -155,7 +160,7 @@ fn run_case(c: &mut Client, case: &str) -> Io<Run> {
                     rows.sort();
                 }
                 results.push(format!("({})", rows.join("|")));
-                run.types = types.iter().map(i32::to_string).collect::<Vec<_>>().join(",");
+                run.types = types.iter().map(type_number).collect::<Vec<_>>().join(",");
             }
             Outcome::Tag(tag) => results.push(tag),
             Outcome::Error(code) => {

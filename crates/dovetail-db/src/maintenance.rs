@@ -291,6 +291,7 @@ impl Database {
                 schemas: source.schemas.clone(),
                 comments: source.comments.clone(),
                 extensions: source.extensions.clone(),
+                types: source.types.clone(),
                 ..Catalog::default()
             };
             for (name, sequence) in &source.sequences {

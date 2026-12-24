@@ -77,6 +77,19 @@ impl Parser {
             }
             return Ok(Statement::CreateSchema { name, if_not_exists });
         }
+        if self.consume_kw("TYPE") {
+            let name = self.parse_qualified_name()?;
+            if !self.consume_kws(&["AS", "ENUM"]) {
+                return Err(DovetailError::unsupported("CREATE TYPE other than AS ENUM"));
+            }
+            self.expect_token(Token::LParen)?;
+            let labels = match self.peek() {
+                Token::RParen => vec![],
+                _ => self.comma_list(|p| p.parse_string())?,
+            };
+            self.expect_token(Token::RParen)?;
+            return Ok(Statement::CreateType { name, labels });
+        }
         let unique = self.consume_kw("UNIQUE");
         if self.consume_kw("INDEX") {
             return self.parse_create_index(unique);
@@ -87,9 +100,52 @@ impl Parser {
         }
     }
 
+    fn parse_string(&mut self) -> Result<String> {
+        match self.advance() {
+            Token::String(s) => Ok(s),
+            _ => Err(self.unexpected_before()),
+        }
+    }
+
+    /// After `ALTER TYPE`
+    fn parse_alter_type(&mut self) -> Result<Statement> {
+        let name = self.parse_qualified_name()?;
+        let op = if self.consume_kws(&["ADD", "VALUE"]) {
+            let if_not_exists = self.parse_if_not_exists();
+            let label = self.parse_string()?;
+            let near = match (self.consume_kw("BEFORE"), self.peek_kw("AFTER")) {
+                (true, _) => Some((true, self.parse_string()?)),
+                (_, true) => {
+                    self.advance();
+                    Some((false, self.parse_string()?))
+                }
+                _ => None,
+            };
+            AlterTypeOp::AddValue { label, if_not_exists, near }
+        } else if self.consume_kws(&["RENAME", "VALUE"]) {
+            let old = self.parse_string()?;
+            self.expect_kw("TO")?;
+            AlterTypeOp::RenameValue { old, new: self.parse_string()? }
+        } else if self.consume_kws(&["RENAME", "TO"]) {
+            AlterTypeOp::RenameTo(self.expect_ident()?)
+        } else if self.consume_kws(&["SET", "SCHEMA"]) {
+            AlterTypeOp::SetSchema(self.expect_ident()?)
+        } else if self.consume_kws(&["OWNER", "TO"]) {
+            AlterTypeOp::OwnerTo(self.parse_label()?)
+        } else {
+            return match self.peek() {
+                Token::Ident(word) if ["ADD", "DROP", "ALTER", "RENAME", "SET"].iter().any(|w| w.eq_ignore_ascii_case(word)) => {
+                    Err(DovetailError::unsupported("ALTER TYPE of a composite type"))
+                }
+                _ => Err(self.unexpected()),
+            };
+        };
+        Ok(Statement::AlterType { name, op })
+    }
+
     pub(super) fn parse_drop(&mut self) -> Result<Statement> {
         let what = self.parse_label()?.to_ascii_uppercase();
-        if !matches!(what.as_str(), "TABLE" | "VIEW" | "INDEX" | "TRIGGER" | "SEQUENCE" | "SCHEMA" | "EXTENSION") {
+        if !matches!(what.as_str(), "TABLE" | "VIEW" | "INDEX" | "TRIGGER" | "SEQUENCE" | "SCHEMA" | "EXTENSION" | "TYPE") {
             return Err(DovetailError::unsupported(format!("DROP {what}")));
         }
         if what == "INDEX" {
@@ -112,6 +168,7 @@ impl Parser {
             "VIEW" => Statement::DropView { names, if_exists, cascade },
             "SEQUENCE" => Statement::DropSequence { names, if_exists, cascade },
             "EXTENSION" => Statement::DropExtension { names, if_exists },
+            "TYPE" => Statement::DropType { names, if_exists, cascade },
             "SCHEMA" => Statement::DropSchema { names, if_exists, cascade },
             _ => Statement::DropIndex { names, if_exists },
         })
@@ -182,6 +239,7 @@ impl Parser {
         let target = match what.as_str() {
             "TABLE" | "VIEW" | "INDEX" | "SEQUENCE" => CommentTarget::Relation(self.parse_qualified_name()?),
             "SCHEMA" => CommentTarget::Schema(self.expect_ident()?),
+            "TYPE" => CommentTarget::Type(self.parse_qualified_name()?),
             "COLUMN" => {
                 let name = self.parse_qualified_name()?;
                 let Some((table, column)) = name.rsplit_once('.') else {
@@ -651,6 +709,9 @@ impl Parser {
                 return Ok(Statement::AlterSequence { name, if_exists, options });
             }
             return Err(DovetailError::unsupported(format!("ALTER {word} other than RENAME TO")));
+        }
+        if self.consume_kw("TYPE") {
+            return self.parse_alter_type();
         }
         if !self.consume_kw("TABLE") {
             return match self.peek().clone() {

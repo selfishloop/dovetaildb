@@ -7,11 +7,13 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::Duration;
 
+use dovetail_common::sql_type::{EnumType, LABEL_STEP, PINNED_TYPE};
 use dovetail_common::timezone::{self, Zone};
 use dovetail_common::{DovetailError, Interval, Result, SqlType, Value};
 use dovetail_query::analyze::Analyzer;
 use dovetail_query::array::Array;
 use dovetail_query::cast::{self, Names};
+use dovetail_query::eval::Database as _;
 use dovetail_query::fulltext::Config;
 use dovetail_query::plan::{Relation, Row, Table, TableColumn, EXPRESSION};
 use dovetail_sql::{ConstraintFlags, ForeignKeyAction, TriggerEvent, TriggerTiming};
@@ -66,6 +68,7 @@ const DEFAULT_COLLATION: i64 = 100;
 
 // The numbers of some system tables.
 const PG_CLASS: i64 = 1259;
+const PG_TYPE: i64 = 1247;
 const PG_NAMESPACE: i64 = 2615;
 const PG_ATTRDEF: i64 = 2604;
 const PG_CONSTRAINT: i64 = 2606;
@@ -397,6 +400,7 @@ fn operator_class(ty: &SqlType, kind: &JsonIndexKind) -> i64 {
         (JsonIndexKind::Gin, _) => return 10090,
         (_, SqlType::Array(_)) => 2277,
         (_, SqlType::Varchar(_)) => 25,
+        (_, SqlType::Enum(_)) => 3500,
         (_, ty) => ty.oid() as i64,
     }
     .to_string();
@@ -477,7 +481,33 @@ fn type_details(ty: &SqlType) -> Vec<(&'static str, Value)> {
 
 /// The name of a type in `pg_type`.
 fn internal_name(ty: &SqlType) -> String {
+    if let Some(own) = ty.enumeration() {
+        return if ty.item().is_some() { array_name(own) } else { own.short_name().to_owned() };
+    }
     type_name(ty.oid() as i64).unwrap_or_default().to_owned()
+}
+
+/// The name of the array type of an enumeration.
+fn array_name(ty: &EnumType) -> String {
+    let mut name = format!("_{}", ty.short_name());
+    while name.len() > 63 {
+        name.pop();
+    }
+    name
+}
+
+/// The number of a label in `pg_enum`.
+fn label_oid(ty: &EnumType, label: usize) -> i64 {
+    PARTS * 3 + PARTS / 2 + (ty.oid as i64 * PARTS_OF_TABLE) % (PARTS / 2) + label as i64
+}
+
+/// Writes types in stored texts by the names that they have now.
+fn show_types(cx: &Context, value: &mut Value) {
+    if let Value::Text(s) = value {
+        if s.contains(PINNED_TYPE) {
+            *s = cx.catalog.types.shown(s);
+        }
+    }
 }
 
 /// The rows of a system table.
@@ -491,6 +521,7 @@ pub(crate) fn rows(cx: &Context, table: &Table) -> Result<Vec<Row>> {
         Some((_, name)) => pg_catalog(cx, name, &mut out)?,
         None => {}
     }
+    out.rows.iter_mut().flatten().for_each(|value| show_types(cx, value));
     Ok(out.rows)
 }
 
@@ -577,6 +608,50 @@ fn pg_catalog(cx: &Context, name: &str, out: &mut Rows) -> Result<()> {
                     }
                 }
                 out.add(&row);
+            }
+        }
+        "pg_type" => {
+            // The rows of `integer` and its array say the most.
+            let rows = |oid: &str| out.rows.iter().find(|r| r[0] == Value::Int64(oid.parse().unwrap_or(0))).cloned();
+            let (Some(scalar), Some(array)) = (rows("23"), rows("1007")) else { return Ok(()) };
+            let function = |name: &str| int(functions(name).first().copied().unwrap_or(0));
+            for ty in cx.catalog.types.iter() {
+                let schema = int(schema_of(cx, &ty.name).0);
+                let (oid, array_oid) = (int(ty.oid as i64), int(ty.array_oid as i64));
+                let one = vec![
+                    ("oid", oid.clone()),
+                    ("typname", text(ty.short_name())),
+                    ("typnamespace", schema.clone()),
+                    ("typtype", text("e")),
+                    ("typcategory", text("E")),
+                    ("typarray", array_oid.clone()),
+                    ("typinput", function("enum_in")),
+                    ("typoutput", function("enum_out")),
+                    ("typreceive", function("enum_recv")),
+                    ("typsend", function("enum_send")),
+                ];
+                let list = vec![("oid", array_oid), ("typname", text(array_name(ty))), ("typnamespace", schema), ("typelem", oid)];
+                for (template, values) in [(&scalar, one), (&array, list)] {
+                    let mut row = template.clone();
+                    for (name, value) in values {
+                        if let Some(at) = out.table.columns.iter().position(|c| c.name == name) {
+                            row[at] = value;
+                        }
+                    }
+                    out.rows.push(row);
+                }
+            }
+        }
+        "pg_enum" => {
+            for ty in cx.catalog.types.iter() {
+                for (i, (number, label)) in ty.labels.iter().enumerate() {
+                    out.add(&[
+                        ("oid", int(label_oid(ty, i))),
+                        ("enumtypid", int(ty.oid as i64)),
+                        ("enumsortorder", Value::Float64((*number as f64 / LABEL_STEP as f64) as f32 as f64)),
+                        ("enumlabel", text(label)),
+                    ]);
+                }
             }
         }
         "pg_attribute" => {
@@ -787,7 +862,11 @@ fn pg_catalog(cx: &Context, name: &str, out: &mut Rows) -> Result<()> {
                 out.add(&[("objoid", int(*oid)), ("classoid", int(PG_NAMESPACE)), ("description", text(*comment))]);
             }
             for ((oid, column), comment) in &cx.catalog.comments {
-                let class = if schema_name(cx, *oid).is_some() { PG_NAMESPACE } else { PG_CLASS };
+                let class = match () {
+                    _ if schema_name(cx, *oid).is_some() => PG_NAMESPACE,
+                    _ if cx.catalog.types.with_oid(*oid as i32).is_some() => PG_TYPE,
+                    _ => PG_CLASS,
+                };
                 out.add(&[("objoid", int(*oid)), ("classoid", int(class)), ("objsubid", int(*column)), ("description", text(comment))]);
             }
         }
@@ -1099,7 +1178,12 @@ fn type_layout(ty: &SqlType) -> (i64, bool, &'static str, &'static str) {
         let layout = |r: &Vec<&'static str>| (r[length].parse().unwrap_or(-1), r[by_value] == "t", r[align], r[storage]);
         table.fixed.iter().filter_map(|r| Some((r[0].parse().ok()?, layout(r)))).collect()
     });
-    types.get(&ty.oid()).copied().unwrap_or((-1, false, "i", "x"))
+    let oid = match ty {
+        SqlType::Enum(_) => 23,
+        SqlType::Array(item) if item.enumeration().is_some() => 1007,
+        ty => ty.oid(),
+    };
+    types.get(&oid).copied().unwrap_or((-1, false, "i", "x"))
 }
 
 /// The columns that an expression uses.
@@ -1176,14 +1260,19 @@ fn information_schema(cx: &Context, name: &str, out: &mut Rows) {
         "columns" => {
             for item in objects(cx) {
                 let mut column = |i: usize, name: &str, ty: &SqlType, nullable: bool, more: Vec<(&str, Value)>| {
-                    let kind = if ty.item().is_some() { "ARRAY".to_owned() } else { ty.base().to_string() };
+                    let kind = match ty {
+                        SqlType::Enum(_) => "USER-DEFINED".to_owned(),
+                        ty if ty.item().is_some() => "ARRAY".to_owned(),
+                        ty => ty.base().to_string(),
+                    };
+                    let type_schema = ty.enumeration().map_or("pg_catalog", |own| split_name(&own.name).0);
                     let mut row = vec![
                         ("column_name", text(name)),
                         ("ordinal_position", int(i as i64 + 1)),
                         ("is_nullable", yes_no(nullable)),
                         ("data_type", text(kind)),
                         ("udt_catalog", text(&cx.session.database)),
-                        ("udt_schema", text("pg_catalog")),
+                        ("udt_schema", text(type_schema)),
                         ("udt_name", text(internal_name(ty))),
                         ("dtd_identifier", text((i + 1).to_string())),
                         ("is_self_referencing", yes_no(false)),
@@ -1415,6 +1504,14 @@ pub(crate) fn version() -> String {
 }
 
 pub(crate) fn call(cx: &Context, name: &str, args: &[Value]) -> Result<Value> {
+    let mut result = answer(cx, name, args)?;
+    if name.starts_with("pg_get_") {
+        show_types(cx, &mut result);
+    }
+    Ok(result)
+}
+
+fn answer(cx: &Context, name: &str, args: &[Value]) -> Result<Value> {
     let int = |i: usize| match args.get(i) {
         Some(Value::Int64(n)) => *n,
         _ => 0,
@@ -1531,7 +1628,7 @@ pub(crate) fn call(cx: &Context, name: &str, args: &[Value]) -> Result<Value> {
             or_null(trigger.and_then(|t| Some(definitions::trigger(cx.catalog.table_with_id(t.table)?, t))))
         }
         "to_regclass" => number(relation_oid(cx, &parse_name(string(0))?)),
-        "to_regtype" | "to_regtypemod" => match dovetail_sql::parse_type_sql(string(0)) {
+        "to_regtype" | "to_regtypemod" => match dovetail_sql::parse_type_sql(string(0)).and_then(|ty| cx.known_type(&ty)) {
             _ if string(0).trim().is_empty() => Ok(Value::Null),
             Ok(ty) => number(Some(if name == "to_regtype" { ty.oid() } else { ty.typmod() } as i64)),
             Err(e) if e.sqlstate() == "42601" => Err(e),
@@ -1549,12 +1646,17 @@ pub(crate) fn call(cx: &Context, name: &str, args: &[Value]) -> Result<Value> {
         "obj_description" => or_null(cx.catalog.comments.get(&(int(0), 0)).cloned()),
         "col_description" => or_null(cx.catalog.comments.get(&(int(0), int(1))).cloned()),
         "pg_input_is_valid" => {
-            let ty = dovetail_sql::parse_type_sql(string(1))?;
+            let ty = cx.known_type(&dovetail_sql::parse_type_sql(string(1))?)?;
             match dovetail_query::cast::parse(string(0), &ty, false, cx) {
                 Ok(_) => Ok(Value::Bool(true)),
                 Err(e) if e.sqlstate().starts_with("22") => Ok(Value::Bool(false)),
                 Err(e) => Err(e),
             }
+        }
+        "pg_type_is_visible" if cx.catalog.types.with_oid(int(0) as i32).is_some() => {
+            let own = cx.catalog.types.with_oid(int(0) as i32);
+            let name = own.as_ref().and_then(SqlType::enumeration).map_or("", |t| &t.name[..]);
+            Ok(Value::Bool(cx.resolve(split_name(name).1, &|n| cx.catalog.types.contains(n)).as_deref() == Some(name)))
         }
         "pg_type_is_visible" => Ok(SqlType::from_oid(int(0) as i32, -1).map_or(Value::Null, |_| Value::Bool(true))),
         "pg_function_is_visible" => Ok(function_name(int(0)).map_or(Value::Null, |_| Value::Bool(true))),

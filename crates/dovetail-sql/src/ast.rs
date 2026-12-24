@@ -38,6 +38,18 @@ pub enum CommentTarget {
     Column { table: String, column: String },
     Constraint { name: String, table: String },
     Schema(String),
+    Type(String),
+}
+
+/// What `ALTER TYPE` does with an enumeration.
+#[derive(Debug, Clone, PartialEq)]
+pub enum AlterTypeOp {
+    /// `near` is the label that it comes before (`true`) or after.
+    AddValue { label: String, if_not_exists: bool, near: Option<(bool, String)> },
+    RenameValue { old: String, new: String },
+    RenameTo(String),
+    SetSchema(String),
+    OwnerTo(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,6 +86,10 @@ pub enum Statement {
     DropExtension { names: Vec<String>, if_exists: bool },
     CreateSchema { name: String, if_not_exists: bool },
     DropSchema { names: Vec<String>, if_exists: bool, cascade: bool },
+    /// `CREATE TYPE name AS ENUM (label, ..)`
+    CreateType { name: String, labels: Vec<String> },
+    AlterType { name: String, op: AlterTypeOp },
+    DropType { names: Vec<String>, if_exists: bool, cascade: bool },
     CreateSequence { name: String, if_not_exists: bool, temporary: bool, options: SequenceOptions },
     AlterSequence { name: String, if_exists: bool, options: SequenceOptions },
     DropSequence { names: Vec<String>, if_exists: bool, cascade: bool },
@@ -1025,6 +1041,9 @@ impl Statement {
             CreateTable(_) => "CREATE TABLE",
             CreateSchema { .. } => "CREATE SCHEMA",
             DropSchema { .. } => "DROP SCHEMA",
+            CreateType { .. } => "CREATE TYPE",
+            AlterType { .. } => "ALTER TYPE",
+            DropType { .. } => "DROP TYPE",
             CreateSequence { .. } => "CREATE SEQUENCE",
             AlterSequence { .. } | Rename { kind: RelationKind::Sequence, .. } => "ALTER SEQUENCE",
             DropSequence { .. } => "DROP SEQUENCE",

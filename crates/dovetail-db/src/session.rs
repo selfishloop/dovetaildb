@@ -425,6 +425,11 @@ impl<'a> Context<'a> {
         Context { db, session, catalog, snapshot, now, used: RefCell::default(), reads, held: RefCell::default(), zone: OnceCell::new() }
     }
 
+    /// A type with the labels that it has now.
+    pub fn type_now(&self, ty: &SqlType) -> SqlType {
+        ty.enumeration().and_then(|_| self.catalog.types.with_oid(ty.oid())).unwrap_or_else(|| ty.clone())
+    }
+
     /// Lets a query lock rows of these tables. [`Context::end`] must follow.
     pub fn allow_locks(&self, tx: &mut Tx, tables: &[Arc<Table>]) -> Result<()> {
         for table in tables.iter().filter(|t| t.handle.is::<TableId>()) {
@@ -613,6 +618,14 @@ impl Names for Context<'_> {
             }),
             SqlType::RegType => match SqlType::from_oid(oid as i32, -1) {
                 Some(ty) => Some(ty.to_string()),
+                None if self.catalog.types.with_oid(oid as i32).is_some() => self.catalog.types.with_oid(oid as i32).map(|ty| {
+                    // Without the schema if the search path finds it.
+                    let name = ty.enumeration().map_or("", |own| &own.name[..]);
+                    let short = split_name(name).1;
+                    let is_visible = self.resolve(short, &|n| self.catalog.types.contains(n)).as_deref() == Some(name);
+                    let shown = if is_visible { crate::catalog::quote_name(short) } else { crate::catalog::written(name) };
+                    if ty.item().is_some() { shown + "[]" } else { shown }
+                }),
                 None => system::type_name(oid).map(str::to_owned),
             },
             SqlType::RegNamespace => system::schema_name(self, oid).map(|name| quote_name(&name)),
@@ -638,7 +651,7 @@ impl Names for Context<'_> {
                 let parsed = parse_name(name)?;
                 system::relation_oid(self, &parsed).map_or_else(|| no_relation(&parsed), Ok)
             }
-            SqlType::RegType => match dovetail_sql::parse_type_sql(name) {
+            SqlType::RegType => match dovetail_sql::parse_type_sql(name).and_then(|ty| self.known_type(&ty)) {
                 Ok(ty) => Ok(ty.oid() as i64),
                 Err(e) if e.sqlstate() == "42601" => Err(e),
                 // The catalogs know some types that no column can have.
@@ -705,6 +718,25 @@ impl QueryDatabase for Context<'_> {
 
     fn system(&self, name: &str, args: &[Value]) -> Result<Value> {
         system::call(self, name, args)
+    }
+
+    fn type_named(&self, name: &str) -> Result<SqlType> {
+        let types = &self.catalog.types;
+        let find = |name: &str| self.resolve(name, &|n| types.contains(n)).and_then(|n| types.get(&n)).map(|t| SqlType::Enum(t.clone()));
+        let array = || {
+            let (schema, short) = name.rsplit_once('.').map_or((None, name), |(schema, short)| (Some(schema), short));
+            let item = short.strip_prefix('_')?;
+            let item = find(&schema.map_or(item.to_owned(), |schema| format!("{schema}.{item}")))?;
+            Some(SqlType::Array(Box::new(item)))
+        };
+        let found = types.pinned(name).or_else(|| find(name)).or_else(array);
+        found.ok_or_else(|| match name.split_once('.') {
+            Some((schema, _)) if system::schema_oid(self, schema).is_none() => {
+                DovetailError::sql("3F000", format!("schema \"{schema}\" does not exist"))
+            }
+            _ if self.find_table(name).is_some() => DovetailError::unsupported("the row type of a table here"),
+            _ => DovetailError::sql("42704", format!("type \"{name}\" does not exist")),
+        })
     }
 
     fn transaction_time(&self) -> i64 {

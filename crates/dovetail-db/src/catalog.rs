@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicI64, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
+use dovetail_common::sql_type::{EnumType, PINNED_TYPE};
 use dovetail_common::{ColumnDef, DataType, Decimal, DovetailError, PageId, Result, SqlType, TableId, TableSchema, Value, INVALID_PAGE_ID};
 use dovetail_query::plan::Table;
 use dovetail_sql::{ConstraintFlags, ForeignKeyAction, SelectStmt, Statement, TriggerEvent, TriggerTiming};
@@ -26,6 +27,7 @@ const SEQUENCE_PREFIX: [u8; 2] = [0xFE, 0x05];
 const SCHEMA_PREFIX: [u8; 2] = [0xFE, 0x06];
 const COMMENT_PREFIX: [u8; 2] = [0xFE, 0x07];
 const EXTENSION_PREFIX: [u8; 2] = [0xFE, 0x08];
+const TYPE_PREFIX: [u8; 2] = [0xFE, 0x09];
 
 /// In the log, changes of the catalog are rows of this table.
 pub(crate) const CATALOG_TABLE: TableId = u32::MAX;
@@ -286,6 +288,77 @@ pub(crate) struct Catalog {
     pub comments: BTreeMap<(i64, i64), String>,
     /// With their schemas
     pub extensions: BTreeMap<String, String>,
+    pub types: Types,
+}
+
+/// The types of `CREATE TYPE` by their names.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Types(Arc<BTreeMap<String, Arc<EnumType>>>);
+
+impl Types {
+    pub fn get(&self, name: &str) -> Option<&Arc<EnumType>> {
+        self.0.get(name)
+    }
+
+    pub fn contains(&self, name: &str) -> bool {
+        self.0.contains_key(name)
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &Arc<EnumType>> {
+        self.0.values()
+    }
+
+    pub fn put(&mut self, ty: EnumType) -> Arc<EnumType> {
+        let ty = Arc::new(ty);
+        Arc::make_mut(&mut self.0).insert(ty.name.clone(), ty.clone());
+        ty
+    }
+
+    pub fn remove(&mut self, name: &str) {
+        Arc::make_mut(&mut self.0).remove(name);
+    }
+
+    /// The type with this OID, which may be that of the array.
+    pub fn with_oid(&self, oid: i32) -> Option<SqlType> {
+        let ty = self.iter().find(|t| t.oid == oid || t.array_oid == oid)?;
+        let item = SqlType::Enum(ty.clone());
+        Some(if ty.oid == oid { item } else { SqlType::Array(Box::new(item)) })
+    }
+
+    /// What the name of a type in a stored text stands for.
+    pub fn pinned(&self, name: &str) -> Option<SqlType> {
+        self.with_oid(name.strip_prefix(PINNED_TYPE)?.parse().ok()?)
+    }
+
+    /// A stored text with the names that the types have now.
+    pub fn shown(&self, sql: &str) -> String {
+        let mark = format!("\"{PINNED_TYPE}");
+        let mut out = String::new();
+        let mut rest = sql;
+        while let Some((before, after)) = rest.split_once(&mark) {
+            out.push_str(before);
+            let name = after.split_once('"').and_then(|(oid, tail)| Some((self.with_oid(oid.parse().ok()?)?, tail)));
+            match name {
+                Some((ty, tail)) => {
+                    out.push_str(&ty.to_string());
+                    rest = tail;
+                }
+                None => {
+                    out.push_str(&mark);
+                    rest = after;
+                }
+            }
+        }
+        out + rest
+    }
+}
+
+/// How SQL texts write the name of a type.
+pub(crate) fn shown_type(name: &str) -> String {
+    match split_name(name) {
+        ("public", short) => quote_name(short),
+        _ => written(name),
+    }
 }
 
 static NEXT_VERSION: AtomicU64 = AtomicU64::new(1);
@@ -365,7 +438,8 @@ impl Catalog {
         let tables = self.tables.values().flat_map(|t| [t.id, t.table_id()]);
         let others = self.views.values().map(|v| v.id).chain(self.sequences.values().map(|s| s.id));
         let rest = self.triggers.values().map(|t| t.id).chain(self.schemas.values().copied());
-        tables.chain(others).chain(rest).max().map_or(1, |id| id + 1)
+        let types = self.types.iter().flat_map(|t| [t.oid, t.array_oid]).map(|oid| (oid as i64 - FIRST_OID) as u32);
+        tables.chain(others).chain(rest).chain(types).max().map_or(1, |id| id + 1)
     }
 
     pub fn has_temporary(&self) -> bool {
@@ -423,6 +497,9 @@ impl Catalog {
         }
         for (name, schema) in &self.extensions {
             all.insert(named_key(EXTENSION_PREFIX, name), schema.as_bytes().to_vec());
+        }
+        for ty in self.types.iter() {
+            all.insert(named_key(TYPE_PREFIX, &ty.name), encode_type(ty));
         }
         all
     }
@@ -534,6 +611,8 @@ pub(crate) fn difference(old: &Catalog, new: &Catalog) -> Vec<Vec<u8>> {
     changes.extend(gone.map(|k| delete(comment_key(k))));
     let gone = old.extensions.keys().filter(|n| !new.extensions.contains_key(*n));
     changes.extend(gone.map(|n| delete(named_key(EXTENSION_PREFIX, n))));
+    let gone = old.types.iter().filter(|t| !new.types.contains(&t.name));
+    changes.extend(gone.map(|t| delete(named_key(TYPE_PREFIX, &t.name))));
 
     for (id, table) in &new.by_id {
         let before = old.by_id.get(id);
@@ -572,6 +651,9 @@ pub(crate) fn difference(old: &Catalog, new: &Catalog) -> Vec<Vec<u8>> {
     }
     for (name, schema) in new.extensions.iter().filter(|(n, s)| old.extensions.get(*n) != Some(s)) {
         changes.push(put(named_key(EXTENSION_PREFIX, name), schema.as_bytes().to_vec()));
+    }
+    for ty in new.types.iter().filter(|t| !old.types.get(&t.name).is_some_and(|b| Arc::ptr_eq(b, t))) {
+        changes.push(put(named_key(TYPE_PREFIX, &ty.name), encode_type(ty)));
     }
     changes
 }
@@ -650,6 +732,25 @@ const ACTIONS: [ForeignKeyAction; 5] = [
 
 struct In<'a>(&'a [u8]);
 
+fn encode_type(ty: &EnumType) -> Vec<u8> {
+    let mut out = Out::default();
+    out.u32(ty.oid as u32);
+    out.u32(ty.array_oid as u32);
+    out.u32(ty.labels.len() as u32);
+    for (number, label) in &ty.labels {
+        out.i64(*number);
+        out.text(label);
+    }
+    out.0
+}
+
+fn decode_type(name: String, bytes: &[u8]) -> Result<EnumType> {
+    let mut input = In(bytes);
+    let (oid, array_oid) = (input.u32()? as i32, input.u32()? as i32);
+    let labels = (0..input.u32()?).map(|_| Ok((input.i64()?, input.text()?))).collect::<Result<_>>()?;
+    Ok(EnumType { oid, array_oid, shown: shown_type(&name), name, labels })
+}
+
 fn corrupt(what: &str) -> DovetailError {
     DovetailError::Corruption(format!("Damaged catalog entry: {what}"))
 }
@@ -698,9 +799,9 @@ impl<'a> In<'a> {
         (0..self.u32()?).map(|_| Ok(self.u32()? as usize)).collect()
     }
 
-    fn ty(&mut self) -> Result<SqlType> {
+    fn ty(&mut self, types: &Types) -> Result<SqlType> {
         let (oid, modifier) = (self.u32()? as i32, self.u32()? as i32);
-        SqlType::from_oid(oid, modifier).ok_or_else(|| corrupt("type"))
+        SqlType::from_oid(oid, modifier).or_else(|| types.with_oid(oid)).ok_or_else(|| corrupt("type"))
     }
 
     fn action(&mut self) -> Result<ForeignKeyAction> {
@@ -834,7 +935,7 @@ struct TableEntryParts {
     rows: i64,
 }
 
-fn decode_table(bytes: &[u8]) -> Result<StoredTable> {
+fn decode_table(bytes: &[u8], types: &Types) -> Result<StoredTable> {
     let mut input = In(bytes);
     let (table_id, root, key) = (input.u32()?, input.u32()?, input.u32()? as usize);
     let len = input.u16()?;
@@ -856,7 +957,7 @@ fn decode_table(bytes: &[u8]) -> Result<StoredTable> {
     let rows = input.i64()?;
     let mut columns = vec![];
     for _ in &schema.columns {
-        let (ty, default, generated) = (input.ty()?, input.optional()?, input.optional()?);
+        let (ty, default, generated) = (input.ty(types)?, input.optional()?, input.optional()?);
         let identity = match input.u8()? {
             0 => None,
             n => Some(n == 2),
@@ -1070,6 +1171,11 @@ pub(crate) fn load(
     tree: &mut dyn FnMut(&[u8], PageId) -> Result<Arc<BTree>>,
 ) -> Result<Loaded> {
     let mut catalog = Catalog::default();
+    // Everything else may use them.
+    for (key, value) in entries.range(TYPE_PREFIX.to_vec()..).take_while(|(key, _)| key.starts_with(&TYPE_PREFIX)) {
+        let name = String::from_utf8(key[2..].to_vec()).map_err(|_| corrupt("name"))?;
+        catalog.types.put(decode_type(name, value)?);
+    }
     let mut loaded = Loaded::default();
     let mut tables: Vec<(StoredTable, Vec<Arc<JsonIndex>>, Arc<BTree>)> = vec![];
     let (mut old_views, mut old_triggers) = (vec![], vec![]);
@@ -1077,7 +1183,7 @@ pub(crate) fn load(
         let name = |from: usize| String::from_utf8(key[from..].to_vec()).map_err(|_| corrupt("name"));
         match key.get(..2) {
             Some(_) if is_table_key(key) => {
-                let table = decode_table(value)?;
+                let table = decode_table(value, &catalog.types)?;
                 loaded.is_old |= table.is_old;
                 let root = tree(key, table.root)?;
                 tables.push((table, vec![], root));
@@ -1113,7 +1219,7 @@ pub(crate) fn load(
             }
             Some(p) if *p == SEQUENCE_PREFIX => {
                 let mut input = In(value);
-                let (id, ty) = (input.u32()?, input.ty()?);
+                let (id, ty) = (input.u32()?, input.ty(&catalog.types)?);
                 let (start, increment, min, max) = (input.i64()?, input.i64()?, input.i64()?, input.i64()?);
                 let (cycle, owned) = (input.u8()? != 0, input.u8()? != 0);
                 let owner = (input.u32()?, input.u32()? as usize);
@@ -1155,11 +1261,11 @@ pub(crate) fn load(
         index.nulls_not_distinct = meta.nulls_not_distinct;
         if let Some(sql) = meta.predicate_sql {
             let table = &table.entry;
-            index.predicate = Some(Predicate::new(sql, &table.schema, &table.columns, dict)?);
+            index.predicate = Some(Predicate::new(sql, &table.schema, &table.columns, dict, &catalog.types)?);
         }
         if !meta.expressions.is_empty() {
             let table = &table.entry;
-            let compiled = meta.expressions.into_iter().map(|sql| KeyExpression::new(sql, &table.schema, &table.columns, dict));
+            let compiled = meta.expressions.into_iter().map(|sql| KeyExpression::new(sql, &table.schema, &table.columns, dict, &catalog.types));
             index.expressions = Arc::new(compiled.collect::<Result<_>>()?);
         }
         index.include = meta.include;

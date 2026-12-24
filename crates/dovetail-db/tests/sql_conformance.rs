@@ -52,7 +52,7 @@ fn run_case(c: &mut Connection, case: &str) -> (String, String) {
                     lines.rows.sort();
                 }
                 results.push(format!("({})", lines.rows.join("|")));
-                types = columns.iter().map(|t| t.oid().to_string()).collect::<Vec<_>>().join(",");
+                types = columns.iter().map(|t| if t.oid() < 16384 { t.oid().to_string() } else { "own".to_owned() }).collect::<Vec<_>>().join(",");
             }
             (Ok(tag), None) => results.push(tag),
         }

@@ -9,9 +9,10 @@ use std::time::{Duration, Instant};
 use dovetail_common::datetime::now_micros;
 use dovetail_common::{check_query_canceled, DovetailError, Result, SqlType, Value, ValueRef};
 use dovetail_query::analyze::Analyzer;
+use dovetail_query::array::Array;
 use dovetail_query::eval::{eval_owned, Scope};
 use dovetail_query::cast::{parse, Names};
-use dovetail_query::eval::Env;
+use dovetail_query::eval::{Database as _, Env};
 use dovetail_query::exec::run;
 use dovetail_query::plan::{Plan, Row, Table};
 use dovetail_sql::{parse_sql_batch, Statement, TransactionModes};
@@ -69,14 +70,48 @@ struct Giver<'a> {
     sink: &'a mut dyn Sink,
     /// Keeps the pages of the tables where they are.
     held: Option<TxnId>,
+    labels: Labels,
+}
+
+/// The columns whose values are numbers of labels. Outside of the engine they are texts.
+pub(crate) struct Labels(Vec<(usize, SqlType)>);
+
+impl Labels {
+    pub fn of(columns: &[(String, SqlType)]) -> Labels {
+        let own = columns.iter().enumerate().filter(|(_, c)| c.1.enumeration().is_some());
+        Labels(own.map(|(i, c)| (i, c.1.clone())).collect())
+    }
+
+    pub fn show(&self, row: &mut [Value]) -> Result<()> {
+        for (i, ty) in &self.0 {
+            let Some(own) = ty.enumeration() else { continue };
+            let label = |value: &mut Value| {
+                if let Value::Int64(n) = value {
+                    let label = own.label(*n).ok_or_else(|| DovetailError::sql("XX000", format!("invalid internal value for enum: {n}")))?;
+                    *value = Value::Text(label.to_owned());
+                }
+                Ok::<_, DovetailError>(())
+            };
+            match &mut row[*i] {
+                Value::Array(bytes) => {
+                    let mut array = Array::read(bytes, ty.item().unwrap_or(ty))?;
+                    array.items.iter_mut().try_for_each(label)?;
+                    row[*i] = array.into_value();
+                }
+                value => label(value)?,
+            }
+        }
+        Ok(())
+    }
 }
 
 impl<'a> Giver<'a> {
-    fn new(db: &'a Database, sink: &'a mut dyn Sink) -> Self {
-        Giver { db, sink, held: None }
+    fn new(db: &'a Database, sink: &'a mut dyn Sink, columns: &[(String, SqlType)]) -> Self {
+        Giver { db, sink, held: None, labels: Labels::of(columns) }
     }
 
     fn give(&mut self, row: &mut Vec<Value>, names: &dyn Names) -> Result<bool> {
+        self.labels.show(row)?;
         let goes_on = self.sink.row(row, names)?;
         if goes_on && self.sink.is_full() {
             self.held.get_or_insert_with(|| self.db.txn_mgr.begin().txn_id);
@@ -274,6 +309,17 @@ impl<'a> Args<'a> {
                 Value::Array(_) if !matches!(ty, SqlType::Array(_)) => {
                     return Err(DovetailError::sql("42804", format!("parameter ${} is an array, but {ty} is expected", i + 1)));
                 }
+                Value::Array(bytes) if ty.enumeration().is_some() => {
+                    let item = ty.item().unwrap_or(ty);
+                    let mut array = Array::read(bytes, &SqlType::Text)?;
+                    for value in array.items.iter_mut().filter(|v| **v != Value::Null) {
+                        let Value::Text(label) = &*value else {
+                            return Err(DovetailError::sql("42804", format!("parameter ${} must have texts for {ty}", i + 1)));
+                        };
+                        *value = parse(label, item, false, names)?;
+                    }
+                    bound.to_mut()[i] = array.into_value();
+                }
                 _ => {}
             }
         }
@@ -283,7 +329,8 @@ impl<'a> Args<'a> {
 
 pub(crate) fn make_plan(cx: &Context, stmt: &Statement, declared: Vec<SqlType>) -> Result<Ready> {
     cx.used.borrow_mut().clear();
-    let (work, params) = plan(cx, stmt, declared.clone())?;
+    // An enumeration may have got other labels since.
+    let (work, params) = plan(cx, stmt, declared.iter().map(|ty| cx.type_now(ty)).collect())?;
     let session = if cx.catalog.has_temporary() { cx.session.id } else { 0 };
     let settings = cx.session.plan_settings();
     let mut locked = vec![];
@@ -692,7 +739,7 @@ impl Client {
                     let params = args.bind(&ready, cx)?;
                     let Some(query) = only_query(&ready.work) else { return Err(DovetailError::StalePlan) };
                     sink.start(&query.columns)?;
-                    let mut giver = Giver::new(db, sink);
+                    let mut giver = Giver::new(db, sink, &query.columns);
                     run(&query.plan, None, &Env::new(cx, &params), true, &mut |row| giver.give(row, cx))?;
                     Ok(false)
                 })?;
@@ -743,8 +790,9 @@ impl Client {
                     return Err(DovetailError::sql("42P05", format!("prepared statement \"{name}\" already exists")));
                 }
                 let statement = PreparedStatement::new((**statement).clone(), "");
-                let Description { params, columns } = self.describe(db, &statement, types)?;
-                self.prepared.insert(name.clone(), Arc::new(NamedStatement { statement, declared: types.clone(), params, columns }));
+                let types = self.known_types(db, types)?;
+                let Description { params, columns } = self.describe(db, &statement, &types)?;
+                self.prepared.insert(name.clone(), Arc::new(NamedStatement { statement, declared: types, params, columns }));
                 Ok(0)
             }
             Statement::Execute { name, args } => {
@@ -762,6 +810,14 @@ impl Client {
         }
     }
 
+    /// What the types of a statement stand for.
+    fn known_types(&mut self, db: &Database, types: &[SqlType]) -> Result<Vec<SqlType>> {
+        if !types.iter().any(|ty| matches!(ty.base(), SqlType::Named(_)) || matches!(ty.item(), Some(SqlType::Named(_)))) {
+            return Ok(types.to_vec());
+        }
+        self.reading(db, |cx| types.iter().map(|ty| cx.known_type(ty)).collect())
+    }
+
     /// The arguments of `EXECUTE` for parameters of these types.
     pub fn argument_values(&mut self, db: &Database, name: &str, args: &[dovetail_sql::Expr], types: &[SqlType]) -> Result<Vec<Value>> {
         if args.len() != types.len() {
@@ -769,7 +825,7 @@ impl Client {
         }
         self.reading(db, |cx| {
             let one = |(i, (arg, ty))| {
-                let value = Analyzer::new(cx, vec![]).argument_value(arg, i + 1, ty)?;
+                let value = Analyzer::new(cx, vec![]).argument_value(arg, i + 1, &cx.type_now(ty))?;
                 eval_owned(&value, &Scope::new(&[], None), &Env::new(cx, &[]))
             };
             args.iter().zip(types).enumerate().map(one).collect()
@@ -799,7 +855,7 @@ impl Client {
             // Names of tables in the rows are those after the statement.
             self.reading(db, |cx| {
                 sink.start(columns)?;
-                let mut giver = Giver::new(db, sink);
+                let mut giver = Giver::new(db, sink, columns);
                 for mut row in written.rows {
                     if !giver.give(&mut row, cx)? {
                         break;
@@ -1031,6 +1087,18 @@ impl Connection {
     /// Runs one statement and gives its rows to `sink`. Returns how many rows it has changed.
     pub fn run(&mut self, prepared: &PreparedStatement, args: Args, sink: &mut dyn Sink) -> Result<u64> {
         self.client.statement(&self.db, prepared, args, sink)
+    }
+
+    /// The type with a number that only the catalog knows.
+    pub fn type_with_oid(&mut self, oid: i32) -> Result<Option<SqlType>> {
+        let _op = self.db.ops.enter();
+        self.client.reading(&self.db, |cx| Ok(cx.catalog.types.with_oid(oid)))
+    }
+
+    /// What the names of types stand for.
+    pub fn known_types(&mut self, types: &[SqlType]) -> Result<Vec<SqlType>> {
+        let _op = self.db.ops.enter();
+        self.client.known_types(&self.db, types)
     }
 
     /// The types of the parameters, of which some may be `declared`, and those of the result.

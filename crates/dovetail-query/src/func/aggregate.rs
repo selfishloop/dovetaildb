@@ -74,7 +74,7 @@ type AggregateDef = (&'static str, &'static str, &'static str, Aggregate);
 type WindowDef = (&'static str, &'static str, &'static str, WindowFunction);
 
 const SUMS: &str = "int2;int4;int8;numeric;float4;float8;interval";
-const ORDERED: &str = "int2;int4;int8;numeric;float4;float8;text;char;bytea;date;time;timestamp;timestamptz;interval;oid;anyarray";
+const ORDERED: &str = "int2;int4;int8;numeric;float4;float8;text;char;bytea;date;time;timestamp;timestamptz;interval;oid;anyarray;anyenum";
 const INTS: &str = "int2;int4;int8";
 const NUMBERS: &str = "int2;int4;int8;numeric;float4;float8";
 const VARIANCES: &str = "numeric;numeric;numeric;numeric;float8;float8";

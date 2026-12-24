@@ -52,7 +52,10 @@ pub fn to_text(value: &Value, ty: &SqlType, names: &dyn Names) -> String {
         Value::Null => String::new(),
         Value::Bool(b) => if *b { "t" } else { "f" }.into(),
         Value::Int64(n) if ty.is_oid() && *ty != SqlType::Oid => names.name_of(ty, *n),
-        Value::Int64(n) => n.to_string(),
+        Value::Int64(n) => match ty {
+            SqlType::Enum(ty) => ty.label(*n).map_or_else(|| n.to_string(), str::to_owned),
+            _ => n.to_string(),
+        },
         Value::Float64(n) if *ty == SqlType::Float4 => float4(*n),
         Value::Float64(n) => float8(*n),
         Value::Decimal(d) => d.to_string(),

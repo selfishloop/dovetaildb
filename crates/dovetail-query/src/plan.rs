@@ -547,6 +547,8 @@ impl Expr {
                 (TimestampTz(_), _) | (_, TimestampTz(_)) => true,
                 (Date | Timestamp(_), to) if is_text(to) => true,
                 (from, Date | Timestamp(_) | Time(_) | Interval) if is_text(from) => true,
+                (Enum(_), to) if is_text(to) => true,
+                (from, Enum(_)) if is_text(from) => true,
                 (from, to) => from.is_record() || to.is_record(),
             }
         }

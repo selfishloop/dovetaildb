@@ -165,7 +165,10 @@ fn format_type(a: &Args) -> Result<Value> {
         29 => return text("cid"),
         _ => {}
     }
-    text(SqlType::from_oid(oid, typmod).map_or("???".into(), |t| t.to_string()))
+    text(SqlType::from_oid(oid, typmod).map_or_else(
+        || Some(a.env.db.name_of(&SqlType::RegType, oid as i64)).filter(|name| *name != oid.to_string()).unwrap_or("???".into()),
+        |t| t.to_string(),
+    ))
 }
 
 fn column_size(value: &Value, ty: &SqlType) -> i64 {

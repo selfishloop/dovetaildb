@@ -38,6 +38,11 @@ struct Client {
     formats: Vec<bool>,
 }
 
+/// Types that somebody has made have other numbers in every database.
+fn number(oid: i32) -> String {
+    if oid < 16384 { oid.to_string() } else { "own".to_owned() }
+}
+
 fn message(tag: Option<u8>, body: &[u8]) -> Vec<u8> {
     let mut out: Vec<u8> = tag.into_iter().collect();
     out.extend((body.len() as i32 + 4).to_be_bytes());
@@ -153,7 +158,7 @@ impl Client {
             b'C' => parts.text(),
             // The servers have different defaults.
             b'S' => texts(body)[..2].join("=").replace("Etc/UTC", "UTC"),
-            b't' => (0..parts.i16()).map(|_| parts.i32().to_string()).collect::<Vec<_>>().join(" "),
+            b't' => (0..parts.i16()).map(|_| number(parts.i32())).collect::<Vec<_>>().join(" "),
             b'T' => {
                 self.formats.clear();
                 let mut all = vec![];
@@ -162,7 +167,7 @@ impl Client {
                     parts.take(6);
                     let (oid, size, typmod, is_binary) = (parts.i32(), parts.i16(), parts.i32(), parts.i16() == 1);
                     self.formats.push(is_binary);
-                    all.push(format!("{name}:{oid}:{size}:{typmod}{}", if is_binary { ":binary" } else { "" }));
+                    all.push(format!("{name}:{}:{size}:{typmod}{}", number(oid), if is_binary { ":binary" } else { "" }));
                 }
                 all.join(" ")
             }
@@ -260,13 +265,17 @@ fn without_oids(text: &str) -> String {
     out
 }
 
-/// Replaces `{oid:table}`.
+/// Replaces `{oid:table}` and `{type:name}`.
 fn with_oids(line: &str, addr: SocketAddr, database: &str, password: &str) -> String {
     let mut line = line.to_owned();
-    while let Some((before, rest)) = line.split_once("{oid:") {
+    let find = |line: &str| {
+        let of = |mark: &'static str, table| line.split_once(mark).map(|(before, rest)| (before.to_owned(), rest.to_owned(), table));
+        of("{oid:", "pg_class where relname").or_else(|| of("{type:", "pg_type where typname"))
+    };
+    while let Some((before, rest, place)) = find(&line) {
         let (table, after) = rest.split_once('}').unwrap();
         let mut client = Client::connect(addr, database, password, &[]);
-        client.put(&format!("Q select 'oid=' || oid from pg_class where relname = '{table}'"));
+        client.put(&format!("Q select 'oid=' || oid from {place} = '{table}'"));
         client.flush();
         let oid = loop {
             let (tag, body) = client.read().unwrap();

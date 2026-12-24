@@ -85,7 +85,7 @@ fn name_of(e: &Ast) -> Option<(&str, bool)> {
 }
 
 /// The internal name of a type, as in `pg_type.typname`.
-pub fn type_name(ty: &SqlType) -> &'static str {
+pub fn type_name(ty: &SqlType) -> &str {
     use SqlType::*;
     match ty {
         Bool => "bool",
@@ -127,6 +127,8 @@ pub fn type_name(ty: &SqlType) -> &'static str {
         Record | Row(_) => "record",
         Void => "void",
         Unknown => "unknown",
+        Enum(ty) => ty.short_name(),
+        Named(name) => name.split_once('.').map_or(name, |(_, name)| name),
     }
 }
 
@@ -326,6 +328,7 @@ impl Analyzer<'_> {
                 self.call(name, args)?
             }
             Ast::Cast { expr, ty } => {
+                let ty = &self.db.known_type(ty)?;
                 // `ARRAY[]::int[]` has no other hint of its type.
                 let value = match (&**expr, ty.item()) {
                     (Ast::Array(items), Some(item)) => return self.array(items, Some(item), ctx).and_then(|a| {
@@ -1045,6 +1048,10 @@ impl Analyzer<'_> {
             // `date(x)` is a cast if there is no such function.
             Err(e) => match (&args[..], SqlType::from_name(name)) {
                 ([value], Some(ty)) if !call.star && call.over.is_none() => {
+                    return Ok(Typed::new(self.cast(value.clone(), &ty, CastKind::Explicit)?, ty));
+                }
+                ([value], None) if !call.star && call.over.is_none() && !func::exists(name) => {
+                    let ty = self.db.type_named(name).map_err(|_| e)?;
                     return Ok(Typed::new(self.cast(value.clone(), &ty, CastKind::Explicit)?, ty));
                 }
                 _ => return Err(e),

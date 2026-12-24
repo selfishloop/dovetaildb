@@ -166,14 +166,7 @@ impl Parser {
             }
             Token::DoubleColon if level::POSTFIX > above => {
                 self.advance();
-                let start = self.position();
-                let ty = match self.parse_type() {
-                    Err(e) if left == Expr::Literal(Literal::Null) && e.sqlstate() == "42704" => {
-                        self.rewind(start);
-                        return Ok((self.parse_null_row().ok_or(e)?, Some(level::POSTFIX)));
-                    }
-                    ty => ty?,
-                };
+                let ty = self.parse_type()?;
                 return Ok((cast(left, ty), Some(level::POSTFIX)));
             }
             Token::LBracket if level::POSTFIX > above => {
@@ -489,7 +482,8 @@ impl Parser {
             let name = parts.pop().unwrap();
             return self.parse_call(if quoted { name } else { name.to_ascii_lowercase() });
         }
-        if parts.len() == 1 && !quoted {
+        let is_literal = matches!(self.peek(), Token::String(_));
+        if parts.len() == 1 && !quoted || is_literal {
             // `date '2024-01-01'`, `double precision '1.5'`
             let after = self.position();
             self.rewind(start);
@@ -499,7 +493,9 @@ impl Parser {
                     return Ok(cast(text(s), ty));
                 }
             }
-            self.rewind(after);
+            // It was no type.
+            self.rewind(start);
+            self.pos = after;
         }
         let name = parts.pop().unwrap();
         Ok(Expr::Column { table: parts.pop(), name, at: At(self.position() - 1) })
@@ -731,17 +727,6 @@ impl Parser {
         Ok((name, self.parse_expr()?))
     }
 
-    /// `NULL::name` for a table, whose row type functions such as `jsonb_populate_record` take.
-    fn parse_null_row(&mut self) -> Option<Expr> {
-        let start = self.position();
-        let name = self.parse_qualified_name().ok();
-        if let Some(name) = name.filter(|_| matches!(self.peek(), Token::Comma)) {
-            return Some(Expr::call("__null_row", vec![text(name)]));
-        }
-        self.rewind(start);
-        None
-    }
-
     /// The arguments of a call and everything that may follow them.
     fn parse_call(&mut self, name: String) -> Result<Expr> {
         self.expect_token(Token::LParen)?;
@@ -876,14 +861,20 @@ impl Parser {
 
     /// A type name with its arguments and `[]`.
     pub(super) fn parse_type(&mut self) -> Result<SqlType> {
+        let start = self.position();
         let mut quoted = matches!(self.peek(), Token::Quoted(_));
+        if matches!(self.peek(), Token::Ident(word) if super::is_reserved(word)) {
+            return Err(self.unexpected());
+        }
         let mut name = self.parse_label()?;
+        let mut schema = None;
         if self.peek() == &Token::Dot {
             self.advance();
             quoted = matches!(self.peek(), Token::Quoted(_));
-            name = self.parse_label()?;
+            schema = Some(std::mem::replace(&mut name, self.parse_label()?)).filter(|s| s != "pg_catalog");
         }
-        let mut ty = match name.to_ascii_lowercase().as_str() {
+        let is_known = schema.is_none() && !name.contains(|c: char| c.is_ascii_uppercase());
+        let mut ty = match if is_known { name.as_str() } else { "" } {
             // The type of one byte that the catalogs use.
             "char" if quoted => SqlType::InternalChar,
             "double" if self.consume_kw("PRECISION") => SqlType::Float8,
@@ -903,8 +894,11 @@ impl Parser {
             lower if lower.strip_prefix('_').is_some_and(|item| INTERNAL_NAMES.contains(&item)) => {
                 SqlType::from_name(&lower[1..]).map(|item| SqlType::Array(Box::new(item))).ok_or_else(|| self.unexpected_before())?
             }
-            lower => SqlType::from_name(lower)
-                .ok_or_else(|| DovetailError::sql("42704", format!("type \"{name}\" does not exist")))?,
+            lower => SqlType::from_name(lower).unwrap_or_else(|| {
+                let full = schema.map_or(name.clone(), |schema| format!("{schema}.{name}"));
+                self.named_types.push((start, self.pos, full.clone()));
+                SqlType::Named(full)
+            }),
         };
         let mut args = vec![];
         if self.peek() == &Token::LParen {

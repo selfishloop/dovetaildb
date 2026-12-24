@@ -1,0 +1,953 @@
+# Types of CREATE TYPE .. AS ENUM
+setup CREATE TYPE mood AS ENUM ('sad', 'ok', 'happy')
+setup CREATE TABLE p(id INT PRIMARY KEY, name TEXT, m mood, ms mood[])
+setup INSERT INTO p VALUES (1, 'a', 'happy', '{sad,ok}'), (2, 'b', 'sad', '{}'), (3, 'c', NULL, NULL), (4, 'd', 'ok', ARRAY['happy','sad']::mood[]), (5, 'e', 'happy', '{happy,NULL}')
+SELECT * FROM p ORDER BY id
+= (1,a,happy,{sad,ok}|2,b,sad,{}|3,c,NULL,NULL|4,d,ok,{happy,sad}|5,e,happy,{happy,NULL})
+: 23,25,own,own
+SELECT id, m FROM p ORDER BY m, id
+= (2,sad|4,ok|1,happy|5,happy|3,NULL)
+: 23,own
+SELECT id, m FROM p ORDER BY m DESC NULLS LAST, id
+= (1,happy|5,happy|4,ok|2,sad|3,NULL)
+: 23,own
+SELECT id FROM p WHERE m = 'happy' ORDER BY id
+= (1|5)
+: 23
+SELECT id FROM p WHERE m > 'sad' ORDER BY id
+= (1|4|5)
+: 23
+SELECT id FROM p WHERE m >= 'ok'::mood AND m <> 'happy' ORDER BY id
+= (4)
+: 23
+SELECT id FROM p WHERE m IN ('sad', 'ok') ORDER BY id
+= (2|4)
+: 23
+SELECT id FROM p WHERE m NOT IN ('sad', 'ok') ORDER BY id
+= (1|5)
+: 23
+SELECT id FROM p WHERE m BETWEEN 'sad' AND 'ok' ORDER BY id
+= (2|4)
+: 23
+SELECT id FROM p WHERE m = ANY('{sad,happy}') ORDER BY id
+= (1|2|5)
+: 23
+SELECT id FROM p WHERE m = ANY(ARRAY['sad','happy']::mood[]) ORDER BY id
+= (1|2|5)
+: 23
+SELECT id FROM p WHERE 'sad' = ANY(ms) ORDER BY id
+= (1|4)
+: 23
+SELECT id FROM p WHERE m IS DISTINCT FROM 'ok' ORDER BY id
+= (1|2|3|5)
+: 23
+SELECT id FROM p WHERE m = 'angry'
+= !22P02
+SELECT id FROM p WHERE m = 'Happy'
+= !22P02
+SELECT id FROM p WHERE m = ''
+= !22P02
+SELECT id FROM p WHERE m = 1
+= !42883
+SELECT id FROM p WHERE m = name
+= !42883
+SELECT id FROM p WHERE m = 'ok'::text
+= !42883
+SELECT id FROM p WHERE m::text = 'ok'
+= (4)
+: 23
+SELECT id FROM p WHERE m LIKE 'h%'
+= !42883
+SELECT id FROM p WHERE m::text LIKE 'h%' ORDER BY id
+= (1|5)
+: 23
+SELECT 'happy'::mood, 'sad'::mood::text, CAST('ok' AS mood), mood 'ok'
+= (happy,sad,ok,ok)
+: own,25,own,own
+SELECT 'angry'::mood
+= !22P02
+SELECT ' ok'::mood
+= !22P02
+SELECT 1::mood
+= !42846
+SELECT 'ok'::text::mood
+= (ok)
+: own
+SELECT 'ok'::varchar::mood
+= (ok)
+: own
+SELECT ('o' || 'k')::mood
+= (ok)
+: own
+SELECT 'ok'::mood::int
+= !42846
+SELECT NULL::mood
+= (NULL)
+: own
+SELECT 'ok'::mood::varchar(1)
+= (o)
+: 1043
+SELECT 'happy'::mood::char(3)
+= (hap)
+: 1042
+SELECT 'sad'::mood < 'happy'::mood, 'sad'::mood > 'happy', 'sad' = 'sad'::mood
+= (t,f,t)
+: 16,16,16
+SELECT 'sad'::mood || 'x'
+= (sadx)
+: 25
+SELECT 'x' || 'sad'::mood || 1
+= (xsad1)
+: 25
+SELECT 'sad'::mood || 'ok'::mood
+= !42883
+SELECT upper('sad'::mood)
+= !42883
+SELECT upper('sad'::mood::text), length('happy'::mood::text)
+= (SAD,5)
+: 25,23
+SELECT concat('sad'::mood, 1, 'ok'::mood), concat_ws('-', 'sad'::mood, 'ok'::mood), format('%s %L', 'sad'::mood, 'ok'::mood)
+= (sad1ok,sad-ok,sad 'ok')
+: 25,25,25
+SELECT coalesce(m, 'ok') FROM p ORDER BY id
+= (happy|sad|ok|ok|happy)
+: own
+SELECT coalesce(m::text, 'none') FROM p ORDER BY id
+= (happy|sad|none|ok|happy)
+: 25
+SELECT nullif(m, 'ok') FROM p ORDER BY id
+= (happy|sad|NULL|NULL|happy)
+: own
+SELECT CASE WHEN m = 'ok' THEN 'happy' ELSE m END FROM p ORDER BY id
+= (happy|sad|NULL|happy|happy)
+: own
+SELECT CASE m WHEN 'ok' THEN 1 WHEN 'sad' THEN 2 ELSE 3 END FROM p ORDER BY id
+= (3|2|3|1|3)
+: 23
+SELECT greatest('sad'::mood, 'happy', 'ok'), least('ok'::mood, 'happy')
+= (happy,ok)
+: own,own
+SELECT min(m), max(m), count(m), count(DISTINCT m) FROM p
+= (sad,happy,4,3)
+: own,own,20,20
+SELECT m, count(*) FROM p GROUP BY m ORDER BY m
+= (sad,1|ok,1|happy,2|NULL,1)
+: own,20
+SELECT m, count(*) FROM p GROUP BY m HAVING m > 'sad' ORDER BY 1
+= (ok,1|happy,2)
+: own,20
+SELECT DISTINCT m FROM p ORDER BY m
+= (sad|ok|happy|NULL)
+: own
+SELECT array_agg(m ORDER BY m) FROM p
+= ({sad,ok,happy,happy,NULL})
+: own
+SELECT array_agg(DISTINCT m) FROM p
+= ({sad,ok,happy,NULL})
+: own
+SELECT string_agg(m::text, ',' ORDER BY m) FROM p
+= (sad,ok,happy,happy)
+: 25
+SELECT string_agg(m, ',') FROM p
+= !42883
+SELECT sum(m) FROM p
+= !42883
+SELECT mode() WITHIN GROUP (ORDER BY m) FROM p
+= (happy)
+: own
+SELECT percentile_disc(0.5) WITHIN GROUP (ORDER BY m) FROM p
+= (ok)
+: own
+SELECT id, row_number() OVER (PARTITION BY m ORDER BY id), lag(m) OVER (ORDER BY id), first_value(m) OVER (ORDER BY id), rank() OVER (ORDER BY m) FROM p ORDER BY id
+= (1,1,NULL,happy,3|2,1,happy,happy,1|3,1,sad,happy,5|4,1,NULL,happy,2|5,2,ok,happy,3)
+: 23,20,own,own,20
+SELECT json_agg(m ORDER BY id), jsonb_agg(m ORDER BY id) FROM p
+= (["happy", "sad", null, "ok", "happy"],["happy", "sad", null, "ok", "happy"])
+: 114,3802
+SELECT to_json(m), to_jsonb(ms) FROM p ORDER BY id
+= ("happy",["sad", "ok"]|"sad",[]|NULL,NULL|"ok",["happy", "sad"]|"happy",["happy", null])
+: 114,3802
+SELECT row_to_json(p) FROM p ORDER BY id
+= ({"id":1,"name":"a","m":"happy","ms":["sad","ok"]}|{"id":2,"name":"b","m":"sad","ms":[]}|{"id":3,"name":"c","m":null,"ms":null}|{"id":4,"name":"d","m":"ok","ms":["happy","sad"]}|{"id":5,"name":"e","m":"happy","ms":["happy",null]})
+: 114
+SELECT jsonb_build_object('m', m, 'l', ms) FROM p ORDER BY id
+= ({"l": ["sad", "ok"], "m": "happy"}|{"l": [], "m": "sad"}|{"l": null, "m": null}|{"l": ["happy", "sad"], "m": "ok"}|{"l": ["happy", null], "m": "happy"})
+: 3802
+SELECT json_object_agg(id, m) FROM p
+= ({ "1" : "happy", "2" : "sad", "3" : null, "4" : "ok", "5" : "happy" })
+: 114
+SELECT ROW(m, 1) FROM p ORDER BY id
+= ((happy,1)|(sad,1)|(,1)|(ok,1)|(happy,1))
+: 2249
+SELECT p FROM p ORDER BY id
+= ((1,a,happy,"{sad,ok}")|(2,b,sad,{})|(3,c,,)|(4,d,ok,"{happy,sad}")|(5,e,happy,"{happy,NULL}"))
+: own
+SELECT enum_first(NULL::mood), enum_last(NULL::mood), enum_range(NULL::mood)
+= (sad,happy,{sad,ok,happy})
+: own,own,own
+SELECT enum_range('ok'::mood, NULL), enum_range(NULL, 'ok'::mood), enum_range('ok'::mood, 'ok'::mood), enum_range('happy'::mood, 'sad'::mood)
+= ({ok,happy},{sad,ok},{ok},{})
+: own,own,own,own
+SELECT enum_range(NULL::mood, NULL::mood)
+= ({sad,ok,happy})
+: own
+SELECT enum_first('ok')
+= !42883
+SELECT enum_first(1)
+= !42883
+SELECT enum_first(m) FROM p LIMIT 1
+= (sad)
+: own
+SELECT unnest(enum_range(NULL::mood))
+= (happy|ok|sad)
+: own
+SELECT * FROM unnest(enum_range(NULL::mood)) WITH ORDINALITY
+= (happy,3|ok,2|sad,1)
+: own,20
+SELECT unnest(ms) FROM p ORDER BY 1
+= (sad|sad|ok|happy|happy|NULL)
+: own
+SELECT array_length(enum_range(NULL::mood), 1)
+= (3)
+: 23
+SELECT ms[1], ms[2], array_length(ms, 1), cardinality(ms) FROM p ORDER BY id
+= (sad,ok,2,2|NULL,NULL,NULL,0|NULL,NULL,NULL,NULL|happy,sad,2,2|happy,NULL,2,2)
+: own,own,23,23
+SELECT ms || 'ok'::mood FROM p ORDER BY id
+= ({sad,ok,ok}|{ok}|{ok}|{happy,sad,ok}|{happy,NULL,ok})
+: own
+SELECT array_append(ms, 'ok') FROM p ORDER BY id
+= ({sad,ok,ok}|{ok}|{ok}|{happy,sad,ok}|{happy,NULL,ok})
+: own
+SELECT array_position(ms, 'sad'), array_remove(ms, 'sad'), array_replace(ms, 'sad', 'ok') FROM p ORDER BY id
+= (1,{ok},{ok,ok}|NULL,{},{}|NULL,NULL,NULL|2,{happy},{happy,ok}|NULL,{happy,NULL},{happy,NULL})
+: 23,own,own
+SELECT ms @> '{sad}', ms && ARRAY['ok']::mood[], '{sad}'::mood[] <@ ms FROM p ORDER BY id
+= (t,t,t|f,f,f|NULL,NULL,NULL|t,f,t|f,f,f)
+: 16,16,16
+SELECT ms = '{sad,ok}', ms < '{happy}' FROM p ORDER BY id
+= (t,t|f,t|NULL,NULL|f,f|f,f)
+: 16,16
+SELECT array_to_string(ms, ',', '*') FROM p ORDER BY id
+= (sad,ok||NULL|happy,sad|happy,*)
+: 25
+SELECT ms::text, ms::text[] FROM p ORDER BY id
+= ({sad,ok},{sad,ok}|{},{}|NULL,NULL|{happy,sad},{happy,sad}|{happy,NULL},{happy,NULL})
+: 25,1009
+SELECT ARRAY['sad','ok']::mood[], ARRAY['sad'::mood, 'ok'], '{sad,angry}'::mood[]
+= !22P02
+SELECT ARRAY['sad'::mood, 'ok'], ARRAY['ok']::text[]::mood[]
+= ({sad,ok},{ok})
+: own,own
+SELECT ARRAY['a']::text[]::mood[]
+= !22P02
+SELECT '{sad,"ok"}'::_mood, '[2:3]={sad,ok}'::mood[]
+= ({sad,ok},[2:3]={sad,ok})
+: own,own
+SELECT pg_typeof(m), pg_typeof(ms), pg_typeof('ok'::mood), pg_typeof(enum_range(m)) FROM p LIMIT 1
+= (mood,mood[],mood,mood[])
+: 2206,2206,2206,2206
+SELECT m FROM p UNION SELECT 'ok'::mood ORDER BY 1
+= (sad|ok|happy|NULL)
+: own
+SELECT m FROM p UNION SELECT 'ok' ORDER BY 1
+= (sad|ok|happy|NULL)
+: own
+SELECT m FROM p UNION SELECT 'ok'::text
+= !42804
+SELECT m::text FROM p UNION SELECT name FROM p ORDER BY 1
+= (a|b|c|d|e|happy|ok|sad|NULL)
+: 25
+SELECT * FROM (VALUES ('ok'::mood), ('sad')) v ORDER BY 1
+= (sad|ok)
+: own
+WITH x AS (SELECT m FROM p) SELECT * FROM x WHERE m = 'ok'
+= (ok)
+: own
+SELECT a.id, b.id FROM p a JOIN p b ON a.m = b.m AND a.id < b.id
+= (1,5)
+: 23,23
+SELECT a.id, b.id FROM p a JOIN p b USING (m) ORDER BY 1, 2
+= (1,1|1,5|2,2|4,4|5,1|5,5)
+: 23,23
+SELECT (SELECT max(m) FROM p), EXISTS (SELECT 1 FROM p WHERE m = 'ok')
+= (happy,t)
+: own,16
+SELECT id FROM p WHERE m = (SELECT min(m) FROM p)
+= (2)
+: 23
+SELECT id FROM p WHERE m IN (SELECT m FROM p WHERE id < 3) ORDER BY id
+= (1|2|5)
+: 23
+SELECT quote_literal('ok'::mood), quote_nullable(NULL::mood)
+= ('ok',NULL)
+: 25,25
+SELECT 'ok'::mood IS NULL, 'ok'::mood IS NOT NULL
+= (f,t)
+: 16,16
+SELECT md5('ok'::mood)
+= !42883
+SELECT md5('ok'::mood::text)
+= (444bcb3a3fcf8389296c49467f27e1d6)
+: 25
+SELECT 'mood'::regtype, '_mood'::regtype, 'mood[]'::regtype, 'public.mood'::regtype
+= (mood,mood[],mood[],mood)
+: 2206,2206,2206,2206
+SELECT to_regtype('mood'), to_regtype('nothing'), to_regtype('mood[]')
+= (mood,NULL,mood[])
+: 2206,2206,2206
+SELECT 'nothing'::regtype
+= !42704
+SELECT 'x'::nothing
+= !42704
+SELECT NULL::nothing[]
+= !42704
+SELECT 'x'::nowhere.mood
+= !3F000
+SELECT format_type('mood'::regtype, NULL), format_type('_mood'::regtype, -1)
+= (mood,mood[])
+: 25,25
+INSERT INTO p VALUES (10, 'x', 'angry', NULL)
+= !22P02
+INSERT INTO p VALUES (10, 'x', 1, NULL)
+= !42804
+INSERT INTO p VALUES (10, 'x', 'ok'::text, NULL)
+= !42804
+INSERT INTO p VALUES (10, 'x', 'ok', '{angry}')
+= !22P02
+INSERT INTO p (id, m) VALUES (10, 'ok'), (11, NULL) RETURNING m, ms
+= (NULL,NULL|ok,NULL)
+: own,own
+UPDATE p SET m = 'sad' WHERE id = 10 RETURNING m
+= (sad)
+: own
+UPDATE p SET m = 'bad' WHERE id = 10
+= !22P02
+UPDATE p SET ms = array_append(ms, m) WHERE id = 10 RETURNING ms
+= ({sad})
+: own
+DELETE FROM p WHERE m = 'sad' AND id >= 10 RETURNING id, m
+= (10,sad)
+: 23,own
+DELETE FROM p WHERE id = 11
+= DELETE 1
+INSERT INTO p (id, m) SELECT id + 100, m FROM p WHERE m > 'sad' RETURNING id, m
+= (101,happy|104,ok|105,happy)
+: 23,own
+DELETE FROM p WHERE id > 100
+= DELETE 3
+INSERT INTO p (id, m) SELECT id + 100, name FROM p
+= !42804
+UPDATE p SET m = name::mood WHERE id = 1
+= !22P02
+UPDATE p SET m = CASE WHEN id = 1 THEN 'ok' ELSE 'sad' END WHERE id = 1
+= !42804
+UPDATE p SET m = CASE WHEN id = 1 THEN 'ok'::mood ELSE 'sad' END WHERE id = 1 RETURNING m
+= (ok)
+: own
+UPDATE p SET m = 'happy' WHERE id = 1
+= UPDATE 1
+CREATE TYPE mood AS ENUM ('a')
+= !42710
+CREATE TYPE p AS ENUM ('a')
+= !42710
+CREATE TABLE mood(a int)
+= !42710
+CREATE VIEW mood AS SELECT 1 a
+= !42710
+CREATE TYPE twice AS ENUM ('a', 'b', 'a')
+= !23505
+CREATE TYPE long AS ENUM ('1234567890123456789012345678901234567890123456789012345678901234')
+= !42602
+CREATE TYPE long AS ENUM ('123456789012345678901234567890123456789012345678901234567890123')
+= CREATE TYPE
+SELECT enum_range(NULL::long)
+= ({123456789012345678901234567890123456789012345678901234567890123})
+: own
+DROP TYPE long
+= DROP TYPE
+CREATE TYPE empty AS ENUM ()
+= CREATE TYPE
+SELECT enum_first(NULL::empty)
+= !55000
+SELECT enum_range(NULL::empty)
+= ({})
+: own
+SELECT 'a'::empty
+= !22P02
+ALTER TYPE empty ADD VALUE 'a'
+= ALTER TYPE
+SELECT 'a'::empty
+= (a)
+: own
+DROP TYPE empty
+= DROP TYPE
+CREATE TYPE odd AS ENUM ('', 'a b', 'It''s', '"q"', 'Ünal', '{x}', 'a,b', 'NULL', 'null')
+= CREATE TYPE
+SELECT enum_range(NULL::odd)
+= ({"","a b",It's,"\\"q\\"",Ünal,"{x}","a,b","NULL","null"})
+: own
+SELECT unnest(enum_range(NULL::odd))
+= (|"q"|It's|NULL|a b|a,b|null|{x}|Ünal)
+: own
+SELECT ''::odd, 'It''s'::odd
+= (,It's)
+: own,own
+SELECT '{NULL,"NULL","a,b"}'::odd[]
+= ({NULL,"NULL","a,b"})
+: own
+SELECT to_json('"q"'::odd)
+= ("\\"q\\"")
+: 114
+DROP TYPE odd
+= DROP TYPE
+CREATE TYPE bad AS ENUM (a, b)
+= !42601
+CREATE TYPE bad AS ENUM
+= !42601
+CREATE TYPE bad AS ENUM (1)
+= !42601
+DROP TYPE nothing
+= !42704
+DROP TYPE IF EXISTS nothing
+= DROP TYPE
+DROP TYPE mood
+= !2BP01
+DROP TYPE mood RESTRICT
+= !2BP01
+DROP TYPE p
+= !2BP01
+DROP TABLE mood
+= !42P01
+DROP TYPE IF EXISTS nothing, nothing2
+= DROP TYPE
+CREATE TYPE "Role" AS ENUM ('USER', 'ADMIN')
+= CREATE TYPE
+SELECT 'USER'::"Role"
+= (USER)
+: own
+SELECT 'USER'::Role
+= !42704
+SELECT 'x'::"Role"
+= !22P02
+SELECT pg_typeof('USER'::"Role"), format_type('"Role"'::regtype, NULL)
+= ("Role","Role")
+: 2206,25
+CREATE TABLE usr(id SERIAL PRIMARY KEY, role "Role" NOT NULL DEFAULT 'USER', roles "Role"[] DEFAULT ARRAY['USER']::"Role"[])
+= CREATE TABLE
+INSERT INTO usr DEFAULT VALUES RETURNING *
+= (1,USER,{USER})
+: 23,own,own
+SELECT column_name, data_type, udt_schema, udt_name, column_default FROM information_schema.columns WHERE table_name = 'usr' ORDER BY ordinal_position
+= (id,integer,pg_catalog,int4,nextval('usr_id_seq'::regclass)|role,USER-DEFINED,public,Role,'USER'::"Role"|roles,ARRAY,public,_Role,ARRAY['USER'::"Role"])
+: 19,1043,19,19,1043
+SELECT pg_get_expr(adbin, adrelid) FROM pg_attrdef WHERE adrelid = 'usr'::regclass ORDER BY adnum
+= (nextval('usr_id_seq'::regclass)|'USER'::"Role"|ARRAY['USER'::"Role"])
+: 25
+SELECT attname, format_type(atttypid, atttypmod), attlen, attbyval, attalign, attstorage, attndims FROM pg_attribute WHERE attrelid = 'usr'::regclass AND attnum > 0 ORDER BY attnum
+= (id,integer,4,t,i,p,0|role,"Role",4,t,i,p,0|roles,"Role"[],-1,f,i,x,1)
+: 19,25,21,16,18,18,21
+DROP TYPE "Role"
+= !2BP01
+DROP TABLE usr
+= DROP TABLE
+DROP TYPE "Role"
+= DROP TYPE
+CREATE TYPE st AS ENUM ('new', 'paid', 'done')
+= CREATE TYPE
+CREATE TABLE o(id INT PRIMARY KEY, s st DEFAULT 'new')
+= CREATE TABLE
+INSERT INTO o VALUES (1, DEFAULT), (2, 'paid'), (3, 'done')
+= INSERT 0 3
+ALTER TYPE st ADD VALUE 'sent' BEFORE 'done'
+= ALTER TYPE
+INSERT INTO o VALUES (4, 'sent')
+= INSERT 0 1
+SELECT * FROM o ORDER BY s
+= (1,new|2,paid|4,sent|3,done)
+: 23,own
+ALTER TYPE st ADD VALUE 'first' BEFORE 'new'
+= ALTER TYPE
+ALTER TYPE st ADD VALUE 'last'
+= ALTER TYPE
+ALTER TYPE st ADD VALUE 'mid' AFTER 'new'
+= ALTER TYPE
+ALTER TYPE st ADD VALUE 'mid'
+= !42710
+ALTER TYPE st ADD VALUE IF NOT EXISTS 'mid'
+= ALTER TYPE
+ALTER TYPE st ADD VALUE 'x' AFTER 'nothing'
+= !22023
+ALTER TYPE st ADD VALUE 'x' BEFORE 'nothing'
+= !22023
+SELECT enum_range(NULL::st)
+= ({first,new,mid,paid,sent,done,last})
+: own
+SELECT enumlabel, enumsortorder FROM pg_enum WHERE enumtypid = 'st'::regtype ORDER BY enumsortorder
+= (first,0|new,1|mid,1.5|paid,2|sent,2.5|done,3|last,4)
+: 19,700
+SELECT id FROM o WHERE s > 'mid' ORDER BY id
+= (2|3|4)
+: 23
+ALTER TYPE st RENAME VALUE 'new' TO 'created'
+= ALTER TYPE
+SELECT * FROM o ORDER BY id
+= (1,created|2,paid|3,done|4,sent)
+: 23,own
+INSERT INTO o VALUES (5)
+= INSERT 0 1
+SELECT s FROM o WHERE id = 5
+= (created)
+: own
+ALTER TYPE st RENAME VALUE 'nothing' TO 'x'
+= !22023
+ALTER TYPE st RENAME VALUE 'mid' TO 'done'
+= !42710
+SELECT 'new'::st
+= !22P02
+DROP TABLE o
+= DROP TABLE
+DROP TYPE st
+= DROP TYPE
+CREATE TYPE k AS ENUM ('a', 'b', 'c')
+= CREATE TYPE
+CREATE TABLE pk(k k PRIMARY KEY, n INT)
+= CREATE TABLE
+INSERT INTO pk VALUES ('c', 3), ('a', 1)
+= INSERT 0 2
+INSERT INTO pk VALUES ('a', 2)
+= !23505
+INSERT INTO pk VALUES ('a', 2) ON CONFLICT (k) DO UPDATE SET n = 9 RETURNING *
+= (a,9)
+: own,23
+SELECT * FROM pk ORDER BY k
+= (a,9|c,3)
+: own,23
+SELECT * FROM pk WHERE k = 'c'
+= (c,3)
+: own,23
+CREATE TABLE fk(id INT, k k REFERENCES pk)
+= CREATE TABLE
+INSERT INTO fk VALUES (1, 'a')
+= INSERT 0 1
+INSERT INTO fk VALUES (1, 'b')
+= !23503
+DELETE FROM pk WHERE k = 'a'
+= !23503
+CREATE TABLE fk2(t TEXT REFERENCES pk(k))
+= !42804
+DROP TABLE fk
+= DROP TABLE
+DROP TYPE k CASCADE
+= DROP TYPE
+SELECT * FROM pk ORDER BY n
+= (3|9)
+: 23
+DROP TABLE pk
+= DROP TABLE
+SELECT 'a'::k
+= !42704
+CREATE TYPE c AS ENUM ('a', 'b', 'c')
+= CREATE TYPE
+CREATE TABLE t1(id INT, c c CHECK (c <> 'b'), d c GENERATED ALWAYS AS (CASE WHEN id > 1 THEN 'a'::c ELSE 'b'::c END) STORED)
+= CREATE TABLE
+INSERT INTO t1(id, c) VALUES (1, 'a'), (2, 'c') RETURNING *
+= (1,a,b|2,c,a)
+: 23,own,own
+INSERT INTO t1(id, c) VALUES (1, 'b')
+= !23514
+CREATE INDEX t1_c ON t1(c)
+= CREATE INDEX
+CREATE UNIQUE INDEX t1_p ON t1(id) WHERE c = 'a'
+= CREATE INDEX
+CREATE INDEX t1_e ON t1((c::text))
+= !42P17
+CREATE INDEX t1_e ON t1((coalesce(c, 'a')))
+= CREATE INDEX
+INSERT INTO t1(id, c) VALUES (1, 'a')
+= !23505
+SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conrelid = 't1'::regclass
+= (CHECK ((c <> 'b'::c)))
+: 25
+SELECT indexdef FROM pg_indexes WHERE tablename = 't1' ORDER BY indexname
+= (CREATE INDEX t1_c ON public.t1 USING btree (c)|CREATE INDEX t1_e ON public.t1 USING btree (COALESCE(c, 'a'::c))|CREATE UNIQUE INDEX t1_p ON public.t1 USING btree (id) WHERE (c = 'a'::c))
+: 25
+SELECT pg_get_expr(adbin, adrelid) FROM pg_attrdef WHERE adrelid = 't1'::regclass
+= (\nCASE\n    WHEN (id > 1) THEN 'a'::c\n    ELSE 'b'::c\nEND)
+: 25
+ALTER TYPE c RENAME VALUE 'a' TO 'alpha'
+= ALTER TYPE
+SELECT * FROM t1 ORDER BY id
+= (1,alpha,b|2,c,alpha)
+: 23,own,own
+INSERT INTO t1(id, c) VALUES (3, 'alpha') RETURNING *
+= (3,alpha,alpha)
+: 23,own,own
+SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conrelid = 't1'::regclass
+= (CHECK ((c <> 'b'::c)))
+: 25
+SELECT indexdef FROM pg_indexes WHERE tablename = 't1' ORDER BY indexname
+= (CREATE INDEX t1_c ON public.t1 USING btree (c)|CREATE INDEX t1_e ON public.t1 USING btree (COALESCE(c, 'alpha'::c))|CREATE UNIQUE INDEX t1_p ON public.t1 USING btree (id) WHERE (c = 'alpha'::c))
+: 25
+ALTER TYPE c RENAME TO kind
+= ALTER TYPE
+SELECT indexdef FROM pg_indexes WHERE tablename = 't1' ORDER BY indexname
+= (CREATE INDEX t1_c ON public.t1 USING btree (c)|CREATE INDEX t1_e ON public.t1 USING btree (COALESCE(c, 'alpha'::kind))|CREATE UNIQUE INDEX t1_p ON public.t1 USING btree (id) WHERE (c = 'alpha'::kind))
+: 25
+INSERT INTO t1(id, c) VALUES (4, 'b')
+= !23514
+SELECT id FROM t1 WHERE c = 'alpha' ORDER BY id
+= (1|3)
+: 23
+SELECT 'c'::c
+= !42704
+SELECT 'c'::kind
+= (c)
+: own
+DROP TYPE kind
+= !2BP01
+DROP TYPE kind CASCADE
+= DROP TYPE
+SELECT * FROM t1 ORDER BY id
+= (1|2|3)
+: 23
+DROP TABLE t1
+= DROP TABLE
+CREATE TYPE v AS ENUM ('a', 'b')
+= CREATE TYPE
+CREATE TABLE vt(v v, vs v[] DEFAULT '{a}')
+= CREATE TABLE
+INSERT INTO vt VALUES ('b')
+= INSERT 0 1
+CREATE VIEW vv AS SELECT v, 'a'::v AS w, vs FROM vt WHERE v > 'a'
+= CREATE VIEW
+SELECT * FROM vv
+= (b,a,{a})
+: own,own,own
+SELECT column_name, data_type, udt_name FROM information_schema.columns WHERE table_name = 'vv' ORDER BY ordinal_position
+= (v,USER-DEFINED,v|w,USER-DEFINED,v|vs,ARRAY,_v)
+: 19,1043,19
+ALTER TYPE v RENAME TO v2
+= ALTER TYPE
+SELECT * FROM vv
+= (b,a,{a})
+: own,own,own
+ALTER TYPE v2 RENAME VALUE 'a' TO 'z'
+= ALTER TYPE
+SELECT * FROM vv
+= (b,z,{z})
+: own,own,own
+INSERT INTO vt(v) VALUES ('z') RETURNING *
+= (z,{z})
+: own,own
+SELECT pg_get_expr(adbin, adrelid) FROM pg_attrdef WHERE adrelid = 'vt'::regclass
+= ('{z}'::v2[])
+: 25
+DROP TYPE v2
+= !2BP01
+DROP VIEW vv
+= DROP VIEW
+DROP TYPE v2
+= !2BP01
+DROP TABLE vt
+= DROP TABLE
+DROP TYPE v2
+= DROP TYPE
+CREATE SCHEMA es
+= CREATE SCHEMA
+CREATE TYPE es.t AS ENUM ('x', 'y')
+= CREATE TYPE
+SELECT 'x'::es.t
+= (x)
+: own
+SELECT 'x'::t
+= !42704
+SELECT pg_typeof('x'::es.t)
+= (es.t)
+: 2206
+CREATE TABLE es.a(t es.t DEFAULT 'y')
+= CREATE TABLE
+INSERT INTO es.a DEFAULT VALUES RETURNING t
+= (y)
+: own
+ALTER TYPE es.t SET SCHEMA public
+= ALTER TYPE
+SELECT 'x'::t, pg_typeof(t) FROM es.a
+= (x,t)
+: own,2206
+ALTER TYPE t SET SCHEMA nowhere
+= !3F000
+ALTER TYPE t SET SCHEMA es
+= ALTER TYPE
+SET search_path = es, public
+= SET
+SELECT 'x'::t, pg_typeof('x'::t)
+= (x,t)
+: own,2206
+RESET search_path
+= RESET
+DROP SCHEMA es
+= !2BP01
+DROP SCHEMA es CASCADE
+= DROP SCHEMA
+SELECT 'x'::es.t
+= !3F000
+CREATE TYPE "Status" AS ENUM ('ACTIVE', 'OLD', 'GONE')
+= CREATE TYPE
+CREATE TABLE "Item"("id" SERIAL NOT NULL, "status" "Status" NOT NULL DEFAULT 'ACTIVE', CONSTRAINT "Item_pkey" PRIMARY KEY ("id"))
+= CREATE TABLE
+INSERT INTO "Item"("status") VALUES ('ACTIVE'), ('OLD')
+= INSERT 0 2
+BEGIN ;; CREATE TYPE "Status_new" AS ENUM ('ACTIVE', 'OLD', 'NEW') ;; ALTER TABLE "Item" ALTER COLUMN "status" DROP DEFAULT ;; ALTER TABLE "Item" ALTER COLUMN "status" TYPE "Status_new" USING ("status"::text::"Status_new") ;; ALTER TYPE "Status" RENAME TO "Status_old" ;; ALTER TYPE "Status_new" RENAME TO "Status" ;; DROP TYPE "Status_old" ;; ALTER TABLE "Item" ALTER COLUMN "status" SET DEFAULT 'NEW' ;; COMMIT
+= BEGIN ;; CREATE TYPE ;; ALTER TABLE ;; ALTER TABLE ;; ALTER TYPE ;; ALTER TYPE ;; DROP TYPE ;; ALTER TABLE ;; COMMIT
+INSERT INTO "Item" DEFAULT VALUES RETURNING *
+= (3,NEW)
+: 23,own
+SELECT * FROM "Item" ORDER BY status
+= (1,ACTIVE|2,OLD|3,NEW)
+: 23,own
+SELECT 'GONE'::"Status"
+= !22P02
+SELECT n.nspname AS schema, t.typname AS name, e.enumlabel AS value FROM pg_type t JOIN pg_enum e ON t.oid = e.enumtypid JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace WHERE t.typname LIKE 'Status%' ORDER BY e.enumsortorder
+= (public,Status,ACTIVE|public,Status,OLD|public,Status,NEW)
+: 19,19,19
+DROP TABLE "Item"
+= DROP TABLE
+DROP TYPE "Status"
+= DROP TYPE
+CREATE TYPE tx1 AS ENUM ('a')
+= CREATE TYPE
+BEGIN ;; CREATE TYPE tx2 AS ENUM ('a') ;; ALTER TYPE tx1 RENAME TO tx3 ;; ROLLBACK
+= BEGIN ;; CREATE TYPE ;; ALTER TYPE ;; ROLLBACK
+SELECT 'a'::tx2
+= !42704
+SELECT 'a'::tx1
+= (a)
+: own
+BEGIN ;; DROP TYPE tx1 ;; ROLLBACK
+= BEGIN ;; DROP TYPE ;; ROLLBACK
+SELECT 'a'::tx1
+= (a)
+: own
+DROP TYPE tx1
+= DROP TYPE
+CREATE TYPE ct AS ENUM ('a', 'b')
+= CREATE TYPE
+CREATE TABLE cv(id INT, t TEXT, n INT)
+= CREATE TABLE
+INSERT INTO cv VALUES (1, 'a', 1), (2, 'b', 2)
+= INSERT 0 2
+ALTER TABLE cv ALTER t TYPE ct
+= !42804
+ALTER TABLE cv ALTER t TYPE ct USING t::ct
+= ALTER TABLE
+SELECT * FROM cv ORDER BY id
+= (1,a,1|2,b,2)
+: 23,own,23
+ALTER TABLE cv ALTER n TYPE ct USING CASE n WHEN 1 THEN 'a' ELSE 'b' END::ct
+= ALTER TABLE
+SELECT * FROM cv ORDER BY id
+= (1,a,a|2,b,b)
+: 23,own,own
+ALTER TABLE cv ALTER t TYPE TEXT
+= ALTER TABLE
+SELECT pg_typeof(t), pg_typeof(n) FROM cv LIMIT 1
+= (text,ct)
+: 2206,2206
+ALTER TABLE cv ADD COLUMN x ct NOT NULL DEFAULT 'b'
+= ALTER TABLE
+SELECT * FROM cv ORDER BY id
+= (1,a,a,b|2,b,b,b)
+: 23,25,own,own
+ALTER TABLE cv ADD COLUMN y nothing
+= !42704
+ALTER TABLE cv ALTER x SET DEFAULT 'c'
+= !22P02
+UPDATE cv SET t = 'zz' WHERE id = 1
+= UPDATE 1
+ALTER TABLE cv ALTER t TYPE ct USING t::ct
+= !22P02
+ALTER TABLE cv ALTER x TYPE INT
+= !42804
+DROP TABLE cv
+= DROP TABLE
+DROP TYPE ct
+= DROP TYPE
+CREATE TYPE pq AS ENUM ('a', 'b')
+= CREATE TYPE
+CREATE TABLE pt(p pq)
+= CREATE TABLE
+PREPARE i(pq) AS INSERT INTO pt VALUES ($1)
+= PREPARE
+EXECUTE i('a')
+= INSERT 0 1
+EXECUTE i('z')
+= !22P02
+ALTER TYPE pq ADD VALUE 'z'
+= ALTER TYPE
+EXECUTE i('z')
+= INSERT 0 1
+PREPARE s AS SELECT * FROM pt WHERE p = $1
+= PREPARE
+EXECUTE s('z')
+= (z)
+: own
+PREPARE q(nothing) AS SELECT 1
+= !42704
+DEALLOCATE ALL
+= DEALLOCATE ALL
+CREATE TABLE lk(LIKE pt)
+= CREATE TABLE
+CREATE TABLE cta AS SELECT p, 'a'::pq AS x FROM pt
+= SELECT 2
+SELECT * FROM cta ORDER BY p
+= (a,a|z,a)
+: own,own
+SELECT pg_typeof(x) FROM cta LIMIT 1
+= (pq)
+: 2206
+DROP TYPE pq
+= !2BP01
+DROP TYPE pq CASCADE
+= DROP TYPE
+DROP TABLE pt, lk, cta
+= DROP TABLE
+CREATE TYPE cm AS ENUM ('a')
+= CREATE TYPE
+COMMENT ON TYPE cm IS 'hello'
+= COMMENT
+SELECT obj_description('cm'::regtype, 'pg_type')
+= (hello)
+: 25
+SELECT description, objsubid FROM pg_description WHERE objoid = 'cm'::regtype AND classoid = 'pg_type'::regclass
+= (hello,0)
+: 25,23
+COMMENT ON TYPE nothing IS 'x'
+= !42704
+COMMENT ON TYPE cm IS NULL
+= COMMENT
+SELECT obj_description('cm'::regtype, 'pg_type')
+= (NULL)
+: 25
+ALTER TYPE nothing ADD VALUE 'x'
+= !42704
+ALTER TYPE p ADD VALUE 'x'
+= !42809
+ALTER TYPE nothing RENAME TO x
+= !42704
+ALTER TYPE cm OWNER TO nobody
+= !42704
+ALTER TYPE cm OWNER TO CURRENT_USER
+= ALTER TYPE
+ALTER TYPE cm RENAME TO mood
+= !42710
+ALTER TYPE cm RENAME TO p
+= !42710
+DROP TYPE cm
+= DROP TYPE
+CREATE TYPE dd AS ENUM ('a', 'b')
+= CREATE TYPE
+CREATE TABLE dt(id INT, d TEXT DEFAULT 'a'::dd::text, e INT CHECK (e > 0 OR 'a'::dd = 'b'))
+= CREATE TABLE
+INSERT INTO dt(id, e) VALUES (1, 1) RETURNING *
+= (1,a,1)
+: 23,25,23
+DROP TYPE dd
+= !2BP01
+ALTER TYPE dd RENAME VALUE 'a' TO 'q'
+= ALTER TYPE
+INSERT INTO dt(id, e) VALUES (2, 1) RETURNING *
+= (2,q,1)
+: 23,25,23
+DROP TYPE dd CASCADE
+= DROP TYPE
+INSERT INTO dt(id, e) VALUES (3, -1) RETURNING *
+= (3,NULL,-1)
+: 23,25,23
+DROP TABLE dt
+= DROP TABLE
+SELECT typname, typlen, typbyval, typtype, typcategory, typispreferred, typdelim, typrelid, typalign, typstorage, typnotnull, typbasetype, typtypmod, typndims, typcollation, typdefault, typelem = 0, typarray = 0 FROM pg_type WHERE typname IN ('mood', '_mood') ORDER BY typname
+= (_mood,-1,f,b,A,f,,,0,i,x,f,0,-1,0,0,NULL,f,t|mood,4,t,e,E,f,,,0,i,p,f,0,-1,0,0,NULL,t,f)
+: 19,21,16,18,18,16,18,26,18,18,16,26,23,23,26,25,16,16
+SELECT typinput, typoutput, typreceive, typsend, typsubscript, typanalyze FROM pg_type WHERE typname IN ('mood', '_mood') ORDER BY typname
+= (array_in,array_out,array_recv,array_send,array_subscript_handler,array_typanalyze|enum_in,enum_out,enum_recv,enum_send,-,-)
+: 24,24,24,24,24,24
+SELECT t.typname, a.typname, n.nspname FROM pg_type t JOIN pg_type a ON a.oid = t.typarray JOIN pg_namespace n ON n.oid = t.typnamespace WHERE t.typname = 'mood' AND a.typelem = t.oid
+= (mood,_mood,public)
+: 19,19,19
+SELECT e.enumlabel, e.enumsortorder, e.enumtypid::regtype FROM pg_enum e JOIN pg_type t ON t.oid = e.enumtypid WHERE t.typname = 'mood' ORDER BY 2
+= (sad,1,mood|ok,2,mood|happy,3,mood)
+: 19,700,2206
+SELECT count(DISTINCT oid) = count(*) FROM pg_enum
+= (t)
+: 16
+SELECT pg_type_is_visible('mood'::regtype), pg_type_is_visible('_mood'::regtype)
+= (t,t)
+: 16,16
+SELECT column_name, data_type, udt_catalog = current_database(), udt_schema, udt_name, dtd_identifier FROM information_schema.columns WHERE table_name = 'p' ORDER BY ordinal_position
+= (id,integer,t,pg_catalog,int4,1|name,text,t,pg_catalog,text,2|m,USER-DEFINED,t,public,mood,3|ms,ARRAY,t,public,_mood,4)
+: 19,1043,16,19,19,19
+SELECT attname, atttypid::regtype, attlen, attndims, attcollation FROM pg_attribute WHERE attrelid = 'p'::regclass AND attnum > 0 ORDER BY attnum
+= (id,integer,4,0,0|name,text,-1,0,100|m,mood,4,0,0|ms,mood[],-1,1,0)
+: 19,2206,21,21,26
+SELECT pg_input_is_valid('ok', 'mood'), pg_input_is_valid('no', 'mood'), pg_input_is_valid('{ok}', 'mood[]')
+= (t,f,t)
+: 16,16,16
+CREATE FUNCTION f() RETURNS mood AS 'x' LANGUAGE nothing
+= !42704
+SELECT mood('ok')
+= (ok)
+: own
+SELECT 'ok'::mood = ANY (enum_range(NULL::mood))
+= (t)
+: 16
+SELECT m::text::mood = m FROM p ORDER BY id
+= (t|t|NULL|t|t)
+: 16
+SELECT jsonb_populate_record(NULL::p, '{"id": 7, "m": "ok", "ms": ["sad"]}')
+= ((7,,ok,{sad}))
+: own
+SELECT * FROM jsonb_populate_record(NULL::p, '{"id": 7, "m": "ok", "ms": ["sad"]}')
+= (7,NULL,ok,{sad})
+: 23,25,own,own
+SELECT * FROM jsonb_to_record('{"m": "ok"}') AS x(m mood)
+= (ok)
+: own
+SELECT * FROM jsonb_to_record('{"m": "no"}') AS x(m mood)
+= !22P02
+SELECT * FROM json_to_recordset('[{"m": "ok"}, {"m": "sad"}]') AS x(m mood) ORDER BY m
+= (sad|ok)
+: own
+SELECT generate_series(1, 2), 'ok'::mood
+= (1,ok|2,ok)
+: 23,own
+SELECT id FROM p ORDER BY m USING <, id
+= (2|4|1|5|3)
+: 23
+MERGE INTO p USING (VALUES (1, 'sad'::mood), (50, 'ok')) v(id, m) ON p.id = v.id WHEN MATCHED THEN UPDATE SET m = v.m WHEN NOT MATCHED THEN INSERT (id, m) VALUES (v.id, v.m) RETURNING p.id, p.m
+= (1,sad|50,ok)
+: 23,own
+DELETE FROM p WHERE id = 50
+= DELETE 1
+UPDATE p SET m = 'happy' WHERE id = 1
+= UPDATE 1
+CREATE INDEX p_m ON p(m)
+= CREATE INDEX
+SELECT id FROM p WHERE m = 'happy' ORDER BY id
+= (1|5)
+: 23
+SELECT id FROM p WHERE m > 'sad' ORDER BY m, id
+= (4|1|5)
+: 23
+SELECT max(m) FROM p
+= (happy)
+: own
+CREATE INDEX p_ms ON p(ms)
+= CREATE INDEX
+SELECT id FROM p WHERE ms = '{sad,ok}'
+= (1)
+: 23
+DROP INDEX p_m, p_ms
+= DROP INDEX
+CREATE UNIQUE INDEX p_m ON p(m)
+= !23505

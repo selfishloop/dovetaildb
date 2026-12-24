@@ -5,6 +5,7 @@ mod parameters;
 mod query;
 
 use dovetail_common::stack::{self, MAX_LEVELS};
+use dovetail_common::sql_type::PINNED_TYPE;
 use dovetail_common::{DovetailError, Result, SqlType};
 
 use crate::ast::*;
@@ -22,6 +23,8 @@ struct Parser {
     levels: usize,
     /// `SELECT .. INTO [TEMPORARY] name`
     into: Option<(String, bool)>,
+    /// The names of types that only the catalog knows, and which tokens they are.
+    named_types: Vec<(usize, usize, String)>,
 }
 
 pub fn parse_sql(sql: &str) -> Result<Statement> {
@@ -44,6 +47,50 @@ pub fn parse_type_sql(sql: &str) -> Result<SqlType> {
     let ty = parser.parse_type()?;
     parser.expect_end()?;
     Ok(ty)
+}
+
+/// Writes the types that only the catalog knows by their numbers. `sql` is a query or an expression, and
+/// `number` gives that of a name and if it stands for the array type, or `None` if it is no type.
+pub fn pin_types(sql: &str, is_query: bool, number: &dyn Fn(&str) -> Result<Option<(i32, bool)>>) -> Result<String> {
+    let mut parser = Parser::new(sql)?;
+    if is_query {
+        parser.parse_statement()?;
+    } else {
+        parser.parse_expr()?;
+    }
+    if parser.named_types.is_empty() {
+        return Ok(sql.to_owned());
+    }
+    let mut tokens = parser.tokens;
+    parser.named_types.sort();
+    for (start, end, name) in parser.named_types.iter().rev() {
+        let Some((oid, is_array)) = number(name)? else { continue };
+        let mut new = vec![Token::Quoted(format!("{PINNED_TYPE}{oid}"))];
+        if is_array {
+            new.extend([Token::LBracket, Token::RBracket]);
+        }
+        tokens.splice(*start..*end, new);
+    }
+    Ok(tokens_to_sql(&tokens))
+}
+
+/// Replaces the texts of literals. `replace` gives the new one, if there is one. It gets the text and a
+/// function that gives `sql` with another text in this place.
+pub fn replace_literals(sql: &str, replace: &dyn Fn(&str, &dyn Fn(&str) -> String) -> Result<Option<String>>) -> Result<String> {
+    let tokens = tokenize(sql)?;
+    let mut result = tokens.clone();
+    for i in 0..tokens.len() {
+        let Token::String(text) = &tokens[i] else { continue };
+        let with = |new: &str| {
+            let mut changed = tokens.clone();
+            changed[i] = Token::String(new.to_owned());
+            tokens_to_sql(&changed)
+        };
+        if let Some(new) = replace(text, &with)? {
+            result[i] = Token::String(new);
+        }
+    }
+    Ok(tokens_to_sql(&result))
 }
 
 /// Renames a column in the SQL text of a constraint or index predicate.
@@ -98,7 +145,7 @@ fn is_reserved_as_alias(word: &str) -> bool {
 impl Parser {
     fn new(sql: &str) -> Result<Self> {
         let (tokens, offsets) = tokenize_with_offsets(sql)?;
-        Ok(Parser { tokens, offsets, sql: sql.to_owned(), pos: 0, depth: 0, queries: 0, levels: 0, into: None })
+        Ok(Parser { tokens, offsets, sql: sql.to_owned(), pos: 0, depth: 0, queries: 0, levels: 0, into: None, named_types: vec![] })
     }
 
     fn peek(&self) -> &Token {
@@ -121,6 +168,7 @@ impl Parser {
 
     fn rewind(&mut self, position: usize) {
         self.pos = position;
+        self.named_types.retain(|t| t.0 < position);
     }
 
     fn peek_kw(&self, kw: &str) -> bool {

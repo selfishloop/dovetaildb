@@ -759,7 +759,8 @@ impl<'a> Analyzer<'a> {
             if types.is_empty() {
                 return error("42601", "a column definition list is required for functions returning \"record\"");
             }
-            columns = alias.columns.iter().cloned().zip(types.iter().cloned()).collect();
+            let types = types.iter().map(|ty| self.db.known_type(ty)).collect::<Result<Vec<_>>>()?;
+            columns = alias.columns.iter().cloned().zip(types).collect();
         } else if !types.is_empty() {
             return error("42601", "a column definition list is only allowed for functions returning \"record\"");
         }
@@ -770,12 +771,10 @@ impl<'a> Analyzer<'a> {
     /// `json_populate_record(NULL::t, json)` and its like: `json_to_record` with the columns of a table.
     fn populate_call(&self, name: &str, args: &[Ast], ctx: &mut Ctx) -> Result<SetCall> {
         let row = match &args[0] {
-            Ast::Function(call) if call.name == "__null_row" => match &call.args[..] {
-                [Ast::Literal(Literal::String(table))] => self.db.relation(table)?.ok_or_else(|| {
-                    DovetailError::sql("42704", format!("type \"{table}\" does not exist"))
-                })?,
-                _ => return Err(DovetailError::unsupported(name)),
-            },
+            // The row type of a table
+            Ast::Cast { expr, ty: SqlType::Named(table) } if **expr == Ast::Literal(Literal::Null) => {
+                self.db.relation(table)?.ok_or_else(|| DovetailError::sql("42704", format!("type \"{table}\" does not exist")))?
+            }
             other => {
                 let ty = self.expr(other, ctx)?.ty;
                 if ty.is_record() {

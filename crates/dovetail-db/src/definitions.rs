@@ -1,8 +1,10 @@
 //! Definitions as PostgreSQL writes them, for programs that read them from the system tables.
 
 use dovetail_common::stack;
+use dovetail_common::sql_type::PINNED_TYPE;
 use dovetail_common::SqlType;
 use dovetail_query::analyze::symbol;
+use dovetail_query::cast::Names;
 use dovetail_sql::{parse_expr_sql, BinaryOp, Expr, ForeignKeyAction, Literal, UnaryOp};
 
 use crate::catalog::{quote, quote_name, Catalog, Constraint, ConstraintKind, Sequence, TableEntry, Trigger};
@@ -28,6 +30,15 @@ fn expr_text(e: &Expr, table: Option<&TableEntry>, pretty: bool) -> Option<Strin
             t.schema.column_index(name).is_some_and(|c| matches!(t.columns[c].ty, SqlType::Varchar(_)))
         }
         _ => false,
+    };
+    // A literal next to a value of an enumeration
+    let enumeration = |e: &Expr| match (e, table) {
+        (Expr::Column { name, .. }, Some(t)) => t.schema.column_index(name).map(|c| &t.columns[c].ty).filter(|ty| ty.enumeration().is_some()),
+        _ => None,
+    };
+    let labels = |other: &Expr, e: &Expr, is_left: bool| match (e, enumeration(other)) {
+        (Expr::Literal(Literal::String(s)), Some(ty)) => Some(format!("{}::{ty}", quote(s))),
+        _ => part(e, is_left),
     };
     let cast = |s: String, is_simple: bool| if pretty && is_simple { s } else { format!("({s})") };
     Some(match e {
@@ -64,27 +75,39 @@ fn expr_text(e: &Expr, table: Option<&TableEntry>, pretty: bool) -> Option<Strin
         }
         Expr::BinaryOp { left, op, right } => {
             // Texts of limited length are compared as `text`.
-            let side = |e: &Expr, is_left| Some(if is_varchar(e) { format!("{}::text", cast(text(e)?, true)) } else { part(e, is_left)? });
-            let right = match &**right {
-                Expr::Literal(Literal::String(path)) if matches!(op, BinaryOp::JsonHashArrow | BinaryOp::JsonHashText) => format!("{}::text[]", quote(path)),
-                right => side(right, false)?,
+            let side = |e: &Expr, other: &Expr, is_left| {
+                Some(if is_varchar(e) { format!("{}::text", cast(text(e)?, true)) } else { labels(other, e, is_left)? })
             };
-            whole(format!("{} {} {right}", side(left, true)?, symbol(*op)))
+            let right_text = match &**right {
+                Expr::Literal(Literal::String(path)) if matches!(op, BinaryOp::JsonHashArrow | BinaryOp::JsonHashText) => format!("{}::text[]", quote(path)),
+                right => side(right, left, false)?,
+            };
+            whole(format!("{} {} {right_text}", side(left, right, true)?, symbol(*op)))
         }
         Expr::IsNull { expr, negated } => whole(format!("{} IS {}NULL", part(expr, false)?, if *negated { "NOT " } else { "" })),
         Expr::Cast { expr, ty } => match &**expr {
             // The name of a sequence is shown as a session finds it that did not change its search path.
             Expr::Literal(Literal::String(s)) if *ty == SqlType::RegClass => format!("{}::{ty}", quote(s.strip_prefix("public.").unwrap_or(s))),
             Expr::Literal(Literal::String(s)) => format!("{}::{ty}", quote(s)),
+            // Every item has the type.
+            Expr::Array(items) if matches!(ty, SqlType::Array(_)) && items.iter().all(|i| matches!(i, Expr::Literal(Literal::String(_)))) => {
+                let item = ty.item().unwrap_or(ty);
+                let items = items.iter().filter_map(|i| if let Expr::Literal(Literal::String(s)) = i { Some(format!("{}::{item}", quote(s))) } else { None });
+                format!("ARRAY[{}]", items.collect::<Vec<_>>().join(", "))
+            }
             other => format!("{}::{ty}", cast(text(other)?, stands_alone(other, e, false))),
         },
         Expr::InList { expr, list: items, negated } => {
             let (op, which) = if *negated { ("<>", "ALL") } else { ("=", "ANY") };
-            whole(format!("{} {op} {which} (ARRAY[{}])", part(expr, true)?, list(items)?))
+            let items = match enumeration(expr) {
+                Some(_) => items.iter().map(|e| labels(expr, e, true)).collect::<Option<Vec<_>>>()?.join(", "),
+                None => list(items)?,
+            };
+            whole(format!("{} {op} {which} (ARRAY[{items}])", part(expr, true)?))
         }
         Expr::Between { expr, low, high, negated: false, .. } => {
             let e = part(expr, true)?;
-            let (low, high) = (whole(format!("{e} >= {}", part(low, false)?)), whole(format!("{e} <= {}", part(high, false)?)));
+            let (low, high) = (whole(format!("{e} >= {}", labels(expr, low, false)?)), whole(format!("{e} <= {}", labels(expr, high, false)?)));
             whole(format!("{low} AND {high}"))
         }
         Expr::Case { operand, when_then, else_expr } => {
@@ -106,7 +129,11 @@ fn expr_text(e: &Expr, table: Option<&TableEntry>, pretty: bool) -> Option<Strin
                 }
                 // What the parser makes of AT TIME ZONE
                 ("timezone", [zone, time]) => whole(format!("{} AT TIME ZONE {}", part(time, true)?, part(zone, false)?)),
-                (name @ ("coalesce" | "greatest" | "least" | "nullif"), args) => format!("{}({})", name.to_ascii_uppercase(), list(args)?),
+                (name @ ("coalesce" | "greatest" | "least" | "nullif"), args) => {
+                    let of = args.iter().find(|e| enumeration(e).is_some());
+                    let args = args.iter().map(|e| of.map_or_else(|| text(e), |of| labels(of, e, true)));
+                    format!("{}({})", name.to_ascii_uppercase(), args.collect::<Option<Vec<_>>>()?.join(", "))
+                }
                 (name, args) => {
                     let args = args.iter().map(|e| Some(if is_varchar(e) { format!("{}::text", cast(text(e)?, true)) } else { text(e)? }));
                     format!("{name}({})", args.collect::<Option<Vec<_>>>()?.join(", "))
@@ -248,6 +275,20 @@ pub(crate) fn different_names<'n>(names: impl Iterator<Item = &'n str>) -> Vec<S
         all.extend(numbered.find(|n| !all.contains(n)));
     }
     all
+}
+
+/// A stored text with the names that types have now.
+pub(crate) fn with_names(sql: &str, names: &dyn Names) -> String {
+    let mark = format!("\"{PINNED_TYPE}");
+    let mut parts = sql.split(&mark[..]);
+    let mut out = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        match part.split_once('"').and_then(|(oid, rest)| Some((oid.parse().ok()?, rest))) {
+            Some((oid, rest)) => out += &(names.name_of(&SqlType::RegType, oid) + rest),
+            None => out += part,
+        }
+    }
+    out
 }
 
 /// The names and the types of the columns of an index, with those of `INCLUDE` at the end.

@@ -381,7 +381,7 @@ fn show(cx: &Context, kind: &ShowKind) -> Result<Vec<Vec<Value>>> {
                         JsonIndexKind::Gin => "GIN",
                         JsonIndexKind::Fts => "FTS",
                     };
-                    let predicate = index.predicate.as_ref().map_or(Value::Null, |p| text(&p.sql));
+                    let predicate = index.predicate.as_ref().map_or(Value::Null, |p| text(cx.catalog.types.shown(&p.sql)));
                     rows.push(vec![text(table.name()), text(split_name(&index.name).1), text(kind), predicate]);
                 }
             }
@@ -400,7 +400,7 @@ fn describe(cx: &Context, name: &str) -> Result<Vec<Vec<Value>>> {
             text(&column.name),
             text(own.ty.to_string()),
             Value::Bool(!column.nullable),
-            own.default.as_ref().map_or(Value::Null, |d| text(definitions::default(d, &own.ty))),
+            own.default.as_ref().map_or(Value::Null, |d| text(cx.catalog.types.shown(&definitions::default(d, &own.ty)))),
             Value::Bool(key.contains(&i)),
         ]
     };

@@ -3493,3 +3493,182 @@ wait
 = C DROP TABLE
 = Z I
 
+# parameters and results of an enumeration
+Q create type dmood as enum('sad', 'ok', 'it''s'); create table dm(id int, m dmood, ms dmood[])
+wait
+= C CREATE TYPE
+= C CREATE TABLE
+= Z I
+P i | insert into dm values($1, $2, $3) returning m, ms |
+D S i
+B | i | | 1, ok, {sad} |
+D P
+E | 0
+B | i | 0 1 0 | 2, 0x69742773, {ok} | 1 0
+E | 0
+B | i | | 3, NULL, NULL | 1 0
+E | 0
+S
+wait
+= 1
+= t 23 own own
+= T m:own:4:-1 ms:own:-1:-1
+= 2
+= T m:own:4:-1 ms:own:-1:-1
+= D ok | {sad}
+= C INSERT 0 1
+= 2
+= D it's | {ok}
+= C INSERT 0 1
+= 2
+= D NULL | NULL
+= C INSERT 0 1
+= Z I
+B | i | | 4, bad, NULL |
+E | 0
+S
+wait
+= E VERROR C22P02
+= Z I
+B | i | 0 1 0 | 4, 0x626164, NULL |
+E | 0
+S
+wait
+= E VERROR C22P02
+= Z I
+B | i | | 4, ok, {bad} |
+E | 0
+S
+wait
+= E VERROR C22P02
+= Z I
+P s | select id, m, m::text from dm where m >= $1 order by id |
+D S s
+B | s | 1 | 0x6f6b | 1
+E | 0
+S
+wait
+= 1
+= t own
+= T id:23:4:-1 m:own:4:-1 m:25:-1:-1
+= 2
+= D     | ok | ok
+= D     | it's | it's
+= C SELECT 2
+= Z I
+Q alter type dmood add value 'glad' before 'ok'
+wait
+= C ALTER TYPE
+= Z I
+B | i | | 5, glad, {glad} |
+E | 0
+B | s | | glad | 0
+E | 1
+E | 0
+S
+wait
+= 2
+= D glad | {glad}
+= C INSERT 0 1
+= 2
+= D 1 | ok | ok
+= s
+= D 2 | it's | it's
+= D 5 | glad | glad
+= C SELECT 2
+= Z I
+P d | select $1::text, $2 | {type:dmood} {type:_dmood}
+D S d
+S
+wait
+= 1
+= t own own
+= T text:25:-1:-1 ?column?:own:-1:-1
+= Z I
+P d | select $1, $2 | {type:dmood} {type:_dmood}
+D S d
+B | d | | sad, {} |
+E | 0
+S
+wait
+= E VERROR C42P05
+= Z I
+Q alter type dmood rename value 'glad' to 'merry'
+wait
+= C ALTER TYPE
+= Z I
+B | s | | glad | 0
+E | 0
+S
+wait
+= E VERROR C22P02
+= Z I
+B | s | | merry | 0
+E | 0
+S
+wait
+= 2
+= D 1 | ok | ok
+= D 2 | it's | it's
+= D 5 | merry | merry
+= C SELECT 3
+= Z I
+Q prepare pm(dmood) as select * from dm where m = $1; execute pm('merry'); deallocate pm
+wait
+= C PREPARE
+= T id:23:4:-1 m:own:4:-1 ms:own:-1:-1
+= D 5 | merry | {merry}
+= C SELECT 1
+= C DEALLOCATE
+= Z I
+Q copy dm to stdout
+wait
+= H 000003000000000000
+= d 1	ok	{sad}\n
+= d 2	it's	{ok}\n
+= d 3	\N	\N\n
+= d 5	merry	{merry}\n
+= c
+= C COPY 4
+= Z I
+Q copy dm from stdin
+copy
+= G 000003000000000000
+d 7\tmerry\t{ok,merry}\n
+c
+wait
+= C COPY 1
+= Z I
+Q copy dm from stdin
+copy
+= G 000003000000000000
+d 8\tglad\t{}\n
+c
+wait
+= E VERROR C22P02
+= Z I
+Q begin; declare c cursor for select m, ms from dm order by m, id; fetch 2 from c; fetch all from c; commit
+wait
+= C BEGIN
+= C DECLARE CURSOR
+= T m:own:4:-1 ms:own:-1:-1
+= D merry | {merry}
+= D merry | {ok,merry}
+= C FETCH 2
+= T m:own:4:-1 ms:own:-1:-1
+= D ok | {sad}
+= D it's | {ok}
+= D NULL | NULL
+= C FETCH 3
+= C COMMIT
+= Z I
+Q drop type dmood
+wait
+= E VERROR C2BP01
+= Z I
+Q drop table dm; drop type dmood
+wait
+= C DROP TABLE
+= C DROP TYPE
+= Z I
+

@@ -15,7 +15,7 @@ use dovetail_sql::Statement;
 use dovetail_txn::Snapshot;
 
 use crate::catalog::Catalog;
-use crate::connection::{plan_for, Args, Client, PreparedStatement, QueryResult, Ready};
+use crate::connection::{plan_for, Args, Client, Labels, PreparedStatement, QueryResult, Ready};
 use crate::session::{Context, Session};
 use crate::write::only_query;
 use crate::Database;
@@ -102,7 +102,9 @@ impl Job {
         let cx = Context::new(db, &self.session, self.catalog.clone(), self.view.snapshot, self.now);
         let mut op = Some(db.ops.enter());
         let mut batch = Vec::with_capacity(BATCH);
+        let labels = Labels::of(&query.columns);
         let is_open = run(&query.plan, None, &Env::new(&cx, &self.params), true, &mut |row| {
+            labels.show(row)?;
             batch.push(std::mem::take(row));
             if batch.len() < BATCH {
                 return Ok(true);
@@ -159,10 +161,12 @@ impl SqlRowCursor {
         let can_restart = is_streaming(&query.plan) && !query.plan.is_volatile();
 
         let mut rows = vec![];
+        let labels = Labels::of(&query.columns);
         let is_complete = run(&query.plan, None, &Env::new(&cx, &params), true, &mut |row| {
             if can_restart && rows.len() == MAX_KEPT {
                 return Ok(false);
             }
+            labels.show(row)?;
             rows.push(std::mem::take(row));
             Ok(true)
         });

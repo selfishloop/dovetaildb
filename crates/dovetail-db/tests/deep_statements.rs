@@ -79,6 +79,8 @@ fn child() {
     let n: usize = std::env::var("DOVETAIL_DEPTH").unwrap().parse().unwrap();
     let run = move || {
         let dir = std::env::temp_dir().join(format!("dovetail_deep_{}", std::process::id()));
+        // A child that was killed leaves its files, and another one may get the same number later.
+        let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let db = Database::open(dir.join("deep.dovetail"), dovetail_db::DatabaseOptions::default()).unwrap();
         db.execute_sql("CREATE TABLE t (a int)").unwrap();
@@ -105,7 +107,7 @@ fn no_statement_is_too_deep() {
                     for n in DEPTHS {
                         let mut child = Command::new(&program);
                         child.args(["--exact", "child", "--nocapture"]).env("DOVETAIL_DEEP", shape).env("DOVETAIL_DEPTH", n.to_string());
-                        let mut child = child.stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+                        let mut child = child.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
                         let started = Instant::now();
                         let status = loop {
                             match child.try_wait().unwrap() {
@@ -120,6 +122,8 @@ fn no_statement_is_too_deep() {
                         };
                         let mut text = String::new();
                         child.stdout.take().unwrap().read_to_string(&mut text).unwrap();
+                        let mut errors = String::new();
+                        child.stderr.take().unwrap().read_to_string(&mut errors).unwrap();
                         let answer = text.lines().find_map(|l| l.split_once("ANSWER ").map(|(_, a)| a.to_owned()));
                         let problem = match status {
                             None => "TOO SLOW",
@@ -129,7 +133,7 @@ fn no_statement_is_too_deep() {
                         let millis = started.elapsed().as_millis();
                         println!("{shape} {n}: {problem}{} ({millis} ms)", answer.as_deref().unwrap_or(""));
                         if !problem.is_empty() {
-                            failed.lock().unwrap().push(format!("{shape} {n} {problem}"));
+                            failed.lock().unwrap().push(format!("{shape} {n} {problem} {status:?} {text} {errors}"));
                         }
                     }
                 }

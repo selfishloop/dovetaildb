@@ -173,6 +173,7 @@ pub enum Sig {
     /// All of these have one type together, which the call decides.
     Element,
     NonArray,
+    Enum,
     ArrayOf,
 }
 
@@ -198,6 +199,7 @@ fn parse_sig(name: &str) -> Sig {
         "any" => Sig::Any,
         "anyelement" => Sig::Element,
         "anynonarray" => Sig::NonArray,
+        "anyenum" => Sig::Enum,
         "anyarray" => Sig::ArrayOf,
         "\"char\"" => Sig::Type(SqlType::InternalChar),
         "\"char\"[]" => Sig::Type(SqlType::Array(Box::new(SqlType::InternalChar))),
@@ -312,6 +314,7 @@ impl Function {
                 Sig::Type(to) => cast_kind(ty, to) == Some(CastKind::Implicit),
                 Sig::Any | Sig::Element => true,
                 Sig::NonArray => ty.item().is_none(),
+                Sig::Enum => matches!(ty, SqlType::Enum(_)),
                 Sig::ArrayOf => ty.item().is_some(),
             }
         };
@@ -321,7 +324,7 @@ impl Function {
     /// The types that must become one, those of the items for arrays.
     fn elements<'t>(&'t self, given: &'t [SqlType]) -> impl Iterator<Item = &'t SqlType> {
         given.iter().enumerate().filter_map(|(i, ty)| match self.sig(i) {
-            Sig::Element | Sig::NonArray => Some(ty),
+            Sig::Element | Sig::NonArray | Sig::Enum => Some(ty),
             Sig::ArrayOf => ty.item(),
             _ => None,
         })
@@ -336,14 +339,14 @@ impl Function {
         };
         let element = if element == SqlType::Unknown { SqlType::Text } else { element.base() };
         let no_element = elements.is_empty() || elements.iter().all(|t| **t == SqlType::Unknown);
-        if no_element && self.args.contains(&Sig::ArrayOf) {
+        if no_element && (self.args.contains(&Sig::ArrayOf) || self.args.contains(&Sig::Enum)) {
             let message = "could not determine polymorphic type because input has type unknown";
             return Err(DovetailError::sql("42P18", message));
         }
         let to_type = |sig: &Sig, given: Option<&SqlType>| match sig {
             Sig::Type(t) => t.clone(),
             Sig::Any => given.filter(|t| **t != SqlType::Unknown).cloned().unwrap_or(SqlType::Text),
-            Sig::Element | Sig::NonArray => element.clone(),
+            Sig::Element | Sig::NonArray | Sig::Enum => element.clone(),
             Sig::ArrayOf => SqlType::Array(Box::new(element.clone())),
         };
         let args = given.iter().enumerate().map(|(i, ty)| to_type(self.sig(i), Some(ty))).collect();

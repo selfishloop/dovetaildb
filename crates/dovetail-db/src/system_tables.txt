@@ -276,6 +276,10 @@ information_schema.views 13690 v table_catalog:n? table_schema:n? table_name:n? 
 =pg_proc	335	brinhandler	11	10	12	1	0	0	-	f	f	f	t	f	v	s	1	0	325	2281	\N	\N	\N	\N	\N	brinhandler	\N	\N	\N	\N
 =pg_proc	460	int8in	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	20	2275	\N	\N	\N	\N	\N	int8in	\N	\N	\N	\N
 =pg_proc	461	int8out	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	2275	20	\N	\N	\N	\N	\N	int8out	\N	\N	\N	\N
+=pg_proc	3506	enum_in	11	10	12	1	0	0	-	f	f	f	t	f	s	s	2	0	3500	2275 26	\N	\N	\N	\N	\N	enum_in	\N	\N	\N	\N
+=pg_proc	3507	enum_out	11	10	12	1	0	0	-	f	f	f	t	f	s	s	1	0	2275	3500	\N	\N	\N	\N	\N	enum_out	\N	\N	\N	\N
+=pg_proc	3532	enum_recv	11	10	12	1	0	0	-	f	f	f	t	f	s	s	2	0	3500	2281 26	\N	\N	\N	\N	\N	enum_recv	\N	\N	\N	\N
+=pg_proc	3533	enum_send	11	10	12	1	0	0	-	f	f	f	t	f	s	s	1	0	17	3500	\N	\N	\N	\N	\N	enum_send	\N	\N	\N	\N
 =pg_proc	750	array_in	11	10	12	1	0	0	-	f	f	f	t	f	s	s	3	0	2277	2275 26 23	\N	\N	\N	\N	\N	array_in	\N	\N	\N	\N
 =pg_proc	751	array_out	11	10	12	1	0	0	-	f	f	f	t	f	s	s	1	0	2275	2277	\N	\N	\N	\N	\N	array_out	\N	\N	\N	\N
 =pg_proc	1031	aclitemin	11	10	12	1	0	0	-	f	f	f	t	f	s	s	1	0	1033	2275	\N	\N	\N	\N	\N	aclitemin	\N	\N	\N	\N

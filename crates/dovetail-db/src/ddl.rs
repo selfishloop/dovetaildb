@@ -8,15 +8,16 @@ use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
+use dovetail_common::sql_type::{EnumType, LABEL_STEP, PINNED_TYPE};
 use dovetail_common::{ColumnDef, DovetailError, Result, SqlType, TableSchema, Value};
 use dovetail_query::analyze::{Analyzer, Notes};
 use dovetail_query::cast::{cast_kind, CastKind};
-use dovetail_query::eval::{eval_owned, Env, ScanRequest, Scope};
+use dovetail_query::eval::{eval_owned, Database as _, Env, ScanRequest, Scope};
 use dovetail_query::exec::{collect, run};
 use dovetail_query::plan::{Access, Expr, Row, EXPRESSION};
 use dovetail_sql::lexer::{tokenize, tokens_to_sql, Token};
 use dovetail_sql::{
-    parse_expr_sql, parse_sql, rename_column_in_expr, AlterTableOp, CommentTarget, ConstraintFlags, ConstraintKind as AstKind, CreateIndexStmt,
+    parse_expr_sql, parse_sql, pin_types, rename_column_in_expr, replace_literals, AlterTableOp, AlterTypeOp, CommentTarget, ConstraintFlags, ConstraintKind as AstKind, CreateIndexStmt,
     CreateTableStmt, CreateTriggerStmt, Expr as Ast, IndexItem, IndexMethod, IndexTarget, RelationKind, SelectStmt, SequenceOptions,
     SqlColumnDef, Statement, StoredExpr, TableConstraint,
 };
@@ -24,7 +25,7 @@ use dovetail_storage::{decode_i64_key, encode_i64_key, encode_row, BTree};
 use dovetail_txn::Snapshot;
 
 use crate::catalog::{
-    new_version, nextval, quote_name, written, Catalog, Column, Constraint, ConstraintKind, ForeignKey, Position, Sequence, TableEntry,
+    new_version, nextval, quote_name, shown_type, written, Catalog, Column, Constraint, ConstraintKind, ForeignKey, Position, Sequence, TableEntry,
     TableState, Trigger, View, FIRST_OID,
 };
 use crate::definitions::different_names;
@@ -166,7 +167,7 @@ pub(crate) fn changes_schema(stmt: &Statement) -> bool {
         CreateSchema { .. } | DropSchema { .. } | CreateSequence { .. } | AlterSequence { .. } | DropSequence { .. } | Rename { .. }
             | Comment { .. } | CreateTable(_) | DropTable { .. } | AlterTable { .. } | TruncateTable { .. } | CreateIndex(_)
             | DropIndex { .. } | CreateView { .. } | DropView { .. } | CreateTrigger(_) | DropTrigger { .. }
-            | CreateExtension { .. } | DropExtension { .. }
+            | CreateExtension { .. } | DropExtension { .. } | CreateType { .. } | AlterType { .. } | DropType { .. }
     )
 }
 
@@ -273,6 +274,13 @@ impl<'d> Ddl<'d> {
                     }
                 }
             }
+            Statement::CreateType { name, labels } => self.create_type(name, labels)?,
+            Statement::AlterType { name, op } => self.alter_type(name, op)?,
+            Statement::DropType { names, if_exists, cascade } => {
+                for name in names {
+                    self.drop_type(name, *if_exists, *cascade)?;
+                }
+            }
             Statement::CreateTrigger(create) => self.create_trigger(create)?,
             Statement::DropTrigger { name, table, if_exists } => self.drop_trigger(name, table.as_deref(), *if_exists)?,
             _ => return error("XX000", "not a statement that changes the schema"),
@@ -316,6 +324,30 @@ impl<'d> Ddl<'d> {
             }
             false => Ok(false),
         }
+    }
+
+    /// Tables and views are types too.
+    fn check_type_name(&self, name: &str) -> Result<()> {
+        match self.catalog.types.contains(name) {
+            true => error("42710", format!("type \"{}\" already exists", short(name))),
+            false => Ok(()),
+        }
+    }
+
+    /// What a type in a statement stands for.
+    fn known(&self, ty: &SqlType) -> Result<SqlType> {
+        self.cx().known_type(ty)
+    }
+
+    /// A text for the catalog, with the numbers of the types that somebody has made.
+    fn pin(&self, sql: &str, is_query: bool) -> Result<String> {
+        let cx = self.cx();
+        pin_types(sql, is_query, &|name| match cx.type_named(name) {
+            Ok(ty) => Ok(ty.enumeration().map(|own| (own.oid, ty.item().is_some()))),
+            // `NULL::a_table`
+            Err(_) if cx.find_table(name).is_some() => Ok(None),
+            Err(e) => Err(e),
+        })
     }
 
     /// Tells that there is nothing to drop or change.
@@ -510,9 +542,9 @@ impl<'d> Ddl<'d> {
             let mut index = JsonIndex::new(plan.name, first, plan.kind, self.new_tree()?, plan.unique);
             index.nulls_not_distinct = plan.nulls_not_distinct;
             if let Some(sql) = plan.predicate {
-                index.predicate = Some(Predicate::new(sql, &entry.schema, &entry.columns, &self.db.json_dict)?);
+                index.predicate = Some(Predicate::new(sql, &entry.schema, &entry.columns, &self.db.json_dict, &self.catalog.types)?);
             }
-            let compile = |sql| KeyExpression::new(sql, &entry.schema, &entry.columns, &self.db.json_dict);
+            let compile = |sql| KeyExpression::new(sql, &entry.schema, &entry.columns, &self.db.json_dict, &self.catalog.types);
             let expressions: Vec<_> = plan.expressions.into_iter().map(compile).collect::<Result<_>>()?;
             expressions.iter().try_for_each(|e| Self::check_key_type(&e.ty))?;
             index.expressions = Arc::new(expressions);
@@ -600,8 +632,15 @@ impl<'d> Ddl<'d> {
                 }
                 columns
             }
-            None => create.columns.clone(),
+            None => {
+                let mut columns = create.columns.clone();
+                for column in &mut columns {
+                    column.ty = self.known(&column.ty)?;
+                }
+                columns
+            }
         };
+        self.check_type_name(&name)?;
         if columns.is_empty() {
             return Err(DovetailError::unsupported("a table without columns"));
         }
@@ -792,7 +831,7 @@ impl<'d> Ddl<'d> {
         if let Some(default) = &column.default {
             own.default = Some(self.default_sql(&entry, at, &column.ty, default)?);
         }
-        own.generated = column.generated.as_ref().map(|e| e.sql.clone());
+        own.generated = column.generated.as_ref().map(|e| self.pin(&e.sql, false)).transpose()?;
         if let Some(e) = &column.generated {
             let cx = self.cx();
             if !Analyzer::new(&cx, vec![]).over_table(&plan_table(&entry), &e.expr, "column generation expressions")?.expr.is_immutable() {
@@ -818,7 +857,7 @@ impl<'d> Ddl<'d> {
             Err(e) if e.sqlstate() == "22001" => {}
             checked => drop(checked?),
         }
-        let mut tokens = tokenize(&default.sql)?;
+        let mut tokens = tokenize(&self.pin(&default.sql, false)?)?;
         for i in sequence_literals(&tokens) {
             let Token::String(name) = &tokens[i] else { continue };
             match cx.sequence(&parse_name(name)?) {
@@ -958,7 +997,7 @@ impl<'d> Ddl<'d> {
                 let used: Vec<_> = entry.schema.columns.iter().filter(|c| check.expr.uses_column(&c.name)).collect();
                 let column = if let [one] = used[..] { Some(&one.name[..]) } else { None };
                 let name = name(table, column, "check")?;
-                let kind = ConstraintKind::Check(check.sql.clone());
+                let kind = ConstraintKind::Check(self.pin(&check.sql, false)?);
                 let entry = self.change(entry, |t| t.constraints.push(Constraint { name: name.clone(), kind, flags }))?;
                 if flags.not_valid { Ok(()) } else { self.check_rows(&entry, &[name]) }
             }
@@ -1180,6 +1219,7 @@ impl<'d> Ddl<'d> {
             AlterTableOp::RenameTable(name) => {
                 let new = full_name(split_name(entry.name()).0, name);
                 self.is_taken(&new, false)?;
+                self.check_type_name(&new)?;
                 self.move_table(&entry, &new)
             }
             AlterTableOp::RenameColumn { old_name, new_name } => self.rename_column(&entry, old_name, new_name),
@@ -1207,7 +1247,7 @@ impl<'d> Ddl<'d> {
             }
             AlterTableOp::SetType { column, ty, using } => {
                 let at = Self::column_of(&entry, column)?;
-                self.set_type(&entry, at, ty, using.as_ref())
+                self.set_type(&entry, at, &self.known(ty)?, using.as_ref())
             }
             AlterTableOp::AddConstraint(constraint) => self.add_constraint(&entry, constraint),
             AlterTableOp::ValidateConstraint(name) => {
@@ -1298,6 +1338,7 @@ impl<'d> Ddl<'d> {
                     return Ok(());
                 }
                 self.is_taken(&new, false)?;
+                self.check_type_name(&new)?;
                 self.move_table(&entry, &new)
             }
             AlterTableOp::OwnerTo(role) => match role {
@@ -1319,6 +1360,7 @@ impl<'d> Ddl<'d> {
     }
 
     fn add_column(&mut self, entry: &Arc<TableEntry>, column: &SqlColumnDef, constraints: &[TableConstraint]) -> Result<()> {
+        let column = &SqlColumnDef { ty: self.known(&column.ty)?, ..column.clone() };
         check_column(column)?;
         if entry.columns.len() >= MAX_COLUMNS {
             return error("54011", format!("tables can have at most {MAX_COLUMNS} columns"));
@@ -1636,10 +1678,10 @@ impl<'d> Ddl<'d> {
             let mut renamed = index.renamed(&index.name);
             if let Some(predicate) = &index.predicate {
                 let sql = rename_column_in_expr(&predicate.sql, old, new)?;
-                renamed.predicate = Some(Predicate::new(sql, &copy.schema, &copy.columns, &self.db.json_dict)?);
+                renamed.predicate = Some(Predicate::new(sql, &copy.schema, &copy.columns, &self.db.json_dict, &self.catalog.types)?);
             }
             let rename = |e: &KeyExpression| {
-                KeyExpression::new(rename_column_in_expr(&e.sql, old, new)?, &copy.schema, &copy.columns, &self.db.json_dict)
+                KeyExpression::new(rename_column_in_expr(&e.sql, old, new)?, &copy.schema, &copy.columns, &self.db.json_dict, &self.catalog.types)
             };
             renamed.expressions = Arc::new(index.expressions.iter().map(rename).collect::<Result<_>>()?);
             *index = Arc::new(renamed);
@@ -1825,7 +1867,7 @@ impl<'d> Ddl<'d> {
         };
         let compile = |sql: String| {
             too_long(&sql)?;
-            let expression = KeyExpression::new(sql, &entry.schema, &entry.columns, &self.db.json_dict)?;
+            let expression = KeyExpression::new(self.pin(&sql, false)?, &entry.schema, &entry.columns, &self.db.json_dict, &self.catalog.types)?;
             expression.check_immutable()?;
             Self::check_key_type(&expression.ty)?;
             Ok::<_, DovetailError>(expression)
@@ -1908,10 +1950,10 @@ impl<'d> Ddl<'d> {
                 }
             }
         };
-        let predicate = create.predicate.as_ref().map(|p| p.sql.clone());
+        let predicate = create.predicate.as_ref().map(|p| self.pin(&p.sql, false)).transpose()?;
         if let Some(sql) = &predicate {
             too_long(sql)?;
-            Predicate::new(sql.clone(), &entry.schema, &entry.columns, &self.db.json_dict)?.check_immutable()?;
+            Predicate::new(sql.clone(), &entry.schema, &entry.columns, &self.db.json_dict, &self.catalog.types)?.check_immutable()?;
         }
         let expressions = expressions.into_iter().map(|e| e.sql).collect();
         let (unique, nulls_not_distinct) = (create.unique, create.unique && create.nulls_not_distinct);
@@ -1994,7 +2036,12 @@ impl<'d> Ddl<'d> {
             let full = vec![name_token(schema), Token::Dot, name_token(short)];
             edits.push(Edit { at: *at, len: name_length(&tokens, *at), tokens: full });
         }
-        apply(sql, edits)
+        let new = self.pin(&apply(sql, edits)?, true)?;
+        // The name of a type can be that of a column.
+        if new.contains(PINNED_TYPE) && Analyzer::notes(&cx, &parse_view(&new)?).is_err() {
+            return Err(DovetailError::unsupported("a view that uses the name of a type in this way"));
+        }
+        Ok(new)
     }
 
     /// Views of earlier versions may have `*` in their text.
@@ -2056,6 +2103,7 @@ impl<'d> Ddl<'d> {
                 return error("42809", format!("\"{}\" is not a view", short(&name)));
             }
             self.is_taken(&name, false)?;
+            self.check_type_name(&name)?;
         }
         let analyze = |select: &SelectStmt| {
             let cx = self.cx();
@@ -2143,7 +2191,7 @@ impl<'d> Ddl<'d> {
     // -----------------------------------------------------------------------------------------
 
     fn sequence(&self, name: String, ty: SqlType, options: &SequenceOptions) -> Result<Sequence> {
-        let ty = options.ty.clone().unwrap_or(ty);
+        let ty = options.ty.as_ref().map_or(Ok(ty), |ty| self.known(ty))?;
         if !ty.is_integer() {
             return error("22023", "sequence type must be smallint, integer, or bigint");
         }
@@ -2356,6 +2404,7 @@ impl<'d> Ddl<'d> {
                 };
                 let new = target(&found);
                 self.is_taken(&new, false)?;
+                self.check_type_name(&new)?;
                 let views = self.views_using(&found);
                 if let Some(view) = self.catalog.views.remove(&found) {
                     let columns = view.columns.clone();
@@ -2403,6 +2452,10 @@ impl<'d> Ddl<'d> {
             CommentTarget::Schema(name) => match system::schema_oid(&cx, name) {
                 Some(oid) => (oid, 0),
                 None => return error("3F000", format!("schema \"{name}\" does not exist")),
+            },
+            CommentTarget::Type(name) => match self.find_type(name) {
+                Some(ty) => (ty.oid as i64, 0),
+                None => return error("42704", format!("type \"{name}\" does not exist")),
             },
             CommentTarget::Constraint { .. } => return Err(DovetailError::unsupported("COMMENT ON CONSTRAINT")),
         };
@@ -2475,7 +2528,8 @@ impl<'d> Ddl<'d> {
         let tables: Vec<String> = self.catalog.tables.keys().filter(is_in).cloned().collect();
         let views: Vec<String> = self.catalog.views.keys().filter(is_in).cloned().collect();
         let sequences: Vec<String> = self.catalog.sequences.keys().filter(is_in).cloned().collect();
-        if !cascade && tables.len() + views.len() + sequences.len() > 0 {
+        let types: Vec<String> = self.catalog.types.iter().map(|t| t.name.clone()).filter(|n| is_in(&n)).collect();
+        if !cascade && tables.len() + views.len() + sequences.len() + types.len() > 0 {
             return error("2BP01", format!("cannot drop schema {name} because other objects depend on it"));
         }
         for view in views {
@@ -2485,9 +2539,307 @@ impl<'d> Ddl<'d> {
         for sequence in sequences {
             self.drop_sequence(&sequence, true, None)?;
         }
+        for ty in types {
+            self.drop_type(&ty, true, true)?;
+        }
         if let Some(id) = self.catalog.schemas.remove(name) {
             self.catalog.comments.retain(|(oid, _), _| *oid != FIRST_OID + id as i64);
         }
+        Ok(())
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Types
+    // -----------------------------------------------------------------------------------------
+
+    fn find_type(&self, name: &str) -> Option<Arc<EnumType>> {
+        let found = self.cx().resolve(name, &|n| self.catalog.types.contains(n))?;
+        self.catalog.types.get(&found).cloned()
+    }
+
+    fn check_new_type(&self, name: &str) -> Result<()> {
+        self.check_type_name(name)?;
+        if self.catalog.tables.contains_key(name) || self.catalog.views.contains_key(name) {
+            return error("42710", format!("type \"{}\" already exists", short(name)));
+        }
+        if is_temporary(name) {
+            return Err(DovetailError::unsupported("a temporary type"));
+        }
+        // It would never be found, or not everywhere.
+        if short(name).starts_with(PINNED_TYPE) || !matches!(dovetail_sql::parse_type_sql(&quote_name(short(name))), Ok(SqlType::Named(_))) {
+            return Err(DovetailError::unsupported(format!("a type with the name \"{}\"", short(name))));
+        }
+        Ok(())
+    }
+
+    fn check_label(label: &str) -> Result<()> {
+        if label.len() > MAX_NAME {
+            return error("42602", format!("invalid enum label \"{label}\""));
+        }
+        Ok(())
+    }
+
+    fn create_type(&mut self, name: &str, labels: &[String]) -> Result<()> {
+        let name = self.new_name(name, false)?;
+        self.check_new_type(&name)?;
+        for (i, label) in labels.iter().enumerate() {
+            Self::check_label(label)?;
+            if labels[..i].contains(label) {
+                return error("23505", "duplicate key value violates unique constraint \"pg_enum_typid_label_index\"");
+            }
+        }
+        let labels = labels.iter().enumerate().map(|(i, label)| ((i as i64 + 1) * LABEL_STEP, label.clone())).collect();
+        let oid = || FIRST_OID as i32 + self.db.new_id() as i32;
+        let (oid, array_oid) = (oid(), oid());
+        self.catalog.types.put(EnumType { oid, array_oid, shown: shown_type(&name), name, labels });
+        Ok(())
+    }
+
+    fn alter_type(&mut self, name: &str, op: &AlterTypeOp) -> Result<()> {
+        let Some(old) = self.find_type(name) else {
+            // Tables are types whose columns are the parts.
+            let what = match self.cx().find_table(name) {
+                Some(_) => return error("42809", format!("\"{}\" is not an enum", short(name))),
+                None => name.strip_prefix("public.").unwrap_or(name),
+            };
+            return error("42704", format!("type \"{what}\" does not exist"));
+        };
+        let mut new = (*old).clone();
+        match op {
+            AlterTypeOp::AddValue { label, if_not_exists, near } => {
+                Self::check_label(label)?;
+                if old.number(label).is_some() {
+                    let message = format!("enum label \"{label}\" already exists");
+                    if !if_not_exists {
+                        return error("42710", message);
+                    }
+                    self.session.notice("42710", format!("{message}, skipping"));
+                    return Ok(());
+                }
+                let at = match near {
+                    None => new.labels.len(),
+                    Some((before, near)) => match new.labels.iter().position(|l| l.1 == *near) {
+                        Some(at) => at + !before as usize,
+                        None => return error("22023", format!("\"{near}\" is not an existing enum label")),
+                    },
+                };
+                let number = match (at.checked_sub(1).map(|i| new.labels[i].0), new.labels.get(at).map(|l| l.0)) {
+                    (None, None) => Some(LABEL_STEP),
+                    (Some(last), None) => last.checked_add(LABEL_STEP),
+                    (None, Some(first)) => first.checked_sub(LABEL_STEP),
+                    (Some(a), Some(b)) => Some(a + (b - a) / 2).filter(|n| *n > a),
+                };
+                let Some(number) = number else {
+                    return Err(DovetailError::unsupported("more values between these two; add them at another place"));
+                };
+                new.labels.insert(at, (number, label.clone()));
+            }
+            AlterTypeOp::RenameValue { old: from, new: to } => {
+                Self::check_label(to)?;
+                let Some(at) = new.labels.iter().position(|l| l.1 == *from) else {
+                    return error("22023", format!("\"{from}\" is not an existing enum label"));
+                };
+                if old.number(to).is_some() {
+                    return error("42710", format!("enum label \"{to}\" already exists"));
+                }
+                new.labels[at].1.clone_from(to);
+                return self.rename_label(&old, new, from, to);
+            }
+            AlterTypeOp::RenameTo(to) => new.name = full_name(split_name(&old.name).0, to),
+            AlterTypeOp::SetSchema(schema) => {
+                if schema != "public" && !self.catalog.schemas.contains_key(schema) {
+                    return error("3F000", format!("schema \"{schema}\" does not exist"));
+                }
+                new.name = full_name(schema, short(&old.name));
+                if new.name == old.name {
+                    return Ok(());
+                }
+            }
+            AlterTypeOp::OwnerTo(role) => return match role {
+                role if *role == self.session.user || role.eq_ignore_ascii_case("current_user") || role.eq_ignore_ascii_case("session_user") => Ok(()),
+                role => error("42704", format!("role \"{role}\" does not exist")),
+            },
+        }
+        if new.name != old.name {
+            if new.name.matches('.').count() > (split_name(&new.name).0 != "public") as usize {
+                return Err(DovetailError::unsupported("a name with a dot in it"));
+            }
+            self.check_new_type(&new.name)?;
+            new.shown = shown_type(&new.name);
+        }
+        self.replace_type(&old, new, BTreeMap::new())
+    }
+
+    /// Gives a type other labels or another name, also in the tables that use it. Their rows stay as they
+    /// are, and so does what others are writing. `texts` are new ones for some indexes of tables: that of the
+    /// condition and those of the expressions.
+    fn replace_type(&mut self, old: &EnumType, new: EnumType, mut texts: BTreeMap<(u32, usize), (Option<String>, Vec<String>)>) -> Result<()> {
+        self.catalog.types.remove(&old.name);
+        let new = self.catalog.types.put(new);
+        let is_own = |ty: &SqlType| ty.enumeration().is_some_and(|own| own.oid == new.oid);
+        let users: Vec<_> = self.catalog.tables.values().cloned().collect();
+        for entry in users {
+            // The labels are in messages about its keys.
+            let is_key = entry.indexes.iter().any(|i| i.expressions.iter().any(|e| is_own(&e.ty)));
+            let is_changed = is_key || texts.keys().any(|(id, _)| *id == entry.id);
+            if !is_changed && !entry.columns.iter().any(|c| is_own(&c.ty)) {
+                continue;
+            }
+            let mut copy = entry.copy();
+            for column in copy.columns.iter_mut().filter(|c| is_own(&c.ty)) {
+                let item = SqlType::Enum(new.clone());
+                column.ty = if column.ty.item().is_some() { SqlType::Array(Box::new(item)) } else { item };
+            }
+            if is_changed {
+                let (schema, columns, dict, types) = (&copy.schema, &copy.columns, &self.db.json_dict, &self.catalog.types);
+                for (i, index) in copy.indexes.iter_mut().enumerate() {
+                    let own = || (index.predicate.as_ref().map(|p| p.sql.clone()), index.expressions.iter().map(|e| e.sql.clone()).collect());
+                    let (predicate, expressions) = texts.remove(&(entry.id, i)).unwrap_or_else(own);
+                    let mut changed = index.renamed(&index.name);
+                    changed.predicate = predicate.map(|sql| Predicate::new(sql, schema, columns, dict, types)).transpose()?;
+                    let compile = |sql| KeyExpression::new(sql, schema, columns, dict, types);
+                    changed.expressions = Arc::new(expressions.into_iter().map(compile).collect::<Result<_>>()?);
+                    *index = Arc::new(changed);
+                }
+                self.tx.lock_table(self.db, &entry)?;
+            } else {
+                copy.definition = entry.definition;
+            }
+            self.catalog.replace_table(&entry, copy);
+        }
+        Ok(())
+    }
+
+    /// Changes a label also where a stored text has it as a literal of this type.
+    fn rename_label(&mut self, old: &EnumType, new: EnumType, from: &str, to: &str) -> Result<()> {
+        // A literal is one of this type if the text does not work anymore with something else in it.
+        let wrong = std::iter::once("?".to_owned()).chain((0..).map(|i| format!("?{i}"))).find(|l| old.number(l).is_none()).unwrap_or_default();
+        let message = format!("invalid input value for enum {}: \"{wrong}\"", old.shown);
+        let list = SqlType::Array(Box::new(SqlType::Enum(Arc::new(old.clone()))));
+        let new_list = SqlType::Array(Box::new(SqlType::Enum(Arc::new(new.clone()))));
+        let cx = self.cx();
+        let change = |sql: &str, check: &dyn Fn(&str) -> Result<()>| -> Result<String> {
+            replace_literals(sql, &|text, with| {
+                let is_own = |text: &str| check(&with(text)).is_err_and(|e| e.sqlstate() == "22P02" && e.to_string().contains(&message));
+                if text == from && is_own(&wrong) {
+                    return Ok(Some(to.to_owned()));
+                }
+                if text.contains(from) && text.trim_start().starts_with(['{', '[']) && is_own(&format!("{{{wrong}}}")) {
+                    if let Ok(items) = dovetail_query::cast::parse(text, &list, false, &cx) {
+                        return Ok(Some(dovetail_query::cast::value_text(&items, &new_list, &cx)));
+                    }
+                }
+                Ok(None)
+            })
+        };
+        let analyzer = || Analyzer::new(&cx, vec![]);
+        let uses = |sql: &str| sql.contains(from) || sql.contains(&from.replace('\'', "''"));
+        let (mut tables, mut texts) = (vec![], BTreeMap::new());
+        for entry in self.catalog.tables.values() {
+            let table = plan_table(entry);
+            let over = |sql: &str| analyzer().over_table(&table, &parse_expr_sql(sql)?, "expressions").map(|_| ());
+            let mut copy = entry.copy();
+            let mut is_changed = false;
+            let mut set = |own: &mut String, new: String| {
+                is_changed |= *own != new;
+                *own = new;
+            };
+            for (i, column) in copy.columns.iter_mut().enumerate() {
+                let name = &entry.schema.columns[i].name;
+                if let Some(sql) = column.default.as_mut().filter(|sql| uses(sql)) {
+                    let check = |sql: &str| analyzer().default_value(&parse_expr_sql(sql)?, name, &entry.columns[i].ty).map(|_| ());
+                    let new = change(sql, &check)?;
+                    set(sql, new);
+                }
+                if let Some(sql) = column.generated.as_mut().filter(|sql| uses(sql)) {
+                    let check = |sql: &str| analyzer().generated_value(&table, &parse_expr_sql(sql)?, i).map(|_| ());
+                    let new = change(sql, &check)?;
+                    set(sql, new);
+                }
+            }
+            for constraint in &mut copy.constraints {
+                if let ConstraintKind::Check(sql) = &mut constraint.kind {
+                    if uses(sql) {
+                        let new = change(sql, &over)?;
+                        set(sql, new);
+                    }
+                }
+            }
+            for (i, index) in entry.indexes.iter().enumerate() {
+                let predicate = index.predicate.as_ref().map(|p| &p.sql);
+                if !index.expressions.iter().map(|e| &e.sql).chain(predicate).any(|sql| uses(sql)) {
+                    continue;
+                }
+                let predicate = predicate.map(|sql| change(sql, &over)).transpose()?;
+                let expressions = index.expressions.iter().map(|e| change(&e.sql, &over)).collect::<Result<Vec<_>>>()?;
+                texts.insert((entry.id, i), (predicate, expressions));
+            }
+            if is_changed {
+                tables.push((entry.clone(), copy));
+            }
+        }
+        let mut views = vec![];
+        for view in self.catalog.views.values().filter(|v| uses(&v.sql)) {
+            let sql = change(&view.sql, &|sql| analyzer().select(&parse_view(sql)?).map(|_| ()))?;
+            views.push((view.clone(), sql));
+        }
+        for (entry, copy) in tables {
+            self.tx.lock_table(self.db, &entry)?;
+            self.catalog.replace_table(&entry, copy);
+        }
+        self.replace_type(old, new, texts)?;
+        for (view, sql) in views {
+            self.set_view_sql(&view, sql)?;
+        }
+        Ok(())
+    }
+
+    fn drop_type(&mut self, name: &str, if_exists: bool, cascade: bool) -> Result<()> {
+        let Some(ty) = self.find_type(name) else {
+            if self.cx().find_table(name).is_some() {
+                return error("2BP01", format!("cannot drop type {0} because table {0} requires it", short(name)));
+            }
+            let name = name.strip_prefix("public.").unwrap_or(name);
+            if if_exists {
+                self.skip(format_args!("type \"{name}\""));
+                return Ok(());
+            }
+            return error("42704", format!("type \"{name}\" does not exist"));
+        };
+        let mark = format!("\"{PINNED_TYPE}{}\"", ty.oid);
+        let is_own = |t: &SqlType| t.enumeration().is_some_and(|own| own.oid == ty.oid);
+        let depends = || error("2BP01", format!("cannot drop type {} because other objects depend on it", ty.shown));
+        let views: Vec<_> = self.catalog.views.values().filter(|v| v.sql.contains(&mark)).map(|v| v.name.clone()).collect();
+        let uses = |sql: &String| sql.contains(&mark);
+        let has_type = |i: &JsonIndex| i.predicate.as_ref().is_some_and(|p| uses(&p.sql)) || i.expressions.iter().any(|e| uses(&e.sql) || is_own(&e.ty));
+        let is_check = |c: &Constraint| matches!(&c.kind, ConstraintKind::Check(sql) if uses(sql));
+        let is_used = |t: &TableEntry| {
+            let columns = t.columns.iter().any(|c| is_own(&c.ty) || c.default.as_ref().is_some_and(uses) || c.generated.as_ref().is_some_and(uses));
+            columns || t.constraints.iter().any(is_check) || t.indexes.iter().any(|i| has_type(i))
+        };
+        let tables: Vec<_> = self.catalog.tables.values().filter(|t| is_used(t)).map(|t| t.id).collect();
+        if !cascade && views.len() + tables.len() > 0 {
+            return depends();
+        }
+        for view in views {
+            self.drop_view_if_there(&view)?;
+        }
+        for id in tables {
+            let entry = self.table_with_id(id)?;
+            self.check_unused(&entry, "DROP TYPE")?;
+            let mut entry = self.change(&entry, |t| {
+                t.columns.iter_mut().filter(|c| c.default.as_ref().is_some_and(uses)).for_each(|c| c.default = None);
+                t.constraints.retain(|c| !is_check(c));
+                t.indexes.retain(|i| !has_type(i));
+            })?;
+            let is_gone = |c: &Column| is_own(&c.ty) || c.generated.as_ref().is_some_and(uses);
+            while let Some(at) = entry.columns.iter().position(is_gone) {
+                self.drop_column(&entry, at, true)?;
+                entry = self.table_with_id(id)?;
+            }
+        }
+        self.catalog.types.remove(&ty.name);
+        self.catalog.comments.retain(|(oid, _), _| *oid != ty.oid as i64);
         Ok(())
     }
 

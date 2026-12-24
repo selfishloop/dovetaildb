@@ -1,6 +1,6 @@
 //! One client: login, simple and extended queries, and COPY.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::hash::{BuildHasher, RandomState};
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -66,7 +66,7 @@ struct Parsed {
     prepared: Option<PreparedStatement>,
     /// The types that the client has given.
     declared: Vec<SqlType>,
-    params: Vec<SqlType>,
+    params: RefCell<Vec<SqlType>>,
     columns: Vec<(String, SqlType)>,
 }
 
@@ -644,7 +644,8 @@ impl<R: Read, W: Write> Session<R, W> {
         if let Statement::Execute { name, args } = stmt {
             let (target, values) = self.executed(name, args)?;
             let Some(prepared) = &target.prepared else { return Ok(()) };
-            let args = Args::Typed { declared: &target.declared, types: &target.params, values: &values };
+            let types = target.params.borrow().clone();
+            let args = Args::Typed { declared: &target.declared, types: &types, values: &values };
             return self.run(prepared, args, known, formats);
         }
         self.cancel.store(false, Ordering::Relaxed);
@@ -653,7 +654,8 @@ impl<R: Read, W: Write> Session<R, W> {
             Statement::Copy(copy) if copy.path.is_none() => stmt.command_tag(self.copy(copy)?),
             Statement::Prepare { name, types, statement } => {
                 let prepared = PreparedStatement::new((**statement).clone(), "");
-                self.keep(name.clone(), Some(prepared), types.clone())?;
+                let types = self.conn.known_types(types)?;
+                self.keep(name.clone(), Some(prepared), types)?;
                 stmt.command_tag(0)
             }
             Statement::Deallocate(Some(name)) => {
@@ -799,7 +801,10 @@ impl<R: Read, W: Write> Session<R, W> {
             declared.push(match SqlType::from_oid(oid, -1) {
                 Some(ty) => ty,
                 None if oid == 0 => SqlType::Unknown,
-                None => return Err(DovetailError::unsupported(&format!("the parameter type with OID {oid}"))),
+                None => match self.conn.type_with_oid(oid)? {
+                    Some(ty) => ty,
+                    None => return Err(DovetailError::unsupported(&format!("the parameter type with OID {oid}"))),
+                },
             });
         }
         if self.log_queries {
@@ -836,7 +841,7 @@ impl<R: Read, W: Write> Session<R, W> {
                 columns = description.columns;
             }
         }
-        self.parsed.insert(name, Rc::new(Parsed { version: Cell::new(self.conn.catalog_version()), prepared, declared, params, columns }));
+        self.parsed.insert(name, Rc::new(Parsed { version: Cell::new(self.conn.catalog_version()), prepared, declared, params: RefCell::new(params), columns }));
         Ok(())
     }
 
@@ -844,7 +849,7 @@ impl<R: Read, W: Write> Session<R, W> {
     fn executed(&mut self, name: &str, args: &[Expr]) -> Result<(Rc<Parsed>, Vec<Value>)> {
         let mut target = self.find(name)?;
         self.check_types(&target)?;
-        let mut values = self.conn.argument_values(name, args, &target.params)?;
+        let mut values = self.conn.argument_values(name, args, &target.params.borrow())?;
         // It may be an EXECUTE too, even of itself.
         for _ in 0..100 {
             let Some(PreparedStatement { stmt: Statement::Execute { name, args }, .. }) = &target.prepared else {
@@ -852,7 +857,7 @@ impl<R: Read, W: Write> Session<R, W> {
             };
             let next = self.find(name)?;
             self.check_types(&next)?;
-            values = self.conn.argument_values(name, args, &next.params)?;
+            values = self.conn.argument_values(name, args, &next.params.borrow())?;
             target = next;
         }
         error("54001", "stack depth limit exceeded")
@@ -874,12 +879,14 @@ impl<R: Read, W: Write> Session<R, W> {
             return Ok(());
         }
         let now = self.conn.describe(prepared, &parsed.declared)?;
-        if now.params != parsed.params {
+        if now.params != *parsed.params.borrow() {
             return error("0A000", "cached plan must not change the types of its parameters");
         }
         if !is_silent(&prepared.stmt) && !matches!(prepared.stmt, Statement::Execute { .. }) {
             check_columns(&parsed.columns, &now.columns)?;
         }
+        // An enumeration may have other labels.
+        parsed.params.replace(now.params);
         parsed.version.set(version);
         Ok(())
     }
@@ -907,8 +914,8 @@ impl<R: Read, W: Write> Session<R, W> {
         if formats.len() > 1 && formats.len() != count {
             return error("08P01", format!("bind message has {} parameter formats but {count} parameters", formats.len()));
         }
-        if count != parsed.params.len() {
-            let wanted = parsed.params.len();
+        if count != parsed.params.borrow().len() {
+            let wanted = parsed.params.borrow().len();
             return error("08P01", format!("bind message supplies {count} parameters, but prepared statement \"{statement}\" requires {wanted}"));
         }
         self.check_types(&parsed)?;
@@ -917,7 +924,7 @@ impl<R: Read, W: Write> Session<R, W> {
             return error("08P01", format!("bind message has {} result formats but query has {columns} columns", results.len()));
         }
         let mut values = Vec::with_capacity(count);
-        for (i, (raw, ty)) in raw.into_iter().zip(&parsed.params).enumerate() {
+        for (i, (raw, ty)) in raw.into_iter().zip(&*parsed.params.borrow()).enumerate() {
             let is_binary = *formats.get(i).or(formats.first()).unwrap_or(&false);
             values.push(match raw {
                 None => Value::Null,
@@ -940,7 +947,7 @@ impl<R: Read, W: Write> Session<R, W> {
         let (parsed, formats) = match body[0] {
             b'S' => {
                 let parsed = self.find(&name)?;
-                wire::put_parameter_description(&mut self.out.buf, &parsed.params);
+                wire::put_parameter_description(&mut self.out.buf, &parsed.params.borrow());
                 (parsed, &[][..])
             }
             b'P' => match self.portals.get(&name) {
@@ -978,7 +985,8 @@ impl<R: Read, W: Write> Session<R, W> {
             return Ok(());
         };
         self.begin_with(&prepared.stmt)?;
-        let args = Args::Typed { declared: &parsed.declared, types: &parsed.params, values: &portal.values };
+        let types = parsed.params.borrow().clone();
+        let args = Args::Typed { declared: &parsed.declared, types: &types, values: &portal.values };
         match portal.state {
             State::New if limit == 0 || parsed.columns.is_empty() || self.aborted.is_some() => {
                 self.run(prepared, args, Some(&parsed.columns), &portal.formats)?;

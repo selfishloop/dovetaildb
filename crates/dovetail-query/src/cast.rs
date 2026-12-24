@@ -406,6 +406,9 @@ pub fn parse_plain(text: &str, ty: &SqlType) -> Result<Value> {
         Bytea => Value::Blob(parse_bytea(text)?),
         Date | Time(_) | Timestamp(_) | TimestampTz(_) => parse_moment(text, ty, &Local::utc())?,
         SqlType::Interval => Value::Interval(self::Interval::parse(text)?),
+        Enum(labels) => Value::Int64(labels.number(text).ok_or_else(|| {
+            DovetailError::sql("22P02", format!("invalid input value for enum {ty}: \"{text}\""))
+        })?),
         Uuid => Value::Uuid(parse_uuid_str(text)?),
         Array(item) => parse_array(text, &|s| parse_plain(s, item))?.into_value(),
         Vector(item) => {
@@ -627,6 +630,7 @@ pub fn category(ty: &SqlType) -> u8 {
         Json => b'2',
         Jsonb => b'3',
         Uuid => b'4',
+        Enum(_) => b'E',
         _ => b'P',
     }
 }

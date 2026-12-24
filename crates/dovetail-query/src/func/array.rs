@@ -156,7 +156,28 @@ fn keep_rows(mut array: Array, rows: std::ops::Range<usize>) -> Array {
     array
 }
 
+/// The labels of an enumeration from one to another, where NULL is no limit.
+fn enum_range(a: &Args) -> Result<Value> {
+    let Some(ty) = a.types[0].enumeration() else { return Err(a.wrong(0)) };
+    let limit = |i: usize, none: i64| match a.is_null(i) {
+        true => Ok(none),
+        false => a.int(i),
+    };
+    let limits = if a.len() < 2 { i64::MIN..=i64::MAX } else { limit(0, i64::MIN)?..=limit(1, i64::MAX)? };
+    let labels = ty.labels.iter().filter(|l| limits.contains(&l.0)).map(|l| Value::Int64(l.0));
+    Ok(Array::from_items(labels.collect()).into_value())
+}
+
+fn end_label(a: &Args, last: bool) -> Result<Value> {
+    let Some(ty) = a.types[0].enumeration() else { return Err(a.wrong(0)) };
+    let label = if last { ty.labels.last() } else { ty.labels.first() };
+    label.map(|l| Value::Int64(l.0)).ok_or_else(|| DovetailError::sql("55000", format!("enum {} contains no values", a.types[0])))
+}
+
 pub const FUNCTIONS: &[Def] = &[
+    ("?~enum_first", "anyenum", "anyenum", |a| end_label(a, false)),
+    ("?~enum_last", "anyenum", "anyenum", |a| end_label(a, true)),
+    ("?~enum_range", "anyenum;anyenum,anyenum", "anyarray", enum_range),
     ("? ||", "anyarray,anyarray", "anyarray", cat),
     ("? ||", "anyarray,anyelement", "anyarray", |a| append(a, 0, 1)),
     ("? ||", "anyelement,anyarray", "anyarray", |a| append(a, 1, 0)),

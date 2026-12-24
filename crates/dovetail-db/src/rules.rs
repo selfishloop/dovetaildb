@@ -13,12 +13,15 @@ use dovetail_query::eval::{eval_owned, Database, Emit, Env, ScanRequest, Scope};
 use dovetail_query::plan::{Expr, Index, IndexKind, Relation, Row, Table, TableColumn, EXPRESSION};
 use dovetail_sql::parse_expr_sql;
 
-use crate::catalog::{quote_name, Column, ConstraintKind, TableEntry};
+use crate::catalog::{quote_name, Column, ConstraintKind, TableEntry, Types};
 use crate::json_index::{JsonIndex, JsonIndexKind};
 use crate::session::split_name;
 
 /// Stands for the database where an expression may not use it.
-struct Nothing(Arc<JsonKeyDict>);
+struct Nothing {
+    dict: Arc<JsonKeyDict>,
+    types: Types,
+}
 
 fn not_immutable<T>(what: &str) -> Result<T> {
     Err(DovetailError::sql("42P17", format!("functions in index {what} must be marked IMMUTABLE")))
@@ -30,7 +33,7 @@ fn unavailable<T>() -> Result<T> {
 
 impl Names for Nothing {
     fn dict(&self) -> &JsonKeyDict {
-        &self.0
+        &self.dict
     }
 
     fn name_of(&self, _: &SqlType, oid: i64) -> String {
@@ -53,6 +56,10 @@ impl Database for Nothing {
 
     fn system(&self, _: &str, _: &[Value]) -> Result<Value> {
         unavailable()
+    }
+
+    fn type_named(&self, name: &str) -> Result<SqlType> {
+        self.types.pinned(name).ok_or_else(|| DovetailError::sql("42704", format!("type \"{name}\" does not exist")))
     }
 
     fn transaction_time(&self) -> i64 {
@@ -99,9 +106,9 @@ pub(crate) struct KeyExpression {
 }
 
 impl KeyExpression {
-    pub fn new(sql: String, schema: &TableSchema, columns: &[Column], dict: &Arc<JsonKeyDict>) -> Result<KeyExpression> {
+    pub fn new(sql: String, schema: &TableSchema, columns: &[Column], dict: &Arc<JsonKeyDict>, types: &Types) -> Result<KeyExpression> {
         let ast = parse_expr_sql(&sql)?;
-        let nothing = Arc::new(Nothing(dict.clone()));
+        let nothing = Arc::new(Nothing { dict: dict.clone(), types: types.clone() });
         let typed = Analyzer::new(&*nothing, vec![]).index_expression(&bare_table(schema, columns), &ast)?;
         if !typed.expr.is_pure() {
             return not_immutable("expression");
@@ -129,9 +136,9 @@ impl Predicate {
         if self.condition.is_immutable() { Ok(()) } else { unavailable() }
     }
 
-    pub fn new(sql: String, schema: &TableSchema, columns: &[Column], dict: &Arc<JsonKeyDict>) -> Result<Predicate> {
+    pub fn new(sql: String, schema: &TableSchema, columns: &[Column], dict: &Arc<JsonKeyDict>, types: &Types) -> Result<Predicate> {
         let ast = parse_expr_sql(&sql)?;
-        let nothing = Arc::new(Nothing(dict.clone()));
+        let nothing = Arc::new(Nothing { dict: dict.clone(), types: types.clone() });
         let condition = Analyzer::new(&*nothing, vec![]).check(&bare_table(schema, columns), &ast, "index predicate")?;
         if !condition.is_pure() {
             return unavailable();
@@ -252,7 +259,7 @@ pub(crate) fn index_key_text(entry: &TableEntry, index: &JsonIndex, values: &[Va
             (None, JsonIndexKind::PathExpression { .. }) => &SqlType::Text,
             (None, _) => &entry.columns[c].ty,
         };
-        all.push(crate::definitions::index_column(entry, index, c, true));
+        all.push(crate::definitions::with_names(&crate::definitions::index_column(entry, index, c, true), names));
         texts.push(if *value == Value::Null { "null".to_owned() } else { value_text(value, ty, names) });
     }
     format!("Key ({})=({})", all.join(", "), texts.join(", "))

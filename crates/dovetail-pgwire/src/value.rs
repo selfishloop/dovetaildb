@@ -246,6 +246,7 @@ fn read_binary(raw: &[u8], ty: &SqlType, names: Option<&dyn Names>) -> Result<Va
         }
         SqlType::Uuid => Value::Uuid(fixed(raw, ty)?),
         SqlType::Bytea => Value::Blob(raw.to_vec()),
+        SqlType::Enum(_) => parse_plain(utf8(raw)?, ty)?,
         SqlType::Json => named(raw)?,
         SqlType::Jsonb | SqlType::JsonPath => match raw {
             [1, text @ ..] => named(text)?,

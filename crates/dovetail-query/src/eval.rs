@@ -60,6 +60,21 @@ pub trait Database: Names {
     }
     /// Calls a function that depends on the database or the session, such as `nextval`.
     fn system(&self, name: &str, args: &[Value]) -> Result<Value>;
+    /// The type of a name that only the catalog knows, which may be that of an array.
+    fn type_named(&self, name: &str) -> Result<SqlType> {
+        Err(DovetailError::sql("42704", format!("type \"{name}\" does not exist")))
+    }
+    /// A type as a query has it, with what the catalog knows.
+    fn known_type(&self, ty: &SqlType) -> Result<SqlType> {
+        Ok(match ty {
+            SqlType::Named(name) => self.type_named(name)?,
+            SqlType::Array(item) => match self.known_type(item)? {
+                array @ SqlType::Array(_) => array,
+                item => SqlType::Array(Box::new(item)),
+            },
+            ty => ty.clone(),
+        })
+    }
     /// When the transaction started.
     fn transaction_time(&self) -> i64;
     /// A table that a statement in a WITH clause changes.
