@@ -780,7 +780,11 @@ impl<'d> Ddl<'d> {
     /// Checks a default and returns its text, in which the names of sequences are complete.
     fn default_sql(&self, entry: &TableEntry, at: usize, ty: &SqlType, default: &StoredExpr) -> Result<String> {
         let cx = self.cx();
-        Analyzer::new(&cx, vec![]).default_value(&default.expr, &entry.schema.columns[at].name, ty)?;
+        match Analyzer::new(&cx, vec![]).default_value(&default.expr, &entry.schema.columns[at].name, ty) {
+            // Only the type has to be right. A value that is too long fails when it is used.
+            Err(e) if e.sqlstate() == "22001" => {}
+            checked => drop(checked?),
+        }
         let mut tokens = tokenize(&default.sql)?;
         for i in sequence_literals(&tokens) {
             let Token::String(name) = &tokens[i] else { continue };
@@ -980,7 +984,7 @@ impl<'d> Ddl<'d> {
                 if parent.id != entry.id {
                     self.tx.lock_table(self.db, &parent)?;
                 }
-                if flags.not_valid { Ok(()) } else { self.check_foreign_key(&entry, &name, &key) }
+                self.check_foreign_key(&entry, &name, &key, !flags.not_valid)
             }
         }
     }
@@ -1008,19 +1012,21 @@ impl<'d> Ddl<'d> {
         })
     }
 
-    fn check_foreign_key(&self, entry: &Arc<TableEntry>, name: &str, key: &ForeignKey) -> Result<()> {
+    /// Checks that a foreign key can be compared, and with `rows` also what is in the table.
+    fn check_foreign_key(&self, entry: &Arc<TableEntry>, name: &str, key: &ForeignKey, rows: bool) -> Result<()> {
         let parent = self.table_with_id(key.table)?;
         let column = |entry: &TableEntry, c: usize| quote_name(&entry.schema.columns[c].name);
         let own: Vec<_> = key.columns.iter().map(|c| format!("c.{}", column(entry, *c))).collect();
         let pairs: Vec<_> = own.iter().zip(&key.ref_columns).map(|(c, r)| format!("p.{} = {c}", column(&parent, *r))).collect();
         let not_null: Vec<_> = own.iter().map(|c| format!("{c} IS NOT NULL")).collect();
         let sql = format!(
-            "SELECT {} FROM {} c WHERE {} AND NOT EXISTS (SELECT 1 FROM {} p WHERE {}) LIMIT 1",
+            "SELECT {} FROM {} c WHERE {} AND NOT EXISTS (SELECT 1 FROM {} p WHERE {}) LIMIT {}",
             own.join(", "),
             written(entry.name()),
             not_null.join(" AND "),
             written(parent.name()),
-            pairs.join(" AND ")
+            pairs.join(" AND "),
+            rows as u8
         );
         let rows = match self.query(&sql) {
             Err(e) if e.sqlstate() == "42883" => {
@@ -1039,12 +1045,12 @@ impl<'d> Ddl<'d> {
     fn check_foreign_keys_of(&self, id: u32, column: usize) -> Result<()> {
         let entry = self.table_with_id(id)?;
         for (name, key) in entry.foreign_keys().filter(|(_, k)| k.columns.contains(&column)) {
-            self.check_foreign_key(&entry, name, key)?;
+            self.check_foreign_key(&entry, name, key, true)?;
         }
         for (child, at) in self.catalog.references_to(id) {
             if let ConstraintKind::ForeignKey(key) = &child.constraints[at].kind {
                 if key.ref_columns.contains(&column) {
-                    self.check_foreign_key(&child, &child.constraints[at].name, key)?;
+                    self.check_foreign_key(&child, &child.constraints[at].name, key, true)?;
                 }
             }
         }
@@ -1178,7 +1184,7 @@ impl<'d> Ddl<'d> {
                     ConstraintKind::Check(_) => self.check_rows(&entry, &[name.clone()])?,
                     ConstraintKind::ForeignKey(key) => {
                         self.tx.lock_table(self.db, &*self.table_with_id(key.table)?)?;
-                        self.check_foreign_key(&entry, name, key)?;
+                        self.check_foreign_key(&entry, name, key, true)?;
                     }
                     _ => {}
                 }

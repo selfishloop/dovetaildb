@@ -1297,6 +1297,10 @@ fn pack_hint(page_id: PageId, frame_id: u32) -> u64 {
     ((page_id as u64) << 32) | (frame_id as u64)
 }
 
+fn key_too_long(key: &[u8]) -> DovetailError {
+    DovetailError::sql("54000", format!("index row size {} exceeds maximum 2048", key.len()))
+}
+
 impl BTree {
     pub fn create(pool: Arc<BufferPool>) -> Result<Self> {
         let root_id = {
@@ -1902,9 +1906,7 @@ impl BTree {
         F: FnMut(&[u8]) -> Result<T>,
     {
         if key.len() > 2048 {
-            return Err(DovetailError::InvalidArgument(
-                "Key exceeds 2048-byte limit".into(),
-            ));
+            return Err(key_too_long(key));
         }
 
         if self.try_append_rightmost(key, value, lsn)? {
@@ -2027,9 +2029,7 @@ impl BTree {
     /// into chained `PageType::Overflow` pages and freeing any replaced overflow chain.
     pub fn insert(&self, key: &[u8], value: &[u8], lsn: Lsn, upsert: bool) -> Result<()> {
         if key.len() > 2048 {
-            return Err(DovetailError::InvalidArgument(
-                "Key exceeds 2048-byte limit".into(),
-            ));
+            return Err(key_too_long(key));
         }
 
         let prepared = self.prepare_leaf_value(value, lsn)?;
@@ -2098,9 +2098,7 @@ impl BTree {
 
         for (key, value) in items {
             if key.len() > 2048 {
-                return Err(DovetailError::InvalidArgument(
-                    "Key exceeds 2048-byte limit".into(),
-                ));
+                return Err(key_too_long(key));
             }
 
             if value.len() >= INLINE_COMPRESS_THRESHOLD {

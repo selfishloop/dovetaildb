@@ -1522,6 +1522,16 @@ pub(crate) fn call(cx: &Context, name: &str, args: &[Value]) -> Result<Value> {
         "obj_description" if int(0) == PUBLIC && !cx.catalog.comments.contains_key(&(PUBLIC, 0)) => Ok(text("standard public schema")),
         "obj_description" => or_null(cx.catalog.comments.get(&(int(0), 0)).cloned()),
         "col_description" => or_null(cx.catalog.comments.get(&(int(0), int(1))).cloned()),
+        "pg_input_is_valid" => {
+            let ty = dovetail_sql::parse_type_sql(string(1))?;
+            match dovetail_query::cast::parse(string(0), &ty, false, cx) {
+                Ok(_) => Ok(Value::Bool(true)),
+                Err(e) if e.sqlstate().starts_with("22") => Ok(Value::Bool(false)),
+                Err(e) => Err(e),
+            }
+        }
+        "pg_type_is_visible" => Ok(SqlType::from_oid(int(0) as i32, -1).map_or(Value::Null, |_| Value::Bool(true))),
+        "pg_function_is_visible" => Ok(function_name(int(0)).map_or(Value::Null, |_| Value::Bool(true))),
         "pg_table_is_visible" => {
             let Some(name) = relation_name(cx, int(0)) else { return Ok(Value::Null) };
             let (schema, short) = split_name(&name);

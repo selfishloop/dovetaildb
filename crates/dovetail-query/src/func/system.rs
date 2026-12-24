@@ -141,6 +141,18 @@ fn field(a: &Args) -> Result<Value> {
     Ok(Value::Null)
 }
 
+/// The only user may do everything, but the names of the rights must be known.
+fn table_right(a: &Args) -> Result<Value> {
+    const RIGHTS: [&str; 8] = ["SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER", "MAINTAIN"];
+    for one in a.text(a.types.len() - 1)?.split(',') {
+        let right = one.trim().to_ascii_uppercase();
+        if !RIGHTS.contains(&right.strip_suffix(" WITH GRANT OPTION").unwrap_or(&right).trim()) {
+            return Err(DovetailError::sql("22023", format!("unrecognized privilege type: \"{}\"", one.trim())));
+        }
+    }
+    Ok(Value::Bool(true))
+}
+
 fn format_type(a: &Args) -> Result<Value> {
     if a.is_null(0) {
         return Ok(Value::Null);
@@ -148,6 +160,7 @@ fn format_type(a: &Args) -> Result<Value> {
     let typmod = if a.is_null(1) { -1 } else { a.int(1)? as i32 };
     let oid = a.int(0)? as i32;
     match oid {
+        0 => return text("-"),
         27 => return text("tid"),
         29 => return text("cid"),
         _ => {}
@@ -320,7 +333,7 @@ pub const FUNCTIONS: &[Def] = &[
     }),
     ("!pg_stat_reset", "", "void", |_| text("")),
     // Rights: the only user may do everything, but the object must exist.
-    ("~has_table_privilege", "regclass,text;name,regclass,text;oid,regclass,text", "bool", |_| Ok(Value::Bool(true))),
+    ("~has_table_privilege", "regclass,text;name,regclass,text;oid,regclass,text", "bool", table_right),
     ("~has_any_column_privilege", "regclass,text;name,regclass,text", "bool", |_| Ok(Value::Bool(true))),
     ("~has_column_privilege", "regclass,text,text;regclass,int2,text;name,regclass,text,text", "bool", |_| Ok(Value::Bool(true))),
     ("~has_sequence_privilege", "regclass,text;name,regclass,text", "bool", |_| Ok(Value::Bool(true))),
@@ -331,8 +344,9 @@ pub const FUNCTIONS: &[Def] = &[
     ("~pg_has_role", "name,text;oid,text;name,name,text;oid,oid,text", "bool", |_| Ok(Value::Bool(true))),
     ("~row_security_active", "regclass", "bool", |_| Ok(Value::Bool(false))),
     ("~pg_table_is_visible", "oid", "bool", ask!("pg_table_is_visible")),
-    ("~pg_type_is_visible", "oid", "bool", |_| Ok(Value::Bool(true))),
-    ("~pg_function_is_visible", "oid", "bool", |_| Ok(Value::Bool(true))),
+    ("~pg_type_is_visible", "oid", "bool", ask!("pg_type_is_visible")),
+    ("~pg_function_is_visible", "oid", "bool", ask!("pg_function_is_visible")),
+    ("~pg_input_is_valid", "text,text", "bool", ask!("pg_input_is_valid")),
     // Others
     ("hashtext", "text", "int4", |a| Ok(Value::Int64(hash::postgres(a.text(0)?.as_bytes(), 0) as u32 as i32 as i64))),
     ("hashtextextended", "text,int8", "int8", |a| {
@@ -341,12 +355,6 @@ pub const FUNCTIONS: &[Def] = &[
     ("?num_nulls", "variadic any", "int4", |a| Ok(Value::Int64((0..a.len()).filter(|i| a.is_null(*i)).count() as i64))),
     ("?num_nonnulls", "variadic any", "int4", |a| {
         Ok(Value::Int64((0..a.len()).filter(|i| !a.is_null(*i)).count() as i64))
-    }),
-    ("~pg_input_is_valid", "text,text", "bool", |a| {
-        let name = a.text(1)?;
-        let missing = || DovetailError::sql("42704", format!("type \"{name}\" does not exist"));
-        let ty = SqlType::from_name(name).ok_or_else(missing)?;
-        Ok(Value::Bool(crate::cast::parse(a.text(0)?, &ty, false, a.env).is_ok()))
     }),
     ("~pg_blocking_pids", "int4", "int4[]", |_| Ok(Array::default().into_value())),
 ];

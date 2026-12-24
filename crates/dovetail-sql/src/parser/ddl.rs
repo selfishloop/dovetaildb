@@ -828,6 +828,15 @@ impl Parser {
             return Err(DovetailError::unsupported("INCLUDE in an index"));
         }
         let nulls_not_distinct = self.parse_nulls_distinct();
+        if self.consume_kw("WITH") {
+            self.skip_storage_parameters()?;
+        }
+        if self.consume_kw("TABLESPACE") {
+            let space = self.expect_ident()?;
+            if space != "pg_default" {
+                return Err(DovetailError::sql("42704", format!("tablespace \"{space}\" does not exist")));
+            }
+        }
         let mut columns = vec![];
         let mut target = None;
         for item in &items {

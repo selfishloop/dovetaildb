@@ -747,7 +747,9 @@ impl Parser {
         if self.peek() == &Token::Op("*") {
             self.advance();
             call.star = true;
-        } else if self.peek() != &Token::RParen {
+        } else if self.peek() == &Token::RParen {
+            call.args = super::parameters::arrange(&call.name, vec![])?;
+        } else {
             call.distinct = self.consume_kw("DISTINCT");
             if !call.distinct {
                 self.consume_kw("ALL");

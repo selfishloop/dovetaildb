@@ -3411,3 +3411,85 @@ wait
 = C DROP TABLE
 = Z I
 
+# details of definitions
+Q drop table if exists dx, dy; create table dy (id int primary key); create table dx (id int primary key, t text, v varchar(3) default 'toolong')
+wait
+= N VNOTICE C00000
+= N VNOTICE C00000
+= C DROP TABLE
+= C CREATE TABLE
+= C CREATE TABLE
+= Z I
+Q insert into dx values (1, 'a')
+wait
+= E VERROR C22001
+= Z I
+Q insert into dx values (1, 'a', 'b')
+wait
+= C INSERT 0 1
+= Z I
+Q alter table dx add constraint f foreign key (t) references dy not valid
+wait
+= E VERROR C42804
+= Z I
+Q alter table dx add constraint f foreign key (id) references dy not valid
+wait
+= C ALTER TABLE
+= Z I
+Q create index on dx (t) with (fillfactor = 70)
+wait
+= C CREATE INDEX
+= Z I
+Q create index on dx (t) tablespace nowhere
+wait
+= E VERROR C42704
+= Z I
+Q create unique index on dx (t) where id > 5
+wait
+= C CREATE INDEX
+= Z I
+Q select make_interval(), make_interval(1, 2), make_interval(days => 3), make_interval(1, 2, 3, 4, 5, 6, 7.5)
+wait
+= T make_interval:1186:16:-1 make_interval:1186:16:-1 make_interval:1186:16:-1 make_interval:1186:16:-1
+= D 00:00:00 | 1 year 2 mons | 3 days | 1 year 2 mons 25 days 05:06:07.5
+= C SELECT 1
+= Z I
+Q select pg_input_is_valid('5', 'integer'), pg_input_is_valid('x', 'integer'), pg_input_is_valid('abc', 'varchar(2)'), pg_input_is_valid('2024-13-01', 'date'), pg_input_is_valid('{"a"', 'jsonb')
+wait
+= T pg_input_is_valid:16:1:-1 pg_input_is_valid:16:1:-1 pg_input_is_valid:16:1:-1 pg_input_is_valid:16:1:-1 pg_input_is_valid:16:1:-1
+= D t | f | f | f | f
+= C SELECT 1
+= Z I
+Q select pg_input_is_valid('x', 'nosuch')
+wait
+= T pg_input_is_valid:16:1:-1
+= E VERROR C42704
+= Z I
+Q select pg_type_is_visible(23), pg_type_is_visible(1), pg_table_is_visible(1)
+wait
+= T pg_type_is_visible:16:1:-1 pg_type_is_visible:16:1:-1 pg_table_is_visible:16:1:-1
+= D t | NULL | NULL
+= C SELECT 1
+= Z I
+Q select has_table_privilege('dx', 'select, insert'), has_table_privilege('dx', 'SELECT WITH GRANT OPTION')
+wait
+= T has_table_privilege:16:1:-1 has_table_privilege:16:1:-1
+= D t | t
+= C SELECT 1
+= Z I
+Q select has_table_privilege('dx', 'fly')
+wait
+= T has_table_privilege:16:1:-1
+= E VERROR C22023
+= Z I
+Q select format_type(0, null)
+wait
+= T format_type:25:-1:-1
+= D -
+= C SELECT 1
+= Z I
+Q drop table dx, dy
+wait
+= C DROP TABLE
+= Z I
+

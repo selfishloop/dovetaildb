@@ -94,7 +94,8 @@ fn default(text: &str) -> Expr {
 /// Puts named arguments at their places.
 pub(super) fn arrange(function: &str, given: Vec<(Option<String>, Expr)>) -> Result<Vec<Expr>> {
     let first = given.iter().position(|(name, _)| name.is_some()).unwrap_or(given.len());
-    if first == given.len() {
+    // Only this one is often called with fewer arguments than it has here.
+    if first == given.len() && (function != "make_interval" || first >= 7) {
         return Ok(given.into_iter().map(|(_, e)| e).collect());
     }
     if given[first..].iter().any(|(name, _)| name.is_none()) {
