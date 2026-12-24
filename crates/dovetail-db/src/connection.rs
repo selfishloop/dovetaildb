@@ -672,9 +672,9 @@ impl Client {
         if self.is_shared {
             check_shared(&prepared.stmt)?;
         }
-        if let Statement::Vacuum = prepared.stmt {
+        if let Statement::Vacuum(tables) = &prepared.stmt {
             // Waits for all others, so it must not count as a running statement itself.
-            return self.vacuum(db, sink);
+            return self.vacuum(db, tables, sink);
         }
         if matches!(&prepared.stmt, Statement::Pragma { name, .. } if name == "integrity_check") {
             return self.integrity_check(db, sink);

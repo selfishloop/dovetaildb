@@ -992,7 +992,7 @@ impl<R: Read, W: Write> Session<R, W> {
     fn begin_with(&mut self, stmt: &Statement) -> Result<()> {
         let is_alone = match stmt {
             Statement::Begin(_) | Statement::Commit { .. } | Statement::Rollback { .. } => true,
-            Statement::Vacuum | Statement::VacuumInto(_) | Statement::DiscardAll => true,
+            Statement::Vacuum(_) | Statement::VacuumInto(_) | Statement::DiscardAll => true,
             _ => ends_here(self.input.buffer()),
         };
         if is_alone || self.aborted.is_some() { Ok(()) } else { self.conn.begin_implicit() }
@@ -1055,7 +1055,7 @@ impl<R: Read, W: Write> Session<R, W> {
 
 /// Statements whose rows are not what a client of PostgreSQL expects.
 fn is_silent(stmt: &Statement) -> bool {
-    matches!(stmt, Statement::Vacuum | Statement::Analyze { .. })
+    matches!(stmt, Statement::Vacuum(_) | Statement::Analyze { .. })
 }
 
 /// A list of format codes, of which 1 stands for binary.

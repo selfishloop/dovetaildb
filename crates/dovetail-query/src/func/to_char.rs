@@ -324,48 +324,87 @@ fn scientific(number: Number, format: &NumFormat, negative: bool) -> String {
     format!("{}{digits}e{exponent_sign}{:02}", if negative { "-" } else { plus }, exponent.abs())
 }
 
+/// Every digit and the point of the format take one character of the text, whatever it is. This is how
+/// PostgreSQL does it, so letters and signs between the digits are skipped.
 pub fn to_number(text: &str, format: &str) -> Result<Decimal> {
     let format = parse_number_format(format)?;
-    let mut chars = text.trim().chars().peekable();
-    let (mut digits, mut negative, mut seen_point) = (String::new(), false, false);
-    let mut sign = |chars: &mut std::iter::Peekable<std::str::Chars<'_>>| {
-        while let Some(c) = chars.next_if(|c| matches!(c, '-' | '+' | '<' | '>' | ' ')) {
-            negative |= c == '-' || c == '<';
-        }
-    };
+    let has = |part: Num| format.parts.contains(&part);
+    let (has_point, has_sign) = (has(Num::Point), has(Num::Sign));
+    let has_word = has(Num::Minus) || has(Num::Plus);
+    let is_digit = |p: &&Num| matches!(p, Num::Digit { .. });
+    let whole_places = format.parts.iter().take_while(|p| **p != Num::Point).filter(is_digit).count();
+    let places = format.parts.iter().filter(is_digit).count() - whole_places;
+
+    let chars: Vec<char> = text.trim_start().chars().collect();
+    let next = |at: usize| chars.get(at).copied();
+    let is_data = |c: char| "0123456789.,+-".contains(c);
+    let (mut at, mut sign, mut digits, mut decimals) = (0, None, String::new(), None);
     for part in &format.parts {
-        sign(&mut chars);
         match part {
-            Num::Digit { .. } => {
-                if let Some(c) = chars.next_if(|c| c.is_ascii_digit()) {
+            Num::Digit { .. } | Num::Point => {
+                at += (next(at) == Some(' ')) as usize;
+                if sign.is_none() && digits.is_empty() && *part != Num::Point {
+                    let given = match next(at) {
+                        Some(c @ ('-' | '+')) => Some(c),
+                        Some('<') if format.angle => Some('-'),
+                        _ => None,
+                    };
+                    at += given.is_some() as usize;
+                    sign = given;
+                }
+                let Some(c) = next(at) else { break };
+                let mut is_read = false;
+                if c.is_ascii_digit() {
+                    if decimals == Some(places) {
+                        at += 1;
+                        continue;
+                    }
                     digits.push(c);
-                } else if !seen_point && !format.parts.contains(&Num::Point) && chars.next_if_eq(&'.').is_some() {
-                    break;
+                    decimals = decimals.map(|n| n + 1);
+                    is_read = true;
+                } else if c == '.' && has_point && decimals.is_none() {
+                    digits.push(c);
+                    decimals = Some(0);
+                    is_read = true;
+                } else if let (true, false, None, false, '-' | '+') = (has_word, has_sign, sign, digits.is_empty(), c) {
+                    sign = Some(c);
+                }
+                at += 1;
+                if let (true, true, None, Some(c @ ('-' | '+'))) = (has_sign, is_read, sign, next(at)) {
+                    sign = Some(c);
+                    at += 1;
                 }
             }
-            Num::Point => {
-                // Digits that the format has no place for are left out.
-                while chars.next_if(|c| c.is_ascii_digit()).is_some() {}
-                if chars.next_if_eq(&'.').is_some() {
-                    digits.push('.');
+            Num::Group => at += (next(at) == Some(',')) as usize,
+            Num::Minus | Num::Plus | Num::PlusMinus => match next(at) {
+                Some('-') if *part != Num::Plus => {
+                    sign = Some('-');
+                    at += 1;
                 }
-                seen_point = true;
+                Some('+') if *part != Num::Minus => {
+                    sign = Some('+');
+                    at += 1;
+                }
+                Some(c) if !is_data(c) => at += 1,
+                _ => {}
+            },
+            Num::Text(text) => at += text.chars().count(),
+            Num::Currency | Num::Ordinal { .. } => {
+                let most = if *part == Num::Currency { 1 } else { 2 };
+                at += chars[at.min(chars.len())..].iter().take(most).take_while(|c| !is_data(**c)).count();
             }
-            Num::Group => {
-                chars.next_if_eq(&',');
-            }
-            Num::Currency | Num::Text(_) => {
-                chars.next_if(|c| !c.is_ascii_digit() && *c != '.');
-            }
-            _ => {}
+            Num::Sign | Num::Shift => {}
         }
     }
-    sign(&mut chars);
     if !digits.contains(|c: char| c.is_ascii_digit()) {
         return Err(DovetailError::sql("22P02", format!("invalid input syntax for type numeric: \"{text}\"")));
     }
+    let whole = digits.split('.').next().unwrap_or("").trim_start_matches('0').len();
+    if whole > whole_places && !has(Num::Shift) {
+        return Err(DovetailError::sql("22003", "numeric field overflow"));
+    }
     let number = Decimal::parse_str(&digits)?;
-    Ok(if negative { number.neg() } else { number })
+    Ok(if sign == Some('-') { number.neg() } else { number })
 }
 
 // ---------------------------------------------------------------------------------------------

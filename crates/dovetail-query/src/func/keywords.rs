@@ -60,7 +60,7 @@ const KEYWORDS: &[(&str, bool, &str)] = &[
          zone"),
 ];
 
-pub const SETS: &[SetDef] = &[("pg_get_keywords", "", "word text,catcode text,barelabel bool,catdesc text,baredesc text", |_, emit| {
+pub const SETS: &[SetDef] = &[("~pg_partition_ancestors", "regclass", "relid regclass", |_, _| Ok(())), ("pg_get_keywords", "", "word text,catcode text,barelabel bool,catdesc text,baredesc text", |_, emit| {
     let mut words: Vec<_> = KEYWORDS.iter().flat_map(|(kind, bare, words)| words.split(' ').map(move |w| (w, *kind, *bare))).collect();
     words.sort_unstable();
     for (word, kind, bare) in words {

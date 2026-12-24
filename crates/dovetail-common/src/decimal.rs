@@ -598,11 +598,17 @@ impl fmt::Display for Decimal {
 /// Reads a UUID with or without `-` and braces.
 pub fn parse_uuid_str(s: &str) -> Result<[u8; 16]> {
     let invalid = || DovetailError::sql("22P02", format!("invalid input syntax for type uuid: \"{s}\""));
-    let text = s.trim();
-    let text = text.strip_prefix('{').and_then(|t| t.strip_suffix('}')).unwrap_or(text);
+    let text = s.strip_prefix('{').and_then(|t| t.strip_suffix('}')).unwrap_or(s);
     let mut digits = [0u8; 32];
     let mut count = 0;
-    for b in text.bytes().filter(|b| *b != b'-') {
+    let mut last = b'-';
+    for b in text.bytes() {
+        // A hyphen may follow every group of four digits but the last one.
+        let is_hyphen = b == b'-' && last != b'-' && count % 4 == 0 && count < 32;
+        last = b;
+        if is_hyphen {
+            continue;
+        }
         let digit = (b as char).to_digit(16).ok_or_else(invalid)?;
         *digits.get_mut(count).ok_or_else(invalid)? = digit as u8;
         count += 1;

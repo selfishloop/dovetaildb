@@ -436,10 +436,18 @@ impl Parser {
                     self.expect_token(Token::RParen)?;
                 }
                 while ["FULL", "FREEZE", "VERBOSE", "ANALYZE"].iter().any(|kw| self.consume_kw(kw)) {}
+                let mut tables = vec![];
                 if self.peek() != &Token::Eof && self.peek() != &Token::Semicolon {
-                    self.comma_list(|p| p.parse_qualified_name())?;
+                    tables = self.comma_list(|p| {
+                        let table = p.parse_qualified_name()?;
+                        if p.consume_token(&Token::LParen) {
+                            p.comma_list(|p| p.expect_ident())?;
+                            p.expect_token(Token::RParen)?;
+                        }
+                        Ok(table)
+                    })?;
                 }
-                Statement::Vacuum
+                Statement::Vacuum(tables)
             }
             "ANALYZE" => {
                 let end = matches!(self.peek(), Token::Eof | Token::Semicolon);

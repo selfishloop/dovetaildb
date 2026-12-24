@@ -55,13 +55,14 @@ impl Client {
         })
     }
 
-    pub(crate) fn vacuum(&mut self, db: &Database, sink: &mut dyn Sink) -> Result<u64> {
+    pub(crate) fn vacuum(&mut self, db: &Database, tables: &[String], sink: &mut dyn Sink) -> Result<u64> {
         if self.tx.is_some() {
             return Err(DovetailError::sql("25001", "VACUUM cannot run inside a transaction block"));
         }
+        self.reading(db, |cx| tables.iter().try_for_each(|name| cx.table(name).map(|_| ())))?;
         let pages = db.vacuum()?;
         let _op = db.ops.enter();
-        self.give(db, sink, &self.utility_columns(&Statement::Vacuum), vec![vec![Value::Int64(pages as i64)]])
+        self.give(db, sink, &self.utility_columns(&Statement::Vacuum(vec![])), vec![vec![Value::Int64(pages as i64)]])
     }
 
     pub(crate) fn integrity_check(&mut self, db: &Database, sink: &mut dyn Sink) -> Result<u64> {
@@ -74,7 +75,7 @@ impl Client {
     pub(crate) fn utility_columns(&self, stmt: &Statement) -> Vec<(String, SqlType)> {
         use SqlType::{Bool, Int8, Text};
         match stmt {
-            Statement::Vacuum => columns(&[("pages_reclaimed", Int8)]),
+            Statement::Vacuum(_) => columns(&[("pages_reclaimed", Int8)]),
             Statement::Fetch { name, is_move: false, .. } => self.cursors.get(name).map_or(vec![], |c| c.columns.clone()),
             Statement::Execute { name, .. } => self.prepared.get(name).map_or(vec![], |s| s.columns.clone()),
             Statement::VacuumInto(_) => columns(&[("backup_path", Text), ("rows_backed_up", Int8)]),

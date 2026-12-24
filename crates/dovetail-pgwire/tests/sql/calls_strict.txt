@@ -1,0 +1,1362 @@
+# to_number with text that does not fit the format
+SELECT to_number('12,454.8-', '9999.99')
+= !22003
+SELECT to_number('12454.8-', '9999.99')
+= !22003
+SELECT to_number('12,45', '9999.99')
+= (1245)
+: 1700
+SELECT to_number('-12,454.8', '9999.99')
+= !22003
+SELECT to_number('1234567', '9999.99')
+= !22003
+SELECT to_number('12.34', '9999.99')
+= (12.34)
+: 1700
+SELECT to_number('12.3456', '9999.99')
+= (12.34)
+: 1700
+SELECT to_number('1 234.5', '9999.99')
+= (1234.5)
+: 1700
+SELECT to_number('+12.5', '9999.99')
+= (12.5)
+: 1700
+SELECT to_number('$12.50', '9999.99')
+= (12.50)
+: 1700
+SELECT to_number('<12.5>', '9999.99')
+= (12.5)
+: 1700
+SELECT to_number('12.5-', '9999.99')
+= (12.5)
+: 1700
+SELECT to_number('1,2,3', '9999.99')
+= (123)
+: 1700
+SELECT to_number('abc12', '9999.99')
+= (12)
+: 1700
+SELECT to_number('12abc34', '9999.99')
+= (1234)
+: 1700
+SELECT to_number('.5', '9999.99')
+= (0.5)
+: 1700
+SELECT to_number('-.5', '9999.99')
+= (-0.5)
+: 1700
+SELECT to_number('0012.50', '9999.99')
+= (12.50)
+: 1700
+SELECT to_number('12 34', '9999.99')
+= (1234)
+: 1700
+SELECT to_number('1-2', '9999.99')
+= (12)
+: 1700
+SELECT to_number('1.2.3', '9999.99')
+= (1.23)
+: 1700
+SELECT to_number('', '9999.99')
+= !22P02
+SELECT to_number('-', '9999.99')
+= !22P02
+SELECT to_number('- 12', '9999.99')
+= (-12)
+: 1700
+SELECT to_number('12.', '9999.99')
+= (12)
+: 1700
+SELECT to_number('12,454.8-', '99G999D9S')
+= (-12454.8)
+: 1700
+SELECT to_number('12454.8-', '99G999D9S')
+= (-12454.8)
+: 1700
+SELECT to_number('12,45', '99G999D9S')
+= (1245)
+: 1700
+SELECT to_number('-12,454.8', '99G999D9S')
+= (-12454.8)
+: 1700
+SELECT to_number('1234567', '99G999D9S')
+= !22003
+SELECT to_number('12.34', '99G999D9S')
+= (12.3)
+: 1700
+SELECT to_number('12.3456', '99G999D9S')
+= (12.3)
+: 1700
+SELECT to_number('1 234.5', '99G999D9S')
+= (1234.5)
+: 1700
+SELECT to_number('+12.5', '99G999D9S')
+= (12.5)
+: 1700
+SELECT to_number('$12.50', '99G999D9S')
+= (12.5)
+: 1700
+SELECT to_number('<12.5>', '99G999D9S')
+= (12.5)
+: 1700
+SELECT to_number('12.5-', '99G999D9S')
+= (-12.5)
+: 1700
+SELECT to_number('1,2,3', '99G999D9S')
+= (123)
+: 1700
+SELECT to_number('abc12', '99G999D9S')
+= (12)
+: 1700
+SELECT to_number('12abc34', '99G999D9S')
+= (1234)
+: 1700
+SELECT to_number('.5', '99G999D9S')
+= (0.5)
+: 1700
+SELECT to_number('-.5', '99G999D9S')
+= (-0.5)
+: 1700
+SELECT to_number('0012.50', '99G999D9S')
+= (12.5)
+: 1700
+SELECT to_number('12 34', '99G999D9S')
+= (1234)
+: 1700
+SELECT to_number('1-2', '99G999D9S')
+= (-12)
+: 1700
+SELECT to_number('1.2.3', '99G999D9S')
+= (1.2)
+: 1700
+SELECT to_number('', '99G999D9S')
+= !22P02
+SELECT to_number('-', '99G999D9S')
+= !22P02
+SELECT to_number('- 12', '99G999D9S')
+= (-12)
+: 1700
+SELECT to_number('12.', '99G999D9S')
+= (12)
+: 1700
+SELECT to_number('12,454.8-', '9999')
+= (124)
+: 1700
+SELECT to_number('12454.8-', '9999')
+= (1245)
+: 1700
+SELECT to_number('12,45', '9999')
+= (124)
+: 1700
+SELECT to_number('-12,454.8', '9999')
+= (-124)
+: 1700
+SELECT to_number('1234567', '9999')
+= (1234)
+: 1700
+SELECT to_number('12.34', '9999')
+= (123)
+: 1700
+SELECT to_number('12.3456', '9999')
+= (123)
+: 1700
+SELECT to_number('1 234.5', '9999')
+= (1234)
+: 1700
+SELECT to_number('+12.5', '9999')
+= (125)
+: 1700
+SELECT to_number('$12.50', '9999')
+= (12)
+: 1700
+SELECT to_number('<12.5>', '9999')
+= (12)
+: 1700
+SELECT to_number('12.5-', '9999')
+= (125)
+: 1700
+SELECT to_number('1,2,3', '9999')
+= (12)
+: 1700
+SELECT to_number('abc12', '9999')
+= (1)
+: 1700
+SELECT to_number('12abc34', '9999')
+= (12)
+: 1700
+SELECT to_number('.5', '9999')
+= (5)
+: 1700
+SELECT to_number('-.5', '9999')
+= (-5)
+: 1700
+SELECT to_number('0012.50', '9999')
+= (12)
+: 1700
+SELECT to_number('12 34', '9999')
+= (1234)
+: 1700
+SELECT to_number('1-2', '9999')
+= (12)
+: 1700
+SELECT to_number('1.2.3', '9999')
+= (12)
+: 1700
+SELECT to_number('', '9999')
+= !22P02
+SELECT to_number('-', '9999')
+= !22P02
+SELECT to_number('- 12', '9999')
+= (-12)
+: 1700
+SELECT to_number('12.', '9999')
+= (12)
+: 1700
+SELECT to_number('12,454.8-', '99,999.99')
+= (12454.8)
+: 1700
+SELECT to_number('12454.8-', '99,999.99')
+= (12454.8)
+: 1700
+SELECT to_number('12,45', '99,999.99')
+= (1245)
+: 1700
+SELECT to_number('-12,454.8', '99,999.99')
+= (-12454.8)
+: 1700
+SELECT to_number('1234567', '99,999.99')
+= !22003
+SELECT to_number('12.34', '99,999.99')
+= (12.34)
+: 1700
+SELECT to_number('12.3456', '99,999.99')
+= (12.34)
+: 1700
+SELECT to_number('1 234.5', '99,999.99')
+= (1234.5)
+: 1700
+SELECT to_number('+12.5', '99,999.99')
+= (12.5)
+: 1700
+SELECT to_number('$12.50', '99,999.99')
+= (12.50)
+: 1700
+SELECT to_number('<12.5>', '99,999.99')
+= (12.5)
+: 1700
+SELECT to_number('12.5-', '99,999.99')
+= (12.5)
+: 1700
+SELECT to_number('1,2,3', '99,999.99')
+= (123)
+: 1700
+SELECT to_number('abc12', '99,999.99')
+= (12)
+: 1700
+SELECT to_number('12abc34', '99,999.99')
+= (1234)
+: 1700
+SELECT to_number('.5', '99,999.99')
+= (0.5)
+: 1700
+SELECT to_number('-.5', '99,999.99')
+= (-0.5)
+: 1700
+SELECT to_number('0012.50', '99,999.99')
+= (12.50)
+: 1700
+SELECT to_number('12 34', '99,999.99')
+= (1234)
+: 1700
+SELECT to_number('1-2', '99,999.99')
+= (12)
+: 1700
+SELECT to_number('1.2.3', '99,999.99')
+= (1.23)
+: 1700
+SELECT to_number('', '99,999.99')
+= !22P02
+SELECT to_number('-', '99,999.99')
+= !22P02
+SELECT to_number('- 12', '99,999.99')
+= (-12)
+: 1700
+SELECT to_number('12.', '99,999.99')
+= (12)
+: 1700
+SELECT to_number('12,454.8-', '999')
+= (12)
+: 1700
+SELECT to_number('12454.8-', '999')
+= (124)
+: 1700
+SELECT to_number('12,45', '999')
+= (12)
+: 1700
+SELECT to_number('-12,454.8', '999')
+= (-12)
+: 1700
+SELECT to_number('1234567', '999')
+= (123)
+: 1700
+SELECT to_number('12.34', '999')
+= (12)
+: 1700
+SELECT to_number('12.3456', '999')
+= (12)
+: 1700
+SELECT to_number('1 234.5', '999')
+= (123)
+: 1700
+SELECT to_number('+12.5', '999')
+= (12)
+: 1700
+SELECT to_number('$12.50', '999')
+= (12)
+: 1700
+SELECT to_number('<12.5>', '999')
+= (12)
+: 1700
+SELECT to_number('12.5-', '999')
+= (12)
+: 1700
+SELECT to_number('1,2,3', '999')
+= (12)
+: 1700
+SELECT to_number('abc12', '999')
+= !22P02
+SELECT to_number('12abc34', '999')
+= (12)
+: 1700
+SELECT to_number('.5', '999')
+= (5)
+: 1700
+SELECT to_number('-.5', '999')
+= (-5)
+: 1700
+SELECT to_number('0012.50', '999')
+= (1)
+: 1700
+SELECT to_number('12 34', '999')
+= (123)
+: 1700
+SELECT to_number('1-2', '999')
+= (12)
+: 1700
+SELECT to_number('1.2.3', '999')
+= (12)
+: 1700
+SELECT to_number('', '999')
+= !22P02
+SELECT to_number('-', '999')
+= !22P02
+SELECT to_number('- 12', '999')
+= (-12)
+: 1700
+SELECT to_number('12.', '999')
+= (12)
+: 1700
+SELECT to_number('12,454.8-', '0000.0')
+= !22003
+SELECT to_number('12454.8-', '0000.0')
+= !22003
+SELECT to_number('12,45', '0000.0')
+= (1245)
+: 1700
+SELECT to_number('-12,454.8', '0000.0')
+= !22003
+SELECT to_number('1234567', '0000.0')
+= !22003
+SELECT to_number('12.34', '0000.0')
+= (12.3)
+: 1700
+SELECT to_number('12.3456', '0000.0')
+= (12.3)
+: 1700
+SELECT to_number('1 234.5', '0000.0')
+= (1234.5)
+: 1700
+SELECT to_number('+12.5', '0000.0')
+= (12.5)
+: 1700
+SELECT to_number('$12.50', '0000.0')
+= (12.5)
+: 1700
+SELECT to_number('<12.5>', '0000.0')
+= (12.5)
+: 1700
+SELECT to_number('12.5-', '0000.0')
+= (12.5)
+: 1700
+SELECT to_number('1,2,3', '0000.0')
+= (123)
+: 1700
+SELECT to_number('abc12', '0000.0')
+= (12)
+: 1700
+SELECT to_number('12abc34', '0000.0')
+= (123)
+: 1700
+SELECT to_number('.5', '0000.0')
+= (0.5)
+: 1700
+SELECT to_number('-.5', '0000.0')
+= (-0.5)
+: 1700
+SELECT to_number('0012.50', '0000.0')
+= (12.5)
+: 1700
+SELECT to_number('12 34', '0000.0')
+= (1234)
+: 1700
+SELECT to_number('1-2', '0000.0')
+= (12)
+: 1700
+SELECT to_number('1.2.3', '0000.0')
+= (1.2)
+: 1700
+SELECT to_number('', '0000.0')
+= !22P02
+SELECT to_number('-', '0000.0')
+= !22P02
+SELECT to_number('- 12', '0000.0')
+= (-12)
+: 1700
+SELECT to_number('12.', '0000.0')
+= (12)
+: 1700
+SELECT to_number('12,454.8-', 'S9999.99')
+= !22003
+SELECT to_number('12454.8-', 'S9999.99')
+= !22003
+SELECT to_number('12,45', 'S9999.99')
+= (1245)
+: 1700
+SELECT to_number('-12,454.8', 'S9999.99')
+= !22003
+SELECT to_number('1234567', 'S9999.99')
+= !22003
+SELECT to_number('12.34', 'S9999.99')
+= (12.34)
+: 1700
+SELECT to_number('12.3456', 'S9999.99')
+= (12.34)
+: 1700
+SELECT to_number('1 234.5', 'S9999.99')
+= (1234.5)
+: 1700
+SELECT to_number('+12.5', 'S9999.99')
+= (12.5)
+: 1700
+SELECT to_number('$12.50', 'S9999.99')
+= (12.50)
+: 1700
+SELECT to_number('<12.5>', 'S9999.99')
+= (12.5)
+: 1700
+SELECT to_number('12.5-', 'S9999.99')
+= (-12.5)
+: 1700
+SELECT to_number('1,2,3', 'S9999.99')
+= (123)
+: 1700
+SELECT to_number('abc12', 'S9999.99')
+= (12)
+: 1700
+SELECT to_number('12abc34', 'S9999.99')
+= (1234)
+: 1700
+SELECT to_number('.5', 'S9999.99')
+= (0.5)
+: 1700
+SELECT to_number('-.5', 'S9999.99')
+= (-0.5)
+: 1700
+SELECT to_number('0012.50', 'S9999.99')
+= (12.50)
+: 1700
+SELECT to_number('12 34', 'S9999.99')
+= (1234)
+: 1700
+SELECT to_number('1-2', 'S9999.99')
+= (-12)
+: 1700
+SELECT to_number('1.2.3', 'S9999.99')
+= (1.23)
+: 1700
+SELECT to_number('', 'S9999.99')
+= !22P02
+SELECT to_number('-', 'S9999.99')
+= !22P02
+SELECT to_number('- 12', 'S9999.99')
+= (-12)
+: 1700
+SELECT to_number('12.', 'S9999.99')
+= (12)
+: 1700
+SELECT to_number('12,454.8-', '9999.99MI')
+= !22003
+SELECT to_number('12454.8-', '9999.99MI')
+= !22003
+SELECT to_number('12,45', '9999.99MI')
+= (1245)
+: 1700
+SELECT to_number('-12,454.8', '9999.99MI')
+= !22003
+SELECT to_number('1234567', '9999.99MI')
+= !22003
+SELECT to_number('12.34', '9999.99MI')
+= (12.34)
+: 1700
+SELECT to_number('12.3456', '9999.99MI')
+= (12.34)
+: 1700
+SELECT to_number('1 234.5', '9999.99MI')
+= (1234.5)
+: 1700
+SELECT to_number('+12.5', '9999.99MI')
+= (12.5)
+: 1700
+SELECT to_number('$12.50', '9999.99MI')
+= (12.50)
+: 1700
+SELECT to_number('<12.5>', '9999.99MI')
+= (12.5)
+: 1700
+SELECT to_number('12.5-', '9999.99MI')
+= (-12.5)
+: 1700
+SELECT to_number('1,2,3', '9999.99MI')
+= (123)
+: 1700
+SELECT to_number('abc12', '9999.99MI')
+= (12)
+: 1700
+SELECT to_number('12abc34', '9999.99MI')
+= (1234)
+: 1700
+SELECT to_number('.5', '9999.99MI')
+= (0.5)
+: 1700
+SELECT to_number('-.5', '9999.99MI')
+= (-0.5)
+: 1700
+SELECT to_number('0012.50', '9999.99MI')
+= (12.50)
+: 1700
+SELECT to_number('12 34', '9999.99MI')
+= (1234)
+: 1700
+SELECT to_number('1-2', '9999.99MI')
+= (-12)
+: 1700
+SELECT to_number('1.2.3', '9999.99MI')
+= (1.23)
+: 1700
+SELECT to_number('', '9999.99MI')
+= !22P02
+SELECT to_number('-', '9999.99MI')
+= !22P02
+SELECT to_number('- 12', '9999.99MI')
+= (-12)
+: 1700
+SELECT to_number('12.', '9999.99MI')
+= (12)
+: 1700
+SELECT to_number('12,454.8-', '9999D99')
+= !22003
+SELECT to_number('12454.8-', '9999D99')
+= !22003
+SELECT to_number('12,45', '9999D99')
+= (1245)
+: 1700
+SELECT to_number('-12,454.8', '9999D99')
+= !22003
+SELECT to_number('1234567', '9999D99')
+= !22003
+SELECT to_number('12.34', '9999D99')
+= (12.34)
+: 1700
+SELECT to_number('12.3456', '9999D99')
+= (12.34)
+: 1700
+SELECT to_number('1 234.5', '9999D99')
+= (1234.5)
+: 1700
+SELECT to_number('+12.5', '9999D99')
+= (12.5)
+: 1700
+SELECT to_number('$12.50', '9999D99')
+= (12.50)
+: 1700
+SELECT to_number('<12.5>', '9999D99')
+= (12.5)
+: 1700
+SELECT to_number('12.5-', '9999D99')
+= (12.5)
+: 1700
+SELECT to_number('1,2,3', '9999D99')
+= (123)
+: 1700
+SELECT to_number('abc12', '9999D99')
+= (12)
+: 1700
+SELECT to_number('12abc34', '9999D99')
+= (1234)
+: 1700
+SELECT to_number('.5', '9999D99')
+= (0.5)
+: 1700
+SELECT to_number('-.5', '9999D99')
+= (-0.5)
+: 1700
+SELECT to_number('0012.50', '9999D99')
+= (12.50)
+: 1700
+SELECT to_number('12 34', '9999D99')
+= (1234)
+: 1700
+SELECT to_number('1-2', '9999D99')
+= (12)
+: 1700
+SELECT to_number('1.2.3', '9999D99')
+= (1.23)
+: 1700
+SELECT to_number('', '9999D99')
+= !22P02
+SELECT to_number('-', '9999D99')
+= !22P02
+SELECT to_number('- 12', '9999D99')
+= (-12)
+: 1700
+SELECT to_number('12.', '9999D99')
+= (12)
+: 1700
+SELECT to_number('12,454.8-', 'FM9999.99')
+= !22003
+SELECT to_number('12454.8-', 'FM9999.99')
+= !22003
+SELECT to_number('12,45', 'FM9999.99')
+= (1245)
+: 1700
+SELECT to_number('-12,454.8', 'FM9999.99')
+= !22003
+SELECT to_number('1234567', 'FM9999.99')
+= !22003
+SELECT to_number('12.34', 'FM9999.99')
+= (12.34)
+: 1700
+SELECT to_number('12.3456', 'FM9999.99')
+= (12.34)
+: 1700
+SELECT to_number('1 234.5', 'FM9999.99')
+= (1234.5)
+: 1700
+SELECT to_number('+12.5', 'FM9999.99')
+= (12.5)
+: 1700
+SELECT to_number('$12.50', 'FM9999.99')
+= (12.50)
+: 1700
+SELECT to_number('<12.5>', 'FM9999.99')
+= (12.5)
+: 1700
+SELECT to_number('12.5-', 'FM9999.99')
+= (12.5)
+: 1700
+SELECT to_number('1,2,3', 'FM9999.99')
+= (123)
+: 1700
+SELECT to_number('abc12', 'FM9999.99')
+= (12)
+: 1700
+SELECT to_number('12abc34', 'FM9999.99')
+= (1234)
+: 1700
+SELECT to_number('.5', 'FM9999.99')
+= (0.5)
+: 1700
+SELECT to_number('-.5', 'FM9999.99')
+= (-0.5)
+: 1700
+SELECT to_number('0012.50', 'FM9999.99')
+= (12.50)
+: 1700
+SELECT to_number('12 34', 'FM9999.99')
+= (1234)
+: 1700
+SELECT to_number('1-2', 'FM9999.99')
+= (12)
+: 1700
+SELECT to_number('1.2.3', 'FM9999.99')
+= (1.23)
+: 1700
+SELECT to_number('', 'FM9999.99')
+= !22P02
+SELECT to_number('-', 'FM9999.99')
+= !22P02
+SELECT to_number('- 12', 'FM9999.99')
+= (-12)
+: 1700
+SELECT to_number('12.', 'FM9999.99')
+= (12)
+: 1700
+SELECT to_number('12,454.8-', 'L9999.99')
+= !22003
+SELECT to_number('12454.8-', 'L9999.99')
+= !22003
+SELECT to_number('12,45', 'L9999.99')
+= (1245)
+: 1700
+SELECT to_number('-12,454.8', 'L9999.99')
+= !22003
+SELECT to_number('1234567', 'L9999.99')
+= !22003
+SELECT to_number('12.34', 'L9999.99')
+= (12.34)
+: 1700
+SELECT to_number('12.3456', 'L9999.99')
+= (12.34)
+: 1700
+SELECT to_number('1 234.5', 'L9999.99')
+= (1234.5)
+: 1700
+SELECT to_number('+12.5', 'L9999.99')
+= (12.5)
+: 1700
+SELECT to_number('$12.50', 'L9999.99')
+= (12.50)
+: 1700
+SELECT to_number('<12.5>', 'L9999.99')
+= (12.5)
+: 1700
+SELECT to_number('12.5-', 'L9999.99')
+= (12.5)
+: 1700
+SELECT to_number('1,2,3', 'L9999.99')
+= (123)
+: 1700
+SELECT to_number('abc12', 'L9999.99')
+= (12)
+: 1700
+SELECT to_number('12abc34', 'L9999.99')
+= (1234)
+: 1700
+SELECT to_number('.5', 'L9999.99')
+= (0.5)
+: 1700
+SELECT to_number('-.5', 'L9999.99')
+= (-0.5)
+: 1700
+SELECT to_number('0012.50', 'L9999.99')
+= (12.50)
+: 1700
+SELECT to_number('12 34', 'L9999.99')
+= (1234)
+: 1700
+SELECT to_number('1-2', 'L9999.99')
+= (12)
+: 1700
+SELECT to_number('1.2.3', 'L9999.99')
+= (1.23)
+: 1700
+SELECT to_number('', 'L9999.99')
+= !22P02
+SELECT to_number('-', 'L9999.99')
+= !22P02
+SELECT to_number('- 12', 'L9999.99')
+= (-12)
+: 1700
+SELECT to_number('12.', 'L9999.99')
+= (12)
+: 1700
+SELECT to_number('12,454.8-', '9,999')
+= (124)
+: 1700
+SELECT to_number('12454.8-', '9,999')
+= (1245)
+: 1700
+SELECT to_number('12,45', '9,999')
+= (124)
+: 1700
+SELECT to_number('-12,454.8', '9,999')
+= (-124)
+: 1700
+SELECT to_number('1234567', '9,999')
+= (1234)
+: 1700
+SELECT to_number('12.34', '9,999')
+= (123)
+: 1700
+SELECT to_number('12.3456', '9,999')
+= (123)
+: 1700
+SELECT to_number('1 234.5', '9,999')
+= (1234)
+: 1700
+SELECT to_number('+12.5', '9,999')
+= (125)
+: 1700
+SELECT to_number('$12.50', '9,999')
+= (12)
+: 1700
+SELECT to_number('<12.5>', '9,999')
+= (12)
+: 1700
+SELECT to_number('12.5-', '9,999')
+= (125)
+: 1700
+SELECT to_number('1,2,3', '9,999')
+= (123)
+: 1700
+SELECT to_number('abc12', '9,999')
+= (1)
+: 1700
+SELECT to_number('12abc34', '9,999')
+= (12)
+: 1700
+SELECT to_number('.5', '9,999')
+= (5)
+: 1700
+SELECT to_number('-.5', '9,999')
+= (-5)
+: 1700
+SELECT to_number('0012.50', '9,999')
+= (12)
+: 1700
+SELECT to_number('12 34', '9,999')
+= (1234)
+: 1700
+SELECT to_number('1-2', '9,999')
+= (12)
+: 1700
+SELECT to_number('1.2.3', '9,999')
+= (12)
+: 1700
+SELECT to_number('', '9,999')
+= !22P02
+SELECT to_number('-', '9,999')
+= !22P02
+SELECT to_number('- 12', '9,999')
+= (-12)
+: 1700
+SELECT to_number('12.', '9,999')
+= (12)
+: 1700
+SELECT to_number('12,454.8-', '999.999')
+= !22003
+SELECT to_number('12454.8-', '999.999')
+= !22003
+SELECT to_number('12,45', '999.999')
+= !22003
+SELECT to_number('-12,454.8', '999.999')
+= !22003
+SELECT to_number('1234567', '999.999')
+= !22003
+SELECT to_number('12.34', '999.999')
+= (12.34)
+: 1700
+SELECT to_number('12.3456', '999.999')
+= (12.345)
+: 1700
+SELECT to_number('1 234.5', '999.999')
+= !22003
+SELECT to_number('+12.5', '999.999')
+= (12.5)
+: 1700
+SELECT to_number('$12.50', '999.999')
+= (12.50)
+: 1700
+SELECT to_number('<12.5>', '999.999')
+= (12.5)
+: 1700
+SELECT to_number('12.5-', '999.999')
+= (12.5)
+: 1700
+SELECT to_number('1,2,3', '999.999')
+= (123)
+: 1700
+SELECT to_number('abc12', '999.999')
+= (12)
+: 1700
+SELECT to_number('12abc34', '999.999')
+= !22003
+SELECT to_number('.5', '999.999')
+= (0.5)
+: 1700
+SELECT to_number('-.5', '999.999')
+= (-0.5)
+: 1700
+SELECT to_number('0012.50', '999.999')
+= (12.50)
+: 1700
+SELECT to_number('12 34', '999.999')
+= !22003
+SELECT to_number('1-2', '999.999')
+= (12)
+: 1700
+SELECT to_number('1.2.3', '999.999')
+= (1.23)
+: 1700
+SELECT to_number('', '999.999')
+= !22P02
+SELECT to_number('-', '999.999')
+= !22P02
+SELECT to_number('- 12', '999.999')
+= (-12)
+: 1700
+SELECT to_number('12.', '999.999')
+= (12)
+: 1700
+SELECT to_number('12,454.8-', '99999999.9999')
+= (12454.8)
+: 1700
+SELECT to_number('12454.8-', '99999999.9999')
+= (12454.8)
+: 1700
+SELECT to_number('12,45', '99999999.9999')
+= (1245)
+: 1700
+SELECT to_number('-12,454.8', '99999999.9999')
+= (-12454.8)
+: 1700
+SELECT to_number('1234567', '99999999.9999')
+= (1234567)
+: 1700
+SELECT to_number('12.34', '99999999.9999')
+= (12.34)
+: 1700
+SELECT to_number('12.3456', '99999999.9999')
+= (12.3456)
+: 1700
+SELECT to_number('1 234.5', '99999999.9999')
+= (1234.5)
+: 1700
+SELECT to_number('+12.5', '99999999.9999')
+= (12.5)
+: 1700
+SELECT to_number('$12.50', '99999999.9999')
+= (12.50)
+: 1700
+SELECT to_number('<12.5>', '99999999.9999')
+= (12.5)
+: 1700
+SELECT to_number('12.5-', '99999999.9999')
+= (12.5)
+: 1700
+SELECT to_number('1,2,3', '99999999.9999')
+= (123)
+: 1700
+SELECT to_number('abc12', '99999999.9999')
+= (12)
+: 1700
+SELECT to_number('12abc34', '99999999.9999')
+= (1234)
+: 1700
+SELECT to_number('.5', '99999999.9999')
+= (0.5)
+: 1700
+SELECT to_number('-.5', '99999999.9999')
+= (-0.5)
+: 1700
+SELECT to_number('0012.50', '99999999.9999')
+= (12.50)
+: 1700
+SELECT to_number('12 34', '99999999.9999')
+= (1234)
+: 1700
+SELECT to_number('1-2', '99999999.9999')
+= (12)
+: 1700
+SELECT to_number('1.2.3', '99999999.9999')
+= (1.23)
+: 1700
+SELECT to_number('', '99999999.9999')
+= !22P02
+SELECT to_number('-', '99999999.9999')
+= !22P02
+SELECT to_number('- 12', '99999999.9999')
+= (-12)
+: 1700
+SELECT to_number('12.', '99999999.9999')
+= (12)
+: 1700
+SELECT to_number('12,454.8-', '.99')
+= !22003
+SELECT to_number('12454.8-', '.99')
+= !22003
+SELECT to_number('12,45', '.99')
+= !22003
+SELECT to_number('-12,454.8', '.99')
+= !22003
+SELECT to_number('1234567', '.99')
+= !22003
+SELECT to_number('12.34', '.99')
+= !22003
+SELECT to_number('12.3456', '.99')
+= !22003
+SELECT to_number('1 234.5', '.99')
+= !22003
+SELECT to_number('+12.5', '.99')
+= !22003
+SELECT to_number('$12.50', '.99')
+= !22003
+SELECT to_number('<12.5>', '.99')
+= !22003
+SELECT to_number('12.5-', '.99')
+= !22003
+SELECT to_number('1,2,3', '.99')
+= !22003
+SELECT to_number('abc12', '.99')
+= !22P02
+SELECT to_number('12abc34', '.99')
+= !22003
+SELECT to_number('.5', '.99')
+= (0.5)
+: 1700
+SELECT to_number('-.5', '.99')
+= (0.5)
+: 1700
+SELECT to_number('0012.50', '.99')
+= !22003
+SELECT to_number('12 34', '.99')
+= !22003
+SELECT to_number('1-2', '.99')
+= !22003
+SELECT to_number('1.2.3', '.99')
+= !22003
+SELECT to_number('', '.99')
+= !22P02
+SELECT to_number('-', '.99')
+= !22P02
+SELECT to_number('- 12', '.99')
+= !22003
+SELECT to_number('12.', '.99')
+= !22003
+SELECT to_number('12,454.8-', '$99.9')
+= !22003
+SELECT to_number('12454.8-', '$99.9')
+= !22003
+SELECT to_number('12,45', '$99.9')
+= !22003
+SELECT to_number('-12,454.8', '$99.9')
+= !22003
+SELECT to_number('1234567', '$99.9')
+= !22003
+SELECT to_number('12.34', '$99.9')
+= (2.3)
+: 1700
+SELECT to_number('12.3456', '$99.9')
+= (2.3)
+: 1700
+SELECT to_number('1 234.5', '$99.9')
+= !22003
+SELECT to_number('+12.5', '$99.9')
+= (12.5)
+: 1700
+SELECT to_number('$12.50', '$99.9')
+= (12.5)
+: 1700
+SELECT to_number('<12.5>', '$99.9')
+= (12.5)
+: 1700
+SELECT to_number('12.5-', '$99.9')
+= (2.5)
+: 1700
+SELECT to_number('1,2,3', '$99.9')
+= (23)
+: 1700
+SELECT to_number('abc12', '$99.9')
+= (12)
+: 1700
+SELECT to_number('12abc34', '$99.9')
+= (2)
+: 1700
+SELECT to_number('.5', '$99.9')
+= (5)
+: 1700
+SELECT to_number('-.5', '$99.9')
+= (0.5)
+: 1700
+SELECT to_number('0012.50', '$99.9')
+= (12)
+: 1700
+SELECT to_number('12 34', '$99.9')
+= !22003
+SELECT to_number('1-2', '$99.9')
+= (-2)
+: 1700
+SELECT to_number('1.2.3', '$99.9')
+= (0.2)
+: 1700
+SELECT to_number('', '$99.9')
+= !22P02
+SELECT to_number('-', '$99.9')
+= !22P02
+SELECT to_number('- 12', '$99.9')
+= (12)
+: 1700
+SELECT to_number('12.', '$99.9')
+= (2)
+: 1700
+SELECT to_number('12,454.8-', '99 99')
+= (1245)
+: 1700
+SELECT to_number('12454.8-', '99 99')
+= (1254)
+: 1700
+SELECT to_number('12,45', '99 99')
+= (1245)
+: 1700
+SELECT to_number('-12,454.8', '99 99')
+= (-1245)
+: 1700
+SELECT to_number('1234567', '99 99')
+= (1245)
+: 1700
+SELECT to_number('12.34', '99 99')
+= (1234)
+: 1700
+SELECT to_number('12.3456', '99 99')
+= (1234)
+: 1700
+SELECT to_number('1 234.5', '99 99')
+= (124)
+: 1700
+SELECT to_number('+12.5', '99 99')
+= (125)
+: 1700
+SELECT to_number('$12.50', '99 99')
+= (15)
+: 1700
+SELECT to_number('<12.5>', '99 99')
+= (15)
+: 1700
+SELECT to_number('12.5-', '99 99')
+= (125)
+: 1700
+SELECT to_number('1,2,3', '99 99')
+= (13)
+: 1700
+SELECT to_number('abc12', '99 99')
+= (12)
+: 1700
+SELECT to_number('12abc34', '99 99')
+= (12)
+: 1700
+SELECT to_number('.5', '99 99')
+= (5)
+: 1700
+SELECT to_number('-.5', '99 99')
+= (-5)
+: 1700
+SELECT to_number('0012.50', '99 99')
+= (2)
+: 1700
+SELECT to_number('12 34', '99 99')
+= (1234)
+: 1700
+SELECT to_number('1-2', '99 99')
+= (1)
+: 1700
+SELECT to_number('1.2.3', '99 99')
+= (13)
+: 1700
+SELECT to_number('', '99 99')
+= !22P02
+SELECT to_number('-', '99 99')
+= !22P02
+SELECT to_number('- 12', '99 99')
+= (-1)
+: 1700
+SELECT to_number('12.', '99 99')
+= (12)
+: 1700
+SELECT to_number('12,454.8-', '9999PR')
+= (124)
+: 1700
+SELECT to_number('12454.8-', '9999PR')
+= (1245)
+: 1700
+SELECT to_number('12,45', '9999PR')
+= (124)
+: 1700
+SELECT to_number('-12,454.8', '9999PR')
+= (-124)
+: 1700
+SELECT to_number('1234567', '9999PR')
+= (1234)
+: 1700
+SELECT to_number('12.34', '9999PR')
+= (123)
+: 1700
+SELECT to_number('12.3456', '9999PR')
+= (123)
+: 1700
+SELECT to_number('1 234.5', '9999PR')
+= (1234)
+: 1700
+SELECT to_number('+12.5', '9999PR')
+= (125)
+: 1700
+SELECT to_number('$12.50', '9999PR')
+= (12)
+: 1700
+SELECT to_number('<12.5>', '9999PR')
+= (-125)
+: 1700
+SELECT to_number('12.5-', '9999PR')
+= (125)
+: 1700
+SELECT to_number('1,2,3', '9999PR')
+= (12)
+: 1700
+SELECT to_number('abc12', '9999PR')
+= (1)
+: 1700
+SELECT to_number('12abc34', '9999PR')
+= (12)
+: 1700
+SELECT to_number('.5', '9999PR')
+= (5)
+: 1700
+SELECT to_number('-.5', '9999PR')
+= (-5)
+: 1700
+SELECT to_number('0012.50', '9999PR')
+= (12)
+: 1700
+SELECT to_number('12 34', '9999PR')
+= (1234)
+: 1700
+SELECT to_number('1-2', '9999PR')
+= (12)
+: 1700
+SELECT to_number('1.2.3', '9999PR')
+= (12)
+: 1700
+SELECT to_number('', '9999PR')
+= !22P02
+SELECT to_number('-', '9999PR')
+= !22P02
+SELECT to_number('- 12', '9999PR')
+= (-12)
+: 1700
+SELECT to_number('12.', '9999PR')
+= (12)
+: 1700
+SELECT to_number('12,454.8-', '99th')
+= (12)
+: 1700
+SELECT to_number('12454.8-', '99th')
+= (12)
+: 1700
+SELECT to_number('12,45', '99th')
+= (12)
+: 1700
+SELECT to_number('-12,454.8', '99th')
+= (-12)
+: 1700
+SELECT to_number('1234567', '99th')
+= (12)
+: 1700
+SELECT to_number('12.34', '99th')
+= (12)
+: 1700
+SELECT to_number('12.3456', '99th')
+= (12)
+: 1700
+SELECT to_number('1 234.5', '99th')
+= (12)
+: 1700
+SELECT to_number('+12.5', '99th')
+= (12)
+: 1700
+SELECT to_number('$12.50', '99th')
+= (1)
+: 1700
+SELECT to_number('<12.5>', '99th')
+= (1)
+: 1700
+SELECT to_number('12.5-', '99th')
+= (12)
+: 1700
+SELECT to_number('1,2,3', '99th')
+= (1)
+: 1700
+SELECT to_number('abc12', '99th')
+= !22P02
+SELECT to_number('12abc34', '99th')
+= (12)
+: 1700
+SELECT to_number('.5', '99th')
+= (5)
+: 1700
+SELECT to_number('-.5', '99th')
+= (-5)
+: 1700
+SELECT to_number('0012.50', '99th')
+= (0)
+: 1700
+SELECT to_number('12 34', '99th')
+= (12)
+: 1700
+SELECT to_number('1-2', '99th')
+= (1)
+: 1700
+SELECT to_number('1.2.3', '99th')
+= (1)
+: 1700
+SELECT to_number('', '99th')
+= !22P02
+SELECT to_number('-', '99th')
+= !22P02
+SELECT to_number('- 12', '99th')
+= (-1)
+: 1700
+SELECT to_number('12.', '99th')
+= (12)
+: 1700
+
+# uuid
+SELECT 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11'::uuid
+= (a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11)
+: 2950
+SELECT '{a0eebc99-9c0b4ef8-bb6d6bb9-bd380a11}'::uuid
+= (a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11)
+: 2950
+SELECT 'a0ee-bc99-9c0b-4ef8-bb6d-6bb9-bd38-0a11'::uuid
+= (a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11)
+: 2950
+SELECT 'a-0eebc999c0b4ef8bb6d6bb9bd380a11'::uuid
+= !22P02
+SELECT 'a0eebc99--9c0b-4ef8-bb6d-6bb9bd380a11'::uuid
+= !22P02
+SELECT '-a0eebc999c0b4ef8bb6d6bb9bd380a11'::uuid
+= !22P02
+SELECT 'a0eebc999c0b4ef8bb6d6bb9bd380a11-'::uuid
+= !22P02
+SELECT '{a0eebc999c0b4ef8bb6d6bb9bd380a11'::uuid
+= !22P02
+SELECT 'a0eebc999c0b4ef8bb6d6bb9bd380a11}'::uuid
+= !22P02
+SELECT ' a0eebc999c0b4ef8bb6d6bb9bd380a11'::uuid
+= !22P02
+SELECT 'a0eebc999c0b4ef8bb6d6bb9bd380a11 '::uuid
+= !22P02
+SELECT 'a0eebc99-9c-0b4ef8bb6d6bb9bd380a11'::uuid
+= !22P02
+SELECT 'A0EEBC999C0B4EF8BB6D6BB9BD380A11'::uuid
+= (a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11)
+: 2950
+
+# maintenance of tables that are not there
+VACUUM no_such_table
+= !42P01
+VACUUM (FULL, ANALYZE) no_such_table
+= !42P01
+ANALYZE no_such_table
+= !42P01
+VACUUM ANALYZE no_such_table (a)
+= !42P01

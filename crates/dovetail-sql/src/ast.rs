@@ -103,7 +103,8 @@ pub enum Statement {
     RollbackToSavepoint(String),
     ReleaseSavepoint(String),
     Checkpoint,
-    Vacuum,
+    /// The tables are only checked: the whole file is cleaned up.
+    Vacuum(Vec<String>),
     VacuumInto(Expr),
     Analyze { table_name: Option<String> },
     Explain(Box<Statement>),
@@ -1030,7 +1031,7 @@ impl Statement {
             Savepoint(_) => "SAVEPOINT",
             ReleaseSavepoint(_) => "RELEASE",
             Checkpoint => "CHECKPOINT",
-            Vacuum | VacuumInto(_) => "VACUUM",
+            Vacuum(_) | VacuumInto(_) => "VACUUM",
             Analyze { .. } => "ANALYZE",
             Explain(_) | ExplainAnalyze(_) => "EXPLAIN",
             Set { .. } | SetTransaction { .. } => "SET",
