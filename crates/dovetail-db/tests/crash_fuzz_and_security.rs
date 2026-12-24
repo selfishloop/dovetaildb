@@ -223,7 +223,7 @@ fn deterministic_crash_fuzz_with_torn_wal_writes_and_oracle() {
         {
             let wal_p = wal_path_for(&db_path);
             let mut f = OpenOptions::new().read(true).write(true).open(&wal_p).unwrap();
-            let scan = dovetail_wal::scan_wal_file(&mut f, 1).unwrap();
+            let scan = dovetail_wal::scan_wal_file(&mut f, 64, 1).unwrap();
             let torn_offset = scan.valid_end_offset;
             f.seek(SeekFrom::Start(torn_offset)).unwrap();
             // Fake torn WAL record header (bad CRC + plausible length + garbage)

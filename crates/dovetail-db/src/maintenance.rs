@@ -2,13 +2,14 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use dovetail_common::{DovetailError, Lsn, PageId, Result};
-use dovetail_storage::{rewrite_row_mvcc, row_xmin_xmax, BTree, FileLock, Pager, RowView};
+use dovetail_storage::{rewrite_row_mvcc, row_xmin_xmax, BTree, FileLock, Pager, PendingFlush, RowView};
 use dovetail_txn::Snapshot;
-use dovetail_wal::{SyncMode, WalPayload, WalStats};
+use dovetail_wal::{SyncMode, WalCut, WalManager, WalPayload, WalStats};
 
 use crate::catalog::{self, Catalog, Change, TableEntry, TableState, CATALOG_TABLE, DICT_KEY};
 use crate::json_index::{EntrySet, JsonIndex, JsonIndexKind};
@@ -16,6 +17,34 @@ use crate::{
     vacuum_ready_path_for, vacuum_stage_path_for, wal_path_for, write_vacuum_ready_marker, Database, DatabaseOptions,
     CHECKPOINT_RETRY, WRITER_PAUSE,
 };
+
+#[derive(Default)]
+pub(crate) struct CheckpointStats {
+    pub completed: AtomicU64,
+    pub last_us: AtomicU64,
+}
+
+/// A checkpoint that still has to wait for the disk. Commits go on meanwhile.
+struct PendingCheckpoint {
+    /// Nothing if everything is in the file already.
+    work: Option<(PendingFlush, WalCut)>,
+    wal: Arc<WalManager>,
+    stats: Arc<CheckpointStats>,
+    started: Instant,
+}
+
+impl PendingCheckpoint {
+    fn finish(self) -> Result<()> {
+        if let Some((flush, cut)) = self.work {
+            flush.finish()?;
+            dovetail_common::failpoint::check("ckpt_after_data_before_wal_reset");
+            self.wal.finish_checkpoint(cut)?;
+        }
+        self.stats.last_us.store(self.started.elapsed().as_micros() as u64, Ordering::Release);
+        self.stats.completed.fetch_add(1, Ordering::AcqRel);
+        Ok(())
+    }
+}
 
 impl Database {
     /// Writes the names of new JSON keys to the log. Must come before the commit of rows that use them,
@@ -110,23 +139,35 @@ impl Database {
         if self.auto_checkpoint_threshold == 0 || !due() {
             return;
         }
-        let Ok(_guard) = self.checkpoint_lock.try_lock() else {
+        let Some(turn) = self.checkpoint_turn.try_take() else {
             return;
         };
         let mut next = self.next_auto_checkpoint.lock().unwrap();
-        let too_early = next.is_some_and(|t| std::time::Instant::now() < t);
+        let too_early = next.is_some_and(|t| Instant::now() < t);
         if !due() || (too_early && self.pool.has_active_write_txns()) {
             return;
         }
-        let _ = self.checkpoint_between_writers();
-        *next = due().then(|| std::time::Instant::now() + CHECKPOINT_RETRY);
+        // Waiting for the disk is left to another thread, as this one belongs to somebody who commits.
+        match self.begin_between_writers() {
+            Ok(Some(pending)) => {
+                *next = None;
+                let finish = move || {
+                    // If it fails, the log has everything, and the next commit tries again.
+                    let _ = pending.finish();
+                    drop(turn);
+                };
+                let thread = std::thread::Builder::new().name("dovetail-checkpoint".into()).spawn(finish).ok();
+                *self.checkpoint_thread.lock().unwrap() = thread;
+            }
+            _ => *next = Some(Instant::now() + CHECKPOINT_RETRY),
+        }
     }
 
-    /// Checkpoints as soon as no transaction has written anything uncommitted. With several clients such
-    /// a moment may never come by itself, so new write transactions wait for a short time.
+    /// Begins a checkpoint as soon as no transaction has written anything uncommitted. With several clients
+    /// such a moment may never come by itself, so new write transactions wait for a short time.
     ///
-    /// Does nothing if a transaction stays open for longer. The caller holds `checkpoint_lock`.
-    fn checkpoint_between_writers(&self) -> Result<()> {
+    /// Returns `None` if a transaction stays open for longer. The caller has the `checkpoint_turn`.
+    fn begin_between_writers(&self) -> Result<Option<PendingCheckpoint>> {
         struct Pause<'a>(&'a Database);
         impl Drop for Pause<'_> {
             fn drop(&mut self) {
@@ -136,26 +177,22 @@ impl Database {
             }
         }
         if !self.pool.has_active_write_txns() {
-            let before = self.checkpoints_completed.load(Ordering::Acquire);
-            self.checkpoint_inner()?;
-            if self.checkpoints_completed.load(Ordering::Acquire) != before {
-                return Ok(());
+            if let Some(pending) = self.begin_checkpoint()? {
+                return Ok(Some(pending));
             }
         }
         self.writers_paused.store(true, Ordering::SeqCst);
         let _pause = Pause(self);
-        let end = std::time::Instant::now() + WRITER_PAUSE;
+        let end = Instant::now() + WRITER_PAUSE;
         loop {
             if !self.pool.has_active_write_txns() {
                 // A transaction that did not see the pause may still begin before the checkpoint.
-                let before = self.checkpoints_completed.load(Ordering::Acquire);
-                self.checkpoint_inner()?;
-                if self.checkpoints_completed.load(Ordering::Acquire) != before {
-                    return Ok(());
+                if let Some(pending) = self.begin_checkpoint()? {
+                    return Ok(Some(pending));
                 }
             }
-            if std::time::Instant::now() >= end {
-                return Ok(());
+            if Instant::now() >= end {
+                return Ok(None);
             }
             std::thread::sleep(std::time::Duration::from_micros(100));
         }
@@ -171,7 +208,7 @@ impl Database {
     pub fn vacuum(&self) -> Result<usize> {
         self.ensure_writable()?;
         let _exclusive = self.ops.exclusive()?;
-        let _guard = self.checkpoint_lock.lock().unwrap();
+        let _turn = self.checkpoint_turn.take();
 
         // Transactions and temporary tables need their pages where they are.
         if self.txn_mgr.has_active_txns() || self.catalog().has_temporary() {
@@ -179,7 +216,9 @@ impl Database {
             for tree in self.catalog().trees() {
                 total_reclaimed += tree.vacuum_empty_leaves()?;
             }
-            self.checkpoint_inner()?;
+            if let Some(pending) = self.begin_checkpoint()? {
+                pending.finish()?;
+            }
             return Ok(total_reclaimed);
         }
 
@@ -430,8 +469,8 @@ impl Database {
     /// Checkpoints all dirty buffer pool pages to `.dtdb`, updates meta header & index catalog, and recycles the WAL.
     pub fn checkpoint(&self) -> Result<()> {
         self.ensure_writable()?;
-        let _guard = self.checkpoint_lock.lock().unwrap();
-        self.checkpoint_between_writers()
+        let _turn = self.checkpoint_turn.take();
+        self.begin_between_writers()?.map_or(Ok(()), PendingCheckpoint::finish)
     }
 
     #[inline]
@@ -443,66 +482,47 @@ impl Database {
             && self.pager.meta_snapshot().checkpoint_lsn >= self.wal.current_lsn()
     }
 
-    fn checkpoint_inner(&self) -> Result<()> {
-        struct CkptFlagGuard<'a>(&'a std::sync::atomic::AtomicBool);
-        impl Drop for CkptFlagGuard<'_> {
+    /// The part of a checkpoint during which commits wait: it only notes which pages
+    /// have changed. Returns `None` if a transaction has uncommitted changes in the pages.
+    fn begin_checkpoint(&self) -> Result<Option<PendingCheckpoint>> {
+        struct InProgress<'a>(&'a AtomicBool);
+        impl Drop for InProgress<'_> {
             fn drop(&mut self) {
                 self.0.store(false, Ordering::Release);
             }
         }
-        let t_ckpt = std::time::Instant::now();
+        let started = Instant::now();
         self.checkpoint_in_progress.store(true, Ordering::Release);
-        let _ckpt_flag_guard = CkptFlagGuard(&self.checkpoint_in_progress);
+        let _in_progress = InProgress(&self.checkpoint_in_progress);
 
-        // Fast-path O(1) no-op on a 100% clean database (zero dirty pages, empty WAL, up-to-date
-        // checkpoint_lsn, no deferred frees, no unpersisted JSON dict keys). Avoids dirtying
-        // catalog pages and paying a multi-second full `.dtdb` fsync on clean shutdown/reopen!
+        // The log has rows and not pages. So the file must go from one state of all trees and the catalog to
+        // another one at once, which is the state at a certain place in the log, without open transactions.
+        let gate = self.checkpoint_gate.write().unwrap();
+        let pending = |work| Some(PendingCheckpoint { work, wal: self.wal.clone(), stats: self.checkpoints.clone(), started });
         if self.is_clean_for_checkpoint() {
-            let _gate = self.checkpoint_gate.write().unwrap();
-            if self.is_clean_for_checkpoint() {
-                self.last_checkpoint_us
-                    .store(t_ckpt.elapsed().as_micros() as u64, Ordering::Release);
-                self.checkpoints_completed.fetch_add(1, Ordering::AcqRel);
-                return Ok(());
-            }
+            return Ok(pending(None));
         }
-
-        // Atomic Checkpoint under `checkpoint_gate.write()`:
-        // Logical row-level WAL requires `.dtdb` on disk to transition ONLY between complete,
-        // structurally consistent B+Tree snapshots (catalog + all table/index pages + MetaHeader
-        // flushed together through `.dtdwb` in one atomic `.dtdb` fsync). Never flush fuzzy/partial
-        // pages outside `checkpoint_gate.write()` or while an active explicit write transaction
-        // holds uncommitted dirty B+Tree splits (strict NO-STEAL).
-        let _gate = self.checkpoint_gate.write().unwrap();
-
         if self.pool.has_active_write_txns() {
-            return Ok(());
+            return Ok(None);
         }
-        let ckpt_lsn = self.wal.current_lsn();
-        self.store_catalog(ckpt_lsn)?;
+        let cut = self.wal.cut()?;
+        self.store_catalog(cut.lsn)?;
         self.free_dropped_trees()?;
-
         let cat_root = self.catalog_tree.root_page_id();
         let next_txn = self.txn_mgr.next_txn_id_hint();
         let next_id = self.next_id.load(Ordering::SeqCst);
-        // Flush ALL committed dirty + spilled pages + alternating A/B MetaHeader slot atomically with ONE `.dtdb` fsync!
-        self.pool.flush_all_with_meta(|m| {
+        let flush = self.pool.begin_flush(|m| {
             m.catalog_root_page = cat_root;
-            m.checkpoint_lsn = ckpt_lsn;
+            m.checkpoint_lsn = cut.lsn;
             m.next_txn_id = next_txn;
             m.next_table_id = next_id;
         })?;
-        let _ = self.pool.reclaim_deferred_frees()?;
-        dovetail_common::failpoint::check("ckpt_after_data_before_wal_reset");
-        self.wal.reset_after_checkpoint(ckpt_lsn)?;
-        let _ = self
-            .version_store
-            .gc(self.txn_mgr.oldest_needed_ts(), &self.txn_mgr);
+        let flush = flush.with_deferred_frees();
+        drop(gate);
+        dovetail_common::failpoint::check("ckpt_begun");
+        let _ = self.version_store.gc(self.txn_mgr.oldest_needed_ts(), &self.txn_mgr);
         let _ = self.txn_mgr.prune_committed();
-        self.last_checkpoint_us
-            .store(t_ckpt.elapsed().as_micros() as u64, Ordering::Release);
-        self.checkpoints_completed.fetch_add(1, Ordering::AcqRel);
-        Ok(())
+        Ok(pending(Some((flush, cut))))
     }
 
     fn flush_fresh_compacted(&self) -> Result<()> {
@@ -560,6 +580,7 @@ impl Database {
     pub fn verify_integrity(&self, quick: bool) -> Vec<String> {
         let exclusive = if quick { None } else { self.ops.exclusive_unless_nested() };
         let _op = self.ops.enter();
+        let _turn = self.checkpoint_turn.take();
         let mut errors = Vec::new();
         let mut global_owned: HashMap<PageId, String> = HashMap::new();
 

@@ -1,5 +1,5 @@
 use std::fs::{File, OpenOptions};
-use std::io::{Seek, SeekFrom, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex};
@@ -32,6 +32,15 @@ pub struct WalHeader {
     pub epoch: u64,
     pub base_lsn: Lsn,
     pub checkpoint_lsn: Lsn,
+    /// Where the first record is. Those before it are in the pages of the database.
+    pub start: u64,
+}
+
+/// The end of the log at the moment of a checkpoint.
+#[derive(Debug, Clone, Copy)]
+pub struct WalCut {
+    pos: u64,
+    pub lsn: Lsn,
 }
 
 impl WalHeader {
@@ -41,6 +50,8 @@ impl WalHeader {
         buf[12..20].copy_from_slice(&self.epoch.to_le_bytes());
         buf[20..28].copy_from_slice(&self.base_lsn.to_le_bytes());
         buf[28..36].copy_from_slice(&self.checkpoint_lsn.to_le_bytes());
+        // Before version 0.2.0-beta.3 there was always 0 here.
+        buf[36..44].copy_from_slice(&(self.start - WAL_HEADER_SIZE as u64).to_le_bytes());
         let crc = crc32c(&buf[4..WAL_HEADER_SIZE]);
         buf[0..4].copy_from_slice(&crc.to_le_bytes());
         buf
@@ -56,6 +67,7 @@ impl WalHeader {
             epoch: u64::from_le_bytes(buf[12..20].try_into().unwrap()),
             base_lsn: u64::from_le_bytes(buf[20..28].try_into().unwrap()),
             checkpoint_lsn: u64::from_le_bytes(buf[28..36].try_into().unwrap()),
+            start: u64::from_le_bytes(buf[36..44].try_into().unwrap()).saturating_add(WAL_HEADER_SIZE as u64),
         })
     }
 }
@@ -171,7 +183,32 @@ struct WalDiskState {
     header: WalHeader,
 }
 
+/// Copies the bytes from `from` to `end` to the place `to`, which is before them, and moves both on.
+fn copy_down(file: &mut File, from: &mut u64, to: &mut u64, end: u64) -> Result<()> {
+    let mut buf = vec![0u8; (end - *from).min(1024 * 1024) as usize];
+    while *from < end {
+        let part = &mut buf[..(end - *from).min(1024 * 1024) as usize];
+        file.seek(SeekFrom::Start(*from))?;
+        file.read_exact(part)?;
+        file.seek(SeekFrom::Start(*to))?;
+        file.write_all(part)?;
+        *from += part.len() as u64;
+        *to += part.len() as u64;
+    }
+    Ok(())
+}
+
 impl WalDiskState {
+    /// Leaves the position behind the header.
+    fn write_header(&mut self) -> Result<()> {
+        let Some(file) = &mut self.file else {
+            return Err(DovetailError::InvalidArgument("Database is opened in read-only mode".into()));
+        };
+        file.seek(SeekFrom::Start(0))?;
+        file.write_all(&self.header.encode())?;
+        Ok(())
+    }
+
     /// Writes zeros ahead of the log, whose next record ends at `needed_end`. Syncing a record that
     /// reached a part of the file for the first time also has to write metadata of the file: on Linux
     /// that a hole was filled, on Windows how far the file has valid data. That takes about as long
@@ -240,7 +277,7 @@ pub struct WalManager {
     /// Copy of `GroupCommitState::staged_commits` for the leader that waits for more commits.
     staged_commits: AtomicUsize,
     total_wal_bytes_written: AtomicU64,
-    /// `write_pos` without the header, to be read without the locks.
+    /// The bytes from the start of the log to `write_pos`, to be read without the locks.
     wal_bytes: AtomicU64,
     sync_calls: AtomicU64,
 }
@@ -295,6 +332,7 @@ impl WalManager {
                     epoch: 1,
                     base_lsn: start_lsn,
                     checkpoint_lsn: 0,
+                    start: WAL_HEADER_SIZE as u64,
                 },
             }),
             staged_commits: AtomicUsize::new(0),
@@ -339,6 +377,7 @@ impl WalManager {
                 epoch: 1,
                 base_lsn: initial_next_lsn.max(1),
                 checkpoint_lsn: 0,
+                start: WAL_HEADER_SIZE as u64,
             };
             file.set_len(prealloc_size)?;
             file_len = prealloc_size;
@@ -359,6 +398,7 @@ impl WalManager {
                 Some(t) => t,
                 None => crate::recovery::scan_wal_tail_with_key(
                     &mut file,
+                    hdr.start,
                     hdr.base_lsn,
                     encryption_key.as_ref(),
                 )?,
@@ -405,7 +445,7 @@ impl WalManager {
             }),
             staged_commits: AtomicUsize::new(0),
             total_wal_bytes_written: AtomicU64::new(0),
-            wal_bytes: AtomicU64::new(write_pos.saturating_sub(WAL_HEADER_SIZE as u64)),
+            wal_bytes: AtomicU64::new(write_pos.saturating_sub(header.start)),
             sync_calls: AtomicU64::new(0),
         })
     }
@@ -430,8 +470,8 @@ impl WalManager {
         self.wal_bytes.load(Ordering::Acquire)
     }
 
-    fn set_wal_bytes(&self, write_pos: u64) {
-        self.wal_bytes.store(write_pos.saturating_sub(WAL_HEADER_SIZE as u64), Ordering::Release);
+    fn set_wal_bytes(&self, disk: &WalDiskState) {
+        self.wal_bytes.store(disk.write_pos.saturating_sub(disk.header.start), Ordering::Release);
     }
 
     pub fn stats(&self) -> WalStats {
@@ -442,7 +482,7 @@ impl WalManager {
             flushed_lsn: g.flushed_lsn,
             flushes_count: g.flushes_count,
             batches_merged: g.batches_merged,
-            wal_bytes_written: d.write_pos.saturating_sub(WAL_HEADER_SIZE as u64),
+            wal_bytes_written: d.write_pos.saturating_sub(d.header.start),
             total_wal_bytes_written: self.total_wal_bytes_written.load(Ordering::Relaxed),
             sync_calls: self.sync_calls.load(Ordering::Relaxed),
         }
@@ -605,7 +645,7 @@ impl WalManager {
             }
             Ok(())
         })();
-        self.set_wal_bytes(self.disk.lock().unwrap().write_pos);
+        self.set_wal_bytes(&self.disk.lock().unwrap());
 
         let mut g_post = self.group_state.lock().unwrap();
         g_post.flush_in_progress = false;
@@ -852,43 +892,105 @@ impl WalManager {
         }
         dovetail_common::failpoint::check("wal_after_sync_before_ack");
         disk.write_pos += payload_len as u64;
-        self.set_wal_bytes(disk.write_pos);
+        self.set_wal_bytes(disk);
+        Ok(())
+    }
+    /// Writes what is staged and returns the end of the log. Nobody may commit meanwhile.
+    pub fn cut(&self) -> Result<WalCut> {
+        let lsn = self.current_lsn();
+        if lsn > 0 {
+            self.flush_to_lsn(lsn)?;
+        }
+        Ok(WalCut { pos: self.disk.lock().unwrap().write_pos, lsn })
+    }
+
+    /// Forgets the records before `cut`, once the file of the database has them. Others may commit
+    /// meanwhile: their records move to the front of the file, so that it does not grow forever.
+    ///
+    /// The header says where the log starts, and it fits into one sector. So after a crash the log is
+    /// either still behind the cut or complete at the front, where nothing is needed until then.
+    pub fn finish_checkpoint(&self, cut: WalCut) -> Result<()> {
+        /// So much is copied while commits wait.
+        const SMALL: u64 = 64 * 1024;
+        const FRONT: u64 = WAL_HEADER_SIZE as u64;
+        let mut disk = self.disk.lock().unwrap();
+        if disk.write_pos == cut.pos {
+            return self.start_at_front(&mut disk, cut.lsn, FRONT);
+        }
+        disk.header.epoch += 1;
+        disk.header.checkpoint_lsn = cut.lsn;
+        disk.header.base_lsn = cut.lsn + 1;
+        disk.header.start = cut.pos;
+        disk.write_header()?;
+        self.set_wal_bytes(&disk);
+        drop(disk);
+
+        // With a position of its own, so that it does not disturb those who write.
+        let mut file = OpenOptions::new().read(true).write(true).open(&self.path)?;
+        self.sync(&file)?;
+        dovetail_common::failpoint::check("wal_front_free");
+        let (mut from, mut to) = (cut.pos, FRONT);
+        let fits = |from: u64, to: u64, end: u64| to + (end - from) + 8 <= cut.pos;
+        loop {
+            let end = self.disk.lock().unwrap().write_pos;
+            if !fits(from, to, end) {
+                // The next checkpoint has more room.
+                return Ok(());
+            }
+            if end - from <= SMALL {
+                break;
+            }
+            // In small parts, because every commit syncs what is written here as well.
+            let end = end.min(from + 1024 * 1024);
+            copy_down(&mut file, &mut from, &mut to, end)?;
+            self.sync(&file)?;
+        }
+        let mut disk = self.disk.lock().unwrap();
+        let end = disk.write_pos;
+        if !fits(from, to, end) {
+            return Ok(());
+        }
+        copy_down(&mut file, &mut from, &mut to, end)?;
+        file.seek(SeekFrom::Start(to))?;
+        file.write_all(&[0u8; 8])?;
+        self.sync(&file)?;
+        dovetail_common::failpoint::check("wal_front_written");
+        self.start_at_front(&mut disk, cut.lsn, to)?;
+        dovetail_common::failpoint::check("wal_front_used");
         Ok(())
     }
 
-    /// Resets and recycles the pre-allocated WAL file after all dirty data pages up to
-    /// `checkpoint_lsn` have been flushed and synced to the main `.dtdb` file.
-    pub fn reset_after_checkpoint(&self, checkpoint_lsn: Lsn) -> Result<()> {
-        // First flush any pending staged records before resetting.
-        let cur = self.current_lsn();
-        if cur > 0 {
-            self.flush_to_lsn(cur)?;
+    fn sync(&self, file: &File) -> Result<()> {
+        if self.sync_mode == SyncMode::Full {
+            sync_file_data(file)?;
+            self.sync_calls.fetch_add(1, Ordering::Relaxed);
         }
-        let mut disk_guard = self.disk.lock().unwrap();
-        let disk = &mut *disk_guard;
+        Ok(())
+    }
+
+    /// From now on the log is what is between the header and `end`.
+    fn start_at_front(&self, disk: &mut WalDiskState, checkpoint_lsn: Lsn, end: u64) -> Result<()> {
         disk.header.epoch += 1;
         disk.header.checkpoint_lsn = checkpoint_lsn;
-        disk.header.base_lsn = self.next_lsn.load(Ordering::Acquire);
-        let encoded_hdr = disk.header.encode();
-        let Some(ref mut file) = disk.file else {
-            return Err(DovetailError::InvalidArgument(
-                "Database is opened in read-only mode".into(),
-            ));
-        };
-        file.seek(SeekFrom::Start(0))?;
-        file.write_all(&encoded_hdr)?;
-        file.write_all(&[0u8; 8])?;
-        if disk.prealloc_size > disk.initial_prealloc_size && disk.initial_prealloc_size >= 64 * 1024 {
-            file.set_len(disk.initial_prealloc_size)?;
-            disk.prealloc_size = disk.initial_prealloc_size;
-            disk.filled_to = disk.filled_to.min(disk.prealloc_size);
+        disk.header.base_lsn = checkpoint_lsn + 1;
+        disk.header.start = WAL_HEADER_SIZE as u64;
+        disk.write_header()?;
+        let Some(file) = &mut disk.file else { unreachable!("the header was written") };
+        if end == WAL_HEADER_SIZE as u64 {
+            file.write_all(&[0u8; 8])?;
+        }
+        let size = disk.initial_prealloc_size.max(end + 8);
+        if disk.prealloc_size > size && disk.initial_prealloc_size >= 64 * 1024 {
+            file.set_len(size)?;
+            disk.prealloc_size = size;
+            disk.filled_to = disk.filled_to.min(size);
         }
         if self.sync_mode == SyncMode::Full {
             sync_file_data(file)?;
             self.sync_calls.fetch_add(1, Ordering::Relaxed);
         }
-        disk.write_pos = WAL_HEADER_SIZE as u64;
-        self.set_wal_bytes(disk.write_pos);
+        disk.write_pos = end;
+        self.set_wal_bytes(disk);
         Ok(())
     }
 
@@ -904,6 +1006,7 @@ impl WalManager {
         disk.header.epoch += 1;
         disk.header.checkpoint_lsn = checkpoint_lsn;
         disk.header.base_lsn = self.next_lsn.load(Ordering::Acquire);
+        disk.header.start = WAL_HEADER_SIZE as u64;
         let encoded_hdr = disk.header.encode();
         let Some(ref mut file) = disk.file else {
             return Err(DovetailError::InvalidArgument(
@@ -922,7 +1025,7 @@ impl WalManager {
             self.sync_calls.fetch_add(1, Ordering::Relaxed);
         }
         disk.write_pos = WAL_HEADER_SIZE as u64;
-        self.set_wal_bytes(disk.write_pos);
+        self.set_wal_bytes(disk);
         Ok(())
     }
 }
@@ -967,7 +1070,7 @@ mod tests {
         std::thread::spawn(move || tx.send(other.wal_bytes()));
         assert!(rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap() > 300);
         drop(flush);
-        wal.reset_after_checkpoint(wal.current_lsn()).unwrap();
+        wal.finish_checkpoint(wal.cut().unwrap()).unwrap();
         assert_eq!(wal.wal_bytes(), 0);
         put(9, 5000);
         let len = wal.wal_bytes();
@@ -976,6 +1079,53 @@ mod tests {
         let wal = WalManager::open(&path, SyncMode::Full, 1, DEFAULT_PREALLOC_BYTES).unwrap();
         assert_eq!(wal.wal_bytes(), wal.stats().wal_bytes_written);
         drop(wal);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// What is committed after the cut stays, wherever it is in the file, and the file does not grow.
+    #[test]
+    fn commits_during_a_checkpoint_stay_in_the_log() {
+        let path = std::env::temp_dir().join(format!("dovetail_wal_cut_{}.dtwal", std::process::id()));
+        for key in [None, Some([7; 32])] {
+            let _ = std::fs::remove_file(&path);
+            let open = |tail| WalManager::open_with_key_and_tail(&path, SyncMode::Full, 1, 64 * 1024, key, tail).unwrap();
+            let mut wal = open(None);
+            let mut txn = 0;
+            let mut put = |wal: &WalManager, len: usize| {
+                txn += 1;
+                let payload = WalPayload::PutRow { table_id: 1, key: vec![1; 8], value: vec![0; len] };
+                wal.append_batch_and_commit(txn, &[payload]).unwrap();
+                txn
+            };
+            // Bytes before and after the cut. In the second case the front has no room for the rest, and
+            // the third starts behind the front.
+            for (before, after, moves) in [(100_000, 1000, true), (100, 5000, false), (300_000, 100_000, true), (9000, 0, true)] {
+                put(&wal, before);
+                let cut = wal.cut().unwrap();
+                let mut kept = vec![];
+                if after > 0 {
+                    kept.extend([put(&wal, after), put(&wal, 10)]);
+                }
+                wal.finish_checkpoint(cut).unwrap();
+                assert_eq!(wal.disk.lock().unwrap().header.start == WAL_HEADER_SIZE as u64, moves);
+                assert!(wal.wal_bytes() <= 2 * after as u64 + 500);
+                kept.push(put(&wal, 20));
+                drop(wal);
+                let mut tail = None;
+                for from in [0, cut.lsn] {
+                    let mut found = vec![];
+                    let summary = crate::recovery::replay_wal_batches_with_key(&path, from, key.as_ref(), |_, txn, _| {
+                        found.push(txn);
+                        Ok(())
+                    })
+                    .unwrap();
+                    assert_eq!(found, kept);
+                    tail = Some((summary.valid_end_offset, summary.max_lsn));
+                    drop(open(tail));
+                }
+                wal = open(tail);
+            }
+        }
         let _ = std::fs::remove_file(&path);
     }
 
@@ -1074,7 +1224,7 @@ mod tests {
             }
             if round == 1 {
                 checkpoint_lsn = wal.current_lsn();
-                wal.reset_after_checkpoint(checkpoint_lsn).unwrap();
+                wal.finish_checkpoint(wal.cut().unwrap()).unwrap();
                 first = next;
             }
             drop(wal);

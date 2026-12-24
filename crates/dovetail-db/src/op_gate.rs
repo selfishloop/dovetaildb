@@ -2,7 +2,7 @@
 //! tables outside the WAL (`VACUUM`, `ALTER TABLE`, `TRUNCATE`) and
 //! `CREATE INDEX`, which must not miss a concurrent write, run exclusively.
 //!
-//! Lock order: `OpGate` -> `Database::checkpoint_lock` -> `Database::checkpoint_gate`.
+//! Lock order: `OpGate` -> `Database::checkpoint_turn` -> `Database::checkpoint_gate`.
 
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicUsize, Ordering};

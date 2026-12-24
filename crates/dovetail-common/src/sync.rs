@@ -1,7 +1,38 @@
-//! Makes written file data durable.
+//! Makes written file data durable, and lets jobs take turns.
 
 use std::fs::File;
 use std::io;
+use std::sync::{Arc, Condvar, Mutex};
+
+/// Like a mutex without a value, but another thread may give the turn back.
+#[derive(Default)]
+pub struct Turn {
+    is_taken: Mutex<bool>,
+    ended: Condvar,
+}
+
+/// Gives the turn back when it is dropped.
+pub struct TurnGuard(Arc<Turn>);
+
+impl Turn {
+    pub fn take(self: &Arc<Self>) -> TurnGuard {
+        let is_taken = self.is_taken.lock().unwrap();
+        *self.ended.wait_while(is_taken, |taken| *taken).unwrap() = true;
+        TurnGuard(self.clone())
+    }
+
+    pub fn try_take(self: &Arc<Self>) -> Option<TurnGuard> {
+        let was_taken = std::mem::replace(&mut *self.is_taken.lock().unwrap(), true);
+        (!was_taken).then(|| TurnGuard(self.clone()))
+    }
+}
+
+impl Drop for TurnGuard {
+    fn drop(&mut self) {
+        *self.0.is_taken.lock().unwrap_or_else(|e| e.into_inner()) = false;
+        self.0.ended.notify_one();
+    }
+}
 
 /// Like `File::sync_data`, but on Windows without writing file metadata that is not needed to read
 /// the data back, such as the time of the last write. The cache of the disk is flushed as well.

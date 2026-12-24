@@ -26,28 +26,29 @@ pub struct RecoveryPlan {
 }
 
 /// Scans a WAL file from offset 64 forward (plaintext).
-pub fn scan_wal_file(file: &mut File, base_lsn: Lsn) -> Result<WalScanResult> {
-    scan_wal_file_with_key(file, base_lsn, None)
+pub fn scan_wal_file(file: &mut File, start: u64, base_lsn: Lsn) -> Result<WalScanResult> {
+    scan_wal_file_with_key(file, start, base_lsn, None)
 }
 
 /// Scans a WAL file from offset 64 forward, stopping cleanly at the first zero sentinel,
 /// torn write (CRC32C/Poly1305 mismatch), or stale record from an older epoch (lsn < min_expected_lsn).
 pub fn scan_wal_file_with_key(
     file: &mut File,
+    start: u64,
     base_lsn: Lsn,
     key: Option<&[u8; 32]>,
 ) -> Result<WalScanResult> {
     let file_len = file.metadata()?.len() as usize;
-    if file_len <= WAL_HEADER_SIZE {
+    if file_len as u64 <= start {
         return Ok(WalScanResult {
             records: Vec::new(),
-            valid_end_offset: WAL_HEADER_SIZE as u64,
+            valid_end_offset: start,
             max_lsn: base_lsn.saturating_sub(1),
         });
     }
 
-    file.seek(SeekFrom::Start(WAL_HEADER_SIZE as u64))?;
-    let mut raw = vec![0u8; file_len - WAL_HEADER_SIZE];
+    file.seek(SeekFrom::Start(start))?;
+    let mut raw = vec![0u8; file_len - start as usize];
     file.read_exact(&mut raw)?;
 
     let mut records = Vec::new();
@@ -69,7 +70,7 @@ pub fn scan_wal_file_with_key(
 
     Ok(WalScanResult {
         records,
-        valid_end_offset: (WAL_HEADER_SIZE + offset) as u64,
+        valid_end_offset: start + offset as u64,
         max_lsn,
     })
 }
@@ -115,7 +116,7 @@ pub fn analyze_wal_for_recovery_with_key(
     let hdr = WalHeader::decode(&hdr_buf)?;
     let effective_checkpoint = db_checkpoint_lsn.max(hdr.checkpoint_lsn);
 
-    let scan = scan_wal_file_with_key(&mut file, hdr.base_lsn, key)?;
+    let scan = scan_wal_file_with_key(&mut file, hdr.start, hdr.base_lsn, key)?;
 
     let mut seen_txns = HashSet::new();
     let mut committed_txns = HashSet::new();
@@ -179,20 +180,21 @@ pub struct StreamingRecoverySummary {
 /// bounded 256 KiB stream buffer (never allocates a `Vec<WalRecord>`!).
 pub fn scan_wal_tail_with_key(
     file: &mut File,
+    start: u64,
     base_lsn: Lsn,
     key: Option<&[u8; 32]>,
 ) -> Result<(u64, Lsn)> {
     let file_len = file.metadata()?.len();
-    if file_len <= WAL_HEADER_SIZE as u64 {
-        return Ok((WAL_HEADER_SIZE as u64, base_lsn.saturating_sub(1)));
+    if file_len <= start {
+        return Ok((start, base_lsn.saturating_sub(1)));
     }
-    file.seek(SeekFrom::Start(WAL_HEADER_SIZE as u64))?;
+    file.seek(SeekFrom::Start(start))?;
     let mut reader = BufReader::with_capacity(256 * 1024, file);
     let mut rec_buf: Vec<u8> = Vec::with_capacity(4096);
     let mut min_lsn = base_lsn.max(1);
     let mut max_lsn = base_lsn.saturating_sub(1);
     let mut valid_bytes = 0u64;
-    let remaining_total = file_len - WAL_HEADER_SIZE as u64;
+    let remaining_total = file_len - start;
 
     while valid_bytes + (WAL_RECORD_HEADER_SIZE as u64) <= remaining_total {
         let mut prefix = [0u8; 8];
@@ -231,7 +233,7 @@ pub fn scan_wal_tail_with_key(
             }
         }
     }
-    Ok((WAL_HEADER_SIZE as u64 + valid_bytes, max_lsn))
+    Ok((start + valid_bytes, max_lsn))
 }
 
 /// The operations of a `BatchOps` payload.
@@ -302,12 +304,12 @@ where
     file.read_exact(&mut hdr_buf)?;
     let hdr = WalHeader::decode(&hdr_buf)?;
     let effective_checkpoint = db_checkpoint_lsn.max(hdr.checkpoint_lsn);
-    if file_len == WAL_HEADER_SIZE as u64 {
+    if file_len <= hdr.start {
         return Ok(StreamingRecoverySummary {
             checkpoint_lsn: effective_checkpoint,
             max_lsn: effective_checkpoint,
             max_txn_id: 0,
-            valid_end_offset: WAL_HEADER_SIZE as u64,
+            valid_end_offset: hdr.start,
             replayed_records: 0,
         });
     }
@@ -329,6 +331,7 @@ where
     }
 
     // Large records are read past this buffer.
+    file.seek(SeekFrom::Start(hdr.start))?;
     let mut reader = BufReader::with_capacity(64 * 1024, file);
     let mut spare_buf: Vec<u8> = Vec::new();
     let mut rec_buf: Vec<u8> = Vec::with_capacity(4096);
@@ -344,7 +347,7 @@ where
     let mut max_lsn = hdr.base_lsn.saturating_sub(1);
     let mut max_txn_id: TxnId = 0;
     let mut valid_bytes = 0u64;
-    let remaining_total = file_len - WAL_HEADER_SIZE as u64;
+    let remaining_total = file_len - hdr.start;
 
     let replay_single_payload = |lsn: Lsn,
                                  txn_id: TxnId,
@@ -517,7 +520,7 @@ where
     // Pass 2: Fallback ONLY when encrypted or when an uncommitted txn exceeded the 8 MiB staging cap!
     if overflowed_single_pass && !committed_txns.is_empty() && max_lsn > effective_checkpoint {
         let mut file = reader.into_inner();
-        file.seek(SeekFrom::Start(WAL_HEADER_SIZE as u64))?;
+        file.seek(SeekFrom::Start(hdr.start))?;
         let mut reader = BufReader::with_capacity(256 * 1024, file);
         let mut pos = 0u64;
         let mut min_lsn2 = hdr.base_lsn.max(1);
@@ -601,7 +604,7 @@ where
         checkpoint_lsn: effective_checkpoint,
         max_lsn: max_lsn.max(effective_checkpoint),
         max_txn_id,
-        valid_end_offset: WAL_HEADER_SIZE as u64 + valid_bytes,
+        valid_end_offset: hdr.start + valid_bytes,
         replayed_records: replayed,
     })
 }

@@ -33,6 +33,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering}
 use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::time::Instant;
 
+use dovetail_common::sync::Turn;
 use dovetail_common::{DovetailError, Result, TableId, TableSchema, Value, INVALID_PAGE_ID};
 use dovetail_json::{parse_json_to_djb, JsonKeyDict};
 use dovetail_storage::{BTree, BufferPool, FileLock, Pager};
@@ -236,7 +237,9 @@ pub struct Database {
     /// Shared by all statements; exclusive for `VACUUM` and the integrity check.
     pub(crate) ops: op_gate::OpGate,
     /// Held by checkpoints.
-    checkpoint_lock: Mutex<()>,
+    checkpoint_turn: Arc<Turn>,
+    /// Finishes the last automatic checkpoint.
+    checkpoint_thread: Mutex<Option<std::thread::JoinHandle<()>>>,
     /// Set while a checkpoint waits for the running write transactions; new ones wait for it.
     writers_paused: AtomicBool,
     pause_lock: Mutex<()>,
@@ -246,9 +249,9 @@ pub struct Database {
     /// Commits hold it shared and checkpoints exclusively, so that every commit is either in the pages
     /// that a checkpoint writes or in the log after it.
     pub(crate) checkpoint_gate: RwLock<()>,
+    /// Set while a checkpoint keeps commits waiting.
     pub(crate) checkpoint_in_progress: AtomicBool,
-    pub(crate) checkpoints_completed: AtomicU64,
-    pub(crate) last_checkpoint_us: AtomicU64,
+    pub(crate) checkpoints: Arc<maintenance::CheckpointStats>,
 }
 
 impl Database {
@@ -265,7 +268,6 @@ impl Database {
         }
         let pager = Arc::new(Pager::open_with_options(db_path, opts.encryption_key, opts.read_only)?);
         let pool = Arc::new(BufferPool::new(pager.clone(), opts.buffer_pool_pages));
-        pool.set_sync_on_evict(opts.sync_mode == SyncMode::Full);
         let meta = pager.meta_snapshot();
         let catalog_tree = if meta.catalog_root_page == INVALID_PAGE_ID {
             if opts.read_only {
@@ -337,15 +339,15 @@ impl Database {
             logging_keys: Mutex::new(()),
             auto_checkpoint_threshold: opts.wal_checkpoint_threshold_bytes,
             ops: op_gate::OpGate::default(),
-            checkpoint_lock: Mutex::new(()),
+            checkpoint_turn: Arc::default(),
+            checkpoint_thread: Mutex::default(),
             writers_paused: AtomicBool::new(false),
             pause_lock: Mutex::new(()),
             pause_ended: Condvar::new(),
             next_auto_checkpoint: Mutex::new(None),
             checkpoint_gate: RwLock::new(()),
             checkpoint_in_progress: AtomicBool::new(false),
-            checkpoints_completed: AtomicU64::new(0),
-            last_checkpoint_us: AtomicU64::new(0),
+            checkpoints: Arc::default(),
         };
         if is_old && !db.read_only {
             // New entries in the log refer to the catalog in the format of this version.
@@ -417,6 +419,9 @@ impl Drop for Database {
         const LONG_LOG: u64 = 1024 * 1024;
         if self.ensure_writable().is_err() {
             return;
+        }
+        if let Some(thread) = self.checkpoint_thread.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            let _ = thread.join();
         }
         for sequence in self.catalog().sequences.values().filter(|s| !session::is_temporary(&s.name)) {
             let Ok(mut at) = sequence.state.lock() else { continue };

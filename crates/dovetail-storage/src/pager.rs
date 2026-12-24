@@ -3,7 +3,7 @@ use std::fs::{File, OpenOptions};
 use std::io::{BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 
 use dovetail_common::{
     aead_poly1305_tag, chacha20_poly1305_decrypt_in_place, chacha20_poly1305_encrypt_in_place,
@@ -21,6 +21,9 @@ pub const META_SLOT_SIZE: usize = PAGE_SIZE / 2;
 /// Encrypted on-disk frame size for pages >= 1: 12B nonce + 16384B ciphertext + 16B Poly1305 tag.
 const ENCRYPTED_PAGE_DISK_SIZE: usize = 12 + PAGE_SIZE + 16;
 
+/// Commits wait behind what others have given to the disk, so that is never much more than 2 MiB.
+const PAGES_PER_SYNC: usize = 128;
+
 const DWB_MAGIC: &[u8; 8] = b"DTDWB001";
 const DWB_FOOTER: &[u8; 8] = b"DWB_DONE";
 const DWB_HEADER_LEN: usize = 16; // 8B magic + 4B count + 4B hdr_crc32c
@@ -33,6 +36,7 @@ const DWB_RECORD_HDR_LEN: usize = 20; // 4B page_id + 8B offset + 4B len + 4B pa
 /// shrinking larger ones back to 0 after `.dtdb` sync, as they would double the size of small databases.
 const DWB_PERSIST_MAX_BYTES: u64 = 256 * 1024;
 
+#[derive(Default)]
 struct DwbState {
     file: Option<File>,
     file_len: u64,
@@ -606,13 +610,14 @@ impl Pager {
         Ok(())
     }
 
-    /// Appends the meta slot that `change` leads to, as a record of a doublewrite batch.
-    fn push_meta_record(&self, change: &impl Fn(&mut MetaHeader), out: &mut Vec<u8>) {
-        // The header in memory changes only once the batch is safe, as others may write it before.
-        let mut meta = self.meta_snapshot();
-        change(&mut meta);
-        meta.meta_gen = meta.meta_gen.saturating_add(1);
-        meta.nonce_counter = self.nonce_gen.load(Ordering::Acquire);
+    /// `meta` as the next generation.
+    fn next_generation(&self, meta: &MetaHeader) -> MetaHeader {
+        let meta_gen = self.meta.lock().unwrap().meta_gen.saturating_add(1);
+        MetaHeader { meta_gen, nonce_counter: self.nonce_gen.load(Ordering::Acquire), ..meta.clone() }
+    }
+
+    /// Appends the slot of `meta` as a record of a doublewrite batch.
+    fn push_meta_record(&self, meta: &MetaHeader, out: &mut Vec<u8>) {
         let slot = meta.encode_slot(self.encryption_key.as_ref());
         debug_assert!(slot[DWB_META_LEN..].iter().all(|&b| b == 0));
         let payload = &slot[..DWB_META_LEN];
@@ -621,6 +626,16 @@ impl Pager {
         out.extend_from_slice(&(DWB_META_LEN as u32).to_le_bytes());
         out.extend_from_slice(&crc32c(payload).to_le_bytes());
         out.extend_from_slice(payload);
+    }
+
+    /// Writes `meta`, the next generation. Pages may have been allocated since it was made, so the one in
+    /// memory keeps its own count and free list.
+    fn install_meta(&self, meta: &MetaHeader) -> Result<()> {
+        let slot = meta.encode_slot(self.encryption_key.as_ref());
+        let mut current = self.meta.lock().unwrap();
+        write_all_at(&self.file, &slot, (meta.meta_gen & 1) * META_SLOT_SIZE as u64)?;
+        *current = MetaHeader { page_count: current.page_count, free_list_head: current.free_list_head, ..meta.clone() };
+        Ok(())
     }
 
     /// Returns the byte offset (0 or 8192) of the currently active A/B meta slot in Page 0.
@@ -733,103 +748,12 @@ impl Pager {
         }
     }
 
-    /// Atomically persists a batch of prepared page frames through the Doublewrite Buffer (`.dtdwb`):
-    /// 1. Write all complete frames, the new meta slot and the `DWB_DONE` footer to `.dtdwb` and `fsync` it.
-    /// 2. Write all frames and the meta slot to `.dtdb` at their exact offsets and `fsync` `.dtdb`.
-    /// 3. Delete `.dtdwb`.
-    /// A crash at any point either leaves `.dtdb` untouched or replays the complete `.dtdwb` on reopen.
-    /// `change_meta` is applied to the meta header as part of the batch.
-    pub fn write_prepared_doublewritten_with_meta(
-        &self,
-        frames: &[(PageId, u64, Vec<u8>)],
-        change_meta: impl Fn(&mut MetaHeader),
-    ) -> Result<()> {
-        if frames.is_empty() {
-            self.update_meta(change_meta)?;
-            self.file.sync_data()?;
-            return Ok(());
-        }
-        let mut dwb_guard = self.dwb_lock.lock().unwrap();
-        self.ensure_dwb_file_open(&mut dwb_guard)?;
-
-        let total_payload_bytes: usize = frames.iter().map(|(_, _, p)| p.len()).sum();
-        let total_len = DWB_HEADER_LEN
-            + frames.len() * DWB_RECORD_HDR_LEN
-            + total_payload_bytes
-            + DWB_RECORD_HDR_LEN
-            + DWB_META_LEN
-            + DWB_FOOTER.len();
-        let mut buf = Vec::with_capacity(total_len);
-        buf.extend_from_slice(DWB_MAGIC);
-        buf.extend_from_slice(&(frames.len() as u32 + 1).to_le_bytes());
-        let hdr_crc = crc32c(&buf[0..12]);
-        buf.extend_from_slice(&hdr_crc.to_le_bytes());
-
-        for (pid, offset, payload) in frames {
-            if *pid == 0 || *offset < PAGE_SIZE as u64 {
-                return Err(DovetailError::InvalidArgument(
-                    "Invalid page 0 target in doublewrite batch".into(),
-                ));
-            }
-            buf.extend_from_slice(&pid.to_le_bytes());
-            buf.extend_from_slice(&offset.to_le_bytes());
-            buf.extend_from_slice(&(payload.len() as u32).to_le_bytes());
-            buf.extend_from_slice(&crc32c(payload).to_le_bytes());
-            buf.extend_from_slice(payload);
-        }
-        self.push_meta_record(&change_meta, &mut buf);
-        buf.extend_from_slice(DWB_FOOTER);
-
-        {
-            let dwb_file = dwb_guard.file.as_mut().unwrap();
-            dwb_file.seek(SeekFrom::Start(0))?;
-            // Truncate partial write on failpoint before DWB_DONE footer is persisted!
-            #[cfg(feature = "failpoints")]
-            if dovetail_common::failpoint::is_armed("dwb_mid_write") && buf.len() > DWB_HEADER_LEN {
-                let half = (buf.len() / 2).max(DWB_HEADER_LEN);
-                let _ = dwb_file.write_all(&buf[..half]);
-                let _ = dwb_file.sync_data();
-                dovetail_common::failpoint::check("dwb_mid_write");
-            }
-            dwb_file.write_all(&buf)?;
-            self.dwb_bytes_written
-                .fetch_add(buf.len() as u64, Ordering::Relaxed);
-            dwb_file.sync_data()?;
-            self.sync_calls.fetch_add(1, Ordering::Relaxed);
-        }
-        dwb_guard.active_flush = true;
-
-        let mut pages = PageRunWriter::new(self);
-        for (_, offset, payload) in frames {
-            #[cfg(feature = "failpoints")]
-            if dovetail_common::failpoint::is_armed("dwb_after_sync_mid_data_flush")
-                && payload.len() >= 4096
-            {
-                let torn = vec![0xA5u8; 4096];
-                let _ = write_all_at(&self.file, &torn, *offset);
-                let _ = self.file.sync_data();
-                dovetail_common::failpoint::check("dwb_after_sync_mid_data_flush");
-            }
-            pages.write(payload, *offset)?;
-        }
-        pages.finish()?;
-        self.update_meta(change_meta)?;
-        self.file.sync_data()?;
-        self.sync_calls.fetch_add(1, Ordering::Relaxed);
-        Self::invalidate_dwb_file(&mut dwb_guard, buf.len() as u64);
-        Ok(())
-    }
-
-    pub fn write_prepared_doublewritten(&self, frames: &[(PageId, u64, Vec<u8>)]) -> Result<()> {
-        if frames.is_empty() {
-            return Ok(());
-        }
-        self.write_prepared_doublewritten_with_meta(frames, |_| ())
-    }
-
     /// Opens a streaming Doublewrite Buffer session that keeps peak RAM bounded (<= 2 MiB)
     /// while reusing the persistent `.dtdwb` file handle across checkpoints (ZERO create/unlink churn!).
-    pub fn begin_doublewrite_stream(&self) -> Result<DoublewriteStream<'_>> {
+    /// There may be only one at a time.
+    ///
+    /// A crash at any point either leaves `.dtdb` untouched or replays the complete `.dtdwb` on reopen.
+    pub fn begin_doublewrite_stream(self: &Arc<Self>) -> Result<DoublewriteStream> {
         let mut guard = self.dwb_lock.lock().unwrap();
         self.ensure_dwb_file_open(&mut guard)?;
         {
@@ -838,19 +762,13 @@ impl Pager {
             f.write_all(&[0u8; DWB_HEADER_LEN])?;
         }
         Ok(DoublewriteStream {
-            pager: self,
-            guard,
+            pager: self.clone(),
+            state: std::mem::take(&mut *guard),
             total_count: 0,
             written_len: DWB_HEADER_LEN as u64,
             stage_buf: Vec::new(),
             committed: false,
         })
-    }
-
-    /// Writes a single page through the Doublewrite Buffer (used for safe dirty eviction).
-    pub fn write_page_doublewritten(&self, page_id: PageId, page: &mut Page) -> Result<()> {
-        let prepared = self.prepare_disk_frame(page_id, page)?;
-        self.write_prepared_doublewritten(&[prepared])
     }
 
     /// Writes prepared CRC32C/AEAD frames directly to `.dtdb` without intermediate doublewrite `fsync`.
@@ -932,6 +850,34 @@ impl Pager {
         meta.free_list_head = page_id;
         self.write_meta_slot_locked(&mut meta)?;
         Ok(())
+    }
+
+    /// Returns pages to the free list of the file. Nothing in the file may refer to them anymore.
+    ///
+    /// Others can take pages from the list meanwhile, so only the last step holds the lock.
+    pub fn free_pages(&self, ids: &[PageId]) -> Result<()> {
+        let Some((&last, rest)) = ids.split_last() else { return Ok(()) };
+        let write = |id: PageId, next: PageId| {
+            let mut page = Page::new();
+            page.init(id, PageType::Free);
+            page.set_next_page_id(next);
+            self.write_page(id, &mut page)
+        };
+        for (i, (&id, &next)) in rest.iter().zip(&ids[1..]).enumerate() {
+            write(id, next)?;
+            if i % PAGES_PER_SYNC == PAGES_PER_SYNC - 1 {
+                self.sync()?;
+            }
+        }
+        self.sync()?;
+        {
+            let mut meta = self.meta.lock().unwrap();
+            // If only the header reaches the disk, this page is not a free one and ends the list.
+            write(last, meta.free_list_head)?;
+            meta.free_list_head = ids[0];
+            self.write_meta_slot_locked(&mut meta)?;
+        }
+        self.sync()
     }
 
     /// Re-reads Page 0 directly from disk and verifies that at least one A/B meta slot
@@ -1046,16 +992,22 @@ impl<'a> PageRunWriter<'a> {
 
 /// Streaming Doublewrite Buffer batch writer keeping RAM bounded (<= 2 MiB) while reusing
 /// the persistent `.dtdwb` file handle (ZERO create/unlink churn across checkpoints).
-pub struct DoublewriteStream<'a> {
-    pager: &'a Pager,
-    guard: MutexGuard<'a, DwbState>,
+pub struct DoublewriteStream {
+    pager: Arc<Pager>,
+    /// Taken from the pager, and given back at the end.
+    state: DwbState,
     total_count: u32,
     written_len: u64,
     stage_buf: Vec<u8>,
     committed: bool,
 }
 
-impl<'a> DoublewriteStream<'a> {
+impl DoublewriteStream {
+    /// Another handle to `.dtdwb`, to sync it while others write.
+    pub fn file(&self) -> Result<File> {
+        Ok(self.state.file.as_ref().expect("opened at the start").try_clone()?)
+    }
+
     pub fn push_chunk(&mut self, frames: &[(PageId, u64, Vec<u8>)]) -> Result<()> {
         if frames.is_empty() {
             return Ok(());
@@ -1077,7 +1029,7 @@ impl<'a> DoublewriteStream<'a> {
             self.stage_buf.extend_from_slice(&crc32c(payload).to_le_bytes());
             self.stage_buf.extend_from_slice(payload);
         }
-        let f = self.guard.file.as_mut().unwrap();
+        let f = self.state.file.as_mut().unwrap();
         f.write_all(&self.stage_buf)?;
         dovetail_common::failpoint::check("dwb_mid_write");
         self.written_len += self.stage_buf.len() as u64;
@@ -1088,21 +1040,22 @@ impl<'a> DoublewriteStream<'a> {
         Ok(())
     }
 
-    /// `change_meta` is applied to the meta header as part of the batch.
-    pub fn commit_with_meta(mut self, change_meta: impl Fn(&mut MetaHeader)) -> Result<()> {
+    /// Writes the pages to `.dtdb`, and `meta` as part of the batch.
+    pub fn commit(mut self, meta: &MetaHeader) -> Result<()> {
         self.committed = true;
+        let meta = self.pager.next_generation(meta);
         if self.total_count == 0 {
-            Pager::invalidate_dwb_file(&mut self.guard, self.written_len);
-            self.pager.update_meta(change_meta)?;
+            Pager::invalidate_dwb_file(&mut self.state, self.written_len);
+            self.pager.install_meta(&meta)?;
             self.pager.file.sync_data()?;
             self.pager.sync_calls.fetch_add(1, Ordering::Relaxed);
             return Ok(());
         }
         // Finalize `.dtdwb` with footer + real 16-byte header and ONE fsync!
         {
-            let dwb_file = self.guard.file.as_mut().unwrap();
+            let dwb_file = self.state.file.as_mut().unwrap();
             let mut end = Vec::new();
-            self.pager.push_meta_record(&change_meta, &mut end);
+            self.pager.push_meta_record(&meta, &mut end);
             end.extend_from_slice(DWB_FOOTER);
             dwb_file.write_all(&end)?;
             self.written_len += end.len() as u64;
@@ -1116,17 +1069,21 @@ impl<'a> DoublewriteStream<'a> {
             dwb_file.sync_data()?;
             self.pager.sync_calls.fetch_add(1, Ordering::Relaxed);
         }
-        self.guard.active_flush = true;
+        self.state.active_flush = true;
 
         // Stream verified records from persistent `.dtdwb` into `.dtdb` with bounded RAM!
         {
-            let dwb_file = self.guard.file.as_mut().unwrap();
+            let dwb_file = self.state.file.as_mut().unwrap();
             dwb_file.seek(SeekFrom::Start(DWB_HEADER_LEN as u64))?;
             let mut reader = BufReader::with_capacity(256 * 1024, dwb_file);
             let mut rec_hdr = [0u8; DWB_RECORD_HDR_LEN];
             let mut payload = Vec::with_capacity(ENCRYPTED_PAGE_DISK_SIZE);
-            let mut pages = PageRunWriter::new(self.pager);
-            for _ in 0..self.total_count {
+            let mut pages = PageRunWriter::new(&self.pager);
+            for i in 0..self.total_count as usize {
+                if i > 0 && i % PAGES_PER_SYNC == 0 {
+                    pages.finish()?;
+                    self.pager.sync()?;
+                }
                 reader.read_exact(&mut rec_hdr)?;
                 let offset = u64::from_le_bytes(rec_hdr[4..12].try_into().unwrap());
                 let plen = u32::from_le_bytes(rec_hdr[12..16].try_into().unwrap()) as usize;
@@ -1144,23 +1101,20 @@ impl<'a> DoublewriteStream<'a> {
             }
             pages.finish()?;
         }
-        self.pager.update_meta(change_meta)?;
+        self.pager.install_meta(&meta)?;
         self.pager.file.sync_data()?;
         self.pager.sync_calls.fetch_add(1, Ordering::Relaxed);
-        Pager::invalidate_dwb_file(&mut self.guard, self.written_len);
+        Pager::invalidate_dwb_file(&mut self.state, self.written_len);
         Ok(())
-    }
-
-    pub fn commit(self) -> Result<()> {
-        self.commit_with_meta(|_| ())
     }
 }
 
-impl Drop for DoublewriteStream<'_> {
+impl Drop for DoublewriteStream {
     fn drop(&mut self) {
         if !self.committed {
             // Uncommitted partial stream (no valid header/footer) — invalidate header cleanly.
-            Pager::invalidate_dwb_file(&mut self.guard, self.written_len);
+            Pager::invalidate_dwb_file(&mut self.state, self.written_len);
         }
+        *self.pager.dwb_lock.lock().unwrap_or_else(|e| e.into_inner()) = std::mem::take(&mut self.state);
     }
 }

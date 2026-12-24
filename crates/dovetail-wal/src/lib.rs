@@ -10,4 +10,4 @@ pub use recovery::{
     replay_wal_batches_with_key, replay_wal_streaming_borrowed_with_key, replay_wal_streaming_with_key, scan_wal_file,
     scan_wal_file_with_key, RecoveryPlan, StreamingRecoverySummary, WalScanResult,
 };
-pub use wal_manager::{SyncMode, WalHeader, WalManager, WalStats, DEFAULT_PREALLOC_BYTES};
+pub use wal_manager::{SyncMode, WalCut, WalHeader, WalManager, WalStats, DEFAULT_PREALLOC_BYTES};

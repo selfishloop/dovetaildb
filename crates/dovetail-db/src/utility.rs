@@ -343,8 +343,8 @@ fn statistics(db: &Database) -> Vec<(&'static str, i64)> {
         ("version_store_entries", db.version_store.len() as i64),
         ("version_store_bytes", db.version_store.approx_bytes() as i64),
         ("checkpoint_in_progress", db.checkpoint_in_progress.load(Ordering::Acquire) as i64),
-        ("checkpoints_completed", db.checkpoints_completed.load(Ordering::Acquire) as i64),
-        ("last_checkpoint_us", db.last_checkpoint_us.load(Ordering::Acquire) as i64),
+        ("checkpoints_completed", db.checkpoints.completed.load(Ordering::Acquire) as i64),
+        ("last_checkpoint_us", db.checkpoints.last_us.load(Ordering::Acquire) as i64),
         ("txn_statuses_len", db.txn_mgr.status_table_len() as i64),
     ]
 }

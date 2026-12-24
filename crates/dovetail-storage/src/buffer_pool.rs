@@ -76,10 +76,11 @@ fn spill_read_exact_at(file: &File, mut buf: &mut [u8], mut offset: u64) -> std:
     Ok(())
 }
 
+use dovetail_common::sync::{Turn, TurnGuard};
 use dovetail_common::{DovetailError, PageId, Result, INVALID_PAGE_ID};
 
 use crate::page::{Page, PageType, PAGE_SIZE};
-use crate::pager::{MetaHeader, Pager};
+use crate::pager::{DoublewriteStream, MetaHeader, Pager};
 
 const PAGE_TABLE_SHARDS: usize = 64;
 
@@ -183,16 +184,13 @@ struct SpillSlot {
     gen: u64,
 }
 
+/// So many pages are copied and synced at once, about 2 MiB.
+const CHUNK_PAGES: usize = 128;
+
 /// Where a flush copied a dirty page from; used to mark exactly that version clean afterwards.
 enum FlushedCopy {
     Frame { fid: usize, version: u64 },
     Spill { gen: u64 },
-}
-
-#[derive(Clone, Copy, PartialEq)]
-enum FlushMode {
-    Doublewrite,
-    Direct { sync: bool },
 }
 
 impl UncommittedSpillStore {
@@ -506,6 +504,93 @@ impl S3FifoState {
     }
 }
 
+/// Brings the pages of a checkpoint to the file, as they were when it began. Others can change them
+/// meanwhile.
+///
+/// If it is dropped before its end, nothing has happened.
+pub struct PendingFlush {
+    pool: Arc<BufferPool>,
+    _turn: TurnGuard,
+    pids: Vec<PageId>,
+    meta: MetaHeader,
+    /// Pages to give back once nothing in the file refers to them.
+    frees: Vec<PageId>,
+}
+
+/// What a running flush still has to copy. Whoever wants to change such a page copies it first.
+#[derive(Default)]
+struct FlushSnapshot {
+    /// Spares writers the lock while there is no flush.
+    is_active: AtomicBool,
+    waiting: Mutex<HashSet<PageId, BuildHasherDefault<PageIdHasher>>>,
+    /// Copies by writers that are not in the stream yet.
+    saving: AtomicUsize,
+    stream: Mutex<Option<DoublewriteStream>>,
+    /// Pages from here on need no doublewrite.
+    direct_from: AtomicU32,
+    /// Why a writer could not save a page. The writer itself goes on.
+    error: Mutex<Option<DovetailError>>,
+}
+
+impl PendingFlush {
+    /// Also gives back the pages that are not used anymore.
+    pub fn with_deferred_frees(mut self) -> Self {
+        self.frees.append(&mut self.pool.pending_frees.lock().unwrap());
+        self
+    }
+
+    pub fn finish(mut self) -> Result<()> {
+        let pool = self.pool.clone();
+        let snapshot = &pool.snapshot;
+        let mut flushed = Vec::with_capacity(self.pids.len());
+        let direct_from = snapshot.direct_from.load(Ordering::Acquire);
+        let (rest, fresh) = self.pids.split_at(self.pids.partition_point(|&pid| pid < direct_from));
+        // Syncing small parts keeps the queue of the disk short, in which commits wait as well.
+        for part in fresh.chunks(CHUNK_PAGES) {
+            pool.save_pages(pool.copy_pages(part, &mut flushed)?)?;
+            pool.pager.sync()?;
+        }
+        for (i, part) in rest.chunks(CHUNK_PAGES).enumerate() {
+            if i > 0 {
+                let file = snapshot.stream.lock().unwrap().as_ref().expect("until the end").file()?;
+                file.sync_data()?;
+            }
+            pool.save_pages(pool.copy_pages(part, &mut flushed)?)?;
+        }
+        while snapshot.saving.load(Ordering::Acquire) > 0 {
+            std::thread::yield_now();
+        }
+        snapshot.is_active.store(false, Ordering::Release);
+        if let Some(e) = snapshot.error.lock().unwrap().take() {
+            return Err(e);
+        }
+        if !fresh.is_empty() {
+            // Those that writers have saved.
+            pool.pager.sync()?;
+            dovetail_common::failpoint::check("flush_after_fresh_pages");
+        }
+        let stream = snapshot.stream.lock().unwrap().take().expect("only taken here");
+        stream.commit(&self.meta)?;
+        pool.fresh_from.store(self.meta.page_count, Ordering::Release);
+        flushed.iter().for_each(|(pid, source)| pool.mark_clean_if_unchanged(*pid, source));
+        pool.free_pages(&std::mem::take(&mut self.frees))
+    }
+}
+
+impl Drop for PendingFlush {
+    fn drop(&mut self) {
+        let snapshot = &self.pool.snapshot;
+        snapshot.is_active.store(false, Ordering::Release);
+        snapshot.waiting.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        while snapshot.saving.load(Ordering::Acquire) > 0 {
+            std::thread::yield_now();
+        }
+        snapshot.stream.lock().unwrap_or_else(|e| e.into_inner()).take();
+        snapshot.error.lock().unwrap_or_else(|e| e.into_inner()).take();
+        self.pool.pending_frees.lock().unwrap_or_else(|e| e.into_inner()).append(&mut self.frees);
+    }
+}
+
 /// One shard of the page table, on its own cache lines.
 #[derive(Default)]
 #[repr(align(64))]
@@ -531,16 +616,14 @@ pub struct BufferPool {
     evictor: Mutex<S3FifoState>,
     pending_frees: Mutex<Vec<PageId>>,
     /// Serialises flushes so an older copy of a page can never overwrite a newer one on disk.
-    flush_lock: Mutex<()>,
+    flush_turn: Arc<Turn>,
+    snapshot: FlushSnapshot,
     /// From this page on, nothing that is on disk refers to a page.
     fresh_from: AtomicU32,
     /// NO-STEAL tracking: number of explicit uncommitted write transactions currently open.
     active_write_txns: AtomicUsize,
     /// Monotonic epoch bumped whenever `active_write_txns` drops back to 0.
     committed_epoch: AtomicU64,
-    /// When true (`SyncMode::Full`), dirty evictions flush via DoublewriteStream + 2x fsync.
-    /// When false (`SyncMode::Normal`), dirty evictions write directly to OS cache and defer fsync to `checkpoint()`.
-    sync_on_evict: AtomicBool,
     misses: AtomicU64,
 }
 
@@ -642,21 +725,17 @@ impl BufferPool {
             frame_hints: (0..2 * capacity.next_power_of_two()).map(|_| AtomicU32::new(0)).collect(),
             evictor: Mutex::new(S3FifoState::new(capacity, &spill_base)),
             pending_frees: Mutex::new(Vec::new()),
-            flush_lock: Mutex::new(()),
+            flush_turn: Arc::default(),
+            snapshot: FlushSnapshot::default(),
             fresh_from,
             active_write_txns: AtomicUsize::new(0),
             committed_epoch: AtomicU64::new(1),
-            sync_on_evict: AtomicBool::new(true),
             misses: AtomicU64::new(0),
         }
     }
 
     /// Configures whether dirty-page evictions perform full doublewrite + fsync (`true` for `SyncMode::Full`)
     /// or write directly to OS page cache with fsync deferred to `checkpoint()` (`false` for `SyncMode::Normal`).
-    pub fn set_sync_on_evict(&self, sync: bool) {
-        self.sync_on_evict.store(sync, Ordering::Release);
-    }
-
     /// Marks the start of an explicit uncommitted write transaction (enables NO-STEAL protection).
     #[inline]
     pub fn begin_write_txn(&self) {
@@ -927,7 +1006,7 @@ impl BufferPool {
         let fid = self.pin_page(page_id)?;
         let frame = &self.frames[fid];
         let guard = frame.page.write().unwrap();
-        self.mark_uncommitted_if_active(frame);
+        self.before_change(frame, &guard);
         Ok(PageWriteGuard { frame, guard })
     }
 
@@ -955,7 +1034,7 @@ impl BufferPool {
             frame.pin_count.fetch_sub(1, Ordering::Release);
             return None;
         }
-        self.mark_uncommitted_if_active(frame);
+        self.before_change(frame, &guard);
         Some(PageWriteGuard { frame, guard })
     }
 
@@ -964,7 +1043,7 @@ impl BufferPool {
         let fid = self.pin_page(page_id)?;
         let frame = &self.frames[fid];
         let guard = frame.page.write().unwrap();
-        self.mark_uncommitted_if_active(frame);
+        self.before_change(frame, &guard);
         Ok((fid, PageWriteGuard { frame, guard }))
     }
 
@@ -1009,18 +1088,14 @@ impl BufferPool {
     /// Reclaims all deferred freed pages back to the pager's free list.
     /// Must only be called AFTER `flush_all()` has durably persisted all referencing B+Tree leaves!
     pub fn reclaim_deferred_frees(&self) -> Result<usize> {
-        let to_free: Vec<PageId> = {
-            let mut q = self.pending_frees.lock().unwrap();
-            std::mem::take(&mut *q)
-        };
-        let count = to_free.len();
-        for pid in to_free {
-            self.free_page(pid)?;
-        }
-        if count > 0 {
-            self.pager.sync()?;
-        }
-        Ok(count)
+        let pages = std::mem::take(&mut *self.pending_frees.lock().unwrap());
+        self.free_pages(&pages)?;
+        Ok(pages.len())
+    }
+
+    fn free_pages(&self, pages: &[PageId]) -> Result<()> {
+        pages.iter().for_each(|&page| self.forget_page(page));
+        self.pager.free_pages(pages)
     }
 
     /// Removes a page from the buffer pool (if resident) without flushing it and returns it to
@@ -1029,6 +1104,11 @@ impl BufferPool {
         if page_id == INVALID_PAGE_ID {
             return Ok(());
         }
+        self.forget_page(page_id);
+        self.pager.free_page(page_id)
+    }
+
+    fn forget_page(&self, page_id: PageId) {
         let shard = shard_index(page_id);
         let removed_fid = self.page_table[shard].write().unwrap().remove(&page_id);
         if let Some(fid) = removed_fid {
@@ -1039,151 +1119,6 @@ impl BufferPool {
             }
         }
         self.evictor.lock().unwrap().spill.remove_if_present(page_id);
-        self.pager.free_page(page_id)
-    }
-
-    /// Flushes an evicted dirty victim together with up to a bounded batch of the coldest
-    /// unpinned committed dirty pages from S3-FIFO in a single `DoublewriteStream` cycle.
-    ///
-    /// Preserves full doublewrite torn-page safety, NO-STEAL semantics, and <= 2 MiB transient
-    /// flush memory while amortizing NTFS/POSIX `.dtdwb` create+fsync+delete overhead by ~250-1000x
-    /// when write working sets exceed the buffer pool capacity.
-    #[allow(dead_code)]
-    fn flush_victim_and_cold_dirty_batch(
-        &self,
-        evictor: &S3FifoState,
-        victim_fid: usize,
-        victim_pid: PageId,
-    ) -> Result<()> {
-        const DWB_CHUNK_PAGES: usize = 128; // <= 2 MiB transient flush RAM
-        let batch_target = (self.frames.len() / 2).clamp(128, 1024);
-        let uncommitted_ep = self.current_uncommitted_epoch();
-        let use_doublewrite = self.sync_on_evict.load(Ordering::Acquire);
-
-        let mut prepared = Vec::with_capacity(DWB_CHUNK_PAGES);
-        let mut dwb_stream = if use_doublewrite {
-            Some(self.pager.begin_doublewrite_stream()?)
-        } else {
-            None
-        };
-
-        // 1. Always include the evicted victim (already unmapped from page_table & exclusively pinned).
-        {
-            let vframe = &self.frames[victim_fid];
-            let mut page_guard = vframe.page.write().unwrap();
-            if let Some(page) = page_guard.as_deref_mut() {
-                prepared.push(self.pager.prepare_disk_frame(victim_pid, page)?);
-            }
-        }
-
-        // 2. Coalesce coldest unpinned committed dirty pages from the eviction queues.
-        let mut flushed_siblings: Vec<(usize, PageId, u64)> =
-            Vec::with_capacity(batch_target.saturating_sub(1));
-        let mut total_queued = prepared.len();
-
-        for &sib_fid in evictor.small.iter().chain(evictor.main.iter()) {
-            if total_queued >= batch_target {
-                break;
-            }
-            if sib_fid == victim_fid {
-                continue;
-            }
-            let frame = &self.frames[sib_fid];
-            if frame.pin_count.load(Ordering::Acquire) > 0
-                || !frame.dirty.load(Ordering::Acquire)
-            {
-                continue;
-            }
-            let pid = frame.page_id.load(Ordering::Acquire);
-            if pid == INVALID_PAGE_ID {
-                continue;
-            }
-            if let Some(ep) = uncommitted_ep {
-                if frame.uncommitted_epoch.load(Ordering::Acquire) == ep {
-                    continue;
-                }
-            }
-            // Non-blocking write lock so we never deadlock with concurrent page latches.
-            let Ok(mut page_guard) = frame.page.try_write() else {
-                continue;
-            };
-            if frame.page_id.load(Ordering::Acquire) != pid
-                || !frame.dirty.load(Ordering::Acquire)
-            {
-                continue;
-            }
-            let ver = frame.version.load(Ordering::Acquire);
-            if let Some(page) = page_guard.as_deref_mut() {
-                prepared.push(self.pager.prepare_disk_frame(pid, page)?);
-                flushed_siblings.push((sib_fid, pid, ver));
-                total_queued += 1;
-            }
-            drop(page_guard);
-
-            if prepared.len() >= DWB_CHUNK_PAGES {
-                if let Some(ref mut stream) = dwb_stream {
-                    stream.push_chunk(&prepared)?;
-                } else {
-                    self.pager.write_prepared_direct(&prepared)?;
-                }
-                prepared.clear();
-            }
-        }
-
-        if !prepared.is_empty() {
-            if let Some(ref mut stream) = dwb_stream {
-                stream.push_chunk(&prepared)?;
-            } else {
-                self.pager.write_prepared_direct(&prepared)?;
-            }
-            prepared.clear();
-        }
-        if let Some(stream) = dwb_stream {
-            stream.commit()?;
-        }
-
-        // 3. Durable on disk -> clear dirty bits (race-free via try_read + version check).
-        self.frames[victim_fid]
-            .dirty
-            .store(false, Ordering::Release);
-        for (sib_fid, pid, ver) in flushed_siblings {
-            let frame = &self.frames[sib_fid];
-            if let Ok(_rg) = frame.page.try_read() {
-                if frame.page_id.load(Ordering::Acquire) == pid
-                    && frame.version.load(Ordering::Acquire) == ver
-                {
-                    frame.dirty.store(false, Ordering::Release);
-                }
-            }
-        }
-
-        Ok(())
-    }
-
-    /// Flushes a single dirty page to disk through the Doublewrite Buffer if resident.
-    pub fn flush_page(&self, page_id: PageId) -> Result<()> {
-        let shard = shard_index(page_id);
-        let fid = {
-            let map = self.page_table[shard].read().unwrap();
-            map.get(&page_id).copied()
-        };
-        if let Some(fid) = fid {
-            let frame = &self.frames[fid];
-            if frame.page_id.load(Ordering::Acquire) == page_id
-                && frame.dirty.load(Ordering::Acquire)
-            {
-                let mut page = frame.page.write().unwrap();
-                if frame.page_id.load(Ordering::Acquire) == page_id
-                    && frame.dirty.load(Ordering::Acquire)
-                {
-                    if let Some(p) = page.as_deref_mut() {
-                        self.pager.write_page_doublewritten(page_id, p)?;
-                    }
-                    frame.dirty.store(false, Ordering::Release);
-                }
-            }
-        }
-        Ok(())
     }
 
     /// Returns true if any resident frame is dirty or any spilled dirty pages are pending in `.dtspill`.
@@ -1216,173 +1151,140 @@ impl BufferPool {
         !self.pending_frees.lock().unwrap().is_empty()
     }
 
-    /// Flushes all currently committed dirty pages through `.dtdwb` -> `.dtdb` without touching meta or WAL.
-    pub fn pre_flush_committed_dirty_pages(&self) -> Result<usize> {
-        self.flush_dirty(FlushMode::Doublewrite, None, |_| ())
+    /// Flushes all committed dirty pages and the changed meta header, see `begin_flush`.
+    pub fn flush_all_with_meta(self: &Arc<Self>, change_meta: impl FnOnce(&mut MetaHeader)) -> Result<()> {
+        self.begin_flush(change_meta)?.finish()
     }
 
-    /// Flushes all committed dirty pages (resident and spilled) atomically in bounded chunks through
-    /// the Doublewrite Buffer (`.dtdwb`), invokes `change_meta` (e.g. writing the
-    /// alternating A/B Meta Page slot), and issues ONE `.dtdb` `sync_data()` before removing `.dtdwb`.
+    /// Decides which pages belong to the flush: all committed dirty ones (resident and spilled), as they are
+    /// now. `PendingFlush::finish` copies them to the Doublewrite Buffer (`.dtdwb`) and then to `.dtdb`.
     /// Respects NO-STEAL: any dirty page belonging to an active uncommitted write transaction is skipped.
-    pub fn flush_all_with_meta<F>(&self, change_meta: F) -> Result<()>
-    where
-        F: Fn(&mut MetaHeader),
-    {
-        self.flush_dirty(FlushMode::Doublewrite, None, change_meta)?;
+    ///
+    /// Nobody may change pages during this call, but as soon as it has returned. Pages stay dirty until the
+    /// end, so they leave memory only for `.dtspill`, and nobody reads them from `.dtdb` while they are
+    /// written there.
+    pub fn begin_flush(self: &Arc<Self>, change_meta: impl FnOnce(&mut MetaHeader)) -> Result<PendingFlush> {
+        // For fewer pages, a sync of their own costs more than writing them twice.
+        const MIN_FRESH: usize = 64;
+        let turn = self.flush_turn.take();
+        let mut meta = self.pager.meta_snapshot();
+        change_meta(&mut meta);
+        let pids = self.dirty_pages(self.current_uncommitted_epoch());
+        // Nothing in the file refers to pages behind those of the last flush, so a crash may leave
+        // them torn. They need no copy, but have to be there before the meta header that knows them.
+        let fresh_from = self.fresh_from.load(Ordering::Acquire);
+        let fresh = pids.len() - pids.partition_point(|&pid| pid < fresh_from);
+        let snapshot = &self.snapshot;
+        snapshot.direct_from.store(if fresh < MIN_FRESH { PageId::MAX } else { fresh_from }, Ordering::Release);
+        *snapshot.stream.lock().unwrap() = Some(self.pager.begin_doublewrite_stream()?);
+        snapshot.waiting.lock().unwrap().extend(&pids);
+        snapshot.is_active.store(true, Ordering::Release);
+        Ok(PendingFlush { pool: self.clone(), _turn: turn, pids, meta, frees: vec![] })
+    }
+
+    /// Copies those of the pages that no writer has saved yet.
+    fn copy_pages(&self, pids: &[PageId], flushed: &mut Vec<(PageId, FlushedCopy)>) -> Result<Vec<(PageId, u64, Vec<u8>)>> {
+        let mut copy = Page::new();
+        let mut prepared = Vec::with_capacity(pids.len());
+        for &pid in pids {
+            let is_waiting = || self.snapshot.waiting.lock().unwrap().remove(&pid);
+            if let Some(source) = self.copy_dirty_page(pid, is_waiting, &mut copy)? {
+                prepared.push(self.pager.prepare_disk_frame(pid, &mut copy)?);
+                flushed.push((pid, source));
+            }
+        }
+        Ok(prepared)
+    }
+
+    /// Writes copies of pages to where the running flush has them.
+    fn save_pages(&self, mut prepared: Vec<(PageId, u64, Vec<u8>)>) -> Result<()> {
+        let Some(&(first, ..)) = prepared.first() else { return Ok(()) };
+        if first < self.snapshot.direct_from.load(Ordering::Acquire) {
+            let mut stream = self.snapshot.stream.lock().unwrap();
+            return stream.as_mut().expect("until all pages are saved").push_chunk(&prepared);
+        }
+        self.pager.write_prepared_direct(&prepared)?;
+        if dovetail_common::failpoint::is_armed("flush_torn_fresh_pages") {
+            for (_, _, payload) in &mut prepared {
+                payload.truncate(4096);
+                payload.fill(0xA5);
+            }
+            self.pager.write_prepared_direct(&prepared)?;
+            self.pager.sync()?;
+            dovetail_common::failpoint::check("flush_torn_fresh_pages");
+        }
         Ok(())
     }
 
-    /// Like `flush_all_with_meta`, but writes only the dirty pages among `pages`, even if a write
-    /// transaction is open. The caller guarantees that they hold no uncommitted changes and that the
-    /// result is consistent with the pages left unwritten.
-    pub fn flush_pages_with_meta<F>(
-        &self,
-        pages: Vec<PageId>,
-        change_meta: F,
-    ) -> Result<()>
-    where
-        F: Fn(&mut MetaHeader),
-    {
-        self.flush_dirty(FlushMode::Doublewrite, Some(pages), change_meta)?;
-        Ok(())
+    /// Has to be called with the latch of a page before it is changed.
+    #[inline]
+    fn before_change(&self, frame: &BufferFrame, page: &Option<Box<Page>>) {
+        if self.snapshot.is_active.load(Ordering::Acquire) {
+            self.save_for_flush(frame.page_id.load(Ordering::Acquire), page);
+        }
+        self.mark_uncommitted_if_active(frame);
+    }
+
+    #[cold]
+    fn save_for_flush(&self, pid: PageId, page: &Option<Box<Page>>) {
+        let snapshot = &self.snapshot;
+        let Some(page) = page else { return };
+        {
+            let mut waiting = snapshot.waiting.lock().unwrap();
+            if !waiting.remove(&pid) {
+                return;
+            }
+            snapshot.saving.fetch_add(1, Ordering::AcqRel);
+        }
+        let mut copy = Page::new();
+        copy.data.copy_from_slice(&page.data);
+        let saved = self.pager.prepare_disk_frame(pid, &mut copy).and_then(|prepared| self.save_pages(vec![prepared]));
+        if let Err(e) = saved {
+            *snapshot.error.lock().unwrap() = Some(e);
+        }
+        snapshot.saving.fetch_sub(1, Ordering::AcqRel);
+    }
+
+    /// Readers may evict and reload pages at any point during a flush, so pages move between frames
+    /// and `.dtspill`. The set of dirty pages is therefore fixed up front by page id, only copies are
+    /// written, and pages stay dirty until the write has succeeded. That way a moved page is never
+    /// skipped, nobody reloads an outdated version from `.dtdb`, and a failed flush loses nothing.
+    fn dirty_pages(&self, uncommitted: Option<u64>) -> Vec<PageId> {
+        // Pages only move while the evictor lock is held.
+        let evictor = self.evictor.lock().unwrap();
+        let is_committed = |epoch: u64| uncommitted != Some(epoch);
+        let resident = self.frames.iter().filter(|f| f.dirty.load(Ordering::Acquire) && is_committed(f.uncommitted_epoch.load(Ordering::Acquire)));
+        let resident = resident.map(|f| f.page_id.load(Ordering::Acquire)).filter(|&pid| pid != INVALID_PAGE_ID);
+        let spilled = evictor.spill.slots.iter().filter(|(_, slot)| is_committed(slot.epoch)).map(|(&pid, _)| pid);
+        let mut pids: Vec<PageId> = resident.chain(spilled).collect();
+        pids.sort_unstable();
+        pids
     }
 
     /// Direct flush for brand-new compaction targets (`VACUUM` / `VACUUM INTO`):
     /// skips `.dtdwb` doublewrite (since target file is brand-new and never modified in-place),
     /// writes all dirty pages directly in bounded chunks, runs `change_meta`,
     /// and optionally issues ONE `sync()` (skipped for internal throwaway `VACUUM` temp files).
-    pub fn flush_all_direct_with_meta<F>(
-        &self,
-        do_sync: bool,
-        change_meta: F,
-    ) -> Result<()>
-    where
-        F: Fn(&mut MetaHeader),
-    {
-        self.flush_dirty(FlushMode::Direct { sync: do_sync }, None, change_meta)?;
-        Ok(())
-    }
-
-    /// Writes every dirty page (or those among `only`) and returns how many were written.
-    ///
-    /// Readers may evict and reload pages at any point during the flush, so pages move between frames
-    /// and `.dtspill`. The set of dirty pages is therefore fixed up front by page id, only copies are
-    /// written, and pages stay dirty until the write has succeeded. That way a moved page is never
-    /// skipped, nobody reloads an outdated version from `.dtdb`, and a failed flush loses nothing.
-    fn flush_dirty<F>(
-        &self,
-        mode: FlushMode,
-        only: Option<Vec<PageId>>,
-        change_meta: F,
-    ) -> Result<usize>
-    where
-        F: Fn(&mut MetaHeader),
-    {
-        const CHUNK_PAGES: usize = 128; // ~2 MiB peak flush buffer
-        // For fewer pages, a sync of their own costs more than writing them twice.
-        const MIN_FRESH: usize = 64;
-        let _flush = self.flush_lock.lock().unwrap();
-        let uncommitted_ep = match mode {
-            FlushMode::Doublewrite if only.is_none() => self.current_uncommitted_epoch(),
-            _ => None,
-        };
-
-        let mut pids: Vec<PageId> = if let Some(pages) = only {
-            pages
-        } else {
-            // Pages only move while the evictor lock is held.
-            let evictor = self.evictor.lock().unwrap();
-            self.frames
-                .iter()
-                .filter(|f| f.dirty.load(Ordering::Acquire))
-                .map(|f| f.page_id.load(Ordering::Acquire))
-                .filter(|&pid| pid != INVALID_PAGE_ID)
-                .chain(evictor.spill.slots.keys().copied())
-                .collect()
-        };
-        pids.sort_unstable();
-
-        let mut flushed = Vec::with_capacity(pids.len());
-        // Nothing in the file refers to pages behind those of the last flush, so a crash may leave
-        // them torn. They need no copy, but have to be there before the meta header that knows them.
-        let fresh_from = self.fresh_from.load(Ordering::Acquire);
-        let mut fresh = pids.split_off(pids.partition_point(|&pid| pid < fresh_from));
-        if mode != FlushMode::Doublewrite || fresh.len() < MIN_FRESH {
-            pids.append(&mut fresh);
-        } else {
-            let mut copy = Page::new();
-            for part in fresh.chunks(CHUNK_PAGES) {
-                let mut prepared = Vec::with_capacity(part.len());
-                for &pid in part {
-                    if let Some(source) = self.copy_dirty_page(pid, uncommitted_ep, &mut copy)? {
-                        prepared.push(self.pager.prepare_disk_frame(pid, &mut copy)?);
-                        flushed.push((pid, source));
-                    }
-                }
-                self.pager.write_prepared_direct(&prepared)?;
-                #[cfg(feature = "failpoints")]
-                if dovetail_common::failpoint::is_armed("flush_torn_fresh_pages") {
-                    for (_, _, payload) in &mut prepared {
-                        payload.truncate(4096);
-                        payload.fill(0xA5);
-                    }
-                    self.pager.write_prepared_direct(&prepared)?;
-                    self.pager.sync()?;
-                    dovetail_common::failpoint::check("flush_torn_fresh_pages");
-                }
-            }
-            self.pager.sync()?;
-            dovetail_common::failpoint::check("flush_after_fresh_pages");
-        }
-        let mut prepared = Vec::with_capacity(CHUNK_PAGES.min(pids.len()));
-        let mut dwb_stream: Option<crate::pager::DoublewriteStream<'_>> = None;
+    pub fn flush_all_direct_with_meta(&self, do_sync: bool, change_meta: impl FnOnce(&mut MetaHeader)) -> Result<()> {
+        let _turn = self.flush_turn.take();
+        let mut flushed = vec![];
         let mut copy = Page::new();
-        for pid in pids {
-            let Some(source) = self.copy_dirty_page(pid, uncommitted_ep, &mut copy)? else {
-                continue;
-            };
-            prepared.push(self.pager.prepare_disk_frame(pid, &mut copy)?);
-            flushed.push((pid, source));
-            if prepared.len() >= CHUNK_PAGES {
-                if mode == FlushMode::Doublewrite {
-                    if dwb_stream.is_none() {
-                        dwb_stream = Some(self.pager.begin_doublewrite_stream()?);
-                    }
-                    dwb_stream.as_mut().unwrap().push_chunk(&prepared)?;
-                } else {
-                    self.pager.write_prepared_direct(&prepared)?;
-                }
-                prepared.clear();
-            }
-        }
-
-        match (mode, dwb_stream) {
-            (FlushMode::Direct { sync }, _) => {
-                if !prepared.is_empty() {
-                    self.pager.write_prepared_direct(&prepared)?;
-                }
-                self.pager.update_meta(change_meta)?;
-                if sync {
-                    self.pager.sync()?;
+        for part in self.dirty_pages(None).chunks(CHUNK_PAGES) {
+            let mut prepared = Vec::with_capacity(part.len());
+            for &pid in part {
+                if let Some(source) = self.copy_dirty_page(pid, || true, &mut copy)? {
+                    prepared.push(self.pager.prepare_disk_frame(pid, &mut copy)?);
+                    flushed.push((pid, source));
                 }
             }
-            (FlushMode::Doublewrite, Some(mut stream)) => {
-                stream.push_chunk(&prepared)?;
-                stream.commit_with_meta(change_meta)?;
-            }
-            (FlushMode::Doublewrite, None) => self
-                .pager
-                .write_prepared_doublewritten_with_meta(&prepared, change_meta)?,
+            self.pager.write_prepared_direct(&prepared)?;
         }
-
-        if mode == FlushMode::Doublewrite {
-            self.fresh_from.store(self.pager.meta_snapshot().page_count, Ordering::Release);
+        self.pager.update_meta(change_meta)?;
+        if do_sync {
+            self.pager.sync()?;
         }
-        for (pid, source) in &flushed {
-            self.mark_clean_if_unchanged(*pid, source);
-        }
-        Ok(flushed.len())
+        flushed.iter().for_each(|(pid, source)| self.mark_clean_if_unchanged(*pid, source));
+        Ok(())
     }
 
     /// Pins `page_id` if it is resident. The pin keeps it in its frame until released.
@@ -1399,11 +1301,12 @@ impl BufferPool {
     }
 
     /// Copies the current version of a dirty page from its frame or from `.dtspill`.
-    /// Returns `None` if it is no longer dirty or belongs to the uncommitted epoch.
+    /// Returns `None` if it is no longer dirty or if `is_wanted`, called while nobody can change the page,
+    /// says so.
     fn copy_dirty_page(
         &self,
         pid: PageId,
-        uncommitted_ep: Option<u64>,
+        is_wanted: impl Fn() -> bool,
         out: &mut Page,
     ) -> Result<Option<FlushedCopy>> {
         loop {
@@ -1411,7 +1314,7 @@ impl BufferPool {
                 let frame = &self.frames[fid];
                 if frame.page_id.load(Ordering::Acquire) != pid
                     || !frame.dirty.load(Ordering::Acquire)
-                    || uncommitted_ep == Some(frame.uncommitted_epoch.load(Ordering::Acquire))
+                    || !is_wanted()
                 {
                     return Ok(None);
                 }
@@ -1423,7 +1326,7 @@ impl BufferPool {
                 continue; // Reloaded into a frame in the meantime.
             }
             return Ok(match evictor.spill.peek_page(pid, out)? {
-                Some(s) if uncommitted_ep != Some(s.epoch) => Some(FlushedCopy::Spill { gen: s.gen }),
+                Some(s) if is_wanted() => Some(FlushedCopy::Spill { gen: s.gen }),
                 _ => None,
             });
         }
@@ -1449,7 +1352,7 @@ impl BufferPool {
         }
     }
 
-    pub fn flush_all(&self) -> Result<()> {
+    pub fn flush_all(self: &Arc<Self>) -> Result<()> {
         self.flush_all_with_meta(|_| ())
     }
 
@@ -1487,7 +1390,7 @@ mod tests {
         let dir = std::env::temp_dir().join("dovetail_test_s3fifo.dtdb");
         let _ = std::fs::remove_file(&dir);
         let pager = Arc::new(Pager::open(&dir).unwrap());
-        let pool = BufferPool::new(pager, 20);
+        let pool = Arc::new(BufferPool::new(pager, 20));
 
         // Allocate 6 hot pages and touch them multiple times so they promote to Main.
         let mut hot_ids = Vec::new();
@@ -1537,7 +1440,7 @@ mod tests {
             std::process::id()
         ));
         let _ = std::fs::remove_file(&dir);
-        let pool = BufferPool::new(Arc::new(Pager::open(&dir).unwrap()), 4);
+        let pool = Arc::new(BufferPool::new(Arc::new(Pager::open(&dir).unwrap()), 4));
         let pids: Vec<PageId> = (0..5)
             .map(|_| pool.new_page(PageType::BTreeLeaf).unwrap().0)
             .collect();
@@ -1585,11 +1488,51 @@ mod tests {
     fn spilled_pages_are_not_checked_on_disk() {
         let dir = std::env::temp_dir().join(format!("dovetail_test_spilled_{}.dtdb", std::process::id()));
         let _ = std::fs::remove_file(&dir);
-        let pool = BufferPool::new(Arc::new(Pager::open(&dir).unwrap()), 4);
+        let pool = Arc::new(BufferPool::new(Arc::new(Pager::open(&dir).unwrap()), 4));
         let pids: Vec<PageId> = (0..12).map(|_| pool.new_page(PageType::BTreeLeaf).unwrap().0).collect();
         assert!(!pool.evictor.lock().unwrap().spill.slots.is_empty());
         for &pid in &pids {
             pool.verify_page_on_disk_if_clean(pid).unwrap();
+        }
+        drop(pool);
+        let _ = std::fs::remove_file(&dir);
+    }
+
+    /// Between the two parts of a checkpoint.
+    #[test]
+    fn pages_can_change_during_a_flush() {
+        let dir = std::env::temp_dir().join(format!("dovetail_test_during_flush_{}.dtdb", std::process::id()));
+        let _ = std::fs::remove_file(&dir);
+        let pool = Arc::new(BufferPool::new(Arc::new(Pager::open(&dir).unwrap()), 8));
+        let set = |pid: PageId, to: u8| pool.fetch_page_write(pid).unwrap().data[PAGE_SIZE - 1] = to;
+        let on_disk = |pid: PageId| {
+            let mut page = Page::new();
+            pool.pager.read_page(pid, &mut page).map(|_| page.data[PAGE_SIZE - 1])
+        };
+        // More than the pool holds, and enough of them for both ways to write new pages.
+        for count in [20, 200] {
+            let pids: Vec<PageId> = (0..count).map(|_| pool.new_page(PageType::BTreeLeaf).unwrap().0).collect();
+            pids.iter().for_each(|&pid| set(pid, 1));
+            let flush = pool.begin_flush(|_| ()).unwrap();
+            pids.iter().step_by(2).for_each(|&pid| set(pid, 2));
+            let later = pool.new_page(PageType::BTreeLeaf).unwrap().0;
+            set(later, 3);
+            flush.finish().unwrap();
+            assert!(pids.iter().all(|&pid| on_disk(pid).unwrap() == 1));
+            for (i, &pid) in pids.iter().enumerate() {
+                assert_eq!(pool.fetch_page_read(pid).unwrap().data[PAGE_SIZE - 1], if i % 2 == 0 { 2 } else { 1 });
+            }
+            // Those that moved meanwhile stay dirty as well.
+            let dirty = pool.dirty_pages(None);
+            assert!(dirty.contains(&later) && pids.iter().step_by(2).all(|pid| dirty.contains(pid)));
+
+            // Given up: everything is still to be written.
+            drop(pool.begin_flush(|_| ()).unwrap());
+            assert_eq!(pool.dirty_pages(None), dirty);
+            pool.flush_all().unwrap();
+            assert!(pool.dirty_pages(None).is_empty());
+            assert!(pids.iter().step_by(2).all(|&pid| on_disk(pid).unwrap() == 2));
+            assert_eq!(on_disk(later).unwrap(), 3);
         }
         drop(pool);
         let _ = std::fs::remove_file(&dir);
@@ -1600,7 +1543,7 @@ mod tests {
     fn a_latched_clean_page_does_not_prevent_eviction() {
         let dir = std::env::temp_dir().join(format!("dovetail_test_latched_{}.dtdb", std::process::id()));
         let _ = std::fs::remove_file(&dir);
-        let pool = BufferPool::new(Arc::new(Pager::open(&dir).unwrap()), 16);
+        let pool = Arc::new(BufferPool::new(Arc::new(Pager::open(&dir).unwrap()), 16));
         let pids: Vec<PageId> = (0..32).map(|_| pool.new_page(PageType::BTreeLeaf).unwrap().0).collect();
         pool.flush_all().unwrap();
         pool.begin_write_txn();
@@ -1630,7 +1573,7 @@ mod tests {
             std::process::id()
         ));
         let _ = std::fs::remove_file(&dir);
-        let pool = BufferPool::new(Arc::new(Pager::open(&dir).unwrap()), 4);
+        let pool = Arc::new(BufferPool::new(Arc::new(Pager::open(&dir).unwrap()), 4));
         let pids: Vec<PageId> = (0..8)
             .map(|_| pool.new_page(PageType::BTreeLeaf).unwrap().0)
             .collect();
@@ -1710,7 +1653,7 @@ mod tests {
             std::process::id()
         ));
         let _ = std::fs::remove_file(&dir);
-        let pool = BufferPool::new(Arc::new(Pager::open(&dir).unwrap()), FRAMES);
+        let pool = Arc::new(BufferPool::new(Arc::new(Pager::open(&dir).unwrap()), FRAMES));
         let pids: Vec<PageId> = (0..PAGES)
             .map(|_| pool.new_page(PageType::BTreeLeaf).unwrap().0)
             .collect();
@@ -1768,7 +1711,7 @@ mod tests {
         const PAGES: u32 = 40;
         let path = std::env::temp_dir().join(format!("dovetail_hints_{}.dtdb", std::process::id()));
         let _ = std::fs::remove_file(&path);
-        let pool = BufferPool::new(Arc::new(Pager::open(&path).unwrap()), 8);
+        let pool = Arc::new(BufferPool::new(Arc::new(Pager::open(&path).unwrap()), 8));
         // Every page holds its own id and a counter, twice.
         let write = |page: &mut Page, pid: PageId, n: u32| {
             for at in [1000, 15_000] {
@@ -1831,7 +1774,7 @@ mod tests {
         std::thread::spawn(move || {
             let path = std::env::temp_dir().join(format!("dovetail_freed_{}.dtdb", std::process::id()));
             let _ = std::fs::remove_file(&path);
-            let pool = BufferPool::new(Arc::new(Pager::open(&path).unwrap()), 4);
+            let pool = Arc::new(BufferPool::new(Arc::new(Pager::open(&path).unwrap()), 4));
             let pid = pool.new_page(PageType::BTreeLeaf).unwrap().0;
             drop(pool.fetch_page_read(pid).unwrap()); // remembers the frame
             let page = pool.fetch_page_read(pid).unwrap();

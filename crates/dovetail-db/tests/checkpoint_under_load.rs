@@ -72,6 +72,8 @@ fn overlapping_transactions_do_not_prevent_checkpoints() {
     });
     assert!(checkpoints(&db) >= before + 3, "no checkpoint while transactions overlap");
     // Reopened without a checkpoint at the end, every committed change is there.
+    // The check waits for a checkpoint that another thread still finishes.
+    assert_eq!(db.verify_integrity(false), ["ok"]);
     std::mem::forget(db);
     let copy = dir.0.join("copy.dtdb");
     for suffix in ["", ".dtwal"] {
