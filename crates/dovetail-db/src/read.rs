@@ -7,6 +7,7 @@ use dovetail_common::{check_query_canceled, Result, SqlType, Value, ValueRef};
 use dovetail_json::DjbRef;
 use dovetail_query::array::Array;
 use dovetail_query::eval::{Emit, ScanRequest};
+use dovetail_query::fulltext::TsQuery;
 use dovetail_query::plan::{Access, Limit, Row};
 use dovetail_storage::{BTreeScanCursor, decode_i64_key, encode_i64_key, RowView};
 use dovetail_txn::Snapshot;
@@ -312,6 +313,13 @@ impl Database {
                     }
                     Ok(found)
                 })?
+            }
+            Access::Search { index, query: Value::Text(query) } if matches!(entry.indexes[*index].kind, JsonIndexKind::Gin) => {
+                let query = TsQuery::parse(query, None)?;
+                if query.needs_all_rows() {
+                    return reader.scan(None, None, row, filter, emit);
+                }
+                reader.candidates(*index, |keys, _| Ok(keys.lookup_lexemes(&query)?.unwrap_or_default()))?
             }
             Access::Search { index, query: Value::Text(query) } => reader.candidates(*index, |keys, _| {
                 Ok(keys.lookup_fts(query)?.0.into_iter().map(|(key, _)| key).collect())

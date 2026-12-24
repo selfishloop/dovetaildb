@@ -602,6 +602,15 @@ fn access(scan: &Scan, conditions: &[Expr], is_known: &dyn Fn(&Expr) -> bool) ->
                 for condition in conditions {
                     let Expr::Call(call) = condition else { continue };
                     let [document, value] = &call.args[..] else { continue };
+                    let column = Expr::Column(scan.offset + def.columns[0]);
+                    if scan.table.columns[def.columns[0]].ty == SqlType::TsVector {
+                        let query = if *document == column { value } else { document };
+                        let is_search = matches!(call.function.0.name, "@@" | "ts_match_vq" | "ts_match_qv");
+                        if is_search && (*document == column || *value == column) && is_value(query) {
+                            offer(60, Access::Search { index, query: query.clone() });
+                        }
+                        continue;
+                    }
                     if *document != Expr::Column(scan.offset + def.columns[0]) || !is_value(value) {
                         continue;
                     }
@@ -617,7 +626,7 @@ fn access(scan: &Scan, conditions: &[Expr], is_known: &dyn Fn(&Expr) -> bool) ->
             IndexKind::FullText => {
                 for condition in conditions {
                     let Expr::Call(call) = condition else { continue };
-                    if let ("@@" | "fts_match", [text, query]) = (call.function.0.name, &call.args[..]) {
+                    if let ("fts_match", [text, query]) = (call.function.0.name, &call.args[..]) {
                         if *text == Expr::Column(scan.offset + def.columns[0]) && is_value(query) {
                             offer(60, Access::Search { index, query: query.clone() });
                         }

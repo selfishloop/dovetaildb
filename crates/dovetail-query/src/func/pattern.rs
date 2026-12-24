@@ -370,7 +370,6 @@ fn nth_match(a: &Args, has_end_option: bool) -> Result<(Vec<char>, Option<(usize
 }
 
 pub const FUNCTIONS: &[Def] = &[
-    ("@@", "text,text", "bool", |a| Ok(Value::Bool(fts_match_doc(a.text(0)?, a.text(1)?)))),
     ("fts_match", "text,text", "bool", |a| Ok(Value::Bool(fts_match_doc(a.text(0)?, a.text(1)?)))),
     ("fts_rank", "text,text", "float8", |a| Ok(Value::Float64(fts_rank_doc(a.text(0)?, a.text(1)?)))),
     ("bm25", "text,text", "float8", |a| Ok(Value::Float64(fts_rank_doc(a.text(0)?, a.text(1)?)))),

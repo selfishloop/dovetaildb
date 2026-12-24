@@ -6,6 +6,7 @@ pub mod cast;
 pub mod eval;
 mod exact;
 pub mod exec;
+pub mod fulltext;
 pub mod func;
 pub mod optimize;
 pub mod plan;

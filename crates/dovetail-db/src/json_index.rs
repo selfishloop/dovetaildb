@@ -11,6 +11,7 @@ use dovetail_json::{
 use dovetail_query::value::push_key;
 
 use crate::fts::FtsNode;
+use dovetail_query::fulltext::{TsQuery, TsVector};
 use crate::fx::FxHashMap;
 use crate::rules::Predicate;
 use dovetail_storage::{decode_i64_key, encode_i64_key, BTree, RowView};
@@ -265,6 +266,11 @@ fn as_ref(value: &Value) -> ValueRef<'_> {
         Value::Uuid(u) => ValueRef::Uuid(*u),
         Value::Array(b) => ValueRef::Array(b),
     }
+}
+
+/// What the index keeps of a lexeme. Keys have a greatest length, and the rows are checked again.
+fn lexeme_token(text: &str) -> &[u8] {
+    &text.as_bytes()[..text.len().min(1000)]
 }
 
 /// Tag byte for packed 512-PK delta-varint GIN posting buckets.
@@ -655,6 +661,15 @@ impl JsonIndex {
         }
     }
 
+    /// The keys of a document or, if the column is a `tsvector`, the lexemes of it.
+    fn gin_tokens(&self, schema: &TableSchema, value: &[u8]) -> Result<Vec<Vec<u8>>> {
+        if schema.columns[self.json_col_idx].data_type != DataType::Text {
+            return Ok(extract_gin_doc_tokens(DjbRef::new(value)?));
+        }
+        let text = std::str::from_utf8(value).map_err(|_| DovetailError::sql("XX001", "a tsvector is not valid text"))?;
+        Ok(TsVector::parse(text)?.0.iter().map(|l| lexeme_token(&l.text).to_vec()).collect())
+    }
+
     fn extract_keys_for_row(
         &self,
         schema: &TableSchema,
@@ -727,7 +742,7 @@ impl JsonIndex {
                 crate::fts::add_expected_entries(pk_be, text, entries);
             }
         } else if let Some(djb) = view.get_bytes(self.json_col_idx) {
-            let mut tokens = extract_gin_doc_tokens(DjbRef::new(djb)?);
+            let mut tokens = self.gin_tokens(schema, djb)?;
             tokens.sort_unstable();
             tokens.dedup();
             tokens.iter().for_each(|token| entries.add(&(&token[..], decode_i64_key(pk_be))));
@@ -963,8 +978,7 @@ impl JsonIndex {
             let Some(djb_bytes) = view.get_bytes(self.json_col_idx) else {
                 return Ok(());
             };
-            let doc = DjbRef::new(djb_bytes)?;
-            let mut tokens = extract_gin_doc_tokens(doc);
+            let mut tokens = self.gin_tokens(schema, djb_bytes)?;
             tokens.sort_unstable();
             tokens.dedup();
             let ord = pk_to_ordered_u64(decode_i64_key(pk_be));
@@ -1036,8 +1050,7 @@ impl JsonIndex {
             let Some(djb_bytes) = view.get_bytes(self.json_col_idx) else {
                 return Ok(());
             };
-            let doc = DjbRef::new(djb_bytes)?;
-            let mut tokens = extract_gin_doc_tokens(doc);
+            let mut tokens = self.gin_tokens(schema, djb_bytes)?;
             tokens.sort_unstable();
             tokens.dedup();
             let ord = pk_to_ordered_u64(decode_i64_key(pk_be));
@@ -1181,7 +1194,7 @@ impl JsonIndex {
 
                     let mut old_toks = match old_djb {
                         Some(bytes) => {
-                            let mut t = extract_gin_doc_tokens(DjbRef::new(bytes)?);
+                            let mut t = self.gin_tokens(schema, bytes)?;
                             t.sort_unstable();
                             t.dedup();
                             t
@@ -1190,7 +1203,7 @@ impl JsonIndex {
                     };
                     let mut new_toks = match new_djb {
                         Some(bytes) => {
-                            let mut t = extract_gin_doc_tokens(DjbRef::new(bytes)?);
+                            let mut t = self.gin_tokens(schema, bytes)?;
                             t.sort_unstable();
                             t.dedup();
                             t
@@ -1339,9 +1352,8 @@ impl JsonIndex {
                 let Some(djb_bytes) = view.get_bytes(self.json_col_idx) else {
                     continue;
                 };
-                let doc = DjbRef::new(djb_bytes)?;
                 let ord = pk_to_ordered_u64(decode_i64_key(pk_be));
-                for tok in extract_gin_doc_tokens(doc) {
+                for tok in self.gin_tokens(schema, djb_bytes)? {
                     by_token.entry(tok).or_default().push(ord);
                 }
             }
@@ -1552,13 +1564,18 @@ impl JsonIndex {
                                 match self.row_matches_predicate(schema, bytes) {
                                     Ok(true) => {
                                         if let Some(djb_bytes) = view.get_bytes(col_idx) {
-                                            if let Ok(doc) = DjbRef::new(djb_bytes) {
-                                                let mut pk_be = [0u8; 8];
-                                                pk_be.copy_from_slice(k);
-                                                let ord = pk_to_ordered_u64(decode_i64_key(&pk_be));
-                                                for tok in extract_gin_doc_tokens(doc) {
-                                                    by_token.entry(tok).or_default().push(ord);
+                                            let tokens = match self.gin_tokens(schema, djb_bytes) {
+                                                Ok(tokens) => tokens,
+                                                Err(e) => {
+                                                    err_opt = Some(e);
+                                                    return false;
                                                 }
+                                            };
+                                            let mut pk_be = [0u8; 8];
+                                            pk_be.copy_from_slice(k);
+                                            let ord = pk_to_ordered_u64(decode_i64_key(&pk_be));
+                                            for tok in tokens {
+                                                by_token.entry(tok).or_default().push(ord);
                                             }
                                         }
                                     }
@@ -1695,7 +1712,7 @@ impl JsonIndex {
             JsonIndexKind::Gin => {
                 if self.row_matches_predicate(schema, row_bytes)? {
                     if let Some(djb) = RowView::new(row_bytes, schema)?.get_bytes(self.json_col_idx) {
-                        let tokens = extract_gin_doc_tokens(DjbRef::new(djb)?);
+                        let tokens = self.gin_tokens(schema, djb)?;
                         out.extend(tokens.iter().map(|t| with_pk([&[GIN_BUCKET_TAG], t, &[0]])));
                     }
                 }
@@ -1830,6 +1847,30 @@ impl IndexKeys<'_> {
         let mut prefix = Vec::with_capacity(target.len() + 2);
         push_index_value(ValueRef::Text(target), &mut prefix);
         self.rows_with(&prefix)
+    }
+
+    /// The rows that a query on a `tsvector` may find, sorted. `None` if that can be any row.
+    pub(crate) fn lookup_lexemes(self, query: &TsQuery) -> Result<Option<Vec<i64>>> {
+        query.candidates(&mut |operand| {
+            let token = lexeme_token(&operand.text);
+            // Longer lexemes share their token with others.
+            if !operand.prefix {
+                return self.scan_gin_token(token);
+            }
+            let start = [&[GIN_BUCKET_TAG], token].concat();
+            let end = prefix_upper_bound(&start);
+            let mut pks = vec![];
+            self.scan_range(Some(&start), end.as_deref(), |k, v| {
+                match self {
+                    IndexKeys::Old(_) => pks.push(decode_i64_key(&k[k.len() - 8..])),
+                    IndexKeys::Current(_) => decode_gin_bucket_pks(decode_bucket_hi_7(&k[k.len() - 7..]), v, &mut pks),
+                }
+                true
+            })?;
+            pks.sort_unstable();
+            pks.dedup();
+            Ok(pks)
+        })
     }
 
     fn scan_gin_token(self, token: &[u8]) -> Result<Vec<i64>> {

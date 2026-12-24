@@ -659,7 +659,7 @@ fn gin_fts_batched_txn_ryow_savepoint_rollback() {
         assert_eq!(r1.rows.len(), 1);
         assert_eq!(r1.rows[0][0], Value::Int64(1));
         let f1 = conn
-            .execute_sql("SELECT id FROM docs WHERE body @@ 'izmir'")
+            .execute_sql("SELECT id FROM docs WHERE fts_match(body, 'izmir')")
             .unwrap();
         assert_eq!(f1.rows.len(), 1);
         assert_eq!(f1.rows[0][0], Value::Int64(1));
@@ -683,12 +683,12 @@ fn gin_fts_batched_txn_ryow_savepoint_rollback() {
             .rows
             .is_empty());
         assert!(conn
-            .execute_sql("SELECT id FROM docs WHERE body @@ 'izmir'")
+            .execute_sql("SELECT id FROM docs WHERE fts_match(body, 'izmir')")
             .unwrap()
             .rows
             .is_empty());
         assert_eq!(
-            conn.execute_sql("SELECT id FROM docs WHERE body @@ 'alpha'")
+            conn.execute_sql("SELECT id FROM docs WHERE fts_match(body, 'alpha')")
                 .unwrap()
                 .rows
                 .len(),
@@ -713,14 +713,14 @@ fn gin_fts_batched_txn_ryow_savepoint_rollback() {
             1
         );
         assert_eq!(
-            conn.execute_sql("SELECT id FROM docs WHERE body @@ 'beta'")
+            conn.execute_sql("SELECT id FROM docs WHERE fts_match(body, 'beta')")
                 .unwrap()
                 .rows
                 .len(),
             1
         );
         assert!(conn
-            .execute_sql("SELECT id FROM docs WHERE body @@ 'rolledback'")
+            .execute_sql("SELECT id FROM docs WHERE fts_match(body, 'rolledback')")
             .unwrap()
             .rows
             .is_empty());

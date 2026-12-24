@@ -33,9 +33,9 @@ impl Drop for TempDb {
 
 /// Every column but `id` and `k` holds the group of the row in some form.
 const TABLE: &str = "CREATE TABLE t (id BIGINT PRIMARY KEY, g BIGINT, h BIGINT, k BIGINT, f DOUBLE, \
-                     b BOOLEAN, x TEXT, s TEXT, d JSONB, e JSONB)";
+                     b BOOLEAN, x TEXT, s TEXT, d JSONB, e JSONB, v TSVECTOR)";
 
-const INDEXES: [&str; 9] = [
+const INDEXES: [&str; 10] = [
     "CREATE INDEX ig ON t (g)",
     "CREATE INDEX ih ON t (h, k)",
     "CREATE INDEX i_f ON t (f)",
@@ -45,9 +45,10 @@ const INDEXES: [&str; 9] = [
     "CREATE INDEX id ON t USING gin (d)",
     "CREATE INDEX ie ON t ((e->>'g'))",
     "CREATE INDEX ip ON t (g) WHERE k = 2",
+    "CREATE INDEX iv ON t USING gin (v)",
 ];
 
-fn values(g: i64) -> [String; 8] {
+fn values(g: i64) -> [String; 9] {
     [
         format!("{g}"),
         format!("{g}"),
@@ -57,18 +58,19 @@ fn values(g: i64) -> [String; 8] {
         format!("'all grp{g}'"),
         format!("'{{\"g\": \"{g}\", \"k{g}\": 1}}'"),
         format!("'{{\"g\": \"{g}\"}}'"),
+        format!("'all:1 grp{g}:2'"),
     ]
 }
 
 fn insert(id: i64, g: i64) -> String {
-    let [a, h, f, b, x, s, d, e] = values(g);
-    format!("INSERT INTO t VALUES ({id}, {a}, {h}, 1, {f}, {b}, {x}, {s}, {d}, {e})")
+    let [a, h, f, b, x, s, d, e, v] = values(g);
+    format!("INSERT INTO t VALUES ({id}, {a}, {h}, 1, {f}, {b}, {x}, {s}, {d}, {e}, {v})")
 }
 
 fn update(id: i64, g: i64) -> String {
-    let [a, h, f, b, x, s, d, e] = values(g);
+    let [a, h, f, b, x, s, d, e, v] = values(g);
     format!(
-        "UPDATE t SET g = {a}, h = {h}, f = {f}, b = {b}, x = {x}, s = {s}, d = {d}, e = {e} \
+        "UPDATE t SET g = {a}, h = {h}, f = {f}, b = {b}, x = {x}, s = {s}, d = {d}, e = {e}, v = {v} \
          WHERE id = {id}"
     )
 }
@@ -81,12 +83,16 @@ fn conditions(g: i64) -> Vec<(String, String)> {
         format!("h = {g} AND k = 1"),
         format!("f = {g}.5"),
         format!("x = 'x{g}'"),
-        format!("s @@ 'grp{g}'"),
-        format!("s @@ 'all grp{g}'"),
-        format!("s @@ '\"all grp{g}\"'"),
+        format!("fts_match(s, 'grp{g}')"),
+        format!("fts_match(s, 'all grp{g}')"),
+        format!("fts_match(s, '\"all grp{g}\"')"),
         format!("d @> '{{\"g\": \"{g}\"}}'"),
         format!("d ? 'k{g}'"),
         format!("e->>'g' = '{g}'"),
+        format!("v @@ 'grp{g}'"),
+        format!("'grp{g}'::tsquery @@ v"),
+        format!("v @@ 'all & grp{g}'"),
+        format!("v @@ 'all <-> grp{g} & !z'"),
     ]
     .into_iter()
     .map(|c| (c, plain.clone()))
@@ -94,9 +100,12 @@ fn conditions(g: i64) -> Vec<(String, String)> {
     out.push((format!("g >= {g} AND g <= {}", g + 2), format!("g + 0 >= {g} AND g + 0 <= {}", g + 2)));
     out.push((format!("g > {g}"), format!("g + 0 > {g}")));
     out.push((format!("b = {}", g % 2 == 0), format!("(g + 0) % 2 = {}", g % 2)));
-    out.push(("s @@ 'grp1*'".into(), "(g + 0 = 1 OR g + 0 >= 10)".into()));
-    out.push((format!("s @@ 'all -grp{g}'"), format!("g + 0 <> {g}")));
-    out.push((format!("s @@ 'grp{g} OR grp5'"), format!("(g + 0 = {g} OR g + 0 = 5)")));
+    out.push(("fts_match(s, 'grp1*')".into(), "(g + 0 = 1 OR g + 0 >= 10)".into()));
+    out.push(("v @@ 'grp1:*'".into(), "(g + 0 = 1 OR g + 0 >= 10)".into()));
+    out.push((format!("v @@ '!grp{g}'"), format!("g + 0 <> {g}")));
+    out.push((format!("v @@ 'grp{g} | grp5'"), format!("(g + 0 = {g} OR g + 0 = 5)")));
+    out.push((format!("fts_match(s, 'all -grp{g}')"), format!("g + 0 <> {g}")));
+    out.push((format!("fts_match(s, 'grp{g} OR grp5')"), format!("(g + 0 = {g} OR g + 0 = 5)")));
     out
 }
 
@@ -216,7 +225,7 @@ fn index_queries_stay_fast_while_old_versions_pile_up() {
         ("btree", |g| format!("g = {g}")),
         ("path", |g| format!("e->>'g' = '{g}'")),
         ("gin", |g| format!("d @> '{{\"g\": \"{g}\"}}'")),
-        ("fts", |g| format!("s @@ 'grp{g}'")),
+        ("fts", |g| format!("fts_match(s, 'grp{g}')")),
     ];
     old_reader.execute_sql_batch("BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1").unwrap();
     old_reader.execute_sql("SELECT id FROM t WHERE id = 0").unwrap();
@@ -258,11 +267,44 @@ fn index_queries_survive_alter_table_next_to_old_versions() {
     for (g, id) in [(100, 0), (149, 49), (300, 7)] {
         for condition in [
             format!("g = {g}"),
-            format!("s @@ 'grp{g}'"),
+            format!("fts_match(s, 'grp{g}')"),
             format!("d @> '{{\"g\": \"{g}\"}}'"),
         ] {
             assert_eq!(ids(&mut reader, &condition), [id], "{condition}");
         }
     }
     assert_eq!(ids(&mut reader, "z = 5").len(), 50);
+}
+
+/// Searches use the index if it can answer them, and the index holds words of any length.
+#[test]
+fn searches_use_the_index_on_words() {
+    let (_tmp, db) = TempDb::new("tsvector_index");
+    let mut c = Connection::new(db.clone());
+    c.execute_sql("CREATE TABLE t (id BIGINT PRIMARY KEY, s TEXT, v TSVECTOR GENERATED ALWAYS AS (to_tsvector('turkish', s)) STORED)").unwrap();
+    for id in 0..300 {
+        c.execute_sql(&format!("INSERT INTO t (id, s) VALUES ({id}, 'numara{id} siparişler')")).unwrap();
+    }
+    // One index reads the rows that are there, and then both follow the changes.
+    c.execute_sql("CREATE INDEX iv ON t USING gin (v)").unwrap();
+    let long = "x".repeat(2000);
+    c.execute_sql(&format!("INSERT INTO t (id, s) VALUES (300, '{long}a'), (301, '{long}b')")).unwrap();
+    let plan = |c: &mut Connection, condition: &str| {
+        let result = c.execute_sql(&format!("EXPLAIN SELECT id FROM t WHERE {condition}")).unwrap();
+        format!("{:?}", result.rows)
+    };
+    for (condition, rows) in [
+        ("v @@ to_tsquery('turkish', 'numara7')", 1),
+        ("v @@ to_tsquery('turkish', 'siparişlerimizden')", 300),
+        ("v @@ 'numara1:*'", 111),
+    ] {
+        assert!(plan(&mut c, condition).contains("Index Scan using iv"), "{condition}: {}", plan(&mut c, condition));
+        assert_eq!(ids(&mut c, condition).len(), rows, "{condition}");
+    }
+    assert_eq!(ids(&mut c, &format!("v @@ '{long}b'")), [301]);
+    assert_eq!(ids(&mut c, &format!("v @@ '{long}:*'")), [300, 301]);
+    c.execute_sql("DELETE FROM t WHERE v @@ 'numara1:*'").unwrap();
+    assert_eq!(ids(&mut c, "v @@ 'numara1:*'"), [] as [i64; 0]);
+    let check = c.execute_sql("PRAGMA integrity_check").unwrap().rows;
+    assert_eq!(format!("{check:?}"), "[[Text(\"ok\")]]");
 }

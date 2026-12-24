@@ -1811,7 +1811,7 @@ impl<'d> Ddl<'d> {
                     return Err(DovetailError::unsupported(format!("a {method} index on more than one whole column")));
                 }
                 match (create.method, ty.base()) {
-                    (IndexMethod::Gin, SqlType::Jsonb) => JsonIndexKind::Gin,
+                    (IndexMethod::Gin, SqlType::Jsonb | SqlType::TsVector) => JsonIndexKind::Gin,
                     (IndexMethod::Gin, SqlType::Array(_)) => return Err(DovetailError::unsupported("a gin index on an array")),
                     (IndexMethod::Fts, SqlType::Text | SqlType::Varchar(_)) => JsonIndexKind::Fts,
                     _ => return no_class(method),

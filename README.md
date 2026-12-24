@@ -212,7 +212,7 @@ fn main() -> dovetail_common::Result<()> {
         SELECT title, price, meta ->> 'tier' AS tier,
                fts_rank(body, 'wal group commit') AS score
         FROM articles
-        WHERE meta @> '{\"tier\":\"pro\"}' AND body @@ 'wal group commit'
+        WHERE meta @> '{\"tier\":\"pro\"}' AND fts_match(body, 'wal group commit')
         ORDER BY score DESC
     ")?;
     println!("{:?}", res.rows);

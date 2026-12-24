@@ -44,7 +44,7 @@ fn condition(index: &str, g: i64) -> String {
         "composite" => format!("g = {g} AND k = 1"),
         "path" => format!("d->>'g' = '{g}'"),
         "gin" => format!("d @> '{{\"g\": \"{g}\"}}'"),
-        _ => format!("s @@ 'grp{g}'"),
+        _ => format!("fts_match(s, 'grp{g}')"),
     }
 }
 

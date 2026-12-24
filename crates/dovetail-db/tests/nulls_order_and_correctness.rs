@@ -258,7 +258,7 @@ fn fts_equal_bm25_scores_have_deterministic_tie_break() {
     // 1. General path with explicit deterministic tie-break: score DESC, id ASC
     let r = db
         .execute_sql(
-            "SELECT id, fts_rank(body, 'rust wal') AS sc FROM notes WHERE body @@ 'rust wal' ORDER BY sc DESC, id ASC;",
+            "SELECT id, fts_rank(body, 'rust wal') AS sc FROM notes WHERE fts_match(body, 'rust wal') ORDER BY sc DESC, id ASC;",
         )
         .unwrap();
     let ids: Vec<i64> = r
@@ -277,7 +277,7 @@ fn fts_equal_bm25_scores_have_deterministic_tie_break() {
     // 2. Fast Path B (Top-K BM25 with LIMIT) uses deterministic `score DESC, pk ASC` tie-break
     let r_topk = db
         .execute_sql(
-            "SELECT id FROM notes WHERE body @@ 'rust wal' ORDER BY fts_rank(body, 'rust wal') DESC LIMIT 3;",
+            "SELECT id FROM notes WHERE fts_match(body, 'rust wal') ORDER BY fts_rank(body, 'rust wal') DESC LIMIT 3;",
         )
         .unwrap();
     let topk_ids: Vec<i64> = r_topk

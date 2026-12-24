@@ -767,6 +767,7 @@ pub enum BinaryOp {
     JsonDeletePath,  // #-
     JsonPathExists,  // @?
     JsonPathMatch,   // @@
+    Follows,         // <->
     // Regex operators
     RegexMatch,      // ~
     RegexIMatch,     // ~*
@@ -801,6 +802,8 @@ pub enum UnaryOp {
     Sqrt,
     /// `||/`
     Cbrt,
+    /// `!!`
+    QueryNot,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]

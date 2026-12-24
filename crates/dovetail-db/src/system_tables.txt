@@ -483,6 +483,7 @@ information_schema.views 13690 v table_catalog:n? table_schema:n? table_name:n? 
 =pg_opclass	10064	2742	array_ops	11	10	2745	2277	t	2283
 =pg_opclass	10065	403	uuid_ops	11	10	2968	2950	t	0
 =pg_opclass	10088	403	jsonb_ops	11	10	4033	3802	t	0
+=pg_opclass	10073	2742	tsvector_ops	11	10	3659	3614	t	25
 =pg_opclass	10090	2742	jsonb_ops	11	10	4036	3802	t	25
 =pg_opclass	10091	2742	jsonb_path_ops	11	10	4037	3802	f	23
 =pg_tablespace	1663	pg_default	10	\N	\N

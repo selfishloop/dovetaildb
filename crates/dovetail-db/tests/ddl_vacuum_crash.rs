@@ -143,7 +143,7 @@ fn ddl_survives_a_crash_while_a_write_transaction_is_open() {
 
     let after = tmp.crash().unwrap();
     assert_eq!(ints(&after, "SELECT id FROM t WHERE v = 1000"), [11]);
-    let word = "SELECT id FROM t WHERE s @@ 'word7'";
+    let word = "SELECT id FROM t WHERE fts_match(s, 'word7')";
     assert_eq!(ints(&after, word), ints(&db, word));
     drop(after);
 

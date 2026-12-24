@@ -333,12 +333,14 @@ pub fn parse(text: &str, ty: &SqlType, explicit: bool, names: &dyn Names) -> Res
             Value::Text(text.to_owned())
         }
         SqlType::JsonPath => Value::Text(crate::func::jsonpath::canonical(text)?),
+        SqlType::TsVector => Value::Text(crate::fulltext::TsVector::parse(text)?.to_string()),
+        SqlType::TsQuery => Value::Text(crate::fulltext::TsQuery::parse(text, None)?.to_string()),
         SqlType::Array(item) => parse_array(text, &|s| parse(s, item, explicit, names))?.into_value(),
         SqlType::Row(_) => return Err(DovetailError::unsupported("input of a value of type record")),
         SqlType::Date | SqlType::Time(_) | SqlType::Timestamp(_) | SqlType::TimestampTz(_) => {
             parse_moment(text, ty, &Local { zone: names.zone(), now: names.now() })?
         }
-        SqlType::RegClass | SqlType::RegType | SqlType::RegProc | SqlType::RegNamespace | SqlType::RegRole => {
+        SqlType::RegClass | SqlType::RegType | SqlType::RegProc | SqlType::RegNamespace | SqlType::RegRole | SqlType::RegConfig => {
             match text.trim().parse::<u32>() {
                 Ok(n) => Value::Int64(n as i64),
                 Err(_) => Value::Int64(names.oid_of(ty, text)?),

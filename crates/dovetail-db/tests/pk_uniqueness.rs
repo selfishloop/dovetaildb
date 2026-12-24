@@ -188,10 +188,10 @@ fn pk_uniqueness_multirow_atomicity_indexes_and_reopen_recovery() {
         assert!(conn.execute_sql("SELECT id FROM docs WHERE tag = 'partial';").unwrap().rows.is_empty());
         assert!(conn.execute_sql("SELECT id FROM docs WHERE meta @> '{\"role\":\"bad\"}';").unwrap().rows.is_empty());
         assert!(conn.execute_sql("SELECT id FROM docs WHERE meta @> '{\"role\":\"partial\"}';").unwrap().rows.is_empty());
-        assert!(conn.execute_sql("SELECT id FROM docs WHERE body @@ 'phantom';").unwrap().rows.is_empty());
-        assert!(conn.execute_sql("SELECT id FROM docs WHERE body @@ 'overwrite';").unwrap().rows.is_empty());
+        assert!(conn.execute_sql("SELECT id FROM docs WHERE fts_match(body, 'phantom');").unwrap().rows.is_empty());
+        assert!(conn.execute_sql("SELECT id FROM docs WHERE fts_match(body, 'overwrite');").unwrap().rows.is_empty());
         assert_eq!(
-            conn.execute_sql("SELECT id FROM docs WHERE body @@ 'original';").unwrap().rows,
+            conn.execute_sql("SELECT id FROM docs WHERE fts_match(body, 'original');").unwrap().rows,
             vec![vec![Value::Int64(1)]]
         );
         assert_integrity_ok(&db);

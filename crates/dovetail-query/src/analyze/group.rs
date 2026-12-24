@@ -4,7 +4,7 @@ use dovetail_common::stack;
 use dovetail_common::{Result, SqlType, Value};
 use dovetail_sql::{Expr as Ast, Literal, SelectStmt};
 
-use super::{check_sortable, error, Analyzer, Ctes, Ctx, Found, Frame, Place, Typed};
+use super::{check_groupable, error, Analyzer, Ctes, Ctx, Found, Frame, Place, Typed};
 use crate::plan::*;
 
 pub(super) struct Grouping {
@@ -33,7 +33,7 @@ impl Analyzer<'_> {
                 }
                 _ => {
                     let Typed { expr, ty } = self.expr(e, &mut ctx)?;
-                    check_sortable(&ty)?;
+                    check_groupable(&ty)?;
                     if ty == SqlType::Unknown { self.convert(Typed::new(expr, ty), &SqlType::Text, false)? } else { expr }
                 }
             };

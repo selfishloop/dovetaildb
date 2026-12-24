@@ -69,6 +69,7 @@ fn binary_op(op: &str) -> Option<(BinaryOp, u8)> {
         "<<" => (ShiftLeft, level::OTHER),
         ">>" => (ShiftRight, level::OTHER),
         "&&" => (Overlap, level::OTHER),
+        "<->" => (Follows, level::OTHER),
         "^@" => (StartsWith, level::OTHER),
         _ => return None,
     })
@@ -406,6 +407,7 @@ impl Parser {
             Token::Op("@") => (UnaryOp::Abs, level::OTHER),
             Token::Op("|/") => (UnaryOp::Sqrt, level::OTHER),
             Token::Op("||/") => (UnaryOp::Cbrt, level::OTHER),
+            Token::Op("!!") => (UnaryOp::QueryNot, level::OTHER),
             Token::Ident(word) if word.eq_ignore_ascii_case("NOT") => (UnaryOp::Not, level::NOT),
             _ => return self.parse_primary(),
         };

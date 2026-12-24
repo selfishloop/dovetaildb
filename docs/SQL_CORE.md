@@ -56,3 +56,18 @@ the changes that run after it. All of them see the tables as they were before. F
 changes and a later one reads is copied first (`Env::freeze`), so its rows must fit into memory. A row that
 one part has changed is left alone by the others, as in PostgreSQL. `MERGE` decides for all rows what to do
 before it writes the first one.
+
+## Full-text search
+
+`tsvector`, `tsquery` and their functions work as in PostgreSQL 18, with the configurations `english` (the default),
+`turkish` and `simple`. Values are kept as the text that PostgreSQL shows. Checked against PostgreSQL: the words of
+896 statements in `calls_fulltext.txt`, 36,170 English words and 96,413 Turkish words (mostly made of stems and random
+endings).
+
+- `text @@ text` means `to_tsvector(text) @@ plainto_tsquery(text)`. Before, it used rules of our own, which are still
+  there as `fts_match`, `fts_rank` and `bm25` with an index `USING fts`. `@@` does not use that index.
+- An index `USING gin` on a `tsvector` column holds its words. For a text, make a generated column:
+  `v tsvector GENERATED ALWAYS AS (to_tsvector('turkish', body)) STORED`.
+- As in PostgreSQL, `I` becomes `i` and not `ı`, so `IŞIK` is not found with `ışık`.
+- Not there, with a clear error: other languages, an index on `to_tsvector(...)` itself, `ts_headline`, `ts_rewrite`,
+  `ts_debug`, `ts_parse`, `ts_lexize`, the binary format of the two types, `ORDER BY` a `tsvector`.

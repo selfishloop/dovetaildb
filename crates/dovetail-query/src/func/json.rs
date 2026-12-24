@@ -210,7 +210,7 @@ impl<'a> Doc<'a> {
     }
 }
 
-fn doc<'a>(a: &Args<'a>, i: usize) -> Result<Doc<'a>> {
+pub(super) fn doc<'a>(a: &Args<'a>, i: usize) -> Result<Doc<'a>> {
     match a.types[i] {
         SqlType::Json => Ok(Doc::raw(a.text(i)?)),
         _ => Ok(Doc::Binary(a.json(i)?, a.env.dict())),

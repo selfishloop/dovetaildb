@@ -26,6 +26,9 @@ pub enum SqlType {
     Jsonb,
     /// Kept as the text that PostgreSQL shows for a path.
     JsonPath,
+    /// Both kept as the text that PostgreSQL shows.
+    TsVector,
+    TsQuery,
     Date,
     /// Digits after the decimal point of the seconds, 6 if not given.
     Time(Option<u8>),
@@ -39,6 +42,8 @@ pub enum SqlType {
     RegProc,
     RegNamespace,
     RegRole,
+    /// The number of a configuration for text search.
+    RegConfig,
     /// PostgreSQL's type `"char"`, one byte. Its value is kept as the text that is shown for it.
     InternalChar,
     /// The number of a transaction.
@@ -90,6 +95,9 @@ const TYPES: &[(SqlType, &str, i32, i32, i16)] = &[
     (Record, "record", 2249, 2287, -1),
     (Void, "void", 2278, 0, 4),
     (Uuid, "uuid", 2950, 2951, 16),
+    (TsVector, "tsvector", 3614, 3643, -1),
+    (TsQuery, "tsquery", 3615, 3645, -1),
+    (RegConfig, "regconfig", 3734, 3735, 4),
     (Jsonb, "jsonb", 3802, 3807, -1),
     (JsonPath, "jsonpath", 4072, 4073, -1),
     (RegNamespace, "regnamespace", 4089, 4090, 4),
@@ -194,6 +202,9 @@ impl SqlType {
             "json" => Json,
             "jsonb" => Jsonb,
             "jsonpath" => JsonPath,
+            "tsvector" => TsVector,
+            "tsquery" => TsQuery,
+            "regconfig" => RegConfig,
             "date" => Date,
             "time" => Time(None),
             "timestamp" | "datetime" => Timestamp(None),
@@ -241,12 +252,12 @@ impl SqlType {
     pub fn storage(&self) -> DataType {
         match self {
             Bool => DataType::Bool,
-            Int2 | Int4 | Int8 | Oid | RegClass | RegType | RegProc | RegNamespace | RegRole | Xid => DataType::Int64,
+            Int2 | Int4 | Int8 | Oid | RegClass | RegType | RegProc | RegNamespace | RegRole | RegConfig | Xid => DataType::Int64,
             Float4 | Float8 => DataType::Float64,
             Numeric(_) => DataType::Decimal,
             // `json` keeps the text as it was written.
             Unknown | Text | Varchar(_) | Char(_) | Name | Json | JsonPath | Record | Row(_) | Void => DataType::Text,
-            InternalChar | NodeTree | AclItem => DataType::Text,
+            InternalChar | NodeTree | AclItem | TsVector | TsQuery => DataType::Text,
             Interval => DataType::Interval,
             Bytea => DataType::Blob,
             Jsonb => DataType::Jsonb,
@@ -277,7 +288,7 @@ impl SqlType {
 
     /// `oid` and the types that show an OID as a name.
     pub fn is_oid(&self) -> bool {
-        matches!(self, Oid | RegClass | RegType | RegProc | RegNamespace | RegRole)
+        matches!(self, Oid | RegClass | RegType | RegProc | RegNamespace | RegRole | RegConfig)
     }
 
     pub fn is_date_time(&self) -> bool {

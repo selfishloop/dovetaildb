@@ -81,7 +81,7 @@ fn drop_column_keeps_the_indexes_of_other_columns() {
         assert_eq!(ids(&db, "SELECT id FROM t WHERE h = 20"), [1]);
         assert_eq!(ids(&db, "SELECT id FROM t WHERE h = 20 AND g = 10"), [1]);
         assert_eq!(ids(&db, "SELECT id FROM t WHERE g = 11 AND h = 21").len(), 1 + round);
-        assert_eq!(ids(&db, "SELECT id FROM t WHERE s @@ 'red'"), [1]);
+        assert_eq!(ids(&db, "SELECT id FROM t WHERE fts_match(s, 'red')"), [1]);
         assert_eq!(ids(&db, "SELECT id FROM t WHERE d @> '{\"a\": \"x\"}'"), [1]);
         assert_eq!(ids(&db, "SELECT id FROM t WHERE d->>'a' = 'x'"), [1]);
         assert_eq!(ids(&db, "SELECT id FROM t WHERE d->>'a' = 'y'").len(), 1 + round);
@@ -177,7 +177,7 @@ fn open_transactions_and_cursors_survive_alter_table() {
     run(&db, "ALTER TABLE t DROP COLUMN g");
     for sql in [
         // The transaction sees the table as it was.
-        "SELECT id, s, g FROM t WHERE s @@ 'grp7'",
+        "SELECT id, s, g FROM t WHERE fts_match(s, 'grp7')",
         "SELECT id, s, g FROM t WHERE s || '' = 'text grp7'",
         "SELECT id, s, g FROM t WHERE id = 7",
     ] {
@@ -318,7 +318,7 @@ impl Fuzz {
                 ],
                 Text => vec![
                     (format!("{name} = 'all grp{n}'"), Box::new(move |v| v == n)),
-                    (format!("{name} @@ 'grp{n}'"), Box::new(move |v| v == n)),
+                    (format!("fts_match({name}, 'grp{n}')"), Box::new(move |v| v == n)),
                 ],
                 Float => vec![(format!("{name} = {n}.5"), Box::new(move |v| v == n))],
                 Bool => vec![(format!("{name} = {}", n % 2 == 0), Box::new(move |v| v % 2 == n % 2))],

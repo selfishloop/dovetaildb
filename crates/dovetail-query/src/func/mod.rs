@@ -15,6 +15,7 @@ use crate::eval::Env;
 pub mod aggregate;
 pub mod array;
 mod date;
+mod fulltext;
 mod hash;
 pub mod json;
 pub mod jsonpath;
@@ -198,6 +199,8 @@ fn parse_sig(name: &str) -> Sig {
         "anyelement" => Sig::Element,
         "anynonarray" => Sig::NonArray,
         "anyarray" => Sig::ArrayOf,
+        "\"char\"" => Sig::Type(SqlType::InternalChar),
+        "\"char\"[]" => Sig::Type(SqlType::Array(Box::new(SqlType::InternalChar))),
         _ => match name.strip_suffix("[]") {
             Some(item) => Sig::Type(SqlType::Array(Box::new(SqlType::from_name(item).expect("type")))),
             None => Sig::Type(SqlType::from_name(name).unwrap_or_else(|| panic!("unknown type {name}"))),
@@ -213,8 +216,8 @@ fn add(registry: &mut Registry, name: &'static str, signatures: &'static str, re
     let (marks, bare) = if bare.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') {
         (&name[..name.len() - bare.len()], bare)
     } else {
-        match name.strip_prefix("? ") {
-            Some(operator) => ("?", operator),
+        match name.split_once(' ') {
+            Some((marks, operator)) => (marks, operator),
             None => ("", name),
         }
     };
@@ -252,11 +255,11 @@ fn registry() -> &'static Registry {
     static REGISTRY: OnceLock<Registry> = OnceLock::new();
     REGISTRY.get_or_init(|| {
         let mut all = Registry::new();
-        let scalars = [string::FUNCTIONS, pattern::FUNCTIONS, number::FUNCTIONS, date::FUNCTIONS, json::FUNCTIONS, array::FUNCTIONS, system::FUNCTIONS];
+        let scalars = [string::FUNCTIONS, pattern::FUNCTIONS, number::FUNCTIONS, date::FUNCTIONS, json::FUNCTIONS, array::FUNCTIONS, system::FUNCTIONS, fulltext::FUNCTIONS];
         for (name, args, ret, call) in scalars.into_iter().flatten() {
             add(&mut all, name, args, ret, |strict| Kind::Scalar { call: *call, strict });
         }
-        for (name, args, ret, call) in [pattern::SETS, number::SETS, date::SETS, json::SETS, array::SETS, string::SETS, keywords::SETS].into_iter().flatten() {
+        for (name, args, ret, call) in [pattern::SETS, number::SETS, date::SETS, json::SETS, array::SETS, string::SETS, keywords::SETS, fulltext::SETS].into_iter().flatten() {
             let columns = |ret: &'static str| {
                 let columns = ret.split(',').filter(|c| !c.is_empty()).map(|c| c.trim().split_once(' ').expect("column"));
                 columns.map(|(name, ty)| (name, parse_sig(ty))).collect()

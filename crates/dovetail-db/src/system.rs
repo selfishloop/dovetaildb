@@ -12,6 +12,7 @@ use dovetail_common::{DovetailError, Interval, Result, SqlType, Value};
 use dovetail_query::analyze::Analyzer;
 use dovetail_query::array::Array;
 use dovetail_query::cast::{self, Names};
+use dovetail_query::fulltext::Config;
 use dovetail_query::plan::{Relation, Row, Table, TableColumn};
 use dovetail_sql::{ConstraintFlags, ForeignKeyAction, TriggerEvent, TriggerTiming};
 
@@ -391,6 +392,7 @@ fn collation(ty: &SqlType) -> i64 {
 /// The class of operators that an index uses for a column.
 fn operator_class(ty: &SqlType, kind: &JsonIndexKind) -> i64 {
     let oid = match (kind, ty) {
+        (JsonIndexKind::Gin, SqlType::TsVector) => return 10073,
         (JsonIndexKind::Gin, _) => return 10090,
         (_, SqlType::Array(_)) => 2277,
         (_, SqlType::Varchar(_)) => 25,
@@ -1445,6 +1447,10 @@ pub(crate) fn call(cx: &Context, name: &str, args: &[Value]) -> Result<Value> {
             Ok(Array::from_items(path).into_value())
         }
         "current_database" => Ok(text(&cx.session.database)),
+        "get_current_ts_config" => {
+            let name = cx.session.setting("default_text_search_config").unwrap_or_default();
+            Ok(Value::Int64(Config::named(&name)?.oid()))
+        }
         "pg_backend_pid" => Ok(Value::Int64(cx.session.id as i64)),
         "pg_postmaster_start_time" => Ok(Value::TimestampTz(cx.db.opened_at)),
         "txid_current" => Ok(Value::Int64(cx.snapshot.txn_id as i64)),

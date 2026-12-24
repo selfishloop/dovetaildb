@@ -371,7 +371,7 @@ impl<'a> Analyzer<'a> {
         for i in 0..left.columns.len() {
             let ty = common_type([&left.columns[i].1, &right.columns[i].1], name)?;
             if !all {
-                check_sortable(&ty)?;
+                check_groupable(&ty)?;
             }
             self.set_output(&mut left, i, &ty)?;
             self.set_output(&mut right, i, &ty)?;
@@ -1012,7 +1012,7 @@ impl<'a> Analyzer<'a> {
         let hidden = exprs.len() > count;
         plan = Plan::Project { input: Box::new(plan), exprs };
         if stmt.distinct {
-            columns.iter().try_for_each(|c| check_sortable(&c.1))?;
+            columns.iter().try_for_each(|c| check_groupable(&c.1))?;
             plan = Plan::Distinct(Box::new(plan));
         }
         if !distinct_on.is_empty() {
@@ -1031,11 +1031,20 @@ fn sort_key(expr: Expr, item: &dovetail_sql::OrderByExpr) -> SortKey {
     SortKey { expr, descending: item.desc, nulls_first: item.nulls_first.unwrap_or(item.desc) }
 }
 
+/// If equal values of the type can be found, for DISTINCT and GROUP BY.
+fn check_groupable(ty: &SqlType) -> Result<()> {
+    match ty {
+        SqlType::TsVector | SqlType::TsQuery => Ok(()),
+        ty => check_sortable(ty),
+    }
+}
+
 fn check_sortable(ty: &SqlType) -> Result<()> {
     match ty {
         SqlType::Json | SqlType::JsonPath => {
             error("42883", format!("could not identify an ordering operator for type {ty}"))
         }
+        SqlType::TsVector | SqlType::TsQuery => Err(DovetailError::unsupported(format!("the order of values of type {ty}"))),
         _ => Ok(()),
     }
 }

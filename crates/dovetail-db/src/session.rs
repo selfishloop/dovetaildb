@@ -12,6 +12,7 @@ use dovetail_common::{DovetailError, Result, SqlType, TableId, Value};
 use dovetail_json::JsonKeyDict;
 use dovetail_query::analyze::write::TargetTable;
 use dovetail_query::cast::Names;
+use dovetail_query::fulltext::Config;
 use dovetail_query::eval::{Database as QueryDatabase, Emit, ScanRequest};
 use dovetail_query::plan::{LockedTable, Relation, Row, Table};
 use dovetail_sql::LockWait;
@@ -37,6 +38,7 @@ const SETTINGS: &[(&str, &str)] = &[
     ("idle_in_transaction_session_timeout", "0"),
     ("integer_datetimes", "on"),
     ("intervalstyle", "postgres"),
+    ("default_text_search_config", "pg_catalog.english"),
     ("is_superuser", "on"),
     ("lock_timeout", "0"),
     ("max_identifier_length", "63"),
@@ -63,6 +65,7 @@ fn checked_setting(name: &str, value: &str) -> Result<String> {
     let is_one_of = |allowed: &[&str]| allowed.iter().any(|a| a.eq_ignore_ascii_case(value));
     let refused = || Err(DovetailError::unsupported(&format!("the value \"{value}\" for \"{name}\"")));
     match name {
+        "default_text_search_config" => Ok(format!("pg_catalog.{}", Config::named(&value.to_ascii_lowercase()).map_err(|e| if e.sqlstate() == "42704" { invalid() } else { e })?.name())),
         "timezone" if is_one_of(&["default", "local"]) => Ok("UTC".into()),
         "timezone" => Ok(Zone::setting(value)?.name().to_owned()),
         "client_encoding" if is_one_of(&["utf8", "utf-8", "unicode"]) => Ok("UTF8".into()),
@@ -545,6 +548,7 @@ impl Names for Context<'_> {
             SqlType::RegNamespace => system::schema_name(self, oid).map(|name| quote_name(&name)),
             SqlType::RegProc => system::function_name(oid).map(str::to_owned),
             SqlType::RegRole => system::role_name(self, oid).map(|name| quote_name(&name)),
+            SqlType::RegConfig => Config::of_oid(oid).ok().map(|c| c.name().to_owned()),
             _ => None,
         };
         // PostgreSQL also writes 0 as a dash.
@@ -580,6 +584,7 @@ impl Names for Context<'_> {
             },
             SqlType::RegNamespace => system::schema_oid(self, &parse_name(name)?).map_or_else(|| missing("3F000", "schema"), Ok),
             SqlType::RegRole => system::role_oid(self, &parse_name(name)?).map_or_else(|| missing("42704", "role"), Ok),
+            SqlType::RegConfig => Ok(Config::named(&parse_name(name)?)?.oid()),
             _ => missing("42883", "function"),
         }
     }

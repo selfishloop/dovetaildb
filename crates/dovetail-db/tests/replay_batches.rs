@@ -26,7 +26,7 @@ fn state(db: &Database) -> Vec<String> {
         "SELECT * FROM plain ORDER BY id",
         "SELECT id FROM t WHERE n = 13 ORDER BY id",
         "SELECT id FROM t WHERE s = 'grp13 text3 v1' ORDER BY id",
-        "SELECT id FROM t WHERE s @@ 'grp13' ORDER BY id",
+        "SELECT id FROM t WHERE fts_match(s, 'grp13') ORDER BY id",
         "SELECT id FROM docs WHERE d @> '{\"g\": 3}' ORDER BY id",
     ] {
         out.push(format!("{sql}: {:?}", db.execute_sql(sql).unwrap().rows));

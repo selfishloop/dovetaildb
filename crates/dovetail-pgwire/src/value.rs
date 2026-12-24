@@ -75,6 +75,9 @@ pub fn write_binary(out: &mut Vec<u8>, value: &Value, ty: &SqlType, names: &dyn 
         }
         Value::Uuid(u) => out.extend(u),
         Value::Blob(b) => out.extend(b),
+        Value::Text(_) if matches!(ty, SqlType::TsVector | SqlType::TsQuery) => {
+            return Err(DovetailError::unsupported(format!("the binary format of {ty}")));
+        }
         Value::Text(_) if ty.is_record() => return Err(DovetailError::unsupported("the binary format of rows")),
         Value::Text(s) if *ty == SqlType::InternalChar => out.push(text_byte(s)),
         Value::Text(s) => {
@@ -250,6 +253,7 @@ fn read_binary(raw: &[u8], ty: &SqlType, names: Option<&dyn Names>) -> Result<Va
         },
         SqlType::Array(item) | SqlType::Vector(item) => read_array(raw, ty, item, names)?,
         SqlType::InternalChar => Value::Text(byte_text(fixed::<1>(raw, ty)?[0])),
+        SqlType::TsVector | SqlType::TsQuery => return Err(DovetailError::unsupported(format!("the binary format of {ty}"))),
         SqlType::Record | SqlType::Row(_) | SqlType::Void => return bad(ty),
         _ => Value::Text(utf8(raw)?.to_owned()),
     })

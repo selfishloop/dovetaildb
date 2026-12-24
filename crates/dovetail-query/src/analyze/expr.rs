@@ -7,7 +7,7 @@ use dovetail_sql::{
 };
 
 use super::write::MERGE_ACTION;
-use super::{check_sortable, error, one_of, sort_key, Analyzer, Ctes, Frame, Query, Typed};
+use super::{check_groupable, check_sortable, error, one_of, sort_key, Analyzer, Ctes, Frame, Query, Typed};
 use crate::cast::{common_type, CastKind};
 use crate::func::aggregate::Aggregate;
 use crate::func::{self, Kind, Resolved, Volatility};
@@ -103,6 +103,9 @@ pub fn type_name(ty: &SqlType) -> &'static str {
         Json => "json",
         Jsonb => "jsonb",
         JsonPath => "jsonpath",
+        TsVector => "tsvector",
+        TsQuery => "tsquery",
+        RegConfig => "regconfig",
         Date => "date",
         Time(_) => "time",
         Timestamp(_) => "timestamp",
@@ -180,6 +183,7 @@ pub fn symbol(op: BinaryOp) -> &'static str {
         ShiftLeft => "<<",
         ShiftRight => ">>",
         Overlap => "&&",
+        Follows => "<->",
         StartsWith => "^@",
         Like => "~~",
         NotLike => "!~~",
@@ -283,6 +287,7 @@ impl Analyzer<'_> {
                     UnaryOp::Abs => "@",
                     UnaryOp::Sqrt => "|/",
                     UnaryOp::Cbrt => "||/",
+                    UnaryOp::QueryNot => "!!",
                 };
                 self.call(name, vec![value])?
             }
@@ -575,6 +580,10 @@ impl Analyzer<'_> {
         // Blanks at the end of a `char(n)` do not count.
         Ok(match common {
             SqlType::Json | SqlType::JsonPath | SqlType::Void | SqlType::NodeTree | SqlType::AclItem => return Err(missing()),
+            // PostgreSQL has an order for these, which nobody needs.
+            ty @ (SqlType::TsVector | SqlType::TsQuery) if !matches!(symbol, "=" | "<>") => {
+                return Err(DovetailError::unsupported(format!("the order of values of type {ty}")));
+            }
             // There are no operators for `varchar`, so a parameter next to one is a `text`.
             SqlType::Char(_) | SqlType::Varchar(_) => SqlType::Text,
             other => other,
@@ -1095,7 +1104,7 @@ impl Analyzer<'_> {
                     if call.star {
                         return error("42601", "DISTINCT is not allowed with *");
                     }
-                    resolved.args.iter().try_for_each(check_sortable)?;
+                    resolved.args.iter().try_for_each(check_groupable)?;
                 }
                 let aggregate = AggregateCall {
                     kind,
@@ -1197,7 +1206,7 @@ impl Analyzer<'_> {
         let mut partition = vec![];
         for e in &spec.partition_by {
             let typed = self.expr(e, ctx)?;
-            check_sortable(&typed.ty)?;
+            check_groupable(&typed.ty)?;
             partition.push(self.settled(typed)?);
         }
         let mut order = vec![];
