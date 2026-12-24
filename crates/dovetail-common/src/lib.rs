@@ -1,3 +1,4 @@
+pub mod bignum;
 pub mod checksum;
 pub mod crypto;
 pub mod datetime;

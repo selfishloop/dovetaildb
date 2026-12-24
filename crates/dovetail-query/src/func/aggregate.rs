@@ -208,8 +208,8 @@ pub enum State {
     Bytes(Vec<u8>),
     Items(Vec<Value>),
     Fields(Vec<(String, Vec<u8>)>),
-    /// Sums of the distances from the first value, which have fewer digits than the values.
-    Exact { first: Decimal, sum: Decimal, squares: Decimal, count: i64 },
+    /// The sums of the values and of their squares.
+    Exact { sum: Decimal, squares: Decimal, count: i64 },
     Moments(Moments),
     /// The argument in front of the order and the values.
     Sorted(Value, Vec<Value>),
@@ -234,7 +234,7 @@ fn sum_float(sum: f64, x: f64, ty: &SqlType) -> Result<f64> {
 fn to_decimal(value: &Value) -> Option<Decimal> {
     match value {
         Value::Int64(n) => Some(Decimal::from_i64(*n)),
-        Value::Decimal(d) => Some(*d),
+        Value::Decimal(d) => Some(d.clone()),
         _ => None,
     }
 }
@@ -338,17 +338,12 @@ impl State {
                 push_json(&args[1], &call.args[1], call.names, all);
             }
             Aggregate::Variance { .. } => match (&mut *self, to_decimal(&args[0]), &args[0]) {
-                (State::Exact { first, sum, squares, count }, Some(d), _) => {
-                    let d = d.checked_sub(*first)?;
-                    *sum = sum.checked_add(d)?;
-                    *squares = squares.checked_add(d.checked_mul(d)?)?;
+                (State::Exact { sum, squares, count }, Some(d), _) => {
+                    *sum = sum.checked_add(&d)?;
+                    *squares = squares.checked_add(&d.checked_mul(&d)?)?;
                     *count += 1;
                 }
-                (_, Some(first), _) => {
-                    // The scale stays that of the values.
-                    let zero = Decimal::new(0, first.scale);
-                    *self = State::Exact { first, sum: zero, squares: Decimal::new(0, (first.scale * 2).min(28)), count: 1 };
-                }
+                (_, Some(d), _) => *self = State::Exact { squares: d.checked_mul(&d)?, sum: d, count: 1 },
                 (State::Moments(m), _, Value::Float64(x)) => m.add(*x, 0.0),
                 (_, _, Value::Float64(x)) => {
                     let mut m = Moments::default();
@@ -403,7 +398,7 @@ impl State {
                 *count += 1;
             }
             (State::Decimal { sum, count }, Value::Decimal(d)) => {
-                *sum = sum.checked_add(*d)?;
+                *sum = sum.checked_add(d)?;
                 *count += 1;
             }
             (State::Float { sum, count }, Value::Float64(x)) => {
@@ -415,7 +410,7 @@ impl State {
                 *count += 1;
             }
             (_, Value::Int64(n)) => *self = State::Int { sum: *n as i128, count: 1 },
-            (_, Value::Decimal(d)) => *self = State::Decimal { sum: *d, count: 1 },
+            (_, Value::Decimal(d)) => *self = State::Decimal { sum: d.clone(), count: 1 },
             (_, Value::Float64(x)) => *self = State::Float { sum: *x, count: 1 },
             (_, Value::Interval(i)) => *self = State::Interval { sum: *i, count: 1 },
             _ => {}
@@ -433,10 +428,10 @@ impl State {
                 _ => Value::Decimal(Decimal::new(*sum, 0)),
             },
             (State::Int { sum, count }, _) => {
-                Value::Decimal(Decimal::new(*sum, 0).checked_div(Decimal::from_i64(*count))?)
+                Value::Decimal(Decimal::new(*sum, 0).checked_div(&Decimal::from_i64(*count))?)
             }
-            (State::Decimal { sum, .. }, Aggregate::Sum) => Value::Decimal(*sum),
-            (State::Decimal { sum, count }, _) => Value::Decimal(sum.checked_div(Decimal::from_i64(*count))?),
+            (State::Decimal { sum, .. }, Aggregate::Sum) => Value::Decimal(sum.clone()),
+            (State::Decimal { sum, count }, _) => Value::Decimal(sum.checked_div(&Decimal::from_i64(*count))?),
             (State::Float { sum, .. }, Aggregate::Sum) => Value::Float64(*sum),
             (State::Float { sum, count }, _) => Value::Float64(sum / *count as f64),
             (State::Interval { sum, .. }, Aggregate::Sum) => Value::Interval(*sum),
@@ -467,17 +462,20 @@ impl State {
                 if sample && n <= 1 {
                     return Ok(Value::Null);
                 }
+                if !squares.is_finite() {
+                    return Ok(Value::Decimal(Decimal::NAN));
+                }
                 if n <= 1 {
                     return Ok(Value::Decimal(Decimal::from_i64(0)));
                 }
                 let count = Decimal::from_i64(n);
-                let numerator = count.checked_mul(*squares)?.checked_sub(sum.checked_mul(*sum)?)?;
-                if numerator.mantissa <= 0 {
+                let numerator = count.checked_mul(squares)?.checked_sub(&sum.checked_mul(sum)?)?;
+                if numerator.signum() <= 0 {
                     return Ok(Value::Decimal(Decimal::from_i64(0)));
                 }
-                let divisor = count.checked_mul(Decimal::from_i64(if sample { n - 1 } else { n }))?;
-                let variance = numerator.checked_div(divisor)?;
-                Value::Decimal(if root { exact::sqrt_to(variance, variance.scale as i32)? } else { variance })
+                let divisor = count.checked_mul(&Decimal::from_i64(if sample { n - 1 } else { n }))?;
+                let variance = numerator.checked_div(&divisor)?;
+                Value::Decimal(if root { exact::sqrt_to(&variance, variance.scale())? } else { variance })
             }
             (State::Moments(m), Aggregate::Variance { sample, root }) => {
                 let divisor = if sample { m.n - 1.0 } else { m.n };

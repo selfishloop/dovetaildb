@@ -1,4 +1,4 @@
-use dovetail_common::{Decimal, DovetailError, Result, SqlType, Value};
+use dovetail_common::{bignum, Decimal, DovetailError, Result, SqlType, Value};
 
 use super::{Args, Def, SetDef};
 use crate::cast::{check_float, check_int};
@@ -121,16 +121,13 @@ fn digits_argument(a: &Args) -> Result<i64> {
 }
 
 /// Rounds to digits after the point, or before it if `digits` is negative.
-fn round(a: &Args, how: fn(Decimal, u8) -> Result<Decimal>) -> Result<Value> {
-    let (d, digits) = (a.decimal(0)?, digits_argument(a)?);
-    if digits >= 0 {
-        return decimal(how(d, digits.min(dovetail_common::decimal::MAX_DECIMAL_SCALE as i64) as u8)?);
-    }
-    let Some(unit) = 10i128.checked_pow(digits.unsigned_abs().min(100) as u32) else {
-        return decimal(Decimal::from_i64(0));
-    };
-    let shifted = how(d.checked_div(Decimal::new(unit, 0))?, 0)?;
-    decimal(shifted.checked_mul(Decimal::new(unit, 0))?)
+fn round(a: &Args, how: fn(&Decimal, i32) -> Result<Decimal>) -> Result<Value> {
+    decimal(how(a.decimal(0)?, digits_argument(a)?.clamp(-200_000, 200_000) as i32)?)
+}
+
+/// NaN and infinities have no digits after the point.
+fn scale_of(d: &Decimal) -> Value {
+    if d.is_finite() { Value::Int64(d.scale() as i64) } else { Value::Null }
 }
 
 fn width_bucket(a: &Args) -> Result<Value> {
@@ -198,10 +195,7 @@ pub const FUNCTIONS: &[Def] = &[
     ("/", "numeric,numeric", "numeric", |a| decimal(a.decimal(0)?.checked_div(a.decimal(1)?)?)),
     ("%", "numeric,numeric", "numeric", |a| decimal(a.decimal(0)?.checked_rem(a.decimal(1)?)?)),
     ("mod", "numeric,numeric", "numeric", |a| decimal(a.decimal(0)?.checked_rem(a.decimal(1)?)?)),
-    ("div", "numeric,numeric", "numeric", |a| {
-        let (x, y) = (a.decimal(0)?, a.decimal(1)?);
-        decimal(x.checked_sub(x.checked_rem(y)?)?.checked_div(y)?.trunc(0))
-    }),
+    ("div", "numeric,numeric", "numeric", |a| decimal(a.decimal(0)?.div_whole(a.decimal(1)?)?)),
     ("+", "int2;int4;int8;float4;float8;numeric", "int2;int4;int8;float4;float8;numeric", |a| Ok(a.value(0).clone())),
     ("-", "int2;int4;int8", "int2;int4;int8", |a| check_int(-(a.int(0)? as i128), a.ret)),
     ("-", "float4;float8", "float4;float8", |a| float(-a.float(0)?)),
@@ -238,7 +232,6 @@ pub const FUNCTIONS: &[Def] = &[
         math(a, f64::ln)
     }),
     ("ln", "numeric", "numeric", |a| {
-        log_argument(a.decimal(0)?.to_f64())?;
         decimal(exact::ln(a.decimal(0)?)?)
     }),
     ("log", "float8", "float8", |a| {
@@ -250,35 +243,34 @@ pub const FUNCTIONS: &[Def] = &[
         math(a, f64::log10)
     }),
     ("log", "numeric", "numeric", |a| {
-        log_argument(a.decimal(0)?.to_f64())?;
-        decimal(exact::log(Decimal::from_i64(10), a.decimal(0)?)?)
+        decimal(exact::log(&Decimal::from_i64(10), a.decimal(0)?)?)
     }),
     ("log10", "numeric", "numeric", |a| {
-        log_argument(a.decimal(0)?.to_f64())?;
-        decimal(exact::log(Decimal::from_i64(10), a.decimal(0)?)?)
+        decimal(exact::log(&Decimal::from_i64(10), a.decimal(0)?)?)
     }),
     ("log", "numeric,numeric", "numeric", |a| {
-        log_argument(a.decimal(0)?.to_f64())?;
-        log_argument(a.decimal(1)?.to_f64())?;
         decimal(exact::log(a.decimal(0)?, a.decimal(1)?)?)
     }),
     ("round", "float8", "float8", |a| float(a.float(0)?.round_ties_even())),
     ("round", "numeric;numeric,int4", "numeric", |a| round(a, Decimal::rescale)),
     ("trunc", "float8", "float8", |a| float(a.float(0)?.trunc())),
-    ("trunc", "numeric;numeric,int4", "numeric", |a| round(a, |d, digits| d.trunc(digits).rescale(digits))),
+    ("trunc", "numeric;numeric,int4", "numeric", |a| round(a, Decimal::trunc)),
     ("floor", "float8", "float8", |a| float(a.float(0)?.floor())),
-    ("floor", "numeric", "numeric", |a| decimal(a.decimal(0)?.to_integer(false))),
+    ("floor", "numeric", "numeric", |a| decimal(a.decimal(0)?.to_integer(false)?)),
     ("ceil", "float8", "float8", |a| float(a.float(0)?.ceil())),
-    ("ceil", "numeric", "numeric", |a| decimal(a.decimal(0)?.to_integer(true))),
+    ("ceil", "numeric", "numeric", |a| decimal(a.decimal(0)?.to_integer(true)?)),
     ("ceiling", "float8", "float8", |a| float(a.float(0)?.ceil())),
-    ("ceiling", "numeric", "numeric", |a| decimal(a.decimal(0)?.to_integer(true))),
+    ("ceiling", "numeric", "numeric", |a| decimal(a.decimal(0)?.to_integer(true)?)),
     ("sign", "float8", "float8", |a| {
         let x = a.float(0)?;
         float(if x == 0.0 { 0.0 } else { x.signum() })
     }),
-    ("sign", "numeric", "numeric", |a| decimal(Decimal::from_i64(a.decimal(0)?.mantissa.signum() as i64))),
-    ("scale", "numeric", "int4", |a| Ok(Value::Int64(a.decimal(0)?.scale as i64))),
-    ("min_scale", "numeric", "int4", |a| Ok(Value::Int64(a.decimal(0)?.normalize().scale as i64))),
+    ("sign", "numeric", "numeric", |a| {
+        let d = a.decimal(0)?;
+        decimal(if d.is_nan() { d.clone() } else { Decimal::from_i64(d.signum() as i64) })
+    }),
+    ("scale", "numeric", "int4", |a| Ok(scale_of(a.decimal(0)?))),
+    ("min_scale", "numeric", "int4", |a| Ok(scale_of(&a.decimal(0)?.normalize()))),
     ("trim_scale", "numeric", "numeric", |a| decimal(a.decimal(0)?.normalize())),
     ("gcd", "int4,int4;int8,int8", "int4;int8", |a| int_op(a, gcd)),
     ("lcm", "int4,int4;int8,int8", "int4;int8", |a| int_op(a, lcm)),
@@ -287,8 +279,11 @@ pub const FUNCTIONS: &[Def] = &[
         if n < 0 {
             return Err(DovetailError::sql("22003", "factorial of a negative number is undefined"));
         }
-        let numbers = (2..=n as i128).try_fold(1i128, |product, i| product.checked_mul(i));
-        decimal(Decimal::new(numbers.ok_or_else(|| DovetailError::sql("22003", "value overflows numeric format"))?, 0))
+        if n > 32177 {
+            return Err(DovetailError::sql("22003", "value overflows numeric format"));
+        }
+        let product = (2..=n as u32).fold(vec![1], |product, i| bignum::mul_small(&product, i));
+        decimal(Decimal::from_digits(false, product, 0)?)
     }),
     ("width_bucket", "float8,float8,float8,int4;numeric,numeric,numeric,int4", "int4", width_bucket),
     ("pi", "", "float8", |_| float(std::f64::consts::PI)),
@@ -324,11 +319,11 @@ pub const FUNCTIONS: &[Def] = &[
 ];
 
 /// `generate_series` over any numbers that can be added and compared.
-fn series<T: Copy>(
+fn series<T: Clone>(
     (start, end, step): (T, T, T),
     is_zero: bool,
-    past: impl Fn(T, T) -> bool,
-    add: impl Fn(T, T) -> Option<T>,
+    past: impl Fn(&T, &T) -> bool,
+    add: impl Fn(&T, &T) -> Option<T>,
     emit: &mut dyn FnMut(Vec<Value>) -> Result<bool>,
     value: impl Fn(T) -> Value,
 ) -> Result<()> {
@@ -336,11 +331,11 @@ fn series<T: Copy>(
         return Err(DovetailError::sql("22023", "step size cannot equal zero"));
     }
     let mut n = start;
-    while !past(n, end) {
-        if !emit(vec![value(n)])? {
+    while !past(&n, &end) {
+        if !emit(vec![value(n.clone())])? {
             break;
         }
-        match add(n, step) {
+        match add(&n, &step) {
             Some(next) => n = next,
             None => break,
         }
@@ -352,17 +347,23 @@ pub const SETS: &[SetDef] = &[
     ("generate_series", "int4,int4;int4,int4,int4", "generate_series int4", int_series),
     ("generate_series", "int8,int8;int8,int8,int8", "generate_series int8", int_series),
     ("generate_series", "numeric,numeric;numeric,numeric,numeric", "generate_series numeric", |a, emit| {
-        let step = if a.len() > 2 { a.decimal(2)? } else { Decimal::from_i64(1) };
-        let down = step.mantissa < 0;
-        let past = move |n: Decimal, end: Decimal| if down { n < end } else { n > end };
-        let add = |n: Decimal, step| n.checked_add(step).ok();
-        series((a.decimal(0)?, a.decimal(1)?, step), step.mantissa == 0, past, add, emit, Value::Decimal)
+        let step = if a.len() > 2 { a.decimal(2)?.clone() } else { Decimal::from_i64(1) };
+        for (d, what) in [(a.decimal(0)?, "start value"), (a.decimal(1)?, "stop value"), (&step, "step size")] {
+            if !d.is_finite() {
+                let kind = if d.is_nan() { "NaN" } else { "infinity" };
+                return Err(DovetailError::sql("22023", format!("{what} cannot be {kind}")));
+            }
+        }
+        let (down, zero) = (step.is_negative(), step.is_zero());
+        let past = move |n: &Decimal, end: &Decimal| if down { n < end } else { n > end };
+        let add = |n: &Decimal, step: &Decimal| n.checked_add(step).ok();
+        series((a.decimal(0)?.clone(), a.decimal(1)?.clone(), step), zero, past, add, emit, Value::Decimal)
     }),
 ];
 
 fn int_series(a: &Args, emit: &mut dyn FnMut(Vec<Value>) -> Result<bool>) -> Result<()> {
     let step = if a.len() > 2 { a.int(2)? } else { 1 };
-    let past = move |n: i64, end: i64| if step < 0 { n < end } else { n > end };
-    series((a.int(0)?, a.int(1)?, step), step == 0, past, i64::checked_add, emit, Value::Int64)
+    let past = move |n: &i64, end: &i64| if step < 0 { n < end } else { n > end };
+    series((a.int(0)?, a.int(1)?, step), step == 0, past, |n: &i64, step: &i64| n.checked_add(*step), emit, Value::Int64)
 }
 

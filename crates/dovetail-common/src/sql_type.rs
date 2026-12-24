@@ -16,7 +16,7 @@ pub enum SqlType {
     Float4,
     Float8,
     /// Precision and scale.
-    Numeric(Option<(u8, u8)>),
+    Numeric(Option<(u16, i16)>),
     Text,
     Varchar(Option<u32>),
     Char(Option<u32>),
@@ -115,7 +115,7 @@ impl SqlType {
     /// PostgreSQL's `atttypmod`, which holds the length or the precision, or -1.
     pub fn typmod(&self) -> i32 {
         match self {
-            Numeric(Some((precision, scale))) => ((*precision as i32) << 16 | *scale as i32) + 4,
+            Numeric(Some((precision, scale))) => ((*precision as i32) << 16 | *scale as i32 & 0x7FF) + 4,
             Varchar(Some(n)) | Char(Some(n)) => *n as i32 + 4,
             Time(Some(n)) | Timestamp(Some(n)) | TimestampTz(Some(n)) => *n as i32,
             Array(item) => item.typmod(),
@@ -135,7 +135,7 @@ impl SqlType {
         let length = u32::try_from(typmod - 4).ok();
         let digits = u8::try_from(typmod).ok();
         match self {
-            Numeric(_) => Numeric(length.map(|n| ((n >> 16) as u8, n as u8))),
+            Numeric(_) => Numeric(length.map(|n| ((n >> 16) as u16, ((n as i16) << 5) >> 5))),
             Varchar(_) => Varchar(length),
             Char(_) => Char(length),
             Time(_) => Time(digits),

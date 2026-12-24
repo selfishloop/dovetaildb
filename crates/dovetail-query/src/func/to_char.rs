@@ -120,28 +120,29 @@ fn roman(mut n: i64) -> Option<String> {
 }
 
 /// A number to format: a decimal, or a float that need not fit into one.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub enum Number {
     Decimal(Decimal),
     Float(f64),
 }
 
 impl Number {
-    fn is_negative(self) -> bool {
+    fn is_negative(&self) -> bool {
         match self {
-            Number::Decimal(d) => d.mantissa < 0,
-            Number::Float(n) => n < 0.0,
+            Number::Decimal(d) => d.is_negative(),
+            Number::Float(n) => *n < 0.0,
         }
     }
 
     /// The digits before and after the point without a sign, or `None` if it is not a number.
     fn digits(self, shift: usize, after: usize) -> Result<Option<(String, String)>> {
         let text = match self {
+            Number::Decimal(d) if !d.is_finite() => return Ok(None),
             Number::Decimal(d) => {
                 let factor = 10i128.checked_pow(shift as u32).ok_or_else(|| format_error("invalid format"))?;
-                let d = d.abs().checked_mul(Decimal::new(factor, 0))?;
-                let digits = after.min(dovetail_common::decimal::MAX_DECIMAL_SCALE as usize) as u8;
-                let mut text = if d.scale > digits { d.rescale(digits)?.to_string() } else { d.to_string() };
+                let d = d.abs().checked_mul(&Decimal::new(factor, 0))?;
+                let digits = after as i32;
+                let mut text = if d.scale() > digits { d.rescale(digits)?.to_string() } else { d.to_string() };
                 if !text.contains('.') {
                     text.push('.');
                 }

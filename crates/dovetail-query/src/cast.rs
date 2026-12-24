@@ -137,10 +137,9 @@ pub fn apply_modifier(value: Value, ty: &SqlType, explicit: bool) -> Result<Valu
             Value::Text(s)
         }
         (Value::Decimal(d), SqlType::Numeric(Some((precision, scale)))) => {
-            let d = d.rescale(*scale)?;
-            let whole = (*precision as u32).saturating_sub(*scale as u32);
-            let limit = 10u128.checked_pow(whole + *scale as u32);
-            if limit.is_some_and(|limit| d.mantissa.unsigned_abs() >= limit) {
+            let d = d.rescale(*scale as i32)?;
+            let whole = d.digits().len() as i32 - d.scale();
+            if d.is_infinite() || (d.signum() != 0 && whole > *precision as i32 - *scale as i32) {
                 return Err(DovetailError::sql("22003", "numeric field overflow"));
             }
             Value::Decimal(d)
@@ -182,12 +181,15 @@ pub fn cast(value: Value, from: &SqlType, to: &SqlType, explicit: bool, names: &
         (Value::Float64(n), Numeric(_)) => {
             // A `real` has only six digits.
             Value::Decimal(match from {
-                Float4 if n.is_finite() => Decimal::parse_str(&format!("{n:.5e}"))?.normalize(),
+                Float4 => Decimal::parse_str(&format!("{n:.5e}"))?.normalize(),
                 _ => Decimal::from_f64(n)?,
             })
         }
         (Value::Decimal(d), t) if t.is_integer() => match d.to_i64() {
             Some(n) => check_int(n as i128, t)?,
+            None if !d.is_finite() => {
+                return Err(DovetailError::sql("0A000", format!("cannot convert {} to {t}", if d.is_nan() { "NaN" } else { "infinity" })));
+            }
             None => return Err(out_of_range(t)),
         },
         (Value::Decimal(d), t) if t.is_float() => check_float(d.to_f64(), t)?,

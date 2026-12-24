@@ -120,7 +120,7 @@ fn check_offset(value: Value, units: FrameUnits) -> Result<Option<i64>> {
         Value::Null => return Err(DovetailError::sql("22004", "frame starting or ending offset must not be null")),
         Value::Int64(n) => *n < 0,
         Value::Float64(n) => *n < 0.0 || n.is_nan(),
-        Value::Decimal(d) => d.mantissa < 0,
+        Value::Decimal(d) => d.is_negative() || d.is_nan(),
         Value::Interval(i) => i.total_micros() < 0,
         _ => false,
     };

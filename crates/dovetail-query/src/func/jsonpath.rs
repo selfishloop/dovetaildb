@@ -573,11 +573,11 @@ impl<'a> Run<'a> {
                 };
                 let (x, y) = (operand(left, "left")?, operand(right, "right")?);
                 vec![from_number(match op {
-                    Op::Add => x.checked_add(y)?,
-                    Op::Sub => x.checked_sub(y)?,
-                    Op::Mul => x.checked_mul(y)?,
-                    Op::Div => x.checked_div(y)?,
-                    _ => x.checked_rem(y)?,
+                    Op::Add => x.checked_add(&y)?,
+                    Op::Sub => x.checked_sub(&y)?,
+                    Op::Mul => x.checked_mul(&y)?,
+                    Op::Div => x.checked_div(&y)?,
+                    _ => x.checked_rem(&y)?,
                 })?]
             }
             Node::Step(inner, step) => {
@@ -658,7 +658,7 @@ impl<'a> Run<'a> {
                 let all = if tag == DjbTag::Array { items(&item)? } else { vec![item] };
                 let inside = Place { last: Some(all.len() as i64 - 1), ..place };
                 let index = |node: &Node| match &self.eval(node, inside)?[..] {
-                    [one] => match number(one)?.and_then(|d| d.trunc(0).to_i64()) {
+                    [one] => match number(one)?.and_then(|d| d.trunc(0).ok()?.to_i64()) {
                         Some(n) => Ok(n),
                         None => Err(error("22033", "jsonpath array subscript is not a single numeric value")),
                     },
@@ -737,8 +737,8 @@ impl<'a> Run<'a> {
                 let n = n.filter(|n| name == "bigint" || i32::try_from(*n).is_ok()).ok_or_else(|| invalid(&own_text()))?;
                 build_number(&n.to_string())?
             }
-            "ceiling" => build_number(&number(&item)?.ok_or_else(not_number)?.to_integer(true).to_string())?,
-            "floor" => build_number(&number(&item)?.ok_or_else(not_number)?.to_integer(false).to_string())?,
+            "ceiling" => build_number(&number(&item)?.ok_or_else(not_number)?.to_integer(true)?.to_string())?,
+            "floor" => build_number(&number(&item)?.ok_or_else(not_number)?.to_integer(false)?.to_string())?,
             "abs" => build_number(&number(&item)?.ok_or_else(not_number)?.abs().to_string())?,
             "boolean" => {
                 let text = own_text();

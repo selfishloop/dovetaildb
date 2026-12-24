@@ -1,5 +1,5 @@
 use dovetail_common::{
-    ColumnStorage, DataType, Decimal, DovetailError, Interval, Result, TableSchema, TxnId, Value, ValueRef,
+    decimal, ColumnStorage, DataType, Decimal, DovetailError, Interval, Result, TableSchema, TxnId, Value, ValueRef,
 };
 
 /// Compact Row v3 header flags (stored at byte 0 of every row):
@@ -240,6 +240,7 @@ pub fn encode_row(
     let mut has_nulls = false;
     let mut all_i64_fit_i32 = schema.has_i64_cols;
     let mut total_varlen_bytes = 0usize;
+    let mut has_long_number = false;
     for (idx, (val, layout)) in values.iter().zip(&schema.layouts).enumerate() {
         if matches!(val, Value::Null) {
             if !layout.nullable {
@@ -259,6 +260,10 @@ pub fn encode_row(
             }
             Value::Text(s) => total_varlen_bytes += s.len(),
             Value::Blob(b) | Value::Jsonb(b) | Value::Array(b) => total_varlen_bytes += b.len(),
+            Value::Decimal(d) if d.to_bytes_16().is_none() => {
+                has_long_number = true;
+                total_varlen_bytes += d.to_bytes().len();
+            }
             _ => {}
         }
     }
@@ -280,7 +285,8 @@ pub fn encode_row(
         schema.body_min_len_large
     };
 
-    let implicit_varlen = schema.varlen_count == 1;
+    // Then the text is everything after the other columns, where long numbers would be too.
+    let implicit_varlen = schema.varlen_count == 1 && !has_long_number;
     let large_varlen = !implicit_varlen && (eff_body_min + total_varlen_bytes > u16::MAX as usize);
     let frozen = xmin == 0 && xmax == 0;
     let wide_txn = !frozen && (xmin > u32::MAX as u64 || xmax > u32::MAX as u64);
@@ -394,7 +400,16 @@ pub fn encode_row(
             (ColumnStorage::Fixed { offset, .. }, DataType::Decimal, Value::Decimal(d)) => {
                 let rel = if compact_i32 { schema.compact_offsets[idx] } else { offset };
                 let off = body_base + rel;
-                out[off..off + 16].copy_from_slice(&d.to_bytes_16());
+                match d.to_bytes_16() {
+                    Some(bytes) => out[off..off + 16].copy_from_slice(&bytes),
+                    None => {
+                        let (at, bytes) = ((out.len() - body_base) as u32, d.to_bytes());
+                        out[off] = decimal::ELSEWHERE;
+                        out[off + 4..off + 8].copy_from_slice(&at.to_le_bytes());
+                        out[off + 8..off + 12].copy_from_slice(&(bytes.len() as u32).to_le_bytes());
+                        out.extend(bytes);
+                    }
+                }
             }
             (ColumnStorage::Fixed { offset, .. }, DataType::Date, Value::Date(d)) => {
                 let rel = if compact_i32 { schema.compact_offsets[idx] } else { offset };
@@ -882,7 +897,14 @@ impl<'a> RowView<'a> {
             }
             (DataType::Decimal, ColumnStorage::Fixed { offset, .. }) => {
                 let off = self.fixed_offset(col_idx, offset);
-                ValueRef::Decimal(Decimal::from_bytes_16(&self.data[off..off + 16]))
+                let slot: &[u8; 16] = self.data[off..off + 16].try_into().unwrap();
+                if slot[0] != decimal::ELSEWHERE {
+                    return ValueRef::Decimal(Decimal::from_bytes_16(slot));
+                }
+                let number = |at: usize| u32::from_le_bytes(slot[at..at + 4].try_into().unwrap()) as usize;
+                let start = self.body_base + number(4);
+                // Only a broken page can hold something that is not a number.
+                ValueRef::Decimal(Decimal::from_bytes(&self.data[start..start + number(8)]).unwrap_or(Decimal::NAN))
             }
             (DataType::Date, ColumnStorage::Fixed { offset, .. }) => {
                 let off = self.fixed_offset(col_idx, offset);

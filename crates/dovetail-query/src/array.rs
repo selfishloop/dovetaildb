@@ -123,10 +123,13 @@ fn write_value(value: &Value, out: &mut Vec<u8>) {
             out.push(3);
             out.extend(n.to_le_bytes());
         }
-        Value::Decimal(d) => {
-            out.push(4);
-            out.extend(d.to_bytes_16());
-        }
+        Value::Decimal(d) => match d.to_bytes_16() {
+            Some(bytes) => {
+                out.push(4);
+                out.extend(bytes);
+            }
+            None => return bytes(15, &d.to_bytes()),
+        },
         Value::Timestamp(t) => {
             out.push(5);
             out.extend(t.to_le_bytes());
@@ -169,13 +172,14 @@ fn read_value(input: &mut Input<'_>) -> Result<Value> {
         8 => Value::Time(i64::from_le_bytes(input.take()?)),
         9 => Value::Uuid(input.take()?),
         14 => Value::Interval(Interval::from_bytes(input.take()?)),
-        10..=13 => {
+        10..=13 | 15 => {
             let len = u32::from_le_bytes(input.take()?) as usize;
             let bytes = input.slice(len)?;
             match tag {
                 10 => Value::Text(std::str::from_utf8(bytes).map_err(|_| corrupt())?.to_owned()),
                 11 => Value::Blob(bytes.to_vec()),
                 12 => Value::Jsonb(bytes.to_vec()),
+                15 => Value::Decimal(Decimal::from_bytes(bytes)?),
                 _ => Value::Array(bytes.to_vec()),
             }
         }

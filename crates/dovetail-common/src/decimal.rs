@@ -1,371 +1,554 @@
 use std::cmp::Ordering;
 use std::fmt;
+use std::sync::Arc;
 
+use crate::bignum as big;
 use crate::error::{DovetailError, Result};
 
-/// Exact fixed-point decimal supporting up to 35 significant digits (`DECIMAL(p, s)`).
+/// A `numeric`: digits with a fixed number of them after the decimal point, or NaN or an infinity.
 ///
-/// Stored inline in 16 bytes: `[scale: u8 | mantissa_le_120bit: [u8; 15]]`,
-/// giving zero heap allocations, O(1) fixed-offset row access, and exact financial arithmetic
-/// (`0.1 + 0.2 == 0.3` with zero IEEE-754 floating-point drift).
-#[derive(Debug, Clone, Copy, Eq)]
-pub struct Decimal {
-    pub mantissa: i128,
-    pub scale: u8,
+/// Numbers of up to 35 digits are kept in place, longer ones behind a pointer. The limits are
+/// those of PostgreSQL.
+#[derive(Clone)]
+pub struct Decimal(Repr);
+
+#[derive(Clone)]
+enum Repr {
+    /// Every number that fits is kept like this.
+    Small(i128, u8),
+    Big(Arc<Big>),
+    /// The sign is negative.
+    Infinity(bool),
+    NaN,
 }
 
-pub const MAX_DECIMAL_SCALE: u8 = 28;
-const MAX_I120: i128 = (1i128 << 119) - 1;
-const MIN_I120: i128 = -(1i128 << 119);
+struct Big {
+    negative: bool,
+    scale: u16,
+    digits: big::Digits,
+}
+
+/// Digits after the decimal point that a number may have.
+pub const MAX_SCALE: i32 = 16383;
+/// Digits before the decimal point that a number may have.
+const MAX_WHOLE: usize = 131072;
+/// Digits after the point that division, roots and so on give at most.
+pub const MAX_RESULT_SCALE: i32 = 1000;
+const SMALL_SCALE: u8 = 28;
+const SMALL_MAX: u128 = (1 << 119) - 1;
+/// The first of 16 bytes if the number is somewhere else.
+pub const ELSEWHERE: u8 = 0xFF;
+const SPECIAL: u8 = 0xFE;
 
 fn overflow() -> DovetailError {
     DovetailError::sql("22003", "value overflows numeric format")
 }
 
-#[inline]
-fn pow10_i128(exp: u8) -> Option<i128> {
-    10i128.checked_pow(exp as u32)
+fn division_by_zero() -> DovetailError {
+    DovetailError::sql("22012", "division by zero")
 }
 
 impl Decimal {
-    #[inline]
-    pub const fn new(mantissa: i128, scale: u8) -> Self {
-        Self { mantissa, scale }
+    pub const NAN: Decimal = Decimal(Repr::NaN);
+    pub const INFINITY: Decimal = Decimal(Repr::Infinity(false));
+    pub const NEG_INFINITY: Decimal = Decimal(Repr::Infinity(true));
+
+    /// `mantissa / 10^scale`
+    pub fn new(mantissa: i128, scale: u8) -> Self {
+        if mantissa.unsigned_abs() <= SMALL_MAX && scale <= SMALL_SCALE {
+            return Self(Repr::Small(mantissa, scale));
+        }
+        let digits = big::from_u128(mantissa.unsigned_abs());
+        Self(Repr::Big(Arc::new(Big { negative: mantissa < 0, scale: scale as u16, digits })))
     }
 
-    #[inline]
     pub const fn from_i64(n: i64) -> Self {
-        Self {
-            mantissa: n as i128,
-            scale: 0,
+        Self(Repr::Small(n as i128, 0))
+    }
+
+    /// `digits / 10^scale`, rounded if there are too many digits after the point.
+    pub fn from_digits(negative: bool, digits: big::Digits, scale: i32) -> Result<Self> {
+        let (digits, scale) = match scale {
+            ..0 => (big::shift_up(&digits, -scale as usize), 0),
+            0..=MAX_SCALE => (digits, scale),
+            _ => (big::round_down(&digits, (scale - MAX_SCALE) as usize), MAX_SCALE),
+        };
+        if scale <= SMALL_SCALE as i32 {
+            if let Some(n) = big::to_u128(&digits).filter(|n| *n <= SMALL_MAX) {
+                return Ok(Self(Repr::Small(if negative { -(n as i128) } else { n as i128 }, scale as u8)));
+            }
+        }
+        if big::len(&digits) > MAX_WHOLE + scale as usize {
+            return Err(overflow());
+        }
+        let negative = negative && !digits.is_empty();
+        Ok(Self(Repr::Big(Arc::new(Big { negative, scale: scale as u16, digits }))))
+    }
+
+    /// The sign, the digits and how many of them are after the point. Not for NaN and infinities.
+    pub fn parts(&self) -> (bool, big::Digits, i32) {
+        match &self.0 {
+            Repr::Small(n, scale) => (*n < 0, big::from_u128(n.unsigned_abs()), *scale as i32),
+            Repr::Big(b) => (b.negative, b.digits.clone(), b.scale as i32),
+            Repr::Infinity(_) | Repr::NaN => (false, vec![], 0),
+        }
+    }
+
+    pub fn is_nan(&self) -> bool {
+        matches!(self.0, Repr::NaN)
+    }
+
+    pub fn is_infinite(&self) -> bool {
+        matches!(self.0, Repr::Infinity(_))
+    }
+
+    pub fn is_finite(&self) -> bool {
+        matches!(self.0, Repr::Small(..) | Repr::Big(_))
+    }
+
+    pub fn is_zero(&self) -> bool {
+        self.signum() == 0 && self.is_finite()
+    }
+
+    /// -1, 0 or 1; 0 for NaN.
+    pub fn signum(&self) -> i32 {
+        match &self.0 {
+            Repr::Small(n, _) => n.signum() as i32,
+            Repr::Big(b) if b.digits.is_empty() => 0,
+            Repr::Big(b) => if b.negative { -1 } else { 1 },
+            Repr::Infinity(negative) => if *negative { -1 } else { 1 },
+            Repr::NaN => 0,
+        }
+    }
+
+    pub fn is_negative(&self) -> bool {
+        self.signum() < 0
+    }
+
+    /// How many digits are shown after the decimal point.
+    pub fn scale(&self) -> i32 {
+        match &self.0 {
+            Repr::Small(_, scale) => *scale as i32,
+            Repr::Big(b) => b.scale as i32,
+            _ => 0,
+        }
+    }
+
+    /// The digits without sign and point.
+    pub fn digits(&self) -> String {
+        match &self.0 {
+            Repr::Small(n, _) => n.unsigned_abs().to_string(),
+            _ => big::to_text(&self.parts().1),
         }
     }
 
     /// The value of `f` at the precision that PostgreSQL uses for the conversion, 15 digits.
     pub fn from_f64(f: f64) -> Result<Self> {
-        if !f.is_finite() {
-            return Err(DovetailError::sql("22003", "NaN and infinity are not supported in numeric"));
-        }
         Ok(Self::parse_str(&format!("{f:.14e}"))?.normalize())
     }
 
-    /// Digits that do not fit are rounded off if they are after the decimal point.
     pub fn parse_str(s: &str) -> Result<Self> {
         let invalid = || DovetailError::sql("22P02", format!("invalid input syntax for type numeric: \"{s}\""));
         let trimmed = s.trim();
-        let (neg, rest) = match trimmed.as_bytes().first() {
+        let (negative, rest) = match trimmed.as_bytes().first() {
             Some(b'-') => (true, &trimmed[1..]),
             Some(b'+') => (false, &trimmed[1..]),
             _ => (false, trimmed),
         };
+        if !rest.starts_with(|c: char| c.is_ascii_digit() || c == '.') {
+            return match rest.to_ascii_lowercase().as_str() {
+                "nan" if rest.len() == trimmed.len() => Ok(Self::NAN),
+                "inf" | "infinity" => Ok(Self(Repr::Infinity(negative))),
+                _ => Err(invalid()),
+            };
+        }
+        for (prefix, radix) in [("0x", 16), ("0o", 8), ("0b", 2)] {
+            if let Some(digits) = rest.get(..2).filter(|p| p.eq_ignore_ascii_case(prefix)).map(|_| &rest[2..]) {
+                // Here an underscore may also come first.
+                let text = without_underscores(&format!("0{digits}"), radix).filter(|t| t.len() > 1).ok_or_else(invalid)?;
+                let add = |all: big::Digits, d: u8| {
+                    big::add(&big::mul_small(&all, radix), &big::from_u128((d as char).to_digit(radix).unwrap() as u128))
+                };
+                return Self::from_digits(negative, text.into_iter().fold(vec![], add), 0);
+            }
+        }
         let (number, exponent) = match rest.find(['e', 'E']) {
-            Some(at) => (&rest[..at], rest[at + 1..].parse::<i32>().map_err(|_| invalid())?),
+            Some(at) => {
+                let (sign, digits) = match rest[at + 1..].strip_prefix('-') {
+                    Some(digits) => (-1, digits),
+                    None => (1, rest[at + 1..].strip_prefix('+').unwrap_or(&rest[at + 1..])),
+                };
+                let digits = without_underscores(digits, 10).filter(|d| !d.is_empty()).ok_or_else(invalid)?;
+                let value = digits.iter().fold(0i32, |n, d| n.saturating_mul(10).saturating_add((d - b'0') as i32));
+                if value >= i32::MAX / 2 {
+                    return Err(invalid());
+                }
+                (&rest[..at], sign * value)
+            }
             None => (rest, 0),
         };
         let (whole, fraction) = number.split_once('.').unwrap_or((number, ""));
-        let digits = whole.bytes().chain(fraction.bytes()).filter(|b| *b != b'_');
-        if digits.clone().any(|b| !b.is_ascii_digit()) || digits.clone().next().is_none() {
+        let mut digits = without_underscores(whole, 10).ok_or_else(invalid)?;
+        let fraction = without_underscores(fraction, 10).ok_or_else(invalid)?;
+        if digits.is_empty() && fraction.is_empty() {
             return Err(invalid());
         }
-        // How many digits are before the decimal point once the exponent is applied.
-        let whole_len = whole.bytes().filter(|b| *b != b'_').count() as i64 + exponent as i64;
-
-        let mut mantissa = 0i128;
-        let mut scale = -whole_len;
-        for digit in digits {
-            let digit = (digit - b'0') as i128;
-            let next = mantissa * 10 + digit;
-            if next > MAX_I120 && scale < 0 {
-                return Err(overflow());
+        digits.extend(&fraction);
+        let scale = fraction.len() as i64 - exponent as i64;
+        let zeros = digits.iter().take_while(|d| **d == b'0').count();
+        // The number of digits before the point.
+        if scale > MAX_SCALE as i64 || (zeros < digits.len() && (digits.len() - zeros) as i64 - scale > MAX_WHOLE as i64) {
+            return Err(overflow());
+        }
+        if digits.len() <= 35 && (0..=SMALL_SCALE as i64).contains(&scale) {
+            let n = digits.iter().fold(0i128, |n, d| n * 10 + (d - b'0') as i128);
+            if n as u128 <= SMALL_MAX {
+                return Ok(Self(Repr::Small(if negative { -n } else { n }, scale as u8)));
             }
-            if next > MAX_I120 || (scale >= MAX_DECIMAL_SCALE as i64 && next > 0) {
-                if scale <= MAX_DECIMAL_SCALE as i64 {
-                    mantissa += (digit >= 5) as i128;
+        }
+        let digits = big::from_text(&digits);
+        let scale = if digits.is_empty() { scale.max(0) } else { scale };
+        Self::from_digits(negative, digits, scale as i32)
+    }
+
+    /// Rounds to this many digits after the point, or if negative, before it. A half is rounded
+    /// away from zero.
+    pub fn rescale(&self, scale: i32) -> Result<Self> {
+        self.change_scale(scale, big::round_down)
+    }
+
+    pub fn trunc(&self, scale: i32) -> Result<Self> {
+        self.change_scale(scale, |digits, n| big::shift_down(digits, n).0)
+    }
+
+    fn change_scale(&self, scale: i32, drop: fn(&[u32], usize) -> big::Digits) -> Result<Self> {
+        let scale = scale.clamp(-(MAX_WHOLE as i32) - 1, MAX_SCALE);
+        if self.scale() == scale || !self.is_finite() {
+            return Ok(self.clone());
+        }
+        if let (Repr::Small(n, old), true) = (&self.0, (0..=SMALL_SCALE as i32).contains(&scale)) {
+            if scale > *old as i32 {
+                let power = 10i128.pow((scale - *old as i32) as u32);
+                if let Some(n) = n.checked_mul(power).filter(|n| n.unsigned_abs() <= SMALL_MAX) {
+                    return Ok(Self(Repr::Small(n, scale as u8)));
                 }
-                break;
             }
-            mantissa = next;
-            scale += 1;
         }
-        if scale < 0 && mantissa != 0 {
-            let factor = u8::try_from(-scale).ok().and_then(pow10_i128).ok_or_else(overflow)?;
-            mantissa = mantissa.checked_mul(factor).ok_or_else(overflow)?;
+        let (negative, digits, old) = self.parts();
+        if scale > old {
+            return Self::from_digits(negative, big::shift_up(&digits, (scale - old) as usize), scale);
         }
-        Self::checked(if neg { -mantissa } else { mantissa }, scale.clamp(0, MAX_DECIMAL_SCALE as i64) as u8)
-    }
-
-    fn checked(mantissa: i128, scale: u8) -> Result<Self> {
-        if (MIN_I120..=MAX_I120).contains(&mantissa) {
-            Ok(Self { mantissa, scale })
-        } else {
-            Err(overflow())
-        }
-    }
-
-    pub fn rescale(self, target_scale: u8) -> Result<Self> {
-        if self.scale == target_scale {
-            return Ok(self);
-        }
-        if target_scale > self.scale {
-            let factor = pow10_i128(target_scale - self.scale).ok_or_else(overflow)?;
-            let mantissa = self.mantissa.checked_mul(factor).ok_or_else(overflow)?;
-            Self::checked(mantissa, target_scale)
-        } else {
-            let Some(div) = pow10_i128(self.scale - target_scale) else {
-                return Ok(Self { mantissa: 0, scale: target_scale });
-            };
-            let half = div / 2;
-            let mantissa = if self.mantissa >= 0 {
-                (self.mantissa + half) / div
-            } else {
-                (self.mantissa - half) / div
-            };
-            Ok(Self { mantissa, scale: target_scale })
-        }
+        Self::from_digits(negative, drop(&digits, (old - scale) as usize), scale)
     }
 
     /// The greatest integer that is not above the value, or the smallest that is not below it.
-    pub fn to_integer(self, up: bool) -> Self {
-        let Some(one) = pow10_i128(self.scale) else {
-            return Self::from_i64(0);
-        };
-        let floor = self.mantissa.div_euclid(one);
-        let inexact = self.mantissa.rem_euclid(one) != 0;
-        Self { mantissa: floor + (up && inexact) as i128, scale: 0 }
-    }
-
-    pub fn trunc(self, scale: u8) -> Self {
-        match pow10_i128(self.scale.saturating_sub(scale)) {
-            Some(div) if scale < self.scale => Self { mantissa: self.mantissa / div, scale },
-            _ => self,
+    pub fn to_integer(&self, up: bool) -> Result<Self> {
+        let whole = self.trunc(0)?;
+        match self.cmp(&whole) {
+            Ordering::Greater if up => whole.checked_add(&Self::from_i64(1)),
+            Ordering::Less if !up => whole.checked_sub(&Self::from_i64(1)),
+            _ => Ok(whole),
         }
     }
 
-    /// Strips trailing fractional zeros for canonical equality / hashing.
-    pub fn normalize(mut self) -> Self {
-        if self.mantissa == 0 {
-            return Self {
-                mantissa: 0,
-                scale: 0,
-            };
-        }
-        while self.scale > 0 && self.mantissa % 10 == 0 {
-            self.mantissa /= 10;
-            self.scale -= 1;
-        }
-        self
-    }
-
-    pub fn align_pair(a: Self, b: Self) -> Result<(i128, i128, u8)> {
-        let s = a.scale.max(b.scale);
-        let ra = a.rescale(s)?;
-        let rb = b.rescale(s)?;
-        Ok((ra.mantissa, rb.mantissa, s))
-    }
-
-    /// `align_pair` for sums, which gives up trailing digits after the decimal point if both do not fit.
-    fn align_sum(a: Self, b: Self) -> (i128, i128, u8) {
-        let mut scale = a.scale.max(b.scale);
-        loop {
-            // At the smaller of the two scales both fit.
-            match (a.rescale(scale), b.rescale(scale)) {
-                (Ok(x), Ok(y)) => return (x.mantissa, y.mantissa, scale),
-                _ => scale -= 1,
-            }
-        }
-    }
-
-    pub fn checked_add(self, rhs: Self) -> Result<Self> {
-        let (a, b, s) = Self::align_sum(self, rhs);
-        Self::checked(a + b, s)
-    }
-
-    pub fn checked_sub(self, rhs: Self) -> Result<Self> {
-        self.checked_add(rhs.neg())
-    }
-
-    pub fn checked_mul(self, rhs: Self) -> Result<Self> {
-        let scale = self.scale + rhs.scale;
-        if let Some(mantissa) = self.mantissa.checked_mul(rhs.mantissa) {
-            if (MIN_I120..=MAX_I120).contains(&mantissa) && scale <= MAX_DECIMAL_SCALE {
-                return Ok(Self { mantissa, scale });
-            }
-        }
-        let negative = (self.mantissa < 0) != (rhs.mantissa < 0);
-        let (mantissa, scale) =
-            round_product(self.mantissa.unsigned_abs(), rhs.mantissa.unsigned_abs(), scale)
-                .ok_or_else(overflow)?;
-        Self::checked(if negative { -mantissa } else { mantissa }, scale)
-    }
-
-    /// The quotient with the scale that PostgreSQL chooses, which gives at least 16 significant digits.
-    pub fn checked_div(self, rhs: Self) -> Result<Self> {
-        if rhs.mantissa == 0 {
-            return Err(DovetailError::sql("22012", "division by zero"));
-        }
-        // PostgreSQL counts in groups of four digits: the weight of the first group and its value.
-        fn first_group(d: Decimal) -> (i32, u128) {
-            let mut mantissa = d.mantissa.unsigned_abs();
-            if mantissa == 0 {
-                return (0, 0);
-            }
-            let pad = (4 - d.scale % 4) % 4;
-            let mut weight = -((d.scale + pad) as i32) / 4;
-            // The last group is filled up with zeros, which only matters if it is also the first.
-            let power = 10u128.pow(pad as u32);
-            if mantissa < 10_000 / power {
-                return (weight, mantissa * power);
-            }
-            mantissa /= 10_000 / power;
-            weight += 1;
-            while mantissa >= 10_000 {
-                mantissa /= 10_000;
-                weight += 1;
-            }
-            (weight, mantissa)
-        }
-        let ((weight1, first1), (weight2, first2)) = (first_group(self), first_group(rhs));
-        let quotient_weight = weight1 - weight2 - (first1 <= first2) as i32;
-        let wanted = (16 - quotient_weight * 4)
-            .max(self.scale as i32)
-            .max(rhs.scale as i32)
-            .min(MAX_DECIMAL_SCALE as i32);
-
-        let divisor = rhs.mantissa.unsigned_abs();
-        let dividend = self.mantissa.unsigned_abs();
-        let mut quotient = dividend / divisor;
-        let mut rest = dividend % divisor;
-        let mut scale = self.scale as i32 - rhs.scale as i32;
-        while scale < wanted {
-            let next = quotient * 10 + rest * 10 / divisor;
-            if next > MAX_I120 as u128 {
-                if scale < 0 {
-                    return Err(overflow());
+    /// Without zeros at the end of the digits after the point.
+    pub fn normalize(&self) -> Self {
+        match &self.0 {
+            Repr::Small(0, _) => Self::from_i64(0),
+            Repr::Small(n, scale) => {
+                let (mut n, mut scale) = (*n, *scale);
+                while scale > 0 && n % 10 == 0 {
+                    n /= 10;
+                    scale -= 1;
                 }
-                break;
+                Self(Repr::Small(n, scale))
             }
-            quotient = next;
-            rest = rest * 10 % divisor;
-            scale += 1;
+            Repr::Big(b) => {
+                let text = big::to_text(&b.digits);
+                let zeros = text.len() - text.trim_end_matches('0').len();
+                let drop = if b.digits.is_empty() { b.scale as usize } else { zeros.min(b.scale as usize) };
+                let digits = big::shift_down(&b.digits, drop).0;
+                Self::from_digits(b.negative, digits, b.scale as i32 - drop as i32).unwrap_or_else(|_| self.clone())
+            }
+            _ => self.clone(),
         }
-        if rest * 2 >= divisor {
-            quotient += 1;
+    }
+
+    pub fn checked_add(&self, rhs: &Self) -> Result<Self> {
+        if let (Repr::Small(a, scale1), Repr::Small(b, scale2)) = (&self.0, &rhs.0) {
+            let scale = *scale1.max(scale2);
+            let same = |n: &i128, old: u8| if old == scale { Some(*n) } else { n.checked_mul(10i128.pow((scale - old) as u32)) };
+            if let Some(sum) = same(a, *scale1).zip(same(b, *scale2)).and_then(|(a, b)| a.checked_add(b)) {
+                return Ok(Self::new(sum, scale));
+            }
         }
-        let negative = (self.mantissa < 0) != (rhs.mantissa < 0);
-        let quotient = quotient as i128;
-        Self::checked(if negative { -quotient } else { quotient }, scale as u8)
+        match (&self.0, &rhs.0) {
+            (Repr::NaN, _) | (_, Repr::NaN) => return Ok(Self::NAN),
+            (Repr::Infinity(a), Repr::Infinity(b)) => return Ok(if a == b { self.clone() } else { Self::NAN }),
+            (Repr::Infinity(_), _) => return Ok(self.clone()),
+            (_, Repr::Infinity(_)) => return Ok(rhs.clone()),
+            _ => {}
+        }
+        let ((negative1, a, scale1), (negative2, b, scale2)) = (self.parts(), rhs.parts());
+        let scale = scale1.max(scale2);
+        let (a, b) = (big::shift_up(&a, (scale - scale1) as usize), big::shift_up(&b, (scale - scale2) as usize));
+        match (negative1 == negative2, big::cmp(&a, &b)) {
+            (true, _) => Self::from_digits(negative1, big::add(&a, &b), scale),
+            (_, Ordering::Less) => Self::from_digits(negative2, big::sub(&b, &a), scale),
+            _ => Self::from_digits(negative1, big::sub(&a, &b), scale),
+        }
+    }
+
+    pub fn checked_sub(&self, rhs: &Self) -> Result<Self> {
+        self.checked_add(&rhs.neg())
+    }
+
+    pub fn checked_mul(&self, rhs: &Self) -> Result<Self> {
+        if let (Repr::Small(a, scale1), Repr::Small(b, scale2)) = (&self.0, &rhs.0) {
+            if let Some(product) = a.checked_mul(*b) {
+                return Ok(Self::new(product, scale1 + scale2));
+            }
+        }
+        if self.is_nan() || rhs.is_nan() {
+            return Ok(Self::NAN);
+        }
+        if self.is_infinite() || rhs.is_infinite() {
+            return Ok(match self.signum() * rhs.signum() {
+                0 => Self::NAN,
+                sign => Self(Repr::Infinity(sign < 0)),
+            });
+        }
+        let ((negative1, a, scale1), (negative2, b, scale2)) = (self.parts(), rhs.parts());
+        Self::from_digits(negative1 != negative2, big::mul(&a, &b), scale1 + scale2)
+    }
+
+    /// The position and the value of the first group of four digits, as PostgreSQL keeps them.
+    pub fn first_group(&self) -> (i32, u32) {
+        let digits = self.digits();
+        if self.signum() == 0 {
+            return (0, 0);
+        }
+        let before_point = digits.len() as i32 - self.scale();
+        let weight = (before_point - 1).div_euclid(4);
+        let in_group = (before_point - weight * 4) as usize;
+        let group = digits.bytes().chain(std::iter::repeat(b'0')).take(in_group);
+        (weight, group.fold(0, |n, d| n * 10 + (d - b'0') as u32))
+    }
+
+    /// The digits after the point that PostgreSQL gives a quotient: at least 16 significant ones.
+    fn quotient_scale(&self, rhs: &Self) -> i32 {
+        let ((weight1, first1), (weight2, first2)) = (self.first_group(), rhs.first_group());
+        let weight = weight1 - weight2 - (first1 <= first2) as i32;
+        (16 - weight * 4).max(self.scale()).max(rhs.scale()).clamp(0, MAX_RESULT_SCALE)
+    }
+
+    pub fn checked_div(&self, rhs: &Self) -> Result<Self> {
+        if self.is_nan() || rhs.is_nan() {
+            return Ok(Self::NAN);
+        }
+        if rhs.is_zero() {
+            return Err(division_by_zero());
+        }
+        match (self.is_infinite(), rhs.is_infinite()) {
+            (true, true) => Ok(Self::NAN),
+            (true, false) => Ok(Self(Repr::Infinity(self.is_negative() != rhs.is_negative()))),
+            (false, true) => Ok(Self::from_i64(0)),
+            _ => self.div_to(rhs, self.quotient_scale(rhs)),
+        }
+    }
+
+    /// The quotient of two finite numbers, rounded to `scale` digits after the point.
+    pub fn div_to(&self, rhs: &Self, scale: i32) -> Result<Self> {
+        if rhs.is_zero() {
+            return Err(division_by_zero());
+        }
+        if let (Repr::Small(a, scale1), Repr::Small(b, scale2)) = (&self.0, &rhs.0) {
+            let power = 10u128.checked_pow((scale + *scale2 as i32 - *scale1 as i32).max(-1) as u32);
+            if let Some(a10) = power.and_then(|p| a.unsigned_abs().checked_mul(p)) {
+                let b10 = b.unsigned_abs();
+                let quotient = a10 / b10 + (a10 % b10 * 2 >= b10) as u128;
+                if quotient <= SMALL_MAX && scale <= SMALL_SCALE as i32 {
+                    let quotient = quotient as i128;
+                    return Ok(Self(Repr::Small(if (*a < 0) != (*b < 0) { -quotient } else { quotient }, scale as u8)));
+                }
+            }
+        }
+        let ((negative1, mut a, scale1), (negative2, mut b, scale2)) = (self.parts(), rhs.parts());
+        match scale + scale2 - scale1 {
+            up @ 0.. => a = big::shift_up(&a, up as usize),
+            down => b = big::shift_up(&b, -down as usize),
+        }
+        let (mut quotient, rest) = big::div(&a, &b);
+        if big::cmp(&big::mul_small(&rest, 2), &b).is_ge() {
+            quotient = big::add(&quotient, &[1]);
+        }
+        Self::from_digits(negative1 != negative2, quotient, scale)
+    }
+
+    /// The quotient without the digits after the point.
+    pub fn div_whole(&self, rhs: &Self) -> Result<Self> {
+        if !self.is_finite() || !rhs.is_finite() || rhs.is_zero() {
+            return self.checked_div(rhs);
+        }
+        self.checked_sub(&self.checked_rem(rhs)?)?.div_to(rhs, 0)
     }
 
     /// The remainder of the division that truncates, so it has the sign of `self`.
-    pub fn checked_rem(self, rhs: Self) -> Result<Self> {
-        if rhs.mantissa == 0 {
-            return Err(DovetailError::sql("22012", "division by zero"));
+    pub fn checked_rem(&self, rhs: &Self) -> Result<Self> {
+        if self.is_nan() || rhs.is_nan() {
+            return Ok(Self::NAN);
         }
-        let (a, b, scale) = Self::align_pair(self, rhs)?;
-        Ok(Self { mantissa: a % b, scale })
+        if rhs.is_zero() {
+            return Err(division_by_zero());
+        }
+        if self.is_infinite() {
+            return Ok(Self::NAN);
+        }
+        if rhs.is_infinite() {
+            return Ok(self.clone());
+        }
+        if let (Repr::Small(a, scale1), Repr::Small(b, scale2)) = (&self.0, &rhs.0) {
+            if scale1 == scale2 {
+                return Ok(Self(Repr::Small(a % b, *scale1)));
+            }
+        }
+        let ((negative, a, scale1), (_, b, scale2)) = (self.parts(), rhs.parts());
+        let scale = scale1.max(scale2);
+        let (a, b) = (big::shift_up(&a, (scale - scale1) as usize), big::shift_up(&b, (scale - scale2) as usize));
+        Self::from_digits(negative, big::div(&a, &b).1, scale)
     }
 
-    pub fn neg(self) -> Self {
-        Self {
-            mantissa: -self.mantissa,
-            scale: self.scale,
-        }
+    pub fn neg(&self) -> Self {
+        Self(match &self.0 {
+            Repr::Small(n, scale) => Repr::Small(-n, *scale),
+            Repr::Big(b) => {
+                let negative = !b.negative && !b.digits.is_empty();
+                Repr::Big(Arc::new(Big { negative, scale: b.scale, digits: b.digits.clone() }))
+            }
+            Repr::Infinity(negative) => Repr::Infinity(!negative),
+            Repr::NaN => Repr::NaN,
+        })
     }
 
-    pub fn abs(self) -> Self {
-        Self {
-            mantissa: self.mantissa.abs(),
-            scale: self.scale,
-        }
+    pub fn abs(&self) -> Self {
+        if self.is_negative() { self.neg() } else { self.clone() }
     }
 
-    pub fn to_f64(self) -> f64 {
-        if self.mantissa.unsigned_abs() < 1 << 53 && self.scale <= 22 {
-            return (self.mantissa as f64) / 10f64.powi(self.scale as i32);
+    pub fn to_f64(&self) -> f64 {
+        match &self.0 {
+            Repr::Small(n, scale) if n.unsigned_abs() < 1 << 53 && *scale <= 22 => *n as f64 / 10f64.powi(*scale as i32),
+            Repr::NaN => f64::NAN,
+            Repr::Infinity(negative) => if *negative { f64::NEG_INFINITY } else { f64::INFINITY },
+            _ => self.to_string().parse().expect("a decimal is a valid float"),
         }
-        self.to_string().parse().expect("a decimal is a valid float")
     }
 
     /// The nearest integer, a half is rounded away from zero. `None` if it is out of range.
-    pub fn to_i64(self) -> Option<i64> {
-        i64::try_from(self.rescale(0).ok()?.mantissa).ok()
+    pub fn to_i64(&self) -> Option<i64> {
+        match self.rescale(0).ok()?.0 {
+            Repr::Small(n, _) => i64::try_from(n).ok(),
+            _ => None,
+        }
     }
 
-    /// Packs into a compact 16-byte fixed wire representation:
-    /// `byte 0 = scale`, `bytes 1..16 = 120-bit two's-complement little-endian mantissa`.
-    #[inline]
-    pub fn to_bytes_16(self) -> [u8; 16] {
-        let raw = self.mantissa.to_le_bytes();
+    /// The form in rows if it has at most 16 bytes: the scale and 120 bits.
+    pub fn to_bytes_16(&self) -> Option<[u8; 16]> {
         let mut out = [0u8; 16];
-        out[0] = self.scale;
-        out[1..16].copy_from_slice(&raw[0..15]);
+        match &self.0 {
+            Repr::Small(n, scale) => {
+                out[0] = *scale;
+                out[1..16].copy_from_slice(&n.to_le_bytes()[..15]);
+            }
+            Repr::Big(_) => return None,
+            Repr::NaN => out[0] = SPECIAL,
+            Repr::Infinity(negative) => (out[0], out[1]) = (SPECIAL, 1 + *negative as u8),
+        }
+        Some(out)
+    }
+
+    pub fn from_bytes_16(bytes: &[u8; 16]) -> Self {
+        if bytes[0] == SPECIAL {
+            return match bytes[1] {
+                0 => Self::NAN,
+                kind => Self(Repr::Infinity(kind == 2)),
+            };
+        }
+        let mut raw = [if bytes[15] & 0x80 != 0 { 0xFF } else { 0 }; 16];
+        raw[..15].copy_from_slice(&bytes[1..]);
+        Self::new(i128::from_le_bytes(raw), bytes[0])
+    }
+
+    /// The form of numbers that need more than 16 bytes.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let (negative, digits, scale) = self.parts();
+        let mut out = vec![negative as u8];
+        out.extend((scale as u16).to_le_bytes());
+        digits.iter().for_each(|d| out.extend(d.to_le_bytes()));
         out
     }
 
-    #[inline]
-    pub fn from_bytes_16(bytes: &[u8]) -> Self {
-        let scale = bytes[0];
-        let sign_fill = if (bytes[15] & 0x80) != 0 { 0xFFu8 } else { 0x00u8 };
-        let mut raw = [sign_fill; 16];
-        raw[0..15].copy_from_slice(&bytes[1..16]);
-        let mantissa = i128::from_le_bytes(raw);
-        Self { mantissa, scale }
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
+        let corrupt = || DovetailError::Corruption("A numeric value cannot be read".into());
+        let [negative, low, high, digits @ ..] = bytes else { return Err(corrupt()) };
+        let digits = digits.chunks_exact(4).map(|d| u32::from_le_bytes(d.try_into().unwrap())).collect();
+        Self::from_digits(*negative != 0, digits, u16::from_le_bytes([*low, *high]) as i32).map_err(|_| corrupt())
     }
 
-    pub fn cmp_exact(self, other: Self) -> Ordering {
-        if self.scale == other.scale {
-            return self.mantissa.cmp(&other.mantissa);
+    fn cmp_exact(&self, other: &Self) -> Ordering {
+        if let (Repr::Small(a, scale1), Repr::Small(b, scale2)) = (&self.0, &other.0) {
+            if scale1 == scale2 {
+                return a.cmp(b);
+            }
+            let scale = scale1.max(scale2);
+            let same = |n: &i128, old: &u8| n.checked_mul(10i128.pow((scale - old) as u32));
+            if let (Some(a), Some(b)) = (same(a, scale1), same(b, scale2)) {
+                return a.cmp(&b);
+            }
         }
-        // The parts after the decimal point fit into any scale.
-        let parts = |d: Self| {
-            let one = 10i128.pow(d.scale.min(MAX_DECIMAL_SCALE) as u32);
-            let fill = 10i128.pow((MAX_DECIMAL_SCALE - d.scale.min(MAX_DECIMAL_SCALE)) as u32);
-            (d.mantissa.div_euclid(one), d.mantissa.rem_euclid(one) * fill)
+        // NaN is above everything.
+        let rank = |d: &Self| match d.0 {
+            Repr::NaN => 4,
+            Repr::Infinity(negative) => if negative { 0 } else { 3 },
+            _ => 1 + (d.signum() >= 0) as i32,
         };
-        parts(self).cmp(&parts(other))
+        match rank(self).cmp(&rank(other)) {
+            Ordering::Equal if self.is_finite() => {}
+            different => return different,
+        }
+        let ((negative, a, scale1), (_, b, scale2)) = (self.parts(), other.parts());
+        let scale = scale1.max(scale2);
+        let (a, b) = (big::shift_up(&a, (scale - scale1) as usize), big::shift_up(&b, (scale - scale2) as usize));
+        if negative { big::cmp(&b, &a) } else { big::cmp(&a, &b) }
     }
 }
 
-/// `a * b` with as many of the `scale` digits after the decimal point as fit, and the scale of the result.
-fn round_product(a: u128, b: u128, mut scale: u8) -> Option<(i128, u8)> {
-    // Digits in base 2^32, the lowest first.
-    let digits = |n: u128| [0, 32, 64, 96].map(|shift| (n >> shift) as u32 as u64);
-    let mut product = [0u64; 8];
-    for (i, x) in digits(a).into_iter().enumerate() {
-        let mut carry = 0;
-        for (j, y) in digits(b).into_iter().enumerate() {
-            let sum = product[i + j] + x * y + carry;
-            product[i + j] = sum & 0xFFFF_FFFF;
-            carry = sum >> 32;
+/// The digits of a text in which an underscore may be between two digits.
+fn without_underscores(text: &str, radix: u32) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(text.len());
+    let mut last = b'_';
+    for b in text.bytes() {
+        if b != b'_' && !(b as char).is_digit(radix) || b == b'_' && last == b'_' {
+            return None;
         }
-        product[i + 4] = carry;
+        if b != b'_' {
+            out.push(b);
+        }
+        last = b;
     }
-    let mut dropped = 0;
-    loop {
-        let low = product[..4].iter().rev().fold(0u128, |n, digit| n << 32 | *digit as u128);
-        let fits = product[4..] == [0; 4] && low < MAX_I120 as u128;
-        if fits && scale <= MAX_DECIMAL_SCALE {
-            return Some((low as i128 + (dropped >= 5) as i128, scale));
-        }
-        scale = scale.checked_sub(1)?;
-        dropped = 0;
-        for digit in product.iter_mut().rev() {
-            let value = dropped << 32 | *digit;
-            *digit = value / 10;
-            dropped = value % 10;
-        }
-    }
+    (text.is_empty() || last != b'_').then_some(out)
 }
 
 impl PartialEq for Decimal {
     fn eq(&self, other: &Self) -> bool {
-        self.cmp_exact(*other) == Ordering::Equal
+        self.cmp_exact(other) == Ordering::Equal
     }
 }
 
+impl Eq for Decimal {}
+
 impl Ord for Decimal {
     fn cmp(&self, other: &Self) -> Ordering {
-        self.cmp_exact(*other)
+        self.cmp_exact(other)
     }
 }
 
@@ -377,29 +560,37 @@ impl PartialOrd for Decimal {
 
 impl std::hash::Hash for Decimal {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        let n = self.normalize();
-        n.mantissa.hash(state);
-        n.scale.hash(state);
+        let d = self.normalize();
+        match d.to_bytes_16() {
+            Some(bytes) => bytes.hash(state),
+            None => d.to_bytes().hash(state),
+        }
+    }
+}
+
+impl fmt::Debug for Decimal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Decimal({self})")
     }
 }
 
 impl fmt::Display for Decimal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if self.scale == 0 {
-            return write!(f, "{}", self.mantissa);
+        match self.0 {
+            Repr::NaN => return write!(f, "NaN"),
+            Repr::Infinity(negative) => return write!(f, "{}Infinity", if negative { "-" } else { "" }),
+            Repr::Small(n, 0) => return write!(f, "{n}"),
+            _ => {}
         }
-        let neg = self.mantissa < 0;
-        let abs = self.mantissa.unsigned_abs();
-        let s = abs.to_string();
-        let scale = self.scale as usize;
-        if neg {
+        if self.is_negative() {
             write!(f, "-")?;
         }
-        if s.len() <= scale {
-            write!(f, "0.{}{}", "0".repeat(scale - s.len()), s)
-        } else {
-            let split = s.len() - scale;
-            write!(f, "{}.{}", &s[..split], &s[split..])
+        let digits = self.digits();
+        let scale = self.scale() as usize;
+        match digits.len().checked_sub(scale) {
+            Some(whole) if scale == 0 => write!(f, "{}", &digits[..whole]),
+            Some(whole @ 1..) => write!(f, "{}.{}", &digits[..whole], &digits[whole..]),
+            _ => write!(f, "0.{}{}", "0".repeat(scale - digits.len()), digits),
         }
     }
 }
@@ -444,14 +635,6 @@ mod tests {
     }
 
     #[test]
-    fn exact_decimal_arithmetic_and_16byte_roundtrip() {
-        assert_eq!(d("0.1").checked_add(d("0.2")).unwrap().to_string(), "0.3");
-        let big = d("-123456789012345678901234.5678");
-        let back = Decimal::from_bytes_16(&big.to_bytes_16());
-        assert_eq!(back.to_string(), "-123456789012345678901234.5678");
-    }
-
-    #[test]
     fn division_has_the_digits_of_postgresql() {
         for (a, b, expected) in [
             ("1", "3", "0.33333333333333333333"),
@@ -461,24 +644,86 @@ mod tests {
             ("1.5", "0.5", "3.0000000000000000"),
             ("-7", "2", "-3.5000000000000000"),
             ("0", "5", "0.00000000000000000000"),
+            ("12.345", "99999999999999999999.99", "0.000000000000000000123450000000000000"),
         ] {
-            assert_eq!(d(a).checked_div(d(b)).unwrap().to_string(), expected, "{a} / {b}");
+            assert_eq!(d(a).checked_div(&d(b)).unwrap().to_string(), expected, "{a} / {b}");
         }
-        assert!(d("1").checked_div(d("0")).is_err());
-        assert_eq!(d("-7.5").checked_rem(d("2")).unwrap().to_string(), "-1.5");
+        assert!(d("1").checked_div(&d("0")).is_err());
+        assert_eq!(d("-7.5").checked_rem(&d("2")).unwrap().to_string(), "-1.5");
+        assert_eq!(d("-7.5").div_whole(&d("2")).unwrap().to_string(), "-3");
     }
 
     #[test]
-    fn overflow_is_an_error_and_equality_ignores_the_scale() {
+    fn no_digit_is_lost() {
+        let sum = d("123456789012345678901234567890.123456789").checked_add(&d("0.000000000000000000001")).unwrap();
+        assert_eq!(sum.to_string(), "123456789012345678901234567890.123456789000000000001");
+        assert_eq!(sum.checked_sub(&d("123456789012345678901234567890.123456789")).unwrap(), d("1e-21"));
         let max = "664613997892457936451903530140172287";
-        assert!(d(max).checked_add(d("1")).is_err());
-        assert!(d(max).checked_mul(d("10")).is_err());
-        assert!(Decimal::parse_str("1e40").is_err());
+        assert_eq!(d(max).checked_add(&d("1")).unwrap().to_string(), "664613997892457936451903530140172288");
+        assert_eq!(d(max).checked_mul(&d(max)).unwrap().checked_div(&d(max)).unwrap(), d(max));
+        assert_eq!(d("0.1").checked_add(&d("0.2")).unwrap().to_string(), "0.3");
+        assert!(Decimal::parse_str("1e131072").is_err());
+        assert_eq!(d("1e131071").to_string().len(), 131072);
+        assert!(d("9e131071").checked_add(&d("9e131071")).is_err());
+    }
+
+    /// The identities `(a / b) * b + a % b = a` and so on for numbers of many lengths.
+    #[test]
+    fn long_numbers_keep_the_laws_of_arithmetic() {
+        let mut seed = 7u64;
+        let mut number = |most: u64| {
+            let mut next = || {
+                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                seed >> 33
+            };
+            let len = next() % most + 1;
+            // Many zeros and nines find mistakes in the division.
+            let digits: String = (0..len).map(|_| ["0", "9", "5", "1", "0", "9"][next() as usize % 6]).collect();
+            d(&format!("{}{digits}e-{}", ["", "-"][next() as usize % 2], next() % 30))
+        };
+        for _ in 0..3000 {
+            let (a, b, c) = (number(90), number(50), number(40));
+            assert_eq!(a.checked_add(&b).unwrap().checked_sub(&b).unwrap(), a);
+            let left = a.checked_add(&b).unwrap().checked_mul(&c).unwrap();
+            assert_eq!(left, a.checked_mul(&c).unwrap().checked_add(&b.checked_mul(&c).unwrap()).unwrap());
+            if !b.is_zero() {
+                let rest = a.checked_rem(&b).unwrap();
+                assert!(rest.abs() < b.abs());
+                let whole = a.div_whole(&b).unwrap();
+                assert_eq!(whole.checked_mul(&b).unwrap().checked_add(&rest).unwrap(), a);
+            }
+            for n in [&a, &c, &a.checked_mul(&b).unwrap()] {
+                assert_eq!(d(&n.to_string()), *n);
+                assert_eq!(n.to_bytes_16().map_or_else(|| Decimal::from_bytes(&n.to_bytes()).unwrap(), |b| Decimal::from_bytes_16(&b)), *n);
+                let square = n.checked_mul(n).unwrap();
+                let (_, digits, scale) = square.parts();
+                assert_eq!(Decimal::from_digits(false, big::sqrt(&digits), scale / 2).unwrap(), n.abs());
+            }
+        }
+    }
+
+    #[test]
+    fn input_and_rounding() {
+        for (text, expected) in [
+            ("1.5e3", "1500"), ("1e-3", "0.001"), (" -7.50 ", "-7.50"), ("1_000.2_5", "1000.25"), ("0x1F", "31"), ("-0b101", "-5"),
+            (".5", "0.5"), ("5.", "5"), ("nan", "NaN"), ("-inf", "-Infinity"), ("+Infinity", "Infinity"), ("0e5", "0"), ("-0", "0"),
+            ("1e40", "10000000000000000000000000000000000000000"),
+        ] {
+            assert_eq!(d(text).to_string(), expected, "{text}");
+        }
+        for text in ["", "-", ".", "1__0", "_1", "1_", "1e", "e5", "1.5x", "-nan", "0x", "1 2", "0xG"] {
+            assert!(Decimal::parse_str(text).is_err(), "{text}");
+        }
         assert_eq!(d("1.50"), d("1.5"));
-        assert!(d(max) > d("0.0000000000000000000000000001"));
-        assert_eq!(d("1.5e3").to_string(), "1500");
         assert_eq!(d("2.5").rescale(0).unwrap().to_string(), "3");
+        assert_eq!(d("-1250").rescale(-2).unwrap().to_string(), "-1300");
+        assert_eq!(d("50").rescale(-3).unwrap().to_string(), "0");
         assert_eq!(d("-2.5").to_i64(), Some(-3));
+        assert_eq!(d("-2.5").to_integer(false).unwrap().to_string(), "-3");
+        assert_eq!(d("-2.5").to_integer(true).unwrap().to_string(), "-2");
+        assert_eq!(d("1e30").to_i64(), None);
+        let order = ["-inf", "-1e50", "-1", "0", "1e-50", "1e-20", "1", "1e50", "inf", "nan"].map(d);
+        assert!(order.windows(2).all(|w| w[0] < w[1]));
     }
 
     #[test]

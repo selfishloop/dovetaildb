@@ -274,6 +274,7 @@ pub fn to_jsonb(value: &Value, ty: &SqlType, names: &dyn Names) -> Result<Vec<u8
         (Value::Bool(b), _) => build_bool(*b),
         (Value::Jsonb(b), _) => b.clone(),
         (Value::Int64(n), t) if t.is_integer() => build_number(&n.to_string())?,
+        (Value::Decimal(d), _) if !d.is_finite() => build_string(&d.to_string()),
         (Value::Decimal(d), _) => build_number(&d.to_string())?,
         (Value::Text(s), t) if !matches!(t, SqlType::Json | SqlType::Record) => build_string(s),
         _ => {

@@ -259,7 +259,7 @@ fn as_ref(value: &Value) -> ValueRef<'_> {
         Value::Text(s) => ValueRef::Text(s),
         Value::Blob(b) => ValueRef::Blob(b),
         Value::Jsonb(b) => ValueRef::Jsonb(b),
-        Value::Decimal(d) => ValueRef::Decimal(*d),
+        Value::Decimal(d) => ValueRef::Decimal(d.clone()),
         Value::Date(d) => ValueRef::Date(*d),
         Value::Time(n) => ValueRef::Time(*n),
         Value::Uuid(u) => ValueRef::Uuid(*u),

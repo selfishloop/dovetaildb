@@ -137,8 +137,10 @@ pub fn push_key(value: &Value, out: &mut Vec<u8>) {
         Value::Float64(n) => fixed(3, &float_key(*n)),
         Value::Decimal(d) => {
             let d = d.normalize();
-            fixed(4, &d.mantissa.to_le_bytes());
-            out.push(d.scale);
+            match d.to_bytes_16() {
+                Some(bytes) => fixed(4, &bytes),
+                None => push_bytes(16, &d.to_bytes(), out),
+            }
         }
         Value::Timestamp(t) | Value::TimestampTz(t) => fixed(5, &t.to_le_bytes()),
         Value::Date(d) => fixed(6, &d.to_le_bytes()),

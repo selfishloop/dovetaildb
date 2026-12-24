@@ -874,11 +874,10 @@ fn with_arguments(ty: SqlType, args: &[u32]) -> Result<SqlType> {
             if args[0] == 0 || args[0] > 1000 {
                 return invalid(format!("NUMERIC precision {} must be between 1 and 1000", args[0]));
             }
-            // Values have at most 35 digits, 28 of them after the decimal point.
-            if scale > 28 {
-                return Err(DovetailError::unsupported("NUMERIC with a scale above 28"));
+            if scale > 1000 {
+                return invalid(format!("NUMERIC scale {scale} must be between -1000 and 1000"));
             }
-            SqlType::Numeric(Some((args[0].min(255) as u8, scale as u8)))
+            SqlType::Numeric(Some((args[0] as u16, scale as i16)))
         }
         (SqlType::Time(_), 1) => SqlType::Time(digits()),
         (SqlType::Timestamp(_), 1) => SqlType::Timestamp(digits()),

@@ -35,7 +35,7 @@ fn size_bytes(s: &str) -> Result<Value> {
         "" | "B" => 0,
         _ => SIZE_UNITS.iter().find(|(name, _)| name.eq_ignore_ascii_case(unit)).ok_or_else(error)?.1,
     };
-    let bytes = number.checked_mul(Decimal::from_i64(1 << bits))?;
+    let bytes = number.checked_mul(&Decimal::from_i64(1 << bits))?;
     bytes.to_i64().map(Value::Int64).ok_or_else(|| DovetailError::sql("22003", "bigint out of range"))
 }
 
@@ -81,7 +81,7 @@ fn column_size(value: &Value, ty: &SqlType) -> i64 {
         Value::Text(s) => s.len() as i64 + if s.len() < 127 { 1 } else { 4 },
         Value::Blob(b) => b.len() as i64 + if b.len() < 127 { 1 } else { 4 },
         Value::Jsonb(b) | Value::Array(b) => b.len() as i64 + 4,
-        Value::Decimal(d) => 3 + 2 * d.mantissa.unsigned_abs().to_string().len().div_ceil(4) as i64,
+        Value::Decimal(d) => 3 + 2 * d.digits().len().div_ceil(4) as i64,
         _ => ty.size().max(1) as i64,
     }
 }
@@ -160,7 +160,10 @@ pub const FUNCTIONS: &[Def] = &[
     ("!pg_indexes_size", "regclass", "int8", ask!("pg_indexes_size")),
     ("!pg_total_relation_size", "regclass", "int8", ask!("pg_total_relation_size")),
     ("pg_size_pretty", "int8", "text", |a| text(size_pretty(a.int(0)? as i128))),
-    ("pg_size_pretty", "numeric", "text", |a| text(size_pretty(a.decimal(0)?.trunc(0).mantissa))),
+    ("pg_size_pretty", "numeric", "text", |a| {
+        let size = a.decimal(0)?.trunc(0)?.to_string().parse();
+        text(size_pretty(size.map_err(|_| DovetailError::sql("22003", "value overflows numeric format"))?))
+    }),
     ("pg_size_bytes", "text", "int8", |a| size_bytes(a.text(0)?)),
     ("pg_column_size", "any", "int4", |a| Ok(Value::Int64(column_size(a.value(0), &a.types[0])))),
     // Definitions

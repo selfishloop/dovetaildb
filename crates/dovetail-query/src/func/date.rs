@@ -164,7 +164,7 @@ fn extract(a: &Args) -> Result<Value> {
                 return match (grows, a.ret) {
                     (false, _) => Ok(Value::Null),
                     (true, SqlType::Float8) => Ok(Value::Float64(if t > 0 { f64::INFINITY } else { f64::NEG_INFINITY })),
-                    (true, _) => Err(DovetailError::unsupported("infinity in numeric")),
+                    (true, _) => Ok(Value::Decimal(if t > 0 { Decimal::INFINITY } else { Decimal::NEG_INFINITY })),
                 };
             }
             let is_date = matches!(ty, SqlType::Date);
@@ -184,8 +184,8 @@ fn extract(a: &Args) -> Result<Value> {
                 "doy" => Some(whole((days - days_from_ymd(p.year, 1, 1)) as i64 + 1)),
                 "julian" if is_date || p.time == 0 => Some(whole(days as i64 + 2_440_588)),
                 "julian" => {
-                    let fraction = Decimal::from_i64(p.time).checked_div(Decimal::from_i64(MICROS_PER_DAY))?;
-                    Some(whole(days as i64 + 2_440_588).checked_add(fraction)?)
+                    let fraction = Decimal::from_i64(p.time).checked_div(&Decimal::from_i64(MICROS_PER_DAY))?;
+                    Some(whole(days as i64 + 2_440_588).checked_add(&fraction)?)
                 }
                 "timezone" | "timezone_hour" | "timezone_minute" if matches!(ty, SqlType::TimestampTz(_)) => Some(whole(0)),
                 _ if is_date => None,
@@ -530,7 +530,7 @@ pub const FUNCTIONS: &[Def] = &[
     ("to_char", "int4,text;int8,text", "text", |a| {
         text(number_to_char(Number::Decimal(Decimal::from_i64(a.int(0)?)), a.text(1)?)?)
     }),
-    ("to_char", "numeric,text", "text", |a| text(number_to_char(Number::Decimal(a.decimal(0)?), a.text(1)?)?)),
+    ("to_char", "numeric,text", "text", |a| text(number_to_char(Number::Decimal(a.decimal(0)?.clone()), a.text(1)?)?)),
     ("to_char", "float4,text;float8,text", "text", |a| text(number_to_char(Number::Float(a.float(0)?), a.text(1)?)?)),
     ("to_number", "text,text", "numeric", |a| Ok(Value::Decimal(to_number(a.text(0)?, a.text(1)?)?))),
     ("!pg_sleep", "float8", "void", |a| {

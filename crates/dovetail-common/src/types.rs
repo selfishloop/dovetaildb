@@ -24,7 +24,7 @@ pub enum DataType {
     Text = 5,
     Blob = 6,
     Jsonb = 7,   // Dovetail JSON Binary (DJB)
-    Decimal = 8, // 16-byte fixed exact fixed-point decimal (35 digits)
+    Decimal = 8, // 16 bytes in place; longer numbers are at the end of the row
     Date = 9,    // 4-byte fixed days since 1970-01-01 (i32)
     Time = 10,   // 8-byte fixed microseconds since midnight (i64)
     Uuid = 11,        // 16-byte fixed RFC 4122 UUID
@@ -169,7 +169,7 @@ impl Value {
             Value::Text(s) => ValueRef::Text(s.as_str()),
             Value::Blob(b) => ValueRef::Blob(b.as_slice()),
             Value::Jsonb(b) => ValueRef::Jsonb(b.as_slice()),
-            Value::Decimal(d) => ValueRef::Decimal(*d),
+            Value::Decimal(d) => ValueRef::Decimal(d.clone()),
             Value::Date(d) => ValueRef::Date(*d),
             Value::Time(t) => ValueRef::Time(*t),
             Value::Uuid(u) => ValueRef::Uuid(*u),
@@ -179,7 +179,7 @@ impl Value {
 }
 
 /// Zero-copy borrowed value reference directly pointing into a slotted page / row buffer.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum ValueRef<'a> {
     Null,
     Bool(bool),

@@ -82,9 +82,9 @@ impl<'a> Args<'a> {
         }
     }
 
-    pub fn decimal(&self, i: usize) -> Result<Decimal> {
+    pub fn decimal(&self, i: usize) -> Result<&Decimal> {
         match self.get(i) {
-            Some(Value::Decimal(n)) => Ok(*n),
+            Some(Value::Decimal(n)) => Ok(n),
             _ => Err(self.wrong(i)),
         }
     }
