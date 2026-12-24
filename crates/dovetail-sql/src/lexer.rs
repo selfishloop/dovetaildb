@@ -2,14 +2,17 @@ use dovetail_common::{DovetailError, Result};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Token {
-    // Identifiers & Literals
+    /// A keyword or a name without quotes.
     Ident(String),
+    /// A name in double quotes, which is never a keyword.
+    Quoted(String),
     String(String),
-    Int(i64),
-    Float(f64),
-    Param(usize), // $1, ?1, or auto-numbered ?
-
-    // Punctuation
+    /// `X'..'` and `B'..'`, as the text of a `bytea`.
+    HexString(String),
+    /// Digits with an optional fraction and exponent, as written.
+    Number(String),
+    /// `$1`, `?1`, or `?`, which is numbered automatically.
+    Param(usize),
     LParen,
     RParen,
     LBracket,
@@ -17,400 +20,378 @@ pub enum Token {
     Comma,
     Dot,
     Semicolon,
-
-    // Comparison & Arithmetic Operators
-    Eq,
-    Ne, // != or <>
-    Lt,
-    Le,
-    Gt,
-    Ge,
-    Plus,
-    Minus,
-    Star,
-    Slash,
-    Percent,
-    DoubleColon, // ::
-
-    // PostgreSQL JSONB & Concat Operators
-    Arrow,          // ->
-    DoubleArrow,    // ->>
-    HashArrow,      // #>
-    HashDoubleArrow,// #>>
-    HashMinus,      // #-
-    Contains,       // @>
-    ContainedBy,    // <@
-    PathExists,     // @?
-    PathMatch,      // @@
-    Question,       // ?
-    QuestionPipe,   // ?|
-    QuestionAmp,    // ?&
-    Concat,         // ||
-    Tilde,          // ~
-    TildeStar,      // ~*
-    NotTilde,       // !~
-    NotTildeStar,   // !~*
-
+    Colon,
+    DoubleColon,
+    /// Any operator, for example `+` or `->>`. `!=` is given as `<>`.
+    Op(&'static str),
     Eof,
 }
 
-pub fn tokenize(sql: &str) -> Result<Vec<Token>> {
-    let bytes = sql.as_bytes();
-    let mut i = 0usize;
-    let mut tokens = Vec::with_capacity(sql.len() / 4 + 4);
-    let mut auto_param_idx = 1usize;
+/// Longer ones first, so that the first match is the right one.
+const OPERATORS: &[&str] = &[
+    "!~~*", "!~~", "->>", "#>>", "!~*", "~~*", "||/", "<=>", "->", "#>", "#-", "@>", "<@", "@?", "@@", "?|", "?&", "||", "|/", "&&",
+    "<<", ">>", "<=", ">=", "<>", "!=", "==", "=>", ":=", "~*", "!~", "~~", "^@", "+", "-", "*", "/", "%", "^", "=",
+    "<", ">", "~", "&", "|", "#", "@", "!", "?",
+];
 
-    while i < bytes.len() {
-        let b = bytes[i];
-        match b {
-            b' ' | b'\t' | b'\n' | b'\r' => {
-                i += 1;
+/// Where each token starts, for messages.
+pub fn tokenize(sql: &str) -> Result<Vec<Token>> {
+    Ok(tokenize_with_offsets(sql)?.0)
+}
+
+pub fn tokenize_with_offsets(sql: &str) -> Result<(Vec<Token>, Vec<usize>)> {
+    let mut lexer = Lexer { sql, at: 0 };
+    let mut tokens = Vec::with_capacity(sql.len() / 4 + 4);
+    let mut offsets = Vec::with_capacity(sql.len() / 4 + 4);
+    let mut next_param = 1;
+    loop {
+        let crossed_line = lexer.skip_space()?;
+        let start = lexer.at;
+        let token = match lexer.token(&tokens)? {
+            Token::Param(0) => {
+                next_param += 1;
+                Token::Param(next_param - 1)
             }
-            // Line comment --
-            b'-' if bytes.get(i + 1) == Some(&b'-') => {
-                i += 2;
-                while i < bytes.len() && bytes[i] != b'\n' {
-                    i += 1;
+            // Strings that are on different lines with nothing in between are one string.
+            Token::String(more) if crossed_line => {
+                if let Some(Token::String(s)) = tokens.last_mut() {
+                    s.push_str(&more);
+                    continue;
                 }
+                Token::String(more)
             }
-            // Block comment /* ... */
-            b'/' if bytes.get(i + 1) == Some(&b'*') => {
-                i += 2;
-                while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
-                    i += 1;
-                }
-                i = (i + 2).min(bytes.len());
-            }
-            b'(' => {
-                tokens.push(Token::LParen);
-                i += 1;
-            }
-            b')' => {
-                tokens.push(Token::RParen);
-                i += 1;
-            }
-            b'[' => {
-                tokens.push(Token::LBracket);
-                i += 1;
-            }
-            b']' => {
-                tokens.push(Token::RBracket);
-                i += 1;
-            }
-            b',' => {
-                tokens.push(Token::Comma);
-                i += 1;
-            }
-            b'.' => {
-                tokens.push(Token::Dot);
-                i += 1;
-            }
-            b';' => {
-                tokens.push(Token::Semicolon);
-                i += 1;
-            }
-            b'+' => {
-                tokens.push(Token::Plus);
-                i += 1;
-            }
-            b'*' => {
-                tokens.push(Token::Star);
-                i += 1;
-            }
-            b'/' => {
-                tokens.push(Token::Slash);
-                i += 1;
-            }
-            b'%' => {
-                tokens.push(Token::Percent);
-                i += 1;
-            }
-            b'=' => {
-                tokens.push(Token::Eq);
-                i += 1;
-            }
-            b'!' if bytes.get(i + 1) == Some(&b'=') => {
-                tokens.push(Token::Ne);
-                i += 2;
-            }
-            b'!' if bytes.get(i + 1) == Some(&b'~') => {
-                if bytes.get(i + 2) == Some(&b'*') {
-                    tokens.push(Token::NotTildeStar);
-                    i += 3;
-                } else {
-                    tokens.push(Token::NotTilde);
-                    i += 2;
-                }
-            }
-            b'~' => {
-                if bytes.get(i + 1) == Some(&b'*') {
-                    tokens.push(Token::TildeStar);
-                    i += 2;
-                } else {
-                    tokens.push(Token::Tilde);
-                    i += 1;
-                }
-            }
-            b':' if bytes.get(i + 1) == Some(&b':') => {
-                tokens.push(Token::DoubleColon);
-                i += 2;
-            }
-            b'|' if bytes.get(i + 1) == Some(&b'|') => {
-                tokens.push(Token::Concat);
-                i += 2;
-            }
-            b'-' => {
-                if bytes.get(i + 1) == Some(&b'>') {
-                    if bytes.get(i + 2) == Some(&b'>') {
-                        tokens.push(Token::DoubleArrow);
-                        i += 3;
-                    } else {
-                        tokens.push(Token::Arrow);
-                        i += 2;
-                    }
-                } else {
-                    tokens.push(Token::Minus);
-                    i += 1;
-                }
-            }
-            b'#' => {
-                if bytes.get(i + 1) == Some(&b'>') {
-                    if bytes.get(i + 2) == Some(&b'>') {
-                        tokens.push(Token::HashDoubleArrow);
-                        i += 3;
-                    } else {
-                        tokens.push(Token::HashArrow);
-                        i += 2;
-                    }
-                } else if bytes.get(i + 1) == Some(&b'-') {
-                    tokens.push(Token::HashMinus);
-                    i += 2;
-                } else {
-                    return Err(DovetailError::InvalidArgument(format!(
-                        "Unexpected '#' at offset {}",
-                        i
-                    )));
-                }
-            }
-            b'@' => match bytes.get(i + 1) {
-                Some(&b'>') => {
-                    tokens.push(Token::Contains);
-                    i += 2;
-                }
-                Some(&b'?') => {
-                    tokens.push(Token::PathExists);
-                    i += 2;
-                }
-                Some(&b'@') => {
-                    tokens.push(Token::PathMatch);
-                    i += 2;
-                }
-                _ => {
-                    return Err(DovetailError::InvalidArgument(format!(
-                        "Unexpected '@' at offset {}",
-                        i
-                    )));
-                }
-            },
-            b'<' => match bytes.get(i + 1) {
-                Some(&b'=') => {
-                    tokens.push(Token::Le);
-                    i += 2;
-                }
-                Some(&b'>') => {
-                    tokens.push(Token::Ne);
-                    i += 2;
-                }
-                Some(&b'@') => {
-                    tokens.push(Token::ContainedBy);
-                    i += 2;
-                }
-                _ => {
-                    tokens.push(Token::Lt);
-                    i += 1;
-                }
-            },
-            b'>' => {
-                if bytes.get(i + 1) == Some(&b'=') {
-                    tokens.push(Token::Ge);
-                    i += 2;
-                } else {
-                    tokens.push(Token::Gt);
-                    i += 1;
-                }
-            }
-            b'?' => match bytes.get(i + 1) {
-                Some(&b'|') => {
-                    tokens.push(Token::QuestionPipe);
-                    i += 2;
-                }
-                Some(&b'&') => {
-                    tokens.push(Token::QuestionAmp);
-                    i += 2;
-                }
-                Some(&c) if c.is_ascii_digit() => {
-                    // SQLite-style numbered parameter ?1, ?2
-                    i += 1;
-                    let start = i;
-                    while i < bytes.len() && bytes[i].is_ascii_digit() {
-                        i += 1;
-                    }
-                    let num: usize = sql[start..i].parse().map_err(|_| {
-                        DovetailError::InvalidArgument("Invalid parameter number".into())
-                    })?;
-                    tokens.push(Token::Param(num));
-                }
-                _ => {
-                    // Disambiguate PostgreSQL `?` JSON key-exists operator vs `?` SQL parameter:
-                    // If previous token is an expression value (Ident, RParen, String, Param), treat as `?` operator!
-                    // Otherwise (after =, (, ,, WHERE, etc.) treat as positional parameter!
-                    let is_after_expr = matches!(
-                        tokens.last(),
-                        Some(Token::Ident(s)) if !is_clause_keyword(s)
-                    ) || matches!(
-                        tokens.last(),
-                        Some(Token::RParen | Token::String(_))
-                    );
-                    if is_after_expr {
-                        tokens.push(Token::Question);
-                    } else {
-                        tokens.push(Token::Param(auto_param_idx));
-                        auto_param_idx += 1;
-                    }
-                    i += 1;
-                }
-            },
-            b'$' if bytes.get(i + 1).is_some_and(|c| c.is_ascii_digit()) => {
-                i += 1;
-                let start = i;
-                while i < bytes.len() && bytes[i].is_ascii_digit() {
-                    i += 1;
-                }
-                let num: usize = sql[start..i].parse().map_err(|_| {
-                    DovetailError::InvalidArgument("Invalid $N parameter number".into())
-                })?;
-                tokens.push(Token::Param(num));
-            }
-            b'\'' => {
-                i += 1;
-                let mut s = String::new();
-                let mut closed = false;
-                while i < bytes.len() {
-                    if bytes[i] == b'\'' {
-                        if bytes.get(i + 1) == Some(&b'\'') {
-                            s.push('\'');
-                            i += 2;
-                        } else {
-                            i += 1;
-                            closed = true;
+            token => token,
+        };
+        let end = token == Token::Eof;
+        tokens.push(token);
+        offsets.push(start);
+        if end {
+            return Ok((tokens, offsets));
+        }
+    }
+}
+
+struct Lexer<'a> {
+    sql: &'a str,
+    at: usize,
+}
+
+impl Lexer<'_> {
+    fn rest(&self) -> &str {
+        &self.sql[self.at..]
+    }
+
+    fn byte(&self, ahead: usize) -> u8 {
+        self.sql.as_bytes().get(self.at + ahead).copied().unwrap_or(0)
+    }
+
+    fn take_while(&mut self, f: impl Fn(char) -> bool) -> String {
+        let rest = self.rest();
+        let len = rest.find(|c| !f(c)).unwrap_or(rest.len());
+        let text = rest[..len].to_owned();
+        self.at += len;
+        text
+    }
+
+    /// Skips spaces and comments; true if there was a line break.
+    fn skip_space(&mut self) -> Result<bool> {
+        let mut line = false;
+        loop {
+            let c = self.rest().chars().next().unwrap_or('\0');
+            if c.is_whitespace() || c == '\u{feff}' {
+                line |= c == '\n';
+                self.at += c.len_utf8();
+            } else if self.rest().starts_with("--") {
+                self.take_while(|c| c != '\n');
+            } else if self.rest().starts_with("/*") {
+                let mut depth = 0;
+                loop {
+                    if self.rest().starts_with("/*") {
+                        depth += 1;
+                        self.at += 2;
+                    } else if self.rest().starts_with("*/") {
+                        depth -= 1;
+                        self.at += 2;
+                        if depth == 0 {
                             break;
                         }
                     } else {
-                        let ch = sql[i..].chars().next().unwrap();
-                        s.push(ch);
-                        i += ch.len_utf8();
+                        let c = self.rest().chars().next();
+                        self.at += c.ok_or_else(|| DovetailError::syntax("unterminated /* comment"))?.len_utf8();
                     }
                 }
-                if !closed {
-                    return Err(DovetailError::InvalidArgument(
-                        "Unterminated SQL string literal".into(),
-                    ));
-                }
-                tokens.push(Token::String(s));
-            }
-            b'"' => {
-                i += 1;
-                let start = i;
-                while i < bytes.len() && bytes[i] != b'"' {
-                    i += 1;
-                }
-                if i >= bytes.len() {
-                    return Err(DovetailError::InvalidArgument(
-                        "Unterminated double-quoted identifier".into(),
-                    ));
-                }
-                tokens.push(Token::Ident(sql[start..i].to_owned()));
-                i += 1;
-            }
-            b'0'..=b'9' => {
-                let start = i;
-                let mut is_float = false;
-                while i < bytes.len() && bytes[i].is_ascii_digit() {
-                    i += 1;
-                }
-                if bytes.get(i) == Some(&b'.') && bytes.get(i + 1).is_some_and(|c| c.is_ascii_digit()) {
-                    is_float = true;
-                    i += 1;
-                    while i < bytes.len() && bytes[i].is_ascii_digit() {
-                        i += 1;
-                    }
-                }
-                if matches!(bytes.get(i), Some(b'e' | b'E')) {
-                    is_float = true;
-                    i += 1;
-                    if matches!(bytes.get(i), Some(b'+' | b'-')) {
-                        i += 1;
-                    }
-                    while i < bytes.len() && bytes[i].is_ascii_digit() {
-                        i += 1;
-                    }
-                }
-                let raw = &sql[start..i];
-                if is_float {
-                    let f: f64 = raw.parse().map_err(|_| {
-                        DovetailError::InvalidArgument(format!("Invalid float literal '{}'", raw))
-                    })?;
-                    tokens.push(Token::Float(f));
-                } else {
-                    let n: i64 = raw.parse().map_err(|_| {
-                        DovetailError::InvalidArgument(format!("Invalid int literal '{}'", raw))
-                    })?;
-                    tokens.push(Token::Int(n));
-                }
-            }
-            c if c.is_ascii_alphabetic() || c == b'_' => {
-                let start = i;
-                while i < bytes.len()
-                    && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_')
-                {
-                    i += 1;
-                }
-                tokens.push(Token::Ident(sql[start..i].to_owned()));
-            }
-            other => {
-                return Err(DovetailError::InvalidArgument(format!(
-                    "Unexpected character '{}' at offset {}",
-                    other as char, i
-                )));
+            } else {
+                return Ok(line);
             }
         }
     }
 
-    tokens.push(Token::Eof);
-    Ok(tokens)
+    fn token(&mut self, before: &[Token]) -> Result<Token> {
+        let c = self.byte(0);
+        let simple = match c {
+            0 if self.rest().is_empty() => return Ok(Token::Eof),
+            b'(' => Some(Token::LParen),
+            b')' => Some(Token::RParen),
+            b'[' => Some(Token::LBracket),
+            b']' => Some(Token::RBracket),
+            b',' => Some(Token::Comma),
+            b';' => Some(Token::Semicolon),
+            b'.' if !self.byte(1).is_ascii_digit() => Some(Token::Dot),
+            _ => None,
+        };
+        if let Some(token) = simple {
+            self.at += 1;
+            return Ok(token);
+        }
+        if c.is_ascii_digit() || c == b'.' {
+            return self.number();
+        }
+        if self.byte(1) == b'\'' {
+            match c {
+                b'e' | b'E' => {
+                    self.at += 1;
+                    return self.escaped_string().map(Token::String);
+                }
+                b'n' | b'N' => self.at += 1,
+                b'x' | b'X' => {
+                    self.at += 1;
+                    return Ok(Token::HexString(format!("\\x{}", self.string('\'')?)));
+                }
+                b'b' | b'B' => return Err(DovetailError::unsupported("a bit string")),
+                _ => {}
+            }
+        }
+        if self.byte(0) == b'\'' {
+            return self.string('\'').map(Token::String);
+        }
+        if c == b'"' {
+            let name = self.string('"')?;
+            if name.is_empty() {
+                return Err(DovetailError::syntax("zero-length delimited identifier"));
+            }
+            return Ok(Token::Quoted(name));
+        }
+        if c == b'$' {
+            return self.dollar();
+        }
+        if c == b'?' {
+            if self.byte(1).is_ascii_digit() {
+                self.at += 1;
+                return self.param();
+            }
+            // After a value it is the operator for the keys of a JSON object.
+            let after_value = match before.last() {
+                Some(Token::Ident(word)) => !crate::parser::is_reserved(word) || word.eq_ignore_ascii_case("end"),
+                Some(Token::Quoted(_) | Token::RParen | Token::RBracket | Token::String(_)) => true,
+                _ => false,
+            };
+            if !after_value {
+                self.at += 1;
+                return Ok(Token::Param(0));
+            }
+        }
+        if self.rest().starts_with("::") {
+            self.at += 2;
+            return Ok(Token::DoubleColon);
+        }
+        let c = self.rest().chars().next().unwrap();
+        if c.is_alphabetic() || c == '_' {
+            return Ok(Token::Ident(self.take_while(|c| c.is_alphanumeric() || c == '_' || c == '$')));
+        }
+        if let Some(op) = OPERATORS.iter().find(|op| self.rest().starts_with(**op)) {
+            self.at += op.len();
+            return Ok(Token::Op(match *op {
+                "!=" => "<>",
+                "==" => "=",
+                op => op,
+            }));
+        }
+        if c == ':' {
+            self.at += 1;
+            return Ok(Token::Colon);
+        }
+        Err(DovetailError::syntax(format!("syntax error at or near \"{c}\"")))
+    }
+
+    fn number(&mut self) -> Result<Token> {
+        let start = self.at;
+        let digit = |c: char| c.is_ascii_digit() || c == '_';
+        if self.byte(0) == b'0' && matches!(self.byte(1) | 32, b'x' | b'o' | b'b') {
+            let radix = match self.byte(1) | 32 {
+                b'x' => 16,
+                b'o' => 8,
+                _ => 2,
+            };
+            self.at += 2;
+            let digits = self.take_while(|c| c.is_ascii_alphanumeric() || c == '_').replace('_', "");
+            let n = i64::from_str_radix(&digits, radix)
+                .map_err(|_| DovetailError::syntax(format!("invalid number \"{}\"", &self.sql[start..self.at])))?;
+            return Ok(Token::Number(n.to_string()));
+        }
+        self.take_while(digit);
+        if self.byte(0) == b'.' && self.byte(1) != b'.' {
+            self.at += 1;
+            self.take_while(digit);
+        }
+        if self.byte(0) | 32 == b'e' {
+            let signed = matches!(self.byte(1), b'+' | b'-') as usize;
+            if self.byte(1 + signed).is_ascii_digit() {
+                self.at += 1 + signed;
+                self.take_while(digit);
+            }
+        }
+        let text = &self.sql[start..self.at];
+        let next = self.rest().chars().next().unwrap_or(' ');
+        if next.is_alphanumeric() || next == '_' || text.ends_with('_') || text.contains("__") {
+            return Err(DovetailError::syntax(format!("trailing junk after numeric literal at or near \"{text}{next}\"")));
+        }
+        Ok(Token::Number(text.replace('_', "")))
+    }
+
+    fn param(&mut self) -> Result<Token> {
+        let digits = self.take_while(|c| c.is_ascii_digit());
+        match digits.parse::<usize>() {
+            Ok(n) if (1..=65535).contains(&n) => Ok(Token::Param(n)),
+            _ => Err(DovetailError::sql("42P02", format!("there is no parameter ${digits}"))),
+        }
+    }
+
+    /// Text between `quote`s, in which two of them stand for one.
+    fn string(&mut self, quote: char) -> Result<String> {
+        self.at += 1;
+        let mut out = String::new();
+        loop {
+            let rest = self.rest();
+            let Some(end) = rest.find(quote) else {
+                return Err(DovetailError::syntax(if quote == '"' {
+                    "unterminated quoted identifier"
+                } else {
+                    "unterminated quoted string"
+                }));
+            };
+            out.push_str(&rest[..end]);
+            self.at += end + 1;
+            if self.byte(0) != quote as u8 {
+                return Ok(out);
+            }
+            out.push(quote);
+            self.at += 1;
+        }
+    }
+
+    /// `E'..'` with backslash escapes; `self.at` is at the quote.
+    fn escaped_string(&mut self) -> Result<String> {
+        self.at += 1;
+        let mut out = Vec::new();
+        let invalid = || DovetailError::sql("22025", "invalid escape in string");
+        loop {
+            let c = self.rest().chars().next();
+            let c = c.ok_or_else(|| DovetailError::syntax("unterminated quoted string"))?;
+            self.at += c.len_utf8();
+            if c == '\'' {
+                if self.byte(0) != b'\'' {
+                    break;
+                }
+                self.at += 1;
+                out.push(b'\'');
+            } else if c == '\\' {
+                let c = self.rest().chars().next().ok_or_else(invalid)?;
+                self.at += c.len_utf8();
+                let (radix, len) = match c {
+                    'x' => (16, 2),
+                    'u' => (16, 4),
+                    'U' => (16, 8),
+                    '0'..='7' => {
+                        self.at -= 1;
+                        (8, 3)
+                    }
+                    _ => (0, 0),
+                };
+                if radix == 0 {
+                    let c = match c {
+                        'n' => '\n',
+                        't' => '\t',
+                        'r' => '\r',
+                        'b' => '\u{8}',
+                        'f' => '\u{c}',
+                        c => c,
+                    };
+                    out.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes());
+                    continue;
+                }
+                let found = self.rest().chars().take(len).take_while(|c| c.is_digit(radix)).count();
+                if found == 0 || (len > 3 && found < len) {
+                    return Err(invalid());
+                }
+                let n = u32::from_str_radix(&self.rest()[..found], radix).map_err(|_| invalid())?;
+                self.at += found;
+                if len > 3 {
+                    let c = char::from_u32(n).ok_or_else(invalid)?;
+                    out.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes());
+                } else {
+                    out.push(n as u8);
+                }
+            } else {
+                out.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes());
+            }
+        }
+        String::from_utf8(out)
+            .ok()
+            .filter(|s| !s.contains('\0'))
+            .ok_or_else(|| DovetailError::sql("22021", "invalid byte sequence for encoding \"UTF8\""))
+    }
+
+    /// `$1` or `$tag$text$tag$`.
+    fn dollar(&mut self) -> Result<Token> {
+        self.at += 1;
+        if self.byte(0).is_ascii_digit() {
+            return self.param();
+        }
+        let tag = self.take_while(|c| c.is_alphanumeric() || c == '_');
+        if self.byte(0) != b'$' {
+            return Err(DovetailError::syntax("syntax error at or near \"$\""));
+        }
+        self.at += 1;
+        let end = format!("${tag}$");
+        let len = self.rest().find(&end);
+        let len = len.ok_or_else(|| DovetailError::syntax("unterminated dollar-quoted string"))?;
+        let text = self.rest()[..len].to_owned();
+        self.at += len + end.len();
+        Ok(Token::String(text))
+    }
 }
 
-fn is_clause_keyword(s: &str) -> bool {
-    matches!(
-        s.to_ascii_uppercase().as_str(),
-        "SELECT"
-            | "WHERE"
-            | "AND"
-            | "OR"
-            | "NOT"
-            | "ON"
-            | "HAVING"
-            | "VALUES"
-            | "SET"
-            | "IN"
-            | "LIKE"
-            | "ILIKE"
-            | "BETWEEN"
-            | "WHEN"
-            | "THEN"
-            | "ELSE"
-            | "CASE"
-            | "LIMIT"
-            | "OFFSET"
-    )
+/// SQL text for tokens, for expressions that are stored in the catalog.
+pub fn tokens_to_sql(tokens: &[Token]) -> String {
+    let mut out = String::new();
+    let mut before = &Token::LParen;
+    for token in tokens {
+        let glued = matches!(token, Token::Dot | Token::Comma | Token::RParen | Token::DoubleColon | Token::Semicolon)
+            || matches!(token, Token::LBracket | Token::RBracket)
+            || matches!(before, Token::Dot | Token::LParen | Token::DoubleColon | Token::LBracket)
+            || matches!((before, token), (Token::Ident(word), Token::LParen) if !crate::parser::is_reserved(word));
+        if !glued {
+            out.push(' ');
+        }
+        match token {
+            Token::Ident(s) | Token::Number(s) => out.push_str(s),
+            Token::Quoted(s) => out.push_str(&format!("\"{}\"", s.replace('"', "\"\""))),
+            Token::String(s) => out.push_str(&format!("'{}'", s.replace('\'', "''"))),
+            Token::HexString(s) => out.push_str(&format!("X'{}'", &s[2..])),
+            Token::Param(n) => out.push_str(&format!("${n}")),
+            Token::Op(op) => out.push_str(op),
+            Token::LParen => out.push('('),
+            Token::RParen => out.push(')'),
+            Token::LBracket => out.push('['),
+            Token::RBracket => out.push(']'),
+            Token::Comma => out.push(','),
+            Token::Dot => out.push('.'),
+            Token::Semicolon => out.push(';'),
+            Token::Colon => out.push(':'),
+            Token::DoubleColon => out.push_str("::"),
+            Token::Eof => {}
+        }
+        before = token;
+    }
+    out
 }

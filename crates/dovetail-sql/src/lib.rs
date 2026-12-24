@@ -3,153 +3,48 @@ pub mod lexer;
 pub mod parser;
 
 pub use ast::*;
+use lexer::Token;
 pub use parser::{parse_expr_sql, parse_sql, rename_column_in_expr};
 
-/// Splits a multi-statement SQL script separated by `;` into individual non-empty statement slices.
-/// Correctly ignores `;` inside single-quoted strings (`'...'` with `''` escapes), double-quoted
-/// identifiers (`"..."`), line comments (`-- ...`), block comments (`/* ... */`), and `CREATE TRIGGER`
-/// `BEGIN ... END` blocks (including nested `CASE ... END` expressions inside trigger bodies).
+/// Splits a script at the `;` between its statements, but not at those inside the body of a trigger.
+/// A script that cannot be read is returned as one statement, so that parsing it reports the error.
 pub fn split_sql_statements(sql: &str) -> Vec<&str> {
-    let bytes = sql.as_bytes();
-    let n = bytes.len();
-    let mut out = Vec::new();
-    let mut i = 0usize;
-    let mut stmt_start = 0usize;
-    let mut has_code = false;
-    let mut prev_word_create = false;
-    let mut in_trigger_def = false;
-    let mut block_depth = 0usize;
-    let mut case_depth = 0usize;
-
-    while i < n {
-        let b = bytes[i];
-        // Whitespace
-        if b.is_ascii_whitespace() {
-            i += 1;
-            continue;
-        }
-        // Line comment `-- ...`
-        if b == b'-' && i + 1 < n && bytes[i + 1] == b'-' {
-            i += 2;
-            while i < n && bytes[i] != b'\n' {
-                i += 1;
+    let Ok((tokens, offsets)) = lexer::tokenize_with_offsets(sql) else { return vec![sql.trim()] };
+    let mut statements = vec![];
+    let mut start = None;
+    // The words of `CREATE [OR REPLACE] [TEMP] TRIGGER`, whose body has statements of its own.
+    let (mut creating, mut trigger) = (false, false);
+    let (mut blocks, mut cases) = (0usize, 0usize);
+    for (token, &offset) in tokens.iter().zip(&offsets) {
+        let word = match token {
+            Token::Eof => break,
+            Token::Semicolon if blocks == 0 => {
+                statements.extend(start.take().map(|from: usize| sql[from..offset].trim_end()));
+                (creating, trigger, cases) = (false, false, 0);
+                continue;
             }
-            continue;
-        }
-        // Block comment `/* ... */`
-        if b == b'/' && i + 1 < n && bytes[i + 1] == b'*' {
-            i += 2;
-            while i + 1 < n && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
-                i += 1;
+            Token::Ident(word) => word.to_ascii_uppercase(),
+            _ => String::new(),
+        };
+        if trigger {
+            match word.as_str() {
+                "BEGIN" => blocks += 1,
+                "CASE" => cases += 1,
+                "END" if cases > 0 => cases -= 1,
+                "END" => blocks = blocks.saturating_sub(1),
+                _ => {}
             }
-            i = (i + 2).min(n);
-            continue;
+        } else {
+            trigger = creating && word == "TRIGGER";
+            creating = match start {
+                None => word == "CREATE",
+                Some(_) => creating && matches!(word.as_str(), "OR" | "REPLACE" | "TEMP" | "TEMPORARY"),
+            };
         }
-        // Single-quoted string literal
-        if b == b'\'' {
-            has_code = true;
-            prev_word_create = false;
-            i += 1;
-            while i < n {
-                if bytes[i] == b'\'' {
-                    if i + 1 < n && bytes[i + 1] == b'\'' {
-                        i += 2;
-                        continue;
-                    }
-                    i += 1;
-                    break;
-                }
-                i += 1;
-            }
-            continue;
-        }
-        // Double-quoted identifier
-        if b == b'"' {
-            has_code = true;
-            prev_word_create = false;
-            i += 1;
-            while i < n {
-                if bytes[i] == b'"' {
-                    if i + 1 < n && bytes[i + 1] == b'"' {
-                        i += 2;
-                        continue;
-                    }
-                    i += 1;
-                    break;
-                }
-                i += 1;
-            }
-            continue;
-        }
-        // Statement terminator `;` (only splits when outside trigger BEGIN..END blocks)
-        if b == b';' {
-            if block_depth == 0 {
-                if has_code {
-                    let slice = sql[stmt_start..i].trim();
-                    if !slice.is_empty() {
-                        out.push(slice);
-                    }
-                }
-                stmt_start = i + 1;
-                has_code = false;
-                prev_word_create = false;
-                in_trigger_def = false;
-                case_depth = 0;
-            }
-            i += 1;
-            continue;
-        }
-        // Identifier / keyword
-        if b.is_ascii_alphabetic() || b == b'_' {
-            has_code = true;
-            let w_start = i;
-            i += 1;
-            while i < n && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
-                i += 1;
-            }
-            let word = &sql[w_start..i];
-            if !in_trigger_def {
-                if word.eq_ignore_ascii_case("CREATE") {
-                    prev_word_create = true;
-                } else if prev_word_create && word.eq_ignore_ascii_case("TRIGGER") {
-                    in_trigger_def = true;
-                    prev_word_create = false;
-                } else if prev_word_create
-                    && (word.eq_ignore_ascii_case("OR")
-                        || word.eq_ignore_ascii_case("REPLACE")
-                        || word.eq_ignore_ascii_case("TEMP")
-                        || word.eq_ignore_ascii_case("TEMPORARY"))
-                {
-                    // keep prev_word_create = true
-                } else {
-                    prev_word_create = false;
-                }
-            } else if word.eq_ignore_ascii_case("BEGIN") {
-                block_depth += 1;
-            } else if word.eq_ignore_ascii_case("CASE") {
-                case_depth += 1;
-            } else if word.eq_ignore_ascii_case("END") {
-                if case_depth > 0 {
-                    case_depth -= 1;
-                } else if block_depth > 0 {
-                    block_depth -= 1;
-                }
-            }
-            continue;
-        }
-
-        has_code = true;
-        prev_word_create = false;
-        i += 1;
+        start.get_or_insert(offset);
     }
-
-    if has_code {
-        let tail = sql[stmt_start..].trim();
-        if !tail.is_empty() {
-            out.push(tail);
-        }
-    }
-    out
+    statements.extend(start.map(|from| sql[from..].trim_end()));
+    statements
 }
 
 /// Parses a semicolon-separated SQL batch into `(Statement, raw_slice)` pairs.
@@ -164,6 +59,8 @@ pub fn parse_sql_batch(sql: &str) -> dovetail_common::Result<Vec<(Statement, &st
 
 #[cfg(test)]
 mod tests {
+    use dovetail_common::SqlType;
+
     use super::*;
 
     #[test]
@@ -191,8 +88,8 @@ mod tests {
         assert_eq!(sel.joins.len(), 2);
         assert_eq!(sel.joins[0].join_type, JoinType::Inner);
         assert_eq!(sel.joins[1].join_type, JoinType::Left);
-        assert_eq!(sel.limit, Some(10));
-        assert_eq!(sel.offset, Some(0));
+        assert_eq!(sel.limit, Some(Expr::Literal(Literal::Int(10))));
+        assert_eq!(sel.offset, Some(Expr::Literal(Literal::Int(0))));
 
         // CREATE INDEX USING GIN + Expression Index
         let idx1 = parse_sql("CREATE INDEX idx_gin ON orders USING GIN (doc)").unwrap();
@@ -236,11 +133,12 @@ mod tests {
         };
         assert_eq!(sel.ctes.len(), 1);
         assert_eq!(sel.ctes[0].name, "vip_users");
-        assert!(sel.set_op.is_some());
+        assert_eq!(sel.set_ops.len(), 1);
+        assert!(sel.set_ops[0].all);
         assert_eq!(sel.joins.len(), 2);
         assert!(matches!(
             sel.joins[1].right,
-            TableFactor::TableFunction { lateral: true, .. }
+            TableFactor::Functions { .. }
         ));
 
         assert!(matches!(
@@ -250,17 +148,11 @@ mod tests {
         ));
         assert!(matches!(
             parse_sql("ALTER TABLE t ADD COLUMN score INT DEFAULT 0").unwrap(),
-            Statement::AlterTable {
-                op: AlterTableOp::AddColumn(_),
-                ..
-            }
+            Statement::AlterTable { ops, .. } if matches!(ops[..], [AlterTableOp::AddColumn { .. }])
         ));
         assert!(matches!(
             parse_sql("ALTER TABLE t DROP COLUMN score").unwrap(),
-            Statement::AlterTable {
-                op: AlterTableOp::DropColumn(_),
-                ..
-            }
+            Statement::AlterTable { ops, .. } if matches!(ops[..], [AlterTableOp::DropColumn { .. }])
         ));
         assert!(matches!(
             parse_sql("ANALYZE users").unwrap(),
@@ -310,7 +202,7 @@ mod tests {
         };
         assert_eq!(sel.ctes.len(), 1);
         assert!(sel.ctes[0].recursive);
-        assert_eq!(sel.ctes[0].columns, Some(vec!["n".to_string()]));
+        assert_eq!(sel.ctes[0].columns, vec!["n"]);
 
         // 4. Views, Savepoints, Composite Index, Foreign Keys
         assert!(matches!(
@@ -352,14 +244,15 @@ mod tests {
         let Statement::CreateTable(ct) = fk_tbl else {
             panic!("Expected CREATE TABLE");
         };
-        assert_eq!(
-            ct.columns[1].foreign_key.as_ref().map(|fk| fk.on_delete),
-            Some(ForeignKeyAction::Cascade)
-        );
-        assert_eq!(
-            ct.columns[2].foreign_key.as_ref().map(|fk| fk.on_delete),
-            Some(ForeignKeyAction::SetNull)
-        );
+        let on_delete: Vec<_> = ct
+            .constraints
+            .iter()
+            .filter_map(|c| match &c.kind {
+                ConstraintKind::ForeignKey { on_delete, .. } => Some(*on_delete),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(on_delete, [ForeignKeyAction::Cascade, ForeignKeyAction::SetNull]);
     }
 
     #[test]
@@ -381,13 +274,16 @@ mod tests {
             panic!("Expected CREATE TABLE");
         };
         assert!(ct_stmt.temporary);
-        assert_eq!(ct_stmt.primary_key_cols, vec!["student_id", "course_id"]);
-        assert_eq!(ct_stmt.unique_groups, vec![vec!["course_id", "code"]]);
-        assert_eq!(ct_stmt.checks.len(), 2);
-        assert_eq!(
-            ct_stmt.columns[0].foreign_key.as_ref().map(|f| f.on_update),
-            Some(ForeignKeyAction::Cascade)
-        );
+        assert!(matches!(
+            &ct_stmt.constraints[..],
+            [
+                TableConstraint { kind: ConstraintKind::ForeignKey { on_update: ForeignKeyAction::Cascade, .. }, .. },
+                TableConstraint { kind: ConstraintKind::Check(_), .. },
+                TableConstraint { kind: ConstraintKind::PrimaryKey(key), .. },
+                TableConstraint { kind: ConstraintKind::Unique { columns, .. }, .. },
+                TableConstraint { kind: ConstraintKind::Check(_), .. },
+            ] if *key == ["student_id", "course_id"] && *columns == ["course_id", "code"]
+        ));
 
         // 2. CTAS, ALTER RENAME TABLE / COLUMN, DROP INDEX, TRUNCATE, Partial Index
         assert!(matches!(
@@ -396,12 +292,12 @@ mod tests {
         ));
         assert!(matches!(
             parse_sql("ALTER TABLE old_t RENAME TO new_t").unwrap(),
-            Statement::AlterTable { op: AlterTableOp::RenameTable(n), .. } if n == "new_t"
+            Statement::AlterTable { ops, .. } if ops == [AlterTableOp::RenameTable("new_t".into())]
         ));
         assert!(matches!(
             parse_sql("ALTER TABLE new_t RENAME COLUMN a TO b").unwrap(),
-            Statement::AlterTable { op: AlterTableOp::RenameColumn { old_name, new_name }, .. }
-                if old_name == "a" && new_name == "b"
+            Statement::AlterTable { ops, .. }
+                if ops == [AlterTableOp::RenameColumn { old_name: "a".into(), new_name: "b".into() }]
         ));
         assert!(matches!(
             parse_sql("DROP INDEX IF EXISTS idx_x").unwrap(),
@@ -409,7 +305,7 @@ mod tests {
         ));
         assert!(matches!(
             parse_sql("TRUNCATE TABLE new_t").unwrap(),
-            Statement::TruncateTable { name } if name == "new_t"
+            Statement::TruncateTable { names, .. } if names == ["new_t"]
         ));
         assert!(matches!(
             parse_sql("CREATE INDEX idx_active ON users (email) WHERE active = TRUE").unwrap(),
@@ -479,21 +375,19 @@ mod tests {
         let Statement::Select(sel) = win else {
             panic!("Expected SELECT");
         };
-        if let SelectItem::Expr {
-            expr: Expr::Function { over: Some(spec), .. },
-            ..
-        } = &sel.projection[1]
-        {
-            assert_eq!(
-                spec.frame,
-                Some(WindowFrame {
-                    start: WindowFrameBound::Preceding(1),
-                    end: WindowFrameBound::Following(1),
-                })
-            );
-        } else {
-            panic!("Expected window frame on AVG");
-        }
+        let SelectItem::Expr { expr: Expr::Function(call), .. } = &sel.projection[1] else {
+            panic!("Expected a function");
+        };
+        let one = || Expr::Literal(Literal::Int(1));
+        assert_eq!(
+            call.over.as_ref().unwrap().frame,
+            Some(WindowFrame {
+                units: FrameUnits::Rows,
+                start: WindowFrameBound::Preceding(one()),
+                end: WindowFrameBound::Following(one()),
+                exclude: FrameExclude::Nothing,
+            })
+        );
 
         // EXTRACT, INTERVAL, CURRENT_TIMESTAMP, POSITION
         assert!(parse_sql(
@@ -548,12 +442,12 @@ mod tests {
         let Statement::CreateTable(ct_stmt) = ct else {
             panic!("Expected CREATE TABLE");
         };
-        assert_eq!(ct_stmt.columns[1].data_type, dovetail_common::DataType::Decimal);
-        assert_eq!(ct_stmt.columns[2].data_type, dovetail_common::DataType::Date);
-        assert_eq!(ct_stmt.columns[3].data_type, dovetail_common::DataType::Time);
-        assert_eq!(ct_stmt.columns[4].data_type, dovetail_common::DataType::Uuid);
-        assert_eq!(ct_stmt.columns[5].data_type, dovetail_common::DataType::Array);
-        assert_eq!(ct_stmt.columns[6].data_type, dovetail_common::DataType::Array);
+        assert_eq!(ct_stmt.columns[1].ty, SqlType::Numeric(Some((18, 4))));
+        assert_eq!(ct_stmt.columns[2].ty, SqlType::Date);
+        assert_eq!(ct_stmt.columns[3].ty, SqlType::Time(None));
+        assert_eq!(ct_stmt.columns[4].ty, SqlType::Uuid);
+        assert_eq!(ct_stmt.columns[5].ty, SqlType::Array(Box::new(SqlType::Text)));
+        assert_eq!(ct_stmt.columns[6].ty, SqlType::Array(Box::new(SqlType::Int4)));
 
         assert!(parse_sql(
             "SELECT DECIMAL '0.1' + DECIMAL '0.2', DATE '2026-06-15', TIME '14:30:05.5',
@@ -602,10 +496,10 @@ mod tests {
         assert_eq!(parsed.len(), 7);
         assert!(matches!(parsed[0].0, Statement::CreateTable(_)));
         assert!(matches!(parsed[2].0, Statement::CreateTrigger(_)));
-        assert!(matches!(parsed[3].0, Statement::Begin));
+        assert!(matches!(parsed[3].0, Statement::Begin { read_only: None }));
         assert!(matches!(parsed[4].0, Statement::Insert(_)));
         assert!(matches!(parsed[5].0, Statement::Select(_)));
-        assert!(matches!(parsed[6].0, Statement::Commit));
+        assert!(matches!(parsed[6].0, Statement::Commit { chain: false }));
 
         // VACUUM INTO literal & parameter
         assert!(matches!(
@@ -616,5 +510,88 @@ mod tests {
             parse_sql("VACUUM INTO $1").unwrap(),
             Statement::VacuumInto(Expr::Param(1))
         ));
+    }
+
+    fn expr(sql: &str) -> Expr {
+        parse_expr_sql(sql).unwrap()
+    }
+
+    /// Writes an expression with all its parentheses.
+    fn shape(e: &Expr) -> String {
+        match e {
+            Expr::Literal(Literal::Int(n)) => n.to_string(),
+            Expr::Column { name, .. } => name.clone(),
+            Expr::BinaryOp { left, op, right } => format!("({} {op:?} {})", shape(left), shape(right)),
+            Expr::UnaryOp { op, expr } => format!("({op:?} {})", shape(expr)),
+            Expr::IsNull { expr, .. } => format!("({} IsNull)", shape(expr)),
+            Expr::Cast { expr, ty } => format!("({} as {ty})", shape(expr)),
+            Expr::Between { expr, low, high, .. } => format!("({} Between {} {})", shape(expr), shape(low), shape(high)),
+            other => format!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn operators_bind_as_in_postgresql() {
+        for (sql, expected) in [
+            ("a - b - c", "((a Sub b) Sub c)"),
+            ("a + b * c ^ 2", "(a Add (b Mul (c Pow 2)))"),
+            ("- a ^ 2", "((Neg a) Pow 2)"),
+            ("-2", "-2"),
+            ("-2::int", "(Neg (2 as integer))"),
+            ("NOT a = b", "(Not (a Eq b))"),
+            ("NOT a AND b OR c", "(((Not a) And b) Or c)"),
+            ("a = b IS NULL", "((a Eq b) IsNull)"),
+            ("a || b + c", "(a Concat (b Add c))"),
+            ("a -> b = c", "((a JsonArrow b) Eq c)"),
+            ("a BETWEEN 1 AND 2 AND b", "((a Between 1 2) And b)"),
+            ("a + 1 BETWEEN b AND c + 1", "((a Add 1) Between b (c Add 1))"),
+        ] {
+            assert_eq!(shape(&expr(sql)), expected, "{sql}");
+        }
+        assert!(parse_expr_sql("a < b < c").is_err());
+        assert!(parse_expr_sql("a = b = c").is_err());
+    }
+
+    #[test]
+    fn set_operations_group_from_left_to_right_and_intersect_first() {
+        let Statement::Select(s) = parse_sql("SELECT 1 UNION SELECT 2 INTERSECT SELECT 3 EXCEPT SELECT 4 LIMIT 1").unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(s.set_ops.iter().map(|o| o.op).collect::<Vec<_>>(), [SetOpKind::Union, SetOpKind::Except]);
+        assert_eq!(s.set_ops[0].right.set_ops[0].op, SetOpKind::Intersect);
+        assert!(s.limit.is_some());
+
+        // The limit in parentheses belongs to the first query alone.
+        let Statement::Select(s) = parse_sql("(SELECT a FROM t LIMIT 1) UNION ALL SELECT 2 LIMIT 5").unwrap() else {
+            panic!()
+        };
+        assert!(matches!(&s.from, Some(TableFactor::Subquery { query, .. }) if query.limit.is_some()));
+        assert_eq!(s.limit, Some(Expr::Literal(Literal::Int(5))));
+        assert!(matches!(expr("((SELECT 1) + 2)"), Expr::BinaryOp { .. }));
+        assert!(matches!(expr("((SELECT 1))"), Expr::ScalarSubquery(_)));
+    }
+
+    #[test]
+    fn errors_name_the_place_and_deep_nesting_is_refused() {
+        for (sql, message) in [
+            ("SELECT FROM WHERE", "syntax error at or near \"WHERE\""),
+            ("SELECT 1 +", "syntax error at end of input"),
+            ("SELECT 1 2", "syntax error at or near \"2\""),
+        ] {
+            let error = parse_sql(sql).unwrap_err().to_string();
+            assert!(error.contains(message), "{sql}: {error}");
+        }
+        for (open, close) in [("(", ")"), ("NOT ", ""), ("- ", ""), ("(SELECT ", ")")] {
+            let sql = format!("SELECT {}1{}", open.repeat(100_000), close.repeat(100_000));
+            assert!(parse_sql(&sql).is_err());
+        }
+    }
+
+    #[test]
+    fn splits_at_semicolons_outside_strings_of_all_kinds() {
+        let script = "SELECT E'a\\';b'; SELECT $$x;y$$; SELECT 1 /* a /* ; */ ; */";
+        assert_eq!(split_sql_statements(script).len(), 3);
+        assert_eq!(split_sql_statements("SELECT 1; SELECT 'open").len(), 1);
     }
 }

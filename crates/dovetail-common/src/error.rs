@@ -20,6 +20,22 @@ pub enum DovetailError {
     TxnAborted(String),
     InvalidArgument(String),
     QueryCanceled,
+    /// An error in a statement or its data, with the SQLSTATE that PostgreSQL uses for it.
+    Sql { code: &'static str, message: String },
+}
+
+impl DovetailError {
+    pub fn sql(code: &'static str, message: impl Into<String>) -> Self {
+        DovetailError::Sql { code, message: message.into() }
+    }
+
+    pub fn syntax(message: impl Into<String>) -> Self {
+        Self::sql("42601", message)
+    }
+
+    pub fn unsupported(what: impl fmt::Display) -> Self {
+        Self::sql("0A000", format!("{what} is not supported"))
+    }
 }
 
 impl fmt::Display for DovetailError {
@@ -39,6 +55,7 @@ impl fmt::Display for DovetailError {
             DovetailError::WalError(msg) => write!(f, "WAL error: {}", msg),
             DovetailError::TxnAborted(msg) => write!(f, "Transaction aborted: {}", msg),
             DovetailError::InvalidArgument(msg) => write!(f, "Invalid argument: {}", msg),
+            DovetailError::Sql { message, .. } => f.write_str(message),
             DovetailError::QueryCanceled => {
                 write!(f, "canceling statement due to user request")
             }

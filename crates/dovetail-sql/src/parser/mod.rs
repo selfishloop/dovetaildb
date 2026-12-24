@@ -1,0 +1,534 @@
+mod ddl;
+mod expr;
+mod query;
+
+use dovetail_common::{DovetailError, Result};
+
+use crate::ast::*;
+use crate::lexer::{tokens_to_sql, tokenize, tokenize_with_offsets, Token};
+
+/// Every level of nesting uses some of the stack, which must not run out.
+const MAX_DEPTH: usize = 200;
+
+struct Parser {
+    tokens: Vec<Token>,
+    offsets: Vec<usize>,
+    sql: String,
+    pos: usize,
+    depth: usize,
+}
+
+pub fn parse_sql(sql: &str) -> Result<Statement> {
+    let mut parser = Parser::new(sql)?;
+    let stmt = parser.parse_statement()?;
+    while parser.consume_token(&Token::Semicolon) {}
+    parser.expect_end()?;
+    Ok(stmt)
+}
+
+pub fn parse_expr_sql(sql: &str) -> Result<Expr> {
+    let mut parser = Parser::new(sql)?;
+    let expr = parser.parse_expr()?;
+    parser.expect_end()?;
+    Ok(expr)
+}
+
+/// Renames a column in the SQL text of a constraint or index predicate.
+pub fn rename_column_in_expr(sql: &str, old: &str, new: &str) -> Result<String> {
+    let mut tokens = tokenize(sql)?;
+    for i in 0..tokens.len() {
+        let is_type = i > 0
+            && match &tokens[i - 1] {
+                Token::DoubleColon => true,
+                Token::Ident(word) => word.eq_ignore_ascii_case("as"),
+                _ => false,
+            };
+        // Not a function or the table in `table.column`.
+        let is_column = !matches!(tokens.get(i + 1), Some(Token::LParen | Token::Dot)) && !is_type;
+        if let Token::Ident(name) | Token::Quoted(name) = &tokens[i] {
+            if is_column && name.eq_ignore_ascii_case(old) {
+                let plain = new.chars().all(|c| c.is_alphanumeric() || c == '_')
+                    && !new.starts_with(|c: char| c.is_numeric())
+                    && !is_reserved(new);
+                tokens[i] = if plain { Token::Ident(new.to_owned()) } else { Token::Quoted(new.to_owned()) };
+            }
+        }
+    }
+    Ok(tokens_to_sql(&tokens))
+}
+
+/// Keywords that cannot be the name of a column or an alias without `AS` unless they are quoted.
+pub(crate) fn is_reserved(word: &str) -> bool {
+    const RESERVED: &[&str] = &[
+        "ALL", "ANALYSE", "ANALYZE", "AND", "ANY", "ARRAY", "AS", "ASC", "ASYMMETRIC", "BOTH", "CASE", "CAST", "CHECK",
+        "COLLATE", "COLUMN", "CONSTRAINT", "CREATE", "CURRENT_CATALOG", "CURRENT_DATE", "CURRENT_ROLE", "CURRENT_TIME",
+        "CURRENT_TIMESTAMP", "CURRENT_USER", "DEFAULT", "DEFERRABLE", "DESC", "DISTINCT", "DO", "ELSE", "END",
+        "EXCEPT", "FALSE", "FETCH", "FOR", "FOREIGN", "FROM", "GRANT", "GROUP", "HAVING", "IN", "INITIALLY",
+        "INTERSECT", "INTO", "LATERAL", "LEADING", "LIMIT", "LOCALTIME", "LOCALTIMESTAMP", "NOT", "NULL", "OFFSET",
+        "ON", "ONLY", "OR", "ORDER", "PLACING", "PRIMARY", "REFERENCES", "RETURNING", "SELECT", "SESSION_USER", "SOME",
+        "SYMMETRIC", "TABLE", "THEN", "TO", "TRAILING", "TRUE", "UNION", "UNIQUE", "USER", "USING", "VARIADIC", "WHEN",
+        "WHERE", "WINDOW", "WITH",
+    ];
+    word.len() <= 17 && RESERVED.iter().any(|r| r.eq_ignore_ascii_case(word))
+}
+
+/// Words that start something else after a table or an expression, so they cannot be an alias without `AS`.
+fn is_reserved_as_alias(word: &str) -> bool {
+    const WORDS: &[&str] = &[
+        "CROSS", "FULL", "ILIKE", "INNER", "IS", "ISNULL", "JOIN", "LEFT", "LIKE", "NATURAL", "NOTNULL", "OUTER",
+        "OVERLAPS", "RIGHT", "SIMILAR", "SET", "TABLESAMPLE", "VALUES", "BETWEEN", "OVER", "FILTER", "WITHIN",
+        "OPERATOR",
+    ];
+    is_reserved(word) || WORDS.iter().any(|r| r.eq_ignore_ascii_case(word))
+}
+
+impl Parser {
+    fn new(sql: &str) -> Result<Self> {
+        let (tokens, offsets) = tokenize_with_offsets(sql)?;
+        Ok(Parser { tokens, offsets, sql: sql.to_owned(), pos: 0, depth: 0 })
+    }
+
+    fn peek(&self) -> &Token {
+        self.peek_at(0)
+    }
+
+    fn peek_at(&self, ahead: usize) -> &Token {
+        self.tokens.get(self.pos + ahead).unwrap_or(&Token::Eof)
+    }
+
+    fn advance(&mut self) -> Token {
+        let token = self.peek().clone();
+        self.pos = (self.pos + 1).min(self.tokens.len());
+        token
+    }
+
+    fn position(&self) -> usize {
+        self.pos
+    }
+
+    fn rewind(&mut self, position: usize) {
+        self.pos = position;
+    }
+
+    fn peek_kw(&self, kw: &str) -> bool {
+        self.peek_kw_at(0, kw)
+    }
+
+    fn peek_kw_at(&self, ahead: usize, kw: &str) -> bool {
+        matches!(self.peek_at(ahead), Token::Ident(s) if s.eq_ignore_ascii_case(kw))
+    }
+
+    fn consume_kw(&mut self, kw: &str) -> bool {
+        let found = self.peek_kw(kw);
+        self.pos += found as usize;
+        found
+    }
+
+    /// Consumes all of the keywords or none.
+    fn consume_kws(&mut self, kws: &[&str]) -> bool {
+        let found = kws.iter().enumerate().all(|(i, kw)| self.peek_kw_at(i, kw));
+        if found {
+            self.pos += kws.len();
+        }
+        found
+    }
+
+    fn consume_token(&mut self, token: &Token) -> bool {
+        let found = self.peek() == token;
+        self.pos += found as usize;
+        found
+    }
+
+    fn expect_kw(&mut self, kw: &str) -> Result<()> {
+        if self.consume_kw(kw) {
+            Ok(())
+        } else {
+            Err(self.unexpected())
+        }
+    }
+
+    fn expect_token(&mut self, token: Token) -> Result<()> {
+        if self.consume_token(&token) {
+            Ok(())
+        } else {
+            Err(self.unexpected())
+        }
+    }
+
+    fn expect_end(&self) -> Result<()> {
+        match self.peek() {
+            Token::Eof => Ok(()),
+            _ => Err(self.unexpected()),
+        }
+    }
+
+    fn unexpected(&self) -> DovetailError {
+        self.unexpected_at(self.pos)
+    }
+
+    /// Like `unexpected`, for the token that was just taken.
+    fn unexpected_before(&self) -> DovetailError {
+        self.unexpected_at(self.pos.saturating_sub(1))
+    }
+
+    fn unexpected_at(&self, pos: usize) -> DovetailError {
+        let start = self.offsets.get(pos).copied().unwrap_or(self.sql.len());
+        let end = self.offsets.get(pos + 1).copied().unwrap_or(self.sql.len());
+        let text = self.sql[start..end].trim_end();
+        DovetailError::syntax(match text {
+            "" => "syntax error at end of input".to_owned(),
+            text => format!("syntax error at or near \"{text}\""),
+        })
+    }
+
+    /// The text of the tokens from `start` up to the current one.
+    fn text_since(&self, start: usize) -> String {
+        tokens_to_sql(&self.tokens[start..self.pos])
+    }
+
+    fn nested<T>(&mut self, f: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        if self.depth >= MAX_DEPTH {
+            return Err(DovetailError::sql("54001", "stack depth limit exceeded"));
+        }
+        self.depth += 1;
+        let result = f(self);
+        self.depth -= 1;
+        result
+    }
+
+    fn comma_list<T>(&mut self, mut item: impl FnMut(&mut Self) -> Result<T>) -> Result<Vec<T>> {
+        let mut items = vec![item(self)?];
+        while self.consume_token(&Token::Comma) {
+            items.push(item(self)?);
+        }
+        Ok(items)
+    }
+
+    /// A name that is not a reserved word.
+    fn expect_ident(&mut self) -> Result<String> {
+        match self.advance() {
+            Token::Quoted(s) => Ok(s),
+            Token::Ident(s) if !is_reserved(&s) => Ok(s),
+            _ => Err(self.unexpected_before()),
+        }
+    }
+
+    /// A name where also reserved words are allowed, as after `AS`.
+    fn parse_label(&mut self) -> Result<String> {
+        match self.advance() {
+            Token::Quoted(s) | Token::Ident(s) => Ok(s),
+            _ => Err(self.unexpected_before()),
+        }
+    }
+
+    /// `[AS] alias`
+    fn parse_alias(&mut self) -> Result<Option<String>> {
+        if self.consume_kw("AS") {
+            return self.parse_label().map(Some);
+        }
+        match self.peek() {
+            Token::Quoted(_) => self.expect_ident().map(Some),
+            Token::Ident(s) if !is_reserved_as_alias(s) => self.expect_ident().map(Some),
+            _ => Ok(None),
+        }
+    }
+
+    fn parse_ident_list(&mut self) -> Result<Vec<String>> {
+        self.expect_token(Token::LParen)?;
+        let names = self.comma_list(|p| p.expect_ident())?;
+        self.expect_token(Token::RParen)?;
+        Ok(names)
+    }
+
+    /// The name of a table, view or index. `public.` and `main.` are left out, other schemas are kept.
+    fn parse_qualified_name(&mut self) -> Result<String> {
+        let mut name = self.expect_ident()?;
+        while self.consume_token(&Token::Dot) {
+            let part = self.parse_label()?;
+            name = match name.to_ascii_lowercase().as_str() {
+                "public" | "main" => part,
+                _ => format!("{name}.{part}"),
+            };
+        }
+        Ok(name)
+    }
+
+    fn parse_if_exists(&mut self) -> bool {
+        self.consume_kws(&["IF", "EXISTS"])
+    }
+
+    fn parse_if_not_exists(&mut self) -> bool {
+        self.consume_kws(&["IF", "NOT", "EXISTS"])
+    }
+
+    fn parse_statement(&mut self) -> Result<Statement> {
+        let Token::Ident(word) = self.peek().clone() else {
+            return match self.peek() {
+                Token::LParen => self.parse_select().map(Statement::Select),
+                _ => Err(self.unexpected()),
+            };
+        };
+        let word = word.to_ascii_uppercase();
+        if matches!(word.as_str(), "SELECT" | "VALUES" | "TABLE") {
+            return self.parse_select().map(Statement::Select);
+        }
+        self.advance();
+        Ok(match word.as_str() {
+            "WITH" => {
+                let ctes = self.parse_ctes()?;
+                match self.peek().clone() {
+                    Token::Ident(w) if w.eq_ignore_ascii_case("INSERT") => {
+                        self.advance();
+                        Statement::Insert(self.parse_insert(ctes)?)
+                    }
+                    Token::Ident(w) if w.eq_ignore_ascii_case("UPDATE") => {
+                        self.advance();
+                        Statement::Update(self.parse_update(ctes)?)
+                    }
+                    Token::Ident(w) if w.eq_ignore_ascii_case("DELETE") => {
+                        self.advance();
+                        Statement::Delete(self.parse_delete(ctes)?)
+                    }
+                    _ => {
+                        let mut select = self.parse_select()?;
+                        select.ctes.splice(0..0, ctes);
+                        Statement::Select(select)
+                    }
+                }
+            }
+            "INSERT" => Statement::Insert(self.parse_insert(vec![])?),
+            "UPDATE" => Statement::Update(self.parse_update(vec![])?),
+            "DELETE" => Statement::Delete(self.parse_delete(vec![])?),
+            "EXPLAIN" => {
+                let analyze = self.consume_kw("ANALYZE");
+                self.consume_kw("VERBOSE");
+                let inner = Box::new(self.nested(|p| p.parse_statement())?);
+                match analyze {
+                    true => Statement::ExplainAnalyze(inner),
+                    false => Statement::Explain(inner),
+                }
+            }
+            "SHOW" => self.parse_show()?,
+            "DESCRIBE" | "DESC" => Statement::DescribeTable(self.parse_qualified_name()?),
+            "PRAGMA" => {
+                let name = self.expect_ident()?.to_ascii_lowercase();
+                let parenthesis = self.consume_token(&Token::LParen);
+                let arg = if parenthesis || self.consume_token(&Token::Op("=")) {
+                    match self.advance() {
+                        Token::Ident(s) | Token::Quoted(s) | Token::String(s) | Token::Number(s) => Some(s),
+                        _ => return Err(self.unexpected_before()),
+                    }
+                } else {
+                    None
+                };
+                if parenthesis {
+                    self.expect_token(Token::RParen)?;
+                }
+                Statement::Pragma { name, arg }
+            }
+            "COPY" => self.parse_copy()?,
+            "BEGIN" | "START" => {
+                if word == "START" {
+                    self.expect_kw("TRANSACTION")?;
+                } else if !self.parse_transaction_word() {
+                    let _ = self.consume_kw("IMMEDIATE") || self.consume_kw("DEFERRED") || self.consume_kw("EXCLUSIVE");
+                    self.parse_transaction_word();
+                }
+                Statement::Begin { read_only: self.parse_transaction_modes()? }
+            }
+            "COMMIT" | "END" => {
+                self.parse_transaction_word();
+                Statement::Commit { chain: self.parse_chain()? }
+            }
+            "ROLLBACK" | "ABORT" => {
+                self.parse_transaction_word();
+                if word == "ROLLBACK" && self.consume_kw("TO") {
+                    self.consume_kw("SAVEPOINT");
+                    return Ok(Statement::RollbackToSavepoint(self.expect_ident()?));
+                }
+                Statement::Rollback { chain: self.parse_chain()? }
+            }
+            "SAVEPOINT" => Statement::Savepoint(self.expect_ident()?),
+            "RELEASE" => {
+                self.consume_kw("SAVEPOINT");
+                Statement::ReleaseSavepoint(self.expect_ident()?)
+            }
+            "CHECKPOINT" => Statement::Checkpoint,
+            "VACUUM" => {
+                if self.consume_kw("INTO") {
+                    return Ok(Statement::VacuumInto(self.parse_expr()?));
+                }
+                // The options and the tables change what PostgreSQL cleans up, not the data.
+                if self.consume_token(&Token::LParen) {
+                    self.comma_list(|p| p.parse_label())?;
+                    self.expect_token(Token::RParen)?;
+                }
+                while ["FULL", "FREEZE", "VERBOSE", "ANALYZE"].iter().any(|kw| self.consume_kw(kw)) {}
+                if self.peek() != &Token::Eof && self.peek() != &Token::Semicolon {
+                    self.comma_list(|p| p.parse_qualified_name())?;
+                }
+                Statement::Vacuum
+            }
+            "ANALYZE" => {
+                let end = matches!(self.peek(), Token::Eof | Token::Semicolon);
+                Statement::Analyze { table_name: if end { None } else { Some(self.parse_qualified_name()?) } }
+            }
+            "CREATE" => self.parse_create()?,
+            "ALTER" => self.parse_alter()?,
+            "DROP" => self.parse_drop()?,
+            "TRUNCATE" => {
+                self.consume_kw("TABLE");
+                self.consume_kw("ONLY");
+                let names = self.comma_list(|p| p.parse_qualified_name())?;
+                let restart_identity = self.consume_kws(&["RESTART", "IDENTITY"]);
+                if !restart_identity {
+                    self.consume_kws(&["CONTINUE", "IDENTITY"]);
+                }
+                let cascade = self.parse_cascade();
+                Statement::TruncateTable { names, restart_identity, cascade }
+            }
+            _ => {
+                const KNOWN: &[&str] = &[
+                    "CALL", "CLOSE", "CLUSTER", "COMMENT", "DECLARE", "DO", "FETCH", "GRANT", "IMPORT", "LOAD", "LOCK",
+                    "MERGE", "MOVE", "REASSIGN", "REFRESH", "REINDEX", "REVOKE", "SECURITY",
+                ];
+                self.rewind(self.pos - 1);
+                return Err(match KNOWN.contains(&word.as_str()) {
+                    true => DovetailError::unsupported(word),
+                    false => self.unexpected(),
+                });
+            }
+        })
+    }
+
+    fn parse_transaction_word(&mut self) -> bool {
+        self.consume_kw("TRANSACTION") || self.consume_kw("WORK")
+    }
+
+    fn parse_chain(&mut self) -> Result<bool> {
+        if self.consume_kws(&["AND", "CHAIN"]) {
+            return Ok(true);
+        }
+        self.consume_kws(&["AND", "NO", "CHAIN"]);
+        Ok(false)
+    }
+
+    /// The isolation level is accepted, as all transactions see one snapshot. Returns whether the
+    /// transaction only reads, if given.
+    fn parse_transaction_modes(&mut self) -> Result<Option<bool>> {
+        let mut read_only = None;
+        loop {
+            if self.consume_kws(&["ISOLATION", "LEVEL"]) {
+                let known = self.consume_kws(&["READ", "COMMITTED"])
+                    || self.consume_kws(&["READ", "UNCOMMITTED"])
+                    || self.consume_kws(&["REPEATABLE", "READ"])
+                    || self.consume_kw("SERIALIZABLE");
+                if !known {
+                    return Err(self.unexpected());
+                }
+            } else if self.consume_kws(&["READ", "ONLY"]) {
+                read_only = Some(true);
+            } else if self.consume_kws(&["READ", "WRITE"]) {
+                read_only = Some(false);
+            } else if !self.consume_kws(&["NOT", "DEFERRABLE"]) && !self.consume_kw("DEFERRABLE") {
+                return Ok(read_only);
+            }
+            self.consume_token(&Token::Comma);
+        }
+    }
+
+    fn parse_show(&mut self) -> Result<Statement> {
+        let kind = if self.consume_kw("TABLES") {
+            ShowKind::Tables
+        } else if self.consume_kw("VIEWS") {
+            ShowKind::Views
+        } else if self.consume_kw("TRIGGERS") {
+            ShowKind::Triggers
+        } else if self.consume_kw("INDEXES") || self.consume_kw("INDEX") {
+            let named = self.consume_kw("FROM") || self.consume_kw("ON");
+            ShowKind::Indexes(if named { Some(self.parse_qualified_name()?) } else { None })
+        } else {
+            return Err(self.unexpected());
+        };
+        Ok(Statement::Show(kind))
+    }
+
+    fn parse_copy(&mut self) -> Result<Statement> {
+        let source = if self.consume_token(&Token::LParen) {
+            let query = Box::new(self.parse_select()?);
+            self.expect_token(Token::RParen)?;
+            CopySource::Query(query)
+        } else {
+            let name = self.parse_qualified_name()?;
+            let columns = match self.peek() {
+                Token::LParen => Some(self.parse_ident_list()?),
+                _ => None,
+            };
+            CopySource::Table { name, columns }
+        };
+        let direction = if self.consume_kw("FROM") {
+            CopyDirection::From
+        } else {
+            self.expect_kw("TO")?;
+            CopyDirection::To
+        };
+        let path = match self.advance() {
+            Token::String(path) => Some(path),
+            Token::Ident(s) if s.eq_ignore_ascii_case("STDIN") || s.eq_ignore_ascii_case("STDOUT") => None,
+            _ => return Err(self.unexpected_before()),
+        };
+        // Files have always been CSV here unless they say otherwise.
+        let mut csv = path.is_some();
+        let (mut delimiter, mut header, mut null) = (None, false, None);
+        self.consume_kw("WITH");
+        let parenthesis = self.consume_token(&Token::LParen);
+        while !matches!(self.peek(), Token::RParen | Token::Eof | Token::Semicolon) {
+            let option = self.parse_label()?.to_ascii_uppercase();
+            if !matches!(option.as_str(), "CSV" | "HEADER") || matches!(self.peek(), Token::Op("=")) {
+                let _ = self.consume_kw("AS") || self.consume_token(&Token::Op("="));
+            }
+            let mut value = || match self.advance() {
+                Token::String(s) | Token::Ident(s) | Token::Number(s) => Ok(s),
+                _ => Err(self.unexpected_before()),
+            };
+            match option.as_str() {
+                "FORMAT" => match value()?.to_ascii_lowercase().as_str() {
+                    "csv" => csv = true,
+                    "text" => csv = false,
+                    other => return Err(DovetailError::unsupported(format!("COPY format \"{other}\""))),
+                },
+                "CSV" => csv = true,
+                "HEADER" => {
+                    let off = self.consume_kw("FALSE") || self.consume_kw("OFF");
+                    let _ = self.consume_kw("TRUE") || self.consume_kw("ON");
+                    header = !off;
+                }
+                "DELIMITER" => {
+                    let s = value()?;
+                    if s.chars().count() != 1 {
+                        return Err(DovetailError::sql("0A000", "COPY delimiter must be a single one-byte character"));
+                    }
+                    delimiter = s.chars().next();
+                }
+                "NULL" => null = Some(value()?),
+                "ENCODING" if value()?.to_ascii_lowercase().starts_with("utf") => {}
+                other => return Err(DovetailError::unsupported(format!("COPY option {other}"))),
+            }
+            if parenthesis && !self.consume_token(&Token::Comma) {
+                break;
+            }
+        }
+        if parenthesis {
+            self.expect_token(Token::RParen)?;
+        }
+        Ok(Statement::Copy(CopyStmt {
+            source,
+            direction,
+            path,
+            csv,
+            delimiter: delimiter.unwrap_or(if csv { ',' } else { '\t' }),
+            header,
+            null: null.unwrap_or_else(|| if csv { "" } else { "\\N" }.into()),
+        }))
+    }
+}

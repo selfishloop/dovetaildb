@@ -1,66 +1,41 @@
-use dovetail_common::DataType;
+use dovetail_common::SqlType;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Statement {
     CreateTable(CreateTableStmt),
-    DropTable {
-        name: String,
-        if_exists: bool,
-    },
-    AlterTable {
-        name: String,
-        op: AlterTableOp,
-    },
-    TruncateTable {
-        name: String,
-    },
+    DropTable { names: Vec<String>, if_exists: bool, cascade: bool },
+    AlterTable { name: String, if_exists: bool, ops: Vec<AlterTableOp> },
+    TruncateTable { names: Vec<String>, restart_identity: bool, cascade: bool },
     CreateIndex(CreateIndexStmt),
-    DropIndex {
-        name: String,
-        if_exists: bool,
-    },
-    CreateView {
-        name: String,
-        or_replace: bool,
-        query: Box<SelectStmt>,
-    },
-    DropView {
-        name: String,
-        if_exists: bool,
-    },
+    DropIndex { names: Vec<String>, if_exists: bool },
+    CreateView { name: String, or_replace: bool, columns: Vec<String>, query: Box<SelectStmt>, sql: String },
+    DropView { names: Vec<String>, if_exists: bool, cascade: bool },
     CreateTrigger(CreateTriggerStmt),
-    DropTrigger {
-        name: String,
-        if_exists: bool,
-    },
+    DropTrigger { name: String, if_exists: bool },
     Insert(InsertStmt),
     Update(UpdateStmt),
     Delete(DeleteStmt),
     Select(SelectStmt),
-    Begin,
-    Commit,
-    Rollback,
+    Begin { read_only: Option<bool> },
+    /// `chain` starts the next transaction.
+    Commit { chain: bool },
+    Rollback { chain: bool },
     Savepoint(String),
     RollbackToSavepoint(String),
     ReleaseSavepoint(String),
     Checkpoint,
     Vacuum,
     VacuumInto(Expr),
-    Analyze {
-        table_name: Option<String>,
-    },
+    Analyze { table_name: Option<String> },
     Explain(Box<Statement>),
     ExplainAnalyze(Box<Statement>),
     Show(ShowKind),
     DescribeTable(String),
-    Pragma {
-        name: String,
-        arg: Option<String>,
-    },
+    Pragma { name: String, arg: Option<String> },
     Copy(CopyStmt),
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ShowKind {
     Tables,
     Views,
@@ -75,24 +50,43 @@ pub enum CopyDirection {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub enum CopySource {
+    Table { name: String, columns: Option<Vec<String>> },
+    Query(Box<SelectStmt>),
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct CopyStmt {
-    pub table_name: String,
-    pub columns: Option<Vec<String>>,
+    pub source: CopySource,
     pub direction: CopyDirection,
-    pub path: String,
+    /// A file on the server, or `None` for `STDIN` and `STDOUT`.
+    pub path: Option<String>,
+    pub csv: bool,
     pub delimiter: char,
     pub header: bool,
+    /// The text that stands for NULL.
+    pub null: String,
+}
+
+/// An expression that is kept in the catalog as SQL text.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StoredExpr {
+    pub expr: Expr,
+    pub sql: String,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum AlterTableOp {
-    AddColumn(SqlColumnDef),
-    DropColumn(String),
+    AddColumn { column: SqlColumnDef, constraints: Vec<TableConstraint>, if_not_exists: bool },
+    DropColumn { name: String, if_exists: bool, cascade: bool },
     RenameTable(String),
-    RenameColumn {
-        old_name: String,
-        new_name: String,
-    },
+    RenameColumn { old_name: String, new_name: String },
+    RenameConstraint { old_name: String, new_name: String },
+    SetDefault { column: String, default: Option<StoredExpr> },
+    SetNullable { column: String, nullable: bool },
+    SetType { column: String, ty: SqlType, using: Option<Expr> },
+    AddConstraint(TableConstraint),
+    DropConstraint { name: String, if_exists: bool },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -124,43 +118,59 @@ pub struct CreateTableStmt {
     pub if_not_exists: bool,
     pub temporary: bool,
     pub columns: Vec<SqlColumnDef>,
-    pub primary_key_cols: Vec<String>,
-    pub unique_groups: Vec<Vec<String>>,
-    pub checks: Vec<String>,
+    pub constraints: Vec<TableConstraint>,
+    /// `CREATE TABLE name [(column, ..)] AS query [WITH NO DATA]`
     pub as_query: Option<Box<SelectStmt>>,
+    pub as_columns: Vec<String>,
+    pub with_data: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ForeignKeyAction {
+    NoAction,
     Restrict,
     Cascade,
     SetNull,
+    SetDefault,
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct SqlForeignKey {
-    pub ref_table: String,
-    pub ref_column: String,
-    pub on_delete: ForeignKeyAction,
-    pub on_update: ForeignKeyAction,
+pub struct TableConstraint {
+    pub name: Option<String>,
+    pub kind: ConstraintKind,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub enum ConstraintKind {
+    PrimaryKey(Vec<String>),
+    Unique { columns: Vec<String>, nulls_not_distinct: bool },
+    Check(StoredExpr),
+    ForeignKey {
+        columns: Vec<String>,
+        ref_table: String,
+        /// Empty for the primary key.
+        ref_columns: Vec<String>,
+        on_delete: ForeignKeyAction,
+        on_update: ForeignKeyAction,
+    },
+}
+
+/// A column. Its constraints are among those of the table.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SqlColumnDef {
     pub name: String,
-    pub data_type: DataType,
-    /// Optional explicit narrow PostgreSQL type OID + byte width (e.g. INT2=(21,2),
-    /// INT4=(23,4), FLOAT4=(700,4), OID=(26,4)) preserved in the on-disk catalog.
-    pub pg_type_oid: Option<(i32, i16)>,
+    pub ty: SqlType,
     pub nullable: bool,
-    pub primary_key: bool,
-    pub unique: bool,
+    /// `SERIAL`, `AUTOINCREMENT` or `GENERATED .. AS IDENTITY`
     pub auto_increment: bool,
-    pub default_val: Option<Literal>,
-    pub foreign_key: Option<SqlForeignKey>,
+    /// `GENERATED ALWAYS AS IDENTITY`, which refuses values.
+    pub identity_always: bool,
+    pub default: Option<StoredExpr>,
+    /// `GENERATED ALWAYS AS (expr) STORED`
+    pub generated: Option<StoredExpr>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IndexMethod {
     BTree,
     Gin,
@@ -169,55 +179,71 @@ pub enum IndexMethod {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct CreateIndexStmt {
-    pub name: String,
+    /// `None` lets the engine choose the name.
+    pub name: Option<String>,
+    pub if_not_exists: bool,
     pub table_name: String,
     pub unique: bool,
     pub method: IndexMethod,
     pub target: IndexTarget,
-    pub predicate_sql: Option<String>,
-    pub predicate: Option<Expr>,
+    pub predicate: Option<StoredExpr>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum IndexTarget {
-    Column(String),
     Columns(Vec<String>),
     JsonPathExpr { column: String, path: String },
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum InsertSource {
+    /// Values may be [`Expr::Default`].
     Values(Vec<Vec<Expr>>),
     Query(Box<SelectStmt>),
+    DefaultValues,
+}
+
+/// `column = value`, or `(column, ..) = row`
+#[derive(Debug, Clone, PartialEq)]
+pub struct Assignment {
+    pub columns: Vec<String>,
+    pub value: Expr,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum OnConflictAction {
     DoNothing,
-    DoUpdate(Vec<(String, Expr)>),
+    DoUpdate { assignments: Vec<Assignment>, where_clause: Option<Expr> },
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct OnConflictClause {
     pub target_columns: Vec<String>,
+    pub target_where: Option<Expr>,
+    pub target_constraint: Option<String>,
     pub action: OnConflictAction,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct InsertStmt {
+    pub ctes: Vec<CteDef>,
     pub table_name: String,
+    pub alias: Option<String>,
     pub columns: Option<Vec<String>>,
     pub source: InsertSource,
     pub or_replace: bool,
+    /// `OVERRIDING SYSTEM VALUE`
+    pub overriding: bool,
     pub on_conflict: Option<OnConflictClause>,
     pub returning: Option<Vec<SelectItem>>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct UpdateStmt {
+    pub ctes: Vec<CteDef>,
     pub table_name: String,
     pub alias: Option<String>,
-    pub assignments: Vec<(String, Expr)>,
+    pub assignments: Vec<Assignment>,
     pub from: Option<TableRef>,
     pub joins: Vec<JoinClause>,
     pub where_clause: Option<Expr>,
@@ -226,6 +252,7 @@ pub struct UpdateStmt {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct DeleteStmt {
+    pub ctes: Vec<CteDef>,
     pub table_name: String,
     pub alias: Option<String>,
     pub using: Option<TableRef>,
@@ -237,7 +264,7 @@ pub struct DeleteStmt {
 #[derive(Debug, Clone, PartialEq)]
 pub struct CteDef {
     pub name: String,
-    pub columns: Option<Vec<String>>,
+    pub columns: Vec<String>,
     pub query: SelectStmt,
     pub recursive: bool,
 }
@@ -256,22 +283,36 @@ pub struct SetOperation {
     pub right: Box<SelectStmt>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RowLock {
+    Update,
+    Share,
+}
+
+/// A query. `set_ops` are applied from left to right to the rows of the SELECT; `order_by`, `limit` and
+/// `offset` then apply to the combined rows.
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct SelectStmt {
     pub ctes: Vec<CteDef>,
     pub distinct: bool,
     pub distinct_on: Vec<Expr>,
     pub projection: Vec<SelectItem>,
+    /// The rows of `VALUES (..), (..)`, instead of all other parts of a SELECT.
+    pub values: Vec<Vec<Expr>>,
     pub from: Option<TableRef>,
     pub joins: Vec<JoinClause>,
     pub where_clause: Option<Expr>,
     pub group_by: Vec<Expr>,
     pub grouping_sets: Option<Vec<Vec<Expr>>>,
     pub having: Option<Expr>,
-    pub set_op: Option<SetOperation>,
+    pub windows: Vec<(String, WindowSpec)>,
+    pub set_ops: Vec<SetOperation>,
     pub order_by: Vec<OrderByExpr>,
-    pub limit: Option<usize>,
-    pub offset: Option<usize>,
+    pub limit: Option<Expr>,
+    /// `FETCH FIRST n ROWS WITH TIES`
+    pub with_ties: bool,
+    pub offset: Option<Expr>,
+    pub lock: Option<RowLock>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -281,32 +322,58 @@ pub enum SelectItem {
     Expr { expr: Expr, alias: Option<String> },
 }
 
+/// `[AS] name [(column, ..)]`
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct TableAlias {
+    pub name: Option<String>,
+    pub columns: Vec<String>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum TableFactor {
     Table {
         name: String,
-        alias: Option<String>,
+        alias: TableAlias,
     },
     Subquery {
         query: Box<SelectStmt>,
-        alias: String,
-    },
-    TableFunction {
-        name: String,
-        args: Vec<Expr>,
-        alias: Option<String>,
+        alias: TableAlias,
         lateral: bool,
+    },
+    /// `name(args) [WITH ORDINALITY]`, or several in `ROWS FROM (..)`
+    Functions {
+        calls: Vec<(String, Vec<Expr>)>,
+        ordinality: bool,
+        alias: TableAlias,
+        /// `AS alias(column type, ..)`
+        column_types: Vec<SqlType>,
+    },
+    /// `(a JOIN b ON ..)`
+    Nested {
+        from: Box<TableFactor>,
+        joins: Vec<JoinClause>,
+        alias: TableAlias,
     },
 }
 
 pub type TableRef = TableFactor;
 
 impl TableFactor {
-    pub fn effective_name(&self) -> &str {
+    pub fn alias(&self) -> &TableAlias {
         match self {
-            TableFactor::Table { name, alias } => alias.as_deref().unwrap_or(name),
-            TableFactor::Subquery { alias, .. } => alias,
-            TableFactor::TableFunction { name, alias, .. } => alias.as_deref().unwrap_or(name),
+            TableFactor::Table { alias, .. }
+            | TableFactor::Subquery { alias, .. }
+            | TableFactor::Functions { alias, .. }
+            | TableFactor::Nested { alias, .. } => alias,
+        }
+    }
+
+    pub fn effective_name(&self) -> &str {
+        match (self, &self.alias().name) {
+            (_, Some(alias)) => alias,
+            (TableFactor::Table { name, .. }, None) => name,
+            (TableFactor::Functions { calls, .. }, None) => &calls[0].0,
+            _ => "",
         }
     }
 
@@ -340,27 +407,45 @@ pub struct JoinClause {
 pub struct OrderByExpr {
     pub expr: Expr,
     pub desc: bool,
-    /// `Some(true)` = `NULLS FIRST`, `Some(false)` = `NULLS LAST`, `None` = default (`ASC` -> first, `DESC` -> last).
     pub nulls_first: Option<bool>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum WindowFrameBound {
     UnboundedPreceding,
-    Preceding(usize),
+    Preceding(Expr),
     CurrentRow,
-    Following(usize),
+    Following(Expr),
     UnboundedFollowing,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WindowFrame {
-    pub start: WindowFrameBound,
-    pub end: WindowFrameBound,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FrameUnits {
+    Rows,
+    Range,
+    Groups,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FrameExclude {
+    Nothing,
+    CurrentRow,
+    Group,
+    Ties,
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub struct WindowFrame {
+    pub units: FrameUnits,
+    pub start: WindowFrameBound,
+    pub end: WindowFrameBound,
+    pub exclude: FrameExclude,
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct WindowSpec {
+    /// The window of the WINDOW clause that this one is based on.
+    pub base: Option<String>,
     pub partition_by: Vec<Expr>,
     pub order_by: Vec<OrderByExpr>,
     pub frame: Option<WindowFrame>,
@@ -371,7 +456,8 @@ pub enum Literal {
     Null,
     Bool(bool),
     Int(i64),
-    Float(f64),
+    /// A number that is not an `i64`, as written.
+    Number(String),
     String(String),
 }
 
@@ -412,104 +498,169 @@ pub enum BinaryOp {
     RegexIMatch,     // ~*
     RegexNotMatch,   // !~
     RegexNotIMatch,  // !~*
+    Pow,             // ^
+    BitAnd,          // &
+    BitOr,           // |
+    BitXor,          // #
+    ShiftLeft,       // <<
+    ShiftRight,      // >>
+    Overlap,         // &&
+    StartsWith,      // ^@
+    IsDistinct,      // IS DISTINCT FROM
+    IsNotDistinct,   // IS NOT DISTINCT FROM
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UnaryOp {
     Not,
     Neg,
+    Plus,
+    /// `~`
+    BitNot,
+    /// `@`
+    Abs,
+    /// `|/`
+    Sqrt,
+    /// `||/`
+    Cbrt,
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct FunctionCall {
+    pub name: String,
+    pub args: Vec<Expr>,
+    /// `count(*)`
+    pub star: bool,
+    pub distinct: bool,
+    /// The last argument is an array that holds the remaining ones.
+    pub variadic: bool,
+    pub order_by: Vec<OrderByExpr>,
+    /// `order_by` comes from `WITHIN GROUP (ORDER BY ..)`.
+    pub within_group: bool,
+    pub filter: Option<Expr>,
+    pub over: Option<WindowSpec>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Expr {
     Literal(Literal),
     Param(usize),
-    Column {
-        table: Option<String>,
-        name: String,
-    },
-    BinaryOp {
-        left: Box<Expr>,
-        op: BinaryOp,
-        right: Box<Expr>,
-    },
-    UnaryOp {
-        op: UnaryOp,
-        expr: Box<Expr>,
-    },
-    IsNull {
-        expr: Box<Expr>,
-        negated: bool,
-    },
-    InList {
-        expr: Box<Expr>,
-        list: Vec<Expr>,
-        negated: bool,
-    },
-    InSubquery {
-        expr: Box<Expr>,
-        subquery: Box<SelectStmt>,
-        negated: bool,
-    },
-    Exists {
-        subquery: Box<SelectStmt>,
-        negated: bool,
-    },
+    Column { table: Option<String>, name: String },
+    BinaryOp { left: Box<Expr>, op: BinaryOp, right: Box<Expr> },
+    UnaryOp { op: UnaryOp, expr: Box<Expr> },
+    IsNull { expr: Box<Expr>, negated: bool },
+    /// `IS [NOT] TRUE`, `FALSE` or `UNKNOWN`
+    IsBool { expr: Box<Expr>, value: Option<bool>, negated: bool },
+    InList { expr: Box<Expr>, list: Vec<Expr>, negated: bool },
+    InSubquery { expr: Box<Expr>, subquery: Box<SelectStmt>, negated: bool },
+    /// `expr op ANY(array)`, or `ALL`
+    Quantified { expr: Box<Expr>, op: BinaryOp, array: Box<Expr>, all: bool },
+    QuantifiedSubquery { expr: Box<Expr>, op: BinaryOp, subquery: Box<SelectStmt>, all: bool },
+    Exists(Box<SelectStmt>),
     ScalarSubquery(Box<SelectStmt>),
-    Between {
-        expr: Box<Expr>,
-        low: Box<Expr>,
-        high: Box<Expr>,
-        negated: bool,
-    },
-    Like {
-        expr: Box<Expr>,
-        pattern: Box<Expr>,
-        negated: bool,
-        case_insensitive: bool,
-    },
-    Cast {
-        expr: Box<Expr>,
-        data_type: DataType,
-    },
-    Function {
-        name: String,
-        args: Vec<Expr>,
-        distinct: bool,
-        filter: Option<Box<Expr>>,
-        over: Option<WindowSpec>,
-    },
-    Case {
-        operand: Option<Box<Expr>>,
-        when_then: Vec<(Expr, Expr)>,
-        else_expr: Option<Box<Expr>>,
-    },
+    ArraySubquery(Box<SelectStmt>),
+    Between { expr: Box<Expr>, low: Box<Expr>, high: Box<Expr>, negated: bool, symmetric: bool },
+    Like { expr: Box<Expr>, pattern: Box<Expr>, escape: Option<Box<Expr>>, negated: bool, case_insensitive: bool },
+    Cast { expr: Box<Expr>, ty: SqlType },
+    Function(Box<FunctionCall>),
+    Case { operand: Option<Box<Expr>>, when_then: Vec<(Expr, Expr)>, else_expr: Option<Box<Expr>> },
+    Array(Vec<Expr>),
+    Row(Vec<Expr>),
+    Subscript { expr: Box<Expr>, index: Box<Expr> },
+    Slice { expr: Box<Expr>, low: Option<Box<Expr>>, high: Option<Box<Expr>> },
+    /// `(row).field`
+    Field { expr: Box<Expr>, name: String },
+    Collate { expr: Box<Expr>, collation: String },
+    /// `DEFAULT` in place of a value
+    Default,
 }
 
 impl Expr {
+    pub fn call(name: &str, args: Vec<Expr>) -> Expr {
+        Expr::Function(Box::new(FunctionCall { name: name.into(), args, ..FunctionCall::default() }))
+    }
+
+    /// Calls `f` for the expressions directly inside this one, but not for those of its subqueries.
+    pub fn for_each_child<'a>(&'a self, f: &mut dyn FnMut(&'a Expr)) {
+        match self {
+            Expr::Literal(_) | Expr::Param(_) | Expr::Column { .. } | Expr::Default => {}
+            Expr::Exists(_) | Expr::ScalarSubquery(_) | Expr::ArraySubquery(_) => {}
+            Expr::BinaryOp { left, right, .. } => {
+                f(left);
+                f(right);
+            }
+            Expr::UnaryOp { expr, .. }
+            | Expr::IsNull { expr, .. }
+            | Expr::IsBool { expr, .. }
+            | Expr::Cast { expr, .. }
+            | Expr::Field { expr, .. }
+            | Expr::Collate { expr, .. }
+            | Expr::InSubquery { expr, .. }
+            | Expr::QuantifiedSubquery { expr, .. } => f(expr),
+            Expr::InList { expr, list, .. } => {
+                f(expr);
+                list.iter().for_each(f);
+            }
+            Expr::Quantified { expr, array, .. } => {
+                f(expr);
+                f(array);
+            }
+            Expr::Between { expr, low, high, .. } => {
+                f(expr);
+                f(low);
+                f(high);
+            }
+            Expr::Like { expr, pattern, escape, .. } => {
+                f(expr);
+                f(pattern);
+                escape.iter().for_each(|e| f(e));
+            }
+            Expr::Function(call) => {
+                call.args.iter().for_each(&mut *f);
+                call.order_by.iter().for_each(|o| f(&o.expr));
+                call.filter.iter().for_each(&mut *f);
+                if let Some(over) = &call.over {
+                    over.partition_by.iter().for_each(&mut *f);
+                    over.order_by.iter().for_each(|o| f(&o.expr));
+                }
+            }
+            Expr::Case { operand, when_then, else_expr } => {
+                operand.iter().for_each(|e| f(e));
+                for (when, then) in when_then {
+                    f(when);
+                    f(then);
+                }
+                else_expr.iter().for_each(|e| f(e));
+            }
+            Expr::Array(items) | Expr::Row(items) => items.iter().for_each(f),
+            Expr::Subscript { expr, index } => {
+                f(expr);
+                f(index);
+            }
+            Expr::Slice { expr, low, high } => {
+                f(expr);
+                low.iter().chain(high).for_each(|e| f(e));
+            }
+        }
+    }
+
+    pub fn subquery(&self) -> Option<&SelectStmt> {
+        match self {
+            Expr::Exists(q) | Expr::ScalarSubquery(q) | Expr::ArraySubquery(q) => Some(q),
+            Expr::InSubquery { subquery, .. } | Expr::QuantifiedSubquery { subquery, .. } => Some(subquery),
+            _ => None,
+        }
+    }
+
     /// True if the expression refers to a column called `column`. Subqueries and window functions,
     /// which cannot occur in constraints and index predicates, always count.
     pub fn uses_column(&self, column: &str) -> bool {
-        let uses = |e: &Expr| e.uses_column(column);
-        match self {
-            Expr::Literal(_) | Expr::Param(_) => false,
+        let mut found = match self {
             Expr::Column { name, .. } => name.eq_ignore_ascii_case(column),
-            Expr::BinaryOp { left, right, .. } => uses(left) || uses(right),
-            Expr::UnaryOp { expr, .. } | Expr::IsNull { expr, .. } | Expr::Cast { expr, .. } => {
-                uses(expr)
-            }
-            Expr::InList { expr, list, .. } => uses(expr) || list.iter().any(uses),
-            Expr::Between { expr, low, high, .. } => uses(expr) || uses(low) || uses(high),
-            Expr::Like { expr, pattern, .. } => uses(expr) || uses(pattern),
-            Expr::Function { args, filter, over, .. } => {
-                over.is_some() || args.iter().any(uses) || filter.as_deref().is_some_and(uses)
-            }
-            Expr::Case { operand, when_then, else_expr } => {
-                operand.as_deref().is_some_and(uses)
-                    || when_then.iter().any(|(when, then)| uses(when) || uses(then))
-                    || else_expr.as_deref().is_some_and(uses)
-            }
-            Expr::InSubquery { .. } | Expr::Exists { .. } | Expr::ScalarSubquery(_) => true,
-        }
+            Expr::Function(call) => call.over.is_some(),
+            _ => self.subquery().is_some(),
+        };
+        self.for_each_child(&mut |e| found |= e.uses_column(column));
+        found
     }
 }
