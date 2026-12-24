@@ -716,6 +716,10 @@ fn prune(plan: &mut Plan, wanted: Option<&Slots>, uses: &HashMap<usize, usize>, 
             let of_calls = a.calls.iter().flat_map(|c| c.args.iter().chain(c.order.iter().map(|k| &k.expr)).chain(&c.filter));
             let slots = a.keys.iter().chain(of_calls).flat_map(slots_of).collect();
             prune(&mut a.input, Some(&slots), uses, once);
+            let is_pure = |c: &AggregateCall| c.kind.is_pure() && c.args.iter().chain(c.order.iter().map(|k| &k.expr)).chain(&c.filter).all(Expr::is_pure);
+            if a.keys.iter().all(Expr::is_pure) && a.calls.iter().all(is_pure) {
+                read_in_place(&mut a.input);
+            }
         }
         Plan::Window { input, windows, calls } => {
             for w in windows.iter() {
@@ -723,8 +727,16 @@ fn prune(plan: &mut Plan, wanted: Option<&Slots>, uses: &HashMap<usize, usize>, 
             }
             add(&mut calls.iter().flat_map(|c| c.args.iter().chain(&c.filter)));
             prune(input, own.as_ref(), uses, once);
+            read_in_place(input);
         }
-        Plan::Sort { input, keys, .. } | Plan::Limit { input, ties: keys, .. } => {
+        Plan::Sort { input, keys, .. } => {
+            add(&mut keys.iter().map(|k| &k.expr));
+            prune(input, own.as_ref(), uses, once);
+            if keys.iter().all(|k| k.expr.is_pure()) {
+                read_in_place(input);
+            }
+        }
+        Plan::Limit { input, ties: keys, .. } => {
             add(&mut keys.iter().map(|k| &k.expr));
             prune(input, own.as_ref(), uses, once);
         }
@@ -810,6 +822,10 @@ fn prune_source(source: &mut Source, slots: &Slots, uses: &HashMap<usize, usize>
             }
             prune_source(&mut join.left, slots, uses, once);
             prune_source(&mut join.right, slots, uses, once && !join.dependent);
+            // This side is read into memory before the other one.
+            if !join.dependent && join.keys.iter().all(|k| k.1.is_pure()) {
+                read_source_in_place(&mut join.right);
+            }
         }
         Source::Lookup { source, slots: own, .. } => {
             own.retain(|s| slots.contains(s));
@@ -844,4 +860,40 @@ fn own_subqueries(plan: &mut Plan, uses: &HashMap<usize, usize>) {
             q.cached = !q.plan.uses_working_rows() && (q.outer.is_empty() || !q.plan.is_volatile());
         });
     });
+}
+
+/// Marks the tables whose rows go through nothing that needs the database, up to a step that keeps
+/// them. A scan has pages locked while it gives out such rows, so nothing may read a table meanwhile.
+fn read_in_place(plan: &mut Plan) {
+    if stack::is_low() {
+        return stack::grow(|| read_in_place(plan));
+    }
+    match plan {
+        Plan::Source { source, .. } => read_source_in_place(source),
+        Plan::Filter { input, condition } if condition.is_pure() => read_in_place(input),
+        Plan::Project { input, exprs } if exprs.iter().all(Expr::is_pure) => read_in_place(input),
+        Plan::Distinct(input) | Plan::Truncate { input, .. } => read_in_place(input),
+        _ => {}
+    }
+}
+
+fn read_source_in_place(source: &mut Source) {
+    if stack::is_low() {
+        return stack::grow(|| read_source_in_place(source));
+    }
+    let is_pure = |e: &Option<Expr>| e.as_ref().is_none_or(Expr::is_pure);
+    match source {
+        Source::Scan(scan) => scan.in_place = is_pure(&scan.filter),
+        Source::Filter { source, condition } if condition.is_pure() => read_source_in_place(source),
+        Source::Query { plan, filter, .. } if is_pure(filter) => read_in_place(plan),
+        Source::Join(join) if is_pure(&join.on) => {
+            if join.dependent {
+                // The right side is read for every row of the left one.
+                read_source_in_place(&mut join.right);
+            } else if join.keys.iter().all(|k| k.0.is_pure()) {
+                read_source_in_place(&mut join.left);
+            }
+        }
+        _ => {}
+    }
 }

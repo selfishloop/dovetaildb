@@ -3,12 +3,14 @@
 //! Rows are read in chunks. While pages are locked only filters run that cannot call back into the
 //! database; the rows found are given out after the locks are released.
 
-use dovetail_common::{check_query_canceled, Result, SqlType, Value, ValueRef};
-use dovetail_json::DjbRef;
+use dovetail_common::{check_query_canceled, DovetailError, Result, SqlType, Value, ValueRef};
+use dovetail_common::timezone::Zone;
+use dovetail_json::{DjbRef, JsonKeyDict};
 use dovetail_query::array::Array;
-use dovetail_query::eval::{Emit, ScanRequest};
+use dovetail_query::cast::Names;
+use dovetail_query::eval::{Database as QueryDatabase, Emit, ScanRequest};
 use dovetail_query::fulltext::TsQuery;
-use dovetail_query::plan::{Access, Limit, Row};
+use dovetail_query::plan::{Access, Limit, Relation, Row};
 use dovetail_storage::{BTreeScanCursor, decode_i64_key, encode_i64_key, RowView};
 use dovetail_txn::Snapshot;
 
@@ -50,6 +52,8 @@ struct Reader<'r> {
     request: &'r ScanRequest<'r>,
     found: Vec<Found>,
     values: Vec<Value>,
+    /// No more rows are wanted.
+    is_done: bool,
 }
 
 impl Reader<'_> {
@@ -59,9 +63,21 @@ impl Reader<'_> {
         }
     }
 
-    /// Keeps a row, if the filter accepts it or cannot run yet.
-    fn keep(&mut self, key: i64, view: &RowView, row: &mut Row, filter: Filter) -> Result<()> {
+    /// Keeps a row, if the filter accepts it or cannot run yet, or gives it out at once.
+    fn keep(&mut self, key: i64, view: &RowView, row: &mut Row, filter: Filter, emit: Emit) -> Result<()> {
         let (first, rest) = self.request.columns.split_at(self.request.filter_columns);
+        // Rows behind an older version, which must be looked up first, have to wait for it.
+        if self.request.in_place && self.found.is_empty() {
+            self.load(view, first, row);
+            if filter(row)? {
+                self.load(view, rest, row);
+                if let Some(slot) = self.request.key_slot {
+                    row[slot] = Value::Int64(key);
+                }
+                self.is_done = !emit(row)?;
+            }
+            return Ok(());
+        }
         if self.request.filter_is_pure {
             self.load(view, first, row);
             if !filter(row)? {
@@ -124,18 +140,18 @@ impl Reader<'_> {
                     let key = decode_i64_key(key);
                     result = RowView::new(bytes, &entry.schema).and_then(|view| {
                         if vis.is_visible(view.xmin(), view.xmax(), self.snapshot) {
-                            return self.keep(key, &view, row, filter);
+                            return self.keep(key, &view, row, filter, emit);
                         }
                         if vis.may_have_older_version(view.xmin(), self.snapshot) {
                             self.found.push(Found::Older(key));
                         }
                         Ok(())
                     });
-                    result.is_ok() && self.found.len() < MAX_ROWS
+                    result.is_ok() && !self.is_done && self.found.len() < MAX_ROWS
                 })?;
             }
             result?;
-            if !self.give_out(row, filter, emit)? {
+            if self.is_done || !self.give_out(row, filter, emit)? {
                 return Ok(());
             }
             leaves = (leaves * 2).min(MAX_LEAVES);
@@ -161,18 +177,18 @@ impl Reader<'_> {
                     let key = decode_i64_key(key);
                     result = RowView::new(bytes, &entry.schema).and_then(|view| {
                         if vis.is_visible(view.xmin(), view.xmax(), self.snapshot) {
-                            return self.keep(key, &view, row, filter);
+                            return self.keep(key, &view, row, filter, emit);
                         }
                         if vis.may_have_older_version(view.xmin(), self.snapshot) {
                             self.found.push(Found::Older(key));
                         }
                         Ok(())
                     });
-                    result.is_ok() && self.found.len() < MAX_ROWS
+                    result.is_ok() && !self.is_done && self.found.len() < MAX_ROWS
                 })?;
             }
             result?;
-            if !self.give_out(row, filter, emit)? || is_done || end.is_none() {
+            if self.is_done || !self.give_out(row, filter, emit)? || is_done || end.is_none() {
                 return Ok(());
             }
             leaves = (leaves * 2).min(MAX_LEAVES);
@@ -198,18 +214,18 @@ impl Reader<'_> {
                     };
                     result = RowView::new(bytes, &entry.schema).and_then(|view| {
                         if vis.is_visible(view.xmin(), view.xmax(), self.snapshot) {
-                            return self.keep(key, &view, row, filter);
+                            return self.keep(key, &view, row, filter, emit);
                         }
                         if vis.may_have_older_version(view.xmin(), self.snapshot) {
                             self.found.push(Found::Older(key));
                         }
                         Ok(())
                     });
-                    result.is_ok()
+                    result.is_ok() && !self.is_done
                 })?;
             }
             result?;
-            if !self.give_out(row, filter, emit)? {
+            if self.is_done || !self.give_out(row, filter, emit)? {
                 return Ok(());
             }
         }
@@ -264,7 +280,102 @@ fn limit(limit: &Limit<Value>) -> Option<(&Value, bool)> {
     limit.as_ref().map(|(value, inclusive)| (value, *inclusive))
 }
 
+/// The first key and the end of a range in storage. `None` if it has no rows at all.
+#[allow(clippy::type_complexity)]
+fn key_range(low: &Limit<Value>, high: &Limit<Value>) -> Option<(Option<Vec<u8>>, Option<Vec<u8>>)> {
+    let bytes = |n: i64| encode_i64_key(n).to_vec();
+    let start = match low {
+        // Comparisons with NULL are never true.
+        Some((value, inclusive)) => Some(bytes(int(value)?.checked_add(!inclusive as i64)?)),
+        None => None,
+    };
+    let end = match high {
+        // There is no key after the last one.
+        Some((value, true)) => int(value)?.checked_add(1).map(bytes),
+        Some((value, false)) => Some(bytes(int(value)?)),
+        None => None,
+    };
+    Some((start, end))
+}
+
+/// Rows of a table between two keys, for a thread of its own.
+pub(crate) struct Part<'p> {
+    pub db: &'p Database,
+    pub entry: &'p TableEntry,
+    pub snapshot: &'p Snapshot,
+    pub zone: Zone,
+    pub now: i64,
+    pub start: Option<Vec<u8>>,
+    pub end: Option<Vec<u8>>,
+}
+
+const ONLY_ROWS: &str = "internal error: a part of a table was asked for more than its rows";
+
+impl Names for Part<'_> {
+    fn zone(&self) -> &Zone {
+        &self.zone
+    }
+
+    fn now(&self) -> i64 {
+        self.now
+    }
+
+    fn dict(&self) -> &JsonKeyDict {
+        &self.db.json_dict
+    }
+
+    fn name_of(&self, _: &SqlType, oid: i64) -> String {
+        debug_assert!(false, "{ONLY_ROWS}");
+        oid.to_string()
+    }
+
+    fn oid_of(&self, _: &SqlType, _: &str) -> Result<i64> {
+        Err(DovetailError::sql("XX000", ONLY_ROWS))
+    }
+}
+
+impl QueryDatabase for Part<'_> {
+    fn relation(&self, _: &str) -> Result<Option<Relation>> {
+        Err(DovetailError::sql("XX000", ONLY_ROWS))
+    }
+
+    fn scan(&self, request: &ScanRequest, row: &mut Row, filter: Filter, emit: Emit) -> Result<()> {
+        let mut reader = Reader { db: self.db, entry: self.entry, snapshot: self.snapshot, request, found: vec![], values: vec![], is_done: false };
+        reader.scan(self.start.as_deref(), self.end.as_deref(), row, filter, emit)
+    }
+
+    fn system(&self, _: &str, _: &[Value]) -> Result<Value> {
+        Err(DovetailError::sql("XX000", ONLY_ROWS))
+    }
+
+    fn transaction_time(&self) -> i64 {
+        self.now
+    }
+}
+
 impl Database {
+    /// Up to `count` ranges of keys with about the same number of pages, or none if there are few.
+    #[allow(clippy::type_complexity)]
+    pub(crate) fn split_table(&self, entry: &TableEntry, access: &Access<Value>, count: usize) -> Result<Vec<(Option<Vec<u8>>, Option<Vec<u8>>)>> {
+        /// Pages that a thread should have at least.
+        const MIN_PAGES: usize = 16;
+        let range = match access {
+            Access::All => Some((None, None)),
+            Access::KeyRange { low, high } => key_range(low, high),
+            _ => None,
+        };
+        let Some((start, end)) = range else { return Ok(vec![]) };
+        let points = entry.tree.split_points(start.as_deref(), end.as_deref())?;
+        let count = count.min(points.len() / MIN_PAGES);
+        if count < 2 {
+            return Ok(vec![]);
+        }
+        let mut ends: Vec<_> = (1..count).map(|i| Some(points[i * points.len() / count].clone())).collect();
+        ends.push(end);
+        let mut from = start;
+        Ok(ends.into_iter().map(|to| (std::mem::replace(&mut from, to.clone()), to)).collect())
+    }
+
     /// See [`dovetail_query::eval::Database::scan`].
     pub(crate) fn scan_table(
         &self,
@@ -275,36 +386,19 @@ impl Database {
         filter: Filter,
         emit: Emit,
     ) -> Result<()> {
-        let mut reader = Reader { db: self, entry, snapshot, request, found: vec![], values: vec![] };
+        let mut reader = Reader { db: self, entry, snapshot, request, found: vec![], values: vec![], is_done: false };
         let type_of = |column: usize| &request.table.columns[column].ty;
         let keys = match request.access {
             Access::All => return reader.scan(None, None, row, filter, emit),
             // Comparisons with NULL are never true.
-            Access::KeyRange { low, high } if has_null([low, high].into_iter().flatten().map(|l| &l.0)) => return Ok(()),
             Access::Index { equal, low, high, .. }
                 if has_null(equal.iter().chain([low, high].into_iter().flatten().map(|l| &l.0))) =>
             {
                 return Ok(());
             }
             Access::KeyRange { low, high } => {
-                let start = match low {
-                    Some((value, inclusive)) => match int(value).and_then(|n| if *inclusive { Some(n) } else { n.checked_add(1) }) {
-                        Some(n) => Some(encode_i64_key(n)),
-                        None => return Ok(()),
-                    },
-                    None => None,
-                };
-                let end = match high {
-                    Some((value, inclusive)) => match int(value) {
-                        // There is no key after the last one.
-                        Some(n) if *inclusive => n.checked_add(1).map(encode_i64_key),
-                        Some(n) => Some(encode_i64_key(n)),
-                        None => return Ok(()),
-                    },
-                    None => None,
-                };
-                let bytes = |key: &'_ Option<[u8; 8]>| key.map(|k| k.to_vec());
-                return reader.scan(bytes(&start).as_deref(), bytes(&end).as_deref(), row, filter, emit);
+                let Some((start, end)) = key_range(low, high) else { return Ok(()) };
+                return reader.scan(start.as_deref(), end.as_deref(), row, filter, emit);
             }
             Access::Keys(keys) => keys.iter().filter_map(int).collect(),
             Access::KeyArray(array) => {

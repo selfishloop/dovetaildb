@@ -9,6 +9,7 @@ pub mod exec;
 pub mod fulltext;
 pub mod func;
 pub mod optimize;
+mod parallel;
 pub mod plan;
 pub mod regex;
 pub mod search;

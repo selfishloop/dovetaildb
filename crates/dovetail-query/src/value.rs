@@ -271,3 +271,71 @@ mod tests {
         assert_eq!(compare(&Value::Int64(1), &Value::Float64(f64::NAN)), Ordering::Less);
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// Hash tables with the keys of `push_key`
+// ---------------------------------------------------------------------------------------------
+
+pub type KeyMap<V> = std::collections::HashMap<Vec<u8>, V, KeyHash>;
+pub type KeySet = std::collections::HashSet<Vec<u8>, KeyHash>;
+
+/// Hashes short keys much faster than the standard library. Every table has a secret of its own, so
+/// that nobody can choose values that all end in the same place.
+#[derive(Clone)]
+pub struct KeyHash([u64; 2]);
+
+impl Default for KeyHash {
+    fn default() -> KeyHash {
+        use std::hash::{BuildHasher, RandomState};
+        let random = RandomState::new();
+        KeyHash([random.hash_one(1), random.hash_one(2) | 1])
+    }
+}
+
+impl std::hash::BuildHasher for KeyHash {
+    type Hasher = KeyHasher;
+
+    fn build_hasher(&self) -> KeyHasher {
+        KeyHasher { state: self.0[0], secret: self.0[1] }
+    }
+}
+
+pub struct KeyHasher {
+    state: u64,
+    secret: u64,
+}
+
+impl KeyHasher {
+    #[inline]
+    fn mix(&mut self, word: u64) {
+        let product = (self.state ^ word) as u128 * (self.secret ^ word.rotate_left(32) ^ 0x9E37_79B9_7F4A_7C15) as u128;
+        self.state = (product as u64) ^ ((product >> 64) as u64) ^ word.wrapping_mul(self.secret);
+    }
+}
+
+impl std::hash::Hasher for KeyHasher {
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        let mut chunks = bytes.chunks_exact(8);
+        for chunk in &mut chunks {
+            self.mix(u64::from_le_bytes(chunk.try_into().unwrap()));
+        }
+        let rest = chunks.remainder();
+        if !rest.is_empty() {
+            let mut word = [0; 8];
+            word[..rest.len()].copy_from_slice(rest);
+            self.mix(u64::from_le_bytes(word));
+        }
+    }
+
+    #[inline]
+    fn write_usize(&mut self, n: usize) {
+        self.mix(n as u64);
+    }
+
+    #[inline]
+    fn finish(&self) -> u64 {
+        let product = self.state as u128 * 0xE703_7ED1_A0B4_28DB;
+        (product as u64) ^ ((product >> 64) as u64)
+    }
+}

@@ -2602,6 +2602,49 @@ impl BTree {
         Ok(())
     }
 
+    /// Some keys in a range, in order, that lie about the same number of pages apart. There are few if
+    /// the range has few pages.
+    pub fn split_points(&self, start: Option<&[u8]>, end: Option<&[u8]>) -> Result<Vec<Vec<u8>>> {
+        const ENOUGH: usize = 256;
+        let _tree_guard = self.tree_latch.read().unwrap();
+        let mut level = vec![self.root_page_id.load(AtomicOrdering::Acquire)];
+        let mut found = vec![];
+        loop {
+            let mut below = vec![];
+            for page_id in &level {
+                let page = self.pool.fetch_page_read(*page_id)?;
+                if page.page_type() != Some(PageType::BTreeInternal) {
+                    return Ok(found);
+                }
+                if below.is_empty() {
+                    found.clear();
+                }
+                let mut child = internal_leftmost(&page);
+                for idx in 0..page.slot_count() as usize {
+                    let slot = Slot::read(&page, INTERNAL_SLOTS_START, idx);
+                    let key = internal_key(&page, slot);
+                    // The child in front of this key holds only smaller ones.
+                    if start.is_none_or(|start| key > start) {
+                        below.push(child);
+                        if end.is_some_and(|end| key >= end) {
+                            child = INVALID_PAGE_ID;
+                            break;
+                        }
+                        found.push(key.to_vec());
+                    }
+                    child = internal_child(&page, slot);
+                }
+                if child != INVALID_PAGE_ID {
+                    below.push(child);
+                }
+            }
+            if found.len() >= ENOUGH {
+                return Ok(found);
+            }
+            level = below;
+        }
+    }
+
     /// The caller holds `tree_latch`.
     fn find_leaf(&self, key: Option<&[u8]>) -> Result<PageId> {
         let mut page_id = self.root_page_id.load(AtomicOrdering::Acquire);
@@ -2722,8 +2765,6 @@ impl BTree {
 
         // 1. Locate starting leaf (O(1) hint when sibling link is unchanged; seek fallback on split or start_key).
         let mut page_id = INVALID_PAGE_ID;
-        let mut need_key_skip = false;
-        let mut need_start_seek = false;
         if cursor.next_page_hint != INVALID_PAGE_ID {
             let candidate = self.pool.fetch_page_read(cursor.next_page_hint)?;
             if candidate.page_type() == Some(PageType::BTreeLeaf)
@@ -2759,11 +2800,6 @@ impl BTree {
                     }
                 }
             }
-            if cursor.last_key.is_some() {
-                need_key_skip = true;
-            } else if cursor.start_key.is_some() {
-                need_start_seek = true;
-            }
         }
 
         // 2. Scan up to `leaves_budget` leaf pages without buffering the whole table.
@@ -2771,46 +2807,28 @@ impl BTree {
         while page_id != INVALID_PAGE_ID && leaves_read < leaves_budget {
             let page = self.pool.fetch_page_read(page_id)?;
             let count = page.slot_count() as usize;
-            let start_idx = if need_key_skip {
-                need_key_skip = false;
-                match cursor.last_key.as_deref() {
-                    Some(lk) => match leaf_search(&page, lk) {
-                        Ok(i) => i + 1, // strictly greater than last_key
-                        Err(i) => i,
-                    },
-                    None => 0,
-                }
-            } else if need_start_seek {
-                need_start_seek = false;
-                match cursor.start_key.as_deref() {
-                    Some(sk) => match leaf_search(&page, sk) {
-                        Ok(i) | Err(i) => i, // >= start_key (inclusive)
-                    },
-                    None => 0,
-                }
-            } else {
-                0
+            // The keys of a page are sorted, so the ends of the range are looked up once for all of them.
+            let start_idx = match (cursor.last_key.as_deref(), cursor.start_key.as_deref()) {
+                (Some(last), _) => match leaf_search(&page, last) {
+                    Ok(i) => i + 1,
+                    Err(i) => i,
+                },
+                (None, Some(start)) => match leaf_search(&page, start) {
+                    Ok(i) | Err(i) => i,
+                },
+                (None, None) => 0,
+            };
+            let end_idx = match cursor.end_key.as_deref() {
+                Some(end) => match leaf_search(&page, end) {
+                    Ok(i) | Err(i) => i,
+                },
+                None => count,
             };
 
             let mut stopped_early = false;
-            for idx in start_idx..count {
+            for idx in start_idx..end_idx {
                 let kref = leaf_entry_key(&page, idx);
                 let k = kref.as_slice();
-                if let Some(lk) = cursor.last_key.as_deref() {
-                    if k <= lk {
-                        continue;
-                    }
-                } else if let Some(sk) = cursor.start_key.as_deref() {
-                    if k < sk {
-                        continue;
-                    }
-                }
-                if let Some(ek) = cursor.end_key.as_deref() {
-                    if k >= ek {
-                        cursor.done = true;
-                        return Ok(());
-                    }
-                }
                 let (vkind, raw_val) = leaf_entry_val(&page, idx);
                 let keep_going = match vkind {
                     LeafValKind::Inline => visitor(k, raw_val),
@@ -2824,19 +2842,19 @@ impl BTree {
                         visitor(k, &assembled)
                     }
                 };
-                match &mut cursor.last_key {
-                    Some(buf) => {
-                        buf.clear();
-                        buf.extend_from_slice(k);
-                    }
-                    None => {
-                        cursor.last_key = Some(k.to_vec());
-                    }
+                if !keep_going || idx + 1 == end_idx {
+                    let last = cursor.last_key.get_or_insert_with(Vec::new);
+                    last.clear();
+                    last.extend_from_slice(k);
                 }
                 if !keep_going {
                     stopped_early = true;
                     break;
                 }
+            }
+            if end_idx < count {
+                cursor.done = true;
+                return Ok(());
             }
 
             if stopped_early {

@@ -392,6 +392,7 @@ impl<'d> Ddl<'d> {
             offset: 0,
             key_slot: Some(width),
             filter_is_pure: true,
+            in_place: false,
         };
         let snapshot = self.cx().snapshot;
         let mut row = vec![Value::Null; width + 1];
@@ -465,6 +466,7 @@ impl<'d> Ddl<'d> {
             offset: 0,
             key_slot: Some(width),
             filter_is_pure: true,
+            in_place: false,
         };
         let snapshot = self.cx().snapshot;
         let mut row = vec![Value::Null; width + 1];

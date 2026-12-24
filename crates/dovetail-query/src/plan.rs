@@ -641,11 +641,13 @@ pub struct Scan {
     pub access: Access<Expr>,
     pub order: Option<Order>,
     pub filter: Option<Expr>,
+    /// If nothing that is done with a row needs the database, so that rows can be used where they are.
+    pub in_place: bool,
 }
 
 impl Scan {
     pub fn new(table: Arc<Table>, offset: usize) -> Scan {
-        Scan { table, offset, columns: vec![], filter_columns: 0, key_slot: None, access: Access::All, order: None, filter: None }
+        Scan { table, offset, columns: vec![], filter_columns: 0, key_slot: None, access: Access::All, order: None, filter: None, in_place: false }
     }
 }
 

@@ -1,0 +1,129 @@
+//! Reads a large table with several threads.
+//!
+//! This happens only below a step that keeps all rows or a summary of them, and only if everything on
+//! the way needs nothing from the database. The parts of the table follow each other, and so do their
+//! results, so that nobody can tell from the order of rows how many threads there were.
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::OnceLock;
+
+use dovetail_common::{QueryCancelGuard, Result, Value};
+
+use crate::eval::{eval_owned, Env, Scope};
+use crate::exec::build;
+use crate::plan::*;
+
+/// Smaller tables are read before other threads have started.
+const MIN_ROWS: u64 = 50_000;
+
+/// Threads that help with a query at the moment, in the whole process.
+static HELPERS: AtomicUsize = AtomicUsize::new(0);
+
+struct Helpers(usize);
+
+impl Helpers {
+    /// As many as there are idle processors, as far as this can be known.
+    fn get() -> Helpers {
+        static PROCESSORS: OnceLock<usize> = OnceLock::new();
+        let most = PROCESSORS.get_or_init(|| std::thread::available_parallelism().map_or(1, |n| n.get())) - 1;
+        let mut count = 0;
+        let _ = HELPERS.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
+            count = most.saturating_sub(used);
+            Some(used + count)
+        });
+        Helpers(count)
+    }
+}
+
+impl Drop for Helpers {
+    fn drop(&mut self) {
+        HELPERS.fetch_sub(self.0, Ordering::Relaxed);
+    }
+}
+
+/// The table whose rows go through this plan one by one, and the joins on the way. `None` if there is
+/// a step that needs all of them.
+fn driving<'p>(plan: &'p Plan, joins: &mut Vec<(&'p Join, usize)>) -> Option<&'p Scan> {
+    let mut plan = plan;
+    loop {
+        let (mut source, width) = match plan {
+            Plan::Source { source, width } => (&**source, *width),
+            Plan::Filter { input, .. } | Plan::Project { input, .. } | Plan::Truncate { input, .. } => {
+                plan = input;
+                continue;
+            }
+            _ => return None,
+        };
+        plan = loop {
+            match source {
+                Source::Scan(scan) => return scan.in_place.then_some(scan),
+                Source::Filter { source: inner, .. } => source = inner,
+                Source::Query { plan, lateral: false, .. } => break plan,
+                Source::Join(join) if !join.dependent && join.id.is_some() && matches!(join.kind, JoinKind::Inner | JoinKind::Left) => {
+                    joins.push((join, width));
+                    source = &join.left;
+                }
+                _ => return None,
+            }
+        };
+    }
+}
+
+/// Runs `work` for every part of the table that `input` reads, if that is worth it. The results have
+/// the order of the parts.
+pub fn in_parts<T: Send>(input: &Plan, parent: Option<&Scope>, env: &Env, work: impl Fn(&Env) -> Result<T> + Sync) -> Result<Option<Vec<T>>> {
+    let mut joins = vec![];
+    let Some(scan) = driving(input, &mut joins) else { return Ok(None) };
+    if scan.table.rows < MIN_ROWS || !env.frozen.borrow().is_empty() {
+        return Ok(None);
+    }
+    let helpers = Helpers::get();
+    if helpers.0 == 0 {
+        return Ok(None);
+    }
+    let access = scan.access.map(&mut |e| eval_owned(e, &Scope::new(&[], parent), env))?;
+    let mut parts = env.db.split(&scan.table, &access, helpers.0 + 1)?;
+    if parts.len() < 2 {
+        return Ok(None);
+    }
+    // All threads use the same hash tables.
+    for (join, width) in joins {
+        // The rows of a query inside FROM stand one level further in, but a table that is kept uses no outer rows of it.
+        build(&join.right, join.keys.iter().map(|k| &k.1), &join.right_slots, join.id, width, parent, env)?;
+    }
+    let (params, times, tables) = (env.params, env.times(), env.tables.borrow().clone());
+    let canceled = QueryCancelGuard::current();
+    let first = parts.remove(0);
+    let results = std::thread::scope(|scope| {
+        let threads: Vec<_> = parts
+            .into_iter()
+            .map(|part| {
+                let (work, tables, canceled) = (&work, tables.clone(), canceled.clone());
+                let run = move || {
+                    let _canceled = canceled.map(QueryCancelGuard::enter);
+                    work(&Env::for_part(&*part, params, times, tables))
+                };
+                std::thread::Builder::new().name("dovetail-scan".into()).spawn_scoped(scope, run)
+            })
+            .collect();
+        let mut results = vec![work(&Env::for_part(&*first, params, times, tables.clone()))];
+        for thread in threads {
+            results.push(match thread.map(|t| t.join()) {
+                Ok(Ok(result)) => result,
+                Ok(Err(panic)) => std::panic::resume_unwind(panic),
+                Err(e) => Err(e.into()),
+            });
+        }
+        results
+    });
+    results.into_iter().collect::<Result<Vec<T>>>().map(Some)
+}
+
+/// The values that a plan may take to other threads.
+#[allow(dead_code)]
+fn check_threads(plan: &Plan, value: &Value, scope: &Scope) {
+    fn shared<T: Sync>(_: &T) {}
+    shared(plan);
+    shared(value);
+    shared(scope);
+}

@@ -14,13 +14,14 @@ use dovetail_query::analyze::write::TargetTable;
 use dovetail_query::cast::Names;
 use dovetail_query::fulltext::Config;
 use dovetail_query::eval::{Database as QueryDatabase, Emit, ScanRequest};
-use dovetail_query::plan::{LockedTable, Relation, Row, Table};
+use dovetail_query::plan::{Access, LockedTable, Relation, Row, Table};
 use dovetail_sql::LockWait;
 use dovetail_storage::encode_i64_key;
 use dovetail_txn::lock_manager::{note_blocker, take_blocker};
 use dovetail_txn::Snapshot;
 
 use crate::catalog::{quote_name, Catalog, Change, Position, Sequence, TableEntry};
+use crate::read::Part;
 use crate::rules::{plan_table, storage_of, Rules};
 use crate::tx::{Held, Tx};
 use crate::{system, Database};
@@ -619,6 +620,18 @@ impl QueryDatabase for Context<'_> {
             }
         }
         Ok(())
+    }
+
+    fn split<'s>(&'s self, table: &Table, access: &Access<Value>, count: usize) -> Result<Vec<Box<dyn QueryDatabase + Send + 's>>> {
+        if !table.handle.is::<TableId>() {
+            return Ok(vec![]);
+        }
+        let entry = self.entry_of(table)?;
+        let parts = self.db.split_table(entry, access, count)?;
+        let part = |(start, end)| -> Box<dyn QueryDatabase + Send + 's> {
+            Box::new(Part { db: self.db, entry, snapshot: &self.snapshot, zone: self.zone().clone(), now: self.now, start, end })
+        };
+        Ok(parts.into_iter().map(part).collect())
     }
 
     fn system(&self, name: &str, args: &[Value]) -> Result<Value> {

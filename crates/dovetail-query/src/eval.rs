@@ -5,6 +5,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasher, Hasher, RandomState};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
@@ -37,6 +38,8 @@ pub struct ScanRequest<'a> {
     pub key_slot: Option<usize>,
     /// If the filter may run while pages are locked.
     pub filter_is_pure: bool,
+    /// If rows may be given out while pages are locked.
+    pub in_place: bool,
 }
 
 /// Gets a row and returns false if it wants no more.
@@ -48,6 +51,11 @@ pub trait Database: Names {
     fn relation(&self, name: &str) -> Result<Option<Relation>>;
     /// Writes the rows into the slots of `row` and calls `emit` for those that `filter` accepts.
     fn scan(&self, request: &ScanRequest, row: &mut Row, filter: &mut dyn FnMut(&Row) -> Result<bool>, emit: Emit) -> Result<()>;
+    /// Up to `count` parts of a table that together give the rows of `access`, one after the other.
+    /// Each knows nothing but its rows, so that other threads can read them. Empty if there is too little to read.
+    fn split<'s>(&'s self, _table: &Table, _access: &Access<Value>, _count: usize) -> Result<Vec<Box<dyn Database + Send + 's>>> {
+        Ok(vec![])
+    }
     /// Calls a function that depends on the database or the session, such as `nextval`.
     fn system(&self, name: &str, args: &[Value]) -> Result<Value>;
     /// When the transaction started.
@@ -77,7 +85,7 @@ pub struct Env<'a> {
     sets: RefCell<HashMap<usize, Rc<ValueSet>>>,
     /// Rows of CTEs, recursions and joins.
     pub(crate) rows: RefCell<HashMap<usize, Rc<Vec<Row>>>>,
-    pub(crate) tables: RefCell<HashMap<usize, Rc<HashTable>>>,
+    pub(crate) tables: RefCell<HashMap<usize, Arc<HashTable>>>,
     /// Rows of tables, with their keys, as they were before the statement changed them; by OID.
     pub(crate) frozen: RefCell<HashMap<i64, Rc<Vec<Row>>>>,
 }
@@ -142,6 +150,15 @@ impl<'a> Env<'a> {
         }
     }
 
+    /// The same statement in another thread, where all it reads from the database is a part of a table.
+    pub(crate) fn for_part<'p>(db: &'p dyn Database, params: &'p [Value], times: (i64, i64), tables: HashMap<usize, Arc<HashTable>>) -> Env<'p> {
+        Env { now: times.0, started: times.1, tables: RefCell::new(tables), ..Env::new(db, params) }
+    }
+
+    pub(crate) fn times(&self) -> (i64, i64) {
+        (self.now, self.started)
+    }
+
     /// From now on queries see the table as it is now, whatever happens to it.
     pub fn freeze(&self, table: &Table) -> Result<()> {
         if self.frozen.borrow().contains_key(&table.oid) {
@@ -158,6 +175,7 @@ impl<'a> Env<'a> {
             offset: 0,
             key_slot: Some(count),
             filter_is_pure: true,
+            in_place: false,
         };
         let (mut rows, mut row) = (vec![], vec![Value::Null; count + 1]);
         self.db.scan(&request, &mut row, &mut |_| Ok(true), &mut |row| {
@@ -332,9 +350,18 @@ impl Call {
 }
 
 impl Expr {
+    #[inline]
     pub fn eval<'v>(&'v self, scope: &Scope<'v>, env: &'v Env<'v>) -> Result<Cow<'v, Value>> {
+        match self {
+            Expr::Const(value) => Ok(Cow::Borrowed(value)),
+            Expr::Column(i) if *i < scope.row.len() => Ok(Cow::Borrowed(&scope.row[*i])),
+            _ => self.eval_more(scope, env),
+        }
+    }
+
+    fn eval_more<'v>(&'v self, scope: &Scope<'v>, env: &'v Env<'v>) -> Result<Cow<'v, Value>> {
         if stack::is_low() {
-            return stack::grow(|| self.eval(scope, env));
+            return stack::grow(|| self.eval_more(scope, env));
         }
         Ok(match self {
             Expr::Const(value) => Cow::Borrowed(value),
@@ -473,11 +500,11 @@ impl Expr {
         match self {
             Expr::Compare { op, left, right } => {
                 let left = left.eval(scope, env)?;
-                if *left == Value::Null {
+                if matches!(*left, Value::Null) {
                     return Ok(None);
                 }
                 let right = right.eval(scope, env)?;
-                Ok((*right != Value::Null).then(|| op.holds(compare(&left, &right))))
+                Ok((!matches!(*right, Value::Null)).then(|| op.holds(compare(&left, &right))))
             }
             Expr::And(items) => quantify(items.iter().map(|e| e.test(scope, env)), true),
             Expr::Or(items) => quantify(items.iter().map(|e| e.test(scope, env)), false),

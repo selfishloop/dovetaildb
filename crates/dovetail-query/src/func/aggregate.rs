@@ -173,6 +173,17 @@ impl Aggregate {
         matches!(self, Min | Max | BoolAnd | BoolOr | BitAnd | BitOr)
     }
 
+    /// If the results of two parts of the rows can become the result of all of them.
+    pub fn can_merge(self) -> bool {
+        use Aggregate::*;
+        matches!(self, CountAll | Count | Sum | Avg | Min | Max | BoolAnd | BoolOr | BitAnd | BitOr | BitXor | AnyValue)
+    }
+
+    /// If adding a row needs nothing from the database.
+    pub fn is_pure(self) -> bool {
+        !matches!(self, Aggregate::JsonAgg { .. } | Aggregate::JsonObjectAgg { .. })
+    }
+
     /// If rows with NULL are part of the result.
     fn keeps_nulls(self) -> bool {
         matches!(self, Aggregate::CountAll | Aggregate::ArrayAgg | Aggregate::JsonAgg { .. } | Aggregate::JsonObjectAgg { .. })
@@ -270,7 +281,7 @@ impl State {
     }
 
     pub fn add(&mut self, call: &Call, args: &[Value]) -> Result<()> {
-        let nulls = args.iter().any(|v| *v == Value::Null);
+        let nulls = args.iter().any(|v| matches!(v, Value::Null));
         if nulls && !call.kind.keeps_nulls() && (call.kind != Aggregate::StringAgg || args[0] == Value::Null) {
             return Ok(());
         }
@@ -452,6 +463,34 @@ impl State {
             State::Items(all) => all.push(value),
             _ => *self = State::Items(vec![value]),
         }
+    }
+
+    /// Adds what was found in later rows, see [`Aggregate::can_merge`].
+    pub fn merge(&mut self, call: &Call, later: State) -> Result<()> {
+        match (&mut *self, later) {
+            (_, State::Empty) => {}
+            (State::Empty, later) => *self = later,
+            (State::Count(a), State::Count(b)) => *a += b,
+            (State::Int { sum, count }, State::Int { sum: more, count: n }) => {
+                *sum = sum.checked_add(more).ok_or_else(|| DovetailError::sql("22003", "bigint out of range"))?;
+                *count += n;
+            }
+            (State::Decimal { sum, count }, State::Decimal { sum: more, count: n }) => {
+                *sum = sum.checked_add(&more)?;
+                *count += n;
+            }
+            (State::Float { sum, count }, State::Float { sum: more, count: n }) => {
+                *sum = sum_float(*sum, more, call.ret)?;
+                *count += n;
+            }
+            (State::Interval { sum, count }, State::Interval { sum: more, count: n }) => {
+                *sum = sum.checked_add(more)?;
+                *count += n;
+            }
+            (State::One(_), State::One(value)) => self.add(call, &[value])?,
+            _ => return Err(DovetailError::sql("XX000", "internal error: parts of an aggregate do not fit")),
+        }
+        Ok(())
     }
 
     fn add_number(&mut self, call: &Call, value: &Value) -> Result<()> {
