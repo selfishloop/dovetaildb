@@ -5,6 +5,7 @@ use std::fmt::{self, Write};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::error::{DovetailError, Result};
+use crate::timezone::{self, Zone};
 
 pub const MICROS_PER_SECOND: i64 = 1_000_000;
 pub const MICROS_PER_DAY: i64 = 86_400 * MICROS_PER_SECOND;
@@ -35,12 +36,32 @@ impl Interval {
         Interval { months, days, micros }
     }
 
+    /// Longer than every other interval.
+    pub const INFINITY: Interval = Interval::new(i32::MAX, i32::MAX, i64::MAX);
+    pub const NEG_INFINITY: Interval = Interval::new(i32::MIN, i32::MIN, i64::MIN);
+
+    pub fn is_finite(self) -> bool {
+        let same = |other: Interval| (self.months, self.days, self.micros) == (other.months, other.days, other.micros);
+        !same(Self::INFINITY) && !same(Self::NEG_INFINITY)
+    }
+
+    /// The infinite interval with the sign of a number.
+    pub fn infinite(negative: bool) -> Interval {
+        if negative { Self::NEG_INFINITY } else { Self::INFINITY }
+    }
+
     /// The length with 30 days per month, by which intervals are compared.
     pub fn total_micros(self) -> i128 {
         (self.months as i128 * 30 + self.days as i128) * MICROS_PER_DAY as i128 + self.micros as i128
     }
 
     pub fn checked_add(self, other: Interval) -> Result<Interval> {
+        match (self.is_finite(), other.is_finite()) {
+            (true, true) => {}
+            (false, false) if self != other => return Err(out_of_range("interval")),
+            (false, _) => return Ok(self),
+            _ => return Ok(other),
+        }
         let add = || {
             Some(Interval {
                 months: self.months.checked_add(other.months)?,
@@ -52,6 +73,9 @@ impl Interval {
     }
 
     pub fn checked_neg(self) -> Result<Interval> {
+        if !self.is_finite() {
+            return Ok(Self::infinite(self.months > 0));
+        }
         let neg = || {
             Some(Interval {
                 months: self.months.checked_neg()?,
@@ -64,6 +88,11 @@ impl Interval {
 
     /// Parts of a month become days and parts of a day become hours.
     pub fn checked_mul(self, factor: f64) -> Result<Interval> {
+        if !self.is_finite() || !factor.is_finite() {
+            let sign = self.total_micros().signum() as f64 * factor;
+            // Nothing times infinity and NaN are no lengths.
+            return if sign == 0.0 || sign.is_nan() { Err(out_of_range("interval")) } else { Ok(Self::infinite(sign < 0.0)) };
+        }
         let round = |x: f64| (x * 1e6).round_ties_even() / 1e6;
         let months = self.months as f64 * factor;
         let days = self.days as f64 * factor;
@@ -103,6 +132,11 @@ impl Interval {
     pub fn parse(s: &str) -> Result<Interval> {
         let invalid = || DovetailError::sql("22007", format!("invalid input syntax for type interval: \"{s}\""));
         let text = s.trim().to_ascii_lowercase();
+        match text.as_str() {
+            "infinity" | "+infinity" => return Ok(Self::INFINITY),
+            "-infinity" => return Ok(Self::NEG_INFINITY),
+            _ => {}
+        }
         let mut sum = Parts::default();
         if let Some(iso) = text.strip_prefix('p') {
             sum.add_iso(iso).ok_or_else(invalid)?;
@@ -328,6 +362,9 @@ impl std::hash::Hash for Interval {
 
 impl fmt::Display for Interval {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if !self.is_finite() {
+            return f.pad(if self.months > 0 { "infinity" } else { "-infinity" });
+        }
         let mut out = String::new();
         let mut negative = false;
         let years = self.months / 12;
@@ -419,7 +456,12 @@ pub fn check_date(days: i64) -> Result<i32> {
 }
 
 pub fn add_interval(micros: i64, interval: Interval) -> Result<i64> {
-    if micros == INFINITY || micros == NEG_INFINITY {
+    let infinite = micros == INFINITY || micros == NEG_INFINITY;
+    if !interval.is_finite() {
+        let sum = if interval.months > 0 { INFINITY } else { NEG_INFINITY };
+        return if infinite && micros != sum { Err(out_of_range("timestamp")) } else { Ok(sum) };
+    }
+    if infinite {
         return Ok(micros);
     }
     let mut days = micros.div_euclid(MICROS_PER_DAY);
@@ -506,25 +548,50 @@ pub fn format_timestamp(micros: i64) -> String {
     format_moment(micros, ' ', "")
 }
 
-/// The time zone of a session is always UTC.
-pub fn format_timestamptz(micros: i64) -> String {
-    format_moment(micros, ' ', "+00")
+/// The clock of the zone at a moment, with its offset from UTC: `+03`, `-03:30`.
+pub fn format_timestamptz(micros: i64, zone: &Zone) -> String {
+    let offset = zone.offset(micros);
+    format_moment(zone.to_local(micros), ' ', &format_offset(offset, false))
+}
+
+fn format_offset(seconds: i64, with_minutes: bool) -> String {
+    let (sign, size) = (if seconds < 0 { '-' } else { '+' }, seconds.abs());
+    let mut out = format!("{sign}{:02}", size / 3600);
+    if with_minutes || size % 3600 != 0 {
+        let _ = write!(out, ":{:02}", size / 60 % 60);
+    }
+    if size % 60 != 0 {
+        let _ = write!(out, ":{:02}", size % 60);
+    }
+    out
 }
 
 /// `2024-01-31T10:00:00` as in JSON, with `+00:00` for a timestamp with time zone.
-pub fn format_timestamp_json(micros: i64, with_zone: bool) -> String {
-    format_moment(micros, 'T', if with_zone { "+00:00" } else { "" })
+pub fn format_timestamp_json(micros: i64, zone: Option<&Zone>) -> String {
+    match zone {
+        Some(zone) => format_moment(zone.to_local(micros), 'T', &format_offset(zone.offset(micros), true)),
+        None => format_moment(micros, 'T', ""),
+    }
 }
 
-/// A moment as written: the wall clock and its offset from UTC, if it has one.
+/// What dates are read with: the time zone of the session and the time that `now` means.
+#[derive(Debug, Clone, Copy)]
+pub struct Local<'a> {
+    pub zone: &'a Zone,
+    pub now: i64,
+}
+
+/// A moment as written: the wall clock and its zone, if it has one.
 struct Moment {
     days: i64,
     time: Option<i64>,
-    offset: Option<i64>,
+    zone: Option<Zone>,
 }
 
 enum Parsed {
     Moment(Moment),
+    /// Microseconds since 1970 in UTC.
+    At(i64),
     Infinity,
     NegInfinity,
 }
@@ -537,13 +604,10 @@ fn name_index(names: &[&str], full: &[&str], word: &str) -> Option<usize> {
     names.iter().position(|n| word == *n).or_else(|| full.iter().position(|n| word == *n))
 }
 
-/// The offset of a time zone from UTC in seconds. Zones whose offset changes over the year are refused.
-pub fn parse_zone(zone: &str) -> Result<i64> {
+/// The offset from UTC in seconds, written as `+03`, `-0330` or `+05:30`.
+pub fn parse_offset(zone: &str) -> Result<i64> {
     let unknown = || DovetailError::sql("22023", format!("time zone \"{zone}\" not recognized"));
-    let text = zone.trim().to_ascii_lowercase();
-    if matches!(text.as_str(), "z" | "utc" | "gmt" | "zulu" | "etc/utc" | "etc/gmt" | "ut" | "universal") {
-        return Ok(0);
-    }
+    let text = zone.trim();
     let (sign, rest) = match text.as_bytes().first() {
         Some(b'+') => (1, &text[1..]),
         Some(b'-') => (-1, &text[1..]),
@@ -572,7 +636,7 @@ pub fn parse_zone(zone: &str) -> Result<i64> {
 }
 
 /// Reads a date with an optional time and zone.
-fn parse_moment(s: &str, type_name: &str) -> Result<Parsed> {
+fn parse_moment(s: &str, type_name: &str, local: &Local) -> Result<Parsed> {
     const FULL_MONTHS: [&str; 12] = [
         "january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november",
         "december",
@@ -581,17 +645,13 @@ fn parse_moment(s: &str, type_name: &str) -> Result<Parsed> {
     let invalid = || DovetailError::sql("22007", format!("invalid input syntax for type {type_name}: \"{s}\""));
     let range = || DovetailError::sql("22008", format!("date/time field value out of range: \"{s}\""));
     let text = s.trim().to_ascii_lowercase();
-    let now = now_micros();
-    let today = now.div_euclid(MICROS_PER_DAY);
-    let midnight = |days| Ok(Parsed::Moment(Moment { days, time: Some(0), offset: Some(0) }));
+    let today = local.zone.to_local(local.now).div_euclid(MICROS_PER_DAY);
+    let midnight = |days| Ok(Parsed::Moment(Moment { days, time: Some(0), zone: None }));
     match text.as_str() {
         "infinity" | "+infinity" => return Ok(Parsed::Infinity),
         "-infinity" => return Ok(Parsed::NegInfinity),
-        "epoch" => return midnight(0),
-        "now" => {
-            let time = Some(now.rem_euclid(MICROS_PER_DAY));
-            return Ok(Parsed::Moment(Moment { days: today, time, offset: Some(0) }));
-        }
+        "epoch" => return Ok(Parsed::Moment(Moment { days: 0, time: Some(0), zone: Some(Zone::utc().clone()) })),
+        "now" => return Ok(Parsed::At(local.now)),
         "today" => return midnight(today),
         "tomorrow" => return midnight(today + 1),
         "yesterday" => return midnight(today - 1),
@@ -608,7 +668,7 @@ fn parse_moment(s: &str, type_name: &str) -> Result<Parsed> {
     }
 
     let mut numbers: Vec<(String, bool)> = vec![];
-    let (mut month, mut time, mut offset) = (None, None, None);
+    let (mut month, mut time, mut zone) = (None, None, None);
     let (mut before_christ, mut pm, mut iso) = (false, None, false);
     for word in spaced.split(|c: char| c.is_whitespace() || c == ',').filter(|w| !w.is_empty()) {
         if word.contains(':') && time.is_none() {
@@ -619,7 +679,7 @@ fn parse_moment(s: &str, type_name: &str) -> Result<Parsed> {
             match rest {
                 "" => {}
                 "am" | "pm" => pm = Some(rest == "pm"),
-                zone => offset = Some(parse_zone(zone).map_err(|e| zone_error(e, invalid()))?),
+                written => zone = Some(written.to_owned()),
             }
         } else if word == "am" || word == "pm" {
             pm = Some(word == "pm");
@@ -641,7 +701,7 @@ fn parse_moment(s: &str, type_name: &str) -> Result<Parsed> {
             });
             let word = match zone_at {
                 Some(at) => {
-                    offset = Some(parse_zone(&word[at..]).map_err(|e| zone_error(e, invalid()))?);
+                    zone = Some(word[at..].to_owned());
                     &word[..at]
                 }
                 None => word,
@@ -656,8 +716,8 @@ fn parse_moment(s: &str, type_name: &str) -> Result<Parsed> {
                     None => return Err(invalid()),
                 }
             }
-        } else if offset.is_none() && (time.is_some() || iso) {
-            offset = Some(parse_zone(word).map_err(|e| zone_error(e, invalid()))?);
+        } else if zone.is_none() && (time.is_some() || iso) {
+            zone = Some(word.to_owned());
         } else {
             return Err(invalid());
         }
@@ -702,7 +762,23 @@ fn parse_moment(s: &str, type_name: &str) -> Result<Parsed> {
         Some(clock) => Some(parse_day_time(&clock, pm).ok_or_else(invalid)?.ok_or_else(range)?),
         None => None,
     };
-    Ok(Parsed::Moment(Moment { days: days_from_ymd(year, month as u32, day as u32) as i64, time, offset }))
+    let days = days_from_ymd(year, month as u32, day as u32) as i64;
+    let zone = match zone {
+        Some(zone) => {
+            let shown = days.saturating_mul(MICROS_PER_DAY).saturating_add(time.unwrap_or(0));
+            Some(written_zone(&zone, local.zone, shown).map_err(|e| zone_error(e, invalid()))?)
+        }
+        None => None,
+    };
+    Ok(Parsed::Moment(Moment { days, time, zone }))
+}
+
+/// The zone after a time, which counts to the east if it is a number.
+pub fn written_zone(zone: &str, session: &Zone, shown: i64) -> Result<Zone> {
+    match zone.starts_with(['+', '-']) {
+        true => parse_offset(zone).map(Zone::fixed),
+        false => timezone::at_time_zone(zone, session, shown),
+    }
 }
 
 fn zone_error(error: DovetailError, invalid: DovetailError) -> DovetailError {
@@ -738,77 +814,111 @@ fn parse_day_time(clock: &str, pm: Option<bool>) -> Option<Option<i64>> {
     Some(valid.then_some(micros))
 }
 
-/// The wall clock of a timestamp; a time zone is read but ignored.
-pub fn parse_timestamp(s: &str) -> Result<i64> {
-    parse_timestamp_parts(s, "timestamp").map(|(micros, _)| micros)
-}
-
-/// The moment in UTC. Without a time zone, the text is in UTC too.
-pub fn parse_timestamptz(s: &str) -> Result<i64> {
-    let (micros, offset) = parse_timestamp_parts(s, "timestamp with time zone")?;
-    if micros == INFINITY || micros == NEG_INFINITY {
-        return Ok(micros);
+impl Local<'_> {
+    pub fn utc() -> Local<'static> {
+        Local { zone: Zone::utc(), now: now_micros() }
     }
-    check_timestamp(micros - offset * MICROS_PER_SECOND)
+
+    /// The wall clock of a timestamp; a time zone is read but ignored.
+    pub fn timestamp(&self, s: &str) -> Result<i64> {
+        match parse_moment(s, "timestamp", self)? {
+            Parsed::At(t) => Ok(self.zone.to_local(t)),
+            parsed => Ok(wall_clock(s, parsed)?.0),
+        }
+    }
+
+    /// The moment in UTC. Without a time zone, the text is in that of the session.
+    pub fn timestamptz(&self, s: &str) -> Result<i64> {
+        let parsed = parse_moment(s, "timestamp with time zone", self)?;
+        if let Parsed::At(t) = parsed {
+            return Ok(t);
+        }
+        match wall_clock(s, parsed)? {
+            (t @ (INFINITY | NEG_INFINITY), _) => Ok(t),
+            (shown, zone) => check_timestamp(zone.as_ref().unwrap_or(self.zone).to_utc(shown)),
+        }
+    }
+
+    pub fn date(&self, s: &str) -> Result<i32> {
+        match parse_moment(s, "date", self)? {
+            Parsed::Infinity => Ok(i32::MAX),
+            Parsed::NegInfinity => Ok(i32::MIN),
+            Parsed::At(t) => Ok(self.zone.to_local(t).div_euclid(MICROS_PER_DAY) as i32),
+            Parsed::Moment(m) => check_date(m.days),
+        }
+    }
+
+    /// Microseconds since midnight. A date before the time and a zone after it are ignored.
+    pub fn time(&self, s: &str) -> Result<i64> {
+        let invalid = || DovetailError::sql("22007", format!("invalid input syntax for type time: \"{s}\""));
+        let text = s.trim().to_ascii_lowercase();
+        if text.contains('-') && !text.starts_with(|c: char| !c.is_ascii_digit()) && text.find('-') < text.find(':') {
+            return match parse_moment(s, "time", self)? {
+                Parsed::Moment(Moment { time: Some(time), .. }) => Ok(time),
+                _ => Err(invalid()),
+            };
+        }
+        if text == "now" {
+            return Ok(self.zone.to_local(self.now).rem_euclid(MICROS_PER_DAY));
+        }
+        if text == "allballs" {
+            return Ok(0);
+        }
+        let end = text.find(|c: char| !c.is_ascii_digit() && c != ':' && c != '.').unwrap_or(text.len());
+        let pm = match text[end..].trim() {
+            "" => None,
+            "am" => Some(false),
+            "pm" => Some(true),
+            zone => {
+                written_zone(zone, self.zone, self.now).map_err(|_| invalid())?;
+                None
+            }
+        };
+        let clock = match &text[..end] {
+            // `040506`
+            digits if !digits.contains(':') && matches!(digits.len(), 4 | 6) && !digits.contains('.') => {
+                format!("{}:{}:{}", &digits[..2], &digits[2..4], if digits.len() == 6 { &digits[4..] } else { "00" })
+            }
+            clock if clock.contains(':') => clock.to_owned(),
+            _ => return Err(invalid()),
+        };
+        let range = || DovetailError::sql("22008", format!("date/time field value out of range: \"{s}\""));
+        parse_day_time(&clock, pm).ok_or_else(invalid)?.ok_or_else(range)
+    }
 }
 
-fn parse_timestamp_parts(s: &str, type_name: &str) -> Result<(i64, i64)> {
-    match parse_moment(s, type_name)? {
-        Parsed::Infinity => Ok((INFINITY, 0)),
-        Parsed::NegInfinity => Ok((NEG_INFINITY, 0)),
+/// Date and time as written, and the zone.
+fn wall_clock(s: &str, parsed: Parsed) -> Result<(i64, Option<Zone>)> {
+    match parsed {
+        Parsed::Infinity => Ok((INFINITY, None)),
+        Parsed::NegInfinity => Ok((NEG_INFINITY, None)),
+        Parsed::At(t) => Ok((t, None)),
         Parsed::Moment(m) => {
             let micros = m.days.checked_mul(MICROS_PER_DAY).and_then(|d| d.checked_add(m.time.unwrap_or(0)));
             let valid = micros.filter(|t| TIMESTAMP_RANGE.contains(t));
-            let error = || DovetailError::sql("22008", format!("timestamp out of range: \"{s}\""));
-            Ok((valid.ok_or_else(error)?, m.offset.unwrap_or(0)))
+            Ok((valid.ok_or_else(|| DovetailError::sql("22008", format!("timestamp out of range: \"{s}\"")))?, m.zone))
         }
     }
 }
 
+/// [`Local::timestamp`] in UTC.
+pub fn parse_timestamp(s: &str) -> Result<i64> {
+    Local::utc().timestamp(s)
+}
+
+/// [`Local::timestamptz`] in UTC.
+pub fn parse_timestamptz(s: &str) -> Result<i64> {
+    Local::utc().timestamptz(s)
+}
+
+/// [`Local::date`] in UTC.
 pub fn parse_date(s: &str) -> Result<i32> {
-    match parse_moment(s, "date")? {
-        Parsed::Infinity => Ok(i32::MAX),
-        Parsed::NegInfinity => Ok(i32::MIN),
-        Parsed::Moment(m) => check_date(m.days),
-    }
+    Local::utc().date(s)
 }
 
-/// Microseconds since midnight. A date before the time and a zone after it are ignored.
+/// [`Local::time`] in UTC.
 pub fn parse_time(s: &str) -> Result<i64> {
-    let invalid = || DovetailError::sql("22007", format!("invalid input syntax for type time: \"{s}\""));
-    let text = s.trim().to_ascii_lowercase();
-    if text.contains('-') && !text.starts_with(|c: char| !c.is_ascii_digit()) && text.find('-') < text.find(':') {
-        return match parse_moment(s, "time")? {
-            Parsed::Moment(Moment { time: Some(time), .. }) => Ok(time),
-            _ => Err(invalid()),
-        };
-    }
-    if text == "now" {
-        return Ok(now_micros().rem_euclid(MICROS_PER_DAY));
-    }
-    if text == "allballs" {
-        return Ok(0);
-    }
-    let end = text.find(|c: char| !c.is_ascii_digit() && c != ':' && c != '.').unwrap_or(text.len());
-    let pm = match text[end..].trim() {
-        "" => None,
-        "am" => Some(false),
-        "pm" => Some(true),
-        zone => {
-            parse_zone(zone).map_err(|_| invalid())?;
-            None
-        }
-    };
-    let clock = match &text[..end] {
-        // `040506`
-        digits if !digits.contains(':') && matches!(digits.len(), 4 | 6) && !digits.contains('.') => {
-            format!("{}:{}:{}", &digits[..2], &digits[2..4], if digits.len() == 6 { &digits[4..] } else { "00" })
-        }
-        clock if clock.contains(':') => clock.to_owned(),
-        _ => return Err(invalid()),
-    };
-    let range = || DovetailError::sql("22008", format!("date/time field value out of range: \"{s}\""));
-    parse_day_time(&clock, pm).ok_or_else(invalid)?.ok_or_else(range)
+    Local::utc().time(s)
 }
 
 #[cfg(test)]
@@ -830,7 +940,19 @@ mod tests {
             ("-infinity", "-infinity", "-infinity"),
         ] {
             assert_eq!(format_timestamp(parse_timestamp(input).unwrap()), plain, "{input}");
-            assert_eq!(format_timestamptz(parse_timestamptz(input).unwrap()), zoned, "{input}");
+            assert_eq!(format_timestamptz(parse_timestamptz(input).unwrap(), Zone::utc()), zoned, "{input}");
+        }
+        let zone = Zone::named("Europe/Berlin").unwrap();
+        let berlin = Local { zone: &zone, now: 0 };
+        for (input, shown) in [
+            ("2024-07-01 12:00", "2024-07-01 12:00:00+02"),
+            ("2024-01-01 12:00 UTC", "2024-01-01 13:00:00+01"),
+            ("2024-07-01 12:00 America/New_York", "2024-07-01 18:00:00+02"),
+            ("2024-07-01 12:00:00 EST", "2024-07-01 19:00:00+02"),
+            ("now", "1970-01-01 01:00:00+01"),
+            ("today", "1970-01-01 00:00:00+01"),
+        ] {
+            assert_eq!(format_timestamptz(berlin.timestamptz(input).unwrap(), &zone), shown, "{input}");
         }
         for (input, expected) in [
             ("2024-02-30", "22008"),

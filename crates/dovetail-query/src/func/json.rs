@@ -226,8 +226,8 @@ pub fn push_json(value: &Value, ty: &SqlType, names: &dyn Names, out: &mut Strin
         (Value::Text(s), SqlType::Json | SqlType::Record) => out.push_str(s),
         (Value::Text(s), _) => push_json_string(s, out),
         (Value::Date(d), _) => push_json_string(&format_date(*d), out),
-        (Value::Timestamp(t), _) => push_json_string(&format_timestamp_json(*t, false), out),
-        (Value::TimestampTz(t), _) => push_json_string(&format_timestamp_json(*t, true), out),
+        (Value::Timestamp(t), _) => push_json_string(&format_timestamp_json(*t, None), out),
+        (Value::TimestampTz(t), _) => push_json_string(&format_timestamp_json(*t, Some(names.zone())), out),
         (Value::Array(bytes), SqlType::Array(item)) => match Array::read(bytes, item) {
             Ok(array) if !array.dims.is_empty() => {
                 push_json_array(&array.dims, &mut array.items.iter(), item, names, out);

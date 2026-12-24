@@ -1,12 +1,14 @@
 use dovetail_common::datetime::{
-    add_interval, check_date, check_timestamp, days_from_ymd, days_in_month, now_micros, parse_zone, ymd_from_days,
+    add_interval, check_date, check_timestamp, days_from_ymd, days_in_month, now_micros, written_zone, ymd_from_days,
     INFINITY, MICROS_PER_DAY, MICROS_PER_SECOND, NEG_INFINITY,
 };
+use dovetail_common::timezone::{at_time_zone, Zone};
 use dovetail_common::{Decimal, DovetailError, Interval, Result, SqlType, Value};
 
 use super::number::division_by_zero;
 use super::to_char::{date_to_char, iso_week, number_to_char, parse_with_format, to_number, Moment, Number};
 use super::{Args, Def, SetDef};
+use crate::cast::Names;
 
 fn is_infinite(t: i64) -> bool {
     t == INFINITY || t == NEG_INFINITY
@@ -42,15 +44,44 @@ fn micros(a: &Args, i: usize) -> Result<i64> {
     }
 }
 
+/// Months and days are counted by the clocks of the zone, hours are not.
+fn add_in_zone(t: i64, by: Interval, zone: &Zone) -> Result<i64> {
+    if is_infinite(t) || !by.is_finite() || (by.months == 0 && by.days == 0) {
+        return add_interval(t, by);
+    }
+    let local = add_interval(zone.to_local(t), Interval::new(by.months, by.days, 0))?;
+    add_interval(check_timestamp(zone.to_utc(local))?, Interval::new(0, 0, by.micros))
+}
+
 fn plus_interval(a: &Args, at: usize, by: Interval) -> Result<Value> {
     let t = micros(a, at)?;
-    stamp(a, if is_infinite(t) { t } else { add_interval(t, by)? })
+    stamp(a, if let Value::TimestampTz(_) = a.value(at) { add_in_zone(t, by, a.env.zone())? } else { add_interval(t, by)? })
+}
+
+/// `date_add` and `date_subtract`, whose last argument may be a zone.
+fn add_to_date(a: &Args, by: Interval) -> Result<Value> {
+    let t = a.int(0)?;
+    stamp(a, if a.len() > 2 { add_in_zone(t, by, &named_zone(a, 2, t)?)? } else { add_in_zone(t, by, a.env.zone())? })
+}
+
+fn named_zone(a: &Args, at: usize, moment: i64) -> Result<Zone> {
+    at_time_zone(a.text(at)?, a.env.zone(), moment)
+}
+
+/// The result if one of the moments is infinite.
+fn infinite_difference(x: i64, y: i64) -> Option<Result<Value>> {
+    match (is_infinite(x), is_infinite(y)) {
+        (false, false) => None,
+        (true, true) if x == y => Some(Err(DovetailError::sql("22008", "interval out of range"))),
+        (true, _) => Some(interval(Interval::infinite(x < 0))),
+        _ => Some(interval(Interval::infinite(y > 0))),
+    }
 }
 
 fn difference(a: &Args) -> Result<Value> {
     let (x, y) = (a.int(0)?, a.int(1)?);
-    if is_infinite(x) || is_infinite(y) {
-        return Err(DovetailError::sql("22008", "cannot subtract infinite timestamps"));
+    if let Some(result) = infinite_difference(x, y) {
+        return result;
     }
     let micros = x.checked_sub(y).ok_or_else(|| DovetailError::sql("22008", "interval out of range"))?;
     interval(Interval::new(0, (micros / MICROS_PER_DAY) as i32, micros % MICROS_PER_DAY))
@@ -135,6 +166,16 @@ fn extract(a: &Args) -> Result<Value> {
     let number = match ty {
         SqlType::Interval => {
             let i = a.interval(1)?;
+            if !i.is_finite() {
+                let grows = matches!(unit, "epoch" | "hour" | "day" | "year" | "decade" | "century" | "millennium");
+                return Ok(endless(grows, i.months > 0, a.ret));
+            }
+            if unit == "epoch" && *a.ret == SqlType::Float8 {
+                // In the same order as PostgreSQL, so that the last digit is the same too.
+                let days = 86_400.0;
+                let sum = i.micros as f64 / 1e6 + 365.25 * days * (i.months / 12) as f64;
+                return Ok(Value::Float64(sum + 30.0 * days * (i.months % 12) as f64 + days * i.days as f64));
+            }
             let (years, months) = (i.months as i64 / 12, i.months as i64 % 12);
             match unit {
                 "epoch" => {
@@ -161,19 +202,19 @@ fn extract(a: &Args) -> Result<Value> {
             let t = micros(a, 1)?;
             if is_infinite(t) {
                 let grows = matches!(unit, "epoch" | "year" | "decade" | "century" | "millennium" | "julian" | "isoyear");
-                return match (grows, a.ret) {
-                    (false, _) => Ok(Value::Null),
-                    (true, SqlType::Float8) => Ok(Value::Float64(if t > 0 { f64::INFINITY } else { f64::NEG_INFINITY })),
-                    (true, _) => Ok(Value::Decimal(if t > 0 { Decimal::INFINITY } else { Decimal::NEG_INFINITY })),
-                };
+                return Ok(endless(grows, t > 0, a.ret));
             }
-            let is_date = matches!(ty, SqlType::Date);
+            // `date_part` takes a date as the start of the day.
+            let is_date = matches!(ty, SqlType::Date) && *a.ret != SqlType::Float8;
+            let offset = if matches!(ty, SqlType::TimestampTz(_)) { a.env.zone().offset(t) } else { 0 };
+            let moment = t;
+            let t = t + offset * MICROS_PER_SECOND;
             let p = parts(t);
             let days = t.div_euclid(MICROS_PER_DAY) as i32;
             let weekday = (days as i64 + 4).rem_euclid(7);
             match unit {
                 "epoch" if is_date => Some(whole(days as i64 * 86_400)),
-                "epoch" => Some(scaled(t as i128, 6)),
+                "epoch" => Some(scaled(moment as i128, 6)),
                 "day" => Some(whole(p.day)),
                 "month" => Some(whole(p.month)),
                 "quarter" => Some(whole((p.month - 1) / 3 + 1)),
@@ -187,7 +228,11 @@ fn extract(a: &Args) -> Result<Value> {
                     let fraction = Decimal::from_i64(p.time).checked_div(&Decimal::from_i64(MICROS_PER_DAY))?;
                     Some(whole(days as i64 + 2_440_588).checked_add(&fraction)?)
                 }
-                "timezone" | "timezone_hour" | "timezone_minute" if matches!(ty, SqlType::TimestampTz(_)) => Some(whole(0)),
+                "timezone" | "timezone_hour" | "timezone_minute" if matches!(ty, SqlType::TimestampTz(_)) => Some(whole(match unit {
+                    "timezone" => offset,
+                    "timezone_hour" => offset / 3600,
+                    _ => offset / 60 % 60,
+                })),
                 _ if is_date => None,
                 _ => time_of(p.time),
             }
@@ -199,6 +244,28 @@ fn extract(a: &Args) -> Result<Value> {
         SqlType::Float8 => Value::Float64(number.to_f64()),
         _ => Value::Decimal(number),
     })
+}
+
+/// A part of an infinite value: infinite too if it grows with it, or unknown.
+fn endless(grows: bool, positive: bool, ret: &SqlType) -> Value {
+    match (grows, ret) {
+        (false, _) => Value::Null,
+        (true, SqlType::Float8) => Value::Float64(if positive { f64::INFINITY } else { f64::NEG_INFINITY }),
+        (true, _) => Value::Decimal(if positive { Decimal::INFINITY } else { Decimal::NEG_INFINITY }),
+    }
+}
+
+/// The start of the unit by the clocks of a zone.
+fn truncate_in_zone(a: &Args, zone: &Zone) -> Result<Value> {
+    let t = a.int(1)?;
+    if is_infinite(t) {
+        // The unit must be known all the same.
+        return stamp(a, truncate(a.text(0)?, t, &a.types[1])?);
+    }
+    let start = truncate(a.text(0)?, zone.to_local(t), &a.types[1])?;
+    // Hours and shorter units do not change the offset.
+    let short = matches!(unit_name(a.text(0)?), "microseconds" | "milliseconds" | "second" | "minute" | "hour");
+    stamp(a, if short { start - zone.offset(t) * MICROS_PER_SECOND } else { zone.to_utc(start) })
 }
 
 fn truncate(unit: &str, t: i64, ty: &SqlType) -> Result<i64> {
@@ -253,8 +320,8 @@ fn truncate_interval(unit: &str, i: Interval) -> Result<Interval> {
 
 /// The difference in years, months, days and time, as a calendar shows it.
 fn age(later: i64, earlier: i64) -> Result<Value> {
-    if is_infinite(later) || is_infinite(earlier) {
-        return Err(DovetailError::sql("22008", "interval out of range"));
+    if let Some(result) = infinite_difference(later, earlier) {
+        return result;
     }
     let negative = later < earlier;
     let (x, y) = if negative { (parts(earlier), parts(later)) } else { (parts(later), parts(earlier)) };
@@ -274,9 +341,33 @@ fn age(later: i64, earlier: i64) -> Result<Value> {
     interval(if negative { age.checked_neg()? } else { age })
 }
 
-fn midnight(a: &Args) -> i64 {
-    let now = a.env.now();
-    now - now.rem_euclid(MICROS_PER_DAY)
+/// The time of the transaction by the clocks of the session.
+fn local_now(a: &Args) -> i64 {
+    a.env.zone().to_local(a.env.now())
+}
+
+/// Two arguments, or midnight of today and one argument, by the clocks of the session.
+fn age_of(a: &Args) -> Result<Value> {
+    let local = |i: usize| -> Result<i64> {
+        let t = a.int(i)?;
+        Ok(if is_infinite(t) || !matches!(a.types[i], SqlType::TimestampTz(_)) { t } else { a.env.zone().to_local(t) })
+    };
+    let now = local_now(a);
+    if a.len() > 1 { age(local(0)?, local(1)?) } else { age(now - now.rem_euclid(MICROS_PER_DAY), local(0)?) }
+}
+
+/// A moment from its year to its seconds, by the clocks of the zone in the seventh argument.
+fn make_timestamptz(a: &Args) -> Result<Value> {
+    let shown = make_timestamp(a)?;
+    let zone = match a.len() {
+        6 => a.env.zone().clone(),
+        _ if a.text(6)?.starts_with(|c: char| c.is_ascii_digit()) => {
+            let message = format!("invalid input syntax for type numeric time zone: \"{}\"", a.text(6)?);
+            return Err(DovetailError::sql("22023", message));
+        }
+        _ => written_zone(a.text(6)?, a.env.zone(), shown)?,
+    };
+    stamp(a, check_timestamp(zone.to_utc(shown))?)
 }
 
 fn make_date(a: &Args) -> Result<i32> {
@@ -305,6 +396,15 @@ fn make_timestamp(a: &Args) -> Result<i64> {
 
 fn date_bin(a: &Args) -> Result<Value> {
     let (stride, t, origin) = (a.interval(0)?, a.int(1)?, a.int(2)?);
+    if is_infinite(t) {
+        return stamp(a, t);
+    }
+    if is_infinite(origin) {
+        return Err(DovetailError::sql("22008", "origin out of range"));
+    }
+    if !stride.is_finite() {
+        return Err(DovetailError::sql("22008", "timestamps cannot be binned into infinite intervals"));
+    }
     if stride.months != 0 {
         return Err(DovetailError::sql("0A000", "timestamps cannot be binned into intervals containing months or years"));
     }
@@ -312,21 +412,10 @@ fn date_bin(a: &Args) -> Result<Value> {
     if size <= 0 {
         return Err(DovetailError::sql("22008", "stride must be greater than zero"));
     }
-    if is_infinite(t) {
-        return stamp(a, t);
-    }
     let distance = t.checked_sub(origin).ok_or_else(|| DovetailError::sql("22008", "interval out of range"))?;
     stamp(a, check_timestamp(origin + distance.div_euclid(size) * size)?)
 }
 
-fn zone(a: &Args, at: usize) -> Result<i64> {
-    Ok(match a.value(at) {
-        Value::Interval(i) => i.micros,
-        _ => parse_zone(a.text(at)?)? * MICROS_PER_SECOND,
-    })
-}
-
-/// `x AT TIME ZONE zone`: from the time there to the moment, or from the moment to the time there.
 /// The time of the transaction with this many digits after the seconds.
 fn rounded_now(a: &Args) -> Result<i64> {
     let digits = a.int(0)?.clamp(0, 6) as u32;
@@ -368,17 +457,29 @@ fn overlaps(a: &Args) -> Result<Value> {
     })
 }
 
+/// `x AT TIME ZONE zone`: from the time there to the moment, or from the moment to the time there.
 fn at_zone(a: &Args) -> Result<Value> {
-    let t = a.int(1)?;
-    let offset = zone(a, 0)?;
+    let t = a.int(a.len() - 1)?;
+    let zone = match a.value(0) {
+        _ if a.len() == 1 => a.env.zone().clone(),
+        Value::Interval(i) if i.months != 0 || i.days != 0 => {
+            let message = format!("interval time zone \"{i}\" must not include months or days");
+            return Err(DovetailError::sql("22023", message));
+        }
+        Value::Interval(i) => Zone::fixed(i.micros / MICROS_PER_SECOND),
+        _ => named_zone(a, 0, t)?,
+    };
     if is_infinite(t) {
         return stamp(a, t);
     }
     let to_zone = matches!(a.ret, SqlType::Timestamp(_));
-    stamp(a, check_timestamp(if to_zone { t + offset } else { t - offset })?)
+    stamp(a, check_timestamp(if to_zone { zone.to_local(t) } else { zone.to_utc(t) })?)
 }
 
 fn justify(i: Interval, hours: bool, days: bool) -> Result<Value> {
+    if !i.is_finite() {
+        return interval(i);
+    }
     let (mut months, mut day, mut micros) = (i.months as i64, i.days as i64, i.micros);
     if hours {
         day += micros / MICROS_PER_DAY;
@@ -389,10 +490,11 @@ fn justify(i: Interval, hours: bool, days: bool) -> Result<Value> {
         day %= 30;
     }
     // All parts get the same sign.
-    if days && hours {
-        if months > 0 && (day < 0 || (day == 0 && micros < 0)) {
+    if days {
+        let rest = if hours { micros } else { 0 };
+        if months > 0 && (day < 0 || (day == 0 && rest < 0)) {
             (months, day) = (months - 1, day + 30);
-        } else if months < 0 && (day > 0 || (day == 0 && micros > 0)) {
+        } else if months < 0 && (day > 0 || (day == 0 && rest > 0)) {
             (months, day) = (months + 1, day - 30);
         }
     }
@@ -407,11 +509,16 @@ fn justify(i: Interval, hours: bool, days: bool) -> Result<Value> {
 }
 
 fn moment_to_char(a: &Args) -> Result<Value> {
-    let zone = matches!(a.types[0], SqlType::TimestampTz(_));
     match a.int(0)? {
         t if is_infinite(t) => Ok(Value::Null),
-        micros => text(date_to_char(&Moment::Timestamp { micros, zone }, a.text(1)?)?),
+        micros => text(date_to_char(&shown(a, micros, matches!(a.types[0], SqlType::TimestampTz(_))), a.text(1)?)?),
     }
+}
+
+/// A moment for `to_char`, by the clocks of the session if it has a time zone.
+fn shown(a: &Args, micros: i64, with_zone: bool) -> Moment {
+    let clock = with_zone.then(|| a.env.zone().at(micros.div_euclid(MICROS_PER_SECOND)));
+    Moment::Timestamp { micros: micros + clock.as_ref().map_or(0, |c| c.offset) * MICROS_PER_SECOND, clock }
 }
 
 const STAMPS: &str = "timestamp;timestamptz";
@@ -456,18 +563,17 @@ pub const FUNCTIONS: &[Def] = &[
     ("~transaction_timestamp", "", "timestamptz", |a| Ok(Value::TimestampTz(a.env.now()))),
     ("~statement_timestamp", "", "timestamptz", |a| Ok(Value::TimestampTz(a.env.statement_time()))),
     ("!clock_timestamp", "", "timestamptz", |_| Ok(Value::TimestampTz(now_micros()))),
-    ("!timeofday", "", "text", |_| {
-        let moment = Moment::Timestamp { micros: now_micros(), zone: true };
-        text(date_to_char(&moment, "Dy Mon DD HH24:MI:SS.US YYYY TZ")?)
+    ("!timeofday", "", "text", |a| {
+        text(date_to_char(&shown(a, now_micros(), true), "Dy Mon DD HH24:MI:SS.US YYYY TZ")?)
     }),
-    ("~current_date", "", "date", |a| Ok(Value::Date(a.env.now().div_euclid(MICROS_PER_DAY) as i32))),
-    ("~localtimestamp", "", "timestamp", |a| Ok(Value::Timestamp(a.env.now()))),
-    ("~localtime", "", "time", |a| Ok(Value::Time(a.env.now().rem_euclid(MICROS_PER_DAY)))),
-    ("~current_time", "", "time", |a| Ok(Value::Time(a.env.now().rem_euclid(MICROS_PER_DAY)))),
+    ("~current_date", "", "date", |a| Ok(Value::Date(local_now(a).div_euclid(MICROS_PER_DAY) as i32))),
+    ("~localtimestamp", "", "timestamp", |a| Ok(Value::Timestamp(local_now(a)))),
+    ("~localtime", "", "time", |a| Ok(Value::Time(local_now(a).rem_euclid(MICROS_PER_DAY)))),
+    ("~current_time", "", "time", |a| Ok(Value::Time(local_now(a).rem_euclid(MICROS_PER_DAY)))),
     ("~now", "int4", "timestamptz", |a| Ok(Value::TimestampTz(rounded_now(a)?))),
-    ("~localtimestamp", "int4", "timestamp", |a| Ok(Value::Timestamp(rounded_now(a)?))),
-    ("~localtime", "int4", "time", |a| Ok(Value::Time(rounded_now(a)?.rem_euclid(MICROS_PER_DAY)))),
-    ("~current_time", "int4", "time", |a| Ok(Value::Time(rounded_now(a)?.rem_euclid(MICROS_PER_DAY)))),
+    ("~localtimestamp", "int4", "timestamp", |a| Ok(Value::Timestamp(a.env.zone().to_local(rounded_now(a)?)))),
+    ("~localtime", "int4", "time", |a| Ok(Value::Time(a.env.zone().to_local(rounded_now(a)?).rem_euclid(MICROS_PER_DAY)))),
+    ("~current_time", "int4", "time", |a| Ok(Value::Time(a.env.zone().to_local(rounded_now(a)?).rem_euclid(MICROS_PER_DAY)))),
     (
         "?overlaps",
         "timestamp,timestamp,timestamp,timestamp;timestamp,interval,timestamp,interval;timestamp,interval,timestamp,timestamp;\
@@ -479,33 +585,35 @@ pub const FUNCTIONS: &[Def] = &[
     ),
     ("extract", "text,date;text,time;text,timestamp;text,timestamptz;text,interval", "numeric", extract),
     ("date_part", "text,date;text,time;text,timestamp;text,timestamptz;text,interval", "float8", extract),
-    ("date_trunc", "text,timestamp;text,timestamptz", STAMPS, |a| stamp(a, truncate(a.text(0)?, a.int(1)?, &a.types[1])?)),
-    ("date_trunc", "text,timestamptz,text", "timestamptz", |a| {
-        let offset = zone(a, 2)?;
-        let t = a.int(1)?;
-        let local = if is_infinite(t) { t } else { t + offset };
-        let start = truncate(a.text(0)?, local, &a.types[1])?;
-        stamp(a, if is_infinite(t) { t } else { start - offset })
-    }),
+    ("date_trunc", "text,timestamp", "timestamp", |a| stamp(a, truncate(a.text(0)?, a.int(1)?, &a.types[1])?)),
+    ("~date_trunc", "text,timestamptz", "timestamptz", |a| truncate_in_zone(a, a.env.zone())),
+    ("~date_trunc", "text,timestamptz,text", "timestamptz", |a| truncate_in_zone(a, &named_zone(a, 2, a.int(1)?)?)),
     ("date_trunc", "text,interval", "interval", |a| interval(truncate_interval(a.text(0)?, a.interval(1)?)?)),
     ("date_bin", "interval,timestamp,timestamp;interval,timestamptz,timestamptz", STAMPS, date_bin),
-    ("age", "timestamp,timestamp;timestamptz,timestamptz", "interval", |a| age(a.int(0)?, a.int(1)?)),
-    ("~age", STAMPS, "interval", |a| age(midnight(a), a.int(0)?)),
+    ("age", "timestamp,timestamp;timestamptz,timestamptz", "interval", age_of),
+    ("~age", STAMPS, "interval", age_of),
+    ("~date_add", "timestamptz,interval;timestamptz,interval,text", "timestamptz", |a| add_to_date(a, a.interval(1)?)),
+    ("~date_subtract", "timestamptz,interval;timestamptz,interval,text", "timestamptz", |a| {
+        add_to_date(a, a.interval(1)?.checked_neg()?)
+    }),
     ("timezone", "text,timestamptz;interval,timestamptz", "timestamp", at_zone),
     ("timezone", "text,timestamp;interval,timestamp", "timestamptz", at_zone),
+    ("~timezone", "timestamptz;timestamp", "timestamp;timestamptz", at_zone),
     ("isfinite", "date", "bool", |a| Ok(Value::Bool(!matches!(a.int(0)? as i32, i32::MAX | i32::MIN)))),
     ("isfinite", STAMPS, "bool", |a| Ok(Value::Bool(!is_infinite(a.int(0)?)))),
-    ("isfinite", "interval", "bool", |_| Ok(Value::Bool(true))),
+    ("isfinite", "interval", "bool", |a| Ok(Value::Bool(a.interval(0)?.is_finite()))),
     ("justify_days", "interval", "interval", |a| justify(a.interval(0)?, false, true)),
     ("justify_hours", "interval", "interval", |a| justify(a.interval(0)?, true, false)),
     ("justify_interval", "interval", "interval", |a| justify(a.interval(0)?, true, true)),
     ("make_date", "int4,int4,int4", "date", |a| Ok(Value::Date(make_date(a)?))),
     ("make_time", "int4,int4,float8", "time", |a| Ok(Value::Time(make_time(a, 0)?))),
     ("make_timestamp", "int4,int4,int4,int4,int4,float8", "timestamp", |a| stamp(a, make_timestamp(a)?)),
-    ("make_timestamptz", "int4,int4,int4,int4,int4,float8", "timestamptz", |a| stamp(a, make_timestamp(a)?)),
-    ("make_timestamptz", "int4,int4,int4,int4,int4,float8,text", "timestamptz", |a| {
-        stamp(a, make_timestamp(a)? - zone(a, 6)?)
-    }),
+    (
+        "~make_timestamptz",
+        "int4,int4,int4,int4,int4,float8;int4,int4,int4,int4,int4,float8,text",
+        "timestamptz",
+        make_timestamptz,
+    ),
     ("make_interval", "int4,int4,int4,int4,int4,int4,float8", "interval", |a| {
         let error = || DovetailError::sql("22008", "interval out of range");
         let months = a.int(0)? * 12 + a.int(1)?;
@@ -521,9 +629,13 @@ pub const FUNCTIONS: &[Def] = &[
         n if n.abs() < 9.2e12 => stamp(a, check_timestamp((n * 1e6).round_ties_even() as i64)?),
         n => Err(DovetailError::sql("22008", format!("timestamp out of range: \"{n}\""))),
     }),
-    ("to_timestamp", "text,text", "timestamptz", |a| stamp(a, parse_with_format(a.text(0)?, a.text(1)?)?)),
+    ("~to_timestamp", "text,text", "timestamptz", |a| {
+        let session = a.env.zone();
+        let (shown, zone) = parse_with_format(a.text(0)?, a.text(1)?, session)?;
+        stamp(a, check_timestamp(zone.as_ref().unwrap_or(session).to_utc(shown))?)
+    }),
     ("to_date", "text,text", "date", |a| {
-        Ok(Value::Date(parse_with_format(a.text(0)?, a.text(1)?)?.div_euclid(MICROS_PER_DAY) as i32))
+        Ok(Value::Date(parse_with_format(a.text(0)?, a.text(1)?, a.env.zone())?.0.div_euclid(MICROS_PER_DAY) as i32))
     }),
     ("to_char", "timestamp,text;timestamptz,text", "text", moment_to_char),
     ("to_char", "interval,text", "text", |a| text(date_to_char(&Moment::Interval(a.interval(0)?), a.text(1)?)?)),
@@ -542,6 +654,7 @@ pub const FUNCTIONS: &[Def] = &[
 pub const SETS: &[SetDef] = &[
     ("generate_series", "timestamp,timestamp,interval", "generate_series timestamp", series),
     ("generate_series", "timestamptz,timestamptz,interval", "generate_series timestamptz", series),
+    ("generate_series", "timestamptz,timestamptz,interval,text", "generate_series timestamptz", series),
 ];
 
 fn series(a: &Args, emit: &mut dyn FnMut(Vec<Value>) -> Result<bool>) -> Result<()> {
@@ -553,12 +666,15 @@ fn series(a: &Args, emit: &mut dyn FnMut(Vec<Value>) -> Result<bool>) -> Result<
     if is_infinite(t) || is_infinite(end) {
         return Err(DovetailError::sql("22023", "series bounds must be finite"));
     }
+    let with_zone = matches!(a.types[0], SqlType::TimestampTz(_));
+    let named = if a.len() > 3 { Some(named_zone(a, 3, t)?) } else { None };
+    let zone = named.as_ref().unwrap_or(a.env.zone());
     while if size > 0 { t <= end } else { t >= end } {
-        let value = if matches!(a.types[0], SqlType::TimestampTz(_)) { Value::TimestampTz(t) } else { Value::Timestamp(t) };
+        let value = if with_zone { Value::TimestampTz(t) } else { Value::Timestamp(t) };
         if !emit(vec![value])? {
             break;
         }
-        t = add_interval(t, step)?;
+        t = if with_zone { add_in_zone(t, step, zone)? } else { add_interval(t, step)? };
     }
     Ok(())
 }

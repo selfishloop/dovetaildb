@@ -3,6 +3,7 @@
 use dovetail_common::datetime::{
     check_date, check_timestamp, days_from_ymd, days_in_month, ymd_from_days, MICROS_PER_DAY, MICROS_PER_SECOND,
 };
+use dovetail_common::timezone::{Clock, Zone};
 use dovetail_common::{Decimal, DovetailError, Interval, Result};
 
 // ---------------------------------------------------------------------------------------------
@@ -465,7 +466,8 @@ pub fn iso_week(days: i32) -> (i64, i64) {
 }
 
 pub enum Moment {
-    Timestamp { micros: i64, zone: bool },
+    /// What the clocks show, and those of which zone if it is known.
+    Timestamp { micros: i64, clock: Option<Clock> },
     Interval(Interval),
 }
 
@@ -479,6 +481,8 @@ pub fn date_to_char(moment: &Moment, format: &str) -> Result<String> {
         Moment::Interval(i) => ((i.months / 12) as i64, (i.months % 12) as i64, i.days as i64, i.micros, 0),
     };
     let is_interval = matches!(moment, Moment::Interval(_));
+    let clock = if let Moment::Timestamp { clock, .. } = moment { clock.as_ref() } else { None };
+    let offset = clock.map_or(0, |c| c.offset);
     let seconds = time / MICROS_PER_SECOND;
     let micros = (time % MICROS_PER_SECOND).abs();
     let (hour, minute, second) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
@@ -502,6 +506,8 @@ pub fn date_to_char(moment: &Moment, format: &str) -> Result<String> {
         }
         let number = |n: i64, width: usize| match (fill, n < 0) {
             (true, _) => n.to_string(),
+            // The sign takes one of the places in an interval.
+            (false, true) if is_interval => format!("{n:0width$}"),
             (false, true) => format!("-{:0width$}", -n),
             (false, false) => format!("{n:0width$}"),
         };
@@ -545,6 +551,7 @@ pub fn date_to_char(moment: &Moment, format: &str) -> Result<String> {
             "WW" => number((day_of_year - 1) / 7 + 1, 2),
             "W" => number((day - 1) / 7 + 1, 1),
             "IW" => number(week, 2),
+            "CC" if is_interval => number(year / 100, 2),
             "CC" => number(if year > 0 { (year + 99) / 100 } else { year / 100 - 1 }, 2),
             "HH24" => number(hour, 2),
             "HH" | "HH12" => number(half_hour, 2),
@@ -568,10 +575,19 @@ pub fn date_to_char(moment: &Moment, format: &str) -> Result<String> {
                 };
                 if written.starts_with(['A', 'B']) { text.into() } else { text.to_lowercase() }
             }
-            _ if !matches!(moment, Moment::Timestamp { zone: true, .. }) && name == "TZ" => String::new(),
-            "TZ" => if written == "tz" { "utc" } else { "UTC" }.into(),
-            "OF" | "TZH" => "+00".into(),
-            _ => "00".into(),
+            "TZ" => match clock {
+                Some(c) if written.starts_with('t') => c.abbreviation.to_lowercase(),
+                Some(c) => c.abbreviation.clone(),
+                None => String::new(),
+            },
+            "TZM" => format!("{:02}", offset.abs() / 60 % 60),
+            _ => {
+                let mut text = format!("{}{:02}", if offset < 0 { '-' } else { '+' }, offset.abs() / 3600);
+                if name == "OF" && offset % 3600 != 0 {
+                    text.push_str(&format!(":{:02}", offset.abs() / 60 % 60));
+                }
+                text
+            }
         };
         out.push_str(&text);
         if let Some(upper) = ordinal_case {
@@ -581,13 +597,14 @@ pub fn date_to_char(moment: &Moment, format: &str) -> Result<String> {
     Ok(out)
 }
 
-/// Reads a text by a format. Gives the days since 1970, the time of day and the offset of the zone.
-pub fn parse_with_format(text: &str, format: &str) -> Result<i64> {
+/// Reads a text by a format. Gives the date and time as written and the zone, if there is one.
+pub fn parse_with_format(text: &str, format: &str, session: &Zone) -> Result<(i64, Option<Zone>)> {
     let out_of_range = || DovetailError::sql("22008", format!("date/time field value out of range: \"{text}\""));
     let tokens = parse_date_format(format);
     let (mut year, mut month, mut day, mut day_of_year) = (None, None, None, None);
     let (mut iso_year, mut iso_week_number, mut weekday) = (None, None, None);
-    let (mut hour, mut minute, mut second, mut micros, mut offset) = (0, 0, 0, 0, 0);
+    let (mut hour, mut minute, mut second, mut micros) = (0, 0, 0, 0);
+    let (mut offset, mut zone) = (None::<i64>, None);
     let (mut afternoon, mut half_day, mut before_christ, mut julian) = (None, false, false, None);
     let mut rest = text.trim_start();
     for (i, token) in tokens.iter().enumerate() {
@@ -652,7 +669,7 @@ pub fn parse_with_format(text: &str, format: &str) -> Result<i64> {
         }
         if name == "TZ" || name == "OF" {
             let end = rest.find(|c: char| c.is_whitespace()).unwrap_or(rest.len());
-            offset = dovetail_common::datetime::parse_zone(&rest[..end])?;
+            zone = Some(dovetail_common::datetime::written_zone(&rest[..end], session, 0)?);
             rest = &rest[end..];
             continue;
         }
@@ -670,7 +687,8 @@ pub fn parse_with_format(text: &str, format: &str) -> Result<i64> {
         let fraction = matches!(name, "MS" | "US") || name.starts_with("FF");
         let signed = rest.starts_with(['-', '+']);
         let digits = rest[signed as usize..].bytes().take_while(u8::is_ascii_digit).count();
-        let mut length = if adjacent || fraction { digits.min(width) } else { digits };
+        // A sign takes one of the places if they are counted.
+        let mut length = if adjacent || fraction { digits.min(width - (signed && adjacent && width > 1) as usize) } else { digits };
         if name == "Y,YYY" && rest[length..].starts_with(',') {
             length += 1 + rest[length + 1..].bytes().take_while(u8::is_ascii_digit).take(3).count();
         }
@@ -708,8 +726,8 @@ pub fn parse_with_format(text: &str, format: &str) -> Result<i64> {
             "MI" => minute = n,
             "SS" => second = n,
             "SSSS" | "SSSSS" => (hour, minute, second) = (n / 3600, n / 60 % 60, n % 60),
-            "TZH" => offset += n * 3600,
-            "TZM" => offset += if offset < 0 { -n } else { n } * 60,
+            "TZH" => offset = Some(n * 3600),
+            "TZM" => offset = offset.map(|hours| hours + if hours < 0 { -n } else { n } * 60),
             _ if fraction => micros = n * 10i64.pow(6 - length as u32),
             _ => {}
         }
@@ -724,9 +742,12 @@ pub fn parse_with_format(text: &str, format: &str) -> Result<i64> {
     if !(0..24).contains(&hour) || !(0..60).contains(&minute) || !(0..60).contains(&second) {
         return Err(out_of_range());
     }
-    let mut year = year.unwrap_or(1);
-    if before_christ {
+    // Without a year it is the one before the year 1, as in PostgreSQL.
+    let mut year = year.unwrap_or(0);
+    if before_christ && year > 0 {
         year = 1 - year;
+    } else if year < 0 {
+        year += 1;
     }
     let days = if let Some(days) = julian {
         days
@@ -736,15 +757,18 @@ pub fn parse_with_format(text: &str, format: &str) -> Result<i64> {
     } else if let Some(n) = day_of_year {
         days_from_ymd(year, 1, 1) as i64 + n - 1
     } else {
-        let (month, day) = (month.unwrap_or(1), day.unwrap_or(1));
+        // Zeros count as not given.
+        let given = |n: Option<i64>| n.filter(|n| *n != 0).unwrap_or(1);
+        let (month, day) = (given(month), given(day));
         if !(1..=12).contains(&month) || day < 1 || day > days_in_month(year, month as u32) as i64 {
             return Err(out_of_range());
         }
         days_from_ymd(year, month as u32, day as u32) as i64
     };
     let days = check_date(days)? as i64;
-    let seconds = hour * 3600 + minute * 60 + second - offset;
-    check_timestamp(days * MICROS_PER_DAY + seconds * MICROS_PER_SECOND + micros)
+    let seconds = hour * 3600 + minute * 60 + second;
+    let shown = check_timestamp(days * MICROS_PER_DAY + seconds * MICROS_PER_SECOND + micros)?;
+    Ok((shown, offset.map(Zone::fixed).or(zone)))
 }
 
 #[cfg(test)]
@@ -818,7 +842,7 @@ mod tests {
             ("AM am a.m. P.M.", "PM pm p.m. P.M."),
             ("DDth ddTH FMDDth FMHH24:FMMI \"T\"HH24 RM rm I IY IYYY IDDD Y,YYY", "07th 07TH 7th 14:5 T14 V    v    6 26 2026 130 2,026"),
         ] {
-            let moment = Moment::Timestamp { micros: at, zone: false };
+            let moment = Moment::Timestamp { micros: at, clock: None };
             assert_eq!(date_to_char(&moment, format).unwrap(), expected);
         }
         let interval = Moment::Interval(Interval::parse("1 day 25 hours 3 min").unwrap());
@@ -833,7 +857,7 @@ mod tests {
             ("2026-13-01", "YYYY-MM-DD", Err("22008")),
             ("abc", "YYYY-MM-DD", Err("22007")),
         ] {
-            let result = parse_with_format(text, format).map(dovetail_common::datetime::format_timestamp);
+            let result = parse_with_format(text, format, Zone::utc()).map(|(t, _)| dovetail_common::datetime::format_timestamp(t));
             let result = result.map_err(|e| if let DovetailError::Sql { code, .. } = e { code } else { "" });
             assert_eq!(result, expected.map(str::to_owned), "{text} as {format}");
         }

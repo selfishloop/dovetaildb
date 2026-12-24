@@ -1,10 +1,11 @@
 //! What a connection keeps between statements, and the database as one statement sees it.
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
+use dovetail_common::timezone::Zone;
 use dovetail_common::{DovetailError, Result, SqlType, TableId, Value};
 use dovetail_json::JsonKeyDict;
 use dovetail_query::cast::Names;
@@ -55,8 +56,8 @@ fn checked_setting(name: &str, value: &str) -> Result<String> {
     let is_one_of = |allowed: &[&str]| allowed.iter().any(|a| a.eq_ignore_ascii_case(value));
     let refused = || Err(DovetailError::unsupported(&format!("the value \"{value}\" for \"{name}\"")));
     match name {
-        "timezone" if is_one_of(&["utc", "gmt", "etc/utc", "etc/gmt", "zulu", "z", "utc0", "0", "+00", "+00:00", "default"]) => Ok("UTC".into()),
-        "timezone" => refused(),
+        "timezone" if is_one_of(&["default", "local"]) => Ok("UTC".into()),
+        "timezone" => Ok(Zone::setting(value)?.name().to_owned()),
         "client_encoding" if is_one_of(&["utf8", "utf-8", "unicode"]) => Ok("UTF8".into()),
         "client_encoding" => refused(),
         "datestyle" if value.to_ascii_lowercase().contains("iso") || is_one_of(&["mdy"]) => {
@@ -284,11 +285,12 @@ pub(crate) struct Context<'a> {
     pub now: i64,
     /// The tables that were asked for, with the number of rows that a plan was made for.
     pub used: RefCell<Vec<(u64, Arc<TableEntry>)>>,
+    zone: OnceCell<Zone>,
 }
 
 impl<'a> Context<'a> {
     pub fn new(db: &'a Database, session: &'a Session, catalog: Arc<Catalog>, snapshot: Snapshot, now: i64) -> Self {
-        Context { db, session, catalog, snapshot, now, used: RefCell::default() }
+        Context { db, session, catalog, snapshot, now, used: RefCell::default(), zone: OnceCell::new() }
     }
 
     /// The name in the catalog of what `name` stands for, if `exists` knows it.
@@ -431,6 +433,15 @@ pub(crate) fn parse_name(text: &str) -> Result<String> {
 }
 
 impl Names for Context<'_> {
+    fn zone(&self) -> &Zone {
+        let named = || self.session.setting("timezone").and_then(|name| Zone::named(&name));
+        self.zone.get_or_init(|| named().unwrap_or_else(|| Zone::utc().clone()))
+    }
+
+    fn now(&self) -> i64 {
+        self.now
+    }
+
     fn dict(&self) -> &JsonKeyDict {
         &self.db.json_dict
     }

@@ -5,6 +5,7 @@ use dovetail_common::{format_uuid, SqlType, Value};
 use dovetail_json::{DjbRef, JsonKeyDict};
 
 use crate::array::Array;
+use crate::cast::{Names, Plain};
 
 pub fn float8(n: f64) -> String {
     float(n, format!("{n:e}"), 15)
@@ -46,28 +47,28 @@ fn float(n: f64, shortest: String, max_exponent: i32) -> String {
 
 /// A value as it is sent to clients. NULL gives an empty text; callers check for it before.
 /// `names` turns the number of a table, type and so on into its name.
-pub fn to_text(value: &Value, ty: &SqlType, dict: &JsonKeyDict, names: &dyn Fn(&SqlType, i64) -> String) -> String {
+pub fn to_text(value: &Value, ty: &SqlType, names: &dyn Names) -> String {
     match value {
         Value::Null => String::new(),
         Value::Bool(b) => if *b { "t" } else { "f" }.into(),
-        Value::Int64(n) if ty.is_oid() && *ty != SqlType::Oid => names(ty, *n),
+        Value::Int64(n) if ty.is_oid() && *ty != SqlType::Oid => names.name_of(ty, *n),
         Value::Int64(n) => n.to_string(),
         Value::Float64(n) if *ty == SqlType::Float4 => float4(*n),
         Value::Float64(n) => float8(*n),
         Value::Decimal(d) => d.to_string(),
         Value::Text(s) => s.clone(),
         Value::Blob(b) => bytea(b),
-        Value::Jsonb(b) => json(b, dict),
+        Value::Jsonb(b) => json(b, names.dict()),
         Value::Date(d) => format_date(*d),
         Value::Time(t) => format_time(*t),
         Value::Timestamp(t) => format_timestamp(*t),
-        Value::TimestampTz(t) => format_timestamptz(*t),
+        Value::TimestampTz(t) => format_timestamptz(*t, names.zone()),
         Value::Interval(i) => i.to_string(),
         Value::Uuid(u) => format_uuid(u),
         Value::Array(b) => {
             let item = ty.item().unwrap_or(&SqlType::Text);
             match Array::read(b, item) {
-                Ok(array) => array_text(&array, &|v| to_text(v, item, dict, names)),
+                Ok(array) => array_text(&array, &|v| to_text(v, item, names)),
                 Err(_) => "{}".into(),
             }
         }
@@ -76,7 +77,7 @@ pub fn to_text(value: &Value, ty: &SqlType, dict: &JsonKeyDict, names: &dyn Fn(&
 
 /// [`to_text`] with the numbers of tables, types and so on as they are.
 pub fn without_names(value: &Value, ty: &SqlType, dict: &JsonKeyDict) -> String {
-    to_text(value, ty, dict, &|_, oid| oid.to_string())
+    to_text(value, ty, &Plain(dict))
 }
 
 pub fn bytea(bytes: &[u8]) -> String {

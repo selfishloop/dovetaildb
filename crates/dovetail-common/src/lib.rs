@@ -9,6 +9,7 @@ pub mod german_string;
 pub mod schema;
 pub mod sql_type;
 pub mod sync;
+pub mod timezone;
 pub mod types;
 
 pub use checksum::{crc32c, crc32c_append};

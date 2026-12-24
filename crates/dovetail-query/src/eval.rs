@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicI64, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
 use dovetail_common::datetime::now_micros;
+use dovetail_common::timezone::Zone;
 use dovetail_common::{check_query_canceled, DovetailError, Result, SqlType, Value};
 use dovetail_json::JsonKeyDict;
 
@@ -103,6 +104,14 @@ impl Names for Env<'_> {
 
     fn oid_of(&self, ty: &SqlType, name: &str) -> Result<i64> {
         self.db.oid_of(ty, name)
+    }
+
+    fn zone(&self) -> &Zone {
+        self.db.zone()
+    }
+
+    fn now(&self) -> i64 {
+        self.now
     }
 }
 

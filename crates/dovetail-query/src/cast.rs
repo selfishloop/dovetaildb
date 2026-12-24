@@ -1,6 +1,7 @@
 //! Which types can become which others, and how.
 
-use dovetail_common::datetime::{self, check_date, round_micros, INFINITY, MICROS_PER_DAY, NEG_INFINITY};
+use dovetail_common::datetime::{check_date, now_micros, round_micros, Local, INFINITY, MICROS_PER_DAY, NEG_INFINITY};
+use dovetail_common::timezone::Zone;
 use dovetail_common::{parse_uuid_str, Decimal, DovetailError, Interval, Result, SqlType, Value};
 use dovetail_json::{parse_json_to_djb, DjbRef, DjbTag, JsonKeyDict};
 
@@ -13,6 +14,31 @@ pub trait Names {
     /// The name of the table, type and so on with this number.
     fn name_of(&self, ty: &SqlType, oid: i64) -> String;
     fn oid_of(&self, ty: &SqlType, name: &str) -> Result<i64>;
+    /// The time zone of the session.
+    fn zone(&self) -> &Zone {
+        Zone::utc()
+    }
+    /// The time that the word `now` stands for.
+    fn now(&self) -> i64 {
+        now_micros()
+    }
+}
+
+/// Knows only the keys of JSON objects.
+pub struct Plain<'a>(pub &'a JsonKeyDict);
+
+impl Names for Plain<'_> {
+    fn dict(&self) -> &JsonKeyDict {
+        self.0
+    }
+
+    fn name_of(&self, _: &SqlType, oid: i64) -> String {
+        oid.to_string()
+    }
+
+    fn oid_of(&self, ty: &SqlType, name: &str) -> Result<i64> {
+        Err(invalid(ty, name))
+    }
 }
 
 /// Where a cast may happen, from everywhere to only where it is written.
@@ -194,19 +220,21 @@ pub fn cast(value: Value, from: &SqlType, to: &SqlType, explicit: bool, names: &
         },
         (Value::Decimal(d), t) if t.is_float() => check_float(d.to_f64(), t)?,
         (Value::Date(d), Timestamp(_)) => Value::Timestamp(date_to_micros(d)?),
-        (Value::Date(d), TimestampTz(_)) => Value::TimestampTz(date_to_micros(d)?),
-        (Value::Timestamp(t) | Value::TimestampTz(t), Date) => Value::Date(match t {
+        (Value::Date(d), TimestampTz(_)) => Value::TimestampTz(names.zone().to_utc(date_to_micros(d)?)),
+        (Value::TimestampTz(t), Date | Time(_)) => {
+            return cast(Value::Timestamp(names.zone().to_local(t)), &Timestamp(None), to, explicit, names);
+        }
+        (Value::Timestamp(t), Date) => Value::Date(match t {
             INFINITY => i32::MAX,
             NEG_INFINITY => i32::MIN,
             _ => check_date(t.div_euclid(MICROS_PER_DAY))?,
         }),
-        (Value::Timestamp(t) | Value::TimestampTz(t), Time(_)) => match t {
+        (Value::Timestamp(t), Time(_)) => match t {
             INFINITY | NEG_INFINITY => Value::Null,
             _ => Value::Time(t.rem_euclid(MICROS_PER_DAY)),
         },
-        // The time zone of the session is always UTC.
-        (Value::Timestamp(t), TimestampTz(_)) => Value::TimestampTz(t),
-        (Value::TimestampTz(t), Timestamp(_)) => Value::Timestamp(t),
+        (Value::Timestamp(t), TimestampTz(_)) => Value::TimestampTz(names.zone().to_utc(t)),
+        (Value::TimestampTz(t), Timestamp(_)) => Value::Timestamp(names.zone().to_local(t)),
         (Value::Time(t), Interval) => Value::Interval(dovetail_common::Interval::new(0, 0, t)),
         (Value::Interval(i), Time(_)) => Value::Time(i.micros.rem_euclid(MICROS_PER_DAY)),
         (Value::Jsonb(b), Json) => Value::Text(crate::text::json(&b, names.dict())),
@@ -224,7 +252,7 @@ pub fn cast(value: Value, from: &SqlType, to: &SqlType, explicit: bool, names: &
 
 /// A value as text, as a cast to `text` gives it.
 pub fn value_text(value: &Value, ty: &SqlType, names: &dyn Names) -> String {
-    to_text(value, ty, names.dict(), &|ty, oid| names.name_of(ty, oid))
+    to_text(value, ty, names)
 }
 
 fn date_to_micros(days: i32) -> Result<i64> {
@@ -276,6 +304,9 @@ pub fn parse(text: &str, ty: &SqlType, explicit: bool, names: &dyn Names) -> Res
             Value::Text(text.to_owned())
         }
         SqlType::Array(item) => parse_array(text, &|s| parse(s, item, explicit, names))?.into_value(),
+        SqlType::Date | SqlType::Time(_) | SqlType::Timestamp(_) | SqlType::TimestampTz(_) => {
+            parse_moment(text, ty, &Local { zone: names.zone(), now: names.now() })?
+        }
         SqlType::RegClass | SqlType::RegType | SqlType::RegProc | SqlType::RegNamespace | SqlType::RegRole => {
             match text.trim().parse::<u32>() {
                 Ok(n) => Value::Int64(n as i64),
@@ -285,6 +316,15 @@ pub fn parse(text: &str, ty: &SqlType, explicit: bool, names: &dyn Names) -> Res
         _ => parse_plain(text, ty)?,
     };
     apply_modifier(value, ty, explicit)
+}
+
+fn parse_moment(text: &str, ty: &SqlType, local: &Local) -> Result<Value> {
+    Ok(match ty {
+        SqlType::Date => Value::Date(local.date(text)?),
+        SqlType::Time(_) => Value::Time(local.time(text)?),
+        SqlType::Timestamp(_) => Value::Timestamp(local.timestamp(text)?),
+        _ => Value::TimestampTz(local.timestamptz(text)?),
+    })
 }
 
 /// Reads a text as a value of a type that needs nothing from the database.
@@ -306,17 +346,10 @@ pub fn parse_plain(text: &str, ty: &SqlType) -> Result<Value> {
             check_float(n, ty)?
         }
         Numeric(_) => {
-            let word = text.trim().trim_start_matches(['+', '-']).to_ascii_lowercase();
-            if matches!(word.as_str(), "nan" | "inf" | "infinity") {
-                return Err(DovetailError::unsupported("NaN or infinity in numeric"));
-            }
             Value::Decimal(Decimal::parse_str(text)?)
         }
         Bytea => Value::Blob(parse_bytea(text)?),
-        Date => Value::Date(datetime::parse_date(text)?),
-        Time(_) => Value::Time(datetime::parse_time(text)?),
-        Timestamp(_) => Value::Timestamp(datetime::parse_timestamp(text)?),
-        TimestampTz(_) => Value::TimestampTz(datetime::parse_timestamptz(text)?),
+        Date | Time(_) | Timestamp(_) | TimestampTz(_) => parse_moment(text, ty, &Local::utc())?,
         SqlType::Interval => Value::Interval(self::Interval::parse(text)?),
         Uuid => Value::Uuid(parse_uuid_str(text)?),
         Array(item) => parse_array(text, &|s| parse_plain(s, item))?.into_value(),

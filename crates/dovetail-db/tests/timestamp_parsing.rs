@@ -11,6 +11,7 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use dovetail_common::timezone::Zone;
 use dovetail_common::{
     datetime::{format_timestamp, format_timestamptz, parse_date, parse_time, parse_timestamp, parse_timestamptz},
     Value,
@@ -71,23 +72,23 @@ fn jdbc_seconds_preserved_across_all_tz_formats() {
 
     // TIMESTAMPTZ applies timezone offset to UTC instant (matching PostgreSQL 18 UTC session)
     assert_eq!(
-        format_timestamptz(parse_timestamptz("2026-06-15 12:34:56+00").unwrap()),
+        format_timestamptz(parse_timestamptz("2026-06-15 12:34:56+00").unwrap(), Zone::utc()),
         "2026-06-15 12:34:56+00"
     );
     assert_eq!(
-        format_timestamptz(parse_timestamptz("2026-06-15 12:34:56+03:00").unwrap()),
+        format_timestamptz(parse_timestamptz("2026-06-15 12:34:56+03:00").unwrap(), Zone::utc()),
         "2026-06-15 09:34:56+00"
     );
     assert_eq!(
-        format_timestamptz(parse_timestamptz("2026-06-15 12:34:56-05:00").unwrap()),
+        format_timestamptz(parse_timestamptz("2026-06-15 12:34:56-05:00").unwrap(), Zone::utc()),
         "2026-06-15 17:34:56+00"
     );
     assert_eq!(
-        format_timestamptz(parse_timestamptz("2026-06-15 12:34:56+0530").unwrap()),
+        format_timestamptz(parse_timestamptz("2026-06-15 12:34:56+0530").unwrap(), Zone::utc()),
         "2026-06-15 07:04:56+00"
     );
     assert_eq!(
-        format_timestamptz(parse_timestamptz("2026-06-15 01:00:05+03").unwrap()),
+        format_timestamptz(parse_timestamptz("2026-06-15 01:00:05+03").unwrap(), Zone::utc()),
         "2026-06-14 22:00:05+00"
     );
     // Leap day valid on leap year 2024 & 2000
