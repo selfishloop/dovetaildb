@@ -16,7 +16,7 @@ use dovetail_query::exec::{collect, run};
 use dovetail_query::plan::{Access, Expr, Row};
 use dovetail_sql::lexer::{tokenize, tokens_to_sql, Token};
 use dovetail_sql::{
-    parse_expr_sql, parse_sql, rename_column_in_expr, AlterTableOp, CommentTarget, ConstraintKind as AstKind, CreateIndexStmt,
+    parse_expr_sql, parse_sql, rename_column_in_expr, AlterTableOp, CommentTarget, ConstraintFlags, ConstraintKind as AstKind, CreateIndexStmt,
     CreateTableStmt, CreateTriggerStmt, Expr as Ast, IndexMethod, IndexTarget, RelationKind, SelectStmt, SequenceOptions,
     SqlColumnDef, Statement, StoredExpr, TableConstraint,
 };
@@ -244,6 +244,7 @@ impl<'d> Ddl<'d> {
                     return self.cx().table(name).map(|_| 0);
                 };
                 self.tx.lock_table(self.db, &entry)?;
+                self.check_unused(&entry, "ALTER TABLE")?;
                 let id = entry.id;
                 for op in ops {
                     self.alter_table(entry, op)?;
@@ -339,6 +340,14 @@ impl<'d> Ddl<'d> {
         let labels = std::iter::once(label.to_owned()).chain((1..).map(|i| format!("{label}{i}")));
         let mut names = labels.map(|label| object_name(first, second, &label));
         names.find(|n| !constraints.contains(&n[..]) && !self.catalog.has_relation(&full_name(schema, n))).unwrap_or_default()
+    }
+
+    /// Checks that wait must find the table as it was.
+    fn check_unused(&self, entry: &TableEntry, what: &str) -> Result<()> {
+        match self.tx.deferred.concerns(entry.id) {
+            true => error("55006", format!("cannot {what} \"{}\" because it has pending trigger events", short(entry.name()))),
+            false => Ok(()),
+        }
     }
 
     fn table_with_id(&self, id: u32) -> Result<Arc<TableEntry>> {
@@ -538,6 +547,8 @@ impl<'d> Ddl<'d> {
         if self.is_taken(&name, create.if_not_exists)? {
             return Ok(0);
         }
+        let (expanded, indexes) = if create.like.is_empty() { (None, vec![]) } else { self.expand_like(create).map(|(c, i)| (Some(c), i))? };
+        let create = expanded.as_ref().unwrap_or(create);
         let query = match &create.as_query {
             Some(select) => {
                 // The rows are those that the statement sees.
@@ -630,7 +641,15 @@ impl<'d> Ddl<'d> {
         });
         for constraint in constraints {
             let entry = self.table_with_id(id)?;
-            self.add_constraint(&entry, constraint)?;
+            // There are no rows that would have to be checked.
+            let flags = ConstraintFlags { not_valid: false, ..constraint.flags };
+            self.add_constraint(&entry, &TableConstraint { flags, ..constraint.clone() })?;
+        }
+        for index in &indexes {
+            self.create_index(&CreateIndexStmt { table_name: name.clone(), ..index.clone() })?;
+        }
+        if create.drop_on_commit {
+            self.tx.deferred.drops.push(id);
         }
         let entry = self.table_with_id(id)?;
         self.cx().rules(&entry)?;
@@ -646,6 +665,78 @@ impl<'d> Ddl<'d> {
         rows.finish(self.tx)?;
         entry.state.next_key.store(count + 1, Ordering::Relaxed);
         Ok(count as u64)
+    }
+
+    /// Puts the columns and more of other tables in the place of `LIKE`. Returns also the indexes to make.
+    fn expand_like(&self, create: &CreateTableStmt) -> Result<(CreateTableStmt, Vec<CreateIndexStmt>)> {
+        let (mut create, mut indexes) = (create.clone(), vec![]);
+        // From the last one on, so that the places of the others stay the same.
+        for like in std::mem::take(&mut create.like).iter().rev() {
+            let entry = self.cx().table(&like.table)?.clone();
+            let schema = split_name(entry.name()).0;
+            let stored = |sql: &String| Ok::<_, DovetailError>(StoredExpr { expr: parse_expr_sql(sql)?, sql: sql.clone() });
+            let names = |columns: &[usize]| columns.iter().map(|c| entry.schema.columns[*c].name.clone()).collect::<Vec<_>>();
+            let mut columns = vec![];
+            for (column, own) in entry.schema.columns.iter().zip(&entry.columns) {
+                let identity = match own.identity.is_some() && like.identity {
+                    true => Some(self.identity(&entry, &column.name)?),
+                    false => None,
+                };
+                let default = own.default.as_ref().filter(|_| like.defaults && own.identity.is_none());
+                columns.push(SqlColumnDef {
+                    name: column.name.clone(),
+                    ty: own.ty.clone(),
+                    nullable: column.nullable,
+                    auto_increment: identity.is_some(),
+                    identity_always: own.identity == Some(true),
+                    identity: identity.map(|s| SequenceOptions {
+                        start: Some(s.start),
+                        increment: Some(s.increment),
+                        min: Some(Some(s.min)),
+                        max: Some(Some(s.max)),
+                        cycle: Some(s.cycle),
+                        ..Default::default()
+                    }),
+                    default: default.map(stored).transpose()?,
+                    generated: own.generated.as_ref().filter(|_| like.generated).map(stored).transpose()?,
+                });
+            }
+            create.columns.splice(like.at..like.at, columns);
+            for constraint in &entry.constraints {
+                let (name, kind) = match &constraint.kind {
+                    ConstraintKind::Check(sql) if like.constraints => (Some(constraint.name.clone()), AstKind::Check(stored(sql)?)),
+                    ConstraintKind::PrimaryKey(columns) if like.indexes => (None, AstKind::PrimaryKey(names(columns))),
+                    ConstraintKind::Unique { columns, nulls_not_distinct } if like.indexes => {
+                        (None, AstKind::Unique { columns: names(columns), nulls_not_distinct: *nulls_not_distinct })
+                    }
+                    _ => continue,
+                };
+                create.constraints.push(TableConstraint { name, kind, flags: constraint.flags });
+            }
+            let of_constraint = |index: &JsonIndex| entry.constraints.iter().any(|c| full_name(schema, &c.name) == index.name);
+            for index in entry.indexes.iter().filter(|i| like.indexes && !of_constraint(i)) {
+                let mut columns = names(&index.columns());
+                let (method, target) = match &index.kind {
+                    JsonIndexKind::ScalarBTree | JsonIndexKind::CompositeBTree { .. } => (IndexMethod::BTree, IndexTarget::Columns(columns)),
+                    JsonIndexKind::PathExpression { path_str, .. } => {
+                        (IndexMethod::BTree, IndexTarget::JsonPathExpr { column: columns.remove(0), path: path_str.clone() })
+                    }
+                    JsonIndexKind::Gin => (IndexMethod::Gin, IndexTarget::Columns(columns)),
+                    JsonIndexKind::Fts => (IndexMethod::Fts, IndexTarget::Columns(columns)),
+                };
+                indexes.push(CreateIndexStmt {
+                    name: None,
+                    if_not_exists: false,
+                    table_name: String::new(),
+                    unique: index.unique,
+                    method,
+                    nulls_not_distinct: index.nulls_not_distinct,
+                    target,
+                    predicate: index.predicate.as_ref().map(|p| stored(&p.sql)).transpose()?,
+                });
+            }
+        }
+        Ok((create, indexes))
     }
 
     /// Sets the default of a new column, or how it is generated.
@@ -754,6 +845,7 @@ impl<'d> Ddl<'d> {
 
     fn add_constraint(&mut self, entry: &Arc<TableEntry>, constraint: &TableConstraint) -> Result<()> {
         let (schema, table) = split_name(entry.name());
+        let flags = constraint.flags;
         let name = |first: &str, second: Option<&str>, label: &str| -> Result<String> {
             let Some(name) = &constraint.name else { return Ok(self.free_name(schema, first, second, label)) };
             if entry.constraints.iter().any(|c| c.name == *name) {
@@ -771,7 +863,7 @@ impl<'d> Ddl<'d> {
                 self.is_taken(&full_name(schema, &name), false)?;
                 let full = full_name(schema, &name);
                 let mut new = entry.copy();
-                new.constraints.insert(0, Constraint { name, kind: ConstraintKind::PrimaryKey(columns.clone()) });
+                new.constraints.insert(0, Constraint { name, kind: ConstraintKind::PrimaryKey(columns.clone()), flags });
                 let mut defs = entry.schema.columns.clone();
                 let was_nullable = columns.iter().any(|c| std::mem::take(&mut defs[*c].nullable));
                 let key = match columns[..] {
@@ -820,7 +912,7 @@ impl<'d> Ddl<'d> {
                 self.is_taken(&full, false)?;
                 let plan = IndexPlan::unique(full, &columns, *nulls_not_distinct);
                 let kind = ConstraintKind::Unique { columns, nulls_not_distinct: *nulls_not_distinct };
-                let entry = self.change(entry, |t| t.constraints.push(Constraint { name, kind }))?;
+                let entry = self.change(entry, |t| t.constraints.push(Constraint { name, kind, flags }))?;
                 self.build_indexes(&entry, vec![plan]).map(|_| ())
             }
             AstKind::Check(check) => {
@@ -828,8 +920,8 @@ impl<'d> Ddl<'d> {
                 let column = if let [one] = used[..] { Some(&one.name[..]) } else { None };
                 let name = name(table, column, "check")?;
                 let kind = ConstraintKind::Check(check.sql.clone());
-                let entry = self.change(entry, |t| t.constraints.push(Constraint { name: name.clone(), kind }))?;
-                self.check_rows(&entry, &[name])
+                let entry = self.change(entry, |t| t.constraints.push(Constraint { name: name.clone(), kind, flags }))?;
+                if flags.not_valid { Ok(()) } else { self.check_rows(&entry, &[name]) }
             }
             AstKind::ForeignKey { columns, ref_table, ref_columns, on_delete, on_update } => {
                 let missing = |name: &str| error("42703", format!("column \"{name}\" referenced in foreign key constraint does not exist"));
@@ -883,11 +975,12 @@ impl<'d> Ddl<'d> {
                 }
                 let name = name(table, Some(&Self::joined(entry, &columns)), "fkey")?;
                 let key = ForeignKey { columns, table: parent.id, ref_columns, on_delete: *on_delete, on_update: *on_update };
-                let entry = self.change(entry, |t| t.constraints.push(Constraint { name: name.clone(), kind: ConstraintKind::ForeignKey(key.clone()) }))?;
+                let own = Constraint { name: name.clone(), kind: ConstraintKind::ForeignKey(key.clone()), flags };
+                let entry = self.change(entry, |t| t.constraints.push(own))?;
                 if parent.id != entry.id {
                     self.tx.lock_table(self.db, &parent)?;
                 }
-                self.check_foreign_key(&entry, &name, &key)
+                if flags.not_valid { Ok(()) } else { self.check_foreign_key(&entry, &name, &key) }
             }
         }
     }
@@ -1076,6 +1169,37 @@ impl<'d> Ddl<'d> {
                 self.set_type(&entry, at, ty, using.as_ref())
             }
             AlterTableOp::AddConstraint(constraint) => self.add_constraint(&entry, constraint),
+            AlterTableOp::ValidateConstraint(name) => {
+                let Some(at) = entry.constraints.iter().position(|c| c.name == *name) else {
+                    return error("42704", format!("constraint \"{name}\" of relation \"{table}\" does not exist"));
+                };
+                match &entry.constraints[at].kind {
+                    _ if !entry.constraints[at].flags.not_valid => {}
+                    ConstraintKind::Check(_) => self.check_rows(&entry, &[name.clone()])?,
+                    ConstraintKind::ForeignKey(key) => {
+                        self.tx.lock_table(self.db, &*self.table_with_id(key.table)?)?;
+                        self.check_foreign_key(&entry, name, key)?;
+                    }
+                    _ => {}
+                }
+                if matches!(entry.constraints[at].kind, ConstraintKind::PrimaryKey(_) | ConstraintKind::Unique { .. }) {
+                    let what = "is not a foreign key, check, or not-null constraint";
+                    return error("42809", format!("constraint \"{name}\" of relation \"{table}\" {what}"));
+                }
+                self.change(&entry, |t| t.constraints[at].flags.not_valid = false).map(|_| ())
+            }
+            AlterTableOp::AlterConstraint { name, flags } => {
+                let Some(at) = entry.constraints.iter().position(|c| c.name == *name) else {
+                    return error("42704", format!("constraint \"{name}\" of relation \"{table}\" does not exist"));
+                };
+                if !matches!(entry.constraints[at].kind, ConstraintKind::ForeignKey(_)) {
+                    return error("42809", format!("constraint \"{name}\" of relation \"{table}\" is not a foreign key constraint"));
+                }
+                self.change(&entry, |t| {
+                    let own = &mut t.constraints[at].flags;
+                    (own.deferrable, own.deferred) = (flags.deferrable, flags.deferred);
+                }).map(|_| ())
+            }
             AlterTableOp::DropConstraint { name, if_exists, cascade } => self.drop_constraint(&entry, name, *if_exists, *cascade),
             AlterTableOp::AddIdentity { column, always, options } => {
                 let at = Self::column_of(&entry, column)?;
@@ -1560,6 +1684,7 @@ impl<'d> Ddl<'d> {
         let ids: Vec<u32> = entries.iter().map(|e| e.id).collect();
         for entry in &entries {
             self.tx.lock_table(self.db, entry)?;
+            self.check_unused(entry, "DROP TABLE")?;
             let depends = || error("2BP01", format!("cannot drop table {} because other objects depend on it", short(entry.name())));
             for (child, _) in self.catalog.references_to(entry.id) {
                 if ids.contains(&child.id) {
@@ -1611,6 +1736,7 @@ impl<'d> Ddl<'d> {
             i += 1;
         }
         for entry in entries {
+            self.check_unused(&entry, "TRUNCATE")?;
             let indexes = entry.indexes.iter().map(|i| IndexPlan::of(i)).collect();
             self.rewrite(&entry, entry.copy(), indexes, &[], None)?;
             if restart_identity {
@@ -1635,6 +1761,7 @@ impl<'d> Ddl<'d> {
             }
             return cx.table(&create.table_name).map(|_| ());
         };
+        self.check_unused(&entry, "CREATE INDEX")?;
         let schema = split_name(entry.name()).0.to_owned();
         let column = |name: &String| match entry.schema.column_index(name) {
             Some(at) => Ok(at),

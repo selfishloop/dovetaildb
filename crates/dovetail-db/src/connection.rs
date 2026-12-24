@@ -19,7 +19,8 @@ use dovetail_txn::Snapshot;
 
 use crate::catalog::{Catalog, TableEntry};
 pub use crate::cursor::SqlRowCursor;
-use crate::session::{are_current, Context, Session};
+use crate::deferred::ConstraintId;
+use crate::session::{are_current, split_name, Context, Session};
 use crate::sql_cursor::NamedCursor;
 use crate::tx::{conflict, Tx};
 use crate::write::{columns, only_query, plan, plans, Writer};
@@ -368,6 +369,32 @@ pub(crate) fn none_open<T>(what: &str) -> Result<T> {
     Err(DovetailError::sql("25P01", format!("{what} can only be used in transaction blocks")))
 }
 
+/// The deferrable constraints with these names.
+fn constraints(cx: &Context, names: &[String], wait: bool) -> Result<Vec<ConstraintId>> {
+    let mut ids = vec![];
+    for name in names {
+        let (schema, short) = match name.contains('.') {
+            true => (Some(split_name(name).0), split_name(name).1),
+            false => (None, &name[..]),
+        };
+        let mut is_known = false;
+        for table in cx.catalog.tables.values().filter(|t| schema.is_none_or(|s| split_name(t.name()).0 == s)) {
+            for constraint in table.constraints.iter().filter(|c| c.name == short) {
+                is_known = true;
+                if constraint.flags.deferrable {
+                    ids.push((table.id, constraint.name.clone()));
+                } else if wait {
+                    return Err(DovetailError::sql("42809", format!("constraint \"{short}\" is not deferrable")));
+                }
+            }
+        }
+        if !is_known {
+            return Err(DovetailError::sql("42704", format!("constraint \"{short}\" does not exist")));
+        }
+    }
+    Ok(ids)
+}
+
 impl Client {
     pub fn new(is_shared: bool) -> Client {
         static NEXT: AtomicU32 = AtomicU32::new(1);
@@ -396,6 +423,11 @@ impl Client {
 
     /// Ends the transaction. An error means that it was rolled back.
     pub fn finish(&mut self, db: &Database, commit: bool) -> Result<()> {
+        let is_ready = match &self.tx {
+            Some(tx) if commit && !tx.deferred.is_empty() => self.before_commit(db),
+            _ => Ok(()),
+        };
+        let commit = commit && is_ready.is_ok();
         let result = match self.tx.take() {
             Some(tx) if commit => tx.commit(db),
             Some(tx) => {
@@ -408,7 +440,36 @@ impl Client {
         self.is_implicit = false;
         self.end_cursors(commit && result.is_ok());
         self.end_statement(db, commit && result.is_ok());
-        result
+        is_ready.and(result)
+    }
+
+    /// Does what has waited for the end of the transaction.
+    fn before_commit(&mut self, db: &Database) -> Result<()> {
+        self.writing(db, |session, tx, now| {
+            let catalog = tx.catalog.clone().unwrap_or_else(|| db.catalog_since(&tx.begun_with));
+            Writer::run_waiting(&Context::new(db, session, catalog.clone(), tx.snapshot, now), tx, None)?;
+            let names = tx.deferred.drops.iter().filter_map(|id| catalog.table_with_id(*id)).map(|t| t.name().to_owned());
+            let names: Vec<String> = names.collect();
+            if !names.is_empty() {
+                ddl::execute(db, session, tx, now, &Statement::DropTable { names, if_exists: true, cascade: true })?;
+                tx.deferred.drops.clear();
+            }
+            Ok(())
+        })
+    }
+
+    pub fn set_constraints(&mut self, db: &Database, names: Option<&[String]>, wait: bool) -> Result<()> {
+        if self.tx.is_none() {
+            self.session.notice("25P01", "SET CONSTRAINTS can only be used in transaction blocks");
+            return Ok(());
+        }
+        self.writing(db, |session, tx, now| {
+            let catalog = tx.catalog.clone().unwrap_or_else(|| db.catalog_since(&tx.begun_with));
+            let cx = Context::new(db, session, catalog, tx.snapshot, now);
+            let ids = names.map(|names| constraints(&cx, names, wait)).transpose()?;
+            tx.deferred.set(ids.as_deref(), wait);
+            if wait { Ok(()) } else { Writer::run_waiting(&cx, tx, ids.as_deref()) }
+        })
     }
 
     /// Ends what belongs to a transaction besides its changes.

@@ -179,6 +179,18 @@ fn action(name: &str, action: ForeignKeyAction) -> String {
 }
 
 pub(crate) fn constraint(catalog: &Catalog, table: &TableEntry, constraint: &Constraint, pretty: bool) -> String {
+    let flags = constraint.flags;
+    let words = [
+        (flags.no_inherit, " NO INHERIT"),
+        (flags.deferrable, " DEFERRABLE"),
+        (flags.deferred, " INITIALLY DEFERRED"),
+        (flags.not_valid, " NOT VALID"),
+    ];
+    let words: String = words.iter().filter(|(on, _)| *on).map(|(_, word)| *word).collect();
+    plain_constraint(catalog, table, constraint, pretty) + &words
+}
+
+fn plain_constraint(catalog: &Catalog, table: &TableEntry, constraint: &Constraint, pretty: bool) -> String {
     match &constraint.kind {
         ConstraintKind::PrimaryKey(columns) => format!("PRIMARY KEY ({})", names(table, columns)),
         ConstraintKind::Unique { columns, nulls_not_distinct } => {

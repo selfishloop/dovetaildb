@@ -241,7 +241,13 @@ pub fn cast(value: Value, from: &SqlType, to: &SqlType, explicit: bool, names: &
             }
             None => return Err(out_of_range(t)),
         },
-        (Value::Decimal(d), t) if t.is_float() => check_float(d.to_f64(), t)?,
+        (Value::Decimal(d), t) if t.is_float() => {
+            let n = d.to_f64();
+            if (n.is_infinite() && d.is_finite()) || (n == 0.0 && !d.is_zero()) {
+                return Err(DovetailError::sql("22003", format!("\"{d}\" is out of range for type double precision")));
+            }
+            check_float(n, t)?
+        }
         (Value::Date(d), Timestamp(_)) => Value::Timestamp(date_to_micros(d)?),
         (Value::Date(d), TimestampTz(_)) => Value::TimestampTz(names.zone().to_utc(date_to_micros(d)?)),
         (Value::TimestampTz(t), Date | Time(_)) => {

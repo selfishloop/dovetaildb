@@ -6,6 +6,7 @@ pub mod connection;
 mod copy;
 mod cursor;
 mod ddl;
+mod deferred;
 mod definitions;
 pub mod fts;
 mod fx;

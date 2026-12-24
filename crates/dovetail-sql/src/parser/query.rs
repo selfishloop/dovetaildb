@@ -197,10 +197,14 @@ impl Parser {
             if !all {
                 self.consume_kw("DISTINCT");
             }
+            let had_into = self.into.is_some();
             let right = Box::new(match tight {
                 true => self.parse_query_term()?,
                 false => self.parse_set_operations(true)?,
             });
+            if !had_into {
+                self.no_into()?;
+            }
             if stmt.is_finished() {
                 stmt = as_table(stmt);
             }
@@ -245,7 +249,15 @@ impl Parser {
             stmt.projection = self.parse_select_items()?;
         }
         if self.consume_kw("INTO") {
-            return Err(DovetailError::unsupported("SELECT INTO"));
+            if self.queries != 1 || self.into.is_some() {
+                return Err(DovetailError::syntax("SELECT ... INTO is not allowed here"));
+            }
+            let temporary = self.consume_kw("TEMP") || self.consume_kw("TEMPORARY");
+            if !temporary {
+                self.consume_kw("UNLOGGED");
+            }
+            self.consume_kw("TABLE");
+            self.into = Some((self.parse_qualified_name()?, temporary));
         }
         if self.consume_kw("FROM") {
             stmt.from = Some(self.parse_table_factor()?);
@@ -599,7 +611,11 @@ impl Parser {
                 return Ok(Assignment { columns, value: p.parse_expr()? });
             }
             let columns = vec![p.expect_ident()?];
-            if matches!(p.peek(), Token::LBracket | Token::Dot) {
+            if p.peek() == &Token::Dot {
+                // Nor do columns have fields.
+                return Err(DovetailError::sql("42703", format!("column \"{}\" does not exist", columns[0])));
+            }
+            if p.peek() == &Token::LBracket {
                 return Err(DovetailError::unsupported("an assignment to a part of a column"));
             }
             p.expect_token(Token::Op("="))?;

@@ -2263,3 +2263,792 @@ wait
 = E VERROR C42704
 = Z I
 
+# deferred foreign keys
+Q drop table if exists dc, dp cascade; create table dp (id int primary key, n int unique); create table dc (id int primary key, p int constraint dc_p_fk references dp deferrable initially deferred); insert into dp values (1, 10), (2, 20)
+wait
+= N VNOTICE C00000
+= N VNOTICE C00000
+= C DROP TABLE
+= C CREATE TABLE
+= C CREATE TABLE
+= C INSERT 0 2
+= Z I
+Q insert into dc values (1, 99)
+wait
+= E VERROR C23503 spublic tdc ndc_p_fk
+= Z I
+Q begin
+wait
+= C BEGIN
+= Z T
+Q insert into dc values (1, 5)
+wait
+= C INSERT 0 1
+= Z T
+Q select count(*) from dc
+wait
+= T count:20:8:-1
+= D 1
+= C SELECT 1
+= Z T
+Q insert into dp values (5, 50)
+wait
+= C INSERT 0 1
+= Z T
+Q commit
+wait
+= C COMMIT
+= Z I
+Q begin
+wait
+= C BEGIN
+= Z T
+Q insert into dc values (2, 6)
+wait
+= C INSERT 0 1
+= Z T
+Q commit
+wait
+= E VERROR C23503 spublic tdc ndc_p_fk
+= Z I
+Q select id, p from dc order by id
+wait
+= T id:23:4:-1 p:23:4:-1
+= D 1 | 5
+= C SELECT 1
+= Z I
+Q begin; insert into dc values (3, 7)
+wait
+= C BEGIN
+= C INSERT 0 1
+= Z T
+Q set constraints all immediate
+wait
+= E VERROR C23503 spublic tdc ndc_p_fk
+= Z E
+Q rollback
+wait
+= C ROLLBACK
+= Z I
+Q begin; insert into dc values (3, 7); insert into dp values (7, 70); set constraints all immediate
+wait
+= C BEGIN
+= C INSERT 0 1
+= C INSERT 0 1
+= C SET CONSTRAINTS
+= Z T
+Q insert into dc values (4, 8)
+wait
+= E VERROR C23503 spublic tdc ndc_p_fk
+= Z E
+Q rollback
+wait
+= C ROLLBACK
+= Z I
+Q begin; set constraints dc_p_fk immediate
+wait
+= C BEGIN
+= C SET CONSTRAINTS
+= Z T
+Q insert into dc values (4, 8)
+wait
+= E VERROR C23503 spublic tdc ndc_p_fk
+= Z E
+Q rollback
+wait
+= C ROLLBACK
+= Z I
+Q begin; set constraints dc_p_fk immediate; set constraints dc_p_fk deferred; insert into dc values (4, 8); insert into dp values (8, 80); commit
+wait
+= C BEGIN
+= C SET CONSTRAINTS
+= C SET CONSTRAINTS
+= C INSERT 0 1
+= C INSERT 0 1
+= C COMMIT
+= Z I
+Q select id, p from dc order by id
+wait
+= T id:23:4:-1 p:23:4:-1
+= D 1 | 5
+= D 4 | 8
+= C SELECT 2
+= Z I
+Q delete from dp where id = 5
+wait
+= E VERROR C23503 spublic tdc ndc_p_fk
+= Z I
+Q begin; delete from dp where id = 5; insert into dp values (5, 51); commit
+wait
+= C BEGIN
+= C DELETE 1
+= C INSERT 0 1
+= C COMMIT
+= Z I
+Q begin; delete from dp where id = 5; delete from dc where p = 5; commit
+wait
+= C BEGIN
+= C DELETE 1
+= C DELETE 1
+= C COMMIT
+= Z I
+Q begin; update dp set id = 88 where id = 8; update dc set p = 88 where p = 8; commit
+wait
+= C BEGIN
+= C UPDATE 1
+= C UPDATE 1
+= C COMMIT
+= Z I
+Q select id, p from dc order by id
+wait
+= T id:23:4:-1 p:23:4:-1
+= D 4 | 88
+= C SELECT 1
+= Z I
+Q begin; update dp set id = 8 where id = 88
+wait
+= C BEGIN
+= C UPDATE 1
+= Z T
+Q commit
+wait
+= E VERROR C23503 spublic tdc ndc_p_fk
+= Z I
+Q begin; insert into dc values (9, 9); savepoint a; insert into dc values (10, 10); rollback to a; insert into dp values (9, 90); commit
+wait
+= C BEGIN
+= C INSERT 0 1
+= C SAVEPOINT
+= C INSERT 0 1
+= C ROLLBACK
+= C INSERT 0 1
+= C COMMIT
+= Z I
+Q begin; insert into dc values (11, 11); savepoint a; insert into dp values (11, 110); set constraints all immediate; rollback to a
+wait
+= C BEGIN
+= C INSERT 0 1
+= C SAVEPOINT
+= C INSERT 0 1
+= C SET CONSTRAINTS
+= C ROLLBACK
+= Z T
+Q commit
+wait
+= E VERROR C23503 spublic tdc ndc_p_fk
+= Z I
+Q begin; insert into dc values (11, 11); savepoint a; set constraints all deferred; release a; delete from dc where id = 11; commit
+wait
+= C BEGIN
+= C INSERT 0 1
+= C SAVEPOINT
+= C SET CONSTRAINTS
+= C RELEASE
+= C DELETE 1
+= C COMMIT
+= Z I
+Q select id, p from dc order by id
+wait
+= T id:23:4:-1 p:23:4:-1
+= D 4 | 88
+= D 9 | 9
+= C SELECT 2
+= Z I
+
+# a table with waiting checks
+Q begin; insert into dc values (20, 1); alter table dc add x int
+wait
+= C BEGIN
+= C INSERT 0 1
+= E VERROR C55006
+= Z E
+Q rollback
+wait
+= C ROLLBACK
+= Z I
+Q begin; insert into dc values (20, 1); set constraints all immediate; set constraints all deferred; alter table dc add x int; commit
+wait
+= C BEGIN
+= C INSERT 0 1
+= C SET CONSTRAINTS
+= C SET CONSTRAINTS
+= C ALTER TABLE
+= C COMMIT
+= Z I
+Q begin; insert into dc values (21, 1); drop table dc
+wait
+= C BEGIN
+= C INSERT 0 1
+= E VERROR C55006
+= Z E
+Q rollback
+wait
+= C ROLLBACK
+= Z I
+Q begin; insert into dc values (21, 1); truncate dc
+wait
+= C BEGIN
+= C INSERT 0 1
+= E VERROR C55006
+= Z E
+Q rollback
+wait
+= C ROLLBACK
+= Z I
+Q begin; insert into dc values (21, 1); create index on dc (p); commit
+wait
+= C BEGIN
+= C INSERT 0 1
+= E VERROR C55006
+= Z E
+Q begin; delete from dp where id = 2; alter table dp add y int
+wait
+= E VERROR C25P02
+= Z E
+Q rollback
+wait
+= C ROLLBACK
+= Z I
+Q begin; insert into dp values (30, 300); insert into dc values (30, 30); commit
+wait
+= C BEGIN
+= C INSERT 0 1
+= C INSERT 0 1
+= C COMMIT
+= Z I
+
+# actions of deferrable foreign keys do not wait
+Q drop table if exists da, dr cascade; create table da (id int primary key, p int references dp on delete cascade deferrable initially deferred); create table dr (id int primary key, p int references dp on delete restrict deferrable initially deferred); insert into dp values (40, 400), (41, 410); insert into da values (1, 40); insert into dr values (1, 41)
+wait
+= N VNOTICE C00000
+= N VNOTICE C00000
+= C DROP TABLE
+= C CREATE TABLE
+= C CREATE TABLE
+= C INSERT 0 2
+= C INSERT 0 1
+= C INSERT 0 1
+= Z I
+Q begin; delete from dp where id = 40
+wait
+= C BEGIN
+= C DELETE 1
+= Z T
+Q select count(*) from da
+wait
+= T count:20:8:-1
+= D 0
+= C SELECT 1
+= Z T
+Q commit
+wait
+= C COMMIT
+= Z I
+Q begin; delete from dp where id = 41
+wait
+= C BEGIN
+= E VERROR C23001 spublic tdr ndr_p_fkey
+= Z E
+Q rollback
+wait
+= C ROLLBACK
+= Z I
+Q drop table da, dr
+wait
+= C DROP TABLE
+= Z I
+
+# definitions of constraints
+Q select conname, condeferrable, condeferred, convalidated, connoinherit, pg_get_constraintdef(oid) from pg_constraint where conrelid = 'dc'::regclass order by conname
+wait
+= T conname:19:64:-1 condeferrable:16:1:-1 condeferred:16:1:-1 convalidated:16:1:-1 connoinherit:16:1:-1 pg_get_constraintdef:25:-1:-1
+= D dc_id_not_null | f | f | t | f | NOT NULL id
+= D dc_p_fk | t | t | t | t | FOREIGN KEY (p) REFERENCES dp(id) DEFERRABLE INITIALLY DEFERRED
+= D dc_pkey | f | f | t | t | PRIMARY KEY (id)
+= C SELECT 3
+= Z I
+Q select constraint_name, is_deferrable, initially_deferred from information_schema.table_constraints where table_name = 'dc' and constraint_type <> 'CHECK' order by 1
+wait
+= T constraint_name:19:64:-1 is_deferrable:1043:-1:7 initially_deferred:1043:-1:7
+= D dc_p_fk | YES | YES
+= D dc_pkey | NO | NO
+= C SELECT 2
+= Z I
+Q alter table dc alter constraint dc_p_fk deferrable initially immediate
+wait
+= C ALTER TABLE
+= Z I
+Q insert into dc values (50, 500)
+wait
+= E VERROR C23503 spublic tdc ndc_p_fk
+= Z I
+Q alter table dc alter constraint dc_p_fk not deferrable
+wait
+= C ALTER TABLE
+= Z I
+Q begin; set constraints dc_p_fk deferred
+wait
+= C BEGIN
+= E VERROR C42809
+= Z E
+Q rollback
+wait
+= C ROLLBACK
+= Z I
+Q begin; set constraints dc_p_fk immediate; rollback
+wait
+= C BEGIN
+= C SET CONSTRAINTS
+= C ROLLBACK
+= Z I
+Q select pg_get_constraintdef(oid) from pg_constraint where conname = 'dc_p_fk'
+wait
+= T pg_get_constraintdef:25:-1:-1
+= D FOREIGN KEY (p) REFERENCES dp(id)
+= C SELECT 1
+= Z I
+Q alter table dc alter constraint nothing deferrable
+wait
+= E VERROR C42704
+= Z I
+Q alter table dc alter constraint dc_pkey deferrable
+wait
+= E VERROR C42809
+= Z I
+Q alter table dc drop constraint dc_p_fk; insert into dc values (60, 600)
+wait
+= C ALTER TABLE
+= C INSERT 0 1
+= Z I
+Q alter table dc add constraint fk2 foreign key (p) references dp
+wait
+= E VERROR C23503 spublic tdc nfk2
+= Z I
+Q alter table dc add constraint fk2 foreign key (p) references dp not valid
+wait
+= C ALTER TABLE
+= Z I
+Q insert into dc values (61, 601)
+wait
+= E VERROR C23503 spublic tdc nfk2
+= Z I
+Q alter table dc validate constraint fk2
+wait
+= E VERROR C23503 spublic tdc nfk2
+= Z I
+Q delete from dc where id = 60; alter table dc validate constraint fk2
+wait
+= C DELETE 1
+= C ALTER TABLE
+= Z I
+Q select convalidated, pg_get_constraintdef(oid) from pg_constraint where conname = 'fk2'
+wait
+= T convalidated:16:1:-1 pg_get_constraintdef:25:-1:-1
+= D t | FOREIGN KEY (p) REFERENCES dp(id)
+= C SELECT 1
+= Z I
+Q alter table dc add constraint ck check (id < 30) not valid
+wait
+= C ALTER TABLE
+= Z I
+Q insert into dc values (70, 1)
+wait
+= E VERROR C23514 spublic tdc nck
+= Z I
+Q select convalidated, pg_get_constraintdef(oid) from pg_constraint where conname = 'ck'
+wait
+= T convalidated:16:1:-1 pg_get_constraintdef:25:-1:-1
+= D f | CHECK ((id < 30)) NOT VALID
+= C SELECT 1
+= Z I
+Q alter table dc validate constraint ck
+wait
+= E VERROR C23514 spublic tdc nck
+= Z I
+Q alter table dc validate constraint nothing
+wait
+= E VERROR C42704
+= Z I
+Q alter table dc validate constraint dc_pkey
+wait
+= E VERROR C42809
+= Z I
+Q create table dq (a int check (a > 0) no inherit, b int check (b > 0) deferrable)
+wait
+= E VERROR C42601
+= Z I
+Q create table dq (a int references dp not deferrable initially deferred)
+wait
+= E VERROR C42601
+= Z I
+Q create table dq (a int check (a > 0) no inherit, constraint x foreign key (a) references dp not valid)
+wait
+= C CREATE TABLE
+= Z I
+Q select conname, convalidated, pg_get_constraintdef(oid) from pg_constraint where conrelid = 'dq'::regclass order by 1
+wait
+= T conname:19:64:-1 convalidated:16:1:-1 pg_get_constraintdef:25:-1:-1
+= D dq_a_check | t | CHECK ((a > 0)) NO INHERIT
+= D x | t | FOREIGN KEY (a) REFERENCES dp(id)
+= C SELECT 2
+= Z I
+Q drop table dq, dc, dp
+wait
+= C DROP TABLE
+= Z I
+
+# CREATE TABLE .. (LIKE ..)
+Q drop table if exists l1, l2, l3, l4; create table l1 (id int generated always as identity (start with 5) primary key, n text not null default 'z', m int check (m > 0), g int generated always as (m * 2) stored, u int unique); create index on l1 (n, m); create index l1_part on l1 (m) where m > 3
+wait
+= N VNOTICE C00000
+= N VNOTICE C00000
+= N VNOTICE C00000
+= N VNOTICE C00000
+= C DROP TABLE
+= C CREATE TABLE
+= C CREATE INDEX
+= C CREATE INDEX
+= Z I
+Q create table l2 (like l1)
+wait
+= C CREATE TABLE
+= Z I
+Q insert into l2 values (1, 'a', -5, 7, null) returning *
+wait
+= T id:23:4:-1 n:25:-1:-1 m:23:4:-1 g:23:4:-1 u:23:4:-1
+= D 1 | a | -5 | 7 | NULL
+= C INSERT 0 1
+= Z I
+Q insert into l2 (id) values (1)
+wait
+= E VERROR C23502 spublic tl2 cn
+= Z I
+Q create table l3 (first int, like l1 including all, last int)
+wait
+= C CREATE TABLE
+= Z I
+Q insert into l3 (first, m, u) values (1, 2, 3) returning *
+wait
+= T first:23:4:-1 id:23:4:-1 n:25:-1:-1 m:23:4:-1 g:23:4:-1 u:23:4:-1 last:23:4:-1
+= D 1 | 5 | z | 2 | 4 | 3 | NULL
+= C INSERT 0 1
+= Z I
+Q insert into l3 (first, m) values (1, -2)
+wait
+= E VERROR C23514 spublic tl3 nl1_m_check
+= Z I
+Q insert into l3 (first, m, u) values (1, 2, 3)
+wait
+= E VERROR C23505 spublic tl3 nl3_u_key
+= Z I
+Q select indexname, indexdef from pg_indexes where tablename = 'l3' order by 1
+wait
+= T indexname:19:64:-1 indexdef:25:-1:-1
+= D l3_m_idx | CREATE INDEX l3_m_idx ON public.l3 USING btree (m) WHERE (m > 3)
+= D l3_n_m_idx | CREATE INDEX l3_n_m_idx ON public.l3 USING btree (n, m)
+= D l3_pkey | CREATE UNIQUE INDEX l3_pkey ON public.l3 USING btree (id)
+= D l3_u_key | CREATE UNIQUE INDEX l3_u_key ON public.l3 USING btree (u)
+= C SELECT 4
+= Z I
+Q select conname, contype, pg_get_constraintdef(oid) from pg_constraint where conrelid = 'l3'::regclass and contype <> 'n' order by 1
+wait
+= T conname:19:64:-1 contype:18:1:-1 pg_get_constraintdef:25:-1:-1
+= D l1_m_check | c | CHECK ((m > 0))
+= D l3_pkey | p | PRIMARY KEY (id)
+= D l3_u_key | u | UNIQUE (u)
+= C SELECT 3
+= Z I
+Q create table l4 (like l1 including all excluding indexes excluding defaults)
+wait
+= C CREATE TABLE
+= Z I
+Q select indexname from pg_indexes where tablename = 'l4'
+wait
+= T indexname:19:64:-1
+= C SELECT 0
+= Z I
+Q select column_name, column_default, is_nullable, is_identity, is_generated from information_schema.columns where table_name = 'l4' order by ordinal_position
+wait
+= T column_name:19:64:-1 column_default:1043:-1:-1 is_nullable:1043:-1:7 is_identity:1043:-1:7 is_generated:1043:-1:-1
+= D id | NULL | NO | YES | NEVER
+= D n | NULL | NO | NO | NEVER
+= D m | NULL | YES | NO | NEVER
+= D g | NULL | YES | NO | ALWAYS
+= D u | NULL | YES | NO | NEVER
+= C SELECT 5
+= Z I
+Q create table l5 (like nothing)
+wait
+= E VERROR C42P01
+= Z I
+Q create table l5 (id int, like l1)
+wait
+= E VERROR C42701
+= Z I
+Q drop table l2, l3, l4
+wait
+= C DROP TABLE
+= Z I
+
+# SELECT INTO
+Q drop table if exists i1, i2; select id, n into i1 from (values (1, 'a'), (2, 'b')) v(id, n)
+wait
+= N VNOTICE C00000
+= N VNOTICE C00000
+= C DROP TABLE
+= C SELECT 2
+= Z I
+Q select * from i1 order by id
+wait
+= T id:23:4:-1 n:25:-1:-1
+= D 1 | a
+= D 2 | b
+= C SELECT 2
+= Z I
+Q with x as (select 5 as a) select a + 1 as b into temp i2 from x
+wait
+= C SELECT 1
+= Z I
+Q select * from i2
+wait
+= T b:23:4:-1
+= D 6
+= C SELECT 1
+= Z I
+Q select 1 into i1
+wait
+= E VERROR C42P07
+= Z I
+Q select 1 as c into table i3 union all select 2 order by 1
+wait
+= C SELECT 2
+= Z I
+Q select * from i3 order by 1
+wait
+= T c:23:4:-1
+= D 1
+= D 2
+= C SELECT 2
+= Z I
+Q select 1 union select 2 into i4
+wait
+= E VERROR C42601
+= Z I
+Q select * from (select 1 into i4) x
+wait
+= E VERROR C42601
+= Z I
+Q insert into i1 select 1, 'x' into i4
+wait
+= E VERROR C42601
+= Z I
+Q create view iv as select 1 into i4
+wait
+= E VERROR C0A000
+= Z I
+Q drop table i1, i2, i3
+wait
+= C DROP TABLE
+= Z I
+
+# options of tables
+Q drop table if exists o1, o2, o3; create unlogged table o1 (id int primary key) with (fillfactor = 70)
+wait
+= N VNOTICE C00000
+= N VNOTICE C00000
+= N VNOTICE C00000
+= C DROP TABLE
+= C CREATE TABLE
+= Z I
+Q create table o2 (id int) using heap tablespace pg_default
+wait
+= C CREATE TABLE
+= Z I
+Q create table o3 (id int) tablespace nowhere
+wait
+= E VERROR C42704
+= Z I
+Q create table o3 (id int) using nothing
+wait
+= E VERROR C42704
+= Z I
+Q create table o3 (id int) on commit drop
+wait
+= E VERROR C42P16
+= Z I
+Q insert into o1 values (1); select * from o1
+wait
+= C INSERT 0 1
+= T id:23:4:-1
+= D 1
+= C SELECT 1
+= Z I
+Q create temp table t1 (id int) on commit drop
+wait
+= C CREATE TABLE
+= Z I
+Q select * from t1
+wait
+= E VERROR C42P01
+= Z I
+Q begin; create temp table t1 (id int) on commit drop; insert into t1 values (1), (2)
+wait
+= C BEGIN
+= C CREATE TABLE
+= C INSERT 0 2
+= Z T
+Q select count(*) from t1
+wait
+= T count:20:8:-1
+= D 2
+= C SELECT 1
+= Z T
+Q commit
+wait
+= C COMMIT
+= Z I
+Q select * from t1
+wait
+= E VERROR C42P01
+= Z I
+Q begin; create temp table t1 on commit drop as select 7 as a
+wait
+= C BEGIN
+= C SELECT 1
+= Z T
+Q select * from t1
+wait
+= T a:23:4:-1
+= D 7
+= C SELECT 1
+= Z T
+Q commit
+wait
+= C COMMIT
+= Z I
+Q select * from t1
+wait
+= E VERROR C42P01
+= Z I
+Q begin; create temp table t1 (id int) on commit drop; rollback
+wait
+= C BEGIN
+= C CREATE TABLE
+= C ROLLBACK
+= Z I
+Q begin; savepoint s; create temp table t1 (id int) on commit drop; rollback to s; create temp table t1 (id int); commit
+wait
+= C BEGIN
+= C SAVEPOINT
+= C CREATE TABLE
+= C ROLLBACK
+= C CREATE TABLE
+= C COMMIT
+= Z I
+Q select count(*) from t1
+wait
+= T count:20:8:-1
+= D 0
+= C SELECT 1
+= Z I
+Q create temp table t2 (id int) on commit preserve rows; insert into t2 values (1)
+wait
+= C CREATE TABLE
+= C INSERT 0 1
+= Z I
+Q select * from t2
+wait
+= T id:23:4:-1
+= D 1
+= C SELECT 1
+= Z I
+Q drop table t1, t2, o1, o2
+wait
+= C DROP TABLE
+= Z I
+
+# ON CONFLICT with several unique indexes
+Q drop table if exists oc; create table oc (id int primary key, k int unique, v text); insert into oc values (1, 555, 'a'), (2, 200, 'b')
+wait
+= N VNOTICE C00000
+= C DROP TABLE
+= C CREATE TABLE
+= C INSERT 0 2
+= Z I
+Q insert into oc values (1, 555, 'n') on conflict (k) do update set v = 'u' returning *
+wait
+= T id:23:4:-1 k:23:4:-1 v:25:-1:-1
+= D 1 | 555 | u
+= C INSERT 0 1
+= Z I
+Q insert into oc values (1, 200, 'n') on conflict (k) do update set v = 'w' returning *
+wait
+= T id:23:4:-1 k:23:4:-1 v:25:-1:-1
+= D 2 | 200 | w
+= C INSERT 0 1
+= Z I
+Q insert into oc values (1, 200, 'n') on conflict (id) do update set v = 'x' returning *
+wait
+= T id:23:4:-1 k:23:4:-1 v:25:-1:-1
+= D 1 | 555 | x
+= C INSERT 0 1
+= Z I
+Q insert into oc values (1, 700, 'n') on conflict (k) do update set v = 'y'
+wait
+= E VERROR C23505 spublic toc noc_pkey
+= Z I
+Q insert into oc values (3, 200, 'n') on conflict (id) do nothing
+wait
+= E VERROR C23505 spublic toc noc_k_key
+= Z I
+Q insert into oc values (1, 200, 'n') on conflict do nothing
+wait
+= C INSERT 0 0
+= Z I
+Q select * from oc order by id
+wait
+= T id:23:4:-1 k:23:4:-1 v:25:-1:-1
+= D 1 | 555 | x
+= D 2 | 200 | w
+= C SELECT 2
+= Z I
+Q drop table oc
+wait
+= C DROP TABLE
+= Z I
+Q create table fl (d float8); insert into fl values (1e309)
+wait
+= C CREATE TABLE
+= E VERROR C22003
+= Z I
+Q insert into fl values (1e-400)
+wait
+= E VERROR C42P01
+= Z I
+Q insert into fl values (1e308) returning d
+wait
+= E VERROR C42P01
+= Z I
+Q drop table fl
+wait
+= E VERROR C42P01
+= Z I
+
+# known: the names of NOT NULL constraints are always those that a new table gets
+Q create table nn (id int primary key); alter table nn rename to nn2
+wait
+= C CREATE TABLE
+= C ALTER TABLE
+= Z I
+Q select conname from pg_constraint where conrelid = 'nn2'::regclass order by 1
+wait
+= T conname:19:64:-1
+= D nn_id_not_null
+= D nn_pkey
+= C SELECT 2
+= Z I
+Q drop table nn2
+wait
+= C DROP TABLE
+= Z I
+

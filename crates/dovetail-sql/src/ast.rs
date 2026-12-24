@@ -66,7 +66,7 @@ pub enum Statement {
     /// `is_strong` if the lock keeps others from changing rows.
     LockTable { names: Vec<String>, is_strong: bool, nowait: bool },
     /// `None` for `ALL`
-    SetConstraints(Option<Vec<String>>),
+    SetConstraints { names: Option<Vec<String>>, deferred: bool },
     CreateExtension { name: String, if_not_exists: bool, schema: Option<String> },
     DropExtension { names: Vec<String>, if_exists: bool },
     CreateSchema { name: String, if_not_exists: bool },
@@ -176,6 +176,9 @@ pub enum AlterTableOp {
     SetNullable { column: String, nullable: bool },
     SetType { column: String, ty: SqlType, using: Option<Expr> },
     AddConstraint(TableConstraint),
+    ValidateConstraint(String),
+    /// `ALTER CONSTRAINT name [NOT] DEFERRABLE ..`
+    AlterConstraint { name: String, flags: ConstraintFlags },
     DropConstraint { name: String, if_exists: bool, cascade: bool },
     AddIdentity { column: String, always: bool, options: SequenceOptions },
     /// `SET GENERATED ..` and options of the sequence
@@ -217,6 +220,9 @@ pub struct CreateTableStmt {
     pub temporary: bool,
     pub columns: Vec<SqlColumnDef>,
     pub constraints: Vec<TableConstraint>,
+    pub like: Vec<LikeClause>,
+    /// `ON COMMIT DROP`
+    pub drop_on_commit: bool,
     /// `CREATE TABLE name [(column, ..)] AS query [WITH NO DATA]`
     pub as_query: Option<Box<SelectStmt>>,
     pub as_columns: Vec<String>,
@@ -236,6 +242,56 @@ pub enum ForeignKeyAction {
 pub struct TableConstraint {
     pub name: Option<String>,
     pub kind: ConstraintKind,
+    pub flags: ConstraintFlags,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ConstraintFlags {
+    /// `DEFERRABLE`: it can wait for the end of the transaction.
+    pub deferrable: bool,
+    /// `INITIALLY DEFERRED`: it waits unless `SET CONSTRAINTS` says something else.
+    pub deferred: bool,
+    /// `NOT VALID`: the rows that were there before it have not been checked.
+    pub not_valid: bool,
+    /// `NO INHERIT`, which means nothing as long as no table can have children.
+    pub no_inherit: bool,
+}
+
+impl CreateTableStmt {
+    /// A table without a name and columns, to be completed.
+    pub fn new() -> CreateTableStmt {
+        CreateTableStmt {
+            name: String::new(),
+            if_not_exists: false,
+            temporary: false,
+            columns: vec![],
+            constraints: vec![],
+            like: vec![],
+            drop_on_commit: false,
+            as_query: None,
+            as_columns: vec![],
+            with_data: true,
+        }
+    }
+}
+
+impl Default for CreateTableStmt {
+    fn default() -> Self {
+        CreateTableStmt::new()
+    }
+}
+
+/// `LIKE table [INCLUDING ..]` in `CREATE TABLE`
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct LikeClause {
+    pub table: String,
+    /// The number of columns before it.
+    pub at: usize,
+    pub defaults: bool,
+    pub generated: bool,
+    pub identity: bool,
+    pub constraints: bool,
+    pub indexes: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -978,7 +1034,7 @@ impl Statement {
             DeclareCursor { .. } => "DECLARE CURSOR",
             Fetch { is_move, .. } => return format!("{} {count}", if *is_move { "MOVE" } else { "FETCH" }),
             LockTable { .. } => "LOCK TABLE",
-            SetConstraints(_) => "SET CONSTRAINTS",
+            SetConstraints { .. } => "SET CONSTRAINTS",
             CreateExtension { .. } => "CREATE EXTENSION",
             DropExtension { .. } => "DROP EXTENSION",
         };

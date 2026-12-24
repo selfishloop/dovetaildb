@@ -16,6 +16,7 @@ use dovetail_wal::WalRecord;
 
 use crate::arena::Arena;
 use crate::catalog::{self, Catalog, TableEntry, TableState, CATALOG_TABLE, GONE};
+use crate::deferred::{Deferred, DeferredMark};
 use crate::fx::FxHashMap;
 use crate::json_index::{JsonIndex, JsonIndexKind};
 use crate::Database;
@@ -77,9 +78,12 @@ pub(crate) struct Mark {
     logged: usize,
     arena: u64,
     locks: usize,
+    deferred: DeferredMark,
 }
 
 pub(crate) struct Tx {
+    /// What is done at the end of the transaction.
+    pub deferred: Deferred,
     pub snapshot: Snapshot,
     /// How long to wait for the locks of others.
     pub lock_wait: Duration,
@@ -228,6 +232,7 @@ impl Tx {
     pub fn begin(db: &Database) -> Tx {
         let (begun_with, snapshot) = db.begin_view();
         Tx {
+            deferred: Deferred::default(),
             snapshot,
             lock_wait: db.lock_wait,
             begun_with,
@@ -732,7 +737,7 @@ impl Tx {
     // -----------------------------------------------------------------------------------------
 
     pub fn mark(&self) -> Mark {
-        Mark { undo: self.undo.len(), logged: self.logged.len(), arena: self.arena.len(), locks: self.locks.len() }
+        Mark { undo: self.undo.len(), logged: self.logged.len(), arena: self.arena.len(), locks: self.locks.len(), deferred: self.deferred.mark() }
     }
 
     pub fn savepoint(&mut self, name: &str) {
@@ -758,6 +763,7 @@ impl Tx {
     }
 
     pub fn undo_to(&mut self, db: &Database, mark: Mark) {
+        self.deferred.undo_to(mark.deferred);
         self.deltas.retain(|d| d.undo < mark.undo);
         self.undo_rows(db, mark.undo);
         self.indexed_to = self.indexed_to.min(mark.undo);

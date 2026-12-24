@@ -16,8 +16,9 @@ impl Parser {
     pub(super) fn parse_create(&mut self) -> Result<Statement> {
         let or_replace = self.consume_kws(&["OR", "REPLACE"]);
         let temporary = self.consume_kw("TEMP") || self.consume_kw("TEMPORARY");
-        if self.consume_kw("UNLOGGED") {
-            return Err(DovetailError::unsupported("an UNLOGGED table"));
+        // Such a table is written to the log too, which is only slower.
+        if self.consume_kw("UNLOGGED") && !self.peek_kw("TABLE") {
+            return Err(self.unexpected());
         }
         if self.consume_kw("TABLE") {
             return self.parse_create_table(temporary);
@@ -34,6 +35,9 @@ impl Parser {
             self.expect_kw("AS")?;
             let start = self.position();
             let query = Box::new(self.parse_select()?);
+            if self.into.is_some() {
+                return Err(DovetailError::sql("0A000", "views must not contain SELECT INTO"));
+            }
             let sql = self.text_since(start);
             if self.peek_kw("WITH") {
                 return Err(DovetailError::unsupported("WITH CHECK OPTION"));
@@ -221,24 +225,18 @@ impl Parser {
     fn parse_create_table(&mut self, temporary: bool) -> Result<Statement> {
         let if_not_exists = self.parse_if_not_exists();
         let name = self.parse_qualified_name()?;
-        let mut stmt = CreateTableStmt {
-            name,
-            if_not_exists,
-            temporary,
-            columns: vec![],
-            constraints: vec![],
-            as_query: None,
-            as_columns: vec![],
-            with_data: true,
-        };
+        let mut stmt = CreateTableStmt { name, if_not_exists, temporary, ..CreateTableStmt::new() };
         let names_only = matches!(self.peek_at(2), Token::Comma | Token::RParen);
         if self.peek() == &Token::LParen && names_only {
             let start = self.position();
             stmt.as_columns = self.parse_ident_list()?;
+            self.parse_table_options(&mut stmt)?;
             if !self.peek_kw("AS") {
                 self.rewind(start);
                 stmt.as_columns.clear();
             }
+        } else if self.peek() != &Token::LParen {
+            self.parse_table_options(&mut stmt)?;
         }
         if self.consume_kw("AS") {
             stmt.as_query = Some(Box::new(self.parse_select()?));
@@ -253,9 +251,9 @@ impl Parser {
             loop {
                 let constraint = ["CONSTRAINT", "FOREIGN", "PRIMARY", "UNIQUE", "CHECK", "EXCLUDE"];
                 if self.peek_kw("LIKE") {
-                    return Err(DovetailError::unsupported("CREATE TABLE .. (LIKE ..)"));
-                }
-                if constraint.iter().any(|kw| self.peek_kw(kw)) {
+                    let like = self.parse_like_clause(stmt.columns.len())?;
+                    stmt.like.push(like);
+                } else if constraint.iter().any(|kw| self.peek_kw(kw)) {
                     let constraint = self.parse_table_constraint()?;
                     stmt.constraints.push(constraint);
                 } else {
@@ -272,15 +270,120 @@ impl Parser {
         if !self.consume_kws(&["WITHOUT", "ROWID"]) {
             self.consume_kw("STRICT");
         }
-        if temporary && self.consume_kws(&["ON", "COMMIT"]) && !self.consume_kws(&["PRESERVE", "ROWS"]) {
-            return Err(DovetailError::unsupported("ON COMMIT DROP and DELETE ROWS"));
-        }
-        for clause in ["INHERITS", "PARTITION", "WITH", "TABLESPACE", "USING"] {
+        self.parse_table_options(&mut stmt)?;
+        Ok(Statement::CreateTable(stmt))
+    }
+
+    /// What follows the columns.
+    fn parse_table_options(&mut self, stmt: &mut CreateTableStmt) -> Result<()> {
+        for clause in ["INHERITS", "PARTITION"] {
             if self.peek_kw(clause) {
                 return Err(DovetailError::unsupported(format!("CREATE TABLE .. {clause}")));
             }
         }
-        Ok(Statement::CreateTable(stmt))
+        if self.consume_kw("USING") {
+            let method = self.expect_ident()?;
+            if method != "heap" {
+                return Err(DovetailError::sql("42704", format!("access method \"{method}\" does not exist")));
+            }
+        }
+        if self.peek_kw("WITH") && self.peek_at(1) == &Token::LParen {
+            self.advance();
+            self.skip_storage_parameters()?;
+        } else {
+            self.consume_kws(&["WITHOUT", "OIDS"]);
+        }
+        if self.consume_kws(&["ON", "COMMIT"]) {
+            if !stmt.temporary {
+                return Err(DovetailError::sql("42P16", "ON COMMIT can only be used on temporary tables"));
+            }
+            stmt.drop_on_commit = self.consume_kw("DROP");
+            if !stmt.drop_on_commit && !self.consume_kws(&["PRESERVE", "ROWS"]) {
+                return Err(DovetailError::unsupported("ON COMMIT DELETE ROWS"));
+            }
+        }
+        if self.consume_kw("TABLESPACE") {
+            let space = self.expect_ident()?;
+            if space != "pg_default" {
+                return Err(DovetailError::sql("42704", format!("tablespace \"{space}\" does not exist")));
+            }
+        }
+        Ok(())
+    }
+
+    /// `(fillfactor = 70, ..)`, which only changes how PostgreSQL stores rows.
+    fn skip_storage_parameters(&mut self) -> Result<()> {
+        self.expect_token(Token::LParen)?;
+        while self.peek() != &Token::RParen {
+            if self.advance() == Token::Eof {
+                return Err(self.unexpected());
+            }
+        }
+        self.expect_token(Token::RParen)
+    }
+
+    fn parse_like_clause(&mut self, at: usize) -> Result<LikeClause> {
+        self.expect_kw("LIKE")?;
+        let mut like = LikeClause { table: self.parse_qualified_name()?, at, ..Default::default() };
+        loop {
+            let on = self.consume_kw("INCLUDING");
+            if !on && !self.consume_kw("EXCLUDING") {
+                return Ok(like);
+            }
+            match self.parse_label()?.to_ascii_uppercase().as_str() {
+                "ALL" => (like.defaults, like.generated, like.identity, like.constraints, like.indexes) = (on, on, on, on, on),
+                "DEFAULTS" => like.defaults = on,
+                "GENERATED" => like.generated = on,
+                "IDENTITY" => like.identity = on,
+                "CONSTRAINTS" => like.constraints = on,
+                "INDEXES" => like.indexes = on,
+                // Comments are not copied, and the others only change how PostgreSQL stores or plans.
+                "COMMENTS" | "COMPRESSION" | "STATISTICS" | "STORAGE" => {}
+                _ => return Err(self.unexpected_before()),
+            }
+        }
+    }
+
+    /// `[NOT] DEFERRABLE`, `INITIALLY ..`, `NOT VALID` and `NO INHERIT` after a constraint
+    fn parse_constraint_flags(&mut self, kind: Option<&ConstraintKind>, of_column: bool) -> Result<ConstraintFlags> {
+        let mut flags = ConstraintFlags::default();
+        let mut deferrable = None;
+        loop {
+            if self.consume_kws(&["NOT", "DEFERRABLE"]) {
+                deferrable = Some(false);
+            } else if self.consume_kw("DEFERRABLE") {
+                deferrable = Some(true);
+            } else if self.consume_kws(&["INITIALLY", "DEFERRED"]) {
+                flags.deferred = true;
+            } else if self.consume_kws(&["INITIALLY", "IMMEDIATE"]) {
+                flags.deferred = false;
+            } else if !of_column && self.consume_kws(&["NOT", "VALID"]) {
+                flags.not_valid = true;
+            } else if matches!(kind, Some(ConstraintKind::Check(_))) && self.consume_kws(&["NO", "INHERIT"]) {
+                flags.no_inherit = true;
+            } else if self.consume_kws(&["NOT", "ENFORCED"]) {
+                return Err(DovetailError::unsupported("NOT ENFORCED"));
+            } else if !self.consume_kw("ENFORCED") {
+                break;
+            }
+        }
+        if flags.deferred && deferrable == Some(false) {
+            return Err(DovetailError::syntax("constraint declared INITIALLY DEFERRED must be DEFERRABLE"));
+        }
+        flags.deferrable = flags.deferred || deferrable == Some(true);
+        match kind {
+            Some(ConstraintKind::Check(_)) if flags.deferrable && of_column => Err(DovetailError::syntax("misplaced DEFERRABLE clause")),
+            Some(ConstraintKind::Check(_)) if flags.deferrable => {
+                Err(DovetailError::sql("0A000", "CHECK constraints cannot be marked DEFERRABLE"))
+            }
+            Some(ConstraintKind::PrimaryKey(_) | ConstraintKind::Unique { .. }) if flags.deferrable => {
+                Err(DovetailError::unsupported("a DEFERRABLE primary key or unique constraint"))
+            }
+            Some(ConstraintKind::PrimaryKey(_) | ConstraintKind::Unique { .. }) if flags.not_valid => {
+                Err(DovetailError::sql("0A000", "PRIMARY KEY and UNIQUE constraints cannot be marked NOT VALID"))
+            }
+            _ => Ok(flags),
+        }
     }
 
     fn parse_column_def(&mut self, constraints: &mut Vec<TableConstraint>) -> Result<SqlColumnDef> {
@@ -308,10 +411,14 @@ impl Parser {
                 true => Some(self.expect_ident()?),
                 false => None,
             };
-            let mut add = |kind| constraints.push(TableConstraint { name: constraint.clone(), kind });
+            let mut add = |parser: &mut Self, kind| -> Result<()> {
+                let flags = parser.parse_constraint_flags(Some(&kind), true)?;
+                constraints.push(TableConstraint { name: constraint.clone(), kind, flags });
+                Ok(())
+            };
             if self.consume_kws(&["PRIMARY", "KEY"]) {
                 let _ = self.consume_kw("ASC") || self.consume_kw("DESC");
-                add(ConstraintKind::PrimaryKey(vec![name.clone()]));
+                add(self, ConstraintKind::PrimaryKey(vec![name.clone()]))?;
                 column.nullable = false;
             } else if self.consume_kws(&["NOT", "NULL"]) {
                 if not_null == Some(false) {
@@ -326,7 +433,7 @@ impl Parser {
                 not_null = Some(false);
             } else if self.consume_kw("UNIQUE") {
                 let nulls_not_distinct = self.parse_nulls_distinct();
-                add(ConstraintKind::Unique { columns: vec![name.clone()], nulls_not_distinct });
+                add(self, ConstraintKind::Unique { columns: vec![name.clone()], nulls_not_distinct })?;
             } else if self.consume_kw("AUTO_INCREMENT") || self.consume_kw("AUTOINCREMENT") {
                 column.auto_increment = true;
                 column.nullable = false;
@@ -361,9 +468,11 @@ impl Parser {
                     }
                 }
             } else if self.consume_kw("CHECK") {
-                add(self.parse_check()?);
+                let check = self.parse_check()?;
+                add(self, check)?;
             } else if self.consume_kw("REFERENCES") {
-                add(self.parse_references(vec![name.clone()])?);
+                let references = self.parse_references(vec![name.clone()])?;
+                add(self, references)?;
             } else if self.consume_kw("COLLATE") {
                 let collation = self.parse_qualified_name()?;
                 check_collation(&collation)?;
@@ -393,9 +502,6 @@ impl Parser {
         self.expect_token(Token::LParen)?;
         let check = self.parse_stored_expr()?;
         self.expect_token(Token::RParen)?;
-        if self.consume_kws(&["NOT", "VALID"]) {
-            return Err(DovetailError::unsupported("NOT VALID"));
-        }
         Ok(ConstraintKind::Check(check))
     }
 
@@ -406,6 +512,8 @@ impl Parser {
         };
         let kind = if self.consume_kws(&["PRIMARY", "KEY"]) {
             ConstraintKind::PrimaryKey(self.parse_ident_list()?)
+        } else if self.peek_kw("UNIQUE") && self.peek_kw_at(1, "USING") {
+            return Err(DovetailError::unsupported("a constraint USING INDEX"));
         } else if self.consume_kw("UNIQUE") {
             let nulls_not_distinct = self.parse_nulls_distinct();
             ConstraintKind::Unique { columns: self.parse_ident_list()?, nulls_not_distinct }
@@ -420,7 +528,8 @@ impl Parser {
         } else {
             return Err(self.unexpected());
         };
-        Ok(TableConstraint { name, kind })
+        let flags = self.parse_constraint_flags(Some(&kind), false)?;
+        Ok(TableConstraint { name, kind, flags })
     }
 
     fn parse_references(&mut self, columns: Vec<String>) -> Result<ConstraintKind> {
@@ -443,12 +552,6 @@ impl Parser {
                 if !self.consume_kw("SIMPLE") {
                     return Err(DovetailError::unsupported("MATCH FULL"));
                 }
-            } else if self.consume_kws(&["NOT", "DEFERRABLE"]) || self.consume_kws(&["INITIALLY", "IMMEDIATE"]) {
-                // This is how all constraints are checked.
-            } else if self.peek_kw("DEFERRABLE") || self.peek_kw("INITIALLY") {
-                return Err(DovetailError::unsupported("a DEFERRABLE constraint"));
-            } else if self.consume_kws(&["NOT", "VALID"]) {
-                return Err(DovetailError::unsupported("NOT VALID"));
             } else {
                 return Ok(ConstraintKind::ForeignKey { columns, ref_table, ref_columns, on_delete, on_update });
             }
@@ -563,6 +666,13 @@ impl Parser {
     }
 
     fn parse_alter_table_op(&mut self) -> Result<AlterTableOp> {
+        if self.consume_kws(&["VALIDATE", "CONSTRAINT"]) {
+            return self.expect_ident().map(AlterTableOp::ValidateConstraint);
+        }
+        if self.consume_kws(&["ALTER", "CONSTRAINT"]) {
+            let name = self.expect_ident()?;
+            return Ok(AlterTableOp::AlterConstraint { name, flags: self.parse_constraint_flags(None, true)? });
+        }
         if self.consume_kw("ADD") {
             let constraint = ["CONSTRAINT", "FOREIGN", "PRIMARY", "UNIQUE", "CHECK", "EXCLUDE"];
             if constraint.iter().any(|kw| self.peek_kw(kw)) {
@@ -662,13 +772,7 @@ impl Parser {
         if self.peek_kw("SET") && self.peek_at(1) == &Token::LParen {
             // Storage parameters.
             self.advance();
-            self.advance();
-            while self.peek() != &Token::RParen {
-                if self.advance() == Token::Eof {
-                    return Err(self.unexpected());
-                }
-            }
-            self.advance();
+            self.skip_storage_parameters()?;
             return Ok(AlterTableOp::Nothing { column: None });
         }
         let word = match self.peek() {

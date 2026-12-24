@@ -168,21 +168,7 @@ impl Client {
             }
             Statement::CloseCursor(Some(name)) => return self.close_cursor(name).map(|_| 0),
             Statement::LockTable { names, is_strong, nowait } => return self.lock_tables(db, names, *is_strong, *nowait),
-            Statement::SetConstraints(names) => {
-                if self.tx.is_none() {
-                    self.session.notice("25P01", "SET CONSTRAINTS can only be used in transaction blocks");
-                }
-                // No constraint waits for the end of the transaction.
-                let Some(name) = names.as_ref().and_then(|n| n.first()) else { return Ok(0) };
-                return self.reading(db, |cx| {
-                    let short = split_name(name).1;
-                    let is_known = cx.catalog.tables.values().any(|t| t.constraints.iter().any(|c| c.name == short));
-                    Err(match is_known {
-                        true => DovetailError::sql("42809", format!("constraint \"{short}\" is not deferrable")),
-                        false => DovetailError::sql("42704", format!("constraint \"{short}\" does not exist")),
-                    })
-                });
-            }
+            Statement::SetConstraints { names, deferred } => return self.set_constraints(db, names.as_deref(), *deferred).map(|_| 0),
             Statement::Deallocate(Some(name)) => return Err(DovetailError::sql("26000", format!("prepared statement \"{name}\" does not exist"))),
             Statement::ShowSetting(name) if name == "all" => {
                 let row = |(name, value): (String, String)| vec![text(setting_title(&name)), text(value), text("")];
@@ -550,10 +536,8 @@ impl Database {
             if_not_exists: false,
             temporary: false,
             columns: columns.into_iter().map(column).collect(),
-            constraints: vec![TableConstraint { name: None, kind: ConstraintKind::PrimaryKey(vec![key]) }],
-            as_query: None,
-            as_columns: vec![],
-            with_data: true,
+            constraints: vec![TableConstraint { name: None, kind: ConstraintKind::PrimaryKey(vec![key]), flags: Default::default() }],
+            ..CreateTableStmt::new()
         }))?;
         self.table_id(&name).map_or_else(|| no_relation(&name), Ok)
     }

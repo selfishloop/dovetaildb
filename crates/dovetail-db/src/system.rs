@@ -13,7 +13,7 @@ use dovetail_query::analyze::Analyzer;
 use dovetail_query::array::Array;
 use dovetail_query::cast::{self, Names};
 use dovetail_query::plan::{Relation, Row, Table, TableColumn};
-use dovetail_sql::{ForeignKeyAction, TriggerEvent, TriggerTiming};
+use dovetail_sql::{ConstraintFlags, ForeignKeyAction, TriggerEvent, TriggerTiming};
 
 use crate::catalog::{Constraint, ConstraintKind, Sequence, TableEntry, Trigger, View, FIRST_OID};
 use crate::definitions;
@@ -710,6 +710,12 @@ fn pg_catalog(cx: &Context, name: &str, out: &mut Rows) -> Result<()> {
                     if kind != "f" {
                         row.extend([("confupdtype", text(" ")), ("confdeltype", text(" ")), ("confmatchtype", text(" "))]);
                     }
+                    row.extend([
+                        ("condeferrable", Value::Bool(c.flags.deferrable)),
+                        ("condeferred", Value::Bool(c.flags.deferred)),
+                        ("convalidated", Value::Bool(!c.flags.not_valid)),
+                        ("connoinherit", Value::Bool(c.flags.no_inherit)),
+                    ]);
                     match &c.kind {
                         ConstraintKind::PrimaryKey(columns) | ConstraintKind::Unique { columns, .. } => {
                             row.extend([("conkey", keys(columns)), ("conindid", int(index_of(t, c))), ("connoinherit", Value::Bool(true))]);
@@ -1230,25 +1236,25 @@ fn information_schema(cx: &Context, name: &str, out: &mut Rows) {
         }
         "table_constraints" => {
             for t in user_tables(cx) {
-                let mut constraint = |name: &str, kind: &str, nulls: Value| {
+                let mut constraint = |name: &str, kind: &str, nulls: Value, flags: ConstraintFlags| {
                     add(out, &[place("constraint", &named(t, name)), place("table", t.name())], vec![
                         ("constraint_type", text(kind)),
-                        ("is_deferrable", yes_no(false)),
-                        ("initially_deferred", yes_no(false)),
+                        ("is_deferrable", yes_no(flags.deferrable)),
+                        ("initially_deferred", yes_no(flags.deferred)),
                         ("enforced", yes_no(true)),
                         ("nulls_distinct", nulls),
                     ]);
                 };
                 for c in &t.constraints {
                     match &c.kind {
-                        ConstraintKind::PrimaryKey(_) => constraint(&c.name, "PRIMARY KEY", Value::Null),
-                        ConstraintKind::Unique { nulls_not_distinct, .. } => constraint(&c.name, "UNIQUE", yes_no(!nulls_not_distinct)),
-                        ConstraintKind::Check(_) => constraint(&c.name, "CHECK", Value::Null),
-                        ConstraintKind::ForeignKey(_) => constraint(&c.name, "FOREIGN KEY", Value::Null),
+                        ConstraintKind::PrimaryKey(_) => constraint(&c.name, "PRIMARY KEY", Value::Null, c.flags),
+                        ConstraintKind::Unique { nulls_not_distinct, .. } => constraint(&c.name, "UNIQUE", yes_no(!nulls_not_distinct), c.flags),
+                        ConstraintKind::Check(_) => constraint(&c.name, "CHECK", Value::Null, c.flags),
+                        ConstraintKind::ForeignKey(_) => constraint(&c.name, "FOREIGN KEY", Value::Null, c.flags),
                     }
                 }
                 for (i, _) in t.schema.columns.iter().enumerate().filter(|(_, c)| !c.nullable) {
-                    constraint(&not_null_name(t, i), "CHECK", Value::Null);
+                    constraint(&not_null_name(t, i), "CHECK", Value::Null, ConstraintFlags::default());
                 }
             }
         }

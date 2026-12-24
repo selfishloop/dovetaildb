@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use dovetail_common::{ColumnDef, DataType, Decimal, DovetailError, PageId, Result, SqlType, TableId, TableSchema, Value, INVALID_PAGE_ID};
 use dovetail_query::plan::Table;
-use dovetail_sql::{ForeignKeyAction, SelectStmt, Statement, TriggerEvent, TriggerTiming};
+use dovetail_sql::{ConstraintFlags, ForeignKeyAction, SelectStmt, Statement, TriggerEvent, TriggerTiming};
 use dovetail_storage::BTree;
 
 use crate::json_index::{self, JsonIndex, JsonIndexKind};
@@ -59,6 +59,7 @@ impl Column {
 pub(crate) struct Constraint {
     pub name: String,
     pub kind: ConstraintKind,
+    pub flags: ConstraintFlags,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -737,6 +738,12 @@ fn encode_table(table: &TableEntry) -> Vec<u8> {
     out.u32(table.constraints.len() as u32);
     for constraint in &table.constraints {
         out.text(&constraint.name);
+        let flags = constraint.flags;
+        if flags != ConstraintFlags::default() {
+            out.u8(5);
+            let all = [flags.deferrable, flags.deferred, flags.not_valid, flags.no_inherit];
+            out.u8(all.iter().enumerate().map(|(i, on)| (*on as u8) << i).sum());
+        }
         match &constraint.kind {
             ConstraintKind::PrimaryKey(columns) => {
                 out.u8(0);
@@ -859,7 +866,14 @@ fn decode_table(bytes: &[u8]) -> Result<StoredTable> {
     let mut constraints = vec![];
     for _ in 0..input.u32()? {
         let name = input.text()?;
-        let kind = match input.u8()? {
+        let (mut code, mut flags) = (input.u8()?, ConstraintFlags::default());
+        if code == 5 {
+            let bits = input.u8()?;
+            let is_on = |i: u8| bits >> i & 1 == 1;
+            flags = ConstraintFlags { deferrable: is_on(0), deferred: is_on(1), not_valid: is_on(2), no_inherit: is_on(3) };
+            code = input.u8()?;
+        }
+        let kind = match code {
             0 => ConstraintKind::PrimaryKey(input.numbers()?),
             n @ (1 | 2) => ConstraintKind::Unique { columns: input.numbers()?, nulls_not_distinct: n == 2 },
             3 => ConstraintKind::Check(input.text()?),
@@ -872,7 +886,7 @@ fn decode_table(bytes: &[u8]) -> Result<StoredTable> {
             }),
             _ => return Err(corrupt("constraint")),
         };
-        constraints.push(Constraint { name, kind });
+        constraints.push(Constraint { name, kind, flags });
     }
     let entry = TableEntryParts { id, schema, columns, constraints, key, rows };
     Ok(StoredTable { is_old: false, root, entry, old_keys: vec![], old_indexes: vec![], old_counter: None })
@@ -887,7 +901,7 @@ fn decode_old_table(schema: TableSchema, root: PageId, mut input: In) -> Result<
     let add = |constraints: &mut Vec<Constraint>, name: String, kind| -> String {
         let names = std::iter::once(name.clone()).chain((1..).map(|i| format!("{name}{i}")));
         let name = names.into_iter().find(|n| constraints.iter().all(|c| c.name != *n)).unwrap_or_default();
-        constraints.push(Constraint { name: name.clone(), kind });
+        constraints.push(Constraint { name: name.clone(), kind, flags: ConstraintFlags::default() });
         name
     };
     let (mut old_keys, mut old_indexes, mut old_counter, mut rows) = (vec![], vec![], None, 0);

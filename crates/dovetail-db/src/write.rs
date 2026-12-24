@@ -21,7 +21,8 @@ use dovetail_storage::{decode_i64_key, encode_i64_key, encode_row, row_xmin_xmax
 use dovetail_txn::lock_manager::{lock_block, note_blocker, Blocker};
 use dovetail_txn::Snapshot;
 
-use crate::catalog::{ConstraintKind, ForeignKey, TableEntry, Trigger};
+use crate::catalog::{Constraint, ConstraintKind, ForeignKey, TableEntry, Trigger};
+use crate::deferred::{Check, ConstraintId};
 use crate::rules::{key_text, storage_of, violation, Rules};
 use crate::session::{split_name, Context};
 use crate::tx::{conflict, Key, Put, Tx};
@@ -255,6 +256,37 @@ impl<'w> Writer<'w> {
         }
         writer.finish()?;
         Ok(affected)
+    }
+
+    /// Does the checks that have waited, all of them or those of some constraints.
+    pub fn run_waiting(cx: &'w Context<'w>, tx: &'w mut Tx, only: Option<&[ConstraintId]>) -> Result<()> {
+        let mut writer = Writer::new(cx, tx, 0);
+        writer.tx.deferred.start();
+        let mut from = 0;
+        while let Some((at, waiting)) = writer.tx.deferred.next(from) {
+            from = at + 1;
+            if only.is_some_and(|only| !only.contains(&waiting.constraint)) {
+                continue;
+            }
+            let ((child, name), table, check) = (waiting.constraint.clone(), waiting.table, waiting.check.clone());
+            // Both tables may be gone.
+            let child = cx.catalog.table_with_id(child).cloned();
+            let found = child.and_then(|c| c.constraints.iter().position(|own| own.name == name).map(|at| (c, at)));
+            if let (Some((child, constraint)), Some(table)) = (found, cx.catalog.table_with_id(table).cloned()) {
+                match check {
+                    Check::Needs { keys, values } => writer.check_parent(&child, constraint, &keys, &values)?,
+                    Check::Lost { old, new } => writer.follow(&child, constraint, &table, &old, new)?,
+                }
+            }
+            writer.tx.deferred.done(at);
+        }
+        Ok(())
+    }
+
+    /// If the check of a foreign key has to wait for the end of the transaction.
+    fn waits(&self, child: &TableEntry, constraint: &Constraint) -> bool {
+        let flags = constraint.flags;
+        flags.deferrable && self.tx.deferred.waits(child.id, &constraint.name, flags.deferred)
     }
 
     fn new(cx: &'w Context<'w>, tx: &'w mut Tx, depth: usize) -> Self {
@@ -707,7 +739,17 @@ impl<'w> Writer<'w> {
                     (is_live == Some(true)).then_some(key)
                 }
                 Arbiter::Index(i) => match entry.indexes[*i].unique_key(&entry.schema, &bytes)? {
-                    Some(value) => entry.indexes[*i].other_row_with(&value, &key)?,
+                    Some(value) => match entry.indexes[*i].other_row_with(&value, &key)? {
+                        // The row with the same key may have the same value too.
+                        None => {
+                            let same = |r: &[u8]| -> Result<bool> {
+                                let is_live = row_xmin_xmax(r).is_some_and(|(_, xmax)| xmax == 0);
+                                Ok(is_live && entry.indexes[*i].unique_key(&entry.schema, r)?.as_ref() == Some(&value))
+                            };
+                            entry.tree.get_with(&key, same)?.transpose()?.filter(|same| *same).map(|_| key)
+                        }
+                        other => other,
+                    },
                     None => None,
                 },
             };
@@ -848,8 +890,23 @@ impl<'w> Writer<'w> {
     fn finish(&mut self) -> Result<()> {
         while let Some(event) = self.queue.pop_front() {
             match event {
-                Event::Needs { child, constraint, keys, values } => self.check_parent(&child, constraint, &keys, &values)?,
-                Event::Lost { child, constraint, parent, old, new } => self.follow(&child, constraint, &parent, &old, new)?,
+                Event::Needs { child, constraint, keys, values } => match &child.constraints[constraint] {
+                    own if self.waits(&child, own) => {
+                        self.tx.deferred.push((child.id, own.name.clone()), child.id, Check::Needs { keys, values });
+                    }
+                    _ => self.check_parent(&child, constraint, &keys, &values)?,
+                },
+                Event::Lost { child, constraint, parent, old, new } => {
+                    let own = &child.constraints[constraint];
+                    let foreign = foreign_key(&child, constraint)?;
+                    let action = if new.is_some() { foreign.on_update } else { foreign.on_delete };
+                    // Only the check waits, never what follows from the change.
+                    if action == ForeignKeyAction::NoAction && self.waits(&child, own) {
+                        self.tx.deferred.push((child.id, own.name.clone()), parent.id, Check::Lost { old, new });
+                    } else {
+                        self.follow(&child, constraint, &parent, &old, new)?;
+                    }
+                }
                 Event::After { table, event, old, new } => {
                     self.fire(&table, TriggerTiming::After, event, old.as_deref(), new.as_deref())?;
                 }

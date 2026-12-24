@@ -20,6 +20,8 @@ struct Parser {
     queries: usize,
     /// The most levels below the current one in what was read at it so far.
     levels: usize,
+    /// `SELECT .. INTO [TEMPORARY] name`
+    into: Option<(String, bool)>,
 }
 
 pub fn parse_sql(sql: &str) -> Result<Statement> {
@@ -96,7 +98,7 @@ fn is_reserved_as_alias(word: &str) -> bool {
 impl Parser {
     fn new(sql: &str) -> Result<Self> {
         let (tokens, offsets) = tokenize_with_offsets(sql)?;
-        Ok(Parser { tokens, offsets, sql: sql.to_owned(), pos: 0, depth: 0, queries: 0, levels: 0 })
+        Ok(Parser { tokens, offsets, sql: sql.to_owned(), pos: 0, depth: 0, queries: 0, levels: 0, into: None })
     }
 
     fn peek(&self) -> &Token {
@@ -170,6 +172,23 @@ impl Parser {
         match self.peek() {
             Token::Eof => Ok(()),
             _ => Err(self.unexpected()),
+        }
+    }
+
+    fn no_into(&self) -> Result<()> {
+        match self.into {
+            None => Ok(()),
+            Some(_) => Err(DovetailError::syntax("SELECT ... INTO is not allowed here")),
+        }
+    }
+
+    /// A query that is a statement.
+    fn queried(&mut self, select: SelectStmt) -> Statement {
+        match self.into.take() {
+            None => Statement::Select(select),
+            Some((name, temporary)) => {
+                Statement::CreateTable(CreateTableStmt { name, temporary, as_query: Some(Box::new(select)), ..CreateTableStmt::new() })
+            }
         }
     }
 
@@ -286,26 +305,33 @@ impl Parser {
     }
 
     fn parse_statement(&mut self) -> Result<Statement> {
+        let stmt = self.parse_any_statement()?;
+        self.no_into()?;
+        Ok(stmt)
+    }
+
+    fn parse_any_statement(&mut self) -> Result<Statement> {
         let Token::Ident(word) = self.peek().clone() else {
             return match self.peek() {
-                Token::LParen => self.parse_select().map(Statement::Select),
+                Token::LParen => self.parse_select().map(|s| self.queried(s)),
                 _ => Err(self.unexpected()),
             };
         };
         let word = word.to_ascii_uppercase();
         if matches!(word.as_str(), "SELECT" | "VALUES" | "TABLE") {
-            return self.parse_select().map(Statement::Select);
+            return self.parse_select().map(|s| self.queried(s));
         }
         self.advance();
         Ok(match word.as_str() {
             "WITH" => {
                 let ctes = self.parse_ctes()?;
+                self.no_into()?;
                 if self.at_change() {
                     self.parse_change(ctes)?
                 } else {
                     let mut select = self.parse_select()?;
                     select.ctes.splice(0..0, ctes);
-                    Statement::Select(select)
+                    self.queried(select)
                 }
             }
             "INSERT" => Statement::Insert(self.parse_insert(vec![])?),
@@ -676,10 +702,11 @@ impl Parser {
         }
         if self.consume_kw("CONSTRAINTS") {
             let names = if self.consume_kw("ALL") { None } else { Some(self.comma_list(|p| p.parse_qualified_name())?) };
-            if !self.consume_kw("DEFERRED") {
+            let deferred = self.consume_kw("DEFERRED");
+            if !deferred {
                 self.expect_kw("IMMEDIATE")?;
             }
-            return Ok(Statement::SetConstraints(names));
+            return Ok(Statement::SetConstraints { names, deferred });
         }
         for word in ["AUTHORIZATION", "ROLE"] {
             if self.consume_kw(word) {
