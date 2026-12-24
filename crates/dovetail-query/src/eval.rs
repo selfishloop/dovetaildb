@@ -2,7 +2,7 @@
 
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::hash::{BuildHasher, Hasher, RandomState};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -22,7 +22,7 @@ use crate::exec::{self, HashTable};
 use crate::func::{array as arrays, Args, Kind};
 use crate::plan::{Access, Call, Expr, LockedTable, Order, Relation, Row, Subquery, SubqueryKind, Table};
 use crate::text::push_record_field;
-use crate::value::{compare, compare_nullable, push_key};
+use crate::value::{compare, compare_nullable, push_key, KeyTable};
 
 /// The rows and columns of a table that a query wants.
 pub struct ScanRequest<'a> {
@@ -86,6 +86,8 @@ pub struct Env<'a> {
     /// Rows of CTEs, recursions and joins.
     pub(crate) rows: RefCell<HashMap<usize, Rc<Vec<Row>>>>,
     pub(crate) tables: RefCell<HashMap<usize, Arc<HashTable>>>,
+    /// How often an index was used in place of the hash table with this number.
+    lookups: RefCell<HashMap<usize, u64>>,
     /// Rows of tables, with their keys, as they were before the statement changed them; by OID.
     pub(crate) frozen: RefCell<HashMap<i64, Rc<Vec<Row>>>>,
 }
@@ -107,7 +109,7 @@ enum Answer {
 /// The right side of an IN.
 #[derive(Default)]
 struct ValueSet {
-    keys: HashSet<Vec<u8>>,
+    keys: KeyTable,
     has_null: bool,
     /// All rows if they have several columns, for comparisons with NULL.
     rows: Vec<Row>,
@@ -146,6 +148,7 @@ impl<'a> Env<'a> {
             sets: RefCell::default(),
             rows: RefCell::default(),
             tables: RefCell::default(),
+            lookups: RefCell::default(),
             frozen: RefCell::default(),
         }
     }
@@ -276,7 +279,7 @@ impl ValueSet {
         if row.contains(&Value::Null) {
             self.has_null = true;
         } else {
-            self.keys.insert(row_key(row));
+            self.keys.insert(&row_key(row));
         }
         if row.len() > 1 {
             self.rows.push(row.to_vec());
@@ -292,7 +295,7 @@ impl ValueSet {
         if known {
             let mut key = vec![];
             row.iter().for_each(|v| push_key(v, &mut key));
-            if self.keys.contains(&key) {
+            if self.keys.get(&key).is_some() {
                 return Some(true);
             }
             if !self.has_null {
@@ -567,6 +570,15 @@ pub fn eval_owned(expr: &Expr, scope: &Scope, env: &Env) -> Result<Value> {
 }
 
 impl Env<'_> {
+    /// If a hash table should take the place of an index that can be used `limit` times. It is asked
+    /// for once only, as the table can fail.
+    pub(crate) fn is_table_worth_it(&self, id: usize, limit: u64) -> bool {
+        let mut lookups = self.lookups.borrow_mut();
+        let count = lookups.entry(id).or_default();
+        *count += 1;
+        *count == limit || self.tables.borrow().contains_key(&id)
+    }
+
     /// The set with this number, which `items` gives the first time.
     fn set(&self, id: usize, items: impl FnOnce() -> Result<Vec<Value>>) -> Result<Rc<ValueSet>> {
         if let Some(set) = self.sets.borrow().get(&id) {

@@ -700,8 +700,9 @@ pub enum Source {
     Join(Box<Join>),
     Filter { source: Box<Source>, condition: Expr },
     /// The rows of a source for which the keys have the values of the probes, by a hash table that is
-    /// kept under `id`. The source does not depend on other rows.
-    Lookup { source: Box<Source>, keys: Vec<Expr>, probes: Vec<Expr>, slots: Vec<usize>, filter: Option<Expr>, id: usize },
+    /// kept under `id`. The source does not depend on other rows. `direct` finds the same rows with an
+    /// index, which is better for the first so many times.
+    Lookup { source: Box<Source>, direct: Option<(Box<Source>, u64)>, keys: Vec<Expr>, probes: Vec<Expr>, slots: Vec<usize>, filter: Option<Expr>, id: usize },
 }
 
 /// By hand, because it calls itself and must not use up the stack.
@@ -717,7 +718,7 @@ impl Clone for Source {
             Source::Functions { calls, ordinality, offset, filter } => Source::Functions { calls: calls.clone(), ordinality: ordinality.clone(), offset: offset.clone(), filter: filter.clone() },
             Source::Join(a) => Source::Join(a.clone()),
             Source::Filter { source, condition } => Source::Filter { source: source.clone(), condition: condition.clone() },
-            Source::Lookup { source, keys, probes, slots, filter, id } => Source::Lookup { source: source.clone(), keys: keys.clone(), probes: probes.clone(), slots: slots.clone(), filter: filter.clone(), id: id.clone() },
+            Source::Lookup { source, direct, keys, probes, slots, filter, id } => Source::Lookup { source: source.clone(), direct: direct.clone(), keys: keys.clone(), probes: probes.clone(), slots: slots.clone(), filter: filter.clone(), id: id.clone() },
         }
     }
 }
@@ -749,8 +750,9 @@ impl Source {
                 join.right.exprs(f);
                 join.keys.iter().flat_map(|(l, r)| [l, r]).chain(&join.on).for_each(|e| f(e, 0));
             }
-            Source::Lookup { source, keys, probes, filter, .. } => {
+            Source::Lookup { source, direct, keys, probes, filter, .. } => {
                 source.exprs(f);
+                direct.iter().for_each(|(scan, _)| scan.exprs(f));
                 keys.iter().chain(probes).chain(filter).for_each(|e| f(e, 0));
             }
         }
@@ -782,8 +784,9 @@ impl Source {
                 join.right.exprs_mut(f);
                 join.keys.iter_mut().flat_map(|(l, r)| [l, r]).chain(&mut join.on).for_each(|e| f(e, 0));
             }
-            Source::Lookup { source, keys, probes, filter, .. } => {
+            Source::Lookup { source, direct, keys, probes, filter, .. } => {
                 source.exprs_mut(f);
+                direct.iter_mut().for_each(|(scan, _)| scan.exprs_mut(f));
                 keys.iter_mut().chain(probes).chain(filter).for_each(|e| f(e, 0));
             }
         }

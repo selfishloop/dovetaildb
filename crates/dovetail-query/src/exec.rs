@@ -16,7 +16,7 @@ use crate::parallel::in_parts;
 use crate::plan::*;
 use crate::text::push_record_field;
 use crate::cast::value_text;
-use crate::value::{compare_nullable, push_key, KeyMap, KeySet};
+use crate::value::{compare_nullable, push_key, KeyTable};
 use crate::window::run_window;
 
 /// Rows of one side of a join.
@@ -24,8 +24,9 @@ use crate::window::run_window;
 pub struct HashTable {
     /// The values for the slots of this side.
     rows: Vec<Row>,
-    /// The first and the last row with a key.
-    ends: KeyMap<(u32, u32)>,
+    keys: KeyTable,
+    /// For each key its first and its last row.
+    ends: Vec<(u32, u32)>,
     /// For each row the next one with the same key.
     next: Vec<u32>,
 }
@@ -39,21 +40,19 @@ impl HashTable {
         self.rows.push(row);
         self.next.push(NO_ROW);
         let Some(key) = key else { return Ok(()) };
-        match self.ends.get_mut(key) {
-            Some((_, last)) => {
-                self.next[*last as usize] = number;
-                *last = number;
-            }
-            None => {
-                self.ends.insert(key.to_vec(), (number, number));
-            }
+        let (place, is_new) = self.keys.add(key);
+        if is_new {
+            self.ends.push((number, number));
+        } else {
+            let last = std::mem::replace(&mut self.ends[place].1, number);
+            self.next[last as usize] = number;
         }
         Ok(())
     }
 
     /// The numbers of the rows with a key, in the order in which they were added.
     fn with_key(&self, key: &[u8]) -> impl Iterator<Item = usize> + '_ {
-        let mut at = self.ends.get(key).map_or(NO_ROW, |(first, _)| *first);
+        let mut at = self.keys.get(key).map_or(NO_ROW, |place| self.ends[place].0);
         std::iter::from_fn(move || {
             let found = (at != NO_ROW).then_some(at as usize)?;
             at = self.next[found];
@@ -148,8 +147,8 @@ pub fn run(plan: &Plan, parent: Option<&Scope>, env: &Env, takes: bool, sink: Em
             emit_all(sort(input, keys, keep.filter(|_| !limit.is_empty()), parent, env)?, sink)
         }
         Plan::Distinct(input) => {
-            let mut seen = KeySet::default();
-            run(input, parent, env, takes, &mut |row| if seen.insert(row_key(row)) { hand_on(sink, row) } else { Ok(true) })
+            let (mut seen, mut key) = (KeyTable::default(), vec![]);
+            run(input, parent, env, takes, &mut |row| if seen.insert(key_in(row, &mut key)) { hand_on(sink, row) } else { Ok(true) })
         }
         Plan::DistinctOn { input, keys } => {
             let mut last: Option<Vec<u8>> = None;
@@ -240,13 +239,13 @@ pub fn run(plan: &Plan, parent: Option<&Scope>, env: &Env, takes: bool, sink: Em
             emit_copies(&rows, sink)
         }
         Plan::Recursive { id, base, step, distinct } => {
-            let mut seen = KeySet::default();
+            let (mut seen, mut key) = (KeyTable::default(), vec![]);
             let mut part: &Plan = base;
             loop {
                 check_query_canceled()?;
                 let mut found = vec![];
                 let more = run(part, parent, env, true, &mut |row| {
-                    if *distinct && !seen.insert(row_key(row)) {
+                    if *distinct && !seen.insert(key_in(row, &mut key)) {
                         return Ok(true);
                     }
                     found.push(row.clone());
@@ -309,6 +308,13 @@ fn count(e: &Expr, scope: &Scope, env: &Env, what: &str) -> Result<Option<usize>
             Err(DovetailError::sql(code, format!("{what} must not be negative")))
         }
     }
+}
+
+/// The key of a whole row, in memory that is used again.
+fn key_in<'k>(row: &[Value], key: &'k mut Vec<u8>) -> &'k [u8] {
+    key.clear();
+    row.iter().for_each(|v| push_key(v, key));
+    key
 }
 
 fn key_of(exprs: &[Expr], scope: &Scope, env: &Env) -> Result<Vec<u8>> {
@@ -434,12 +440,20 @@ fn run_source(source: &Source, row: &mut Row, parent: Option<&Scope>, env: &Env,
             }
         }),
         Source::Join(join) => run_join(join, row, parent, env, sink),
-        Source::Lookup { source, keys, probes, slots, filter, id } => {
+        Source::Lookup { source, direct, keys, probes, slots, filter, id } => {
             let mut key = vec![];
             if !join_key(probes.iter(), &Scope::new(row, parent), env, &mut key)? {
                 return Ok(true);
             }
-            let table = build(source, keys.iter(), slots, Some(*id), row.len(), parent, env)?;
+            let read = || build(source, keys.iter(), slots, Some(*id), row.len(), parent, env);
+            let table = match direct {
+                None => read()?,
+                // If something in the other rows leads to an error, the index goes on giving the right ones.
+                Some((scan, limit)) => match env.is_table_worth_it(*id, *limit).then(read) {
+                    Some(Ok(table)) => table,
+                    _ => return run_source(scan, row, parent, env, sink),
+                },
+            };
             for i in table.with_key(&key) {
                 for (slot, value) in slots.iter().zip(&table.rows[i]) {
                     row[*slot] = value.clone();
@@ -697,43 +711,101 @@ struct Accumulator {
 
 #[derive(Default)]
 struct Kept {
-    seen: KeySet,
-    /// Arguments and order keys, if the order matters.
-    rows: Vec<Row>,
+    /// The arguments that have come, for DISTINCT.
+    seen: KeyTable,
+    /// Arguments and order keys of one row after the other, which are added at the end.
+    values: Vec<Value>,
 }
 
-struct Group {
-    keys: Row,
-    set: usize,
+/// The groups in the order of their first rows. What belongs to them lies one after the other.
+struct Groups {
+    numbers: KeyTable,
+    keys: Vec<Value>,
+    sets: Vec<usize>,
     calls: Vec<Accumulator>,
 }
 
-/// The groups in the order of their first rows, and their numbers.
-type Groups = (Vec<Group>, KeyMap<usize>);
+impl Groups {
+    fn add(&mut self, plan: &AggregatePlan, keys: impl Iterator<Item = Value>, set: usize) {
+        self.keys.extend(keys);
+        self.sets.push(set);
+        self.calls.extend(plan.calls.iter().map(|c| Accumulator { state: State::new(c.kind), kept: (c.distinct || !c.order.is_empty()).then(Box::default) }));
+    }
+
+    /// Adds the groups of later rows, so that the result is the same as if all had come here.
+    fn merge(&mut self, plan: &AggregatePlan, definitions: &[Call], later: Groups) -> Result<()> {
+        let mut keys = later.keys.into_iter();
+        let mut accumulators = later.calls.into_iter();
+        for (i, set) in later.sets.into_iter().enumerate() {
+            let (number, is_new) = self.numbers.add(later.numbers.key(i));
+            if is_new {
+                self.keys.extend(keys.by_ref().take(plan.keys.len()));
+                self.sets.push(set);
+                self.calls.extend(accumulators.by_ref().take(plan.calls.len()));
+                continue;
+            }
+            keys.by_ref().take(plan.keys.len()).for_each(drop);
+            let own = &mut self.calls[number * plan.calls.len()..];
+            for (((acc, other), call), definition) in own.iter_mut().zip(accumulators.by_ref().take(plan.calls.len())).zip(&plan.calls).zip(definitions) {
+                let (Some(kept), Some(more)) = (&mut acc.kept, other.kept) else {
+                    acc.state.merge(definition, other.state)?;
+                    continue;
+                };
+                if !call.distinct {
+                    kept.values.extend(more.values);
+                    continue;
+                }
+                let mut values = more.values.into_iter();
+                let width = call.args.len() + call.order.len();
+                for i in 0..more.seen.len() {
+                    let row = values.by_ref().take(width);
+                    if kept.seen.insert(more.seen.key(i)) { kept.values.extend(row) } else { row.for_each(drop) }
+                }
+            }
+        }
+        Ok(())
+    }
+}
 
 fn run_aggregate(plan: &AggregatePlan, parent: Option<&Scope>, env: &Env, sink: Emit) -> Result<bool> {
     let definitions: Vec<Call> = plan.calls.iter().map(|c| Call { kind: c.kind, args: &c.types, ret: &c.ret, names: env }).collect();
-    let can_merge = plan.calls.iter().all(|c| !c.distinct && c.order.is_empty() && c.kind.can_merge());
-    let parts = if can_merge { in_parts(&plan.input, parent, env, |env| find_groups(plan, parent, env))? } else { None };
+    let can_merge = plan.calls.iter().all(|c| c.distinct || !c.order.is_empty() || c.kind.can_merge());
+    let parts = if can_merge { in_parts(&plan.input, parent, env, |env| find_groups(plan, parent, env, true))? } else { None };
     let groups = match parts {
-        Some(parts) => merge_groups(parts, &definitions)?,
-        None => find_groups(plan, parent, env)?.0,
+        Some(parts) => {
+            let mut parts = parts.into_iter();
+            let mut groups = parts.next().ok_or_else(|| DovetailError::sql("XX000", "internal error: no parts"))?;
+            for part in parts {
+                check_query_canceled()?;
+                groups.merge(plan, &definitions, part)?;
+            }
+            groups
+        }
+        None => find_groups(plan, parent, env, false)?,
     };
-    for mut group in groups {
-        let mut row = std::mem::take(&mut group.keys);
-        for ((call, definition), acc) in plan.calls.iter().zip(&definitions).zip(&mut group.calls) {
+    drop(groups.numbers);
+    let (mut keys, mut accumulators) = (groups.keys.into_iter(), groups.calls.into_iter());
+    for set in groups.sets {
+        let mut row = Row::with_capacity(plan.keys.len() + plan.calls.len() + 1);
+        row.extend(keys.by_ref().take(plan.keys.len()));
+        for ((call, definition), mut acc) in plan.calls.iter().zip(&definitions).zip(accumulators.by_ref().take(plan.calls.len())) {
             let count = call.args.len();
-            let mut rows = acc.kept.take().map_or(vec![], |kept| kept.rows);
-            rows.sort_by(|a, b| {
-                let mut orders = call.order.iter().zip(a[count..].iter().zip(&b[count..])).map(|(k, (a, b))| compare_by(k, a, b));
-                orders.find(|o| o.is_ne()).unwrap_or(Ordering::Equal)
-            });
-            for args in &rows {
-                acc.state.add(definition, &args[..count])?;
+            let values = acc.kept.take().map_or(vec![], |kept| kept.values);
+            if !values.is_empty() {
+                let mut rows: Vec<&[Value]> = values.chunks_exact(count + call.order.len()).collect();
+                if !call.order.is_empty() {
+                    rows.sort_by(|a, b| {
+                        let mut orders = call.order.iter().zip(a[count..].iter().zip(&b[count..])).map(|(k, (a, b))| compare_by(k, a, b));
+                        orders.find(|o| o.is_ne()).unwrap_or(Ordering::Equal)
+                    });
+                }
+                for args in rows {
+                    acc.state.add(definition, &args[..count])?;
+                }
             }
             row.push(acc.state.result(definition)?);
         }
-        row.push(Value::Int64(group.set as i64));
+        row.push(Value::Int64(set as i64));
         if !hand_on(sink, &mut row)? {
             return Ok(false);
         }
@@ -741,74 +813,66 @@ fn run_aggregate(plan: &AggregatePlan, parent: Option<&Scope>, env: &Env, sink: 
     Ok(true)
 }
 
-/// Puts the groups of all parts together, so that they are the same as those of all rows.
-fn merge_groups(parts: Vec<Groups>, definitions: &[Call]) -> Result<Vec<Group>> {
-    let mut parts = parts.into_iter();
-    let Some((mut groups, mut numbers)) = parts.next() else { return Ok(vec![]) };
-    for (more, keys) in parts {
-        check_query_canceled()?;
-        let mut keys: Vec<_> = keys.into_iter().collect();
-        keys.sort_unstable_by_key(|(_, number)| *number);
-        for (group, (key, _)) in more.into_iter().zip(keys) {
-            match numbers.get(&key) {
-                Some(number) => {
-                    for ((acc, other), definition) in groups[*number].calls.iter_mut().zip(group.calls).zip(definitions) {
-                        acc.state.merge(definition, other.state)?;
-                    }
-                }
-                None => {
-                    numbers.insert(key, groups.len());
-                    groups.push(group);
-                }
-            }
-        }
-    }
-    Ok(groups)
-}
-
-fn find_groups(plan: &AggregatePlan, parent: Option<&Scope>, env: &Env) -> Result<Groups> {
-    let new_group = |keys: Row, set: usize| Group {
-        keys,
-        set,
-        calls: plan.calls.iter().map(|c| Accumulator { state: State::new(c.kind), kept: (c.distinct || !c.order.is_empty()).then(Box::default) }).collect(),
-    };
+/// With `is_part`, the groups can be merged with those of other rows.
+fn find_groups(plan: &AggregatePlan, parent: Option<&Scope>, env: &Env, is_part: bool) -> Result<Groups> {
     let definitions: Vec<Call> = plan.calls.iter().map(|c| Call { kind: c.kind, args: &c.types, ret: &c.ret, names: env }).collect();
-    let mut groups: Vec<Group> = vec![];
-    let mut numbers: KeyMap<usize> = KeyMap::default();
+    let mut groups = Groups { numbers: KeyTable::default(), keys: vec![], sets: vec![], calls: vec![] };
     // Without keys there is a group even if there are no rows.
     for (set, _) in plan.sets.iter().enumerate().filter(|(_, keys)| !keys.contains(&true)) {
         let keys = vec![Value::Null; plan.keys.len()];
-        numbers.insert(group_key(&keys, set), groups.len());
-        groups.push(new_group(keys, set));
+        groups.numbers.add(&group_key(&keys, set));
+        groups.add(plan, keys.into_iter(), set);
     }
     let mut args: Vec<Option<Row>> = vec![];
     // Most queries have one grouping set and need no copies of the arguments.
-    let is_simple = plan.sets.len() == 1 && !plan.sets[0].contains(&false) && plan.calls.iter().all(|c| !c.distinct && c.order.is_empty());
+    let is_simple = plan.sets.len() == 1 && !plan.sets[0].contains(&false) && plan.calls.iter().all(|c| c.order.is_empty());
     let mut key = vec![];
     run(&plan.input, parent, env, false, &mut |row| {
         let scope = Scope::new(row, parent);
         if is_simple {
             let number = match &plan.keys[..] {
                 [] => 0,
-                keys => {
+                [e] => {
+                    let value = e.eval(&scope, env)?;
                     key.clear();
-                    let values = keys.iter().map(|e| e.eval(&scope, env)).collect::<Result<Vec<Cow<Value>>>>()?;
-                    values.iter().for_each(|v| push_key(v, &mut key));
-                    match numbers.get(&key) {
-                        Some(number) => *number,
-                        None => {
-                            numbers.insert(key.clone(), groups.len());
-                            groups.push(new_group(values.into_iter().map(Cow::into_owned).collect(), 0));
-                            groups.len() - 1
-                        }
+                    push_key(&value, &mut key);
+                    let (number, is_new) = groups.numbers.add(&key);
+                    if is_new {
+                        groups.add(plan, std::iter::once(value.into_owned()), 0);
                     }
+                    number
+                }
+                keys => {
+                    let values = keys.iter().map(|e| e.eval(&scope, env)).collect::<Result<Vec<Cow<Value>>>>()?;
+                    key.clear();
+                    values.iter().for_each(|v| push_key(v, &mut key));
+                    let (number, is_new) = groups.numbers.add(&key);
+                    if is_new {
+                        groups.add(plan, values.into_iter().map(Cow::into_owned), 0);
+                    }
+                    number
                 }
             };
-            for ((call, definition), acc) in plan.calls.iter().zip(&definitions).zip(&mut groups[number].calls) {
+            for ((call, definition), acc) in plan.calls.iter().zip(&definitions).zip(&mut groups.calls[number * plan.calls.len()..]) {
                 if let Some(filter) = &call.filter {
                     if filter.test(&scope, env)? != Some(true) {
                         continue;
                     }
+                }
+                if let Some(kept) = &mut acc.kept {
+                    let values = call.args.iter().map(|e| e.eval(&scope, env)).collect::<Result<Vec<Cow<Value>>>>()?;
+                    key.clear();
+                    values.iter().for_each(|v| push_key(v, &mut key));
+                    if !kept.seen.insert(&key) {
+                        continue;
+                    }
+                    let values = values.into_iter().map(Cow::into_owned);
+                    if is_part {
+                        kept.values.extend(values);
+                    } else {
+                        acc.state.add(definition, &values.collect::<Row>())?;
+                    }
+                    continue;
                 }
                 match &call.args[..] {
                     [] => acc.state.add(definition, &[])?,
@@ -839,18 +903,19 @@ fn find_groups(plan: &AggregatePlan, parent: Option<&Scope>, env: &Env) -> Resul
         for (set, included) in plan.sets.iter().enumerate() {
             let part = |(key, included): (&Value, &bool)| if *included { key.clone() } else { Value::Null };
             let keys: Row = keys.iter().zip(included).map(part).collect();
-            let number = *numbers.entry(group_key(&keys, set)).or_insert_with(|| {
-                groups.push(new_group(keys, set));
-                groups.len() - 1
-            });
-            for ((call, definition), (acc, args)) in plan.calls.iter().zip(&definitions).zip(groups[number].calls.iter_mut().zip(&args)) {
+            let (number, is_new) = groups.numbers.add(&group_key(&keys, set));
+            if is_new {
+                groups.add(plan, keys.into_iter(), set);
+            }
+            let own = &mut groups.calls[number * plan.calls.len()..];
+            for ((call, definition), (acc, args)) in plan.calls.iter().zip(&definitions).zip(own.iter_mut().zip(&args)) {
                 let Some(args) = args else { continue };
                 if let Some(kept) = &mut acc.kept {
-                    if call.distinct && !kept.seen.insert(row_key(&args[..call.args.len()])) {
+                    if call.distinct && !kept.seen.insert(key_in(&args[..call.args.len()], &mut key)) {
                         continue;
                     }
-                    if !call.order.is_empty() {
-                        kept.rows.push(args.clone());
+                    if is_part || !call.order.is_empty() {
+                        kept.values.extend(args.iter().cloned());
                         continue;
                     }
                 }
@@ -859,7 +924,7 @@ fn find_groups(plan: &AggregatePlan, parent: Option<&Scope>, env: &Env) -> Resul
         }
         Ok(true)
     })?;
-    Ok((groups, numbers))
+    Ok(groups)
 }
 
 fn group_key(keys: &[Value], set: usize) -> Vec<u8> {
@@ -881,22 +946,25 @@ fn run_set_operation(
     sink: Emit,
 ) -> Result<bool> {
     if kind == SetKind::Union {
-        let mut seen = KeySet::default();
+        let (mut seen, mut key) = (KeyTable::default(), vec![]);
         for part in [left, right] {
-            if !run(part, parent, env, takes, &mut |row| if all || seen.insert(row_key(row)) { hand_on(sink, row) } else { Ok(true) })? {
+            if !run(part, parent, env, takes, &mut |row| if all || seen.insert(key_in(row, &mut key)) { hand_on(sink, row) } else { Ok(true) })? {
                 return Ok(false);
             }
         }
         return Ok(true);
     }
-    let mut counts: KeyMap<usize> = KeyMap::default();
+    let (mut keys, mut counts, mut key): (_, Vec<usize>, _) = (KeyTable::default(), vec![], vec![]);
     run(right, parent, env, false, &mut |row| {
-        *counts.entry(row_key(row)).or_default() += 1;
+        match keys.add(key_in(row, &mut key)) {
+            (_, true) => counts.push(1),
+            (number, false) => counts[number] += 1,
+        }
         Ok(true)
     })?;
     run(left, parent, env, takes, &mut |row| {
-        let key = row_key(row);
-        let wanted = match (kind, all, counts.get_mut(&key)) {
+        let key = key_in(row, &mut key);
+        let wanted = match (kind, all, keys.get(key).map(|number| &mut counts[number])) {
             (SetKind::Intersect, _, None | Some(0)) => false,
             (SetKind::Intersect, all, Some(n)) => {
                 *n = if all { *n - 1 } else { 0 };
@@ -909,7 +977,8 @@ fn run_set_operation(
             (_, true, _) => true,
             (_, false, Some(_)) => false,
             (_, false, None) => {
-                counts.insert(key, 1);
+                keys.add(key);
+                counts.push(1);
                 true
             }
         };

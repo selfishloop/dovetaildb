@@ -9,7 +9,7 @@ use std::sync::Arc;
 const ROWS: i64 = 120_000;
 
 /// `random() < 2` is always true, but keeps the rows of a table in one thread.
-const QUERIES: [&str; 13] = [
+const QUERIES: [&str; 20] = [
     "SELECT count(*), sum(v), min(v), max(s), avg(v), bool_and(v >= 0), bit_or(v) FROM t WHERE {}",
     "SELECT g, count(*), sum(v), min(s), any_value(s) FROM t WHERE {} GROUP BY g",
     "SELECT s, count(*) FROM t WHERE {} GROUP BY s",
@@ -23,6 +23,13 @@ const QUERIES: [&str; 13] = [
     "SELECT id, g FROM t WHERE {} ORDER BY g LIMIT 50 OFFSET 7",
     "SELECT id, v, s FROM t WHERE v % 7 = 1 AND {} ORDER BY v + 1, s",
     "SELECT p.id, (SELECT count(*) FROM t WHERE t.g = p.id AND {}) FROM p ORDER BY p.id",
+    "SELECT count(DISTINCT v), sum(DISTINCT g), count(DISTINCT s), max(id), avg(DISTINCT n) FROM t WHERE {}",
+    "SELECT g, count(DISTINCT v % 50), string_agg(DISTINCT s, ',') FROM t WHERE {} GROUP BY g",
+    "SELECT s, count(DISTINCT g), count(*) FILTER (WHERE v > 500), array_agg(v ORDER BY v DESC, id) FROM t WHERE {} GROUP BY s",
+    "SELECT g, v % 3, count(DISTINCT s) FROM t WHERE {} GROUP BY CUBE (g, v % 3)",
+    "SELECT string_agg(DISTINCT s, ',' ORDER BY s) FROM t WHERE {}",
+    "SELECT id, count(*) FROM t WHERE {} GROUP BY id",
+    "SELECT count(DISTINCT nullif(v, 5)), count(DISTINCT v) FILTER (WHERE id > 100000) FROM t WHERE {}",
 ];
 
 fn check(c: &mut Connection, when: &str) {

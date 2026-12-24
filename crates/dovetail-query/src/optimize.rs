@@ -104,6 +104,7 @@ fn estimate(source: &Source) -> f64 {
             if join.dependent || join.keys.is_empty() { left * right } else { left.max(right) }
         }
         Source::Filter { source, .. } => estimate(source) * 0.3,
+        Source::Lookup { direct: Some((scan, _)), .. } => estimate(scan),
         Source::Lookup { source, .. } => (estimate(source) * 0.01).max(1.0),
     }
 }
@@ -167,6 +168,11 @@ fn may_be_range(ty: &SqlType) -> bool {
     use SqlType::*;
     matches!(ty, Int2 | Int4 | Int8 | Oid | Date | Time(_) | Timestamp(_) | TimestampTz(_) | Text | Varchar(_) | Name | Float4 | Float8)
 }
+
+/// The time for one lookup in an index is enough to read about so many rows one after the other.
+const ROWS_PER_LOOKUP: u64 = 64;
+/// Larger tables are not put into memory only because an index is used often.
+const MAX_KEPT_ROWS: u64 = 5_000_000;
 
 impl Analyzer<'_> {
     /// A plan for the rows of `source` that fulfill all conditions.
@@ -399,7 +405,15 @@ impl Analyzer<'_> {
                 let mut uses_outer = false;
                 scan.access.exprs(&mut |e| uses_outer |= has_outer(e));
                 let pairs: Vec<_> = conditions.iter().filter_map(is_probe).collect();
-                if !uses_outer && !pairs.is_empty() {
+                // An index gives few rows at once, but after many times all of them have been read more slowly.
+                let may_change = scan.table.rows <= MAX_KEPT_ROWS && !conditions.iter().any(Expr::has_subquery);
+                if !pairs.is_empty() && (!uses_outer || may_change) {
+                    let direct = uses_outer.then(|| {
+                        let mut direct = scan.clone();
+                        direct.filter = Expr::all(conditions.clone());
+                        scan.access = Access::All;
+                        (Box::new(Source::Scan(direct)), (scan.table.rows / ROWS_PER_LOOKUP).max(100))
+                    });
                     // This runs once for every row of the query around, so a hash table pays off.
                     let (inner, outer): (Vec<_>, Vec<_>) =
                         conditions.into_iter().filter(|c| is_probe(c).is_none()).partition(|c| !has_outer(c) && !c.has_subquery());
@@ -407,6 +421,7 @@ impl Analyzer<'_> {
                     let (keys, probes) = pairs.into_iter().unzip();
                     Source::Lookup {
                         source: Box::new(Source::Scan(scan)),
+                        direct,
                         keys,
                         probes,
                         slots: slots.into_iter().collect(),
@@ -827,8 +842,11 @@ fn prune_source(source: &mut Source, slots: &Slots, uses: &HashMap<usize, usize>
                 read_source_in_place(&mut join.right);
             }
         }
-        Source::Lookup { source, slots: own, .. } => {
+        Source::Lookup { source, direct, slots: own, .. } => {
             own.retain(|s| slots.contains(s));
+            if let Some((scan, _)) = direct {
+                prune_source(scan, slots, uses, once);
+            }
             prune_source(source, slots, uses, once);
         }
     }

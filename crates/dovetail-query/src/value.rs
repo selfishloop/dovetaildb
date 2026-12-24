@@ -276,66 +276,150 @@ mod tests {
 // Hash tables with the keys of `push_key`
 // ---------------------------------------------------------------------------------------------
 
-pub type KeyMap<V> = std::collections::HashMap<Vec<u8>, V, KeyHash>;
-pub type KeySet = std::collections::HashSet<Vec<u8>, KeyHash>;
+/// Numbers for keys, from 0 in the order in which they came. All keys lie in one piece of memory, so
+/// that millions of them need little more than their bytes.
+#[derive(Default)]
+pub struct KeyTable {
+    /// The upper half is a part of the hash, the lower half the number + 1. 0 is a free place.
+    slots: Vec<u64>,
+    bytes: Vec<u8>,
+    /// Where each key ends.
+    ends: Vec<usize>,
+}
 
-/// Hashes short keys much faster than the standard library. Every table has a secret of its own, so
-/// that nobody can choose values that all end in the same place.
-#[derive(Clone)]
-pub struct KeyHash([u64; 2]);
+impl KeyTable {
+    pub fn len(&self) -> usize {
+        self.ends.len()
+    }
 
-impl Default for KeyHash {
-    fn default() -> KeyHash {
+    pub fn is_empty(&self) -> bool {
+        self.ends.is_empty()
+    }
+
+    #[inline]
+    pub fn key(&self, number: usize) -> &[u8] {
+        let start = if number == 0 { 0 } else { self.ends[number - 1] };
+        &self.bytes[start..self.ends[number]]
+    }
+
+    /// The number of a key, or the place in `slots` for it.
+    #[inline]
+    fn find(&self, hash: u32, key: &[u8]) -> Result<usize, usize> {
+        let mask = self.slots.len() - 1;
+        let mut at = hash as usize & mask;
+        loop {
+            let slot = self.slots[at];
+            if slot == 0 {
+                return Err(at);
+            }
+            if (slot >> 32) as u32 == hash {
+                let number = (slot as u32 - 1) as usize;
+                if self.key(number) == key {
+                    return Ok(number);
+                }
+            }
+            at = (at + 1) & mask;
+        }
+    }
+
+    pub fn get(&self, key: &[u8]) -> Option<usize> {
+        if self.slots.is_empty() { None } else { self.find(hash_key(key), key).ok() }
+    }
+
+    /// The number of a key, and if it is new.
+    #[inline]
+    pub fn add(&mut self, key: &[u8]) -> (usize, bool) {
+        if (self.ends.len() + 1) * 3 > self.slots.len() * 2 {
+            self.grow();
+        }
+        let hash = hash_key(key);
+        match self.find(hash, key) {
+            Ok(number) => (number, false),
+            Err(at) => {
+                let number = self.ends.len();
+                self.bytes.extend_from_slice(key);
+                self.ends.push(self.bytes.len());
+                self.slots[at] = (hash as u64) << 32 | (number as u64 + 1);
+                (number, true)
+            }
+        }
+    }
+
+    /// If the key is new.
+    #[inline]
+    pub fn insert(&mut self, key: &[u8]) -> bool {
+        self.add(key).1
+    }
+
+    #[cold]
+    fn grow(&mut self) {
+        // The numbers in the slots have 32 bits, and so has the hash that gives the places.
+        assert!(self.ends.len() < 1 << 31, "too many keys in a hash table");
+        let size = (self.slots.len() * 2).max(4);
+        let old = std::mem::replace(&mut self.slots, vec![0; size]);
+        for slot in old.into_iter().filter(|s| *s != 0) {
+            let mut at = (slot >> 32) as usize & (size - 1);
+            while self.slots[at] != 0 {
+                at = (at + 1) & (size - 1);
+            }
+            self.slots[at] = slot;
+        }
+    }
+}
+
+/// Hashes short keys much faster than the standard library, with a secret of this process, so that
+/// nobody can choose values that all end in the same place.
+#[inline]
+fn hash_key(key: &[u8]) -> u32 {
+    static SECRET: std::sync::OnceLock<[u64; 2]> = std::sync::OnceLock::new();
+    let [mut state, secret] = *SECRET.get_or_init(|| {
         use std::hash::{BuildHasher, RandomState};
         let random = RandomState::new();
-        KeyHash([random.hash_one(1), random.hash_one(2) | 1])
+        [random.hash_one(1), random.hash_one(2) | 1]
+    });
+    let mut mix = |word: u64| {
+        let product = (state ^ word) as u128 * (secret ^ word.rotate_left(32) ^ 0x9E37_79B9_7F4A_7C15) as u128;
+        state = (product as u64) ^ ((product >> 64) as u64) ^ word.wrapping_mul(secret);
+    };
+    let mut chunks = key.chunks_exact(8);
+    for chunk in &mut chunks {
+        mix(u64::from_le_bytes(chunk.try_into().unwrap()));
     }
+    let mut word = [0; 8];
+    let rest = chunks.remainder();
+    word[..rest.len()].copy_from_slice(rest);
+    mix(u64::from_le_bytes(word));
+    mix(key.len() as u64);
+    let product = state as u128 * 0xE703_7ED1_A0B4_28DB;
+    ((product as u64) ^ ((product >> 64) as u64)) as u32
 }
 
-impl std::hash::BuildHasher for KeyHash {
-    type Hasher = KeyHasher;
+#[cfg(test)]
+mod key_table_tests {
+    use super::*;
 
-    fn build_hasher(&self) -> KeyHasher {
-        KeyHasher { state: self.0[0], secret: self.0[1] }
-    }
-}
-
-pub struct KeyHasher {
-    state: u64,
-    secret: u64,
-}
-
-impl KeyHasher {
-    #[inline]
-    fn mix(&mut self, word: u64) {
-        let product = (self.state ^ word) as u128 * (self.secret ^ word.rotate_left(32) ^ 0x9E37_79B9_7F4A_7C15) as u128;
-        self.state = (product as u64) ^ ((product >> 64) as u64) ^ word.wrapping_mul(self.secret);
-    }
-}
-
-impl std::hash::Hasher for KeyHasher {
-    #[inline]
-    fn write(&mut self, bytes: &[u8]) {
-        let mut chunks = bytes.chunks_exact(8);
-        for chunk in &mut chunks {
-            self.mix(u64::from_le_bytes(chunk.try_into().unwrap()));
+    #[test]
+    fn numbers_keys_as_they_came() {
+        let mut table = KeyTable::default();
+        assert_eq!(table.get(b"x"), None);
+        let key = |i: usize| i.to_string().repeat(i % 5);
+        let mut known: Vec<String> = vec![];
+        for i in 0..20_000 {
+            let key = key(i % 15_000);
+            let expected = known.iter().position(|k| *k == key).filter(|_| i < 500);
+            let (number, is_new) = table.add(key.as_bytes());
+            if is_new {
+                assert_eq!(number, known.len());
+                known.push(key);
+            } else {
+                assert_eq!(known[number], key);
+                assert!(i >= 500 || expected == Some(number));
+            }
         }
-        let rest = chunks.remainder();
-        if !rest.is_empty() {
-            let mut word = [0; 8];
-            word[..rest.len()].copy_from_slice(rest);
-            self.mix(u64::from_le_bytes(word));
+        assert_eq!(table.len(), known.len());
+        for (i, k) in known.iter().enumerate() {
+            assert_eq!((table.get(k.as_bytes()), table.key(i)), (Some(i), k.as_bytes()));
         }
-    }
-
-    #[inline]
-    fn write_usize(&mut self, n: usize) {
-        self.mix(n as u64);
-    }
-
-    #[inline]
-    fn finish(&self) -> u64 {
-        let product = self.state as u128 * 0xE703_7ED1_A0B4_28DB;
-        (product as u64) ^ ((product >> 64) as u64)
+        assert_eq!(table.get(b"no"), None);
     }
 }
