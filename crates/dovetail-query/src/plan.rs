@@ -97,10 +97,9 @@ pub enum Access<T> {
     Search { index: usize, query: T },
 }
 
-/// The order in which a table must give its rows: by its key or by the columns of an index.
+/// The order in which a table must give its rows: by its key in storage.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Order {
-    pub index: Option<usize>,
     pub descending: bool,
 }
 
@@ -590,6 +589,38 @@ impl Expr {
             });
         }
         self
+    }
+}
+
+impl Plan {
+    /// Lets the table give its rows in the order of `key`, if that is the key of its rows in storage.
+    /// Returns if the plan gives its rows in this order now. Those with the same key are together, but
+    /// a join may give several of them, which is only right if the key is the `only` one.
+    pub(crate) fn read_in_order(&mut self, key: &Expr, descending: bool, only: bool) -> bool {
+        match (self, key) {
+            (Plan::Project { input, exprs }, Expr::Column(i)) => input.read_in_order(&exprs[*i], descending, only),
+            (Plan::Filter { input, .. }, _) => input.read_in_order(key, descending, only),
+            (Plan::Source { source, .. }, Expr::Column(slot)) => {
+                let mut source = &mut **source;
+                loop {
+                    match source {
+                        // These read the left side once, and give all partners of a row before the next one.
+                        Source::Join(join) if only && matches!(join.kind, JoinKind::Inner | JoinKind::Left) => source = &mut join.left,
+                        Source::Filter { source: inner, .. } => source = inner,
+                        Source::Scan(scan) => {
+                            let is_key = scan.table.key.is_some_and(|column| scan.offset + column == *slot);
+                            let is_scan = matches!(scan.access, Access::All | Access::KeyRange { .. });
+                            if is_key && is_scan {
+                                scan.order = Some(Order { descending });
+                            }
+                            return is_key && is_scan;
+                        }
+                        _ => return false,
+                    }
+                }
+            }
+            _ => false,
+        }
     }
 }
 

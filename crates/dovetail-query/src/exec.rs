@@ -328,8 +328,11 @@ fn run_source(source: &Source, row: &mut Row, parent: Option<&Scope>, env: &Env,
             let frozen = env.frozen.borrow().get(&scan.table.oid).cloned();
             if let Some(rows) = frozen {
                 let count = scan.table.columns.len();
-                for found in rows.iter() {
+                // They are in the order of their keys.
+                let is_back = scan.order.is_some_and(|order| order.descending);
+                for i in 0..rows.len() {
                     check_query_canceled()?;
+                    let found = &rows[if is_back { rows.len() - 1 - i } else { i }];
                     for c in request.columns {
                         row[request.offset + c] = found[*c].clone();
                     }

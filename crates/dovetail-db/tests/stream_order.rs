@@ -45,7 +45,7 @@ fn visit_all(mut cursor: SqlRowCursor) -> Vec<Vec<Value>> {
     rows
 }
 
-const QUERIES: [&str; 7] = [
+const QUERIES: [&str; 9] = [
     "SELECT * FROM t ORDER BY id",
     "SELECT s, id FROM t",
     "SELECT id, s FROM t WHERE v = 3",
@@ -53,6 +53,8 @@ const QUERIES: [&str; 7] = [
     "SELECT * FROM t WHERE id >= 900 AND id < 1700",
     "SELECT id FROM t ORDER BY id LIMIT 600 OFFSET 700",
     "SELECT v, COUNT(*) FROM t GROUP BY v ORDER BY v",
+    "SELECT * FROM t ORDER BY id DESC",
+    "SELECT id, s FROM t WHERE id >= 900 AND id < 1700 ORDER BY id DESC LIMIT 600 OFFSET 100",
 ];
 
 fn check(name: &str, extra_columns: usize) {
@@ -91,4 +93,52 @@ fn check(name: &str, extra_columns: usize) {
 fn streams_follow_key_order_of_their_snapshot() {
     check("few", 0);
     check("many", 20);
+}
+
+/// `id + 0` is not the key of the table, so those queries sort their rows.
+#[test]
+fn rows_read_in_key_order_are_the_same_as_sorted_ones() {
+    let (dir, db) = setup("sorted", 0);
+    db.execute_sql("CREATE TABLE p (id BIGINT PRIMARY KEY, t BIGINT); INSERT INTO p SELECT g, g % 50 FROM generate_series(1, 300) g").unwrap();
+    db.execute_sql("INSERT INTO t (id, v, s) VALUES (-5, 1, 'low'), (-9223372036854775808, 2, 'first'), (9223372036854775807, 3, 'last')").unwrap();
+    db.execute_sql("DELETE FROM t WHERE id BETWEEN 2000 AND 2900").unwrap();
+    let queries = [
+        "SELECT id, v, s FROM t",
+        "SELECT s, id FROM t WHERE v = 3",
+        "SELECT id FROM t WHERE id > 990 AND id <= 3100",
+        "SELECT id FROM t WHERE id < 0",
+        "SELECT id FROM t WHERE id >= 9223372036854775807",
+        "SELECT id FROM t WHERE id > 5 AND id < 3",
+        "SELECT id, (SELECT count(*) FROM p WHERE p.t = t.v) FROM t WHERE id < 40",
+        "SELECT t.id, a.id FROM t LEFT JOIN p a ON a.id = t.id",
+        "SELECT t.id, a.t FROM t JOIN p a ON a.id = t.id WHERE a.t > 10",
+        "SELECT t.id, a.t FROM p a RIGHT JOIN t ON a.id = t.id",
+        "SELECT t.id, a.id FROM t FULL JOIN p a ON t.id = a.id + 100",
+        "SELECT t.id FROM p a JOIN t ON a.t = t.id",
+    ];
+    let check = |c: &mut Connection, when: &str| {
+        for query in queries {
+            let column = if query.contains("JOIN") { "t.id" } else { "id" };
+            for order in ["", " DESC"] {
+                for limit in ["", " LIMIT 7", " LIMIT 40 OFFSET 990"] {
+                    let read = c.execute_sql(&format!("{query} ORDER BY {column}{order}{limit}")).unwrap().rows;
+                    // Without an overflow for the last id.
+                    let sorted = c.execute_sql(&format!("{query} ORDER BY {column} + 0{order}{limit}")).unwrap().rows;
+                    assert!(read == sorted, "{when}: {query}{order}{limit}: {} and {} rows", read.len(), sorted.len());
+                }
+            }
+        }
+    };
+    let mut reader = Connection::new(db.clone());
+    reader.execute_sql("BEGIN ISOLATION LEVEL REPEATABLE READ").unwrap();
+    check(&mut reader, "before");
+    let before = reader.execute_sql("SELECT * FROM t ORDER BY id DESC").unwrap().rows;
+    let mut writer = change(&db);
+    check(&mut reader, "next to a writer");
+    check(&mut writer, "own changes");
+    writer.execute_sql("COMMIT").unwrap();
+    check(&mut reader, "old snapshot");
+    assert!(reader.execute_sql("SELECT * FROM t ORDER BY id DESC").unwrap().rows == before);
+    drop((reader, writer, db));
+    std::fs::remove_dir_all(&dir).unwrap();
 }

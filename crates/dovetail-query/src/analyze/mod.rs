@@ -316,7 +316,10 @@ impl<'a> Analyzer<'a> {
                 Some(limit) if !stmt.with_ties && locks.is_empty() => std::iter::once(limit).chain(&offset).cloned().collect(),
                 _ => vec![],
             };
-            plan = Plan::Sort { input: Box::new(plan), keys: keys.clone(), limit: top };
+            // Later keys mean nothing if the first one is different in every row.
+            if !plan.read_in_order(&keys[0].expr, keys[0].descending, keys.len() == 1) {
+                plan = Plan::Sort { input: Box::new(plan), keys: keys.clone(), limit: top };
+            }
         } else if stmt.with_ties {
             return error("42601", "WITH TIES cannot be specified without ORDER BY clause");
         }

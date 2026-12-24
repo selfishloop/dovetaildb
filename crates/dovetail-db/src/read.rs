@@ -107,8 +107,11 @@ impl Reader<'_> {
         Ok(true)
     }
 
-    /// Reads all rows with keys in a range, in the order of the keys.
+    /// Reads all rows with keys in a range, in the order that the request asks for, else in that of the keys.
     fn scan(&mut self, start: Option<&[u8]>, end: Option<&[u8]>, row: &mut Row, filter: Filter, emit: Emit) -> Result<()> {
+        if self.request.order.is_some_and(|order| order.descending) {
+            return self.scan_back(start, end, row, filter, emit);
+        }
         let (db, entry) = (self.db, self.entry);
         let mut cursor = BTreeScanCursor::with_range(start, end);
         let mut leaves = 1;
@@ -138,6 +141,42 @@ impl Reader<'_> {
             leaves = (leaves * 2).min(MAX_LEAVES);
         }
         Ok(())
+    }
+
+    /// Like [`Reader::scan`], from the last key to the first one.
+    fn scan_back(&mut self, start: Option<&[u8]>, end: Option<&[u8]>, row: &mut Row, filter: Filter, emit: Emit) -> Result<()> {
+        let (db, entry) = (self.db, self.entry);
+        let mut end = end.map(<[u8]>::to_vec);
+        let mut leaves = 1;
+        loop {
+            check_query_canceled()?;
+            let (mut result, mut is_done) = (Ok(()), false);
+            {
+                let vis = db.txn_mgr.visibility_guard();
+                end = entry.tree.scan_chunk_back(end.as_deref(), leaves, |key, bytes| {
+                    if start.is_some_and(|start| key < start) {
+                        is_done = true;
+                        return false;
+                    }
+                    let key = decode_i64_key(key);
+                    result = RowView::new(bytes, &entry.schema).and_then(|view| {
+                        if vis.is_visible(view.xmin(), view.xmax(), self.snapshot) {
+                            return self.keep(key, &view, row, filter);
+                        }
+                        if vis.may_have_older_version(view.xmin(), self.snapshot) {
+                            self.found.push(Found::Older(key));
+                        }
+                        Ok(())
+                    });
+                    result.is_ok() && self.found.len() < MAX_ROWS
+                })?;
+            }
+            result?;
+            if !self.give_out(row, filter, emit)? || is_done || end.is_none() {
+                return Ok(());
+            }
+            leaves = (leaves * 2).min(MAX_LEAVES);
+        }
     }
 
     /// Reads single rows, each of them once. Those that do not exist are left out.
@@ -236,7 +275,6 @@ impl Database {
         filter: Filter,
         emit: Emit,
     ) -> Result<()> {
-        debug_assert!(request.order.is_none(), "no plan asks for an order yet");
         let mut reader = Reader { db: self, entry, snapshot, request, found: vec![], values: vec![] };
         let type_of = |column: usize| &request.table.columns[column].ty;
         let keys = match request.access {
