@@ -105,6 +105,16 @@ const TYPES: &[(SqlType, &str, i32, i32, i16)] = &[
 ];
 
 impl SqlType {
+    /// If both are the same without length, precision and scale.
+    pub fn has_base_of(&self, other: &SqlType) -> bool {
+        match (self, other) {
+            (Array(a), Array(b)) => a.has_base_of(b),
+            (Numeric(_), Numeric(_)) | (Varchar(_), Varchar(_)) | (Char(_), Char(_)) | (Time(_), Time(_)) => true,
+            (Timestamp(_), Timestamp(_)) | (TimestampTz(_), TimestampTz(_)) => true,
+            (a, b) => a == b,
+        }
+    }
+
     /// The type without length, precision or scale.
     pub fn base(&self) -> SqlType {
         match self {

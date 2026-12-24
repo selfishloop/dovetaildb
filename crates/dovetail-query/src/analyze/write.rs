@@ -72,6 +72,8 @@ pub struct Insert {
     pub or_replace: bool,
     pub on_conflict: Option<OnConflict>,
     pub returning: Option<Returning>,
+    /// If the plan reads the table, once this is known.
+    pub reads_target: std::sync::OnceLock<bool>,
 }
 
 #[derive(Debug, Clone)]
@@ -401,7 +403,7 @@ impl Analyzer<'_> {
         let name = stmt.alias.as_deref().unwrap_or(short_name(&stmt.table_name));
         let on_conflict = stmt.on_conflict.as_ref().map(|c| self.on_conflict(c, target, name, &ctes)).transpose()?;
         let returning = self.returning(stmt.returning.as_deref(), table, name, Frame::default(), 0, false, &ctes)?;
-        Ok(Insert { table: table.clone(), plan, or_replace: stmt.or_replace, on_conflict, returning })
+        Ok(Insert { table: table.clone(), plan, or_replace: stmt.or_replace, on_conflict, returning, reads_target: Default::default() })
     }
 
     /// Values for all columns from one row of VALUES.

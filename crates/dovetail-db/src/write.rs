@@ -436,7 +436,8 @@ impl<'w> Writer<'w> {
         // Rows that this statement has inserted or updated.
         let mut touched = HashSet::new();
         let has_triggers = self.cx.catalog.triggers.keys().any(|(table, _)| *table == entry.id);
-        if has_triggers || plan_reads(&insert.plan, &insert.table) || insert.or_replace {
+        let reads_target = || *insert.reads_target.get_or_init(|| plan_reads(&insert.plan, &insert.table));
+        if has_triggers || insert.or_replace || reads_target() {
             for row in collect(&insert.plan, None, env)? {
                 self.insert_one(insert, &entry, &rules, row, env, &mut touched, &mut written)?;
             }

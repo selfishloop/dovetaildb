@@ -186,8 +186,12 @@ pub fn apply_modifier(value: Value, ty: &SqlType, explicit: bool) -> Result<Valu
 /// Converts a value. The cast must be one that [`cast_kind`] allows.
 pub fn cast(value: Value, from: &SqlType, to: &SqlType, explicit: bool, names: &dyn Names) -> Result<Value> {
     use SqlType::*;
-    if value == Value::Null {
-        return Ok(value);
+    // The most frequent ones first.
+    match (&value, from, to) {
+        (Value::Null, ..) | (Value::Int64(_), Int2 | Int4 | Int8, Int8) | (Value::Text(_), Text, Text) => return Ok(value),
+        (Value::Int64(n), Int2 | Int4 | Int8, Int4) if i32::try_from(*n).is_ok() => return Ok(value),
+        (Value::Int64(n), Int2 | Int4 | Int8, Float8) => return Ok(Value::Float64(*n as f64)),
+        _ => {}
     }
     if let (Array(from_item) | Vector(from_item), Array(to_item)) = (from, to) {
         if from_item == to_item {
@@ -201,7 +205,7 @@ pub fn cast(value: Value, from: &SqlType, to: &SqlType, explicit: bool, names: &
         return Ok(array.into_value());
     }
     let converted = match (value, to) {
-        (value, _) if from.base() == to.base() => value,
+        (value, _) if from.has_base_of(to) => value,
         (Value::Int64(n), Bytea) => {
             let size = if *from == Int2 { 2 } else if *from == Int4 { 4 } else { 8 };
             Value::Blob(n.to_be_bytes()[8 - size..].to_vec())
