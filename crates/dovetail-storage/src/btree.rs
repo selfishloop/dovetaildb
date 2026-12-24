@@ -2608,6 +2608,84 @@ impl BTree {
         }
     }
 
+    /// Calls `visitor` for the entries below `end`, from the highest key down, on up to `max_leaves` pages.
+    /// Returns where the next call must end, or `None` after the first entry of the tree.
+    pub fn scan_chunk_back<F>(
+        &self,
+        end_exclusive: Option<&[u8]>,
+        max_leaves: usize,
+        mut visitor: F,
+    ) -> Result<Option<Vec<u8>>>
+    where
+        F: FnMut(&[u8], &[u8]) -> bool,
+    {
+        let _tree_guard = self.tree_latch.read().unwrap();
+        let mut page_id = match end_exclusive {
+            Some(_) => self.find_leaf(end_exclusive)?,
+            None => self.find_last_leaf()?,
+        };
+        let mut last: Option<Vec<u8>> = None;
+        let mut leaves = 0;
+        while page_id != INVALID_PAGE_ID {
+            let page = self.pool.fetch_page_read(page_id)?;
+            let count = match end_exclusive {
+                Some(end) if leaves == 0 => match leaf_search(&page, end) {
+                    Ok(i) | Err(i) => i,
+                },
+                _ => page.slot_count() as usize,
+            };
+            for idx in (0..count).rev() {
+                let kref = leaf_entry_key(&page, idx);
+                let k = kref.as_slice();
+                let (vkind, raw_val) = leaf_entry_val(&page, idx);
+                let keep_going = match vkind {
+                    LeafValKind::Inline => visitor(k, raw_val),
+                    LeafValKind::InlineCompressed => visitor(k, &lz_decompress(raw_val)?),
+                    LeafValKind::Overflow => {
+                        let (total_len, first_pid) = decode_overflow_ptr(raw_val);
+                        visitor(k, &read_overflow_chain(&self.pool, first_pid, total_len)?)
+                    }
+                };
+                if !keep_going {
+                    return Ok(Some(k.to_vec()));
+                }
+                if idx == 0 {
+                    last = Some(k.to_vec());
+                }
+            }
+            page_id = page.prev_page_id();
+            leaves += 1;
+            // Empty pages do not say where to go on.
+            if leaves >= max_leaves && last.is_some() && page_id != INVALID_PAGE_ID {
+                return Ok(last);
+            }
+        }
+        Ok(None)
+    }
+
+    /// The caller holds `tree_latch`.
+    fn find_last_leaf(&self) -> Result<PageId> {
+        let mut page_id = self.root_page_id.load(AtomicOrdering::Acquire);
+        loop {
+            let page = self.pool.fetch_page_read(page_id)?;
+            match page.page_type() {
+                Some(PageType::BTreeLeaf) => return Ok(page_id),
+                Some(PageType::BTreeInternal) => {
+                    page_id = match page.slot_count() as usize {
+                        0 => internal_leftmost(&page),
+                        n => internal_child(&page, Slot::read(&page, INTERNAL_SLOTS_START, n - 1)),
+                    };
+                }
+                other => {
+                    return Err(DovetailError::Corruption(format!(
+                        "Unexpected page type {:?} in B+Tree page {}",
+                        other, page_id
+                    )));
+                }
+            }
+        }
+    }
+
     /// Resumable, latch-free-between-chunks leaf scanner for streaming large result sets
     /// in bounded memory (~1-4 leaf pages per call, O(1) sibling advancement, split-safe).
     pub fn scan_next_chunk<F>(
@@ -3227,6 +3305,41 @@ mod tests {
     use super::*;
     use crate::pager::Pager;
     use crate::row::{decode_i64_key, encode_i64_key};
+
+    #[test]
+    fn scan_chunk_back_returns_all_keys_in_descending_order() {
+        let path = std::env::temp_dir().join(format!("dovetail_btree_back_{}.dtdb", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let pool = Arc::new(BufferPool::new(Arc::new(Pager::open(&path).unwrap()), 256));
+        let tree = BTree::create(pool).unwrap();
+        let read = |end: Option<i64>, stop: usize| {
+            let mut end = end.map(|k| encode_i64_key(k).to_vec());
+            let mut found = Vec::new();
+            loop {
+                let mut n = 0;
+                end = tree
+                    .scan_chunk_back(end.as_deref(), 2, |k, _| {
+                        found.push(decode_i64_key(k));
+                        n += 1;
+                        n < stop
+                    })
+                    .unwrap();
+                if end.is_none() {
+                    return found;
+                }
+            }
+        };
+        assert!(read(None, usize::MAX).is_empty());
+        let keys: Vec<_> = (0..20_000i64).map(encode_i64_key).collect();
+        tree.insert_batch(keys.iter().map(|k| (&k[..], &b"some value"[..])), 1, true).unwrap();
+        let expected: Vec<i64> = (0..20_000).rev().collect();
+        assert_eq!(read(None, usize::MAX), expected);
+        assert_eq!(read(None, 7), expected);
+        assert_eq!(read(Some(12_345), 100), expected[20_000 - 12_345..]);
+        assert_eq!(read(Some(0), 100), Vec::<i64>::new());
+        drop(tree);
+        let _ = std::fs::remove_file(&path);
+    }
 
     /// Regression: when a key splits the rightmost leaf but lands in the LEFT half, `insert_batch` must
     /// not send the next larger key to the right half. WAL recovery replays interleaved keys this way.
