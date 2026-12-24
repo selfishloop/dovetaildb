@@ -276,6 +276,11 @@ pub fn names() -> impl Iterator<Item = &'static str> {
     registry().keys().copied().filter(|n| n.starts_with(|c: char| c.is_ascii_alphabetic()))
 }
 
+/// All functions of a name.
+pub fn named(name: &str) -> &'static [Function] {
+    registry().get(name).map_or(&[], Vec::as_slice)
+}
+
 pub fn exists(name: &str) -> bool {
     registry().contains_key(name)
 }

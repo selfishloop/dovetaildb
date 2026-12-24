@@ -42,6 +42,8 @@ pub struct Index {
     pub unique: bool,
     /// The condition of a partial index, over the columns of the table.
     pub predicate: Option<dovetail_sql::Expr>,
+    /// The parts of `predicate`, for a table whose columns are in slots from 0.
+    pub condition: Vec<Expr>,
 }
 
 pub struct Table {
@@ -469,21 +471,53 @@ impl Expr {
         })
     }
 
-    /// The same expression for use `by` rows further in.
-    pub fn shifted(mut self, by: usize) -> Expr {
-        fn shift(e: &mut Expr, depth: usize, by: usize) {
-            match e {
-                Expr::Column(index) if depth == 0 => *e = Expr::Outer { level: by, index: *index },
-                Expr::Outer { level, .. } if *level >= depth => *level += by,
-                _ => e.children_mut(&mut |child, more| shift(child, depth + more, by)),
+    /// A slot of the row `depth` queries further out.
+    pub fn at(depth: usize, index: usize) -> Expr {
+        if depth == 0 { Expr::Column(index) } else { Expr::Outer { level: depth, index } }
+    }
+
+    /// The same expression for columns that start at another slot.
+    pub fn moved(mut self, by: usize) -> Expr {
+        self.replace(&mut |e, _| match e {
+            Expr::Column(i) => Some(Expr::Column(i + by)),
+            _ => None,
+        });
+        self
+    }
+
+    /// Calls `f` for the subqueries of this expression, but not for those inside them.
+    pub fn each_subquery_mut(&mut self, f: &mut dyn FnMut(&mut Subquery)) {
+        if let Expr::Subquery(q) = self {
+            match &mut q.kind {
+                SubqueryKind::In(left) => left.iter_mut().for_each(|e| e.each_subquery_mut(f)),
+                SubqueryKind::Quantified { test, .. } => test.each_subquery_mut(f),
+                _ => {}
             }
-            // The columns that a subquery uses are listed there, too.
-            if let Expr::Subquery(q) = e {
-                q.outer.iter_mut().filter(|(level, _)| *level >= depth).for_each(|(level, _)| *level += by);
+            f(q);
+        } else {
+            self.children_mut(&mut |child, _| child.each_subquery_mut(f));
+        }
+    }
+
+    /// Puts what `f` gives in place of an expression. It gets the number of rows in between.
+    pub fn replace(&mut self, f: &mut dyn FnMut(&Expr, usize) -> Option<Expr>) {
+        fn visit(e: &mut Expr, depth: usize, f: &mut dyn FnMut(&Expr, usize) -> Option<Expr>) {
+            match f(e, depth) {
+                Some(other) => *e = other,
+                None => e.children_mut(&mut |child, more| visit(child, depth + more, f)),
             }
         }
+        visit(self, 0, f);
+    }
+
+    /// The same expression for use `by` rows further in.
+    pub fn shifted(mut self, by: usize) -> Expr {
         if by > 0 {
-            shift(&mut self, 0, by);
+            self.replace(&mut |e, depth| match e {
+                Expr::Column(index) if depth == 0 => Some(Expr::Outer { level: by, index: *index }),
+                Expr::Outer { level, index } if *level >= depth => Some(Expr::Outer { level: level + by, index: *index }),
+                _ => None,
+            });
         }
         self
     }
@@ -506,6 +540,12 @@ pub struct Scan {
     pub access: Access<Expr>,
     pub order: Option<Order>,
     pub filter: Option<Expr>,
+}
+
+impl Scan {
+    pub fn new(table: Arc<Table>, offset: usize) -> Scan {
+        Scan { table, offset, columns: vec![], filter_columns: 0, key_slot: None, access: Access::All, order: None, filter: None }
+    }
 }
 
 /// A call of a function that gives rows.
@@ -555,13 +595,14 @@ pub enum Source {
     /// Functions whose rows stand side by side.
     Functions { calls: Vec<SetCall>, ordinality: bool, offset: usize, filter: Option<Expr> },
     Join(Box<Join>),
+    Filter { source: Box<Source>, condition: Expr },
     /// The rows of a source for which the keys have the values of the probes, by a hash table that is
     /// kept under `id`. The source does not depend on other rows.
     Lookup { source: Box<Source>, keys: Vec<Expr>, probes: Vec<Expr>, slots: Vec<usize>, filter: Option<Expr>, id: usize },
 }
 
 impl Source {
-    fn exprs<'e>(&'e self, f: &mut dyn FnMut(&'e Expr, usize)) {
+    pub fn exprs<'e>(&'e self, f: &mut dyn FnMut(&'e Expr, usize)) {
         match self {
             Source::Nothing => {}
             Source::Scan(scan) => {
@@ -574,6 +615,10 @@ impl Source {
             }
             Source::Functions { calls, filter, .. } => {
                 calls.iter().flat_map(|c| &c.args).chain(filter).for_each(|e| f(e, 0));
+            }
+            Source::Filter { source, condition } => {
+                source.exprs(f);
+                f(condition, 0);
             }
             Source::Join(join) => {
                 join.left.exprs(f);
@@ -600,6 +645,10 @@ impl Source {
             }
             Source::Functions { calls, filter, .. } => {
                 calls.iter_mut().flat_map(|c| &mut c.args).chain(filter).for_each(|e| f(e, 0));
+            }
+            Source::Filter { source, condition } => {
+                source.exprs_mut(f);
+                f(condition, 0);
             }
             Source::Join(join) => {
                 join.left.exprs_mut(f);
@@ -910,13 +959,101 @@ impl Plan {
         }
     }
 
+    /// Calls `f` for the plans directly inside this one, but not for those of subqueries.
+    pub fn children_mut(&mut self, f: &mut dyn FnMut(&mut Plan)) {
+        fn in_source(source: &mut Source, f: &mut dyn FnMut(&mut Plan)) {
+            match source {
+                Source::Query { plan, .. } => f(plan),
+                Source::Join(join) => {
+                    in_source(&mut join.left, f);
+                    in_source(&mut join.right, f);
+                }
+                Source::Lookup { source, .. } | Source::Filter { source, .. } => in_source(source, f),
+                _ => {}
+            }
+        }
+        match self {
+            Plan::Source { source, .. } => in_source(source, f),
+            Plan::Values(_) | Plan::Working { .. } => {}
+            Plan::Filter { input, .. }
+            | Plan::Project { input, .. }
+            | Plan::ProjectSet { input, .. }
+            | Plan::Window { input, .. }
+            | Plan::Sort { input, .. }
+            | Plan::DistinctOn { input, .. }
+            | Plan::Limit { input, .. }
+            | Plan::Truncate { input, .. }
+            | Plan::Distinct(input) => f(input),
+            Plan::Aggregate(a) => f(&mut a.input),
+            Plan::SetOperation { left, right, .. } | Plan::Recursive { base: left, step: right, .. } => {
+                f(left);
+                f(right);
+            }
+            Plan::Cte { plan, .. } => f(Arc::make_mut(plan)),
+        }
+    }
+
+    /// Calls `f` for the subqueries of this plan and of those inside it, but not for those in subqueries.
+    pub fn subqueries_mut(&mut self, f: &mut dyn FnMut(&mut Subquery)) {
+        self.exprs_mut(&mut |e, _| e.each_subquery_mut(f));
+    }
+
+    /// Calls `f` for the expressions of this plan, but not for those of the plans inside it.
+    pub fn own_exprs_mut(&mut self, f: &mut dyn FnMut(&mut Expr)) {
+        // The plans inside are taken out for a moment.
+        let mut inside = vec![];
+        self.children_mut(&mut |child| inside.push(std::mem::replace(child, Plan::Values(vec![]))));
+        self.exprs_mut(&mut |e, _| f(e));
+        let mut inside = inside.into_iter();
+        self.children_mut(&mut |child| {
+            if let Some(plan) = inside.next() {
+                *child = plan;
+            }
+        });
+    }
+
+    /// The same plan for a place `by` rows further in.
+    pub fn shift(&mut self, by: usize) {
+        self.exprs_mut(&mut |e, start| {
+            e.replace(&mut |e, depth| match e {
+                Expr::Outer { level, index } if *level > start + depth => Some(Expr::Outer { level: level + by, index: *index }),
+                _ => None,
+            });
+        });
+    }
+
+    /// Gives all recursions new numbers.
+    pub fn renumber(&mut self, id: &mut dyn FnMut() -> usize) {
+        fn walk(plan: &mut Plan, known: &mut Vec<(usize, usize)>, id: &mut dyn FnMut() -> usize) {
+            match plan {
+                Plan::Recursive { id: own, .. } => {
+                    let new = id();
+                    known.push((*own, new));
+                    *own = new;
+                }
+                Plan::Working { id: own } => {
+                    if let Some((_, new)) = known.iter().find(|k| k.0 == *own) {
+                        *own = *new;
+                    }
+                }
+                _ => {}
+            }
+            plan.children_mut(&mut |child| walk(child, known, id));
+        }
+        fn visit(plan: &mut Plan, known: &mut Vec<(usize, usize)>, id: &mut dyn FnMut() -> usize) {
+            walk(plan, known, id);
+            plan.subqueries_mut(&mut |q| visit(&mut q.plan, known, id));
+        }
+        visit(self, &mut vec![], id);
+    }
+
     /// Calls `f` for this plan and all inside it, also those of subqueries, until it returns true.
     pub fn any(&self, f: &mut dyn FnMut(&Plan) -> bool) -> bool {
         fn in_source(source: &Source, f: &mut dyn FnMut(&Plan) -> bool) -> bool {
             match source {
                 Source::Query { plan, .. } => plan.any(f),
                 Source::Join(join) => in_source(&join.left, f) || in_source(&join.right, f),
-                Source::Lookup { source, .. } => in_source(source, f),
+                Source::Lookup { source, .. } | Source::Filter { source, .. } => in_source(source, f),
                 _ => false,
             }
         }

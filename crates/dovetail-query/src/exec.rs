@@ -339,6 +339,12 @@ fn run_source(source: &Source, row: &mut Row, parent: Option<&Scope>, env: &Env,
             }
             Ok(true)
         }
+        Source::Filter { source, condition } => run_source(source, row, parent, env, &mut |row| {
+            match condition.test(&Scope::new(row, parent), env)? {
+                Some(true) => sink(row),
+                _ => Ok(true),
+            }
+        }),
         Source::Join(join) => run_join(join, row, parent, env, sink),
         Source::Lookup { source, keys, probes, slots, filter, id } => {
             let Some(key) = join_key(probes.iter(), &Scope::new(row, parent), env)? else { return Ok(true) };
