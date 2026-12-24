@@ -532,6 +532,8 @@ pub struct BufferPool {
     pending_frees: Mutex<Vec<PageId>>,
     /// Serialises flushes so an older copy of a page can never overwrite a newer one on disk.
     flush_lock: Mutex<()>,
+    /// From this page on, nothing that is on disk refers to a page.
+    fresh_from: AtomicU32,
     /// NO-STEAL tracking: number of explicit uncommitted write transactions currently open.
     active_write_txns: AtomicUsize,
     /// Monotonic epoch bumped whenever `active_write_txns` drops back to 0.
@@ -632,6 +634,7 @@ impl BufferPool {
             page_table.push(PageTableShard::default());
         }
         let spill_base = pager.path().to_path_buf();
+        let fresh_from = AtomicU32::new(pager.meta_snapshot().page_count);
         Self {
             pager,
             frames,
@@ -640,6 +643,7 @@ impl BufferPool {
             evictor: Mutex::new(S3FifoState::new(capacity, &spill_base)),
             pending_frees: Mutex::new(Vec::new()),
             flush_lock: Mutex::new(()),
+            fresh_from,
             active_write_txns: AtomicUsize::new(0),
             committed_epoch: AtomicU64::new(1),
             sync_on_evict: AtomicBool::new(true),
@@ -1276,6 +1280,8 @@ impl BufferPool {
         F: Fn(&mut MetaHeader),
     {
         const CHUNK_PAGES: usize = 128; // ~2 MiB peak flush buffer
+        // For fewer pages, a sync of their own costs more than writing them twice.
+        const MIN_FRESH: usize = 64;
         let _flush = self.flush_lock.lock().unwrap();
         let uncommitted_ep = match mode {
             FlushMode::Doublewrite if only.is_none() => self.current_uncommitted_epoch(),
@@ -1298,6 +1304,37 @@ impl BufferPool {
         pids.sort_unstable();
 
         let mut flushed = Vec::with_capacity(pids.len());
+        // Nothing in the file refers to pages behind those of the last flush, so a crash may leave
+        // them torn. They need no copy, but have to be there before the meta header that knows them.
+        let fresh_from = self.fresh_from.load(Ordering::Acquire);
+        let mut fresh = pids.split_off(pids.partition_point(|&pid| pid < fresh_from));
+        if mode != FlushMode::Doublewrite || fresh.len() < MIN_FRESH {
+            pids.append(&mut fresh);
+        } else {
+            let mut copy = Page::new();
+            for part in fresh.chunks(CHUNK_PAGES) {
+                let mut prepared = Vec::with_capacity(part.len());
+                for &pid in part {
+                    if let Some(source) = self.copy_dirty_page(pid, uncommitted_ep, &mut copy)? {
+                        prepared.push(self.pager.prepare_disk_frame(pid, &mut copy)?);
+                        flushed.push((pid, source));
+                    }
+                }
+                self.pager.write_prepared_direct(&prepared)?;
+                #[cfg(feature = "failpoints")]
+                if dovetail_common::failpoint::is_armed("flush_torn_fresh_pages") {
+                    for (_, _, payload) in &mut prepared {
+                        payload.truncate(4096);
+                        payload.fill(0xA5);
+                    }
+                    self.pager.write_prepared_direct(&prepared)?;
+                    self.pager.sync()?;
+                    dovetail_common::failpoint::check("flush_torn_fresh_pages");
+                }
+            }
+            self.pager.sync()?;
+            dovetail_common::failpoint::check("flush_after_fresh_pages");
+        }
         let mut prepared = Vec::with_capacity(CHUNK_PAGES.min(pids.len()));
         let mut dwb_stream: Option<crate::pager::DoublewriteStream<'_>> = None;
         let mut copy = Page::new();
@@ -1339,6 +1376,9 @@ impl BufferPool {
                 .write_prepared_doublewritten_with_meta(&prepared, change_meta)?,
         }
 
+        if mode == FlushMode::Doublewrite {
+            self.fresh_from.store(self.pager.meta_snapshot().page_count, Ordering::Release);
+        }
         for (pid, source) in &flushed {
             self.mark_clean_if_unchanged(*pid, source);
         }

@@ -64,6 +64,12 @@ fn child_that_crashes() {
     db.execute_sql("UPDATE large SET s = 'small'").unwrap();
     db.checkpoint().unwrap();
     insert(&db, (1..20_000).step_by(2));
+    if failpoint.contains("fresh") {
+        // More than the free list has.
+        for id in 60..260 {
+            db.execute_sql(&format!("INSERT INTO large VALUES ({id}, '{}')", noise(id, 60_000))).unwrap();
+        }
+    }
     std::env::set_var("DOVETAIL_FAILPOINT", failpoint.trim_start_matches("encrypted "));
     let _ = db.checkpoint();
     panic!("did not crash");
@@ -76,6 +82,10 @@ fn a_crash_during_a_checkpoint_loses_nothing() {
         "dwb_after_sync_mid_data_flush",
         "encrypted dwb_after_sync_mid_data_flush",
         "ckpt_after_data_before_wal_reset",
+        "flush_torn_fresh_pages",
+        "encrypted flush_torn_fresh_pages",
+        "flush_after_fresh_pages",
+        "encrypted flush_after_fresh_pages",
     ] {
         let dir = std::env::temp_dir().join(format!("dovetail_ckpt_crash_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -91,6 +101,13 @@ fn a_crash_during_a_checkpoint_loses_nothing() {
         let encrypted = failpoint.starts_with("encrypted ");
         let db = open(&path, encrypted);
         assert_state(&db, 12_000, &format!("{failpoint}: reopened"));
+        if failpoint.contains("fresh") {
+            let rows = db.execute_sql("SELECT s FROM large WHERE id >= 60 ORDER BY id").unwrap().rows;
+            assert_eq!(rows.len(), 200, "{failpoint}");
+            for (id, row) in (60..).zip(&rows) {
+                assert!(row[0] == Value::Text(noise(id, 60_000)), "{failpoint}: {id}");
+            }
+        }
         insert(&db, 100_000..130_000);
         assert_state(&db, 42_000, &format!("{failpoint}: more rows"));
         db.checkpoint().unwrap();
