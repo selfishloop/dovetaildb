@@ -300,6 +300,14 @@ fn fixed_rows(cx: &Context, system: &SystemTable) -> Result<Vec<Row>> {
 }
 
 /// The name of a function of the system, for `regproc`.
+/// The numbers of the functions with a name, with or without `pg_catalog`.
+pub(crate) fn functions(name: &str) -> Vec<i64> {
+    let short = name.strip_prefix("pg_catalog.").unwrap_or(name);
+    let proc = tables().iter().find(|t| t.name == "pg_catalog.pg_proc");
+    let rows = proc.into_iter().flat_map(|t| &t.fixed).filter(|r| r.get(1) == Some(&short));
+    rows.filter_map(|r| r[0].parse().ok()).collect()
+}
+
 pub(crate) fn function_name(oid: i64) -> Option<&'static str> {
     let proc = tables().iter().find(|t| t.name == "pg_catalog.pg_proc")?;
     let number = oid.to_string();
@@ -1353,7 +1361,16 @@ pub(crate) fn call(cx: &Context, name: &str, args: &[Value]) -> Result<Value> {
             or_null(trigger.and_then(|t| Some(definitions::trigger(cx.catalog.table_with_id(t.table)?, t))))
         }
         "to_regclass" => number(relation_oid(cx, &parse_name(string(0))?)),
-        "to_regtype" => number(SqlType::from_name(string(0)).map(|t| t.oid() as i64)),
+        "to_regtype" | "to_regtypemod" => match dovetail_sql::parse_type_sql(string(0)) {
+            _ if string(0).trim().is_empty() => Ok(Value::Null),
+            Ok(ty) => number(Some(if name == "to_regtype" { ty.oid() } else { ty.typmod() } as i64)),
+            Err(e) if e.sqlstate() == "42601" => Err(e),
+            Err(_) => Ok(Value::Null),
+        },
+        "to_regproc" => number(match functions(string(0).trim())[..] {
+            [oid] => Some(oid),
+            _ => string(0).trim().parse::<u32>().ok().map(i64::from),
+        }),
         "to_regnamespace" => number(schema_oid(cx, &parse_name(string(0))?)),
         "to_regrole" => number((parse_name(string(0))? == cx.session.user).then_some(OWNER)),
         "obj_description" => or_null(cx.catalog.comments.get(&(int(0), 0)).cloned()),

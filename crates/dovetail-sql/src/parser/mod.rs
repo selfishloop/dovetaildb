@@ -4,7 +4,7 @@ mod expr;
 mod query;
 
 use dovetail_common::stack::{self, MAX_LEVELS};
-use dovetail_common::{DovetailError, Result};
+use dovetail_common::{DovetailError, Result, SqlType};
 
 use crate::ast::*;
 use crate::lexer::{tokens_to_sql, tokenize, tokenize_with_offsets, Token};
@@ -34,6 +34,13 @@ pub fn parse_expr_sql(sql: &str) -> Result<Expr> {
     let expr = parser.parse_expr()?;
     parser.expect_end()?;
     Ok(expr)
+}
+
+pub fn parse_type_sql(sql: &str) -> Result<SqlType> {
+    let mut parser = Parser::new(sql)?;
+    let ty = parser.parse_type()?;
+    parser.expect_end()?;
+    Ok(ty)
 }
 
 /// Renames a column in the SQL text of a constraint or index predicate.

@@ -185,6 +185,8 @@ pub const FUNCTIONS: &[Def] = &[
     ("?~pg_typeof", "any", "regtype", |a| Ok(Value::Int64(a.types[0].oid() as i64))),
     ("~to_regclass", "text", "regclass", ask!("to_regclass")),
     ("~to_regtype", "text", "regtype", ask!("to_regtype")),
+    ("~to_regtypemod", "text", "int4", ask!("to_regtypemod")),
+    ("~to_regproc", "text", "regproc", ask!("to_regproc")),
     ("~to_regnamespace", "text", "regnamespace", ask!("to_regnamespace")),
     ("~to_regrole", "text", "regrole", ask!("to_regrole")),
     ("~obj_description", "oid;oid,name", "text", ask!("obj_description")),

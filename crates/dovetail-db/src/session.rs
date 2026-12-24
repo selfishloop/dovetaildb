@@ -457,7 +457,11 @@ impl Names for Context<'_> {
 
     fn name_of(&self, ty: &SqlType, oid: i64) -> String {
         let found = match ty {
-            SqlType::RegClass => system::relation_name(self, oid).map(|name| self.visible_name(&name)),
+            // The tables of pg_catalog are visible in every search path.
+            SqlType::RegClass => system::relation_name(self, oid).map(|name| match oid < crate::catalog::FIRST_OID {
+                true if !name.contains('.') => quote_name(&name),
+                _ => self.visible_name(&name),
+            }),
             SqlType::RegType => SqlType::from_oid(oid as i32, -1).map(|ty| ty.to_string()),
             SqlType::RegNamespace => system::schema_name(self, oid).map(|name| quote_name(&name)),
             SqlType::RegProc => system::function_name(oid).map(str::to_owned),
@@ -481,9 +485,15 @@ impl Names for Context<'_> {
                 let parsed = parse_name(name)?;
                 system::relation_oid(self, &parsed).map_or_else(|| no_relation(&parsed), Ok)
             }
-            SqlType::RegType => match SqlType::from_name(name) {
-                Some(ty) => Ok(ty.oid() as i64),
-                None => missing("42704", "type"),
+            SqlType::RegType => match dovetail_sql::parse_type_sql(name) {
+                Ok(ty) => Ok(ty.oid() as i64),
+                Err(e) if e.sqlstate() == "42601" => Err(e),
+                Err(_) => missing("42704", "type"),
+            },
+            SqlType::RegProc => match system::functions(name.trim())[..] {
+                [oid] => Ok(oid),
+                [] => missing("42883", "function"),
+                _ => Err(DovetailError::sql("42725", format!("more than one function named \"{name}\""))),
             },
             SqlType::RegNamespace => system::schema_oid(self, &parse_name(name)?).map_or_else(|| missing("3F000", "schema"), Ok),
             SqlType::RegRole if parse_name(name)? == self.session.user => Ok(system::OWNER),

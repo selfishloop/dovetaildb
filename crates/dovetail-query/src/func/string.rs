@@ -1,3 +1,4 @@
+use dovetail_common::unicode::{self, Encoding, Form};
 use dovetail_common::{DovetailError, Result, Value};
 
 use super::{hash, Args, Def, SetDef};
@@ -60,6 +61,11 @@ fn side_count(s: &str, n: i64) -> usize {
         0.. => n as usize,
         _ => (s.chars().count() as i64 + n).max(0) as usize,
     }
+}
+
+fn position(a: &Args) -> Result<Value> {
+    let s = a.text(0)?;
+    int(s.find(a.text(1)?).map_or(0, |at| s[..at].chars().count() + 1))
 }
 
 fn trim(a: &Args, left: bool, right: bool) -> Result<Value> {
@@ -233,10 +239,162 @@ fn encoding_error(name: &str) -> DovetailError {
     DovetailError::sql("22023", format!("unrecognized encoding: \"{name}\""))
 }
 
-fn check_utf8(name: &str) -> Result<()> {
-    match name.to_ascii_lowercase().replace(['-', '_'], "").as_str() {
-        "utf8" | "unicode" => Ok(()),
-        _ => Err(DovetailError::unsupported(format!("encoding {name}"))),
+fn encoding(name: &str) -> Result<Encoding> {
+    Encoding::named(name).ok_or_else(|| encoding_error(name))
+}
+
+fn encoding_unsupported(encoding: Encoding) -> DovetailError {
+    DovetailError::unsupported(format!("encoding {}", encoding.name()))
+}
+
+/// The text that `bytes` are in an encoding. A zero byte is never valid.
+fn read_encoded(bytes: &[u8], encoding: Encoding) -> Result<String> {
+    let invalid = || DovetailError::sql("22021", format!("invalid byte sequence for encoding \"{}\"", encoding.name()));
+    if let Encoding::Other(_) = encoding {
+        return Err(encoding_unsupported(encoding));
+    }
+    if bytes.contains(&0) {
+        return Err(invalid());
+    }
+    let Encoding::OneByte(set) = encoding else {
+        return Ok(std::str::from_utf8(bytes).map_err(|_| invalid())?.to_owned());
+    };
+    let char = |b: &u8| {
+        set.to_char(*b).ok_or_else(|| {
+            let message = format!("byte 0x{b:02x} in encoding \"{}\" has no equivalent in encoding \"UTF8\"", encoding.name());
+            DovetailError::sql("22P05", message)
+        })
+    };
+    bytes.iter().map(char).collect()
+}
+
+fn write_encoded(s: &str, encoding: Encoding) -> Result<Vec<u8>> {
+    let set = match encoding {
+        Encoding::Utf8 => return Ok(s.as_bytes().to_vec()),
+        Encoding::OneByte(set) => set,
+        Encoding::Other(_) => return Err(encoding_unsupported(encoding)),
+    };
+    let byte = |c: char| {
+        set.to_byte(c).ok_or_else(|| {
+            let message = format!("character \"{c}\" has no equivalent in encoding \"{}\"", encoding.name());
+            DovetailError::sql("22P05", message)
+        })
+    };
+    s.chars().map(byte).collect()
+}
+
+fn convert(a: &Args) -> Result<Value> {
+    let (from, to) = (encoding(a.text(1)?)?, encoding(a.text(2)?)?);
+    let bytes = a.bytes(0)?;
+    if from == to {
+        // Only a zero byte is wrong in a character set of one byte.
+        return match from {
+            Encoding::OneByte(_) if !bytes.contains(&0) => Ok(Value::Blob(bytes.to_vec())),
+            _ => read_encoded(bytes, from).map(|s| Value::Blob(s.into_bytes())),
+        };
+    }
+    // The pairs without UTF8 that PostgreSQL has a conversion for.
+    let cyrillic = ["KOI8R", "WIN1251", "WIN866", "ISO_8859_5"];
+    let central = ["LATIN2", "WIN1250"];
+    let both = |names: &[&str]| names.contains(&from.name()) && names.contains(&to.name());
+    if from != Encoding::Utf8 && to != Encoding::Utf8 && !both(&cyrillic) && !both(&central) {
+        let (from, to) = (from.name(), to.name());
+        let message = format!("default conversion function for encoding \"{from}\" to \"{to}\" does not exist");
+        return Err(DovetailError::sql("42883", message));
+    }
+    Ok(Value::Blob(write_encoded(&read_encoded(bytes, from)?, to)?))
+}
+
+fn normal_form(a: &Args) -> Result<Form> {
+    let name = if a.len() > 1 { a.text(1)? } else { "NFC" };
+    Form::named(name).ok_or_else(|| DovetailError::sql("22023", format!("invalid normalization form: {name}")))
+}
+
+/// `to_ascii`, which PostgreSQL has for four character sets. The text of this database is in none of them.
+fn to_ascii(s: &str, encoding: Encoding) -> Result<Value> {
+    let known = ["LATIN1", "LATIN2", "LATIN9", "WIN1250"].contains(&encoding.name());
+    if known && s.is_ascii() {
+        return text(s);
+    }
+    Err(DovetailError::sql("0A000", format!("encoding conversion from {} to ASCII not supported", encoding.name())))
+}
+
+/// The byte and the bit in it for `get_bit` and `set_bit`.
+fn bit_place(a: &Args) -> Result<(usize, u32)> {
+    let (n, bits) = (a.int(1)?, a.bytes(0)?.len() as i64 * 8);
+    if !(0..bits).contains(&n) {
+        return Err(DovetailError::sql("2202E", format!("index {n} out of valid range, 0..{}", bits - 1)));
+    }
+    Ok((n as usize / 8, n as u32 % 8))
+}
+
+fn byte_place(a: &Args) -> Result<usize> {
+    let (n, length) = (a.int(1)?, a.bytes(0)?.len() as i64);
+    if !(0..length).contains(&n) {
+        return Err(DovetailError::sql("2202E", format!("index {n} out of valid range, 0..{}", length - 1)));
+    }
+    Ok(n as usize)
+}
+
+fn byte_trim(a: &Args, left: bool, right: bool) -> Result<Value> {
+    let (mut bytes, set) = (a.bytes(0)?, a.bytes(1)?);
+    while let Some((_, rest)) = bytes.split_first().filter(|(b, _)| left && set.contains(b)) {
+        bytes = rest;
+    }
+    while let Some((_, rest)) = bytes.split_last().filter(|(b, _)| right && set.contains(b)) {
+        bytes = rest;
+    }
+    Ok(Value::Blob(bytes.to_vec()))
+}
+
+/// The checksum of zlib.
+fn crc32(bytes: &[u8]) -> u32 {
+    !bytes.iter().fold(u32::MAX, |crc, b| {
+        (0..8).fold(crc ^ *b as u32, |crc, _| if crc & 1 == 1 { crc >> 1 ^ 0xEDB8_8320 } else { crc >> 1 })
+    })
+}
+
+/// The parts of a name such as `a."B c".d`.
+fn parse_ident(a: &Args) -> Result<Value> {
+    let whole = a.text(0)?;
+    let strict = a.len() < 2 || a.bool(1)?;
+    let invalid = || DovetailError::sql("22023", format!("string is not a valid identifier: \"{whole}\""));
+    let blank = |c: char| matches!(c, ' ' | '\t' | '\n' | '\r' | '\x0b' | '\x0c');
+    let mut parts = vec![];
+    let mut rest = whole.trim_start_matches(blank);
+    loop {
+        if let Some(mut quoted) = rest.strip_prefix('"') {
+            let mut name = String::new();
+            loop {
+                let (part, after) = quoted.split_once('"').ok_or_else(invalid)?;
+                name.push_str(part);
+                quoted = after;
+                match quoted.strip_prefix('"') {
+                    Some(after) => quoted = after,
+                    None => break,
+                }
+                name.push('"');
+            }
+            if name.is_empty() {
+                return Err(invalid());
+            }
+            parts.push(Value::Text(name));
+            rest = quoted;
+        } else {
+            let in_name = |c: char| c == '_' || c == '$' || c.is_ascii_alphanumeric() || !c.is_ascii();
+            let end = rest.find(|c| !in_name(c)).unwrap_or(rest.len());
+            if end == 0 || rest.starts_with(|c: char| c == '$' || c.is_ascii_digit()) {
+                return Err(invalid());
+            }
+            parts.push(Value::Text(rest[..end].to_ascii_lowercase()));
+            rest = &rest[end..];
+        }
+        rest = rest.trim_start_matches(blank);
+        match rest.strip_prefix('.') {
+            Some(after) => rest = after.trim_start_matches(blank),
+            None if rest.is_empty() || !strict => return Ok(Array::from_items(parts).into_value()),
+            None => return Err(invalid()),
+        }
     }
 }
 
@@ -336,10 +494,9 @@ pub const FUNCTIONS: &[Def] = &[
     ("||", "bytea,bytea", "bytea", |a| Ok(Value::Blob([a.bytes(0)?, a.bytes(1)?].concat()))),
     ("length", "text", "int4", |a| int(a.text(0)?.chars().count())),
     ("length", "bytea", "int4", |a| int(a.bytes(0)?.len())),
-    ("length", "bytea,name", "int4", |a| {
-        check_utf8(a.text(1)?)?;
-        let s = std::str::from_utf8(a.bytes(0)?);
-        int(s.map_err(|_| DovetailError::sql("22021", "invalid byte sequence for encoding \"UTF8\""))?.chars().count())
+    ("length", "bytea,name", "int4", |a| match (encoding(a.text(1)?)?, a.bytes(0)?) {
+        (Encoding::OneByte(_), bytes) if !bytes.contains(&0) => int(bytes.len()),
+        (encoding, bytes) => int(read_encoded(bytes, encoding)?.chars().count()),
     }),
     ("char_length", "text", "int4", |a| int(a.text(0)?.chars().count())),
     ("character_length", "text", "int4", |a| int(a.text(0)?.chars().count())),
@@ -360,10 +517,7 @@ pub const FUNCTIONS: &[Def] = &[
     ("substring", "text,int4;text,int4,int4", "text", substring),
     ("substr", "bytea,int4;bytea,int4,int4", "bytea", byte_substring),
     ("substring", "bytea,int4;bytea,int4,int4", "bytea", byte_substring),
-    ("strpos", "text,text", "int4", |a| {
-        let s = a.text(0)?;
-        int(s.find(a.text(1)?).map_or(0, |at| s[..at].chars().count() + 1))
-    }),
+    ("strpos", "text,text", "int4", position),
     ("btrim", "text;text,text", "text", |a| trim(a, true, true)),
     ("ltrim", "text;text,text", "text", |a| trim(a, true, false)),
     ("rtrim", "text;text,text", "text", |a| trim(a, false, true)),
@@ -418,8 +572,11 @@ pub const FUNCTIONS: &[Def] = &[
     ("ascii", "text", "int4", |a| Ok(Value::Int64(a.text(0)?.chars().next().map_or(0, |c| c as i64)))),
     ("chr", "int4", "text", |a| {
         let n = a.int(0)?;
-        if n == 0 {
-            return Err(DovetailError::sql("54000", "null character not permitted"));
+        if n <= 0 {
+            return Err(match n {
+                0 => DovetailError::sql("54000", "null character not permitted"),
+                _ => DovetailError::sql("22023", "character number must be positive"),
+            });
         }
         let c = u32::try_from(n).ok().and_then(char::from_u32);
         text(c.ok_or_else(|| DovetailError::sql("54000", format!("requested character too large for encoding: {n}")))?)
@@ -440,29 +597,66 @@ pub const FUNCTIONS: &[Def] = &[
     ("sha512", "bytea", "bytea", |a| digest(a, hash::sha512)),
     ("encode", "bytea,text", "text", encode),
     ("decode", "text,text", "bytea", decode),
-    ("convert_from", "bytea,name", "text", |a| {
-        check_utf8(a.text(1)?)?;
-        match std::str::from_utf8(a.bytes(0)?) {
-            Ok(s) if !s.contains('\0') => text(s),
-            _ => Err(DovetailError::sql("22021", "invalid byte sequence for encoding \"UTF8\"")),
-        }
-    }),
+    ("convert_from", "bytea,name", "text", |a| text(read_encoded(a.bytes(0)?, encoding(a.text(1)?)?)?)),
     ("convert_to", "text,name", "bytea", |a| {
-        check_utf8(a.text(1)?)?;
-        Ok(Value::Blob(a.text(0)?.as_bytes().to_vec()))
+        Ok(Value::Blob(write_encoded(a.text(0)?, encoding(a.text(1)?)?)?))
+    }),
+    ("convert", "bytea,name,name", "bytea", convert),
+    ("to_ascii", "text", "text", |a| to_ascii(a.text(0)?, Encoding::Utf8)),
+    ("to_ascii", "text,name", "text", |a| match Encoding::named(a.text(1)?) {
+        Some(encoding) => to_ascii(a.text(0)?, encoding),
+        None => Err(DovetailError::sql("42704", format!("{} is not a valid encoding name", a.text(1)?))),
+    }),
+    ("to_ascii", "text,int4", "text", |a| match a.int(1)? {
+        n @ 0..=41 => to_ascii(a.text(0)?, Encoding::numbered(n as usize)),
+        n => Err(DovetailError::sql("42704", format!("{n} is not a valid encoding code"))),
     }),
     ("to_hex", "int4;int8", "text", |a| in_radix(a, 4)),
     ("to_oct", "int4;int8", "text", |a| in_radix(a, 3)),
     ("to_bin", "int4;int8", "text", |a| in_radix(a, 1)),
     ("unistr", "text", "text", |a| unistr(a.text(0)?)),
-    ("normalize", "text;text,text", "text", |a| match a.text(0)? {
-        // Characters below U+0300 are already in the composed form.
-        s if s.chars().all(|c| c < '\u{300}') && (a.len() == 1 || a.text(1)? == "NFC" || s.is_ascii()) => text(s),
-        _ => Err(DovetailError::unsupported("normalize() of this text")),
+    ("normalize", "text;text,text", "text", |a| text(unicode::normalize(a.text(0)?, normal_form(a)?))),
+    ("is_normalized", "text;text,text", "bool", |a| {
+        let form = normal_form(a)?;
+        Ok(Value::Bool(unicode::normalize(a.text(0)?, form) == a.text(0)?))
     }),
-    ("get_byte", "bytea,int4", "int4", |a| match a.bytes(0)?.get(a.int(1)?.max(-1) as usize) {
-        Some(b) => Ok(Value::Int64(*b as i64)),
-        None => Err(DovetailError::sql("2202E", format!("index {} out of valid range", a.int(1)?))),
+    ("unicode_assigned", "text", "bool", |a| Ok(Value::Bool(a.text(0)?.chars().all(unicode::is_assigned)))),
+    ("unicode_version", "", "text", |_| text(unicode::VERSION)),
+    // There is no ICU here, for which PostgreSQL gives NULL too.
+    ("icu_unicode_version", "", "text", |_| Ok(Value::Null)),
+    ("parse_ident", "text;text,bool", "text[]", parse_ident),
+    ("get_byte", "bytea,int4", "int4", |a| Ok(Value::Int64(a.bytes(0)?[byte_place(a)?] as i64))),
+    ("set_byte", "bytea,int4,int4", "bytea", |a| {
+        let mut bytes = a.bytes(0)?.to_vec();
+        bytes[byte_place(a)?] = a.int(2)? as u8;
+        Ok(Value::Blob(bytes))
+    }),
+    ("get_bit", "bytea,int8", "int4", |a| {
+        let (byte, bit) = bit_place(a)?;
+        Ok(Value::Int64((a.bytes(0)?[byte] >> bit & 1) as i64))
+    }),
+    ("set_bit", "bytea,int8,int4", "bytea", |a| {
+        let (byte, bit) = bit_place(a)?;
+        let new = a.int(2)?;
+        if !(0..=1).contains(&new) {
+            return Err(DovetailError::sql("22023", "new bit must be 0 or 1"));
+        }
+        let mut bytes = a.bytes(0)?.to_vec();
+        bytes[byte] = bytes[byte] & !(1 << bit) | (new as u8) << bit;
+        Ok(Value::Blob(bytes))
+    }),
+    ("bit_count", "bytea", "int8", |a| Ok(Value::Int64(a.bytes(0)?.iter().map(|b| b.count_ones() as i64).sum()))),
+    ("crc32", "bytea", "int8", |a| Ok(Value::Int64(crc32(a.bytes(0)?) as i64))),
+    ("crc32c", "bytea", "int8", |a| Ok(Value::Int64(dovetail_common::checksum::crc32c(a.bytes(0)?) as i64))),
+    ("reverse", "bytea", "bytea", |a| Ok(Value::Blob(a.bytes(0)?.iter().rev().copied().collect()))),
+    ("btrim", "bytea,bytea", "bytea", |a| byte_trim(a, true, true)),
+    ("ltrim", "bytea,bytea", "bytea", |a| byte_trim(a, true, false)),
+    ("rtrim", "bytea,bytea", "bytea", |a| byte_trim(a, false, true)),
+    ("position", "text,text", "int4", position),
+    ("position", "bytea,bytea", "int4", |a| {
+        let (all, part) = (a.bytes(0)?, a.bytes(1)?);
+        let found = if part.is_empty() { Some(0) } else { all.windows(part.len()).position(|w| w == part) };
+        int(found.map_or(0, |at| at + 1))
     }),
 ];
 

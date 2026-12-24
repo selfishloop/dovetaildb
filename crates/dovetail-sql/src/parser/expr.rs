@@ -176,6 +176,12 @@ impl Parser {
                 self.advance();
                 (level::IS, self.parse_is(left)?)
             }
+            "AT" if level::AT > above && self.peek_kw_at(1, "LOCAL") => {
+                self.advance();
+                self.advance();
+                let zone = Expr::call("current_setting", vec![text("timezone")]);
+                (level::AT, Expr::call("timezone", vec![zone, left]))
+            }
             "AT" if level::AT > above && self.peek_kw_at(1, "TIME") => {
                 self.advance();
                 self.advance();
@@ -214,7 +220,9 @@ impl Parser {
                     _ => return Err(DovetailError::syntax("wrong number of parameters on side of OVERLAPS expression")),
                 }
             }
-            "NOT" | "IN" | "BETWEEN" | "LIKE" | "ILIKE" | "SIMILAR" if level::RANGE > above => {
+            "NOT" | "IN" | "BETWEEN" | "LIKE" | "ILIKE" | "SIMILAR"
+                if level::RANGE > above && (word != "SIMILAR" || self.peek_kw_at(1, "TO")) =>
+            {
                 let negated = word == "NOT";
                 if negated {
                     let next = ["IN", "BETWEEN", "LIKE", "ILIKE", "SIMILAR"];
@@ -256,6 +264,10 @@ impl Parser {
         Ok(binary(left, op, self.parse_level(level)?))
     }
 
+    fn parse_normal_form(&mut self) -> Option<Expr> {
+        ["NFC", "NFD", "NFKC", "NFKD"].into_iter().find(|form| self.consume_kw(form)).map(text)
+    }
+
     fn parse_is(&mut self, left: Expr) -> Result<Expr> {
         let negated = self.consume_kw("NOT");
         let expr = Box::new(left);
@@ -266,6 +278,11 @@ impl Parser {
             self.expect_kw("FROM")?;
             let op = if negated { BinaryOp::IsNotDistinct } else { BinaryOp::IsDistinct };
             return Ok(binary(*expr, op, self.parse_level(level::IS)?));
+        }
+        let form = if self.peek_kw("NORMALIZED") || self.peek_kw_at(1, "NORMALIZED") { self.parse_normal_form() } else { None };
+        if self.consume_kw("NORMALIZED") {
+            let test = Expr::call("is_normalized", [*expr].into_iter().chain(form).collect());
+            return Ok(if negated { Expr::UnaryOp { op: UnaryOp::Not, expr: Box::new(test) } } else { test });
         }
         if self.consume_kw("JSON") {
             let kinds = ["VALUE", "OBJECT", "ARRAY", "SCALAR"];
@@ -567,7 +584,7 @@ impl Parser {
             "POSITION" => {
                 let part = self.parse_level(level::RANGE)?;
                 self.expect_kw("IN")?;
-                Expr::call("strpos", vec![self.parse_expr()?, part])
+                Expr::call("position", vec![self.parse_expr()?, part])
             }
             "OVERLAY" => {
                 let mut args = vec![self.parse_expr()?];
@@ -582,23 +599,32 @@ impl Parser {
             }
             "SUBSTRING" => {
                 let mut args = vec![self.parse_expr()?];
-                if self.consume_kw("SIMILAR") || self.peek_kw("ESCAPE") {
-                    return Err(DovetailError::unsupported("SUBSTRING .. SIMILAR"));
-                }
-                if self.consume_kw("FROM") {
+                if self.consume_kw("SIMILAR") {
+                    args.push(self.parse_expr()?);
+                    self.expect_kw("ESCAPE")?;
+                    args.push(self.parse_expr()?);
+                } else if self.consume_kw("FROM") {
                     args.push(self.parse_expr()?);
                     if self.consume_kw("FOR") {
                         args.push(self.parse_expr()?);
                     }
                 } else if self.consume_kw("FOR") {
-                    args.push(Expr::Literal(Literal::Int(1)));
-                    args.push(self.parse_expr()?);
+                    let count = self.parse_expr()?;
+                    let from = self.consume_kw("FROM").then(|| self.parse_expr()).transpose()?;
+                    args.extend([from.unwrap_or(Expr::Literal(Literal::Int(1))), count]);
                 } else {
                     while self.consume_token(&Token::Comma) {
                         args.push(self.parse_expr()?);
                     }
                 }
                 Expr::call("substring", args)
+            }
+            "NORMALIZE" => {
+                let mut args = vec![self.parse_expr()?];
+                if self.consume_token(&Token::Comma) {
+                    args.push(self.parse_normal_form().ok_or_else(|| self.unexpected())?);
+                }
+                Expr::call("normalize", args)
             }
             "TRIM" => {
                 let name = if self.consume_kw("LEADING") {

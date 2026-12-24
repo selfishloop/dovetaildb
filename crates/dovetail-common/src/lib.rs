@@ -12,6 +12,7 @@ pub mod stack;
 pub mod sync;
 pub mod timezone;
 pub mod types;
+pub mod unicode;
 
 pub use checksum::{crc32c, crc32c_append};
 pub use crypto::{

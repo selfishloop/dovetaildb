@@ -24,25 +24,20 @@ enum Part {
     Char(char),
     One,
     Many,
+    /// An escape character at the end, which is an error if the text matches up to there.
+    Broken,
 }
 
 impl Like {
     /// `escape` is an empty text if no character has that meaning.
     pub fn new(pattern: &str, escape: &str, fold: bool) -> Result<Like> {
-        let mut marks = escape.chars();
-        let escape = marks.next();
-        if marks.next().is_some() {
-            return Err(DovetailError::sql("22019", "invalid escape string"));
-        }
+        let escape = escape_char(escape)?;
         let mut parts = vec![];
         let mut chars = pattern.chars();
         while let Some(c) = chars.next() {
             parts.push(match c {
                 c if Some(c) == escape => {
-                    let next = chars.next().ok_or_else(|| {
-                        DovetailError::sql("22025", "LIKE pattern must not end with escape character")
-                    })?;
-                    Part::Char(if fold { fold_char(next) } else { next })
+                    chars.next().map_or(Part::Broken, |next| Part::Char(if fold { fold_char(next) } else { next }))
                 }
                 '%' if parts.last() == Some(&Part::Many) => continue,
                 '%' => Part::Many,
@@ -64,12 +59,12 @@ impl Like {
         if self.fold { String::new() } else { chars.collect() }
     }
 
-    pub fn matches(&self, text: &str) -> bool {
+    pub fn matches(&self, text: &str) -> Result<bool> {
         match &self.simple {
-            Some((false, s, false)) => return text == s,
-            Some((false, s, true)) => return text.starts_with(s),
-            Some((true, s, false)) => return text.ends_with(s),
-            Some((true, s, true)) => return text.contains(s),
+            Some((false, s, false)) => return Ok(text == s),
+            Some((false, s, true)) => return Ok(text.starts_with(s)),
+            Some((true, s, false)) => return Ok(text.ends_with(s)),
+            Some((true, s, true)) => return Ok(text.contains(s)),
             None => {}
         }
         let mut at = 0;
@@ -82,14 +77,18 @@ impl Like {
                 Some(Part::Many) => {
                     at += 1;
                     if at == self.parts.len() {
-                        return true;
+                        return Ok(true);
                     }
                     retry = Some((at, rest));
                     continue;
                 }
                 Some(Part::One) => chars.next().is_some(),
                 Some(Part::Char(p)) => chars.next().is_some_and(|c| c == *p || (self.fold && fold_char(c) == *p)),
-                None if rest.is_empty() => return true,
+                Some(Part::Broken) if !rest.is_empty() => {
+                    return Err(DovetailError::sql("22025", "LIKE pattern must not end with escape character"));
+                }
+                Some(Part::Broken) => false,
+                None if rest.is_empty() => return Ok(true),
                 None => false,
             };
             if matched {
@@ -97,10 +96,10 @@ impl Like {
                 at += 1;
                 continue;
             }
-            let Some((part, from)) = retry else { return false };
+            let Some((part, from)) = retry else { return Ok(false) };
             let mut from = from.chars();
             if from.next().is_none() {
-                return false;
+                return Ok(false);
             }
             (at, rest) = (part, from.as_str());
             retry = Some((part, from.as_str()));
@@ -127,7 +126,7 @@ pub fn cached_like(pattern: &str, escape: &str, fold: bool) -> Result<Rc<Like>> 
 
 fn like(a: &Args, fold: bool, negated: bool) -> Result<Value> {
     let escape = if a.len() > 2 { a.text(2)? } else { "\\" };
-    Ok(Value::Bool(cached_like(a.text(1)?, escape, fold)?.matches(a.text(0)?) != negated))
+    Ok(Value::Bool(cached_like(a.text(1)?, escape, fold)?.matches(a.text(0)?)? != negated))
 }
 
 fn regex(a: &Args, flags: &str, negated: bool) -> Result<Value> {
@@ -135,47 +134,114 @@ fn regex(a: &Args, flags: &str, negated: bool) -> Result<Value> {
     Ok(Value::Bool(cached(a.text(1)?, flags)?.is_match(&text)? != negated))
 }
 
+/// The one character of an escape text, or none if it is empty.
+fn escape_char(escape: &str) -> Result<Option<char>> {
+    let mut chars = escape.chars();
+    match (chars.next(), chars.next()) {
+        (_, Some(_)) => Err(DovetailError::sql("22025", "invalid escape string")),
+        (c, None) => Ok(c),
+    }
+}
+
 /// Turns a pattern of `SIMILAR TO` into a regular expression.
 fn similar_pattern(pattern: &str, escape: &str) -> Result<String> {
+    let escape = escape_char(escape)?;
     let mut out = String::from("^(?:");
-    let mut chars = pattern.chars();
-    let mut in_brackets = false;
-    while let Some(c) = chars.next() {
-        if escape.starts_with(c) && !escape.is_empty() {
-            let next = chars.next().ok_or_else(|| {
-                DovetailError::sql("22025", "SIMILAR TO pattern must not end with escape character")
-            })?;
-            // `\"` separates the parts of `substring(x SIMILAR a ESCAPE b)`.
-            if next == '"' {
-                return Err(DovetailError::unsupported("escape-double-quote in SIMILAR TO"));
+    let mut escaped = false;
+    let mut quotes = 0;
+    // How deep in `[ ]`, and whether a `]` would end them: not at their start and not after `[^`.
+    let (mut depth, mut place) = (0, 0);
+    for c in pattern.chars() {
+        if escaped {
+            escaped = false;
+            if c == '"' && depth == 0 {
+                // These separate the part that `substring(x SIMILAR a ESCAPE b)` gives.
+                out.push_str(match quotes {
+                    0 => "){1,1}?(",
+                    1 => "){1,1}(?:",
+                    _ => {
+                        let message = "SQL regular expression may not contain more than two escape-double-quote separators";
+                        return Err(DovetailError::sql("2200C", message));
+                    }
+                });
+                quotes += 1;
+            } else {
+                out.push('\\');
+                out.push(c);
+                place = 3;
             }
-            out.push('\\');
-            out.push(next);
-            continue;
+        } else if Some(c) == escape {
+            escaped = true;
+        } else if depth > 0 {
+            if c == '\\' {
+                out.push('\\');
+            }
+            out.push(c);
+            match c {
+                ']' if place > 2 => depth -= 1,
+                '^' => place += 1,
+                c => {
+                    depth += usize::from(c == '[');
+                    place = 3;
+                }
+            }
+        } else {
+            match c {
+                '%' => out.push_str(".*"),
+                '_' => out.push('.'),
+                '(' => out.push_str("(?:"),
+                '\\' | '.' | '^' | '$' => out.extend(['\\', c]),
+                c => {
+                    if c == '[' {
+                        (depth, place) = (1, 1);
+                    }
+                    out.push(c);
+                }
+            }
         }
-        match c {
-            '[' => in_brackets = true,
-            ']' => in_brackets = false,
-            '%' if !in_brackets => {
-                out.push_str(".*");
-                continue;
-            }
-            '_' if !in_brackets => {
-                out.push('.');
-                continue;
-            }
-            '(' => {
-                out.push_str("(?:");
-                continue;
-            }
-            '.' | '^' | '$' | '\\' if !in_brackets => out.push('\\'),
-            '\\' => out.push('\\'),
-            _ => {}
-        }
-        out.push(c);
     }
     out.push_str(")$");
     Ok(out)
+}
+
+/// The pattern of `LIKE` with `\` in place of the character `escape`.
+fn like_escape(pattern: &str, escape: &str) -> Result<String> {
+    let escape = escape_char(escape)?;
+    if escape == Some('\\') {
+        return Ok(pattern.into());
+    }
+    let mut out = String::new();
+    let mut escaped = false;
+    for c in pattern.chars() {
+        let starts = Some(c) == escape && !escaped;
+        if starts {
+            out.push('\\');
+        } else {
+            if c == '\\' && !escaped {
+                out.push('\\');
+            }
+            out.push(c);
+        }
+        escaped = starts;
+    }
+    Ok(out)
+}
+
+/// Bytes as the characters with their numbers, so that patterns work on them.
+fn wide(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| *b as char).collect()
+}
+
+fn byte_like(a: &Args, negated: bool) -> Result<Value> {
+    let escape = if a.len() > 2 { wide(a.bytes(2)?) } else { "\\".into() };
+    let like = cached_like(&wide(a.bytes(1)?), &escape, false)?;
+    Ok(Value::Bool(like.matches(&wide(a.bytes(0)?))? != negated))
+}
+
+fn substring(a: &Args, pattern: &str) -> Result<Value> {
+    let text = chars(a)?;
+    let found = cached(pattern, "")?.find(&text, 0)?;
+    Ok(found.map_or(Value::Null, |c| part(&text, c[usize::from(c.len() > 1)])))
 }
 
 /// The flags without `g`, and whether that was among them.
@@ -311,6 +377,24 @@ pub const FUNCTIONS: &[Def] = &[
     ("fts_snippet", "text,text", "text", |a| Ok(Value::Text(fts_snippet_doc(a.text(0)?, a.text(1)?)))),
     ("~~", "text,text;text,text,text", "bool", |a| like(a, false, false)),
     ("!~~", "text,text;text,text,text", "bool", |a| like(a, false, true)),
+    ("~~", "bytea,bytea;bytea,bytea,bytea", "bool", |a| byte_like(a, false)),
+    ("!~~", "bytea,bytea;bytea,bytea,bytea", "bool", |a| byte_like(a, true)),
+    ("like", "text,text;name,text", "bool", |a| like(a, false, false)),
+    ("notlike", "text,text;name,text", "bool", |a| like(a, false, true)),
+    ("like", "bytea,bytea", "bool", |a| byte_like(a, false)),
+    ("notlike", "bytea,bytea", "bool", |a| byte_like(a, true)),
+    ("like_escape", "text,text", "text", |a| Ok(Value::Text(like_escape(a.text(0)?, a.text(1)?)?))),
+    ("like_escape", "bytea,bytea", "bytea", |a| {
+        let pattern = like_escape(&wide(a.bytes(0)?), &wide(a.bytes(1)?))?;
+        Ok(Value::Blob(pattern.chars().map(|c| c as u8).collect()))
+    }),
+    ("?similar_escape", "text,text", "text", |a| match a.is_null(0) {
+        true => Ok(Value::Null),
+        false => Ok(Value::Text(similar_pattern(a.text(0)?, if a.is_null(1) { "\\" } else { a.text(1)? })?)),
+    }),
+    ("similar_to_escape", "text;text,text", "text", |a| {
+        Ok(Value::Text(similar_pattern(a.text(0)?, if a.len() > 1 { a.text(1)? } else { "\\" })?))
+    }),
     ("~~*", "text,text;text,text,text", "bool", |a| like(a, true, false)),
     ("!~~*", "text,text;text,text,text", "bool", |a| like(a, true, true)),
     ("~", "text,text", "bool", |a| regex(a, "", false)),
@@ -322,11 +406,8 @@ pub const FUNCTIONS: &[Def] = &[
         let text: Vec<char> = a.text(0)?.chars().collect();
         Ok(Value::Bool(cached(&similar_pattern(a.text(1)?, escape)?, "")?.is_match(&text)?))
     }),
-    ("substring", "text,text", "text", |a| {
-        let text = chars(a)?;
-        let found = cached(a.text(1)?, "")?.find(&text, 0)?;
-        Ok(found.map_or(Value::Null, |c| part(&text, c[usize::from(c.len() > 1)])))
-    }),
+    ("substring", "text,text", "text", |a| substring(a, a.text(1)?)),
+    ("substring", "text,text,text", "text", |a| substring(a, &similar_pattern(a.text(1)?, a.text(2)?)?)),
     ("regexp_like", "text,text;text,text,text", "bool", |a| {
         no_global(flags(a, 2)?, "regexp_like")?;
         regex(a, flags(a, 2)?, false)
@@ -363,9 +444,12 @@ pub const FUNCTIONS: &[Def] = &[
          text,text,int4,int4,int4,text,int4",
         "int4",
         |a| {
-            let at_end = number(a, 4, 0, 0, "endoption")? > 0;
+            let at_end = number(a, 4, 0, 0, "endoption")?;
+            if at_end > 1 {
+                return Err(DovetailError::sql("22023", format!("invalid value for parameter \"endoption\": {at_end}")));
+            }
             let (_, found) = nth_match(a, true)?;
-            Ok(Value::Int64(found.map_or(0, |(start, end)| 1 + if at_end { end } else { start }) as i64))
+            Ok(Value::Int64(found.map_or(0, |(start, end)| 1 + if at_end == 1 { end } else { start }) as i64))
         },
     ),
 ];
@@ -415,14 +499,15 @@ mod tests {
             ("şçö", "ş_ö", true),
             ("abc", "abc%%", true),
         ] {
-            assert_eq!(Like::new(pattern, "\\", false).unwrap().matches(text), expected, "{text} LIKE {pattern}");
+            assert_eq!(Like::new(pattern, "\\", false).unwrap().matches(text).unwrap(), expected, "{text} LIKE {pattern}");
         }
-        assert!(Like::new("ŞA%", "\\", true).unwrap().matches("şaX"));
-        assert!(Like::new("istanbul", "\\", true).unwrap().matches("İstanbul"));
-        assert!(!Like::new("ısparta", "\\", true).unwrap().matches("ISPARTA"));
-        assert!(Like::new("a!%", "!", false).unwrap().matches("a%"));
-        assert!(Like::new("a\\", "\\", false).is_err());
-        assert!(Like::new("a\\", "", false).unwrap().matches("a\\"));
+        assert!(Like::new("ŞA%", "\\", true).unwrap().matches("şaX").unwrap());
+        assert!(Like::new("istanbul", "\\", true).unwrap().matches("İstanbul").unwrap());
+        assert!(!Like::new("ısparta", "\\", true).unwrap().matches("ISPARTA").unwrap());
+        assert!(Like::new("a!%", "!", false).unwrap().matches("a%").unwrap());
+        assert!(Like::new("a\\", "\\", false).unwrap().matches("ab").is_err());
+        assert!(!Like::new("a\\", "\\", false).unwrap().matches("b").unwrap());
+        assert!(Like::new("a\\", "", false).unwrap().matches("a\\").unwrap());
         assert_eq!(Like::new("ab\\_c%d", "\\", false).unwrap().prefix(), "ab_c");
     }
 }
