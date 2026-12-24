@@ -15,6 +15,7 @@ use crate::plan::*;
 
 mod expr;
 mod group;
+pub mod write;
 
 pub(crate) use expr::{Ctx, Found, Place};
 
@@ -184,11 +185,7 @@ impl<'a> Analyzer<'a> {
     }
 
     fn query(&self, stmt: &SelectStmt, parent: Option<&Frame>, ctes: &Ctes) -> Result<Query> {
-        let mut ctes = ctes.clone();
-        for def in &stmt.ctes {
-            let cte = self.cte(def, parent, &ctes)?;
-            ctes.push(Rc::new(cte));
-        }
+        let ctes = self.with(&stmt.ctes, parent, ctes)?;
         let bare = Frame::below(parent);
         let mut query = if !stmt.values.is_empty() {
             self.values(&stmt.values, &bare, &ctes)?
@@ -305,6 +302,16 @@ impl<'a> Analyzer<'a> {
     // -----------------------------------------------------------------------------------------
     // WITH
     // -----------------------------------------------------------------------------------------
+
+    /// Adds the queries of a WITH clause.
+    fn with(&self, defs: &[dovetail_sql::CteDef], parent: Option<&Frame>, ctes: &Ctes) -> Result<Ctes> {
+        let mut ctes = ctes.clone();
+        for def in defs {
+            let cte = self.cte(def, parent, &ctes)?;
+            ctes.push(Rc::new(cte));
+        }
+        Ok(ctes)
+    }
 
     fn cte(&self, def: &dovetail_sql::CteDef, parent: Option<&Frame>, ctes: &Ctes) -> Result<Cte> {
         let depth = parent.map_or(0, Frame::depth);
