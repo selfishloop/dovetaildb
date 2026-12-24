@@ -1,0 +1,74 @@
+# PostgreSQL 18 gives the expected results; see ../sql_conformance.rs
+setup CREATE TABLE d(id INT PRIMARY KEY, name TEXT)
+setup INSERT INTO d VALUES(1,'A'),(2,'B'),(3,'C')
+setup CREATE TABLE e(id INT PRIMARY KEY, d INT, sal INT, boss INT, n TEXT)
+setup INSERT INTO e VALUES(1,1,100,NULL,'ali'),(2,1,200,1,'veli'),(3,2,300,1,'Ayşe'),(4,NULL,50,2,'can')
+setup CREATE TABLE t(c TEXT, a INT, b INT)
+setup INSERT INTO t(a,b,c) VALUES(1,10,'x'),(1,20,'y'),(2,10,'x'),(2,NULL,NULL),(NULL,5,'z'),(3,30,'y')
+setup CREATE TABLE u(id INT PRIMARY KEY, k INT UNIQUE, v TEXT DEFAULT 'dv', cnt INT DEFAULT 7)
+setup INSERT INTO u VALUES(1,100,'one',1),(2,200,'two',2)
+setup CREATE TABLE ck(a INT, b INT, v INT, PRIMARY KEY(a,b))
+setup INSERT INTO ck VALUES(1,1,10),(1,2,20)
+setup CREATE TABLE s(id SERIAL PRIMARY KEY, v TEXT DEFAULT 'q', w INT)
+
+# tables without a primary key
+CREATE TABLE x1(a INT, b INT) ;; INSERT INTO x1 VALUES(1,10),(1,20) ;; SELECT * FROM x1 ORDER BY b
+= CREATE TABLE ;; INSERT 0 2 ;; (1,10|1,20)
+: 23,23
+CREATE TABLE x1(a INT, b INT) ;; INSERT INTO x1 VALUES(1,10) ;; INSERT INTO x1 VALUES(1,20) ;; SELECT * FROM x1 ORDER BY b
+= !42P07
+CREATE TABLE x1(a INT, b INT) ;; INSERT INTO x1 VALUES(NULL,10) ;; SELECT * FROM x1
+= !42P07
+CREATE TABLE x1(a TEXT, b INT) ;; INSERT INTO x1 VALUES('k',10),('k',20) ;; SELECT * FROM x1 ORDER BY b
+= !42P07
+CREATE TABLE x1(a TEXT, b INT) ;; INSERT INTO x1 VALUES(NULL,10),(NULL,20) ;; SELECT count(*) FROM x1
+= !42P07
+CREATE TABLE x1(a TEXT NOT NULL, b INT) ;; INSERT INTO x1 VALUES('k',10),('k',20) ;; SELECT * FROM x1 ORDER BY b
+= !42P07
+CREATE TABLE x1(b INT) ;; INSERT INTO x1(b) VALUES(5),(5) ;; SELECT count(*) FROM x1
+= !42P07
+CREATE TABLE x1(a INT, b INT) ;; INSERT INTO x1(b) VALUES(5),(6) ;; SELECT * FROM x1 ORDER BY b
+= !42P07
+CREATE TABLE x1 AS SELECT d,sal FROM e ;; SELECT count(*) FROM x1
+= !42P07
+CREATE TABLE x1 AS SELECT d,sal FROM e WHERE d=1 ;; SELECT d,sal FROM x1 ORDER BY sal
+= !42P07
+CREATE TABLE x1(a INT, b INT) ;; INSERT INTO x1 VALUES(1,10) ON CONFLICT DO NOTHING ;; INSERT INTO x1 VALUES(1,20) ON CONFLICT DO NOTHING ;; SELECT count(*) FROM x1
+= !42P07
+CREATE TABLE x1(a INT, b INT) ;; INSERT INTO x1 VALUES(1,10) ;; INSERT INTO x1 VALUES(2,20) ;; UPDATE x1 SET a=1 ;; SELECT * FROM x1 ORDER BY b
+= !42P07
+
+# order by a table-qualified column when both sides have the name
+SELECT x.id,y.id FROM e x JOIN e y ON x.sal<y.sal ORDER BY y.id,x.id
+= (4,1|1,2|4,2|1,3|2,3|4,3)
+: 23,23
+SELECT x.id,y.id FROM e x JOIN e y ON x.sal<y.sal ORDER BY y.id DESC,x.id DESC
+= (4,3|2,3|1,3|4,2|1,2|4,1)
+: 23,23
+SELECT x.id,y.id FROM e x JOIN e y ON x.boss=y.id ORDER BY y.id DESC,x.id
+= (4,2|2,1|3,1)
+: 23,23
+SELECT x.id,y.id FROM e x JOIN e y ON x.boss=y.id ORDER BY y.id DESC,x.sal
+= (4,2|2,1|3,1)
+: 23,23
+SELECT x.id,y.id yid FROM e x JOIN e y ON x.sal<y.sal ORDER BY y.id,x.id
+= (4,1|1,2|4,2|1,3|2,3|4,3)
+: 23,23
+SELECT x.id a,y.id b FROM e x JOIN e y ON x.sal<y.sal ORDER BY y.id,x.id
+= (4,1|1,2|4,2|1,3|2,3|4,3)
+: 23,23
+SELECT e.id,d.id FROM e JOIN d ON d.id<>e.id ORDER BY d.id,e.id
+= (2,1|3,1|4,1|1,2|3,2|4,2|1,3|2,3|4,3)
+: 23,23
+SELECT e.id,d.id FROM e JOIN d ON e.d=d.id ORDER BY d.id DESC,e.id
+= (3,2|1,1|2,1)
+: 23,23
+SELECT e.id,d.id FROM e LEFT JOIN d ON e.d=d.id ORDER BY d.id DESC NULLS LAST,e.id
+= (3,2|1,1|2,1|4,NULL)
+: 23,23
+SELECT e.id,d.id FROM e JOIN d ON e.d=d.id ORDER BY d.id DESC
+= (3,2|1,1|2,1)
+: 23,23
+SELECT x.id,y.id FROM (SELECT id FROM d) x CROSS JOIN (SELECT id FROM d) y WHERE x.id<>y.id ORDER BY y.id,x.id
+= (2,1|3,1|1,2|3,2|1,3|2,3)
+: 23,23

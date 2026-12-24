@@ -1,0 +1,176 @@
+# PostgreSQL 18 gives the expected results; see ../sql_conformance.rs
+setup CREATE TABLE d(id INT PRIMARY KEY, name TEXT)
+setup INSERT INTO d VALUES(1,'A'),(2,'B'),(3,'C')
+setup CREATE TABLE e(id INT PRIMARY KEY, d INT, sal INT, boss INT, n TEXT)
+setup INSERT INTO e VALUES(1,1,100,NULL,'ali'),(2,1,200,1,'veli'),(3,2,300,1,'Ayşe'),(4,NULL,50,2,'can')
+setup CREATE TABLE t(c TEXT, a INT, b INT)
+setup INSERT INTO t(a,b,c) VALUES(1,10,'x'),(1,20,'y'),(2,10,'x'),(2,NULL,NULL),(NULL,5,'z'),(3,30,'y')
+setup CREATE TABLE u(id INT PRIMARY KEY, k INT UNIQUE, v TEXT DEFAULT 'dv', cnt INT DEFAULT 7)
+setup INSERT INTO u VALUES(1,100,'one',1),(2,200,'two',2)
+setup CREATE TABLE ck(a INT, b INT, v INT, PRIMARY KEY(a,b))
+setup INSERT INTO ck VALUES(1,1,10),(1,2,20)
+setup CREATE TABLE s(id SERIAL PRIMARY KEY, v TEXT DEFAULT 'q', w INT)
+
+# where subqueries are possible
+SELECT coalesce((SELECT max(sal) FROM e),0)
+= (300)
+: 23
+SELECT coalesce((SELECT max(sal) FROM e WHERE id>100),0)
+= (0)
+: 23
+SELECT id,coalesce((SELECT sum(sal) FROM e WHERE e.d=d.id),0) FROM d ORDER BY id
+= (1,300|2,300|3,0)
+: 23,20
+SELECT id FROM e WHERE sal>coalesce((SELECT min(sal) FROM e),0) ORDER BY id
+= (1|2|3)
+: 23
+SELECT id,(SELECT sum(sal) FROM e WHERE e.d=d.id)*2 FROM d WHERE id=1
+= (1,600)
+: 23,20
+SELECT id,CASE WHEN (SELECT count(*) FROM e WHERE e.d=d.id)>1 THEN 'many' ELSE 'few' END FROM d ORDER BY id
+= (1,many|2,few|3,few)
+: 23,25
+SELECT count(*) FROM e HAVING count(*)>(SELECT count(*) FROM d)
+= (4)
+: 20
+SELECT count(*),(SELECT count(*) FROM d) FROM e
+= (4,3)
+: 20,20
+SELECT sum(CASE WHEN d IN (SELECT id FROM d WHERE name='A') THEN sal ELSE 0 END) FROM e
+= (300)
+: 20
+SELECT id FROM e WHERE -sal < (SELECT -min(sal) FROM e) ORDER BY id
+= (1|2|3)
+: 23
+SELECT id FROM e WHERE sal/(SELECT count(*) FROM d)>60 ORDER BY id
+= (2|3)
+: 23
+SELECT id FROM e WHERE NOT sal=(SELECT max(sal) FROM e) ORDER BY id
+= (1|2|4)
+: 23
+SELECT id FROM e WHERE (SELECT name FROM d WHERE d.id=e.d)='A' ORDER BY id
+= (1|2)
+: 23
+SELECT id FROM e WHERE (SELECT name FROM d WHERE d.id=e.d) IS NULL
+= (4)
+: 23
+SELECT id FROM e WHERE (SELECT name FROM d WHERE d.id=e.d) LIKE 'A%' ORDER BY id
+= (1|2)
+: 23
+SELECT id FROM e WHERE (SELECT name FROM d WHERE d.id=e.d) IN ('A','C') ORDER BY id
+= (1|2)
+: 23
+SELECT id FROM e WHERE upper((SELECT name FROM d WHERE d.id=e.d))='B'
+= (3)
+: 23
+SELECT id FROM d WHERE (SELECT count(*) FROM e WHERE e.d=d.id)=0
+= (3)
+: 23
+SELECT id FROM d WHERE (SELECT count(*) FROM e WHERE e.d=d.id)>0 AND name<>'B'
+= (1)
+: 23
+SELECT id FROM d WHERE NOT (EXISTS(SELECT 1 FROM e WHERE e.d=d.id) AND id=1) ORDER BY id
+= (2|3)
+: 23
+SELECT d.id FROM d JOIN e ON e.d=d.id WHERE EXISTS(SELECT 1 FROM e b WHERE b.boss=e.id)
+= (1|1)
+: 23
+SELECT e.id,(SELECT count(*) FROM e b WHERE b.boss=e.id) FROM e JOIN d ON d.id=e.d ORDER BY e.id
+= (1,2|2,1|3,0)
+: 23,20
+SELECT e.id,d.name FROM e JOIN d ON d.id=(SELECT max(id) FROM d WHERE id<=e.id AND id<3) ORDER BY e.id
+= (1,A|2,B|3,B|4,B)
+: 23,25
+SELECT e.id FROM e JOIN d ON d.id=e.d AND e.sal>(SELECT avg(sal) FROM e) ORDER BY e.id
+= (2|3)
+: 23
+SELECT id FROM d WHERE id IN (SELECT d FROM e GROUP BY d HAVING count(*)>1)
+= (1)
+: 23
+SELECT id FROM d WHERE id NOT IN (SELECT d FROM e WHERE e.d=d.id)
+= (3)
+: 23
+SELECT id FROM d WHERE 1 IN (SELECT 1 FROM e WHERE e.d=d.id) ORDER BY id
+= (1|2)
+: 23
+SELECT id FROM d WHERE EXISTS(SELECT 1 FROM e WHERE e.d=d.id GROUP BY e.d HAVING count(*)>1)
+= (1)
+: 23
+SELECT id FROM d WHERE EXISTS(SELECT 1 FROM e WHERE d.id=e.d LIMIT 1) ORDER BY id
+= (1|2)
+: 23
+SELECT id FROM d WHERE EXISTS(SELECT 1 FROM e WHERE e.d=d.id LIMIT 0) =>
+= !42601
+SELECT id FROM d WHERE EXISTS(SELECT * FROM e JOIN d b ON b.id=e.d WHERE e.d=d.id AND b.name='B')
+= (2)
+: 23
+SELECT id FROM d WHERE EXISTS(SELECT 1 FROM e WHERE e.d=d.id AND name='A')
+= (1)
+: 23
+SELECT id FROM d WHERE EXISTS(SELECT 1 FROM e WHERE d=d.id) ORDER BY id
+= (1|2)
+: 23
+SELECT name FROM d WHERE (SELECT max(sal) FROM e WHERE e.d=d.id)>(SELECT avg(sal) FROM e) ORDER BY name
+= (A|B)
+: 25
+SELECT name,(SELECT n FROM e WHERE e.d=d.id ORDER BY sal DESC LIMIT 1) FROM d ORDER BY name
+= (A,veli|B,Ayşe|C,NULL)
+: 25,25
+SELECT name,(SELECT count(*) FROM e WHERE e.d=d.id) FROM d ORDER BY (SELECT count(*) FROM e WHERE e.d=d.id) DESC,name
+= (A,2|B,1|C,0)
+: 25,20
+SELECT x.id FROM (SELECT d.id,(SELECT count(*) FROM e WHERE e.d=d.id) c FROM d) x WHERE x.c=0
+= (3)
+: 23
+SELECT DISTINCT (SELECT name FROM d WHERE d.id=e.d) FROM e ORDER BY 1 NULLS LAST
+= (A|B|NULL)
+: 25
+SELECT id FROM e WHERE d IN (1,NULL) ORDER BY id
+= (1|2)
+: 23
+SELECT id FROM e WHERE d NOT IN (1,NULL) =>
+= !42601
+SELECT id FROM e WHERE d NOT IN (1)
+= (3)
+: 23
+SELECT id FROM e WHERE (d IN (1)) IS NULL
+= (4)
+: 23
+SELECT id FROM e WHERE (d IN (SELECT id FROM d WHERE id=1)) IS NULL
+= (4)
+: 23
+SELECT id FROM e WHERE (d NOT IN (SELECT id FROM d WHERE id>50)) IS NULL =>
+= !42601
+SELECT id FROM e WHERE NOT (d IN (SELECT id FROM d WHERE id>50)) ORDER BY id
+= (1|2|3|4)
+: 23
+SELECT id FROM e WHERE d NOT IN (SELECT id FROM d WHERE id>50) OR id=0 ORDER BY id
+= (1|2|3|4)
+: 23
+SELECT e.id FROM e LEFT JOIN d ON d.id=e.d WHERE d.id NOT IN (SELECT id FROM d WHERE id>50) ORDER BY 1
+= (1|2|3|4)
+: 23
+SELECT NULL IN (SELECT 1 WHERE false), 1 IN (SELECT NULL::int), 1 NOT IN (SELECT NULL::int)
+= (f,NULL,NULL)
+: 16,16,16
+SELECT id FROM d WHERE (id IN (SELECT d FROM e)) IS NULL
+= (3)
+: 23
+SELECT NULL IN (1,2), 1 IN (1,NULL), 2 IN (1,NULL)
+= (NULL,t,NULL)
+: 16,16,16
+SELECT id,sal FROM e WHERE sal=(SELECT max(sal) FROM e) OR sal=(SELECT min(sal) FROM e) ORDER BY id
+= (3,300|4,50)
+: 23,23
+SELECT id FROM e a WHERE sal=(SELECT max(sal) FROM e b WHERE b.boss=a.boss) ORDER BY id
+= (3|4)
+: 23
+SELECT id FROM e a WHERE (SELECT count(*) FROM e b WHERE b.sal>a.sal)<2 ORDER BY id
+= (2|3)
+: 23
+SELECT sum(x.c) FROM (SELECT count(*) c FROM e GROUP BY d) x
+= (4)
+: 1700
+SELECT max(c) FROM (SELECT d,count(*) c FROM e GROUP BY d) x
+= (2)
+: 20

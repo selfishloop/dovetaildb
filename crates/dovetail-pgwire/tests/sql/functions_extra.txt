@@ -1,0 +1,462 @@
+# PostgreSQL 18 gives the expected results; see ../sql_conformance.rs
+setup CREATE TABLE d(id INT PRIMARY KEY, name TEXT)
+setup INSERT INTO d VALUES(1,'A'),(2,'B'),(3,'C')
+setup CREATE TABLE e(id INT PRIMARY KEY, d INT REFERENCES d(id), sal INT, boss INT, n TEXT)
+setup INSERT INTO e VALUES(1,1,100,NULL,'ali'),(2,1,200,1,'veli'),(3,2,300,1,'Ayşe'),(4,NULL,50,2,'can')
+
+# decimal literal inserted into NUMERIC keeps all digits
+CREATE TABLE x1(a NUMERIC(20,2)) ;; INSERT INTO x1 VALUES(123456789012345678.91) ;; SELECT a FROM x1
+= CREATE TABLE ;; INSERT 0 1 ;; (123456789012345678.91)
+: 1700
+CREATE TABLE x2(a NUMERIC(20,2)) ;; INSERT INTO x2 VALUES('123456789012345678.91') ;; SELECT a FROM x2
+= CREATE TABLE ;; INSERT 0 1 ;; (123456789012345678.91)
+: 1700
+SELECT 123456789012345678.91::numeric
+= (123456789012345678.91)
+: 1700
+
+# NUMERIC times decimal literal
+SELECT '100.10'::numeric * 1.1
+= (110.110)
+: 1700
+SELECT '1000000000000000.01'::numeric + 0.01
+= (1000000000000000.02)
+: 1700
+
+# NUMERIC division with a small result
+SELECT '1'::numeric / 3000000 > 0
+= (t)
+: 16
+SELECT '1'::numeric / '3000000000'::numeric > 0
+= (t)
+: 16
+SELECT round('2'::numeric / 3, 6)
+= (0.666667)
+: 1700
+SELECT round('100'::numeric / 7 * 7, 4)
+= (100.0000)
+: 1700
+
+# NUMERIC product beyond 35 digits, stored in a table
+SELECT '99999999999999999999'::numeric * '9999999999999999'::numeric
+= (999999999999999899990000000000000001)
+: 1700
+CREATE TABLE x3(a NUMERIC) ;; INSERT INTO x3 VALUES('99999999999999999999'::numeric * '9999999999999999'::numeric) ;; SELECT a FROM x3
+= CREATE TABLE ;; INSERT 0 1 ;; (999999999999999899990000000000000001)
+: 1700
+
+# NUMERIC with large exponents ('1e256')
+SELECT '1e256'::numeric > 1000
+= (t)
+: 16
+
+# sum of NUMERIC beyond 128 bits
+SELECT sum(x) > 0 FROM (SELECT '99999999999999999999999999999999999'::numeric AS x UNION ALL SELECT '0.0001'::numeric AS x) s
+= (t)
+: 16
+SELECT sum(x) FROM (SELECT '10000000000000000000000000000000000'::numeric AS x UNION ALL SELECT '0.00001'::numeric AS x) s
+= (10000000000000000000000000000000000.00001)
+: 1700
+
+# integer column = text literal without an index
+SELECT id FROM e WHERE sal = '100'
+= (1)
+: 23
+SELECT id FROM e WHERE id = '1'
+= (1)
+: 23
+SELECT count(*) FROM e WHERE sal <> '100'
+= (3)
+: 20
+SELECT id FROM e WHERE sal >= '200' ORDER BY id
+= (2|3)
+: 23
+UPDATE e SET n = 'x' WHERE id = '1' ;; SELECT n FROM e WHERE id = 1
+= UPDATE 1 ;; (x)
+: 25
+DELETE FROM e WHERE id = '4' ;; SELECT count(*) FROM e
+= DELETE 1 ;; (3)
+: 20
+SELECT CASE id WHEN '1' THEN 'one' ELSE 'other' END FROM d WHERE id=1
+= (one)
+: 25
+SELECT nullif(1, '1') IS NULL
+= (t)
+: 16
+
+# boolean column = 't' / 'true'
+CREATE TABLE bo(a BOOLEAN) ;; INSERT INTO bo VALUES(TRUE),(FALSE) ;; SELECT count(*) FROM bo WHERE a = 't'
+= CREATE TABLE ;; INSERT 0 2 ;; (1)
+: 20
+
+# NUMERIC / FLOAT column = text literal
+CREATE TABLE nx(a NUMERIC(10,2), b FLOAT8) ;; INSERT INTO nx VALUES('1.50', 2.5) ;; SELECT count(*) FROM nx WHERE a = '1.50'
+= CREATE TABLE ;; INSERT 0 1 ;; (1)
+: 20
+SELECT count(*) FROM nx WHERE b < '10'
+= (1)
+: 20
+
+# indexed integer compared with a decimal
+SELECT id FROM d WHERE id > 1.5
+= (2|3)
+: 23
+SELECT id FROM d WHERE id = 2.0
+= (2)
+: 23
+SELECT id FROM d WHERE id IN (1.0, 3) ORDER BY id
+= (1|3)
+: 23
+SELECT id FROM d WHERE id < 2.5
+= (1|2)
+: 23
+
+# join / IN subquery over INTEGER and NUMERIC
+CREATE TABLE jn(a NUMERIC) ;; INSERT INTO jn VALUES('1'),('2.0') ;; SELECT d.id FROM d JOIN jn ON d.id = jn.a ORDER BY 1
+= CREATE TABLE ;; INSERT 0 2 ;; (1|2)
+: 23
+SELECT id FROM d WHERE id IN (SELECT a FROM jn) ORDER BY id
+= (1|2)
+: 23
+
+# NOT (x BETWEEN NULL AND y)
+SELECT 5 NOT BETWEEN NULL AND 3
+= (t)
+: 16
+
+# LIKE on a column with special characters
+CREATE TABLE lk(a TEXT) ;; INSERT INTO lk VALUES('%discount%'),('a\b'),('10%'),('x_y') ;; SELECT count(*) FROM lk WHERE a LIKE '%discount%'
+= CREATE TABLE ;; INSERT 0 4 ;; (1)
+: 20
+SELECT count(*) FROM lk WHERE a LIKE '%unt%'
+= (1)
+: 20
+SELECT count(*) FROM lk WHERE a LIKE '%\%'
+= (2)
+: 20
+SELECT count(*) FROM lk WHERE a LIKE 'x\_y'
+= (1)
+: 20
+
+# LIKE with an index on the column
+CREATE INDEX lk_a ON lk(a) ;; SELECT count(*) FROM lk WHERE a LIKE '10%'
+= CREATE INDEX ;; (1)
+: 20
+SELECT count(*) FROM lk WHERE a LIKE 'x\_%'
+= (1)
+: 20
+
+# LIKE on uuid / integer is an error
+SELECT 123 LIKE '1%'
+= !42883
+SELECT count(*) FROM d WHERE id LIKE '1%'
+= !42883
+
+# regex on a non-text value is an error
+SELECT 123 ~ '1'
+= !42883
+
+# interval parts of a difference: EXTRACT(HOUR/DAY/MONTH/YEAR)
+SELECT EXTRACT(DAY FROM (now() - now()))
+= (0)
+: 1700
+SELECT EXTRACT(YEAR FROM ('2026-01-05'::timestamp - '2026-01-01'::timestamp))
+= (0)
+: 1700
+SELECT date_part('day', '2026-01-05'::timestamp - '2026-01-01'::timestamp)
+= (4)
+: 701
+
+# extract(epoch) keeps fractions
+SELECT EXTRACT(EPOCH FROM '1970-01-01 00:00:01.5'::timestamp)
+= (1.500000)
+: 1700
+
+# timestamp fraction in WHERE = stored value
+CREATE TABLE tf(a TIMESTAMP) ;; INSERT INTO tf VALUES('2026-01-31 10:20:30.250') ;; SELECT count(*) FROM tf WHERE a > '2026-01-31 10:20:30.1'
+= CREATE TABLE ;; INSERT 0 1 ;; (1)
+: 20
+SELECT count(*) FROM tf WHERE a = '2026-01-31 10:20:30'
+= (0)
+: 20
+
+# date column = CURRENT_DATE
+CREATE TABLE dc(a DATE) ;; INSERT INTO dc VALUES(CURRENT_DATE) ;; SELECT count(*) FROM dc WHERE a = CURRENT_DATE
+= CREATE TABLE ;; INSERT 0 1 ;; (1)
+: 20
+SELECT length(a::text) FROM dc
+= (10)
+: 23
+SELECT count(*) FROM dc WHERE a >= CURRENT_DATE - 7
+= (1)
+: 20
+SELECT count(*) FROM dc WHERE a > CURRENT_DATE - INTERVAL '7 days'
+= (1)
+: 20
+SELECT count(*) FROM dc WHERE a = now()::date
+= (1)
+: 20
+SELECT CURRENT_DATE - (CURRENT_DATE - 7)
+= (7)
+: 23
+SELECT CURRENT_DATE - a FROM dc
+= (0)
+: 23
+
+# CURRENT_DATE - n (days)
+SELECT (CURRENT_DATE - 1)::date = now()::date - 1
+= (t)
+: 16
+SELECT (CURRENT_DATE + 30)::date - now()::date
+= (30)
+: 23
+
+# date + a very large integer is an error
+SELECT DATE '2026-01-31' + 5000000000
+= !42883
+
+# dates before 1970
+SELECT '1969-12-31 23:59:59'::timestamp - INTERVAL '1 day'
+= (1969-12-30 23:59:59)
+: 1114
+SELECT EXTRACT(DOW FROM DATE '1900-01-01')
+= (1)
+: 1700
+SELECT date_trunc('month', '1900-02-28'::timestamp)
+= (1900-02-01 00:00:00)
+: 1114
+
+# string_agg / jsonb_agg of timestamps from a table
+CREATE TABLE ts(a TIMESTAMP) ;; INSERT INTO ts VALUES('2026-01-31 10:20:30') ;; SELECT string_agg(a::text, ',') FROM ts
+= CREATE TABLE ;; INSERT 0 1 ;; (2026-01-31 10:20:30)
+: 25
+SELECT jsonb_agg(a) FROM ts
+= (["2026-01-31T10:20:30"])
+: 3802
+SELECT group_concat(a) FROM ts
+= !42883
+SELECT array_agg(a) FROM ts
+= ({"2026-01-31 10:20:30"})
+: 1115
+SELECT ARRAY[a] FROM ts
+= ({"2026-01-31 10:20:30"})
+: 1115
+
+# array of booleans, uuid, dates
+SELECT ARRAY[TRUE, FALSE]
+= ({t,f})
+: 1000
+SELECT ARRAY[DATE '2026-01-31']
+= ({2026-01-31})
+: 1182
+
+# array cast to text
+SELECT ARRAY[1,2]::text
+= ({1,2})
+: 25
+SELECT (ARRAY['a','b c'])::text
+= ({a,"b c"})
+: 25
+SELECT concat(ARRAY[1,2])
+= ({1,2})
+: 25
+
+# array = array literal text
+SELECT ARRAY[1,2] = '{1,2}'
+= (t)
+: 16
+
+# array elements that contain comma, quote, backslash, braces
+SELECT ARRAY['a,b','c"d','e\f','{x}','','NULL']
+= ({"a,b","c\\"d","e\\\\f","{x}","","NULL"})
+: 1009
+CREATE TABLE ar(a TEXT[]) ;; INSERT INTO ar VALUES('{"a,b","c d"}') ;; SELECT array_length(a, 1) FROM ar
+= CREATE TABLE ;; INSERT 0 1 ;; (2)
+: 23
+
+# INT[] keeps values beyond float precision
+SELECT '{9007199254740993}'::bigint[]
+= ({9007199254740993})
+: 1016
+
+# NUMERIC[]
+SELECT '{1.10,2.50}'::numeric[]
+= ({1.10,2.50})
+: 1231
+
+# jsonb member compared with a jsonb text literal
+SELECT ('{"a":1}'::jsonb -> 'a') = '1'
+= (t)
+: 16
+SELECT ('{"a":"x"}'::jsonb -> 'a') = '"x"'
+= (t)
+: 16
+SELECT '{"a":1}'::jsonb = '{"a":1}'
+= (t)
+: 16
+
+# jsonb order: numbers compare as numbers
+SELECT '256'::jsonb > '1'::jsonb
+= (t)
+: 16
+SELECT '2'::jsonb < '10'::jsonb
+= (t)
+: 16
+SELECT '-1'::jsonb < '1'::jsonb
+= (t)
+: 16
+SELECT x FROM (SELECT '256'::jsonb AS x UNION ALL SELECT '1'::jsonb AS x UNION ALL SELECT '-5'::jsonb AS x) s ORDER BY x
+= (-5|1|256)
+: 3802
+
+# jsonb number text: 1.0, 1e5, 0.1
+SELECT '{"a":1.0}'::jsonb ->> 'a'
+= (1.0)
+: 25
+SELECT '{"a":100000}'::jsonb ->> 'a'
+= (100000)
+: 25
+SELECT '{"a":12345678901234567890}'::jsonb ->> 'a'
+= (12345678901234567890)
+: 25
+SELECT '{"a":1}'::jsonb @> '{"a":1.0}'::jsonb
+= (t)
+: 16
+
+# jsonb ? with an array path that contains commas / quotes
+SELECT '{"a b":{"c":1}}'::jsonb #>> '{a b,c}'
+= (1)
+: 25
+SELECT '{"a,b":1}'::jsonb #>> '{"a,b"}'
+= (1)
+: 25
+SELECT '[[1,2],[3]]'::jsonb #>> '{0,-1}'
+= (2)
+: 25
+
+# jsonb_set edge cases
+SELECT jsonb_set('{"a":1}'::jsonb, '{b}', '2', false)
+= ({"a": 1})
+: 3802
+SELECT jsonb_set('{"a":[1,2]}'::jsonb, '{a,-1}', '9')
+= ({"a": [1, 9]})
+: 3802
+SELECT jsonb_set('{}'::jsonb, '{a}', to_jsonb(5))
+= ({"a": 5})
+: 3802
+
+# text -> json operator on a TEXT column (no cast)
+SELECT '{"a":1}' -> 'a'
+= !42725
+
+# stored JSONB column text
+CREATE TABLE js(a JSONB) ;; INSERT INTO js VALUES('{"b":[1,{"c":null}],"a":"ş"}') ;; SELECT a FROM js
+= CREATE TABLE ;; INSERT 0 1 ;; ({"a": "ş", "b": [1, {"c": null}]})
+: 3802
+
+# greatest / least with text and dates
+SELECT greatest('a', 'b'), greatest(DATE '2026-01-01', DATE '2025-01-01')
+= (b,2026-01-01)
+: 25,1082
+SELECT greatest(1, '5')
+= (5)
+: 23
+
+# min / max / count over booleans
+SELECT max(TRUE) FROM d
+= !42883
+
+# ORDER BY / DISTINCT text is binary order (C locale)
+SELECT x FROM (SELECT 'b' AS x UNION ALL SELECT 'A' AS x UNION ALL SELECT 'ç' AS x) s ORDER BY x
+= (A|b|ç)
+: 25
+
+# GROUP BY expression / function
+SELECT upper(name), count(*) FROM d GROUP BY upper(name) ORDER BY 1
+= (A,1|B,1|C,1)
+: 25,20
+SELECT date_trunc('day', a), count(*) FROM ts GROUP BY 1
+= (2026-01-31 00:00:00,1)
+: 1114,20
+
+# hash of -0.0 and 0.0, NaN in DISTINCT
+SELECT count(DISTINCT x) FROM (SELECT 0.0::float8 AS x UNION ALL SELECT -0.0::float8 AS x) s
+= (1)
+: 20
+
+# UNION / DISTINCT of 1 and 1.0
+SELECT count(*) FROM (SELECT 1 AS x UNION SELECT 1.0 AS x) s
+= (1)
+: 20
+
+# scalar functions over NUMERIC columns: ceil, floor, sqrt, power, sign, mod, ln
+SELECT floor(a) FROM nx
+= (1)
+: 1700
+SELECT floor(sum(a)) FROM nx
+= (1)
+: 1700
+
+# substring / left with an int expression, on a column
+SELECT left(n, 1) FROM e WHERE id=2
+= (v)
+: 25
+
+# position of an empty string
+SELECT strpos('abc', '')
+= (1)
+: 23
+
+# lpad with a negative length
+SELECT lpad('abc', -1)
+= ()
+: 25
+
+# rank / row_number in a derived table, filter rn = 1
+SELECT id FROM (SELECT id, row_number() OVER (PARTITION BY d ORDER BY id) AS rn FROM e WHERE d IS NOT NULL) s WHERE rn = 1 ORDER BY id
+= (1|3)
+: 23
+
+# window ORDER BY with NULLs: default NULLS LAST
+SELECT id, row_number() OVER (ORDER BY boss) FROM e WHERE id < 4 ORDER BY id
+= (1,3|2,1|3,2)
+: 23,20
+
+# lag / lead over NUMERIC keeps the type
+SELECT sum(id) OVER (PARTITION BY d) FROM e WHERE d = 1
+= (3|3)
+: 20
+
+# sum() OVER with decimals
+SELECT sum(a) OVER () FROM nx
+= (1.50)
+: 1700
+
+# bool result of comparison chained: a = b = c
+SELECT (1 = 1) = TRUE
+= (t)
+: 16
+
+# NOT precedence: NOT a = b
+SELECT NOT 1 = 2
+= (t)
+: 16
+
+# LIKE precedence with 
+SELECT 'abc' LIKE 'a' || '%'
+= (t)
+: 16
+
+# cast precedence: -5::text, a::int + 1
+SELECT '5'::int + 1, - '5'::int
+= (6,-5)
+: 23,23
+
+# comment forms -- and /* */ inside expressions
+SELECT 1 /* x */ + 1
+= (2)
+: 23
+
+# SELECT 1NOTNULL style misread as an alias (0x1F, 1_000, 1 NOTNULL)
+SELECT 1abc
+= !42601

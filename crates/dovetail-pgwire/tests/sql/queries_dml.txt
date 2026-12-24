@@ -1,0 +1,344 @@
+# PostgreSQL 18 gives the expected results; see ../sql_conformance.rs
+setup CREATE TABLE d(id INT PRIMARY KEY, name TEXT)
+setup INSERT INTO d VALUES(1,'A'),(2,'B'),(3,'C')
+setup CREATE TABLE e(id INT PRIMARY KEY, d INT, sal INT, boss INT, n TEXT)
+setup INSERT INTO e VALUES(1,1,100,NULL,'ali'),(2,1,200,1,'veli'),(3,2,300,1,'Ayşe'),(4,NULL,50,2,'can')
+setup CREATE TABLE t(c TEXT, a INT, b INT)
+setup INSERT INTO t(a,b,c) VALUES(1,10,'x'),(1,20,'y'),(2,10,'x'),(2,NULL,NULL),(NULL,5,'z'),(3,30,'y')
+setup CREATE TABLE u(id INT PRIMARY KEY, k INT UNIQUE, v TEXT DEFAULT 'dv', cnt INT DEFAULT 7)
+setup INSERT INTO u VALUES(1,100,'one',1),(2,200,'two',2)
+setup CREATE TABLE ck(a INT, b INT, v INT, PRIMARY KEY(a,b))
+setup INSERT INTO ck VALUES(1,1,10),(1,2,20)
+setup CREATE TABLE s(id SERIAL PRIMARY KEY, v TEXT DEFAULT 'q', w INT)
+
+# INSERT
+INSERT INTO d VALUES(4,'D'),(5,'E') ;; SELECT count(*) FROM d
+= INSERT 0 2 ;; (5)
+: 20
+INSERT INTO d(name,id) VALUES('D',4) ;; SELECT * FROM d WHERE id=4
+= !23505
+INSERT INTO d(id) VALUES(4) ;; SELECT * FROM d WHERE id=4
+= !23505
+INSERT INTO d VALUES(4) ;; SELECT * FROM d WHERE id=4
+= !23505
+INSERT INTO d(id,name) VALUES(4)
+= !42601
+INSERT INTO d VALUES(4,'x',5)
+= !42601
+INSERT INTO d VALUES(4,'a'),(5)
+= !42601
+INSERT INTO d(id,nope) VALUES(4,'x')
+= !42703
+INSERT INTO d(id,name,name) VALUES(4,'x','y')
+= !42701
+INSERT INTO s DEFAULT VALUES ;; SELECT * FROM s
+= INSERT 0 1 ;; (1,q,NULL)
+: 23,25,23
+INSERT INTO s(v) VALUES(DEFAULT) ;; SELECT * FROM s
+= INSERT 0 1 ;; (1,q,NULL|2,q,NULL)
+: 23,25,23
+INSERT INTO s(id,v,w) VALUES(DEFAULT,'a',1),(DEFAULT,DEFAULT,2) ;; SELECT * FROM s ORDER BY id
+= INSERT 0 2 ;; (1,q,NULL|2,q,NULL|3,a,1|4,q,2)
+: 23,25,23
+INSERT INTO s(v) VALUES('a') RETURNING id
+= (5)
+: 23
+INSERT INTO s(v) VALUES('a'),('b') RETURNING id,v
+= (6,a|7,b)
+: 23,25
+INSERT INTO s(w) VALUES(3) RETURNING *
+= (8,q,3)
+: 23,25,23
+INSERT INTO s(w) VALUES(3) RETURNING w*2 AS dbl,upper(v) u,id
+= (6,Q,9)
+: 23,25,23
+INSERT INTO s(w) VALUES(3) RETURNING s.id,s.*
+= (10,10,q,3)
+: 23,23,25,23
+INSERT INTO s(w) VALUES(3) RETURNING (SELECT count(*) FROM d)
+= (5)
+: 20
+INSERT INTO d SELECT id+10,name FROM d WHERE id<3 ;; SELECT * FROM d WHERE id>10 ORDER BY id
+= INSERT 0 2 ;; (11,A|12,B)
+: 23,25
+INSERT INTO d SELECT id+10,name FROM d RETURNING id
+= !23505
+INSERT INTO d(id,name) SELECT 7,'x' WHERE NOT EXISTS(SELECT 1 FROM d WHERE id=7) ;; SELECT count(*) FROM d
+= INSERT 0 1 ;; (8)
+: 20
+INSERT INTO d(id,name) (SELECT 7,'x') ;; SELECT count(*) FROM d
+= !23505
+INSERT INTO d SELECT 8,'a' UNION ALL SELECT 9,'b' ;; SELECT count(*) FROM d
+= INSERT 0 2 ;; (10)
+: 20
+INSERT INTO d VALUES((SELECT max(id)+1 FROM d),'m') ;; SELECT max(id) FROM d
+= INSERT 0 1 ;; (13)
+: 23
+INSERT INTO d VALUES(2*4,'a'||'b') ;; SELECT name FROM d WHERE id=8
+= !23505
+INSERT INTO d VALUES(1,'dup')
+= !23505
+/*err*/INSERT INTO d VALUES(7,'new'),(1,'dup') ;; SELECT count(*) FROM d
+= !23505
+INSERT INTO public.d VALUES(4,'D') ;; SELECT count(*) FROM d
+= !23505
+INSERT INTO "d"("id","name") VALUES(4,'D') RETURNING "d"."id"
+= !23505
+INSERT INTO d AS q VALUES(4,'D') RETURNING q.id
+= !23505
+INSERT INTO s(id,v) OVERRIDING SYSTEM VALUE VALUES(5,'z') ;; SELECT id FROM s
+= !23505
+$$41,abc$$ INSERT INTO d(id,name) VALUES($1,$2) RETURNING id,name
+= !42601
+
+# ON CONFLICT
+INSERT INTO d VALUES(1,'z'),(4,'n') ON CONFLICT DO NOTHING ;; SELECT * FROM d ORDER BY id
+= INSERT 0 0 ;; (1,A|2,B|3,C|4,D|5,E|7,x|8,a|9,b|11,A|12,B|13,m)
+: 23,25
+INSERT INTO d VALUES(1,'z'),(4,'n') ON CONFLICT DO NOTHING RETURNING id
+= ()
+: 23
+INSERT INTO d VALUES(1,'z') ON CONFLICT(id) DO NOTHING ;; SELECT name FROM d WHERE id=1
+= INSERT 0 0 ;; (A)
+: 25
+INSERT INTO d VALUES(1,'z') ON CONFLICT(id) DO UPDATE SET name=excluded.name ;; SELECT name FROM d WHERE id=1
+= INSERT 0 1 ;; (z)
+: 25
+INSERT INTO d VALUES(1,'z') ON CONFLICT(id) DO UPDATE SET name=EXCLUDED.name||d.name RETURNING *
+= (1,zz)
+: 23,25
+INSERT INTO d VALUES(1,'z') ON CONFLICT(id) DO UPDATE SET name=d.name||'!' ;; SELECT name FROM d WHERE id=1
+= INSERT 0 1 ;; (zz!)
+: 25
+INSERT INTO d VALUES(1,'z') ON CONFLICT(id) DO UPDATE SET name=name||'!' ;; SELECT name FROM d WHERE id=1
+= !42702
+INSERT INTO d VALUES(1,'z') ON CONFLICT(id) DO UPDATE SET name=excluded.name WHERE d.name='B' ;; SELECT name FROM d WHERE id=1
+= INSERT 0 0 ;; (zz!)
+: 25
+INSERT INTO d VALUES(1,'z') ON CONFLICT(id) DO UPDATE SET name=excluded.name WHERE d.name='B' RETURNING id =>
+= !42601
+INSERT INTO u(id,k,v) VALUES(9,100,'new') ON CONFLICT(k) DO UPDATE SET v=excluded.v ;; SELECT id,k,v FROM u ORDER BY id
+= INSERT 0 1 ;; (1,100,new|2,200,two)
+: 23,23,25
+INSERT INTO u(id,k,v) VALUES(9,100,'new') ON CONFLICT DO NOTHING ;; SELECT count(*) FROM u
+= INSERT 0 0 ;; (2)
+: 20
+INSERT INTO u(id,k,v) VALUES(9,100,'new') ON CONFLICT(id) DO NOTHING
+= !23505
+INSERT INTO u(id,k,v) VALUES(9,100,'new') ON CONFLICT(id) DO UPDATE SET v='u'
+= !23505
+INSERT INTO u(id,k,v) VALUES(1,555,'new') ON CONFLICT(k) DO UPDATE SET v='u'
+= !23505
+INSERT INTO u(id,k,v) VALUES(9,300,'new') ON CONFLICT(v) DO NOTHING
+= !42P10
+INSERT INTO u(id,k) VALUES(1,100) ON CONFLICT(id) DO UPDATE SET cnt=u.cnt+excluded.cnt ;; SELECT cnt FROM u WHERE id=1
+= INSERT 0 1 ;; (8)
+: 23
+INSERT INTO u(id,k) VALUES(1,100) ON CONFLICT(id) DO UPDATE SET cnt=u.cnt+1,v=excluded.v RETURNING cnt,v
+= (9,dv)
+: 23,25
+INSERT INTO ck VALUES(1,1,99) ON CONFLICT(a,b) DO UPDATE SET v=excluded.v ;; SELECT v FROM ck WHERE a=1 AND b=1
+= INSERT 0 1 ;; (99)
+: 23
+INSERT INTO ck VALUES(1,1,99) ON CONFLICT(b,a) DO UPDATE SET v=excluded.v ;; SELECT v FROM ck WHERE a=1 AND b=1
+= INSERT 0 1 ;; (99)
+: 23
+INSERT INTO ck VALUES(1,1,99) ON CONFLICT(a) DO NOTHING
+= !42P10
+INSERT INTO d VALUES(1,'z') ON CONFLICT ON CONSTRAINT d_pkey DO UPDATE SET name='c' ;; SELECT name FROM d WHERE id=1
+= INSERT 0 1 ;; (c)
+: 25
+INSERT INTO d VALUES(1,'z') ON CONFLICT(id) DO UPDATE SET (name)=ROW(excluded.name) ;; SELECT name FROM d WHERE id=1
+= INSERT 0 1 ;; (z)
+: 25
+INSERT INTO d VALUES(5,'p'),(5,'q') ON CONFLICT(id) DO NOTHING ;; SELECT name FROM d WHERE id=5
+= INSERT 0 0 ;; (E)
+: 25
+INSERT INTO d VALUES(5,'p'),(5,'q') ON CONFLICT(id) DO UPDATE SET name=excluded.name
+= !21000
+INSERT INTO d SELECT id,'s' FROM e ON CONFLICT(id) DO UPDATE SET name=excluded.name ;; SELECT * FROM d ORDER BY id
+= INSERT 0 4 ;; (1,s|2,s|3,s|4,s|5,E|7,x|8,a|9,b|11,A|12,B|13,m)
+: 23,25
+INSERT INTO d SELECT id,'s' FROM e WHERE true ON CONFLICT(id) DO UPDATE SET name=excluded.name ;; SELECT * FROM d ORDER BY id
+= INSERT 0 4 ;; (1,s|2,s|3,s|4,s|5,E|7,x|8,a|9,b|11,A|12,B|13,m)
+: 23,25
+INSERT INTO d VALUES(1,'z') ON CONFLICT(id) DO UPDATE SET name=(SELECT n FROM e WHERE id=1) ;; SELECT name FROM d WHERE id=1
+= INSERT 0 1 ;; (ali)
+: 25
+INSERT INTO d VALUES(1,'z') ON CONFLICT(id) DO UPDATE SET id=77 ;; SELECT id FROM d ORDER BY id
+= INSERT 0 1 ;; (2|3|4|5|7|8|9|11|12|13|77)
+: 23
+INSERT INTO d VALUES(1,'z') ON CONFLICT(id) DO UPDATE SET name=DEFAULT ;; SELECT name FROM d WHERE id=1
+= INSERT 0 1 ;; (z)
+: 25
+INSERT OR REPLACE INTO d VALUES(1,'z') ;; SELECT name FROM d WHERE id=1
+= !42601
+INSERT OR IGNORE INTO d VALUES(1,'z') ;; SELECT name FROM d WHERE id=1
+= !42601
+CREATE UNIQUE INDEX ux ON t(c,b) WHERE a=3 ;; INSERT INTO t(a,b,c) VALUES(3,30,'y') ON CONFLICT(c,b) WHERE a=3 DO NOTHING ;; SELECT count(*) FROM t
+= CREATE INDEX ;; INSERT 0 0 ;; (6)
+: 20
+
+# UPDATE
+UPDATE e SET sal=sal+1 ;; SELECT sum(sal) FROM e
+= UPDATE 4 ;; (654)
+: 20
+UPDATE e SET sal=sal+1,n='x' WHERE id=1 RETURNING *
+= (1,1,102,NULL,x)
+: 23,23,23,23,25
+UPDATE e AS q SET sal=0 WHERE q.id=1 RETURNING q.sal
+= (0)
+: 23
+UPDATE e q SET sal=0 WHERE q.id=1 ;; SELECT sal FROM e WHERE id=1
+= UPDATE 1 ;; (0)
+: 23
+UPDATE e SET sal=d.id FROM d WHERE e.d=d.id ;; SELECT id,sal FROM e ORDER BY id
+= UPDATE 3 ;; (1,1|2,1|3,2|4,51)
+: 23,23
+UPDATE e SET n=d.name FROM d WHERE e.d=d.id AND d.name='A' RETURNING e.id,d.name
+= ()
+: 23,25
+UPDATE e SET n=x.name FROM (SELECT * FROM d WHERE id=2) x WHERE x.id=e.d ;; SELECT n FROM e WHERE id=3
+= UPDATE 1 ;; (s)
+: 25
+UPDATE e SET n=d.name FROM d JOIN d d2 ON d2.id=d.id WHERE e.d=d.id ;; SELECT n FROM e ORDER BY id
+= UPDATE 3 ;; (z|z|s|can)
+: 25
+UPDATE e SET sal=b.sal FROM e b WHERE e.boss=b.id ;; SELECT sal FROM e ORDER BY id
+= UPDATE 3 ;; (1|1|1|1)
+: 23
+UPDATE e SET n=(SELECT name FROM d WHERE d.id=e.d) ;; SELECT n FROM e ORDER BY id
+= UPDATE 4 ;; (z|z|s|NULL)
+: 25
+UPDATE d SET name=(SELECT max(n) FROM e WHERE e.d=d.id) WHERE EXISTS(SELECT 1 FROM e WHERE e.d=d.id) ;; SELECT name FROM d ORDER BY id
+= UPDATE 2 ;; (z|s|s|s|E|x|a|b|A|B|m|ali)
+: 25
+UPDATE e SET sal=(SELECT max(sal) FROM e) WHERE id=1 ;; SELECT sal FROM e WHERE id=1
+= UPDATE 1 ;; (1)
+: 23
+UPDATE e SET sal=0 WHERE sal<(SELECT avg(sal) FROM e) ;; SELECT sal FROM e ORDER BY id
+= UPDATE 0 ;; (1|1|1|1)
+: 23
+UPDATE e SET sal=0 WHERE d IN (SELECT id FROM d WHERE name='A') ;; SELECT sal FROM e ORDER BY id
+= UPDATE 0 ;; (1|1|1|1)
+: 23
+UPDATE e SET (sal,n)=(1,'z') WHERE id=1 ;; SELECT sal,n FROM e WHERE id=1
+= UPDATE 1 ;; (1,z)
+: 23,25
+UPDATE e SET (sal,n)=(SELECT id,name FROM d WHERE d.id=e.d) WHERE id=3 ;; SELECT sal,n FROM e WHERE id=3
+= UPDATE 1 ;; (2,s)
+: 23,25
+UPDATE u SET v=DEFAULT WHERE id=1 ;; SELECT v FROM u WHERE id=1
+= UPDATE 1 ;; (dv)
+: 25
+UPDATE e SET sal=id,id=sal WHERE id=1 ;; SELECT id,sal FROM e WHERE n='ali'
+= UPDATE 1 ;; ()
+: 23,23
+UPDATE ck SET a=b,b=a+1 WHERE b=2 ;; SELECT a,b FROM ck WHERE v=20
+= UPDATE 1 ;; (2,2)
+: 23,23
+UPDATE d SET id=id+10 ;; SELECT id FROM d ORDER BY id
+= UPDATE 12 ;; (11|12|13|14|15|17|18|19|21|22|23|87)
+: 23
+UPDATE d SET id=id+1 WHERE id=3 ;; SELECT id FROM d ORDER BY id
+= UPDATE 0 ;; (11|12|13|14|15|17|18|19|21|22|23|87)
+: 23
+UPDATE e SET nope=1
+= !42703
+UPDATE e SET sal=1,sal=2
+= !42601
+UPDATE e SET sal=sal/0 WHERE id>100 ;; SELECT count(*) FROM e
+= UPDATE 0 ;; (4)
+: 20
+UPDATE e SET e.sal=5 WHERE id=1
+= !42703
+UPDATE e SET sal=5 WHERE id=1 AND sal=999 RETURNING id =>
+= !42601
+UPDATE ONLY e SET sal=5 WHERE id=1 ;; SELECT sal FROM e WHERE id=1
+= UPDATE 1 ;; (5)
+: 23
+UPDATE e SET sal=5 WHERE id=1 RETURNING OLD.sal,NEW.sal
+= (5,5)
+: 23,23
+UPDATE e SET sal=sal*2 WHERE id IN (SELECT id FROM e ORDER BY sal DESC LIMIT 1) RETURNING id,sal
+= (1,10)
+: 23,23
+UPDATE e SET n=CASE id WHEN 1 THEN 'p' WHEN 2 THEN 'q' ELSE n END ;; SELECT n FROM e ORDER BY id
+= UPDATE 4 ;; (p|q|s|NULL)
+: 25
+UPDATE e SET n=v.n FROM (VALUES (1,'v1'),(2,'v2')) AS v(id,n) WHERE v.id=e.id ;; SELECT n FROM e ORDER BY id
+= UPDATE 2 ;; (v1|v2|s|NULL)
+: 25
+UPDATE e SET sal=1 FROM d LEFT JOIN u ON u.id=d.id WHERE e.d=d.id AND u.id IS NULL ;; SELECT sum(sal) FROM e
+= UPDATE 0 ;; (14)
+: 20
+
+# DELETE / TRUNCATE
+DELETE FROM e WHERE id=1 RETURNING *
+= (1,1,10,NULL,v1)
+: 23,23,23,23,25
+DELETE FROM e ;; SELECT count(*) FROM e
+= DELETE 3 ;; (0)
+: 20
+DELETE FROM e USING d WHERE e.d=d.id AND d.name='A' ;; SELECT id FROM e ORDER BY id
+= DELETE 0 ;; ()
+: 23
+DELETE FROM e USING d WHERE e.d=d.id AND d.name='A' RETURNING e.id,d.name
+= ()
+: 23,25
+DELETE FROM e q WHERE q.id=1 ;; SELECT count(*) FROM e
+= DELETE 0 ;; (0)
+: 20
+DELETE FROM e AS q USING d WHERE q.d=d.id ;; SELECT id FROM e
+= DELETE 0 ;; ()
+: 23
+DELETE FROM e WHERE d NOT IN (SELECT id FROM d WHERE id=1) ;; SELECT id FROM e ORDER BY id
+= DELETE 0 ;; ()
+: 23
+DELETE FROM e WHERE EXISTS(SELECT 1 FROM d WHERE d.id=e.d) ;; SELECT id FROM e
+= DELETE 0 ;; ()
+: 23
+DELETE FROM d WHERE NOT EXISTS(SELECT 1 FROM e WHERE e.d=d.id) ;; SELECT id FROM d ORDER BY id
+= DELETE 12 ;; ()
+: 23
+DELETE FROM e a USING e b WHERE a.boss=b.id AND b.sal>150 ;; SELECT id FROM e ORDER BY id
+= DELETE 0 ;; ()
+: 23
+DELETE FROM e WHERE id IN (SELECT id FROM e ORDER BY sal LIMIT 2) ;; SELECT id FROM e ORDER BY id
+= DELETE 0 ;; ()
+: 23
+DELETE FROM ONLY e WHERE id=1 ;; SELECT count(*) FROM e
+= DELETE 0 ;; (0)
+: 20
+DELETE FROM e WHERE sal>(SELECT avg(sal) FROM e) ;; SELECT id FROM e ORDER BY id
+= DELETE 0 ;; ()
+: 23
+TRUNCATE e ;; SELECT count(*) FROM e
+= TRUNCATE TABLE ;; (0)
+: 20
+TRUNCATE TABLE e,d ;; SELECT count(*) FROM d
+= TRUNCATE TABLE ;; (0)
+: 20
+TRUNCATE TABLE e RESTART IDENTITY CASCADE ;; SELECT count(*) FROM e
+= TRUNCATE TABLE ;; (0)
+: 20
+INSERT INTO s(v) VALUES('a') ;; TRUNCATE s ;; INSERT INTO s(v) VALUES('b') RETURNING id
+= INSERT 0 1 ;; TRUNCATE TABLE ;; (13)
+: 23
+INSERT INTO s(v) VALUES('a') ;; TRUNCATE s RESTART IDENTITY ;; INSERT INTO s(v) VALUES('b') RETURNING id
+= INSERT 0 1 ;; TRUNCATE TABLE ;; (1)
+: 23
+INSERT INTO s(v) VALUES('a') ;; DELETE FROM s ;; INSERT INTO s(v) VALUES('b') RETURNING id
+= INSERT 0 1 ;; DELETE 2 ;; (3)
+: 23
+BEGIN ;; TRUNCATE e ;; ROLLBACK ;; SELECT count(*) FROM e
+= BEGIN ;; TRUNCATE TABLE ;; ROLLBACK ;; (0)
+: 20
+
+# MERGE
+MERGE INTO d USING e ON d.id=e.id WHEN MATCHED THEN UPDATE SET name=e.n WHEN NOT MATCHED THEN INSERT VALUES(e.id,e.n) ;; SELECT * FROM d ORDER BY id
+= MERGE 0 ;; ()
+: 23,25
+MERGE INTO d USING e ON d.id=e.id WHEN MATCHED AND e.sal>250 THEN DELETE ;; SELECT count(*) FROM d
+= MERGE 0 ;; (0)
+: 20

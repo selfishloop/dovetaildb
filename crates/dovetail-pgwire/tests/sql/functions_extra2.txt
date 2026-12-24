@@ -1,0 +1,182 @@
+# PostgreSQL 18 gives the expected results; see ../sql_conformance.rs
+setup CREATE TABLE d(id INT PRIMARY KEY, name TEXT)
+setup INSERT INTO d VALUES(1,'A'),(2,'B'),(3,'C')
+setup CREATE TABLE e(id INT PRIMARY KEY, d INT REFERENCES d(id), sal INT, boss INT, n TEXT)
+setup INSERT INTO e VALUES(1,1,100,NULL,'ali'),(2,1,200,1,'veli'),(3,2,300,1,'Ayşe'),(4,NULL,50,2,'can')
+
+# join INTEGER = FLOAT8 / NUMERIC columns
+CREATE TABLE jf(a FLOAT8, b NUMERIC(10,2), c TEXT, k BIGINT) ;; INSERT INTO jf VALUES(1, 1, '1', 1),(2, 2, '2', 2) ;; SELECT d.id FROM d JOIN jf ON d.id = jf.a ORDER BY 1
+= CREATE TABLE ;; INSERT 0 2 ;; (1|2)
+: 23
+SELECT d.id FROM d JOIN jf ON d.id = jf.b ORDER BY 1
+= (1|2)
+: 23
+SELECT d.id FROM d, jf WHERE d.id = jf.b ORDER BY 1
+= (1|2)
+: 23
+SELECT d.id, jf.b FROM d LEFT JOIN jf ON d.id = jf.b ORDER BY 1
+= (1,1.00|2,2.00|3,NULL)
+: 23,1700
+SELECT id FROM d WHERE EXISTS (SELECT 1 FROM jf WHERE jf.b = d.id) ORDER BY 1
+= (1|2)
+: 23
+SELECT count(*) FROM jf WHERE a = b
+= (2)
+: 20
+SELECT d.id FROM d JOIN jf ON d.id = jf.k ORDER BY 1
+= (1|2)
+: 23
+
+# join INTEGER = TEXT column is an error
+SELECT d.id FROM d JOIN jf ON d.id = jf.c
+= !42883
+
+# scalar function around an aggregate: round(avg(x), 2), abs(sum(x)), upper(max(x))
+SELECT round(sum(b), 1) FROM jf
+= (3.0)
+: 1700
+SELECT round(avg(k), 2) FROM jf
+= (1.50)
+: 1700
+SELECT round(avg(b), 2) FROM jf
+= (1.50)
+: 1700
+SELECT abs(sum(k)) FROM jf
+= (3)
+: 1700
+SELECT upper(max(name)) FROM d
+= (C)
+: 25
+SELECT d, round(avg(sal)) FROM e WHERE d IS NOT NULL GROUP BY d ORDER BY d
+= (1,150|2,300)
+: 23,1700
+SELECT sum(sal) / count(*) FROM e
+= (162)
+: 20
+SELECT nullif(count(*), 0) FROM e
+= (4)
+: 20
+SELECT greatest(max(sal), 5) FROM e
+= (300)
+: 23
+SELECT max(sal) + INTERVAL '0 days' FROM e
+= !42883
+
+# CASE / FILTER style sums: sum(CASE WHEN ...)
+SELECT sum(CASE WHEN sal > 100 THEN 1 ELSE 0 END) FROM e
+= (2)
+: 20
+SELECT count(CASE WHEN sal > 100 THEN 1 END) FROM e
+= (2)
+: 20
+
+# CASE around an aggregate with GROUP BY
+SELECT d, CASE WHEN sum(sal) > 250 THEN 'big' ELSE 'small' END FROM e WHERE d IS NOT NULL GROUP BY d ORDER BY d
+= (1,big|2,big)
+: 23,25
+
+# aggregate in ORDER BY / HAVING with functions
+SELECT d FROM e WHERE d IS NOT NULL GROUP BY d ORDER BY sum(sal) DESC, d
+= (1|2)
+: 23
+SELECT d FROM e WHERE d IS NOT NULL GROUP BY d HAVING max(sal) BETWEEN 250 AND 350
+= (2)
+: 23
+
+# NUMERIC column = decimal literal
+SELECT count(*) FROM jf WHERE b = 1.0
+= (1)
+: 20
+SELECT count(*) FROM jf WHERE b > 1.5
+= (1)
+: 20
+CREATE TABLE pr(p NUMERIC(10,2)) ;; INSERT INTO pr VALUES(19.99),(0.1) ;; SELECT count(*) FROM pr WHERE p = 19.99
+= CREATE TABLE ;; INSERT 0 2 ;; (1)
+: 20
+SELECT count(*) FROM pr WHERE p IN (19.99, 5)
+= (1)
+: 20
+SELECT p * 3 FROM pr WHERE p = 19.99
+= (59.97)
+: 1700
+SELECT p * 0.18 FROM pr WHERE p = 19.99
+= (3.5982)
+: 1700
+SELECT sum(p) FROM pr
+= (20.09)
+: 1700
+
+# FLOAT8 column stays float
+CREATE TABLE fl(x FLOAT8, y REAL) ;; INSERT INTO fl VALUES(0.1, 0.1) ;; SELECT x + 0.2::float8 FROM fl
+= CREATE TABLE ;; INSERT 0 1 ;; (0.30000000000000004)
+: 701
+SELECT y FROM fl
+= (0.1)
+: 700
+SELECT y = 0.1::real FROM fl
+= (t)
+: 16
+
+# time zone in timestamp comparison and arithmetic
+SELECT '2026-01-31 10:00:00+03'::timestamptz = '2026-01-31 07:00:00+00'::timestamptz
+= (t)
+: 16
+SELECT now() - INTERVAL '1 day' < now()
+= (t)
+: 16
+SELECT now() > '2020-01-01'
+= (t)
+: 16
+CREATE TABLE ev(a TIMESTAMPTZ DEFAULT now(), b TIMESTAMP DEFAULT CURRENT_TIMESTAMP) ;; INSERT INTO ev DEFAULT VALUES ;; SELECT 1
+= CREATE TABLE ;; INSERT 0 1 ;; (1)
+: 23
+
+# CURRENT_DATE plus/minus days compared with a DATE column
+CREATE TABLE du(a DATE) ;; INSERT INTO du VALUES(now()::date) ;; SELECT count(*) FROM du WHERE a < CURRENT_DATE + 1
+= CREATE TABLE ;; INSERT 0 1 ;; (1)
+: 20
+SELECT count(*) FROM du WHERE a + 1 <= CURRENT_DATE + 1
+= (1)
+: 20
+SELECT count(*) FROM du WHERE a BETWEEN CURRENT_DATE - 7 AND CURRENT_DATE
+= (1)
+: 20
+
+# timestamps inside JSON / arrays (rows built with ARRAY[..])
+SELECT concat(now()::date) = now()::date::text
+= (t)
+: 16
+
+# position / strpos ILIKE with Turkish İ/ı
+SELECT 'İstanbul' ILIKE 'istanbul'
+= (t)
+: 16
+SELECT 'ISPARTA' ILIKE 'ısparta'
+= (f)
+: 16
+
+# string literal with '' and Unicode
+SELECT 'it''s ş 😀', length('😀')
+= (it's ş 😀,1)
+: 25,23
+
+# aggregate without FROM: SELECT count(*), max(1)
+SELECT count(*)
+= (1)
+: 20
+SELECT max(5)
+= (5)
+: 23
+SELECT string_agg('a', ',')
+= (a)
+: 25
+
+# aggregate arguments that are casts / expressions
+SELECT sum(sal * 2), sum(sal::numeric), max(n || 'x') FROM e
+= (1300,650,velix)
+: 20,1700,25
+
+# jsonb value in WHERE: doc->>'k' = 'text', (doc->>'n')::int > 5
+CREATE TABLE jw(j JSONB) ;; INSERT INTO jw VALUES('{"k":"a","n":10}') ;; SELECT count(*) FROM jw WHERE j->>'k' = 'a' AND (j->>'n')::int > 5
+= CREATE TABLE ;; INSERT 0 1 ;; (1)
+: 20

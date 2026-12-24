@@ -1,0 +1,50 @@
+# PostgreSQL 18 gives the expected results; see ../sql_conformance.rs
+setup CREATE TABLE d(id INT PRIMARY KEY, name TEXT)
+setup INSERT INTO d VALUES(1,'A'),(2,'B'),(3,'C')
+setup CREATE TABLE e(id INT PRIMARY KEY, d INT, sal INT, boss INT, n TEXT)
+setup INSERT INTO e VALUES(1,1,100,NULL,'ali'),(2,1,200,1,'veli'),(3,2,300,1,'Ayşe'),(4,NULL,50,2,'can')
+setup CREATE TABLE t(c TEXT, a INT, b INT)
+setup INSERT INTO t(a,b,c) VALUES(1,10,'x'),(1,20,'y'),(2,10,'x'),(2,NULL,NULL),(NULL,5,'z'),(3,30,'y')
+setup CREATE TABLE u(id INT PRIMARY KEY, k INT UNIQUE, v TEXT DEFAULT 'dv', cnt INT DEFAULT 7)
+setup INSERT INTO u VALUES(1,100,'one',1),(2,200,'two',2)
+setup CREATE TABLE ck(a INT, b INT, v INT, PRIMARY KEY(a,b))
+setup INSERT INTO ck VALUES(1,1,10),(1,2,20)
+setup CREATE TABLE s(id SERIAL PRIMARY KEY, v TEXT DEFAULT 'q', w INT)
+
+# RIGHT / FULL JOIN with WHERE on the null-supplied side
+SELECT d.id,e.id FROM e RIGHT JOIN d ON e.d=d.id WHERE e.sal>250
+= (2,3)
+: 23,23
+SELECT d.id,e.id FROM e RIGHT JOIN d ON e.d=d.id WHERE e.id=1
+= (1,1)
+: 23,23
+SELECT count(*) FROM e RIGHT JOIN d ON e.d=d.id WHERE e.sal>250
+= (1)
+: 20
+SELECT d.id,e.id FROM e RIGHT JOIN d ON e.d=d.id WHERE e.id IS NOT NULL ORDER BY 1,2
+= (1,1|1,2|2,3)
+: 23,23
+SELECT d.id,e.id FROM e RIGHT JOIN d ON e.d=d.id WHERE e.id IS NULL
+= (3,NULL)
+: 23,23
+SELECT d.id,e.id FROM e RIGHT JOIN d ON e.d=d.id WHERE d.id=2
+= (2,3)
+: 23,23
+SELECT d.id,e.id FROM e FULL JOIN d ON e.d=d.id WHERE e.sal>250
+= (2,3)
+: 23,23
+SELECT d.id,e.id FROM e FULL JOIN d ON e.d=d.id WHERE d.id=2
+= (2,3)
+: 23,23
+SELECT d.id,e.id FROM e FULL JOIN d ON e.d=d.id WHERE e.id IS NULL
+= (3,NULL)
+: 23,23
+SELECT d.id,e.id FROM e FULL JOIN d ON e.d=d.id WHERE d.id IS NULL OR e.id IS NULL ORDER BY 1 NULLS LAST
+= (3,NULL|NULL,4)
+: 23,23
+SELECT e.id,d.id FROM d LEFT JOIN e ON e.d=d.id WHERE e.sal>250
+= (3,2)
+: 23,23
+SELECT e.id,d.id FROM d LEFT JOIN e ON e.d=d.id WHERE d.id=3
+= (NULL,3)
+: 23,23

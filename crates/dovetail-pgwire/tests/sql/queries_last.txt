@@ -1,0 +1,107 @@
+# PostgreSQL 18 gives the expected results; see ../sql_conformance.rs
+setup CREATE TABLE d(id INT PRIMARY KEY, name TEXT)
+setup INSERT INTO d VALUES(1,'A'),(2,'B'),(3,'C')
+setup CREATE TABLE e(id INT PRIMARY KEY, d INT, sal INT, boss INT, n TEXT)
+setup INSERT INTO e VALUES(1,1,100,NULL,'ali'),(2,1,200,1,'veli'),(3,2,300,1,'Ayşe'),(4,NULL,50,2,'can')
+setup CREATE TABLE t(c TEXT, a INT, b INT)
+setup INSERT INTO t(a,b,c) VALUES(1,10,'x'),(1,20,'y'),(2,10,'x'),(2,NULL,NULL),(NULL,5,'z'),(3,30,'y')
+setup CREATE TABLE u(id INT PRIMARY KEY, k INT UNIQUE, v TEXT DEFAULT 'dv', cnt INT DEFAULT 7)
+setup INSERT INTO u VALUES(1,100,'one',1),(2,200,'two',2)
+setup CREATE TABLE ck(a INT, b INT, v INT, PRIMARY KEY(a,b))
+setup INSERT INTO ck VALUES(1,1,10),(1,2,20)
+setup CREATE TABLE s(id SERIAL PRIMARY KEY, v TEXT DEFAULT 'q', w INT)
+
+# confirmations and leftovers
+SELECT d.name,count(*) FROM e JOIN d ON e.d=d.id GROUP BY d.name ORDER BY count(*) DESC LIMIT 1
+= (A,2)
+: 25,20
+INSERT INTO e VALUES(5,3,1,1,'q'),(6,3,1,1,'q'),(7,3,1,1,'q') ;; SELECT d.name,count(*) FROM e JOIN d ON e.d=d.id GROUP BY d.name ORDER BY count(*) DESC LIMIT 1
+= INSERT 0 3 ;; (C,3)
+: 25,20
+INSERT INTO e VALUES(5,3,1,1,'q'),(6,3,1,1,'q'),(7,3,1,1,'q') ;; SELECT d.name,count(*) AS c FROM e JOIN d ON e.d=d.id GROUP BY d.name ORDER BY c DESC LIMIT 1
+= !23505
+INSERT INTO e VALUES(5,3,1,1,'q'),(6,3,1,1,'q'),(7,3,1,1,'q') ;; SELECT d,count(*) FROM e GROUP BY d ORDER BY count(*) DESC LIMIT 1
+= !23505
+SELECT x.id FROM (SELECT id FROM e ORDER BY sal DESC) x LIMIT 1
+= (3)
+: 23
+SELECT e.id FROM e WHERE e.sal>100 AND e.d IN (SELECT id FROM d) AND EXISTS(SELECT 1 FROM d WHERE d.id=e.d) ORDER BY e.id
+= (2|3)
+: 23
+UPDATE e SET sal=x.s FROM (SELECT d,sum(sal) s FROM e GROUP BY d) x WHERE x.d=e.d ;; SELECT sal FROM e ORDER BY id
+= UPDATE 6 ;; (300|300|300|50|3|3|3)
+: 23
+UPDATE e SET n='a' FROM (SELECT 1 AS k) q WHERE e.id=q.k ;; SELECT n FROM e WHERE id=1
+= UPDATE 1 ;; (a)
+: 25
+DELETE FROM e USING (SELECT id FROM e ORDER BY sal LIMIT 2) q WHERE q.id=e.id ;; SELECT id FROM e ORDER BY id
+= DELETE 2 ;; (1|2|3|4|7)
+: 23
+SELECT id FROM e WHERE n LIKE '%\_%' =>
+= !42601
+INSERT INTO d VALUES(4,'a_b'),(5,'axb') ;; SELECT id FROM d WHERE name LIKE 'a\_b'
+= INSERT 0 2 ;; (4)
+: 23
+INSERT INTO d VALUES(4,'a_b'),(5,'axb') ;; SELECT id FROM d WHERE name LIKE 'a_b' ORDER BY id
+= !23505
+SELECT id FROM e WHERE id LIKE '1%'
+= !42883
+SELECT * FROM d NATURAL JOIN u WHERE d.id=1
+= (1,A,100,one,1)
+: 23,25,23,25,23
+SELECT count(*) FROM d NATURAL JOIN (SELECT 5 AS zz) q
+= (5)
+: 20
+SELECT count(*) FROM d JOIN u USING(nope)
+= !42703
+SELECT count(*) FROM d CROSS JOIN e ON d.id=e.id
+= !42601
+SELECT count(*) FROM d CROSS JOIN e WHERE d.id=e.d
+= (4)
+: 20
+SELECT sum(sal) FROM e GROUP BY d HAVING sum(sal)>(50) ORDER BY 1 LIMIT 1
+= (300)
+: 20
+SELECT id,sal FROM e ORDER BY 2 DESC,1 LIMIT 2
+= (1,300|2,300)
+: 23,23
+SELECT id FROM e ORDER BY id+0 DESC LIMIT 2
+= (7|4)
+: 23
+SELECT id FROM e WHERE sal>ALL(ARRAY[60,100]) ORDER BY id
+= (1|2|3)
+: 23
+SELECT * FROM (SELECT id FROM d LIMIT 1) a CROSS JOIN (SELECT id FROM d ORDER BY id DESC LIMIT 1) b
+= (1,5)
+: 23,23
+SELECT count(*) FROM e WHERE d IN (SELECT id FROM d WHERE id IN (SELECT boss FROM e))
+= (3)
+: 20
+SELECT d.id,d.name,e.sal FROM d LEFT JOIN e ON e.d=d.id AND e.sal=(100) ORDER BY d.id
+= (1,A,NULL|2,B,NULL|3,C,NULL|4,a_b,NULL|5,axb,NULL)
+: 23,25,23
+DELETE FROM d WHERE id=1 AND id=2 RETURNING id =>
+= !42601
+INSERT INTO d(id,name) VALUES(4,'x') RETURNING id AS "newId",name
+= !23505
+CREATE TABLE x1(id INT PRIMARY KEY,b BOOLEAN) ;; INSERT INTO x1 VALUES(1,true),(2,false),(3,NULL) ;; SELECT id FROM x1 WHERE b
+= CREATE TABLE ;; INSERT 0 3 ;; (1)
+: 23
+CREATE TABLE x1(id INT PRIMARY KEY,b BOOLEAN) ;; INSERT INTO x1 VALUES(1,true),(2,false),(3,NULL) ;; SELECT id FROM x1 WHERE NOT b
+= !42P07
+CREATE TABLE x1(id INT PRIMARY KEY,b BOOLEAN) ;; INSERT INTO x1 VALUES(1,true),(2,false) ;; SELECT id FROM x1 WHERE b='t'
+= !42P07
+CREATE TABLE x1(id INT PRIMARY KEY,b BOOLEAN) ;; INSERT INTO x1 VALUES(1,true),(2,false) ;; SELECT id FROM x1 WHERE b=true AND id<5
+= !42P07
+SELECT id FROM e WHERE 1
+= !42804
+SELECT id FROM e WHERE sal
+= !42804
+SELECT count(*) FROM e WHERE n
+= !42804
+SELECT id FROM e WHERE sal AND true
+= !42804
+SELECT id FROM e WHERE NOT 0
+= !42804
+SELECT CASE WHEN 1 THEN 'a' ELSE 'b' END
+= !42804

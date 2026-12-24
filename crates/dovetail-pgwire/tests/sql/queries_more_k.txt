@@ -1,0 +1,195 @@
+# PostgreSQL 18 gives the expected results; see ../sql_conformance.rs
+setup CREATE TABLE d(id INT PRIMARY KEY, name TEXT)
+setup INSERT INTO d VALUES(1,'A'),(2,'B'),(3,'C')
+setup CREATE TABLE e(id INT PRIMARY KEY, d INT, sal INT, boss INT, n TEXT)
+setup INSERT INTO e VALUES(1,1,100,NULL,'ali'),(2,1,200,1,'veli'),(3,2,300,1,'Ayşe'),(4,NULL,50,2,'can')
+setup CREATE TABLE t(c TEXT, a INT, b INT)
+setup INSERT INTO t(a,b,c) VALUES(1,10,'x'),(1,20,'y'),(2,10,'x'),(2,NULL,NULL),(NULL,5,'z'),(3,30,'y')
+setup CREATE TABLE u(id INT PRIMARY KEY, k INT UNIQUE, v TEXT DEFAULT 'dv', cnt INT DEFAULT 7)
+setup INSERT INTO u VALUES(1,100,'one',1),(2,200,'two',2)
+setup CREATE TABLE ck(a INT, b INT, v INT, PRIMARY KEY(a,b))
+setup INSERT INTO ck VALUES(1,1,10),(1,2,20)
+setup CREATE TABLE s(id SERIAL PRIMARY KEY, v TEXT DEFAULT 'q', w INT)
+
+# recursive CTE edge cases
+WITH RECURSIVE x AS (SELECT 1 AS a UNION ALL SELECT 2) SELECT count(*) FROM x
+= (2)
+: 20
+WITH RECURSIVE x AS (SELECT id FROM d UNION ALL SELECT id FROM e) SELECT count(*) FROM x
+= (7)
+: 20
+WITH RECURSIVE x AS (SELECT id FROM d UNION SELECT id FROM e) SELECT count(*) FROM x
+= (4)
+: 20
+WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM r WHERE n<9999) SELECT count(*),max(n) FROM r
+= (9999,9999)
+: 20,23
+WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM r WHERE n<20000) SELECT count(*),max(n) FROM r
+= (20000,20000)
+: 20,23
+WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT 10 UNION ALL SELECT n+1 FROM r WHERE n IN (1,2,10,11)) SELECT n FROM r ORDER BY n
+= (1|2|3|10|11|12)
+: 23
+WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM r WHERE n<5 LIMIT 3) SELECT count(*) FROM r
+= !0A000
+WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM r LIMIT 3) SELECT count(*) FROM r
+= !0A000
+WITH x(a) AS (SELECT id,name FROM d) SELECT * FROM x
+= (1,A|2,B|3,C)
+: 23,25
+WITH x(a,b,c) AS (SELECT id,name FROM d) SELECT * FROM x
+= !42P10
+
+# ambiguous names
+SELECT e.n FROM e JOIN d ON e.d=d.id WHERE id=1
+= !42702
+SELECT e.n FROM e JOIN d ON e.d=d.id AND id=1
+= !42702
+SELECT count(*) FROM e,d WHERE id=1
+= !42702
+SELECT count(*) FROM e a JOIN e b ON a.id=b.id WHERE sal=100
+= !42702
+SELECT e.id FROM e JOIN d ON e.d=d.id ORDER BY id
+= (1|2|3)
+: 23
+SELECT e.n FROM e JOIN d ON e.d=d.id ORDER BY id
+= !42702
+SELECT e.id AS a,d.id AS b FROM e JOIN d ON e.d=d.id ORDER BY id
+= !42702
+SELECT max(e.sal) FROM e JOIN d ON e.d=d.id GROUP BY id
+= !42702
+UPDATE e SET n='q' FROM d WHERE e.d=d.id AND id=1
+= !42702
+
+# different number types and text on both sides
+CREATE TABLE x1(id INT PRIMARY KEY,f DOUBLE PRECISION,m NUMERIC(10,2),t TEXT) ;; INSERT INTO x1 VALUES(1,1.0,1.00,'1'),(2,2.0,2.50,'2') ;; SELECT e.id FROM e JOIN x1 ON x1.f=e.id ORDER BY 1
+= CREATE TABLE ;; INSERT 0 2 ;; (1|2)
+: 23
+CREATE TABLE x1(id INT PRIMARY KEY,f DOUBLE PRECISION,m NUMERIC(10,2),t TEXT) ;; INSERT INTO x1 VALUES(1,1.0,1.00,'1'),(2,2.0,2.50,'2') ;; SELECT e.id FROM e JOIN x1 ON x1.m=e.id ORDER BY 1
+= !42P07
+CREATE TABLE x1(id INT PRIMARY KEY,f DOUBLE PRECISION,m NUMERIC(10,2),t TEXT) ;; INSERT INTO x1 VALUES(1,1.0,1.00,'1'),(2,2.0,2.50,'2') ;; SELECT e.id FROM e WHERE id IN (SELECT f FROM x1) ORDER BY 1
+= !42P07
+CREATE TABLE x1(id INT PRIMARY KEY,f DOUBLE PRECISION,m NUMERIC(10,2),t TEXT) ;; INSERT INTO x1 VALUES(1,1.0,1.00,'1'),(2,2.0,2.50,'2') ;; SELECT e.id FROM e WHERE id IN (SELECT m FROM x1) ORDER BY 1
+= !42P07
+CREATE TABLE x1(id INT PRIMARY KEY,f DOUBLE PRECISION,m NUMERIC(10,2),t TEXT) ;; INSERT INTO x1 VALUES(1,1.0,1.00,'1'),(2,2.0,2.50,'2') ;; SELECT e.id FROM e JOIN x1 ON x1.t=e.id
+= !42P07
+CREATE TABLE x1(id INT PRIMARY KEY,m NUMERIC(10,2)) ;; INSERT INTO x1 VALUES(1,1.00),(2,1) ;; SELECT count(DISTINCT m) FROM x1
+= !42P07
+CREATE TABLE x1(id INT PRIMARY KEY,m NUMERIC) ;; INSERT INTO x1 VALUES(1,1.00),(2,1.0),(3,1) ;; SELECT count(*) FROM (SELECT m FROM x1 GROUP BY m) q
+= !42P07
+CREATE TABLE x1(id INT PRIMARY KEY,m NUMERIC) ;; INSERT INTO x1 VALUES(1,1.00),(2,1.0),(3,2) ;; SELECT count(*) FROM x1 a JOIN x1 b ON a.m=b.m
+= !42P07
+SELECT count(*) FROM (SELECT 1 AS a UNION SELECT 1.0 UNION SELECT 1.00) x
+= (1)
+: 20
+SELECT 1 INTERSECT SELECT 1.0
+= (1)
+: 1700
+SELECT 1 IN (SELECT 1.0)
+= (t)
+: 16
+SELECT 1 IN (1.0)
+= (t)
+: 16
+
+# set operations again
+SELECT d FROM e WHERE d=1 INTERSECT ALL SELECT id FROM d
+= (1)
+: 23
+SELECT 1 INTERSECT SELECT 2 UNION SELECT 3
+= (3)
+: 23
+SELECT 1 UNION ALL SELECT 2 EXCEPT SELECT 2 UNION ALL SELECT 4
+= (1|4)
+: 23
+SELECT 3 EXCEPT SELECT 3 UNION ALL SELECT 5
+= (5)
+: 23
+
+# three-table aggregates ordered by the aggregate (own fast path)
+SELECT d.name,count(*) FROM e JOIN d ON e.d=d.id GROUP BY d.name ORDER BY count(*) DESC,d.name
+= (A,2|B,1)
+: 25,20
+SELECT d.name,count(*) FROM e JOIN d ON e.d=d.id GROUP BY d.name ORDER BY count(*)
+= (B,1|A,2)
+: 25,20
+SELECT d.name,sum(e.sal) FROM e JOIN d ON e.d=d.id GROUP BY d.name ORDER BY sum(e.id)
+= (B,300|A,300)
+: 25,20
+SELECT d.name,max(e.id) FROM e JOIN d ON e.d=d.id GROUP BY d.name ORDER BY max(e.id) DESC
+= (B,3|A,2)
+: 25,23
+SELECT d.name,max(e.id),min(e.id) FROM e JOIN d ON e.d=d.id GROUP BY d.name ORDER BY min(e.id) DESC
+= (B,3,3|A,2,1)
+: 25,23,23
+SELECT d.name,max(e.id) AS m FROM e JOIN d ON e.d=d.id GROUP BY d.name ORDER BY m DESC
+= (B,3|A,2)
+: 25,23
+SELECT d.name,max(e.id) FROM e JOIN d ON e.d=d.id GROUP BY d.name ORDER BY 2 DESC
+= (B,3|A,2)
+: 25,23
+SELECT d.name,sum(e.sal) FROM e JOIN d ON e.d=d.id GROUP BY d.name ORDER BY e.sal
+= !42803
+SELECT d.name,count(*) FROM e JOIN d ON e.d=d.id GROUP BY d.name ORDER BY nope
+= !42703
+SELECT d.name,max(e.id) FROM e JOIN d ON e.d=d.id GROUP BY d.name ORDER BY max(e.id)+0 DESC
+= (B,3|A,2)
+: 25,23
+SELECT d.name,count(*) FROM e JOIN d ON e.d=d.id JOIN u ON u.id=e.d GROUP BY d.name ORDER BY count(*)
+= (B,1|A,2)
+: 25,20
+SELECT d.name,max(e.sal),max(e.id) FROM e JOIN d ON e.d=d.id GROUP BY d.name ORDER BY max(e.id) DESC
+= (B,300,3|A,200,2)
+: 25,23,23
+SELECT d.name FROM e JOIN d ON e.d=d.id GROUP BY d.name ORDER BY count(*)
+= (B|A)
+: 25
+SELECT max(e.id),count(*) FROM e JOIN d ON e.d=d.id GROUP BY d.name ORDER BY d.name DESC
+= (3,1|2,2)
+: 23,20
+SELECT count(*) FROM e JOIN d ON e.d=d.id GROUP BY d.name ORDER BY 3
+= !42P10
+
+# two aggregates of the same kind, single table, ordered by the second
+SELECT d,max(id),max(sal) FROM e GROUP BY d ORDER BY max(sal)
+= (NULL,4,50|1,2,200|2,3,300)
+: 23,23,23
+SELECT d,max(sal),max(id) FROM e GROUP BY d ORDER BY max(id) DESC
+= (NULL,50,4|2,300,3|1,200,2)
+: 23,23,23
+SELECT d,sum(id),sum(sal) FROM e GROUP BY d ORDER BY sum(sal),d
+= (NULL,4,50|1,3,300|2,3,300)
+: 23,20,20
+SELECT d,count(*),count(boss) FROM e GROUP BY d ORDER BY count(boss) DESC,d DESC
+= (NULL,1,1|2,1,1|1,2,1)
+: 23,20,20
+SELECT upper(n),upper(c) FROM (SELECT e.n,d.name c FROM e JOIN d ON d.id=e.d) q ORDER BY upper(c) DESC,upper(n)
+= (AYŞE,B|ALI,A|VELI,A)
+: 25,25
+SELECT id+1,id*-1 FROM d ORDER BY id*-1
+= (4,-3|3,-2|2,-1)
+: 23,23
+SELECT abs(id),abs(-sal) FROM e ORDER BY abs(-sal)
+= (4,50|1,100|2,200|3,300)
+: 23,23
+SELECT coalesce(d,0),coalesce(boss,0) FROM e ORDER BY coalesce(boss,0),coalesce(d,0)
+= (1,0|1,1|2,1|0,2)
+: 23,23
+SELECT id+1,id*-1 FROM d ORDER BY id*-1 LIMIT 1
+= (4,-3)
+: 23,23
+SELECT name,lower(name) FROM d ORDER BY lower(name) DESC
+= (C,c|B,b|A,a)
+: 25,25
+SELECT d+0,count(*),sum(sal)+0 FROM e GROUP BY d+0 ORDER BY sum(sal)+0 LIMIT 1
+= (NULL,1,50)
+: 23,20,20
+SELECT DISTINCT id+1,-id FROM d ORDER BY -id
+= (4,-3|3,-2|2,-1)
+: 23,23
+SELECT max(id) AS m,max(sal) FROM e GROUP BY d ORDER BY max(sal)
+= (4,50|2,200|3,300)
+: 23,23
+SELECT id+1,-id FROM d UNION SELECT 0,0 ORDER BY 2
+= (4,-3|3,-2|2,-1|0,0)
+: 23,23

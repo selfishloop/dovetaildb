@@ -1,0 +1,586 @@
+# PostgreSQL 18 gives the expected results; see ../sql_conformance.rs
+setup CREATE TABLE d(id INT PRIMARY KEY, name TEXT)
+setup INSERT INTO d VALUES(1,'A'),(2,'B'),(3,'C')
+setup CREATE TABLE e(id INT PRIMARY KEY, d INT REFERENCES d(id), sal INT, boss INT, n TEXT)
+setup INSERT INTO e VALUES(1,1,100,NULL,'ali'),(2,1,200,1,'veli'),(3,2,300,1,'Ayşe'),(4,NULL,50,2,'can')
+
+# length / char_length / character_length
+SELECT length('Ayşe')
+= (4)
+: 23
+SELECT char_length('Ayşe')
+= (4)
+: 23
+SELECT character_length('abc')
+= (3)
+: 23
+
+# octet_length, bit_length
+SELECT octet_length('Ayşe')
+= (5)
+: 23
+SELECT bit_length('ab')
+= (16)
+: 23
+
+# length(bytea)
+SELECT length('\x0102'::bytea)
+= (2)
+: 23
+
+# upper / lower ASCII
+SELECT upper('abc'), lower('ABC')
+= (ABC,abc)
+: 25,25
+
+# upper / lower non-ASCII (Turkish letters, default Unicode rules)
+SELECT upper('ayşe çöğü')
+= (AYŞE ÇÖĞÜ)
+: 25
+SELECT lower('ÇÖĞÜŞ')
+= (çöğüş)
+: 25
+
+# lower('İ') default (en_US) locale gives plain i
+SELECT lower('Iı')
+= (iı)
+: 25
+
+# initcap
+SELECT initcap('hello world')
+= (Hello World)
+: 25
+
+# concat
+SELECT concat('a', NULL, 1, 2.5)
+= (a12.5)
+: 25
+SELECT concat('x', TRUE)
+= (xt)
+: 25
+
+# concat_ws
+SELECT concat_ws('-', 'a', NULL, 'b', 3)
+= (a-b-3)
+: 25
+SELECT concat_ws(',', TRUE, 1)
+= (t,1)
+: 25
+
+# 
+SELECT 'a' || 'b'
+= (ab)
+: 25
+SELECT ('a' || NULL) IS NULL
+= (t)
+: 16
+
+# 
+SELECT 'a' || 1
+= (a1)
+: 25
+SELECT n || id FROM e WHERE id=1
+= (ali1)
+: 25
+SELECT 1 || 'a'
+= (1a)
+: 25
+
+# substr / substring(x, start, len)
+SELECT substr('abcdef', 2, 3)
+= (bcd)
+: 25
+SELECT substring('abcdef', 3)
+= (cdef)
+: 25
+
+# substring with start below 1
+SELECT substring('abcdef', 0, 3)
+= (ab)
+: 25
+SELECT substring('abcdef', -1, 4)
+= (ab)
+: 25
+
+# substring with a negative length is an error
+SELECT substring('abcdef', 2, -1)
+= !22011
+
+# substring(x FROM a FOR b)
+SELECT substring('abcdef' FROM 2 FOR 3)
+= (bcd)
+: 25
+SELECT substring('abcdef' FROM 3)
+= (cdef)
+: 25
+
+# substring(x FROM regex)
+SELECT substring('foobar' FROM 'o.b')
+= (oob)
+: 25
+SELECT substring('foobar' FROM 'o(.)b')
+= (o)
+: 25
+
+# position(a IN b)
+SELECT position('c' IN 'abc')
+= (3)
+: 23
+
+# strpos
+SELECT strpos('abc', 'b')
+= (2)
+: 23
+SELECT strpos('şbc', 'b')
+= (2)
+: 23
+
+# instr (SQLite)
+SELECT instr('abc', 'c')
+= !42883
+
+# trim(x)
+SELECT '[' || trim('  a  ') || ']'
+= ([a])
+: 25
+
+# trim(x) removes spaces only, not tabs/newlines
+SELECT length(trim('	a	'))
+= (3)
+: 23
+SELECT length(ltrim('	a'))
+= (2)
+: 23
+
+# trim(x, chars)
+SELECT trim('xxaxx', 'x')
+= (a)
+: 25
+
+# btrim
+SELECT btrim('xxaxx', 'x')
+= (a)
+: 25
+
+# trim(BOTH/LEADING/TRAILING c FROM x)
+SELECT trim(BOTH 'x' FROM 'xxaxx')
+= (a)
+: 25
+SELECT trim(LEADING 'x' FROM 'xxaxx')
+= (axx)
+: 25
+SELECT trim(TRAILING FROM 'a  ')
+= (a)
+: 25
+SELECT trim(BOTH FROM ' a ')
+= (a)
+: 25
+
+# ltrim / rtrim
+SELECT ltrim('  a') || '|'
+= (a|)
+: 25
+SELECT rtrim('a  ') || '|'
+= (a|)
+: 25
+SELECT ltrim('xya', 'xy')
+= (a)
+: 25
+SELECT rtrim('axy', 'xy')
+= (a)
+: 25
+
+# left / right
+SELECT left('abcde', 2), right('abcde', 2)
+= (ab,de)
+: 25,25
+
+# left / right with a negative count
+SELECT left('abcde', -2)
+= (abc)
+: 25
+SELECT right('abcde', -2)
+= (cde)
+: 25
+
+# lpad / rpad
+SELECT lpad('7', 3, '0')
+= (007)
+: 25
+SELECT rpad('7', 3, '0')
+= (700)
+: 25
+SELECT lpad('abcd', 2)
+= (ab)
+: 25
+
+# repeat
+SELECT repeat('ab', 3)
+= (ababab)
+: 25
+
+# repeat above 100000 times
+SELECT length(repeat('a', 200000))
+= (200000)
+: 23
+
+# reverse
+SELECT reverse('abc')
+= (cba)
+: 25
+
+# replace
+SELECT replace('banana', 'a', 'o')
+= (bonono)
+: 25
+
+# replace with an empty search string
+SELECT replace('abc', '', 'x')
+= (abc)
+: 25
+
+# translate
+SELECT translate('12345', '143', 'ax')
+= (a2x5)
+: 25
+
+# overlay
+SELECT overlay('Txxxxas' placing 'hom' from 2 for 4)
+= (Thomas)
+: 25
+
+# split_part
+SELECT split_part('a,b,c', ',', 2)
+= (b)
+: 25
+SELECT split_part('a,b,c', ',', 9)
+= ()
+: 25
+
+# split_part with a negative field
+SELECT split_part('a,b,c', ',', -1)
+= (c)
+: 25
+
+# split_part with field 0 is an error
+SELECT split_part('a,b,c', ',', 0)
+= !22023
+
+# string_to_array
+SELECT string_to_array('a,b,c', ',')
+= ({a,b,c})
+: 1009
+
+# string_to_table
+SELECT * FROM string_to_table('a,b', ',')
+= (a|b)
+: 25
+
+# array_to_string
+SELECT array_to_string(ARRAY[1,2,3], ',')
+= (1,2,3)
+: 25
+
+# starts_with, ^@
+SELECT starts_with('alphabet', 'alph')
+= (t)
+: 16
+
+# ascii / chr
+SELECT ascii('A')
+= (65)
+: 23
+SELECT chr(65)
+= (A)
+: 25
+
+# format
+SELECT format('%s=%s', 'a', 1)
+= (a=1)
+: 25
+SELECT format('%I %L', 'a b', 'x''y')
+= ("a b" 'x''y')
+: 25
+
+# quote_ident / quote_literal / quote_nullable
+SELECT quote_ident('a b')
+= ("a b")
+: 25
+SELECT quote_literal('x''y')
+= ('x''y')
+: 25
+
+# md5
+SELECT md5('abc')
+= (900150983cd24fb0d6963f7d28e17f72)
+: 25
+
+# sha256 / digest
+SELECT encode(sha256('abc'), 'hex')
+= (ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad)
+: 25
+
+# encode / decode
+SELECT encode('abc'::bytea, 'hex')
+= (616263)
+: 25
+SELECT encode('abc'::bytea, 'base64')
+= (YWJj)
+: 25
+SELECT decode('616263', 'hex')
+= (\\x616263)
+: 17
+
+# convert_from / convert_to
+SELECT convert_from('abc'::bytea, 'UTF8')
+= (abc)
+: 25
+
+# to_hex
+SELECT to_hex(255)
+= (ff)
+: 25
+
+# LIKE
+SELECT 'abc' LIKE 'a%', 'abc' LIKE 'a_c', 'abc' LIKE 'B%'
+= (t,t,f)
+: 16,16,16
+SELECT 'abc' NOT LIKE 'a%'
+= (f)
+: 16
+SELECT 'ABC' LIKE 'abc'
+= (f)
+: 16
+
+# LIKE when the TEXT itself contains % 
+SELECT '%abc' LIKE '%c'
+= (t)
+: 16
+SELECT '100%' LIKE '%'
+= (t)
+: 16
+SELECT '100% sure' LIKE '100%sure'
+= (t)
+: 16
+
+# LIKE with backslash escape (default in PostgreSQL)
+SELECT '50%' LIKE '50\%'
+= (t)
+: 16
+SELECT '50x' LIKE '50\%'
+= (f)
+: 16
+SELECT 'a_b' LIKE 'a\_b'
+= (t)
+: 16
+SELECT 'axb' LIKE 'a\_b'
+= (f)
+: 16
+
+# LIKE ... ESCAPE
+SELECT 'a_b' LIKE 'a!_b' ESCAPE '!'
+= (t)
+: 16
+SELECT 'a_b' LIKE 'a\_b' ESCAPE '\'
+= (t)
+: 16
+
+# ILIKE
+SELECT 'ABC' ILIKE 'ab%'
+= (t)
+: 16
+SELECT 'ŞA' ILIKE 'şa'
+= (t)
+: 16
+
+# LIKE ANY(array)
+SELECT 'abc' LIKE ANY(ARRAY['x%','a%'])
+= (t)
+: 16
+SELECT 'abc' ILIKE ANY(ARRAY['X%','A%'])
+= (t)
+: 16
+
+# LIKE operator names ~~ and ~~*
+SELECT 'abc' ~~ 'a%'
+= (t)
+: 16
+
+# SIMILAR TO
+SELECT 'abc' SIMILAR TO '%(b|d)%'
+= (t)
+: 16
+
+# ~ and ~* basic patterns
+SELECT 'abc' ~ '^a.c$', 'ABC' ~* 'abc', 'abc' !~ 'x', 'abc' !~* 'B'
+= (t,t,t,f)
+: 16,16,16,16
+
+# regex {n,m} counts
+SELECT 'aaa' ~ '^a{3}$'
+= (t)
+: 16
+SELECT '2026-12' ~ '^\d{4}-\d{2}$'
+= (t)
+: 16
+
+# regex backtracking into a group
+SELECT 'aab' ~ '^(a*)ab$'
+= (t)
+: 16
+SELECT 'user@mail.example.com' ~ '^[^@]+@([a-z.]+)\.com$'
+= (t)
+: 16
+
+# regex alternation with ^
+SELECT 'xxb' ~ '^a|b'
+= (t)
+: 16
+
+# regex non-capturing group, inline (?i)
+SELECT 'abab' ~ '^(?:ab)+$'
+= (t)
+: 16
+SELECT 'ABC' ~ '(?i)abc'
+= (t)
+: 16
+
+# regex POSIX classes [[:alpha:]]
+SELECT 'abc' ~ '^[[:alpha:]]+$'
+= (t)
+: 16
+SELECT '12' ~ '^[[:digit:]]+$'
+= (t)
+: 16
+
+# regex \d \w \s inside brackets
+SELECT '12-3' ~ '^[\d-]+$'
+= (t)
+: 16
+SELECT 'd' ~ '^[\d]$'
+= (f)
+: 16
+
+# regex word boundaries \y \m \M
+SELECT 'a cat b' ~ '\ycat\y'
+= (t)
+: 16
+SELECT 'a cat b' ~ '\mcat\M'
+= (t)
+: 16
+
+# regex look-ahead
+SELECT 'abc' ~ 'a(?=b)'
+= (t)
+: 16
+
+# regex lazy counts
+SELECT 'aab' ~ '^a+?b$'
+= (t)
+: 16
+
+# invalid regex is an error
+SELECT 'a' ~ '('
+= !2201B
+SELECT 'a' ~ '[a'
+= !2201B
+
+# regexp_match
+SELECT regexp_match('foobar', 'o(.)b')
+= ({o})
+: 1009
+
+# regexp_matches
+SELECT regexp_matches('a1b2', '[0-9]', 'g')
+= ({1}|{2})
+: 1009
+
+# regexp_replace
+SELECT regexp_replace('a1b2', '[0-9]', 'x', 'g')
+= (axbx)
+: 25
+SELECT regexp_replace('a1b2', '[0-9]', 'x')
+= (axb2)
+: 25
+
+# regexp_split_to_array / to_table
+SELECT regexp_split_to_array('a  b', '\s+')
+= ({a,b})
+: 1009
+
+# regexp_like, regexp_count, regexp_substr, regexp_instr
+SELECT regexp_like('Abc', 'abc', 'i')
+= (t)
+: 16
+SELECT regexp_count('aXbX', 'X')
+= (2)
+: 23
+SELECT regexp_substr('abc12', '[0-9]+')
+= (12)
+: 25
+
+# COLLATE "C"
+SELECT 'a' COLLATE "C" < 'b'
+= (t)
+: 16
+SELECT name FROM d ORDER BY name COLLATE "C" DESC LIMIT 1
+= (C)
+: 25
+
+# COLLATE NOCASE (SQLite)
+SELECT 'a' = 'A' COLLATE NOCASE
+= !42704
+
+# E'' escape strings
+SELECT length(E'a\nb')
+= (3)
+: 23
+SELECT E'it\'s'
+= (it's)
+: 25
+SELECT E'\u015f'
+= (ş)
+: 25
+
+# backslash in a normal string stays
+SELECT length('a\nb')
+= (4)
+: 23
+
+# dollar-quoted strings
+SELECT $$it's$$
+= (it's)
+: 25
+
+# unicode strings U&''
+SELECT U&'\0061'
+= (a)
+: 25
+
+# normalize
+SELECT normalize('abc')
+= (abc)
+: 25
+
+# unaccent / levenshtein / similarity (extensions)
+SELECT similarity('abc', 'abc')
+= !42883
+
+# string comparison order
+SELECT 'a' < 'b', 'B' < 'a'
+= (t,t)
+: 16,16
+
+# character(n) comparison / char padding
+SELECT 'ab'::char(4) = 'ab'
+= (t)
+: 16
+
+# lower / upper / length of a non-text argument is an error
+SELECT length(123)
+= !42883
+
+# parse_ident, unistr, casefold
+SELECT casefold('ABC')
+= (abc)
+: 25

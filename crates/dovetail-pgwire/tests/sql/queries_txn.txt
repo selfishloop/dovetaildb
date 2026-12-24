@@ -1,0 +1,277 @@
+# PostgreSQL 18 gives the expected results; see ../sql_conformance.rs
+setup CREATE TABLE d(id INT PRIMARY KEY, name TEXT)
+setup INSERT INTO d VALUES(1,'A'),(2,'B'),(3,'C')
+setup CREATE TABLE e(id INT PRIMARY KEY, d INT, sal INT, boss INT, n TEXT)
+setup INSERT INTO e VALUES(1,1,100,NULL,'ali'),(2,1,200,1,'veli'),(3,2,300,1,'Ayşe'),(4,NULL,50,2,'can')
+setup CREATE TABLE t(c TEXT, a INT, b INT)
+setup INSERT INTO t(a,b,c) VALUES(1,10,'x'),(1,20,'y'),(2,10,'x'),(2,NULL,NULL),(NULL,5,'z'),(3,30,'y')
+setup CREATE TABLE u(id INT PRIMARY KEY, k INT UNIQUE, v TEXT DEFAULT 'dv', cnt INT DEFAULT 7)
+setup INSERT INTO u VALUES(1,100,'one',1),(2,200,'two',2)
+setup CREATE TABLE ck(a INT, b INT, v INT, PRIMARY KEY(a,b))
+setup INSERT INTO ck VALUES(1,1,10),(1,2,20)
+setup CREATE TABLE s(id SERIAL PRIMARY KEY, v TEXT DEFAULT 'q', w INT)
+
+# upsert / update that changes the key, silent data damage checks
+INSERT INTO d VALUES(1,'z') ON CONFLICT(id) DO UPDATE SET id=77 ;; SELECT name FROM d WHERE id=77
+= INSERT 0 1 ;; (A)
+: 25
+INSERT INTO d VALUES(1,'z') ON CONFLICT(id) DO UPDATE SET id=77 ;; SELECT id,name FROM d WHERE id=1 =>
+= INSERT 0 1 ;; !42601
+INSERT INTO d VALUES(1,'z') ON CONFLICT(id) DO UPDATE SET id=2
+= !23505
+INSERT INTO u(id,k) VALUES(1,5) ON CONFLICT(id) DO UPDATE SET k=200
+= !23505
+INSERT INTO u(id,k) VALUES(1,5) ON CONFLICT(id) DO UPDATE SET k=555 ;; SELECT id FROM u WHERE k=555
+= INSERT 0 1 ;; (1)
+: 23
+INSERT INTO u(id,k,v) VALUES(9,100,'new') ON CONFLICT(id) DO UPDATE SET v='u' ;; SELECT id,k,v FROM u ORDER BY id
+= INSERT 0 1 ;; (1,555,one|2,200,two|9,100,new)
+: 23,23,25
+INSERT INTO u(id,k,v) VALUES(9,100,'new') ON CONFLICT(id) DO NOTHING ;; SELECT count(*) FROM u
+= INSERT 0 0 ;; (3)
+: 20
+INSERT INTO u(id,k,v) VALUES(1,555,'new') ON CONFLICT(k) DO UPDATE SET v='u' ;; SELECT id,k,v FROM u ORDER BY id
+= INSERT 0 1 ;; (1,555,u|2,200,two|9,100,new)
+: 23,23,25
+INSERT INTO u(id,k,v) VALUES(1,200,'n') ON CONFLICT(id) DO UPDATE SET k=excluded.k
+= !23505
+UPDATE u SET k=200 WHERE id=1
+= !23505
+UPDATE u SET k=k+100 ;; SELECT id,k FROM u ORDER BY id
+= UPDATE 3 ;; (1,655|2,300|9,200)
+: 23,23
+UPDATE d SET id=2 WHERE id=1
+= !23505
+/*err*/UPDATE d SET id=2 WHERE id<3 ;; SELECT id FROM d ORDER BY id
+= !23505
+/*err*/UPDATE d SET id=9 ;; SELECT id FROM d ORDER BY id
+= !23505
+UPDATE d SET id=id+1 ;; SELECT id,name FROM d ORDER BY id
+= !23505
+/*err*/INSERT INTO u(id,k) VALUES(5,5),(6,100) ;; SELECT count(*) FROM u
+= INSERT 0 2 ;; (5)
+: 20
+
+# transactions
+BEGIN ;; INSERT INTO d VALUES(4,'D') ;; COMMIT ;; SELECT count(*) FROM d
+= BEGIN ;; INSERT 0 1 ;; COMMIT ;; (5)
+: 20
+BEGIN ;; INSERT INTO d VALUES(4,'D') ;; ROLLBACK ;; SELECT count(*) FROM d
+= BEGIN ;; !23505
+START TRANSACTION ;; INSERT INTO d VALUES(4,'D') ;; ROLLBACK ;; SELECT count(*) FROM d
+= START TRANSACTION ;; !23505
+BEGIN ;; DELETE FROM d WHERE id=1 ;; SELECT count(*) FROM d
+= BEGIN ;; DELETE 1 ;; (4)
+: 20
+BEGIN ;; UPDATE d SET name='x' ;; ABORT ;; SELECT name FROM d WHERE id=1
+= BEGIN ;; UPDATE 5 ;; ROLLBACK ;; (z)
+: 25
+BEGIN ;; INSERT INTO d VALUES(4,'D') ;; SAVEPOINT a ;; INSERT INTO d VALUES(5,'E') ;; ROLLBACK TO SAVEPOINT a ;; COMMIT ;; SELECT max(id) FROM d
+= BEGIN ;; !23505
+BEGIN ;; INSERT INTO d VALUES(4,'D') ;; SAVEPOINT a ;; INSERT INTO d VALUES(5,'E') ;; RELEASE a ;; COMMIT ;; SELECT max(id) FROM d
+= BEGIN ;; !23505
+BEGIN ;; SAVEPOINT a ;; INSERT INTO d VALUES(4,'D') ;; SAVEPOINT b ;; INSERT INTO d VALUES(5,'E') ;; ROLLBACK TO a ;; COMMIT ;; SELECT max(id) FROM d
+= BEGIN ;; SAVEPOINT ;; !23505
+BEGIN ;; SAVEPOINT a ;; INSERT INTO d VALUES(4,'D') ;; SAVEPOINT a ;; INSERT INTO d VALUES(5,'E') ;; ROLLBACK TO a ;; COMMIT ;; SELECT max(id) FROM d
+= BEGIN ;; SAVEPOINT ;; !23505
+BEGIN ;; SAVEPOINT a ;; DELETE FROM d ;; ROLLBACK TO a ;; UPDATE d SET name='k' WHERE id=1 ;; COMMIT ;; SELECT * FROM d ORDER BY id
+= BEGIN ;; SAVEPOINT ;; DELETE 5 ;; ROLLBACK ;; UPDATE 1 ;; COMMIT ;; (1,k|2,B|3,C|4,D|77,A)
+: 23,25
+BEGIN ;; SAVEPOINT a ;; UPDATE d SET id=9 WHERE id=1 ;; ROLLBACK TO a ;; COMMIT ;; SELECT id FROM d ORDER BY id
+= BEGIN ;; SAVEPOINT ;; UPDATE 1 ;; ROLLBACK ;; COMMIT ;; (1|2|3|4|77)
+: 23
+SAVEPOINT a
+= !25P01
+BEGIN ;; ROLLBACK TO nosuch
+= BEGIN ;; !3B001
+BEGIN ;; /*err*/INSERT INTO d VALUES(1,'dup') ;; SELECT 1
+= BEGIN ;; !23505
+BEGIN ;; INSERT INTO d VALUES(4,'D') ;; /*err*/INSERT INTO d VALUES(1,'dup') ;; COMMIT ;; SELECT count(*) FROM d
+= BEGIN ;; !23505
+BEGIN ;; INSERT INTO d VALUES(4,'D') ;; SAVEPOINT a ;; /*err*/INSERT INTO d VALUES(1,'dup') ;; ROLLBACK TO a ;; INSERT INTO d VALUES(5,'E') ;; COMMIT ;; SELECT count(*) FROM d
+= BEGIN ;; !23505
+BEGIN ;; /*err*/SELECT nope ;; ROLLBACK ;; SELECT 1
+= BEGIN ;; !42703
+BEGIN READ ONLY ;; INSERT INTO d VALUES(4,'D')
+= BEGIN ;; !25006
+BEGIN TRANSACTION READ ONLY ;; DELETE FROM d
+= BEGIN ;; !25006
+START TRANSACTION ISOLATION LEVEL SERIALIZABLE, READ ONLY ;; DELETE FROM d
+= START TRANSACTION ;; !25006
+BEGIN ;; SET TRANSACTION READ ONLY ;; DELETE FROM d
+= BEGIN ;; SET ;; !25006
+SET default_transaction_read_only = on ;; DELETE FROM d WHERE id=1
+= SET ;; !25006
+SET default_transaction_read_only = off
+= SET
+SET SESSION CHARACTERISTICS AS TRANSACTION READ WRITE
+= SET
+BEGIN ISOLATION LEVEL SERIALIZABLE ;; SHOW transaction_isolation
+= BEGIN ;; (serializable)
+: 25
+BEGIN ISOLATION LEVEL READ COMMITTED ;; SHOW transaction_isolation
+= BEGIN ;; (read committed)
+: 25
+BEGIN ;; SET TRANSACTION ISOLATION LEVEL SERIALIZABLE ;; SHOW transaction_isolation
+= BEGIN ;; SET ;; (serializable)
+: 25
+BEGIN ;; SET TRANSACTION ISOLATION LEVEL SERIALIZABLE ;; COMMIT ;; SHOW transaction_isolation
+= BEGIN ;; SET ;; COMMIT ;; (read committed)
+: 25
+BEGIN ISOLATION LEVEL SERIALIZABLE READ ONLY DEFERRABLE ;; SELECT 1
+= BEGIN ;; (1)
+: 23
+BEGIN ;; SET LOCAL statement_timeout=5 ;; COMMIT ;; SHOW statement_timeout
+= BEGIN ;; SET ;; COMMIT ;; (5s)
+: 25
+SET search_path TO foo ;; RESET search_path ;; SHOW search_path
+= SET ;; RESET ;; ("$user", public)
+: 25
+SHOW nosuchsetting
+= !42704
+BEGIN ;; BEGIN ;; SELECT 1
+= BEGIN ;; BEGIN ;; (1)
+: 23
+COMMIT ;; SELECT 1
+= COMMIT ;; (1)
+: 23
+COMMIT AND CHAIN
+= !25P01
+BEGIN ;; COMMIT AND CHAIN ;; SELECT 1
+= BEGIN ;; COMMIT ;; (1)
+: 23
+BEGIN ;; CREATE TABLE x1(id INT PRIMARY KEY) ;; ROLLBACK ;; SELECT count(*) FROM x1
+= BEGIN ;; CREATE TABLE ;; ROLLBACK ;; !42P01
+BEGIN ;; CREATE TABLE x1(id INT PRIMARY KEY) ;; INSERT INTO x1 VALUES(1) ;; COMMIT ;; SELECT count(*) FROM x1
+= BEGIN ;; CREATE TABLE ;; INSERT 0 1 ;; COMMIT ;; (1)
+: 20
+BEGIN ;; DROP TABLE u ;; ROLLBACK ;; SELECT count(*) FROM u
+= BEGIN ;; DROP TABLE ;; ROLLBACK ;; (5)
+: 20
+BEGIN ;; ALTER TABLE d ADD COLUMN z INT ;; ROLLBACK ;; SELECT * FROM d WHERE id=1
+= BEGIN ;; ALTER TABLE ;; ROLLBACK ;; (1,k)
+: 23,25
+BEGIN ;; CREATE INDEX ix ON d(name) ;; ROLLBACK ;; SELECT id FROM d WHERE name='A'
+= BEGIN ;; CREATE INDEX ;; ROLLBACK ;; (77)
+: 23
+BEGIN ;; CREATE TABLE x1 AS SELECT * FROM d ;; ROLLBACK ;; SELECT count(*) FROM x1
+= BEGIN ;; !42P07
+BEGIN ;; CREATE VIEW v1 AS SELECT 1 ;; ROLLBACK ;; SELECT * FROM v1
+= BEGIN ;; CREATE VIEW ;; ROLLBACK ;; !42P01
+BEGIN ;; TRUNCATE e ;; INSERT INTO e(id) VALUES(9) ;; ROLLBACK ;; SELECT id FROM e ORDER BY id
+= BEGIN ;; TRUNCATE TABLE ;; INSERT 0 1 ;; ROLLBACK ;; (1|2|3|4)
+: 23
+BEGIN ;; INSERT INTO d VALUES(4,'D') ;; TRUNCATE e ;; ROLLBACK ;; SELECT count(*) FROM d
+= BEGIN ;; !23505
+BEGIN ;; INSERT INTO s(v) VALUES('a') ;; ROLLBACK ;; INSERT INTO s(v) VALUES('b') RETURNING id
+= BEGIN ;; INSERT 0 1 ;; ROLLBACK ;; (2)
+: 23
+PREPARE TRANSACTION 'x'
+= ROLLBACK
+
+# locking clauses
+SELECT id FROM e WHERE id=1 FOR UPDATE
+= (1)
+: 23
+SELECT * FROM d FOR UPDATE
+= (1,k|2,B|3,C|4,D|77,A)
+: 23,25
+SELECT id FROM d WHERE id=1 FOR SHARE
+= (1)
+: 23
+SELECT id FROM d WHERE id=1 FOR NO KEY UPDATE
+= (1)
+: 23
+SELECT id FROM d ORDER BY id LIMIT 1 FOR UPDATE
+= (1)
+: 23
+SELECT id FROM d ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED
+= (1)
+: 23
+SELECT id FROM d WHERE id=1 FOR UPDATE NOWAIT
+= (1)
+: 23
+SELECT e.id FROM e JOIN d ON d.id=e.d WHERE e.id=1 FOR UPDATE OF e
+= (1)
+: 23
+LOCK TABLE d IN EXCLUSIVE MODE
+= !25P01
+BEGIN ;; LOCK TABLE d IN EXCLUSIVE MODE ;; SELECT 1
+= BEGIN ;; LOCK TABLE ;; (1)
+: 23
+SELECT pg_advisory_lock(1)
+= ()
+: 2278
+SELECT pg_try_advisory_lock(1)
+= (t)
+: 16
+
+# cursors, prepare, copy, explain
+BEGIN ;; DECLARE c CURSOR FOR SELECT id FROM e ORDER BY id ;; FETCH 2 FROM c
+= BEGIN ;; DECLARE CURSOR ;; (1|2)
+: 23
+BEGIN ;; DECLARE c CURSOR FOR SELECT id FROM e ORDER BY id ;; FETCH ALL FROM c ;; CLOSE c
+= BEGIN ;; DECLARE CURSOR ;; (1|2|3|4) ;; CLOSE CURSOR
+: 23
+BEGIN ;; DECLARE c NO SCROLL CURSOR WITHOUT HOLD FOR SELECT id FROM e ORDER BY id ;; FETCH FORWARD 3 FROM c
+= BEGIN ;; DECLARE CURSOR ;; (1|2|3)
+: 23
+PREPARE p AS SELECT id FROM e WHERE id=$1 ;; EXECUTE p(2)
+= PREPARE ;; (2)
+: 23
+PREPARE p(int) AS SELECT id FROM e WHERE id=$1 ;; EXECUTE p(2) ;; DEALLOCATE p
+= !42P05
+COPY d FROM STDIN
+= !57014
+COPY d TO STDOUT
+= COPY 5
+COPY (SELECT * FROM d) TO STDOUT
+= COPY 5
+COPY d FROM STDIN WITH (FORMAT csv)
+= !57014
+EXPLAIN SELECT * FROM d WHERE id=1
+= (  Filter: (id = 1)|Seq Scan on d  (cost=0.00..1.06 rows=1 width=36))
+: 25
+EXPLAIN ANALYZE SELECT * FROM d WHERE id=1
+= (  Buffers: shared hit=1|  Filter: (id = 1)|  Rows Removed by Filter: 4|Execution Time: 0.007 ms|Planning Time: 0.013 ms|Seq Scan on d  (cost=0.00..1.06 rows=1 width=36) (actual time=0.004..0.004 rows=1.00 loops=1))
+: 25
+EXPLAIN (ANALYZE, BUFFERS) SELECT 1
+= (Execution Time: 0.003 ms|Planning Time: 0.004 ms|Result  (cost=0.00..0.01 rows=1 width=4) (actual time=0.000..0.001 rows=1.00 loops=1))
+: 25
+EXPLAIN (FORMAT JSON) SELECT 1
+= ([\n  {\n    "Plan": {\n      "Node Type": "Result",\n      "Parallel Aware": false,\n      "Async Capable": false,\n      "Startup Cost": 0.00,\n      "Total Cost": 0.01,\n      "Plan Rows": 1,\n      "Plan Width": 4,\n      "Disabled": false\n    }\n  }\n])
+: 114
+EXPLAIN VERBOSE SELECT 1
+= (  Output: 1|Result  (cost=0.00..0.01 rows=1 width=4))
+: 25
+EXPLAIN DELETE FROM d ;; SELECT count(*) FROM d
+= (  ->  Seq Scan on d  (cost=0.00..1.05 rows=5 width=6)|Delete on d  (cost=0.00..1.05 rows=0 width=0)) ;; (5)
+: 20
+EXPLAIN ANALYZE DELETE FROM d ;; SELECT count(*) FROM d
+~
+LISTEN ch
+= LISTEN
+NOTIFY ch
+= NOTIFY
+DO $$ BEGIN NULL; END $$
+= DO
+CALL foo()
+= !42883
+SELECT 1; SELECT 2
+= (2)
+: 23
+SELECT set_config('app.x','5',false)
+= (5)
+: 25
+CREATE TEMP TABLE x1(id INT) ;; INSERT INTO x1 VALUES(1) ;; SELECT * FROM x1
+= CREATE TABLE ;; INSERT 0 1 ;; (1)
+: 23
+SELECT id INTO x1 FROM d ;; SELECT count(*) FROM x1
+= !42P07
+VACUUM
+= VACUUM
+ANALYZE d
+= ANALYZE
+CREATE VIEW v1 AS SELECT d.id,count(e.id) c FROM d LEFT JOIN e ON e.d=d.id GROUP BY d.id ;; SELECT * FROM v1 WHERE c>1
+= CREATE VIEW ;; ()
+: 23,20

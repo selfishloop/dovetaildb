@@ -1,0 +1,433 @@
+# PostgreSQL 18 gives the expected results; see ../sql_conformance.rs
+setup CREATE TABLE d(id INT PRIMARY KEY, name TEXT)
+setup INSERT INTO d VALUES(1,'A'),(2,'B'),(3,'C')
+setup CREATE TABLE e(id INT PRIMARY KEY, d INT REFERENCES d(id), sal INT, boss INT, n TEXT)
+setup INSERT INTO e VALUES(1,1,100,NULL,'ali'),(2,1,200,1,'veli'),(3,2,300,1,'Ayşe'),(4,NULL,50,2,'can')
+
+# now() / current_timestamp
+SELECT now() IS NOT NULL, CURRENT_TIMESTAMP IS NOT NULL
+= (t,t)
+: 16,16
+SELECT pg_typeof(now())
+= (timestamp with time zone)
+: 2206
+
+# now() has fractions of a second
+SELECT count(*) > 0 FROM (SELECT now()::text AS t) s WHERE t LIKE '%.%'
+= (t)
+: 16
+
+# now() text carries the time zone (+00)
+SELECT now()::text LIKE '%+00'
+= (t)
+: 16
+
+# now() is constant inside a transaction
+
+# clock_timestamp, statement_timestamp, transaction_timestamp
+SELECT clock_timestamp() IS NOT NULL
+= (t)
+: 16
+SELECT statement_timestamp() IS NOT NULL
+= (t)
+: 16
+SELECT transaction_timestamp() = now()
+= (t)
+: 16
+
+# localtimestamp, localtime, current_time
+SELECT LOCALTIMESTAMP IS NOT NULL
+= (t)
+: 16
+SELECT CURRENT_TIME IS NOT NULL
+= (t)
+: 16
+SELECT CURRENT_TIMESTAMP(0) IS NOT NULL
+= (t)
+: 16
+
+# current_date is a DATE
+SELECT length(CURRENT_DATE::text)
+= (10)
+: 23
+SELECT CURRENT_DATE = now()::date
+= (t)
+: 16
+SELECT (CURRENT_DATE + 1) - CURRENT_DATE
+= (1)
+: 23
+SELECT DATE '2026-01-31' - CURRENT_DATE < 0
+= (t)
+: 16
+
+# date literals and casts
+SELECT DATE '2026-01-31'
+= (2026-01-31)
+: 1082
+SELECT '2026-01-31'::date
+= (2026-01-31)
+: 1082
+SELECT '2026-01-31 10:20:30'::timestamp
+= (2026-01-31 10:20:30)
+: 1114
+SELECT '2026-01-31 23:20:30'::timestamp::date
+= (2026-01-31)
+: 1082
+
+# TIMESTAMP '...' literal
+SELECT TIMESTAMP '2026-01-31 10:20:30'
+= (2026-01-31 10:20:30)
+: 1114
+SELECT TIMESTAMPTZ '2026-01-31 10:20:30+00'
+= (2026-01-31 10:20:30+00)
+: 1184
+
+# microseconds in a timestamp value
+SELECT '2026-01-31 10:20:30.123456'::timestamp
+= (2026-01-31 10:20:30.123456)
+: 1114
+CREATE TABLE tm(a TIMESTAMPTZ) ;; INSERT INTO tm VALUES('2026-01-31 10:20:30.5+00') ;; SELECT a FROM tm
+= CREATE TABLE ;; INSERT 0 1 ;; (2026-01-31 10:20:30.5+00)
+: 1184
+SELECT '2026-01-31 10:20:30.9'::timestamp > '2026-01-31 10:20:30.1'::timestamp
+= (t)
+: 16
+SELECT '10:20:30.25'::time
+= (10:20:30.25)
+: 1083
+
+# time zone offsets in input
+SELECT '2026-01-31 10:00:00+03'::timestamptz
+= (2026-01-31 07:00:00+00)
+: 1184
+SELECT '2026-01-31T10:00:00Z'::timestamptz
+= (2026-01-31 10:00:00+00)
+: 1184
+SELECT '2026-01-31 10:00:00+05:30'::timestamptz
+= (2026-01-31 04:30:00+00)
+: 1184
+SELECT '2026-01-31 10:00:00 Europe/Istanbul'::timestamptz
+= (2026-01-31 07:00:00+00)
+: 1184
+
+# offset ignored for timestamp without time zone
+SELECT '2026-01-31 10:00:00+03'::timestamp
+= (2026-01-31 10:00:00)
+: 1114
+
+# invalid dates are errors
+SELECT '2026-02-30'::date
+= !22008
+SELECT '2026-13-01'::date
+= !22008
+SELECT '2026-02-30 00:00:00'::timestamp
+= !22008
+SELECT '2026-01-01 25:00:00'::timestamp
+= !22008
+SELECT 'abc'::date
+= !22007
+
+# special inputs 'now', 'today', 'infinity'
+SELECT 'today'::date = CURRENT_DATE
+= (t)
+: 16
+SELECT 'infinity'::timestamp
+= (infinity)
+: 1114
+
+# date + integer, date - date
+SELECT DATE '2026-01-31' + 1
+= (2026-02-01)
+: 1082
+SELECT DATE '2026-03-01' - DATE '2026-02-01'
+= (28)
+: 23
+
+# timestamp + INTERVAL
+SELECT '2026-01-31 10:00:00'::timestamp + INTERVAL '1 day'
+= (2026-02-01 10:00:00)
+: 1114
+SELECT '2026-01-31 10:00:00'::timestamp + INTERVAL '1 month'
+= (2026-02-28 10:00:00)
+: 1114
+SELECT '2026-01-31 10:00:00'::timestamp - INTERVAL '1 hour 30 minutes'
+= (2026-01-31 08:30:00)
+: 1114
+
+# date + INTERVAL gives a timestamp
+SELECT DATE '2026-01-31' + INTERVAL '1 day'
+= (2026-02-01 00:00:00)
+: 1114
+
+# interval spellings: '01:30:00', '1.5 hours', '-1 day', '1 day ago', ISO
+SELECT '2026-01-31 10:00:00'::timestamp + INTERVAL '01:30:00'
+= (2026-01-31 11:30:00)
+: 1114
+SELECT '2026-01-31 10:00:00'::timestamp + INTERVAL '1.5 hours'
+= (2026-01-31 11:30:00)
+: 1114
+SELECT '2026-01-31 10:00:00'::timestamp + INTERVAL '-1 day'
+= (2026-01-30 10:00:00)
+: 1114
+SELECT '2026-01-31 10:00:00'::timestamp + INTERVAL 'P1D'
+= (2026-02-01 10:00:00)
+: 1114
+SELECT '2026-01-31 10:00:00'::timestamp + INTERVAL '500 milliseconds'
+= (2026-01-31 10:00:00.5)
+: 1114
+SELECT '2026-01-31 10:00:00'::timestamp + INTERVAL '1' DAY
+= (2026-02-01 10:00:00)
+: 1114
+
+# ::interval cast / CAST AS INTERVAL
+SELECT '2026-01-31 10:00:00'::timestamp + '1 day'::interval
+= (2026-02-01 10:00:00)
+: 1114
+SELECT now() - ('7 ' || 'days')::interval < now()
+= (t)
+: 16
+
+# INTERVAL value itself
+SELECT INTERVAL '1 day'
+= (1 day)
+: 1186
+SELECT INTERVAL '90 minutes'
+= (01:30:00)
+: 1186
+SELECT INTERVAL '1 month 2 days'
+= (1 mon 2 days)
+: 1186
+
+# INTERVAL * n
+SELECT '2026-01-31 10:00:00'::timestamp + INTERVAL '1 day' * 2
+= (2026-02-02 10:00:00)
+: 1114
+SELECT '2026-01-31 10:00:00'::timestamp + 2 * INTERVAL '1 hour'
+= (2026-01-31 12:00:00)
+: 1114
+
+# timestamp - timestamp gives an interval
+SELECT '2026-01-02 12:00:00'::timestamp - '2026-01-01 00:00:00'::timestamp
+= (1 day 12:00:00)
+: 1186
+SELECT EXTRACT(EPOCH FROM ('2026-01-02 12:00:00'::timestamp - '2026-01-01 00:00:00'::timestamp))
+= (129600.000000)
+: 1700
+SELECT ('2026-01-02 12:00:00'::timestamp - '2026-01-01 00:00:00'::timestamp) > INTERVAL '1 day'
+= (t)
+: 16
+SELECT EXTRACT(DAY FROM ('2026-01-05 12:00:00'::timestamp - '2026-01-01 00:00:00'::timestamp))
+= (4)
+: 1700
+
+# age
+SELECT age('2026-03-01'::timestamp, '2025-01-01'::timestamp)
+= (1 year 2 mons)
+: 1186
+
+# date_trunc year..second, week
+SELECT date_trunc('month', '2026-05-17 10:20:30'::timestamp)
+= (2026-05-01 00:00:00)
+: 1114
+SELECT date_trunc('hour', '2026-05-17 10:20:30'::timestamp)
+= (2026-05-17 10:00:00)
+: 1114
+SELECT date_trunc('week', '2026-05-17 10:20:30'::timestamp)
+= (2026-05-11 00:00:00)
+: 1114
+
+# date_trunc quarter, decade, century
+SELECT date_trunc('quarter', '2026-05-17 10:20:30'::timestamp)
+= (2026-04-01 00:00:00)
+: 1114
+SELECT date_trunc('milliseconds', '2026-05-17 10:20:30'::timestamp)
+= (2026-05-17 10:20:30)
+: 1114
+
+# date_trunc keeps timestamptz
+SELECT date_trunc('day', '2026-05-17 10:20:30+00'::timestamptz)
+= (2026-05-17 00:00:00+00)
+: 1184
+
+# date_trunc(unit, ts, zone)
+SELECT date_trunc('day', '2026-05-17 22:20:30+00'::timestamptz, 'Europe/Istanbul')
+= (2026-05-17 21:00:00+00)
+: 1184
+
+# date_bin
+SELECT date_bin('15 minutes', '2026-05-17 10:20:30'::timestamp, '2026-01-01'::timestamp)
+= (2026-05-17 10:15:00)
+: 1114
+
+# extract / date_part basic fields
+SELECT EXTRACT(YEAR FROM '2026-05-17 10:20:30'::timestamp), EXTRACT(MONTH FROM DATE '2026-05-17'), EXTRACT(DAY FROM DATE '2026-05-17')
+= (2026,5,17)
+: 1700,1700,1700
+SELECT date_part('hour', '2026-05-17 10:20:30'::timestamp)
+= (10)
+: 701
+SELECT EXTRACT(DOW FROM DATE '2026-05-17'), EXTRACT(DOY FROM DATE '2026-02-01')
+= (0,32)
+: 1700,1700
+
+# extract(second) and (epoch) with 6 decimals
+SELECT EXTRACT(SECOND FROM '2026-05-17 10:20:30'::timestamp)
+= (30.000000)
+: 1700
+SELECT EXTRACT(EPOCH FROM '1970-01-02 00:00:00'::timestamp)
+= (86400.000000)
+: 1700
+
+# extract week, quarter, isodow, isoyear, century, millisecond, timezone
+SELECT EXTRACT(WEEK FROM DATE '2026-01-01')
+= (1)
+: 1700
+SELECT EXTRACT(QUARTER FROM DATE '2026-05-17')
+= (2)
+: 1700
+SELECT EXTRACT(ISODOW FROM DATE '2026-05-17')
+= (7)
+: 1700
+SELECT EXTRACT(ISOYEAR FROM DATE '2027-01-01')
+= (2026)
+: 1700
+
+# extract from TIME
+SELECT EXTRACT(HOUR FROM TIME '10:20:30')
+= (10)
+: 1700
+
+# to_char(timestamp, format)
+SELECT to_char('2026-05-07 14:05:09'::timestamp, 'YYYY-MM-DD HH24:MI:SS')
+= (2026-05-07 14:05:09)
+: 25
+SELECT to_char('2026-05-07 14:05:09'::timestamp, 'DD Mon YYYY HH12:MI AM')
+= (07 May 2026 02:05 PM)
+: 25
+SELECT to_char('2026-05-07 14:05:09'::timestamp, 'FMMonth FMDD, YYYY')
+= (May 7, 2026)
+: 25
+SELECT to_char('2026-05-07 14:05:09'::timestamp, 'Day')
+= (Thursday )
+: 25
+
+# to_char lower-case patterns yyyy-mm-dd
+SELECT to_char('2026-05-07 14:05:09'::timestamp, 'yyyy-mm-dd hh24:mi:ss')
+= (2026-05-07 14:05:09)
+: 25
+
+# to_char other patterns (IW, IYYY, WW, TZ, th, Y, J)
+SELECT to_char('2026-05-07 14:05:09'::timestamp, 'IYYY-IW')
+= (2026-19)
+: 25
+SELECT to_char('2026-05-07 14:05:09'::timestamp, 'DDth')
+= (07th)
+: 25
+SELECT to_char('2026-05-07 14:05:09'::timestamp, 'YYYY"T"HH24')
+= (2026T14)
+: 25
+
+# to_char MS/US
+SELECT to_char('2026-05-07 14:05:09.123'::timestamp, 'SS.MS')
+= (09.123)
+: 25
+
+# to_date
+SELECT to_date('07.05.2026', 'DD.MM.YYYY')
+= (2026-05-07)
+: 1082
+
+# to_timestamp(text, format)
+SELECT to_timestamp('07.05.2026 10:20', 'DD.MM.YYYY HH24:MI')
+= (2026-05-07 10:20:00+00)
+: 1184
+
+# to_timestamp(epoch)
+SELECT to_timestamp(86400)
+= (1970-01-02 00:00:00+00)
+: 1184
+SELECT to_timestamp(1.5)
+= (1970-01-01 00:00:01.5+00)
+: 1184
+
+# make_date, make_timestamp, make_interval, make_time
+SELECT make_date(2026, 5, 7)
+= (2026-05-07)
+: 1082
+SELECT '2026-01-31 10:00:00'::timestamp + make_interval(days := 1)
+= (2026-02-01 10:00:00)
+: 1114
+SELECT make_timestamp(2026, 5, 7, 1, 2, 3)
+= (2026-05-07 01:02:03)
+: 1114
+
+# AT TIME ZONE
+SELECT '2026-01-31 10:00:00+00'::timestamptz AT TIME ZONE 'UTC'
+= (2026-01-31 10:00:00)
+: 1114
+SELECT '2026-01-31 10:00:00+00'::timestamptz AT TIME ZONE 'Europe/Istanbul'
+= (2026-01-31 13:00:00)
+: 1114
+SELECT '2026-01-31 10:00:00'::timestamp AT TIME ZONE 'America/New_York'
+= (2026-01-31 15:00:00+00)
+: 1184
+
+# SET TIME ZONE changes the output
+SET TIME ZONE 'Europe/Istanbul' ;; SELECT '2026-01-31 10:00:00+00'::timestamptz
+= SET ;; (2026-01-31 13:00:00+03)
+: 1184
+SET TIME ZONE 'UTC' ;; SHOW TIMEZONE
+= SET ;; (UTC)
+: 25
+
+# date(x) function returns a DATE
+SELECT date('2026-01-31 10:00:00')
+= (2026-01-31)
+: 1082
+SELECT date('2026-01-31 10:00:00'::timestamp) + 1
+= (2026-02-01)
+: 1082
+
+# date BETWEEN / comparison with text literal
+SELECT DATE '2026-05-17' BETWEEN '2026-05-01' AND '2026-05-31'
+= (t)
+: 16
+SELECT DATE '2026-05-17' > '2026-06-01'
+= (f)
+: 16
+
+# comparison with an invalid date text is an error
+SELECT DATE '2026-05-17' <> 'abc'
+= !22007
+
+# OVERLAPS
+SELECT (DATE '2026-01-01', DATE '2026-01-10') OVERLAPS (DATE '2026-01-05', DATE '2026-02-01')
+= (t)
+: 16
+
+# isfinite, justify_days, justify_hours
+SELECT isfinite(DATE '2026-01-01')
+= (t)
+: 16
+
+# years before 1000 and after 9999, BC
+SELECT '12026-01-01'::date
+= (12026-01-01)
+: 1082
+
+# pg_sleep
+
+# TIME arithmetic and cast
+SELECT TIME '10:00:00' + INTERVAL '90 minutes'
+= (11:30:00)
+: 1083
+SELECT '2026-05-07 14:05:09'::timestamp::time
+= (14:05:09)
+: 1083
+SELECT DATE '2026-05-07' + TIME '10:00'
+= (2026-05-07 10:00:00)
+: 1114
+
+# timestamp + integer is an error
+SELECT '2026-01-31 10:00:00'::timestamp + 1
+= !42883

@@ -1,0 +1,142 @@
+# PostgreSQL 18 gives the expected results; see ../sql_conformance.rs
+setup CREATE TABLE d(id INT PRIMARY KEY, name TEXT)
+setup INSERT INTO d VALUES(1,'A'),(2,'B'),(3,'C')
+setup CREATE TABLE e(id INT PRIMARY KEY, d INT REFERENCES d(id), sal INT, boss INT, n TEXT)
+setup INSERT INTO e VALUES(1,1,100,NULL,'ali'),(2,1,200,1,'veli'),(3,2,300,1,'Ayşe'),(4,NULL,50,2,'can')
+
+# row_number, rank, dense_rank
+SELECT id, row_number() OVER (ORDER BY sal DESC) FROM e ORDER BY id
+= (1,3|2,2|3,1|4,4)
+: 23,20
+SELECT id, rank() OVER (ORDER BY boss), dense_rank() OVER (ORDER BY boss) FROM e WHERE boss IS NOT NULL ORDER BY id
+= (2,1,1|3,1,1|4,3,2)
+: 23,20,20
+
+# PARTITION BY
+SELECT id, row_number() OVER (PARTITION BY d ORDER BY id) FROM e ORDER BY id
+= (1,1|2,2|3,1|4,1)
+: 23,20
+
+# lag / lead / first_value / last_value / nth_value / ntile
+SELECT id, lag(id) OVER (ORDER BY id), lead(id, 1, 0) OVER (ORDER BY id) FROM d ORDER BY id
+= (1,NULL,2|2,1,3|3,2,0)
+: 23,23,23
+SELECT id, first_value(id) OVER (ORDER BY id), nth_value(id, 2) OVER (ORDER BY id), ntile(2) OVER (ORDER BY id) FROM d ORDER BY id
+= (1,1,NULL,1|2,1,2,1|3,1,2,2)
+: 23,23,23,23
+SELECT id, percent_rank() OVER (ORDER BY id), cume_dist() OVER (ORDER BY id) FROM d WHERE id < 3 ORDER BY id
+= (1,0,0.5|2,1,1)
+: 23,701,701
+
+# sum() OVER (ORDER BY unique)
+SELECT id, sum(id) OVER (ORDER BY id) FROM d ORDER BY id
+= (1,1|2,3|3,6)
+: 23,20
+
+# sum() OVER (ORDER BY col with equal values): peers share the total
+SELECT id, sum(sal) OVER (ORDER BY d) FROM e WHERE d IS NOT NULL ORDER BY id
+= (1,300|2,300|3,600)
+: 23,20
+SELECT id, count(*) OVER (ORDER BY boss) FROM e WHERE boss IS NOT NULL ORDER BY id
+= (2,2|3,2|4,3)
+: 23,20
+SELECT id, last_value(id) OVER (ORDER BY d) FROM e WHERE d IS NOT NULL ORDER BY id
+= (1,2|2,2|3,3)
+: 23,23
+
+# RANGE UNBOUNDED PRECEDING with equal values
+SELECT id, sum(sal) OVER (ORDER BY d RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) FROM e WHERE d IS NOT NULL ORDER BY id
+= (1,300|2,300|3,600)
+: 23,20
+
+# RANGE n PRECEDING (by value)
+SELECT id, sum(id) OVER (ORDER BY sal RANGE BETWEEN 50 PRECEDING AND CURRENT ROW) FROM e ORDER BY id
+= (1,5|2,2|3,3|4,4)
+: 23,20
+
+# ROWS frames
+SELECT id, sum(id) OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) FROM d ORDER BY id
+= (1,1|2,3|3,5)
+: 23,20
+SELECT id, sum(id) OVER (ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) FROM d ORDER BY id
+= (1,6|2,6|3,6)
+: 23,20
+SELECT id, sum(id) OVER (ORDER BY id ROWS 1 PRECEDING) FROM d ORDER BY id
+= (1,1|2,3|3,5)
+: 23,20
+
+# frame that lies outside the partition
+SELECT id, sum(id) OVER (ORDER BY id ROWS BETWEEN 2 PRECEDING AND 2 PRECEDING) FROM d ORDER BY id
+= (1,NULL|2,NULL|3,1)
+: 23,20
+SELECT id, sum(id) OVER (ORDER BY id ROWS BETWEEN 5 FOLLOWING AND 6 FOLLOWING) FROM d ORDER BY id
+= (1,NULL|2,NULL|3,NULL)
+: 23,20
+SELECT id, sum(id) OVER (ORDER BY id ROWS BETWEEN 5 PRECEDING AND 4 PRECEDING) FROM d ORDER BY id
+= (1,NULL|2,NULL|3,NULL)
+: 23,20
+
+# GROUPS frames
+SELECT id, sum(id) OVER (ORDER BY id GROUPS BETWEEN 1 PRECEDING AND CURRENT ROW) FROM d ORDER BY id
+= (1,1|2,3|3,5)
+: 23,20
+
+# EXCLUDE CURRENT ROW
+SELECT id, sum(id) OVER (ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING EXCLUDE CURRENT ROW) FROM d ORDER BY id
+= (1,5|2,4|3,3)
+: 23,20
+
+# window aggregate with FILTER
+SELECT id, count(*) FILTER (WHERE id > 1) OVER () FROM d ORDER BY id
+= (1,2|2,2|3,2)
+: 23,20
+SELECT id, sum(id) FILTER (WHERE id > 1) OVER () FROM d ORDER BY id
+= (1,5|2,5|3,5)
+: 23,20
+
+# window aggregate with DISTINCT is an error
+SELECT id, count(DISTINCT d) OVER () FROM e ORDER BY id
+= !0A000
+
+# named window: WINDOW w AS (...)
+SELECT id, sum(id) OVER w FROM d WINDOW w AS (ORDER BY id) ORDER BY id
+= (1,1|2,3|3,6)
+: 23,20
+
+# string_agg / array_agg / bool_or OVER
+SELECT id, string_agg(name, '') OVER (ORDER BY id) FROM d ORDER BY id
+= (1,A|2,AB|3,ABC)
+: 23,25
+
+# window over an aggregate: sum(count(*)) OVER ()
+SELECT d, count(*), sum(count(*)) OVER () FROM e WHERE d IS NOT NULL GROUP BY d ORDER BY d
+= (1,2,3|2,1,3)
+: 23,20,1700
+SELECT d, rank() OVER (ORDER BY count(*) DESC) FROM e WHERE d IS NOT NULL GROUP BY d ORDER BY d
+= (1,1|2,2)
+: 23,20
+
+# window function in ORDER BY / expression
+SELECT id FROM d ORDER BY row_number() OVER (ORDER BY id DESC)
+= (3|2|1)
+: 23
+SELECT id, 10 * row_number() OVER (ORDER BY id) FROM d ORDER BY id
+= (1,10|2,20|3,30)
+: 23,20
+SELECT id, CASE WHEN row_number() OVER (ORDER BY id) = 1 THEN 'x' ELSE 'y' END FROM d ORDER BY id
+= (1,x|2,y|3,y)
+: 23,25
+
+# lag with a negative offset
+SELECT id, lag(id, -1) OVER (ORDER BY id) FROM d ORDER BY id
+= (1,2|2,3|3,NULL)
+: 23,23
+
+# window function in WHERE is an error
+SELECT id FROM d WHERE row_number() OVER () = 1
+= !42P20
+
+# avg() OVER
+SELECT id, avg(id) OVER (ORDER BY id) = 1.5 FROM d WHERE id < 3 ORDER BY id
+= (1,f|2,t)
+: 23,16

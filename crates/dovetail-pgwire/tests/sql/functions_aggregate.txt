@@ -1,0 +1,232 @@
+# PostgreSQL 18 gives the expected results; see ../sql_conformance.rs
+setup CREATE TABLE d(id INT PRIMARY KEY, name TEXT)
+setup INSERT INTO d VALUES(1,'A'),(2,'B'),(3,'C')
+setup CREATE TABLE e(id INT PRIMARY KEY, d INT REFERENCES d(id), sal INT, boss INT, n TEXT)
+setup INSERT INTO e VALUES(1,1,100,NULL,'ali'),(2,1,200,1,'veli'),(3,2,300,1,'Ayşe'),(4,NULL,50,2,'can')
+
+# count, sum, avg, min, max
+SELECT count(*), sum(sal), min(sal), max(sal), count(d) FROM e
+= (4,650,50,300,3)
+: 20,20,23,23,20
+SELECT min(n), max(n) FROM e
+= (Ayşe,veli)
+: 25,25
+
+# avg(integer) returns NUMERIC
+SELECT avg(sal) FROM e
+= (162.5000000000000000)
+: 1700
+
+# avg(NUMERIC) exact
+CREATE TABLE an(a NUMERIC(20,2)) ;; INSERT INTO an VALUES('90071992547409.93'),('90071992547409.93') ;; SELECT avg(a) = '90071992547409.93'::numeric FROM an
+= CREATE TABLE ;; INSERT 0 2 ;; (t)
+: 16
+CREATE TABLE an2(a NUMERIC) ;; INSERT INTO an2 VALUES('1234567890123456789.01'),('1234567890123456789.01') ;; SELECT avg(a) = '1234567890123456789.01'::numeric FROM an2
+= CREATE TABLE ;; INSERT 0 2 ;; (t)
+: 16
+
+# aggregates over no rows
+SELECT count(*), sum(sal), max(sal) FROM e WHERE id > 99
+= (0,NULL,NULL)
+: 20,20,23
+
+# sum(BIGINT) beyond 64 bits (NUMERIC in PostgreSQL)
+CREATE TABLE sb(a BIGINT) ;; INSERT INTO sb VALUES(9223372036854775807),(1) ;; SELECT sum(a) FROM sb
+= CREATE TABLE ;; INSERT 0 2 ;; (9223372036854775808)
+: 1700
+SELECT sum(x) FROM (SELECT 9223372036854775807 AS x UNION ALL SELECT 1 AS x) s
+= (9223372036854775808)
+: 1700
+
+# sum over text is an error
+SELECT sum(name) FROM d
+= !42883
+SELECT avg(name) FROM d
+= !42883
+
+# count(DISTINCT)
+SELECT count(DISTINCT d), sum(DISTINCT boss) FROM e
+= (2,3)
+: 20,20
+
+# count(DISTINCT (a, b))
+SELECT count(DISTINCT (d, boss)) FROM e
+= (4)
+: 20
+
+# FILTER (WHERE)
+SELECT count(*) FILTER (WHERE sal > 100), sum(sal) FILTER (WHERE d = 1) FROM e
+= (2,300)
+: 20,20
+
+# GROUP BY + HAVING
+SELECT d, count(*) FROM e WHERE d IS NOT NULL GROUP BY d HAVING count(*) > 1
+= (1,2)
+: 23,20
+
+# aggregate inside CASE / COALESCE / cast / IN / LIKE
+SELECT CASE WHEN count(*) > 3 THEN 'many' ELSE 'few' END FROM e
+= (many)
+: 25
+SELECT coalesce(sum(sal), 0) FROM e WHERE id > 99
+= (0)
+: 20
+SELECT count(*)::text FROM e
+= (4)
+: 25
+SELECT sum(sal) BETWEEN 1 AND 1000 FROM e
+= (t)
+: 16
+SELECT count(*) IN (4, 5) FROM e
+= (t)
+: 16
+SELECT max(n) LIKE 'v%' FROM e
+= (t)
+: 16
+
+# string_agg
+SELECT string_agg(name, ',') FROM d
+= (A,B,C)
+: 25
+
+# string_agg(x, sep ORDER BY y)
+SELECT string_agg(name, ',' ORDER BY name DESC) FROM d
+= (C,B,A)
+: 25
+
+# string_agg(DISTINCT)
+SELECT string_agg(DISTINCT d::text, ',') FROM e
+= (1,2)
+: 25
+
+# string_agg of a date / timestamp cast
+SELECT string_agg('2026-01-31 10:20:30'::timestamp::text, ',')
+= (2026-01-31 10:20:30)
+: 25
+
+# group_concat (SQLite)
+SELECT group_concat(name) FROM d
+= !42883
+SELECT group_concat('2026-01-31 10:20:30'::timestamp)
+= !42883
+
+# array_agg
+SELECT array_agg(id) FROM d
+= ({1,2,3})
+: 1007
+SELECT array_agg(name) FROM d
+= ({A,B,C})
+: 1009
+
+# array_agg(x ORDER BY y)
+SELECT array_agg(id ORDER BY id DESC) FROM d
+= ({3,2,1})
+: 1007
+
+# json_agg / jsonb_agg
+SELECT jsonb_agg(id) FROM d
+= ([1, 2, 3])
+: 3802
+SELECT json_agg(id) FROM d
+= ([1, 2, 3])
+: 114
+SELECT jsonb_agg(boss) FROM e
+= ([null, 1, 1, 2])
+: 3802
+
+# jsonb_agg of timestamps
+SELECT jsonb_agg('2026-01-31 10:20:30'::timestamp)
+= (["2026-01-31T10:20:30"])
+: 3802
+
+# json_agg(table row), row_to_json
+SELECT json_agg(d) FROM (SELECT id FROM d WHERE id=1) d
+= ([{"id":1}])
+: 114
+SELECT row_to_json(d) FROM d WHERE id=1
+= ({"id":1,"name":"A"})
+: 114
+
+# json_object_agg / jsonb_object_agg
+SELECT jsonb_object_agg(name, id) FROM d
+= ({"A": 1, "B": 2, "C": 3})
+: 3802
+
+# bool_and / bool_or / every
+SELECT bool_and(sal > 0), bool_or(sal > 250) FROM e
+= (t,t)
+: 16,16
+SELECT every(sal > 0) FROM e
+= (t)
+: 16
+
+# bit_and / bit_or / bit_xor
+SELECT bit_or(id) FROM d
+= (3)
+: 23
+
+# stddev / variance family
+SELECT round(stddev(sal)::numeric, 3) FROM e
+= (110.868)
+: 1700
+SELECT var_pop(id) FROM d
+= (0.66666666666666666667)
+: 1700
+
+# corr, regr_*, covar_*
+SELECT corr(id, id) FROM d
+= (1)
+: 701
+
+# percentile_cont / percentile_disc / mode
+SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY sal) FROM e
+= (150)
+: 701
+SELECT percentile_disc(0.5) WITHIN GROUP (ORDER BY sal) FROM e
+= (100)
+: 23
+SELECT mode() WITHIN GROUP (ORDER BY d) FROM e
+= (1)
+: 23
+
+# any_value
+SELECT any_value(1) FROM d
+= (1)
+: 23
+
+# min / max of dates, uuid, boolean text
+SELECT max('2026-01-31'::date) FROM d
+= (2026-01-31)
+: 1082
+
+# ROLLUP / CUBE / GROUPING SETS
+SELECT d, sum(sal) FROM e WHERE d IS NOT NULL GROUP BY ROLLUP(d) ORDER BY d NULLS LAST
+= (1,300|2,300|NULL,600)
+: 23,20
+
+# GROUPING()
+SELECT d, grouping(d) FROM e WHERE d IS NOT NULL GROUP BY ROLLUP(d) ORDER BY 2, 1
+= (1,0|2,0|NULL,1)
+: 23,23
+
+# total (SQLite)
+SELECT total(id) FROM d
+= !42883
+
+# max(a, b) scalar form (SQLite)
+SELECT max(1, 2)
+= !42883
+
+# DISTINCT / GROUP BY treat 1.0 and 1 of NUMERIC as equal
+SELECT count(DISTINCT x) FROM (SELECT '1.0'::numeric AS x UNION ALL SELECT '1.00'::numeric AS x) s
+= (1)
+: 20
+
+# sum of float8 / numeric mix in a table
+SELECT sum(x) FROM (SELECT '0.1'::numeric AS x UNION ALL SELECT '0.2'::numeric AS x) s
+= (0.3)
+: 1700
+
+# ungrouped column is an error
+SELECT name, count(*) FROM d
+= !42803

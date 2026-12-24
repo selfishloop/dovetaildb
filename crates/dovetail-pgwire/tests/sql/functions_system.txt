@@ -1,0 +1,370 @@
+# PostgreSQL 18 gives the expected results; see ../sql_conformance.rs
+setup CREATE TABLE d(id INT PRIMARY KEY, name TEXT)
+setup INSERT INTO d VALUES(1,'A'),(2,'B'),(3,'C')
+setup CREATE TABLE e(id INT PRIMARY KEY, d INT REFERENCES d(id), sal INT, boss INT, n TEXT)
+setup INSERT INTO e VALUES(1,1,100,NULL,'ali'),(2,1,200,1,'veli'),(3,2,300,1,'Ayşe'),(4,NULL,50,2,'can')
+
+# gen_random_uuid
+SELECT length(gen_random_uuid()::text), gen_random_uuid() <> gen_random_uuid()
+= (36,t)
+: 23,16
+
+# uuidv4 / uuidv7 (PostgreSQL 18)
+SELECT length(uuidv7()::text)
+= (36)
+: 23
+SELECT length(uuidv4()::text)
+= (36)
+: 23
+
+# uuid_generate_v4 (uuid-ossp)
+SELECT length(uuid_generate_v4()::text)
+= !42883
+
+# uuid_extract_version / timestamp
+SELECT uuid_extract_version(gen_random_uuid())
+= (4)
+: 21
+
+# CREATE SEQUENCE + nextval / currval / lastval / setval
+CREATE SEQUENCE sq1 ;; SELECT nextval('sq1')
+= CREATE SEQUENCE ;; (1)
+: 20
+CREATE SEQUENCE sq2 ;; SELECT nextval('sq2') ;; SELECT currval('sq2')
+= CREATE SEQUENCE ;; (1) ;; (1)
+: 20
+SELECT lastval()
+= (1)
+: 20
+SELECT setval('sq1', 10)
+= (10)
+: 20
+
+# nextval / currval of a SERIAL column (table_id_seq)
+CREATE TABLE sr(id SERIAL PRIMARY KEY, a TEXT) ;; INSERT INTO sr(a) VALUES('x') ;; SELECT currval('sr_id_seq')
+= CREATE TABLE ;; INSERT 0 1 ;; (1)
+: 20
+CREATE TABLE sr2(id SERIAL PRIMARY KEY, a TEXT) ;; SELECT nextval('sr2_id_seq')
+= CREATE TABLE ;; (1)
+: 20
+
+# pg_get_serial_sequence
+CREATE TABLE sr3(id SERIAL PRIMARY KEY, a TEXT) ;; SELECT pg_get_serial_sequence('sr3', 'id')
+= CREATE TABLE ;; (public.sr3_id_seq)
+: 25
+
+# setval(pg_get_serial_sequence(...), max(id)) after import
+CREATE TABLE sr4(id SERIAL PRIMARY KEY, a TEXT) ;; INSERT INTO sr4 VALUES(5, 'x') ;; SELECT setval(pg_get_serial_sequence('sr4','id'), (SELECT max(id) FROM sr4))
+= CREATE TABLE ;; INSERT 0 1 ;; (5)
+: 20
+
+# version
+SELECT version() LIKE 'PostgreSQL %'
+= (t)
+: 16
+
+# current_setting
+SELECT current_setting('server_version_num')::int >= 100000
+= (t)
+: 16
+
+# current_setting of an unknown name is an error; with true NULL
+SELECT current_setting('no.such')
+= !42704
+SELECT current_setting('no.such', true) IS NULL
+= (t)
+: 16
+
+# set_config + current_setting (row security, multi-tenant)
+SELECT set_config('app.tenant', '7', false) ;; SELECT current_setting('app.tenant')
+= (7) ;; (7)
+: 25
+SET app.tenant2 = '8' ;; SELECT current_setting('app.tenant2')
+= SET ;; (8)
+: 25
+SELECT set_config('search_path', 'public', false)
+= (public)
+: 25
+
+# current_user, session_user, user
+SELECT current_user, session_user
+= (postgres,postgres)
+: 19,19
+SELECT user
+= (postgres)
+: 19
+SELECT current_role
+= (postgres)
+: 19
+
+# current_schema, current_schemas, current_database, current_catalog
+SELECT current_schema(), current_database()
+= (public,dovetail_conformance)
+: 19,19
+SELECT current_schema
+= (public)
+: 19
+SELECT current_schemas(true)
+= ({pg_catalog,public})
+: 1003
+SELECT current_catalog
+= (dovetail_conformance)
+: 19
+
+# pg_typeof
+SELECT pg_typeof(1)
+= (integer)
+: 2206
+SELECT pg_typeof('a'::text)
+= (text)
+: 2206
+SELECT pg_typeof(1.5)
+= (numeric)
+: 2206
+
+# pg_advisory_lock family
+SELECT pg_advisory_lock(1)
+= ()
+: 2278
+SELECT pg_try_advisory_lock(1)
+= (t)
+: 16
+SELECT pg_advisory_unlock(1)
+= (t)
+: 16
+BEGIN ;; SELECT pg_advisory_xact_lock(1) ;; COMMIT
+= BEGIN ;; () ;; COMMIT
+: 2278
+SELECT pg_try_advisory_xact_lock(1, 2)
+= (t)
+: 16
+
+# hashtext / hashtextextended
+SELECT hashtext('a') IS NOT NULL
+= (t)
+: 16
+
+# txid_current / pg_current_xact_id grows
+SELECT txid_current() ;; INSERT INTO d VALUES(100,'z') ;; SELECT txid_current() > 1
+~
+DELETE FROM d WHERE id=100 ;; SELECT count(*) FROM d
+= DELETE 1 ;; (3)
+: 20
+
+# pg_backend_pid differs / > 0
+SELECT pg_backend_pid() > 0
+= (t)
+: 16
+
+# pg_cancel_backend / pg_terminate_backend
+SELECT pg_cancel_backend(1)
+= (f)
+: 16
+
+# pg_database_size / pg_total_relation_size give real sizes
+SELECT pg_database_size(current_database()) > 0
+= (t)
+: 16
+SELECT pg_total_relation_size('d') > 0
+= (t)
+: 16
+
+# pg_size_pretty
+SELECT pg_size_pretty(10240::bigint)
+= (10 kB)
+: 25
+
+# pg_get_indexdef / constraintdef / viewdef give the definition
+CREATE INDEX d_name ON d(name) ;; SELECT pg_get_indexdef(oid) FROM pg_class WHERE relname='d_name'
+= CREATE INDEX ;; (CREATE INDEX d_name ON public.d USING btree (name))
+: 25
+SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE contype='p' AND conrelid=(SELECT oid FROM pg_class WHERE relname='d')
+= (PRIMARY KEY (id))
+: 25
+CREATE VIEW vw AS SELECT id FROM d ;; SELECT pg_get_viewdef(oid) <> '' FROM pg_class WHERE relname='vw'
+= CREATE VIEW ;; (t)
+: 16
+
+# format_type
+SELECT format_type(23, NULL), format_type(1043, 14)
+= (integer,character varying(10))
+: 25,25
+SELECT format_type(1007, NULL)
+= (integer[])
+: 25
+SELECT format_type(1186, NULL)
+= (interval)
+: 25
+SELECT format_type(2205, NULL)
+= (regclass)
+: 25
+
+# to_regclass / to_regtype
+SELECT to_regclass('d')
+= (d)
+: 2205
+SELECT to_regclass('nope') IS NULL
+= (t)
+: 16
+
+# obj_description / col_description after COMMENT ON
+COMMENT ON TABLE d IS 'note' ;; SELECT obj_description((SELECT oid FROM pg_class WHERE relname='d'), 'pg_class')
+= COMMENT ;; (note)
+: 25
+
+# has_table_privilege of a missing table is an error
+SELECT has_table_privilege('d', 'select')
+= (t)
+: 16
+SELECT has_table_privilege('nope', 'select')
+= !42P01
+
+# inet_server_addr, inet_client_addr, pg_postmaster_start_time
+SELECT pg_postmaster_start_time() IS NOT NULL
+= (t)
+: 16
+
+# pg_notify / LISTEN
+SELECT pg_notify('ch', 'x')
+= ()
+: 2278
+LISTEN ch
+= LISTEN
+
+# pg_relation_filenode, pg_relation_is_publishable...
+SELECT pg_is_in_recovery()
+= (f)
+: 16
+
+# pg_column_size, pg_stat_reset ...
+SELECT pg_column_size(1)
+= (4)
+: 23
+
+# to_tsvector / to_tsquery / @@
+SELECT to_tsvector('english', 'the quick foxes') @@ to_tsquery('english', 'fox')
+= (t)
+: 16
+SELECT to_tsvector('simple', 'a b')
+= ('a':1 'b':2)
+: 3614
+
+# plainto_tsquery / websearch_to_tsquery
+SELECT to_tsvector('a fox') @@ plainto_tsquery('fox')
+= (t)
+: 16
+SELECT to_tsvector('a fox') @@ websearch_to_tsquery('fox')
+= (t)
+: 16
+
+# text @@ text
+SELECT 'the quick fox' @@ 'fox'
+= (t)
+: 16
+SELECT 'the quick fox' @@ 'cat'
+= (f)
+: 16
+SELECT 'the quick foxes' @@ 'fox'
+= (t)
+: 16
+SELECT 'the quick fox' @@ 'fox & cat'
+= (f)
+: 16
+SELECT 'the quick fox' @@ 'fox | cat'
+= (f)
+: 16
+SELECT 'the quick fox' @@ '!cat'
+= (f)
+: 16
+
+# ts_rank / ts_headline / setweight
+SELECT ts_rank(to_tsvector('a fox'), to_tsquery('fox')) > 0
+= (t)
+: 16
+
+# fts_match / fts_rank / fts_snippet (DovetailDB own)
+SELECT fts_match('the quick fox', 'fox')
+= !42883
+SELECT fts_rank('the quick fox', 'fox') > 0
+= !42883
+
+# ifnull (SQLite)
+SELECT ifnull(NULL, 5)
+= !42883
+
+# iif / if (SQLite)
+SELECT iif(1=1, 'a', 'b')
+= !42883
+
+# printf (SQLite)
+SELECT printf('%03d', 5)
+= !42883
+
+# strftime / datetime / julianday / unixepoch (SQLite)
+SELECT strftime('%Y', '2026-05-17')
+= !42883
+SELECT datetime('2026-05-17', '+1 day')
+= !42883
+SELECT julianday('2000-01-01 12:00:00')
+= !42883
+SELECT unixepoch('1970-01-02')
+= !42883
+
+# date(x, modifier) (SQLite)
+SELECT date('2026-05-17', '+1 day')
+= !42883
+
+# hex / unhex / quote / char / unicode / zeroblob (SQLite)
+SELECT hex('abc')
+= !42883
+SELECT quote('a')
+= !42883
+SELECT char(65)
+= !42601
+SELECT unicode('A')
+= !42883
+
+# typeof (SQLite)
+SELECT typeof(1)
+= !42883
+
+# last_insert_rowid / changes / total_changes (SQLite)
+INSERT INTO d VALUES(200,'q') ;; SELECT changes()
+= INSERT 0 1 ;; !42883
+SELECT last_insert_rowid()
+= !42883
+
+# GLOB (SQLite)
+SELECT 'abc' GLOB 'a*'
+= !42601
+
+# sqlite_version (SQLite)
+SELECT sqlite_version() LIKE '3%'
+= !42883
+
+# likelihood, soundex, randomblob (SQLite)
+SELECT length(randomblob(4))
+= !42883
+
+# unknown function is an error
+SELECT no_such_fn(1)
+= !42883
+
+# too many arguments is an error
+SELECT lower('A', 'B')
+= !42883
+SELECT upper('a', 1, 2)
+= !42883
+SELECT abs(1, 2)
+= !42883
+SELECT now(5, 6)
+= !42883
+SELECT length('a', 'b')
+= !22023
+SELECT sum(id, 5) FROM d
+= !42883
+
+# text parameter style: SHOW
+SHOW server_version
+= (18.7 (Ubuntu 18.7-1.pgdg24.04+5))
+: 25

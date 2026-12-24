@@ -1,0 +1,376 @@
+# PostgreSQL 18 gives the expected results; see ../sql_conformance.rs
+setup CREATE TABLE d(id INT PRIMARY KEY, name TEXT)
+setup INSERT INTO d VALUES(1,'A'),(2,'B'),(3,'C')
+setup CREATE TABLE e(id INT PRIMARY KEY, d INT, sal INT, boss INT, n TEXT)
+setup INSERT INTO e VALUES(1,1,100,NULL,'ali'),(2,1,200,1,'veli'),(3,2,300,1,'Ayşe'),(4,NULL,50,2,'can')
+setup CREATE TABLE t(c TEXT, a INT, b INT)
+setup INSERT INTO t(a,b,c) VALUES(1,10,'x'),(1,20,'y'),(2,10,'x'),(2,NULL,NULL),(NULL,5,'z'),(3,30,'y')
+setup CREATE TABLE u(id INT PRIMARY KEY, k INT UNIQUE, v TEXT DEFAULT 'dv', cnt INT DEFAULT 7)
+setup INSERT INTO u VALUES(1,100,'one',1),(2,200,'two',2)
+setup CREATE TABLE ck(a INT, b INT, v INT, PRIMARY KEY(a,b))
+setup INSERT INTO ck VALUES(1,1,10),(1,2,20)
+setup CREATE TABLE s(id SERIAL PRIMARY KEY, v TEXT DEFAULT 'q', w INT)
+
+# group by / having
+SELECT -sum(sal) FROM e
+= (-650)
+: 20
+SELECT NOT (count(*)>1) FROM e
+= (f)
+: 16
+SELECT -min(sal), -max(sal)+1 FROM e
+= (-50,-299)
+: 23,23
+SELECT d,sum(sal) FROM e GROUP BY d ORDER BY d NULLS LAST
+= (1,300|2,300|NULL,50)
+: 23,20
+SELECT d+1 AS x,count(*) FROM e GROUP BY d+1 ORDER BY 1 NULLS LAST
+= (2,2|3,1|NULL,1)
+: 23,20
+SELECT d,count(*) FROM e GROUP BY 1 ORDER BY 1 NULLS LAST
+= (1,2|2,1|NULL,1)
+: 23,20
+SELECT sal/100 AS h,count(*) FROM e GROUP BY h ORDER BY h
+= (0,1|1,1|2,1|3,1)
+: 23,20
+SELECT length(n) AS l,count(*) FROM e GROUP BY l ORDER BY l
+= (3,2|4,2)
+: 23,20
+SELECT length(n),count(*) FROM e GROUP BY length(n) HAVING count(*)>1 ORDER BY length(n) DESC
+= (4,2|3,2)
+: 23,20
+SELECT CASE WHEN sal>150 THEN 'hi' ELSE 'lo' END k,count(*) FROM e GROUP BY k ORDER BY k
+= (hi,2|lo,2)
+: 25,20
+SELECT CASE WHEN sal>150 THEN 'hi' ELSE 'lo' END k,count(*) FROM e GROUP BY CASE WHEN sal>150 THEN 'hi' ELSE 'lo' END ORDER BY 2,1
+= (hi,2|lo,2)
+: 25,20
+SELECT count(*) FROM e GROUP BY d ORDER BY count(*) DESC,d
+= (2|1|1)
+: 20
+SELECT d FROM e GROUP BY d ORDER BY sum(sal) DESC,d
+= (1|2|NULL)
+: 23
+SELECT d FROM e GROUP BY d ORDER BY max(sal)-min(sal) DESC,d NULLS LAST
+= (1|2|NULL)
+: 23
+SELECT d,sum(sal) s FROM e GROUP BY d ORDER BY s,d
+= (NULL,50|1,300|2,300)
+: 23,20
+SELECT d,sum(sal) s FROM e GROUP BY d ORDER BY s*-1,d
+= !42703
+SELECT d FROM e GROUP BY d HAVING sum(sal)>100 AND d IS NOT NULL ORDER BY d
+= (1|2)
+: 23
+SELECT d FROM e GROUP BY d HAVING count(*)>1
+= (1)
+: 23
+SELECT d,count(*) c FROM e GROUP BY d HAVING c>1
+= !42703
+SELECT d FROM e GROUP BY d HAVING max(n)='veli'
+= (1)
+: 23
+SELECT d FROM e GROUP BY d HAVING NOT count(*)>1 ORDER BY d NULLS LAST
+= (2|NULL)
+: 23
+SELECT d FROM e GROUP BY d HAVING count(*) BETWEEN 2 AND 3
+= (1)
+: 23
+SELECT d FROM e GROUP BY d HAVING count(*) IN (2,5)
+= (1)
+: 23
+SELECT d FROM e GROUP BY d HAVING sum(NULLIF(sal,50)) IS NULL
+= (NULL)
+: 23
+SELECT count(*) FROM e HAVING count(*)>10 =>
+= !42601
+SELECT count(*) FROM e WHERE id>100
+= (0)
+: 20
+SELECT sum(sal),count(*),max(id) FROM e WHERE id>100
+= (NULL,0,NULL)
+: 20,20,23
+SELECT d,count(*) FROM e WHERE id>100 GROUP BY d =>
+= !42601
+SELECT count(*) FROM e WHERE id>100 HAVING count(*)=0
+= (0)
+: 20
+SELECT 1 FROM e HAVING count(*)>1
+= (1)
+: 23
+SELECT 1 FROM e GROUP BY d
+= (1|1|1)
+: 23
+SELECT DISTINCT d FROM e ORDER BY d NULLS LAST
+= (1|2|NULL)
+: 23
+SELECT DISTINCT d,sal>150 FROM e ORDER BY 1 NULLS LAST,2
+= (1,f|1,t|2,t|NULL,f)
+: 23,16
+SELECT count(DISTINCT d) FROM e
+= (2)
+: 20
+SELECT count(d),count(*),count(DISTINCT sal) FROM e
+= (3,4,4)
+: 20,20,20
+SELECT sum(DISTINCT b) FROM t
+= (65)
+: 20
+SELECT a,count(b),sum(b) FROM t GROUP BY a ORDER BY a NULLS LAST
+= (1,2,30|2,1,10|3,1,30|NULL,1,5)
+: 23,20,20
+SELECT c,a,count(*) FROM t GROUP BY c,a ORDER BY c NULLS LAST,a
+= (x,1,1|x,2,1|y,1,1|y,3,1|z,NULL,1|NULL,2,1)
+: 25,23,20
+SELECT a,c,count(*) FROM t GROUP BY ROLLUP(a,c) ORDER BY a NULLS LAST,c NULLS LAST,3
+= (1,x,1|1,y,1|1,NULL,2|2,x,1|2,NULL,1|2,NULL,2|3,y,1|3,NULL,1|NULL,z,1|NULL,NULL,1|NULL,NULL,6)
+: 23,25,20
+SELECT d,sum(sal) FROM e GROUP BY ROLLUP(d) ORDER BY 1 NULLS LAST,2
+= (1,300|2,300|NULL,50|NULL,650)
+: 23,20
+SELECT d,sum(sal) FROM e GROUP BY GROUPING SETS((d),()) ORDER BY 1 NULLS LAST,2
+= (1,300|2,300|NULL,50|NULL,650)
+: 23,20
+SELECT d,grouping(d),sum(sal) FROM e GROUP BY ROLLUP(d) ORDER BY 2,1 NULLS LAST
+= (1,0,300|2,0,300|NULL,0,50|NULL,1,650)
+: 23,23,20
+SELECT a,b,count(*) FROM ck GROUP BY CUBE(a,b) ORDER BY 1 NULLS LAST,2 NULLS LAST
+= (1,1,1|1,2,1|1,NULL,2|NULL,1,1|NULL,2,1|NULL,NULL,2)
+: 23,23,20
+SELECT a,b,sum(v) FROM ck GROUP BY a,ROLLUP(b) ORDER BY 1,2 NULLS LAST
+= (1,1,10|1,2,20|1,NULL,30)
+: 23,23,20
+SELECT a,sum(v) FROM ck GROUP BY GROUPING SETS(a,()) HAVING sum(v)>0 ORDER BY 1 NULLS LAST
+= (1,30|NULL,30)
+: 23,20
+SELECT count(*) FROM e WHERE id>100 GROUP BY GROUPING SETS((),(d))
+= (0)
+: 20
+SELECT a,b,sum(v) FROM ck GROUP BY ROLLUP((a,b)) ORDER BY 1 NULLS LAST,2
+= (1,1,10|1,2,20|NULL,NULL,30)
+: 23,23,20
+SELECT id,name,count(*) FROM d GROUP BY id ORDER BY id
+= (1,A,1|2,B,1|3,C,1)
+: 23,25,20
+SELECT d,n FROM e GROUP BY d
+= !42803
+SELECT d,count(*) FROM e
+= !42803
+SELECT sal FROM e GROUP BY d
+= !42803
+SELECT id FROM e WHERE count(*)>1
+= !42803
+SELECT sum(count(*)) FROM e GROUP BY d
+= !42803
+SELECT d.name,e.n,count(*) FROM d JOIN e ON e.d=d.id GROUP BY d.name,e.n ORDER BY 1,2
+= (A,ali,1|A,veli,1|B,Ayşe,1)
+: 25,25,20
+SELECT d.id,d.name,sum(e.sal) FROM d JOIN e ON e.d=d.id GROUP BY d.id,d.name ORDER BY sum(e.sal) DESC,d.id
+= (1,A,300|2,B,300)
+: 23,25,20
+SELECT d.id FROM d JOIN e ON e.d=d.id GROUP BY d.id ORDER BY max(e.id) DESC
+= (2|1)
+: 23
+SELECT e.id,d.id,count(*) FROM e JOIN d ON d.id=e.d GROUP BY e.id,d.id ORDER BY d.id DESC,e.id
+= (3,2,1|1,1,1|2,1,1)
+: 23,23,20
+SELECT d.id,e.id,count(*) FROM e JOIN d ON d.id=e.d GROUP BY d.id,e.id ORDER BY e.id
+= (1,1,1|1,2,1|2,3,1)
+: 23,23,20
+SELECT count(*) FILTER (WHERE sal>150),count(*) FROM e
+= (2,4)
+: 20,20
+SELECT d,count(*) FILTER (WHERE sal>150) FROM e GROUP BY d ORDER BY d NULLS LAST
+= (1,1|2,1|NULL,0)
+: 23,20
+SELECT sum(sal) FILTER (WHERE id>100) FROM e
+= (NULL)
+: 20
+SELECT string_agg(n,',' ORDER BY id DESC) FROM e
+= (can,Ayşe,veli,ali)
+: 25
+SELECT string_agg(n,',') FROM e WHERE id<3
+= (ali,veli)
+: 25
+SELECT array_agg(id ORDER BY id DESC) FROM d
+= ({3,2,1})
+: 1007
+SELECT d,sum(sal)*100/(SELECT sum(sal) FROM e) FROM e GROUP BY d ORDER BY d NULLS LAST
+= (1,46|2,46|NULL,7)
+: 23,20
+SELECT sum(sal)/count(*) FROM e
+= (162)
+: 20
+SELECT sum(sal*2)+count(*) FROM e
+= (1304)
+: 20
+SELECT upper(max(n)) FROM e WHERE d=1
+= (VELI)
+: 25
+SELECT coalesce(sum(sal),0) FROM e WHERE id>100
+= (0)
+: 20
+SELECT CASE WHEN count(*)>3 THEN 'big' ELSE 'small' END FROM e
+= (big)
+: 25
+SELECT sum(sal) AS sal FROM e GROUP BY d ORDER BY sal
+= (50|300|300)
+: 20
+SELECT d AS sal,sum(sal) FROM e GROUP BY d ORDER BY 1 NULLS LAST
+= (1,300|2,300|NULL,50)
+: 23,20
+SELECT sal AS d,count(*) FROM e GROUP BY d
+= !42803
+SELECT n AS id FROM e ORDER BY id
+= (Ayşe|ali|can|veli)
+: 25
+SELECT max(id) FROM e GROUP BY ()
+= (4)
+: 23
+SELECT count(*) FROM (SELECT d FROM e GROUP BY d) x
+= (3)
+: 20
+SELECT avg(sal)::int FROM e
+= (163)
+: 23
+SELECT bool_and(sal>10),bool_or(sal>250),every(sal>60) FROM e
+= (t,t,f)
+: 16,16,16
+SELECT d,sum(sal) FROM e GROUP BY ALL ORDER BY 1 NULLS LAST
+= !42601
+
+# distinct on
+SELECT DISTINCT ON (d) d,id FROM e ORDER BY d,sal DESC
+= (1,2|2,3|NULL,4)
+: 23,23
+SELECT DISTINCT ON (d) id FROM e WHERE d IS NOT NULL ORDER BY d,id DESC
+= (2|3)
+: 23
+SELECT DISTINCT ON (a,c) a,c,b FROM t WHERE a=1 ORDER BY a,c,b DESC
+= (1,x,10|1,y,20)
+: 23,25,23
+SELECT * FROM (SELECT DISTINCT ON (d) d,id FROM e ORDER BY d,sal DESC) x ORDER BY id
+= (1,2|2,3|NULL,4)
+: 23,23
+SELECT DISTINCT ON (d) d,id FROM e ORDER BY d DESC NULLS LAST,id LIMIT 1
+= (2,3)
+: 23,23
+SELECT DISTINCT ON (d.id) d.id,e.id FROM d LEFT JOIN e ON e.d=d.id ORDER BY d.id,e.sal DESC
+= (1,2|2,3|3,NULL)
+: 23,23
+SELECT DISTINCT ON (d) d,id FROM e ORDER BY id
+= !42P10
+SELECT DISTINCT sal FROM e ORDER BY id
+= !42P10
+SELECT DISTINCT d FROM e ORDER BY d NULLS LAST LIMIT 2
+= (1|2)
+: 23
+SELECT DISTINCT d FROM e ORDER BY d NULLS LAST OFFSET 1
+= (2|NULL)
+: 23
+SELECT count(*) FROM (SELECT DISTINCT a,c FROM t) x
+= (6)
+: 20
+SELECT DISTINCT * FROM (SELECT 1 a UNION ALL SELECT 1) x
+= (1)
+: 23
+SELECT DISTINCT d.name FROM d JOIN e ON e.d=d.id ORDER BY d.name DESC
+= (B|A)
+: 25
+
+# order by / limit
+SELECT d FROM e ORDER BY d
+= (1|1|2|NULL)
+: 23
+SELECT d FROM e ORDER BY d DESC
+= (NULL|2|1|1)
+: 23
+SELECT id FROM e ORDER BY d DESC NULLS LAST,sal DESC
+= (3|2|1|4)
+: 23
+SELECT id FROM e ORDER BY d NULLS FIRST,id DESC
+= (4|2|1|3)
+: 23
+SELECT id FROM e ORDER BY -sal
+= (3|2|1|4)
+: 23
+SELECT id FROM e ORDER BY sal%100,id DESC
+= (3|2|1|4)
+: 23
+SELECT id,sal*2 AS x FROM e ORDER BY x DESC LIMIT 1
+= (3,600)
+: 23,23
+SELECT id,sal*2 AS x FROM e ORDER BY x+0 DESC LIMIT 1
+= !42703
+SELECT id FROM e ORDER BY CASE WHEN id=3 THEN 0 ELSE 1 END,id
+= (3|1|2|4)
+: 23
+SELECT id FROM e ORDER BY 1 DESC
+= (4|3|2|1)
+: 23
+SELECT id FROM e ORDER BY 5
+= !42P10
+SELECT n FROM e ORDER BY lower(n) DESC LIMIT 2
+= (veli|can)
+: 25
+SELECT id FROM e ORDER BY d IS NULL,d DESC,id
+= (3|1|2|4)
+: 23
+SELECT id FROM e ORDER BY id LIMIT 2 OFFSET 1
+= (2|3)
+: 23
+SELECT id FROM e ORDER BY id OFFSET 1 LIMIT 2
+= (2|3)
+: 23
+SELECT id FROM e ORDER BY id OFFSET 2
+= (3|4)
+: 23
+SELECT id FROM e ORDER BY id OFFSET 2 ROWS
+= (3|4)
+: 23
+SELECT id FROM e ORDER BY id LIMIT 0 =>
+= !42601
+SELECT id FROM e ORDER BY id LIMIT ALL
+= (1|2|3|4)
+: 23
+SELECT id FROM e ORDER BY id LIMIT NULL
+= (1|2|3|4)
+: 23
+SELECT id FROM e ORDER BY id LIMIT 1+1
+= (1|2)
+: 23
+SELECT id FROM e ORDER BY id LIMIT (SELECT 2)
+= (1|2)
+: 23
+SELECT id FROM e ORDER BY id LIMIT -1
+= !2201W
+SELECT id FROM e ORDER BY id LIMIT '2'
+= (1|2)
+: 23
+SELECT id FROM e ORDER BY id FETCH FIRST 2 ROWS ONLY
+= (1|2)
+: 23
+SELECT id FROM e ORDER BY id FETCH NEXT ROW ONLY
+= (1)
+: 23
+SELECT id FROM e ORDER BY id OFFSET 1 ROW FETCH NEXT 2 ROWS ONLY
+= (2|3)
+: 23
+SELECT sal%2 x FROM e ORDER BY x FETCH FIRST 1 ROW WITH TIES
+= (0|0|0|0)
+: 23
+$$2$$ SELECT id FROM e ORDER BY id LIMIT $1
+= !42601
+$$2,1$$ SELECT id FROM e ORDER BY id LIMIT $1 OFFSET $2
+= !42601
+$$2$$ SELECT id FROM e WHERE id>$1 ORDER BY id LIMIT 1
+= !42601
+SELECT id FROM e WHERE sal>60 ORDER BY sal DESC LIMIT 2
+= (3|2)
+: 23
+SELECT id FROM e ORDER BY sal USING > LIMIT 1
+= (3)
+: 23
+SELECT id FROM e ORDER BY n COLLATE "C"
+= (3|1|4|2)
+: 23

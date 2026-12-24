@@ -1,0 +1,366 @@
+# PostgreSQL 18 gives the expected results; see ../sql_conformance.rs
+setup CREATE TABLE d(id INT PRIMARY KEY, name TEXT)
+setup INSERT INTO d VALUES(1,'A'),(2,'B'),(3,'C')
+setup CREATE TABLE e(id INT PRIMARY KEY, d INT REFERENCES d(id), sal INT, boss INT, n TEXT)
+setup INSERT INTO e VALUES(1,1,100,NULL,'ali'),(2,1,200,1,'veli'),(3,2,300,1,'Ayşe'),(4,NULL,50,2,'can')
+
+# coalesce
+SELECT coalesce(NULL, 2, 3)
+= (2)
+: 23
+SELECT coalesce(NULL, 'x')
+= (x)
+: 25
+
+# coalesce is lazy (later arguments not evaluated)
+SELECT coalesce(1, 1/0)
+= (1)
+: 23
+SELECT coalesce(id, 1/(id-id)) FROM d WHERE id=1
+= (1)
+: 23
+
+# nullif
+SELECT nullif(1, 1) IS NULL, nullif(1, 2)
+= (t,1)
+: 16,23
+
+# CASE
+SELECT CASE WHEN 1=1 THEN 'a' ELSE 'b' END, CASE 2 WHEN 1 THEN 'x' WHEN 2 THEN 'y' END
+= (a,y)
+: 25,25
+SELECT CASE WHEN 1=2 THEN 1 END IS NULL
+= (t)
+: 16
+SELECT CASE WHEN true THEN 1 ELSE 1/0 END
+= (1)
+: 23
+
+# CASE x WHEN NULL never matches
+SELECT CASE NULL WHEN NULL THEN 'same' ELSE 'other' END
+= (other)
+: 25
+SELECT CASE boss WHEN NULL THEN 'none' ELSE 'some' END FROM e WHERE id=1
+= (some)
+: 25
+
+# AND/OR/NOT three-valued logic
+SELECT (NULL AND FALSE), (NULL OR TRUE)
+= (f,t)
+: 16,16
+SELECT (NULL AND TRUE) IS NULL, (NOT NULL::bool) IS NULL
+= (t,t)
+: 16,16
+SELECT count(*) FROM e WHERE NOT (d = 1)
+= (1)
+: 20
+SELECT count(*) FROM e WHERE d NOT IN (1, NULL)
+= (0)
+: 20
+SELECT (1 IN (2, NULL)) IS NULL
+= (t)
+: 16
+
+# comparison with NULL
+SELECT (NULL = NULL) IS NULL
+= (t)
+: 16
+SELECT (NULL BETWEEN 1 AND 2) IS NULL
+= (t)
+: 16
+SELECT (NULL LIKE 'a') IS NULL
+= (t)
+: 16
+
+# IS DISTINCT FROM / IS NOT DISTINCT FROM
+SELECT 1 IS DISTINCT FROM NULL
+= (t)
+: 16
+SELECT NULL IS NOT DISTINCT FROM NULL
+= (t)
+: 16
+
+# IS TRUE / IS FALSE / IS UNKNOWN
+SELECT TRUE IS TRUE
+= (t)
+: 16
+SELECT (NULL::bool) IS NOT TRUE
+= (t)
+: 16
+SELECT (NULL::bool) IS UNKNOWN
+= (t)
+: 16
+
+# ISNULL / NOTNULL
+SELECT 1 NOTNULL
+= (t)
+: 16
+
+# BETWEEN SYMMETRIC
+SELECT 2 BETWEEN SYMMETRIC 3 AND 1
+= (t)
+: 16
+
+# row comparison (a,b) = (c,d), (a,b) < (c,d)
+SELECT (1,2) = (1,2)
+= (t)
+: 16
+SELECT (1,2) < (1,3)
+= (t)
+: 16
+SELECT count(*) FROM e WHERE (id, d) > (2, 1)
+= (2)
+: 20
+SELECT count(*) FROM e WHERE (id, sal) IN ((1,100),(2,5))
+= (1)
+: 20
+
+# <> and !=
+SELECT 1 <> 2, 1 != 1
+= (t,f)
+: 16,16
+
+# NULL order in ORDER BY (NULLS LAST by default)
+SELECT id FROM e ORDER BY d, id
+= (1|2|3|4)
+: 23
+SELECT id FROM e ORDER BY d DESC, id
+= (4|3|1|2)
+: 23
+
+# ORDER BY ... NULLS FIRST/LAST
+SELECT id FROM e ORDER BY d NULLS LAST, id
+= (1|2|3|4)
+: 23
+
+# num_nulls, num_nonnulls
+SELECT num_nonnulls(1, NULL, 2)
+= (2)
+: 23
+
+# cast text to integer
+SELECT '42'::int, CAST(' 42 ' AS INTEGER)
+= (42,42)
+: 23,23
+SELECT 'abc'::int
+= !22P02
+SELECT '1.5'::int
+= !22P02
+
+# cast float / numeric to integer rounds
+SELECT 2.7::int
+= (3)
+: 23
+SELECT CAST(2.5 AS INTEGER)
+= (3)
+: 23
+SELECT (-2.7)::int
+= (-3)
+: 23
+SELECT '2.7'::numeric::int
+= (3)
+: 23
+SELECT 3.5::float8::int
+= (4)
+: 23
+SELECT 1e30::float8::bigint
+= !22003
+
+# cast integer to text
+SELECT 42::text || 'x'
+= (42x)
+: 25
+SELECT CAST(42 AS VARCHAR)
+= (42)
+: 1043
+
+# cast to varchar(n) cuts
+SELECT 'abcdef'::varchar(3)
+= (abc)
+: 1043
+SELECT CAST('abcdef' AS CHAR(2))
+= (ab)
+: 1042
+
+# varchar(n) column rejects longer text
+CREATE TABLE vc(a VARCHAR(3)) ;; INSERT INTO vc VALUES('abcdef') ;; SELECT a FROM vc
+= CREATE TABLE ;; !22001
+
+# cast boolean
+SELECT 'true'::bool, 'f'::boolean, '1'::bool, 'no'::bool
+= (t,f,t,f)
+: 16,16,16,16
+SELECT 'on'::bool
+= (t)
+: 16
+SELECT 'off'::bool
+= (f)
+: 16
+SELECT 'y'::bool
+= (t)
+: 16
+SELECT TRUE::int, 0::bool
+= (1,f)
+: 23,16
+SELECT TRUE::text
+= (true)
+: 25
+SELECT TRUE
+= (t)
+: 16
+
+# boolean compared with text literal
+SELECT TRUE = 'true'
+= (t)
+: 16
+SELECT TRUE = 't'
+= (t)
+: 16
+
+# integer compared with text literal
+SELECT 1 = '1'
+= (t)
+: 16
+SELECT id FROM d WHERE id = '2'
+= (2)
+: 23
+SELECT id FROM d WHERE id IN ('1','3') ORDER BY id
+= (1|3)
+: 23
+SELECT count(*) FROM d WHERE id > '1'
+= (2)
+: 20
+SELECT count(*) FROM d WHERE id BETWEEN '1' AND '2'
+= (2)
+: 20
+SELECT count(*) FROM d WHERE id <> '2'
+= (2)
+: 20
+
+# numeric compared with text literal
+SELECT '1.50'::numeric = '1.5'
+= (t)
+: 16
+SELECT 2.5::float8 > '1.5'
+= (t)
+: 16
+
+# arithmetic with a text literal
+SELECT 1 + '2'
+= (3)
+: 23
+SELECT id + '1' FROM d WHERE id=1
+= (2)
+: 23
+
+# comparing integer with a non-number text is an error
+SELECT 1 = 'abc'
+= !22P02
+SELECT 1 <> 'abc'
+= !22P02
+
+# comparing text column with integer is an error
+SELECT count(*) FROM d WHERE name = 1
+= !42883
+
+# cast bytea
+SELECT '\x616263'::bytea
+= (\\x616263)
+: 17
+SELECT 'abc'::bytea
+= (\\x616263)
+: 17
+SELECT '\x616263'::bytea::text
+= (\\x616263)
+: 25
+SELECT '\x616263'::bytea = 'abc'::bytea
+= (t)
+: 16
+
+# X'..' blob literals
+SELECT length(X'616263')
+= (24)
+: 23
+
+# cast uuid
+SELECT 'A0EEBC99-9C0B-4EF8-BB6D-6BB9BD380A11'::uuid
+= (a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11)
+: 2950
+SELECT 'abc'::uuid
+= !22P02
+
+# cast date/timestamp to text
+SELECT '2026-01-31'::date::text, '2026-01-31 10:20:30'::timestamp::text
+= (2026-01-31,2026-01-31 10:20:30)
+: 25,25
+
+# cast integer to timestamp is an error
+SELECT 5::timestamp
+= !42846
+
+# cast json
+SELECT '{"a":1}'::jsonb
+= ({"a": 1})
+: 3802
+SELECT '{bad'::jsonb
+= !22P02
+
+# json (not jsonb) keeps the original text
+SELECT '{"b":1,  "a":2, "a":3}'::json
+= ({"b":1,  "a":2, "a":3})
+: 114
+
+# cast to regclass / regtype of a user table
+SELECT 'd'::regclass::text
+= (d)
+: 25
+SELECT 'd'::regclass::oid > 0
+= (t)
+: 16
+SELECT 23::regtype
+= (integer)
+: 2206
+
+# enum types
+CREATE TYPE mood AS ENUM('sad','ok') ;; SELECT 'ok'::mood
+~
+
+# inet, cidr, macaddr
+SELECT '10.0.0.1'::inet
+= (10.0.0.1)
+: 869
+
+# citext (extension)
+SELECT 'A'::citext = 'a'
+= !42704
+
+# money, bit, xml, point, tsrange
+SELECT '[1,5)'::int4range @> 3
+= (t)
+: 16
+SELECT '101'::bit(3)
+= (101)
+: 1560
+
+# "char", name, oid
+SELECT 'abc'::name
+= (abc)
+: 19
+SELECT 5::oid
+= (5)
+: 26
+
+# interval type column
+CREATE TABLE iv(a INTERVAL) ;; INSERT INTO iv VALUES('1 day') ;; SELECT a FROM iv
+= CREATE TABLE ;; INSERT 0 1 ;; (1 day)
+: 1186
+
+# typed function-style casts int4(x), text(x)
+SELECT int4('5')
+= (5)
+: 23
+
+# pg_input_is_valid
+SELECT pg_input_is_valid('42', 'integer')
+= (t)
+: 16

@@ -1,0 +1,505 @@
+# PostgreSQL 18 gives the expected results; see ../sql_conformance.rs
+setup CREATE TABLE d(id INT PRIMARY KEY, name TEXT)
+setup INSERT INTO d VALUES(1,'A'),(2,'B'),(3,'C')
+setup CREATE TABLE e(id INT PRIMARY KEY, d INT REFERENCES d(id), sal INT, boss INT, n TEXT)
+setup INSERT INTO e VALUES(1,1,100,NULL,'ali'),(2,1,200,1,'veli'),(3,2,300,1,'Ayşe'),(4,NULL,50,2,'can')
+
+# JSON output has a space after ':' and ',' (only the text differs)
+SELECT ('{"a":[1,2]}'::jsonb)::text
+= ({"a": [1, 2]})
+: 25
+
+# -> and ->>
+SELECT '{"a":{"b":5}}'::jsonb -> 'a' ->> 'b'
+= (5)
+: 25
+SELECT '[10,20]'::jsonb -> 1
+= (20)
+: 3802
+SELECT '[10,20]'::jsonb -> -1
+= (20)
+: 3802
+SELECT ('{"a":null}'::jsonb ->> 'a') IS NULL
+= (t)
+: 16
+SELECT '{"a":"x"}'::jsonb -> 'a'
+= ("x")
+: 3802
+
+# -> with a key that starts with '$.'
+SELECT '{"$.a":1,"a":2}'::jsonb -> '$.a'
+= (1)
+: 3802
+
+# > and #>>
+SELECT '{"a":{"b":[1,2]}}'::jsonb #>> '{a,b,1}'
+= (2)
+: 25
+SELECT '{"a":{"b":[1,2]}}'::jsonb #> '{a,b}'
+= ([1, 2])
+: 3802
+SELECT '{"a":{"b":1}}'::jsonb #>> ARRAY['a','b']
+= (1)
+: 25
+
+# > and <@
+SELECT '{"a":1,"b":2}'::jsonb @> '{"a":1}'::jsonb
+= (t)
+: 16
+SELECT '{"a":1}'::jsonb <@ '{"a":1,"b":2}'::jsonb
+= (t)
+: 16
+SELECT '[1,2,3]'::jsonb @> '[3,1]'::jsonb
+= (t)
+: 16
+SELECT '["foo","bar"]'::jsonb @> '"bar"'::jsonb
+= (t)
+: 16
+SELECT '{"a":{"b":1,"c":2}}'::jsonb @> '{"a":{"b":1}}'
+= (t)
+: 16
+
+# ? ?
+SELECT '{"a":1}'::jsonb ? 'a'
+= (t)
+: 16
+SELECT '["a","b"]'::jsonb ? 'b'
+= (t)
+: 16
+SELECT '{"a":1}'::jsonb ?| ARRAY['x','a']
+= (t)
+: 16
+SELECT '{"a":1}'::jsonb ?& ARRAY['x','a']
+= (f)
+: 16
+SELECT '{"a":1}'::jsonb ?| '{x,a}'
+= (t)
+: 16
+
+# 
+SELECT '{"a":1}'::jsonb || '{"b":2}'::jsonb
+= ({"a": 1, "b": 2})
+: 3802
+SELECT '[1]'::jsonb || '2'::jsonb
+= ([1, 2])
+: 3802
+
+# - and #- on jsonb
+SELECT '{"a":1,"b":2}'::jsonb - 'a'
+= ({"b": 2})
+: 3802
+SELECT '["a","b"]'::jsonb - 0
+= (["b"])
+: 3802
+SELECT '{"a":1,"b":2,"c":3}'::jsonb - ARRAY['a','b']
+= ({"c": 3})
+: 3802
+SELECT '{"a":{"b":1,"c":2}}'::jsonb #- '{a,b}'
+= ({"a": {"c": 2}})
+: 3802
+
+# jsonb equality
+SELECT '{"a":1,"b":2}'::jsonb = '{"b":2,"a":1}'::jsonb
+= (t)
+: 16
+SELECT '1.0'::jsonb = '1'::jsonb
+= (t)
+: 16
+
+# jsonb number text 1.10 / big numbers kept
+SELECT '{"a":1.10}'::jsonb
+= ({"a": 1.10})
+: 3802
+SELECT '{"a":12345678901234567890}'::jsonb
+= ({"a": 12345678901234567890})
+: 3802
+SELECT ('{"a":0.1}'::jsonb ->> 'a')::numeric
+= (0.1)
+: 1700
+
+# jsonb key order and duplicates
+SELECT '{"bb":1,"a":2,"a":3}'::jsonb
+= ({"a": 3, "bb": 1})
+: 3802
+
+# jsonb string escapes
+SELECT '{"a":"x\"y\\z\u015f\n"}'::jsonb ->> 'a' = E'x"y\\zş\n'
+= (t)
+: 16
+SELECT '{"a":"x\"y"}'::jsonb
+= ({"a": "x\\"y"})
+: 3802
+
+# jsonb_set / jsonb_insert
+SELECT jsonb_set('{"a":1}'::jsonb, '{a}', '2')
+= ({"a": 2})
+: 3802
+SELECT jsonb_set('{"a":{"b":1}}'::jsonb, '{a,c}', '2'::jsonb)
+= ({"a": {"b": 1, "c": 2}})
+: 3802
+SELECT jsonb_set('{"a":1}'::jsonb, ARRAY['a'], '2')
+= ({"a": 2})
+: 3802
+SELECT jsonb_insert('{"a":[1,2]}'::jsonb, '{a,1}', '9')
+= ({"a": [1, 9, 2]})
+: 3802
+
+# jsonb_typeof / jsonb_array_length
+SELECT jsonb_typeof('[1]'::jsonb), jsonb_typeof('1'::jsonb), jsonb_typeof('null'::jsonb)
+= (array,number,null)
+: 25,25,25
+SELECT jsonb_array_length('[1,2,3]'::jsonb)
+= (3)
+: 23
+
+# json_typeof / json_array_length
+SELECT json_typeof('[1]'::json)
+= (array)
+: 25
+SELECT json_array_length('[1,2]'::json)
+= (2)
+: 23
+
+# jsonb_array_length of an object is an error
+SELECT jsonb_array_length('{"a":1}'::jsonb)
+= !22023
+
+# jsonb_strip_nulls / jsonb_pretty
+SELECT jsonb_strip_nulls('{"a":null,"b":1}'::jsonb)
+= ({"b": 1})
+: 3802
+
+# jsonb_build_object / json_build_object
+SELECT jsonb_build_object('a', 1, 'b', 'x')
+= ({"a": 1, "b": "x"})
+: 3802
+SELECT json_build_object('a', 1)
+= ({"a" : 1})
+: 114
+
+# jsonb_build_array / json_build_array
+SELECT jsonb_build_array(1, 'a', NULL)
+= ([1, "a", null])
+: 3802
+
+# to_json / to_jsonb
+SELECT to_jsonb('a'::text)
+= ("a")
+: 3802
+SELECT to_json(5)
+= (5)
+: 114
+
+# jsonb_object_keys
+SELECT jsonb_object_keys('{"a":1,"b":2}'::jsonb)
+= (a|b)
+: 25
+SELECT * FROM jsonb_object_keys('{"a":1,"b":2}'::jsonb)
+= (a|b)
+: 25
+
+# jsonb_each / jsonb_each_text
+SELECT key, value FROM jsonb_each('{"a":1,"b":"x"}'::jsonb)
+= (a,1|b,"x")
+: 25,3802
+SELECT key, value FROM jsonb_each_text('{"a":1,"b":"x"}'::jsonb)
+= (a,1|b,x)
+: 25,25
+
+# jsonb_array_elements / _text in FROM
+SELECT value FROM jsonb_array_elements('[1,"a"]'::jsonb)
+= ("a"|1)
+: 3802
+SELECT value FROM jsonb_array_elements_text('[1,"a"]'::jsonb)
+= (1|a)
+: 25
+SELECT x FROM jsonb_array_elements_text('["a","b"]'::jsonb) AS x
+= (a|b)
+: 25
+SELECT x FROM jsonb_array_elements_text('["a","b"]'::jsonb) AS t(x)
+= (a|b)
+: 25
+SELECT x, i FROM jsonb_array_elements_text('["a","b"]'::jsonb) WITH ORDINALITY AS t(x, i)
+= (a,1|b,2)
+: 25,20
+
+# set-returning function in SELECT list
+SELECT jsonb_array_elements('[1,2]'::jsonb)
+= (1|2)
+: 3802
+
+# jsonb_to_recordset / jsonb_populate_record / json_to_record
+SELECT * FROM jsonb_to_recordset('[{"a":1,"b":"x"}]'::jsonb) AS t(a int, b text)
+= (1,x)
+: 23,25
+
+# jsonb_extract_path(_text)
+SELECT jsonb_extract_path_text('{"a":{"b":1}}'::jsonb, 'a', 'b')
+= (1)
+: 25
+
+# json_extract (SQLite)
+SELECT json_extract('{"a":{"b":7}}', '$.a.b')
+= !42883
+
+# other SQLite JSON functions: json_object, json_array, json_valid, json_type, json_each
+SELECT json_valid('{"a":1}')
+= !42883
+SELECT json_array(1, 2)
+= ([1, 2])
+: 114
+SELECT json_type('[1]')
+= !42883
+SELECT value FROM json_each('[1,2]')
+= !22023
+
+# ? and @@ (jsonpath operators)
+SELECT '{"a":[1,2,3]}'::jsonb @? '$.a[*] ? (@ > 2)'
+= (t)
+: 16
+SELECT '{"a":5}'::jsonb @@ '$.a > 3'
+= (t)
+: 16
+SELECT '{"a":5}'::jsonb @? '$.b'
+= (f)
+: 16
+
+# jsonb_path_query / _exists / _array / _first
+SELECT jsonb_path_query_first('{"a":[1,2]}'::jsonb, '$.a[1]')
+= (2)
+: 3802
+SELECT jsonb_path_exists('{"a":1}'::jsonb, '$.a')
+= (t)
+: 16
+
+# JSON_TABLE, JSON_VALUE, JSON_QUERY, JSON_EXISTS
+SELECT JSON_VALUE('{"a":1}'::jsonb, '$.a')
+= (1)
+: 25
+
+# IS JSON
+SELECT '{"a":1}' IS JSON
+= (t)
+: 16
+
+# jsonb subscript doc['a']
+SELECT ('{"a":1}'::jsonb)['a']
+= (1)
+: 3802
+
+# ARRAY[...] text form {..}
+SELECT ARRAY[1,2,3]
+= ({1,2,3})
+: 1007
+SELECT ARRAY['a','b c']
+= ({a,"b c"})
+: 1009
+SELECT ARRAY[1,NULL]
+= ({1,NULL})
+: 1007
+SELECT '{1,2}'::int[]
+= ({1,2})
+: 1007
+SELECT '{}'::int[]
+= ({})
+: 1007
+
+# text[] keeps number-like text ('{1.0,007}'::text[])
+SELECT '{1.0,2}'::text[]
+= ({1.0,2})
+: 1009
+SELECT '{007,1}'::text[]
+= ({007,1})
+: 1009
+SELECT ('{1.0,2}'::text[])[1]
+= (1.0)
+: 25
+SELECT '{true,a}'::text[]
+= ({true,a})
+: 1009
+SELECT '{"a,b",c}'::text[]
+= ({"a,b",c})
+: 1009
+SELECT '{NULL,a}'::text[]
+= ({NULL,a})
+: 1009
+
+# text[] column round trip
+CREATE TABLE ta(a TEXT[]) ;; INSERT INTO ta VALUES('{1.0,007,x}') ;; SELECT a FROM ta
+= CREATE TABLE ;; INSERT 0 1 ;; ({1.0,007,x})
+: 1009
+CREATE TABLE tb(a INT[]) ;; INSERT INTO tb VALUES(ARRAY[1,2]) ;; SELECT a FROM tb
+= CREATE TABLE ;; INSERT 0 1 ;; ({1,2})
+: 1007
+
+# nested arrays
+SELECT ARRAY[[1,2],[3,4]]
+= ({{1,2},{3,4}})
+: 1007
+SELECT ('{{1,2},{3,4}}'::int[])[2][1]
+= (3)
+: 23
+
+# array subscript
+SELECT (ARRAY[10,20,30])[2]
+= (20)
+: 23
+SELECT (ARRAY[10,20,30])[9] IS NULL
+= (t)
+: 16
+
+# array slice [a:b]
+SELECT (ARRAY[10,20,30])[1:2]
+= ({10,20})
+: 1007
+
+# = ANY(array), <> ALL(array)
+SELECT 2 = ANY(ARRAY[1,2]), 5 <> ALL(ARRAY[1,2])
+= (t,t)
+: 16,16
+SELECT 2 = ANY('{1,2}'::int[])
+= (t)
+: 16
+SELECT 'a' = ANY('{a,b}'::text[])
+= (t)
+: 16
+SELECT count(*) FROM d WHERE id = ANY('{1,3}')
+= (2)
+: 20
+
+# array @> <@ &&
+SELECT ARRAY[1,2,3] @> ARRAY[2]
+= (t)
+: 16
+SELECT ARRAY[2] <@ ARRAY[1,2,3]
+= (t)
+: 16
+SELECT ARRAY[1,2] && ARRAY[2,3]
+= (t)
+: 16
+
+# array @> with duplicate / nested meaning
+SELECT ARRAY[1,2] @> ARRAY[]::int[]
+= (t)
+: 16
+
+# array 
+SELECT ARRAY[1,2] || ARRAY[3]
+= ({1,2,3})
+: 1007
+SELECT ARRAY[1,2] || 3
+= ({1,2,3})
+: 1007
+SELECT 0 || ARRAY[1,2]
+= ({0,1,2})
+: 1007
+
+# array = array, <
+SELECT ARRAY[1,2] = ARRAY[1,2], ARRAY[1,2] = ARRAY[2,1]
+= (t,f)
+: 16,16
+SELECT ARRAY[2] > ARRAY[1,9]
+= (t)
+: 16
+SELECT ARRAY[1,2] < ARRAY[1,10]
+= (t)
+: 16
+SELECT ARRAY[256] > ARRAY[1]
+= (t)
+: 16
+
+# array_length(a, 1) / cardinality
+SELECT array_length(ARRAY[1,2,3], 1), cardinality(ARRAY[1,2])
+= (3,2)
+: 23,23
+SELECT array_length('{}'::int[], 1) IS NULL
+= (t)
+: 16
+SELECT array_length(ARRAY[1,2], 2) IS NULL
+= (t)
+: 16
+SELECT cardinality('{}'::int[])
+= (0)
+: 23
+
+# array_append / array_cat
+SELECT array_append(ARRAY[1], 2)
+= ({1,2})
+: 1007
+SELECT array_cat(ARRAY[1], ARRAY[2])
+= ({1,2})
+: 1007
+
+# array_prepend, array_remove, array_replace
+SELECT array_prepend(0, ARRAY[1])
+= ({0,1})
+: 1007
+SELECT array_remove(ARRAY[1,2,1], 1)
+= ({2})
+: 1007
+SELECT array_replace(ARRAY[1,2], 1, 9)
+= ({9,2})
+: 1007
+
+# array_position(s)
+SELECT array_position(ARRAY['a','b'], 'b')
+= (2)
+: 23
+
+# array_upper, array_lower, array_ndims, array_dims
+SELECT array_upper(ARRAY[1,2], 1)
+= (2)
+: 23
+SELECT array_lower(ARRAY[1,2], 1)
+= (1)
+: 23
+
+# array_fill, array_sample, trim_array, array_sort
+SELECT array_fill(7, ARRAY[2])
+= ({7,7})
+: 1007
+
+# ARRAY(SELECT ...)
+SELECT ARRAY(SELECT id FROM d ORDER BY id)
+= ({1,2,3})
+: 1007
+
+# unnest in FROM
+SELECT x FROM unnest(ARRAY[1,2]) AS x
+= (1|2)
+: 23
+SELECT x FROM unnest('{1,2}'::int[]) AS t(x)
+= (1|2)
+: 23
+SELECT a, b FROM unnest(ARRAY[1,2], ARRAY['x','y']) AS t(a, b)
+= (1,x|2,y)
+: 23,25
+SELECT x, i FROM unnest(ARRAY['a','b']) WITH ORDINALITY AS t(x, i)
+= (a,1|b,2)
+: 25,20
+
+# unnest in SELECT list
+SELECT unnest(ARRAY[1,2])
+= (1|2)
+: 23
+
+# generate_series(int)
+SELECT * FROM generate_series(1, 3)
+= (1|2|3)
+: 23
+SELECT g FROM generate_series(1, 5, 2) AS g
+= (1|3|5)
+: 23
+SELECT sum(g) FROM generate_series(1, 10) AS g
+= (55)
+: 20
+
+# generate_series(timestamp)
+SELECT g FROM generate_series('2026-01-01'::timestamp, '2026-01-02'::timestamp, '1 day'::interval) AS g
+= (2026-01-01 00:00:00|2026-01-02 00:00:00)
+: 1114
+
+# generate_subscripts
+SELECT * FROM generate_subscripts(ARRAY[5,6], 1)
+= (1|2)
+: 23

@@ -1,0 +1,238 @@
+# PostgreSQL 18 gives the expected results; see ../sql_conformance.rs
+setup CREATE TABLE d(id INT PRIMARY KEY, name TEXT)
+setup INSERT INTO d VALUES(1,'A'),(2,'B'),(3,'C')
+setup CREATE TABLE e(id INT PRIMARY KEY, d INT, sal INT, boss INT, n TEXT)
+setup INSERT INTO e VALUES(1,1,100,NULL,'ali'),(2,1,200,1,'veli'),(3,2,300,1,'Ayşe'),(4,NULL,50,2,'can')
+setup CREATE TABLE t(c TEXT, a INT, b INT)
+setup INSERT INTO t(a,b,c) VALUES(1,10,'x'),(1,20,'y'),(2,10,'x'),(2,NULL,NULL),(NULL,5,'z'),(3,30,'y')
+setup CREATE TABLE u(id INT PRIMARY KEY, k INT UNIQUE, v TEXT DEFAULT 'dv', cnt INT DEFAULT 7)
+setup INSERT INTO u VALUES(1,100,'one',1),(2,200,'two',2)
+setup CREATE TABLE ck(a INT, b INT, v INT, PRIMARY KEY(a,b))
+setup INSERT INTO ck VALUES(1,1,10),(1,2,20)
+setup CREATE TABLE s(id SERIAL PRIMARY KEY, v TEXT DEFAULT 'q', w INT)
+
+# joins
+SELECT e.id,d.name FROM e JOIN d ON e.d=d.id ORDER BY e.id
+= (1,A|2,A|3,B)
+: 23,25
+SELECT e.id,d.name FROM e INNER JOIN d ON e.d=d.id ORDER BY 1
+= (1,A|2,A|3,B)
+: 23,25
+SELECT e.id,d.name FROM e LEFT JOIN d ON e.d=d.id ORDER BY e.id
+= (1,A|2,A|3,B|4,NULL)
+: 23,25
+SELECT e.id,d.name FROM e LEFT OUTER JOIN d ON e.d=d.id AND d.name='A' ORDER BY e.id
+= (1,A|2,A|3,NULL|4,NULL)
+: 23,25
+SELECT e.id,d.name FROM e LEFT JOIN d ON e.d=d.id AND e.sal>150 ORDER BY e.id
+= (1,NULL|2,A|3,B|4,NULL)
+: 23,25
+SELECT e.id,d.name FROM e LEFT JOIN d ON e.d=d.id WHERE d.id IS NULL
+= (4,NULL)
+: 23,25
+SELECT d.id,e.id FROM e RIGHT JOIN d ON e.d=d.id ORDER BY d.id,e.id
+= (1,1|1,2|2,3|3,NULL)
+: 23,23
+SELECT d.id,e.id FROM e RIGHT JOIN d ON e.d=d.id AND e.sal>150 ORDER BY d.id,e.id
+= (1,2|2,3|3,NULL)
+: 23,23
+SELECT d.id,e.id FROM e FULL JOIN d ON e.d=d.id ORDER BY coalesce(d.id,99),coalesce(e.id,99)
+= (1,1|1,2|2,3|3,NULL|NULL,4)
+: 23,23
+SELECT d.id,e.id FROM e FULL OUTER JOIN d ON e.d=d.id AND d.id=1 ORDER BY coalesce(d.id,99),coalesce(e.id,99)
+= (1,1|1,2|2,NULL|3,NULL|NULL,3|NULL,4)
+: 23,23
+SELECT count(*) FROM e CROSS JOIN d
+= (12)
+: 20
+SELECT count(*) FROM e, d
+= (12)
+: 20
+SELECT count(*) FROM e, d WHERE e.d=d.id
+= (3)
+: 20
+SELECT count(*) FROM e a, e b, d WHERE a.boss=b.id AND b.d=d.id
+= (3)
+: 20
+SELECT id,name,sal FROM d NATURAL JOIN e ORDER BY id
+= (1,A,100|2,B,200|3,C,300)
+: 23,25,23
+SELECT * FROM d NATURAL JOIN e ORDER BY id
+= (1,A,1,100,NULL,ali|2,B,1,200,1,veli|3,C,2,300,1,Ayşe)
+: 23,25,23,23,23,25
+SELECT id,name,sal FROM e NATURAL LEFT JOIN d ORDER BY id
+= (1,A,100|2,B,200|3,C,300|4,NULL,50)
+: 23,25,23
+SELECT id,name FROM d JOIN e USING(id) ORDER BY id
+= (1,A|2,B|3,C)
+: 23,25
+SELECT * FROM d JOIN e USING(id) ORDER BY id
+= (1,A,1,100,NULL,ali|2,B,1,200,1,veli|3,C,2,300,1,Ayşe)
+: 23,25,23,23,23,25
+SELECT id,name FROM d RIGHT JOIN e USING(id) ORDER BY id
+= (1,A|2,B|3,C|4,NULL)
+: 23,25
+SELECT id,name FROM d FULL JOIN e USING(id) ORDER BY id
+= (1,A|2,B|3,C|4,NULL)
+: 23,25
+SELECT * FROM d RIGHT JOIN e USING(id) ORDER BY id
+= (1,A,1,100,NULL,ali|2,B,1,200,1,veli|3,C,2,300,1,Ayşe|4,NULL,NULL,50,2,can)
+: 23,25,23,23,23,25
+SELECT x.id,y.id FROM e x JOIN e y ON x.boss=y.id ORDER BY x.id
+= (2,1|3,1|4,2)
+: 23,23
+SELECT x.id,y.id FROM e x LEFT JOIN e y ON x.boss=y.id ORDER BY x.id
+= (1,NULL|2,1|3,1|4,2)
+: 23,23
+SELECT x.id,y.id FROM e x JOIN e y ON x.sal<y.sal ORDER BY x.id,y.id
+= (1,2|1,3|2,3|4,1|4,2|4,3)
+: 23,23
+SELECT x.id,y.id FROM e x LEFT JOIN e y ON x.sal<y.sal ORDER BY x.id,y.id
+= (1,2|1,3|2,3|3,NULL|4,1|4,2|4,3)
+: 23,23
+SELECT x.id,y.id FROM e x RIGHT JOIN e y ON x.sal<y.sal AND x.id=1 ORDER BY y.id
+= (NULL,1|1,2|1,3|NULL,4)
+: 23,23
+SELECT x.id,y.id FROM e x FULL JOIN e y ON x.sal+100=y.sal ORDER BY coalesce(x.id,99),coalesce(y.id,99)
+= (1,2|2,3|3,NULL|4,NULL|NULL,1|NULL,4)
+: 23,23
+SELECT x.a,y.a FROM t x JOIN t y ON x.a=y.a AND x.b=y.b ORDER BY 1,x.b
+= (1,1|1,1|2,2|3,3)
+: 23,23
+SELECT count(*) FROM t x JOIN t y ON x.a=y.a
+= (9)
+: 20
+SELECT count(*) FROM t x LEFT JOIN t y ON x.a=y.a
+= (10)
+: 20
+SELECT count(*) FROM t x FULL JOIN t y ON x.a=y.a
+= (11)
+: 20
+SELECT count(*) FROM t x JOIN t y ON x.a IS NOT DISTINCT FROM y.a
+= (10)
+: 20
+SELECT e.id,d.name,b.n FROM e LEFT JOIN d ON e.d=d.id LEFT JOIN e b ON e.boss=b.id ORDER BY e.id
+= (1,A,NULL|2,A,ali|3,B,ali|4,NULL,veli)
+: 23,25,25
+SELECT d.id,e.id,b.id FROM d LEFT JOIN e ON e.d=d.id JOIN e b ON e.boss=b.id ORDER BY 1,2
+= (1,2,1|2,3,1)
+: 23,23,23
+SELECT d.id,e.id,b.id FROM d LEFT JOIN e ON e.d=d.id LEFT JOIN e b ON e.boss=b.id ORDER BY 1,2
+= (1,1,NULL|1,2,1|2,3,1|3,NULL,NULL)
+: 23,23,23
+SELECT d.id,e.id,b.id FROM d LEFT JOIN (e JOIN e b ON e.boss=b.id) ON e.d=d.id ORDER BY 1,2
+= (1,2,1|2,3,1|3,NULL,NULL)
+: 23,23,23
+SELECT d.id,x.id FROM d LEFT JOIN e x JOIN e b ON x.boss=b.id ON x.d=d.id ORDER BY 1,2
+= (1,2|2,3|3,NULL)
+: 23,23
+SELECT count(*) FROM (e JOIN d ON e.d=d.id)
+= (3)
+: 20
+SELECT count(*) FROM d LEFT JOIN e ON true
+= (12)
+: 20
+SELECT count(*) FROM d LEFT JOIN e ON false
+= (3)
+: 20
+SELECT count(*) FROM d LEFT JOIN e ON NULL
+= (3)
+: 20
+SELECT count(*) FROM d FULL JOIN e ON false
+= (7)
+: 20
+SELECT count(*) FROM d JOIN e ON 1=1
+= (12)
+: 20
+SELECT count(*) FROM d JOIN e
+= !42601
+SELECT count(*) FROM d LEFT JOIN e
+= !42601
+SELECT d.id,m.x FROM d, LATERAL (SELECT max(sal) AS x FROM e WHERE e.d=d.id) m ORDER BY d.id
+= (1,200|2,300|3,NULL)
+: 23,23
+SELECT d.id,m.id FROM d CROSS JOIN LATERAL (SELECT id FROM e WHERE e.d=d.id ORDER BY sal DESC LIMIT 1) m ORDER BY d.id
+= (1,2|2,3)
+: 23,23
+SELECT d.id,m.id FROM d LEFT JOIN LATERAL (SELECT id FROM e WHERE e.d=d.id ORDER BY sal DESC LIMIT 1) m ON true ORDER BY d.id
+= (1,2|2,3|3,NULL)
+: 23,23
+SELECT d.id,g FROM d, generate_series(1,d.id) g ORDER BY 1,2
+= (1,1|2,1|2,2|3,1|3,2|3,3)
+: 23,23
+SELECT d.id,g.x FROM d, LATERAL generate_series(1,2) AS g(x) WHERE d.id<3 ORDER BY 1,2
+= (1,1|1,2|2,1|2,2)
+: 23,23
+SELECT id FROM e JOIN d ON e.d=d.id
+= !42702
+SELECT e.*,d.name FROM e JOIN d ON d.id=e.d ORDER BY e.id LIMIT 1
+= (1,1,100,NULL,ali,A)
+: 23,23,23,23,25,25
+SELECT d.*,e.id FROM d,e WHERE d.id=e.id AND d.id=2
+= (2,B,2)
+: 23,25,23
+SELECT d.id,count(e.id) FROM d LEFT JOIN e ON e.d=d.id GROUP BY d.id ORDER BY d.id
+= (1,2|2,1|3,0)
+: 23,20
+SELECT d.id,count(*) FROM d LEFT JOIN e ON e.d=d.id GROUP BY d.id ORDER BY d.id
+= (1,2|2,1|3,1)
+: 23,20
+SELECT d.name,count(e.id) c FROM d LEFT JOIN e ON e.d=d.id WHERE e.id IS NULL OR e.sal>150 GROUP BY d.name HAVING count(e.id)<1 ORDER BY 1
+= (C,0)
+: 25,20
+SELECT d.name,sum(e.sal) FROM d LEFT JOIN e ON e.d=d.id AND e.sal>1000 GROUP BY d.name ORDER BY d.name
+= (A,NULL|B,NULL|C,NULL)
+: 25,20
+SELECT d.id FROM d LEFT JOIN e ON e.d=d.id WHERE e.sal<>100 ORDER BY 1
+= (1|2)
+: 23
+SELECT d.id FROM d LEFT JOIN e ON e.d=d.id WHERE coalesce(e.sal,0)=0
+= (3)
+: 23
+SELECT d.id,e.id FROM d LEFT JOIN e ON e.d=d.id AND e.id IN (SELECT boss FROM e) ORDER BY 1,2
+= (1,1|1,2|2,NULL|3,NULL)
+: 23,23
+SELECT count(*) FROM d JOIN e ON d.id=e.d JOIN d d2 ON d2.id=e.d LEFT JOIN e e2 ON e2.boss=e.id
+= (4)
+: 20
+SELECT count(*) FROM d a CROSS JOIN d b CROSS JOIN d c
+= (27)
+: 20
+SELECT x.id FROM e x LEFT JOIN d ON x.d=d.id AND d.name=x.n ORDER BY x.id
+= (1|2|3|4)
+: 23
+SELECT d.id FROM d WHERE d.id NOT IN (SELECT d FROM e WHERE d IS NOT NULL)
+= (3)
+: 23
+SELECT x.id,y.name FROM (SELECT id,d FROM e) x LEFT JOIN (SELECT * FROM d WHERE id=1) y ON x.d=y.id ORDER BY x.id
+= (1,A|2,A|3,NULL|4,NULL)
+: 23,25
+SELECT count(*) FROM t x JOIN t y USING(a,b)
+= (4)
+: 20
+SELECT a,count(*) FROM t x LEFT JOIN t y USING(a) GROUP BY a ORDER BY a NULLS LAST
+= (1,4|2,4|3,1|NULL,1)
+: 23,20
+SELECT "D".id FROM d AS "D" WHERE "D".id=1
+= (1)
+: 23
+SELECT d.id FROM d dd WHERE d.id=1
+= !42P01
+SELECT count(*) FROM public.d
+= (3)
+: 20
+SELECT public.d.id FROM public.d WHERE public.d.id=2
+= (2)
+: 23
+SELECT c1 FROM d AS q(c1,c2) WHERE c1=2
+= (2)
+: 23
+SELECT count(*) FROM d TABLESAMPLE SYSTEM (100)
+= (3)
+: 20
+SELECT count(*) FROM ONLY d
+= (3)
+: 20
+TABLE d
+= (1,A|2,B|3,C)
+: 23,25

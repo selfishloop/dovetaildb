@@ -1,0 +1,11 @@
+# PostgreSQL 18 gives the expected results; see ../sql_conformance.rs
+
+# parent delete must wait for / be refused because of a concurrent uncommitted child insert
+SELECT (SELECT count(*) FROM py),(SELECT count(*) FROM cy)
+= !42P01
+SELECT (SELECT count(*) FROM pw),(SELECT count(*) FROM cw)
+= !42P01
+
+# unique race
+SELECT count(*) FROM uv
+= !42P01

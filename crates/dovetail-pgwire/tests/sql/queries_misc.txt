@@ -1,0 +1,337 @@
+# PostgreSQL 18 gives the expected results; see ../sql_conformance.rs
+setup CREATE TABLE d(id INT PRIMARY KEY, name TEXT)
+setup INSERT INTO d VALUES(1,'A'),(2,'B'),(3,'C')
+setup CREATE TABLE e(id INT PRIMARY KEY, d INT, sal INT, boss INT, n TEXT)
+setup INSERT INTO e VALUES(1,1,100,NULL,'ali'),(2,1,200,1,'veli'),(3,2,300,1,'Ayşe'),(4,NULL,50,2,'can')
+setup CREATE TABLE t(c TEXT, a INT, b INT)
+setup INSERT INTO t(a,b,c) VALUES(1,10,'x'),(1,20,'y'),(2,10,'x'),(2,NULL,NULL),(NULL,5,'z'),(3,30,'y')
+setup CREATE TABLE u(id INT PRIMARY KEY, k INT UNIQUE, v TEXT DEFAULT 'dv', cnt INT DEFAULT 7)
+setup INSERT INTO u VALUES(1,100,'one',1),(2,200,'two',2)
+setup CREATE TABLE ck(a INT, b INT, v INT, PRIMARY KEY(a,b))
+setup INSERT INTO ck VALUES(1,1,10),(1,2,20)
+setup CREATE TABLE s(id SERIAL PRIMARY KEY, v TEXT DEFAULT 'q', w INT)
+
+# identifiers and aliases
+CREATE TABLE "X1"("Id" INT PRIMARY KEY,"Name" TEXT) ;; INSERT INTO "X1" VALUES(1,'a') ;; SELECT "Id","Name" FROM "X1"
+= CREATE TABLE ;; INSERT 0 1 ;; (1,a)
+: 23,25
+CREATE TABLE "X1"("Id" INT PRIMARY KEY) ;; SELECT count(*) FROM X1
+= !42P07
+CREATE TABLE x1(id INT PRIMARY KEY,"a" TEXT,"A" TEXT) ;; INSERT INTO x1 VALUES(1,'lo','UP') ;; SELECT "A","a" FROM x1
+= CREATE TABLE ;; INSERT 0 1 ;; (UP,lo)
+: 25,25
+CREATE TABLE x1(id INT PRIMARY KEY,"order" INT,"select" INT) ;; INSERT INTO x1 VALUES(1,2,3) ;; SELECT "order","select" FROM x1 WHERE "order"=2
+= !42P07
+CREATE TABLE x1(id INT PRIMARY KEY,"my col" INT) ;; INSERT INTO x1 VALUES(1,2) ;; SELECT x1."my col" FROM x1
+= !42P07
+CREATE TABLE "x-1"(id INT PRIMARY KEY) ;; DROP TABLE "x-1" ;; SELECT 1
+= CREATE TABLE ;; DROP TABLE ;; (1)
+: 23
+SELECT ID,Name FROM D WHERE Id=1
+= (1,A)
+: 23,25
+SELECT id AS "My Id" FROM d ORDER BY "My Id" DESC LIMIT 1
+= (3)
+: 23
+SELECT id "from" FROM d WHERE id=1
+= (1)
+: 23
+SELECT "null" FROM (SELECT 1 AS "null") x
+= (1)
+: 23
+SELECT "nope" FROM d
+= !42703
+SELECT id AS value, name AS key, 1 AS type FROM d WHERE id=1
+= (1,A,1)
+: 23,25,23
+SELECT id key,name type FROM d WHERE id=1
+= (1,A)
+: 23,25
+SELECT D.ID FROM d WHERE d.id=1
+= (1)
+: 23
+SELECT "u0"."id" FROM "e" "u0" WHERE "u0"."sal">250
+= (3)
+: 23
+SELECT "a""b" FROM (SELECT 1 AS "a""b") x
+= (1)
+: 23
+SELECT * FROM "dovetail"."public"."d"
+= !0A000
+SELECT 1 AS a, 2 AS a
+= (1,2)
+: 23,23
+SELECT x.* FROM d x WHERE x.id=1
+= (1,A)
+: 23,25
+SELECT *,id*2 FROM d WHERE id=2
+= (2,B,4)
+: 23,25,23
+SELECT * FROM d,d
+= !42712
+SELECT ALL id FROM d WHERE id=1
+= (1)
+: 23
+SELECT FROM d
+= (||)
+SELECT d FROM d WHERE id=1
+~
+SELECT id -- comment
+= !42703
+SELECT /* c */ id FROM d WHERE id=1 -- tail
+= (1)
+: 23
+SELECT 'it''s'
+= (it's)
+: 25
+SELECT E'a\nb'='a'
+= (f)
+: 16
+SELECT $q$ab$q$
+= (ab)
+: 25
+SELECT 1 WHERE 1=2 =>
+= !42601
+SELECT 1 WHERE NULL =>
+= !42601
+SELECT 5 AS x WHERE 1=1
+= (5)
+: 23
+
+# three-valued logic
+SELECT id FROM e WHERE d<>1
+= (3)
+: 23
+SELECT id FROM e WHERE NOT (d=1)
+= (3)
+: 23
+SELECT id FROM e WHERE d=NULL =>
+= !42601
+SELECT id FROM e WHERE d<>NULL =>
+= !42601
+SELECT id FROM e WHERE NOT (d=NULL) =>
+= !42601
+SELECT id FROM e WHERE d IS NULL
+= (4)
+: 23
+SELECT id FROM e WHERE d IS NOT NULL AND boss IS NULL
+= (1)
+: 23
+SELECT id FROM e WHERE d=1 OR d IS NULL ORDER BY id
+= (1|2|4)
+: 23
+SELECT id FROM e WHERE (d=1) IS TRUE ORDER BY id
+= (1|2)
+: 23
+SELECT id FROM e WHERE (d=1) IS NOT TRUE ORDER BY id
+= (3|4)
+: 23
+SELECT id FROM e WHERE (d=1) IS FALSE
+= (3)
+: 23
+SELECT id FROM e WHERE (d=1) IS UNKNOWN
+= (4)
+: 23
+SELECT id FROM e WHERE d IS DISTINCT FROM 1 ORDER BY id
+= (3|4)
+: 23
+SELECT id FROM e WHERE d IS NOT DISTINCT FROM NULL
+= (4)
+: 23
+SELECT id FROM e WHERE d ISNULL
+= (4)
+: 23
+SELECT id FROM e WHERE d NOTNULL ORDER BY id
+= (1|2|3)
+: 23
+SELECT NULL AND false, NULL AND true, NULL OR true, NULL OR false, NOT NULL::bool
+= (f,NULL,t,NULL,NULL)
+: 16,16,16,16,16
+SELECT (NULL=1) IS NULL, NULL=NULL
+= (t,NULL)
+: 16,16
+SELECT id FROM e WHERE NOT (d=1 AND boss=1) ORDER BY id
+= (3|4)
+: 23
+SELECT id FROM e WHERE NOT (d=1 OR boss=1) =>
+= !42601
+SELECT id FROM e WHERE NOT (boss=1 AND sal>1000) ORDER BY id
+= (1|2|3|4)
+: 23
+SELECT id FROM e WHERE d BETWEEN 1 AND NULL =>
+= !42601
+SELECT id FROM e WHERE d NOT BETWEEN 2 AND NULL ORDER BY id
+= (1|2)
+: 23
+SELECT id FROM e WHERE NOT d BETWEEN 2 AND 3 ORDER BY id
+= (1|2)
+: 23
+SELECT CASE WHEN NULL THEN 1 ELSE 2 END
+= (2)
+: 23
+SELECT CASE d WHEN NULL THEN 'n' WHEN 1 THEN 'o' END FROM e ORDER BY id
+= (o|o|NULL|NULL)
+: 25
+SELECT CASE WHEN d=1 THEN 'x' WHEN d IS NULL THEN 'n' END FROM e ORDER BY id
+= (x|x|NULL|n)
+: 25
+SELECT id FROM e WHERE CASE WHEN d IS NULL THEN true ELSE d=2 END ORDER BY id
+= (3|4)
+: 23
+SELECT id FROM e WHERE true ORDER BY id LIMIT 1
+= (1)
+: 23
+SELECT id FROM e WHERE false =>
+= !42601
+SELECT id FROM e WHERE (sal>150)=true ORDER BY id
+= (2|3)
+: 23
+SELECT id FROM e WHERE sal>150 = true ORDER BY id
+= !42601
+SELECT count(*) FROM t WHERE a=1 AND b=NULL
+= (0)
+: 20
+SELECT id FROM e WHERE n LIKE 'a%'
+= (1)
+: 23
+SELECT id FROM e WHERE n LIKE 'A%'
+= (3)
+: 23
+SELECT id FROM e WHERE n NOT LIKE '%i' ORDER BY id
+= (3|4)
+: 23
+SELECT 'a%b' LIKE 'a\%b' ESCAPE '\'
+= (t)
+: 16
+SELECT id FROM e WHERE n SIMILAR TO '(ali|can)' ORDER BY id
+= (1|4)
+: 23
+SELECT 1<2, 1=1, 1<>1, 1!=2
+= (t,t,f,t)
+: 16,16,16,16
+SELECT true AND NOT false OR false
+= (t)
+: 16
+SELECT NOT 1=2
+= (t)
+: 16
+SELECT 2+3*4-1, (2+3)*4, -2*-3, 7/2, -7/2, 7%3, -7%3
+= (13,20,6,3,-3,1,-1)
+: 23,23,23,23,23,23,23
+SELECT id FROM e WHERE id=1 OR id=2 AND sal=0
+= (1)
+: 23
+SELECT id FROM e WHERE id IN (1,2) AND NOT id=1
+= (2)
+: 23
+SELECT id FROM e WHERE id='2'
+= (2)
+: 23
+SELECT id FROM e WHERE 2=id
+= (2)
+: 23
+SELECT id FROM e WHERE id=2.0
+= (2)
+: 23
+SELECT id FROM e WHERE id>1.5 ORDER BY id LIMIT 1
+= (2)
+: 23
+SELECT id FROM e WHERE id=1 AND id=2 =>
+= !42601
+SELECT id FROM e WHERE id>1 AND id<4 AND id<>3
+= (2)
+: 23
+SELECT id FROM e WHERE id>=2 AND id<=3 ORDER BY id DESC
+= (3|2)
+: 23
+SELECT id FROM e WHERE id=1 OR id=3 ORDER BY id
+= (1|3)
+: 23
+SELECT id FROM e WHERE id=NULL =>
+= !42601
+SELECT id FROM e WHERE id IN (3,1,3) ORDER BY id
+= (1|3)
+: 23
+SELECT id FROM e WHERE id=0.5+0.5
+= (1)
+: 23
+SELECT id FROM e WHERE id+0=1
+= (1)
+: 23
+SELECT count(*) FROM e WHERE sal=100 OR sal=200 OR d=2
+= (3)
+: 20
+SELECT k FROM u WHERE k=100 AND v='zzz' =>
+= !42601
+SELECT a,b FROM ck WHERE a=1 AND b>=2
+= (1,2)
+: 23,23
+SELECT a,b FROM ck WHERE b=1
+= (1,1)
+: 23,23
+SELECT v FROM ck ORDER BY a DESC,b DESC
+= (20|10)
+: 23
+CREATE INDEX ix ON e(d) ;; SELECT id FROM e WHERE d=1 ORDER BY id
+= CREATE INDEX ;; (1|2)
+: 23
+CREATE INDEX ix ON e(d) ;; SELECT id FROM e WHERE d IS NULL
+= !42P07
+CREATE INDEX ix ON e(d) ;; SELECT id FROM e ORDER BY d DESC NULLS LAST,id
+= !42P07
+CREATE INDEX ix ON e(d) ;; SELECT d FROM e ORDER BY d NULLS LAST
+= !42P07
+CREATE INDEX ix ON e(d) ;; SELECT count(*) FROM e WHERE d>=1
+= !42P07
+CREATE INDEX ix ON e(d) ;; SELECT count(*) FROM e WHERE d<=2
+= !42P07
+CREATE INDEX ix ON e(d) ;; SELECT count(*) FROM e WHERE d<>1
+= !42P07
+CREATE INDEX ix ON e(d,sal) ;; SELECT id FROM e WHERE d=1 AND sal>100
+= !42P07
+CREATE INDEX ix ON e(sal) ;; SELECT id FROM e WHERE sal>60 ORDER BY sal DESC LIMIT 2 OFFSET 1
+= !42P07
+CREATE INDEX ix ON e(sal) ;; UPDATE e SET sal=999 WHERE sal=100 ;; SELECT id FROM e WHERE sal=999
+= !42P07
+CREATE INDEX ix ON e(d) ;; SELECT e.id,d.name FROM d LEFT JOIN e ON e.d=d.id WHERE e.id IS NULL
+= !42P07
+
+# parameters through the extended protocol
+$$1$$ SELECT id FROM e WHERE id=$1
+= !42601
+$$1,NULL$$ SELECT id FROM e WHERE d=$1 AND ($2 IS NULL OR id=$2) ORDER BY id
+= !42601
+$$NULL$$ SELECT id FROM e WHERE d IS NOT DISTINCT FROM $1
+= !42601
+$$5$$ SELECT $1::int+1
+= !42601
+$$7$$ SELECT $1::int
+= !42601
+$$x,1$$ UPDATE d SET name=$1 WHERE id=$2 RETURNING name
+= !42601
+$$100,1$$ UPDATE e SET sal=sal+$1 WHERE id=$2 RETURNING sal
+= !42601
+$$1,3$$ SELECT id FROM e WHERE id IN ($1,$2) ORDER BY id
+= !42601
+$$1,3$$ SELECT id FROM e WHERE id BETWEEN $1 AND $2 ORDER BY id
+= !42601
+$$ali$$ SELECT id FROM e WHERE lower(n)=lower($1)
+= !42601
+$$a%$$ SELECT id FROM e WHERE n LIKE $1
+= !42601
+$$150$$ SELECT d,count(*) FROM e WHERE sal>$1 GROUP BY d HAVING count(*)>=1 ORDER BY d
+= !42601
+$$1$$ SELECT d,count(*) FROM e GROUP BY d HAVING count(*)>$1
+= !42601
+$$1$$ SELECT CASE WHEN id=$1 THEN 'y' ELSE 'n' END FROM d ORDER BY id
+= !42601
+$$1$$ SELECT x.id FROM (SELECT id FROM e WHERE d=$1) x ORDER BY 1
+= !42601
+$$1$$ WITH x AS (SELECT id FROM e WHERE d=$1) SELECT count(*) FROM x
+= !42601
+$$1$$ SELECT id FROM d WHERE EXISTS(SELECT 1 FROM e WHERE e.d=d.id AND e.d=$1)
+= !42601
+$$1$$ DELETE FROM e WHERE id=$1 RETURNING id
+= !42601
+$$2$$ SELECT id FROM e ORDER BY id OFFSET $1
+= !42601
