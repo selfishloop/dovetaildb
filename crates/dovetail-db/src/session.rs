@@ -1,0 +1,554 @@
+//! What a connection keeps between statements, and the database as one statement sees it.
+
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+
+use dovetail_common::{DovetailError, Result, SqlType, TableId, Value};
+use dovetail_json::JsonKeyDict;
+use dovetail_query::cast::Names;
+use dovetail_query::eval::{Database as QueryDatabase, Emit, ScanRequest};
+use dovetail_query::plan::{Relation, Row, Table};
+use dovetail_txn::Snapshot;
+
+use crate::catalog::{quote_name, Catalog, Change, Position, Sequence, TableEntry};
+use crate::rules::{plan_table, storage_of, Rules};
+use crate::{system, Database};
+
+/// Settings that every session starts with.
+const SETTINGS: &[(&str, &str)] = &[
+    ("application_name", ""),
+    ("bytea_output", "hex"),
+    ("client_encoding", "UTF8"),
+    ("client_min_messages", "notice"),
+    ("datestyle", "ISO, MDY"),
+    ("default_transaction_isolation", "repeatable read"),
+    ("default_transaction_read_only", "off"),
+    ("extra_float_digits", "1"),
+    ("idle_in_transaction_session_timeout", "0"),
+    ("integer_datetimes", "on"),
+    ("intervalstyle", "postgres"),
+    ("is_superuser", "on"),
+    ("lock_timeout", "0"),
+    ("max_identifier_length", "63"),
+    ("max_index_keys", "32"),
+    ("search_path", "\"$user\", public"),
+    ("server_encoding", "UTF8"),
+    ("server_version", "18.0"),
+    ("server_version_num", "180000"),
+    ("standard_conforming_strings", "on"),
+    ("statement_timeout", "0"),
+    ("timezone", "UTC"),
+    ("transaction_isolation", "repeatable read"),
+    ("transaction_read_only", "off"),
+    ("work_mem", "4MB"),
+];
+
+fn unknown_setting(name: &str) -> DovetailError {
+    DovetailError::sql("42704", format!("unrecognized configuration parameter \"{name}\""))
+}
+
+/// Refuses a value that would change results in a way that is not supported, instead of ignoring it.
+fn checked_setting(name: &str, value: &str) -> Result<String> {
+    let invalid = || DovetailError::sql("22023", format!("invalid value for parameter \"{name}\": \"{value}\""));
+    let is_one_of = |allowed: &[&str]| allowed.iter().any(|a| a.eq_ignore_ascii_case(value));
+    let refused = || Err(DovetailError::unsupported(&format!("the value \"{value}\" for \"{name}\"")));
+    match name {
+        "timezone" if is_one_of(&["utc", "gmt", "etc/utc", "etc/gmt", "zulu", "z", "utc0", "0", "+00", "+00:00", "default"]) => Ok("UTC".into()),
+        "timezone" => refused(),
+        "client_encoding" if is_one_of(&["utf8", "utf-8", "unicode"]) => Ok("UTF8".into()),
+        "client_encoding" => refused(),
+        "datestyle" if value.to_ascii_lowercase().contains("iso") || is_one_of(&["mdy"]) => {
+            if value.to_ascii_lowercase().contains("dmy") || value.to_ascii_lowercase().contains("ymd") { refused() } else { Ok("ISO, MDY".into()) }
+        }
+        "datestyle" => refused(),
+        "intervalstyle" if is_one_of(&["postgres"]) => Ok("postgres".into()),
+        "intervalstyle" | "bytea_output" if name == "intervalstyle" || !is_one_of(&["hex"]) => refused(),
+        "standard_conforming_strings" if !is_one_of(&["on", "true", "1", "yes"]) => refused(),
+        "server_version" | "server_version_num" | "server_encoding" | "integer_datetimes" | "is_superuser" | "max_identifier_length" | "max_index_keys" => {
+            Err(DovetailError::sql("55P02", format!("parameter \"{name}\" cannot be changed")))
+        }
+        "statement_timeout" | "lock_timeout" | "idle_in_transaction_session_timeout" => {
+            let millis = parse_duration(value).ok_or_else(invalid)?;
+            Ok(if millis == 0 { "0".into() } else if millis % 1000 == 0 { format!("{}s", millis / 1000) } else { format!("{millis}ms") })
+        }
+        "default_transaction_isolation" | "transaction_isolation" => match &value.to_ascii_lowercase()[..] {
+            level @ ("read uncommitted" | "read committed" | "repeatable read" | "serializable") => Ok(level.to_owned()),
+            _ => Err(invalid()),
+        },
+        "default_transaction_read_only" | "transaction_read_only" => match dovetail_query::cast::parse_bool(value) {
+            Some(b) => Ok(if b { "on" } else { "off" }.into()),
+            None => Err(DovetailError::sql("22023", format!("parameter \"{name}\" requires a Boolean value"))),
+        },
+        _ => Ok(value.to_owned()),
+    }
+}
+
+/// Milliseconds of `5s`, `100ms`, `1min` or a plain number.
+pub(crate) fn parse_duration(text: &str) -> Option<u64> {
+    let text = text.trim();
+    let end = text.find(|c: char| !c.is_ascii_digit()).unwrap_or(text.len());
+    let number: u64 = text[..end].parse().ok()?;
+    let unit = match text[end..].trim() {
+        "" | "ms" => 1,
+        "s" => 1000,
+        "min" => 60_000,
+        "h" => 3_600_000,
+        "d" => 86_400_000,
+        _ => return None,
+    };
+    number.checked_mul(unit)
+}
+
+pub(crate) struct Session {
+    pub id: u32,
+    pub user: String,
+    pub database: String,
+    settings: RefCell<BTreeMap<String, String>>,
+    first: RefCell<BTreeMap<String, String>>,
+    /// Settings that the transaction has changed, with their values before and if that is only for it.
+    changed: RefCell<Vec<(String, Option<String>, bool)>>,
+    /// Values that `nextval` gave this session, by the number of the sequence.
+    current: RefCell<HashMap<u32, i64>>,
+    last_sequence: Cell<Option<u32>>,
+}
+
+impl Session {
+    pub fn new(id: u32) -> Session {
+        let settings: BTreeMap<_, _> = SETTINGS.iter().map(|(name, value)| (name.to_string(), value.to_string())).collect();
+        Session {
+            id,
+            user: "postgres".into(),
+            database: "dovetail".into(),
+            first: RefCell::new(settings.clone()),
+            settings: RefCell::new(settings),
+            changed: RefCell::default(),
+            current: RefCell::default(),
+            last_sequence: Cell::new(None),
+        }
+    }
+
+    /// The same settings for a query that runs next to the connection.
+    pub fn copy(&self) -> Session {
+        Session {
+            id: self.id,
+            user: self.user.clone(),
+            database: self.database.clone(),
+            settings: self.settings.clone(),
+            first: self.first.clone(),
+            changed: RefCell::default(),
+            current: self.current.clone(),
+            last_sequence: self.last_sequence.clone(),
+        }
+    }
+
+    pub fn setting(&self, name: &str) -> Option<String> {
+        self.settings.borrow().get(&name.to_ascii_lowercase()).cloned()
+    }
+
+    pub fn settings(&self) -> Vec<(String, String)> {
+        self.settings.borrow().iter().map(|(n, v)| (n.clone(), v.clone())).collect()
+    }
+
+    /// Changes a setting, only until the end of the transaction if `local`. A rollback changes it back in
+    /// any case.
+    pub fn set(&self, name: &str, value: &str, local: bool) -> Result<()> {
+        let name = name.to_ascii_lowercase();
+        let value = checked_setting(&name, value)?;
+        let before = self.settings.borrow_mut().insert(name.clone(), value);
+        self.changed.borrow_mut().push((name, before, local));
+        Ok(())
+    }
+
+    /// Sets a setting back to what it was when the session started.
+    pub fn reset(&self, name: &str) -> Result<()> {
+        let name = name.to_ascii_lowercase();
+        let first = self.first.borrow().get(&name).cloned();
+        match first {
+            Some(value) => self.set(&name, &value, false),
+            None if name.contains('.') => {
+                self.settings.borrow_mut().remove(&name);
+                Ok(())
+            }
+            None => Err(unknown_setting(&name)),
+        }
+    }
+
+    pub fn reset_all(&self) {
+        *self.settings.borrow_mut() = self.first.borrow().clone();
+    }
+
+    /// Sets what a client wants before its first statement.
+    pub fn start_with(&self, name: &str, value: &str) {
+        self.settings.borrow_mut().insert(name.to_ascii_lowercase(), value.to_owned());
+        *self.first.borrow_mut() = self.settings.borrow().clone();
+    }
+
+    pub fn end_transaction(&self, committed: bool) {
+        for (name, before, local) in self.changed.borrow_mut().drain(..).rev() {
+            if local || !committed {
+                match before {
+                    Some(value) => self.settings.borrow_mut().insert(name, value),
+                    None => self.settings.borrow_mut().remove(&name),
+                };
+            }
+        }
+    }
+
+    /// The schema of temporary tables of this session.
+    pub fn temporary_schema(&self) -> String {
+        format!("{TEMPORARY}{}", self.id)
+    }
+
+    /// The schemas in which names without a schema are looked up.
+    pub fn search_path(&self) -> Vec<String> {
+        let path = self.setting("search_path").unwrap_or_default();
+        let part = |s: &str| {
+            let s = s.trim();
+            match s.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
+                Some("$user") => self.user.clone(),
+                Some(quoted) => quoted.replace("\"\"", "\""),
+                None => s.to_ascii_lowercase(),
+            }
+        };
+        path.split(',').map(part).filter(|s| !s.is_empty()).collect()
+    }
+}
+
+/// Temporary tables are in schemas that start like this, one for each session. They are in the catalog of
+/// all sessions, so that transactions treat them like others, but neither in the log nor in the file.
+pub(crate) const TEMPORARY: &str = "pg_temp_";
+
+pub(crate) fn is_temporary(name: &str) -> bool {
+    name.starts_with(TEMPORARY)
+}
+
+/// The schema of an object and its name in it.
+pub(crate) fn split_name(name: &str) -> (&str, &str) {
+    name.split_once('.').unwrap_or(("public", name))
+}
+
+/// The name of an object in the catalog.
+pub(crate) fn full_name(schema: &str, name: &str) -> String {
+    if schema == "public" { name.to_owned() } else { format!("{schema}.{name}") }
+}
+
+pub(crate) fn no_relation<T>(name: &str) -> Result<T> {
+    Err(DovetailError::sql("42P01", format!("relation \"{name}\" does not exist")))
+}
+
+/// The database as a statement sees it.
+pub(crate) struct Context<'a> {
+    pub db: &'a Database,
+    pub session: &'a Session,
+    pub catalog: Arc<Catalog>,
+    pub snapshot: Snapshot,
+    /// When the transaction started.
+    pub now: i64,
+    /// The tables that were asked for, with the number of rows that a plan was made for.
+    pub used: RefCell<Vec<(u64, Arc<TableEntry>)>>,
+}
+
+impl<'a> Context<'a> {
+    pub fn new(db: &'a Database, session: &'a Session, catalog: Arc<Catalog>, snapshot: Snapshot, now: i64) -> Self {
+        Context { db, session, catalog, snapshot, now, used: RefCell::default() }
+    }
+
+    /// The name in the catalog of what `name` stands for, if `exists` knows it.
+    pub fn resolve(&self, name: &str, exists: &dyn Fn(&str) -> bool) -> Option<String> {
+        if let Some((schema, short)) = name.split_once('.') {
+            let schema = if schema == "pg_temp" { self.session.temporary_schema() } else { schema.to_owned() };
+            return Some(full_name(&schema, short)).filter(|n| exists(n));
+        }
+        let own = full_name(&self.session.temporary_schema(), name);
+        if exists(&own) {
+            return Some(own);
+        }
+        self.session.search_path().iter().map(|schema| full_name(schema, name)).find(|n| exists(n))
+    }
+
+    /// The schema for new objects without one.
+    pub fn creation_schema(&self) -> Result<String> {
+        let known = |s: &String| s == "public" || self.catalog.schemas.contains_key(s);
+        let found = self.session.search_path().into_iter().find(known);
+        found.ok_or_else(|| DovetailError::sql("3F000", "no schema has been selected to create in"))
+    }
+
+    pub fn find_table(&self, name: &str) -> Option<&Arc<TableEntry>> {
+        let name = self.resolve(name, &|n| self.catalog.tables.contains_key(n))?;
+        self.catalog.tables.get(&name)
+    }
+
+    /// A table that rows can be written to.
+    pub fn table(&self, name: &str) -> Result<&Arc<TableEntry>> {
+        match self.find_table(name) {
+            Some(entry) => Ok(entry),
+            None if self.resolve(name, &|n| self.catalog.views.contains_key(n)).is_some() => {
+                Err(DovetailError::sql("55000", format!("cannot change view \"{}\"", split_name(name).1)))
+            }
+            None if system::relation(self, name)?.is_some() => {
+                Err(DovetailError::sql("42501", format!("permission denied: \"{name}\" is a system catalog")))
+            }
+            None => no_relation(name),
+        }
+    }
+
+    pub fn sequence(&self, name: &str) -> Option<&Arc<Sequence>> {
+        let name = self.resolve(name, &|n| self.catalog.sequences.contains_key(n))?;
+        self.catalog.sequences.get(&name)
+    }
+
+    pub fn sequence_with_oid(&self, oid: i64) -> Result<&Arc<Sequence>> {
+        let found = self.catalog.sequences.values().find(|s| s.oid() == oid);
+        found.ok_or_else(|| {
+            let name = self.name_of(&SqlType::RegClass, oid);
+            DovetailError::sql("42809", format!("\"{name}\" is not a sequence"))
+        })
+    }
+
+    pub fn plan_table(&self, entry: &Arc<TableEntry>) -> Arc<Table> {
+        let table = plan_table(entry);
+        self.used.borrow_mut().push((table.rows, entry.clone()));
+        table
+    }
+
+    pub fn rules(&self, entry: &Arc<TableEntry>) -> Result<Arc<Rules>> {
+        if let Some(rules) = entry.rules.get() {
+            return Ok(rules.clone());
+        }
+        let rules = Arc::new(Rules::new(entry, &plan_table(entry), self)?);
+        Ok(entry.rules.get_or_init(|| rules).clone())
+    }
+
+    /// The table of a plan.
+    pub fn entry_of(&self, table: &Table) -> Result<&Arc<TableEntry>> {
+        let entry = self.catalog.by_id.get(&storage_of(table));
+        // Another transaction has rewritten or dropped it since.
+        entry.ok_or(DovetailError::StalePlan)
+    }
+
+    /// How a name must be written so that this session finds it.
+    fn visible_name(&self, name: &str) -> String {
+        let (schema, short) = split_name(name);
+        let is_visible = is_temporary(name) || self.resolve(short, &|n| self.catalog.has_relation(n)).as_deref() == Some(name);
+        if is_visible { quote_name(short) } else { format!("{}.{}", quote_name(schema), quote_name(short)) }
+    }
+
+    pub fn nextval(&self, sequence: &Sequence) -> Result<i64> {
+        let n = self.db.next_value(sequence)?;
+        self.session.current.borrow_mut().insert(sequence.id, n);
+        self.session.last_sequence.set(Some(sequence.id));
+        Ok(n)
+    }
+
+    pub fn currval(&self, sequence: &Sequence) -> Result<i64> {
+        let known = self.session.current.borrow().get(&sequence.id).copied();
+        known.ok_or_else(|| {
+            let name = split_name(&sequence.name).1;
+            DovetailError::sql("55000", format!("currval of sequence \"{name}\" is not yet defined in this session"))
+        })
+    }
+
+    pub fn lastval(&self) -> Result<i64> {
+        let known = self.session.last_sequence.get().and_then(|id| self.session.current.borrow().get(&id).copied());
+        known.ok_or_else(|| DovetailError::sql("55000", "lastval is not yet defined in this session"))
+    }
+
+    pub fn setval(&self, sequence: &Sequence, n: i64, is_called: bool) -> Result<()> {
+        self.db.set_value(sequence, n, is_called)?;
+        if is_called {
+            self.session.current.borrow_mut().insert(sequence.id, n);
+        }
+        Ok(())
+    }
+}
+
+/// Splits `a."B.c"` into its parts, folding those without quotes.
+pub(crate) fn parse_name(text: &str) -> Result<String> {
+    let invalid = || DovetailError::sql("42602", "invalid name syntax");
+    let mut parts = vec![String::new()];
+    let mut chars = text.trim().chars().peekable();
+    let mut in_quotes = false;
+    while let Some(c) = chars.next() {
+        let part = parts.last_mut().ok_or_else(invalid)?;
+        match c {
+            '"' if in_quotes && chars.peek() == Some(&'"') => part.push(chars.next().unwrap_or('"')),
+            '"' => in_quotes = !in_quotes,
+            '.' if !in_quotes => parts.push(String::new()),
+            c if in_quotes => part.push(c),
+            c if c.is_whitespace() => return Err(invalid()),
+            c => part.extend(c.to_lowercase()),
+        }
+    }
+    if in_quotes || parts.iter().any(String::is_empty) {
+        return Err(invalid());
+    }
+    Ok(match &parts[..] {
+        [name] => name.clone(),
+        [schema, name] => full_name(schema, name),
+        // The first part is the name of the database.
+        [_, schema, name] => full_name(schema, name),
+        _ => return Err(invalid()),
+    })
+}
+
+impl Names for Context<'_> {
+    fn dict(&self) -> &JsonKeyDict {
+        &self.db.json_dict
+    }
+
+    fn name_of(&self, ty: &SqlType, oid: i64) -> String {
+        let found = match ty {
+            SqlType::RegClass => system::relation_name(self, oid).map(|name| self.visible_name(&name)),
+            SqlType::RegType => SqlType::from_oid(oid as i32, -1).map(|ty| ty.to_string()),
+            SqlType::RegNamespace => system::schema_name(self, oid).map(|name| quote_name(&name)),
+            SqlType::RegProc => system::function_name(oid).map(str::to_owned),
+            SqlType::RegRole if oid == system::OWNER => Some(quote_name(&self.session.user)),
+            _ => None,
+        };
+        // PostgreSQL also writes 0 as a dash.
+        found.unwrap_or_else(|| if oid == 0 { "-".into() } else { oid.to_string() })
+    }
+
+    fn oid_of(&self, ty: &SqlType, name: &str) -> Result<i64> {
+        if let Ok(oid) = name.trim().parse::<u32>() {
+            return Ok(oid as i64);
+        }
+        if name.trim() == "-" {
+            return Ok(0);
+        }
+        let missing = |code, what: &str| Err(DovetailError::sql(code, format!("{what} \"{name}\" does not exist")));
+        match ty {
+            SqlType::RegClass => {
+                let parsed = parse_name(name)?;
+                system::relation_oid(self, &parsed).map_or_else(|| no_relation(&parsed), Ok)
+            }
+            SqlType::RegType => match SqlType::from_name(name) {
+                Some(ty) => Ok(ty.oid() as i64),
+                None => missing("42704", "type"),
+            },
+            SqlType::RegNamespace => system::schema_oid(self, &parse_name(name)?).map_or_else(|| missing("3F000", "schema"), Ok),
+            SqlType::RegRole if parse_name(name)? == self.session.user => Ok(system::OWNER),
+            SqlType::RegRole => missing("42704", "role"),
+            _ => missing("42883", "function"),
+        }
+    }
+}
+
+impl QueryDatabase for Context<'_> {
+    fn relation(&self, name: &str) -> Result<Option<Relation>> {
+        let exists = |n: &str| self.catalog.tables.contains_key(n) || self.catalog.views.contains_key(n);
+        if let Some(found) = self.resolve(name, &exists) {
+            if let Some(entry) = self.catalog.tables.get(&found) {
+                return Ok(Some(Relation::Table(self.plan_table(entry))));
+            }
+            if let Some(view) = self.catalog.views.get(&found) {
+                return Ok(Some(Relation::View { columns: view.columns.clone(), query: view.query.clone() }));
+            }
+        }
+        system::relation(self, name)
+    }
+
+    fn scan(&self, request: &ScanRequest, row: &mut Row, filter: &mut dyn FnMut(&Row) -> Result<bool>, emit: Emit) -> Result<()> {
+        if request.table.handle.is::<TableId>() {
+            let entry = self.entry_of(request.table)?;
+            return self.db.scan_table(entry, &self.snapshot, request, row, filter, emit);
+        }
+        for found in system::rows(self, request.table)? {
+            dovetail_common::check_query_canceled()?;
+            for c in request.columns {
+                row[request.offset + c] = found[*c].clone();
+            }
+            if filter(row)? && !emit(row)? {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    fn system(&self, name: &str, args: &[Value]) -> Result<Value> {
+        system::call(self, name, args)
+    }
+
+    fn transaction_time(&self) -> i64 {
+        self.now
+    }
+}
+
+/// Values of a sequence that one record of the log covers at most.
+const MAX_LOGGED: i64 = 8192;
+
+impl Database {
+    /// The next value of a sequence. A crash may skip values, but never gives one out twice.
+    pub(crate) fn next_value(&self, sequence: &Sequence) -> Result<i64> {
+        self.ensure_writable()?;
+        // A checkpoint stores where the sequence is and empties the log.
+        let _gate = self.checkpoint_gate.read().unwrap();
+        let mut at = sequence.state.lock().unwrap();
+        let n = sequence.next(&at)?;
+        if at.logged == 0 && !is_temporary(&sequence.name) {
+            let ahead = (at.batch * 2).clamp(crate::catalog::SEQUENCE_LOG_VALUES, MAX_LOGGED);
+            let covered = sequence.covered(&Position { last: n, is_called: true, logged: ahead, batch: 0 });
+            self.log_change(&Change::Sequence { id: sequence.id, last: covered.last, is_called: true })?;
+            (at.logged, at.batch) = (ahead, ahead);
+        } else {
+            at.logged = (at.logged - 1).max(0);
+        }
+        (at.last, at.is_called) = (n, true);
+        Ok(n)
+    }
+
+    pub(crate) fn set_value(&self, sequence: &Sequence, n: i64, is_called: bool) -> Result<()> {
+        self.ensure_writable()?;
+        if !(sequence.min..=sequence.max).contains(&n) {
+            let (name, min, max) = (split_name(&sequence.name).1, sequence.min, sequence.max);
+            return Err(DovetailError::sql("22003", format!("setval: value {n} is out of bounds for sequence \"{name}\" ({min}..{max})")));
+        }
+        let _gate = self.checkpoint_gate.read().unwrap();
+        let mut at = sequence.state.lock().unwrap();
+        if !is_temporary(&sequence.name) {
+            self.log_change(&Change::Sequence { id: sequence.id, last: n, is_called })?;
+        }
+        *at = Position { last: n, is_called, logged: 0, batch: 0 };
+        Ok(())
+    }
+
+    /// The catalog for a statement of a transaction that began with `begun_with`: the committed one, but
+    /// with tables as they were if others have rewritten them since, because the transaction does not see
+    /// the new rows.
+    pub(crate) fn catalog_since(&self, begun_with: &Arc<Catalog>) -> Arc<Catalog> {
+        let now = self.catalog();
+        if Arc::ptr_eq(&now, begun_with) {
+            return now;
+        }
+        let rewritten = rewritten_tables(begun_with, &now);
+        if rewritten.is_empty() {
+            return now;
+        }
+        let mut merged = (*now).clone();
+        for old in rewritten {
+            if let Some(new) = now.table_with_id(old.id) {
+                merged.tables.remove(new.name());
+                merged.by_id.remove(&new.table_id());
+            }
+            merged.tables.insert(old.name().to_owned(), old.clone());
+            merged.by_id.insert(old.table_id(), old.clone());
+        }
+        // The same tables again give the same plans.
+        merged.version = now.version;
+        Arc::new(merged)
+    }
+}
+
+/// Tables of `old` that have other storage in `new`.
+pub(crate) fn rewritten_tables<'c>(old: &'c Catalog, new: &Catalog) -> Vec<&'c Arc<TableEntry>> {
+    let same: HashSet<TableId> = new.by_id.keys().copied().collect();
+    let gone = old.tables.values().filter(|t| !same.contains(&t.table_id()));
+    gone.filter(|t| new.table_with_id(t.id).is_some()).collect()
+}
+
+/// Whether plans that use these tables are still good ones.
+pub(crate) fn are_current(used: &[(u64, Arc<TableEntry>)]) -> bool {
+    used.iter().all(|(rows, entry)| !crate::rules::has_changed(*rows, entry.state.rows.load(Ordering::Relaxed).max(0) as u64))
+}

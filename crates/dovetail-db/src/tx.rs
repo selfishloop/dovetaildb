@@ -1,0 +1,958 @@
+//! A transaction: its rows, locks and schema changes, and how they are committed or undone.
+
+use std::collections::hash_map::Entry;
+use std::collections::HashMap;
+use std::io::{BufReader, Read, Seek, SeekFrom};
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use dovetail_common::{DovetailError, Lsn, Result, TableId, TxnId, Value};
+use dovetail_storage::{encode_row, rewrite_row_mvcc, row_xmin_xmax, tombstone_row_bytes, BTree};
+use dovetail_txn::lock_manager::lock_block;
+use dovetail_txn::Snapshot;
+use dovetail_wal::WalRecord;
+
+use crate::arena::Arena;
+use crate::catalog::{self, Catalog, TableEntry, TableState, CATALOG_TABLE, GONE};
+use crate::fx::FxHashMap;
+use crate::json_index::{JsonIndex, JsonIndexKind};
+use crate::Database;
+
+pub(crate) type Key = [u8; 8];
+
+/// How long a statement waits for transactions that use a table it wants to change, and the other way
+/// round.
+const TABLE_WAIT: Duration = Duration::from_secs(5);
+/// Rows in one record of the log.
+const LOG_CHUNK: usize = 4096;
+/// The same if they come from a file.
+const FILE_CHUNK: usize = 1024;
+
+/// What a write found in its way.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Put {
+    Done,
+    /// Another row has the same key: the number of the unique index, `None` for the key of the table,
+    /// and the key of that row.
+    Conflict { index: Option<usize>, row: Key },
+}
+
+enum Undo {
+    Delete { table: TableId, key: Key },
+    Restore { table: TableId, key: Key, row: Arc<[u8]>, in_version_store: bool },
+    /// The row before is in a run of the version store.
+    RestoreFromRun { table: TableId, key: Key },
+    /// The catalog before a statement changed it, and the definitions of tables with changed rows.
+    Schema { catalog: Option<Arc<Catalog>>, tables: Vec<(TableId, Arc<TableEntry>)> },
+}
+
+#[derive(Clone, Copy)]
+struct Logged {
+    table: TableId,
+    key: Key,
+    start: u64,
+    end: u64,
+    is_delete: bool,
+}
+
+/// A change for GIN and full-text indexes, which are cheaper to change for many rows at once.
+struct Delta {
+    table: TableId,
+    key: Key,
+    old: Option<Vec<u8>>,
+    new: Option<Vec<u8>>,
+    /// The place of the change in the undo log.
+    undo: usize,
+}
+
+struct Written {
+    entry: Arc<TableEntry>,
+    /// Rows added minus rows deleted.
+    added: i64,
+}
+
+/// A point that a transaction can go back to.
+#[derive(Clone, Copy)]
+pub(crate) struct Mark {
+    undo: usize,
+    logged: usize,
+    arena: u64,
+}
+
+pub(crate) struct Tx {
+    pub snapshot: Snapshot,
+    /// The committed catalog when the transaction began.
+    pub begun_with: Arc<Catalog>,
+    /// The catalog of the transaction, if it has changed the schema.
+    pub catalog: Option<Arc<Catalog>>,
+    tables: FxHashMap<TableId, Written>,
+    locks: Vec<(TableId, Key)>,
+    lock_shards: u64,
+    undo: Vec<Undo>,
+    logged: Vec<Logged>,
+    arena: Arena,
+    savepoints: Vec<(String, Mark)>,
+    deltas: Vec<Delta>,
+    /// Changes before this place in the undo log are in all indexes.
+    indexed_to: usize,
+    changing: Vec<Arc<TableState>>,
+    has_schema_lock: bool,
+    has_written: bool,
+    row: Vec<u8>,
+    /// Rows that must stay because rows of this transaction refer to them.
+    shares: Vec<(TableId, Key)>,
+}
+
+/// Which open transactions rely on which rows.
+#[derive(Default)]
+pub(crate) struct Shares([Mutex<FxHashMap<(TableId, Key), Vec<TxnId>>>; 32]);
+
+impl Shares {
+    fn shard(&self, row: &(TableId, Key)) -> &Mutex<FxHashMap<(TableId, Key), Vec<TxnId>>> {
+        &self.0[(row.1[7] ^ row.1[6] ^ row.0 as u8) as usize % self.0.len()]
+    }
+}
+
+pub(crate) fn conflict() -> DovetailError {
+    DovetailError::sql("40001", "could not serialize access due to concurrent update")
+}
+
+fn is_live(row: &[u8]) -> bool {
+    row_xmin_xmax(row).map_or(true, |(_, xmax)| xmax == 0)
+}
+
+fn is_list(index: &JsonIndex) -> bool {
+    matches!(index.kind, JsonIndexKind::Gin | JsonIndexKind::Fts)
+}
+
+impl Tx {
+    pub fn begin(db: &Database) -> Tx {
+        // In this order: rows of a table that was rewritten later are not visible.
+        let begun_with = db.catalog();
+        let snapshot = db.txn_mgr.begin();
+        Tx {
+            snapshot,
+            begun_with,
+            catalog: None,
+            tables: FxHashMap::default(),
+            locks: vec![],
+            lock_shards: 0,
+            undo: vec![],
+            logged: vec![],
+            arena: Arena::default(),
+            savepoints: vec![],
+            deltas: vec![],
+            indexed_to: 0,
+            changing: vec![],
+            has_schema_lock: false,
+            has_written: false,
+            row: vec![],
+            shares: vec![],
+        }
+    }
+
+    pub fn id(&self) -> TxnId {
+        self.snapshot.txn_id
+    }
+
+    pub fn has_written(&self) -> bool {
+        self.has_written
+    }
+
+    /// To be called before the first change of a page.
+    fn start_writing(&mut self, db: &Database) -> Result<()> {
+        if !self.has_written {
+            db.ensure_writable()?;
+            db.begin_write_txn();
+            self.has_written = true;
+        }
+        Ok(())
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Tables and schema
+    // -----------------------------------------------------------------------------------------
+
+    /// Must come before the first change of a row. Fails with [`DovetailError::StalePlan`] if the
+    /// table is not the committed one anymore.
+    pub fn write_to(&mut self, db: &Database, entry: &Arc<TableEntry>) -> Result<()> {
+        if self.tables.get(&entry.table_id()).is_some_and(|t| t.entry.definition == entry.definition) {
+            return Ok(());
+        }
+        db.ensure_writable()?;
+        db.enter_table(entry, self.id())?;
+        match self.tables.entry(entry.table_id()) {
+            // Counted already.
+            Entry::Occupied(_) => {
+                entry.state.writers.fetch_sub(1, Ordering::SeqCst);
+                return Err(conflict());
+            }
+            Entry::Vacant(e) => e.insert(Written { entry: entry.clone(), added: 0 }),
+        };
+        self.start_writing(db)
+    }
+
+    /// The catalog of the transaction, to be changed. Only one transaction at a time can have one.
+    pub fn change_schema(&mut self, db: &Database) -> Result<Catalog> {
+        db.ensure_writable()?;
+        if !self.has_schema_lock {
+            db.lock_schema()?;
+            self.has_schema_lock = true;
+        }
+        self.start_writing(db)?;
+        Ok(match &self.catalog {
+            Some(own) => (**own).clone(),
+            None => (*db.catalog()).clone(),
+        })
+    }
+
+    /// Waits until no other transaction has changed rows of a table, and keeps new ones out.
+    pub fn lock_table(&mut self, db: &Database, entry: &TableEntry) -> Result<()> {
+        let state = &entry.state;
+        if state.changing.load(Ordering::SeqCst) == self.id() {
+            return Ok(());
+        }
+        // There is only one transaction that changes the schema.
+        state.changing.store(self.id(), Ordering::SeqCst);
+        self.changing.push(state.clone());
+        let own = self.tables.contains_key(&entry.table_id()) as usize;
+        let end = Instant::now() + TABLE_WAIT;
+        while state.writers.load(Ordering::SeqCst) > own {
+            dovetail_common::error::check_query_canceled()?;
+            if Instant::now() >= end {
+                return Err(DovetailError::sql("55P03", "canceling statement due to lock timeout"));
+            }
+            std::thread::sleep(Duration::from_micros(200));
+        }
+        Ok(())
+    }
+
+    /// Makes `new` the catalog of the transaction. Lists of pending changes belong to the old indexes, so
+    /// [`Tx::flush_deltas`] must come before the change.
+    pub fn set_catalog(&mut self, mut new: Catalog) {
+        debug_assert!(self.deltas.is_empty());
+        new.changed();
+        let mut tables = vec![];
+        for (id, written) in &mut self.tables {
+            if let Some(entry) = new.by_id.get(id).filter(|e| !Arc::ptr_eq(e, &written.entry)) {
+                tables.push((*id, std::mem::replace(&mut written.entry, entry.clone())));
+            }
+        }
+        self.indexed_to = self.undo.len() + 1;
+        self.undo.push(Undo::Schema { catalog: self.catalog.replace(Arc::new(new)), tables });
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Rows
+    // -----------------------------------------------------------------------------------------
+
+    fn lock(&mut self, db: &Database, table: TableId, key: Key) -> Result<()> {
+        if let Some(shard) = db.lock_mgr.try_lock_8(table, key, self.id())? {
+            self.locks.push((table, key));
+            self.lock_shards |= 1 << shard;
+        }
+        Ok(())
+    }
+
+    fn unlock_since(&mut self, db: &Database, count: usize) {
+        for (table, key) in self.locks.drain(count..) {
+            db.lock_mgr.unlock_one_8(table, key, self.snapshot.txn_id);
+        }
+    }
+
+    /// Locks a row against changes by others, for `FOR UPDATE`. Fails if it has changed.
+    pub fn lock_row(&mut self, db: &Database, entry: &Arc<TableEntry>, key: Key) -> Result<()> {
+        self.write_to(db, entry)?;
+        self.lock(db, entry.table_id(), key)?;
+        let vis = db.txn_mgr.visibility_guard();
+        let changed = entry.tree.get_with(&key, |row| {
+            row_xmin_xmax(row).is_some_and(|(xmin, xmax)| {
+                vis.has_write_conflict(xmin, &self.snapshot)
+                    || (xmax != 0 && vis.has_write_conflict(xmax, &self.snapshot))
+            })
+        })?;
+        if changed == Some(false) { Ok(()) } else { Err(conflict()) }
+    }
+
+    /// Keeps others from deleting a row until the end of the transaction. The caller must then check that
+    /// the row still exists.
+    pub fn share_row(&mut self, db: &Database, entry: &TableEntry, key: Key) {
+        let row = (entry.table_id(), key);
+        let mut shard = db.shares.shard(&row).lock().unwrap();
+        let owners = shard.entry(row).or_default();
+        if !owners.contains(&self.id()) {
+            owners.push(self.id());
+            self.shares.push(row);
+        }
+    }
+
+    /// If another transaction relies on a row. To be called after the row was changed.
+    pub fn is_shared(&self, db: &Database, entry: &TableEntry, key: Key) -> bool {
+        let row = (entry.table_id(), key);
+        let shard = db.shares.shard(&row).lock().unwrap();
+        shard.get(&row).is_some_and(|owners| owners.iter().any(|id| *id != self.id()))
+    }
+
+    /// Writes a row. Unless `overwrite`, there must not be one with the same key.
+    pub fn put(&mut self, db: &Database, entry: &Arc<TableEntry>, key: Key, values: &[Value], overwrite: bool) -> Result<Put> {
+        self.write_to(db, entry)?;
+        let locks = self.locks.len();
+        let mut row = std::mem::take(&mut self.row);
+        let result = encode_row(&entry.schema, self.id(), 0, values, &mut row)
+            .and_then(|_| self.put_encoded(db, entry, key, &row, overwrite));
+        self.row = row;
+        if !matches!(result, Ok(Put::Done)) {
+            self.unlock_since(db, locks);
+        }
+        result
+    }
+
+    fn put_encoded(&mut self, db: &Database, entry: &TableEntry, key: Key, row: &[u8], overwrite: bool) -> Result<Put> {
+        let table = entry.table_id();
+        let snapshot = self.snapshot;
+        self.lock(db, table, key)?;
+        if entry.has_unique_index() {
+            let old = entry.tree.get(&key)?;
+            if !overwrite && old.as_deref().is_some_and(is_live) {
+                // The key of the table comes first, as in PostgreSQL.
+                let vis = db.txn_mgr.visibility_guard();
+                let (xmin, xmax) = old.as_deref().and_then(row_xmin_xmax).unwrap_or_default();
+                if vis.is_live_for_insert(xmin, xmax, snapshot.txn_id) {
+                    return Ok(Put::Conflict { index: None, row: key });
+                }
+            }
+            let (locks, shards) = (&mut self.locks, &mut self.lock_shards);
+            let taken = db.lock_unique_keys(entry, &key, old.as_deref(), Some(row), snapshot.txn_id, |lock, shard| {
+                locks.push(lock);
+                *shards |= 1 << shard;
+            })?;
+            if let Some((index, row)) = taken {
+                return Ok(Put::Conflict { index: Some(index), row });
+            }
+        }
+        let lsn = db.wal.current_lsn();
+        let mut kept: Option<Arc<[u8]>> = None;
+        let mut is_taken = false;
+        let before = if !overwrite && entry.tree.try_append_rightmost(&key, row, lsn)? {
+            None
+        } else {
+            let vis = db.txn_mgr.visibility_guard();
+            let result = entry.tree.upsert_checked(&key, row, lsn, |old| {
+                let (xmin, xmax) = row_xmin_xmax(old).unwrap_or_default();
+                if !overwrite && vis.is_live_for_insert(xmin, xmax, snapshot.txn_id) {
+                    is_taken = true;
+                    return Err(DovetailError::DuplicateKey);
+                }
+                if vis.has_write_conflict(xmin, &snapshot) || (xmax != 0 && vis.has_write_conflict(xmax, &snapshot)) {
+                    return Err(conflict());
+                }
+                // Readers must find the old version before it leaves the tree.
+                if kept.is_none() && xmin != snapshot.txn_id {
+                    if xmax == 0 {
+                        let old: Arc<[u8]> = old.into();
+                        db.version_store.push_old_version(table, &key, xmin, snapshot.txn_id, old.clone());
+                        kept = Some(old);
+                    } else if xmax != snapshot.txn_id && db.txn_mgr.active_txn_count() > 1 {
+                        db.version_store.push_old_version(table, &key, xmin, xmax, old);
+                    }
+                }
+                Ok(kept.clone().unwrap_or_else(|| old.into()))
+            });
+            match result {
+                Err(_) if is_taken => return Ok(Put::Conflict { index: None, row: key }),
+                result => result?,
+            }
+        };
+        let in_version_store = kept.is_some();
+        // Before the indexes, so that an error there undoes it.
+        self.undo.push(match &before {
+            Some(old) => Undo::Restore { table, key, row: old.clone(), in_version_store },
+            None => Undo::Delete { table, key },
+        });
+        // Deleted rows are in no index.
+        let old = before.as_deref().filter(|row| is_live(row));
+        self.change_indexes(entry, key, old, Some(row), lsn)?;
+        if old.is_none() {
+            self.add(table, 1);
+        }
+        self.log(entry, key, Some(row))?;
+        Ok(Put::Done)
+    }
+
+    fn add(&mut self, table: TableId, rows: i64) {
+        if let Some(written) = self.tables.get_mut(&table) {
+            written.added += rows;
+        }
+    }
+
+    fn log(&mut self, entry: &TableEntry, key: Key, row: Option<&[u8]>) -> Result<()> {
+        if !entry.temporary {
+            let (start, end) = self.arena.push(row.unwrap_or_default())?;
+            self.logged.push(Logged { table: entry.table_id(), key, start, end, is_delete: row.is_none() });
+        }
+        Ok(())
+    }
+
+    /// Takes the change over into the indexes. It is the last one in the undo log.
+    fn change_indexes(&mut self, entry: &TableEntry, key: Key, old: Option<&[u8]>, new: Option<&[u8]>, lsn: Lsn) -> Result<()> {
+        let mut has_lists = false;
+        for index in &entry.indexes {
+            if is_list(index) {
+                has_lists = true;
+                continue;
+            }
+            match (old, new) {
+                (_, Some(new)) => index.replace_row(&entry.schema, &key, old, new, lsn)?,
+                (Some(old), None) => index.unindex_row(&entry.schema, &key, old, lsn)?,
+                (None, None) => {}
+            }
+        }
+        if has_lists {
+            let (old, new) = (old.map(<[u8]>::to_vec), new.map(<[u8]>::to_vec));
+            self.deltas.push(Delta { table: entry.table_id(), key, old, new, undo: self.undo.len() - 1 });
+        }
+        Ok(())
+    }
+
+    /// Deletes a row. Returns whether there was one that the transaction sees.
+    pub fn delete(&mut self, db: &Database, entry: &Arc<TableEntry>, key: Key) -> Result<bool> {
+        self.write_to(db, entry)?;
+        let locks = self.locks.len();
+        let result = self.delete_locked(db, entry, key);
+        if !matches!(result, Ok(true)) {
+            self.unlock_since(db, locks);
+        }
+        result
+    }
+
+    fn delete_locked(&mut self, db: &Database, entry: &TableEntry, key: Key) -> Result<bool> {
+        let table = entry.table_id();
+        let snapshot = self.snapshot;
+        self.lock(db, table, key)?;
+        let Some(old) = entry.tree.get_with(&key, |row| Arc::<[u8]>::from(row))? else { return Ok(false) };
+        let (xmin, xmax) = row_xmin_xmax(&old).unwrap_or_default();
+        {
+            let vis = db.txn_mgr.visibility_guard();
+            if vis.has_write_conflict(xmin, &snapshot) || (xmax != 0 && vis.has_write_conflict(xmax, &snapshot)) {
+                return Err(conflict());
+            }
+            if !vis.is_visible(xmin, xmax, &snapshot) {
+                return Ok(false);
+            }
+        }
+        if entry.has_unique_index() {
+            let (locks, shards) = (&mut self.locks, &mut self.lock_shards);
+            db.lock_unique_keys(entry, &key, Some(&old), None, snapshot.txn_id, |lock, shard| {
+                locks.push(lock);
+                *shards |= 1 << shard;
+            })?;
+        }
+        let lsn = db.wal.current_lsn();
+        let in_version_store = xmin != snapshot.txn_id;
+        if in_version_store {
+            db.version_store.push_old_version(table, &key, xmin, snapshot.txn_id, old.clone());
+        }
+        // First, so that an error in the next step undoes the version.
+        self.undo.push(Undo::Restore { table, key, row: old.clone(), in_version_store });
+        entry.tree.insert(&key, &tombstone_row_bytes(&old, snapshot.txn_id), lsn, true)?;
+        self.change_indexes(entry, key, Some(&old), None, lsn)?;
+        self.add(table, -1);
+        self.log(entry, key, None)?;
+        Ok(true)
+    }
+
+    /// Deletes rows of a table without indexes, or replaces them by `new`: their encoded bytes and the
+    /// end of each. Returns the number of rows changed. Keys in order are fastest. After an error the
+    /// caller must undo the statement.
+    pub fn write_many(&mut self, db: &Database, entry: &Arc<TableEntry>, keys: &[Key], new: Option<(&[u8], &[usize])>) -> Result<u64> {
+        debug_assert!(entry.indexes.is_empty());
+        if keys.is_empty() {
+            return Ok(0);
+        }
+        self.write_to(db, entry)?;
+        let table = entry.table_id();
+        let snap = self.snapshot;
+        let vis = db.txn_mgr.visibility_guard();
+        let conflicts =
+            |xmin, xmax| vis.has_write_conflict(xmin, &snap) || (xmax != 0 && vis.has_write_conflict(xmax, &snap));
+        const MIN_RUN: usize = 64;
+        let mut in_run = keys.len() >= MIN_RUN && keys.is_sorted();
+        let mut changed = 0;
+        let mut recorded = None;
+        // Locks are taken for all following keys of a block. `ahead` are the new ones of keys not reached yet.
+        let (mut locked_to, mut block, mut ahead) = (0, 0, 0u64);
+        // The last versions without a conflict, and whether they are visible. Neighbours often have the same.
+        let mut checked = None;
+        let tx = &mut *self;
+        let result = entry.tree.update_many(keys, db.wal.current_lsn(), |i, old, out| {
+            let key = keys[i];
+            if i >= locked_to {
+                let mut wanted = 0;
+                block = lock_block(key).0;
+                for &next in &keys[i..] {
+                    let (next_block, bit) = lock_block(next);
+                    if next_block != block {
+                        break;
+                    }
+                    wanted |= bit;
+                    locked_to += 1;
+                }
+                let (new, shard) = db.lock_mgr.try_lock_block(table, block, wanted, snap.txn_id)?;
+                ahead = new;
+                tx.lock_shards |= 1 << shard;
+            }
+            let bit = lock_block(key).1;
+            let newly_locked = ahead & bit != 0;
+            if newly_locked {
+                ahead &= !bit;
+                tx.locks.push((table, key));
+            }
+            let versions = old.and_then(row_xmin_xmax);
+            let visible = match (versions, checked) {
+                (None, _) => false,
+                (Some(versions), Some((last, visible))) if versions == last => visible,
+                (Some((xmin, xmax)), _) => {
+                    if conflicts(xmin, xmax) {
+                        return Err(conflict());
+                    }
+                    let visible = vis.is_visible(xmin, xmax, &snap);
+                    checked = Some(((xmin, xmax), visible));
+                    visible
+                }
+            };
+            match new {
+                Some((bytes, ends)) => {
+                    let start = i.checked_sub(1).map_or(0, |previous| ends[previous]);
+                    out.extend_from_slice(&bytes[start..ends[i]]);
+                }
+                None => match (old, versions) {
+                    (Some(old), Some((xmin, _))) if visible => rewrite_row_mvcc(old, xmin, snap.txn_id, out),
+                    _ => {
+                        if newly_locked {
+                            db.lock_mgr.unlock_one_8(table, key, snap.txn_id);
+                            tx.locks.pop();
+                        }
+                        return Ok(false);
+                    }
+                },
+            }
+            if recorded == Some(i) {
+                return Ok(true);
+            }
+            tx.log(entry, key, new.map(|_| &out[..]))?;
+            // Snapshot readers must find the old version before it leaves the tree.
+            tx.undo.push(match old {
+                Some(old) => {
+                    let (xmin, _) = versions.unwrap_or((snap.txn_id, 0));
+                    let keep = xmin != snap.txn_id;
+                    in_run = in_run && (!keep || db.version_store.push_to_run(table, key, xmin, snap.txn_id, old));
+                    if keep && in_run {
+                        Undo::RestoreFromRun { table, key }
+                    } else {
+                        let row: Arc<[u8]> = old.into();
+                        if keep {
+                            db.version_store.push_old_version(table, &key, xmin, snap.txn_id, row.clone());
+                        }
+                        Undo::Restore { table, key, row, in_version_store: keep }
+                    }
+                }
+                None => Undo::Delete { table, key },
+            });
+            changed += 1;
+            recorded = Some(i);
+            Ok(true)
+        });
+        drop(vis);
+        if ahead != 0 {
+            db.lock_mgr.unlock_block(table, block, ahead, snap.txn_id);
+        }
+        result?;
+        if new.is_none() {
+            self.add(table, -(changed as i64));
+        }
+        Ok(changed)
+    }
+
+    /// Brings GIN and full-text indexes up to date. Must come before the transaction reads them.
+    pub fn flush_deltas(&mut self, db: &Database) -> Result<()> {
+        if self.deltas.is_empty() {
+            return Ok(());
+        }
+        // First, so that a rollback also takes out what an error leaves half done.
+        self.indexed_to = self.undo.len();
+        let mut changes: HashMap<TableId, FxHashMap<Key, (Option<Vec<u8>>, Option<Vec<u8>>)>> = HashMap::new();
+        for delta in std::mem::take(&mut self.deltas) {
+            match changes.entry(delta.table).or_default().entry(delta.key) {
+                Entry::Vacant(e) => {
+                    e.insert((delta.old, delta.new));
+                }
+                Entry::Occupied(mut e) => e.get_mut().1 = delta.new,
+            }
+        }
+        let lsn = db.wal.current_lsn();
+        for (table, rows) in changes {
+            let entry = &self.tables[&table].entry;
+            let rows: Vec<_> = rows.into_iter().filter(|(_, (old, new))| old != new).map(|(k, (old, new))| (k, old, new)).collect();
+            for index in entry.indexes.iter().filter(|i| is_list(i)) {
+                index.apply_gin_fts_deltas(&entry.schema, &rows, lsn)?;
+            }
+        }
+        Ok(())
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Going back
+    // -----------------------------------------------------------------------------------------
+
+    pub fn mark(&self) -> Mark {
+        Mark { undo: self.undo.len(), logged: self.logged.len(), arena: self.arena.len() }
+    }
+
+    pub fn savepoint(&mut self, name: &str) {
+        self.savepoints.push((name.to_owned(), self.mark()));
+    }
+
+    fn find_savepoint(&self, name: &str) -> Result<usize> {
+        let found = self.savepoints.iter().rposition(|(n, _)| n == name);
+        found.ok_or_else(|| DovetailError::sql("3B001", format!("savepoint \"{name}\" does not exist")))
+    }
+
+    pub fn release_savepoint(&mut self, name: &str) -> Result<()> {
+        let at = self.find_savepoint(name)?;
+        self.savepoints.truncate(at);
+        Ok(())
+    }
+
+    pub fn rollback_to_savepoint(&mut self, db: &Database, name: &str) -> Result<()> {
+        let at = self.find_savepoint(name)?;
+        self.undo_to(db, self.savepoints[at].1);
+        self.savepoints.truncate(at + 1);
+        Ok(())
+    }
+
+    pub fn undo_to(&mut self, db: &Database, mark: Mark) {
+        self.deltas.retain(|d| d.undo < mark.undo);
+        self.undo_rows(db, mark.undo);
+        self.indexed_to = self.indexed_to.min(mark.undo);
+        self.logged.truncate(mark.logged);
+        self.arena.truncate(mark.arena);
+    }
+
+    /// Undoes everything after `target` in the undo log. Errors cannot be reported to anybody who could
+    /// do something about them.
+    fn undo_rows(&mut self, db: &Database, target: usize) {
+        let id = self.id();
+        let lsn = db.wal.current_lsn();
+        // Rows to delete from a table without indexes.
+        let mut inserted: Vec<Key> = vec![];
+        while self.undo.len() > target {
+            let at = self.undo.len() - 1;
+            let Some(undo) = self.undo.pop() else { break };
+            let (table, key, row, in_store, in_run) = match undo {
+                Undo::Schema { catalog, tables } => {
+                    for (id, entry) in tables {
+                        if let Some(written) = self.tables.get_mut(&id) {
+                            written.entry = entry;
+                        }
+                    }
+                    if let Some(undone) = std::mem::replace(&mut self.catalog, catalog) {
+                        let before = self.catalog.clone().unwrap_or_else(|| db.catalog());
+                        db.drop_trees([&*undone], &before);
+                    }
+                    continue;
+                }
+                Undo::Delete { table, key } => (table, key, None, false, false),
+                Undo::Restore { table, key, row, in_version_store } => (table, key, Some(row), in_version_store, false),
+                Undo::RestoreFromRun { table, key } => {
+                    let row = db.version_store.row_in_run(table, &key, id);
+                    debug_assert!(row.is_some(), "the version of an open transaction is missing");
+                    let Some(row) = row else { continue };
+                    (table, key, Some(row.into()), true, true)
+                }
+            };
+            let Some(written) = self.tables.get_mut(&table) else { continue };
+            let entry = written.entry.clone();
+            if row.is_none() && entry.indexes.is_empty() {
+                written.added -= 1;
+                inserted.push(key);
+                let next = self.undo[target.min(self.undo.len())..].last();
+                if !matches!(next, Some(Undo::Delete { table: t, .. }) if *t == table) {
+                    let _ = entry.tree.delete_batch_8(&inserted, lsn);
+                    inserted.clear();
+                }
+                continue;
+            }
+            let current = entry.tree.get(&key).ok().flatten().filter(|row| is_live(row));
+            let previous = row.as_deref().filter(|row| is_live(row));
+            written.added += previous.is_some() as i64 - current.is_some() as i64;
+            // The old version goes back into the tree before it leaves the version store, so that readers
+            // always find it.
+            let _ = match &row {
+                Some(row) => entry.tree.insert(&key, row, lsn, true),
+                None => entry.tree.delete(&key, lsn).map(|_| ()),
+            };
+            for index in &entry.indexes {
+                if is_list(index) && at >= self.indexed_to {
+                    continue;
+                }
+                let _ = match (&current, previous) {
+                    (current, Some(previous)) => index.replace_row(&entry.schema, &key, current.as_deref(), previous, lsn),
+                    (Some(current), None) => index.unindex_row(&entry.schema, &key, current, lsn),
+                    (None, None) => Ok(()),
+                };
+            }
+            if in_run {
+                db.version_store.remove_from_run(table, &key, id);
+            } else if in_store {
+                db.version_store.pop_version_by_xmax(table, &key, id);
+            }
+        }
+    }
+
+    pub fn rollback(mut self, db: &Database) {
+        self.roll_back(db);
+    }
+
+    fn roll_back(&mut self, db: &Database) {
+        let has_changes = !self.undo.is_empty();
+        self.deltas.clear();
+        self.undo_rows(db, 0);
+        if has_changes {
+            db.txn_mgr.abort(self.id());
+        } else {
+            db.txn_mgr.end_read_only(self.id());
+        }
+        self.release(db);
+    }
+
+    /// Gives back all locks.
+    fn release(&mut self, db: &Database) {
+        for written in self.tables.values() {
+            written.entry.state.writers.fetch_sub(1, Ordering::SeqCst);
+        }
+        self.tables.clear();
+        for row in self.shares.drain(..) {
+            let mut shard = db.shares.shard(&row).lock().unwrap();
+            if let Some(owners) = shard.get_mut(&row) {
+                owners.retain(|id| *id != self.snapshot.txn_id);
+                if owners.is_empty() {
+                    shard.remove(&row);
+                }
+            }
+        }
+        for state in self.changing.drain(..) {
+            state.changing.store(0, Ordering::SeqCst);
+        }
+        if std::mem::take(&mut self.has_schema_lock) {
+            db.unlock_schema();
+        }
+        db.lock_mgr.release_all_8(self.id(), &self.locks, self.lock_shards);
+        self.locks.clear();
+        if std::mem::take(&mut self.has_written) {
+            db.pool.end_write_txn();
+        }
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Commit
+    // -----------------------------------------------------------------------------------------
+
+    pub fn commit(mut self, db: &Database) -> Result<()> {
+        match self.commit_changes(db) {
+            Ok(()) => {
+                self.release(db);
+                if !self.undo.is_empty() {
+                    db.collect_old_versions();
+                }
+                // Outside of the transaction, which would make the checkpoint wait.
+                db.maybe_auto_checkpoint();
+                Ok(())
+            }
+            Err(e) => {
+                self.roll_back(db);
+                Err(e)
+            }
+        }
+    }
+
+    fn commit_changes(&mut self, db: &Database) -> Result<()> {
+        if !self.has_written {
+            db.txn_mgr.end_read_only(self.id());
+            return Ok(());
+        }
+        self.flush_deltas(db)?;
+        if !self.logged.is_empty() || self.catalog.is_some() {
+            db.log_json_keys()?;
+        }
+        // A checkpoint must find the rows and the catalog either both committed or not at all.
+        let _gate = db.checkpoint_gate.read().unwrap();
+        if let Some(own) = &self.catalog {
+            let mut changes = vec![];
+            for change in catalog::difference(&db.catalog(), own) {
+                let (start, end) = self.arena.push(&change)?;
+                changes.push(Logged { table: CATALOG_TABLE, key: [0; 8], start, end, is_delete: false });
+            }
+            // The rows after them may be in new tables.
+            self.logged.splice(0..0, changes);
+        }
+        if !self.logged.is_empty() {
+            self.write_log(db)?;
+        }
+        db.txn_mgr.commit(self.id());
+        // Whoever sees the new catalog also sees the rows, but not the other way round.
+        if let Some(own) = self.catalog.take() {
+            let earlier = self.undo.iter().filter_map(|u| match u {
+                Undo::Schema { catalog, .. } => catalog.as_deref(),
+                _ => None,
+            });
+            db.set_catalog(own, earlier);
+        }
+        for written in self.tables.values() {
+            written.entry.state.rows.fetch_add(written.added, Ordering::Relaxed);
+        }
+        Ok(())
+    }
+
+    fn write_log(&mut self, db: &Database) -> Result<()> {
+        let id = self.snapshot.txn_id;
+        let rows = &self.logged;
+        if let Some(file) = self.arena.spilled()? {
+            let mut file = BufReader::with_capacity(64 * 1024, file);
+            let mut row = Vec::with_capacity(2048);
+            let mut position = 0;
+            db.wal.commit_chunked_batch(id, rows.len().div_ceil(FILE_CHUNK), |chunk, lsn, previous, out| {
+                let mut result = Ok(());
+                WalRecord::encode_batch_ops_into(lsn, id, previous, out, |w| {
+                    for r in rows.iter().skip(chunk * FILE_CHUNK).take(FILE_CHUNK) {
+                        if r.is_delete {
+                            w.delete_row(r.table, &r.key);
+                            continue;
+                        }
+                        if position != r.start {
+                            result = file.seek(SeekFrom::Start(r.start)).map(|_| ());
+                        }
+                        row.resize((r.end - r.start) as usize, 0);
+                        if result.is_ok() {
+                            result = file.read_exact(&mut row);
+                        }
+                        if result.is_err() {
+                            return;
+                        }
+                        position = r.end;
+                        w.put_row(r.table, &r.key, &row);
+                    }
+                });
+                Ok(result?)
+            })?;
+            return Ok(());
+        }
+        let arena = &self.arena.ram;
+        let bytes = |r: &Logged| &arena[r.start as usize..r.end as usize];
+        let records = if rows.len() > 1 { rows.len().div_ceil(LOG_CHUNK) } else { 1 };
+        db.wal.commit_streaming_batch(id, records, |first, out| {
+            if let [r] = rows[..] {
+                if r.is_delete {
+                    WalRecord::encode_delete_row_into(first, id, 0, r.table, &r.key, out);
+                } else {
+                    WalRecord::encode_put_row_into(first, id, 0, r.table, &r.key, bytes(&r), out);
+                }
+                return Ok(());
+            }
+            out.reserve(arena.len() + rows.len() * 14 + records * 64 + 64);
+            for (i, chunk) in rows.chunks(LOG_CHUNK).enumerate() {
+                let lsn = first + i as u64;
+                let previous = if i == 0 { 0 } else { lsn - 1 };
+                WalRecord::encode_batch_ops_into(lsn, id, previous, out, |w| {
+                    for r in chunk {
+                        if r.is_delete {
+                            w.delete_row(r.table, &r.key);
+                        } else {
+                            w.put_row(r.table, &r.key, bytes(r));
+                        }
+                    }
+                });
+            }
+            Ok(())
+        })?;
+        Ok(())
+    }
+}
+
+/// How the database lets transactions change tables and the schema.
+impl Database {
+    pub(crate) fn catalog(&self) -> Arc<Catalog> {
+        self.catalog.read().unwrap().clone()
+    }
+
+    /// Counts a transaction, or 0 for a write outside of one, among the writers of a table. Waits for another one that changes its
+    /// definition.
+    pub(crate) fn enter_table(&self, entry: &TableEntry, id: TxnId) -> Result<()> {
+        let state = &entry.state;
+        let end = Instant::now() + TABLE_WAIT;
+        loop {
+            // `SeqCst` here and in `Tx::lock_table`: one of the two sees the other.
+            state.writers.fetch_add(1, Ordering::SeqCst);
+            let changing = state.changing.load(Ordering::SeqCst);
+            if changing == id && id != 0 {
+                return Ok(());
+            }
+            if changing == 0 {
+                if state.current.load(Ordering::SeqCst) == entry.definition {
+                    return Ok(());
+                }
+                state.writers.fetch_sub(1, Ordering::SeqCst);
+                return Err(DovetailError::StalePlan);
+            }
+            state.writers.fetch_sub(1, Ordering::SeqCst);
+            dovetail_common::error::check_query_canceled()?;
+            if Instant::now() >= end {
+                return Err(DovetailError::sql("55P03", "canceling statement due to lock timeout"));
+            }
+            std::thread::sleep(Duration::from_micros(200));
+        }
+    }
+
+    fn lock_schema(&self) -> Result<()> {
+        let locked = self.schema_lock.lock().unwrap();
+        let (mut locked, waited) = self.schema_unlocked.wait_timeout_while(locked, TABLE_WAIT, |locked| *locked).unwrap();
+        if waited.timed_out() {
+            return Err(DovetailError::sql("55P03", "canceling statement due to lock timeout"));
+        }
+        *locked = true;
+        Ok(())
+    }
+
+    fn unlock_schema(&self) {
+        *self.schema_lock.lock().unwrap() = false;
+        self.schema_unlocked.notify_one();
+    }
+
+    /// Publishes a committed catalog. `earlier` are those that the transaction had before it.
+    fn set_catalog<'a>(&self, new: Arc<Catalog>, earlier: impl Iterator<Item = &'a Catalog>) {
+        let old = std::mem::replace(&mut *self.catalog.write().unwrap(), new.clone());
+        for (id, entry) in &old.by_id {
+            match new.by_id.get(id) {
+                Some(after) if Arc::ptr_eq(&after.state, &entry.state) => {}
+                _ => entry.state.current.store(GONE, Ordering::SeqCst),
+            }
+        }
+        for entry in new.by_id.values() {
+            entry.state.current.store(entry.definition, Ordering::SeqCst);
+        }
+        self.drop_trees(earlier, &new);
+        self.drop_trees([&*old], &new);
+    }
+
+    /// The next checkpoint gives back the pages of trees that are in none of the `kept` tables, once
+    /// nobody reads them anymore.
+    fn drop_trees<'a>(&self, old: impl IntoIterator<Item = &'a Catalog>, kept: &Catalog) {
+        let kept: std::collections::HashSet<*const BTree> = kept.trees().map(Arc::as_ptr).collect();
+        let mut dropped = self.dropped.lock().unwrap();
+        for tree in old.into_iter().flat_map(Catalog::trees) {
+            if !kept.contains(&Arc::as_ptr(tree)) && !dropped.iter().any(|t| Arc::ptr_eq(t, tree)) {
+                dropped.push(tree.clone());
+            }
+        }
+    }
+}

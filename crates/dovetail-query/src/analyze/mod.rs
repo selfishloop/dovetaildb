@@ -14,6 +14,7 @@ use crate::func::{self, Kind};
 use crate::plan::*;
 
 mod expr;
+pub use expr::symbol;
 mod group;
 pub mod write;
 

@@ -15,6 +15,7 @@ use dovetail_storage::BTree;
 
 use crate::json_index::{self, JsonIndex, JsonIndexKind};
 use crate::rules::{Predicate, Rules};
+use crate::session::split_name;
 
 pub(crate) const DICT_KEY: [u8; 4] = u32::MAX.to_be_bytes();
 const VIEW_PREFIX: [u8; 2] = [0xFE, 0x02];
@@ -207,6 +208,8 @@ pub(crate) struct Position {
     pub is_called: bool,
     /// How many further values the log already covers.
     pub logged: i64,
+    /// How many values the last record of the log covered.
+    pub batch: i64,
 }
 
 /// Values of a sequence that are written to the log at once.
@@ -223,14 +226,14 @@ impl Sequence {
             SqlType::Int4 => i32::MAX as i64,
             _ => i64::MAX,
         };
-        let state = Arc::new(Mutex::new(Position { last: 1, is_called: false, logged: 0 }));
+        let state = Arc::new(Mutex::new(Position { last: 1, is_called: false, logged: 0, batch: 0 }));
         Sequence { name, id, ty, start: 1, increment: 1, min: 1, max, cycle: false, owner: None, state }
     }
 
     /// Where the sequence goes on after a crash.
     pub fn covered(&self, at: &Position) -> Position {
         let last = at.last.saturating_add(self.increment.saturating_mul(at.logged)).clamp(self.min, self.max);
-        Position { last, is_called: at.is_called || at.logged > 0, logged: 0 }
+        Position { last, is_called: at.is_called || at.logged > 0, logged: 0, batch: 0 }
     }
 
     /// The value after `at`.
@@ -320,7 +323,9 @@ impl Catalog {
     }
 
     pub fn table_with_index(&self, index: &str) -> Option<&Arc<TableEntry>> {
-        self.tables.values().find(|t| t.index(index).is_some() || t.primary_key().is_some_and(|k| k.0.name == index))
+        let (schema, short) = split_name(index);
+        let is_key = |t: &TableEntry| split_name(t.name()).0 == schema && t.primary_key().is_some_and(|k| k.0.name == short);
+        self.tables.values().find(|t| t.index(index).is_some() || is_key(t))
     }
 
     /// Foreign keys that refer to the table: the other table and the number of its constraint.
@@ -336,7 +341,7 @@ impl Catalog {
         found
     }
 
-    /// Whether something in `public` has this name: tables, views, sequences and indexes share names.
+    /// Whether something has this name: tables, views, sequences and indexes share names.
     pub fn has_relation(&self, name: &str) -> bool {
         self.tables.contains_key(name)
             || self.views.contains_key(name)
@@ -1062,7 +1067,7 @@ pub(crate) fn load(
                 let (start, increment, min, max) = (input.i64()?, input.i64()?, input.i64()?, input.i64()?);
                 let (cycle, owned) = (input.u8()? != 0, input.u8()? != 0);
                 let owner = (input.u32()?, input.u32()? as usize);
-                let at = Position { last: input.i64()?, is_called: input.u8()? != 0, logged: 0 };
+                let at = Position { last: input.i64()?, is_called: input.u8()? != 0, logged: 0, batch: 0 };
                 let owner = owned.then_some(owner);
                 let state = Arc::new(Mutex::new(at));
                 let sequence = Sequence { name: name(2)?, id, ty, start, increment, min, max, cycle, owner, state };
@@ -1163,7 +1168,7 @@ pub(crate) fn load(
         let name = catalog.free_name(&format!("{}_{}_seq", table.name(), table.schema.columns[*column].name));
         let mut sequence = Sequence::new(name.clone(), new_id(), table.columns[*column].ty.clone());
         sequence.owner = Some((*id, *column));
-        sequence.state = Arc::new(Mutex::new(Position { last: *next, is_called: false, logged: 0 }));
+        sequence.state = Arc::new(Mutex::new(Position { last: *next, is_called: false, logged: 0, batch: 0 }));
         let mut changed = table.copy();
         changed.columns[*column].default = Some(nextval(&name));
         catalog.replace_table(&table, changed);

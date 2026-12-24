@@ -1,0 +1,466 @@
+pg_catalog.pg_aggregate 2600 r aggfnoid:p aggkind:t aggnumdirectargs:s aggtransfn:p aggfinalfn:p aggcombinefn:p aggserialfn:p aggdeserialfn:p aggmtransfn:p aggminvtransfn:p aggmfinalfn:p aggfinalextra:b aggmfinalextra:b aggfinalmodify:t aggmfinalmodify:t aggsortop:o aggtranstype:o aggtransspace:i aggmtranstype:o aggmtransspace:i agginitval:t? aggminitval:t?
+pg_catalog.pg_am 2601 r oid:o amname:n amhandler:p amtype:t
+pg_catalog.pg_amop 2602 r oid:o amopfamily:o amoplefttype:o amoprighttype:o amopstrategy:s amoppurpose:t amopopr:o amopmethod:o amopsortfamily:o
+pg_catalog.pg_amproc 2603 r oid:o amprocfamily:o amproclefttype:o amprocrighttype:o amprocnum:s amproc:p
+pg_catalog.pg_attrdef 2604 r oid:o adrelid:o adnum:s adbin:t
+pg_catalog.pg_attribute 1249 r attrelid:o attname:n atttypid:o attlen:s attnum:s atttypmod:i attndims:s attbyval:b attalign:t attstorage:t attcompression:t attnotnull:b atthasdef:b atthasmissing:b attidentity:t attgenerated:t attisdropped:b attislocal:b attinhcount:s attcollation:o attstattarget:s? attacl:t[]? attoptions:t[]? attfdwoptions:t[]? attmissingval:t[]?
+pg_catalog.pg_auth_members 1261 r oid:o roleid:o member:o grantor:o admin_option:b inherit_option:b set_option:b
+pg_catalog.pg_authid 1260 r oid:o rolname:n rolsuper:b rolinherit:b rolcreaterole:b rolcreatedb:b rolcanlogin:b rolreplication:b rolbypassrls:b rolconnlimit:i rolpassword:t? rolvaliduntil:z?
+pg_catalog.pg_available_extension_versions 12085 v name:n? version:t? installed:b? superuser:b? trusted:b? relocatable:b? schema:n? requires:n[]? comment:t?
+pg_catalog.pg_available_extensions 12081 v name:n? default_version:t? installed_version:t? comment:t?
+pg_catalog.pg_cast 2605 r oid:o castsource:o casttarget:o castfunc:o castcontext:t castmethod:t
+pg_catalog.pg_class 1259 r oid:o relname:n relnamespace:o reltype:o reloftype:o relowner:o relam:o relfilenode:o reltablespace:o relpages:i reltuples:f relallvisible:i relallfrozen:i reltoastrelid:o relhasindex:b relisshared:b relpersistence:t relkind:t relnatts:s relchecks:s relhasrules:b relhastriggers:b relhassubclass:b relrowsecurity:b relforcerowsecurity:b relispopulated:b relreplident:t relispartition:b relrewrite:o relfrozenxid:o relminmxid:o relacl:t[]? reloptions:t[]? relpartbound:t?
+pg_catalog.pg_collation 3456 r oid:o collname:n collnamespace:o collowner:o collprovider:t collisdeterministic:b collencoding:i collcollate:t? collctype:t? colllocale:t? collicurules:t? collversion:t?
+pg_catalog.pg_constraint 2606 r oid:o conname:n connamespace:o contype:t condeferrable:b condeferred:b conenforced:b convalidated:b conrelid:o contypid:o conindid:o conparentid:o confrelid:o confupdtype:t confdeltype:t confmatchtype:t conislocal:b coninhcount:s connoinherit:b conperiod:b conkey:s[]? confkey:s[]? conpfeqop:o[]? conppeqop:o[]? conffeqop:o[]? confdelsetcols:s[]? conexclop:o[]? conbin:t?
+pg_catalog.pg_conversion 2607 r oid:o conname:n connamespace:o conowner:o conforencoding:i contoencoding:i conproc:p condefault:b
+pg_catalog.pg_cursors 12077 v name:t? statement:t? is_holdable:b? is_binary:b? is_scrollable:b? creation_time:z?
+pg_catalog.pg_database 1262 r oid:o datname:n datdba:o encoding:i datlocprovider:t datistemplate:b datallowconn:b dathasloginevt:b datconnlimit:i datfrozenxid:o datminmxid:o dattablespace:o datcollate:t datctype:t datlocale:t? daticurules:t? datcollversion:t? datacl:t[]?
+pg_catalog.pg_db_role_setting 2964 r setdatabase:o setrole:o setconfig:t[]?
+pg_catalog.pg_default_acl 826 r oid:o defaclrole:o defaclnamespace:o defaclobjtype:t defaclacl:t[]
+pg_catalog.pg_depend 2608 r classid:o objid:o objsubid:i refclassid:o refobjid:o refobjsubid:i deptype:t
+pg_catalog.pg_description 2609 r objoid:o classoid:o objsubid:i description:t
+pg_catalog.pg_enum 3501 r oid:o enumtypid:o enumsortorder:f enumlabel:n
+pg_catalog.pg_event_trigger 3466 r oid:o evtname:n evtevent:n evtowner:o evtfoid:o evtenabled:t evttags:t[]?
+pg_catalog.pg_extension 3079 r oid:o extname:n extowner:o extnamespace:o extrelocatable:b extversion:t extconfig:o[]? extcondition:t[]?
+pg_catalog.pg_foreign_data_wrapper 2328 r oid:o fdwname:n fdwowner:o fdwhandler:o fdwvalidator:o fdwacl:t[]? fdwoptions:t[]?
+pg_catalog.pg_foreign_server 1417 r oid:o srvname:n srvowner:o srvfdw:o srvtype:t? srvversion:t? srvacl:t[]? srvoptions:t[]?
+pg_catalog.pg_foreign_table 3118 r ftrelid:o ftserver:o ftoptions:t[]?
+pg_catalog.pg_group 12010 v groname:n? grosysid:o? grolist:o[]?
+pg_catalog.pg_index 2610 r indexrelid:o indrelid:o indnatts:s indnkeyatts:s indisunique:b indnullsnotdistinct:b indisprimary:b indisexclusion:b indimmediate:b indisclustered:b indisvalid:b indcheckxmin:b indisready:b indislive:b indisreplident:b indkey:S indcollation:O indclass:O indoption:S indexprs:t? indpred:t?
+pg_catalog.pg_indexes 12043 v schemaname:n? tablename:n? indexname:n? tablespace:n? indexdef:t?
+pg_catalog.pg_inherits 2611 r inhrelid:o inhparent:o inhseqno:i inhdetachpending:b
+pg_catalog.pg_init_privs 3394 r objoid:o classoid:o objsubid:i privtype:t initprivs:t[]
+pg_catalog.pg_language 2612 r oid:o lanname:n lanowner:o lanispl:b lanpltrusted:b lanplcallfoid:o laninline:o lanvalidator:o lanacl:t[]?
+pg_catalog.pg_largeobject 2613 r loid:o pageno:i data:B
+pg_catalog.pg_largeobject_metadata 2995 r oid:o lomowner:o lomacl:t[]?
+pg_catalog.pg_locks 12073 v locktype:t? database:o? relation:o? page:i? tuple:s? virtualxid:t? transactionid:o? classid:o? objid:o? objsubid:s? virtualtransaction:t? pid:i? mode:t? granted:b? fastpath:b? waitstart:z?
+pg_catalog.pg_matviews 12038 v schemaname:n? matviewname:n? matviewowner:n? tablespace:n? hasindexes:b? ispopulated:b? definition:t?
+pg_catalog.pg_namespace 2615 r oid:o nspname:n nspowner:o nspacl:t[]?
+pg_catalog.pg_opclass 2616 r oid:o opcmethod:o opcname:n opcnamespace:o opcowner:o opcfamily:o opcintype:o opcdefault:b opckeytype:o
+pg_catalog.pg_operator 2617 r oid:o oprname:n oprnamespace:o oprowner:o oprkind:t oprcanmerge:b oprcanhash:b oprleft:o oprright:o oprresult:o oprcom:o oprnegate:o oprcode:p oprrest:p oprjoin:p
+pg_catalog.pg_opfamily 2753 r oid:o opfmethod:o opfname:n opfnamespace:o opfowner:o
+pg_catalog.pg_parameter_acl 6243 r oid:o parname:t paracl:t[]?
+pg_catalog.pg_partitioned_table 3350 r partrelid:o partstrat:t partnatts:s partdefid:o partattrs:S partclass:O partcollation:O partexprs:t?
+pg_catalog.pg_policies 12018 v schemaname:n? tablename:n? policyname:n? permissive:t? roles:n[]? cmd:t? qual:t? with_check:t?
+pg_catalog.pg_policy 3256 r oid:o polname:n polrelid:o polcmd:t polpermissive:b polroles:o[] polqual:t? polwithcheck:t?
+pg_catalog.pg_prepared_statements 12095 v name:t? statement:t? prepare_time:z? parameter_types:y[]? result_types:y[]? from_sql:b? generic_plans:l? custom_plans:l?
+pg_catalog.pg_prepared_xacts 12090 v transaction:o? gid:t? prepared:z? owner:n? database:n?
+pg_catalog.pg_proc 1255 r oid:o proname:n pronamespace:o proowner:o prolang:o procost:f prorows:f provariadic:o prosupport:p prokind:t prosecdef:b proleakproof:b proisstrict:b proretset:b provolatile:t proparallel:t pronargs:s pronargdefaults:s prorettype:o proargtypes:O proallargtypes:o[]? proargmodes:t[]? proargnames:t[]? proargdefaults:t? protrftypes:o[]? prosrc:t probin:t? prosqlbody:t? proconfig:t[]? proacl:t[]?
+pg_catalog.pg_publication 6104 r oid:o pubname:n pubowner:o puballtables:b pubinsert:b pubupdate:b pubdelete:b pubtruncate:b pubviaroot:b pubgencols:t
+pg_catalog.pg_publication_namespace 6237 r oid:o pnpubid:o pnnspid:o
+pg_catalog.pg_publication_rel 6106 r oid:o prpubid:o prrelid:o prqual:t? prattrs:S?
+pg_catalog.pg_publication_tables 12068 v pubname:n? schemaname:n? tablename:n? attnames:n[]? rowfilter:t?
+pg_catalog.pg_range 3541 r rngtypid:o rngsubtype:o rngmultitypid:o rngcollation:o rngsubopc:o rngcanonical:p rngsubdiff:p
+pg_catalog.pg_rewrite 2618 r oid:o rulename:n ev_class:o ev_type:t ev_enabled:t is_instead:b ev_qual:t ev_action:t
+pg_catalog.pg_roles 12000 v rolname:n? rolsuper:b? rolinherit:b? rolcreaterole:b? rolcreatedb:b? rolcanlogin:b? rolreplication:b? rolconnlimit:i? rolpassword:t? rolvaliduntil:z? rolbypassrls:b? rolconfig:t[]? oid:o?
+pg_catalog.pg_rules 12023 v schemaname:n? tablename:n? rulename:n? definition:t?
+pg_catalog.pg_seclabel 3596 r objoid:o classoid:o objsubid:i provider:t label:t
+pg_catalog.pg_seclabels 12099 v objoid:o? classoid:o? objsubid:i? objtype:t? objnamespace:o? objname:t? provider:t? label:t?
+pg_catalog.pg_sequence 2224 r seqrelid:o seqtypid:o seqstart:l seqincrement:l seqmax:l seqmin:l seqcache:l seqcycle:b
+pg_catalog.pg_sequences 12048 v schemaname:n? sequencename:n? sequenceowner:n? data_type:y? start_value:l? min_value:l? max_value:l? increment_by:l? cycle:b? cache_size:l? last_value:l?
+pg_catalog.pg_settings 12104 v name:t? setting:t? unit:t? category:t? short_desc:t? extra_desc:t? context:t? vartype:t? source:t? min_val:t? max_val:t? enumvals:t[]? boot_val:t? reset_val:t? sourcefile:t? sourceline:i? pending_restart:b?
+pg_catalog.pg_shadow 12005 v usename:n? usesysid:o? usecreatedb:b? usesuper:b? userepl:b? usebypassrls:b? passwd:t? valuntil:z? useconfig:t[]?
+pg_catalog.pg_shdepend 1214 r dbid:o classid:o objid:o objsubid:i refclassid:o refobjid:o deptype:t
+pg_catalog.pg_shdescription 2396 r objoid:o classoid:o description:t
+pg_catalog.pg_shseclabel 3592 r objoid:o classoid:o provider:t label:t
+pg_catalog.pg_stat_activity 12226 v datid:o? datname:n? pid:i? leader_pid:i? usesysid:o? usename:n? application_name:t? client_addr:t? client_hostname:t? client_port:i? backend_start:z? xact_start:z? query_start:z? state_change:z? wait_event_type:t? wait_event:t? state:t? backend_xid:o? backend_xmin:o? query_id:l? query:t? backend_type:t?
+pg_catalog.pg_stat_all_indexes 12187 v relid:o? indexrelid:o? schemaname:n? relname:n? indexrelname:n? idx_scan:l? last_idx_scan:z? idx_tup_read:l? idx_tup_fetch:l?
+pg_catalog.pg_stat_all_tables 12146 v relid:o? schemaname:n? relname:n? seq_scan:l? last_seq_scan:z? seq_tup_read:l? idx_scan:l? last_idx_scan:z? idx_tup_fetch:l? n_tup_ins:l? n_tup_upd:l? n_tup_del:l? n_tup_hot_upd:l? n_tup_newpage_upd:l? n_live_tup:l? n_dead_tup:l? n_mod_since_analyze:l? n_ins_since_vacuum:l? last_vacuum:z? last_autovacuum:z? last_analyze:z? last_autoanalyze:z? vacuum_count:l? autovacuum_count:l? analyze_count:l? autoanalyze_count:l? total_vacuum_time:d? total_autovacuum_time:d? total_analyze_time:d? total_autoanalyze_time:d?
+pg_catalog.pg_stat_database 12270 v datid:o? datname:n? numbackends:i? xact_commit:l? xact_rollback:l? blks_read:l? blks_hit:l? tup_returned:l? tup_fetched:l? tup_inserted:l? tup_updated:l? tup_deleted:l? conflicts:l? temp_files:l? temp_bytes:l? deadlocks:l? checksum_failures:l? checksum_last_failure:z? blk_read_time:d? blk_write_time:d? session_time:d? active_time:d? idle_in_transaction_time:d? sessions:l? sessions_abandoned:l? sessions_fatal:l? sessions_killed:l? parallel_workers_to_launch:l? parallel_workers_launched:l? stats_reset:z?
+pg_catalog.pg_stat_database_conflicts 12275 v datid:o? datname:n? confl_tablespace:l? confl_lock:l? confl_snapshot:l? confl_bufferpin:l? confl_deadlock:l? confl_active_logicalslot:l?
+pg_catalog.pg_stat_user_functions 12279 v funcid:o? schemaname:n? funcname:n? calls:l? total_time:d? self_time:d?
+pg_catalog.pg_stat_user_indexes 12196 v relid:o? indexrelid:o? schemaname:n? relname:n? indexrelname:n? idx_scan:l? last_idx_scan:z? idx_tup_read:l? idx_tup_fetch:l?
+pg_catalog.pg_stat_user_tables 12165 v relid:o? schemaname:n? relname:n? seq_scan:l? last_seq_scan:z? seq_tup_read:l? idx_scan:l? last_idx_scan:z? idx_tup_fetch:l? n_tup_ins:l? n_tup_upd:l? n_tup_del:l? n_tup_hot_upd:l? n_tup_newpage_upd:l? n_live_tup:l? n_dead_tup:l? n_mod_since_analyze:l? n_ins_since_vacuum:l? last_vacuum:z? last_autovacuum:z? last_analyze:z? last_autoanalyze:z? vacuum_count:l? autovacuum_count:l? analyze_count:l? autoanalyze_count:l? total_vacuum_time:d? total_autovacuum_time:d? total_analyze_time:d? total_autoanalyze_time:d?
+pg_catalog.pg_statio_all_indexes 12200 v relid:o? indexrelid:o? schemaname:n? relname:n? indexrelname:n? idx_blks_read:l? idx_blks_hit:l?
+pg_catalog.pg_statio_all_sequences 12213 v relid:o? schemaname:n? relname:n? blks_read:l? blks_hit:l?
+pg_catalog.pg_statio_all_tables 12174 v relid:o? schemaname:n? relname:n? heap_blks_read:l? heap_blks_hit:l? idx_blks_read:l? idx_blks_hit:l? toast_blks_read:l? toast_blks_hit:l? tidx_blks_read:l? tidx_blks_hit:l?
+pg_catalog.pg_statio_user_indexes 12209 v relid:o? indexrelid:o? schemaname:n? relname:n? indexrelname:n? idx_blks_read:l? idx_blks_hit:l?
+pg_catalog.pg_statio_user_sequences 12222 v relid:o? schemaname:n? relname:n? blks_read:l? blks_hit:l?
+pg_catalog.pg_statio_user_tables 12183 v relid:o? schemaname:n? relname:n? heap_blks_read:l? heap_blks_hit:l? idx_blks_read:l? idx_blks_hit:l? toast_blks_read:l? toast_blks_hit:l? tidx_blks_read:l? tidx_blks_hit:l?
+pg_catalog.pg_statistic_ext 3381 r oid:o stxrelid:o stxname:n stxnamespace:o stxowner:o stxkeys:S stxstattarget:s? stxkind:t[] stxexprs:t?
+pg_catalog.pg_statistic_ext_data 3429 r stxoid:o stxdinherit:b stxdndistinct:t? stxddependencies:t? stxdmcv:t? stxdexpr:t[]?
+pg_catalog.pg_stats 12053 v schemaname:n? tablename:n? attname:n? inherited:b? null_frac:f? avg_width:i? n_distinct:f? most_common_vals:t[]? most_common_freqs:f[]? histogram_bounds:t[]? correlation:f? most_common_elems:t[]? most_common_elem_freqs:f[]? elem_count_histogram:f[]? range_length_histogram:t[]? range_empty_frac:f? range_bounds_histogram:t[]?
+pg_catalog.pg_subscription 6100 r oid:o subdbid:o subskiplsn:t subname:n subowner:o subenabled:b subbinary:b substream:t subtwophasestate:t subdisableonerr:b subpasswordrequired:b subrunasowner:b subfailover:b subconninfo:t subslotname:n? subsynccommit:t subpublications:t[] suborigin:t?
+pg_catalog.pg_subscription_rel 6102 r srsubid:o srrelid:o srsubstate:t srsublsn:t?
+pg_catalog.pg_tables 12033 v schemaname:n? tablename:n? tableowner:n? tablespace:n? hasindexes:b? hasrules:b? hastriggers:b? rowsecurity:b?
+pg_catalog.pg_tablespace 1213 r oid:o spcname:n spcowner:o spcacl:t[]? spcoptions:t[]?
+pg_catalog.pg_timezone_abbrevs 12122 v abbrev:t? utc_offset:I? is_dst:b?
+pg_catalog.pg_timezone_names 12126 v name:t? abbrev:t? utc_offset:I? is_dst:b?
+pg_catalog.pg_transform 3576 r oid:o trftype:o trflang:o trffromsql:p trftosql:p
+pg_catalog.pg_trigger 2620 r oid:o tgrelid:o tgparentid:o tgname:n tgfoid:o tgtype:s tgenabled:t tgisinternal:b tgconstrrelid:o tgconstrindid:o tgconstraint:o tgdeferrable:b tginitdeferred:b tgnargs:s tgattr:S tgargs:B tgqual:t? tgoldtable:n? tgnewtable:n?
+pg_catalog.pg_ts_config 3602 r oid:o cfgname:n cfgnamespace:o cfgowner:o cfgparser:o
+pg_catalog.pg_ts_config_map 3603 r mapcfg:o maptokentype:i mapseqno:i mapdict:o
+pg_catalog.pg_ts_dict 3600 r oid:o dictname:n dictnamespace:o dictowner:o dicttemplate:o dictinitoption:t?
+pg_catalog.pg_ts_parser 3601 r oid:o prsname:n prsnamespace:o prsstart:p prstoken:p prsend:p prsheadline:p prslextype:p
+pg_catalog.pg_ts_template 3764 r oid:o tmplname:n tmplnamespace:o tmplinit:p tmpllexize:p
+pg_catalog.pg_type 1247 r oid:o typname:n typnamespace:o typowner:o typlen:s typbyval:b typtype:t typcategory:t typispreferred:b typisdefined:b typdelim:t typrelid:o typsubscript:p typelem:o typarray:o typinput:p typoutput:p typreceive:p typsend:p typmodin:p typmodout:p typanalyze:p typalign:t typstorage:t typnotnull:b typbasetype:o typtypmod:i typndims:i typcollation:o typdefaultbin:t? typdefault:t? typacl:t[]?
+pg_catalog.pg_user 12014 v usename:n? usesysid:o? usecreatedb:b? usesuper:b? userepl:b? usebypassrls:b? passwd:t? valuntil:z? useconfig:t[]?
+pg_catalog.pg_user_mapping 1418 r oid:o umuser:o umserver:o umoptions:t[]?
+pg_catalog.pg_user_mappings 12338 v umid:o? srvid:o? srvname:n? umuser:o? usename:n? umoptions:t[]?
+pg_catalog.pg_views 12028 v schemaname:n? viewname:n? viewowner:n? definition:t?
+information_schema.administrable_role_authorizations 13400 v grantee:n? role_name:n? is_grantable:v?
+information_schema.applicable_roles 13405 v grantee:n? role_name:n? is_grantable:v?
+information_schema.attributes 13410 v udt_catalog:n? udt_schema:n? udt_name:n? attribute_name:n? ordinal_position:i? attribute_default:v? is_nullable:v? data_type:v? character_maximum_length:i? character_octet_length:i? character_set_catalog:n? character_set_schema:n? character_set_name:n? collation_catalog:n? collation_schema:n? collation_name:n? numeric_precision:i? numeric_precision_radix:i? numeric_scale:i? datetime_precision:i? interval_type:v? interval_precision:i? attribute_udt_catalog:n? attribute_udt_schema:n? attribute_udt_name:n? scope_catalog:n? scope_schema:n? scope_name:n? maximum_cardinality:i? dtd_identifier:n? is_derived_reference_attribute:v?
+information_schema.character_sets 13415 v character_set_catalog:n? character_set_schema:n? character_set_name:n? character_repertoire:n? form_of_use:n? default_collate_catalog:n? default_collate_schema:n? default_collate_name:n?
+information_schema.check_constraint_routine_usage 13420 v constraint_catalog:n? constraint_schema:n? constraint_name:n? specific_catalog:n? specific_schema:n? specific_name:n?
+information_schema.check_constraints 13425 v constraint_catalog:n? constraint_schema:n? constraint_name:n? check_clause:v?
+information_schema.collation_character_set_applicability 13430 v collation_catalog:n? collation_schema:n? collation_name:n? character_set_catalog:n? character_set_schema:n? character_set_name:n?
+information_schema.collations 13435 v collation_catalog:n? collation_schema:n? collation_name:n? pad_attribute:v?
+information_schema.column_column_usage 13440 v table_catalog:n? table_schema:n? table_name:n? column_name:n? dependent_column:n?
+information_schema.column_domain_usage 13445 v domain_catalog:n? domain_schema:n? domain_name:n? table_catalog:n? table_schema:n? table_name:n? column_name:n?
+information_schema.column_options 13450 v table_catalog:n? table_schema:n? table_name:n? column_name:n? option_name:n? option_value:v?
+information_schema.column_privileges 13455 v grantor:n? grantee:n? table_catalog:n? table_schema:n? table_name:n? column_name:n? privilege_type:v? is_grantable:v?
+information_schema.column_udt_usage 13460 v udt_catalog:n? udt_schema:n? udt_name:n? table_catalog:n? table_schema:n? table_name:n? column_name:n?
+information_schema.columns 13465 v table_catalog:n? table_schema:n? table_name:n? column_name:n? ordinal_position:i? column_default:v? is_nullable:v? data_type:v? character_maximum_length:i? character_octet_length:i? numeric_precision:i? numeric_precision_radix:i? numeric_scale:i? datetime_precision:i? interval_type:v? interval_precision:i? character_set_catalog:n? character_set_schema:n? character_set_name:n? collation_catalog:n? collation_schema:n? collation_name:n? domain_catalog:n? domain_schema:n? domain_name:n? udt_catalog:n? udt_schema:n? udt_name:n? scope_catalog:n? scope_schema:n? scope_name:n? maximum_cardinality:i? dtd_identifier:n? is_self_referencing:v? is_identity:v? identity_generation:v? identity_start:v? identity_increment:v? identity_maximum:v? identity_minimum:v? identity_cycle:v? is_generated:v? generation_expression:v? is_updatable:v?
+information_schema.constraint_column_usage 13470 v table_catalog:n? table_schema:n? table_name:n? column_name:n? constraint_catalog:n? constraint_schema:n? constraint_name:n?
+information_schema.constraint_table_usage 13475 v table_catalog:n? table_schema:n? table_name:n? constraint_catalog:n? constraint_schema:n? constraint_name:n?
+information_schema.data_type_privileges 13480 v object_catalog:n? object_schema:n? object_name:n? object_type:v? dtd_identifier:n?
+information_schema.domain_constraints 13485 v constraint_catalog:n? constraint_schema:n? constraint_name:n? domain_catalog:n? domain_schema:n? domain_name:n? is_deferrable:v? initially_deferred:v?
+information_schema.domain_udt_usage 13490 v udt_catalog:n? udt_schema:n? udt_name:n? domain_catalog:n? domain_schema:n? domain_name:n?
+information_schema.domains 13495 v domain_catalog:n? domain_schema:n? domain_name:n? data_type:v? character_maximum_length:i? character_octet_length:i? character_set_catalog:n? character_set_schema:n? character_set_name:n? collation_catalog:n? collation_schema:n? collation_name:n? numeric_precision:i? numeric_precision_radix:i? numeric_scale:i? datetime_precision:i? interval_type:v? interval_precision:i? domain_default:v? udt_catalog:n? udt_schema:n? udt_name:n? scope_catalog:n? scope_schema:n? scope_name:n? maximum_cardinality:i? dtd_identifier:n?
+information_schema.element_types 13500 v object_catalog:n? object_schema:n? object_name:n? object_type:v? collection_type_identifier:n? data_type:v? character_maximum_length:i? character_octet_length:i? character_set_catalog:n? character_set_schema:n? character_set_name:n? collation_catalog:n? collation_schema:n? collation_name:n? numeric_precision:i? numeric_precision_radix:i? numeric_scale:i? datetime_precision:i? interval_type:v? interval_precision:i? udt_catalog:n? udt_schema:n? udt_name:n? scope_catalog:n? scope_schema:n? scope_name:n? maximum_cardinality:i? dtd_identifier:n?
+information_schema.enabled_roles 13505 v role_name:n?
+information_schema.foreign_data_wrapper_options 13510 v foreign_data_wrapper_catalog:n? foreign_data_wrapper_name:n? option_name:n? option_value:v?
+information_schema.foreign_data_wrappers 13515 v foreign_data_wrapper_catalog:n? foreign_data_wrapper_name:n? authorization_identifier:n? library_name:v? foreign_data_wrapper_language:v?
+information_schema.foreign_server_options 13520 v foreign_server_catalog:n? foreign_server_name:n? option_name:n? option_value:v?
+information_schema.foreign_servers 13525 v foreign_server_catalog:n? foreign_server_name:n? foreign_data_wrapper_catalog:n? foreign_data_wrapper_name:n? foreign_server_type:v? foreign_server_version:v? authorization_identifier:n?
+information_schema.foreign_table_options 13530 v foreign_table_catalog:n? foreign_table_schema:n? foreign_table_name:n? option_name:n? option_value:v?
+information_schema.foreign_tables 13535 v foreign_table_catalog:n? foreign_table_schema:n? foreign_table_name:n? foreign_server_catalog:n? foreign_server_name:n?
+information_schema.information_schema_catalog_name 13540 v catalog_name:n?
+information_schema.key_column_usage 13545 v constraint_catalog:n? constraint_schema:n? constraint_name:n? table_catalog:n? table_schema:n? table_name:n? column_name:n? ordinal_position:i? position_in_unique_constraint:i?
+information_schema.parameters 13550 v specific_catalog:n? specific_schema:n? specific_name:n? ordinal_position:i? parameter_mode:v? is_result:v? as_locator:v? parameter_name:n? data_type:v? character_maximum_length:i? character_octet_length:i? character_set_catalog:n? character_set_schema:n? character_set_name:n? collation_catalog:n? collation_schema:n? collation_name:n? numeric_precision:i? numeric_precision_radix:i? numeric_scale:i? datetime_precision:i? interval_type:v? interval_precision:i? udt_catalog:n? udt_schema:n? udt_name:n? scope_catalog:n? scope_schema:n? scope_name:n? maximum_cardinality:i? dtd_identifier:n? parameter_default:v?
+information_schema.referential_constraints 13555 v constraint_catalog:n? constraint_schema:n? constraint_name:n? unique_constraint_catalog:n? unique_constraint_schema:n? unique_constraint_name:n? match_option:v? update_rule:v? delete_rule:v?
+information_schema.role_column_grants 13560 v grantor:n? grantee:n? table_catalog:n? table_schema:n? table_name:n? column_name:n? privilege_type:v? is_grantable:v?
+information_schema.role_routine_grants 13565 v grantor:n? grantee:n? specific_catalog:n? specific_schema:n? specific_name:n? routine_catalog:n? routine_schema:n? routine_name:n? privilege_type:v? is_grantable:v?
+information_schema.role_table_grants 13570 v grantor:n? grantee:n? table_catalog:n? table_schema:n? table_name:n? privilege_type:v? is_grantable:v? with_hierarchy:v?
+information_schema.role_udt_grants 13575 v grantor:n? grantee:n? udt_catalog:n? udt_schema:n? udt_name:n? privilege_type:v? is_grantable:v?
+information_schema.role_usage_grants 13580 v grantor:n? grantee:n? object_catalog:n? object_schema:n? object_name:n? object_type:v? privilege_type:v? is_grantable:v?
+information_schema.routine_column_usage 13585 v specific_catalog:n? specific_schema:n? specific_name:n? routine_catalog:n? routine_schema:n? routine_name:n? table_catalog:n? table_schema:n? table_name:n? column_name:n?
+information_schema.routine_privileges 13590 v grantor:n? grantee:n? specific_catalog:n? specific_schema:n? specific_name:n? routine_catalog:n? routine_schema:n? routine_name:n? privilege_type:v? is_grantable:v?
+information_schema.routine_routine_usage 13595 v specific_catalog:n? specific_schema:n? specific_name:n? routine_catalog:n? routine_schema:n? routine_name:n?
+information_schema.routine_sequence_usage 13600 v specific_catalog:n? specific_schema:n? specific_name:n? routine_catalog:n? routine_schema:n? routine_name:n? sequence_catalog:n? sequence_schema:n? sequence_name:n?
+information_schema.routine_table_usage 13605 v specific_catalog:n? specific_schema:n? specific_name:n? routine_catalog:n? routine_schema:n? routine_name:n? table_catalog:n? table_schema:n? table_name:n?
+information_schema.routines 13610 v specific_catalog:n? specific_schema:n? specific_name:n? routine_catalog:n? routine_schema:n? routine_name:n? routine_type:v? module_catalog:n? module_schema:n? module_name:n? udt_catalog:n? udt_schema:n? udt_name:n? data_type:v? character_maximum_length:i? character_octet_length:i? character_set_catalog:n? character_set_schema:n? character_set_name:n? collation_catalog:n? collation_schema:n? collation_name:n? numeric_precision:i? numeric_precision_radix:i? numeric_scale:i? datetime_precision:i? interval_type:v? interval_precision:i? type_udt_catalog:n? type_udt_schema:n? type_udt_name:n? scope_catalog:n? scope_schema:n? scope_name:n? maximum_cardinality:i? dtd_identifier:n? routine_body:v? routine_definition:v? external_name:v? external_language:v? parameter_style:v? is_deterministic:v? sql_data_access:v? is_null_call:v? sql_path:v? schema_level_routine:v? max_dynamic_result_sets:i? is_user_defined_cast:v? is_implicitly_invocable:v? security_type:v? to_sql_specific_catalog:n? to_sql_specific_schema:n? to_sql_specific_name:n? as_locator:v? created:z? last_altered:z? new_savepoint_level:v? is_udt_dependent:v? result_cast_from_data_type:v? result_cast_as_locator:v? result_cast_char_max_length:i? result_cast_char_octet_length:i? result_cast_char_set_catalog:n? result_cast_char_set_schema:n? result_cast_char_set_name:n? result_cast_collation_catalog:n? result_cast_collation_schema:n? result_cast_collation_name:n? result_cast_numeric_precision:i? result_cast_numeric_precision_radix:i? result_cast_numeric_scale:i? result_cast_datetime_precision:i? result_cast_interval_type:v? result_cast_interval_precision:i? result_cast_type_udt_catalog:n? result_cast_type_udt_schema:n? result_cast_type_udt_name:n? result_cast_scope_catalog:n? result_cast_scope_schema:n? result_cast_scope_name:n? result_cast_maximum_cardinality:i? result_cast_dtd_identifier:n?
+information_schema.schemata 13615 v catalog_name:n? schema_name:n? schema_owner:n? default_character_set_catalog:n? default_character_set_schema:n? default_character_set_name:n? sql_path:v?
+information_schema.sequences 13620 v sequence_catalog:n? sequence_schema:n? sequence_name:n? data_type:v? numeric_precision:i? numeric_precision_radix:i? numeric_scale:i? start_value:v? minimum_value:v? maximum_value:v? increment:v? cycle_option:v?
+information_schema.table_constraints 13625 v constraint_catalog:n? constraint_schema:n? constraint_name:n? table_catalog:n? table_schema:n? table_name:n? constraint_type:v? is_deferrable:v? initially_deferred:v? enforced:v? nulls_distinct:v?
+information_schema.table_privileges 13630 v grantor:n? grantee:n? table_catalog:n? table_schema:n? table_name:n? privilege_type:v? is_grantable:v? with_hierarchy:v?
+information_schema.tables 13635 v table_catalog:n? table_schema:n? table_name:n? table_type:v? self_referencing_column_name:n? reference_generation:v? user_defined_type_catalog:n? user_defined_type_schema:n? user_defined_type_name:n? is_insertable_into:v? is_typed:v? commit_action:v?
+information_schema.triggered_update_columns 13640 v trigger_catalog:n? trigger_schema:n? trigger_name:n? event_object_catalog:n? event_object_schema:n? event_object_table:n? event_object_column:n?
+information_schema.triggers 13645 v trigger_catalog:n? trigger_schema:n? trigger_name:n? event_manipulation:v? event_object_catalog:n? event_object_schema:n? event_object_table:n? action_order:i? action_condition:v? action_statement:v? action_orientation:v? action_timing:v? action_reference_old_table:n? action_reference_new_table:n? action_reference_old_row:n? action_reference_new_row:n? created:z?
+information_schema.udt_privileges 13650 v grantor:n? grantee:n? udt_catalog:n? udt_schema:n? udt_name:n? privilege_type:v? is_grantable:v?
+information_schema.usage_privileges 13655 v grantor:n? grantee:n? object_catalog:n? object_schema:n? object_name:n? object_type:v? privilege_type:v? is_grantable:v?
+information_schema.user_defined_types 13660 v user_defined_type_catalog:n? user_defined_type_schema:n? user_defined_type_name:n? user_defined_type_category:v? is_instantiable:v? is_final:v? ordering_form:v? ordering_category:v? ordering_routine_catalog:n? ordering_routine_schema:n? ordering_routine_name:n? reference_type:v? data_type:v? character_maximum_length:i? character_octet_length:i? character_set_catalog:n? character_set_schema:n? character_set_name:n? collation_catalog:n? collation_schema:n? collation_name:n? numeric_precision:i? numeric_precision_radix:i? numeric_scale:i? datetime_precision:i? interval_type:v? interval_precision:i? source_dtd_identifier:n? ref_dtd_identifier:n?
+information_schema.user_mapping_options 13665 v authorization_identifier:n? foreign_server_catalog:n? foreign_server_name:n? option_name:n? option_value:v?
+information_schema.user_mappings 13670 v authorization_identifier:n? foreign_server_catalog:n? foreign_server_name:n?
+information_schema.view_column_usage 13675 v view_catalog:n? view_schema:n? view_name:n? table_catalog:n? table_schema:n? table_name:n? column_name:n?
+information_schema.view_routine_usage 13680 v table_catalog:n? table_schema:n? table_name:n? specific_catalog:n? specific_schema:n? specific_name:n?
+information_schema.view_table_usage 13685 v view_catalog:n? view_schema:n? view_name:n? table_catalog:n? table_schema:n? table_name:n?
+information_schema.views 13690 v table_catalog:n? table_schema:n? table_name:n? view_definition:v? check_option:v? is_updatable:v? is_insertable_into:v? is_trigger_updatable:v? is_trigger_deletable:v? is_trigger_insertable_into:v?
+=pg_type	16	bool	11	10	1	t	b	B	t	t	,	0	-	0	1000	boolin	boolout	boolrecv	boolsend	-	-	-	c	p	f	0	-1	0	0	\N	\N	\N
+=pg_type	17	bytea	11	10	-1	f	b	U	f	t	,	0	-	0	1001	byteain	byteaout	bytearecv	byteasend	-	-	-	i	x	f	0	-1	0	0	\N	\N	\N
+=pg_type	18	char	11	10	1	t	b	Z	f	t	,	0	-	0	1002	charin	charout	charrecv	charsend	-	-	-	c	p	f	0	-1	0	0	\N	\N	\N
+=pg_type	19	name	11	10	64	f	b	S	f	t	,	0	raw_array_subscript_handler	18	1003	namein	nameout	namerecv	namesend	-	-	-	c	p	f	0	-1	0	950	\N	\N	\N
+=pg_type	20	int8	11	10	8	t	b	N	f	t	,	0	-	0	1016	int8in	int8out	int8recv	int8send	-	-	-	d	p	f	0	-1	0	0	\N	\N	\N
+=pg_type	21	int2	11	10	2	t	b	N	f	t	,	0	-	0	1005	int2in	int2out	int2recv	int2send	-	-	-	s	p	f	0	-1	0	0	\N	\N	\N
+=pg_type	22	int2vector	11	10	-1	f	b	A	f	t	,	0	array_subscript_handler	21	1006	int2vectorin	int2vectorout	int2vectorrecv	int2vectorsend	-	-	-	i	p	f	0	-1	0	0	\N	\N	\N
+=pg_type	23	int4	11	10	4	t	b	N	f	t	,	0	-	0	1007	int4in	int4out	int4recv	int4send	-	-	-	i	p	f	0	-1	0	0	\N	\N	\N
+=pg_type	24	regproc	11	10	4	t	b	N	f	t	,	0	-	0	1008	regprocin	regprocout	regprocrecv	regprocsend	-	-	-	i	p	f	0	-1	0	0	\N	\N	\N
+=pg_type	25	text	11	10	-1	f	b	S	t	t	,	0	-	0	1009	textin	textout	textrecv	textsend	-	-	-	i	x	f	0	-1	0	100	\N	\N	\N
+=pg_type	26	oid	11	10	4	t	b	N	t	t	,	0	-	0	1028	oidin	oidout	oidrecv	oidsend	-	-	-	i	p	f	0	-1	0	0	\N	\N	\N
+=pg_type	28	xid	11	10	4	t	b	U	f	t	,	0	-	0	1011	xidin	xidout	xidrecv	xidsend	-	-	-	i	p	f	0	-1	0	0	\N	\N	\N
+=pg_type	30	oidvector	11	10	-1	f	b	A	f	t	,	0	array_subscript_handler	26	1013	oidvectorin	oidvectorout	oidvectorrecv	oidvectorsend	-	-	-	i	p	f	0	-1	0	0	\N	\N	\N
+=pg_type	114	json	11	10	-1	f	b	U	f	t	,	0	-	0	199	json_in	json_out	json_recv	json_send	-	-	-	i	x	f	0	-1	0	0	\N	\N	\N
+=pg_type	199	_json	11	10	-1	f	b	A	f	t	,	0	array_subscript_handler	114	0	array_in	array_out	array_recv	array_send	-	-	array_typanalyze	i	x	f	0	-1	0	0	\N	\N	\N
+=pg_type	700	float4	11	10	4	t	b	N	f	t	,	0	-	0	1021	float4in	float4out	float4recv	float4send	-	-	-	i	p	f	0	-1	0	0	\N	\N	\N
+=pg_type	701	float8	11	10	8	t	b	N	t	t	,	0	-	0	1022	float8in	float8out	float8recv	float8send	-	-	-	d	p	f	0	-1	0	0	\N	\N	\N
+=pg_type	705	unknown	11	10	-2	f	p	X	f	t	,	0	-	0	0	unknownin	unknownout	unknownrecv	unknownsend	-	-	-	c	p	f	0	-1	0	0	\N	\N	\N
+=pg_type	1000	_bool	11	10	-1	f	b	A	f	t	,	0	array_subscript_handler	16	0	array_in	array_out	array_recv	array_send	-	-	array_typanalyze	i	x	f	0	-1	0	0	\N	\N	\N
+=pg_type	1001	_bytea	11	10	-1	f	b	A	f	t	,	0	array_subscript_handler	17	0	array_in	array_out	array_recv	array_send	-	-	array_typanalyze	i	x	f	0	-1	0	0	\N	\N	\N
+=pg_type	1002	_char	11	10	-1	f	b	A	f	t	,	0	array_subscript_handler	18	0	array_in	array_out	array_recv	array_send	-	-	array_typanalyze	i	x	f	0	-1	0	0	\N	\N	\N
+=pg_type	1003	_name	11	10	-1	f	b	A	f	t	,	0	array_subscript_handler	19	0	array_in	array_out	array_recv	array_send	-	-	array_typanalyze	i	x	f	0	-1	0	950	\N	\N	\N
+=pg_type	1005	_int2	11	10	-1	f	b	A	f	t	,	0	array_subscript_handler	21	0	array_in	array_out	array_recv	array_send	-	-	array_typanalyze	i	x	f	0	-1	0	0	\N	\N	\N
+=pg_type	1006	_int2vector	11	10	-1	f	b	A	f	t	,	0	array_subscript_handler	22	0	array_in	array_out	array_recv	array_send	-	-	array_typanalyze	i	x	f	0	-1	0	0	\N	\N	\N
+=pg_type	1007	_int4	11	10	-1	f	b	A	f	t	,	0	array_subscript_handler	23	0	array_in	array_out	array_recv	array_send	-	-	array_typanalyze	i	x	f	0	-1	0	0	\N	\N	\N
+=pg_type	1008	_regproc	11	10	-1	f	b	A	f	t	,	0	array_subscript_handler	24	0	array_in	array_out	array_recv	array_send	-	-	array_typanalyze	i	x	f	0	-1	0	0	\N	\N	\N
+=pg_type	1009	_text	11	10	-1	f	b	A	f	t	,	0	array_subscript_handler	25	0	array_in	array_out	array_recv	array_send	-	-	array_typanalyze	i	x	f	0	-1	0	100	\N	\N	\N
+=pg_type	1013	_oidvector	11	10	-1	f	b	A	f	t	,	0	array_subscript_handler	30	0	array_in	array_out	array_recv	array_send	-	-	array_typanalyze	i	x	f	0	-1	0	0	\N	\N	\N
+=pg_type	1014	_bpchar	11	10	-1	f	b	A	f	t	,	0	array_subscript_handler	1042	0	array_in	array_out	array_recv	array_send	bpchartypmodin	bpchartypmodout	array_typanalyze	i	x	f	0	-1	0	100	\N	\N	\N
+=pg_type	1015	_varchar	11	10	-1	f	b	A	f	t	,	0	array_subscript_handler	1043	0	array_in	array_out	array_recv	array_send	varchartypmodin	varchartypmodout	array_typanalyze	i	x	f	0	-1	0	100	\N	\N	\N
+=pg_type	1016	_int8	11	10	-1	f	b	A	f	t	,	0	array_subscript_handler	20	0	array_in	array_out	array_recv	array_send	-	-	array_typanalyze	d	x	f	0	-1	0	0	\N	\N	\N
+=pg_type	1021	_float4	11	10	-1	f	b	A	f	t	,	0	array_subscript_handler	700	0	array_in	array_out	array_recv	array_send	-	-	array_typanalyze	i	x	f	0	-1	0	0	\N	\N	\N
+=pg_type	1022	_float8	11	10	-1	f	b	A	f	t	,	0	array_subscript_handler	701	0	array_in	array_out	array_recv	array_send	-	-	array_typanalyze	d	x	f	0	-1	0	0	\N	\N	\N
+=pg_type	1028	_oid	11	10	-1	f	b	A	f	t	,	0	array_subscript_handler	26	0	array_in	array_out	array_recv	array_send	-	-	array_typanalyze	i	x	f	0	-1	0	0	\N	\N	\N
+=pg_type	1042	bpchar	11	10	-1	f	b	S	f	t	,	0	-	0	1014	bpcharin	bpcharout	bpcharrecv	bpcharsend	bpchartypmodin	bpchartypmodout	-	i	x	f	0	-1	0	100	\N	\N	\N
+=pg_type	1043	varchar	11	10	-1	f	b	S	f	t	,	0	-	0	1015	varcharin	varcharout	varcharrecv	varcharsend	varchartypmodin	varchartypmodout	-	i	x	f	0	-1	0	100	\N	\N	\N
+=pg_type	1082	date	11	10	4	t	b	D	f	t	,	0	-	0	1182	date_in	date_out	date_recv	date_send	-	-	-	i	p	f	0	-1	0	0	\N	\N	\N
+=pg_type	1083	time	11	10	8	t	b	D	f	t	,	0	-	0	1183	time_in	time_out	time_recv	time_send	timetypmodin	timetypmodout	-	d	p	f	0	-1	0	0	\N	\N	\N
+=pg_type	1114	timestamp	11	10	8	t	b	D	f	t	,	0	-	0	1115	timestamp_in	timestamp_out	timestamp_recv	timestamp_send	timestamptypmodin	timestamptypmodout	-	d	p	f	0	-1	0	0	\N	\N	\N
+=pg_type	1115	_timestamp	11	10	-1	f	b	A	f	t	,	0	array_subscript_handler	1114	0	array_in	array_out	array_recv	array_send	timestamptypmodin	timestamptypmodout	array_typanalyze	d	x	f	0	-1	0	0	\N	\N	\N
+=pg_type	1182	_date	11	10	-1	f	b	A	f	t	,	0	array_subscript_handler	1082	0	array_in	array_out	array_recv	array_send	-	-	array_typanalyze	i	x	f	0	-1	0	0	\N	\N	\N
+=pg_type	1183	_time	11	10	-1	f	b	A	f	t	,	0	array_subscript_handler	1083	0	array_in	array_out	array_recv	array_send	timetypmodin	timetypmodout	array_typanalyze	d	x	f	0	-1	0	0	\N	\N	\N
+=pg_type	1184	timestamptz	11	10	8	t	b	D	t	t	,	0	-	0	1185	timestamptz_in	timestamptz_out	timestamptz_recv	timestamptz_send	timestamptztypmodin	timestamptztypmodout	-	d	p	f	0	-1	0	0	\N	\N	\N
+=pg_type	1185	_timestamptz	11	10	-1	f	b	A	f	t	,	0	array_subscript_handler	1184	0	array_in	array_out	array_recv	array_send	timestamptztypmodin	timestamptztypmodout	array_typanalyze	d	x	f	0	-1	0	0	\N	\N	\N
+=pg_type	1186	interval	11	10	16	f	b	T	t	t	,	0	-	0	1187	interval_in	interval_out	interval_recv	interval_send	intervaltypmodin	intervaltypmodout	-	d	p	f	0	-1	0	0	\N	\N	\N
+=pg_type	1187	_interval	11	10	-1	f	b	A	f	t	,	0	array_subscript_handler	1186	0	array_in	array_out	array_recv	array_send	intervaltypmodin	intervaltypmodout	array_typanalyze	d	x	f	0	-1	0	0	\N	\N	\N
+=pg_type	1231	_numeric	11	10	-1	f	b	A	f	t	,	0	array_subscript_handler	1700	0	array_in	array_out	array_recv	array_send	numerictypmodin	numerictypmodout	array_typanalyze	i	x	f	0	-1	0	0	\N	\N	\N
+=pg_type	1700	numeric	11	10	-1	f	b	N	f	t	,	0	-	0	1231	numeric_in	numeric_out	numeric_recv	numeric_send	numerictypmodin	numerictypmodout	-	i	m	f	0	-1	0	0	\N	\N	\N
+=pg_type	2205	regclass	11	10	4	t	b	N	f	t	,	0	-	0	2210	regclassin	regclassout	regclassrecv	regclasssend	-	-	-	i	p	f	0	-1	0	0	\N	\N	\N
+=pg_type	2206	regtype	11	10	4	t	b	N	f	t	,	0	-	0	2211	regtypein	regtypeout	regtyperecv	regtypesend	-	-	-	i	p	f	0	-1	0	0	\N	\N	\N
+=pg_type	2210	_regclass	11	10	-1	f	b	A	f	t	,	0	array_subscript_handler	2205	0	array_in	array_out	array_recv	array_send	-	-	array_typanalyze	i	x	f	0	-1	0	0	\N	\N	\N
+=pg_type	2211	_regtype	11	10	-1	f	b	A	f	t	,	0	array_subscript_handler	2206	0	array_in	array_out	array_recv	array_send	-	-	array_typanalyze	i	x	f	0	-1	0	0	\N	\N	\N
+=pg_type	2249	record	11	10	-1	f	p	P	f	t	,	0	-	0	2287	record_in	record_out	record_recv	record_send	-	-	-	d	x	f	0	-1	0	0	\N	\N	\N
+=pg_type	2276	any	11	10	4	t	p	P	f	t	,	0	-	0	0	any_in	any_out	-	-	-	-	-	i	p	f	0	-1	0	0	\N	\N	\N
+=pg_type	2277	anyarray	11	10	-1	f	p	P	f	t	,	0	-	0	0	anyarray_in	anyarray_out	anyarray_recv	anyarray_send	-	-	-	d	x	f	0	-1	0	0	\N	\N	\N
+=pg_type	2278	void	11	10	4	t	p	P	f	t	,	0	-	0	0	void_in	void_out	void_recv	void_send	-	-	-	i	p	f	0	-1	0	0	\N	\N	\N
+=pg_type	2283	anyelement	11	10	4	t	p	P	f	t	,	0	-	0	0	anyelement_in	anyelement_out	-	-	-	-	-	i	p	f	0	-1	0	0	\N	\N	\N
+=pg_type	2287	_record	11	10	-1	f	p	P	f	t	,	0	array_subscript_handler	2249	0	array_in	array_out	array_recv	array_send	-	-	array_typanalyze	d	x	f	0	-1	0	0	\N	\N	\N
+=pg_type	2950	uuid	11	10	16	f	b	U	f	t	,	0	-	0	2951	uuid_in	uuid_out	uuid_recv	uuid_send	-	-	-	c	p	f	0	-1	0	0	\N	\N	\N
+=pg_type	2951	_uuid	11	10	-1	f	b	A	f	t	,	0	array_subscript_handler	2950	0	array_in	array_out	array_recv	array_send	-	-	array_typanalyze	i	x	f	0	-1	0	0	\N	\N	\N
+=pg_type	3802	jsonb	11	10	-1	f	b	U	f	t	,	0	jsonb_subscript_handler	0	3807	jsonb_in	jsonb_out	jsonb_recv	jsonb_send	-	-	-	i	x	f	0	-1	0	0	\N	\N	\N
+=pg_type	3807	_jsonb	11	10	-1	f	b	A	f	t	,	0	array_subscript_handler	3802	0	array_in	array_out	array_recv	array_send	-	-	array_typanalyze	i	x	f	0	-1	0	0	\N	\N	\N
+=pg_type	4089	regnamespace	11	10	4	t	b	N	f	t	,	0	-	0	4090	regnamespacein	regnamespaceout	regnamespacerecv	regnamespacesend	-	-	-	i	p	f	0	-1	0	0	\N	\N	\N
+=pg_type	4090	_regnamespace	11	10	-1	f	b	A	f	t	,	0	array_subscript_handler	4089	0	array_in	array_out	array_recv	array_send	-	-	array_typanalyze	i	x	f	0	-1	0	0	\N	\N	\N
+=pg_type	4096	regrole	11	10	4	t	b	N	f	t	,	0	-	0	4097	regrolein	regroleout	regrolerecv	regrolesend	-	-	-	i	p	f	0	-1	0	0	\N	\N	\N
+=pg_type	4097	_regrole	11	10	-1	f	b	A	f	t	,	0	array_subscript_handler	4096	0	array_in	array_out	array_recv	array_send	-	-	array_typanalyze	i	x	f	0	-1	0	0	\N	\N	\N
+=pg_proc	3	heap_tableam_handler	11	10	12	1	0	0	-	f	f	f	t	f	v	s	1	0	269	2281	\N	\N	\N	\N	\N	heap_tableam_handler	\N	\N	\N	\N
+=pg_proc	31	byteaout	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	2275	17	\N	\N	\N	\N	\N	byteaout	\N	\N	\N	\N
+=pg_proc	33	charout	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	2275	18	\N	\N	\N	\N	\N	charout	\N	\N	\N	\N
+=pg_proc	34	namein	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	19	2275	\N	\N	\N	\N	\N	namein	\N	\N	\N	\N
+=pg_proc	35	nameout	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	2275	19	\N	\N	\N	\N	\N	nameout	\N	\N	\N	\N
+=pg_proc	38	int2in	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	21	2275	\N	\N	\N	\N	\N	int2in	\N	\N	\N	\N
+=pg_proc	39	int2out	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	2275	21	\N	\N	\N	\N	\N	int2out	\N	\N	\N	\N
+=pg_proc	40	int2vectorin	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	22	2275	\N	\N	\N	\N	\N	int2vectorin	\N	\N	\N	\N
+=pg_proc	41	int2vectorout	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	2275	22	\N	\N	\N	\N	\N	int2vectorout	\N	\N	\N	\N
+=pg_proc	42	int4in	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	23	2275	\N	\N	\N	\N	\N	int4in	\N	\N	\N	\N
+=pg_proc	43	int4out	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	2275	23	\N	\N	\N	\N	\N	int4out	\N	\N	\N	\N
+=pg_proc	44	regprocin	11	10	12	1	0	0	-	f	f	f	t	f	s	s	1	0	24	2275	\N	\N	\N	\N	\N	regprocin	\N	\N	\N	\N
+=pg_proc	45	regprocout	11	10	12	1	0	0	-	f	f	f	t	f	s	s	1	0	2275	24	\N	\N	\N	\N	\N	regprocout	\N	\N	\N	\N
+=pg_proc	46	textin	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	25	2275	\N	\N	\N	\N	\N	textin	\N	\N	\N	\N
+=pg_proc	47	textout	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	2275	25	\N	\N	\N	\N	\N	textout	\N	\N	\N	\N
+=pg_proc	50	xidin	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	28	2275	\N	\N	\N	\N	\N	xidin	\N	\N	\N	\N
+=pg_proc	51	xidout	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	2275	28	\N	\N	\N	\N	\N	xidout	\N	\N	\N	\N
+=pg_proc	54	oidvectorin	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	30	2275	\N	\N	\N	\N	\N	oidvectorin	\N	\N	\N	\N
+=pg_proc	55	oidvectorout	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	2275	30	\N	\N	\N	\N	\N	oidvectorout	\N	\N	\N	\N
+=pg_proc	109	unknownin	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	705	2275	\N	\N	\N	\N	\N	unknownin	\N	\N	\N	\N
+=pg_proc	110	unknownout	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	2275	705	\N	\N	\N	\N	\N	unknownout	\N	\N	\N	\N
+=pg_proc	200	float4in	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	700	2275	\N	\N	\N	\N	\N	float4in	\N	\N	\N	\N
+=pg_proc	201	float4out	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	2275	700	\N	\N	\N	\N	\N	float4out	\N	\N	\N	\N
+=pg_proc	214	float8in	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	701	2275	\N	\N	\N	\N	\N	float8in	\N	\N	\N	\N
+=pg_proc	215	float8out	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	2275	701	\N	\N	\N	\N	\N	float8out	\N	\N	\N	\N
+=pg_proc	321	json_in	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	114	2275	\N	\N	\N	\N	\N	json_in	\N	\N	\N	\N
+=pg_proc	322	json_out	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	2275	114	\N	\N	\N	\N	\N	json_out	\N	\N	\N	\N
+=pg_proc	323	json_recv	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	114	2281	\N	\N	\N	\N	\N	json_recv	\N	\N	\N	\N
+=pg_proc	324	json_send	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	17	114	\N	\N	\N	\N	\N	json_send	\N	\N	\N	\N
+=pg_proc	330	bthandler	11	10	12	1	0	0	-	f	f	f	t	f	v	s	1	0	325	2281	\N	\N	\N	\N	\N	bthandler	\N	\N	\N	\N
+=pg_proc	331	hashhandler	11	10	12	1	0	0	-	f	f	f	t	f	v	s	1	0	325	2281	\N	\N	\N	\N	\N	hashhandler	\N	\N	\N	\N
+=pg_proc	332	gisthandler	11	10	12	1	0	0	-	f	f	f	t	f	v	s	1	0	325	2281	\N	\N	\N	\N	\N	gisthandler	\N	\N	\N	\N
+=pg_proc	333	ginhandler	11	10	12	1	0	0	-	f	f	f	t	f	v	s	1	0	325	2281	\N	\N	\N	\N	\N	ginhandler	\N	\N	\N	\N
+=pg_proc	334	spghandler	11	10	12	1	0	0	-	f	f	f	t	f	v	s	1	0	325	2281	\N	\N	\N	\N	\N	spghandler	\N	\N	\N	\N
+=pg_proc	335	brinhandler	11	10	12	1	0	0	-	f	f	f	t	f	v	s	1	0	325	2281	\N	\N	\N	\N	\N	brinhandler	\N	\N	\N	\N
+=pg_proc	460	int8in	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	20	2275	\N	\N	\N	\N	\N	int8in	\N	\N	\N	\N
+=pg_proc	461	int8out	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	2275	20	\N	\N	\N	\N	\N	int8out	\N	\N	\N	\N
+=pg_proc	750	array_in	11	10	12	1	0	0	-	f	f	f	t	f	s	s	3	0	2277	2275 26 23	\N	\N	\N	\N	\N	array_in	\N	\N	\N	\N
+=pg_proc	751	array_out	11	10	12	1	0	0	-	f	f	f	t	f	s	s	1	0	2275	2277	\N	\N	\N	\N	\N	array_out	\N	\N	\N	\N
+=pg_proc	1044	bpcharin	11	10	12	1	0	0	-	f	f	f	t	f	i	s	3	0	1042	2275 26 23	\N	\N	\N	\N	\N	bpcharin	\N	\N	\N	\N
+=pg_proc	1045	bpcharout	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	2275	1042	\N	\N	\N	\N	\N	bpcharout	\N	\N	\N	\N
+=pg_proc	1046	varcharin	11	10	12	1	0	0	-	f	f	f	t	f	i	s	3	0	1043	2275 26 23	\N	\N	\N	\N	\N	varcharin	\N	\N	\N	\N
+=pg_proc	1047	varcharout	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	2275	1043	\N	\N	\N	\N	\N	varcharout	\N	\N	\N	\N
+=pg_proc	1084	date_in	11	10	12	1	0	0	-	f	f	f	t	f	s	s	1	0	1082	2275	\N	\N	\N	\N	\N	date_in	\N	\N	\N	\N
+=pg_proc	1085	date_out	11	10	12	1	0	0	-	f	f	f	t	f	s	s	1	0	2275	1082	\N	\N	\N	\N	\N	date_out	\N	\N	\N	\N
+=pg_proc	1143	time_in	11	10	12	1	0	0	-	f	f	f	t	f	s	s	3	0	1083	2275 26 23	\N	\N	\N	\N	\N	time_in	\N	\N	\N	\N
+=pg_proc	1144	time_out	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	2275	1083	\N	\N	\N	\N	\N	time_out	\N	\N	\N	\N
+=pg_proc	1150	timestamptz_in	11	10	12	1	0	0	-	f	f	f	t	f	s	s	3	0	1184	2275 26 23	\N	\N	\N	\N	\N	timestamptz_in	\N	\N	\N	\N
+=pg_proc	1151	timestamptz_out	11	10	12	1	0	0	-	f	f	f	t	f	s	s	1	0	2275	1184	\N	\N	\N	\N	\N	timestamptz_out	\N	\N	\N	\N
+=pg_proc	1160	interval_in	11	10	12	1	0	0	-	f	f	f	t	f	s	s	3	0	1186	2275 26 23	\N	\N	\N	\N	\N	interval_in	\N	\N	\N	\N
+=pg_proc	1161	interval_out	11	10	12	1	0	0	-	f	f	f	t	f	s	s	1	0	2275	1186	\N	\N	\N	\N	\N	interval_out	\N	\N	\N	\N
+=pg_proc	1242	boolin	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	16	2275	\N	\N	\N	\N	\N	boolin	\N	\N	\N	\N
+=pg_proc	1243	boolout	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	2275	16	\N	\N	\N	\N	\N	boolout	\N	\N	\N	\N
+=pg_proc	1244	byteain	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	17	2275	\N	\N	\N	\N	\N	byteain	\N	\N	\N	\N
+=pg_proc	1245	charin	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	18	2275	\N	\N	\N	\N	\N	charin	\N	\N	\N	\N
+=pg_proc	1312	timestamp_in	11	10	12	1	0	0	-	f	f	f	t	f	s	s	3	0	1114	2275 26 23	\N	\N	\N	\N	\N	timestamp_in	\N	\N	\N	\N
+=pg_proc	1313	timestamp_out	11	10	12	1	0	0	-	f	f	f	t	f	s	s	1	0	2275	1114	\N	\N	\N	\N	\N	timestamp_out	\N	\N	\N	\N
+=pg_proc	1701	numeric_in	11	10	12	1	0	0	-	f	f	f	t	f	i	s	3	0	1700	2275 26 23	\N	\N	\N	\N	\N	numeric_in	\N	\N	\N	\N
+=pg_proc	1702	numeric_out	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	2275	1700	\N	\N	\N	\N	\N	numeric_out	\N	\N	\N	\N
+=pg_proc	1798	oidin	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	26	2275	\N	\N	\N	\N	\N	oidin	\N	\N	\N	\N
+=pg_proc	1799	oidout	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	2275	26	\N	\N	\N	\N	\N	oidout	\N	\N	\N	\N
+=pg_proc	2218	regclassin	11	10	12	1	0	0	-	f	f	f	t	f	s	s	1	0	2205	2275	\N	\N	\N	\N	\N	regclassin	\N	\N	\N	\N
+=pg_proc	2219	regclassout	11	10	12	1	0	0	-	f	f	f	t	f	s	s	1	0	2275	2205	\N	\N	\N	\N	\N	regclassout	\N	\N	\N	\N
+=pg_proc	2220	regtypein	11	10	12	1	0	0	-	f	f	f	t	f	s	s	1	0	2206	2275	\N	\N	\N	\N	\N	regtypein	\N	\N	\N	\N
+=pg_proc	2221	regtypeout	11	10	12	1	0	0	-	f	f	f	t	f	s	s	1	0	2275	2206	\N	\N	\N	\N	\N	regtypeout	\N	\N	\N	\N
+=pg_proc	2290	record_in	11	10	12	1	0	0	-	f	f	f	t	f	s	s	3	0	2249	2275 26 23	\N	\N	\N	\N	\N	record_in	\N	\N	\N	\N
+=pg_proc	2291	record_out	11	10	12	1	0	0	-	f	f	f	t	f	s	s	1	0	2275	2249	\N	\N	\N	\N	\N	record_out	\N	\N	\N	\N
+=pg_proc	2294	any_in	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	2276	2275	\N	\N	\N	\N	\N	any_in	\N	\N	\N	\N
+=pg_proc	2295	any_out	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	2275	2276	\N	\N	\N	\N	\N	any_out	\N	\N	\N	\N
+=pg_proc	2296	anyarray_in	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	2277	2275	\N	\N	\N	\N	\N	anyarray_in	\N	\N	\N	\N
+=pg_proc	2297	anyarray_out	11	10	12	1	0	0	-	f	f	f	t	f	s	s	1	0	2275	2277	\N	\N	\N	\N	\N	anyarray_out	\N	\N	\N	\N
+=pg_proc	2298	void_in	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	2278	2275	\N	\N	\N	\N	\N	void_in	\N	\N	\N	\N
+=pg_proc	2299	void_out	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	2275	2278	\N	\N	\N	\N	\N	void_out	\N	\N	\N	\N
+=pg_proc	2312	anyelement_in	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	2283	2275	\N	\N	\N	\N	\N	anyelement_in	\N	\N	\N	\N
+=pg_proc	2313	anyelement_out	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	2275	2283	\N	\N	\N	\N	\N	anyelement_out	\N	\N	\N	\N
+=pg_proc	2400	array_recv	11	10	12	1	0	0	-	f	f	f	t	f	s	s	3	0	2277	2281 26 23	\N	\N	\N	\N	\N	array_recv	\N	\N	\N	\N
+=pg_proc	2401	array_send	11	10	12	1	0	0	-	f	f	f	t	f	s	s	1	0	17	2277	\N	\N	\N	\N	\N	array_send	\N	\N	\N	\N
+=pg_proc	2402	record_recv	11	10	12	1	0	0	-	f	f	f	t	f	s	s	3	0	2249	2281 26 23	\N	\N	\N	\N	\N	record_recv	\N	\N	\N	\N
+=pg_proc	2403	record_send	11	10	12	1	0	0	-	f	f	f	t	f	s	s	1	0	17	2249	\N	\N	\N	\N	\N	record_send	\N	\N	\N	\N
+=pg_proc	2404	int2recv	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	21	2281	\N	\N	\N	\N	\N	int2recv	\N	\N	\N	\N
+=pg_proc	2405	int2send	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	17	21	\N	\N	\N	\N	\N	int2send	\N	\N	\N	\N
+=pg_proc	2406	int4recv	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	23	2281	\N	\N	\N	\N	\N	int4recv	\N	\N	\N	\N
+=pg_proc	2407	int4send	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	17	23	\N	\N	\N	\N	\N	int4send	\N	\N	\N	\N
+=pg_proc	2408	int8recv	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	20	2281	\N	\N	\N	\N	\N	int8recv	\N	\N	\N	\N
+=pg_proc	2409	int8send	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	17	20	\N	\N	\N	\N	\N	int8send	\N	\N	\N	\N
+=pg_proc	2410	int2vectorrecv	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	22	2281	\N	\N	\N	\N	\N	int2vectorrecv	\N	\N	\N	\N
+=pg_proc	2411	int2vectorsend	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	17	22	\N	\N	\N	\N	\N	int2vectorsend	\N	\N	\N	\N
+=pg_proc	2412	bytearecv	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	17	2281	\N	\N	\N	\N	\N	bytearecv	\N	\N	\N	\N
+=pg_proc	2413	byteasend	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	17	17	\N	\N	\N	\N	\N	byteasend	\N	\N	\N	\N
+=pg_proc	2414	textrecv	11	10	12	1	0	0	-	f	f	f	t	f	s	s	1	0	25	2281	\N	\N	\N	\N	\N	textrecv	\N	\N	\N	\N
+=pg_proc	2415	textsend	11	10	12	1	0	0	-	f	f	f	t	f	s	s	1	0	17	25	\N	\N	\N	\N	\N	textsend	\N	\N	\N	\N
+=pg_proc	2416	unknownrecv	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	705	2281	\N	\N	\N	\N	\N	unknownrecv	\N	\N	\N	\N
+=pg_proc	2417	unknownsend	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	17	705	\N	\N	\N	\N	\N	unknownsend	\N	\N	\N	\N
+=pg_proc	2418	oidrecv	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	26	2281	\N	\N	\N	\N	\N	oidrecv	\N	\N	\N	\N
+=pg_proc	2419	oidsend	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	17	26	\N	\N	\N	\N	\N	oidsend	\N	\N	\N	\N
+=pg_proc	2420	oidvectorrecv	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	30	2281	\N	\N	\N	\N	\N	oidvectorrecv	\N	\N	\N	\N
+=pg_proc	2421	oidvectorsend	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	17	30	\N	\N	\N	\N	\N	oidvectorsend	\N	\N	\N	\N
+=pg_proc	2422	namerecv	11	10	12	1	0	0	-	f	f	f	t	f	s	s	1	0	19	2281	\N	\N	\N	\N	\N	namerecv	\N	\N	\N	\N
+=pg_proc	2423	namesend	11	10	12	1	0	0	-	f	f	f	t	f	s	s	1	0	17	19	\N	\N	\N	\N	\N	namesend	\N	\N	\N	\N
+=pg_proc	2424	float4recv	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	700	2281	\N	\N	\N	\N	\N	float4recv	\N	\N	\N	\N
+=pg_proc	2425	float4send	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	17	700	\N	\N	\N	\N	\N	float4send	\N	\N	\N	\N
+=pg_proc	2426	float8recv	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	701	2281	\N	\N	\N	\N	\N	float8recv	\N	\N	\N	\N
+=pg_proc	2427	float8send	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	17	701	\N	\N	\N	\N	\N	float8send	\N	\N	\N	\N
+=pg_proc	2430	bpcharrecv	11	10	12	1	0	0	-	f	f	f	t	f	s	s	3	0	1042	2281 26 23	\N	\N	\N	\N	\N	bpcharrecv	\N	\N	\N	\N
+=pg_proc	2431	bpcharsend	11	10	12	1	0	0	-	f	f	f	t	f	s	s	1	0	17	1042	\N	\N	\N	\N	\N	bpcharsend	\N	\N	\N	\N
+=pg_proc	2432	varcharrecv	11	10	12	1	0	0	-	f	f	f	t	f	s	s	3	0	1043	2281 26 23	\N	\N	\N	\N	\N	varcharrecv	\N	\N	\N	\N
+=pg_proc	2433	varcharsend	11	10	12	1	0	0	-	f	f	f	t	f	s	s	1	0	17	1043	\N	\N	\N	\N	\N	varcharsend	\N	\N	\N	\N
+=pg_proc	2434	charrecv	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	18	2281	\N	\N	\N	\N	\N	charrecv	\N	\N	\N	\N
+=pg_proc	2435	charsend	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	17	18	\N	\N	\N	\N	\N	charsend	\N	\N	\N	\N
+=pg_proc	2436	boolrecv	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	16	2281	\N	\N	\N	\N	\N	boolrecv	\N	\N	\N	\N
+=pg_proc	2437	boolsend	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	17	16	\N	\N	\N	\N	\N	boolsend	\N	\N	\N	\N
+=pg_proc	2440	xidrecv	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	28	2281	\N	\N	\N	\N	\N	xidrecv	\N	\N	\N	\N
+=pg_proc	2441	xidsend	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	17	28	\N	\N	\N	\N	\N	xidsend	\N	\N	\N	\N
+=pg_proc	2444	regprocrecv	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	24	2281	\N	\N	\N	\N	\N	regprocrecv	\N	\N	\N	\N
+=pg_proc	2445	regprocsend	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	17	24	\N	\N	\N	\N	\N	regprocsend	\N	\N	\N	\N
+=pg_proc	2452	regclassrecv	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	2205	2281	\N	\N	\N	\N	\N	regclassrecv	\N	\N	\N	\N
+=pg_proc	2453	regclasssend	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	17	2205	\N	\N	\N	\N	\N	regclasssend	\N	\N	\N	\N
+=pg_proc	2454	regtyperecv	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	2206	2281	\N	\N	\N	\N	\N	regtyperecv	\N	\N	\N	\N
+=pg_proc	2455	regtypesend	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	17	2206	\N	\N	\N	\N	\N	regtypesend	\N	\N	\N	\N
+=pg_proc	2460	numeric_recv	11	10	12	1	0	0	-	f	f	f	t	f	i	s	3	0	1700	2281 26 23	\N	\N	\N	\N	\N	numeric_recv	\N	\N	\N	\N
+=pg_proc	2461	numeric_send	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	17	1700	\N	\N	\N	\N	\N	numeric_send	\N	\N	\N	\N
+=pg_proc	2468	date_recv	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	1082	2281	\N	\N	\N	\N	\N	date_recv	\N	\N	\N	\N
+=pg_proc	2469	date_send	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	17	1082	\N	\N	\N	\N	\N	date_send	\N	\N	\N	\N
+=pg_proc	2470	time_recv	11	10	12	1	0	0	-	f	f	f	t	f	i	s	3	0	1083	2281 26 23	\N	\N	\N	\N	\N	time_recv	\N	\N	\N	\N
+=pg_proc	2471	time_send	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	17	1083	\N	\N	\N	\N	\N	time_send	\N	\N	\N	\N
+=pg_proc	2474	timestamp_recv	11	10	12	1	0	0	-	f	f	f	t	f	i	s	3	0	1114	2281 26 23	\N	\N	\N	\N	\N	timestamp_recv	\N	\N	\N	\N
+=pg_proc	2475	timestamp_send	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	17	1114	\N	\N	\N	\N	\N	timestamp_send	\N	\N	\N	\N
+=pg_proc	2476	timestamptz_recv	11	10	12	1	0	0	-	f	f	f	t	f	i	s	3	0	1184	2281 26 23	\N	\N	\N	\N	\N	timestamptz_recv	\N	\N	\N	\N
+=pg_proc	2477	timestamptz_send	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	17	1184	\N	\N	\N	\N	\N	timestamptz_send	\N	\N	\N	\N
+=pg_proc	2478	interval_recv	11	10	12	1	0	0	-	f	f	f	t	f	i	s	3	0	1186	2281 26 23	\N	\N	\N	\N	\N	interval_recv	\N	\N	\N	\N
+=pg_proc	2479	interval_send	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	17	1186	\N	\N	\N	\N	\N	interval_send	\N	\N	\N	\N
+=pg_proc	2502	anyarray_recv	11	10	12	1	0	0	-	f	f	f	t	f	s	s	1	0	2277	2281	\N	\N	\N	\N	\N	anyarray_recv	\N	\N	\N	\N
+=pg_proc	2503	anyarray_send	11	10	12	1	0	0	-	f	f	f	t	f	s	s	1	0	17	2277	\N	\N	\N	\N	\N	anyarray_send	\N	\N	\N	\N
+=pg_proc	2903	intervaltypmodin	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	23	1263	\N	\N	\N	\N	\N	intervaltypmodin	\N	\N	\N	\N
+=pg_proc	2904	intervaltypmodout	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	2275	23	\N	\N	\N	\N	\N	intervaltypmodout	\N	\N	\N	\N
+=pg_proc	2905	timestamptypmodin	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	23	1263	\N	\N	\N	\N	\N	timestamptypmodin	\N	\N	\N	\N
+=pg_proc	2906	timestamptypmodout	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	2275	23	\N	\N	\N	\N	\N	timestamptypmodout	\N	\N	\N	\N
+=pg_proc	2907	timestamptztypmodin	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	23	1263	\N	\N	\N	\N	\N	timestamptztypmodin	\N	\N	\N	\N
+=pg_proc	2908	timestamptztypmodout	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	2275	23	\N	\N	\N	\N	\N	timestamptztypmodout	\N	\N	\N	\N
+=pg_proc	2909	timetypmodin	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	23	1263	\N	\N	\N	\N	\N	timetypmodin	\N	\N	\N	\N
+=pg_proc	2910	timetypmodout	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	2275	23	\N	\N	\N	\N	\N	timetypmodout	\N	\N	\N	\N
+=pg_proc	2913	bpchartypmodin	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	23	1263	\N	\N	\N	\N	\N	bpchartypmodin	\N	\N	\N	\N
+=pg_proc	2914	bpchartypmodout	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	2275	23	\N	\N	\N	\N	\N	bpchartypmodout	\N	\N	\N	\N
+=pg_proc	2915	varchartypmodin	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	23	1263	\N	\N	\N	\N	\N	varchartypmodin	\N	\N	\N	\N
+=pg_proc	2916	varchartypmodout	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	2275	23	\N	\N	\N	\N	\N	varchartypmodout	\N	\N	\N	\N
+=pg_proc	2917	numerictypmodin	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	23	1263	\N	\N	\N	\N	\N	numerictypmodin	\N	\N	\N	\N
+=pg_proc	2918	numerictypmodout	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	2275	23	\N	\N	\N	\N	\N	numerictypmodout	\N	\N	\N	\N
+=pg_proc	2952	uuid_in	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	2950	2275	\N	\N	\N	\N	\N	uuid_in	\N	\N	\N	\N
+=pg_proc	2953	uuid_out	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	2275	2950	\N	\N	\N	\N	\N	uuid_out	\N	\N	\N	\N
+=pg_proc	2961	uuid_recv	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	2950	2281	\N	\N	\N	\N	\N	uuid_recv	\N	\N	\N	\N
+=pg_proc	2962	uuid_send	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	17	2950	\N	\N	\N	\N	\N	uuid_send	\N	\N	\N	\N
+=pg_proc	3120	void_recv	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	2278	2281	\N	\N	\N	\N	\N	void_recv	\N	\N	\N	\N
+=pg_proc	3121	void_send	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	17	2278	\N	\N	\N	\N	\N	void_send	\N	\N	\N	\N
+=pg_proc	3803	jsonb_send	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	17	3802	\N	\N	\N	\N	\N	jsonb_send	\N	\N	\N	\N
+=pg_proc	3804	jsonb_out	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	2275	3802	\N	\N	\N	\N	\N	jsonb_out	\N	\N	\N	\N
+=pg_proc	3805	jsonb_recv	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	3802	2281	\N	\N	\N	\N	\N	jsonb_recv	\N	\N	\N	\N
+=pg_proc	3806	jsonb_in	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	3802	2275	\N	\N	\N	\N	\N	jsonb_in	\N	\N	\N	\N
+=pg_proc	3816	array_typanalyze	11	10	12	1	0	0	-	f	f	f	t	f	s	s	1	0	16	2281	\N	\N	\N	\N	\N	array_typanalyze	\N	\N	\N	\N
+=pg_proc	4084	regnamespacein	11	10	12	1	0	0	-	f	f	f	t	f	s	s	1	0	4089	2275	\N	\N	\N	\N	\N	regnamespacein	\N	\N	\N	\N
+=pg_proc	4085	regnamespaceout	11	10	12	1	0	0	-	f	f	f	t	f	s	s	1	0	2275	4089	\N	\N	\N	\N	\N	regnamespaceout	\N	\N	\N	\N
+=pg_proc	4087	regnamespacerecv	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	4089	2281	\N	\N	\N	\N	\N	regnamespacerecv	\N	\N	\N	\N
+=pg_proc	4088	regnamespacesend	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	17	4089	\N	\N	\N	\N	\N	regnamespacesend	\N	\N	\N	\N
+=pg_proc	4092	regroleout	11	10	12	1	0	0	-	f	f	f	t	f	s	s	1	0	2275	4096	\N	\N	\N	\N	\N	regroleout	\N	\N	\N	\N
+=pg_proc	4094	regrolerecv	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	4096	2281	\N	\N	\N	\N	\N	regrolerecv	\N	\N	\N	\N
+=pg_proc	4095	regrolesend	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	17	4096	\N	\N	\N	\N	\N	regrolesend	\N	\N	\N	\N
+=pg_proc	4098	regrolein	11	10	12	1	0	0	-	f	f	f	t	f	s	s	1	0	4096	2275	\N	\N	\N	\N	\N	regrolein	\N	\N	\N	\N
+=pg_proc	6098	jsonb_subscript_handler	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	2281	2281	\N	\N	\N	\N	\N	jsonb_subscript_handler	\N	\N	\N	\N
+=pg_proc	6179	array_subscript_handler	11	10	12	1	0	0	array_subscript_handler_support	f	f	f	t	f	i	s	1	0	2281	2281	\N	\N	\N	\N	\N	array_subscript_handler	\N	\N	\N	\N
+=pg_proc	6180	raw_array_subscript_handler	11	10	12	1	0	0	-	f	f	f	t	f	i	s	1	0	2281	2281	\N	\N	\N	\N	\N	raw_array_subscript_handler	\N	\N	\N	\N
+=pg_am	2	heap	heap_tableam_handler	t
+=pg_am	403	btree	bthandler	i
+=pg_am	405	hash	hashhandler	i
+=pg_am	783	gist	gisthandler	i
+=pg_am	2742	gin	ginhandler	i
+=pg_am	3580	brin	brinhandler	i
+=pg_am	4000	spgist	spghandler	i
+=pg_language	12	internal	10	f	f	0	0	2246	\N
+=pg_language	13	c	10	f	f	0	0	2247	\N
+=pg_language	14	sql	10	f	t	0	0	2248	\N
+=pg_collation	100	default	11	10	d	t	-1	\N	\N	\N	\N	\N
+=pg_collation	811	pg_c_utf8	11	10	b	t	6	\N	\N	C.UTF-8	\N	1
+=pg_collation	950	C	11	10	c	t	-1	C	C	\N	\N	\N
+=pg_collation	951	POSIX	11	10	c	t	-1	POSIX	POSIX	\N	\N	\N
+=pg_collation	962	ucs_basic	11	10	b	t	6	\N	\N	C	\N	1
+=pg_collation	963	unicode	11	10	i	t	-1	\N	\N	und	\N	153.121
+=pg_opfamily	397	403	array_ops	11	10
+=pg_opfamily	424	403	bool_ops	11	10
+=pg_opfamily	426	403	bpchar_ops	11	10
+=pg_opfamily	428	403	bytea_ops	11	10
+=pg_opfamily	429	403	char_ops	11	10
+=pg_opfamily	434	403	datetime_ops	11	10
+=pg_opfamily	1970	403	float_ops	11	10
+=pg_opfamily	1976	403	integer_ops	11	10
+=pg_opfamily	1982	403	interval_ops	11	10
+=pg_opfamily	1988	403	numeric_ops	11	10
+=pg_opfamily	1989	403	oid_ops	11	10
+=pg_opfamily	1991	403	oidvector_ops	11	10
+=pg_opfamily	1994	403	text_ops	11	10
+=pg_opfamily	1996	403	time_ops	11	10
+=pg_opfamily	2095	403	text_pattern_ops	11	10
+=pg_opfamily	2097	403	bpchar_pattern_ops	11	10
+=pg_opfamily	2745	2742	array_ops	11	10
+=pg_opfamily	2968	403	uuid_ops	11	10
+=pg_opfamily	2994	403	record_ops	11	10
+=pg_opfamily	3194	403	record_image_ops	11	10
+=pg_opfamily	4033	403	jsonb_ops	11	10
+=pg_opfamily	4036	2742	jsonb_ops	11	10
+=pg_opfamily	4037	2742	jsonb_path_ops	11	10
+=pg_opclass	1978	403	int4_ops	11	10	1976	23	t	0
+=pg_opclass	1979	403	int2_ops	11	10	1976	21	t	0
+=pg_opclass	1981	403	oid_ops	11	10	1989	26	t	0
+=pg_opclass	3122	403	date_ops	11	10	434	1082	t	0
+=pg_opclass	3123	403	float8_ops	11	10	1970	701	t	0
+=pg_opclass	3124	403	int8_ops	11	10	1976	20	t	0
+=pg_opclass	3125	403	numeric_ops	11	10	1988	1700	t	0
+=pg_opclass	3126	403	text_ops	11	10	1994	25	t	0
+=pg_opclass	3127	403	timestamptz_ops	11	10	434	1184	t	0
+=pg_opclass	3128	403	timestamp_ops	11	10	434	1114	t	0
+=pg_opclass	4217	403	text_pattern_ops	11	10	2095	25	f	0
+=pg_opclass	4218	403	varchar_pattern_ops	11	10	2095	25	f	0
+=pg_opclass	4219	403	bpchar_pattern_ops	11	10	2097	1042	f	0
+=pg_opclass	10000	403	array_ops	11	10	397	2277	t	0
+=pg_opclass	10003	403	bool_ops	11	10	424	16	t	0
+=pg_opclass	10004	403	bpchar_ops	11	10	426	1042	t	0
+=pg_opclass	10006	403	bytea_ops	11	10	428	17	t	0
+=pg_opclass	10007	403	char_ops	11	10	429	18	t	0
+=pg_opclass	10012	403	float4_ops	11	10	1970	700	t	0
+=pg_opclass	10022	403	interval_ops	11	10	1982	1186	t	0
+=pg_opclass	10028	403	name_ops	11	10	1994	19	t	2275
+=pg_opclass	10032	403	oidvector_ops	11	10	1991	30	t	0
+=pg_opclass	10034	403	record_ops	11	10	2994	2249	t	0
+=pg_opclass	10036	403	record_image_ops	11	10	3194	2249	f	0
+=pg_opclass	10038	403	time_ops	11	10	1996	1083	t	0
+=pg_opclass	10044	403	varchar_ops	11	10	1994	25	f	0
+=pg_opclass	10064	2742	array_ops	11	10	2745	2277	t	2283
+=pg_opclass	10065	403	uuid_ops	11	10	2968	2950	t	0
+=pg_opclass	10088	403	jsonb_ops	11	10	4033	3802	t	0
+=pg_opclass	10090	2742	jsonb_ops	11	10	4036	3802	t	25
+=pg_opclass	10091	2742	jsonb_path_ops	11	10	4037	3802	f	23
+=pg_tablespace	1663	pg_default	10	\N	\N
+=pg_tablespace	1664	pg_global	10	\N	\N

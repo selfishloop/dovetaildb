@@ -20,8 +20,25 @@ pub enum DovetailError {
     TxnAborted(String),
     InvalidArgument(String),
     QueryCanceled,
+    /// The definition of a table has changed since the statement was planned.
+    StalePlan,
     /// An error in a statement or its data, with the SQLSTATE that PostgreSQL uses for it.
     Sql { code: &'static str, message: String },
+    /// A row does not follow a constraint.
+    Violation(Box<Violation>),
+}
+
+/// What clients want to know about a violated constraint besides the message.
+#[derive(Debug, Default, Clone)]
+pub struct Violation {
+    pub code: &'static str,
+    pub message: String,
+    pub detail: String,
+    pub table: String,
+    /// Only for NOT NULL.
+    pub column: String,
+    /// Empty for NOT NULL.
+    pub constraint: String,
 }
 
 impl DovetailError {
@@ -41,9 +58,10 @@ impl DovetailError {
     pub fn sqlstate(&self) -> &'static str {
         match self {
             DovetailError::Sql { code, .. } => code,
+            DovetailError::Violation(v) => v.code,
             DovetailError::QueryCanceled => "57014",
             DovetailError::DuplicateKey => "23505",
-            DovetailError::TxnAborted(_) => "40001",
+            DovetailError::TxnAborted(_) | DovetailError::StalePlan => "40001",
             DovetailError::Io(_) => "58030",
             DovetailError::Corruption(_) => "XX001",
             _ => "XX000",
@@ -69,6 +87,10 @@ impl fmt::Display for DovetailError {
             DovetailError::TxnAborted(msg) => write!(f, "Transaction aborted: {}", msg),
             DovetailError::InvalidArgument(msg) => write!(f, "Invalid argument: {}", msg),
             DovetailError::Sql { message, .. } => f.write_str(message),
+            DovetailError::Violation(v) => f.write_str(&v.message),
+            DovetailError::StalePlan => {
+                write!(f, "could not serialize access due to a concurrent schema change")
+            }
             DovetailError::QueryCanceled => {
                 write!(f, "canceling statement due to user request")
             }

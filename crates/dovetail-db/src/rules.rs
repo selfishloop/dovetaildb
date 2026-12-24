@@ -4,17 +4,18 @@
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
-use dovetail_common::{DovetailError, Result, SqlType, TableId, TableSchema, Value};
+use dovetail_common::{DovetailError, Result, SqlType, TableId, TableSchema, Value, Violation};
 use dovetail_json::JsonKeyDict;
 use dovetail_query::analyze::write::{ColumnRule, Target};
 use dovetail_query::analyze::Analyzer;
-use dovetail_query::cast::Names;
+use dovetail_query::cast::{value_text, Names};
 use dovetail_query::eval::{eval_owned, Database, Emit, Env, ScanRequest, Scope};
 use dovetail_query::plan::{Expr, Index, IndexKind, Relation, Row, Table, TableColumn};
 use dovetail_sql::parse_expr_sql;
 
-use crate::catalog::{Column, ConstraintKind, TableEntry};
+use crate::catalog::{quote_name, Column, ConstraintKind, TableEntry};
 use crate::json_index::{JsonIndex, JsonIndexKind};
+use crate::session::split_name;
 
 /// Stands for the database where an expression may not use it.
 struct Nothing(Arc<JsonKeyDict>);
@@ -144,20 +145,54 @@ impl Rules {
 
     /// NOT NULL and CHECK.
     pub fn check(&self, entry: &TableEntry, row: &Row, env: &Env) -> Result<()> {
-        let table = entry.name();
+        let table = split_name(entry.name()).1;
+        let failing = || format!("Failing row contains {}.", row_text(entry, row, env));
         for (column, value) in entry.schema.columns.iter().zip(row) {
             if !column.nullable && *value == Value::Null {
-                let name = &column.name;
-                return Err(DovetailError::sql("23502", format!("null value in column \"{name}\" of relation \"{table}\" violates not-null constraint")));
+                let message = format!("null value in column \"{}\" of relation \"{table}\" violates not-null constraint", column.name);
+                let column = column.name.clone();
+                return Err(DovetailError::Violation(Box::new(Violation { column, ..violation("23502", message, failing(), entry, "") })));
             }
         }
         for (name, condition) in &self.checks {
             if condition.test(&Scope::new(row, None), env)? == Some(false) {
-                return Err(DovetailError::sql("23514", format!("new row for relation \"{table}\" violates check constraint \"{name}\"")));
+                let message = format!("new row for relation \"{table}\" violates check constraint \"{name}\"");
+                return Err(DovetailError::Violation(Box::new(violation("23514", message, failing(), entry, name))));
             }
         }
         Ok(())
     }
+}
+
+pub(crate) fn violation(code: &'static str, message: String, detail: String, entry: &TableEntry, constraint: &str) -> Violation {
+    Violation { code, message, detail, table: entry.name().to_owned(), column: String::new(), constraint: constraint.to_owned() }
+}
+
+/// A row for a message, with long values cut.
+fn row_text(entry: &TableEntry, row: &[Value], names: &dyn Names) -> String {
+    const LONGEST: usize = 64;
+    let text = |(value, column): (&Value, &Column)| match value {
+        Value::Null => "null".to_owned(),
+        value => {
+            let text = value_text(value, &column.ty, names);
+            if text.len() <= LONGEST {
+                return text;
+            }
+            let end = (0..=LONGEST).rev().find(|i| text.is_char_boundary(*i)).unwrap_or(0);
+            format!("{}...", &text[..end])
+        }
+    };
+    format!("({})", row.iter().zip(&entry.columns).map(text).collect::<Vec<_>>().join(", "))
+}
+
+/// `Key (a, b)=(1, 2)`, for a message.
+pub(crate) fn key_text(entry: &TableEntry, columns: &[usize], values: &[Value], names: &dyn Names) -> String {
+    let all: Vec<_> = columns.iter().map(|c| quote_name(&entry.schema.columns[*c].name)).collect();
+    let texts = columns.iter().zip(values).map(|(c, v)| match v {
+        Value::Null => "null".to_owned(),
+        v => value_text(v, &entry.columns[*c].ty, names),
+    });
+    format!("Key ({})=({})", all.join(", "), texts.collect::<Vec<_>>().join(", "))
 }
 
 /// The number of the storage of a table in a plan. The entry itself comes from the catalog that the
@@ -176,7 +211,7 @@ pub(crate) fn plan_table(entry: &TableEntry) -> Arc<Table> {
         }
     }
     let index = |index: &Arc<JsonIndex>| Index {
-        name: index.name.clone(),
+        name: split_name(&index.name).1.to_owned(),
         kind: match &index.kind {
             JsonIndexKind::ScalarBTree | JsonIndexKind::CompositeBTree { .. } => IndexKind::BTree,
             JsonIndexKind::PathExpression { path_str, .. } => IndexKind::JsonPath(path_str.clone()),

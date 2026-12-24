@@ -1855,6 +1855,18 @@ impl IndexKeys<'_> {
         self.scan_gin_token(&tok)
     }
 
+    /// The documents for which `? key` is true: objects with this key, arrays with this text and the text
+    /// itself.
+    pub(crate) fn lookup_gin_key(self, key: &str, dict: &JsonKeyDict) -> Result<Vec<i64>> {
+        let mut pks = self.lookup_gin_key_exists(key, dict)?;
+        pks.extend(self.scan_gin_token(&[&[0x03], key.as_bytes()].concat())?);
+        let text = dovetail_json::build_string(key);
+        for token in extract_gin_doc_tokens(DjbRef::new(&text)?) {
+            pks.extend(self.scan_gin_token(&token)?);
+        }
+        Ok(pks)
+    }
+
     pub(crate) fn lookup_gin_contains_candidates(self, probe: DjbRef<'_>) -> Result<Vec<i64>> {
         let tokens = extract_gin_contains_query_tokens(probe);
         if tokens.is_empty() {

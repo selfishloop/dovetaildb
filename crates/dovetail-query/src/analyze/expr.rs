@@ -126,7 +126,8 @@ fn comparison(op: BinaryOp) -> Option<CompareOp> {
     })
 }
 
-fn symbol(op: BinaryOp) -> &'static str {
+/// How an operator is written.
+pub fn symbol(op: BinaryOp) -> &'static str {
     use BinaryOp::*;
     match op {
         And => "AND",

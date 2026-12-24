@@ -234,7 +234,7 @@ impl Recovery {
                 self.load()?;
                 // Sequences of transactions that were not committed are not there.
                 if let Some(sequence) = self.catalog.sequences.values().find(|s| s.id == id) {
-                    let at = Position { last, is_called, logged: 0 };
+                    let at = Position { last, is_called, logged: 0, batch: 0 };
                     *sequence.state.lock().unwrap() = at;
                     self.positions.insert(id, at);
                 }
@@ -292,7 +292,7 @@ impl Recovery {
             })?;
             let mut at = sequence.state.lock().unwrap();
             if !at.is_called && max >= at.last {
-                *at = Position { last: max, is_called: true, logged: 0 };
+                *at = Position { last: max, is_called: true, logged: 0, batch: 0 };
             }
         }
         Ok(())

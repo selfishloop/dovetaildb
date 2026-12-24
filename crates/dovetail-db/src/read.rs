@@ -1,0 +1,314 @@
+//! Reads the rows of a table for queries.
+//!
+//! Rows are read in chunks. While pages are locked only filters run that cannot call back into the
+//! database; the rows found are given out after the locks are released.
+
+use dovetail_common::{check_query_canceled, Result, SqlType, Value, ValueRef};
+use dovetail_json::DjbRef;
+use dovetail_query::array::Array;
+use dovetail_query::eval::{Emit, ScanRequest};
+use dovetail_query::plan::{Access, Limit, Row};
+use dovetail_storage::{BTreeScanCursor, decode_i64_key, encode_i64_key, RowView};
+use dovetail_txn::Snapshot;
+
+use crate::catalog::TableEntry;
+use crate::json_index::{IndexKeys, JsonIndex};
+use crate::Database;
+
+/// Pages that a scan reads at once, after it has started with a single one.
+const MAX_LEAVES: usize = 16;
+/// Rows that a scan keeps before it gives them out.
+const MAX_ROWS: usize = 4096;
+/// Rows that are looked up at once.
+const LOOKUP_ROWS: usize = 256;
+
+type Filter<'a> = &'a mut dyn FnMut(&Row) -> Result<bool>;
+
+/// Writes a value into a slot, whose memory is used again.
+fn set(slot: &mut Value, value: ValueRef) {
+    match (slot, value) {
+        (Value::Text(old), ValueRef::Text(new)) => new.clone_into(old),
+        (Value::Blob(old), ValueRef::Blob(new))
+        | (Value::Jsonb(old), ValueRef::Jsonb(new))
+        | (Value::Array(old), ValueRef::Array(new)) => new.clone_into(old),
+        (slot, new) => *slot = new.to_owned(),
+    }
+}
+
+enum Found {
+    /// Its values are the next ones in [`Reader::values`].
+    Row(i64),
+    /// The snapshot may see an older version of the row, which must be looked up.
+    Older(i64),
+}
+
+struct Reader<'r> {
+    db: &'r Database,
+    entry: &'r TableEntry,
+    snapshot: &'r Snapshot,
+    request: &'r ScanRequest<'r>,
+    found: Vec<Found>,
+    values: Vec<Value>,
+}
+
+impl Reader<'_> {
+    fn load(&self, view: &RowView, columns: &[usize], row: &mut Row) {
+        for c in columns {
+            set(&mut row[self.request.offset + c], view.get_value(*c));
+        }
+    }
+
+    /// Keeps a row, if the filter accepts it or cannot run yet.
+    fn keep(&mut self, key: i64, view: &RowView, row: &mut Row, filter: Filter) -> Result<()> {
+        let (first, rest) = self.request.columns.split_at(self.request.filter_columns);
+        if self.request.filter_is_pure {
+            self.load(view, first, row);
+            if !filter(row)? {
+                return Ok(());
+            }
+            let offset = self.request.offset;
+            self.values.extend(first.iter().map(|c| std::mem::replace(&mut row[offset + c], Value::Null)));
+            self.values.extend(rest.iter().map(|c| view.get_value(*c).to_owned()));
+        } else {
+            self.values.extend(self.request.columns.iter().map(|c| view.get_value(*c).to_owned()));
+        }
+        self.found.push(Found::Row(key));
+        Ok(())
+    }
+
+    /// Gives out the rows that were kept. Returns false if no more are wanted.
+    fn give_out(&mut self, row: &mut Row, filter: Filter, emit: Emit) -> Result<bool> {
+        let (found, values) = (std::mem::take(&mut self.found), std::mem::take(&mut self.values));
+        let mut values = values.into_iter();
+        for item in found {
+            let (key, is_checked) = match item {
+                Found::Row(key) => {
+                    for (c, value) in self.request.columns.iter().zip(&mut values) {
+                        row[self.request.offset + c] = value;
+                    }
+                    (key, self.request.filter_is_pure)
+                }
+                Found::Older(key) => {
+                    let Some(old) = self.db.find_older_version(self.entry, &encode_i64_key(key), self.snapshot)? else {
+                        continue;
+                    };
+                    self.load(&RowView::new(&old, &self.entry.schema)?, self.request.columns, row);
+                    (key, false)
+                }
+            };
+            if let Some(slot) = self.request.key_slot {
+                row[slot] = Value::Int64(key);
+            }
+            if (is_checked || filter(row)?) && !emit(row)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Reads all rows with keys in a range, in the order of the keys.
+    fn scan(&mut self, start: Option<&[u8]>, end: Option<&[u8]>, row: &mut Row, filter: Filter, emit: Emit) -> Result<()> {
+        let (db, entry) = (self.db, self.entry);
+        let mut cursor = BTreeScanCursor::with_range(start, end);
+        let mut leaves = 1;
+        while !cursor.done {
+            check_query_canceled()?;
+            let mut result = Ok(());
+            {
+                let vis = db.txn_mgr.visibility_guard();
+                entry.tree.scan_next_chunk(&mut cursor, leaves, |key, bytes| {
+                    let key = decode_i64_key(key);
+                    result = RowView::new(bytes, &entry.schema).and_then(|view| {
+                        if vis.is_visible(view.xmin(), view.xmax(), self.snapshot) {
+                            return self.keep(key, &view, row, filter);
+                        }
+                        if vis.may_have_older_version(view.xmin(), self.snapshot) {
+                            self.found.push(Found::Older(key));
+                        }
+                        Ok(())
+                    });
+                    result.is_ok() && self.found.len() < MAX_ROWS
+                })?;
+            }
+            result?;
+            if !self.give_out(row, filter, emit)? {
+                return Ok(());
+            }
+            leaves = (leaves * 2).min(MAX_LEAVES);
+        }
+        Ok(())
+    }
+
+    /// Reads single rows, each of them once. Those that do not exist are left out.
+    fn look_up(&mut self, mut keys: Vec<i64>, row: &mut Row, filter: Filter, emit: Emit) -> Result<()> {
+        let (db, entry) = (self.db, self.entry);
+        // Neighbours are often on the same page.
+        keys.sort_unstable();
+        keys.dedup();
+        for keys in keys.chunks(LOOKUP_ROWS) {
+            check_query_canceled()?;
+            let mut result = Ok(());
+            {
+                let vis = db.txn_mgr.visibility_guard();
+                entry.tree.get_many(keys.iter().map(|key| encode_i64_key(*key)), |i, bytes| {
+                    let key = keys[i];
+                    let Some(bytes) = bytes else {
+                        self.found.push(Found::Older(key));
+                        return true;
+                    };
+                    result = RowView::new(bytes, &entry.schema).and_then(|view| {
+                        if vis.is_visible(view.xmin(), view.xmax(), self.snapshot) {
+                            return self.keep(key, &view, row, filter);
+                        }
+                        if vis.may_have_older_version(view.xmin(), self.snapshot) {
+                            self.found.push(Found::Older(key));
+                        }
+                        Ok(())
+                    });
+                    result.is_ok()
+                })?;
+            }
+            result?;
+            if !self.give_out(row, filter, emit)? {
+                return Ok(());
+            }
+        }
+        Ok(())
+    }
+
+    /// The rows that an index has for a condition, and some that do not match.
+    fn candidates(&self, index: usize, lookup: impl FnMut(IndexKeys<'_>, &JsonIndex) -> Result<Vec<i64>>) -> Result<Vec<i64>> {
+        let index = &self.entry.indexes[index];
+        let mut lookup = lookup;
+        self.db.unchecked_candidates(self.entry, index, self.snapshot, |keys| lookup(keys, index))
+    }
+
+    /// Rows whose value in an index is one of several.
+    fn with_values(&self, index: usize, values: &[Value]) -> Result<Vec<i64>> {
+        self.candidates(index, |keys, index| {
+            let mut found = vec![];
+            for value in values.iter().filter(|v| **v != Value::Null) {
+                found.extend(keys.rows_with(&index.key_prefix(std::slice::from_ref(value)))?);
+            }
+            Ok(found)
+        })
+    }
+}
+
+fn items_of(array: &Value, item: &SqlType) -> Result<Vec<Value>> {
+    match array {
+        Value::Array(bytes) => Ok(Array::read(bytes, item)?.items),
+        _ => Ok(vec![]),
+    }
+}
+
+fn int(value: &Value) -> Option<i64> {
+    match value {
+        Value::Int64(n) => Some(*n),
+        _ => None,
+    }
+}
+
+fn has_null<'v>(mut values: impl Iterator<Item = &'v Value>) -> bool {
+    values.any(|v| *v == Value::Null)
+}
+
+/// An end of a range as it is given to an index.
+fn limit(limit: &Limit<Value>) -> Option<(&Value, bool)> {
+    limit.as_ref().map(|(value, inclusive)| (value, *inclusive))
+}
+
+impl Database {
+    /// See [`dovetail_query::eval::Database::scan`].
+    pub(crate) fn scan_table(
+        &self,
+        entry: &TableEntry,
+        snapshot: &Snapshot,
+        request: &ScanRequest,
+        row: &mut Row,
+        filter: Filter,
+        emit: Emit,
+    ) -> Result<()> {
+        debug_assert!(request.order.is_none(), "no plan asks for an order yet");
+        let mut reader = Reader { db: self, entry, snapshot, request, found: vec![], values: vec![] };
+        let type_of = |column: usize| &request.table.columns[column].ty;
+        let keys = match request.access {
+            Access::All => return reader.scan(None, None, row, filter, emit),
+            // Comparisons with NULL are never true.
+            Access::KeyRange { low, high } if has_null([low, high].into_iter().flatten().map(|l| &l.0)) => return Ok(()),
+            Access::Index { equal, low, high, .. }
+                if has_null(equal.iter().chain([low, high].into_iter().flatten().map(|l| &l.0))) =>
+            {
+                return Ok(());
+            }
+            Access::KeyRange { low, high } => {
+                let start = match low {
+                    Some((value, inclusive)) => match int(value).and_then(|n| if *inclusive { Some(n) } else { n.checked_add(1) }) {
+                        Some(n) => Some(encode_i64_key(n)),
+                        None => return Ok(()),
+                    },
+                    None => None,
+                };
+                let end = match high {
+                    Some((value, inclusive)) => match int(value) {
+                        // There is no key after the last one.
+                        Some(n) if *inclusive => n.checked_add(1).map(encode_i64_key),
+                        Some(n) => Some(encode_i64_key(n)),
+                        None => return Ok(()),
+                    },
+                    None => None,
+                };
+                let bytes = |key: &'_ Option<[u8; 8]>| key.map(|k| k.to_vec());
+                return reader.scan(bytes(&start).as_deref(), bytes(&end).as_deref(), row, filter, emit);
+            }
+            Access::Keys(keys) => keys.iter().filter_map(int).collect(),
+            Access::KeyArray(array) => {
+                let ty = request.table.key.map_or(&SqlType::Int8, type_of);
+                items_of(array, ty)?.iter().filter_map(int).collect()
+            }
+            Access::Index { index, equal, low, high } => reader.candidates(*index, |keys, index| {
+                let (start, end) = index.key_range(equal, limit(low), limit(high));
+                keys.rows_between(&start, end.as_deref())
+            })?,
+            Access::IndexKeys { index, values } => reader.with_values(*index, values)?,
+            Access::IndexArray { index, array } => {
+                let column = request.table.indexes[*index].columns[0];
+                reader.with_values(*index, &items_of(array, type_of(column))?)?
+            }
+            Access::Contains { value: Value::Jsonb(probe), index } => {
+                let probe = DjbRef::new(probe)?;
+                if dovetail_json::extract_gin_contains_query_tokens(probe).is_empty() {
+                    // The index cannot tell which documents contain `{}` or a single value.
+                    return reader.scan(None, None, row, filter, emit);
+                }
+                reader.candidates(*index, |keys, _| keys.lookup_gin_contains_candidates(probe))?
+            }
+            Access::HasKeys { index, keys: wanted, all } => {
+                let wanted = match wanted {
+                    Value::Null => return Ok(()),
+                    Value::Text(key) => vec![Value::Text(key.clone())],
+                    array => items_of(array, &SqlType::Text)?,
+                };
+                let wanted: Vec<&str> = wanted.iter().filter_map(|key| if let Value::Text(key) = key { Some(&key[..]) } else { None }).collect();
+                if *all && wanted.is_empty() {
+                    // Every document has all of no keys.
+                    return reader.scan(None, None, row, filter, emit);
+                }
+                // One of the keys is enough to find the rows; the filter checks the others.
+                let wanted = if *all { &wanted[..1] } else { &wanted[..] };
+                reader.candidates(*index, |keys, _| {
+                    let mut found = vec![];
+                    for key in wanted {
+                        found.extend(keys.lookup_gin_key(key, &self.json_dict)?);
+                    }
+                    Ok(found)
+                })?
+            }
+            Access::Search { index, query: Value::Text(query) } => reader.candidates(*index, |keys, _| {
+                Ok(keys.lookup_fts(query)?.0.into_iter().map(|(key, _)| key).collect())
+            })?,
+            Access::Contains { .. } | Access::Search { .. } => return Ok(()),
+        };
+        reader.look_up(keys, row, filter, emit)
+    }
+}
