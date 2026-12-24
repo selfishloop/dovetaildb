@@ -2826,10 +2826,19 @@ impl BTree {
             };
 
             let mut stopped_early = false;
+            let prefix = is_key8_leaf(&page).then(|| leaf_key8_prefix(&page));
             for idx in start_idx..end_idx {
-                let kref = leaf_entry_key(&page, idx);
+                let (kref, (vkind, raw_val)) = match prefix {
+                    Some(hi) => {
+                        let slot = Slot::read(&page, LEAF_KEY8_SLOTS_START, idx);
+                        let lo = slot.hint.to_be_bytes();
+                        let off = slot.offset as usize;
+                        let raw = &page.data[off..off + leaf_stored_val_len(slot.key_len)];
+                        (LeafKeyRef::Key8([hi[0], hi[1], hi[2], hi[3], lo[0], lo[1], lo[2], lo[3]]), (leaf_val_kind(slot.key_len), raw))
+                    }
+                    None => (leaf_entry_key(&page, idx), leaf_entry_val(&page, idx)),
+                };
                 let k = kref.as_slice();
-                let (vkind, raw_val) = leaf_entry_val(&page, idx);
                 let keep_going = match vkind {
                     LeafValKind::Inline => visitor(k, raw_val),
                     LeafValKind::InlineCompressed => {

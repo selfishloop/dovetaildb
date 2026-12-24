@@ -391,6 +391,7 @@ impl<'d> Ddl<'d> {
             filter_columns: 0,
             offset: 0,
             key_slot: Some(width),
+            has_filter: true,
             filter_is_pure: true,
             in_place: false,
         };
@@ -465,6 +466,7 @@ impl<'d> Ddl<'d> {
             filter_columns: 0,
             offset: 0,
             key_slot: Some(width),
+            has_filter: true,
             filter_is_pure: true,
             in_place: false,
         };

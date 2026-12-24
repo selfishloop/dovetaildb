@@ -7,7 +7,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use dovetail_common::stack;
-use dovetail_common::{check_query_canceled, DovetailError, Result, Value};
+use dovetail_common::{memory, check_query_canceled, DovetailError, Result, Value};
 
 use crate::eval::{eval_owned, row_key, Emit, Env, ScanRequest, Scope};
 use crate::func::aggregate::{Call, State};
@@ -59,6 +59,11 @@ impl HashTable {
             Some(found)
         })
     }
+}
+
+/// About the memory that rows take, without texts.
+fn size_of_rows(rows: &[Row]) -> usize {
+    rows.len() * (std::mem::size_of::<Row>() + rows.first().map_or(0, Row::capacity) * std::mem::size_of::<Value>())
 }
 
 /// Gives a row to the next step. Every step of a plan calls the one above it, so many joins or nested
@@ -279,6 +284,7 @@ pub fn run(plan: &Plan, parent: Option<&Scope>, env: &Env, takes: bool, sink: Em
 }
 
 fn emit_all(rows: Vec<Row>, sink: Emit) -> Result<bool> {
+    memory::taken(size_of_rows(&rows));
     for mut row in rows {
         if !hand_on(sink, &mut row)? {
             return Ok(false);
@@ -373,6 +379,7 @@ fn run_source(source: &Source, row: &mut Row, parent: Option<&Scope>, env: &Env,
                 filter_columns: scan.filter_columns,
                 offset: scan.offset,
                 key_slot: scan.key_slot,
+                has_filter: scan.filter.is_some(),
                 filter_is_pure: scan.filter.as_ref().is_none_or(Expr::is_pure),
                 in_place: scan.in_place,
             };
@@ -547,6 +554,7 @@ pub(crate) fn build<'e>(
         table.add(has_key.then_some(&key[..]), slots.iter().map(|s| row[*s].clone()).collect())?;
         Ok(true)
     })?;
+    memory::taken(size_of_rows(&table.rows));
     let table = Arc::new(table);
     if let Some(id) = id {
         env.tables.borrow_mut().insert(id, table.clone());
@@ -723,13 +731,7 @@ fn sort_part(input: &Plan, keys: &[SortKey], keep: Option<usize>, mut rows: Vec<
     Ok((rows, width))
 }
 
-/// One aggregate of one group.
-struct Accumulator {
-    state: State,
-    /// Only for DISTINCT and ORDER BY, as there can be many groups.
-    kept: Option<Box<Kept>>,
-}
-
+/// What one aggregate of one group keeps for DISTINCT and ORDER BY.
 #[derive(Default)]
 struct Kept {
     /// The arguments that have come, for DISTINCT.
@@ -743,33 +745,42 @@ struct Groups {
     numbers: KeyTable,
     keys: Vec<Value>,
     sets: Vec<usize>,
-    calls: Vec<Accumulator>,
+    calls: Vec<State>,
+    /// The same places as in `calls`, but empty if no aggregate of the query needs it.
+    kept: Vec<Option<Box<Kept>>>,
 }
 
 impl Groups {
     fn add(&mut self, plan: &AggregatePlan, keys: impl Iterator<Item = Value>, set: usize) {
         self.keys.extend(keys);
         self.sets.push(set);
-        self.calls.extend(plan.calls.iter().map(|c| Accumulator { state: State::new(c.kind), kept: (c.distinct || !c.order.is_empty()).then(Box::default) }));
+        self.calls.extend(plan.calls.iter().map(|c| State::new(c.kind)));
+        let keeps = |c: &AggregateCall| c.distinct || !c.order.is_empty();
+        if plan.calls.iter().any(keeps) {
+            self.kept.extend(plan.calls.iter().map(|c| keeps(c).then(Box::default)));
+        }
     }
 
     /// Adds the groups of later rows, so that the result is the same as if all had come here.
     fn merge(&mut self, plan: &AggregatePlan, definitions: &[Call], later: Groups) -> Result<()> {
         let mut keys = later.keys.into_iter();
-        let mut accumulators = later.calls.into_iter();
+        let mut states = later.calls.into_iter();
+        let mut later_kept = later.kept.into_iter();
+        let count = plan.calls.len();
         for (i, set) in later.sets.into_iter().enumerate() {
             let (number, is_new) = self.numbers.add(later.numbers.key(i));
             if is_new {
                 self.keys.extend(keys.by_ref().take(plan.keys.len()));
                 self.sets.push(set);
-                self.calls.extend(accumulators.by_ref().take(plan.calls.len()));
+                self.calls.extend(states.by_ref().take(count));
+                self.kept.extend(later_kept.by_ref().take(count));
                 continue;
             }
             keys.by_ref().take(plan.keys.len()).for_each(drop);
-            let own = &mut self.calls[number * plan.calls.len()..];
-            for (((acc, other), call), definition) in own.iter_mut().zip(accumulators.by_ref().take(plan.calls.len())).zip(&plan.calls).zip(definitions) {
-                let (Some(kept), Some(more)) = (&mut acc.kept, other.kept) else {
-                    acc.state.merge(definition, other.state)?;
+            for (at, (call, definition)) in (number * count..).zip(plan.calls.iter().zip(definitions)) {
+                let (state, more) = (states.next(), later_kept.next().flatten());
+                let (Some(Some(kept)), Some(more)) = (self.kept.get_mut(at), more) else {
+                    self.calls[at].merge(definition, state.unwrap_or(State::Empty))?;
                     continue;
                 };
                 if !call.distinct {
@@ -805,13 +816,14 @@ fn run_aggregate(plan: &AggregatePlan, parent: Option<&Scope>, env: &Env, sink: 
         None => find_groups(plan, parent, env, false)?,
     };
     drop(groups.numbers);
-    let (mut keys, mut accumulators) = (groups.keys.into_iter(), groups.calls.into_iter());
+    memory::taken(std::mem::size_of_val(&groups.keys[..]) + std::mem::size_of_val(&groups.calls[..]));
+    let (mut keys, mut states, mut kept) = (groups.keys.into_iter(), groups.calls.into_iter(), groups.kept.into_iter());
     for set in groups.sets {
         let mut row = Row::with_capacity(plan.keys.len() + plan.calls.len() + 1);
         row.extend(keys.by_ref().take(plan.keys.len()));
-        for ((call, definition), mut acc) in plan.calls.iter().zip(&definitions).zip(accumulators.by_ref().take(plan.calls.len())) {
+        for ((call, definition), mut state) in plan.calls.iter().zip(&definitions).zip(states.by_ref().take(plan.calls.len())) {
             let count = call.args.len();
-            let values = acc.kept.take().map_or(vec![], |kept| kept.values);
+            let values = kept.next().flatten().map_or(vec![], |kept| kept.values);
             if !values.is_empty() {
                 let mut rows: Vec<&[Value]> = values.chunks_exact(count + call.order.len()).collect();
                 if !call.order.is_empty() {
@@ -821,10 +833,10 @@ fn run_aggregate(plan: &AggregatePlan, parent: Option<&Scope>, env: &Env, sink: 
                     });
                 }
                 for args in rows {
-                    acc.state.add(definition, &args[..count])?;
+                    state.add(definition, &args[..count])?;
                 }
             }
-            row.push(acc.state.result(definition)?);
+            row.push(state.result(definition)?);
         }
         row.push(Value::Int64(set as i64));
         if !hand_on(sink, &mut row)? {
@@ -837,7 +849,7 @@ fn run_aggregate(plan: &AggregatePlan, parent: Option<&Scope>, env: &Env, sink: 
 /// With `is_part`, the groups can be merged with those of other rows.
 fn find_groups(plan: &AggregatePlan, parent: Option<&Scope>, env: &Env, is_part: bool) -> Result<Groups> {
     let definitions: Vec<Call> = plan.calls.iter().map(|c| Call { kind: c.kind, args: &c.types, ret: &c.ret, names: env }).collect();
-    let mut groups = Groups { numbers: KeyTable::default(), keys: vec![], sets: vec![], calls: vec![] };
+    let mut groups = Groups { numbers: KeyTable::default(), keys: vec![], sets: vec![], calls: vec![], kept: vec![] };
     // Without keys there is a group even if there are no rows.
     for (set, _) in plan.sets.iter().enumerate().filter(|(_, keys)| !keys.contains(&true)) {
         let keys = vec![Value::Null; plan.keys.len()];
@@ -874,13 +886,14 @@ fn find_groups(plan: &AggregatePlan, parent: Option<&Scope>, env: &Env, is_part:
                     number
                 }
             };
-            for ((call, definition), acc) in plan.calls.iter().zip(&definitions).zip(&mut groups.calls[number * plan.calls.len()..]) {
+            let first = number * plan.calls.len();
+            for (i, ((call, definition), state)) in plan.calls.iter().zip(&definitions).zip(&mut groups.calls[first..]).enumerate() {
                 if let Some(filter) = &call.filter {
                     if filter.test(&scope, env)? != Some(true) {
                         continue;
                     }
                 }
-                if let Some(kept) = &mut acc.kept {
+                if let Some(Some(kept)) = groups.kept.get_mut(first + i) {
                     let values = call.args.iter().map(|e| e.eval(&scope, env)).collect::<Result<Vec<Cow<Value>>>>()?;
                     key.clear();
                     values.iter().for_each(|v| push_key(v, &mut key));
@@ -891,16 +904,16 @@ fn find_groups(plan: &AggregatePlan, parent: Option<&Scope>, env: &Env, is_part:
                     if is_part {
                         kept.values.extend(values);
                     } else {
-                        acc.state.add(definition, &values.collect::<Row>())?;
+                        state.add(definition, &values.collect::<Row>())?;
                     }
                     continue;
                 }
                 match &call.args[..] {
-                    [] => acc.state.add(definition, &[])?,
-                    [e] => acc.state.add(definition, std::slice::from_ref(&*e.eval(&scope, env)?))?,
+                    [] => state.add_row(definition)?,
+                    [e] => state.add_value(definition, &*e.eval(&scope, env)?)?,
                     all => {
                         let values = all.iter().map(|e| eval_owned(e, &scope, env)).collect::<Result<Row>>()?;
-                        acc.state.add(definition, &values)?;
+                        state.add(definition, &values)?;
                     }
                 }
             }
@@ -928,10 +941,9 @@ fn find_groups(plan: &AggregatePlan, parent: Option<&Scope>, env: &Env, is_part:
             if is_new {
                 groups.add(plan, keys.into_iter(), set);
             }
-            let own = &mut groups.calls[number * plan.calls.len()..];
-            for ((call, definition), (acc, args)) in plan.calls.iter().zip(&definitions).zip(own.iter_mut().zip(&args)) {
+            for (at, ((call, definition), args)) in (number * plan.calls.len()..).zip(plan.calls.iter().zip(&definitions).zip(&args)) {
                 let Some(args) = args else { continue };
-                if let Some(kept) = &mut acc.kept {
+                if let Some(Some(kept)) = groups.kept.get_mut(at) {
                     if call.distinct && !kept.seen.insert(key_in(&args[..call.args.len()], &mut key)) {
                         continue;
                     }
@@ -940,7 +952,7 @@ fn find_groups(plan: &AggregatePlan, parent: Option<&Scope>, env: &Env, is_part:
                         continue;
                     }
                 }
-                acc.state.add(definition, args)?;
+                groups.calls[at].add(definition, args)?;
             }
         }
         Ok(true)

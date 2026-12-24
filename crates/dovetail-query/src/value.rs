@@ -3,7 +3,7 @@
 
 use std::cmp::Ordering;
 
-use dovetail_common::{Decimal, SqlType, Value};
+use dovetail_common::{memory, Decimal, SqlType, Value};
 use dovetail_json::{DjbRef, DjbTag};
 
 use crate::array::Array;
@@ -331,6 +331,12 @@ pub struct KeyTable {
     bytes: Vec<u8>,
     /// Where each key ends.
     ends: Vec<usize>,
+}
+
+impl Drop for KeyTable {
+    fn drop(&mut self) {
+        memory::taken(self.bytes.capacity() + (self.slots.capacity() + self.ends.capacity()) * 8);
+    }
 }
 
 impl KeyTable {

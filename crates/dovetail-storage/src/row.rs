@@ -638,6 +638,16 @@ impl<'a> RowView<'a> {
             });
         }
 
+        Self::with_more(data, schema)
+    }
+
+    /// Rows with NULLs, with an `xmax` or with long headers.
+    fn with_more(data: &'a [u8], schema: &'a TableSchema) -> Result<Self> {
+        let flags = data[0];
+        let compact_i32 = (flags & ROW_FLAG_COMPACT_I32) != 0;
+        let implicit_varlen = (flags & ROW_FLAG_IMPLICIT_VARLEN) != 0;
+        let frozen = (flags & ROW_FLAG_FROZEN) != 0;
+        let eff_fixed_len = if compact_i32 { schema.compact_fixed_area_len } else { schema.fixed_area_len };
         let wide = !frozen && (flags & ROW_FLAG_WIDE_TXN) != 0;
         let has_xmax = !frozen && (flags & ROW_FLAG_HAS_XMAX) != 0;
         let has_nulls = (flags & ROW_FLAG_HAS_NULLS) != 0;

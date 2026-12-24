@@ -36,6 +36,8 @@ pub struct ScanRequest<'a> {
     pub offset: usize,
     /// The slot for the key of the row in storage.
     pub key_slot: Option<usize>,
+    /// If there is a filter, else it need not be called.
+    pub has_filter: bool,
     /// If the filter may run while pages are locked.
     pub filter_is_pure: bool,
     /// If rows may be given out while pages are locked.
@@ -177,6 +179,7 @@ impl<'a> Env<'a> {
             filter_columns: 0,
             offset: 0,
             key_slot: Some(count),
+            has_filter: true,
             filter_is_pure: true,
             in_place: false,
         };

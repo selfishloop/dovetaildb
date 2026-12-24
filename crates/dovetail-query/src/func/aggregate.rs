@@ -235,13 +235,23 @@ pub enum State {
     Items(Vec<Value>),
     Fields(Vec<(String, Vec<u8>)>),
     /// The text of an object and its keys, of which none may come twice.
-    Unique(String, HashSet<String>),
-    /// The sums of the values and of their squares.
-    Exact { sum: Decimal, squares: Decimal, count: i64 },
-    Moments(Moments),
+    Unique(Box<(String, HashSet<String>)>),
+    Exact(Box<Exact>),
+    Moments(Box<Moments>),
     /// The argument in front of the order and the values.
-    Sorted(Value, Vec<Value>),
+    Sorted(Box<(Value, Vec<Value>)>),
 }
+
+/// The sums of the values and of their squares.
+#[derive(Debug, Clone)]
+pub struct Exact {
+    sum: Decimal,
+    squares: Decimal,
+    count: i64,
+}
+
+// A query can have millions of groups, so large and rare states lie elsewhere.
+const _: () = assert!(std::mem::size_of::<State>() <= 64);
 
 /// The definition of one aggregate in a query.
 pub struct Call<'a> {
@@ -275,9 +285,31 @@ impl State {
     pub fn new(kind: Aggregate) -> State {
         match kind {
             Aggregate::CountAll | Aggregate::Count => State::Count(0),
-            Aggregate::Regression(Regression::Count) => State::Moments(Moments::default()),
+            Aggregate::Regression(Regression::Count) => State::Moments(Box::default()),
             _ => State::Empty,
         }
+    }
+
+    /// [`State::add`] without an argument.
+    #[inline]
+    pub fn add_row(&mut self, call: &Call) -> Result<()> {
+        if let State::Count(n) = self {
+            *n += 1;
+            return Ok(());
+        }
+        self.add(call, &[])
+    }
+
+    /// [`State::add`] with one argument, of which the most frequent are done here.
+    #[inline]
+    pub fn add_value(&mut self, call: &Call, value: &Value) -> Result<()> {
+        if let (State::Int { sum, count }, Value::Int64(n)) = (&mut *self, value) {
+            if let Some(next) = sum.checked_add(*n as i128) {
+                (*sum, *count) = (next, *count + 1);
+                return Ok(());
+            }
+        }
+        self.add(call, std::slice::from_ref(value))
     }
 
     pub fn add(&mut self, call: &Call, args: &[Value]) -> Result<()> {
@@ -377,9 +409,10 @@ impl State {
                     return Ok(());
                 }
                 if matches!(self, State::Empty) {
-                    *self = State::Unique("{ ".into(), HashSet::new());
+                    *self = State::Unique(Box::new(("{ ".into(), HashSet::new())));
                 }
-                let State::Unique(all, keys) = self else { unreachable!() };
+                let State::Unique(unique_keys) = self else { unreachable!() };
+                let (all, keys) = &mut **unique_keys;
                 if unique && !keys.insert(key.clone()) {
                     return Err(duplicate_key(&key));
                 }
@@ -394,23 +427,23 @@ impl State {
                 push_json(&args[1], &call.args[1], call.names, all);
             }
             Aggregate::Variance { .. } => match (&mut *self, to_decimal(&args[0]), &args[0]) {
-                (State::Exact { sum, squares, count }, Some(d), _) => {
-                    *sum = sum.checked_add(&d)?;
-                    *squares = squares.checked_add(&d.checked_mul(&d)?)?;
-                    *count += 1;
+                (State::Exact(all), Some(d), _) => {
+                    all.sum = all.sum.checked_add(&d)?;
+                    all.squares = all.squares.checked_add(&d.checked_mul(&d)?)?;
+                    all.count += 1;
                 }
-                (_, Some(d), _) => *self = State::Exact { squares: d.checked_mul(&d)?, sum: d, count: 1 },
+                (_, Some(d), _) => *self = State::Exact(Box::new(Exact { squares: d.checked_mul(&d)?, sum: d, count: 1 })),
                 (State::Moments(m), _, Value::Float64(x)) => m.add(*x, 0.0),
                 (_, _, Value::Float64(x)) => {
                     let mut m = Moments::default();
                     m.add(*x, 0.0);
-                    *self = State::Moments(m);
+                    *self = State::Moments(Box::new(m));
                 }
                 _ => {}
             },
             Aggregate::Regression(_) => {
                 if matches!(self, State::Empty) {
-                    *self = State::Moments(Moments::default());
+                    *self = State::Moments(Box::default());
                 }
                 // The first argument is Y.
                 if let (State::Moments(m), [Value::Float64(y), Value::Float64(x)]) = (&mut *self, args) {
@@ -420,8 +453,8 @@ impl State {
             Aggregate::PercentileCont | Aggregate::PercentileDisc | Aggregate::Mode => {
                 let value = args[args.len() - 1].clone();
                 match self {
-                    State::Sorted(_, all) => all.push(value),
-                    _ => *self = State::Sorted(args[0].clone(), vec![value]),
+                    State::Sorted(all) => all.1.push(value),
+                    _ => *self = State::Sorted(Box::new((args[0].clone(), vec![value]))),
                 }
             }
             Aggregate::CountAll | Aggregate::Count => {}
@@ -541,7 +574,7 @@ impl State {
             (State::Interval { sum, count }, _) => Value::Interval(sum.checked_mul(1.0 / *count as f64)?),
             (State::One(value), _) => value.clone(),
             (State::Text(s), Aggregate::JsonAgg { .. }) => Value::Text(format!("{s}]")),
-            (State::Unique(s, _), _) => Value::Text(format!("{s} }}")),
+            (State::Unique(all), _) => Value::Text(format!("{} }}", all.0)),
             (State::Text(s), _) => Value::Text(s.clone()),
             (State::Bytes(b), _) => Value::Blob(b.clone()),
             (State::Items(items), Aggregate::ArrayAgg) => match &call.args[0] {
@@ -571,8 +604,9 @@ impl State {
                 }
                 Value::Jsonb(object(fields, call.names.dict()))
             }
-            (State::Exact { sum, squares, count, .. }, Aggregate::Variance { sample, root }) => {
-                let n = *count;
+            (State::Exact(all), Aggregate::Variance { sample, root }) => {
+                let Exact { sum, squares, count: n } = &**all;
+                let n = *n;
                 if sample && n <= 1 {
                     return Ok(Value::Null);
                 }
@@ -600,8 +634,8 @@ impl State {
                 Value::Float64(if root { variance.sqrt() } else { variance })
             }
             (State::Moments(m), Aggregate::Regression(kind)) => regression(m, kind),
-            (State::Sorted(first, items), Aggregate::Mode) => mode(first, items),
-            (State::Sorted(fraction, items), _) => percentile(call, fraction, items)?,
+            (State::Sorted(all), Aggregate::Mode) => mode(&all.0, &all.1),
+            (State::Sorted(all), _) => percentile(call, &all.0, &all.1)?,
             _ => Value::Null,
         })
     }

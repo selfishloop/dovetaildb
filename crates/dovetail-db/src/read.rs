@@ -30,6 +30,7 @@ type Filter<'a> = &'a mut dyn FnMut(&Row) -> Result<bool>;
 /// Writes a value into a slot, whose memory is used again.
 fn set(slot: &mut Value, value: ValueRef) {
     match (slot, value) {
+        (Value::Int64(old), ValueRef::Int64(new)) => *old = new,
         (Value::Text(old), ValueRef::Text(new)) => new.clone_into(old),
         (Value::Blob(old), ValueRef::Blob(new))
         | (Value::Jsonb(old), ValueRef::Jsonb(new))
@@ -64,12 +65,13 @@ impl Reader<'_> {
     }
 
     /// Keeps a row, if the filter accepts it or cannot run yet, or gives it out at once.
+    #[inline]
     fn keep(&mut self, key: i64, view: &RowView, row: &mut Row, filter: Filter, emit: Emit) -> Result<()> {
         let (first, rest) = self.request.columns.split_at(self.request.filter_columns);
         // Rows behind an older version, which must be looked up first, have to wait for it.
         if self.request.in_place && self.found.is_empty() {
             self.load(view, first, row);
-            if filter(row)? {
+            if !self.request.has_filter || filter(row)? {
                 self.load(view, rest, row);
                 if let Some(slot) = self.request.key_slot {
                     row[slot] = Value::Int64(key);
@@ -80,7 +82,7 @@ impl Reader<'_> {
         }
         if self.request.filter_is_pure {
             self.load(view, first, row);
-            if !filter(row)? {
+            if self.request.has_filter && !filter(row)? {
                 return Ok(());
             }
             let offset = self.request.offset;
@@ -116,7 +118,7 @@ impl Reader<'_> {
             if let Some(slot) = self.request.key_slot {
                 row[slot] = Value::Int64(key);
             }
-            if (is_checked || filter(row)?) && !emit(row)? {
+            if (is_checked || !self.request.has_filter || filter(row)?) && !emit(row)? {
                 return Ok(false);
             }
         }
@@ -131,6 +133,8 @@ impl Reader<'_> {
         let (db, entry) = (self.db, self.entry);
         let mut cursor = BTreeScanCursor::with_range(start, end);
         let mut leaves = 1;
+        // Neighbours are often from the same transaction. What a snapshot sees of it never changes.
+        let mut visible = None;
         while !cursor.done {
             check_query_canceled()?;
             let mut result = Ok(());
@@ -139,7 +143,11 @@ impl Reader<'_> {
                 entry.tree.scan_next_chunk(&mut cursor, leaves, |key, bytes| {
                     let key = decode_i64_key(key);
                     result = RowView::new(bytes, &entry.schema).and_then(|view| {
+                        if view.xmax() == 0 && visible == Some(view.xmin()) {
+                            return self.keep(key, &view, row, filter, emit);
+                        }
                         if vis.is_visible(view.xmin(), view.xmax(), self.snapshot) {
+                            visible = Some(view.xmin());
                             return self.keep(key, &view, row, filter, emit);
                         }
                         if vis.may_have_older_version(view.xmin(), self.snapshot) {

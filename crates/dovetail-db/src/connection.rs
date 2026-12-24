@@ -662,10 +662,12 @@ impl Client {
     /// Runs one statement and returns how many rows it has changed.
     pub fn statement(&mut self, db: &Database, prepared: &PreparedStatement, args: Args, sink: &mut dyn Sink) -> Result<u64> {
         let has_limit = self.session.flags().has_statement_timeout;
-        match has_limit.then(|| self.session.duration("statement_timeout")).flatten() {
+        let result = match has_limit.then(|| self.session.duration("statement_timeout")).flatten() {
             Some(limit) => crate::timeout::run(limit, || self.run(db, prepared, args, sink)),
             None => self.run(db, prepared, args, sink),
-        }
+        };
+        dovetail_common::memory::give_back();
+        result
     }
 
     fn run(&mut self, db: &Database, prepared: &PreparedStatement, args: Args, sink: &mut dyn Sink) -> Result<u64> {
