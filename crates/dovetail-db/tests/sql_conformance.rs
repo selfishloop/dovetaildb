@@ -133,7 +133,11 @@ fn results_match_postgresql() {
     files.retain(|p| p.extension().is_some_and(|e| e == "txt") && !p.ends_with("known_failures.txt") && p.to_string_lossy().contains(&only));
     files.sort();
     let known_path = dir.join("tests/sql_known_failures.txt");
-    let known: BTreeSet<String> = std::fs::read_to_string(&known_path).unwrap_or_default().lines().map(str::to_owned).collect();
+    let mut known: BTreeSet<String> = std::fs::read_to_string(&known_path).unwrap_or_default().lines().map(str::to_owned).collect();
+    if cfg!(windows) {
+        // The last digit of some functions is another one in the mathematical library of Windows.
+        known.extend(include_str!("../../dovetail-pgwire/tests/sql_windows_failures.txt").lines().map(str::to_owned));
+    }
 
     let (outcome, next) = (Mutex::new(Outcome::default()), AtomicUsize::new(0));
     std::thread::scope(|scope| {

@@ -1,0 +1,12 @@
+calls_functions result SELECT acosh(2.5::double precision)
+calls_functions result SELECT atanh(0.5::double precision)
+calls_functions result SELECT cbrt(0.5::double precision)
+calls_functions result SELECT cosh(2.5::double precision)
+calls_functions result SELECT cot(2.5::double precision)
+calls_functions result SELECT erfc(0.5::double precision)
+calls_functions result SELECT erfc(1::double precision)
+calls_functions result SELECT gamma((-1.25)::double precision)
+calls_functions result SELECT lgamma((-1.25)::double precision)
+calls_functions result SELECT sin(2.5::double precision)
+calls_functions result SELECT tan(2.5::double precision)
+calls_operators result SELECT ||/ 0.5::double precision

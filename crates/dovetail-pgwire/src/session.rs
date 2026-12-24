@@ -237,10 +237,25 @@ impl Drop for CancelRegGuard {
     }
 }
 
+/// A stream that others can set up while this one reads.
+struct Shared<S>(Arc<S>);
+
+impl<S> Read for Shared<S>
+where
+    for<'s> &'s S: Read,
+{
+    fn read(&mut self, to: &mut [u8]) -> io::Result<usize> {
+        (&*self.0).read(to)
+    }
+}
+
 /// Serves a client until it goes away.
 pub fn handle_client(stream: TcpStream, db: Arc<Database>, config: Arc<PgServerConfig>, active: Arc<AtomicUsize>, cancels: CancelRegistry) {
     let _ = stream.set_nodelay(true);
-    let (Ok(input), Ok(timer)) = (stream.try_clone(), stream.try_clone()) else { return };
+    let Ok(input) = stream.try_clone() else { return };
+    // On Windows a time limit holds only for the handle on which it is set, not for clones.
+    let timer = Arc::new(input);
+    let input = Shared(timer.clone());
     handle_client_io(BufReader::new(input), stream, &move |limit| drop(timer.set_read_timeout(limit)), db, config, active, cancels);
 }
 
@@ -252,7 +267,10 @@ pub fn handle_unix_client(
     active: Arc<AtomicUsize>,
     cancels: CancelRegistry,
 ) {
-    let (Ok(input), Ok(timer)) = (stream.try_clone(), stream.try_clone()) else { return };
+    let Ok(input) = stream.try_clone() else { return };
+    // On Windows a time limit holds only for the handle on which it is set, not for clones.
+    let timer = Arc::new(input);
+    let input = Shared(timer.clone());
     handle_client_io(BufReader::new(input), stream, &move |limit| drop(timer.set_read_timeout(limit)), db, config, active, cancels);
 }
 
