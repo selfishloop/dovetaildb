@@ -1,0 +1,644 @@
+//! Aggregates and window functions.
+
+use dovetail_common::{Decimal, DovetailError, Interval, Result, SqlType, Value};
+use dovetail_json::{build_array, push_json_string};
+
+use super::json::{key_text, object, push_json, to_jsonb};
+use crate::array::Array;
+use crate::cast::{check_int, Names};
+use crate::exact;
+use crate::value::compare;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Aggregate {
+    CountAll,
+    Count,
+    Sum,
+    Avg,
+    Min,
+    Max,
+    StringAgg,
+    ArrayAgg,
+    /// `json_agg`, or `jsonb_agg`
+    JsonAgg { binary: bool },
+    JsonObjectAgg { binary: bool },
+    BoolAnd,
+    BoolOr,
+    BitAnd,
+    BitOr,
+    BitXor,
+    Variance { sample: bool, root: bool },
+    Regression(Regression),
+    AnyValue,
+    // The next three get their rows in the order of the last argument.
+    PercentileCont,
+    PercentileDisc,
+    Mode,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Regression {
+    Corr,
+    CovarPop,
+    CovarSamp,
+    Slope,
+    Intercept,
+    R2,
+    Count,
+    AvgX,
+    AvgY,
+    Sxx,
+    Syy,
+    Sxy,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowFunction {
+    RowNumber,
+    Rank,
+    DenseRank,
+    PercentRank,
+    CumeDist,
+    Ntile,
+    Lag,
+    Lead,
+    FirstValue,
+    LastValue,
+    NthValue,
+}
+
+type AggregateDef = (&'static str, &'static str, &'static str, Aggregate);
+type WindowDef = (&'static str, &'static str, &'static str, WindowFunction);
+
+const SUMS: &str = "int2;int4;int8;numeric;float4;float8;interval";
+const ORDERED: &str = "int2;int4;int8;numeric;float4;float8;text;char;bytea;date;time;timestamp;timestamptz;interval;oid;anyarray";
+const INTS: &str = "int2;int4;int8";
+const NUMBERS: &str = "int2;int4;int8;numeric;float4;float8";
+const VARIANCES: &str = "numeric;numeric;numeric;numeric;float8;float8";
+
+const fn variance(sample: bool, root: bool) -> Aggregate {
+    Aggregate::Variance { sample, root }
+}
+
+pub const AGGREGATES: &[AggregateDef] = &[
+    ("count", "", "int8", Aggregate::CountAll),
+    ("count", "any", "int8", Aggregate::Count),
+    ("sum", SUMS, "int8;int8;numeric;numeric;float4;float8;interval", Aggregate::Sum),
+    ("avg", SUMS, "numeric;numeric;numeric;numeric;float8;float8;interval", Aggregate::Avg),
+    ("min", ORDERED, ORDERED, Aggregate::Min),
+    ("max", ORDERED, ORDERED, Aggregate::Max),
+    ("string_agg", "text,text;bytea,bytea", "text;bytea", Aggregate::StringAgg),
+    ("array_agg", "anynonarray", "anyarray", Aggregate::ArrayAgg),
+    ("array_agg", "anyarray", "anyarray", Aggregate::ArrayAgg),
+    ("json_agg", "anyelement", "json", Aggregate::JsonAgg { binary: false }),
+    ("jsonb_agg", "anyelement", "jsonb", Aggregate::JsonAgg { binary: true }),
+    ("json_object_agg", "any,any", "json", Aggregate::JsonObjectAgg { binary: false }),
+    ("jsonb_object_agg", "any,any", "jsonb", Aggregate::JsonObjectAgg { binary: true }),
+    ("bool_and", "bool", "bool", Aggregate::BoolAnd),
+    ("every", "bool", "bool", Aggregate::BoolAnd),
+    ("bool_or", "bool", "bool", Aggregate::BoolOr),
+    ("bit_and", INTS, INTS, Aggregate::BitAnd),
+    ("bit_or", INTS, INTS, Aggregate::BitOr),
+    ("bit_xor", INTS, INTS, Aggregate::BitXor),
+    ("variance", NUMBERS, VARIANCES, variance(true, false)),
+    ("var_samp", NUMBERS, VARIANCES, variance(true, false)),
+    ("var_pop", NUMBERS, VARIANCES, variance(false, false)),
+    ("stddev", NUMBERS, VARIANCES, variance(true, true)),
+    ("stddev_samp", NUMBERS, VARIANCES, variance(true, true)),
+    ("stddev_pop", NUMBERS, VARIANCES, variance(false, true)),
+    ("corr", "float8,float8", "float8", Aggregate::Regression(Regression::Corr)),
+    ("covar_pop", "float8,float8", "float8", Aggregate::Regression(Regression::CovarPop)),
+    ("covar_samp", "float8,float8", "float8", Aggregate::Regression(Regression::CovarSamp)),
+    ("regr_slope", "float8,float8", "float8", Aggregate::Regression(Regression::Slope)),
+    ("regr_intercept", "float8,float8", "float8", Aggregate::Regression(Regression::Intercept)),
+    ("regr_r2", "float8,float8", "float8", Aggregate::Regression(Regression::R2)),
+    ("regr_count", "float8,float8", "int8", Aggregate::Regression(Regression::Count)),
+    ("regr_avgx", "float8,float8", "float8", Aggregate::Regression(Regression::AvgX)),
+    ("regr_avgy", "float8,float8", "float8", Aggregate::Regression(Regression::AvgY)),
+    ("regr_sxx", "float8,float8", "float8", Aggregate::Regression(Regression::Sxx)),
+    ("regr_syy", "float8,float8", "float8", Aggregate::Regression(Regression::Syy)),
+    ("regr_sxy", "float8,float8", "float8", Aggregate::Regression(Regression::Sxy)),
+    ("any_value", "anyelement", "anyelement", Aggregate::AnyValue),
+    ("percentile_cont", "float8,float8;float8,interval", "float8;interval", Aggregate::PercentileCont),
+    ("percentile_cont", "float8[],float8;float8[],interval", "float8[];interval[]", Aggregate::PercentileCont),
+    ("percentile_disc", "float8,anyelement", "anyelement", Aggregate::PercentileDisc),
+    ("percentile_disc", "float8[],anyelement", "anyarray", Aggregate::PercentileDisc),
+    ("mode", "anyelement", "anyelement", Aggregate::Mode),
+];
+
+pub const WINDOW_FUNCTIONS: &[WindowDef] = &[
+    ("row_number", "", "int8", WindowFunction::RowNumber),
+    ("rank", "", "int8", WindowFunction::Rank),
+    ("dense_rank", "", "int8", WindowFunction::DenseRank),
+    ("percent_rank", "", "float8", WindowFunction::PercentRank),
+    ("cume_dist", "", "float8", WindowFunction::CumeDist),
+    ("ntile", "int4", "int4", WindowFunction::Ntile),
+    ("lag", "anyelement;anyelement,int4;anyelement,int4,anyelement", "anyelement", WindowFunction::Lag),
+    ("lead", "anyelement;anyelement,int4;anyelement,int4,anyelement", "anyelement", WindowFunction::Lead),
+    ("first_value", "anyelement", "anyelement", WindowFunction::FirstValue),
+    ("last_value", "anyelement", "anyelement", WindowFunction::LastValue),
+    ("nth_value", "anyelement,int4", "anyelement", WindowFunction::NthValue),
+];
+
+impl Aggregate {
+    /// If the aggregate needs `WITHIN GROUP (ORDER BY ..)`.
+    pub fn is_ordered_set(self) -> bool {
+        matches!(self, Aggregate::PercentileCont | Aggregate::PercentileDisc | Aggregate::Mode)
+    }
+
+    /// If the result can depend on the order of the rows.
+    pub fn uses_order(self) -> bool {
+        use Aggregate::*;
+        matches!(self, StringAgg | ArrayAgg | JsonAgg { .. } | JsonObjectAgg { .. } | AnyValue) || self.is_ordered_set()
+    }
+
+    /// If two equal values count like one, so that DISTINCT changes nothing.
+    pub fn ignores_repetition(self) -> bool {
+        use Aggregate::*;
+        matches!(self, Min | Max | BoolAnd | BoolOr | BitAnd | BitOr)
+    }
+
+    /// If rows with NULL are part of the result.
+    fn keeps_nulls(self) -> bool {
+        matches!(self, Aggregate::CountAll | Aggregate::ArrayAgg | Aggregate::JsonAgg { .. } | Aggregate::JsonObjectAgg { .. })
+    }
+}
+
+/// Sums for variance and regression by the method of Youngs and Cramer, as PostgreSQL has them.
+#[derive(Debug, Clone, Default)]
+pub struct Moments {
+    n: f64,
+    sum_x: f64,
+    sum_xx: f64,
+    sum_y: f64,
+    sum_yy: f64,
+    sum_xy: f64,
+}
+
+impl Moments {
+    fn add(&mut self, x: f64, y: f64) {
+        self.n += 1.0;
+        self.sum_x += x;
+        self.sum_y += y;
+        if self.n > 1.0 {
+            let (dx, dy) = (x * self.n - self.sum_x, y * self.n - self.sum_y);
+            let scale = 1.0 / (self.n * (self.n - 1.0));
+            self.sum_xx += dx * dx * scale;
+            self.sum_yy += dy * dy * scale;
+            self.sum_xy += dx * dy * scale;
+        } else if !x.is_finite() || !y.is_finite() {
+            (self.sum_xx, self.sum_yy, self.sum_xy) = (f64::NAN, f64::NAN, f64::NAN);
+        }
+    }
+}
+
+/// What an aggregate keeps for one group.
+#[derive(Debug, Clone)]
+pub enum State {
+    /// No row has counted yet.
+    Empty,
+    Count(i64),
+    Int { sum: i128, count: i64 },
+    Decimal { sum: Decimal, count: i64 },
+    Float { sum: f64, count: i64 },
+    Interval { sum: Interval, count: i64 },
+    /// The one value of `min` and others.
+    One(Value),
+    Text(String),
+    Bytes(Vec<u8>),
+    Items(Vec<Value>),
+    Fields(Vec<(String, Vec<u8>)>),
+    /// Sums of the distances from the first value, which have fewer digits than the values.
+    Exact { first: Decimal, sum: Decimal, squares: Decimal, count: i64 },
+    Moments(Moments),
+    /// The argument in front of the order and the values.
+    Sorted(Value, Vec<Value>),
+}
+
+/// The definition of one aggregate in a query.
+pub struct Call<'a> {
+    pub kind: Aggregate,
+    pub args: &'a [SqlType],
+    pub ret: &'a SqlType,
+    pub names: &'a dyn Names,
+}
+
+fn sum_float(sum: f64, x: f64, ty: &SqlType) -> Result<f64> {
+    let next = if *ty == SqlType::Float4 { (sum as f32 + x as f32) as f64 } else { sum + x };
+    if next.is_infinite() && sum.is_finite() && x.is_finite() {
+        return Err(DovetailError::sql("22003", "value out of range: overflow"));
+    }
+    Ok(next)
+}
+
+fn to_decimal(value: &Value) -> Option<Decimal> {
+    match value {
+        Value::Int64(n) => Some(Decimal::from_i64(*n)),
+        Value::Decimal(d) => Some(*d),
+        _ => None,
+    }
+}
+
+impl State {
+    pub fn new(kind: Aggregate) -> State {
+        match kind {
+            Aggregate::CountAll | Aggregate::Count => State::Count(0),
+            Aggregate::Regression(Regression::Count) => State::Moments(Moments::default()),
+            _ => State::Empty,
+        }
+    }
+
+    pub fn add(&mut self, call: &Call, args: &[Value]) -> Result<()> {
+        let nulls = args.iter().any(|v| *v == Value::Null);
+        if nulls && !call.kind.keeps_nulls() && (call.kind != Aggregate::StringAgg || args[0] == Value::Null) {
+            return Ok(());
+        }
+        if let State::Count(n) = self {
+            *n += 1;
+            return Ok(());
+        }
+        match call.kind {
+            Aggregate::Sum | Aggregate::Avg => self.add_number(call, &args[0])?,
+            Aggregate::Min | Aggregate::Max => {
+                let better = match self {
+                    State::One(best) if call.kind == Aggregate::Min => compare(&args[0], best).is_lt(),
+                    State::One(best) => compare(&args[0], best).is_gt(),
+                    _ => true,
+                };
+                if better {
+                    *self = State::One(args[0].clone());
+                }
+            }
+            Aggregate::AnyValue => {
+                if matches!(self, State::Empty) {
+                    *self = State::One(args[0].clone());
+                }
+            }
+            Aggregate::BoolAnd | Aggregate::BoolOr | Aggregate::BitAnd | Aggregate::BitOr | Aggregate::BitXor => {
+                let next = match (&*self, &args[0], call.kind) {
+                    (State::One(Value::Bool(a)), Value::Bool(b), Aggregate::BoolAnd) => Value::Bool(*a && *b),
+                    (State::One(Value::Bool(a)), Value::Bool(b), _) => Value::Bool(*a || *b),
+                    (State::One(Value::Int64(a)), Value::Int64(b), Aggregate::BitAnd) => Value::Int64(a & b),
+                    (State::One(Value::Int64(a)), Value::Int64(b), Aggregate::BitOr) => Value::Int64(a | b),
+                    (State::One(Value::Int64(a)), Value::Int64(b), _) => Value::Int64(a ^ b),
+                    (_, first, _) => first.clone(),
+                };
+                *self = State::One(next);
+            }
+            Aggregate::StringAgg => match (&mut *self, &args[0], &args[1]) {
+                (State::Text(all), Value::Text(s), separator) => {
+                    if let Value::Text(separator) = separator {
+                        all.push_str(separator);
+                    }
+                    all.push_str(s);
+                }
+                (State::Bytes(all), Value::Blob(b), separator) => {
+                    if let Value::Blob(separator) = separator {
+                        all.extend(separator);
+                    }
+                    all.extend(b);
+                }
+                (_, Value::Blob(b), _) => *self = State::Bytes(b.clone()),
+                (_, Value::Text(s), _) => *self = State::Text(s.clone()),
+                _ => {}
+            },
+            Aggregate::ArrayAgg => {
+                if args[0] == Value::Null && call.args[0].item().is_some() {
+                    return Err(DovetailError::sql("22004", "cannot accumulate null arrays"));
+                }
+                self.push(args[0].clone());
+            }
+            Aggregate::JsonAgg { binary: true } => {
+                self.push(Value::Jsonb(to_jsonb(&args[0], &call.args[0], call.names)?));
+            }
+            Aggregate::JsonAgg { binary: false } => {
+                // Rows and arrays get lines of their own.
+                let lines = matches!(call.args[0], SqlType::Record | SqlType::Array(_));
+                let all = self.text_or(String::new);
+                all.push_str(if all.is_empty() { "[" } else if lines { ", \n " } else { ", " });
+                push_json(&args[0], &call.args[0], call.names, all);
+            }
+            Aggregate::JsonObjectAgg { binary } => {
+                if args[0] == Value::Null {
+                    return Err(DovetailError::sql("22004", "field name must not be null"));
+                }
+                let key = key_text(&args[0], &call.args[0], call.names)?;
+                if binary {
+                    let value = to_jsonb(&args[1], &call.args[1], call.names)?;
+                    match self {
+                        State::Fields(all) => all.push((key, value)),
+                        _ => *self = State::Fields(vec![(key, value)]),
+                    }
+                    return Ok(());
+                }
+                let all = self.text_or(String::new);
+                all.push_str(if all.is_empty() { "{ " } else { ", " });
+                push_json_string(&key, all);
+                all.push_str(" : ");
+                push_json(&args[1], &call.args[1], call.names, all);
+            }
+            Aggregate::Variance { .. } => match (&mut *self, to_decimal(&args[0]), &args[0]) {
+                (State::Exact { first, sum, squares, count }, Some(d), _) => {
+                    let d = d.checked_sub(*first)?;
+                    *sum = sum.checked_add(d)?;
+                    *squares = squares.checked_add(d.checked_mul(d)?)?;
+                    *count += 1;
+                }
+                (_, Some(first), _) => {
+                    // The scale stays that of the values.
+                    let zero = Decimal::new(0, first.scale);
+                    *self = State::Exact { first, sum: zero, squares: Decimal::new(0, (first.scale * 2).min(28)), count: 1 };
+                }
+                (State::Moments(m), _, Value::Float64(x)) => m.add(*x, 0.0),
+                (_, _, Value::Float64(x)) => {
+                    let mut m = Moments::default();
+                    m.add(*x, 0.0);
+                    *self = State::Moments(m);
+                }
+                _ => {}
+            },
+            Aggregate::Regression(_) => {
+                if matches!(self, State::Empty) {
+                    *self = State::Moments(Moments::default());
+                }
+                // The first argument is Y.
+                if let (State::Moments(m), [Value::Float64(y), Value::Float64(x)]) = (&mut *self, args) {
+                    m.add(*x, *y);
+                }
+            }
+            Aggregate::PercentileCont | Aggregate::PercentileDisc | Aggregate::Mode => {
+                let value = args[args.len() - 1].clone();
+                match self {
+                    State::Sorted(_, all) => all.push(value),
+                    _ => *self = State::Sorted(args[0].clone(), vec![value]),
+                }
+            }
+            Aggregate::CountAll | Aggregate::Count => {}
+        }
+        Ok(())
+    }
+
+    fn text_or(&mut self, new: fn() -> String) -> &mut String {
+        if !matches!(self, State::Text(_)) {
+            *self = State::Text(new());
+        }
+        match self {
+            State::Text(s) => s,
+            _ => unreachable!(),
+        }
+    }
+
+    fn push(&mut self, value: Value) {
+        match self {
+            State::Items(all) => all.push(value),
+            _ => *self = State::Items(vec![value]),
+        }
+    }
+
+    fn add_number(&mut self, call: &Call, value: &Value) -> Result<()> {
+        let bigint = || DovetailError::sql("22003", "bigint out of range");
+        match (&mut *self, value) {
+            (State::Int { sum, count }, Value::Int64(n)) => {
+                *sum = sum.checked_add(*n as i128).ok_or_else(bigint)?;
+                *count += 1;
+            }
+            (State::Decimal { sum, count }, Value::Decimal(d)) => {
+                *sum = sum.checked_add(*d)?;
+                *count += 1;
+            }
+            (State::Float { sum, count }, Value::Float64(x)) => {
+                *sum = sum_float(*sum, *x, call.ret)?;
+                *count += 1;
+            }
+            (State::Interval { sum, count }, Value::Interval(i)) => {
+                *sum = sum.checked_add(*i)?;
+                *count += 1;
+            }
+            (_, Value::Int64(n)) => *self = State::Int { sum: *n as i128, count: 1 },
+            (_, Value::Decimal(d)) => *self = State::Decimal { sum: *d, count: 1 },
+            (_, Value::Float64(x)) => *self = State::Float { sum: *x, count: 1 },
+            (_, Value::Interval(i)) => *self = State::Interval { sum: *i, count: 1 },
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// The result so far. More rows can be added after that.
+    pub fn result(&self, call: &Call) -> Result<Value> {
+        Ok(match (self, call.kind) {
+            (State::Empty, _) => Value::Null,
+            (State::Count(n), _) => Value::Int64(*n),
+            (State::Int { sum, .. }, Aggregate::Sum) => match call.ret {
+                SqlType::Int8 => check_int(*sum, call.ret)?,
+                _ => Value::Decimal(Decimal::new(*sum, 0)),
+            },
+            (State::Int { sum, count }, _) => {
+                Value::Decimal(Decimal::new(*sum, 0).checked_div(Decimal::from_i64(*count))?)
+            }
+            (State::Decimal { sum, .. }, Aggregate::Sum) => Value::Decimal(*sum),
+            (State::Decimal { sum, count }, _) => Value::Decimal(sum.checked_div(Decimal::from_i64(*count))?),
+            (State::Float { sum, .. }, Aggregate::Sum) => Value::Float64(*sum),
+            (State::Float { sum, count }, _) => Value::Float64(sum / *count as f64),
+            (State::Interval { sum, .. }, Aggregate::Sum) => Value::Interval(*sum),
+            (State::Interval { sum, count }, _) => Value::Interval(sum.checked_mul(1.0 / *count as f64)?),
+            (State::One(value), _) => value.clone(),
+            (State::Text(s), Aggregate::JsonAgg { .. }) => Value::Text(format!("{s}]")),
+            (State::Text(s), Aggregate::JsonObjectAgg { .. }) => Value::Text(format!("{s} }}")),
+            (State::Text(s), _) => Value::Text(s.clone()),
+            (State::Bytes(b), _) => Value::Blob(b.clone()),
+            (State::Items(items), Aggregate::ArrayAgg) => match &call.args[0] {
+                SqlType::Array(item) => {
+                    let read = |v: &Value| match v {
+                        Value::Array(b) => Array::read(b, item),
+                        _ => Ok(Array::default()),
+                    };
+                    let arrays = items.iter().map(read).collect::<Result<Vec<_>>>()?;
+                    let same = |_| DovetailError::sql("2202E", "cannot accumulate arrays of different dimensionality");
+                    Array::nest(arrays).map_err(same)?.into_value()
+                }
+                _ => Array::from_items(items.clone()).into_value(),
+            },
+            (State::Items(items), _) => {
+                Value::Jsonb(build_array(items.iter().filter_map(|v| if let Value::Jsonb(b) = v { Some(&b[..]) } else { None })))
+            }
+            (State::Fields(fields), _) => Value::Jsonb(object(fields.clone(), call.names.dict())),
+            (State::Exact { sum, squares, count, .. }, Aggregate::Variance { sample, root }) => {
+                let n = *count;
+                if sample && n <= 1 {
+                    return Ok(Value::Null);
+                }
+                if n <= 1 {
+                    return Ok(Value::Decimal(Decimal::from_i64(0)));
+                }
+                let count = Decimal::from_i64(n);
+                let numerator = count.checked_mul(*squares)?.checked_sub(sum.checked_mul(*sum)?)?;
+                if numerator.mantissa <= 0 {
+                    return Ok(Value::Decimal(Decimal::from_i64(0)));
+                }
+                let divisor = count.checked_mul(Decimal::from_i64(if sample { n - 1 } else { n }))?;
+                let variance = numerator.checked_div(divisor)?;
+                Value::Decimal(if root { exact::sqrt_to(variance, variance.scale as i32)? } else { variance })
+            }
+            (State::Moments(m), Aggregate::Variance { sample, root }) => {
+                let divisor = if sample { m.n - 1.0 } else { m.n };
+                if divisor <= 0.0 {
+                    return Ok(Value::Null);
+                }
+                let variance = m.sum_xx / divisor;
+                Value::Float64(if root { variance.sqrt() } else { variance })
+            }
+            (State::Moments(m), Aggregate::Regression(kind)) => regression(m, kind),
+            (State::Sorted(first, items), Aggregate::Mode) => mode(first, items),
+            (State::Sorted(fraction, items), _) => percentile(call, fraction, items)?,
+            _ => Value::Null,
+        })
+    }
+}
+
+fn regression(m: &Moments, kind: Regression) -> Value {
+    if kind == Regression::Count {
+        return Value::Int64(m.n as i64);
+    }
+    if m.n < 1.0 || (kind == Regression::CovarSamp && m.n < 2.0) {
+        return Value::Null;
+    }
+    let result = match kind {
+        Regression::CovarPop => m.sum_xy / m.n,
+        Regression::CovarSamp => m.sum_xy / (m.n - 1.0),
+        Regression::AvgX => m.sum_x / m.n,
+        Regression::AvgY => m.sum_y / m.n,
+        Regression::Sxx => m.sum_xx,
+        Regression::Syy => m.sum_yy,
+        Regression::Sxy => m.sum_xy,
+        Regression::Corr if m.sum_xx == 0.0 || m.sum_yy == 0.0 => return Value::Null,
+        Regression::Corr => m.sum_xy / (m.sum_xx * m.sum_yy).sqrt(),
+        _ if m.sum_xx == 0.0 => return Value::Null,
+        Regression::Slope => m.sum_xy / m.sum_xx,
+        Regression::Intercept => (m.sum_y - m.sum_x * m.sum_xy / m.sum_xx) / m.n,
+        // All points are on a horizontal line.
+        _ if m.sum_yy == 0.0 => 1.0,
+        _ => (m.sum_xy * m.sum_xy) / (m.sum_xx * m.sum_yy),
+    };
+    Value::Float64(result)
+}
+
+/// The most frequent value, the first one of several. `items` are sorted.
+fn mode(first: &Value, items: &[Value]) -> Value {
+    let (mut best, mut best_count) = (first, 0);
+    let mut start = 0;
+    for i in 1..=items.len() {
+        if i == items.len() || compare(&items[i], &items[start]).is_ne() {
+            if i - start > best_count {
+                (best, best_count) = (&items[start], i - start);
+            }
+            start = i;
+        }
+    }
+    best.clone()
+}
+
+fn percentile(call: &Call, fraction: &Value, items: &[Value]) -> Result<Value> {
+    let one = |fraction: &Value| -> Result<Value> {
+        let Value::Float64(p) = fraction else { return Ok(Value::Null) };
+        if !(0.0..=1.0).contains(p) {
+            let message = format!("percentile value {} is not between 0 and 1", crate::text::float8(*p));
+            return Err(DovetailError::sql("22003", message));
+        }
+        if call.kind == Aggregate::PercentileDisc {
+            let row = (p * items.len() as f64).ceil().max(1.0) as usize;
+            return Ok(items[row - 1].clone());
+        }
+        let at = p * (items.len() - 1) as f64;
+        let (low, high) = (&items[at.floor() as usize], &items[at.ceil() as usize]);
+        let part = at - at.floor();
+        Ok(match (low, high) {
+            _ if part == 0.0 => low.clone(),
+            (Value::Float64(a), Value::Float64(b)) => Value::Float64(a + part * (b - a)),
+            (Value::Interval(a), Value::Interval(b)) => {
+                Value::Interval(a.checked_add(b.checked_add(a.checked_neg()?)?.checked_mul(part)?)?)
+            }
+            _ => Value::Null,
+        })
+    };
+    match (fraction, &call.args[0]) {
+        (Value::Array(bytes), SqlType::Array(item)) => {
+            let mut array = Array::read(bytes, item)?;
+            for item in &mut array.items {
+                *item = one(item)?;
+            }
+            Ok(array.into_value())
+        }
+        _ => one(fraction),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cast::tests::NoNames;
+    use crate::cast::{cast, value_text};
+    use crate::func::{resolve, Kind};
+
+    /// The answers are PostgreSQL's.
+    #[test]
+    fn results_agree_with_postgresql() {
+        use SqlType::*;
+        let names = NoNames::default();
+        let list = |t: SqlType| Array(Box::new(t));
+        let numeric = [Some("1.5"), Some("2.25"), None, Some("10")];
+        let ints = [Some("1"), Some("2"), Some("4"), None];
+        let floats = [Some("1.5"), Some("2.5"), Some("4.25"), None];
+        let intervals = [Some("1 day"), Some("2 days 03:00"), None, Some("1 mon")];
+        let texts = [Some("a"), Some("b"), None, Some("c")];
+        type Column<'a> = (SqlType, [Option<&'a str>; 4]);
+        let all = |s: &'static str| [Some(s); 4];
+        let cases: Vec<(&str, Vec<Column>, &str)> = vec![
+            ("var_pop", vec![(Int4, ints)], "1.5555555555555556"),
+            ("var_samp", vec![(Int4, ints)], "2.3333333333333333"),
+            ("stddev", vec![(Int4, ints)], "1.5275252316519467"),
+            ("stddev_pop", vec![(Int4, ints)], "1.2472191289246471"),
+            ("variance", vec![(Numeric(None), numeric)], "22.1458333333333333"),
+            ("stddev", vec![(Numeric(None), numeric)], "4.7059359678318333"),
+            ("avg", vec![(Numeric(None), numeric)], "4.5833333333333333"),
+            ("avg", vec![(Int4, ints)], "2.3333333333333333"),
+            ("sum", vec![(Numeric(None), numeric)], "13.75"),
+            ("var_pop", vec![(Float8, floats)], "1.2916666666666667"),
+            ("stddev", vec![(Float8, floats)], "1.3919410907075054"),
+            ("avg", vec![(Float8, floats)], "2.75"),
+            ("avg", vec![(Interval, intervals)], "11 days 01:00:00"),
+            ("sum", vec![(Interval, intervals)], "1 mon 3 days 03:00:00"),
+            ("corr", vec![(Int4, ints), (Float8, floats)], "0.9994237971287663"),
+            ("covar_samp", vec![(Int4, ints), (Float8, floats)], "2.125"),
+            ("regr_slope", vec![(Float8, floats), (Int4, ints)], "0.9107142857142858"),
+            ("regr_intercept", vec![(Float8, floats), (Int4, ints)], "0.6249999999999997"),
+            ("regr_r2", vec![(Float8, floats), (Int4, ints)], "0.9988479262672811"),
+            ("regr_sxx", vec![(Float8, floats), (Int4, ints)], "4.666666666666666"),
+            ("percentile_cont", vec![(Float8, all("0.5")), (Int4, ints)], "2"),
+            ("percentile_disc", vec![(list(Float8), all("{0.25,0.5}")), (Int4, ints)], "{1,2}"),
+            ("percentile_cont", vec![(list(Float8), all("{0,0.3}")), (Float8, floats)], "{1.5,2.1}"),
+            ("mode", vec![(Text, texts)], "a"),
+            ("string_agg", vec![(Text, texts), (Unknown, [None; 4])], "abc"),
+            ("bit_xor", vec![(Int4, ints)], "7"),
+            ("json_agg", vec![(Text, texts)], r#"["a", "b", null, "c"]"#),
+            ("json_object_agg", vec![(Text, all("k")), (Int4, ints)], r#"{ "k" : 1, "k" : 2, "k" : 4, "k" : null }"#),
+            ("count", vec![(Text, texts)], "3"),
+            ("max", vec![(Text, texts)], "c"),
+        ];
+        for (name, columns, expected) in cases {
+            let types: Vec<SqlType> = columns.iter().map(|c| c.0.clone()).collect();
+            let resolved = resolve(name, &types).unwrap();
+            let Kind::Aggregate(kind) = resolved.function.kind else { panic!("{name}") };
+            let call = Call { kind, args: &resolved.args, ret: &resolved.ret, names: &names };
+            let mut state = State::new(kind);
+            for row in 0..4 {
+                let arg = |(i, column): (usize, &Column)| match column.1[row] {
+                    None => Value::Null,
+                    Some(s) => cast(Value::Text(s.into()), &Text, &resolved.args[i], true, &names).unwrap(),
+                };
+                let args: Vec<Value> = columns.iter().enumerate().map(arg).collect();
+                state.add(&call, &args).unwrap();
+            }
+            assert_eq!(value_text(&state.result(&call).unwrap(), &resolved.ret, &names), expected, "{name}");
+        }
+    }
+}

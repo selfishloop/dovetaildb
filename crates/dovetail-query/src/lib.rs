@@ -2,6 +2,9 @@
 
 pub mod array;
 pub mod cast;
+pub mod eval;
+mod exact;
+pub mod func;
 pub mod regex;
 pub mod text;
 pub mod value;

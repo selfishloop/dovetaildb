@@ -58,7 +58,7 @@ pub fn rename_column_in_expr(sql: &str, old: &str, new: &str) -> Result<String> 
 }
 
 /// Keywords that cannot be the name of a column or an alias without `AS` unless they are quoted.
-pub(crate) fn is_reserved(word: &str) -> bool {
+pub fn is_reserved(word: &str) -> bool {
     const RESERVED: &[&str] = &[
         "ALL", "ANALYSE", "ANALYZE", "AND", "ANY", "ARRAY", "AS", "ASC", "ASYMMETRIC", "BOTH", "CASE", "CAST", "CHECK",
         "COLLATE", "COLUMN", "CONSTRAINT", "CREATE", "CURRENT_CATALOG", "CURRENT_DATE", "CURRENT_ROLE", "CURRENT_TIME",
