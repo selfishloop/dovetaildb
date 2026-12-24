@@ -561,7 +561,7 @@ impl Database {
         }
         let target = match path {
             Some(path) => IndexTarget::JsonPathExpr { column: names.remove(0), path: path.to_owned() },
-            None => IndexTarget::Columns(names),
+            None => IndexTarget::columns(names),
         };
         let (schema, table) = split_name(entry.name());
         self.run_schema_change(Statement::CreateIndex(CreateIndexStmt {
@@ -571,6 +571,7 @@ impl Database {
             unique: false,
             method,
             target,
+            include: vec![],
             predicate: None,
             nulls_not_distinct: false,
         }))

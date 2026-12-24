@@ -24,7 +24,7 @@ use dovetail_txn::Snapshot;
 use crate::catalog::{Constraint, ConstraintKind, ForeignKey, TableEntry, Trigger};
 use crate::deferred::{Check, ConstraintId};
 use crate::read::int;
-use crate::rules::{key_text, storage_of, violation, Rules};
+use crate::rules::{index_key_text, key_text, storage_of, violation, Rules};
 use crate::session::{split_name, Context};
 use crate::Database;
 use crate::tx::{conflict, Key, Put, Tx};
@@ -838,12 +838,16 @@ impl<'w> Writer<'w> {
 
     /// Another row has the same value in a unique index, or the same key.
     fn duplicate(&self, entry: &TableEntry, index: Option<usize>, row: &[Value]) -> DovetailError {
-        let (name, columns) = match index {
-            Some(i) => (entry.indexes[i].name.clone(), entry.indexes[i].columns()),
-            None => entry.primary_key().map_or((String::new(), vec![]), |(c, columns)| (c.name.clone(), columns.to_vec())),
+        let (name, key) = match (index, entry.primary_key()) {
+            (Some(i), _) => match entry.indexes[i].key_values(row) {
+                Ok(values) => (entry.indexes[i].name.clone(), index_key_text(entry, &entry.indexes[i], &values, self.cx)),
+                Err(e) => return e,
+            },
+            (None, Some((c, columns))) => (c.name.clone(), key_text(entry, columns, &pick(row, columns), self.cx)),
+            (None, None) => (String::new(), key_text(entry, &[], &[], self.cx)),
         };
         let name = split_name(&name).1;
-        let detail = format!("{} already exists.", key_text(entry, &columns, &pick(row, &columns), self.cx));
+        let detail = format!("{key} already exists.");
         let message = format!("duplicate key value violates unique constraint \"{name}\"");
         DovetailError::Violation(Box::new(violation("23505", message, detail, entry, name)))
     }

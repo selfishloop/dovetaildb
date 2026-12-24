@@ -512,9 +512,10 @@ struct Known {
 fn access(scan: &Scan, conditions: &[Expr], is_known: &dyn Fn(&Expr) -> bool) -> Option<Access<Expr>> {
     let is_value = |e: &Expr| is_known(e) && can_move(e) && !e.has_subquery();
     let mut known: HashMap<usize, Known> = HashMap::new();
+    let expressions: Vec<Expr> = scan.table.expressions.iter().map(|(e, _)| e.clone().moved(scan.offset)).collect();
     let column = |e: &Expr| match e {
         Expr::Column(i) => i.checked_sub(scan.offset).filter(|c| *c < scan.table.columns.len()),
-        _ => None,
+        e => expressions.iter().position(|own| own == e).map(|i| EXPRESSION + i),
     };
     for condition in conditions {
         match condition {
@@ -586,7 +587,7 @@ fn access(scan: &Scan, conditions: &[Expr], is_known: &dyn Fn(&Expr) -> bool) ->
                     }
                 }
                 let next = next.unwrap_or_default();
-                let can_range = def.columns.get(equal.len()).is_some_and(|c| may_be_range(&scan.table.columns[*c].ty));
+                let can_range = def.columns.get(equal.len()).is_some_and(|c| may_be_range(scan.table.type_of(*c)));
                 let (low, high) = if can_range { (next.low, next.high) } else { (None, None) };
                 if def.unique && equal.len() == def.columns.len() {
                     offer(100, Access::Index { index, equal, low: None, high: None });

@@ -663,7 +663,7 @@ impl Tx {
     /// end of each. Returns the number of rows changed. Keys in order are fastest. After an error the
     /// caller must undo the statement.
     pub fn write_many(&mut self, db: &Database, entry: &Arc<TableEntry>, keys: &[Key], new: Option<(&[u8], &[usize])>) -> Result<u64> {
-        debug_assert!(entry.indexes.is_empty());
+        debug_assert!(keys.is_empty() || entry.indexes.is_empty());
         if keys.is_empty() {
             return Ok(0);
         }

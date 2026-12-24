@@ -13,11 +13,11 @@ use dovetail_query::analyze::{Analyzer, Notes};
 use dovetail_query::cast::{cast_kind, CastKind};
 use dovetail_query::eval::{eval_owned, Env, ScanRequest, Scope};
 use dovetail_query::exec::{collect, run};
-use dovetail_query::plan::{Access, Expr, Row};
+use dovetail_query::plan::{Access, Expr, Row, EXPRESSION};
 use dovetail_sql::lexer::{tokenize, tokens_to_sql, Token};
 use dovetail_sql::{
     parse_expr_sql, parse_sql, rename_column_in_expr, AlterTableOp, CommentTarget, ConstraintFlags, ConstraintKind as AstKind, CreateIndexStmt,
-    CreateTableStmt, CreateTriggerStmt, Expr as Ast, IndexMethod, IndexTarget, RelationKind, SelectStmt, SequenceOptions,
+    CreateTableStmt, CreateTriggerStmt, Expr as Ast, IndexItem, IndexMethod, IndexTarget, RelationKind, SelectStmt, SequenceOptions,
     SqlColumnDef, Statement, StoredExpr, TableConstraint,
 };
 use dovetail_storage::{decode_i64_key, encode_i64_key, encode_row, BTree};
@@ -27,8 +27,9 @@ use crate::catalog::{
     new_version, nextval, quote_name, written, Catalog, Column, Constraint, ConstraintKind, ForeignKey, Position, Sequence, TableEntry,
     TableState, Trigger, View, FIRST_OID,
 };
-use crate::json_index::{compile_or_intern_json_path, JsonIndex, JsonIndexKind};
-use crate::rules::{key_text, plan_table, violation, Predicate};
+use crate::definitions::different_names;
+use crate::json_index::{compile_or_intern_json_path, JsonIndex, JsonIndexKind, MAX_EXPRESSION};
+use crate::rules::{index_key_text, key_text, plan_table, violation, KeyExpression, Predicate};
 use crate::session::{full_name, is_temporary, no_relation, parse_name, rewritten_tables, split_name, Context, Session, TEMPORARY};
 use crate::tx::{Key, Put, Tx};
 use crate::{system, Database};
@@ -85,12 +86,15 @@ struct IndexPlan {
     unique: bool,
     nulls_not_distinct: bool,
     predicate: Option<String>,
+    /// What the numbers in `columns` from `EXPRESSION` on stand for.
+    expressions: Vec<String>,
+    include: Vec<usize>,
 }
 
 impl IndexPlan {
     fn unique(name: String, columns: &[usize], nulls_not_distinct: bool) -> IndexPlan {
         let kind = btree_kind(columns, nulls_not_distinct);
-        IndexPlan { name, columns: columns.to_vec(), kind, unique: true, nulls_not_distinct, predicate: None }
+        IndexPlan { name, columns: columns.to_vec(), kind, unique: true, nulls_not_distinct, predicate: None, expressions: vec![], include: vec![] }
     }
 
     fn of(index: &JsonIndex) -> IndexPlan {
@@ -101,13 +105,15 @@ impl IndexPlan {
             unique: index.unique,
             nulls_not_distinct: index.nulls_not_distinct,
             predicate: index.predicate.as_ref().map(|p| p.sql.clone()),
+            expressions: index.expressions.iter().map(|e| e.sql.clone()).collect(),
+            include: index.include.clone(),
         }
     }
 }
 
 fn btree_kind(columns: &[usize], nulls_not_distinct: bool) -> JsonIndexKind {
     match columns {
-        [_] if !nulls_not_distinct => JsonIndexKind::ScalarBTree,
+        [c] if !nulls_not_distinct && *c < EXPRESSION => JsonIndexKind::ScalarBTree,
         _ => JsonIndexKind::CompositeBTree { col_indices: columns.to_vec() },
     }
 }
@@ -500,12 +506,17 @@ impl<'d> Ddl<'d> {
         self.tx.lock_table(self.db, entry)?;
         let mut built = vec![];
         for plan in plans {
-            let first = plan.columns.first().copied().unwrap_or(0);
+            let first = plan.columns.iter().copied().find(|c| *c < EXPRESSION).unwrap_or(0);
             let mut index = JsonIndex::new(plan.name, first, plan.kind, self.new_tree()?, plan.unique);
             index.nulls_not_distinct = plan.nulls_not_distinct;
             if let Some(sql) = plan.predicate {
                 index.predicate = Some(Predicate::new(sql, &entry.schema, &entry.columns, &self.db.json_dict)?);
             }
+            let compile = |sql| KeyExpression::new(sql, &entry.schema, &entry.columns, &self.db.json_dict);
+            let expressions: Vec<_> = plan.expressions.into_iter().map(compile).collect::<Result<_>>()?;
+            expressions.iter().try_for_each(|e| Self::check_key_type(&e.ty))?;
+            index.expressions = Arc::new(expressions);
+            index.include = plan.include;
             let lsn = self.db.wal.current_lsn();
             // Nobody else has open changes; rows that are deleted have an `xmax`.
             match index.backfill_streaming(&entry.tree, &entry.schema, |_, xmax| xmax == 0, false, lsn) {
@@ -518,16 +529,22 @@ impl<'d> Ddl<'d> {
     }
 
     fn duplicates(&self, entry: &Arc<TableEntry>, index: &JsonIndex) -> DovetailError {
-        let columns = index.columns();
         let mut detail = String::new();
         // Only for the message.
-        let names: Vec<_> = columns.iter().map(|c| quote_name(&entry.schema.columns[*c].name)).collect();
+        let name = |c: usize| match (index.expression(c), &index.kind) {
+            (Some(e), _) => format!("({})", e.sql),
+            (None, JsonIndexKind::PathExpression { path_str, .. }) => {
+                crate::definitions::json_path(&quote_name(&entry.schema.columns[c].name), path_str)
+            }
+            (None, _) => quote_name(&entry.schema.columns[c].name),
+        };
+        let names: Vec<_> = index.columns().into_iter().map(name).collect();
         let names = names.join(", ");
         let filter = index.predicate.as_ref().map_or(String::new(), |p| format!(" WHERE {}", p.sql));
         let sql = format!("SELECT {names} FROM {}{filter} GROUP BY {names} HAVING count(*) > 1 LIMIT 1", written(entry.name()));
         if let Ok(rows) = self.query(&sql) {
-            if let Some(row) = rows.iter().find(|_| !matches!(index.kind, JsonIndexKind::PathExpression { .. })) {
-                detail = format!("{} is duplicated.", key_text(entry, &columns, row, &self.cx()));
+            if let Some(row) = rows.first() {
+                detail = format!("{} is duplicated.", index_key_text(entry, index, row, &self.cx()));
             }
         }
         let name = short(&index.name);
@@ -719,14 +736,19 @@ impl<'d> Ddl<'d> {
             }
             let of_constraint = |index: &JsonIndex| entry.constraints.iter().any(|c| full_name(schema, &c.name) == index.name);
             for index in entry.indexes.iter().filter(|i| like.indexes && !of_constraint(i)) {
-                let mut columns = names(&index.columns());
+                let item = |c: usize| match index.expression(c) {
+                    Some(e) => IndexItem::Expression(StoredExpr { expr: e.ast.clone(), sql: e.sql.clone() }),
+                    None => IndexItem::Column(entry.schema.columns[c].name.clone()),
+                };
+                let items = IndexTarget::Items(index.columns().into_iter().map(item).collect());
                 let (method, target) = match &index.kind {
-                    JsonIndexKind::ScalarBTree | JsonIndexKind::CompositeBTree { .. } => (IndexMethod::BTree, IndexTarget::Columns(columns)),
+                    JsonIndexKind::ScalarBTree | JsonIndexKind::CompositeBTree { .. } => (IndexMethod::BTree, items),
                     JsonIndexKind::PathExpression { path_str, .. } => {
-                        (IndexMethod::BTree, IndexTarget::JsonPathExpr { column: columns.remove(0), path: path_str.clone() })
+                        let column = entry.schema.columns[index.json_col_idx].name.clone();
+                        (IndexMethod::BTree, IndexTarget::JsonPathExpr { column, path: path_str.clone() })
                     }
-                    JsonIndexKind::Gin => (IndexMethod::Gin, IndexTarget::Columns(columns)),
-                    JsonIndexKind::Fts => (IndexMethod::Fts, IndexTarget::Columns(columns)),
+                    JsonIndexKind::Gin => (IndexMethod::Gin, items),
+                    JsonIndexKind::Fts => (IndexMethod::Fts, items),
                 };
                 indexes.push(CreateIndexStmt {
                     name: None,
@@ -736,6 +758,7 @@ impl<'d> Ddl<'d> {
                     method,
                     nulls_not_distinct: index.nulls_not_distinct,
                     target,
+                    include: names(&index.include),
                     predicate: index.predicate.as_ref().map(|p| stored(&p.sql)).transpose()?,
                 });
             }
@@ -770,6 +793,12 @@ impl<'d> Ddl<'d> {
             own.default = Some(self.default_sql(&entry, at, &column.ty, default)?);
         }
         own.generated = column.generated.as_ref().map(|e| e.sql.clone());
+        if let Some(e) = &column.generated {
+            let cx = self.cx();
+            if !Analyzer::new(&cx, vec![]).over_table(&plan_table(&entry), &e.expr, "column generation expressions")?.expr.is_immutable() {
+                return error("42P17", "generation expression is not immutable");
+            }
+        }
         let uses_generated = |sql: &StoredExpr| {
             let generated = |c: &Column| c.generated.is_some();
             entry.schema.columns.iter().zip(&entry.columns).any(|(c, own)| (generated(own) || c.name == column.name) && sql.expr.uses_column(&c.name))
@@ -837,14 +866,16 @@ impl<'d> Ddl<'d> {
         if columns.len() > MAX_KEY_COLUMNS {
             return error("54011", format!("cannot use more than {MAX_KEY_COLUMNS} columns in an index"));
         }
-        for c in columns {
-            let ty = &entry.columns[*c].ty;
-            let item = if let SqlType::Array(item) = ty { item } else { ty };
-            if *item == SqlType::Json {
-                return error("42704", format!("data type {ty} has no default operator class for access method \"btree\""));
-            }
+        columns.iter().try_for_each(|c| Self::check_key_type(&entry.columns[*c].ty))
+    }
+
+    fn check_key_type(ty: &SqlType) -> Result<()> {
+        let item = if let SqlType::Array(item) = ty { item } else { ty };
+        match item {
+            SqlType::Json => error("42704", format!("data type {ty} has no default operator class for access method \"btree\"")),
+            SqlType::Record | SqlType::Row(_) | SqlType::Void => error("42P16", format!("an index cannot have pseudo-type {ty}")),
+            _ => Ok(()),
         }
-        Ok(())
     }
 
     fn joined(entry: &TableEntry, columns: &[usize]) -> String {
@@ -1383,7 +1414,10 @@ impl<'d> Ddl<'d> {
             }
         }
         let entry = self.table_with_id(entry.id)?;
-        let is_gone = |i: &JsonIndex| i.columns().contains(&at) || i.predicate.as_ref().is_some_and(|p| uses(&p.sql));
+        let is_gone = |i: &JsonIndex| {
+            let has_column = i.columns().contains(&at) || i.include.contains(&at);
+            has_column || i.predicate.as_ref().is_some_and(|p| uses(&p.sql)) || i.expressions.iter().any(|e| uses(&e.sql))
+        };
         let unique: Vec<Vec<usize>> = entry.indexes.iter().filter(|i| i.unique && is_gone(i)).map(|i| i.columns()).collect();
         let entry = self.change(&entry, |t| t.indexes.retain(|i| !is_gone(i)))?;
         for columns in unique {
@@ -1395,7 +1429,7 @@ impl<'d> Ddl<'d> {
         }
 
         let entry = self.table_with_id(entry.id)?;
-        let moved = |c: usize| if c > at { c - 1 } else { c };
+        let moved = |c: usize| if c > at && c < EXPRESSION { c - 1 } else { c };
         let mut new = entry.copy();
         let mut defs = entry.schema.columns.clone();
         defs.remove(at);
@@ -1416,7 +1450,7 @@ impl<'d> Ddl<'d> {
         new.schema = Arc::new(TableSchema::new(entry.table_id(), entry.name(), defs, new.key.unwrap_or(0))?);
         let indexes = entry.indexes.iter().map(|i| {
             let mut plan = IndexPlan::of(i);
-            plan.columns.iter_mut().for_each(|c| *c = moved(*c));
+            plan.columns.iter_mut().chain(&mut plan.include).for_each(|c| *c = moved(*c));
             if let JsonIndexKind::CompositeBTree { col_indices } = &mut plan.kind {
                 col_indices.clone_from(&plan.columns);
             }
@@ -1596,10 +1630,18 @@ impl<'d> Ddl<'d> {
             }
         }
         for index in &mut copy.indexes {
-            let Some(predicate) = &index.predicate else { continue };
+            if index.predicate.is_none() && index.expressions.is_empty() {
+                continue;
+            }
             let mut renamed = index.renamed(&index.name);
-            let sql = rename_column_in_expr(&predicate.sql, old, new)?;
-            renamed.predicate = Some(Predicate::new(sql, &copy.schema, &copy.columns, &self.db.json_dict)?);
+            if let Some(predicate) = &index.predicate {
+                let sql = rename_column_in_expr(&predicate.sql, old, new)?;
+                renamed.predicate = Some(Predicate::new(sql, &copy.schema, &copy.columns, &self.db.json_dict)?);
+            }
+            let rename = |e: &KeyExpression| {
+                KeyExpression::new(rename_column_in_expr(&e.sql, old, new)?, &copy.schema, &copy.columns, &self.db.json_dict)
+            };
+            renamed.expressions = Arc::new(index.expressions.iter().map(rename).collect::<Result<_>>()?);
             *index = Arc::new(renamed);
         }
         self.tx.lock_table(self.db, entry)?;
@@ -1777,22 +1819,62 @@ impl<'d> Ddl<'d> {
             Some(at) => Ok(at),
             None => error("42703", format!("column \"{name}\" does not exist")),
         };
-        let (columns, path) = match &create.target {
-            IndexTarget::Columns(names) => (names.iter().map(column).collect::<Result<Vec<_>>>()?, None),
-            IndexTarget::JsonPathExpr { column: name, path } => (vec![column(name)?], Some(path)),
+        let too_long = |sql: &str| match sql.len() > MAX_EXPRESSION {
+            true => error("54000", format!("an expression of an index can have at most {MAX_EXPRESSION} bytes")),
+            false => Ok(()),
         };
+        let compile = |sql: String| {
+            too_long(&sql)?;
+            let expression = KeyExpression::new(sql, &entry.schema, &entry.columns, &self.db.json_dict)?;
+            expression.check_immutable()?;
+            Self::check_key_type(&expression.ty)?;
+            Ok::<_, DovetailError>(expression)
+        };
+        let (mut columns, mut path, mut expressions) = (vec![], None, vec![]);
+        match &create.target {
+            IndexTarget::Items(items) => {
+                for item in items {
+                    columns.push(match item {
+                        IndexItem::Column(name) => column(name)?,
+                        IndexItem::Expression(e) => {
+                            expressions.push(compile(e.sql.clone())?);
+                            EXPRESSION + expressions.len() - 1
+                        }
+                    });
+                }
+            }
+            IndexTarget::JsonPathExpr { column: name, path: own } => {
+                let at = column(name)?;
+                if entry.columns[at].ty == SqlType::Json {
+                    expressions.push(compile(crate::definitions::json_path(&quote_name(name), own))?);
+                    columns.push(EXPRESSION);
+                } else {
+                    path = Some(own);
+                    columns.push(at);
+                }
+            }
+        }
+        let include = create.include.iter().map(column).collect::<Result<Vec<_>>>()?;
+        if columns.len() + include.len() > MAX_KEY_COLUMNS {
+            return error("54011", format!("cannot use more than {MAX_KEY_COLUMNS} columns in an index"));
+        }
         let name = match &create.name {
             Some(name) if name.contains('.') => return error("42601", format!("syntax error at or near \".\" in \"{name}\"")),
             Some(name) => full_name(&schema, name),
             None => {
-                let what = if path.is_some() { "expr".to_owned() } else { Self::joined(&entry, &columns) };
+                let names = columns.iter().chain(&include).map(|c| match c.checked_sub(EXPRESSION) {
+                    Some(i) => expressions[i].name(),
+                    None if path.is_some() && *c == columns[0] => "expr",
+                    None => &entry.schema.columns[*c].name[..],
+                });
+                let what = different_names(names).join("_");
                 full_name(&schema, &self.free_name(&schema, short(entry.name()), Some(&what), "idx"))
             }
         };
         if self.is_taken(&name, create.if_not_exists)? {
             return Ok(());
         }
-        let ty = &entry.columns[columns[0]].ty;
+        let ty = columns[0].checked_sub(EXPRESSION).map_or_else(|| &entry.columns[columns[0]].ty, |i| &expressions[i].ty);
         let no_class = |method: &str| error("42704", format!("data type {ty} has no default operator class for access method \"{method}\""));
         let kind = match create.method {
             IndexMethod::BTree => match path {
@@ -1802,7 +1884,8 @@ impl<'d> Ddl<'d> {
                 },
                 Some(_) => return Err(DovetailError::unsupported("an index on an expression over anything but jsonb")),
                 None => {
-                    Self::check_key_types(&entry, &columns)?;
+                    let own: Vec<usize> = columns.iter().copied().filter(|c| *c < EXPRESSION).collect();
+                    Self::check_key_types(&entry, &own)?;
                     btree_kind(&columns, create.nulls_not_distinct)
                 }
             },
@@ -1811,7 +1894,10 @@ impl<'d> Ddl<'d> {
                 if create.unique {
                     return error("0A000", format!("access method \"{method}\" does not support unique indexes"));
                 }
-                if columns.len() > 1 || path.is_some() || create.predicate.is_some() {
+                if !include.is_empty() {
+                    return error("0A000", format!("access method \"{method}\" does not support included columns"));
+                }
+                if columns.len() > 1 || !expressions.is_empty() || path.is_some() || create.predicate.is_some() {
                     return Err(DovetailError::unsupported(format!("a {method} index on more than one whole column")));
                 }
                 match (create.method, ty.base()) {
@@ -1823,8 +1909,13 @@ impl<'d> Ddl<'d> {
             }
         };
         let predicate = create.predicate.as_ref().map(|p| p.sql.clone());
+        if let Some(sql) = &predicate {
+            too_long(sql)?;
+            Predicate::new(sql.clone(), &entry.schema, &entry.columns, &self.db.json_dict)?.check_immutable()?;
+        }
+        let expressions = expressions.into_iter().map(|e| e.sql).collect();
         let (unique, nulls_not_distinct) = (create.unique, create.unique && create.nulls_not_distinct);
-        let plan = IndexPlan { name, columns, kind, unique, nulls_not_distinct, predicate };
+        let plan = IndexPlan { name, columns, kind, unique, nulls_not_distinct, predicate, expressions, include };
         self.build_indexes(&entry, vec![plan]).map(|_| ())
     }
 

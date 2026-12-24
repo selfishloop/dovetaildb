@@ -336,9 +336,7 @@ impl Recovery {
                 let fresh = Arc::new(BTree::create(self.pool.clone())?);
                 self.dropped.push(index.tree.clone());
                 self.rebuild.insert(index_catalog_key(old.table_id(), &index.name));
-                let mut rebuilt = index.rebuilt(fresh, |column| column);
-                rebuilt.predicate = index.predicate.clone();
-                *index = Arc::new(rebuilt);
+                *index = Arc::new(index.rebuilt(fresh));
             }
             entry.state.current.store(entry.definition, Ordering::Relaxed);
             self.catalog.replace_table(&old, entry);

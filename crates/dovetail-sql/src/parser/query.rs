@@ -662,6 +662,7 @@ impl Parser {
         };
         let mut on_conflict = or_ignore.then(|| OnConflictClause {
             target_columns: vec![],
+            target_expressions: vec![],
             target_where: None,
             target_constraint: None,
             action: OnConflictAction::DoNothing,
@@ -747,9 +748,23 @@ impl Parser {
     }
 
     fn parse_on_conflict(&mut self) -> Result<OnConflictClause> {
-        let (mut target_columns, mut target_where, mut target_constraint) = (vec![], None, None);
+        let (mut target_columns, mut target_expressions, mut target_where, mut target_constraint) = (vec![], vec![], None, None);
         if self.peek() == &Token::LParen {
-            target_columns = self.parse_ident_list()?;
+            self.advance();
+            let items = self.comma_list(|p| {
+                let expr = p.parse_expr()?;
+                if matches!(p.peek(), Token::Ident(s) if s.to_ascii_lowercase().ends_with("_ops")) {
+                    p.advance();
+                }
+                Ok(expr)
+            })?;
+            self.expect_token(Token::RParen)?;
+            for item in items {
+                match item {
+                    Expr::Column { name, .. } => target_columns.push(name),
+                    other => target_expressions.push(other),
+                }
+            }
             target_where = self.parse_where()?;
         } else if self.consume_kws(&["ON", "CONSTRAINT"]) {
             target_constraint = Some(self.expect_ident()?);
@@ -760,14 +775,14 @@ impl Parser {
         } else {
             self.expect_kw("UPDATE")?;
             self.expect_kw("SET")?;
-            if target_columns.is_empty() && target_constraint.is_none() {
+            if target_columns.is_empty() && target_expressions.is_empty() && target_constraint.is_none() {
                 return Err(DovetailError::syntax(
                     "ON CONFLICT DO UPDATE requires inference specification or constraint name",
                 ));
             }
             OnConflictAction::DoUpdate { assignments: self.parse_assignments()?, where_clause: self.parse_where()? }
         };
-        Ok(OnConflictClause { target_columns, target_where, target_constraint, action })
+        Ok(OnConflictClause { target_columns, target_expressions, target_where, target_constraint, action })
     }
 
     pub(super) fn parse_update(&mut self, ctes: Vec<CteDef>) -> Result<UpdateStmt> {

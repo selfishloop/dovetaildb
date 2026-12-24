@@ -228,9 +228,9 @@ mod tests {
         assert!(matches!(
             parse_sql("CREATE INDEX idx_dept_role ON staff (dept, role)").unwrap(),
             Statement::CreateIndex(CreateIndexStmt {
-                target: IndexTarget::Columns(cols),
+                target,
                 ..
-            }) if cols == vec!["dept", "role"]
+            }) if target == IndexTarget::columns(vec!["dept".into(), "role".into()])
         ));
         let fk_tbl = parse_sql(
             "CREATE TABLE orders (

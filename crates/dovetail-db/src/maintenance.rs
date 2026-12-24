@@ -311,8 +311,7 @@ impl Database {
                 state.current.store(copy.definition, Ordering::Relaxed);
                 copy.state = Arc::new(state);
                 for index in &mut copy.indexes {
-                    let mut built = index.rebuilt(Arc::new(BTree::create(backup.pool.clone())?), |column| column);
-                    built.predicate = index.predicate.clone();
+                    let built = index.rebuilt(Arc::new(BTree::create(backup.pool.clone())?));
                     built.backfill_streaming(&copy.tree, &copy.schema, |_, xmax| xmax == 0, false, 1)?;
                     *index = Arc::new(built);
                 }
@@ -601,7 +600,7 @@ impl Database {
                 let in_range = idx.json_col_idx < columns
                     && match &idx.kind {
                         JsonIndexKind::CompositeBTree { col_indices } => {
-                            col_indices.iter().all(|&c| c < columns)
+                            col_indices.iter().all(|&c| c < columns || idx.expression(c).is_some())
                         }
                         _ => true,
                     };

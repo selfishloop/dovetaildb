@@ -39,6 +39,7 @@ pub enum IndexKind {
 pub struct Index {
     pub name: String,
     pub kind: IndexKind,
+    /// Numbers of columns, or [`EXPRESSION`] and more for those of `Table::expressions`.
     pub columns: Vec<usize>,
     pub unique: bool,
     /// The condition of a partial index, over the columns of the table.
@@ -47,10 +48,15 @@ pub struct Index {
     pub condition: Vec<Expr>,
 }
 
+/// The number of the first expression among the columns of an index. No table has so many columns.
+pub const EXPRESSION: usize = 1 << 20;
+
 pub struct Table {
     pub name: String,
     pub oid: i64,
     pub columns: Vec<TableColumn>,
+    /// What indexes hold that is not a column, with its type, for columns in slots from 0.
+    pub expressions: Vec<(Expr, SqlType)>,
     /// The integer column that is the key of the rows in storage.
     pub key: Option<usize>,
     pub primary_key: Vec<usize>,
@@ -59,6 +65,16 @@ pub struct Table {
     pub rows: u64,
     /// What the database needs to find the rows.
     pub handle: Arc<dyn Any + Send + Sync>,
+}
+
+impl Table {
+    /// The type of a column of an index.
+    pub fn type_of(&self, column: usize) -> &SqlType {
+        match column.checked_sub(EXPRESSION) {
+            Some(i) => &self.expressions[i].1,
+            None => &self.columns[column].ty,
+        }
+    }
 }
 
 impl std::fmt::Debug for Table {
@@ -515,6 +531,26 @@ impl Expr {
             Expr::Cast { from, to, .. } => from.is_oid() || to.is_oid(),
             _ => false,
         })
+    }
+
+    /// If the value depends on nothing but the row, not even on a setting of the session such as the time
+    /// zone. [`Self::is_pure`] tells less.
+    pub fn is_immutable(&self) -> bool {
+        fn is_stable(from: &SqlType, to: &SqlType) -> bool {
+            use SqlType::*;
+            let is_text = |ty: &SqlType| matches!(ty, Text | Varchar(_) | Char(_) | Name | Unknown);
+            match (from, to) {
+                (Array(a), Array(b)) => is_stable(a, b),
+                (Array(_), to) if is_text(to) => true,
+                (from, Array(_)) if is_text(from) => true,
+                (TimestampTz(_), TimestampTz(_)) => false,
+                (TimestampTz(_), _) | (_, TimestampTz(_)) => true,
+                (Date | Timestamp(_), to) if is_text(to) => true,
+                (from, Date | Timestamp(_) | Time(_) | Interval) if is_text(from) => true,
+                (from, to) => from.is_record() || to.is_record(),
+            }
+        }
+        self.is_pure() && !self.any(&mut |e, _| matches!(e, Expr::Cast { from, to, .. } if is_stable(from, to)))
     }
 
     /// A slot of the row `depth` queries further out.

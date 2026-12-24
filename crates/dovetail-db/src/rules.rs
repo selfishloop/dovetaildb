@@ -10,7 +10,7 @@ use dovetail_query::analyze::write::ColumnRule;
 use dovetail_query::analyze::Analyzer;
 use dovetail_query::cast::{value_text, Names};
 use dovetail_query::eval::{eval_owned, Database, Emit, Env, ScanRequest, Scope};
-use dovetail_query::plan::{Expr, Index, IndexKind, Relation, Row, Table, TableColumn};
+use dovetail_query::plan::{Expr, Index, IndexKind, Relation, Row, Table, TableColumn, EXPRESSION};
 use dovetail_sql::parse_expr_sql;
 
 use crate::catalog::{quote_name, Column, ConstraintKind, TableEntry};
@@ -20,8 +20,12 @@ use crate::session::split_name;
 /// Stands for the database where an expression may not use it.
 struct Nothing(Arc<JsonKeyDict>);
 
+fn not_immutable<T>(what: &str) -> Result<T> {
+    Err(DovetailError::sql("42P17", format!("functions in index {what} must be marked IMMUTABLE")))
+}
+
 fn unavailable<T>() -> Result<T> {
-    Err(DovetailError::sql("42P17", "functions in index predicate must be marked IMMUTABLE"))
+    not_immutable("predicate")
 }
 
 impl Names for Nothing {
@@ -70,21 +74,65 @@ pub(crate) struct Predicate {
     nothing: Arc<Nothing>,
 }
 
-impl Predicate {
-    pub fn new(sql: String, schema: &TableSchema, columns: &[Column], dict: &Arc<JsonKeyDict>) -> Result<Predicate> {
-        let table = Table {
-            name: schema.name.clone(),
-            oid: 0,
-            columns: plan_columns(schema, columns),
-            key: None,
-            primary_key: vec![],
-            indexes: vec![],
-            rows: 0,
-            handle: Arc::new(()),
-        };
+fn bare_table(schema: &TableSchema, columns: &[Column]) -> Arc<Table> {
+    Arc::new(Table {
+        name: schema.name.clone(),
+        oid: 0,
+        columns: plan_columns(schema, columns),
+        expressions: vec![],
+        key: None,
+        primary_key: vec![],
+        indexes: vec![],
+        rows: 0,
+        handle: Arc::new(()),
+    })
+}
+
+/// What an index holds instead of a column.
+#[derive(Clone)]
+pub(crate) struct KeyExpression {
+    pub sql: String,
+    pub ast: dovetail_sql::Expr,
+    pub ty: SqlType,
+    value: Expr,
+    nothing: Arc<Nothing>,
+}
+
+impl KeyExpression {
+    pub fn new(sql: String, schema: &TableSchema, columns: &[Column], dict: &Arc<JsonKeyDict>) -> Result<KeyExpression> {
         let ast = parse_expr_sql(&sql)?;
         let nothing = Arc::new(Nothing(dict.clone()));
-        let condition = Analyzer::new(&*nothing, vec![]).check(&Arc::new(table), &ast, "index predicate")?;
+        let typed = Analyzer::new(&*nothing, vec![]).index_expression(&bare_table(schema, columns), &ast)?;
+        if !typed.expr.is_pure() {
+            return not_immutable("expression");
+        }
+        Ok(KeyExpression { sql, ast, ty: typed.ty, value: typed.expr, nothing })
+    }
+
+    /// Files of this version may only get those that depend on nothing else.
+    pub fn check_immutable(&self) -> Result<()> {
+        if self.value.is_immutable() { Ok(()) } else { not_immutable("expression") }
+    }
+
+    pub fn value(&self, row: &[Value]) -> Result<Value> {
+        eval_owned(&self.value, &Scope::new(row, None), &Env::new(&*self.nothing, &[]))
+    }
+
+    /// The name of the column of the index.
+    pub fn name(&self) -> &str {
+        dovetail_query::analyze::output_name(&self.ast).unwrap_or("expr")
+    }
+}
+
+impl Predicate {
+    pub fn check_immutable(&self) -> Result<()> {
+        if self.condition.is_immutable() { Ok(()) } else { unavailable() }
+    }
+
+    pub fn new(sql: String, schema: &TableSchema, columns: &[Column], dict: &Arc<JsonKeyDict>) -> Result<Predicate> {
+        let ast = parse_expr_sql(&sql)?;
+        let nothing = Arc::new(Nothing(dict.clone()));
+        let condition = Analyzer::new(&*nothing, vec![]).check(&bare_table(schema, columns), &ast, "index predicate")?;
         if !condition.is_pure() {
             return unavailable();
         }
@@ -195,6 +243,21 @@ pub(crate) fn key_text(entry: &TableEntry, columns: &[usize], values: &[Value], 
     format!("Key ({})=({})", all.join(", "), texts.collect::<Vec<_>>().join(", "))
 }
 
+/// Like [`key_text`] for an index, which may have expressions.
+pub(crate) fn index_key_text(entry: &TableEntry, index: &JsonIndex, values: &[Value], names: &dyn Names) -> String {
+    let (mut all, mut texts) = (vec![], vec![]);
+    for (c, value) in index.columns().into_iter().zip(values) {
+        let ty = match (index.expression(c), &index.kind) {
+            (Some(e), _) => &e.ty,
+            (None, JsonIndexKind::PathExpression { .. }) => &SqlType::Text,
+            (None, _) => &entry.columns[c].ty,
+        };
+        all.push(crate::definitions::index_column(entry, index, c, true));
+        texts.push(if *value == Value::Null { "null".to_owned() } else { value_text(value, ty, names) });
+    }
+    format!("Key ({})=({})", all.join(", "), texts.join(", "))
+}
+
 /// The number of the storage of a table in a plan. The entry itself comes from the catalog that the
 /// statement uses.
 pub(crate) fn storage_of(table: &Table) -> TableId {
@@ -210,6 +273,15 @@ pub(crate) fn plan_table(entry: &TableEntry) -> Arc<Table> {
             return table.clone();
         }
     }
+    // Indexes with the same expression share its number.
+    let mut expressions: Vec<(Expr, SqlType)> = vec![];
+    let mut number = |index: &JsonIndex, c: usize| match index.expression(c) {
+        None => c,
+        Some(e) => EXPRESSION + expressions.iter().position(|(own, _)| *own == e.value).unwrap_or_else(|| {
+            expressions.push((e.value.clone(), e.ty.clone()));
+            expressions.len() - 1
+        }),
+    };
     let index = |index: &Arc<JsonIndex>| Index {
         name: split_name(&index.name).1.to_owned(),
         kind: match &index.kind {
@@ -218,18 +290,20 @@ pub(crate) fn plan_table(entry: &TableEntry) -> Arc<Table> {
             JsonIndexKind::Gin => IndexKind::Gin,
             JsonIndexKind::Fts => IndexKind::FullText,
         },
-        columns: index.columns(),
+        columns: index.columns().into_iter().map(|c| number(index, c)).collect(),
         unique: index.unique,
         predicate: index.predicate.as_ref().map(|p| p.ast.clone()),
         condition: index.predicate.as_ref().map(Predicate::parts).unwrap_or_default(),
     };
+    let indexes = entry.indexes.iter().map(index).collect();
     let table = Arc::new(Table {
         name: entry.name().to_owned(),
         oid: entry.oid(),
         columns: plan_columns(&entry.schema, &entry.columns),
         key: entry.key,
         primary_key: entry.primary_key().map_or(vec![], |(_, columns)| columns.to_vec()),
-        indexes: entry.indexes.iter().map(index).collect(),
+        indexes,
+        expressions,
         rows,
         handle: Arc::new(entry.table_id()),
     });

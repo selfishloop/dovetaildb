@@ -13,7 +13,7 @@ use dovetail_query::analyze::Analyzer;
 use dovetail_query::array::Array;
 use dovetail_query::cast::{self, Names};
 use dovetail_query::fulltext::Config;
-use dovetail_query::plan::{Relation, Row, Table, TableColumn};
+use dovetail_query::plan::{Relation, Row, Table, TableColumn, EXPRESSION};
 use dovetail_sql::{ConstraintFlags, ForeignKeyAction, TriggerEvent, TriggerTiming};
 
 use crate::catalog::{Constraint, ConstraintKind, Sequence, TableEntry, Trigger, View, FIRST_OID};
@@ -143,6 +143,7 @@ fn tables() -> &'static Vec<SystemTable> {
                 columns: columns.collect(),
                 key: None,
                 primary_key: vec![],
+                expressions: vec![],
                 indexes: vec![],
                 rows: 100,
                 handle: Arc::new(name),
@@ -559,7 +560,7 @@ fn pg_catalog(cx: &Context, name: &str, out: &mut Rows) -> Result<()> {
                     }
                     Object::Index(t, index) => {
                         let gin = index.is_some_and(|i| matches!(i.kind, JsonIndexKind::Gin));
-                        let count = index.map_or(1, |i| i.columns().len());
+                        let count = index.map_or(1, |i| i.columns().len() + i.include.len());
                         row.extend([
                             ("relkind", text("i")),
                             ("relam", int(if gin { 2742 } else { 403 })),
@@ -631,9 +632,10 @@ fn pg_catalog(cx: &Context, name: &str, out: &mut Rows) -> Result<()> {
                         }
                     }
                     Object::Index(t, index) => {
-                        let columns = index.map_or_else(|| t.key.into_iter().collect(), |i| i.columns());
-                        for (i, c) in columns.into_iter().enumerate() {
-                            add(i, &t.schema.columns[c].name, &t.columns[c].ty, &[]);
+                        let key = |c: usize| (t.schema.columns[c].name.clone(), t.columns[c].ty.clone());
+                        let columns = index.map_or_else(|| t.key.into_iter().map(key).collect(), |i| definitions::index_columns(t, i));
+                        for (i, (name, ty)) in columns.iter().enumerate() {
+                            add(i, name, ty, &[]);
                         }
                     }
                     Object::View(v) => {
@@ -659,14 +661,29 @@ fn pg_catalog(cx: &Context, name: &str, out: &mut Rows) -> Result<()> {
                     let columns = index.map_or_else(|| t.key.into_iter().collect(), |i| i.columns());
                     let short = split_name(&item.name).1;
                     let kind = index.map_or(&JsonIndexKind::ScalarBTree, |i| &i.kind);
-                    let is_expression = matches!(kind, JsonIndexKind::PathExpression { .. });
+                    let is_path = matches!(kind, JsonIndexKind::PathExpression { .. });
+                    let is_expression = |c: usize| is_path || c >= EXPRESSION;
+                    let include = index.map_or(&[][..], |i| &i.include);
+                    let type_of = |c: usize| match index.and_then(|i| i.expression(c)) {
+                        Some(e) => &e.ty,
+                        None if is_path => &SqlType::Text,
+                        None => &t.columns[c].ty,
+                    };
+                    let shown = |c: &usize| {
+                        let index = index.filter(|_| is_expression(*c))?;
+                        match index.expression(*c) {
+                            Some(e) => Some(definitions::expression(&e.sql, t)),
+                            None => Some(definitions::index_column(t, index, *c, true)),
+                        }
+                    };
+                    let expressions: Vec<String> = columns.iter().filter_map(shown).collect();
                     let nulls = t.constraints.iter().any(|c| c.name == short && matches!(c.kind, ConstraintKind::Unique { nulls_not_distinct: true, .. }));
                     let is_unique = index.is_none_or(|i| i.unique);
                     let predicate = index.and_then(|i| i.predicate.as_ref());
                     out.add(&[
                         ("indexrelid", int(item.oid)),
                         ("indrelid", int(t.oid())),
-                        ("indnatts", int(columns.len() as i64)),
+                        ("indnatts", int((columns.len() + include.len()) as i64)),
                         ("indnkeyatts", int(columns.len() as i64)),
                         ("indisunique", Value::Bool(is_unique)),
                         ("indnullsnotdistinct", Value::Bool(nulls)),
@@ -675,11 +692,11 @@ fn pg_catalog(cx: &Context, name: &str, out: &mut Rows) -> Result<()> {
                         ("indisvalid", yes.clone()),
                         ("indisready", yes.clone()),
                         ("indislive", yes.clone()),
-                        ("indkey", numbers(columns.iter().map(|c| if is_expression { 0 } else { *c as i64 + 1 }), 0)),
-                        ("indcollation", numbers(columns.iter().map(|c| collation(&t.columns[*c].ty)), 0)),
-                        ("indclass", numbers(columns.iter().map(|c| operator_class(&t.columns[*c].ty, kind)), 0)),
+                        ("indkey", numbers(columns.iter().map(|c| if is_expression(*c) { 0 } else { *c as i64 + 1 }).chain(include.iter().map(|c| *c as i64 + 1)), 0)),
+                        ("indcollation", numbers(columns.iter().map(|c| collation(type_of(*c))), 0)),
+                        ("indclass", numbers(columns.iter().map(|c| operator_class(type_of(*c), kind)), 0)),
                         ("indoption", numbers(columns.iter().map(|_| 0), 0)),
-                        ("indexprs", if is_expression { text(definitions::index(t, &definitions::full(t.name()), short, index, false)) } else { Value::Null }),
+                        ("indexprs", if expressions.is_empty() { Value::Null } else { text(expressions.join(", ")) }),
                         ("indpred", predicate.map_or(Value::Null, |p| text(definitions::expression(&p.sql, t)))),
                     ]);
                 }
@@ -1477,9 +1494,12 @@ pub(crate) fn call(cx: &Context, name: &str, args: &[Value]) -> Result<Value> {
             }
             // A single column
             Object::Index(t, index) => {
-                let columns = index.map_or_else(|| t.key.into_iter().collect(), |i| i.columns());
-                let column = columns.get(int(1) as usize - 1)?;
-                Some(crate::catalog::quote_name(&t.schema.columns[*column].name))
+                let columns = index.map_or_else(|| t.key.into_iter().collect(), |i| [i.columns(), i.include.clone()].concat());
+                let Some(column) = usize::try_from(int(1) - 1).ok().and_then(|i| columns.get(i)) else { return Some(String::new()) };
+                Some(match index {
+                    Some(index) => definitions::index_column(t, index, *column, flag(2)),
+                    None => crate::catalog::quote_name(&t.schema.columns[*column].name),
+                })
             }
             _ => None,
         })),

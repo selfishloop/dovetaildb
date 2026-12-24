@@ -263,6 +263,7 @@ impl Database {
             .filter(|old| dovetail_storage::row_xmin_xmax(old).map_or(true, |(_, xmax)| xmax == 0));
         let mut key_changes = Vec::new();
         for idx in &idxs {
+            idx.check_row(&entry.schema, &row_buf)?;
             if idx.has_other_keys(&entry.schema, &key, live_row, &row_buf)? {
                 key_changes.push(idx.begin_key_change());
             }
@@ -421,6 +422,9 @@ impl Database {
             row_spans.push((key, start, end));
         }
 
+        for index in &entry.indexes {
+            row_spans.iter().try_for_each(|(_, s, e)| index.check_row(&entry.schema, &row_arena[*s..*e]))?;
+        }
         if has_unique_index {
             let new_rows = row_spans.iter().map(|(k, s, e)| (k, &row_arena[*s..*e]));
             self.lock_unique_keys_of_batch(&entry, new_rows, &mut locks)?;

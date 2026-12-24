@@ -1,0 +1,287 @@
+# Indexes on expressions and INCLUDE
+setup CREATE TABLE u(id INT PRIMARY KEY, email VARCHAR(80), name TEXT, a INT, b INT, d DOUBLE PRECISION, n NUMERIC(10,2), ts TIMESTAMPTZ, day DATE, j JSONB, js JSON, tags TEXT[])
+setup INSERT INTO u SELECT i, 'User' || i || '@Mail.com', CASE WHEN i % 7 = 0 THEN NULL ELSE 'Name ' || i % 10 END, i % 20, i % 3, i / 4.0, i * 1.25, '2024-01-01 00:00:00+00'::timestamptz + i * interval '1 hour', '2024-01-01'::date + i, jsonb_build_object('k', i % 5, 's', 'V' || i), '{"k": 1}', ARRAY['t' || i % 4] FROM generate_series(1, 200) i
+CREATE UNIQUE INDEX u_email ON u (lower(email))
+= CREATE INDEX
+CREATE INDEX ON u ((a + b))
+= CREATE INDEX
+CREATE INDEX ON u ((a + b), lower(name), id)
+= CREATE INDEX
+CREATE INDEX ON u (lower(name), upper(name))
+= CREATE INDEX
+CREATE INDEX ON u (lower(name), lower(email))
+= CREATE INDEX
+CREATE INDEX ON u ((a * 2), (b * 2))
+= CREATE INDEX
+CREATE INDEX u_inc ON u (a) INCLUDE (b, name)
+= CREATE INDEX
+CREATE INDEX ON u (a DESC, (b + 1) DESC NULLS LAST) INCLUDE (d)
+= CREATE INDEX
+CREATE UNIQUE INDEX u_uinc ON u (id) INCLUDE (name)
+= CREATE INDEX
+CREATE INDEX u_part ON u ((a - b)) WHERE a > 10
+= CREATE INDEX
+CREATE INDEX u_date ON u ((ts::date))
+= !42P17
+CREATE INDEX u_text ON u ((ts::text))
+= !42P17
+CREATE INDEX u_daytext ON u ((day::text))
+= !42P17
+CREATE INDEX u_utc ON u (((ts AT TIME ZONE 'UTC')::date))
+= CREATE INDEX
+CREATE INDEX u_trunc ON u (date_trunc('day', ts))
+= !42P17
+CREATE INDEX u_trunc2 ON u (date_trunc('day', ts AT TIME ZONE 'UTC'))
+= CREATE INDEX
+CREATE INDEX u_now ON u ((ts < now()))
+= !42P17
+CREATE INDEX u_rand ON u ((a + random()))
+= !42P17
+CREATE INDEX u_sub ON u ((SELECT 1))
+= !42601
+CREATE INDEX u_sub ON u (((SELECT 1)))
+= !0A000
+CREATE INDEX u_agg ON u ((sum(a)))
+= !42803
+CREATE INDEX u_win ON u ((row_number() OVER ()))
+= !42P20
+CREATE INDEX u_set ON u ((generate_series(1, a)))
+= !0A000
+CREATE INDEX u_col ON u ((nothing + 1))
+= !42703
+CREATE INDEX u_fun ON u (nofunction(a))
+= !42883
+CREATE INDEX u_inc2 ON u (a) INCLUDE (nothing)
+= !42703
+CREATE INDEX u_inc3 ON u (a) INCLUDE ((b + 1))
+= !0A000
+CREATE INDEX u_js ON u ((js -> 'k'))
+= !42704
+CREATE INDEX u_js2 ON u ((js ->> 'k'))
+= CREATE INDEX
+CREATE INDEX u_j ON u ((j -> 'k'))
+= CREATE INDEX
+CREATE INDEX u_j2 ON u ((j ->> 's'))
+= CREATE INDEX
+CREATE INDEX u_j3 ON u (((j ->> 'k')::int))
+= CREATE INDEX
+CREATE INDEX u_j4 ON u ((j #>> '{s}'), a)
+= CREATE INDEX
+CREATE INDEX u_coalesce ON u (coalesce(name, 'none'))
+= CREATE INDEX
+CREATE INDEX u_case ON u ((CASE WHEN a > 5 THEN 'big' ELSE 'small' END))
+= CREATE INDEX
+CREATE INDEX u_cast ON u ((d::numeric))
+= CREATE INDEX
+CREATE INDEX u_tag ON u ((tags[1]))
+= CREATE INDEX
+CREATE INDEX u_len ON u (length(name)) WHERE name IS NOT NULL
+= CREATE INDEX
+CREATE INDEX u_const ON u ((1))
+= CREATE INDEX
+CREATE INDEX u_wherets ON u (a) WHERE ts::date > '2024-01-02'
+= !42P17
+CREATE INDEX ON u (a, b) INCLUDE (name) WHERE b = 1
+= CREATE INDEX
+SELECT indexname, indexdef FROM pg_indexes WHERE tablename = 'u' ORDER BY indexname COLLATE "C"
+= (u_a_b_name_idx,CREATE INDEX u_a_b_name_idx ON public.u USING btree (a, b) INCLUDE (name) WHERE (b = 1)|u_a_expr_d_idx,CREATE INDEX u_a_expr_d_idx ON public.u USING btree (a DESC, ((b + 1)) DESC NULLS LAST) INCLUDE (d)|u_case,CREATE INDEX u_case ON public.u USING btree ((\nCASE\n    WHEN (a > 5) THEN 'big'::text\n    ELSE 'small'::text\nEND))|u_cast,CREATE INDEX u_cast ON public.u USING btree (((d)::numeric))|u_coalesce,CREATE INDEX u_coalesce ON public.u USING btree (COALESCE(name, 'none'::text))|u_const,CREATE INDEX u_const ON public.u USING btree ((1))|u_email,CREATE UNIQUE INDEX u_email ON public.u USING btree (lower((email)::text))|u_expr_expr1_idx,CREATE INDEX u_expr_expr1_idx ON public.u USING btree (((a * 2)), ((b * 2)))|u_expr_idx,CREATE INDEX u_expr_idx ON public.u USING btree (((a + b)))|u_expr_lower_id_idx,CREATE INDEX u_expr_lower_id_idx ON public.u USING btree (((a + b)), lower(name), id)|u_inc,CREATE INDEX u_inc ON public.u USING btree (a) INCLUDE (b, name)|u_j,CREATE INDEX u_j ON public.u USING btree (((j -> 'k'::text)))|u_j2,CREATE INDEX u_j2 ON public.u USING btree (((j ->> 's'::text)))|u_j3,CREATE INDEX u_j3 ON public.u USING btree ((((j ->> 'k'::text))::integer))|u_j4,CREATE INDEX u_j4 ON public.u USING btree (((j #>> '{s}'::text[])), a)|u_js2,CREATE INDEX u_js2 ON public.u USING btree (((js ->> 'k'::text)))|u_len,CREATE INDEX u_len ON public.u USING btree (length(name)) WHERE (name IS NOT NULL)|u_lower_lower1_idx,CREATE INDEX u_lower_lower1_idx ON public.u USING btree (lower(name), lower((email)::text))|u_lower_upper_idx,CREATE INDEX u_lower_upper_idx ON public.u USING btree (lower(name), upper(name))|u_part,CREATE INDEX u_part ON public.u USING btree (((a - b))) WHERE (a > 10)|u_pkey,CREATE UNIQUE INDEX u_pkey ON public.u USING btree (id)|u_tag,CREATE INDEX u_tag ON public.u USING btree ((tags[1]))|u_trunc2,CREATE INDEX u_trunc2 ON public.u USING btree (date_trunc('day'::text, (ts AT TIME ZONE 'UTC'::text)))|u_uinc,CREATE UNIQUE INDEX u_uinc ON public.u USING btree (id) INCLUDE (name)|u_utc,CREATE INDEX u_utc ON public.u USING btree ((((ts AT TIME ZONE 'UTC'::text))::date)))
+: 19,25
+SELECT c.relname, a.attnum, a.attname, a.atttypid, a.atttypmod FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid JOIN pg_index i ON i.indexrelid = c.oid WHERE i.indrelid = 'u'::regclass ORDER BY c.relname COLLATE "C", a.attnum
+= (u_a_b_name_idx,1,a,23,-1|u_a_b_name_idx,2,b,23,-1|u_a_b_name_idx,3,name,25,-1|u_a_expr_d_idx,1,a,23,-1|u_a_expr_d_idx,2,expr,23,-1|u_a_expr_d_idx,3,d,701,-1|u_case,1,case,25,-1|u_cast,1,d,1700,-1|u_coalesce,1,coalesce,25,-1|u_const,1,expr,23,-1|u_email,1,lower,25,-1|u_expr_expr1_idx,1,expr,23,-1|u_expr_expr1_idx,2,expr1,23,-1|u_expr_idx,1,expr,23,-1|u_expr_lower_id_idx,1,expr,23,-1|u_expr_lower_id_idx,2,lower,25,-1|u_expr_lower_id_idx,3,id,23,-1|u_inc,1,a,23,-1|u_inc,2,b,23,-1|u_inc,3,name,25,-1|u_j,1,expr,3802,-1|u_j2,1,expr,25,-1|u_j3,1,int4,23,-1|u_j4,1,expr,25,-1|u_j4,2,a,23,-1|u_js2,1,expr,25,-1|u_len,1,length,23,-1|u_lower_lower1_idx,1,lower,25,-1|u_lower_lower1_idx,2,lower1,25,-1|u_lower_upper_idx,1,lower,25,-1|u_lower_upper_idx,2,upper,25,-1|u_part,1,expr,23,-1|u_pkey,1,id,23,-1|u_tag,1,tags,25,-1|u_trunc2,1,date_trunc,1114,-1|u_uinc,1,id,23,-1|u_uinc,2,name,25,-1|u_utc,1,timezone,1082,-1)
+: 19,21,19,26,23
+SELECT c.relname, i.indkey, i.indnatts, i.indnkeyatts, i.indisunique, i.indclass, i.indcollation, pg_get_expr(i.indexprs, i.indrelid), pg_get_expr(i.indpred, i.indrelid) FROM pg_class c JOIN pg_index i ON i.indexrelid = c.oid WHERE i.indrelid = 'u'::regclass ORDER BY c.relname COLLATE "C"
+= (u_a_b_name_idx,4 5 3,3,2,f,1978 1978,0 0,NULL,(b = 1)|u_a_expr_d_idx,4 0 6,3,2,f,1978 1978,0 0,(b + 1),NULL|u_case,0,1,1,f,3126,100,\nCASE\n    WHEN (a > 5) THEN 'big'::text\n    ELSE 'small'::text\nEND,NULL|u_cast,0,1,1,f,3125,0,(d)::numeric,NULL|u_coalesce,0,1,1,f,3126,100,COALESCE(name, 'none'::text),NULL|u_const,0,1,1,f,1978,0,1,NULL|u_email,0,1,1,t,3126,100,lower((email)::text),NULL|u_expr_expr1_idx,0 0,2,2,f,1978 1978,0 0,(a * 2), (b * 2),NULL|u_expr_idx,0,1,1,f,1978,0,(a + b),NULL|u_expr_lower_id_idx,0 0 1,3,3,f,1978 3126 1978,0 100 0,(a + b), lower(name),NULL|u_inc,4 5 3,3,1,f,1978,0,NULL,NULL|u_j,0,1,1,f,10088,0,(j -> 'k'::text),NULL|u_j2,0,1,1,f,3126,100,(j ->> 's'::text),NULL|u_j3,0,1,1,f,1978,0,((j ->> 'k'::text))::integer,NULL|u_j4,0 4,2,2,f,3126 1978,100 0,(j #>> '{s}'::text[]),NULL|u_js2,0,1,1,f,3126,100,(js ->> 'k'::text),NULL|u_len,0,1,1,f,1978,0,length(name),(name IS NOT NULL)|u_lower_lower1_idx,0 0,2,2,f,3126 3126,100 100,lower(name), lower((email)::text),NULL|u_lower_upper_idx,0 0,2,2,f,3126 3126,100 100,lower(name), upper(name),NULL|u_part,0,1,1,f,1978,0,(a - b),(a > 10)|u_pkey,1,1,1,t,1978,0,NULL,NULL|u_tag,0,1,1,f,3126,100,tags[1],NULL|u_trunc2,0,1,1,f,3128,0,date_trunc('day'::text, (ts AT TIME ZONE 'UTC'::text)),NULL|u_uinc,1 3,2,1,t,1978,0,NULL,NULL|u_utc,0,1,1,f,3122,0,((ts AT TIME ZONE 'UTC'::text))::date,NULL)
+: 19,22,21,21,16,30,30,25,25
+SELECT pg_get_indexdef('u_email'::regclass, 1, true), pg_get_indexdef('u_part'::regclass, 1, false), pg_get_indexdef('u_part'::regclass, 1, true), pg_get_indexdef('u_inc'::regclass, 2, false), pg_get_indexdef('u_inc'::regclass, 9, false), pg_get_indexdef('u_part'::regclass, 0, true)
+= (lower(email::text),((a - b)),(a - b),b,,CREATE INDEX u_part ON u USING btree ((a - b)) WHERE a > 10)
+: 25,25,25,25,25,25
+SELECT id, email FROM u WHERE lower(email) = 'user17@mail.com'
+= (17,User17@Mail.com)
+: 23,1043
+SELECT id, email FROM u WHERE lower(email) = lower('USER18@mail.com')
+= (18,User18@Mail.com)
+: 23,1043
+SELECT id FROM u WHERE 'user19@mail.com' = lower(email)
+= (19)
+: 23
+SELECT id FROM u WHERE lower(email) IN ('user20@mail.com', 'user3@mail.com', 'x') ORDER BY id
+= (3|20)
+: 23
+SELECT id FROM u WHERE lower(email) = ANY (ARRAY['user21@mail.com', 'user4@mail.com']) ORDER BY id
+= (4|21)
+: 23
+SELECT count(*), min(id), max(id) FROM u WHERE lower(email) > 'user19' AND lower(email) < 'user2'
+= (12,1,199)
+: 20,23,23
+SELECT count(*), min(id), max(id) FROM u WHERE lower(email) BETWEEN 'user5' AND 'user6'
+= (11,5,59)
+: 20,23,23
+SELECT count(*) FROM u WHERE lower(email) LIKE 'user1%'
+= (111)
+: 20
+SELECT id FROM u WHERE a + b = 7 ORDER BY id
+= (5|27|46|65|87|106|125|147|166|185)
+: 23
+SELECT id FROM u WHERE a + b = 7 AND lower(name) = 'name 5' ORDER BY id
+= (5|65|125|185)
+: 23
+SELECT count(*) FROM u WHERE a + b > 18
+= (20)
+: 20
+SELECT count(*) FROM u WHERE a + b >= 3 AND a + b < 5
+= (20)
+: 20
+SELECT count(*) FROM u WHERE b + a = 7
+= (10)
+: 20
+SELECT count(*) FROM u WHERE a + b = 7.0
+= (10)
+: 20
+SELECT count(*) FROM u WHERE a + b = NULL
+= (0)
+: 20
+SELECT count(*) FROM u WHERE lower(name) IS NULL
+= (28)
+: 20
+SELECT count(*) FROM u WHERE a - b = 9 AND a > 10
+= (4)
+: 20
+SELECT count(*) FROM u WHERE a - b = 9
+= (12)
+: 20
+SELECT count(*) FROM u WHERE d::numeric = 2.5
+= (1)
+: 20
+SELECT count(*) FROM u WHERE (j ->> 'k')::int = 3
+= (40)
+: 20
+SELECT id FROM u WHERE j ->> 's' = 'V77'
+= (77)
+: 23
+SELECT count(*) FROM u WHERE j -> 'k' = '3'
+= (40)
+: 20
+SELECT count(*) FROM u WHERE coalesce(name, 'none') = 'none'
+= (28)
+: 20
+SELECT count(*) FROM u WHERE CASE WHEN a > 5 THEN 'big' ELSE 'small' END = 'small'
+= (60)
+: 20
+SELECT count(*) FROM u WHERE tags[1] = 't2'
+= (50)
+: 20
+SELECT count(*) FROM u WHERE date_trunc('day', ts AT TIME ZONE 'UTC') = '2024-01-02'
+= (24)
+: 20
+SELECT count(*) FROM u WHERE length(name) = 6 AND name IS NOT NULL
+= (172)
+: 20
+SELECT x.id, y.id FROM u x JOIN u y ON lower(y.email) = replace(lower(x.email), 'user1', 'user2') WHERE x.id IN (15, 16, 3) ORDER BY 1, 2
+= (3,3|15,25|16,26)
+: 23,23
+SELECT (SELECT y.id FROM u y WHERE lower(y.email) = 'user' || x.a || '@mail.com') FROM u x WHERE x.id < 5 ORDER BY x.id
+= (1|2|3|4)
+: 23
+SELECT lower(email), count(*) FROM u GROUP BY lower(email) ORDER BY lower(email) LIMIT 3
+= (user100@mail.com,1|user101@mail.com,1|user102@mail.com,1)
+: 25,20
+INSERT INTO u(id, email) VALUES (300, 'USER5@MAIL.COM')
+= !23505
+INSERT INTO u(id, email) VALUES (301, NULL), (302, NULL)
+= INSERT 0 2
+INSERT INTO u(id, email) VALUES (303, 'New@x.com'), (304, 'nEW@x.com')
+= !23505
+SELECT count(*) FROM u WHERE id >= 300
+= (2)
+: 20
+INSERT INTO u(id, email) VALUES (300, 'USER5@MAIL.COM') ON CONFLICT DO NOTHING
+= INSERT 0 0
+INSERT INTO u(id, email) VALUES (300, 'USER5@MAIL.COM') ON CONFLICT (lower(email)) DO NOTHING
+= INSERT 0 0
+INSERT INTO u(id, email, a) VALUES (300, 'USER5@MAIL.COM', 55) ON CONFLICT (lower(email)) DO UPDATE SET a = excluded.a, email = excluded.email RETURNING id, email, a
+= (5,USER5@MAIL.COM,55)
+: 23,1043,23
+INSERT INTO u(id, email) VALUES (300, 'USER5@MAIL.COM') ON CONFLICT (email) DO NOTHING
+= !42P10
+INSERT INTO u(id, email) VALUES (300, 'USER5@MAIL.COM') ON CONFLICT (upper(email)) DO NOTHING
+= !42P10
+INSERT INTO u(id, email) VALUES (300, 'USER5@MAIL.COM') ON CONFLICT (lower(email), id) DO NOTHING
+= !42P10
+INSERT INTO u(id, email) VALUES (1, 'USER5@MAIL.COM') ON CONFLICT (id) DO NOTHING
+= INSERT 0 0
+INSERT INTO u(id, email) VALUES (300, 'USER5@MAIL.COM') ON CONFLICT (id) DO NOTHING
+= !23505
+UPDATE u SET email = 'user6@mail.com' WHERE id = 5
+= !23505
+UPDATE u SET email = 'Changed@mail.com' WHERE id = 5 ;; SELECT id FROM u WHERE lower(email) = 'changed@mail.com' ;; SELECT count(*) FROM u WHERE lower(email) = 'user5@mail.com'
+= UPDATE 1 ;; (5) ;; (0)
+: 20
+UPDATE u SET a = a + 1 WHERE id = 5 ;; SELECT id FROM u WHERE a + b = 58
+= UPDATE 1 ;; (5)
+: 23
+DELETE FROM u WHERE lower(email) = 'user6@mail.com' ;; INSERT INTO u(id, email) VALUES (306, 'uSer6@mail.com') ;; SELECT id FROM u WHERE lower(email) = 'user6@mail.com'
+= DELETE 1 ;; INSERT 0 1 ;; (306)
+: 23
+BEGIN ;; UPDATE u SET email = 'tx@mail.com' WHERE id = 7 ;; SELECT id FROM u WHERE lower(email) = 'tx@mail.com' ;; ROLLBACK ;; SELECT id FROM u WHERE lower(email) IN ('tx@mail.com', 'user7@mail.com')
+= BEGIN ;; UPDATE 1 ;; (7) ;; ROLLBACK ;; (7)
+: 23
+BEGIN ;; SAVEPOINT s ;; UPDATE u SET a = 1000 WHERE id = 8 ;; ROLLBACK TO s ;; SELECT count(*) FROM u WHERE a + b > 900 ;; COMMIT
+= BEGIN ;; SAVEPOINT ;; UPDATE 1 ;; ROLLBACK ;; (0) ;; COMMIT
+: 20
+CREATE TABLE dv(id INT PRIMARY KEY, x INT) ;; CREATE INDEX dv_i ON dv ((10 / x)) ;; INSERT INTO dv VALUES (1, 2), (2, 5) ;; INSERT INTO dv VALUES (3, 0) ;; SELECT * FROM dv ORDER BY id ;; UPDATE dv SET x = 0 WHERE id = 1 ;; SELECT id FROM dv WHERE 10 / x = 5
+= CREATE TABLE ;; CREATE INDEX ;; INSERT 0 2 ;; !22012
+CREATE TABLE dv2(x INT) ;; INSERT INTO dv2 VALUES (1), (0) ;; CREATE INDEX ON dv2 ((10 / x)) ;; CREATE UNIQUE INDEX ON dv2 ((x * 0)) ;; SELECT count(*) FROM pg_indexes WHERE tablename = 'dv2'
+= CREATE TABLE ;; INSERT 0 2 ;; !22012
+CREATE TABLE un(a INT, b INT) ;; CREATE UNIQUE INDEX un_i ON un ((a + b), b) ;; INSERT INTO un VALUES (1, 2), (1, NULL), (1, NULL) ;; INSERT INTO un VALUES (1, 2) ;; INSERT INTO un VALUES (0, 3) ;; SELECT count(*) FROM un
+= CREATE TABLE ;; CREATE INDEX ;; INSERT 0 3 ;; !23505
+CREATE TABLE nn(a INT) ;; CREATE UNIQUE INDEX nn_i ON nn ((a + 1)) NULLS NOT DISTINCT ;; INSERT INTO nn VALUES (NULL) ;; INSERT INTO nn VALUES (NULL) ;; SELECT indexdef FROM pg_indexes WHERE tablename = 'nn'
+= CREATE TABLE ;; CREATE INDEX ;; INSERT 0 1 ;; !23505
+ALTER TABLE u RENAME COLUMN email TO mail ;; SELECT id FROM u WHERE lower(mail) = 'user9@mail.com' ;; SELECT indexdef FROM pg_indexes WHERE indexname IN ('u_email') ;; INSERT INTO u(id, mail) VALUES (400, 'USER9@mail.com')
+= ALTER TABLE ;; (9) ;; (CREATE UNIQUE INDEX u_email ON public.u USING btree (lower((mail)::text))) ;; !23505
+: 25
+ALTER TABLE u ADD COLUMN extra INT DEFAULT 3 ;; SELECT id FROM u WHERE lower(mail) = 'user9@mail.com' ;; SELECT count(*) FROM u WHERE a + b = 7
+= ALTER TABLE ;; (9) ;; (9)
+: 20
+ALTER TABLE u ALTER COLUMN mail TYPE TEXT ;; SELECT id FROM u WHERE lower(mail) = 'user9@mail.com' ;; SELECT indexdef FROM pg_indexes WHERE indexname = 'u_email'
+= ALTER TABLE ;; (9) ;; (CREATE UNIQUE INDEX u_email ON public.u USING btree (lower(mail)))
+: 25
+ALTER TABLE u ALTER COLUMN mail TYPE INT USING length(mail)
+= !42883
+ALTER TABLE u DROP COLUMN d ;; SELECT indexname FROM pg_indexes WHERE tablename = 'u' ORDER BY indexname COLLATE "C" ;; SELECT count(*) FROM u WHERE a + b = 7
+= ALTER TABLE ;; (u_a_b_name_idx|u_case|u_coalesce|u_const|u_email|u_expr_expr1_idx|u_expr_idx|u_expr_lower_id_idx|u_inc|u_j|u_j2|u_j3|u_j4|u_js2|u_len|u_lower_lower1_idx|u_lower_upper_idx|u_part|u_pkey|u_tag|u_trunc2|u_uinc|u_utc) ;; (9)
+: 20
+ALTER TABLE u DROP COLUMN b ;; SELECT indexname, indexdef FROM pg_indexes WHERE tablename = 'u' ORDER BY indexname COLLATE "C" ;; SELECT id FROM u WHERE lower(mail) = 'user9@mail.com'
+= ALTER TABLE ;; (u_case,CREATE INDEX u_case ON public.u USING btree ((\nCASE\n    WHEN (a > 5) THEN 'big'::text\n    ELSE 'small'::text\nEND))|u_coalesce,CREATE INDEX u_coalesce ON public.u USING btree (COALESCE(name, 'none'::text))|u_const,CREATE INDEX u_const ON public.u USING btree ((1))|u_email,CREATE UNIQUE INDEX u_email ON public.u USING btree (lower(mail))|u_j,CREATE INDEX u_j ON public.u USING btree (((j -> 'k'::text)))|u_j2,CREATE INDEX u_j2 ON public.u USING btree (((j ->> 's'::text)))|u_j3,CREATE INDEX u_j3 ON public.u USING btree ((((j ->> 'k'::text))::integer))|u_j4,CREATE INDEX u_j4 ON public.u USING btree (((j #>> '{s}'::text[])), a)|u_js2,CREATE INDEX u_js2 ON public.u USING btree (((js ->> 'k'::text)))|u_len,CREATE INDEX u_len ON public.u USING btree (length(name)) WHERE (name IS NOT NULL)|u_lower_lower1_idx,CREATE INDEX u_lower_lower1_idx ON public.u USING btree (lower(name), lower(mail))|u_lower_upper_idx,CREATE INDEX u_lower_upper_idx ON public.u USING btree (lower(name), upper(name))|u_pkey,CREATE UNIQUE INDEX u_pkey ON public.u USING btree (id)|u_tag,CREATE INDEX u_tag ON public.u USING btree ((tags[1]))|u_trunc2,CREATE INDEX u_trunc2 ON public.u USING btree (date_trunc('day'::text, (ts AT TIME ZONE 'UTC'::text)))|u_uinc,CREATE UNIQUE INDEX u_uinc ON public.u USING btree (id) INCLUDE (name)|u_utc,CREATE INDEX u_utc ON public.u USING btree ((((ts AT TIME ZONE 'UTC'::text))::date))) ;; (9)
+: 23
+CREATE TABLE lk (LIKE u INCLUDING INDEXES) ;; SELECT count(*) FROM pg_indexes WHERE tablename = 'lk' ;; SELECT indexdef FROM pg_indexes WHERE tablename = 'lk' AND indexdef LIKE '%lower(mail)%' ;; INSERT INTO lk(id, mail) VALUES (1, 'A'), (2, 'a')
+= CREATE TABLE ;; (17) ;; (CREATE INDEX lk_lower_lower1_idx ON public.lk USING btree (lower(name), lower(mail))|CREATE UNIQUE INDEX lk_lower_idx ON public.lk USING btree (lower(mail))) ;; !23505
+: 25
+ALTER INDEX u_email RENAME TO u_mail ;; INSERT INTO u(id, mail) VALUES (400, 'USER9@mail.com') ON CONFLICT (lower(mail)) DO UPDATE SET a = 77 RETURNING id
+= ALTER INDEX ;; (9)
+: 23
+DROP INDEX u_mail ;; INSERT INTO u(id, mail) VALUES (400, 'USER9@mail.com') ;; SELECT id FROM u WHERE lower(mail) = 'user9@mail.com' ORDER BY id
+= DROP INDEX ;; INSERT 0 1 ;; (9|400)
+: 23
+CREATE UNIQUE INDEX u_mail ON u (lower(mail))
+= !23505
+TRUNCATE u ;; CREATE UNIQUE INDEX u_mail ON u (lower(mail)) ;; INSERT INTO u(id, mail) VALUES (1, 'X') ;; INSERT INTO u(id, mail) VALUES (2, 'x')
+= TRUNCATE TABLE ;; CREATE INDEX ;; INSERT 0 1 ;; !23505
+CREATE TABLE fk(x INT REFERENCES u (lower(mail)))
+= !42601
+CREATE TABLE pi(id INT, k INT) ;; CREATE UNIQUE INDEX pi_i ON pi ((id % 10)) WHERE k > 0 ;; INSERT INTO pi VALUES (1, 1), (11, 0), (21, 0) ;; INSERT INTO pi VALUES (11, 1) ;; INSERT INTO pi VALUES (11, 1) ON CONFLICT ((id % 10)) WHERE k > 0 DO UPDATE SET k = 9 RETURNING * ;; INSERT INTO pi VALUES (11, 1) ON CONFLICT ((id % 10)) DO NOTHING
+= CREATE TABLE ;; CREATE INDEX ;; INSERT 0 3 ;; !23505
+CREATE TABLE ju(id INT, doc JSONB) ;; CREATE UNIQUE INDEX ju_i ON ju ((doc ->> 'k')) ;; INSERT INTO ju VALUES (1, '{"k": "a"}') ;; INSERT INTO ju VALUES (2, '{"k": "a"}') ON CONFLICT ((doc ->> 'k')) DO UPDATE SET id = 5 RETURNING id ;; INSERT INTO ju VALUES (2, '{"k": "a"}') ON CONFLICT (doc) DO NOTHING ;; INSERT INTO ju VALUES (2, '{"k": "a"}') ;; SELECT indexdef FROM pg_indexes WHERE tablename = 'ju'
+= CREATE TABLE ;; CREATE INDEX ;; INSERT 0 1 ;; (5) ;; !42P10
+: 23
+CREATE TABLE gn(a TIMESTAMPTZ, b DATE GENERATED ALWAYS AS (a::date) STORED)
+= !42P17
+CREATE TABLE gn(a DATE, b TEXT GENERATED ALWAYS AS (a::text) STORED)
+= !42P17
+CREATE TABLE gn(a TIMESTAMP, b DATE GENERATED ALWAYS AS (a::date) STORED) ;; INSERT INTO gn(a) VALUES ('2024-05-06 07:08') ;; SELECT b FROM gn
+= CREATE TABLE ;; INSERT 0 1 ;; (2024-05-06)
+: 1082
+CREATE SCHEMA sx ;; CREATE TABLE sx.t(a TEXT) ;; CREATE INDEX ON sx.t (upper(a)) INCLUDE (a) ;; SELECT schemaname, indexname, indexdef FROM pg_indexes WHERE schemaname = 'sx'
+~
+CREATE TABLE mg(id INT PRIMARY KEY, a TEXT) ;; CREATE UNIQUE INDEX ON mg (lower(a)) ;; INSERT INTO mg SELECT i, 'k' || i FROM generate_series(1, 50) i ;; MERGE INTO mg USING (VALUES ('K7'), ('z')) v(x) ON lower(mg.a) = lower(v.x) WHEN MATCHED THEN UPDATE SET a = 'hit' WHEN NOT MATCHED THEN INSERT VALUES (99, v.x) ;; SELECT id FROM mg WHERE lower(a) IN ('hit', 'z') ORDER BY id
+= CREATE TABLE ;; CREATE INDEX ;; INSERT 0 50 ;; MERGE 2 ;; (7|99)
+: 23

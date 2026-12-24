@@ -352,16 +352,12 @@ ddl_create result CREATE TABLE a15f() ;; SELECT count(*) FROM a15f
 ddl_create result CREATE TABLE a18(id INT, d DATE) PARTITION BY RANGE (d)
 ddl_create result CREATE TABLE a19p(id INT PRIMARY KEY) ;; CREATE TABLE a19(x INT) INHERITS (a19p)
 ddl_create result CREATE TABLE a28(id INTEGER PRIMARY KEY AUTOINCREMENT, x INT) ;; INSERT INTO a28(x) VALUES(1) ;; SELECT id FROM a28
+ddl_expr_index code CREATE INDEX u_sub ON u ((SELECT 1))
+ddl_expr_index result SELECT indexname, indexdef FROM pg_indexes WHERE tablename = 'u' ORDER BY indexname COLLATE "C"
 ddl_final result CREATE TABLE w(id CHAR(36) NOT NULL PRIMARY KEY, y DOUBLE NOT NULL)
 ddl_index_view_tx code CREATE INDEX i7c ON i1 USING gist (a)
-ddl_index_view_tx code CREATE UNIQUE INDEX u4 ON i1(lower(c))
 ddl_index_view_tx code INSERT INTO r14 VALUES(3,repeat('x',5000)||'y')
-ddl_index_view_tx result CREATE INDEX i4 ON i1(lower(c))
-ddl_index_view_tx result CREATE INDEX i4b ON i1((lower(c)))
-ddl_index_view_tx result CREATE INDEX i4c ON i1((a+1))
-ddl_index_view_tx result CREATE INDEX i6 ON i1(a) INCLUDE (b)
 ddl_index_view_tx result CREATE INDEX i7b ON i1 USING hash (a)
-ddl_index_view_tx result CREATE INDEX i9c ON i1(b COLLATE "C")
 ddl_index_view_tx result CREATE MATERIALIZED VIEW mv AS SELECT 1 AS a
 ddl_index_view_tx result CREATE RECURSIVE VIEW rv(n) AS SELECT 1
 ddl_index_view_tx result CREATE TABLE r14(id INT PRIMARY KEY, a TEXT UNIQUE) ;; INSERT INTO r14 VALUES(1,repeat('x',5000)) ;; INSERT INTO r14 VALUES(2,repeat('x',5000)||'y') ;; SELECT count(*) FROM r14

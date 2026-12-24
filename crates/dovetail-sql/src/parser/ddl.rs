@@ -813,7 +813,7 @@ impl Parser {
         };
         self.expect_token(Token::LParen)?;
         let items = self.comma_list(|p| {
-            let expr = p.parse_expr()?;
+            let expr = p.parse_stored_expr()?;
             // Operator classes such as `text_pattern_ops` choose how to compare, which is one way here.
             if matches!(p.peek(), Token::Ident(s) if s.to_ascii_lowercase().ends_with("_ops")) {
                 p.advance();
@@ -824,9 +824,17 @@ impl Parser {
             Ok(expr)
         })?;
         self.expect_token(Token::RParen)?;
-        if self.peek_kw("INCLUDE") {
-            return Err(DovetailError::unsupported("INCLUDE in an index"));
-        }
+        let include = if self.consume_kw("INCLUDE") {
+            self.expect_token(Token::LParen)?;
+            let names = self.comma_list(|p| match p.parse_expr()? {
+                Expr::Column { name, .. } => Ok(name),
+                _ => Err(DovetailError::sql("0A000", "expressions are not supported in included columns")),
+            })?;
+            self.expect_token(Token::RParen)?;
+            names
+        } else {
+            vec![]
+        };
         let nulls_not_distinct = self.parse_nulls_distinct();
         if self.consume_kw("WITH") {
             self.skip_storage_parameters()?;
@@ -837,28 +845,20 @@ impl Parser {
                 return Err(DovetailError::sql("42704", format!("tablespace \"{space}\" does not exist")));
             }
         }
-        let mut columns = vec![];
-        let mut target = None;
-        for item in &items {
-            match item {
-                Expr::Column { name, .. } => columns.push(name.clone()),
-                expr if items.len() == 1 => {
-                    if let Some((column, path)) = json_path(expr, BinaryOp::JsonArrowText) {
-                        target = Some(IndexTarget::JsonPathExpr { column, path });
-                    }
-                }
-                _ => {}
-            }
-        }
-        if target.is_none() && columns.len() != items.len() {
-            return Err(DovetailError::unsupported("an index on an expression other than (column ->> 'key') or (column -> 'key' ->> 'key')"));
-        }
+        let path = if let [item] = &items[..] { json_path(&item.expr, BinaryOp::JsonArrowText) } else { None };
+        let item = |item: StoredExpr| match item.expr {
+            Expr::Column { name, .. } => IndexItem::Column(name),
+            _ => IndexItem::Expression(item),
+        };
+        let target = match path {
+            Some((column, path)) => IndexTarget::JsonPathExpr { column, path },
+            None => IndexTarget::Items(items.into_iter().map(item).collect()),
+        };
         let predicate = match self.consume_kw("WHERE") {
             true => Some(self.parse_stored_expr()?),
             false => None,
         };
-        let target = target.unwrap_or(IndexTarget::Columns(columns));
-        Ok(Statement::CreateIndex(CreateIndexStmt { name, if_not_exists, table_name, unique, method, nulls_not_distinct, target, predicate }))
+        Ok(Statement::CreateIndex(CreateIndexStmt { name, if_not_exists, table_name, unique, method, nulls_not_distinct, target, include, predicate }))
     }
 }
 

@@ -17,7 +17,7 @@ use crate::plan::*;
 use write::{Change, Main, Target, Work};
 
 mod expr;
-pub use expr::symbol;
+pub use expr::{output_name, symbol};
 mod group;
 mod lock;
 pub mod write;

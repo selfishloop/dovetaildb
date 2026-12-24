@@ -23,6 +23,12 @@ fn expr_text(e: &Expr, table: Option<&TableEntry>, pretty: bool) -> Option<Strin
         let s = text(child)?;
         Some(if pretty && !stands_alone(child, e, is_left) { format!("({s})") } else { s })
     };
+    let is_varchar = |e: &Expr| match (e, table) {
+        (Expr::Column { name, .. }, Some(t)) => {
+            t.schema.column_index(name).is_some_and(|c| matches!(t.columns[c].ty, SqlType::Varchar(_)))
+        }
+        _ => false,
+    };
     let cast = |s: String, is_simple: bool| if pretty && is_simple { s } else { format!("({s})") };
     Some(match e {
         Expr::Literal(Literal::Null) => "NULL".into(),
@@ -57,15 +63,13 @@ fn expr_text(e: &Expr, table: Option<&TableEntry>, pretty: bool) -> Option<Strin
             whole(all.join(&format!(" {} ", symbol(*op))))
         }
         Expr::BinaryOp { left, op, right } => {
-            let is_varchar = |e: &Expr| match (e, table) {
-                (Expr::Column { name, .. }, Some(t)) => {
-                    t.schema.column_index(name).is_some_and(|c| matches!(t.columns[c].ty, SqlType::Varchar(_)))
-                }
-                _ => false,
-            };
             // Texts of limited length are compared as `text`.
             let side = |e: &Expr, is_left| Some(if is_varchar(e) { format!("{}::text", cast(text(e)?, true)) } else { part(e, is_left)? });
-            whole(format!("{} {} {}", side(left, true)?, symbol(*op), side(right, false)?))
+            let right = match &**right {
+                Expr::Literal(Literal::String(path)) if matches!(op, BinaryOp::JsonHashArrow | BinaryOp::JsonHashText) => format!("{}::text[]", quote(path)),
+                right => side(right, false)?,
+            };
+            whole(format!("{} {} {right}", side(left, true)?, symbol(*op)))
         }
         Expr::IsNull { expr, negated } => whole(format!("{} IS {}NULL", part(expr, false)?, if *negated { "NOT " } else { "" })),
         Expr::Cast { expr, ty } => match &**expr {
@@ -83,12 +87,30 @@ fn expr_text(e: &Expr, table: Option<&TableEntry>, pretty: bool) -> Option<Strin
             let (low, high) = (whole(format!("{e} >= {}", part(low, false)?)), whole(format!("{e} <= {}", part(high, false)?)));
             whole(format!("{low} AND {high}"))
         }
+        Expr::Case { operand, when_then, else_expr } => {
+            let mut all = match operand {
+                Some(e) => format!("\nCASE {}", text(e)?),
+                None => "\nCASE".to_owned(),
+            };
+            for (when, then) in when_then {
+                all += &format!("\n    WHEN {} THEN {}", text(when)?, text(then)?);
+            }
+            let default = else_expr.as_deref().map_or_else(|| Some("NULL".to_owned()), text)?;
+            format!("{all}\n    ELSE {default}\nEND")
+        }
+        Expr::Subscript { expr, index } if matches!(**expr, Expr::Column { .. }) => format!("{}[{}]", text(expr)?, text(index)?),
         Expr::Function(call) if call.over.is_none() && call.filter.is_none() && call.order_by.is_empty() && !call.star => {
             match (&call.name[..], &call.args[..]) {
                 ("current_timestamp" | "current_date" | "current_time" | "localtimestamp" | "localtime" | "current_user", []) => {
                     call.name.to_ascii_uppercase()
                 }
-                (name, args) => format!("{name}({})", list(args)?),
+                // What the parser makes of AT TIME ZONE
+                ("timezone", [zone, time]) => whole(format!("{} AT TIME ZONE {}", part(time, true)?, part(zone, false)?)),
+                (name @ ("coalesce" | "greatest" | "least" | "nullif"), args) => format!("{}({})", name.to_ascii_uppercase(), list(args)?),
+                (name, args) => {
+                    let args = args.iter().map(|e| Some(if is_varchar(e) { format!("{}::text", cast(text(e)?, true)) } else { text(e)? }));
+                    format!("{name}({})", args.collect::<Option<Vec<_>>>()?.join(", "))
+                }
             }
         }
         _ => return None,
@@ -212,10 +234,47 @@ fn plain_constraint(catalog: &Catalog, table: &TableEntry, constraint: &Constrai
 }
 
 /// `$.a.b` as an expression.
-fn json_path(column: &str, path: &str) -> String {
+pub(crate) fn json_path(column: &str, path: &str) -> String {
     let keys: Vec<&str> = path.trim_start_matches('$').split('.').filter(|k| !k.is_empty()).collect();
     let step = |(i, key): (usize, &&str)| (if i + 1 == keys.len() { "->>" } else { "->" }, quote(key));
     keys.iter().enumerate().map(step).fold(column.to_owned(), |e, (arrow, key)| format!("({e} {arrow} {key}::text)"))
+}
+
+/// Names for the columns of an index, of which no two are the same.
+pub(crate) fn different_names<'n>(names: impl Iterator<Item = &'n str>) -> Vec<String> {
+    let mut all: Vec<String> = vec![];
+    for name in names {
+        let mut numbered = std::iter::once(name.to_owned()).chain((1..).map(|i| format!("{name}{i}")));
+        all.extend(numbered.find(|n| !all.contains(n)));
+    }
+    all
+}
+
+/// The names and the types of the columns of an index, with those of `INCLUDE` at the end.
+pub(crate) fn index_columns(table: &TableEntry, index: &JsonIndex) -> Vec<(String, SqlType)> {
+    let columns = index.columns();
+    let (names, types): (Vec<&str>, Vec<SqlType>) = columns.iter().chain(&index.include).map(|c| match index.expression(*c) {
+        Some(e) => (e.name(), e.ty.clone()),
+        None if matches!(index.kind, JsonIndexKind::PathExpression { .. }) && *c == index.json_col_idx => ("expr", SqlType::Text),
+        None => (&table.schema.columns[*c].name[..], table.columns[*c].ty.clone()),
+    }).unzip();
+    different_names(names.into_iter()).into_iter().zip(types).collect()
+}
+
+/// A column of an index as `CREATE INDEX` has it.
+pub(crate) fn index_column(table: &TableEntry, index: &JsonIndex, column: usize, pretty: bool) -> String {
+    match (index.expression(column), &index.kind) {
+        (None, JsonIndexKind::PathExpression { path_str, .. }) if column == index.json_col_idx => {
+            let text = json_path(&quote_name(&table.schema.columns[column].name), path_str);
+            if pretty { text } else { format!("({text})") }
+        }
+        (None, _) => quote_name(&table.schema.columns[column].name),
+        (Some(e), _) => {
+            let text = shown(&e.sql, table, pretty);
+            // Other expressions than calls need parentheses.
+            if matches!(e.ast, Expr::Function(_)) { text } else { format!("({text})") }
+        }
+    }
 }
 
 /// `index` is `None` for the primary key that is the key of the rows in storage. `on` is the name of the
@@ -224,10 +283,9 @@ pub(crate) fn index(table: &TableEntry, on: &str, name: &str, index: Option<&Jso
     let (unique, method, what, predicate) = match index {
         None => (true, "btree", names(table, table.primary_key().map_or(&[], |(_, columns)| columns)), None),
         Some(index) => {
-            let columns = names(table, &index.columns());
+            let columns = index.columns().into_iter().map(|c| index_column(table, index, c, pretty)).collect::<Vec<_>>().join(", ");
             let (method, what) = match &index.kind {
-                JsonIndexKind::ScalarBTree | JsonIndexKind::CompositeBTree { .. } => ("btree", columns),
-                JsonIndexKind::PathExpression { path_str, .. } => ("btree", json_path(&columns, path_str)),
+                JsonIndexKind::ScalarBTree | JsonIndexKind::CompositeBTree { .. } | JsonIndexKind::PathExpression { .. } => ("btree", columns),
                 JsonIndexKind::Gin => ("gin", columns),
                 JsonIndexKind::Fts => ("fts", columns),
             };
@@ -235,9 +293,18 @@ pub(crate) fn index(table: &TableEntry, on: &str, name: &str, index: Option<&Jso
         }
     };
     let unique = if unique { "UNIQUE " } else { "" };
+    let mut more = String::new();
+    if let Some(index) = index {
+        if !index.include.is_empty() {
+            more = format!(" INCLUDE ({})", names(table, &index.include));
+        }
+        if index.nulls_not_distinct {
+            more += " NULLS NOT DISTINCT";
+        }
+    }
     let predicate = predicate.map_or(String::new(), |p| format!(" WHERE {}", shown(&p, table, pretty)));
     let name = quote_name(split_name(name).1);
-    format!("CREATE {unique}INDEX {name} ON {on} USING {method} ({what}){predicate}")
+    format!("CREATE {unique}INDEX {name} ON {on} USING {method} ({what}){more}{predicate}")
 }
 
 pub(crate) fn trigger(table: &TableEntry, trigger: &Trigger) -> String {

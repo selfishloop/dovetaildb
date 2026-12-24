@@ -347,13 +347,27 @@ pub struct CreateIndexStmt {
     pub method: IndexMethod,
     pub nulls_not_distinct: bool,
     pub target: IndexTarget,
+    /// The columns of `INCLUDE`, which are not part of the key.
+    pub include: Vec<String>,
     pub predicate: Option<StoredExpr>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum IndexTarget {
-    Columns(Vec<String>),
+    Items(Vec<IndexItem>),
     JsonPathExpr { column: String, path: String },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum IndexItem {
+    Column(String),
+    Expression(StoredExpr),
+}
+
+impl IndexTarget {
+    pub fn columns(names: Vec<String>) -> IndexTarget {
+        IndexTarget::Items(names.into_iter().map(IndexItem::Column).collect())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -380,6 +394,8 @@ pub enum OnConflictAction {
 #[derive(Debug, Clone, PartialEq)]
 pub struct OnConflictClause {
     pub target_columns: Vec<String>,
+    /// Those of an index on expressions.
+    pub target_expressions: Vec<Expr>,
     pub target_where: Option<Expr>,
     pub target_constraint: Option<String>,
     pub action: OnConflictAction,

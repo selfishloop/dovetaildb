@@ -198,6 +198,7 @@ fn run(db: &Memory, sql: &str) -> Result<Option<(String, String)>> {
                     primary_key: primary_key.unwrap_or_default(),
                     columns,
                     key: None,
+                    expressions: vec![],
                     indexes: vec![],
                     rows: 10,
                     handle: Arc::new(Rows::default()),

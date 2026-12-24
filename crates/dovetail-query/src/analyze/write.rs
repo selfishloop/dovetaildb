@@ -11,7 +11,8 @@ use dovetail_sql::{JoinClause, MergeAction, MergeStmt, MergeWhen, TableAlias, Ta
 use super::expr::{Ctx, Place};
 use super::{error, Analyzer, Column, Ctes, Frame, Query, Rel, Typed};
 use crate::cast::{cast_kind, CastKind};
-use crate::plan::{Expr, Join, JoinKind, Plan, Scan, Source, Table};
+use crate::optimize::json_path;
+use crate::plan::{Expr, IndexKind, Join, JoinKind, Plan, Scan, Source, Table, EXPRESSION};
 
 /// What the values of a column must follow.
 #[derive(Debug, Clone, Default)]
@@ -314,6 +315,15 @@ impl Analyzer<'_> {
         self.truth(typed, what)
     }
 
+    /// What an index holds instead of a column.
+    pub fn index_expression(&self, table: &Arc<Table>, e: &Ast) -> Result<Typed> {
+        let typed = self.over_table(table, e, "index expressions")?;
+        match typed.ty {
+            SqlType::Unknown => Ok(Typed::new(self.convert(typed, &SqlType::Text, false)?, SqlType::Text)),
+            _ => Ok(typed),
+        }
+    }
+
     /// The value of a DEFAULT, for a column of type `ty`.
     pub fn default_value(&self, e: &Ast, column: &str, ty: &SqlType) -> Result<Expr> {
         let typed = self.stored(&Frame::default(), e, "DEFAULT expressions")?;
@@ -456,10 +466,18 @@ impl Analyzer<'_> {
                     None => return error("42704", format!("constraint \"{constraint}\" for table \"{}\" does not exist", table.name)),
                 }
             }
-        } else if clause.target_columns.is_empty() {
+        } else if clause.target_columns.is_empty() && clause.target_expressions.is_empty() {
             None
         } else {
             let mut wanted = clause.target_columns.iter().map(|n| find_column(table, n)).collect::<Result<Vec<_>>>()?;
+            let mut paths = vec![];
+            for e in &clause.target_expressions {
+                let typed = self.over_table(table, e, "ON CONFLICT")?;
+                // One that no index has is a number that none has either.
+                let at = table.expressions.iter().position(|(own, _)| *own == typed.expr).unwrap_or(table.expressions.len());
+                wanted.push(EXPRESSION + at);
+                paths.push(typed.expr);
+            }
             wanted.sort_unstable();
             wanted.dedup();
             let mut given = vec![];
@@ -474,7 +492,13 @@ impl Analyzer<'_> {
                 let mut columns = index.columns.clone();
                 columns.sort_unstable();
                 let covered = index.condition.iter().all(|c| given.contains(c));
-                if index.unique && columns == wanted && covered {
+                let is_same = match &index.kind {
+                    IndexKind::JsonPath(path) => {
+                        matches!(&paths[..], [e] if wanted.len() == 1 && json_path(e, columns[0]).as_ref() == Some(path))
+                    }
+                    _ => columns == wanted,
+                };
+                if index.unique && is_same && covered {
                     found.push(Arbiter::Index(i));
                 }
             }

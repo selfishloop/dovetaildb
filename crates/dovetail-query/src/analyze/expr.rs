@@ -54,7 +54,7 @@ impl<'c> Ctx<'c> {
 }
 
 /// The name of a column of the result that has no alias.
-pub(crate) fn output_name(e: &Ast) -> Option<&str> {
+pub fn output_name(e: &Ast) -> Option<&str> {
     name_of(e).map(|n| n.0)
 }
 

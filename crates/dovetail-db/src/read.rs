@@ -395,7 +395,7 @@ impl Database {
         emit: Emit,
     ) -> Result<()> {
         let mut reader = Reader { db: self, entry, snapshot, request, found: vec![], values: vec![], is_done: false };
-        let type_of = |column: usize| &request.table.columns[column].ty;
+        let type_of = |column: usize| request.table.type_of(column);
         let keys = match request.access {
             Access::All => return reader.scan(None, None, row, filter, emit),
             // Comparisons with NULL are never true.
@@ -422,8 +422,8 @@ impl Database {
             })?,
             Access::IndexKeys { index, values } => reader.with_values(*index, values)?,
             Access::IndexArray { index, array } => {
-                let column = request.table.indexes[*index].columns[0];
-                reader.with_values(*index, &items_of(array, type_of(column))?)?
+                let ty = request.table.type_of(request.table.indexes[*index].columns[0]);
+                reader.with_values(*index, &items_of(array, ty)?)?
             }
             Access::Contains { value: Value::Jsonb(probe), index } => {
                 let probe = DjbRef::new(probe)?;

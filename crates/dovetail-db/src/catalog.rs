@@ -14,7 +14,7 @@ use dovetail_sql::{ConstraintFlags, ForeignKeyAction, SelectStmt, Statement, Tri
 use dovetail_storage::BTree;
 
 use crate::json_index::{self, JsonIndex, JsonIndexKind};
-use crate::rules::{Predicate, Rules};
+use crate::rules::{KeyExpression, Predicate, Rules};
 use crate::session::{is_temporary, split_name};
 
 pub(crate) const DICT_KEY: [u8; 4] = u32::MAX.to_be_bytes();
@@ -1157,6 +1157,12 @@ pub(crate) fn load(
             let table = &table.entry;
             index.predicate = Some(Predicate::new(sql, &table.schema, &table.columns, dict)?);
         }
+        if !meta.expressions.is_empty() {
+            let table = &table.entry;
+            let compiled = meta.expressions.into_iter().map(|sql| KeyExpression::new(sql, &table.schema, &table.columns, dict));
+            index.expressions = Arc::new(compiled.collect::<Result<_>>()?);
+        }
+        index.include = meta.include;
         let index = Arc::new(index);
         if is_old {
             loaded.rebuild.push((meta.table_id, index.name.clone()));

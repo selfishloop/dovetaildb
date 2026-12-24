@@ -8,12 +8,13 @@ use dovetail_json::{
     compile_json_path, extract_gin_contains_query_tokens, extract_gin_doc_tokens,
     gin_key_exists_token, op_contains, CompiledPathStep, DjbRef, DjbTag, JsonKeyDict,
 };
+use dovetail_query::plan::EXPRESSION;
 use dovetail_query::value::push_key;
 
 use crate::fts::FtsNode;
 use dovetail_query::fulltext::{TsQuery, TsVector};
 use crate::fx::FxHashMap;
-use crate::rules::Predicate;
+use crate::rules::{KeyExpression, Predicate};
 use dovetail_storage::{decode_i64_key, encode_i64_key, BTree, RowView};
 use dovetail_txn::{Snapshot, TxnManager, VersionPositions, VersionStore};
 
@@ -32,6 +33,7 @@ pub enum JsonIndexKind {
     /// Full-Text Search Inverted Index with Okapi BM25 ranking, prefix (`term*`), boolean, and phrase queries.
     Fts,
     /// Multi-column composite B+Tree index (e.g. `CREATE INDEX idx ON t (a, b)`) supporting leftmost-prefix lookups.
+    /// A number from `EXPRESSION` on stands for one of `JsonIndex::expressions`.
     CompositeBTree {
         col_indices: Vec<usize>,
     },
@@ -44,6 +46,10 @@ pub struct JsonIndex {
     pub tree: Arc<BTree>,
     /// The condition of a partial index.
     pub(crate) predicate: Option<Predicate>,
+    /// Those of `CREATE INDEX ON t (lower(a))`. Only the composite kind has them.
+    pub(crate) expressions: Arc<Vec<KeyExpression>>,
+    /// The columns of `INCLUDE`. They are only part of the definition.
+    pub include: Vec<usize>,
     /// True for `CREATE UNIQUE INDEX` (enforces uniqueness on insert/update/backfill).
     pub unique: bool,
     /// In a unique index, NULL is equal to NULL. Such an index is always of the composite kind.
@@ -396,6 +402,9 @@ pub(crate) fn prefix_upper_bound(prefix: &[u8]) -> Option<Vec<u8>> {
 pub const INDEX_CATALOG_PREFIX: [u8; 2] = [0xFE, 0x01];
 const INDEX_PREDICATE_MAGIC: u8 = 0xD0;
 const INDEX_UNIQUE_MAGIC: u8 = 0xD1;
+const INDEX_EXPRESSIONS_MAGIC: u8 = 0xD2;
+/// The longest text of an expression that fits into the catalog.
+pub(crate) const MAX_EXPRESSION: usize = u16::MAX as usize;
 
 pub fn index_catalog_key(table_id: TableId, index_name: &str) -> Vec<u8> {
     let nb = index_name.as_bytes();
@@ -416,6 +425,8 @@ pub struct PersistedIndexMeta {
     pub predicate_sql: Option<String>,
     pub unique: bool,
     pub nulls_not_distinct: bool,
+    pub expressions: Vec<String>,
+    pub include: Vec<usize>,
 }
 
 /// Path indexes with this tag hold every value as text, like `->>` returns it.
@@ -475,6 +486,16 @@ pub fn encode_index_catalog_entry(table_id: TableId, idx: &JsonIndex) -> Vec<u8>
         out.push(INDEX_UNIQUE_MAGIC);
         out.push(1 + idx.nulls_not_distinct as u8);
     }
+    if !idx.expressions.is_empty() || !idx.include.is_empty() {
+        out.push(INDEX_EXPRESSIONS_MAGIC);
+        out.extend_from_slice(&(idx.expressions.len() as u16).to_le_bytes());
+        for expression in idx.expressions.iter() {
+            out.extend_from_slice(&(expression.sql.len() as u16).to_le_bytes());
+            out.extend_from_slice(expression.sql.as_bytes());
+        }
+        out.extend_from_slice(&(idx.include.len() as u16).to_le_bytes());
+        idx.include.iter().for_each(|c| out.extend_from_slice(&(*c as u16).to_le_bytes()));
+    }
     out
 }
 
@@ -517,6 +538,25 @@ pub fn decode_index_catalog_entry(buf: &[u8]) -> Result<PersistedIndexMeta> {
     if tail + 2 <= buf.len() && buf[tail] == INDEX_UNIQUE_MAGIC {
         unique = buf[tail + 1] != 0;
         nulls_not_distinct = buf[tail + 1] == 2;
+        tail += 2;
+    }
+    let (mut expressions, mut include) = (Vec::new(), Vec::new());
+    if buf.get(tail) == Some(&INDEX_EXPRESSIONS_MAGIC) {
+        let broken = || DovetailError::Corruption("Truncated index expressions".into());
+        let mut rest = &buf[tail + 1..];
+        let mut take = |len: usize| {
+            let (taken, after) = rest.split_at_checked(len).ok_or_else(broken)?;
+            rest = after;
+            Ok::<_, DovetailError>(taken)
+        };
+        let number = |bytes: &[u8]| u16::from_le_bytes([bytes[0], bytes[1]]) as usize;
+        for _ in 0..number(take(2)?) {
+            let len = number(take(2)?);
+            expressions.push(String::from_utf8(take(len)?.to_vec()).map_err(|_| broken())?);
+        }
+        for _ in 0..number(take(2)?) {
+            include.push(number(take(2)?));
+        }
     }
 
     Ok(PersistedIndexMeta {
@@ -529,6 +569,8 @@ pub fn decode_index_catalog_entry(buf: &[u8]) -> Result<PersistedIndexMeta> {
         predicate_sql,
         unique,
         nulls_not_distinct,
+        expressions,
+        include,
     })
 }
 
@@ -540,6 +582,8 @@ impl JsonIndex {
             kind,
             tree,
             predicate: None,
+            expressions: Arc::default(),
+            include: Vec::new(),
             unique,
             nulls_not_distinct: false,
             old_keys: Arc::default(),
@@ -555,6 +599,8 @@ impl JsonIndex {
             kind: self.kind.clone(),
             tree: self.tree.clone(),
             predicate: self.predicate.clone(),
+            expressions: self.expressions.clone(),
+            include: self.include.clone(),
             unique: self.unique,
             nulls_not_distinct: self.nulls_not_distinct,
             old_keys: self.old_keys.clone(),
@@ -562,16 +608,31 @@ impl JsonIndex {
         }
     }
 
-    /// The same definition for other rows: a new tree, and columns with other numbers. The predicate, if
-    /// there is one, must be set again.
-    pub(crate) fn rebuilt(&self, tree: Arc<BTree>, column: impl Fn(usize) -> usize) -> Self {
-        let mut kind = self.kind.clone();
-        if let JsonIndexKind::CompositeBTree { col_indices } = &mut kind {
-            col_indices.iter_mut().for_each(|c| *c = column(*c));
+    /// The same definition with a new tree.
+    pub(crate) fn rebuilt(&self, tree: Arc<BTree>) -> Self {
+        Self { tree, old_keys: Arc::default(), key_changes: Arc::default(), ..self.renamed(&self.name) }
+    }
+
+    /// What `c`, one of the columns, stands for if it is not a column of the table.
+    pub(crate) fn expression(&self, c: usize) -> Option<&KeyExpression> {
+        self.expressions.get(c.checked_sub(EXPRESSION)?)
+    }
+
+    /// The values of the columns for a row.
+    pub(crate) fn key_values(&self, row: &[Value]) -> Result<Vec<Value>> {
+        if let (JsonIndexKind::PathExpression { compiled_path, .. }, Value::Jsonb(document)) = (&self.kind, &row[self.json_col_idx]) {
+            return Ok(vec![json_path_text(DjbRef::new(document)?, compiled_path).map_or(Value::Null, Value::Text)]);
         }
-        let mut index = Self::new(self.name.clone(), column(self.json_col_idx), kind, tree, self.unique);
-        index.nulls_not_distinct = self.nulls_not_distinct;
-        index
+        let value = |c: usize| self.expression(c).map_or_else(|| Ok(row[c].clone()), |e| e.value(row));
+        self.columns().into_iter().map(value).collect()
+    }
+
+    /// Fails if this index cannot hold the row. Must be called before a row is written for good.
+    pub(crate) fn check_row(&self, schema: &TableSchema, row_bytes: &[u8]) -> Result<()> {
+        if self.predicate.is_none() && self.expressions.is_empty() {
+            return Ok(());
+        }
+        self.extract_keys_for_row(schema, &[0; 8], row_bytes, &mut Vec::new()).map(|_| ())
     }
 
     pub(crate) fn columns(&self) -> Vec<usize> {
@@ -670,16 +731,18 @@ impl JsonIndex {
         Ok(TsVector::parse(text)?.0.iter().map(|l| lexeme_token(&l.text).to_vec()).collect())
     }
 
+    /// Returns whether a key has a NULL in it that makes it different from all others.
     fn extract_keys_for_row(
         &self,
         schema: &TableSchema,
         pk_be: &[u8; 8],
         row_bytes: &[u8],
         out: &mut Vec<Vec<u8>>,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         if !self.row_matches_predicate(schema, row_bytes)? {
-            return Ok(());
+            return Ok(false);
         }
+        let mut has_null = false;
         let view = RowView::new(row_bytes, schema)?;
         match &self.kind {
             JsonIndexKind::ScalarBTree => {
@@ -692,7 +755,7 @@ impl JsonIndex {
             }
             JsonIndexKind::PathExpression { compiled_path, .. } => {
                 let Some(djb_bytes) = view.get_bytes(self.json_col_idx) else {
-                    return Ok(());
+                    return Ok(false);
                 };
                 let doc = DjbRef::new(djb_bytes)?;
                 if let Some(text) = json_path_text(doc, compiled_path) {
@@ -708,12 +771,18 @@ impl JsonIndex {
             JsonIndexKind::CompositeBTree { col_indices } => {
                 let mut key = Vec::with_capacity(32);
                 key.push(0x05);
-                col_indices.iter().for_each(|&c| push_index_value(view.get_value(c), &mut key));
+                let row = if self.expressions.is_empty() { vec![] } else { view.decode_all() };
+                for &c in col_indices {
+                    let computed = self.expression(c).map(|e| e.value(&row)).transpose()?;
+                    let value = computed.as_ref().map_or_else(|| view.get_value(c), as_ref);
+                    has_null |= matches!(value, ValueRef::Null);
+                    push_index_value(value, &mut key);
+                }
                 key.extend_from_slice(pk_be);
                 out.push(key);
             }
         }
-        Ok(())
+        Ok(has_null && !self.nulls_not_distinct)
     }
 
     /// Adds the entries that the index should have for one row, for `integrity_check`.
@@ -776,12 +845,6 @@ impl JsonIndex {
         if !self.unique {
             return Ok(None);
         }
-        if let (JsonIndexKind::CompositeBTree { col_indices }, false) = (&self.kind, self.nulls_not_distinct) {
-            let view = RowView::new(row_bytes, schema)?;
-            if col_indices.iter().any(|&c| view.is_null(c)) {
-                return Ok(None);
-            }
-        }
         if let JsonIndexKind::PathExpression { compiled_path, .. } = &self.kind {
             let view = RowView::new(row_bytes, schema)?;
             let document = view.get_bytes(self.json_col_idx).map(DjbRef::new).transpose()?;
@@ -791,7 +854,9 @@ impl JsonIndex {
             }
         }
         let mut keys = Vec::new();
-        self.extract_keys_for_row(schema, &[0; 8], row_bytes, &mut keys)?;
+        if self.extract_keys_for_row(schema, &[0; 8], row_bytes, &mut keys)? {
+            return Ok(None);
+        }
         Ok(keys.pop().map(|mut key| {
             key.truncate(key.len() - 8);
             key
@@ -1363,14 +1428,7 @@ impl JsonIndex {
         let mut row_keys: Vec<Vec<u8>> = Vec::new();
         for (pk_be, row_bytes) in rows {
             row_keys.clear();
-            self.extract_keys_for_row(schema, pk_be, row_bytes, &mut row_keys)?;
-            let has_null = if let (JsonIndexKind::CompositeBTree { col_indices }, false) = (&self.kind, self.nulls_not_distinct) {
-                RowView::new(row_bytes, schema)
-                    .map(|v| col_indices.iter().any(|&ci| v.is_null(ci)))
-                    .unwrap_or(false)
-            } else {
-                false
-            };
+            let has_null = self.extract_keys_for_row(schema, pk_be, row_bytes, &mut row_keys)?;
             for k in row_keys.drain(..) {
                 keys_to_insert.push((k, has_null));
             }
@@ -1629,14 +1687,7 @@ impl JsonIndex {
                                 pk_be.copy_from_slice(k);
                                 row_keys.clear();
                                 match self.extract_keys_for_row(schema, &pk_be, bytes, &mut row_keys) {
-                                    Ok(()) => {
-                                        let has_null = if let (JsonIndexKind::CompositeBTree { col_indices }, false) =
-                                            (&self.kind, self.nulls_not_distinct)
-                                        {
-                                            col_indices.iter().any(|&ci| view.is_null(ci))
-                                        } else {
-                                            false
-                                        };
+                                    Ok(has_null) => {
                                         for rk in row_keys.drain(..) {
                                             keys_to_insert.push((rk, has_null));
                                         }
