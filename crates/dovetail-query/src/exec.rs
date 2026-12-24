@@ -16,7 +16,7 @@ use crate::parallel::in_parts;
 use crate::plan::*;
 use crate::text::push_record_field;
 use crate::cast::value_text;
-use crate::value::{compare_nullable, push_key, KeyTable};
+use crate::value::{compare_nullable, push_key, sort_hints, sorted_positions, KeyTable};
 use crate::window::run_window;
 
 /// Rows of one side of a join.
@@ -132,7 +132,14 @@ pub fn run(plan: &Plan, parent: Option<&Scope>, env: &Env, takes: bool, sink: Em
         }),
         Plan::Aggregate(plan) => run_aggregate(plan, parent, env, sink),
         Plan::Window { input, windows, calls } => {
-            let mut rows = collect(input, parent, env)?;
+            let mut rows = vec![];
+            run(input, parent, env, true, &mut |row| {
+                // With room for the results.
+                let mut own = Row::with_capacity(row.len() + calls.len());
+                own.append(row);
+                rows.push(own);
+                Ok(true)
+            })?;
             run_window(&mut rows, windows, calls, parent, env)?;
             emit_all(rows, sink)
         }
@@ -695,9 +702,15 @@ fn sort_part(input: &Plan, keys: &[SortKey], keep: Option<usize>, mut rows: Vec<
         Ok(true)
     })?;
     check_query_canceled()?;
-    rows.sort_by(|a, b| order(a, b, width));
-    if let Some(keep) = keep {
-        rows.truncate(keep);
+    let first = keys.first().map(|key| (key, positions[0].unwrap_or(width)));
+    if let (Some((key, at)), true) = (first, rows.len() > 100) {
+        let hints = sort_hints(rows.iter().map(|r| &r[at]), key.descending, key.nulls_first);
+        let mut sorted = sorted_positions(hints, |a, b| order(&rows[a], &rows[b], width));
+        sorted.truncate(keep.unwrap_or(usize::MAX));
+        rows = sorted.into_iter().map(|i| std::mem::take(&mut rows[i])).collect();
+    } else {
+        rows.sort_by(|a, b| order(a, b, width));
+        rows.truncate(keep.unwrap_or(usize::MAX));
     }
     Ok((rows, width))
 }

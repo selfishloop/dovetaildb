@@ -345,7 +345,7 @@ impl Call {
         let Kind::Scalar { call, strict } = &self.function.0.kind else {
             return Err(internal(&format!("{} is not a plain function", self.function.0.name)));
         };
-        if *strict && values.iter().any(|v| **v == Value::Null) {
+        if *strict && values.iter().any(|v| matches!(**v, Value::Null)) {
             return Ok(Cow::Owned(Value::Null));
         }
         call(&Args { values, types: &self.types, ret: &self.ret, columns: &[], env }).map(Cow::Owned)
@@ -384,7 +384,7 @@ impl Expr {
                 args => call.call(&args.iter().map(|a| a.eval(scope, env)).collect::<Result<Vec<_>>>()?, env)?,
             },
             Expr::Cast { expr, from, to, explicit } => match expr.eval(scope, env)? {
-                value if *value == Value::Null => value,
+                value if matches!(*value, Value::Null) => value,
                 value => Cow::Owned(cast(value.into_owned(), from, to, *explicit, env)?),
             },
             Expr::Compare { .. }
@@ -412,7 +412,7 @@ impl Expr {
             Expr::Coalesce(items) => {
                 for item in items {
                     let value = item.eval(scope, env)?;
-                    if *value != Value::Null {
+                    if !matches!(*value, Value::Null) {
                         return Ok(value);
                     }
                 }
@@ -422,7 +422,7 @@ impl Expr {
                 let mut best: Cow<Value> = Cow::Owned(Value::Null);
                 for item in items {
                     let value = item.eval(scope, env)?;
-                    if *value != Value::Null && (*best == Value::Null || compare(&value, &best).is_gt() == *greatest) {
+                    if !matches!(*value, Value::Null) && (*best == Value::Null || compare(&value, &best).is_gt() == *greatest) {
                         best = value;
                     }
                 }
@@ -450,7 +450,7 @@ impl Expr {
                         out.push(',');
                     }
                     let value = item.eval(scope, env)?;
-                    if *value != Value::Null {
+                    if !matches!(*value, Value::Null) {
                         push_record_field(&value_text(&value, ty, env), &mut out);
                     }
                 }

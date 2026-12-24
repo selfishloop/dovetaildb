@@ -57,6 +57,52 @@ pub fn compare_nullable(a: &Value, b: &Value) -> Ordering {
     }
 }
 
+/// The order in which values are sorted, as positions. `compare` compares the rows at two positions
+/// and `hints` are numbers in the same order, which decide most comparisons without looking at them.
+pub fn sorted_positions(hints: Vec<u64>, compare: impl Fn(usize, usize) -> Ordering) -> Vec<usize> {
+    let mut order: Vec<(u64, usize)> = hints.into_iter().zip(0..).collect();
+    // The position makes the order of equal rows the one in which they came.
+    order.sort_unstable_by(|a, b| a.0.cmp(&b.0).then_with(|| compare(a.1, b.1)).then(a.1.cmp(&b.1)));
+    order.into_iter().map(|(_, position)| position).collect()
+}
+
+/// A number for every value, so that a smaller number means that the value comes first. Values with
+/// the same number can still differ. All are 0 if the values have several types.
+pub fn sort_hints<'v>(values: impl ExactSizeIterator<Item = &'v Value>, descending: bool, nulls_first: bool) -> Vec<u64> {
+    let mut hints = Vec::with_capacity(values.len());
+    let count = values.len();
+    let mut ty = None;
+    for value in values {
+        let of_int = |n: i64| (n ^ i64::MIN) as u64;
+        let hint = match value {
+            Value::Null => {
+                hints.push(if nulls_first { 0 } else { u64::MAX });
+                continue;
+            }
+            Value::Int64(n) | Value::Timestamp(n) | Value::TimestampTz(n) => of_int(*n),
+            Value::Float64(x) => match x {
+                x if x.is_nan() => u64::MAX,
+                x if *x == 0.0 => 1 << 63,
+                x if *x < 0.0 => !x.to_bits(),
+                x => x.to_bits() | 1 << 63,
+            },
+            Value::Text(s) => {
+                let mut start = [0; 8];
+                let len = s.len().min(8);
+                start[..len].copy_from_slice(&s.as_bytes()[..len]);
+                u64::from_be_bytes(start)
+            }
+            _ => return vec![0; count],
+        };
+        let own = std::mem::discriminant(value);
+        if *ty.get_or_insert(own) != own {
+            return vec![0; count];
+        }
+        hints.push(if descending { !hint } else { hint });
+    }
+    hints
+}
+
 fn rank(v: &Value) -> u8 {
     v.data_type().map_or(255, |t| t as u8)
 }
@@ -397,6 +443,37 @@ fn hash_key(key: &[u8]) -> u32 {
 #[cfg(test)]
 mod key_table_tests {
     use super::*;
+
+    #[test]
+    fn hints_have_the_order_of_the_values() {
+        let text = |s: &str| Value::Text(s.into());
+        let floats = [f64::NEG_INFINITY, -2.5, -1.0, -1e-300, 0.0, -0.0, 5e-324, 1.0, 1.5, f64::INFINITY, f64::NAN, -f64::NAN];
+        let columns: [Vec<Value>; 5] = [
+            [i64::MIN, -1, 0, 1, 7, i64::MAX].map(Value::Int64).into(),
+            floats.map(Value::Float64).into(),
+            ["", "\0", "a", "a\0", "ab", "abcdefgh", "abcdefghi", "abcdefgz", "z", "ğ", "ş"].map(text).into(),
+            vec![Value::Int64(5), Value::Decimal(Decimal::from_i64(3)), Value::Float64(4.0)],
+            vec![Value::Date(3), Value::Date(1)],
+        ];
+        for mut column in columns {
+            column.push(Value::Null);
+            for (descending, nulls_first) in [(false, false), (false, true), (true, false), (true, true)] {
+                let hints = sort_hints(column.iter(), descending, nulls_first);
+                for (a, x) in column.iter().zip(&hints) {
+                    for (b, y) in column.iter().zip(&hints) {
+                        let order = match (a, b) {
+                            (Value::Null, Value::Null) => Ordering::Equal,
+                            (Value::Null, _) => if nulls_first { Ordering::Less } else { Ordering::Greater },
+                            (_, Value::Null) => if nulls_first { Ordering::Greater } else { Ordering::Less },
+                            _ if descending => compare(b, a),
+                            _ => compare(a, b),
+                        };
+                        assert!(x == y || x.cmp(y) == order, "{a:?} {b:?} {descending} {nulls_first}");
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn numbers_keys_as_they_came() {

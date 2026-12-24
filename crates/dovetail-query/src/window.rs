@@ -10,14 +10,14 @@ use crate::eval::{eval_owned, Env, Scope};
 use crate::exec::compare_by;
 use crate::func::aggregate::{Call, State, WindowFunction};
 use crate::plan::*;
-use crate::value::compare_nullable;
+use crate::value::{compare_nullable, sort_hints, sorted_positions};
 
 /// The rows of one partition, as positions in the sorted rows.
 struct Partition<'a> {
     rows: Range<usize>,
     window: &'a Window,
     /// The values of the order keys for every row of the query.
-    orders: &'a [Row],
+    orders: Orders<'a>,
     /// For every row of the partition the rows that are equal to it by the order.
     peers: Vec<Range<usize>>,
     /// The number of its group of peers.
@@ -30,6 +30,23 @@ struct Partition<'a> {
     limits: [&'a [Value]; 2],
 }
 
+/// The values of the order keys of the sorted rows.
+#[derive(Clone, Copy)]
+struct Orders<'a> {
+    /// Those for the partition and the order of one row after the other, before they were sorted.
+    keys: &'a [Value],
+    partition: usize,
+    width: usize,
+    sorted: &'a [usize],
+}
+
+impl<'a> Orders<'a> {
+    fn get(&self, i: usize) -> &'a [Value] {
+        let start = self.sorted[i] * self.width;
+        &self.keys[start + self.partition..start + self.width]
+    }
+}
+
 /// Sorts the rows for each window and adds a column for every call.
 pub(crate) fn run_window(rows: &mut Vec<Row>, windows: &[Window], calls: &[WindowCall], parent: Option<&Scope>, env: &Env) -> Result<()> {
     let width = rows.first().map_or(0, Vec::len);
@@ -39,19 +56,31 @@ pub(crate) fn run_window(rows: &mut Vec<Row>, windows: &[Window], calls: &[Windo
             let exprs: Vec<&Expr> = exprs.collect();
             rows.iter().map(|row| exprs.iter().map(|e| eval_owned(e, &Scope::new(row, parent), env)).collect()).collect()
         };
-        let partitions = eval_all(rows, &mut window.partition.iter())?;
-        let orders = eval_all(rows, &mut window.order.iter().map(|k| &k.expr))?;
-        let compare_partitions = |a: usize, b: usize| compare_rows(&partitions[a], &partitions[b]);
-        let compare_orders = |a: &Row, b: &Row| {
+        let partition = window.partition.len();
+        let width_of_keys = partition + window.order.len();
+        let mut keys = Vec::with_capacity(rows.len() * width_of_keys);
+        for row in rows.iter() {
+            for e in window.partition.iter().chain(window.order.iter().map(|k| &k.expr)) {
+                keys.push(eval_owned(e, &Scope::new(row, parent), env)?);
+            }
+        }
+        let keys_of = |i: usize| keys[i * width_of_keys..(i + 1) * width_of_keys].split_at(partition);
+        let compare_partitions = |a: usize, b: usize| compare_rows(keys_of(a).0, keys_of(b).0);
+        let compare_orders = |a: &[Value], b: &[Value]| {
             let mut orders = window.order.iter().zip(a.iter().zip(b)).map(|(k, (a, b))| compare_by(k, a, b));
             orders.find(|o| o.is_ne()).unwrap_or(Ordering::Equal)
         };
-        let mut sorted: Vec<usize> = (0..rows.len()).collect();
-        sorted.sort_by(|a, b| compare_partitions(*a, *b).then_with(|| compare_orders(&orders[*a], &orders[*b])));
+        let sorted: Vec<usize> = if width_of_keys == 0 {
+            (0..rows.len()).collect()
+        } else {
+            let (descending, nulls_first) = if partition > 0 { (false, false) } else { (window.order[0].descending, window.order[0].nulls_first) };
+            let hints = sort_hints((0..rows.len()).map(|i| &keys[i * width_of_keys]), descending, nulls_first);
+            sorted_positions(hints, |a, b| compare_partitions(a, b).then_with(|| compare_orders(keys_of(a).1, keys_of(b).1)))
+        };
         let starts: Vec<usize> =
             (0..rows.len()).filter(|&i| i == 0 || compare_partitions(sorted[i - 1], sorted[i]).is_ne()).chain([rows.len()]).collect();
         *rows = sorted.iter().map(|i| std::mem::take(&mut rows[*i])).collect();
-        let orders: Vec<Row> = sorted.iter().map(|i| orders[*i].clone()).collect();
+        let orders = Orders { keys: &keys, partition, width: width_of_keys, sorted: &sorted };
 
         let mut offsets = [None, None];
         if let Some(first) = rows.first() {
@@ -83,7 +112,7 @@ pub(crate) fn run_window(rows: &mut Vec<Row>, windows: &[Window], calls: &[Windo
             let mut at = range.start;
             while at < range.end {
                 let mut end = at + 1;
-                while end < range.end && compare_orders(&orders[at], &orders[end]).is_eq() {
+                while end < range.end && compare_orders(orders.get(at), orders.get(end)).is_eq() {
                     end += 1;
                 }
                 peers.extend(std::iter::repeat_n(at..end, end - at));
@@ -93,7 +122,7 @@ pub(crate) fn run_window(rows: &mut Vec<Row>, windows: &[Window], calls: &[Windo
             }
             group_starts.push(range.end);
             let partition =
-                Partition { rows: range, window, orders: &orders, peers, groups, group_starts, offsets, limits: [&limits[0], &limits[1]] };
+                Partition { rows: range, window, orders, peers, groups, group_starts, offsets, limits: [&limits[0], &limits[1]] };
             for ((column, call), (args, included)) in mine().zip(&args) {
                 let results = match call.kind {
                     WindowKind::Function(function) => partition.function(function, args)?,
@@ -111,7 +140,7 @@ pub(crate) fn run_window(rows: &mut Vec<Row>, windows: &[Window], calls: &[Windo
     Ok(())
 }
 
-fn compare_rows(a: &Row, b: &Row) -> Ordering {
+fn compare_rows(a: &[Value], b: &[Value]) -> Ordering {
     a.iter().zip(b).map(|(a, b)| compare_nullable(a, b)).find(|o| o.is_ne()).unwrap_or(Ordering::Equal)
 }
 
@@ -163,11 +192,16 @@ impl Partition<'_> {
             }
             FrameUnits::Range => {
                 let (key, limit) = (&self.window.order[0], &self.limits[side][i]);
-                let before = |j: &Row| {
-                    let order = compare_by(key, &j[0], limit);
+                let is_before = |j: usize| {
+                    let order = compare_by(key, &self.orders.get(j)[0], limit);
                     if side == 0 { order.is_lt() } else { order.is_le() }
                 };
-                self.rows.start + self.orders[self.rows.clone()].partition_point(before)
+                let (mut low, mut high) = (self.rows.start, self.rows.end);
+                while low < high {
+                    let middle = low + (high - low) / 2;
+                    if is_before(middle) { low = middle + 1 } else { high = middle }
+                }
+                low
             }
         }
     }
