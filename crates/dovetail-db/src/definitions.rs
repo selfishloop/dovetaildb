@@ -9,13 +9,21 @@ use crate::catalog::{quote, quote_name, Catalog, Constraint, ConstraintKind, Seq
 use crate::json_index::{JsonIndex, JsonIndexKind};
 use crate::session::split_name;
 
-/// An expression with parentheses and types like PostgreSQL. `None` if it has something else in it.
-fn expr_text(e: &Expr, table: Option<&TableEntry>) -> Option<String> {
+/// An expression with parentheses and types like PostgreSQL, or only the needed parentheses if it shall be
+/// `pretty`. `None` if it has something else in it.
+fn expr_text(e: &Expr, table: Option<&TableEntry>, pretty: bool) -> Option<String> {
     if stack::is_low() {
-        return stack::grow(|| expr_text(e, table));
+        return stack::grow(|| expr_text(e, table, pretty));
     }
-    let text = |e: &Expr| expr_text(e, table);
+    let text = |e: &Expr| expr_text(e, table, pretty);
     let list = |all: &[Expr]| all.iter().map(text).collect::<Option<Vec<_>>>().map(|v| v.join(", "));
+    let whole = |s: String| if pretty { s } else { format!("({s})") };
+    // An operand
+    let part = |child: &Expr, is_left: bool| {
+        let s = text(child)?;
+        Some(if pretty && !stands_alone(child, e, is_left) { format!("({s})") } else { s })
+    };
+    let cast = |s: String, is_simple: bool| if pretty && is_simple { s } else { format!("({s})") };
     Some(match e {
         Expr::Literal(Literal::Null) => "NULL".into(),
         Expr::Literal(Literal::Bool(b)) => b.to_string(),
@@ -27,10 +35,10 @@ fn expr_text(e: &Expr, table: Option<&TableEntry>) -> Option<String> {
         Expr::UnaryOp { op: UnaryOp::Neg, expr } => match &**expr {
             Expr::Literal(Literal::Int(n)) => format!("'-{n}'::integer"),
             Expr::Literal(Literal::Number(n)) => format!("'-{n}'::numeric"),
-            other => format!("(- {})", text(other)?),
+            other => whole(format!("- {}", part(other, false)?)),
         },
-        Expr::UnaryOp { op: UnaryOp::Not, expr } => format!("(NOT {})", text(expr)?),
-        Expr::BinaryOp { left, op: op @ (BinaryOp::And | BinaryOp::Or), right } => {
+        Expr::UnaryOp { op: UnaryOp::Not, expr } => whole(format!("NOT {}", part(expr, false)?)),
+        Expr::BinaryOp { op: op @ (BinaryOp::And | BinaryOp::Or), .. } => {
             fn parts<'e>(e: &'e Expr, wanted: BinaryOp, out: &mut Vec<&'e Expr>) {
                 if stack::is_low() {
                     return stack::grow(|| parts(e, wanted, out));
@@ -44,10 +52,9 @@ fn expr_text(e: &Expr, table: Option<&TableEntry>) -> Option<String> {
                 }
             }
             let mut all = vec![];
-            parts(left, *op, &mut all);
-            parts(right, *op, &mut all);
-            let all = all.into_iter().map(text).collect::<Option<Vec<_>>>()?;
-            format!("({})", all.join(&format!(" {} ", symbol(*op))))
+            parts(e, *op, &mut all);
+            let all = all.into_iter().map(|e| part(e, true)).collect::<Option<Vec<_>>>()?;
+            whole(all.join(&format!(" {} ", symbol(*op))))
         }
         Expr::BinaryOp { left, op, right } => {
             let is_varchar = |e: &Expr| match (e, table) {
@@ -57,23 +64,24 @@ fn expr_text(e: &Expr, table: Option<&TableEntry>) -> Option<String> {
                 _ => false,
             };
             // Texts of limited length are compared as `text`.
-            let side = |e: &Expr| Some(if is_varchar(e) { format!("({})::text", text(e)?) } else { text(e)? });
-            format!("({} {} {})", side(left)?, symbol(*op), side(right)?)
+            let side = |e: &Expr, is_left| Some(if is_varchar(e) { format!("{}::text", cast(text(e)?, true)) } else { part(e, is_left)? });
+            whole(format!("{} {} {}", side(left, true)?, symbol(*op), side(right, false)?))
         }
-        Expr::IsNull { expr, negated } => format!("({} IS {}NULL)", text(expr)?, if *negated { "NOT " } else { "" }),
+        Expr::IsNull { expr, negated } => whole(format!("{} IS {}NULL", part(expr, false)?, if *negated { "NOT " } else { "" })),
         Expr::Cast { expr, ty } => match &**expr {
             // The name of a sequence is shown as a session finds it that did not change its search path.
             Expr::Literal(Literal::String(s)) if *ty == SqlType::RegClass => format!("{}::{ty}", quote(s.strip_prefix("public.").unwrap_or(s))),
             Expr::Literal(Literal::String(s)) => format!("{}::{ty}", quote(s)),
-            other => format!("({})::{ty}", text(other)?),
+            other => format!("{}::{ty}", cast(text(other)?, stands_alone(other, e, false))),
         },
         Expr::InList { expr, list: items, negated } => {
             let (op, which) = if *negated { ("<>", "ALL") } else { ("=", "ANY") };
-            format!("({} {op} {which} (ARRAY[{}]))", text(expr)?, list(items)?)
+            whole(format!("{} {op} {which} (ARRAY[{}])", part(expr, true)?, list(items)?))
         }
         Expr::Between { expr, low, high, negated: false, .. } => {
-            let e = text(expr)?;
-            format!("(({e} >= {}) AND ({e} <= {}))", text(low)?, text(high)?)
+            let e = part(expr, true)?;
+            let (low, high) = (whole(format!("{e} >= {}", part(low, false)?)), whole(format!("{e} <= {}", part(high, false)?)));
+            whole(format!("{low} AND {high}"))
         }
         Expr::Function(call) if call.over.is_none() && call.filter.is_none() && call.order_by.is_empty() && !call.star => {
             match (&call.name[..], &call.args[..]) {
@@ -87,9 +95,45 @@ fn expr_text(e: &Expr, table: Option<&TableEntry>) -> Option<String> {
     })
 }
 
+/// If an operand needs no parentheses, by the rules of PostgreSQL's `isSimpleNode`.
+fn stands_alone(child: &Expr, parent: &Expr, is_left: bool) -> bool {
+    use BinaryOp::*;
+    let is_logic = matches!(parent, Expr::BinaryOp { op: And | Or, .. } | Expr::UnaryOp { op: UnaryOp::Not, .. });
+    let priority = |op: &BinaryOp| match op {
+        Mul | Div | Mod => 2,
+        Add | Sub => 1,
+        _ => 0,
+    };
+    match child {
+        Expr::BinaryOp { op: And, .. } | Expr::Between { .. } => matches!(parent, Expr::BinaryOp { op: And | Or, .. }),
+        Expr::BinaryOp { op: Or, .. } => matches!(parent, Expr::BinaryOp { op: Or, .. }),
+        Expr::BinaryOp { op, .. } => match parent {
+            Expr::BinaryOp { op: outer, .. } if !is_logic => {
+                let (inner, outer) = (priority(op), priority(outer));
+                inner > 0 && outer > 0 && (inner > outer || inner == outer && is_left)
+            }
+            _ => is_logic,
+        },
+        Expr::InList { .. } => false,
+        Expr::UnaryOp { op: UnaryOp::Neg, expr } if !matches!(**expr, Expr::Literal(_)) => is_logic,
+        Expr::UnaryOp { op: UnaryOp::Not, .. } | Expr::IsNull { .. } => is_logic,
+        Expr::Cast { expr, .. } => stands_alone(expr, parent, is_left),
+        _ => true,
+    }
+}
+
 /// The expression of a CHECK, an index or a generated column.
 pub(crate) fn expression(sql: &str, table: &TableEntry) -> String {
-    parse_expr_sql(sql).ok().and_then(|e| expr_text(&e, Some(table))).unwrap_or_else(|| format!("({sql})"))
+    shown(sql, table, false)
+}
+
+fn shown(sql: &str, table: &TableEntry, pretty: bool) -> String {
+    parse_expr_sql(sql).ok().and_then(|e| expr_text(&e, Some(table), pretty)).unwrap_or_else(|| if pretty { sql.into() } else { format!("({sql})") })
+}
+
+/// What [`expression`] or [`default`] has given, with only the needed parentheses.
+pub(crate) fn pretty(sql: &str) -> String {
+    parse_expr_sql(sql).ok().and_then(|e| expr_text(&e, None, true)).unwrap_or_else(|| sql.to_owned())
 }
 
 /// The default of a column.
@@ -102,7 +146,7 @@ pub(crate) fn default(sql: &str, ty: &SqlType) -> String {
     match &e {
         Expr::Literal(Literal::String(s)) => own(s),
         Expr::Literal(Literal::Null) => format!("NULL::{}", ty.base()),
-        e => expr_text(e, None).unwrap_or_else(|| sql.to_owned()),
+        e => expr_text(e, None, false).unwrap_or_else(|| sql.to_owned()),
     }
 }
 
@@ -134,13 +178,13 @@ fn action(name: &str, action: ForeignKeyAction) -> String {
     format!(" ON {name} {what}")
 }
 
-pub(crate) fn constraint(catalog: &Catalog, table: &TableEntry, constraint: &Constraint) -> String {
+pub(crate) fn constraint(catalog: &Catalog, table: &TableEntry, constraint: &Constraint, pretty: bool) -> String {
     match &constraint.kind {
         ConstraintKind::PrimaryKey(columns) => format!("PRIMARY KEY ({})", names(table, columns)),
         ConstraintKind::Unique { columns, nulls_not_distinct } => {
             format!("UNIQUE {}({})", if *nulls_not_distinct { "NULLS NOT DISTINCT " } else { "" }, names(table, columns))
         }
-        ConstraintKind::Check(sql) => format!("CHECK ({})", expression(sql, table)),
+        ConstraintKind::Check(sql) => format!("CHECK ({})", shown(sql, table, pretty)),
         ConstraintKind::ForeignKey(key) => {
             let Some(other) = catalog.table_with_id(key.table) else { return String::new() };
             format!(
@@ -162,8 +206,9 @@ fn json_path(column: &str, path: &str) -> String {
     keys.iter().enumerate().map(step).fold(column.to_owned(), |e, (arrow, key)| format!("({e} {arrow} {key}::text)"))
 }
 
-/// `index` is `None` for the primary key that is the key of the rows in storage.
-pub(crate) fn index(table: &TableEntry, name: &str, index: Option<&JsonIndex>) -> String {
+/// `index` is `None` for the primary key that is the key of the rows in storage. `on` is the name of the
+/// table as it shall be shown.
+pub(crate) fn index(table: &TableEntry, on: &str, name: &str, index: Option<&JsonIndex>, pretty: bool) -> String {
     let (unique, method, what, predicate) = match index {
         None => (true, "btree", names(table, table.primary_key().map_or(&[], |(_, columns)| columns)), None),
         Some(index) => {
@@ -178,9 +223,9 @@ pub(crate) fn index(table: &TableEntry, name: &str, index: Option<&JsonIndex>) -
         }
     };
     let unique = if unique { "UNIQUE " } else { "" };
-    let predicate = predicate.map_or(String::new(), |p| format!(" WHERE {}", expression(&p, table)));
+    let predicate = predicate.map_or(String::new(), |p| format!(" WHERE {}", shown(&p, table, pretty)));
     let name = quote_name(split_name(name).1);
-    format!("CREATE {unique}INDEX {name} ON {} USING {method} ({what}){predicate}", full(table.name()))
+    format!("CREATE {unique}INDEX {name} ON {on} USING {method} ({what}){predicate}")
 }
 
 pub(crate) fn trigger(table: &TableEntry, trigger: &Trigger) -> String {

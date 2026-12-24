@@ -19,7 +19,8 @@
 //!
 //! A case whose name begins with `known: ` must give another answer than PostgreSQL.
 //!
-//! `DOVETAIL_PG_RECORD=1` records the answers of the server at `DOVETAIL_PG_REF_ADDR`.
+//! `DOVETAIL_PG_RECORD=1` records the answers of the server at `DOVETAIL_PG_REF_ADDR`, where there must be
+//! new databases `dovetail_protocol_cases` and `dovetail_protocol_clients`.
 
 use std::io::{BufReader, Read, Write};
 use std::net::{SocketAddr, TcpStream};
@@ -87,13 +88,13 @@ fn numbers(text: &str) -> Vec<i32> {
 }
 
 impl Client {
-    fn connect(addr: SocketAddr, password: &str, start: &[(&str, &str)]) -> Client {
+    fn connect(addr: SocketAddr, database: &str, password: &str, start: &[(&str, &str)]) -> Client {
         let stream = TcpStream::connect(addr).unwrap();
         stream.set_nodelay(true).unwrap();
         stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
         let mut client = Client { stream: BufReader::new(stream), waiting: vec![], formats: vec![] };
         let mut body = (3i32 << 16).to_be_bytes().to_vec();
-        for (name, value) in [("user", "postgres"), ("database", "dovetail_protocol")].iter().chain(start) {
+        for (name, value) in [("user", "postgres"), ("database", database)].iter().chain(start) {
             body.extend(format!("{name}\0{value}\0").bytes());
         }
         body.push(0);
@@ -172,7 +173,7 @@ impl Client {
                     len => {
                         let bytes = parts.take(len as usize);
                         let is_binary = self.formats.get(i) == Some(&true) || std::str::from_utf8(bytes).is_err();
-                        if is_binary { format!("0x{}", hex(bytes)) } else { String::from_utf8_lossy(bytes).replace('\n', "\\n") }
+                        if is_binary { format!("0x{}", hex(bytes)) } else { without_oids(&String::from_utf8_lossy(bytes)).replace('\n', "\\n") }
                     }
                 };
                 (0..count).map(&mut value).collect::<Vec<_>>().join(" | ")
@@ -246,10 +247,52 @@ impl Client {
     }
 }
 
+/// Numbers that only this server has given to its tables are shown as `#`.
+fn without_oids(text: &str) -> String {
+    let mut out = String::new();
+    for part in text.split_inclusive(|c: char| !c.is_ascii_digit()) {
+        let digits = part.trim_end_matches(|c: char| !c.is_ascii_digit());
+        match digits.parse::<u32>() {
+            Ok(16_384..=999_999) => out += &format!("#{}", &part[digits.len()..]),
+            _ => out += part,
+        }
+    }
+    out
+}
+
+/// Replaces `{oid:table}`.
+fn with_oids(line: &str, addr: SocketAddr, database: &str, password: &str) -> String {
+    let mut line = line.to_owned();
+    while let Some((before, rest)) = line.split_once("{oid:") {
+        let (table, after) = rest.split_once('}').unwrap();
+        let mut client = Client::connect(addr, database, password, &[]);
+        client.put(&format!("Q select 'oid=' || oid from pg_class where relname = '{table}'"));
+        client.flush();
+        let oid = loop {
+            let (tag, body) = client.read().unwrap();
+            if tag == b'D' {
+                break String::from_utf8(body[10..].to_vec()).unwrap();
+            }
+            assert_ne!(tag, b'Z', "no table {table}");
+        };
+        line = format!("{before}{oid}{after}");
+    }
+    line
+}
+
 /// Runs a case and returns its lines with the answers after them.
-fn run(addr: SocketAddr, password: &str, lines: &[&str]) -> Vec<String> {
+fn run(addr: SocketAddr, database: &str, password: &str, lines: &[&str]) -> Vec<String> {
+    // An order inside of parentheses is not that of the result.
+    let has_order = lines.iter().any(|line| {
+        let mut depth = 0;
+        let outer = |c: &char| {
+            depth += (*c == '(') as i32 - (*c == ')') as i32;
+            depth == 0
+        };
+        line.to_ascii_lowercase().chars().filter(outer).collect::<String>().contains("order by")
+    });
     let start: Vec<(&str, &str)> = lines.iter().filter_map(|l| l.strip_prefix("start ")?.split_once('=')).collect();
-    let mut client = Client::connect(addr, password, &start);
+    let mut client = Client::connect(addr, database, password, &start);
     let mut out = vec![];
     if !client.waiting.is_empty() {
         let body = std::mem::take(&mut client.waiting);
@@ -263,18 +306,32 @@ fn run(addr: SocketAddr, password: &str, lines: &[&str]) -> Vec<String> {
             "wait" => client.answers(b'Z', &mut shown),
             "copy" => client.answers(b'G', &mut shown),
             line if line.starts_with("start ") => {}
-            line => client.put(line),
+            line => client.put(&with_oids(line, addr, database, password)),
         }
         // Settings may be reported in any order.
         shown.chunk_by_mut(|a: &String, b| a.starts_with("S ") && b.starts_with("S ")).for_each(<[String]>::sort);
+        if !has_order {
+            shown.chunk_by_mut(|a, b| a.starts_with("D ") && b.starts_with("D ")).for_each(<[String]>::sort);
+        }
         out.extend(shown.into_iter().map(|s| format!("= {s}")));
     }
     out
 }
 
 #[test]
-fn answers_are_those_of_postgresql() {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/protocol/cases.txt");
+fn messages_are_answered_as_by_postgresql() {
+    check("cases");
+}
+
+/// What drivers, ORMs and tools send, with the tables of the first case.
+#[test]
+fn clients_get_the_answers_of_postgresql() {
+    check("clients");
+}
+
+fn check(file: &str) {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/protocol/{file}.txt"));
+    let database = format!("dovetail_protocol_{file}");
     let text = std::fs::read_to_string(&path).unwrap().replace('\r', "");
     let cases = text.split("\n# ").map(|case| {
         let mut lines = case.lines().map(str::trim_end).filter(|l| !l.is_empty());
@@ -286,12 +343,12 @@ fn answers_are_those_of_postgresql() {
         let mut recorded = String::new();
         for (name, lines) in cases {
             let messages: Vec<&str> = lines.into_iter().filter(|l| !l.starts_with('=')).collect();
-            recorded += &format!("# {name}\n{}\n\n", run(addr, &password, &messages).join("\n"));
+            recorded += &format!("# {name}\n{}\n\n", run(addr, &database, &password, &messages).join("\n"));
         }
         return std::fs::write(path, recorded).unwrap();
     }
 
-    let dir = std::env::temp_dir().join(format!("dovetail_protocol_{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("{database}_{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let db = Arc::new(Database::open(dir.join("t.dtdb"), DatabaseOptions::default()).unwrap());
     let config = PgServerConfig { host: "127.0.0.1".into(), port: 0, ..PgServerConfig::default() };
@@ -299,7 +356,7 @@ fn answers_are_those_of_postgresql() {
     let (mut wrong, mut total) = (vec![], 0);
     for (name, lines) in cases {
         let messages: Vec<&str> = lines.iter().copied().filter(|l| !l.starts_with('=')).collect();
-        let got = run(server.local_addr(), "", &messages);
+        let got = run(server.local_addr(), &database, "", &messages);
         total += 1;
         // What is known to be different must not become right without anybody noticing.
         let is_known = name.starts_with("known: ");

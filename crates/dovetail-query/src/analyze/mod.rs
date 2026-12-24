@@ -772,7 +772,7 @@ impl<'a> Analyzer<'a> {
             },
             other => {
                 let ty = self.expr(other, ctx)?.ty;
-                if ty == SqlType::Record {
+                if ty.is_record() {
                     return Err(DovetailError::unsupported(format!("{name} with a row that is not NULL")));
                 }
                 return error("42804", format!("first argument of {name} must be a row type"));
@@ -1046,7 +1046,10 @@ fn is_relabel(from: &SqlType, to: &SqlType) -> bool {
         (Int2, Int4 | Int8) | (Int4, Int8) | (Float4, Float8) => true,
         (f, Oid | Int8) if f.is_oid() => true,
         (Oid, t) if t.is_oid() => true,
-        (Array(a), Array(b)) => is_relabel(a, b),
+        (Array(a) | Vector(a), Array(b)) => is_relabel(a, b),
+        (InternalChar | NodeTree, Text | Varchar(None)) => true,
+        (Xid, Int8) => true,
+        (f, t) if f.is_record() && t.is_record() => true,
         _ => false,
     }
 }

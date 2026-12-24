@@ -345,7 +345,7 @@ impl State {
                 }
                 if all.len() > 1 {
                     // Rows and arrays get lines of their own.
-                    let lines = !nulls && matches!(call.args[0], SqlType::Record | SqlType::Array(_));
+                    let lines = !nulls && (call.args[0].is_record() || call.args[0].item().is_some());
                     all.push_str(if lines { ", \n " } else { ", " });
                 }
                 push_json(&args[0], &call.args[0], call.names, all);

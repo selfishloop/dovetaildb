@@ -223,7 +223,7 @@ pub fn push_json(value: &Value, ty: &SqlType, names: &dyn Names, out: &mut Strin
         (Value::Null, _) => out.push_str("null"),
         (Value::Bool(b), _) => out.push_str(if *b { "true" } else { "false" }),
         // The JSON text of a row, see `__json_record`.
-        (Value::Text(s), SqlType::Json | SqlType::Record) => out.push_str(s),
+        (Value::Text(s), SqlType::Json | SqlType::Record | SqlType::Row(_)) => out.push_str(s),
         (Value::Text(s), _) => push_json_string(s, out),
         (Value::Date(d), _) => push_json_string(&format_date(*d), out),
         (Value::Timestamp(t), _) => push_json_string(&format_timestamp_json(*t, None), out),
@@ -276,7 +276,7 @@ pub fn to_jsonb(value: &Value, ty: &SqlType, names: &dyn Names) -> Result<Vec<u8
         (Value::Int64(n), t) if t.is_integer() => build_number(&n.to_string())?,
         (Value::Decimal(d), _) if !d.is_finite() => build_string(&d.to_string()),
         (Value::Decimal(d), _) => build_number(&d.to_string())?,
-        (Value::Text(s), t) if !matches!(t, SqlType::Json | SqlType::Record) => build_string(s),
+        (Value::Text(s), t) if !matches!(t, SqlType::Json | SqlType::Record | SqlType::Row(_)) => build_string(s),
         _ => {
             let mut out = String::new();
             push_json(value, ty, names, &mut out);
@@ -287,7 +287,7 @@ pub fn to_jsonb(value: &Value, ty: &SqlType, names: &dyn Names) -> Result<Vec<u8
 
 /// A value as the key of an object.
 pub fn key_text(value: &Value, ty: &SqlType, names: &dyn Names) -> Result<String> {
-    if matches!(ty, SqlType::Array(_) | SqlType::Json | SqlType::Jsonb | SqlType::Record) {
+    if matches!(ty, SqlType::Array(_) | SqlType::Json | SqlType::Jsonb | SqlType::Record | SqlType::Row(_)) {
         return Err(invalid("key value must be scalar, not array, composite, or json"));
     }
     Ok(match value {

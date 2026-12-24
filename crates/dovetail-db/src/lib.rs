@@ -18,6 +18,7 @@ mod recovery;
 mod rows;
 mod rules;
 mod session;
+mod sql_cursor;
 mod system;
 mod timeout;
 mod tx;

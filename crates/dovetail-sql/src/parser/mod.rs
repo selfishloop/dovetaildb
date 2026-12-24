@@ -339,6 +339,9 @@ impl Parser {
                 Statement::Deallocate(if self.consume_kw("ALL") { None } else { Some(self.expect_ident()?) })
             }
             "CLOSE" => Statement::CloseCursor(if self.consume_kw("ALL") { None } else { Some(self.expect_ident()?) }),
+            "DECLARE" => self.parse_declare()?,
+            "FETCH" | "MOVE" => self.parse_fetch(word == "MOVE")?,
+            "LOCK" => self.parse_lock()?,
             "UNLISTEN" => {
                 if !self.consume_token(&Token::Op("*")) {
                     self.expect_ident()?;
@@ -427,8 +430,8 @@ impl Parser {
             }
             _ => {
                 const KNOWN: &[&str] = &[
-                    "CALL", "CLUSTER", "DECLARE", "DO", "EXECUTE", "FETCH", "GRANT", "IMPORT", "LISTEN", "LOAD", "LOCK",
-                    "MOVE", "NOTIFY", "PREPARE", "REASSIGN", "REFRESH", "REINDEX", "REVOKE", "SECURITY",
+                    "CALL", "CLUSTER", "DO", "EXECUTE", "GRANT", "IMPORT", "LISTEN", "LOAD", "NOTIFY",
+                    "PREPARE", "REASSIGN", "REFRESH", "REINDEX", "REVOKE", "SECURITY",
                 ];
                 self.rewind(self.pos - 1);
                 return Err(match KNOWN.contains(&word.as_str()) {
@@ -437,6 +440,118 @@ impl Parser {
                 });
             }
         })
+    }
+
+    /// After `DECLARE`
+    fn parse_declare(&mut self) -> Result<Statement> {
+        let name = self.expect_ident()?;
+        let mut scroll = None;
+        loop {
+            if self.consume_kws(&["NO", "SCROLL"]) {
+                scroll = Some(false);
+            } else if self.consume_kw("SCROLL") {
+                scroll = Some(true);
+            } else if self.consume_kw("BINARY") {
+                return Err(DovetailError::unsupported("DECLARE BINARY"));
+            } else if !(self.consume_kw("INSENSITIVE") || self.consume_kw("ASENSITIVE")) {
+                break;
+            }
+        }
+        self.expect_kw("CURSOR")?;
+        let hold = self.consume_kws(&["WITH", "HOLD"]);
+        if !hold {
+            self.consume_kws(&["WITHOUT", "HOLD"]);
+        }
+        self.expect_kw("FOR")?;
+        let start = self.pos;
+        match self.nested(|p| p.parse_statement())? {
+            query @ Statement::Select(_) => Ok(Statement::DeclareCursor { name, hold, scroll, query: Box::new(query) }),
+            _ => {
+                self.rewind(start);
+                Err(self.unexpected())
+            }
+        }
+    }
+
+    /// After `FETCH` or `MOVE`
+    fn parse_fetch(&mut self, is_move: bool) -> Result<Statement> {
+        use FetchDirection::*;
+        let number = |p: &mut Self| -> Result<Option<i64>> {
+            if p.consume_kw("ALL") {
+                return Ok(Some(i64::MAX));
+            }
+            let minus = p.consume_token(&Token::Op("-"));
+            match p.peek().clone() {
+                Token::Number(n) => {
+                    p.advance();
+                    let n: i64 = n.parse().map_err(|_| p.unexpected_before())?;
+                    Ok(Some(if minus { -n } else { n }))
+                }
+                _ if minus => Err(p.unexpected()),
+                _ => Ok(None),
+            }
+        };
+        let needed = |p: &mut Self| number(p)?.ok_or_else(|| p.unexpected());
+        // Most of the words may also be the name of the cursor.
+        let is_name = matches!(self.peek_at(1), Token::Eof | Token::Semicolon);
+        let direction = match self.peek().clone() {
+            Token::Ident(word) if !is_name => {
+                let known = match word.to_ascii_uppercase().as_str() {
+                    "NEXT" => Some(Forward(1)),
+                    "PRIOR" => Some(Forward(-1)),
+                    "FIRST" => Some(Absolute(1)),
+                    "LAST" => Some(Absolute(-1)),
+                    "ABSOLUTE" | "RELATIVE" | "FORWARD" | "BACKWARD" => {
+                        self.advance();
+                        let direction = match word.to_ascii_uppercase().as_str() {
+                            "ABSOLUTE" => Absolute(needed(self)?),
+                            "RELATIVE" => Relative(needed(self)?),
+                            "FORWARD" => Forward(number(self)?.unwrap_or(1)),
+                            _ => Forward(-number(self)?.unwrap_or(1)),
+                        };
+                        self.rewind(self.pos - 1);
+                        Some(direction)
+                    }
+                    "ALL" => Some(Forward(i64::MAX)),
+                    _ => None,
+                };
+                if known.is_some() {
+                    self.advance();
+                }
+                known.unwrap_or(Forward(1))
+            }
+            _ => Forward(number(self)?.unwrap_or(1)),
+        };
+        let _ = self.consume_kw("FROM") || self.consume_kw("IN");
+        Ok(Statement::Fetch { name: self.expect_ident()?, direction, is_move })
+    }
+
+    /// After `LOCK`
+    fn parse_lock(&mut self) -> Result<Statement> {
+        self.consume_kw("TABLE");
+        let names = self.comma_list(|p| {
+            p.consume_kw("ONLY");
+            let name = p.parse_qualified_name()?;
+            p.consume_token(&Token::Op("*"));
+            Ok(name)
+        })?;
+        let mut is_strong = true;
+        if self.consume_kw("IN") {
+            const MODES: &[(&[&str], bool)] = &[
+                (&["ACCESS", "SHARE"], false),
+                (&["ROW", "SHARE"], false),
+                (&["ROW", "EXCLUSIVE"], false),
+                (&["SHARE", "UPDATE", "EXCLUSIVE"], true),
+                (&["SHARE", "ROW", "EXCLUSIVE"], true),
+                (&["SHARE"], true),
+                (&["ACCESS", "EXCLUSIVE"], true),
+                (&["EXCLUSIVE"], true),
+            ];
+            let Some((_, strong)) = MODES.iter().find(|(words, _)| self.consume_kws(words)) else { return Err(self.unexpected()) };
+            is_strong = *strong;
+            self.expect_kw("MODE")?;
+        }
+        Ok(Statement::LockTable { names, is_strong, nowait: self.consume_kw("NOWAIT") })
     }
 
     fn parse_transaction_word(&mut self) -> bool {
@@ -559,7 +674,14 @@ impl Parser {
         if !local {
             self.consume_kw("SESSION");
         }
-        for word in ["AUTHORIZATION", "ROLE", "CONSTRAINTS"] {
+        if self.consume_kw("CONSTRAINTS") {
+            let names = if self.consume_kw("ALL") { None } else { Some(self.comma_list(|p| p.parse_qualified_name())?) };
+            if !self.consume_kw("DEFERRED") {
+                self.expect_kw("IMMEDIATE")?;
+            }
+            return Ok(Statement::SetConstraints(names));
+        }
+        for word in ["AUTHORIZATION", "ROLE"] {
             if self.consume_kw(word) {
                 return Err(DovetailError::unsupported(format!("SET {word}")));
             }

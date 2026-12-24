@@ -1552,3 +1552,714 @@ wait
 wait
 = connection closed
 
+# cursors with names
+Q drop table if exists cur; create table cur (id int primary key, t text); insert into cur select n, 'r' || n from generate_series(1, 7) n
+wait
+= N VNOTICE C00000
+= C DROP TABLE
+= C CREATE TABLE
+= C INSERT 0 7
+= Z I
+Q declare c cursor for select * from cur
+wait
+= E VERROR C25P01
+= Z I
+Q fetch c
+wait
+= E VERROR C34000
+= Z I
+Q begin
+wait
+= C BEGIN
+= Z T
+Q declare c cursor for select id, t from cur order by id
+wait
+= C DECLARE CURSOR
+= Z T
+Q fetch c
+wait
+= T id:23:4:-1 t:25:-1:-1
+= D 1 | r1
+= C FETCH 1
+= Z T
+Q fetch 2 from c
+wait
+= T id:23:4:-1 t:25:-1:-1
+= D 2 | r2
+= D 3 | r3
+= C FETCH 2
+= Z T
+Q fetch next in c
+wait
+= T id:23:4:-1 t:25:-1:-1
+= D 4 | r4
+= C FETCH 1
+= Z T
+Q fetch prior c
+wait
+= T id:23:4:-1 t:25:-1:-1
+= D 3 | r3
+= C FETCH 1
+= Z T
+Q fetch backward 2 c
+wait
+= T id:23:4:-1 t:25:-1:-1
+= D 2 | r2
+= D 1 | r1
+= C FETCH 2
+= Z T
+Q fetch prior c
+wait
+= T id:23:4:-1 t:25:-1:-1
+= C FETCH 0
+= Z T
+Q fetch prior c
+wait
+= T id:23:4:-1 t:25:-1:-1
+= C FETCH 0
+= Z T
+Q fetch first c
+wait
+= T id:23:4:-1 t:25:-1:-1
+= D 1 | r1
+= C FETCH 1
+= Z T
+Q fetch last c
+wait
+= T id:23:4:-1 t:25:-1:-1
+= D 7 | r7
+= C FETCH 1
+= Z T
+Q fetch next c
+wait
+= T id:23:4:-1 t:25:-1:-1
+= C FETCH 0
+= Z T
+Q fetch next c
+wait
+= T id:23:4:-1 t:25:-1:-1
+= C FETCH 0
+= Z T
+Q fetch absolute 3 c
+wait
+= T id:23:4:-1 t:25:-1:-1
+= D 3 | r3
+= C FETCH 1
+= Z T
+Q fetch absolute -2 c
+wait
+= T id:23:4:-1 t:25:-1:-1
+= D 6 | r6
+= C FETCH 1
+= Z T
+Q fetch absolute 0 c
+wait
+= T id:23:4:-1 t:25:-1:-1
+= C FETCH 0
+= Z T
+Q fetch relative 2 c
+wait
+= T id:23:4:-1 t:25:-1:-1
+= D 2 | r2
+= C FETCH 1
+= Z T
+Q fetch relative -1 c
+wait
+= T id:23:4:-1 t:25:-1:-1
+= D 1 | r1
+= C FETCH 1
+= Z T
+Q fetch relative 0 c
+wait
+= T id:23:4:-1 t:25:-1:-1
+= D 1 | r1
+= C FETCH 1
+= Z T
+Q fetch 0 c
+wait
+= T id:23:4:-1 t:25:-1:-1
+= D 1 | r1
+= C FETCH 1
+= Z T
+Q fetch forward 0 c
+wait
+= T id:23:4:-1 t:25:-1:-1
+= D 1 | r1
+= C FETCH 1
+= Z T
+Q fetch forward c
+wait
+= T id:23:4:-1 t:25:-1:-1
+= D 2 | r2
+= C FETCH 1
+= Z T
+Q fetch forward 2 c
+wait
+= T id:23:4:-1 t:25:-1:-1
+= D 3 | r3
+= D 4 | r4
+= C FETCH 2
+= Z T
+Q fetch backward c
+wait
+= T id:23:4:-1 t:25:-1:-1
+= D 3 | r3
+= C FETCH 1
+= Z T
+Q fetch -2 c
+wait
+= T id:23:4:-1 t:25:-1:-1
+= D 2 | r2
+= D 1 | r1
+= C FETCH 2
+= Z T
+Q fetch forward -1 c
+wait
+= T id:23:4:-1 t:25:-1:-1
+= C FETCH 0
+= Z T
+Q move 2 c
+wait
+= C MOVE 2
+= Z T
+Q move all c
+wait
+= C MOVE 5
+= Z T
+Q move backward all c
+wait
+= C MOVE 7
+= Z T
+Q fetch all c
+wait
+= T id:23:4:-1 t:25:-1:-1
+= D 1 | r1
+= D 2 | r2
+= D 3 | r3
+= D 4 | r4
+= D 5 | r5
+= D 6 | r6
+= D 7 | r7
+= C FETCH 7
+= Z T
+Q fetch backward all c
+wait
+= T id:23:4:-1 t:25:-1:-1
+= D 7 | r7
+= D 6 | r6
+= D 5 | r5
+= D 4 | r4
+= D 3 | r3
+= D 2 | r2
+= D 1 | r1
+= C FETCH 7
+= Z T
+Q fetch forward all in c
+wait
+= T id:23:4:-1 t:25:-1:-1
+= D 1 | r1
+= D 2 | r2
+= D 3 | r3
+= D 4 | r4
+= D 5 | r5
+= D 6 | r6
+= D 7 | r7
+= C FETCH 7
+= Z T
+Q declare c cursor for select 1
+wait
+= E VERROR C42P03
+= Z E
+Q rollback
+wait
+= C ROLLBACK
+= Z I
+Q fetch c
+wait
+= E VERROR C34000
+= Z I
+Q begin
+wait
+= C BEGIN
+= Z T
+Q fetch nothing_there
+wait
+= E VERROR C34000
+= Z E
+Q rollback
+wait
+= C ROLLBACK
+= Z I
+Q close nothing_there
+wait
+= E VERROR C34000
+= Z I
+Q begin; declare d no scroll cursor for select id from cur order by id; fetch 3 d
+wait
+= C BEGIN
+= C DECLARE CURSOR
+= T id:23:4:-1
+= D 1
+= D 2
+= D 3
+= C FETCH 3
+= Z T
+Q fetch backward 1 d
+wait
+= E VERROR C55000
+= Z E
+Q rollback
+wait
+= C ROLLBACK
+= Z I
+Q begin; declare d cursor for select id from cur order by id; insert into cur values (100, 'x'); fetch all d; close d
+wait
+= C BEGIN
+= C DECLARE CURSOR
+= C INSERT 0 1
+= T id:23:4:-1
+= D 1
+= D 2
+= D 3
+= D 4
+= D 5
+= D 6
+= D 7
+= C FETCH 7
+= C CLOSE CURSOR
+= Z T
+Q fetch d
+wait
+= E VERROR C34000
+= Z E
+Q rollback
+wait
+= C ROLLBACK
+= Z I
+
+# cursors with hold
+Q declare h cursor with hold for select id from cur order by id
+wait
+= C DECLARE CURSOR
+= Z I
+Q fetch 2 h
+wait
+= T id:23:4:-1
+= D 1
+= D 2
+= C FETCH 2
+= Z I
+Q begin
+wait
+= C BEGIN
+= Z T
+Q fetch 1 h
+wait
+= T id:23:4:-1
+= D 3
+= C FETCH 1
+= Z T
+Q commit
+wait
+= C COMMIT
+= Z I
+Q fetch 1 h
+wait
+= T id:23:4:-1
+= D 4
+= C FETCH 1
+= Z I
+Q close h
+wait
+= C CLOSE CURSOR
+= Z I
+Q fetch h
+wait
+= E VERROR C34000
+= Z I
+Q begin; declare h cursor with hold for select id from cur order by id; fetch 1 h; commit
+wait
+= C BEGIN
+= C DECLARE CURSOR
+= T id:23:4:-1
+= D 1
+= C FETCH 1
+= C COMMIT
+= Z I
+Q fetch 1 h
+wait
+= T id:23:4:-1
+= D 2
+= C FETCH 1
+= Z I
+Q close all
+wait
+= C CLOSE CURSOR ALL
+= Z I
+Q fetch h
+wait
+= E VERROR C34000
+= Z I
+Q begin; declare h cursor with hold for select 1; rollback
+wait
+= C BEGIN
+= C DECLARE CURSOR
+= C ROLLBACK
+= Z I
+Q fetch h
+wait
+= E VERROR C34000
+= Z I
+Q declare h cursor with hold for select 1; discard all
+wait
+= C DECLARE CURSOR
+= E VERROR C25001
+= Z I
+Q declare h cursor with hold for select 1
+wait
+= C DECLARE CURSOR
+= Z I
+Q discard all
+wait
+= C DISCARD ALL
+= Z I
+Q fetch h
+wait
+= E VERROR C34000
+= Z I
+Q begin
+wait
+= C BEGIN
+= Z T
+Q declare h cursor without hold for select 1
+wait
+= C DECLARE CURSOR
+= Z T
+Q commit
+wait
+= C COMMIT
+= Z I
+Q close h
+wait
+= E VERROR C34000
+= Z I
+
+# cursors and savepoints
+Q begin
+wait
+= C BEGIN
+= Z T
+Q declare a cursor for select id from cur order by id
+wait
+= C DECLARE CURSOR
+= Z T
+Q savepoint s
+wait
+= C SAVEPOINT
+= Z T
+Q declare b cursor for select id from cur order by id
+wait
+= C DECLARE CURSOR
+= Z T
+Q fetch 2 a
+wait
+= T id:23:4:-1
+= D 1
+= D 2
+= C FETCH 2
+= Z T
+Q fetch 1 b
+wait
+= T id:23:4:-1
+= D 1
+= C FETCH 1
+= Z T
+Q rollback to s
+wait
+= C ROLLBACK
+= Z T
+Q fetch 1 a
+wait
+= T id:23:4:-1
+= D 3
+= C FETCH 1
+= Z T
+Q fetch 1 b
+wait
+= E VERROR C34000
+= Z E
+Q rollback to s
+wait
+= C ROLLBACK
+= Z T
+Q declare b cursor for select id from cur order by id
+wait
+= C DECLARE CURSOR
+= Z T
+Q release s
+wait
+= C RELEASE
+= Z T
+Q fetch 1 b
+wait
+= T id:23:4:-1
+= D 1
+= C FETCH 1
+= Z T
+Q savepoint s2
+wait
+= C SAVEPOINT
+= Z T
+Q rollback to s2
+wait
+= C ROLLBACK
+= Z T
+Q fetch 1 b
+wait
+= T id:23:4:-1
+= D 2
+= C FETCH 1
+= Z T
+Q commit
+wait
+= C COMMIT
+= Z I
+
+# a cursor with parameters
+P | begin |
+B | | | |
+E | 0
+P p | declare c cursor for select id, t from cur where id > $1 order by id | 23
+D S p
+B | p | | 5 |
+E | 0
+P f | fetch 1 from c |
+D S f
+B | f | | |
+D P
+E | 0
+S
+wait
+= 1
+= 2
+= C BEGIN
+= 1
+= t 23
+= n
+= 2
+= C DECLARE CURSOR
+= 1
+= t
+= T id:23:4:-1 t:25:-1:-1
+= 2
+= T id:23:4:-1 t:25:-1:-1
+= D 6 | r6
+= C FETCH 1
+= Z T
+
+# LOCK TABLE
+Q lock table cur
+wait
+= E VERROR C25P01
+= Z I
+Q begin
+wait
+= C BEGIN
+= Z T
+Q lock table cur
+wait
+= C LOCK TABLE
+= Z T
+Q lock cur in access share mode
+wait
+= C LOCK TABLE
+= Z T
+Q lock table cur in row exclusive mode nowait
+wait
+= C LOCK TABLE
+= Z T
+Q lock table cur in share row exclusive mode
+wait
+= C LOCK TABLE
+= Z T
+Q lock table only cur in access exclusive mode nowait
+wait
+= C LOCK TABLE
+= Z T
+Q insert into cur values (50, 'locked')
+wait
+= C INSERT 0 1
+= Z T
+Q select count(*) from cur
+wait
+= T count:20:8:-1
+= D 8
+= C SELECT 1
+= Z T
+Q rollback
+wait
+= C ROLLBACK
+= Z I
+Q begin; lock table not_there
+wait
+= C BEGIN
+= E VERROR C42P01
+= Z E
+Q rollback
+wait
+= C ROLLBACK
+= Z I
+Q begin; lock table cur_pkey
+wait
+= C BEGIN
+= E VERROR C42809
+= Z E
+Q rollback
+wait
+= C ROLLBACK
+= Z I
+Q begin; lock table cur in strange mode
+wait
+= E VERROR C42601
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# SET CONSTRAINTS
+Q set constraints all deferred
+wait
+= N VWARNING C25P01
+= C SET CONSTRAINTS
+= Z I
+Q begin
+wait
+= C BEGIN
+= Z T
+Q set constraints all deferred
+wait
+= C SET CONSTRAINTS
+= Z T
+Q set constraints all immediate
+wait
+= C SET CONSTRAINTS
+= Z T
+Q set constraints not_there deferred
+wait
+= E VERROR C42704
+= Z E
+Q rollback
+wait
+= C ROLLBACK
+= Z I
+Q begin
+wait
+= C BEGIN
+= Z T
+Q set constraints cur_pkey deferred
+wait
+= E VERROR C42809
+= Z E
+Q rollback
+wait
+= C ROLLBACK
+= Z I
+Q set constraints all
+wait
+= E VERROR C42601
+= Z I
+
+# extensions
+Q drop extension if exists "uuid-ossp", pgcrypto
+wait
+= N VNOTICE C00000
+= N VNOTICE C00000
+= C DROP EXTENSION
+= Z I
+Q create extension "uuid-ossp"
+wait
+= C CREATE EXTENSION
+= Z I
+Q create extension "uuid-ossp"
+wait
+= E VERROR C42710
+= Z I
+Q create extension if not exists "uuid-ossp"
+wait
+= N VNOTICE C42710
+= C CREATE EXTENSION
+= Z I
+Q select uuid_generate_v5(uuid_ns_dns(), 'example.com'), uuid_generate_v3(uuid_ns_url(), 'x'), uuid_nil(), length(uuid_generate_v4()::text), substr(uuid_generate_v1()::text, 15, 1)
+wait
+= T uuid_generate_v5:2950:16:-1 uuid_generate_v3:2950:16:-1 uuid_nil:2950:16:-1 length:23:4:-1 substr:25:-1:-1
+= D cfbff0d1-9375-5685-968c-48ce8b15ae17 | 60a7f89c-e446-309c-8b4f-460bfdfd0dee | 00000000-0000-0000-0000-000000000000 | 36 | 1
+= C SELECT 1
+= Z I
+Q select extname, extversion, nspname from pg_extension join pg_namespace n on n.oid = extnamespace where extname = 'uuid-ossp'
+wait
+= T extname:19:64:-1 extversion:25:-1:-1 nspname:19:64:-1
+= D uuid-ossp | 1.1 | public
+= C SELECT 1
+= Z I
+Q create extension if not exists pgcrypto with schema public
+wait
+= C CREATE EXTENSION
+= Z I
+Q select digest('abc', 'sha1'), digest('abc'::bytea, 'sha256'), hmac('data', 'key', 'sha512'), hmac('d', repeat('k', 200), 'md5'), length(gen_random_bytes(16))
+wait
+= T digest:17:-1:-1 digest:17:-1:-1 hmac:17:-1:-1 hmac:17:-1:-1 length:23:4:-1
+= D \xa9993e364706816aba3e25717850c26c9cd0d89d | \xba7816bf8f01cfea#de5dae2223b00361a#a9cb410ff61f#ad | \x3c5953a18f7303ec653ba170ae334fafa08e3846f2efe317b87efce82376253cb52a8c31ddcde5a3a2eee183c2b34cb91f85e64ddbc325f7692b199473579c58 | \xd8661c2c1b9fc34ac2d879c0cc9f769c | 16
+= C SELECT 1
+= Z I
+Q select digest(t, 'nothing') from cur
+wait
+= T digest:17:-1:-1
+= E VERROR C22023
+= Z I
+Q select gen_random_bytes(0)
+wait
+= T gen_random_bytes:17:-1:-1
+= E VERROR C39000
+= Z I
+Q drop extension pgcrypto, "uuid-ossp"
+wait
+= C DROP EXTENSION
+= Z I
+Q drop extension pgcrypto
+wait
+= E VERROR C42704
+= Z I
+Q select name, default_version, installed_version from pg_available_extensions where name in ('uuid-ossp', 'pgcrypto') order by 1
+wait
+= T name:19:64:-1 default_version:25:-1:-1 installed_version:25:-1:-1
+= D pgcrypto | 1.4 | NULL
+= D uuid-ossp | 1.1 | NULL
+= C SELECT 2
+= Z I
+
+# known: the name of a column with an array type by its own name
+Q select '{1,2}'::_int4
+wait
+= T _int4:1007:-1:-1
+= D {1,2}
+= C SELECT 1
+= Z I
+
+# array types by their own names
+Q select '{1,2}'::_int4 as a, '"pg_catalog"."_text"'::regtype, 'pg_catalog._varchar'::regtype, 27::regtype, 'tid'::regtype::oid, format_type(29, null)
+wait
+= T a:1007:-1:-1 regtype:2206:4:-1 regtype:2206:4:-1 regtype:2206:4:-1 oid:26:4:-1 format_type:25:-1:-1
+= D {1,2} | text[] | character varying[] | tid | 27 | cid
+= C SELECT 1
+= Z I
+Q select 'nothing'::regtype
+wait
+= E VERROR C42704
+= Z I
+Q select '{a}'::_nothing
+wait
+= E VERROR C42704
+= Z I
+

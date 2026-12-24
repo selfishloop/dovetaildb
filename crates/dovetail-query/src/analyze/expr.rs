@@ -55,28 +55,33 @@ impl<'c> Ctx<'c> {
 
 /// The name of a column of the result that has no alias.
 pub(crate) fn output_name(e: &Ast) -> Option<&str> {
-    match e {
-        Ast::Column { name, .. } | Ast::Field { name, .. } => Some(name),
-        Ast::Function(call) => Some(match call.name.as_str() {
+    name_of(e).map(|n| n.0)
+}
+
+/// The name for an expression, and if a cast or CASE around it leaves it as it is.
+fn name_of(e: &Ast) -> Option<(&str, bool)> {
+    let name = match e {
+        Ast::Column { name, .. } | Ast::Field { name, .. } => name,
+        Ast::Function(call) => match call.name.as_str() {
             "strpos" => "position",
             name => name,
-        }),
-        Ast::Cast { expr, ty } => output_name(expr).or_else(|| Some(type_name(ty))),
-        Ast::Case { else_expr, .. } => match else_expr.as_deref() {
-            Some(e @ (Ast::Column { .. } | Ast::Function(_) | Ast::Field { .. })) => output_name(e),
-            _ => Some("case"),
         },
-        Ast::Array(_) | Ast::ArraySubquery(_) => Some("array"),
-        Ast::Row(_) => Some("row"),
-        Ast::Exists(_) => Some("exists"),
+        Ast::Cast { expr, ty } => return name_of(expr).filter(|n| n.1).or_else(|| Some((type_name(ty), false))),
+        Ast::Case { else_expr, .. } => {
+            return else_expr.as_deref().and_then(name_of).filter(|n| n.1).or(Some(("case", false)));
+        }
+        Ast::Array(_) | Ast::ArraySubquery(_) => "array",
+        Ast::Row(_) => "row",
+        Ast::Exists(_) => "exists",
         Ast::ScalarSubquery(q) => match q.projection.first() {
-            Some(dovetail_sql::SelectItem::Expr { alias: Some(alias), .. }) => Some(alias),
-            Some(dovetail_sql::SelectItem::Expr { expr, .. }) => output_name(expr),
-            _ => None,
+            Some(dovetail_sql::SelectItem::Expr { alias: Some(alias), .. }) => alias,
+            Some(dovetail_sql::SelectItem::Expr { expr, .. }) => return name_of(expr),
+            _ => return None,
         },
-        Ast::Subscript { expr, .. } | Ast::Slice { expr, .. } | Ast::Collate { expr, .. } => output_name(expr),
-        _ => None,
-    }
+        Ast::Subscript { expr, .. } | Ast::Slice { expr, .. } | Ast::Collate { expr, .. } => return name_of(expr),
+        _ => return None,
+    };
+    Some((name, true))
 }
 
 /// The internal name of a type, as in `pg_type.typname`.
@@ -110,8 +115,13 @@ pub fn type_name(ty: &SqlType) -> &'static str {
         RegProc => "regproc",
         RegNamespace => "regnamespace",
         RegRole => "regrole",
+        InternalChar => "char",
+        Xid => "xid",
+        NodeTree => "pg_node_tree",
+        AclItem => "aclitem",
         Array(item) => type_name(item),
-        Record => "record",
+        Vector(item) => if **item == Int2 { "int2vector" } else { "oidvector" },
+        Record | Row(_) => "record",
         Void => "void",
         Unknown => "unknown",
     }
@@ -329,8 +339,17 @@ impl Analyzer<'_> {
             }
             Ast::Subscript { .. } | Ast::Slice { .. } => self.subscript(e, ctx)?,
             Ast::Field { expr, name } => match &**expr {
-                Ast::Column { table: None, name: table, .. } => self.column(Some(table), name, At::NOWHERE, ctx)?,
-                _ => return Err(DovetailError::unsupported(format!("the field \"{name}\" of an expression"))),
+                Ast::Column { table: None, name: table, .. } => match self.column(Some(table), name, At::NOWHERE, ctx) {
+                    Err(e) if e.sqlstate() == "42P01" => {
+                        let value = self.expr(expr, ctx).map_err(|_| e)?;
+                        self.field(value, name)?
+                    }
+                    found => found?,
+                },
+                _ => {
+                    let value = self.expr(expr, ctx)?;
+                    self.field(value, name)?
+                }
             },
             Ast::Collate { expr, collation } => {
                 let value = self.expr(expr, ctx)?;
@@ -380,6 +399,24 @@ impl Analyzer<'_> {
         })
     }
 
+    /// `(row).name`
+    fn field(&self, row: Typed, name: &str) -> Result<Typed> {
+        let fields = match &row.ty {
+            SqlType::Row(fields) => fields,
+            SqlType::Record => return error("42703", format!("could not identify column \"{name}\" in record data type")),
+            ty => {
+                return error("42809", format!("column notation .{name} applied to type {ty}, which is not a composite type"));
+            }
+        };
+        let Some(at) = fields.iter().position(|f| f.0 == name) else {
+            return error("42703", format!("could not identify column \"{name}\" in record data type"));
+        };
+        let ty = fields[at].1.clone();
+        let at = Typed::new(Expr::Const(Value::Int64(at as i64)), SqlType::Int4);
+        let text = self.call("__field", vec![Typed::new(row.expr, SqlType::Text), at])?;
+        Ok(Typed::new(self.convert(text, &ty, true)?, ty))
+    }
+
     fn literal(&self, literal: &Literal) -> Result<Typed> {
         let (value, ty) = match literal {
             Literal::Null => (Value::Null, SqlType::Unknown),
@@ -424,7 +461,10 @@ impl Analyzer<'_> {
                     return Ok(match &rel.columns[..] {
                         // A function that gives single values has these as its rows.
                         [one] if rel.is_value => value(one),
-                        all => record(all.iter().map(value).collect()),
+                        all => {
+                            let fields = all.iter().map(|c| (c.name.clone(), settled(&c.value.ty))).collect();
+                            Typed { ty: SqlType::Row(fields), ..record(all.iter().map(value).collect()) }
+                        }
                     });
                 }
             }
@@ -523,11 +563,20 @@ impl Analyzer<'_> {
     /// The type in which two values are compared.
     fn comparable(&self, left: &SqlType, right: &SqlType, symbol: &str) -> Result<SqlType> {
         let missing = || DovetailError::sql("42883", format!("operator does not exist: {} {symbol} {}", left.base(), right.base()));
+        match (left, right) {
+            (SqlType::InternalChar, ty) | (ty, SqlType::InternalChar) if ty.is_string() => return Ok(SqlType::Text),
+            (SqlType::Xid, ty) | (ty, SqlType::Xid) => {
+                let is_known = ty.is_integer() || matches!(ty, SqlType::Xid | SqlType::Unknown);
+                return if is_known && matches!(symbol, "=" | "<>") { Ok(SqlType::Int8) } else { Err(missing()) };
+            }
+            _ => {}
+        }
         let common = common_type([left, right], symbol).map_err(|_| missing())?.base();
         // Blanks at the end of a `char(n)` do not count.
         Ok(match common {
-            SqlType::Json | SqlType::JsonPath | SqlType::Void => return Err(missing()),
-            SqlType::Char(_) => SqlType::Text,
+            SqlType::Json | SqlType::JsonPath | SqlType::Void | SqlType::NodeTree | SqlType::AclItem => return Err(missing()),
+            // There are no operators for `varchar`, so a parameter next to one is a `text`.
+            SqlType::Char(_) | SqlType::Varchar(_) => SqlType::Text,
             other => other,
         })
     }
@@ -663,7 +712,7 @@ impl Analyzer<'_> {
         let array = self.expr(array, ctx)?;
         // A literal or parameter gets its type from the left side.
         let item = match &array.ty {
-            SqlType::Array(item) => (**item).clone(),
+            SqlType::Array(item) | SqlType::Vector(item) => (**item).clone(),
             SqlType::Unknown if left.ty == SqlType::Unknown => SqlType::Text,
             SqlType::Unknown => left.ty.base(),
             _ => return error("42809", "op ANY/ALL (array) requires array on right side"),
@@ -839,7 +888,7 @@ impl Analyzer<'_> {
             }
             return Ok(value);
         }
-        let SqlType::Array(item) = &array.ty else {
+        let (SqlType::Array(item) | SqlType::Vector(item)) = &array.ty else {
             return error("42804", format!("cannot subscript type {} because it does not support subscripting", array.ty));
         };
         let item = (**item).clone();
@@ -862,7 +911,10 @@ impl Analyzer<'_> {
         }
         let array_expr = Box::new(array.expr);
         Ok(match has_slice {
-            true => Typed::new(self.fold(Expr::Slice { array: array_expr, item, bounds }, true), array.ty),
+            true => {
+                let ty = SqlType::Array(Box::new(item.clone()));
+                Typed::new(self.fold(Expr::Slice { array: array_expr, item, bounds }, true), ty)
+            }
             false => {
                 let indexes = bounds.into_iter().filter_map(|b| b.1).collect();
                 Typed::new(self.fold(Expr::Subscript { array: array_expr, item: item.clone(), indexes }, true), item)
@@ -1003,7 +1055,7 @@ impl Analyzer<'_> {
                 if columns.is_empty() {
                     return error("0A000", "function returning record called in context that cannot accept type record");
                 }
-                let ty = if columns.len() == 1 { columns[0].1.clone() } else { SqlType::Record };
+                let ty = if columns.len() == 1 { columns[0].1.clone() } else { SqlType::Row(columns.clone()) };
                 let args = self.converted(args, &resolved.args)?;
                 columns.shrink_to_fit();
                 ctx.found.sets.push(SetCall { function: FunctionRef(resolved.function), args, types: resolved.args, ret: resolved.ret, columns });
@@ -1249,7 +1301,12 @@ impl Place {
     }
 }
 
+/// A literal in a row is a text.
+fn settled(ty: &SqlType) -> SqlType {
+    if *ty == SqlType::Unknown { SqlType::Text } else { ty.clone() }
+}
+
 fn record(items: Vec<Typed>) -> Typed {
-    let (items, types) = items.into_iter().map(|t| (t.expr, if t.ty == SqlType::Unknown { SqlType::Text } else { t.ty })).unzip();
+    let (items, types) = items.into_iter().map(|t| (t.expr, settled(&t.ty))).unzip();
     Typed::new(Expr::Record { items, types }, SqlType::Record)
 }

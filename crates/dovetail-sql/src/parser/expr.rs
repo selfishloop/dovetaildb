@@ -4,6 +4,13 @@ use super::{is_reserved, Parser};
 use crate::ast::*;
 use crate::lexer::Token;
 
+/// The names of types in the catalogs. That of an array begins with `_`.
+const INTERNAL_NAMES: [&str; 30] = [
+    "bool", "bytea", "name", "int8", "int2", "int2vector", "int4", "regproc", "text", "oid", "xid", "oidvector", "json", "float4", "float8",
+    "aclitem", "bpchar", "varchar", "date", "time", "timestamp", "timestamptz", "interval", "numeric", "regclass", "regtype", "uuid",
+    "jsonb", "regnamespace", "regrole",
+];
+
 /// How tightly operators bind, as in PostgreSQL.
 mod level {
     pub const OR: u8 = 1;
@@ -865,15 +872,16 @@ impl Parser {
 
     /// A type name with its arguments and `[]`.
     pub(super) fn parse_type(&mut self) -> Result<SqlType> {
-        let quoted = matches!(self.peek(), Token::Quoted(_));
+        let mut quoted = matches!(self.peek(), Token::Quoted(_));
         let mut name = self.parse_label()?;
         if self.peek() == &Token::Dot {
             self.advance();
+            quoted = matches!(self.peek(), Token::Quoted(_));
             name = self.parse_label()?;
         }
         let mut ty = match name.to_ascii_lowercase().as_str() {
             // The type of one byte that the catalogs use.
-            "char" if quoted => SqlType::Text,
+            "char" if quoted => SqlType::InternalChar,
             "double" if self.consume_kw("PRECISION") => SqlType::Float8,
             "character" | "char" if self.consume_kw("VARYING") => SqlType::Varchar(None),
             "national" => {
@@ -886,6 +894,11 @@ impl Parser {
             "serial" | "serial4" => SqlType::Int4,
             "bigserial" | "serial8" => SqlType::Int8,
             "smallserial" | "serial2" => SqlType::Int2,
+            "_char" => SqlType::Array(Box::new(SqlType::InternalChar)),
+            // Array types by their own names
+            lower if lower.strip_prefix('_').is_some_and(|item| INTERNAL_NAMES.contains(&item)) => {
+                SqlType::from_name(&lower[1..]).map(|item| SqlType::Array(Box::new(item))).ok_or_else(|| self.unexpected_before())?
+            }
             lower => SqlType::from_name(lower)
                 .ok_or_else(|| DovetailError::sql("42704", format!("type \"{name}\" does not exist")))?,
         };

@@ -313,6 +313,15 @@ pub fn slice(array: &Array, bounds: &[(Option<i64>, Option<i64>)]) -> Array {
 }
 
 pub const SETS: &[SetDef] = &[
+    // A function of information_schema that drivers use.
+    ("_pg_expandarray", "anyarray", "x anyelement, n int4", |a, emit| {
+        for (i, item) in a.array(0)?.items.into_iter().enumerate() {
+            if !emit(vec![item, Value::Int64(i as i64 + 1)])? {
+                break;
+            }
+        }
+        Ok(())
+    }),
     ("unnest", "anyarray", "unnest anyelement", |a, emit| {
         for item in a.array(0)?.items {
             if !emit(vec![item])? {

@@ -47,8 +47,28 @@ pub enum RelationKind {
     Sequence,
 }
 
+/// Which rows `FETCH` and `MOVE` go to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FetchDirection {
+    /// So many rows, backward if negative
+    Forward(i64),
+    /// The row with this number, counted from the end if negative
+    Absolute(i64),
+    /// The row so far from the current one
+    Relative(i64),
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Statement {
+    /// `scroll` is `Some(false)` for `NO SCROLL`.
+    DeclareCursor { name: String, hold: bool, scroll: Option<bool>, query: Box<Statement> },
+    Fetch { name: String, direction: FetchDirection, is_move: bool },
+    /// `is_strong` if the lock keeps others from changing rows.
+    LockTable { names: Vec<String>, is_strong: bool, nowait: bool },
+    /// `None` for `ALL`
+    SetConstraints(Option<Vec<String>>),
+    CreateExtension { name: String, if_not_exists: bool, schema: Option<String> },
+    DropExtension { names: Vec<String>, if_exists: bool },
     CreateSchema { name: String, if_not_exists: bool },
     DropSchema { names: Vec<String>, if_exists: bool, cascade: bool },
     CreateSequence { name: String, if_not_exists: bool, temporary: bool, options: SequenceOptions },
@@ -955,6 +975,12 @@ impl Statement {
             CloseCursor(None) => "CLOSE CURSOR ALL",
             CloseCursor(_) => "CLOSE CURSOR",
             Unlisten => "UNLISTEN",
+            DeclareCursor { .. } => "DECLARE CURSOR",
+            Fetch { is_move, .. } => return format!("{} {count}", if *is_move { "MOVE" } else { "FETCH" }),
+            LockTable { .. } => "LOCK TABLE",
+            SetConstraints(_) => "SET CONSTRAINTS",
+            CreateExtension { .. } => "CREATE EXTENSION",
+            DropExtension { .. } => "DROP EXTENSION",
         };
         name.to_owned()
     }

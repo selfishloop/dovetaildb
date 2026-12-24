@@ -4,7 +4,7 @@
 use dovetail_common::datetime::{INFINITY, NEG_INFINITY};
 use dovetail_common::{Decimal, DovetailError, Interval, Result, SqlType, Value};
 use dovetail_query::array::Array;
-use dovetail_query::cast::{parse, parse_plain, value_text, Names};
+use dovetail_query::cast::{byte_text, parse, parse_plain, text_byte, value_text, Names};
 
 /// PostgreSQL counts from 2000-01-01, not from 1970-01-01.
 const EPOCH_DAYS: i32 = 10_957;
@@ -75,7 +75,8 @@ pub fn write_binary(out: &mut Vec<u8>, value: &Value, ty: &SqlType, names: &dyn 
         }
         Value::Uuid(u) => out.extend(u),
         Value::Blob(b) => out.extend(b),
-        Value::Text(_) if *ty == SqlType::Record => return Err(DovetailError::unsupported("the binary format of rows")),
+        Value::Text(_) if ty.is_record() => return Err(DovetailError::unsupported("the binary format of rows")),
+        Value::Text(s) if *ty == SqlType::InternalChar => out.push(text_byte(s)),
         Value::Text(s) => {
             if *ty == SqlType::JsonPath {
                 out.push(1);
@@ -187,7 +188,7 @@ fn utf8(raw: &[u8]) -> Result<&str> {
 /// Whether reading a value of the type needs something from the database.
 pub fn needs_names(ty: &SqlType, is_binary: bool) -> bool {
     match ty {
-        SqlType::Array(_) | SqlType::Json | SqlType::Jsonb | SqlType::JsonPath => true,
+        SqlType::Array(_) | SqlType::Vector(_) | SqlType::Json | SqlType::Jsonb | SqlType::JsonPath => true,
         ty => !is_binary && (ty.is_date_time() || ty.is_oid() || matches!(ty, SqlType::Time(_))),
     }
 }
@@ -221,7 +222,7 @@ fn read_binary(raw: &[u8], ty: &SqlType, names: Option<&dyn Names>) -> Result<Va
         SqlType::Int2 => Value::Int64(i16::from_be_bytes(fixed(raw, ty)?) as i64),
         SqlType::Int4 => Value::Int64(i32::from_be_bytes(fixed(raw, ty)?) as i64),
         SqlType::Int8 => Value::Int64(i64::from_be_bytes(fixed(raw, ty)?)),
-        ty if ty.is_oid() => Value::Int64(u32::from_be_bytes(fixed(raw, ty)?) as i64),
+        ty if ty.is_oid() || *ty == SqlType::Xid => Value::Int64(u32::from_be_bytes(fixed(raw, ty)?) as i64),
         SqlType::Float4 => Value::Float64(f32::from_be_bytes(fixed(raw, ty)?) as f64),
         SqlType::Float8 => Value::Float64(f64::from_be_bytes(fixed(raw, ty)?)),
         SqlType::Numeric(_) => Value::Decimal(read_numeric(raw)?),
@@ -247,8 +248,9 @@ fn read_binary(raw: &[u8], ty: &SqlType, names: Option<&dyn Names>) -> Result<Va
             [1, text @ ..] => named(text)?,
             _ => return bad(ty),
         },
-        SqlType::Array(item) => read_array(raw, ty, item, names)?,
-        SqlType::Record | SqlType::Void => return bad(ty),
+        SqlType::Array(item) | SqlType::Vector(item) => read_array(raw, ty, item, names)?,
+        SqlType::InternalChar => Value::Text(byte_text(fixed::<1>(raw, ty)?[0])),
+        SqlType::Record | SqlType::Row(_) | SqlType::Void => return bad(ty),
         _ => Value::Text(utf8(raw)?.to_owned()),
     })
 }

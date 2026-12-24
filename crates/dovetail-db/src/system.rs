@@ -20,8 +20,33 @@ use crate::definitions;
 use crate::json_index::{JsonIndex, JsonIndexKind};
 use crate::session::{full_name, parse_name, split_name, Context};
 
-/// The only role.
+/// The role of the user, who owns everything.
 pub(crate) const OWNER: i64 = 10;
+/// The roles that every PostgreSQL has. Nobody can be a member of one here.
+const ROLES: [(i64, &str); 16] = [
+    (3373, "pg_monitor"),
+    (3374, "pg_read_all_settings"),
+    (3375, "pg_read_all_stats"),
+    (3377, "pg_stat_scan_tables"),
+    (4200, "pg_signal_backend"),
+    (4544, "pg_checkpoint"),
+    (4550, "pg_use_reserved_connections"),
+    (4569, "pg_read_server_files"),
+    (4570, "pg_write_server_files"),
+    (4571, "pg_execute_server_program"),
+    (6171, "pg_database_owner"),
+    (6181, "pg_read_all_data"),
+    (6182, "pg_write_all_data"),
+    (6304, "pg_create_subscription"),
+    (6337, "pg_maintain"),
+    (6392, "pg_signal_autovacuum_worker"),
+];
+const DATABASE_OWNER: i64 = 6171;
+/// Name, version and description of the extensions whose functions are built in.
+pub(crate) const EXTENSIONS: [(&str, &str, &str); 2] = [
+    ("pgcrypto", "1.4", "cryptographic functions"),
+    ("uuid-ossp", "1.1", "generate universally unique identifiers (UUIDs)"),
+];
 const PG_CATALOG: i64 = 11;
 const PUBLIC: i64 = 2200;
 const INFORMATION_SCHEMA: i64 = 13300;
@@ -40,6 +65,7 @@ const DEFAULT_COLLATION: i64 = 100;
 
 // The numbers of some system tables.
 const PG_CLASS: i64 = 1259;
+const PG_NAMESPACE: i64 = 2615;
 const PG_ATTRDEF: i64 = 2604;
 const PG_CONSTRAINT: i64 = 2606;
 
@@ -70,13 +96,19 @@ fn type_of(code: &str) -> SqlType {
         "o" => SqlType::Oid,
         "n" => SqlType::Name,
         "v" => SqlType::Varchar(None),
+        "v3" => SqlType::Varchar(Some(3)),
         "z" => SqlType::TimestampTz(None),
+        "z2" => SqlType::TimestampTz(Some(2)),
+        "c" => SqlType::InternalChar,
+        "x" => SqlType::Xid,
+        "a" => SqlType::AclItem,
+        "N" => SqlType::NodeTree,
         "I" => SqlType::Interval,
         "B" => SqlType::Bytea,
         "p" => SqlType::RegProc,
         "y" => SqlType::RegType,
-        "S" => SqlType::Array(Box::new(SqlType::Int2)),
-        "O" => SqlType::Array(Box::new(SqlType::Oid)),
+        "S" => SqlType::Vector(Box::new(SqlType::Int2)),
+        "O" => SqlType::Vector(Box::new(SqlType::Oid)),
         _ => SqlType::Text,
     }
 }
@@ -257,10 +289,10 @@ fn numbers(values: impl Iterator<Item = i64>, lower: i32) -> Value {
 fn empty_value(ty: &SqlType) -> Value {
     match ty {
         SqlType::Bool => Value::Bool(false),
-        SqlType::Text | SqlType::Name | SqlType::Varchar(_) => text(""),
+        SqlType::Text | SqlType::Name | SqlType::Varchar(_) | SqlType::InternalChar => text(""),
         SqlType::Float4 | SqlType::Float8 => Value::Float64(0.0),
         SqlType::Bytea => Value::Blob(vec![]),
-        SqlType::Array(_) => Array::default().into_value(),
+        SqlType::Array(_) | SqlType::Vector(_) => Array::default().into_value(),
         _ => Value::Int64(0),
     }
 }
@@ -313,6 +345,18 @@ pub(crate) fn function_name(oid: i64) -> Option<&'static str> {
     let proc = tables().iter().find(|t| t.name == "pg_catalog.pg_proc")?;
     let number = oid.to_string();
     proc.fixed.iter().find(|r| r.first() == Some(&&number[..])).and_then(|r| r.get(1).copied())
+}
+
+fn fixed_types() -> impl Iterator<Item = &'static Vec<&'static str>> {
+    tables().iter().filter(|t| t.name == "pg_catalog.pg_type").flat_map(|t| &t.fixed)
+}
+
+pub(crate) fn type_name(oid: i64) -> Option<&'static str> {
+    fixed_types().find(|r| r[0].parse() == Ok(oid)).map(|r| r[1])
+}
+
+pub(crate) fn type_oid(name: &str) -> Option<i64> {
+    fixed_types().find(|r| r[1] == name).and_then(|r| r[0].parse().ok())
 }
 
 fn action_code(action: ForeignKeyAction) -> &'static str {
@@ -430,9 +474,7 @@ fn type_details(ty: &SqlType) -> Vec<(&'static str, Value)> {
 
 /// The name of a type in `pg_type`.
 fn internal_name(ty: &SqlType) -> String {
-    let oid = ty.oid().to_string();
-    let types = tables().iter().find(|t| t.name == "pg_catalog.pg_type");
-    types.and_then(|t| t.fixed.iter().find(|r| r[0] == oid)).map_or(String::new(), |r| r[1].to_owned())
+    type_name(ty.oid() as i64).unwrap_or_default().to_owned()
 }
 
 /// The rows of a system table.
@@ -475,7 +517,15 @@ fn pg_catalog(cx: &Context, name: &str, out: &mut Rows) -> Result<()> {
     match name {
         "pg_namespace" => {
             for (name, oid) in schemas(cx) {
-                out.add(&[("oid", int(oid)), ("nspname", text(name)), ("nspowner", int(OWNER))]);
+                let user = &cx.session.user;
+                let rights = match oid {
+                    PUBLIC => Some(["pg_database_owner=UC/pg_database_owner".into(), "=U/pg_database_owner".into()]),
+                    PG_CATALOG | INFORMATION_SCHEMA => Some([format!("{user}=UC/{user}"), format!("=U/{user}")]),
+                    _ => None,
+                };
+                let rights = rights.map_or(Value::Null, |r| Array::from_items(r.into_iter().map(Value::Text).collect()).into_value());
+                let owner = if oid == PUBLIC { DATABASE_OWNER } else { OWNER };
+                out.add(&[("oid", int(oid)), ("nspname", text(name)), ("nspowner", int(owner)), ("nspacl", rights)]);
             }
         }
         "pg_class" => {
@@ -501,7 +551,7 @@ fn pg_catalog(cx: &Context, name: &str, out: &mut Rows) -> Result<()> {
                             ("reltuples", Value::Float64(live_rows(t) as f64)),
                             ("relhasindex", Value::Bool(t.key.is_some() || !t.indexes.is_empty())),
                             ("relchecks", int(checks as i64)),
-                            ("relhastriggers", Value::Bool(triggers_of(cx, t).next().is_some())),
+                            ("relhastriggers", Value::Bool(has_triggers(cx, t))),
                             ("relreplident", text("d")),
                         ]);
                     }
@@ -547,6 +597,25 @@ fn pg_catalog(cx: &Context, name: &str, out: &mut Rows) -> Result<()> {
                     row.extend(more.iter().cloned());
                     out.add(&row);
                 };
+                let has_system_columns = match item.object {
+                    Object::Table(_) | Object::Sequence(_) => true,
+                    Object::System(s) => s.kind == "r",
+                    _ => false,
+                };
+                if has_system_columns {
+                    // The number of the column, its type, the length of that and its alignment
+                    let hidden = [("tableoid", 26, 4, "i"), ("cmax", 29, 4, "i"), ("xmax", 28, 4, "i"), ("cmin", 29, 4, "i"), ("xmin", 28, 4, "i"), ("ctid", 27, 6, "s")];
+                    for (i, (name, ty, length, align)) in hidden.into_iter().enumerate() {
+                        add(0, name, &SqlType::Oid, &[
+                            ("attnum", int(i as i64 - 6)),
+                            ("atttypid", int(ty)),
+                            ("attlen", int(length)),
+                            ("attalign", text(align)),
+                            ("attbyval", Value::Bool(length == 4)),
+                            ("attnotnull", Value::Bool(true)),
+                        ]);
+                    }
+                }
                 match item.object {
                     Object::Table(t) => {
                         for (i, (c, own)) in t.schema.columns.iter().zip(&t.columns).enumerate() {
@@ -608,7 +677,7 @@ fn pg_catalog(cx: &Context, name: &str, out: &mut Rows) -> Result<()> {
                         ("indcollation", numbers(columns.iter().map(|c| collation(&t.columns[*c].ty)), 0)),
                         ("indclass", numbers(columns.iter().map(|c| operator_class(&t.columns[*c].ty, kind)), 0)),
                         ("indoption", numbers(columns.iter().map(|_| 0), 0)),
-                        ("indexprs", if is_expression { text(definitions::index(t, short, index)) } else { Value::Null }),
+                        ("indexprs", if is_expression { text(definitions::index(t, &definitions::full(t.name()), short, index, false)) } else { Value::Null }),
                         ("indpred", predicate.map_or(Value::Null, |p| text(definitions::expression(&p.sql, t)))),
                     ]);
                 }
@@ -688,8 +757,13 @@ fn pg_catalog(cx: &Context, name: &str, out: &mut Rows) -> Result<()> {
             }
         }
         "pg_description" => {
+            let known = [(PG_CATALOG, "system catalog schema"), (PUBLIC, "standard public schema"), (PG_TOAST, "reserved schema for TOAST tables")];
+            for (oid, comment) in known.iter().filter(|(oid, _)| !cx.catalog.comments.contains_key(&(*oid, 0))) {
+                out.add(&[("objoid", int(*oid)), ("classoid", int(PG_NAMESPACE)), ("description", text(*comment))]);
+            }
             for ((oid, column), comment) in &cx.catalog.comments {
-                out.add(&[("objoid", int(*oid)), ("classoid", int(PG_CLASS)), ("objsubid", int(*column)), ("description", text(comment))]);
+                let class = if schema_name(cx, *oid).is_some() { PG_NAMESPACE } else { PG_CLASS };
+                out.add(&[("objoid", int(*oid)), ("classoid", int(class)), ("objsubid", int(*column)), ("description", text(comment))]);
             }
         }
         "pg_depend" => {
@@ -806,19 +880,43 @@ fn pg_catalog(cx: &Context, name: &str, out: &mut Rows) -> Result<()> {
             ("datcollate", text("C")),
             ("datctype", text("C")),
         ]),
-        "pg_authid" | "pg_roles" => out.add(&[
-            ("oid", int(OWNER)),
-            ("rolname", owner()),
-            ("rolsuper", yes.clone()),
-            ("rolinherit", yes.clone()),
-            ("rolcreaterole", yes.clone()),
-            ("rolcreatedb", yes.clone()),
-            ("rolcanlogin", yes.clone()),
-            ("rolreplication", yes.clone()),
-            ("rolbypassrls", yes),
-            ("rolconnlimit", int(-1)),
-            ("rolpassword", if name == "pg_roles" { text("********") } else { Value::Null }),
-        ]),
+        "pg_authid" | "pg_roles" => {
+            for (oid, role) in std::iter::once((OWNER, &cx.session.user[..])).chain(ROLES) {
+                let all = Value::Bool(oid == OWNER);
+                out.add(&[
+                    ("oid", int(oid)),
+                    ("rolname", text(role)),
+                    ("rolsuper", all.clone()),
+                    ("rolinherit", yes.clone()),
+                    ("rolcreaterole", all.clone()),
+                    ("rolcreatedb", all.clone()),
+                    ("rolcanlogin", all.clone()),
+                    ("rolreplication", all.clone()),
+                    ("rolbypassrls", all),
+                    ("rolconnlimit", int(-1)),
+                    ("rolpassword", if name == "pg_roles" { text("********") } else { Value::Null }),
+                ]);
+            }
+        }
+        "pg_extension" => {
+            for (name, schema) in &cx.catalog.extensions {
+                let at = EXTENSIONS.iter().position(|e| e.0 == name).unwrap_or(0);
+                out.add(&[
+                    ("oid", int(PARTS * 3 + at as i64)),
+                    ("extname", text(name)),
+                    ("extowner", int(OWNER)),
+                    ("extnamespace", int(schema_oid(cx, schema).unwrap_or(PUBLIC))),
+                    ("extrelocatable", yes.clone()),
+                    ("extversion", text(EXTENSIONS[at].1)),
+                ]);
+            }
+        }
+        "pg_available_extensions" => {
+            for (name, version, comment) in EXTENSIONS {
+                let installed = if cx.catalog.extensions.contains_key(name) { text(version) } else { Value::Null };
+                out.add(&[("name", text(name)), ("default_version", text(version)), ("installed_version", installed), ("comment", text(comment))]);
+            }
+        }
         "pg_user" | "pg_shadow" => out.add(&[
             ("usename", owner()),
             ("usesysid", int(OWNER)),
@@ -832,7 +930,7 @@ fn pg_catalog(cx: &Context, name: &str, out: &mut Rows) -> Result<()> {
             for item in objects(cx) {
                 let (_, schema, short) = schema_of(cx, &item.name);
                 let (indexes, triggers) = match item.object {
-                    Object::Table(t) => (t.key.is_some() || !t.indexes.is_empty(), triggers_of(cx, t).next().is_some()),
+                    Object::Table(t) => (t.key.is_some() || !t.indexes.is_empty(), has_triggers(cx, t)),
                     Object::System(s) if s.kind == "r" => (false, false),
                     _ => continue,
                 };
@@ -863,7 +961,7 @@ fn pg_catalog(cx: &Context, name: &str, out: &mut Rows) -> Result<()> {
                         ("schemaname", schema.clone()),
                         ("tablename", table.clone()),
                         ("indexname", text(short)),
-                        ("indexdef", text(definitions::index(t, short, index))),
+                        ("indexdef", text(definitions::index(t, &definitions::full(t.name()), short, index, false))),
                     ]);
                 }
             }
@@ -930,6 +1028,36 @@ fn pg_catalog(cx: &Context, name: &str, out: &mut Rows) -> Result<()> {
         _ => {}
     }
     Ok(())
+}
+
+/// PostgreSQL keeps foreign keys with triggers of both tables.
+fn has_triggers(cx: &Context, table: &TableEntry) -> bool {
+    triggers_of(cx, table).next().is_some()
+        || table.foreign_keys().next().is_some()
+        || cx.catalog.tables.values().any(|t| t.foreign_keys().any(|(_, key)| key.table == table.id))
+}
+
+pub(crate) fn role_name(cx: &Context, oid: i64) -> Option<String> {
+    match oid {
+        OWNER => Some(cx.session.user.clone()),
+        _ => ROLES.iter().find(|r| r.0 == oid).map(|r| r.1.to_owned()),
+    }
+}
+
+pub(crate) fn role_oid(cx: &Context, name: &str) -> Option<i64> {
+    match name == cx.session.user {
+        true => Some(OWNER),
+        false => ROLES.iter().find(|r| r.1 == name).map(|r| r.0),
+    }
+}
+
+/// The name of a table for `\\d`, without its schema if the search path finds it.
+fn found_name(cx: &Context, table: &TableEntry) -> String {
+    let short = split_name(table.name()).1;
+    match relation_oid(cx, short) == Some(table.oid()) {
+        true => crate::catalog::quote_name(short),
+        false => definitions::full(table.name()),
+    }
 }
 
 fn view_text(view: &View) -> String {
@@ -1023,7 +1151,7 @@ fn information_schema(cx: &Context, name: &str, out: &mut Rows) {
         "columns" => {
             for item in objects(cx) {
                 let mut column = |i: usize, name: &str, ty: &SqlType, nullable: bool, more: Vec<(&str, Value)>| {
-                    let kind = if matches!(ty, SqlType::Array(_)) { "ARRAY".to_owned() } else { ty.base().to_string() };
+                    let kind = if ty.item().is_some() { "ARRAY".to_owned() } else { ty.base().to_string() };
                     let mut row = vec![
                         ("column_name", text(name)),
                         ("ordinal_position", int(i as i64 + 1)),
@@ -1331,7 +1459,10 @@ pub(crate) fn call(cx: &Context, name: &str, args: &[Value]) -> Result<Value> {
             })
         }
         "pg_get_indexdef" => or_null(object(int(0)).and_then(|item| match item.object {
-            Object::Index(t, index) if int(1) == 0 => Some(definitions::index(t, &item.name, index)),
+            Object::Index(t, index) if int(1) == 0 => {
+                let table = if flag(2) { found_name(cx, t) } else { definitions::full(t.name()) };
+                Some(definitions::index(t, &table, &item.name, index, flag(2)))
+            }
             // A single column
             Object::Index(t, index) => {
                 let columns = index.map_or_else(|| t.key.into_iter().collect(), |i| i.columns());
@@ -1344,7 +1475,7 @@ pub(crate) fn call(cx: &Context, name: &str, args: &[Value]) -> Result<Value> {
             for t in user_tables(cx) {
                 for (i, c) in t.constraints.iter().enumerate() {
                     if part(t, CONSTRAINTS + i as i64) == int(0) {
-                        return Ok(text(definitions::constraint(&cx.catalog, t, c)));
+                        return Ok(text(definitions::constraint(&cx.catalog, t, c, flag(1))));
                     }
                 }
                 let not_null = int(0) - part(t, NOT_NULLS);
@@ -1379,7 +1510,10 @@ pub(crate) fn call(cx: &Context, name: &str, args: &[Value]) -> Result<Value> {
             _ => string(0).trim().parse::<u32>().ok().map(i64::from),
         }),
         "to_regnamespace" => number(schema_oid(cx, &parse_name(string(0))?)),
-        "to_regrole" => number((parse_name(string(0))? == cx.session.user).then_some(OWNER)),
+        "to_regrole" => number(role_oid(cx, &parse_name(string(0))?)),
+        "pg_get_userbyid" => Ok(text(role_name(cx, int(0)).unwrap_or_else(|| format!("unknown (OID={})", int(0))))),
+        "pg_get_expr" => Ok(text(if flag(2) { definitions::pretty(string(0)) } else { string(0).to_owned() })),
+        "obj_description" if int(0) == PUBLIC && !cx.catalog.comments.contains_key(&(PUBLIC, 0)) => Ok(text("standard public schema")),
         "obj_description" => or_null(cx.catalog.comments.get(&(int(0), 0)).cloned()),
         "col_description" => or_null(cx.catalog.comments.get(&(int(0), int(1))).cloned()),
         "pg_table_is_visible" => {
@@ -1415,9 +1549,9 @@ pub(crate) struct AdvisoryLocks {
 }
 
 impl AdvisoryLocks {
-    fn lock(&self, key: AdvisoryKey, session: u32, shared: bool, in_transaction: bool, wait: bool) -> Result<bool> {
-        let mut held = self.held.lock().unwrap();
+    fn lock(&self, db: &crate::Database, key: AdvisoryKey, session: u32, shared: bool, in_transaction: bool, wait: bool) -> Result<bool> {
         loop {
+            let mut held = self.held.lock().unwrap();
             let holders = held.entry(key).or_default();
             if holders.iter().all(|h| h.session == session || h.shared && shared) {
                 match holders.iter_mut().find(|h| (h.session, h.shared, h.in_transaction) == (session, shared, in_transaction)) {
@@ -1430,7 +1564,15 @@ impl AdvisoryLocks {
                 return Ok(false);
             }
             dovetail_common::error::check_query_canceled()?;
-            held = self.released.wait_timeout(held, Duration::from_millis(20)).unwrap().0;
+            // Its holder may be behind somebody who wants to run exclusively. The transaction keeps the
+            // pages of the statement where they are.
+            drop(held);
+            let transaction = db.txn_mgr.begin().txn_id;
+            db.ops.pause(|| {
+                let held = self.held.lock().unwrap();
+                drop(self.released.wait_timeout(held, Duration::from_millis(5)));
+            });
+            db.txn_mgr.end_read_only(transaction);
         }
     }
 
@@ -1490,7 +1632,7 @@ fn advisory(cx: &Context, name: &str, args: &[Value]) -> Result<Value> {
         lock => {
             let (tries, in_transaction) = (lock.starts_with("pg_try"), lock.contains("xact"));
             cx.session.has_locked.set(true);
-            let got = locks.lock(key, session, shared, in_transaction, !tries)?;
+            let got = locks.lock(cx.db, key, session, shared, in_transaction, !tries)?;
             if tries { Value::Bool(got) } else { text("") }
         }
     })

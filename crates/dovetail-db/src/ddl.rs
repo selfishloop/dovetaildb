@@ -160,6 +160,7 @@ pub(crate) fn changes_schema(stmt: &Statement) -> bool {
         CreateSchema { .. } | DropSchema { .. } | CreateSequence { .. } | AlterSequence { .. } | DropSequence { .. } | Rename { .. }
             | Comment { .. } | CreateTable(_) | DropTable { .. } | AlterTable { .. } | TruncateTable { .. } | CreateIndex(_)
             | DropIndex { .. } | CreateView { .. } | DropView { .. } | CreateTrigger(_) | DropTrigger { .. }
+            | CreateExtension { .. } | DropExtension { .. }
     )
 }
 
@@ -198,6 +199,17 @@ impl<'d> Ddl<'d> {
     fn statement(&mut self, stmt: &Statement) -> Result<u64> {
         match stmt {
             Statement::CreateSchema { name, if_not_exists } => self.create_schema(name, *if_not_exists)?,
+            Statement::CreateExtension { name, if_not_exists, schema } => self.create_extension(name, *if_not_exists, schema.as_deref())?,
+            Statement::DropExtension { names, if_exists } => {
+                for name in names {
+                    if self.catalog.extensions.remove(name).is_none() {
+                        if !if_exists {
+                            return error("42704", format!("extension \"{name}\" does not exist"));
+                        }
+                        self.skip(format_args!("extension \"{name}\""));
+                    }
+                }
+            }
             Statement::DropSchema { names, if_exists, cascade } => {
                 for name in names {
                     self.drop_schema(name, *if_exists, *cascade)?;
@@ -2191,6 +2203,34 @@ impl<'d> Ddl<'d> {
         Ok(())
     }
 
+    /// The functions of the extensions that exist are always there.
+    fn create_extension(&mut self, name: &str, if_not_exists: bool, schema: Option<&str>) -> Result<()> {
+        if name == "plpgsql" && if_not_exists {
+            // Schemas of Rails and old dumps begin with it.
+            self.session.notice("0A000", "there is no language PL/pgSQL in DovetailDB, so extension \"plpgsql\" is skipped");
+            return Ok(());
+        }
+        if !system::EXTENSIONS.iter().any(|e| e.0 == name) {
+            return error("0A000", format!("extension \"{name}\" is not available"));
+        }
+        if self.catalog.extensions.contains_key(name) {
+            let message = format!("extension \"{name}\" already exists");
+            if !if_not_exists {
+                return error("42710", message);
+            }
+            self.session.notice("42710", format!("{message}, skipping"));
+            return Ok(());
+        }
+        let cx = self.cx();
+        let schema = match schema {
+            Some(schema) if system::schema_oid(&cx, schema).is_none() => return error("3F000", format!("schema \"{schema}\" does not exist")),
+            Some(schema) => schema.to_owned(),
+            None => cx.creation_schema()?,
+        };
+        self.catalog.extensions.insert(name.to_owned(), schema);
+        Ok(())
+    }
+
     fn drop_schema(&mut self, name: &str, if_exists: bool, cascade: bool) -> Result<()> {
         if !self.catalog.schemas.contains_key(name) {
             return match name {
@@ -2374,7 +2414,7 @@ fn check_column_name(name: &str) -> Result<()> {
 
 fn check_type(name: &str, ty: &SqlType) -> Result<()> {
     let item = if let SqlType::Array(item) = ty { item } else { ty };
-    if matches!(item, SqlType::Unknown | SqlType::Record | SqlType::Void) {
+    if matches!(item, SqlType::Unknown | SqlType::Record | SqlType::Row(_) | SqlType::Void) {
         return error("42P16", format!("column \"{name}\" has pseudo-type {ty}"));
     }
     Ok(())

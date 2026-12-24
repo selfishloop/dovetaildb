@@ -13,7 +13,7 @@ use dovetail_sql::{
 };
 
 use crate::catalog::TableEntry;
-use crate::connection::{plan_for, Args, Client, Counter, PreparedStatement, QueryResult, Sink};
+use crate::connection::{none_open, plan_for, Args, Client, Counter, PreparedStatement, QueryResult, Sink};
 use crate::json_index::JsonIndexKind;
 use crate::session::{no_relation, split_name, Context};
 use dovetail_query::analyze::write::{Change, Main};
@@ -42,7 +42,7 @@ fn setting_title(name: &str) -> String {
 }
 
 impl Client {
-    fn give(&mut self, db: &Database, sink: &mut dyn Sink, columns: &[(String, SqlType)], rows: Vec<Vec<Value>>) -> Result<u64> {
+    pub(crate) fn give(&mut self, db: &Database, sink: &mut dyn Sink, columns: &[(String, SqlType)], rows: Vec<Vec<Value>>) -> Result<u64> {
         self.reading(db, |cx| {
             sink.start(columns)?;
             for mut row in rows {
@@ -74,6 +74,7 @@ impl Client {
         use SqlType::{Bool, Int8, Text};
         match stmt {
             Statement::Vacuum => columns(&[("pages_reclaimed", Int8)]),
+            Statement::Fetch { name, is_move: false, .. } => self.cursors.get(name).map_or(vec![], |c| c.columns.clone()),
             Statement::VacuumInto(_) => columns(&[("backup_path", Text), ("rows_backed_up", Int8)]),
             Statement::Analyze { .. } => columns(&[("table", Text), ("row_count", Int8)]),
             Statement::Explain(_) | Statement::ExplainAnalyze(_) => texts(&["QUERY PLAN"]),
@@ -154,14 +155,35 @@ impl Client {
                     return Err(DovetailError::sql("25001", "DISCARD ALL cannot run inside a transaction block"));
                 }
                 self.session.reset_all();
+                self.cursors.clear();
                 db.advisory.release(self.session.id, false);
                 crate::ddl::drop_temporary(db, &self.session)?;
                 return Ok(0);
             }
-            // There are no cursors and no channels, and only servers have statements with names.
-            Statement::Deallocate(None) | Statement::CloseCursor(None) | Statement::Unlisten => return Ok(0),
+            // There are no channels, and only servers have statements with names.
+            Statement::Deallocate(None) | Statement::Unlisten => return Ok(0),
+            Statement::CloseCursor(None) => {
+                self.cursors.clear();
+                return Ok(0);
+            }
+            Statement::CloseCursor(Some(name)) => return self.close_cursor(name).map(|_| 0),
+            Statement::LockTable { names, is_strong, nowait } => return self.lock_tables(db, names, *is_strong, *nowait),
+            Statement::SetConstraints(names) => {
+                if self.tx.is_none() {
+                    self.session.notice("25P01", "SET CONSTRAINTS can only be used in transaction blocks");
+                }
+                // No constraint waits for the end of the transaction.
+                let Some(name) = names.as_ref().and_then(|n| n.first()) else { return Ok(0) };
+                return self.reading(db, |cx| {
+                    let short = split_name(name).1;
+                    let is_known = cx.catalog.tables.values().any(|t| t.constraints.iter().any(|c| c.name == short));
+                    Err(match is_known {
+                        true => DovetailError::sql("42809", format!("constraint \"{short}\" is not deferrable")),
+                        false => DovetailError::sql("42704", format!("constraint \"{short}\" does not exist")),
+                    })
+                });
+            }
             Statement::Deallocate(Some(name)) => return Err(DovetailError::sql("26000", format!("prepared statement \"{name}\" does not exist"))),
-            Statement::CloseCursor(Some(name)) => return Err(DovetailError::sql("34000", format!("cursor \"{name}\" does not exist"))),
             Statement::ShowSetting(name) if name == "all" => {
                 let row = |(name, value): (String, String)| vec![text(setting_title(&name)), text(value), text("")];
                 self.session.settings().into_iter().map(row).collect()
@@ -232,6 +254,34 @@ impl Client {
         })
     }
 
+    /// A strong lock keeps others from changing the rows and the definition of a table. Readers never wait.
+    fn lock_tables(&mut self, db: &Database, names: &[String], is_strong: bool, nowait: bool) -> Result<u64> {
+        if self.tx.is_none() {
+            return none_open("LOCK TABLE");
+        }
+        if !is_strong {
+            return self.reading(db, |cx| names.iter().try_for_each(|name| lockable(cx, name).map(drop))).map(|_| 0);
+        }
+        self.writing(db, |session, tx, now| {
+            if nowait {
+                tx.lock_wait = std::time::Duration::ZERO;
+            }
+            let lock = |tx: &mut crate::tx::Tx| {
+                let catalog = std::sync::Arc::new(tx.change_schema(db)?);
+                let cx = Context::new(db, session, catalog, tx.snapshot, now);
+                names.iter().try_for_each(|name| match lockable(&cx, name)? {
+                    Some(table) => tx.lock_table(db, &table),
+                    None => Ok(()),
+                })
+            };
+            lock(tx).map_err(|e| match e.sqlstate() {
+                "55P03" if nowait => DovetailError::sql("55P03", format!("could not obtain lock on relation \"{}\"", split_name(&names[0]).1)),
+                _ => e,
+            })
+        })?;
+        Ok(0)
+    }
+
     fn explain(&mut self, db: &Database, stmt: &Statement, args: Args) -> Result<Vec<Vec<Value>>> {
         let prepared = PreparedStatement::new(stmt.clone(), "");
         if !matches!(stmt, Statement::Select(_) | Statement::Insert(_) | Statement::Update(_) | Statement::Delete(_) | Statement::Merge(_)) {
@@ -268,6 +318,21 @@ impl Client {
             "dovetail_stats" => Ok(statistics(db).into_iter().map(|(name, n)| vec![text(name), Value::Int64(n)]).collect()),
             other => Err(DovetailError::InvalidArgument(format!("Unsupported PRAGMA '{other}'"))),
         }
+    }
+}
+
+/// The table to lock, or `None` for views and system tables, whose rows nobody changes.
+fn lockable(cx: &Context, name: &str) -> Result<Option<std::sync::Arc<TableEntry>>> {
+    use dovetail_query::eval::Database as _;
+    if let Some(table) = cx.find_table(name) {
+        return Ok(Some(table.clone()));
+    }
+    if cx.relation(name)?.is_some() {
+        return Ok(None);
+    }
+    match crate::system::relation_oid(cx, name) {
+        Some(_) => Err(DovetailError::sql("42809", format!("cannot lock relation \"{}\"", split_name(name).1))),
+        None => no_relation(name),
     }
 }
 

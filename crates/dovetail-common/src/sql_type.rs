@@ -39,8 +39,20 @@ pub enum SqlType {
     RegProc,
     RegNamespace,
     RegRole,
+    /// PostgreSQL's type `"char"`, one byte. Its value is kept as the text that is shown for it.
+    InternalChar,
+    /// The number of a transaction.
+    Xid,
+    /// Only the system tables have it. The value is a text.
+    NodeTree,
+    AclItem,
     Array(Box<SqlType>),
+    /// `int2vector` or `oidvector`: an array that counts from 0 and is shown as `1 2 3`.
+    Vector(Box<SqlType>),
+    /// A row with columns that have no names.
     Record,
+    /// A row whose columns are known. The value is a text, as that of a `Record`.
+    Row(Vec<(String, SqlType)>),
     Void,
 }
 
@@ -50,6 +62,7 @@ use SqlType::*;
 const TYPES: &[(SqlType, &str, i32, i32, i16)] = &[
     (Bool, "boolean", 16, 1000, 1),
     (Bytea, "bytea", 17, 1001, -1),
+    (InternalChar, "\"char\"", 18, 1002, 1),
     (Name, "name", 19, 1003, 64),
     (Int8, "bigint", 20, 1016, 8),
     (Int2, "smallint", 21, 1005, 2),
@@ -57,10 +70,13 @@ const TYPES: &[(SqlType, &str, i32, i32, i16)] = &[
     (RegProc, "regproc", 24, 1008, 4),
     (Text, "text", 25, 1009, -1),
     (Oid, "oid", 26, 1028, 4),
+    (Xid, "xid", 28, 1011, 4),
     (Json, "json", 114, 199, -1),
+    (NodeTree, "pg_node_tree", 194, 0, -1),
     (Float4, "real", 700, 1021, 4),
     (Float8, "double precision", 701, 1022, 8),
     (Unknown, "unknown", 705, 0, -2),
+    (AclItem, "aclitem", 1033, 1034, 16),
     (Char(None), "character", 1042, 1014, -1),
     (Varchar(None), "character varying", 1043, 1015, -1),
     (Date, "date", 1082, 1182, 4),
@@ -96,13 +112,17 @@ impl SqlType {
     }
 
     fn entry(&self) -> &'static (SqlType, &'static str, i32, i32, i16) {
-        let base = self.base();
-        TYPES.iter().find(|t| t.0 == base).unwrap_or(&TYPES[7])
+        let base = if self.is_record() { Record } else { self.base() };
+        TYPES.iter().find(|t| t.0 == base).unwrap_or_else(|| Text.entry())
     }
 
     pub fn oid(&self) -> i32 {
         match self {
-            Array(item) => item.entry().3,
+            Array(item) => match &**item {
+                Vector(item) => if **item == Int2 { 1006 } else { 1013 },
+                item => item.entry().3,
+            },
+            Vector(item) => if **item == Int2 { 22 } else { 30 },
             _ => self.entry().2,
         }
     }
@@ -110,7 +130,7 @@ impl SqlType {
     /// Bytes of a value in the binary format, -1 if it varies.
     pub fn size(&self) -> i16 {
         match self {
-            Array(_) => -1,
+            Array(_) | Vector(_) => -1,
             _ => self.entry().4,
         }
     }
@@ -129,6 +149,14 @@ impl SqlType {
     pub fn from_oid(oid: i32, typmod: i32) -> Option<SqlType> {
         if let Some(t) = TYPES.iter().find(|t| t.2 == oid) {
             return Some(t.0.with_typmod(typmod));
+        }
+        let vector = |item: SqlType| Vector(Box::new(item));
+        match oid {
+            22 => return Some(vector(Int2)),
+            30 => return Some(vector(Oid)),
+            1006 => return Some(Array(Box::new(vector(Int2)))),
+            1013 => return Some(Array(Box::new(vector(Oid)))),
+            _ => {}
         }
         let item = TYPES.iter().find(|t| t.3 == oid && oid != 0)?;
         Some(Array(Box::new(item.0.with_typmod(typmod))))
@@ -172,19 +200,20 @@ impl SqlType {
             "timestamptz" => TimestampTz(None),
             "interval" => Interval,
             "uuid" => Uuid,
-            "oid" | "xid" | "cid" => Oid,
+            "oid" => Oid,
+            "xid" => Xid,
             "regclass" => RegClass,
             "regtype" => RegType,
             "regproc" | "regprocedure" => RegProc,
             "regnamespace" => RegNamespace,
             "regrole" => RegRole,
-            "int2vector" => Array(Box::new(Int2)),
-            "oidvector" => Array(Box::new(Oid)),
-            "anyarray" => Array(Box::new(Text)),
+            "int2vector" => Vector(Box::new(Int2)),
+            "oidvector" => Vector(Box::new(Oid)),
             "record" => Record,
             "void" => Void,
             "unknown" => Unknown,
-            "aclitem" | "pg_node_tree" | "tid" | "anyelement" => Text,
+            "aclitem" => AclItem,
+            "pg_node_tree" => NodeTree,
             _ => return None,
         })
     }
@@ -212,11 +241,12 @@ impl SqlType {
     pub fn storage(&self) -> DataType {
         match self {
             Bool => DataType::Bool,
-            Int2 | Int4 | Int8 | Oid | RegClass | RegType | RegProc | RegNamespace | RegRole => DataType::Int64,
+            Int2 | Int4 | Int8 | Oid | RegClass | RegType | RegProc | RegNamespace | RegRole | Xid => DataType::Int64,
             Float4 | Float8 => DataType::Float64,
             Numeric(_) => DataType::Decimal,
             // `json` keeps the text as it was written.
-            Unknown | Text | Varchar(_) | Char(_) | Name | Json | JsonPath | Record | Void => DataType::Text,
+            Unknown | Text | Varchar(_) | Char(_) | Name | Json | JsonPath | Record | Row(_) | Void => DataType::Text,
+            InternalChar | NodeTree | AclItem => DataType::Text,
             Interval => DataType::Interval,
             Bytea => DataType::Blob,
             Jsonb => DataType::Jsonb,
@@ -225,7 +255,7 @@ impl SqlType {
             Timestamp(_) => DataType::Timestamp,
             TimestampTz(_) => DataType::TimestampTz,
             Uuid => DataType::Uuid,
-            Array(_) => DataType::Array,
+            Array(_) | Vector(_) => DataType::Array,
         }
     }
 
@@ -254,9 +284,14 @@ impl SqlType {
         matches!(self, Date | Timestamp(_) | TimestampTz(_))
     }
 
+    pub fn is_record(&self) -> bool {
+        matches!(self, Record | Row(_))
+    }
+
+    /// The type of the items of an array.
     pub fn item(&self) -> Option<&SqlType> {
         match self {
-            Array(item) => Some(item),
+            Array(item) | Vector(item) => Some(item),
             _ => None,
         }
     }
@@ -268,6 +303,7 @@ impl fmt::Display for SqlType {
         let name = self.entry().1;
         match self {
             Array(item) => write!(f, "{item}[]"),
+            Vector(item) => f.write_str(if **item == Int2 { "int2vector" } else { "oidvector" }),
             Numeric(Some((p, s))) => write!(f, "{name}({p},{s})"),
             Varchar(Some(n)) | Char(Some(n)) => write!(f, "{name}({n})"),
             // The precision comes before `with time zone`.
@@ -294,6 +330,9 @@ mod tests {
             Array(Box::new(Int4)),
             Array(Box::new(Varchar(Some(7)))),
             Int2,
+            InternalChar,
+            Vector(Box::new(Oid)),
+            Array(Box::new(Vector(Box::new(Int2)))),
         ];
         for ty in types {
             assert_eq!(SqlType::from_oid(ty.oid(), ty.typmod()), Some(ty));

@@ -1,6 +1,7 @@
 //! Connections: how statements get a snapshot, a plan and a transaction.
 
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -19,6 +20,7 @@ use dovetail_txn::Snapshot;
 use crate::catalog::{Catalog, TableEntry};
 pub use crate::cursor::SqlRowCursor;
 use crate::session::{are_current, Context, Session};
+use crate::sql_cursor::NamedCursor;
 use crate::tx::{conflict, Tx};
 use crate::write::{columns, only_query, plan, plans, Writer};
 use dovetail_query::analyze::write::{Main, Work};
@@ -355,13 +357,14 @@ pub(crate) struct Client {
     savepoints: Vec<(String, usize)>,
     /// If the transaction was opened for several statements at once, not by `BEGIN`.
     pub is_implicit: bool,
+    pub cursors: BTreeMap<String, NamedCursor>,
     /// If statements of others may run in between, so that nothing can stay open.
     is_shared: bool,
     /// Whether COPY may use files.
     pub may_use_files: bool,
 }
 
-fn none_open<T>(what: &str) -> Result<T> {
+pub(crate) fn none_open<T>(what: &str) -> Result<T> {
     Err(DovetailError::sql("25P01", format!("{what} can only be used in transaction blocks")))
 }
 
@@ -375,6 +378,7 @@ impl Client {
             has_run: false,
             savepoints: vec![],
             is_implicit: false,
+            cursors: BTreeMap::new(),
             is_shared,
             may_use_files: true,
         }
@@ -402,6 +406,7 @@ impl Client {
         };
         self.savepoints.clear();
         self.is_implicit = false;
+        self.end_cursors(commit && result.is_ok());
         self.end_statement(db, commit && result.is_ok());
         result
     }
@@ -460,11 +465,16 @@ impl Client {
         Ok(())
     }
 
+    pub fn savepoint_count(&self) -> usize {
+        self.savepoints.len()
+    }
+
     fn release_savepoint(&mut self, name: &str) -> Result<()> {
         let Some(tx) = &mut self.tx else { return none_open("RELEASE SAVEPOINT") };
         tx.release_savepoint(name)?;
         if let Some(at) = self.savepoints.iter().rposition(|s| s.0 == name) {
             self.savepoints.truncate(at);
+            self.end_cursor_level(at, false);
         }
         Ok(())
     }
@@ -475,6 +485,7 @@ impl Client {
         if let Some(at) = self.savepoints.iter().rposition(|s| s.0 == name) {
             self.session.undo_to(self.savepoints[at].1);
             self.savepoints.truncate(at + 1);
+            self.end_cursor_level(at + 1, true);
         }
         Ok(())
     }
@@ -646,6 +657,8 @@ impl Client {
             Statement::Savepoint(name) => self.savepoint(name).map(|_| 0),
             Statement::ReleaseSavepoint(name) => self.release_savepoint(name).map(|_| 0),
             Statement::RollbackToSavepoint(name) => self.rollback_to_savepoint(db, name).map(|_| 0),
+            Statement::DeclareCursor { .. } => self.declare_cursor(db, &prepared.stmt, args),
+            Statement::Fetch { name, direction, is_move } => self.fetch_cursor(db, name, *direction, *is_move, sink),
             stmt if ddl::changes_schema(stmt) => {
                 self.check_writable("schema changes")?;
                 self.writing(db, |session, tx, now| ddl::execute(db, session, tx, now, stmt))
@@ -697,6 +710,11 @@ impl Client {
                 let ready = plan_for(cx, prepared, Args::Typed { declared, types: &[], values: &[] })?;
                 Ok(Description { params: ready.params.clone(), columns: columns(&ready.work).to_vec() })
             }),
+            stmt @ (Statement::DeclareCursor { query, .. } | Statement::Explain(query) | Statement::ExplainAnalyze(query)) => {
+                let columns = self.utility_columns(stmt);
+                let query = PreparedStatement::new((**query).clone(), "");
+                Ok(Description { params: self.describe(db, &query, declared)?.params, columns })
+            }
             stmt => Ok(Description { params: vec![], columns: self.utility_columns(stmt) }),
         }
     }
@@ -724,6 +742,7 @@ impl Client {
 fn check_shared(stmt: &Statement) -> Result<()> {
     let needs_own = match stmt {
         Statement::Begin(_) | Statement::Commit { .. } | Statement::Rollback { .. } | Statement::Savepoint(_) => true,
+        Statement::DeclareCursor { .. } | Statement::Fetch { .. } | Statement::LockTable { .. } => true,
         Statement::RollbackToSavepoint(_) | Statement::ReleaseSavepoint(_) | Statement::Set { .. } | Statement::SetTransaction { .. } => true,
         Statement::CreateTable(create) => create.temporary,
         Statement::CreateSequence { temporary, .. } => *temporary,

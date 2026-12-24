@@ -335,7 +335,8 @@ impl Tx {
             if Instant::now() >= end {
                 return Err(DovetailError::sql("55P03", "canceling statement due to lock timeout"));
             }
-            std::thread::sleep(Duration::from_micros(200));
+            // They may be behind somebody who wants to run exclusively.
+            db.ops.pause(|| std::thread::sleep(Duration::from_micros(200)));
         }
         Ok(())
     }

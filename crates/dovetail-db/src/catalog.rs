@@ -25,6 +25,7 @@ const UNBUILT_PREFIX: [u8; 2] = [0xFE, 0x04];
 const SEQUENCE_PREFIX: [u8; 2] = [0xFE, 0x05];
 const SCHEMA_PREFIX: [u8; 2] = [0xFE, 0x06];
 const COMMENT_PREFIX: [u8; 2] = [0xFE, 0x07];
+const EXTENSION_PREFIX: [u8; 2] = [0xFE, 0x08];
 
 /// In the log, changes of the catalog are rows of this table.
 pub(crate) const CATALOG_TABLE: TableId = u32::MAX;
@@ -282,6 +283,8 @@ pub(crate) struct Catalog {
     pub schemas: BTreeMap<String, u32>,
     /// By OID and number of the column, 0 for the object itself.
     pub comments: BTreeMap<(i64, i64), String>,
+    /// With their schemas
+    pub extensions: BTreeMap<String, String>,
 }
 
 static NEXT_VERSION: AtomicU64 = AtomicU64::new(1);
@@ -417,6 +420,9 @@ impl Catalog {
         for (key, text) in &self.comments {
             all.insert(comment_key(key), text.as_bytes().to_vec());
         }
+        for (name, schema) in &self.extensions {
+            all.insert(named_key(EXTENSION_PREFIX, name), schema.as_bytes().to_vec());
+        }
         all
     }
 }
@@ -525,6 +531,8 @@ pub(crate) fn difference(old: &Catalog, new: &Catalog) -> Vec<Vec<u8>> {
     changes.extend(gone.map(|n| delete(named_key(SCHEMA_PREFIX, n))));
     let gone = old.comments.keys().filter(|k| !new.comments.contains_key(*k));
     changes.extend(gone.map(|k| delete(comment_key(k))));
+    let gone = old.extensions.keys().filter(|n| !new.extensions.contains_key(*n));
+    changes.extend(gone.map(|n| delete(named_key(EXTENSION_PREFIX, n))));
 
     for (id, table) in &new.by_id {
         let before = old.by_id.get(id);
@@ -560,6 +568,9 @@ pub(crate) fn difference(old: &Catalog, new: &Catalog) -> Vec<Vec<u8>> {
     }
     for (key, text) in new.comments.iter().filter(|(k, t)| old.comments.get(*k) != Some(t)) {
         changes.push(put(comment_key(key), text.as_bytes().to_vec()));
+    }
+    for (name, schema) in new.extensions.iter().filter(|(n, s)| old.extensions.get(*n) != Some(s)) {
+        changes.push(put(named_key(EXTENSION_PREFIX, name), schema.as_bytes().to_vec()));
     }
     changes
 }
@@ -1105,6 +1116,10 @@ pub(crate) fn load(
                 let mut input = In(&key[2..]);
                 let at = (i64::from_be_bytes(input.array()?), i64::from_be_bytes(input.array()?));
                 catalog.comments.insert(at, String::from_utf8(value.clone()).map_err(|_| corrupt("comment"))?);
+            }
+            Some(p) if *p == EXTENSION_PREFIX => {
+                let schema = String::from_utf8(value.clone()).map_err(|_| corrupt("extension"))?;
+                catalog.extensions.insert(name(2)?, schema);
             }
             // The dictionary, and indexes, which need their tables first.
             _ => {}

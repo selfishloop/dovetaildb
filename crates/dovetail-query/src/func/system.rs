@@ -60,6 +60,53 @@ fn random_uuid(a: &Args, version: u8) -> [u8; 16] {
     bytes
 }
 
+/// A UUID with the time since 1582 in units of 100 nanoseconds and a random address.
+fn uuid_v1(a: &Args) -> Value {
+    let time = (a.env.unique_micros() as u64 * 10).wrapping_add(0x01B2_1DD2_1381_4000);
+    let mut bytes = random_uuid(a, 1);
+    bytes[..4].copy_from_slice(&(time as u32).to_be_bytes());
+    bytes[4..6].copy_from_slice(&((time >> 32) as u16).to_be_bytes());
+    bytes[6..8].copy_from_slice(&((time >> 48) as u16 & 0x0fff | 0x1000).to_be_bytes());
+    // The mark of an address that is not one of a network card
+    bytes[10] |= 1;
+    Value::Uuid(bytes)
+}
+
+fn uuid_of_name(a: &Args, version: u8, hash: fn(&[u8]) -> Vec<u8>) -> Result<Value> {
+    let digest = hash(&[&uuid(a)?[..], a.text(1)?.as_bytes()].concat());
+    let mut bytes = [0; 16];
+    bytes.copy_from_slice(&digest[..16]);
+    bytes[6] = bytes[6] & 0x0f | version << 4;
+    bytes[8] = bytes[8] & 0x3f | 0x80;
+    Ok(Value::Uuid(bytes))
+}
+
+/// `6ba7b810-9dad-11d1-80b4-00c04fd430c8` and its neighbours
+fn uuid_space(last: u8) -> Value {
+    Value::Uuid([0x6b, 0xa7, 0xb8, last, 0x9d, 0xad, 0x11, 0xd1, 0x80, 0xb4, 0x00, 0xc0, 0x4f, 0xd4, 0x30, 0xc8])
+}
+
+/// A hash with the length of its blocks.
+fn crypto_hash(name: &str) -> Result<(fn(&[u8]) -> Vec<u8>, usize)> {
+    Ok(match name.to_ascii_lowercase().as_str() {
+        "md5" => (|data| hash::md5(data).to_vec(), 64),
+        "sha1" => (hash::sha1, 64),
+        "sha224" => (hash::sha224, 64),
+        "sha256" => (hash::sha256, 64),
+        "sha384" => (hash::sha384, 128),
+        "sha512" => (hash::sha512, 128),
+        _ => return Err(DovetailError::sql("22023", format!("Cannot use \"{name}\": No such hash algorithm"))),
+    })
+}
+
+fn hmac(data: &[u8], key: &[u8], name: &str) -> Result<Value> {
+    let (hash, size) = crypto_hash(name)?;
+    let mut key = if key.len() > size { hash(key) } else { key.to_vec() };
+    key.resize(size, 0);
+    let with = |pad: u8, data: &[u8]| hash(&key.iter().map(|b| b ^ pad).chain(data.iter().copied()).collect::<Vec<u8>>());
+    Ok(Value::Blob(with(0x5c, &with(0x36, data))))
+}
+
 fn uuid(a: &Args) -> Result<[u8; 16]> {
     match *a.value(0) {
         Value::Uuid(u) => Ok(u),
@@ -67,12 +114,45 @@ fn uuid(a: &Args) -> Result<[u8; 16]> {
     }
 }
 
+/// The column of a row that is given as `(a,"b c",)`.
+fn field(a: &Args) -> Result<Value> {
+    let (row, wanted) = (a.text(0)?, a.int(1)?);
+    let mut rest = row.strip_prefix('(').unwrap_or(row).chars().peekable();
+    for at in 0.. {
+        let (mut value, mut quoted, mut any) = (String::new(), false, false);
+        loop {
+            match rest.next() {
+                None => break,
+                Some(',' | ')') if !quoted => break,
+                // Twice within quotes, it is one of the value.
+                Some('"') if quoted && rest.peek() == Some(&'"') => value.extend(rest.next()),
+                Some('"') => (quoted, any) = (!quoted, true),
+                Some('\\') => value.extend(rest.next()),
+                Some(c) => value.push(c),
+            }
+        }
+        if at == wanted {
+            return if value.is_empty() && !any { Ok(Value::Null) } else { text(value) };
+        }
+        if rest.peek().is_none() {
+            break;
+        }
+    }
+    Ok(Value::Null)
+}
+
 fn format_type(a: &Args) -> Result<Value> {
     if a.is_null(0) {
         return Ok(Value::Null);
     }
     let typmod = if a.is_null(1) { -1 } else { a.int(1)? as i32 };
-    text(SqlType::from_oid(a.int(0)? as i32, typmod).map_or("???".into(), |t| t.to_string()))
+    let oid = a.int(0)? as i32;
+    match oid {
+        27 => return text("tid"),
+        29 => return text("cid"),
+        _ => {}
+    }
+    text(SqlType::from_oid(oid, typmod).map_or("???".into(), |t| t.to_string()))
 }
 
 fn column_size(value: &Value, ty: &SqlType) -> i64 {
@@ -98,6 +178,34 @@ pub const FUNCTIONS: &[Def] = &[
     ("!gen_random_uuid", "", "uuid", |a| Ok(Value::Uuid(random_uuid(a, 4)))),
     ("!uuidv4", "", "uuid", |a| Ok(Value::Uuid(random_uuid(a, 4)))),
     ("!uuidv7", "", "uuid", |a| Ok(uuid_v7(a))),
+    // The extension uuid-ossp
+    ("!uuid_generate_v1", "", "uuid", |a| Ok(uuid_v1(a))),
+    ("!uuid_generate_v1mc", "", "uuid", |a| Ok(uuid_v1(a))),
+    ("!uuid_generate_v4", "", "uuid", |a| Ok(Value::Uuid(random_uuid(a, 4)))),
+    ("uuid_generate_v3", "uuid,text", "uuid", |a| uuid_of_name(a, 3, |data| hash::md5(data).to_vec())),
+    ("uuid_generate_v5", "uuid,text", "uuid", |a| uuid_of_name(a, 5, hash::sha1)),
+    ("uuid_nil", "", "uuid", |_| Ok(Value::Uuid([0; 16]))),
+    ("uuid_ns_dns", "", "uuid", |_| Ok(uuid_space(0x10))),
+    ("uuid_ns_url", "", "uuid", |_| Ok(uuid_space(0x11))),
+    ("uuid_ns_oid", "", "uuid", |_| Ok(uuid_space(0x12))),
+    ("uuid_ns_x500", "", "uuid", |_| Ok(uuid_space(0x14))),
+    // The extension pgcrypto
+    ("digest", "text,text", "bytea", |a| crypto_hash(a.text(1)?).map(|h| Value::Blob(h.0(a.text(0).unwrap_or("").as_bytes())))),
+    ("digest", "bytea,text", "bytea", |a| {
+        let hash = crypto_hash(a.text(1)?)?.0;
+        Ok(Value::Blob(hash(a.bytes(0)?)))
+    }),
+    ("hmac", "text,text,text", "bytea", |a| hmac(a.text(0)?.as_bytes(), a.text(1)?.as_bytes(), a.text(2)?)),
+    ("hmac", "bytea,bytea,text", "bytea", |a| hmac(a.bytes(0)?, a.bytes(1)?, a.text(2)?)),
+    ("!gen_random_bytes", "int4", "bytea", |a| {
+        let len = a.int(0)?;
+        if !(1..=1024).contains(&len) {
+            return Err(DovetailError::sql("39000", "Length not in range"));
+        }
+        let mut bytes: Vec<u8> = (0..len.div_euclid(8) + 1).flat_map(|_| a.env.secure_random_bits().to_le_bytes()).collect();
+        bytes.truncate(len as usize);
+        Ok(Value::Blob(bytes))
+    }),
     ("uuid_extract_version", "uuid", "int2", |a| {
         let bytes = uuid(a)?;
         Ok(if bytes[8] & 0xc0 == 0x80 { Value::Int64((bytes[6] >> 4) as i64) } else { Value::Null })
@@ -179,8 +287,9 @@ pub const FUNCTIONS: &[Def] = &[
     ("~pg_get_partkeydef", "oid", "text", |_| Ok(Value::Null)),
     ("~pg_get_statisticsobjdef", "oid", "text", |_| Ok(Value::Null)),
     // Expressions are kept as text.
-    ("~pg_get_expr", "text,oid;text,oid,bool", "text", |a| Ok(a.value(0).clone())),
-    ("~pg_get_userbyid", "oid", "name", ask!("current_user")),
+    ("~pg_get_expr", "pg_node_tree,oid;pg_node_tree,oid,bool", "text", ask!("pg_get_expr")),
+    ("~pg_get_userbyid", "oid", "name", ask!("pg_get_userbyid")),
+    ("__field", "text,int4", "text", field),
     ("?~format_type", "oid,int4", "text", format_type),
     ("?~pg_typeof", "any", "regtype", |a| Ok(Value::Int64(a.types[0].oid() as i64))),
     ("~to_regclass", "text", "regclass", ask!("to_regclass")),

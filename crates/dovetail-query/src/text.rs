@@ -68,6 +68,9 @@ pub fn to_text(value: &Value, ty: &SqlType, names: &dyn Names) -> String {
         Value::Array(b) => {
             let item = ty.item().unwrap_or(&SqlType::Text);
             match Array::read(b, item) {
+                Ok(array) if matches!(ty, SqlType::Vector(_)) => {
+                    array.items.iter().map(|v| to_text(v, item, names)).collect::<Vec<_>>().join(" ")
+                }
                 Ok(array) => array_text(&array, &|v| to_text(v, item, names)),
                 Err(_) => "{}".into(),
             }

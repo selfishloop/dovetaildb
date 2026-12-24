@@ -530,10 +530,13 @@ impl Names for Context<'_> {
                 true if !name.contains('.') => quote_name(&name),
                 _ => self.visible_name(&name),
             }),
-            SqlType::RegType => SqlType::from_oid(oid as i32, -1).map(|ty| ty.to_string()),
+            SqlType::RegType => match SqlType::from_oid(oid as i32, -1) {
+                Some(ty) => Some(ty.to_string()),
+                None => system::type_name(oid).map(str::to_owned),
+            },
             SqlType::RegNamespace => system::schema_name(self, oid).map(|name| quote_name(&name)),
             SqlType::RegProc => system::function_name(oid).map(str::to_owned),
-            SqlType::RegRole if oid == system::OWNER => Some(quote_name(&self.session.user)),
+            SqlType::RegRole => system::role_name(self, oid).map(|name| quote_name(&name)),
             _ => None,
         };
         // PostgreSQL also writes 0 as a dash.
@@ -556,7 +559,11 @@ impl Names for Context<'_> {
             SqlType::RegType => match dovetail_sql::parse_type_sql(name) {
                 Ok(ty) => Ok(ty.oid() as i64),
                 Err(e) if e.sqlstate() == "42601" => Err(e),
-                Err(_) => missing("42704", "type"),
+                // The catalogs know some types that no column can have.
+                Err(_) => match system::type_oid(split_name(&parse_name(name)?).1) {
+                    Some(oid) => Ok(oid),
+                    None => missing("42704", "type"),
+                },
             },
             SqlType::RegProc => match system::functions(name.trim())[..] {
                 [oid] => Ok(oid),
@@ -564,8 +571,7 @@ impl Names for Context<'_> {
                 _ => Err(DovetailError::sql("42725", format!("more than one function named \"{name}\""))),
             },
             SqlType::RegNamespace => system::schema_oid(self, &parse_name(name)?).map_or_else(|| missing("3F000", "schema"), Ok),
-            SqlType::RegRole if parse_name(name)? == self.session.user => Ok(system::OWNER),
-            SqlType::RegRole => missing("42704", "role"),
+            SqlType::RegRole => system::role_oid(self, &parse_name(name)?).map_or_else(|| missing("42704", "role"), Ok),
             _ => missing("42883", "function"),
         }
     }

@@ -64,7 +64,12 @@ pub fn cast_kind(from: &SqlType, to: &SqlType) -> Option<CastKind> {
     }
     Some(match (&from, &to) {
         (Unknown, _) => Implicit,
-        (Array(a), Array(b)) => return cast_kind(a, b),
+        (Array(a) | Vector(a), Array(b)) => return cast_kind(a, b),
+        (f, t) if f.is_record() && t.is_record() => Implicit,
+        (InternalChar, Text) => Implicit,
+        (InternalChar, Int4) | (Int4, InternalChar) => Explicit,
+        (Text | Varchar(_) | Char(_), InternalChar) => Assignment,
+        (NodeTree, Text) => Implicit,
         (Varchar(_) | Char(_) | Name | Text, Varchar(_) | Char(_) | Text) => Implicit,
         (Text | Varchar(_), RegClass) => Implicit,
         (Text | Varchar(_) | Char(_), Name) => Implicit,
@@ -80,7 +85,7 @@ pub fn cast_kind(from: &SqlType, to: &SqlType) -> Option<CastKind> {
         (Jsonb, Bool | Int2 | Int4 | Int8 | Float4 | Float8 | Numeric(_)) => Explicit,
         (Void, Text) => Implicit,
         (_, Text | Varchar(_) | Char(_) | Name) => Assignment,
-        (Text | Varchar(_) | Char(_) | Name, to) if !matches!(to, Unknown | Void | Record) => Explicit,
+        (Text | Varchar(_) | Char(_) | Name, to) if !matches!(to, Unknown | Void) && !to.is_record() => Explicit,
         _ => return None,
     })
 }
@@ -184,7 +189,7 @@ pub fn cast(value: Value, from: &SqlType, to: &SqlType, explicit: bool, names: &
     if value == Value::Null {
         return Ok(value);
     }
-    if let (Array(from_item), Array(to_item)) = (from, to) {
+    if let (Array(from_item) | Vector(from_item), Array(to_item)) = (from, to) {
         if from_item == to_item {
             return Ok(value);
         }
@@ -210,6 +215,11 @@ pub fn cast(value: Value, from: &SqlType, to: &SqlType, explicit: bool, names: &
             Value::Int64(if size == 8 { n as i64 } else if size == 4 { n as i32 as i64 } else { n as i16 as i64 })
         }
         (Value::Bool(b), Int4) => Value::Int64(b as i64),
+        (Value::Int64(n), InternalChar) => match i8::try_from(n) {
+            Ok(n) => Value::Text(byte_text(n as u8)),
+            Err(_) => return Err(DovetailError::sql("22003", "\"char\" out of range")),
+        },
+        (Value::Text(s), Int4) if *from == InternalChar => Value::Int64(text_byte(&s) as i8 as i64),
         (Value::Bool(b), t) if t.is_string() && *t != Name => Value::Text(b.to_string()),
         (Value::Int64(n), Bool) => Value::Bool(n != 0),
         (Value::Int64(n), t) if t.is_integer() || t.is_oid() => check_int(n as i128, t)?,
@@ -318,6 +328,7 @@ pub fn parse(text: &str, ty: &SqlType, explicit: bool, names: &dyn Names) -> Res
         }
         SqlType::JsonPath => Value::Text(crate::func::jsonpath::canonical(text)?),
         SqlType::Array(item) => parse_array(text, &|s| parse(s, item, explicit, names))?.into_value(),
+        SqlType::Row(_) => return Err(DovetailError::unsupported("input of a value of type record")),
         SqlType::Date | SqlType::Time(_) | SqlType::Timestamp(_) | SqlType::TimestampTz(_) => {
             parse_moment(text, ty, &Local { zone: names.zone(), now: names.now() })?
         }
@@ -341,12 +352,30 @@ fn parse_moment(text: &str, ty: &SqlType, local: &Local) -> Result<Value> {
     })
 }
 
+/// How a value of the type `"char"` is shown.
+pub fn byte_text(byte: u8) -> String {
+    match byte {
+        0 => String::new(),
+        1..=127 => (byte as char).to_string(),
+        _ => format!("\\{byte:03o}"),
+    }
+}
+
+/// The byte of a value of the type `"char"`.
+pub fn text_byte(text: &str) -> u8 {
+    match text.as_bytes() {
+        [b'\\', a @ b'0'..=b'3', b @ b'0'..=b'7', c @ b'0'..=b'7'] => (a - b'0') << 6 | (b - b'0') << 3 | (c - b'0'),
+        bytes => bytes.first().copied().unwrap_or(0),
+    }
+}
+
 /// Reads a text as a value of a type that needs nothing from the database.
 pub fn parse_plain(text: &str, ty: &SqlType) -> Result<Value> {
     use SqlType::*;
     Ok(match ty {
         Bool => Value::Bool(parse_bool(text).ok_or_else(|| invalid("boolean", text))?),
-        Int2 | Int4 | Int8 | Oid => Value::Int64(parse_int(text, ty)?),
+        Int2 | Int4 | Int8 | Oid | Xid => Value::Int64(parse_int(text, ty)?),
+        InternalChar => Value::Text(byte_text(text_byte(text))),
         Float4 | Float8 => {
             let s = text.trim();
             let word = s.trim_start_matches(['+', '-']).to_ascii_lowercase();
@@ -367,6 +396,10 @@ pub fn parse_plain(text: &str, ty: &SqlType) -> Result<Value> {
         SqlType::Interval => Value::Interval(self::Interval::parse(text)?),
         Uuid => Value::Uuid(parse_uuid_str(text)?),
         Array(item) => parse_array(text, &|s| parse_plain(s, item))?.into_value(),
+        Vector(item) => {
+            let items = text.split_ascii_whitespace().map(|s| parse_plain(s, item)).collect::<Result<Vec<_>>>()?;
+            crate::array::Array { dims: vec![(items.len(), 0)], items }.into_value()
+        }
         Unknown | Text | Varchar(_) | Char(_) | Name => Value::Text(text.to_owned()),
         _ => return Err(DovetailError::unsupported(format!("input of a value of type {ty}"))),
     })
@@ -575,7 +608,8 @@ pub fn category(ty: &SqlType) -> u8 {
         t if t.is_string() => b'S',
         Date | Time(_) | Timestamp(_) | TimestampTz(_) => b'D',
         SqlType::Interval => b'T',
-        Array(_) => b'A',
+        Array(_) | Vector(_) => b'A',
+        InternalChar | NodeTree => b'Z',
         Unknown => b'X',
         Bytea => b'1',
         Json => b'2',

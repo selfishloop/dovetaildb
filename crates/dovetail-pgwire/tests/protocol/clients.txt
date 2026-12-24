@@ -1,0 +1,3479 @@
+# setup
+Q CREATE TABLE users (id SERIAL PRIMARY KEY, email VARCHAR(255) NOT NULL, name TEXT, age INTEGER DEFAULT 5, active BOOLEAN DEFAULT true, price NUMERIC(10,2), created TIMESTAMPTZ, tags INTEGER[], CONSTRAINT users_age_check CHECK (age > 0))
+wait
+= C CREATE TABLE
+= Z I
+Q CREATE UNIQUE INDEX users_email_idx ON users (email)
+wait
+= C CREATE INDEX
+= Z I
+Q CREATE TABLE posts (id SERIAL PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, title TEXT NOT NULL DEFAULT 'x', slug TEXT UNIQUE)
+wait
+= C CREATE TABLE
+= Z I
+Q CREATE INDEX posts_user_title_idx ON posts (user_id, title)
+wait
+= C CREATE INDEX
+= Z I
+Q CREATE TABLE post_tags (a INTEGER NOT NULL, b INTEGER NOT NULL, note TEXT, PRIMARY KEY (a, b))
+wait
+= C CREATE TABLE
+= Z I
+Q CREATE TABLE "Mixed" ("Id" INTEGER PRIMARY KEY, "userId" INTEGER REFERENCES users(id))
+wait
+= C CREATE TABLE
+= Z I
+Q CREATE VIEW active_users AS SELECT id, email FROM users WHERE active
+wait
+= C CREATE VIEW
+= Z I
+Q INSERT INTO users(email,name,age) VALUES('a@x','A',30),('b@x',NULL,7)
+wait
+= C INSERT 0 2
+= Z I
+Q INSERT INTO posts(user_id,title,slug) VALUES(1,'t1','s1'),(1,'t2','s2')
+wait
+= C INSERT 0 2
+= Z I
+
+# asyncpg type introspection (pg>=14)
+P | WITH RECURSIVE typeinfo_tree( oid, ns, name, kind, basetype, elemtype, elemdelim, range_subtype, attrtypoids, attrnames, depth) AS ( SELECT ti.oid, ti.ns, ti.name, ti.kind, ti.basetype, ti.elemtype, ti.elemdelim, ti.range_subtype, ti.attrtypoids, ti.attrnames, 0 FROM ( SELECT t.oid AS oid, ns.nspname AS ns, t.typname AS name, t.typtype AS kind, (CASE WHEN t.typtype = 'd' THEN (WITH RECURSIVE typebases(oid, depth) AS ( SELECT t2.typbasetype AS oid, 0 AS depth FROM pg_type t2 WHERE t2.oid = t.oid UNION ALL SELECT t2.typbasetype AS oid, tb.depth + 1 AS depth FROM pg_type t2, typebases tb WHERE tb.oid = t2.oid AND t2.typbasetype != 0 ) SELECT oid FROM typebases ORDER BY depth DESC LIMIT 1) ELSE NULL END) AS basetype, t.typelem AS elemtype, elem_t.typdelim AS elemdelim, COALESCE( range_t.rngsubtype, multirange_t.rngsubtype) AS range_subtype, (CASE WHEN t.typtype = 'c' THEN (SELECT array_agg(ia.atttypid ORDER BY ia.attnum) FROM pg_attribute ia INNER JOIN pg_class c ON (ia.attrelid = c.oid) WHERE ia.attnum > 0 AND NOT ia.attisdropped AND c.reltype = t.oid) ELSE NULL END) AS attrtypoids, (CASE WHEN t.typtype = 'c' THEN (SELECT array_agg(ia.attname::text ORDER BY ia.attnum) FROM pg_attribute ia INNER JOIN pg_class c ON (ia.attrelid = c.oid) WHERE ia.attnum > 0 AND NOT ia.attisdropped AND c.reltype = t.oid) ELSE NULL END) AS attrnames FROM pg_catalog.pg_type AS t INNER JOIN pg_catalog.pg_namespace ns ON ( ns.oid = t.typnamespace) LEFT JOIN pg_type elem_t ON ( t.typlen = -1 AND t.typelem != 0 AND t.typelem = elem_t.oid ) LEFT JOIN pg_range range_t ON ( t.oid = range_t.rngtypid ) LEFT JOIN pg_range multirange_t ON ( t.oid = multirange_t.rngmultitypid ) ) AS ti WHERE ti.oid = any($1::oid[]) UNION ALL SELECT ti.oid, ti.ns, ti.name, ti.kind, ti.basetype, ti.elemtype, ti.elemdelim, ti.range_subtype, ti.attrtypoids, ti.attrnames, tt.depth + 1 FROM ( SELECT t.oid AS oid, ns.nspname AS ns, t.typname AS name, t.typtype AS kind, (CASE WHEN t.typtype = 'd' THEN (WITH RECURSIVE typebases(oid, depth) AS ( SELECT t2.typbasetype AS oid, 0 AS depth FROM pg_type t2 WHERE t2.oid = t.oid UNION ALL SELECT t2.typbasetype AS oid, tb.depth + 1 AS depth FROM pg_type t2, typebases tb WHERE tb.oid = t2.oid AND t2.typbasetype != 0 ) SELECT oid FROM typebases ORDER BY depth DESC LIMIT 1) ELSE NULL END) AS basetype, t.typelem AS elemtype, elem_t.typdelim AS elemdelim, COALESCE( range_t.rngsubtype, multirange_t.rngsubtype) AS range_subtype, (CASE WHEN t.typtype = 'c' THEN (SELECT array_agg(ia.atttypid ORDER BY ia.attnum) FROM pg_attribute ia INNER JOIN pg_class c ON (ia.attrelid = c.oid) WHERE ia.attnum > 0 AND NOT ia.attisdropped AND c.reltype = t.oid) ELSE NULL END) AS attrtypoids, (CASE WHEN t.typtype = 'c' THEN (SELECT array_agg(ia.attname::text ORDER BY ia.attnum) FROM pg_attribute ia INNER JOIN pg_class c ON (ia.attrelid = c.oid) WHERE ia.attnum > 0 AND NOT ia.attisdropped AND c.reltype = t.oid) ELSE NULL END) AS attrnames FROM pg_catalog.pg_type AS t INNER JOIN pg_catalog.pg_namespace ns ON ( ns.oid = t.typnamespace) LEFT JOIN pg_type elem_t ON ( t.typlen = -1 AND t.typelem != 0 AND t.typelem = elem_t.oid ) LEFT JOIN pg_range range_t ON ( t.oid = range_t.rngtypid ) LEFT JOIN pg_range multirange_t ON ( t.oid = multirange_t.rngmultitypid ) ) ti, typeinfo_tree tt WHERE (tt.elemtype IS NOT NULL AND ti.oid = tt.elemtype) OR (tt.attrtypoids IS NOT NULL AND ti.oid = any(tt.attrtypoids)) OR (tt.range_subtype IS NOT NULL AND ti.oid = tt.range_subtype) OR (tt.basetype IS NOT NULL AND ti.oid = tt.basetype) ) SELECT DISTINCT *, basetype::regtype::text AS basetype_name, elemtype::regtype::text AS elemtype_name, range_subtype::regtype::text AS range_subtype_name FROM typeinfo_tree ORDER BY depth DESC |
+D S
+B | | | {1007} |
+E | 0
+S
+wait
+= 1
+= t 1028
+= T oid:26:4:-1 ns:19:64:-1 name:19:64:-1 kind:18:1:-1 basetype:26:4:-1 elemtype:26:4:-1 elemdelim:18:1:-1 range_subtype:26:4:-1 attrtypoids:1028:-1:-1 attrnames:1009:-1:-1 depth:23:4:-1 basetype_name:25:-1:-1 elemtype_name:25:-1:-1 range_subtype_name:25:-1:-1
+= 2
+= D 23 | pg_catalog | int4 | b | NULL | 0 | NULL | NULL | NULL | NULL | 1 | NULL | - | NULL
+= D 1007 | pg_catalog | _int4 | b | NULL | 23 | , | NULL | NULL | NULL | 0 | NULL | integer | NULL
+= C SELECT 2
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# asyncpg TYPE_BY_NAME
+P | SELECT t.oid, t.typelem AS elemtype, t.typtype AS kind FROM pg_catalog.pg_type AS t INNER JOIN pg_catalog.pg_namespace ns ON (ns.oid = t.typnamespace) WHERE t.typname = $1 AND ns.nspname = $2 |
+D S
+B | | | jsonb, pg_catalog |
+E | 0
+S
+wait
+= 1
+= t 19 19
+= T oid:26:4:-1 elemtype:26:4:-1 kind:18:1:-1
+= 2
+= D 3802 | 0 | b
+= C SELECT 1
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# asyncpg reset 1
+P | SELECT pg_advisory_unlock_all() |
+D S
+B | | |  |
+E | 0
+S
+wait
+= 1
+= t
+= T pg_advisory_unlock_all:2278:4:-1
+= 2
+= D
+= C SELECT 1
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# asyncpg reset 2
+P | CLOSE ALL |
+D S
+B | | |  |
+E | 0
+S
+wait
+= 1
+= t
+= n
+= 2
+= C CLOSE CURSOR ALL
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# asyncpg reset 3
+P | UNLISTEN * |
+D S
+B | | |  |
+E | 0
+S
+wait
+= 1
+= t
+= n
+= 2
+= C UNLISTEN
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# asyncpg reset 4
+P | RESET ALL |
+D S
+B | | |  |
+E | 0
+S
+wait
+= 1
+= t
+= n
+= 2
+= C RESET
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# asyncpg begin iso
+P | BEGIN ISOLATION LEVEL SERIALIZABLE READ ONLY |
+D S
+B | | |  |
+E | 0
+S
+wait
+= 1
+= t
+= n
+= 2
+= C BEGIN
+= Z T
+Q rollback
+wait
+= C ROLLBACK
+= Z I
+
+# django get_table_list
+P | SELECT c.relname, CASE WHEN c.relispartition THEN 'p' WHEN c.relkind IN ('m', 'v') THEN 'v' ELSE 't' END, obj_description(c.oid, 'pg_class') FROM pg_catalog.pg_class c LEFT JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind IN ('f', 'm', 'p', 'r', 'v') AND n.nspname NOT IN ('pg_catalog', 'pg_toast') AND pg_catalog.pg_table_is_visible(c.oid) |
+D S
+B | | |  |
+E | 0
+S
+wait
+= 1
+= t
+= T relname:19:64:-1 case:25:-1:-1 obj_description:25:-1:-1
+= 2
+= D Mixed | t | NULL
+= D active_users | v | NULL
+= D post_tags | t | NULL
+= D posts | t | NULL
+= D users | t | NULL
+= C SELECT 5
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# django get_table_description
+P | SELECT a.attname AS column_name, NOT (a.attnotnull OR (t.typtype = 'd' AND t.typnotnull)) AS is_nullable, pg_get_expr(ad.adbin, ad.adrelid) AS column_default, CASE WHEN collname = 'default' THEN NULL ELSE collname END AS collation, a.attidentity != '' AS is_autofield, col_description(a.attrelid, a.attnum) AS column_comment FROM pg_attribute a LEFT JOIN pg_attrdef ad ON a.attrelid = ad.adrelid AND a.attnum = ad.adnum LEFT JOIN pg_collation co ON a.attcollation = co.oid JOIN pg_type t ON a.atttypid = t.oid JOIN pg_class c ON a.attrelid = c.oid JOIN pg_namespace n ON c.relnamespace = n.oid WHERE c.relkind IN ('f', 'm', 'p', 'r', 'v') AND c.relname = $1 AND n.nspname NOT IN ('pg_catalog', 'pg_toast') AND pg_catalog.pg_table_is_visible(c.oid) |
+D S
+B | | | users |
+E | 0
+S
+wait
+= 1
+= t 19
+= T column_name:19:64:-1 is_nullable:16:1:-1 column_default:25:-1:-1 collation:19:64:-1 is_autofield:16:1:-1 column_comment:25:-1:-1
+= 2
+= D active | t | true | NULL | f | NULL
+= D age | t | 5 | NULL | f | NULL
+= D cmax | f | NULL | NULL | f | NULL
+= D cmin | f | NULL | NULL | f | NULL
+= D created | t | NULL | NULL | f | NULL
+= D ctid | f | NULL | NULL | f | NULL
+= D email | f | NULL | NULL | f | NULL
+= D id | f | nextval('users_id_seq'::regclass) | NULL | f | NULL
+= D name | t | NULL | NULL | f | NULL
+= D price | t | NULL | NULL | f | NULL
+= D tableoid | f | NULL | NULL | f | NULL
+= D tags | t | NULL | NULL | f | NULL
+= D xmax | f | NULL | NULL | f | NULL
+= D xmin | f | NULL | NULL | f | NULL
+= C SELECT 14
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# django get_sequences
+P | SELECT s.relname AS sequence_name, a.attname AS colname FROM pg_class s JOIN pg_depend d ON d.objid = s.oid AND d.classid = 'pg_class'::regclass AND d.refclassid = 'pg_class'::regclass JOIN pg_attribute a ON d.refobjid = a.attrelid AND d.refobjsubid = a.attnum JOIN pg_class tbl ON tbl.oid = d.refobjid AND tbl.relname = $1 AND pg_catalog.pg_table_is_visible(tbl.oid) WHERE s.relkind = 'S'; |
+D S
+B | | | users |
+E | 0
+S
+wait
+= 1
+= t 19
+= T sequence_name:19:64:-1 colname:19:64:-1
+= 2
+= D users_id_seq | id
+= C SELECT 1
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# django get_relations
+P | SELECT a1.attname, c2.relname, a2.attname FROM pg_constraint con LEFT JOIN pg_class c1 ON con.conrelid = c1.oid LEFT JOIN pg_class c2 ON con.confrelid = c2.oid LEFT JOIN pg_attribute a1 ON c1.oid = a1.attrelid AND a1.attnum = con.conkey[1] LEFT JOIN pg_attribute a2 ON c2.oid = a2.attrelid AND a2.attnum = con.confkey[1] WHERE c1.relname = $1 AND con.contype = 'f' AND c1.relnamespace = c2.relnamespace AND pg_catalog.pg_table_is_visible(c1.oid) |
+D S
+B | | | posts |
+E | 0
+S
+wait
+= 1
+= t 19
+= T attname:19:64:-1 relname:19:64:-1 attname:19:64:-1
+= 2
+= D user_id | users | id
+= C SELECT 1
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# django get_constraints(1)
+P | SELECT c.conname, array( SELECT attname FROM unnest(c.conkey) WITH ORDINALITY cols(colid, arridx) JOIN pg_attribute AS ca ON cols.colid = ca.attnum WHERE ca.attrelid = c.conrelid ORDER BY cols.arridx ), c.contype, (SELECT fkc.relname || '.' || fka.attname FROM pg_attribute AS fka JOIN pg_class AS fkc ON fka.attrelid = fkc.oid WHERE fka.attrelid = c.confrelid AND fka.attnum = c.confkey[1]), cl.reloptions FROM pg_constraint AS c JOIN pg_class AS cl ON c.conrelid = cl.oid WHERE cl.relname = $1 AND pg_catalog.pg_table_is_visible(cl.oid) |
+D S
+B | | | posts |
+E | 0
+S
+wait
+= 1
+= t 19
+= T conname:19:64:-1 array:1003:-1:-1 contype:18:1:-1 ?column?:25:-1:-1 reloptions:1009:-1:-1
+= 2
+= D posts_id_not_null | {id} | n | NULL | NULL
+= D posts_pkey | {id} | p | NULL | NULL
+= D posts_slug_key | {slug} | u | NULL | NULL
+= D posts_title_not_null | {title} | n | NULL | NULL
+= D posts_user_id_fkey | {user_id} | f | users.id | NULL
+= D posts_user_id_not_null | {user_id} | n | NULL | NULL
+= C SELECT 6
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# django get_constraints(2 indexes)
+P | SELECT indexname, array_agg(attname ORDER BY arridx), indisunique, indisprimary, array_agg(ordering ORDER BY arridx), amname, exprdef, s2.attoptions FROM ( SELECT c2.relname as indexname, idx.*, attr.attname, am.amname, CASE WHEN idx.indexprs IS NOT NULL THEN pg_get_indexdef(idx.indexrelid) END AS exprdef, CASE am.amname WHEN $1 THEN CASE (option & 1) WHEN 1 THEN 'DESC' ELSE 'ASC' END END as ordering, c2.reloptions as attoptions FROM ( SELECT * FROM pg_index i, unnest(i.indkey, i.indoption) WITH ORDINALITY koi(key, option, arridx) ) idx LEFT JOIN pg_class c ON idx.indrelid = c.oid LEFT JOIN pg_class c2 ON idx.indexrelid = c2.oid LEFT JOIN pg_am am ON c2.relam = am.oid LEFT JOIN pg_attribute attr ON attr.attrelid = c.oid AND attr.attnum = idx.key WHERE c.relname = $2 AND pg_catalog.pg_table_is_visible(c.oid) ) s2 GROUP BY indexname, indisunique, indisprimary, amname, exprdef, attoptions; |
+D S
+B | | | btree, posts |
+E | 0
+S
+wait
+= 1
+= t 19 19
+= T indexname:19:64:-1 array_agg:1003:-1:-1 indisunique:16:1:-1 indisprimary:16:1:-1 array_agg:1009:-1:-1 amname:19:64:-1 exprdef:25:-1:-1 attoptions:1009:-1:-1
+= 2
+= D posts_pkey | {id} | t | t | {ASC} | btree | NULL | NULL
+= D posts_slug_key | {slug} | t | f | {ASC} | btree | NULL | NULL
+= D posts_user_title_idx | {user_id,title} | f | f | {ASC,ASC} | btree | NULL | NULL
+= C SELECT 3
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# django get_constraints inlined for users
+P | SELECT c.conname, array( SELECT attname FROM unnest(c.conkey) WITH ORDINALITY cols(colid, arridx) JOIN pg_attribute AS ca ON cols.colid = ca.attnum WHERE ca.attrelid = c.conrelid ORDER BY cols.arridx ), c.contype, (SELECT fkc.relname || '.' || fka.attname FROM pg_attribute AS fka JOIN pg_class AS fkc ON fka.attrelid = fkc.oid WHERE fka.attrelid = c.confrelid AND fka.attnum = c.confkey[1]), cl.reloptions FROM pg_constraint AS c JOIN pg_class AS cl ON c.conrelid = cl.oid WHERE cl.relname = 'users' AND pg_catalog.pg_table_is_visible(cl.oid) |
+D S
+B | | |  |
+E | 0
+S
+wait
+= 1
+= t
+= T conname:19:64:-1 array:1003:-1:-1 contype:18:1:-1 ?column?:25:-1:-1 reloptions:1009:-1:-1
+= 2
+= D users_age_check | {age} | c | NULL | NULL
+= D users_email_not_null | {email} | n | NULL | NULL
+= D users_id_not_null | {id} | n | NULL | NULL
+= D users_pkey | {id} | p | NULL | NULL
+= C SELECT 4
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# django indexes inlined
+P | SELECT indexname, array_agg(attname ORDER BY arridx), indisunique, indisprimary, array_agg(ordering ORDER BY arridx), amname, exprdef, s2.attoptions FROM ( SELECT c2.relname as indexname, idx.*, attr.attname, am.amname, CASE WHEN idx.indexprs IS NOT NULL THEN pg_get_indexdef(idx.indexrelid) END AS exprdef, CASE am.amname WHEN 'btree' THEN CASE (option & 1) WHEN 1 THEN 'DESC' ELSE 'ASC' END END as ordering, c2.reloptions as attoptions FROM ( SELECT * FROM pg_index i, unnest(i.indkey, i.indoption) WITH ORDINALITY koi(key, option, arridx) ) idx LEFT JOIN pg_class c ON idx.indrelid = c.oid LEFT JOIN pg_class c2 ON idx.indexrelid = c2.oid LEFT JOIN pg_am am ON c2.relam = am.oid LEFT JOIN pg_attribute attr ON attr.attrelid = c.oid AND attr.attnum = idx.key WHERE c.relname = 'posts' AND pg_catalog.pg_table_is_visible(c.oid) ) s2 GROUP BY indexname, indisunique, indisprimary, amname, exprdef, attoptions; |
+D S
+B | | |  |
+E | 0
+S
+wait
+= 1
+= t
+= T indexname:19:64:-1 array_agg:1003:-1:-1 indisunique:16:1:-1 indisprimary:16:1:-1 array_agg:1009:-1:-1 amname:19:64:-1 exprdef:25:-1:-1 attoptions:1009:-1:-1
+= 2
+= D posts_pkey | {id} | t | t | {ASC} | btree | NULL | NULL
+= D posts_slug_key | {slug} | t | f | {ASC} | btree | NULL | NULL
+= D posts_user_title_idx | {user_id,title} | f | f | {ASC,ASC} | btree | NULL | NULL
+= C SELECT 3
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# known: django set tz: PostgreSQL reports the time zone again
+P | SELECT set_config('TimeZone', $1, false) |
+D S
+B | | | UTC |
+E | 0
+S
+wait
+= 1
+= t 25
+= T set_config:25:-1:-1
+= 2
+= D UTC
+= C SELECT 1
+= S TimeZone=UTC
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# django assume role/lock
+P | SELECT 1 AS "a" FROM "users" WHERE "users"."id" = 1 LIMIT 1 |
+D S
+B | | |  |
+E | 0
+S
+wait
+= 1
+= t
+= T a:23:4:-1
+= 2
+= D 1
+= C SELECT 1
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# django set constraints
+P | SET CONSTRAINTS ALL IMMEDIATE |
+D S
+B | | |  |
+E | 0
+S
+wait
+= 1
+= t
+= n
+= 2
+= N VWARNING C25P01
+= C SET CONSTRAINTS
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# django create migrations table
+P | CREATE TABLE "django_migrations" ("id" bigint NOT NULL PRIMARY KEY GENERATED BY DEFAULT AS IDENTITY, "app" varchar(255) NOT NULL, "name" varchar(255) NOT NULL, "applied" timestamp with time zone NOT NULL) |
+D S
+B | | |  |
+E | 0
+S
+wait
+= 1
+= t
+= n
+= 2
+= C CREATE TABLE
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# django server-side cursor
+P | DECLARE "_django_curs_1" NO SCROLL CURSOR WITH HOLD FOR SELECT "users"."id" FROM "users" |
+D S
+B | | |  |
+E | 0
+S
+wait
+= 1
+= t
+= n
+= 2
+= C DECLARE CURSOR
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# known: npgsql version: the version
+P | SELECT version() |
+D S
+B | | |  |
+E | 0
+S
+wait
+= 1
+= t
+= T version:25:-1:-1
+= 2
+= D PostgreSQL 18.7 (Ubuntu 18.7-1.pgdg24.04+5) on x86_64-pc-linux-gnu, compiled by gcc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0, 64-bit
+= C SELECT 1
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# known: npgsql GenerateLoadTypesQuery: types that are not supported, and the row types of tables
+P | SELECT ns.nspname, t.oid, t.typname, t.typtype, t.typnotnull, t.elemtypoid FROM ( SELECT typ.oid, typ.typnamespace, typ.typname, typ.typtype, typ.typrelid, typ.typnotnull, typ.relkind, elemtyp.oid AS elemtypoid, elemtyp.typname AS elemtypname, elemcls.relkind AS elemrelkind, CASE WHEN elemproc.proname='array_recv' THEN 'a' ELSE elemtyp.typtype END AS elemtyptype , typ.typcategory FROM ( SELECT typ.oid, typnamespace, typname, typrelid, typnotnull, relkind, typelem AS elemoid, CASE WHEN proc.proname='array_recv' THEN 'a' ELSE typ.typtype END AS typtype, CASE WHEN proc.proname='array_recv' THEN typ.typelem WHEN typ.typtype='r' THEN rngsubtype WHEN typ.typtype='m' THEN (SELECT rngtypid FROM pg_range WHERE rngmultitypid = typ.oid) WHEN typ.typtype='d' THEN typ.typbasetype END AS elemtypoid , typ.typcategory FROM pg_type AS typ LEFT JOIN pg_class AS cls ON (cls.oid = typ.typrelid) LEFT JOIN pg_proc AS proc ON proc.oid = typ.typreceive LEFT JOIN pg_range ON (pg_range.rngtypid = typ.oid) ) AS typ LEFT JOIN pg_type AS elemtyp ON elemtyp.oid = elemtypoid LEFT JOIN pg_class AS elemcls ON (elemcls.oid = elemtyp.typrelid) LEFT JOIN pg_proc AS elemproc ON elemproc.oid = elemtyp.typreceive ) AS t JOIN pg_namespace AS ns ON (ns.oid = typnamespace) WHERE ( typtype IN ('b', 'r', 'm', 'e', 'd') OR (typtype = 'c' AND relkind='c') OR (typtype = 'p' AND typname IN ('record', 'void', 'unknown')) OR (typtype = 'a' AND ( elemtyptype IN ('b', 'r', 'm', 'e', 'd') OR (elemtyptype = 'p' AND elemtypname IN ('record', 'void')) OR (elemtyptype = 'c' AND elemrelkind='c') ))) ORDER BY CASE WHEN typtype IN ('b', 'e', 'p') THEN 0 WHEN typtype = 'c' THEN 1 WHEN typtype = 'r' THEN 2 WHEN typtype = 'm' THEN 3 WHEN typtype = 'd' AND elemtyptype <> 'a' THEN 4 WHEN typtype = 'a' THEN 5 WHEN typtype = 'd' AND elemtyptype = 'a' THEN 6 END; |
+D S
+B | | |  |
+E | 0
+S
+wait
+= 1
+= t
+= T nspname:19:64:-1 oid:26:4:-1 typname:19:64:-1 typtype:18:1:-1 typnotnull:16:1:-1 elemtypoid:26:4:-1
+= 2
+= D pg_catalog | 700 | float4 | b | f | NULL
+= D pg_catalog | 23 | int4 | b | f | NULL
+= D pg_catalog | 24 | regproc | b | f | NULL
+= D pg_catalog | 25 | text | b | f | NULL
+= D pg_catalog | 26 | oid | b | f | NULL
+= D pg_catalog | 27 | tid | b | f | NULL
+= D pg_catalog | 28 | xid | b | f | NULL
+= D pg_catalog | 29 | cid | b | f | NULL
+= D pg_catalog | 30 | oidvector | b | f | NULL
+= D pg_catalog | 114 | json | b | f | NULL
+= D pg_catalog | 142 | xml | b | f | NULL
+= D pg_catalog | 194 | pg_node_tree | b | f | NULL
+= D pg_catalog | 3361 | pg_ndistinct | b | f | NULL
+= D pg_catalog | 3402 | pg_dependencies | b | f | NULL
+= D pg_catalog | 5017 | pg_mcv_list | b | f | NULL
+= D pg_catalog | 5069 | xid8 | b | f | NULL
+= D pg_catalog | 600 | point | b | f | NULL
+= D pg_catalog | 601 | lseg | b | f | NULL
+= D pg_catalog | 602 | path | b | f | NULL
+= D pg_catalog | 603 | box | b | f | NULL
+= D pg_catalog | 604 | polygon | b | f | NULL
+= D pg_catalog | 628 | line | b | f | NULL
+= D pg_catalog | 22 | int2vector | b | f | NULL
+= D pg_catalog | 701 | float8 | b | f | NULL
+= D pg_catalog | 705 | unknown | p | f | NULL
+= D pg_catalog | 718 | circle | b | f | NULL
+= D pg_catalog | 790 | money | b | f | NULL
+= D pg_catalog | 829 | macaddr | b | f | NULL
+= D pg_catalog | 869 | inet | b | f | NULL
+= D pg_catalog | 650 | cidr | b | f | NULL
+= D pg_catalog | 774 | macaddr8 | b | f | NULL
+= D pg_catalog | 1033 | aclitem | b | f | NULL
+= D pg_catalog | 1042 | bpchar | b | f | NULL
+= D pg_catalog | 1043 | varchar | b | f | NULL
+= D pg_catalog | 1082 | date | b | f | NULL
+= D pg_catalog | 1083 | time | b | f | NULL
+= D pg_catalog | 1114 | timestamp | b | f | NULL
+= D pg_catalog | 1184 | timestamptz | b | f | NULL
+= D pg_catalog | 1186 | interval | b | f | NULL
+= D pg_catalog | 1266 | timetz | b | f | NULL
+= D pg_catalog | 1560 | bit | b | f | NULL
+= D pg_catalog | 1562 | varbit | b | f | NULL
+= D pg_catalog | 1700 | numeric | b | f | NULL
+= D pg_catalog | 1790 | refcursor | b | f | NULL
+= D pg_catalog | 2202 | regprocedure | b | f | NULL
+= D pg_catalog | 2203 | regoper | b | f | NULL
+= D pg_catalog | 2204 | regoperator | b | f | NULL
+= D pg_catalog | 2205 | regclass | b | f | NULL
+= D pg_catalog | 4191 | regcollation | b | f | NULL
+= D pg_catalog | 2206 | regtype | b | f | NULL
+= D pg_catalog | 4096 | regrole | b | f | NULL
+= D pg_catalog | 4089 | regnamespace | b | f | NULL
+= D pg_catalog | 2950 | uuid | b | f | NULL
+= D pg_catalog | 3220 | pg_lsn | b | f | NULL
+= D pg_catalog | 3614 | tsvector | b | f | NULL
+= D pg_catalog | 3642 | gtsvector | b | f | NULL
+= D pg_catalog | 3615 | tsquery | b | f | NULL
+= D pg_catalog | 3734 | regconfig | b | f | NULL
+= D pg_catalog | 3769 | regdictionary | b | f | NULL
+= D pg_catalog | 3802 | jsonb | b | f | NULL
+= D pg_catalog | 4072 | jsonpath | b | f | NULL
+= D pg_catalog | 2970 | txid_snapshot | b | f | NULL
+= D pg_catalog | 5038 | pg_snapshot | b | f | NULL
+= D pg_catalog | 2249 | record | p | f | NULL
+= D pg_catalog | 16 | bool | b | f | NULL
+= D pg_catalog | 17 | bytea | b | f | NULL
+= D pg_catalog | 2278 | void | p | f | NULL
+= D pg_catalog | 4600 | pg_brin_bloom_summary | b | f | NULL
+= D pg_catalog | 4601 | pg_brin_minmax_multi_summary | b | f | NULL
+= D pg_catalog | 18 | char | b | f | NULL
+= D pg_catalog | 19 | name | b | f | NULL
+= D pg_catalog | 20 | int8 | b | f | NULL
+= D pg_catalog | 21 | int2 | b | f | NULL
+= D pg_catalog | 3908 | tsrange | r | f | 1114
+= D pg_catalog | 3904 | int4range | r | f | 23
+= D pg_catalog | 3906 | numrange | r | f | 1700
+= D pg_catalog | 3912 | daterange | r | f | 1082
+= D pg_catalog | 3926 | int8range | r | f | 20
+= D pg_catalog | 3910 | tstzrange | r | f | 1184
+= D pg_catalog | 4534 | tstzmultirange | m | f | 3910
+= D pg_catalog | 4535 | datemultirange | m | f | 3912
+= D pg_catalog | 4536 | int8multirange | m | f | 3926
+= D pg_catalog | 4451 | int4multirange | m | f | 3904
+= D pg_catalog | 4532 | nummultirange | m | f | 3906
+= D pg_catalog | 4533 | tsmultirange | m | f | 3908
+= D information_schema | 13292 | character_data | d | f | 1043
+= D information_schema | 13289 | cardinal_number | d | f | 23
+= D information_schema | 13302 | yes_or_no | d | f | 1043
+= D information_schema | 13300 | time_stamp | d | f | 1184
+= D information_schema | 13294 | sql_identifier | d | f | 19
+= D information_schema | 13301 | _yes_or_no | a | f | 13302
+= D pg_catalog | 2287 | _record | a | f | 2249
+= D pg_catalog | 1000 | _bool | a | f | 16
+= D pg_catalog | 1001 | _bytea | a | f | 17
+= D pg_catalog | 1002 | _char | a | f | 18
+= D pg_catalog | 1003 | _name | a | f | 19
+= D pg_catalog | 1016 | _int8 | a | f | 20
+= D pg_catalog | 1005 | _int2 | a | f | 21
+= D pg_catalog | 1006 | _int2vector | a | f | 22
+= D pg_catalog | 1007 | _int4 | a | f | 23
+= D pg_catalog | 1008 | _regproc | a | f | 24
+= D pg_catalog | 1009 | _text | a | f | 25
+= D pg_catalog | 1028 | _oid | a | f | 26
+= D pg_catalog | 1010 | _tid | a | f | 27
+= D pg_catalog | 1011 | _xid | a | f | 28
+= D pg_catalog | 1012 | _cid | a | f | 29
+= D pg_catalog | 1013 | _oidvector | a | f | 30
+= D pg_catalog | 199 | _json | a | f | 114
+= D pg_catalog | 143 | _xml | a | f | 142
+= D pg_catalog | 271 | _xid8 | a | f | 5069
+= D pg_catalog | 1017 | _point | a | f | 600
+= D pg_catalog | 1018 | _lseg | a | f | 601
+= D pg_catalog | 1019 | _path | a | f | 602
+= D pg_catalog | 1020 | _box | a | f | 603
+= D pg_catalog | 1027 | _polygon | a | f | 604
+= D pg_catalog | 629 | _line | a | f | 628
+= D pg_catalog | 1021 | _float4 | a | f | 700
+= D pg_catalog | 1022 | _float8 | a | f | 701
+= D pg_catalog | 719 | _circle | a | f | 718
+= D pg_catalog | 791 | _money | a | f | 790
+= D pg_catalog | 1040 | _macaddr | a | f | 829
+= D pg_catalog | 1041 | _inet | a | f | 869
+= D pg_catalog | 651 | _cidr | a | f | 650
+= D pg_catalog | 775 | _macaddr8 | a | f | 774
+= D pg_catalog | 1034 | _aclitem | a | f | 1033
+= D pg_catalog | 1014 | _bpchar | a | f | 1042
+= D pg_catalog | 1015 | _varchar | a | f | 1043
+= D pg_catalog | 1182 | _date | a | f | 1082
+= D pg_catalog | 1183 | _time | a | f | 1083
+= D pg_catalog | 1115 | _timestamp | a | f | 1114
+= D pg_catalog | 1185 | _timestamptz | a | f | 1184
+= D pg_catalog | 1187 | _interval | a | f | 1186
+= D pg_catalog | 1270 | _timetz | a | f | 1266
+= D pg_catalog | 1561 | _bit | a | f | 1560
+= D pg_catalog | 1563 | _varbit | a | f | 1562
+= D pg_catalog | 1231 | _numeric | a | f | 1700
+= D pg_catalog | 2201 | _refcursor | a | f | 1790
+= D pg_catalog | 2207 | _regprocedure | a | f | 2202
+= D pg_catalog | 2208 | _regoper | a | f | 2203
+= D pg_catalog | 2209 | _regoperator | a | f | 2204
+= D pg_catalog | 2210 | _regclass | a | f | 2205
+= D pg_catalog | 4192 | _regcollation | a | f | 4191
+= D pg_catalog | 2211 | _regtype | a | f | 2206
+= D pg_catalog | 4097 | _regrole | a | f | 4096
+= D pg_catalog | 4090 | _regnamespace | a | f | 4089
+= D pg_catalog | 2951 | _uuid | a | f | 2950
+= D pg_catalog | 3221 | _pg_lsn | a | f | 3220
+= D pg_catalog | 3643 | _tsvector | a | f | 3614
+= D pg_catalog | 3644 | _gtsvector | a | f | 3642
+= D pg_catalog | 3645 | _tsquery | a | f | 3615
+= D pg_catalog | 3735 | _regconfig | a | f | 3734
+= D pg_catalog | 3770 | _regdictionary | a | f | 3769
+= D pg_catalog | 3807 | _jsonb | a | f | 3802
+= D pg_catalog | 4073 | _jsonpath | a | f | 4072
+= D pg_catalog | 2949 | _txid_snapshot | a | f | 2970
+= D pg_catalog | 5039 | _pg_snapshot | a | f | 5038
+= D pg_catalog | 3905 | _int4range | a | f | 3904
+= D pg_catalog | 3907 | _numrange | a | f | 3906
+= D pg_catalog | 3909 | _tsrange | a | f | 3908
+= D pg_catalog | 3911 | _tstzrange | a | f | 3910
+= D pg_catalog | 3913 | _daterange | a | f | 3912
+= D pg_catalog | 3927 | _int8range | a | f | 3926
+= D pg_catalog | 6150 | _int4multirange | a | f | 4451
+= D pg_catalog | 6151 | _nummultirange | a | f | 4532
+= D pg_catalog | 6152 | _tsmultirange | a | f | 4533
+= D pg_catalog | 6153 | _tstzmultirange | a | f | 4534
+= D pg_catalog | 6155 | _datemultirange | a | f | 4535
+= D pg_catalog | 6157 | _int8multirange | a | f | 4536
+= D information_schema | 13288 | _cardinal_number | a | f | 13289
+= D information_schema | 13291 | _character_data | a | f | 13292
+= D information_schema | 13293 | _sql_identifier | a | f | 13294
+= D information_schema | 13299 | _time_stamp | a | f | 13300
+= C SELECT 172
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# npgsql GenerateLoadCompositeTypesQuery
+P | SELECT typ.oid, att.attname, att.atttypid FROM pg_type AS typ JOIN pg_namespace AS ns ON (ns.oid = typ.typnamespace) JOIN pg_class AS cls ON (cls.oid = typ.typrelid) JOIN pg_attribute AS att ON (att.attrelid = typ.typrelid) WHERE (typ.typtype = 'c' AND cls.relkind='c') AND attnum > 0 AND -- Don't load system attributes NOT attisdropped ORDER BY typ.oid, att.attnum; |
+D S
+B | | |  |
+E | 0
+S
+wait
+= E VERROR C42601
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# npgsql GenerateLoadEnumFieldsQuery
+P | SELECT pg_type.oid, enumlabel FROM pg_enum JOIN pg_type ON pg_type.oid=enumtypid ORDER BY oid, enumsortorder; |
+D S
+B | | |  |
+E | 0
+S
+wait
+= 1
+= t
+= T oid:26:4:-1 enumlabel:19:64:-1
+= 2
+= C SELECT 0
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# sequelize describeTable
+P | SELECT pk.constraint_type as "Constraint",c.column_name as "Field", c.column_default as "Default",c.is_nullable as "Null", (CASE WHEN c.udt_name = 'hstore' THEN c.udt_name ELSE c.data_type END) || (CASE WHEN c.character_maximum_length IS NOT NULL THEN '(' || c.character_maximum_length || ')' ELSE '' END) as "Type", (SELECT array_agg(e.enumlabel) FROM pg_catalog.pg_type t JOIN pg_catalog.pg_enum e ON t.oid=e.enumtypid WHERE t.typname=c.udt_name) AS "special", (SELECT pgd.description FROM pg_catalog.pg_statio_all_tables AS st INNER JOIN pg_catalog.pg_description pgd on (pgd.objoid=st.relid) WHERE c.ordinal_position=pgd.objsubid AND c.table_name=st.relname) AS "Comment" FROM information_schema.columns c LEFT JOIN (SELECT tc.table_schema, tc.table_name, cu.column_name, tc.constraint_type FROM information_schema.TABLE_CONSTRAINTS tc JOIN information_schema.KEY_COLUMN_USAGE cu ON tc.table_schema=cu.table_schema and tc.table_name=cu.table_name and tc.constraint_name=cu.constraint_name and tc.constraint_type='PRIMARY KEY') pk ON pk.table_schema=c.table_schema AND pk.table_name=c.table_name AND pk.column_name=c.column_name WHERE c.table_name = 'users' AND c.table_schema = 'public' |
+D S
+B | | |  |
+E | 0
+S
+wait
+= 1
+= t
+= T Constraint:1043:-1:-1 Field:19:64:-1 Default:1043:-1:-1 Null:1043:-1:7 Type:25:-1:-1 special:1003:-1:-1 Comment:25:-1:-1
+= 2
+= D NULL | active | true | YES | boolean | NULL | NULL
+= D NULL | age | 5 | YES | integer | NULL | NULL
+= D NULL | created | NULL | YES | timestamp with time zone | NULL | NULL
+= D NULL | email | NULL | NO | character varying(255) | NULL | NULL
+= D NULL | name | NULL | YES | text | NULL | NULL
+= D NULL | price | NULL | YES | numeric | NULL | NULL
+= D NULL | tags | NULL | YES | ARRAY | NULL | NULL
+= D PRIMARY KEY | id | nextval('users_id_seq'::regclass) | NO | integer | NULL | NULL
+= C SELECT 8
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# sequelize showIndexes
+P | SELECT i.relname AS name, ix.indisprimary AS primary, ix.indisunique AS unique, ix.indkey AS indkey, array_agg(a.attnum) as column_indexes, array_agg(a.attname) AS column_names, pg_get_indexdef(ix.indexrelid) AS definition FROM pg_class t, pg_class i, pg_index ix, pg_attribute a WHERE t.oid = ix.indrelid AND i.oid = ix.indexrelid AND a.attrelid = t.oid AND t.relkind = 'r' and t.relname = 'posts' GROUP BY i.relname, ix.indexrelid, ix.indisprimary, ix.indisunique, ix.indkey ORDER BY i.relname; |
+D S
+B | | |  |
+E | 0
+S
+wait
+= 1
+= t
+= T name:19:64:-1 primary:16:1:-1 unique:16:1:-1 indkey:22:-1:-1 column_indexes:1005:-1:-1 column_names:1003:-1:-1 definition:25:-1:-1
+= 2
+= D posts_pkey | t | t | 1 | {-6,-5,-4,-3,-2,-1,1,2,3,4} | {tableoid,cmax,xmax,cmin,xmin,ctid,id,user_id,title,slug} | CREATE UNIQUE INDEX posts_pkey ON public.posts USING btree (id)
+= D posts_slug_key | f | t | 4 | {-6,-5,-4,-3,-2,-1,1,2,3,4} | {tableoid,cmax,xmax,cmin,xmin,ctid,id,user_id,title,slug} | CREATE UNIQUE INDEX posts_slug_key ON public.posts USING btree (slug)
+= D posts_user_title_idx | f | f | 2 3 | {-6,-5,-4,-3,-2,-1,1,2,3,4} | {tableoid,cmax,xmax,cmin,xmin,ctid,id,user_id,title,slug} | CREATE INDEX posts_user_title_idx ON public.posts USING btree (user_id, title)
+= C SELECT 3
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# sequelize fk refs
+P | SELECT DISTINCT tc.constraint_name as constraint_name, tc.constraint_schema as constraint_schema, tc.constraint_catalog as constraint_catalog, tc.table_name as table_name,tc.table_schema as table_schema,tc.table_catalog as table_catalog,tc.initially_deferred as initially_deferred,tc.is_deferrable as is_deferrable,kcu.column_name as column_name,ccu.table_schema AS referenced_table_schema,ccu.table_catalog AS referenced_table_catalog,ccu.table_name AS referenced_table_name,ccu.column_name AS referenced_column_name FROM information_schema.table_constraints AS tc JOIN information_schema.key_column_usage AS kcu ON tc.constraint_name = kcu.constraint_name JOIN information_schema.constraint_column_usage AS ccu ON ccu.constraint_name = tc.constraint_name WHERE constraint_type = 'FOREIGN KEY' AND tc.table_name = 'posts' |
+D S
+B | | |  |
+E | 0
+S
+wait
+= 1
+= t
+= T constraint_name:19:64:-1 constraint_schema:19:64:-1 constraint_catalog:19:64:-1 table_name:19:64:-1 table_schema:19:64:-1 table_catalog:19:64:-1 initially_deferred:1043:-1:7 is_deferrable:1043:-1:7 column_name:19:64:-1 referenced_table_schema:19:64:-1 referenced_table_catalog:19:64:-1 referenced_table_name:19:64:-1 referenced_column_name:19:64:-1
+= 2
+= D posts_user_id_fkey | public | dovetail_protocol_clients | posts | public | dovetail_protocol_clients | NO | NO | user_id | public | dovetail_protocol_clients | users | id
+= C SELECT 1
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# sequelize showTables
+P | SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_type LIKE '%TABLE' AND table_name != 'spatial_ref_sys'; |
+D S
+B | | |  |
+E | 0
+S
+wait
+= 1
+= t
+= T table_name:19:64:-1
+= 2
+= D Mixed
+= D django_migrations
+= D post_tags
+= D posts
+= D users
+= C SELECT 5
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# known: sequelize types: there are no ranges
+P | WITH ranges AS ( SELECT pg_range.rngtypid, pg_type.typname AS rngtypname, pg_type.typarray AS rngtyparray, pg_range.rngsubtype FROM pg_range LEFT OUTER JOIN pg_type ON pg_type.oid = pg_range.rngtypid)SELECT pg_type.typname, pg_type.typtype, pg_type.oid, pg_type.typarray, ranges.rngtypname, ranges.rngtypid, ranges.rngtyparray FROM pg_type LEFT OUTER JOIN ranges ON pg_type.oid = ranges.rngsubtype WHERE (pg_type.typtype IN('b', 'e')) AND pg_type.oid IN (16,20,21,23,25,1043,1700); |
+D S
+B | | |  |
+E | 0
+S
+wait
+= 1
+= t
+= T typname:19:64:-1 typtype:18:1:-1 oid:26:4:-1 typarray:26:4:-1 rngtypname:19:64:-1 rngtypid:26:4:-1 rngtyparray:26:4:-1
+= 2
+= D bool | b | 16 | 1000 | NULL | NULL | NULL
+= D int2 | b | 21 | 1005 | NULL | NULL | NULL
+= D int4 | b | 23 | 1007 | int4range | 3904 | 3905
+= D int8 | b | 20 | 1016 | int8range | 3926 | 3927
+= D numeric | b | 1700 | 1231 | numrange | 3906 | 3907
+= D text | b | 25 | 1009 | NULL | NULL | NULL
+= D varchar | b | 1043 | 1015 | NULL | NULL | NULL
+= C SELECT 7
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# known: sequelize show: the version
+P | SHOW SERVER_VERSION |
+D S
+B | | |  |
+E | 0
+S
+wait
+= 1
+= t
+= T server_version:25:-1:-1
+= 2
+= D 18.7 (Ubuntu 18.7-1.pgdg24.04+5)
+= C SHOW
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# knex hasTable
+P | select * from information_schema.tables where table_name = $1 and table_schema = current_schema() |
+D S
+B | | | users |
+E | 0
+S
+wait
+= 1
+= t 19
+= T table_catalog:19:64:-1 table_schema:19:64:-1 table_name:19:64:-1 table_type:1043:-1:-1 self_referencing_column_name:19:64:-1 reference_generation:1043:-1:-1 user_defined_type_catalog:19:64:-1 user_defined_type_schema:19:64:-1 user_defined_type_name:19:64:-1 is_insertable_into:1043:-1:7 is_typed:1043:-1:7 commit_action:1043:-1:-1
+= 2
+= D dovetail_protocol_clients | public | users | BASE TABLE | NULL | NULL | NULL | NULL | NULL | YES | NO | NULL
+= C SELECT 1
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# knex hasColumn
+P | select * from information_schema.columns where table_name = $1 and column_name = $2 and table_schema = current_schema() |
+D S
+B | | | users, email |
+E | 0
+S
+wait
+= 1
+= t 19 19
+= T table_catalog:19:64:-1 table_schema:19:64:-1 table_name:19:64:-1 column_name:19:64:-1 ordinal_position:23:4:-1 column_default:1043:-1:-1 is_nullable:1043:-1:7 data_type:1043:-1:-1 character_maximum_length:23:4:-1 character_octet_length:23:4:-1 numeric_precision:23:4:-1 numeric_precision_radix:23:4:-1 numeric_scale:23:4:-1 datetime_precision:23:4:-1 interval_type:1043:-1:-1 interval_precision:23:4:-1 character_set_catalog:19:64:-1 character_set_schema:19:64:-1 character_set_name:19:64:-1 collation_catalog:19:64:-1 collation_schema:19:64:-1 collation_name:19:64:-1 domain_catalog:19:64:-1 domain_schema:19:64:-1 domain_name:19:64:-1 udt_catalog:19:64:-1 udt_schema:19:64:-1 udt_name:19:64:-1 scope_catalog:19:64:-1 scope_schema:19:64:-1 scope_name:19:64:-1 maximum_cardinality:23:4:-1 dtd_identifier:19:64:-1 is_self_referencing:1043:-1:7 is_identity:1043:-1:7 identity_generation:1043:-1:-1 identity_start:1043:-1:-1 identity_increment:1043:-1:-1 identity_maximum:1043:-1:-1 identity_minimum:1043:-1:-1 identity_cycle:1043:-1:7 is_generated:1043:-1:-1 generation_expression:1043:-1:-1 is_updatable:1043:-1:7
+= 2
+= D dovetail_protocol_clients | public | users | email | 2 | NULL | NO | character varying | 255 | 1020 | NULL | NULL | NULL | NULL | NULL | NULL | NULL | NULL | NULL | NULL | NULL | NULL | NULL | NULL | NULL | dovetail_protocol_clients | pg_catalog | varchar | NULL | NULL | NULL | NULL | 2 | NO | NO | NULL | NULL | NULL | NULL | NULL | NO | NEVER | NULL | YES
+= C SELECT 1
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# knex migrations table
+P | create table "knex_migrations" ("id" serial primary key, "name" varchar(255), "batch" integer, "migration_time" timestamptz) |
+D S
+B | | |  |
+E | 0
+S
+wait
+= 1
+= t
+= n
+= 2
+= C CREATE TABLE
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# knex lock
+P | update "knex_migrations_lock" set "is_locked" = $1 where "is_locked" = $2 |
+D S
+B | | | 1, 0 |
+E | 0
+S
+wait
+= E VERROR C42P01
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# gorm HasTable
+P | SELECT count(*) FROM information_schema.tables WHERE table_schema = $1 AND table_name = $2 AND table_type = $3 |
+D S
+B | | | public, users, BASE TABLE |
+E | 0
+S
+wait
+= 1
+= t 19 19 25
+= T count:20:8:-1
+= 2
+= D 1
+= C SELECT 1
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# gorm db
+P | SELECT CURRENT_DATABASE() |
+D S
+B | | |  |
+E | 0
+S
+wait
+= 1
+= t
+= T current_database:19:64:-1
+= 2
+= D dovetail_protocol_clients
+= C SELECT 1
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# gorm ColumnTypes
+P | SELECT c.column_name, c.is_nullable = 'YES', c.udt_name, c.character_maximum_length, c.numeric_precision, c.numeric_precision_radix, c.numeric_scale, c.datetime_precision, 8 * typlen, c.column_default, pd.description, c.identity_increment FROM information_schema.columns AS c JOIN pg_type AS pgt ON c.udt_name = pgt.typname LEFT JOIN pg_catalog.pg_description as pd ON pd.objsubid = c.ordinal_position AND pd.objoid = (SELECT oid FROM pg_catalog.pg_class WHERE relname = c.table_name AND relnamespace = (SELECT oid FROM pg_catalog.pg_namespace WHERE nspname = c.table_schema)) where table_catalog = $1 AND table_schema = $2 AND table_name = $3 |
+D S
+B | | | postgres, public, users |
+E | 0
+S
+wait
+= 1
+= t 19 19 19
+= T column_name:19:64:-1 ?column?:16:1:-1 udt_name:19:64:-1 character_maximum_length:23:4:-1 numeric_precision:23:4:-1 numeric_precision_radix:23:4:-1 numeric_scale:23:4:-1 datetime_precision:23:4:-1 ?column?:23:4:-1 column_default:1043:-1:-1 description:25:-1:-1 identity_increment:1043:-1:-1
+= 2
+= C SELECT 0
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# gorm unique
+P | SELECT constraint_name FROM information_schema.table_constraints tc JOIN information_schema.constraint_column_usage AS ccu USING (constraint_schema, constraint_catalog, table_name, constraint_name) JOIN information_schema.columns AS c ON c.table_schema = tc.constraint_schema AND tc.table_name = c.table_name AND ccu.column_name = c.column_name WHERE constraint_type IN ('PRIMARY KEY', 'UNIQUE') AND c.table_catalog = $1 AND c.table_schema = $2 AND c.table_name = $3 AND constraint_type = $4 |
+D S
+B | | | postgres, public, posts, UNIQUE |
+E | 0
+S
+wait
+= 1
+= t 19 19 19 25
+= T constraint_name:19:64:-1
+= 2
+= C SELECT 0
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# gorm format_type
+P | SELECT a.attname as column_name, format_type(a.atttypid, a.atttypmod) AS data_type FROM pg_attribute a JOIN pg_class b ON a.attrelid = b.oid AND relnamespace = (SELECT oid FROM pg_catalog.pg_namespace WHERE nspname = $1) WHERE a.attnum > 0 AND NOT a.attisdropped AND b.relname = $2 |
+D S
+B | | | public, users |
+E | 0
+S
+wait
+= 1
+= t 19 19
+= T column_name:19:64:-1 data_type:25:-1:-1
+= 2
+= D active | boolean
+= D age | integer
+= D created | timestamp with time zone
+= D email | character varying(255)
+= D id | integer
+= D name | text
+= D price | numeric(10,2)
+= D tags | integer[]
+= C SELECT 8
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# gorm indexes
+P | SELECT ct.relname AS table_name, ci.relname AS index_name, i.indisunique AS non_unique, i.indisprimary AS primary, a.attname AS column_name FROM pg_index i LEFT JOIN pg_class ct ON ct.oid = i.indrelid LEFT JOIN pg_class ci ON ci.oid = i.indexrelid LEFT JOIN pg_attribute a ON a.attrelid = ct.oid LEFT JOIN pg_constraint con ON con.conindid = i.indexrelid WHERE a.attnum = ANY(i.indkey) AND con.oid IS NULL AND ct.relkind = 'r' AND ct.relname = $1 |
+D S
+B | | | posts |
+E | 0
+S
+wait
+= 1
+= t 19
+= T table_name:19:64:-1 index_name:19:64:-1 non_unique:16:1:-1 primary:16:1:-1 column_name:19:64:-1
+= 2
+= D posts | posts_user_title_idx | f | f | title
+= D posts | posts_user_title_idx | f | f | user_id
+= C SELECT 2
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# gorm HasIndex
+P | SELECT count(*) FROM pg_indexes WHERE tablename = $1 AND indexname = $2 AND schemaname = $3 |
+D S
+B | | | posts, posts_user_title_idx, public |
+E | 0
+S
+wait
+= 1
+= t 19 19 19
+= T count:20:8:-1
+= 2
+= D 1
+= C SELECT 1
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# efcore HasTables
+P | SELECT CASE WHEN COUNT(*) = 0 THEN FALSE ELSE TRUE END FROM pg_class AS cls JOIN pg_namespace AS ns ON ns.oid = cls.relnamespace WHERE cls.relkind IN ('r', 'v', 'm', 'f', 'p') AND ns.nspname NOT IN ('pg_catalog', 'information_schema') AND NOT EXISTS ( SELECT 1 FROM pg_depend WHERE classid=( SELECT cls.oid FROM pg_class AS cls JOIN pg_namespace AS ns ON ns.oid = cls.relnamespace WHERE relname='pg_class' AND ns.nspname='pg_catalog' ) AND objid=cls.oid AND deptype IN ('e', 'x') ) |
+D S
+B | | |  |
+E | 0
+S
+wait
+= 1
+= t
+= T case:16:1:-1
+= 2
+= D t
+= C SELECT 1
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# efcore history exists
+P | SELECT EXISTS ( SELECT 1 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND c.relname='__EFMigrationsHistory' ); |
+D S
+B | | |  |
+E | 0
+S
+wait
+= 1
+= t
+= T exists:16:1:-1
+= 2
+= D f
+= C SELECT 1
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# efcore history create
+P | CREATE TABLE IF NOT EXISTS "__EFMigrationsHistory" ( "MigrationId" character varying(150) NOT NULL, "ProductVersion" character varying(32) NOT NULL, CONSTRAINT "PK___EFMigrationsHistory" PRIMARY KEY ("MigrationId") ); |
+D S
+B | | |  |
+E | 0
+S
+wait
+= 1
+= t
+= n
+= 2
+= C CREATE TABLE
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# efcore lock
+P | LOCK TABLE "users" IN ACCESS EXCLUSIVE MODE |
+D S
+B | | |  |
+E | 0
+S
+wait
+= 1
+= t
+= n
+= 2
+= E VERROR C25P01
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# sqlx create _sqlx_migrations
+P | CREATE TABLE IF NOT EXISTS _sqlx_migrations ( version BIGINT PRIMARY KEY, description TEXT NOT NULL, installed_on TIMESTAMPTZ NOT NULL DEFAULT now(), success BOOLEAN NOT NULL, checksum BYTEA NOT NULL, execution_time BIGINT NOT NULL ); |
+D S
+B | | |  |
+E | 0
+S
+wait
+= 1
+= t
+= n
+= 2
+= C CREATE TABLE
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# sqlx db exists
+P | select exists(SELECT 1 from pg_database WHERE datname = $1) |
+D S
+B | | | dovetail_protocol_clients |
+E | 0
+S
+wait
+= 1
+= t 19
+= T exists:16:1:-1
+= 2
+= D t
+= C SELECT 1
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# diesel create
+P | CREATE TABLE IF NOT EXISTS __diesel_schema_migrations (version VARCHAR(50) PRIMARY KEY NOT NULL,run_on TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP) |
+D S
+B | | |  |
+E | 0
+S
+wait
+= 1
+= t
+= n
+= 2
+= C CREATE TABLE
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# pgjdbc getTables
+P | SELECT NULL AS TABLE_CAT, n.nspname AS TABLE_SCHEM, c.relname AS TABLE_NAME, CASE n.nspname ~ '^pg_' OR n.nspname = 'information_schema' WHEN true THEN CASE WHEN n.nspname = 'pg_catalog' OR n.nspname = 'information_schema' THEN CASE c.relkind WHEN 'r' THEN 'SYSTEM TABLE' WHEN 'v' THEN 'SYSTEM VIEW' WHEN 'i' THEN 'SYSTEM INDEX' ELSE NULL END WHEN n.nspname = 'pg_toast' THEN CASE c.relkind WHEN 'r' THEN 'SYSTEM TOAST TABLE' WHEN 'i' THEN 'SYSTEM TOAST INDEX' ELSE NULL END ELSE CASE c.relkind WHEN 'r' THEN 'TEMPORARY TABLE' WHEN 'p' THEN 'TEMPORARY TABLE' WHEN 'i' THEN 'TEMPORARY INDEX' WHEN 'S' THEN 'TEMPORARY SEQUENCE' WHEN 'v' THEN 'TEMPORARY VIEW' ELSE NULL END END WHEN false THEN CASE c.relkind WHEN 'r' THEN 'TABLE' WHEN 'p' THEN 'PARTITIONED TABLE' WHEN 'i' THEN 'INDEX' WHEN 'P' then 'PARTITIONED INDEX' WHEN 'S' THEN 'SEQUENCE' WHEN 'v' THEN 'VIEW' WHEN 'c' THEN 'TYPE' WHEN 'f' THEN 'FOREIGN TABLE' WHEN 'm' THEN 'MATERIALIZED VIEW' ELSE NULL END ELSE NULL END AS TABLE_TYPE, d.description AS REMARKS, '' as TYPE_CAT, '' as TYPE_SCHEM, '' as TYPE_NAME, '' AS SELF_REFERENCING_COL_NAME, '' AS REF_GENERATION FROM pg_catalog.pg_namespace n, pg_catalog.pg_class c LEFT JOIN pg_catalog.pg_description d ON (c.oid = d.objoid AND d.objsubid = 0 and d.classoid = 'pg_class'::regclass) WHERE c.relnamespace = n.oid AND n.nspname LIKE 'public' AND c.relname LIKE '%' AND (false OR ( c.relkind = 'r' AND n.nspname !~ '^pg_' AND n.nspname <> 'information_schema' ) OR ( c.relkind = 'v' AND n.nspname <> 'pg_catalog' AND n.nspname <> 'information_schema' ) ) ORDER BY TABLE_TYPE,TABLE_SCHEM,TABLE_NAME |
+D S
+B | | |  |
+E | 0
+S
+wait
+= 1
+= t
+= T table_cat:25:-1:-1 table_schem:19:64:-1 table_name:19:64:-1 table_type:25:-1:-1 remarks:25:-1:-1 type_cat:25:-1:-1 type_schem:25:-1:-1 type_name:25:-1:-1 self_referencing_col_name:25:-1:-1 ref_generation:25:-1:-1
+= 2
+= D NULL | public | Mixed | TABLE | NULL |  |  |  |  |
+= D NULL | public | __EFMigrationsHistory | TABLE | NULL |  |  |  |  |
+= D NULL | public | __diesel_schema_migrations | TABLE | NULL |  |  |  |  |
+= D NULL | public | _sqlx_migrations | TABLE | NULL |  |  |  |  |
+= D NULL | public | django_migrations | TABLE | NULL |  |  |  |  |
+= D NULL | public | knex_migrations | TABLE | NULL |  |  |  |  |
+= D NULL | public | post_tags | TABLE | NULL |  |  |  |  |
+= D NULL | public | posts | TABLE | NULL |  |  |  |  |
+= D NULL | public | users | TABLE | NULL |  |  |  |  |
+= D NULL | public | active_users | VIEW | NULL |  |  |  |  |
+= C SELECT 10
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# pgjdbc getColumns
+P | SELECT * FROM (SELECT n.nspname,c.relname,a.attname,a.atttypid,a.attnotnull OR (t.typtype = 'd' AND t.typnotnull) AS attnotnull,a.atttypmod,a.attlen,t.typtypmod,row_number() OVER (PARTITION BY a.attrelid ORDER BY a.attnum) AS attnum, nullif(a.attidentity, '') as attidentity,nullif(a.attgenerated, '') as attgenerated,pg_catalog.pg_get_expr(def.adbin, def.adrelid) AS adsrc,dsc.description,t.typbasetype,t.typtype FROM pg_catalog.pg_namespace n JOIN pg_catalog.pg_class c ON (c.relnamespace = n.oid) JOIN pg_catalog.pg_attribute a ON (a.attrelid=c.oid) JOIN pg_catalog.pg_type t ON (a.atttypid = t.oid) LEFT JOIN pg_catalog.pg_attrdef def ON (a.attrelid=def.adrelid AND a.attnum = def.adnum) LEFT JOIN pg_catalog.pg_description dsc ON (c.oid=dsc.objoid AND a.attnum = dsc.objsubid) LEFT JOIN pg_catalog.pg_class dc ON (dc.oid=dsc.classoid AND dc.relname='pg_class') LEFT JOIN pg_catalog.pg_namespace dn ON (dc.relnamespace=dn.oid AND dn.nspname='pg_catalog') WHERE c.relkind in ('r','p','v','f','m') and a.attnum > 0 AND NOT a.attisdropped AND n.nspname LIKE 'public' AND c.relname LIKE 'users') c WHERE true ORDER BY nspname,c.relname,attnum |
+D S
+B | | |  |
+E | 0
+S
+wait
+= 1
+= t
+= T nspname:19:64:-1 relname:19:64:-1 attname:19:64:-1 atttypid:26:4:-1 attnotnull:16:1:-1 atttypmod:23:4:-1 attlen:21:2:-1 typtypmod:23:4:-1 attnum:20:8:-1 attidentity:18:1:-1 attgenerated:18:1:-1 adsrc:25:-1:-1 description:25:-1:-1 typbasetype:26:4:-1 typtype:18:1:-1
+= 2
+= D public | users | id | 23 | t | -1 | 4 | -1 | 1 | NULL | NULL | nextval('users_id_seq'::regclass) | NULL | 0 | b
+= D public | users | email | 1043 | t | 259 | -1 | -1 | 2 | NULL | NULL | NULL | NULL | 0 | b
+= D public | users | name | 25 | f | -1 | -1 | -1 | 3 | NULL | NULL | NULL | NULL | 0 | b
+= D public | users | age | 23 | f | -1 | 4 | -1 | 4 | NULL | NULL | 5 | NULL | 0 | b
+= D public | users | active | 16 | f | -1 | 1 | -1 | 5 | NULL | NULL | true | NULL | 0 | b
+= D public | users | price | 1700 | f | # | -1 | -1 | 6 | NULL | NULL | NULL | NULL | 0 | b
+= D public | users | created | 1184 | f | -1 | 8 | -1 | 7 | NULL | NULL | NULL | NULL | 0 | b
+= D public | users | tags | 1007 | f | -1 | -1 | -1 | 8 | NULL | NULL | NULL | NULL | 0 | b
+= C SELECT 8
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# pgjdbc getPrimaryKeys
+P | SELECT result.TABLE_CAT, result.TABLE_SCHEM, result.TABLE_NAME, result.COLUMN_NAME, result.KEY_SEQ, result.PK_NAME FROM (SELECT NULL AS TABLE_CAT, n.nspname AS TABLE_SCHEM, ct.relname AS TABLE_NAME, a.attname AS COLUMN_NAME, (information_schema._pg_expandarray(i.indkey)).n AS KEY_SEQ, ci.relname AS PK_NAME, information_schema._pg_expandarray(i.indkey) AS KEYS, a.attnum AS A_ATTNUM FROM pg_catalog.pg_class ct JOIN pg_catalog.pg_attribute a ON (ct.oid = a.attrelid) JOIN pg_catalog.pg_namespace n ON (ct.relnamespace = n.oid) JOIN pg_catalog.pg_index i ON ( a.attrelid = i.indrelid) JOIN pg_catalog.pg_class ci ON (ci.oid = i.indexrelid) WHERE true AND n.nspname = 'public' AND ct.relname = 'post_tags' AND i.indisprimary ) result where result.A_ATTNUM = (result.KEYS).x ORDER BY result.table_name, result.pk_name, result.key_seq |
+D S
+B | | |  |
+E | 0
+S
+wait
+= 1
+= t
+= T table_cat:25:-1:-1 table_schem:19:64:-1 table_name:19:64:-1 column_name:19:64:-1 key_seq:23:4:-1 pk_name:19:64:-1
+= 2
+= D NULL | public | post_tags | a | 1 | post_tags_pkey
+= D NULL | public | post_tags | b | 2 | post_tags_pkey
+= C SELECT 2
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# pgjdbc getImportedKeys
+P | SELECT NULL::text AS PKTABLE_CAT, pkn.nspname AS PKTABLE_SCHEM, pkc.relname AS PKTABLE_NAME, pka.attname AS PKCOLUMN_NAME, NULL::text AS FKTABLE_CAT, fkn.nspname AS FKTABLE_SCHEM, fkc.relname AS FKTABLE_NAME, fka.attname AS FKCOLUMN_NAME, pos.n AS KEY_SEQ, CASE con.confupdtype WHEN 'c' THEN 0 WHEN 'n' THEN 2 WHEN 'd' THEN 4 WHEN 'r' THEN 1 WHEN 'p' THEN 1 WHEN 'a' THEN 3 ELSE NULL END AS UPDATE_RULE, CASE con.confdeltype WHEN 'c' THEN 0 WHEN 'n' THEN 2 WHEN 'd' THEN 4 WHEN 'r' THEN 1 WHEN 'p' THEN 1 WHEN 'a' THEN 3 ELSE NULL END AS DELETE_RULE, con.conname AS FK_NAME, pkic.relname AS PK_NAME, CASE WHEN con.condeferrable AND con.condeferred THEN 5 WHEN con.condeferrable THEN 6 ELSE 7 END AS DEFERRABILITY FROM pg_catalog.pg_namespace pkn, pg_catalog.pg_class pkc, pg_catalog.pg_attribute pka, pg_catalog.pg_namespace fkn, pg_catalog.pg_class fkc, pg_catalog.pg_attribute fka, pg_catalog.pg_constraint con, pg_catalog.generate_series(1, 32) pos(n), pg_catalog.pg_class pkic WHERE pkn.oid = pkc.relnamespace AND pkc.oid = pka.attrelid AND pka.attnum = con.confkey[pos.n] AND con.confrelid = pkc.oid AND fkn.oid = fkc.relnamespace AND fkc.oid = fka.attrelid AND fka.attnum = con.conkey[pos.n] AND con.conrelid = fkc.oid AND con.contype = 'f' AND (pkic.relkind = 'i' OR pkic.relkind = 'I') AND pkic.oid = con.conindid AND fkn.nspname = 'public' AND fkc.relname = 'posts' ORDER BY pkn.nspname,pkc.relname, con.conname,pos.n |
+D S
+B | | |  |
+E | 0
+S
+wait
+= 1
+= t
+= T pktable_cat:25:-1:-1 pktable_schem:19:64:-1 pktable_name:19:64:-1 pkcolumn_name:19:64:-1 fktable_cat:25:-1:-1 fktable_schem:19:64:-1 fktable_name:19:64:-1 fkcolumn_name:19:64:-1 key_seq:23:4:-1 update_rule:23:4:-1 delete_rule:23:4:-1 fk_name:19:64:-1 pk_name:19:64:-1 deferrability:23:4:-1
+= 2
+= D NULL | public | users | id | NULL | public | posts | user_id | 1 | 3 | 0 | posts_user_id_fkey | users_pkey | 7
+= C SELECT 1
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# pgjdbc getIndexInfo
+P | SELECT tmp.TABLE_NAME, tmp.NON_UNIQUE, tmp.INDEX_NAME, tmp.TYPE, tmp.ORDINAL_POSITION, trim(both '"' from pg_catalog.pg_get_indexdef(tmp.CI_OID, tmp.ORDINAL_POSITION, false)) AS COLUMN_NAME, CASE tmp.AM_NAME WHEN 'btree' THEN CASE tmp.I_INDOPTION[tmp.ORDINAL_POSITION - 1] & 1::smallint WHEN 1 THEN 'D' ELSE 'A' END ELSE NULL END AS ASC_OR_DESC, tmp.FILTER_CONDITION FROM (SELECT NULL AS TABLE_CAT, n.nspname AS TABLE_SCHEM, ct.relname AS TABLE_NAME, NOT i.indisunique AS NON_UNIQUE, NULL AS INDEX_QUALIFIER, ci.relname AS INDEX_NAME, CASE i.indisclustered WHEN true THEN 1 ELSE CASE am.amname WHEN 'hash' THEN 2 ELSE 3 END END AS TYPE, (information_schema._pg_expandarray(i.indkey)).n AS ORDINAL_POSITION, ci.reltuples AS CARDINALITY, ci.relpages AS PAGES, pg_catalog.pg_get_expr(i.indpred, i.indrelid) AS FILTER_CONDITION, ci.oid AS CI_OID, i.indoption AS I_INDOPTION, am.amname AS AM_NAME FROM pg_catalog.pg_class ct JOIN pg_catalog.pg_namespace n ON (ct.relnamespace = n.oid) JOIN pg_catalog.pg_index i ON (ct.oid = i.indrelid) JOIN pg_catalog.pg_class ci ON (ci.oid = i.indexrelid) JOIN pg_catalog.pg_am am ON (ci.relam = am.oid) WHERE true AND n.nspname = 'public' AND ct.relname = 'posts') AS tmp ORDER BY NON_UNIQUE, TYPE, INDEX_NAME, ORDINAL_POSITION |
+D S
+B | | |  |
+E | 0
+S
+wait
+= 1
+= t
+= T table_name:19:64:-1 non_unique:16:1:-1 index_name:19:64:-1 type:23:4:-1 ordinal_position:23:4:-1 column_name:25:-1:-1 asc_or_desc:25:-1:-1 filter_condition:25:-1:-1
+= 2
+= D posts | f | posts_pkey | 3 | 1 | id | A | NULL
+= D posts | f | posts_slug_key | 3 | 1 | slug | A | NULL
+= D posts | t | posts_user_title_idx | 3 | 1 | user_id | A | NULL
+= D posts | t | posts_user_title_idx | 3 | 2 | title | A | NULL
+= C SELECT 4
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# pgjdbc getSchemas
+P | SELECT nspname AS TABLE_SCHEM, NULL AS TABLE_CATALOG FROM pg_catalog.pg_namespace WHERE nspname <> 'pg_toast' AND (nspname !~ '^pg_temp_' OR nspname = (pg_catalog.current_schemas(true))[1]) AND (nspname !~ '^pg_toast_temp_' OR nspname = replace((pg_catalog.current_schemas(true))[1], 'pg_temp_', 'pg_toast_temp_')) ORDER BY TABLE_SCHEM |
+D S
+B | | |  |
+E | 0
+S
+wait
+= 1
+= t
+= T table_schem:19:64:-1 table_catalog:25:-1:-1
+= 2
+= D information_schema | NULL
+= D pg_catalog | NULL
+= D public | NULL
+= C SELECT 3
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# known: pgjdbc getTypeInfo: types that are not supported, and the row types of tables
+P | SELECT t.typname,t.oid FROM pg_catalog.pg_type t JOIN pg_catalog.pg_namespace n ON (t.typnamespace = n.oid) WHERE n.nspname != 'pg_toast' AND (t.typrelid = 0 OR (SELECT c.relkind = 'c' FROM pg_catalog.pg_class c WHERE c.oid = t.typrelid)) |
+D S
+B | | |  |
+E | 0
+S
+wait
+= 1
+= t
+= T typname:19:64:-1 oid:26:4:-1
+= 2
+= D _Mixed | #
+= D ___EFMigrationsHistory | #
+= D ___diesel_schema_migrations | #
+= D __pg_foreign_data_wrappers | 13575
+= D __pg_foreign_servers | 13587
+= D __pg_foreign_table_columns | 13566
+= D __pg_foreign_tables | 13599
+= D __pg_user_mappings | 13612
+= D __sqlx_migrations | #
+= D _aclitem | 1034
+= D _active_users | #
+= D _administrable_role_authorizations | 13310
+= D _applicable_roles | 13305
+= D _attributes | 13314
+= D _bit | 1561
+= D _bool | 1000
+= D _box | 1020
+= D _bpchar | 1014
+= D _bytea | 1001
+= D _cardinal_number | 13288
+= D _char | 1002
+= D _character_data | 13291
+= D _character_sets | 13319
+= D _check_constraint_routine_usage | 13324
+= D _check_constraints | 13329
+= D _cid | 1012
+= D _cidr | 651
+= D _circle | 719
+= D _collation_character_set_applicability | 13339
+= D _collations | 13334
+= D _column_column_usage | 13344
+= D _column_domain_usage | 13349
+= D _column_options | 13571
+= D _column_privileges | 13354
+= D _column_udt_usage | 13359
+= D _columns | 13364
+= D _constraint_column_usage | 13369
+= D _constraint_table_usage | 13374
+= D _cstring | 1263
+= D _data_type_privileges | 13556
+= D _date | 1182
+= D _datemultirange | 6155
+= D _daterange | 3913
+= D _django_migrations | #
+= D _domain_constraints | 13379
+= D _domain_udt_usage | 13384
+= D _domains | 13388
+= D _element_types | 13561
+= D _enabled_roles | 13393
+= D _float4 | 1021
+= D _float8 | 1022
+= D _foreign_data_wrapper_options | 13579
+= D _foreign_data_wrappers | 13583
+= D _foreign_server_options | 13591
+= D _foreign_servers | 13595
+= D _foreign_table_options | 13604
+= D _foreign_tables | 13608
+= D _gtsvector | 3644
+= D _inet | 1041
+= D _information_schema_catalog_name | 13296
+= D _int2 | 1005
+= D _int2vector | 1006
+= D _int4 | 1007
+= D _int4multirange | 6150
+= D _int4range | 3905
+= D _int8 | 1016
+= D _int8multirange | 6157
+= D _int8range | 3927
+= D _interval | 1187
+= D _json | 199
+= D _jsonb | 3807
+= D _jsonpath | 4073
+= D _key_column_usage | 13397
+= D _knex_migrations | #
+= D _line | 629
+= D _lseg | 1018
+= D _macaddr | 1040
+= D _macaddr8 | 775
+= D _money | 791
+= D _name | 1003
+= D _numeric | 1231
+= D _nummultirange | 6151
+= D _numrange | 3907
+= D _oid | 1028
+= D _oidvector | 1013
+= D _parameters | 13402
+= D _path | 1019
+= D _pg_aggregate | 10026
+= D _pg_aios | 12356
+= D _pg_am | 10014
+= D _pg_amop | 10016
+= D _pg_amproc | 10018
+= D _pg_attrdef | 10000
+= D _pg_attribute | 270
+= D _pg_auth_members | 10058
+= D _pg_authid | 10057
+= D _pg_available_extension_versions | 12086
+= D _pg_available_extensions | 12082
+= D _pg_backend_memory_contexts | 12143
+= D _pg_cast | 10042
+= D _pg_class | 273
+= D _pg_collation | 10094
+= D _pg_config | 12131
+= D _pg_constraint | 10002
+= D _pg_conversion | 10048
+= D _pg_cursors | 12078
+= D _pg_database | 10052
+= D _pg_db_role_setting | 10053
+= D _pg_default_acl | 10087
+= D _pg_depend | 10050
+= D _pg_description | 10040
+= D _pg_enum | 10044
+= D _pg_event_trigger | 10038
+= D _pg_extension | 10073
+= D _pg_file_settings | 12111
+= D _pg_foreign_data_wrapper | 10075
+= D _pg_foreign_server | 10077
+= D _pg_foreign_table | 10081
+= D _pg_group | 12011
+= D _pg_hba_file_rules | 12115
+= D _pg_ident_file_mappings | 12119
+= D _pg_index | 10006
+= D _pg_indexes | 12044
+= D _pg_inherits | 10004
+= D _pg_init_privs | 10089
+= D _pg_language | 10020
+= D _pg_largeobject | 10024
+= D _pg_largeobject_metadata | 10022
+= D _pg_locks | 12074
+= D _pg_lsn | 3221
+= D _pg_matviews | 12039
+= D _pg_namespace | 10046
+= D _pg_opclass | 10012
+= D _pg_operator | 10008
+= D _pg_opfamily | 10010
+= D _pg_parameter_acl | 10096
+= D _pg_partitioned_table | 10098
+= D _pg_policies | 12019
+= D _pg_policy | 10083
+= D _pg_prepared_statements | 12096
+= D _pg_prepared_xacts | 12091
+= D _pg_proc | 272
+= D _pg_publication | 10106
+= D _pg_publication_namespace | 10108
+= D _pg_publication_rel | 10110
+= D _pg_publication_tables | 12069
+= D _pg_range | 10100
+= D _pg_replication_origin | 10085
+= D _pg_replication_origin_status | 12344
+= D _pg_replication_slots | 12262
+= D _pg_rewrite | 10034
+= D _pg_roles | 12001
+= D _pg_rules | 12024
+= D _pg_seclabel | 10091
+= D _pg_seclabels | 12100
+= D _pg_sequence | 10104
+= D _pg_sequences | 12049
+= D _pg_settings | 12105
+= D _pg_shadow | 12006
+= D _pg_shdepend | 10059
+= D _pg_shdescription | 10061
+= D _pg_shmem_allocations | 12135
+= D _pg_shmem_allocations_numa | 12139
+= D _pg_shseclabel | 10093
+= D _pg_snapshot | 5039
+= D _pg_stat_activity | 12227
+= D _pg_stat_all_indexes | 12188
+= D _pg_stat_all_tables | 12147
+= D _pg_stat_archiver | 12290
+= D _pg_stat_bgwriter | 12294
+= D _pg_stat_checkpointer | 12298
+= D _pg_stat_database | 12271
+= D _pg_stat_database_conflicts | 12276
+= D _pg_stat_gssapi | 12258
+= D _pg_stat_io | 12302
+= D _pg_stat_progress_analyze | 12310
+= D _pg_stat_progress_basebackup | 12330
+= D _pg_stat_progress_cluster | 12320
+= D _pg_stat_progress_copy | 12334
+= D _pg_stat_progress_create_index | 12325
+= D _pg_stat_progress_vacuum | 12315
+= D _pg_stat_recovery_prefetch | 12245
+= D _pg_stat_replication | 12232
+= D _pg_stat_replication_slots | 12267
+= D _pg_stat_slru | 12237
+= D _pg_stat_ssl | 12254
+= D _pg_stat_subscription | 12249
+= D _pg_stat_subscription_stats | 12348
+= D _pg_stat_sys_indexes | 12193
+= D _pg_stat_sys_tables | 12157
+= D _pg_stat_user_functions | 12280
+= D _pg_stat_user_indexes | 12197
+= D _pg_stat_user_tables | 12166
+= D _pg_stat_wal | 12306
+= D _pg_stat_wal_receiver | 12241
+= D _pg_stat_xact_all_tables | 12152
+= D _pg_stat_xact_sys_tables | 12162
+= D _pg_stat_xact_user_functions | 12285
+= D _pg_stat_xact_user_tables | 12171
+= D _pg_statio_all_indexes | 12201
+= D _pg_statio_all_sequences | 12214
+= D _pg_statio_all_tables | 12175
+= D _pg_statio_sys_indexes | 12206
+= D _pg_statio_sys_sequences | 12219
+= D _pg_statio_sys_tables | 12180
+= D _pg_statio_user_indexes | 12210
+= D _pg_statio_user_sequences | 12223
+= D _pg_statio_user_tables | 12184
+= D _pg_statistic | 10028
+= D _pg_statistic_ext | 10030
+= D _pg_statistic_ext_data | 10032
+= D _pg_stats | 12054
+= D _pg_stats_ext | 12059
+= D _pg_stats_ext_exprs | 12064
+= D _pg_subscription | 10112
+= D _pg_subscription_rel | 10113
+= D _pg_tables | 12034
+= D _pg_tablespace | 10055
+= D _pg_timezone_abbrevs | 12123
+= D _pg_timezone_names | 12127
+= D _pg_transform | 10102
+= D _pg_trigger | 10036
+= D _pg_ts_config | 10063
+= D _pg_ts_config_map | 10065
+= D _pg_ts_dict | 10067
+= D _pg_ts_parser | 10069
+= D _pg_ts_template | 10071
+= D _pg_type | 210
+= D _pg_user | 12015
+= D _pg_user_mapping | 10079
+= D _pg_user_mappings | 12339
+= D _pg_views | 12029
+= D _pg_wait_events | 12352
+= D _point | 1017
+= D _polygon | 1027
+= D _post_tags | #
+= D _posts | #
+= D _record | 2287
+= D _refcursor | 2201
+= D _referential_constraints | 13407
+= D _regclass | 2210
+= D _regcollation | 4192
+= D _regconfig | 3735
+= D _regdictionary | 3770
+= D _regnamespace | 4090
+= D _regoper | 2208
+= D _regoperator | 2209
+= D _regproc | 1008
+= D _regprocedure | 2207
+= D _regrole | 4097
+= D _regtype | 2211
+= D _role_column_grants | 13412
+= D _role_routine_grants | 13426
+= D _role_table_grants | 13489
+= D _role_udt_grants | 13518
+= D _role_usage_grants | 13527
+= D _routine_column_usage | 13416
+= D _routine_privileges | 13421
+= D _routine_routine_usage | 13430
+= D _routine_sequence_usage | 13435
+= D _routine_table_usage | 13440
+= D _routines | 13445
+= D _schemata | 13450
+= D _sequences | 13454
+= D _sql_features | 13459
+= D _sql_identifier | 13293
+= D _sql_implementation_info | 13464
+= D _sql_parts | 13469
+= D _sql_sizing | 13474
+= D _table_constraints | 13479
+= D _table_privileges | 13484
+= D _tables | 13493
+= D _text | 1009
+= D _tid | 1010
+= D _time | 1183
+= D _time_stamp | 13299
+= D _timestamp | 1115
+= D _timestamptz | 1185
+= D _timetz | 1270
+= D _transforms | 13498
+= D _triggered_update_columns | 13503
+= D _triggers | 13508
+= D _tsmultirange | 6152
+= D _tsquery | 3645
+= D _tsrange | 3909
+= D _tstzmultirange | 6153
+= D _tstzrange | 3911
+= D _tsvector | 3643
+= D _txid_snapshot | 2949
+= D _udt_privileges | 13513
+= D _usage_privileges | 13522
+= D _user_defined_types | 13531
+= D _user_mapping_options | 13617
+= D _user_mappings | 13622
+= D _users | #
+= D _uuid | 2951
+= D _varbit | 1563
+= D _varchar | 1015
+= D _view_column_usage | 13536
+= D _view_routine_usage | 13541
+= D _view_table_usage | 13546
+= D _views | 13551
+= D _xid | 1011
+= D _xid8 | 271
+= D _xml | 143
+= D _yes_or_no | 13301
+= D aclitem | 1033
+= D any | 2276
+= D anyarray | 2277
+= D anycompatible | 5077
+= D anycompatiblearray | 5078
+= D anycompatiblemultirange | 4538
+= D anycompatiblenonarray | 5079
+= D anycompatiblerange | 5080
+= D anyelement | 2283
+= D anyenum | 3500
+= D anymultirange | 4537
+= D anynonarray | 2776
+= D anyrange | 3831
+= D bit | 1560
+= D bool | 16
+= D box | 603
+= D bpchar | 1042
+= D bytea | 17
+= D cardinal_number | 13289
+= D char | 18
+= D character_data | 13292
+= D cid | 29
+= D cidr | 650
+= D circle | 718
+= D cstring | 2275
+= D date | 1082
+= D datemultirange | 4535
+= D daterange | 3912
+= D event_trigger | 3838
+= D fdw_handler | 3115
+= D float4 | 700
+= D float8 | 701
+= D gtsvector | 3642
+= D index_am_handler | 325
+= D inet | 869
+= D int2 | 21
+= D int2vector | 22
+= D int4 | 23
+= D int4multirange | 4451
+= D int4range | 3904
+= D int8 | 20
+= D int8multirange | 4536
+= D int8range | 3926
+= D internal | 2281
+= D interval | 1186
+= D json | 114
+= D jsonb | 3802
+= D jsonpath | 4072
+= D language_handler | 2280
+= D line | 628
+= D lseg | 601
+= D macaddr | 829
+= D macaddr8 | 774
+= D money | 790
+= D name | 19
+= D numeric | 1700
+= D nummultirange | 4532
+= D numrange | 3906
+= D oid | 26
+= D oidvector | 30
+= D path | 602
+= D pg_brin_bloom_summary | 4600
+= D pg_brin_minmax_multi_summary | 4601
+= D pg_ddl_command | 32
+= D pg_dependencies | 3402
+= D pg_lsn | 3220
+= D pg_mcv_list | 5017
+= D pg_ndistinct | 3361
+= D pg_node_tree | 194
+= D pg_snapshot | 5038
+= D point | 600
+= D polygon | 604
+= D record | 2249
+= D refcursor | 1790
+= D regclass | 2205
+= D regcollation | 4191
+= D regconfig | 3734
+= D regdictionary | 3769
+= D regnamespace | 4089
+= D regoper | 2203
+= D regoperator | 2204
+= D regproc | 24
+= D regprocedure | 2202
+= D regrole | 4096
+= D regtype | 2206
+= D sql_identifier | 13294
+= D table_am_handler | 269
+= D text | 25
+= D tid | 27
+= D time | 1083
+= D time_stamp | 13300
+= D timestamp | 1114
+= D timestamptz | 1184
+= D timetz | 1266
+= D trigger | 2279
+= D tsm_handler | 3310
+= D tsmultirange | 4533
+= D tsquery | 3615
+= D tsrange | 3908
+= D tstzmultirange | 4534
+= D tstzrange | 3910
+= D tsvector | 3614
+= D txid_snapshot | 2970
+= D unknown | 705
+= D uuid | 2950
+= D varbit | 1562
+= D varchar | 1043
+= D void | 2278
+= D xid | 28
+= D xid8 | 5069
+= D xml | 142
+= D yes_or_no | 13302
+= C SELECT 418
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# pgjdbc set1
+P | SET extra_float_digits = 3 |
+D S
+B | | |  |
+E | 0
+S
+wait
+= 1
+= t
+= n
+= 2
+= C SET
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# pgjdbc set2
+P | SET application_name = 'PostgreSQL JDBC Driver' |
+D S
+B | | |  |
+E | 0
+S
+wait
+= 1
+= t
+= n
+= 2
+= C SET
+= S application_name=PostgreSQL JDBC Driver
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# pgjdbc iso
+P | SHOW TRANSACTION ISOLATION LEVEL |
+D S
+B | | |  |
+E | 0
+S
+wait
+= 1
+= t
+= T transaction_isolation:25:-1:-1
+= 2
+= D read committed
+= C SHOW
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# pgjdbc set session iso
+P | SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL READ COMMITTED |
+D S
+B | | |  |
+E | 0
+S
+wait
+= 1
+= t
+= n
+= 2
+= C SET
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# hibernate sequences
+P | select * from information_schema.sequences |
+D S
+B | | |  |
+E | 0
+S
+wait
+= 1
+= t
+= T sequence_catalog:19:64:-1 sequence_schema:19:64:-1 sequence_name:19:64:-1 data_type:1043:-1:-1 numeric_precision:23:4:-1 numeric_precision_radix:23:4:-1 numeric_scale:23:4:-1 start_value:1043:-1:-1 minimum_value:1043:-1:-1 maximum_value:1043:-1:-1 increment:1043:-1:-1 cycle_option:1043:-1:7
+= 2
+= D dovetail_protocol_clients | public | knex_migrations_id_seq | integer | 32 | 2 | 0 | 1 | 1 | 2147483647 | 1 | NO
+= D dovetail_protocol_clients | public | posts_id_seq | integer | 32 | 2 | 0 | 1 | 1 | 2147483647 | 1 | NO
+= D dovetail_protocol_clients | public | users_id_seq | integer | 32 | 2 | 0 | 1 | 1 | 2147483647 | 1 | NO
+= C SELECT 3
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# psql \dt
+P | SELECT n.nspname as "Schema", c.relname as "Name", CASE c.relkind WHEN 'r' THEN 'table' WHEN 'v' THEN 'view' WHEN 'm' THEN 'materialized view' WHEN 'i' THEN 'index' WHEN 'S' THEN 'sequence' WHEN 't' THEN 'TOAST table' WHEN 'f' THEN 'foreign table' WHEN 'p' THEN 'partitioned table' WHEN 'I' THEN 'partitioned index' END as "Type", pg_catalog.pg_get_userbyid(c.relowner) as "Owner" FROM pg_catalog.pg_class c LEFT JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace LEFT JOIN pg_catalog.pg_am am ON am.oid = c.relam WHERE c.relkind IN ('r','p','') AND n.nspname <> 'pg_catalog' AND n.nspname !~ '^pg_toast' AND n.nspname <> 'information_schema' AND pg_catalog.pg_table_is_visible(c.oid) ORDER BY 1,2; |
+D S
+B | | |  |
+E | 0
+S
+wait
+= 1
+= t
+= T Schema:19:64:-1 Name:19:64:-1 Type:25:-1:-1 Owner:19:64:-1
+= 2
+= D public | Mixed | table | postgres
+= D public | __EFMigrationsHistory | table | postgres
+= D public | __diesel_schema_migrations | table | postgres
+= D public | _sqlx_migrations | table | postgres
+= D public | django_migrations | table | postgres
+= D public | knex_migrations | table | postgres
+= D public | post_tags | table | postgres
+= D public | posts | table | postgres
+= D public | users | table | postgres
+= C SELECT 9
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# psql \dt+
+P | SELECT n.nspname as "Schema", c.relname as "Name", CASE c.relpersistence WHEN 'p' THEN 'permanent' WHEN 't' THEN 'temporary' WHEN 'u' THEN 'unlogged' END as "Persistence", am.amname as "Access method", pg_catalog.pg_size_pretty(pg_catalog.pg_table_size(c.oid)) IS NOT NULL as "Size", pg_catalog.obj_description(c.oid, 'pg_class') as "Description" FROM pg_catalog.pg_class c LEFT JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace LEFT JOIN pg_catalog.pg_am am ON am.oid = c.relam WHERE c.relkind IN ('r','p','') AND n.nspname !~ '^pg_toast' AND n.nspname <> 'pg_catalog' AND n.nspname <> 'information_schema' ORDER BY 1,2; |
+D S
+B | | |  |
+E | 0
+S
+wait
+= 1
+= t
+= T Schema:19:64:-1 Name:19:64:-1 Persistence:25:-1:-1 Access method:19:64:-1 Size:16:1:-1 Description:25:-1:-1
+= 2
+= D public | Mixed | permanent | heap | t | NULL
+= D public | __EFMigrationsHistory | permanent | heap | t | NULL
+= D public | __diesel_schema_migrations | permanent | heap | t | NULL
+= D public | _sqlx_migrations | permanent | heap | t | NULL
+= D public | django_migrations | permanent | heap | t | NULL
+= D public | knex_migrations | permanent | heap | t | NULL
+= D public | post_tags | permanent | heap | t | NULL
+= D public | posts | permanent | heap | t | NULL
+= D public | users | permanent | heap | t | NULL
+= C SELECT 9
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# psql \di
+P | SELECT n.nspname as "Schema", c.relname as "Name", CASE c.relkind WHEN 'i' THEN 'index' WHEN 'I' THEN 'partitioned index' END as "Type", pg_catalog.pg_get_userbyid(c.relowner) as "Owner", c2.relname as "Table" FROM pg_catalog.pg_class c LEFT JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace LEFT JOIN pg_catalog.pg_am am ON am.oid = c.relam LEFT JOIN pg_catalog.pg_index i ON i.indexrelid = c.oid LEFT JOIN pg_catalog.pg_class c2 ON i.indrelid = c2.oid WHERE c.relkind IN ('i','I','') AND n.nspname <> 'pg_catalog' AND n.nspname !~ '^pg_toast' AND n.nspname <> 'information_schema' AND pg_catalog.pg_table_is_visible(c.oid) ORDER BY 1,2; |
+D S
+B | | |  |
+E | 0
+S
+wait
+= 1
+= t
+= T Schema:19:64:-1 Name:19:64:-1 Type:25:-1:-1 Owner:19:64:-1 Table:19:64:-1
+= 2
+= D public | Mixed_pkey | index | postgres | Mixed
+= D public | PK___EFMigrationsHistory | index | postgres | __EFMigrationsHistory
+= D public | __diesel_schema_migrations_pkey | index | postgres | __diesel_schema_migrations
+= D public | _sqlx_migrations_pkey | index | postgres | _sqlx_migrations
+= D public | django_migrations_pkey | index | postgres | django_migrations
+= D public | knex_migrations_pkey | index | postgres | knex_migrations
+= D public | post_tags_pkey | index | postgres | post_tags
+= D public | posts_pkey | index | postgres | posts
+= D public | posts_slug_key | index | postgres | posts
+= D public | posts_user_title_idx | index | postgres | posts
+= D public | users_email_idx | index | postgres | users
+= D public | users_pkey | index | postgres | users
+= C SELECT 12
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# psql \dv \ds
+P | SELECT n.nspname as "Schema", c.relname as "Name", CASE c.relkind WHEN 'v' THEN 'view' WHEN 'S' THEN 'sequence' END as "Type" FROM pg_catalog.pg_class c LEFT JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind IN ('v','S','') AND n.nspname <> 'pg_catalog' AND n.nspname !~ '^pg_toast' AND n.nspname <> 'information_schema' ORDER BY 1,2; |
+D S
+B | | |  |
+E | 0
+S
+wait
+= 1
+= t
+= T Schema:19:64:-1 Name:19:64:-1 Type:25:-1:-1
+= 2
+= D public | active_users | view
+= D public | django_migrations_id_seq | sequence
+= D public | knex_migrations_id_seq | sequence
+= D public | posts_id_seq | sequence
+= D public | users_id_seq | sequence
+= C SELECT 5
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# known: psql \l (15): the other databases of the server
+P | SELECT d.datname as "Name", pg_catalog.pg_get_userbyid(d.datdba) as "Owner", pg_catalog.pg_encoding_to_char(d.encoding) as "Encoding", CASE d.datlocprovider WHEN 'c' THEN 'libc' WHEN 'i' THEN 'icu' END AS "Locale Provider", d.datcollate as "Collate", d.datctype as "Ctype", pg_catalog.array_to_string(d.datacl, E'\n') AS "Access privileges" FROM pg_catalog.pg_database d ORDER BY 1; |
+D S
+B | | |  |
+E | 0
+S
+wait
+= 1
+= t
+= T Name:19:64:-1 Owner:19:64:-1 Encoding:19:64:-1 Locale Provider:25:-1:-1 Collate:25:-1:-1 Ctype:25:-1:-1 Access privileges:25:-1:-1
+= 2
+= D agent_queries | postgres | UTF8 | libc | C.UTF-8 | C.UTF-8 | NULL
+= D agent_values | postgres | UTF8 | libc | C.UTF-8 | C.UTF-8 | NULL
+= D db2 | postgres | UTF8 | libc | C.UTF-8 | C.UTF-8 | NULL
+= D dovetail | postgres | UTF8 | libc | C.UTF-8 | C.UTF-8 | NULL
+= D dovetail_conformance | postgres | UTF8 | libc | C.UTF-8 | C.UTF-8 | NULL
+= D dovetail_protocol | postgres | UTF8 | libc | C.UTF-8 | C.UTF-8 | NULL
+= D dovetail_protocol_clients | postgres | UTF8 | libc | C.UTF-8 | C.UTF-8 | NULL
+= D postgres | postgres | UTF8 | libc | C.UTF-8 | C.UTF-8 | NULL
+= D template0 | postgres | UTF8 | libc | C.UTF-8 | C.UTF-8 | =c/postgres\npostgres=CTc/postgres
+= D template1 | postgres | UTF8 | libc | C.UTF-8 | C.UTF-8 | =c/postgres\npostgres=CTc/postgres
+= C SELECT 10
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# known: psql \du: the other roles of the server
+P | SELECT r.rolname, r.rolsuper, r.rolinherit, r.rolcreaterole, r.rolcreatedb, r.rolcanlogin, r.rolconnlimit, r.rolvaliduntil , r.rolreplication , r.rolbypassrls FROM pg_catalog.pg_roles r WHERE r.rolname !~ '^pg_' ORDER BY 1; |
+D S
+B | | |  |
+E | 0
+S
+wait
+= 1
+= t
+= T rolname:19:64:-1 rolsuper:16:1:-1 rolinherit:16:1:-1 rolcreaterole:16:1:-1 rolcreatedb:16:1:-1 rolcanlogin:16:1:-1 rolconnlimit:23:4:-1 rolvaliduntil:1184:8:-1 rolreplication:16:1:-1 rolbypassrls:16:1:-1
+= 2
+= D postgres | t | t | t | t | t | -1 | NULL | t | t
+= D r1 | f | t | f | f | f | -1 | NULL | f | f
+= D u1 | f | t | f | f | t | -1 | NULL | f | f
+= C SELECT 3
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# psql \dn
+P | SELECT n.nspname AS "Name", pg_catalog.pg_get_userbyid(n.nspowner) AS "Owner" FROM pg_catalog.pg_namespace n WHERE n.nspname !~ '^pg_' AND n.nspname <> 'information_schema' ORDER BY 1; |
+D S
+B | | |  |
+E | 0
+S
+wait
+= 1
+= t
+= T Name:19:64:-1 Owner:19:64:-1
+= 2
+= D public | pg_database_owner
+= C SELECT 1
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# psql \d users step1 lookup
+P | SELECT c.oid, n.nspname, c.relname FROM pg_catalog.pg_class c LEFT JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE c.relname OPERATOR(pg_catalog.~) '^(users)$' COLLATE pg_catalog.default AND pg_catalog.pg_table_is_visible(c.oid) ORDER BY 2, 3; |
+D S
+B | | |  |
+E | 0
+S
+wait
+= 1
+= t
+= T oid:26:4:-1 nspname:19:64:-1 relname:19:64:-1
+= 2
+= D # | public | users
+= C SELECT 1
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# psql \d users step2 general
+P | SELECT c.relchecks, c.relkind, c.relhasindex, c.relhasrules, c.relhastriggers, c.relrowsecurity, c.relforcerowsecurity, false AS relhasoids, c.relispartition, '', c.reltablespace, CASE WHEN c.reloftype = 0 THEN '' ELSE c.reloftype::pg_catalog.regtype::pg_catalog.text END, c.relpersistence, c.relreplident, am.amname FROM pg_catalog.pg_class c LEFT JOIN pg_catalog.pg_class tc ON (c.reltoastrelid = tc.oid) LEFT JOIN pg_catalog.pg_am am ON (c.relam = am.oid) WHERE c.oid = '{oid:users}'; |
+D S
+B | | |  |
+E | 0
+S
+wait
+= 1
+= t
+= T relchecks:21:2:-1 relkind:18:1:-1 relhasindex:16:1:-1 relhasrules:16:1:-1 relhastriggers:16:1:-1 relrowsecurity:16:1:-1 relforcerowsecurity:16:1:-1 relhasoids:16:1:-1 relispartition:16:1:-1 ?column?:25:-1:-1 reltablespace:26:4:-1 reloftype:25:-1:-1 relpersistence:18:1:-1 relreplident:18:1:-1 amname:19:64:-1
+= 2
+= D 1 | r | t | f | t | f | f | f | f |  | 0 |  | p | d | heap
+= C SELECT 1
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# psql \d users step3 columns
+P | SELECT a.attname, pg_catalog.format_type(a.atttypid, a.atttypmod), (SELECT pg_catalog.pg_get_expr(d.adbin, d.adrelid, true) FROM pg_catalog.pg_attrdef d WHERE d.adrelid = a.attrelid AND d.adnum = a.attnum AND a.atthasdef), a.attnotnull, (SELECT c.collname FROM pg_catalog.pg_collation c, pg_catalog.pg_type t WHERE c.oid = a.attcollation AND t.oid = a.atttypid AND a.attcollation <> t.typcollation) AS attcollation, a.attidentity, a.attgenerated FROM pg_catalog.pg_attribute a WHERE a.attrelid = '{oid:users}' AND a.attnum > 0 AND NOT a.attisdropped ORDER BY a.attnum; |
+D S
+B | | |  |
+E | 0
+S
+wait
+= 1
+= t
+= T attname:19:64:-1 format_type:25:-1:-1 pg_get_expr:25:-1:-1 attnotnull:16:1:-1 attcollation:19:64:-1 attidentity:18:1:-1 attgenerated:18:1:-1
+= 2
+= D id | integer | nextval('users_id_seq'::regclass) | t | NULL |  |
+= D email | character varying(255) | NULL | t | NULL |  |
+= D name | text | NULL | f | NULL |  |
+= D age | integer | 5 | f | NULL |  |
+= D active | boolean | true | f | NULL |  |
+= D price | numeric(10,2) | NULL | f | NULL |  |
+= D created | timestamp with time zone | NULL | f | NULL |  |
+= D tags | integer[] | NULL | f | NULL |  |
+= C SELECT 8
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# psql \d users step3 columns, oid unquoted
+P | SELECT a.attname, pg_catalog.format_type(a.atttypid, a.atttypmod), (SELECT pg_catalog.pg_get_expr(d.adbin, d.adrelid, true) FROM pg_catalog.pg_attrdef d WHERE d.adrelid = a.attrelid AND d.adnum = a.attnum AND a.atthasdef), a.attnotnull, a.attidentity, a.attgenerated FROM pg_catalog.pg_attribute a WHERE a.attrelid = {oid:users} AND a.attnum > 0 AND NOT a.attisdropped ORDER BY a.attnum; |
+D S
+B | | |  |
+E | 0
+S
+wait
+= 1
+= t
+= T attname:19:64:-1 format_type:25:-1:-1 pg_get_expr:25:-1:-1 attnotnull:16:1:-1 attidentity:18:1:-1 attgenerated:18:1:-1
+= 2
+= D id | integer | nextval('users_id_seq'::regclass) | t |  |
+= D email | character varying(255) | NULL | t |  |
+= D name | text | NULL | f |  |
+= D age | integer | 5 | f |  |
+= D active | boolean | true | f |  |
+= D price | numeric(10,2) | NULL | f |  |
+= D created | timestamp with time zone | NULL | f |  |
+= D tags | integer[] | NULL | f |  |
+= C SELECT 8
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# psql \d posts step4 indexes (oid unquoted)
+P | SELECT c2.relname, i.indisprimary, i.indisunique, i.indisclustered, i.indisvalid, pg_catalog.pg_get_indexdef(i.indexrelid, 0, true), pg_catalog.pg_get_constraintdef(con.oid, true), contype, condeferrable, condeferred, i.indisreplident, c2.reltablespace FROM pg_catalog.pg_class c, pg_catalog.pg_class c2, pg_catalog.pg_index i LEFT JOIN pg_catalog.pg_constraint con ON (conrelid = i.indrelid AND conindid = i.indexrelid AND contype IN ('p','u','x')) WHERE c.oid = {oid:posts} AND c.oid = i.indrelid AND i.indexrelid = c2.oid ORDER BY i.indisprimary DESC, c2.relname; |
+D S
+B | | |  |
+E | 0
+S
+wait
+= 1
+= t
+= T relname:19:64:-1 indisprimary:16:1:-1 indisunique:16:1:-1 indisclustered:16:1:-1 indisvalid:16:1:-1 pg_get_indexdef:25:-1:-1 pg_get_constraintdef:25:-1:-1 contype:18:1:-1 condeferrable:16:1:-1 condeferred:16:1:-1 indisreplident:16:1:-1 reltablespace:26:4:-1
+= 2
+= D posts_pkey | t | t | f | t | CREATE UNIQUE INDEX posts_pkey ON posts USING btree (id) | PRIMARY KEY (id) | p | f | f | f | 0
+= D posts_slug_key | f | t | f | t | CREATE UNIQUE INDEX posts_slug_key ON posts USING btree (slug) | UNIQUE (slug) | u | f | f | f | 0
+= D posts_user_title_idx | f | f | f | t | CREATE INDEX posts_user_title_idx ON posts USING btree (user_id, title) | NULL | NULL | NULL | NULL | f | 0
+= C SELECT 3
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# psql \d users step5 checks (oid unquoted)
+P | SELECT r.conname, pg_catalog.pg_get_constraintdef(r.oid, true) FROM pg_catalog.pg_constraint r WHERE r.conrelid = {oid:users} AND r.contype = 'c' ORDER BY 1; |
+D S
+B | | |  |
+E | 0
+S
+wait
+= 1
+= t
+= T conname:19:64:-1 pg_get_constraintdef:25:-1:-1
+= 2
+= D users_age_check | CHECK (age > 0)
+= C SELECT 1
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# psql \d posts step6 foreign keys (oid unquoted)
+P | SELECT true as sametable, conname, pg_catalog.pg_get_constraintdef(r.oid, true) as condef, conrelid::pg_catalog.regclass AS ontable FROM pg_catalog.pg_constraint r WHERE r.conrelid = {oid:posts} AND r.contype = 'f' AND conparentid = 0 ORDER BY conname |
+D S
+B | | |  |
+E | 0
+S
+wait
+= 1
+= t
+= T sametable:16:1:-1 conname:19:64:-1 condef:25:-1:-1 ontable:2205:4:-1
+= 2
+= D t | posts_user_id_fkey | FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE | posts
+= C SELECT 1
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# psql \d users step7 referenced by (oid unquoted)
+P | SELECT conname, conrelid::pg_catalog.regclass AS ontable, pg_catalog.pg_get_constraintdef(oid, true) AS condef FROM pg_catalog.pg_constraint c WHERE confrelid IN (SELECT pg_catalog.pg_partition_ancestors({oid:users}) UNION ALL VALUES ({oid:users}::pg_catalog.regclass)) AND contype = 'f' AND conparentid = 0 ORDER BY conname; |
+D S
+B | | |  |
+E | 0
+S
+wait
+= 1
+= t
+= T conname:19:64:-1 ontable:2205:4:-1 condef:25:-1:-1
+= 2
+= D Mixed_userId_fkey | "Mixed" | FOREIGN KEY ("userId") REFERENCES users(id)
+= D posts_user_id_fkey | posts | FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+= C SELECT 2
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# known: psql \d view definition (oid unquoted): the text of a view is that of its definition
+P | SELECT pg_catalog.pg_get_viewdef({oid:active_users}::pg_catalog.oid, true); |
+D S
+B | | |  |
+E | 0
+S
+wait
+= 1
+= t
+= T pg_get_viewdef:25:-1:-1
+= 2
+= D  SELECT id,\n    email\n   FROM users\n  WHERE active;
+= C SELECT 1
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# psql \d view columns (oid unquoted)
+P | SELECT a.attname, pg_catalog.format_type(a.atttypid, a.atttypmod) FROM pg_catalog.pg_attribute a WHERE a.attrelid = {oid:active_users} AND a.attnum > 0 AND NOT a.attisdropped ORDER BY a.attnum; |
+D S
+B | | |  |
+E | 0
+S
+wait
+= 1
+= t
+= T attname:19:64:-1 format_type:25:-1:-1
+= 2
+= D id | integer
+= D email | character varying(255)
+= C SELECT 2
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# known: rails type map: types that are not supported
+P | SELECT t.oid, t.typname, t.typelem, t.typdelim, t.typinput, r.rngsubtype, t.typtype, t.typbasetype FROM pg_type as t LEFT JOIN pg_range as r ON oid = rngtypid WHERE t.typname IN ('int2','int4','int8','oid','float4','float8','numeric','bool','text','varchar','bpchar','bytea','date','timestamp','timestamptz','time','uuid','json','jsonb','interval','inet','money','xml','bit','varbit','timetz') |
+D S
+B | | |  |
+E | 0
+S
+wait
+= 1
+= t
+= T oid:26:4:-1 typname:19:64:-1 typelem:26:4:-1 typdelim:18:1:-1 typinput:24:4:-1 rngsubtype:26:4:-1 typtype:18:1:-1 typbasetype:26:4:-1
+= 2
+= D 1042 | bpchar | 0 | , | bpcharin | NULL | b | 0
+= D 1043 | varchar | 0 | , | varcharin | NULL | b | 0
+= D 1082 | date | 0 | , | date_in | NULL | b | 0
+= D 1083 | time | 0 | , | time_in | NULL | b | 0
+= D 1114 | timestamp | 0 | , | timestamp_in | NULL | b | 0
+= D 114 | json | 0 | , | json_in | NULL | b | 0
+= D 1184 | timestamptz | 0 | , | timestamptz_in | NULL | b | 0
+= D 1186 | interval | 0 | , | interval_in | NULL | b | 0
+= D 1266 | timetz | 0 | , | timetz_in | NULL | b | 0
+= D 142 | xml | 0 | , | xml_in | NULL | b | 0
+= D 1560 | bit | 0 | , | bit_in | NULL | b | 0
+= D 1562 | varbit | 0 | , | varbit_in | NULL | b | 0
+= D 16 | bool | 0 | , | boolin | NULL | b | 0
+= D 17 | bytea | 0 | , | byteain | NULL | b | 0
+= D 1700 | numeric | 0 | , | numeric_in | NULL | b | 0
+= D 20 | int8 | 0 | , | int8in | NULL | b | 0
+= D 21 | int2 | 0 | , | int2in | NULL | b | 0
+= D 23 | int4 | 0 | , | int4in | NULL | b | 0
+= D 25 | text | 0 | , | textin | NULL | b | 0
+= D 26 | oid | 0 | , | oidin | NULL | b | 0
+= D 2950 | uuid | 0 | , | uuid_in | NULL | b | 0
+= D 3802 | jsonb | 0 | , | jsonb_in | NULL | b | 0
+= D 700 | float4 | 0 | , | float4in | NULL | b | 0
+= D 701 | float8 | 0 | , | float8in | NULL | b | 0
+= D 790 | money | 0 | , | cash_in | NULL | b | 0
+= D 869 | inet | 0 | , | inet_in | NULL | b | 0
+= C SELECT 26
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# rails column_definitions
+P | SELECT a.attname, format_type(a.atttypid, a.atttypmod), pg_get_expr(d.adbin, d.adrelid), a.attnotnull, a.atttypid, a.atttypmod, c.collname, col_description(a.attrelid, a.attnum) AS comment, attidentity AS identity, attgenerated as attgenerated FROM pg_attribute a LEFT JOIN pg_attrdef d ON a.attrelid = d.adrelid AND a.attnum = d.adnum LEFT JOIN pg_type t ON a.atttypid = t.oid LEFT JOIN pg_collation c ON a.attcollation = c.oid AND a.attcollation <> t.typcollation WHERE a.attrelid = '"users"'::regclass AND a.attnum > 0 AND NOT a.attisdropped ORDER BY a.attnum |
+D S
+B | | |  |
+E | 0
+S
+wait
+= 1
+= t
+= T attname:19:64:-1 format_type:25:-1:-1 pg_get_expr:25:-1:-1 attnotnull:16:1:-1 atttypid:26:4:-1 atttypmod:23:4:-1 collname:19:64:-1 comment:25:-1:-1 identity:18:1:-1 attgenerated:18:1:-1
+= 2
+= D id | integer | nextval('users_id_seq'::regclass) | t | 23 | -1 | NULL | NULL |  |
+= D email | character varying(255) | NULL | t | 1043 | 259 | NULL | NULL |  |
+= D name | text | NULL | f | 25 | -1 | NULL | NULL |  |
+= D age | integer | 5 | f | 23 | -1 | NULL | NULL |  |
+= D active | boolean | true | f | 16 | -1 | NULL | NULL |  |
+= D price | numeric(10,2) | NULL | f | 1700 | # | NULL | NULL |  |
+= D created | timestamp with time zone | NULL | f | 1184 | -1 | NULL | NULL |  |
+= D tags | integer[] | NULL | f | 1007 | -1 | NULL | NULL |  |
+= C SELECT 8
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# rails primary_keys
+P | SELECT a.attname FROM ( SELECT indrelid, indkey, generate_subscripts(indkey, 1) idx FROM pg_index WHERE indrelid = '"post_tags"'::regclass AND indisprimary ) i JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = i.indkey[i.idx] ORDER BY i.idx |
+D S
+B | | |  |
+E | 0
+S
+wait
+= 1
+= t
+= T attname:19:64:-1
+= 2
+= D a
+= D b
+= C SELECT 2
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# rails data_sources
+P | SELECT c.relname FROM pg_class c LEFT JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = ANY (current_schemas(false)) AND c.relkind IN ('r','v','m','p','f') |
+D S
+B | | |  |
+E | 0
+S
+wait
+= 1
+= t
+= T relname:19:64:-1
+= 2
+= D Mixed
+= D __EFMigrationsHistory
+= D __diesel_schema_migrations
+= D _sqlx_migrations
+= D active_users
+= D django_migrations
+= D knex_migrations
+= D post_tags
+= D posts
+= D users
+= C SELECT 10
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# rails indexes
+P | SELECT distinct i.relname, d.indisunique, d.indkey, pg_get_indexdef(d.indexrelid), t.oid, pg_catalog.obj_description(i.oid, 'pg_class') AS comment, d.indisvalid FROM pg_class t INNER JOIN pg_index d ON t.oid = d.indrelid INNER JOIN pg_class i ON d.indexrelid = i.oid LEFT JOIN pg_namespace n ON n.oid = t.relnamespace WHERE i.relkind IN ('i', 'I') AND d.indisprimary = 'f' AND t.relname = 'posts' AND n.nspname = ANY (current_schemas(false)) ORDER BY i.relname |
+D S
+B | | |  |
+E | 0
+S
+wait
+= 1
+= t
+= T relname:19:64:-1 indisunique:16:1:-1 indkey:22:-1:-1 pg_get_indexdef:25:-1:-1 oid:26:4:-1 comment:25:-1:-1 indisvalid:16:1:-1
+= 2
+= D posts_slug_key | t | 4 | CREATE UNIQUE INDEX posts_slug_key ON public.posts USING btree (slug) | # | NULL | t
+= D posts_user_title_idx | f | 2 3 | CREATE INDEX posts_user_title_idx ON public.posts USING btree (user_id, title) | # | NULL | t
+= C SELECT 2
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# rails foreign_keys
+P | SELECT t2.oid::regclass::text AS to_table, a1.attname AS column, a2.attname AS primary_key, c.conname AS name, c.confupdtype AS on_update, c.confdeltype AS on_delete, c.convalidated AS valid, c.condeferrable AS deferrable, c.condeferred AS deferred, c.conkey, c.confkey FROM pg_constraint c JOIN pg_class t1 ON c.conrelid = t1.oid JOIN pg_class t2 ON c.confrelid = t2.oid JOIN pg_attribute a1 ON a1.attnum = c.conkey[1] AND a1.attrelid = t1.oid JOIN pg_attribute a2 ON a2.attnum = c.confkey[1] AND a2.attrelid = t2.oid JOIN pg_namespace t3 ON c.connamespace = t3.oid WHERE c.contype = 'f' AND t1.relname = 'posts' AND t3.nspname = ANY (current_schemas(false)) ORDER BY c.conname |
+D S
+B | | |  |
+E | 0
+S
+wait
+= 1
+= t
+= T to_table:25:-1:-1 column:19:64:-1 primary_key:19:64:-1 name:19:64:-1 on_update:18:1:-1 on_delete:18:1:-1 valid:16:1:-1 deferrable:16:1:-1 deferred:16:1:-1 conkey:1005:-1:-1 confkey:1005:-1:-1
+= 2
+= D users | user_id | id | posts_user_id_fkey | a | c | t | f | f | {2} | {1}
+= C SELECT 1
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# rails show
+P | SHOW max_identifier_length |
+D S
+B | | |  |
+E | 0
+S
+wait
+= 1
+= t
+= T max_identifier_length:25:-1:-1
+= 2
+= D 63
+= C SHOW
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# rails set
+P | SET SESSION timezone TO DEFAULT |
+D S
+B | | |  |
+E | 0
+S
+wait
+= 1
+= t
+= n
+= 2
+= C SET
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# rails set2
+P | SET client_min_messages TO 'warning' |
+D S
+B | | |  |
+E | 0
+S
+wait
+= 1
+= t
+= n
+= 2
+= C SET
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# rails show2
+P | SHOW client_min_messages |
+D S
+B | | |  |
+E | 0
+S
+wait
+= 1
+= t
+= T client_min_messages:25:-1:-1
+= 2
+= D notice
+= C SHOW
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# rails serial seq
+P | SELECT pg_get_serial_sequence('users', 'id') |
+D S
+B | | |  |
+E | 0
+S
+wait
+= 1
+= t
+= T pg_get_serial_sequence:25:-1:-1
+= 2
+= D public.users_id_seq
+= C SELECT 1
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# known: sqlalchemy init version: the version
+P | select pg_catalog.version() |
+D S
+B | | |  |
+E | 0
+S
+wait
+= 1
+= t
+= T version:25:-1:-1
+= 2
+= D PostgreSQL 18.7 (Ubuntu 18.7-1.pgdg24.04+5) on x86_64-pc-linux-gnu, compiled by gcc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0, 64-bit
+= C SELECT 1
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# sqlalchemy init schema
+P | select current_schema() |
+D S
+B | | |  |
+E | 0
+S
+wait
+= 1
+= t
+= T current_schema:19:64:-1
+= 2
+= D public
+= C SELECT 1
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# sqlalchemy init scs
+P | show standard_conforming_strings |
+D S
+B | | |  |
+E | 0
+S
+wait
+= 1
+= t
+= T standard_conforming_strings:25:-1:-1
+= 2
+= D on
+= C SHOW
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# sqlalchemy isolation
+P | show transaction isolation level |
+D S
+B | | |  |
+E | 0
+S
+wait
+= 1
+= t
+= T transaction_isolation:25:-1:-1
+= 2
+= D read committed
+= C SHOW
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# sqlalchemy has_table
+P | SELECT pg_catalog.pg_class.relname FROM pg_catalog.pg_class JOIN pg_catalog.pg_namespace ON pg_catalog.pg_namespace.oid = pg_catalog.pg_class.relnamespace WHERE pg_catalog.pg_class.relname = $1::VARCHAR AND pg_catalog.pg_class.relkind = ANY (ARRAY[$2::VARCHAR, $3::VARCHAR, $4::VARCHAR, $5::VARCHAR, $6::VARCHAR]) AND pg_catalog.pg_table_is_visible(pg_catalog.pg_class.oid) AND pg_catalog.pg_namespace.nspname != $7::VARCHAR |
+D S
+B | | | users, r, p, f, v, m, pg_catalog |
+E | 0
+S
+wait
+= 1
+= t 1043 1043 1043 1043 1043 1043 1043
+= T relname:19:64:-1
+= 2
+= D users
+= C SELECT 1
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# sqlalchemy get_table_names
+P | SELECT pg_catalog.pg_class.relname FROM pg_catalog.pg_class JOIN pg_catalog.pg_namespace ON pg_catalog.pg_namespace.oid = pg_catalog.pg_class.relnamespace WHERE pg_catalog.pg_class.relkind = ANY (ARRAY[$1::VARCHAR, $2::VARCHAR]) AND pg_catalog.pg_class.relpersistence != $3::CHAR AND pg_catalog.pg_table_is_visible(pg_catalog.pg_class.oid) AND pg_catalog.pg_namespace.nspname != $4::VARCHAR |
+D S
+B | | | r, p, t, pg_catalog |
+E | 0
+S
+wait
+= 1
+= t 1043 1043 1042 1043
+= T relname:19:64:-1
+= 2
+= D Mixed
+= D __EFMigrationsHistory
+= D __diesel_schema_migrations
+= D _sqlx_migrations
+= D django_migrations
+= D knex_migrations
+= D post_tags
+= D posts
+= D users
+= C SELECT 9
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# sqlalchemy get_columns
+P | SELECT pg_catalog.pg_attribute.attname AS name, pg_catalog.format_type(pg_catalog.pg_attribute.atttypid, pg_catalog.pg_attribute.atttypmod) AS format_type, (SELECT pg_catalog.pg_get_expr(pg_catalog.pg_attrdef.adbin, pg_catalog.pg_attrdef.adrelid) AS pg_get_expr_1 FROM pg_catalog.pg_attrdef WHERE pg_catalog.pg_attrdef.adrelid = pg_catalog.pg_attribute.attrelid AND pg_catalog.pg_attrdef.adnum = pg_catalog.pg_attribute.attnum AND pg_catalog.pg_attribute.atthasdef) AS "default", pg_catalog.pg_attribute.attnotnull AS not_null, pg_catalog.pg_class.relname AS table_name, pg_catalog.pg_description.description AS comment, CAST(pg_catalog.pg_attribute.attgenerated AS TEXT) AS generated, (SELECT json_build_object('always', pg_catalog.pg_attribute.attidentity = 'a', 'start', pg_catalog.pg_sequence.seqstart, 'increment', pg_catalog.pg_sequence.seqincrement, 'minvalue', pg_catalog.pg_sequence.seqmin, 'maxvalue', pg_catalog.pg_sequence.seqmax, 'cache', pg_catalog.pg_sequence.seqcache, 'cycle', pg_catalog.pg_sequence.seqcycle) AS json_build_object_1 FROM pg_catalog.pg_sequence WHERE pg_catalog.pg_attribute.attidentity != '' AND pg_catalog.pg_sequence.seqrelid = CAST(CAST(pg_catalog.pg_get_serial_sequence(CAST(CAST(pg_catalog.pg_attribute.attrelid AS REGCLASS) AS TEXT), pg_catalog.pg_attribute.attname) AS REGCLASS) AS OID)) AS identity_options FROM pg_catalog.pg_class LEFT OUTER JOIN pg_catalog.pg_attribute ON pg_catalog.pg_class.oid = pg_catalog.pg_attribute.attrelid AND pg_catalog.pg_attribute.attnum > 0 AND NOT pg_catalog.pg_attribute.attisdropped LEFT OUTER JOIN pg_catalog.pg_description ON pg_catalog.pg_description.objoid = pg_catalog.pg_attribute.attrelid AND pg_catalog.pg_description.objsubid = pg_catalog.pg_attribute.attnum JOIN pg_catalog.pg_namespace ON pg_catalog.pg_namespace.oid = pg_catalog.pg_class.relnamespace WHERE pg_catalog.pg_class.relkind = ANY (ARRAY['r', 'p', 'f', 'v', 'm']) AND pg_catalog.pg_table_is_visible(pg_catalog.pg_class.oid) AND pg_catalog.pg_namespace.nspname != 'pg_catalog' AND pg_catalog.pg_class.relname IN ('users') ORDER BY pg_catalog.pg_class.relname, pg_catalog.pg_attribute.attnum |
+D S
+B | | |  |
+E | 0
+S
+wait
+= 1
+= t
+= T name:19:64:-1 format_type:25:-1:-1 default:25:-1:-1 not_null:16:1:-1 table_name:19:64:-1 comment:25:-1:-1 generated:25:-1:-1 identity_options:114:-1:-1
+= 2
+= D id | integer | nextval('users_id_seq'::regclass) | t | users | NULL |  | NULL
+= D email | character varying(255) | NULL | t | users | NULL |  | NULL
+= D name | text | NULL | f | users | NULL |  | NULL
+= D age | integer | 5 | f | users | NULL |  | NULL
+= D active | boolean | true | f | users | NULL |  | NULL
+= D price | numeric(10,2) | NULL | f | users | NULL |  | NULL
+= D created | timestamp with time zone | NULL | f | users | NULL |  | NULL
+= D tags | integer[] | NULL | f | users | NULL |  | NULL
+= C SELECT 8
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# sqlalchemy constraints (pk/unique)
+P | SELECT attr.conrelid, array_agg(CAST(attr.attname AS TEXT) ORDER BY attr.ord) AS cols, attr.conname, min(attr.description) AS description, min(attr.indnkeyatts) AS indnkeyatts, bool_and(attr.indnullsnotdistinct) AS indnullsnotdistinct FROM (SELECT con.conrelid AS conrelid, con.conname AS conname, con.description AS description, con.ord AS ord, con.indnkeyatts AS indnkeyatts, con.indnullsnotdistinct AS indnullsnotdistinct, pg_catalog.pg_attribute.attname AS attname FROM pg_catalog.pg_attribute JOIN (SELECT pg_catalog.pg_constraint.conrelid AS conrelid, pg_catalog.pg_constraint.conname AS conname, unnest(pg_catalog.pg_index.indkey) AS attnum, generate_subscripts(pg_catalog.pg_index.indkey, 1) AS ord, pg_catalog.pg_index.indnkeyatts AS indnkeyatts, pg_catalog.pg_index.indnullsnotdistinct AS indnullsnotdistinct, pg_catalog.pg_description.description AS description FROM pg_catalog.pg_constraint JOIN pg_catalog.pg_index ON pg_catalog.pg_constraint.conindid = pg_catalog.pg_index.indexrelid LEFT OUTER JOIN pg_catalog.pg_description ON pg_catalog.pg_description.objoid = pg_catalog.pg_constraint.oid AND pg_catalog.pg_description.classoid = CAST('pg_catalog.pg_constraint' AS REGCLASS) WHERE pg_catalog.pg_constraint.contype = 'p' AND pg_catalog.pg_constraint.conrelid IN ({oid:post_tags})) AS con ON pg_catalog.pg_attribute.attnum = con.attnum AND pg_catalog.pg_attribute.attrelid = con.conrelid WHERE con.conrelid IN ({oid:post_tags})) AS attr GROUP BY attr.conrelid, attr.conname ORDER BY attr.conrelid, attr.conname |
+D S
+B | | |  |
+E | 0
+S
+wait
+= 1
+= t
+= T conrelid:26:4:-1 cols:1009:-1:-1 conname:19:64:-1 description:25:-1:-1 indnkeyatts:21:2:-1 indnullsnotdistinct:16:1:-1
+= 2
+= D # | {a,b} | post_tags_pkey | NULL | 2 | f
+= C SELECT 1
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# sqlalchemy foreign keys
+P | SELECT pg_catalog.pg_class.relname, pg_catalog.pg_constraint.conname, CASE WHEN (pg_catalog.pg_constraint.oid IS NOT NULL) THEN pg_catalog.pg_get_constraintdef(pg_catalog.pg_constraint.oid, true) END AS anon_1, nsp_ref.nspname, pg_catalog.pg_description.description FROM pg_catalog.pg_class LEFT OUTER JOIN pg_catalog.pg_constraint ON pg_catalog.pg_class.oid = pg_catalog.pg_constraint.conrelid AND pg_catalog.pg_constraint.contype = 'f' LEFT OUTER JOIN pg_catalog.pg_class AS cls_ref ON cls_ref.oid = pg_catalog.pg_constraint.confrelid LEFT OUTER JOIN pg_catalog.pg_namespace AS nsp_ref ON cls_ref.relnamespace = nsp_ref.oid LEFT OUTER JOIN pg_catalog.pg_description ON pg_catalog.pg_description.objoid = pg_catalog.pg_constraint.oid AND pg_catalog.pg_description.classoid = CAST('pg_catalog.pg_constraint' AS REGCLASS) JOIN pg_catalog.pg_namespace ON pg_catalog.pg_namespace.oid = pg_catalog.pg_class.relnamespace WHERE pg_catalog.pg_class.relkind = ANY (ARRAY['r', 'p', 'f', 'v', 'm']) AND pg_catalog.pg_table_is_visible(pg_catalog.pg_class.oid) AND pg_catalog.pg_namespace.nspname != 'pg_catalog' AND pg_catalog.pg_class.relname IN ('posts') ORDER BY pg_catalog.pg_class.relname, pg_catalog.pg_constraint.conname |
+D S
+B | | |  |
+E | 0
+S
+wait
+= 1
+= t
+= T relname:19:64:-1 conname:19:64:-1 anon_1:25:-1:-1 nspname:19:64:-1 description:25:-1:-1
+= 2
+= D posts | posts_user_id_fkey | FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE | public | NULL
+= C SELECT 1
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# sqlalchemy psycopg hstore TypeInfo.fetch
+P | SELECT typname AS name, oid, typarray AS array_oid, oid::regtype::text AS regtype, typdelim AS delimiter FROM pg_type t WHERE t.oid = to_regtype($1) ORDER BY t.oid |
+D S
+B | | | hstore |
+E | 0
+S
+wait
+= 1
+= t 25
+= T name:19:64:-1 oid:26:4:-1 array_oid:26:4:-1 regtype:25:-1:-1 delimiter:18:1:-1
+= 2
+= C SELECT 0
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# alembic version table
+P | CREATE TABLE alembic_version (version_num VARCHAR(32) NOT NULL, CONSTRAINT alembic_version_pkc PRIMARY KEY (version_num)) |
+D S
+B | | |  |
+E | 0
+S
+wait
+= 1
+= t
+= n
+= 2
+= C CREATE TABLE
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# sqlalchemy insertmanyvalues
+P | INSERT INTO posts (user_id, title) SELECT p0::INTEGER, p1::VARCHAR FROM (VALUES (1, 'q1', 0), (2, 'q2', 1)) AS imp_sen(p0, p1, sen_counter) ORDER BY sen_counter RETURNING posts.id, posts.id AS id__1 |
+D S
+B | | |  |
+E | 0
+S
+wait
+= 1
+= t
+= T id:23:4:-1 id__1:23:4:-1
+= 2
+= D 3 | 3
+= D 4 | 4
+= C INSERT 0 2
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# known: dbeaver databases: the other databases of the server
+P | SELECT db.oid,db.* FROM pg_catalog.pg_database db WHERE NOT datistemplate AND datallowconn ORDER BY db.datname |
+D S
+B | | |  |
+E | 0
+S
+wait
+= 1
+= t
+= T oid:26:4:-1 oid:26:4:-1 datname:19:64:-1 datdba:26:4:-1 encoding:23:4:-1 datlocprovider:18:1:-1 datistemplate:16:1:-1 datallowconn:16:1:-1 dathasloginevt:16:1:-1 datconnlimit:23:4:-1 datfrozenxid:28:4:-1 datminmxid:28:4:-1 dattablespace:26:4:-1 datcollate:25:-1:-1 datctype:25:-1:-1 datlocale:25:-1:-1 daticurules:25:-1:-1 datcollversion:25:-1:-1 datacl:1034:-1:-1
+= 2
+= D # | # | agent_queries | 10 | 6 | c | f | t | f | -1 | 744 | 1 | 1663 | C.UTF-8 | C.UTF-8 | NULL | NULL | NULL | NULL
+= D # | # | agent_values | 10 | 6 | c | f | t | f | -1 | 744 | 1 | 1663 | C.UTF-8 | C.UTF-8 | NULL | NULL | NULL | NULL
+= D # | # | db2 | 10 | 6 | c | f | t | f | -1 | 744 | 1 | 1663 | C.UTF-8 | C.UTF-8 | NULL | NULL | NULL | NULL
+= D # | # | dovetail | 10 | 6 | c | f | t | f | -1 | 744 | 1 | 1663 | C.UTF-8 | C.UTF-8 | NULL | NULL | NULL | NULL
+= D # | # | dovetail_conformance | 10 | 6 | c | f | t | f | -1 | 78101390 | 1 | 1663 | C.UTF-8 | C.UTF-8 | NULL | NULL | NULL | NULL
+= D # | # | dovetail_protocol | 10 | 6 | c | f | t | f | -1 | 744 | 1 | 1663 | C.UTF-8 | C.UTF-8 | NULL | NULL | NULL | NULL
+= D # | # | dovetail_protocol_clients | 10 | 6 | c | f | t | f | -1 | 744 | 1 | 1663 | C.UTF-8 | C.UTF-8 | NULL | NULL | NULL | NULL
+= D 5 | 5 | postgres | 10 | 6 | c | f | t | f | -1 | 744 | 1 | 1663 | C.UTF-8 | C.UTF-8 | NULL | NULL | NULL | NULL
+= C SELECT 8
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# dbeaver schemas
+P | SELECT n.oid,n.*,d.description FROM pg_catalog.pg_namespace n LEFT OUTER JOIN pg_catalog.pg_description d ON d.objoid=n.oid AND d.objsubid=0 AND d.classoid='pg_namespace'::regclass WHERE n.nspname='public' ORDER BY nspname |
+D S
+B | | |  |
+E | 0
+S
+wait
+= 1
+= t
+= T oid:26:4:-1 oid:26:4:-1 nspname:19:64:-1 nspowner:26:4:-1 nspacl:1034:-1:-1 description:25:-1:-1
+= 2
+= D 2200 | 2200 | public | 6171 | {pg_database_owner=UC/pg_database_owner,=U/pg_database_owner} | standard public schema
+= C SELECT 1
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# dbeaver columns
+P | SELECT c.relname,a.attname,pg_catalog.pg_get_expr(ad.adbin, ad.adrelid, true) as def_value,dsc.description FROM pg_catalog.pg_attribute a INNER JOIN pg_catalog.pg_class c ON (a.attrelid=c.oid) LEFT OUTER JOIN pg_catalog.pg_attrdef ad ON (a.attrelid=ad.adrelid AND a.attnum = ad.adnum) LEFT OUTER JOIN pg_catalog.pg_description dsc ON (c.oid=dsc.objoid AND a.attnum = dsc.objsubid) WHERE NOT a.attisdropped AND c.oid={oid:users} ORDER BY a.attnum |
+D S
+B | | |  |
+E | 0
+S
+wait
+= 1
+= t
+= T relname:19:64:-1 attname:19:64:-1 def_value:25:-1:-1 description:25:-1:-1
+= 2
+= D users | tableoid | NULL | NULL
+= D users | cmax | NULL | NULL
+= D users | xmax | NULL | NULL
+= D users | cmin | NULL | NULL
+= D users | xmin | NULL | NULL
+= D users | ctid | NULL | NULL
+= D users | id | nextval('users_id_seq'::regclass) | NULL
+= D users | email | NULL | NULL
+= D users | name | NULL | NULL
+= D users | age | 5 | NULL
+= D users | active | true | NULL
+= D users | price | NULL | NULL
+= D users | created | NULL | NULL
+= D users | tags | NULL | NULL
+= C SELECT 14
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# pgadmin/pgbouncer/pg_dump first
+P | SELECT pg_catalog.pg_is_in_recovery() |
+D S
+B | | |  |
+E | 0
+S
+wait
+= 1
+= t
+= T pg_is_in_recovery:16:1:-1
+= 2
+= D f
+= C SELECT 1
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# pg_dump search_path
+P | SELECT pg_catalog.set_config('search_path', '', false); |
+D S
+B | | |  |
+E | 0
+S
+wait
+= 1
+= t
+= T set_config:25:-1:-1
+= 2
+= D
+= C SELECT 1
+= S search_path=
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# libpq target_session_attrs
+P | SHOW transaction_read_only |
+D S
+B | | |  |
+E | 0
+S
+wait
+= 1
+= t
+= T transaction_read_only:25:-1:-1
+= 2
+= D off
+= C SHOW
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# pg_dump txn
+P | SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY |
+D S
+B | | |  |
+E | 0
+S
+wait
+= 1
+= t
+= n
+= 2
+= N VWARNING C25P01
+= C SET
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# pg_dump tables lock
+P | LOCK TABLE public.users IN ACCESS SHARE MODE |
+D S
+B | | |  |
+E | 0
+S
+wait
+= 1
+= t
+= n
+= 2
+= E VERROR C25P01
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# pg_dump copy
+P | COPY public.posts (id, user_id, title, slug) TO stdout; |
+D S
+B | | |  |
+E | 0
+S
+wait
+= 1
+= t
+= n
+= 2
+= H 0000040000000000000000
+= d 1	1	t1	s1\n
+= d 2	1	t2	s2\n
+= d 3	1	q1	\N\n
+= d 4	2	q2	\N\n
+= c
+= C COPY 4
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# pgbouncer reset
+P | DISCARD ALL |
+D S
+B | | |  |
+E | 0
+S
+wait
+= 1
+= t
+= n
+= 2
+= C DISCARD ALL
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# pgbouncer check
+P | select 1 |
+D S
+B | | |  |
+E | 0
+S
+wait
+= 1
+= t
+= T ?column?:23:4:-1
+= 2
+= D 1
+= C SELECT 1
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# known: pgadmin did: the OID of the database
+P | SELECT db.oid as did, db.datname, db.datallowconn, pg_encoding_to_char(db.encoding) AS serverencoding, has_database_privilege(db.oid, 'CREATE') as cancreate, datistemplate FROM pg_catalog.pg_database db WHERE db.datname = current_database() |
+D S
+B | | |  |
+E | 0
+S
+wait
+= 1
+= t
+= T did:26:4:-1 datname:19:64:-1 datallowconn:16:1:-1 serverencoding:19:64:-1 cancreate:16:1:-1 datistemplate:16:1:-1
+= 2
+= D # | dovetail_protocol_clients | t | UTF8 | t | f
+= C SELECT 1
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# info columns
+P | SELECT column_name, data_type FROM information_schema.columns WHERE table_name='users' ORDER BY ordinal_position |
+D S
+B | | |  |
+E | 0
+S
+wait
+= 1
+= t
+= T column_name:19:64:-1 data_type:1043:-1:-1
+= 2
+= D id | integer
+= D email | character varying
+= D name | text
+= D age | integer
+= D active | boolean
+= D price | numeric
+= D created | timestamp with time zone
+= D tags | ARRAY
+= C SELECT 8
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# info columns views
+P | SELECT table_name, column_name FROM information_schema.columns WHERE table_name='active_users' ORDER BY ordinal_position |
+D S
+B | | |  |
+E | 0
+S
+wait
+= 1
+= t
+= T table_name:19:64:-1 column_name:19:64:-1
+= 2
+= D active_users | id
+= D active_users | email
+= C SELECT 2
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# pg_tables
+P | SELECT schemaname, tablename FROM pg_catalog.pg_tables WHERE schemaname='public' |
+D S
+B | | |  |
+E | 0
+S
+wait
+= 1
+= t
+= T schemaname:19:64:-1 tablename:19:64:-1
+= 2
+= D public | Mixed
+= D public | __EFMigrationsHistory
+= D public | __diesel_schema_migrations
+= D public | _sqlx_migrations
+= D public | alembic_version
+= D public | django_migrations
+= D public | knex_migrations
+= D public | post_tags
+= D public | posts
+= D public | users
+= C SELECT 10
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# info schemata
+P | SELECT schema_name FROM information_schema.schemata WHERE schema_name='public' |
+D S
+B | | |  |
+E | 0
+S
+wait
+= 1
+= t
+= T schema_name:19:64:-1
+= 2
+= D public
+= C SELECT 1
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# atts composite pk
+P | SELECT conname, contype, conkey, confkey, confdeltype FROM pg_constraint WHERE conrelid IN ({oid:post_tags},{oid:posts},{oid:Mixed}) ORDER BY 1 |
+D S
+B | | |  |
+E | 0
+S
+wait
+= 1
+= t
+= T conname:19:64:-1 contype:18:1:-1 conkey:1005:-1:-1 confkey:1005:-1:-1 confdeltype:18:1:-1
+= 2
+= D Mixed_Id_not_null | n | {1} | NULL |
+= D Mixed_pkey | p | {1} | NULL |
+= D Mixed_userId_fkey | f | {2} | {1} | a
+= D post_tags_a_not_null | n | {1} | NULL |
+= D post_tags_b_not_null | n | {2} | NULL |
+= D post_tags_pkey | p | {1,2} | NULL |
+= D posts_id_not_null | n | {1} | NULL |
+= D posts_pkey | p | {1} | NULL |
+= D posts_slug_key | u | {4} | NULL |
+= D posts_title_not_null | n | {3} | NULL |
+= D posts_user_id_fkey | f | {2} | {1} | c
+= D posts_user_id_not_null | n | {2} | NULL |
+= C SELECT 12
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# table named like catalog alias case
+P | SELECT to_regclass('users') IS NOT NULL a, to_regclass('nope') IS NULL b, to_regclass('public.users')::text c |
+D S
+B | | |  |
+E | 0
+S
+wait
+= 1
+= t
+= T a:16:1:-1 b:16:1:-1 c:25:-1:-1
+= 2
+= D t | t | users
+= C SELECT 1
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# regclass text
+P | SELECT 'users'::regclass::text, 'users'::regclass::oid > 0 |
+D S
+B | | |  |
+E | 0
+S
+wait
+= 1
+= t
+= T text:25:-1:-1 ?column?:16:1:-1
+= 2
+= D users | t
+= C SELECT 1
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# regtype
+P | SELECT 23::regtype::text, 'int4'::regtype::oid, format_type(1043,259), format_type(1007,-1), format_type(1700,655366) |
+D S
+B | | |  |
+E | 0
+S
+wait
+= 1
+= t
+= T text:25:-1:-1 oid:26:4:-1 format_type:25:-1:-1 format_type:25:-1:-1 format_type:25:-1:-1
+= 2
+= D integer | 23 | character varying(255) | integer[] | numeric(10,2)
+= C SELECT 1
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# known: typeorm version: the version
+P | SELECT version() |
+D S
+B | | |  |
+E | 0
+S
+wait
+= 1
+= t
+= T version:25:-1:-1
+= 2
+= D PostgreSQL 18.7 (Ubuntu 18.7-1.pgdg24.04+5) on x86_64-pc-linux-gnu, compiled by gcc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0, 64-bit
+= C SELECT 1
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# typeorm db
+P | SELECT * FROM current_database() |
+D S
+B | | |  |
+E | 0
+S
+wait
+= 1
+= t
+= T current_database:19:64:-1
+= 2
+= D dovetail_protocol_clients
+= C SELECT 1
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# typeorm schema
+P | SELECT * FROM current_schema() |
+D S
+B | | |  |
+E | 0
+S
+wait
+= 1
+= t
+= T current_schema:19:64:-1
+= 2
+= D public
+= C SELECT 1
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# typeorm hasTable
+P | SELECT * FROM "information_schema"."tables" WHERE "table_schema" = 'public' AND "table_name" = 'users' |
+D S
+B | | |  |
+E | 0
+S
+wait
+= 1
+= t
+= T table_catalog:19:64:-1 table_schema:19:64:-1 table_name:19:64:-1 table_type:1043:-1:-1 self_referencing_column_name:19:64:-1 reference_generation:1043:-1:-1 user_defined_type_catalog:19:64:-1 user_defined_type_schema:19:64:-1 user_defined_type_name:19:64:-1 is_insertable_into:1043:-1:7 is_typed:1043:-1:7 commit_action:1043:-1:-1
+= 2
+= D dovetail_protocol_clients | public | users | BASE TABLE | NULL | NULL | NULL | NULL | NULL | YES | NO | NULL
+= C SELECT 1
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# typeorm tables
+P | SELECT "table_schema", "table_name", obj_description(('"' || "table_schema" || '"."' || "table_name" || '"')::regclass, 'pg_class') AS table_comment FROM "information_schema"."tables" WHERE ("table_schema" = 'public' AND "table_name" = 'users') |
+D S
+B | | |  |
+E | 0
+S
+wait
+= 1
+= t
+= T table_schema:19:64:-1 table_name:19:64:-1 table_comment:25:-1:-1
+= 2
+= D public | users | NULL
+= C SELECT 1
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# typeorm columns
+P | SELECT columns.*, pg_catalog.col_description(('"' || table_catalog || '"."' || table_schema || '"."' || table_name || '"')::regclass::oid, ordinal_position) AS description, ('"' || "udt_schema" || '"."' || "udt_name" || '"')::"regtype"::text AS "regtype", pg_catalog.format_type("col_attr"."atttypid", "col_attr"."atttypmod") AS "format_type" FROM "information_schema"."columns" LEFT JOIN "pg_catalog"."pg_attribute" AS "col_attr" ON "col_attr"."attname" = "columns"."column_name" AND "col_attr"."attrelid" = ( SELECT "cls"."oid" FROM "pg_catalog"."pg_class" AS "cls" LEFT JOIN "pg_catalog"."pg_namespace" AS "ns" ON "ns"."oid" = "cls"."relnamespace" WHERE "cls"."relname" = "columns"."table_name" AND "ns"."nspname" = "columns"."table_schema" ) WHERE ("table_schema" = 'public' AND "table_name" = 'users') |
+D S
+B | | |  |
+E | 0
+S
+wait
+= 1
+= t
+= T table_catalog:19:64:-1 table_schema:19:64:-1 table_name:19:64:-1 column_name:19:64:-1 ordinal_position:23:4:-1 column_default:1043:-1:-1 is_nullable:1043:-1:7 data_type:1043:-1:-1 character_maximum_length:23:4:-1 character_octet_length:23:4:-1 numeric_precision:23:4:-1 numeric_precision_radix:23:4:-1 numeric_scale:23:4:-1 datetime_precision:23:4:-1 interval_type:1043:-1:-1 interval_precision:23:4:-1 character_set_catalog:19:64:-1 character_set_schema:19:64:-1 character_set_name:19:64:-1 collation_catalog:19:64:-1 collation_schema:19:64:-1 collation_name:19:64:-1 domain_catalog:19:64:-1 domain_schema:19:64:-1 domain_name:19:64:-1 udt_catalog:19:64:-1 udt_schema:19:64:-1 udt_name:19:64:-1 scope_catalog:19:64:-1 scope_schema:19:64:-1 scope_name:19:64:-1 maximum_cardinality:23:4:-1 dtd_identifier:19:64:-1 is_self_referencing:1043:-1:7 is_identity:1043:-1:7 identity_generation:1043:-1:-1 identity_start:1043:-1:-1 identity_increment:1043:-1:-1 identity_maximum:1043:-1:-1 identity_minimum:1043:-1:-1 identity_cycle:1043:-1:7 is_generated:1043:-1:-1 generation_expression:1043:-1:-1 is_updatable:1043:-1:7 description:25:-1:-1 regtype:25:-1:-1 format_type:25:-1:-1
+= 2
+= D dovetail_protocol_clients | public | users | active | 5 | true | YES | boolean | NULL | NULL | NULL | NULL | NULL | NULL | NULL | NULL | NULL | NULL | NULL | NULL | NULL | NULL | NULL | NULL | NULL | dovetail_protocol_clients | pg_catalog | bool | NULL | NULL | NULL | NULL | 5 | NO | NO | NULL | NULL | NULL | NULL | NULL | NO | NEVER | NULL | YES | NULL | boolean | boolean
+= D dovetail_protocol_clients | public | users | age | 4 | 5 | YES | integer | NULL | NULL | 32 | 2 | 0 | NULL | NULL | NULL | NULL | NULL | NULL | NULL | NULL | NULL | NULL | NULL | NULL | dovetail_protocol_clients | pg_catalog | int4 | NULL | NULL | NULL | NULL | 4 | NO | NO | NULL | NULL | NULL | NULL | NULL | NO | NEVER | NULL | YES | NULL | integer | integer
+= D dovetail_protocol_clients | public | users | created | 7 | NULL | YES | timestamp with time zone | NULL | NULL | NULL | NULL | NULL | 6 | NULL | NULL | NULL | NULL | NULL | NULL | NULL | NULL | NULL | NULL | NULL | dovetail_protocol_clients | pg_catalog | timestamptz | NULL | NULL | NULL | NULL | 7 | NO | NO | NULL | NULL | NULL | NULL | NULL | NO | NEVER | NULL | YES | NULL | timestamp with time zone | timestamp with time zone
+= D dovetail_protocol_clients | public | users | email | 2 | NULL | NO | character varying | 255 | 1020 | NULL | NULL | NULL | NULL | NULL | NULL | NULL | NULL | NULL | NULL | NULL | NULL | NULL | NULL | NULL | dovetail_protocol_clients | pg_catalog | varchar | NULL | NULL | NULL | NULL | 2 | NO | NO | NULL | NULL | NULL | NULL | NULL | NO | NEVER | NULL | YES | NULL | character varying | character varying(255)
+= D dovetail_protocol_clients | public | users | id | 1 | nextval('users_id_seq'::regclass) | NO | integer | NULL | NULL | 32 | 2 | 0 | NULL | NULL | NULL | NULL | NULL | NULL | NULL | NULL | NULL | NULL | NULL | NULL | dovetail_protocol_clients | pg_catalog | int4 | NULL | NULL | NULL | NULL | 1 | NO | NO | NULL | NULL | NULL | NULL | NULL | NO | NEVER | NULL | YES | NULL | integer | integer
+= D dovetail_protocol_clients | public | users | name | 3 | NULL | YES | text | NULL | 1073741824 | NULL | NULL | NULL | NULL | NULL | NULL | NULL | NULL | NULL | NULL | NULL | NULL | NULL | NULL | NULL | dovetail_protocol_clients | pg_catalog | text | NULL | NULL | NULL | NULL | 3 | NO | NO | NULL | NULL | NULL | NULL | NULL | NO | NEVER | NULL | YES | NULL | text | text
+= D dovetail_protocol_clients | public | users | price | 6 | NULL | YES | numeric | NULL | NULL | 10 | 10 | 2 | NULL | NULL | NULL | NULL | NULL | NULL | NULL | NULL | NULL | NULL | NULL | NULL | dovetail_protocol_clients | pg_catalog | numeric | NULL | NULL | NULL | NULL | 6 | NO | NO | NULL | NULL | NULL | NULL | NULL | NO | NEVER | NULL | YES | NULL | numeric | numeric(10,2)
+= D dovetail_protocol_clients | public | users | tags | 8 | NULL | YES | ARRAY | NULL | NULL | NULL | NULL | NULL | NULL | NULL | NULL | NULL | NULL | NULL | NULL | NULL | NULL | NULL | NULL | NULL | dovetail_protocol_clients | pg_catalog | _int4 | NULL | NULL | NULL | NULL | 8 | NO | NO | NULL | NULL | NULL | NULL | NULL | NO | NEVER | NULL | YES | NULL | integer[] | integer[]
+= C SELECT 8
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# typeorm constraints
+P | SELECT "ns"."nspname" AS "table_schema", "t"."relname" AS "table_name", "cnst"."conname" AS "constraint_name", pg_get_constraintdef("cnst"."oid") AS "expression", CASE "cnst"."contype" WHEN 'p' THEN 'PRIMARY' WHEN 'u' THEN 'UNIQUE' WHEN 'c' THEN 'CHECK' WHEN 'x' THEN 'EXCLUDE' END AS "constraint_type", "a"."attname" AS "column_name" FROM "pg_constraint" "cnst" INNER JOIN "pg_class" "t" ON "t"."oid" = "cnst"."conrelid" INNER JOIN "pg_namespace" "ns" ON "ns"."oid" = "cnst"."connamespace" LEFT JOIN "pg_attribute" "a" ON "a"."attrelid" = "cnst"."conrelid" AND "a"."attnum" = ANY ("cnst"."conkey") WHERE "t"."relkind" IN ('r', 'p') AND (("ns"."nspname" = 'public' AND "t"."relname" = 'posts')) |
+D S
+B | | |  |
+E | 0
+S
+wait
+= 1
+= t
+= T table_schema:19:64:-1 table_name:19:64:-1 constraint_name:19:64:-1 expression:25:-1:-1 constraint_type:25:-1:-1 column_name:19:64:-1
+= 2
+= D public | posts | posts_id_not_null | NOT NULL id | NULL | id
+= D public | posts | posts_pkey | PRIMARY KEY (id) | PRIMARY | id
+= D public | posts | posts_slug_key | UNIQUE (slug) | UNIQUE | slug
+= D public | posts | posts_title_not_null | NOT NULL title | NULL | title
+= D public | posts | posts_user_id_fkey | FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE | NULL | user_id
+= D public | posts | posts_user_id_not_null | NOT NULL user_id | NULL | user_id
+= C SELECT 6
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# typeorm indices
+P | SELECT "ns"."nspname" AS "table_schema", "t"."relname" AS "table_name", "i"."relname" AS "constraint_name", "a"."attname" AS "column_name", CASE "ix"."indisunique" WHEN 't' THEN 'TRUE' ELSE'FALSE' END AS "is_unique", pg_get_expr("ix"."indpred", "ix"."indrelid") AS "condition", "types"."typname" AS "type_name", "am"."amname" AS "index_type" FROM "pg_class" "t" INNER JOIN "pg_index" "ix" ON "ix"."indrelid" = "t"."oid" INNER JOIN "pg_attribute" "a" ON "a"."attrelid" = "t"."oid" AND "a"."attnum" = ANY ("ix"."indkey") INNER JOIN "pg_namespace" "ns" ON "ns"."oid" = "t"."relnamespace" INNER JOIN "pg_class" "i" ON "i"."oid" = "ix"."indexrelid" INNER JOIN "pg_type" "types" ON "types"."oid" = "a"."atttypid" INNER JOIN "pg_am" "am" ON "i"."relam" = "am"."oid" LEFT JOIN "pg_constraint" "cnst" ON "cnst"."conname" = "i"."relname" WHERE "t"."relkind" IN ('r', 'p') AND "cnst"."contype" IS NULL AND (("ns"."nspname" = 'public' AND "t"."relname" = 'posts')) |
+D S
+B | | |  |
+E | 0
+S
+wait
+= 1
+= t
+= T table_schema:19:64:-1 table_name:19:64:-1 constraint_name:19:64:-1 column_name:19:64:-1 is_unique:25:-1:-1 condition:25:-1:-1 type_name:19:64:-1 index_type:19:64:-1
+= 2
+= D public | posts | posts_user_title_idx | title | FALSE | NULL | text | btree
+= D public | posts | posts_user_title_idx | user_id | FALSE | NULL | int4 | btree
+= C SELECT 2
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# typeorm fks
+P | SELECT "con"."conname" AS "constraint_name", "con"."nspname" AS "table_schema", "con"."relname" AS "table_name", "att2"."attname" AS "column_name", "ns"."nspname" AS "referenced_table_schema", "cl"."relname" AS "referenced_table_name", "att"."attname" AS "referenced_column_name", "con"."confdeltype" AS "on_delete", "con"."confupdtype" AS "on_update", "con"."condeferrable" AS "deferrable", "con"."condeferred" AS "deferred" FROM ( SELECT UNNEST ("con1"."conkey") AS "parent", UNNEST ("con1"."confkey") AS "child", "con1"."confrelid", "con1"."conrelid", "con1"."conname", "con1"."contype", "ns"."nspname", "cl"."relname", "con1"."condeferrable", CASE WHEN "con1"."condeferred" THEN 'INITIALLY DEFERRED' ELSE 'INITIALLY IMMEDIATE' END as condeferred, CASE "con1"."confdeltype" WHEN 'a' THEN 'NO ACTION' WHEN 'r' THEN 'RESTRICT' WHEN 'c' THEN 'CASCADE' WHEN 'n' THEN 'SET NULL' WHEN 'd' THEN 'SET DEFAULT' END as "confdeltype", CASE "con1"."confupdtype" WHEN 'a' THEN 'NO ACTION' WHEN 'r' THEN 'RESTRICT' WHEN 'c' THEN 'CASCADE' WHEN 'n' THEN 'SET NULL' WHEN 'd' THEN 'SET DEFAULT' END as "confupdtype" FROM "pg_class" "cl" INNER JOIN "pg_namespace" "ns" ON "cl"."relnamespace" = "ns"."oid" INNER JOIN "pg_constraint" "con1" ON "con1"."conrelid" = "cl"."oid" WHERE "con1"."contype" = 'f' AND (("ns"."nspname" = 'public' AND "cl"."relname" = 'posts')) ) "con" INNER JOIN "pg_attribute" "att" ON "att"."attrelid" = "con"."confrelid" AND "att"."attnum" = "con"."child" INNER JOIN "pg_class" "cl" ON "cl"."oid" = "con"."confrelid" AND "cl"."relispartition" = 'f'INNER JOIN "pg_namespace" "ns" ON "cl"."relnamespace" = "ns"."oid" INNER JOIN "pg_attribute" "att2" ON "att2"."attrelid" = "con"."conrelid" AND "att2"."attnum" = "con"."parent" |
+D S
+B | | |  |
+E | 0
+S
+wait
+= 1
+= t
+= T constraint_name:19:64:-1 table_schema:19:64:-1 table_name:19:64:-1 column_name:19:64:-1 referenced_table_schema:19:64:-1 referenced_table_name:19:64:-1 referenced_column_name:19:64:-1 on_delete:25:-1:-1 on_update:25:-1:-1 deferrable:16:1:-1 deferred:25:-1:-1
+= 2
+= D posts_user_id_fkey | public | posts | user_id | public | users | id | CASCADE | NO ACTION | f | INITIALLY IMMEDIATE
+= C SELECT 1
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# typeorm uuid ext
+P | CREATE EXTENSION IF NOT EXISTS "uuid-ossp" |
+D S
+B | | |  |
+E | 0
+S
+wait
+= 1
+= t
+= n
+= 2
+= C CREATE EXTENSION
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+
+# typeorm migrations table
+P | CREATE TABLE "migrations" ("id" SERIAL NOT NULL, "timestamp" bigint NOT NULL, "name" character varying NOT NULL, CONSTRAINT "PK_8c82d7f526340ab734260ea46be" PRIMARY KEY ("id")) |
+D S
+B | | |  |
+E | 0
+S
+wait
+= 1
+= t
+= n
+= 2
+= C CREATE TABLE
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+

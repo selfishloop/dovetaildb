@@ -49,6 +49,22 @@ impl Parser {
             let options = self.parse_sequence_options()?;
             return Ok(Statement::CreateSequence { name, if_not_exists, temporary, options });
         }
+        if self.consume_kw("EXTENSION") {
+            let if_not_exists = self.parse_if_not_exists();
+            let name = self.expect_ident()?;
+            self.consume_kw("WITH");
+            let mut schema = None;
+            loop {
+                if self.consume_kw("SCHEMA") {
+                    schema = Some(self.expect_ident()?);
+                } else if self.consume_kw("VERSION") {
+                    self.advance();
+                } else if !self.consume_kw("CASCADE") {
+                    break;
+                }
+            }
+            return Ok(Statement::CreateExtension { name, if_not_exists, schema });
+        }
         if self.consume_kw("SCHEMA") {
             let if_not_exists = self.parse_if_not_exists();
             let name = self.expect_ident()?;
@@ -69,7 +85,7 @@ impl Parser {
 
     pub(super) fn parse_drop(&mut self) -> Result<Statement> {
         let what = self.parse_label()?.to_ascii_uppercase();
-        if !matches!(what.as_str(), "TABLE" | "VIEW" | "INDEX" | "TRIGGER" | "SEQUENCE" | "SCHEMA") {
+        if !matches!(what.as_str(), "TABLE" | "VIEW" | "INDEX" | "TRIGGER" | "SEQUENCE" | "SCHEMA" | "EXTENSION") {
             return Err(DovetailError::unsupported(format!("DROP {what}")));
         }
         if what == "INDEX" {
@@ -91,6 +107,7 @@ impl Parser {
             "TABLE" => Statement::DropTable { names, if_exists, cascade },
             "VIEW" => Statement::DropView { names, if_exists, cascade },
             "SEQUENCE" => Statement::DropSequence { names, if_exists, cascade },
+            "EXTENSION" => Statement::DropExtension { names, if_exists },
             "SCHEMA" => Statement::DropSchema { names, if_exists, cascade },
             _ => Statement::DropIndex { names, if_exists },
         })

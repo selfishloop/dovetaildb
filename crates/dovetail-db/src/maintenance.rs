@@ -290,6 +290,7 @@ impl Database {
                 triggers: source.triggers.clone(),
                 schemas: source.schemas.clone(),
                 comments: source.comments.clone(),
+                extensions: source.extensions.clone(),
                 ..Catalog::default()
             };
             for (name, sequence) in &source.sequences {
