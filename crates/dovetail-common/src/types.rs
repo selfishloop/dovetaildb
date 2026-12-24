@@ -1,5 +1,6 @@
 use std::fmt;
 
+use crate::datetime::Interval;
 use crate::decimal::Decimal;
 
 pub type PageId = u32;
@@ -18,7 +19,8 @@ pub enum DataType {
     Bool = 1,
     Int64 = 2,
     Float64 = 3,
-    Timestamp = 4, // Unix epoch seconds (i64)
+    /// Seconds since 1970. Only tables from before version 0.3 have it, in place of `Timestamp`.
+    TimestampSecs = 4,
     Text = 5,
     Blob = 6,
     Jsonb = 7,   // Dovetail JSON Binary (DJB)
@@ -27,7 +29,11 @@ pub enum DataType {
     Time = 10,   // 8-byte fixed microseconds since midnight (i64)
     Uuid = 11,        // 16-byte fixed RFC 4122 UUID
     Array = 12,       // Varlen compact DJB binary array
-    TimestampTz = 13, // UTC Unix epoch seconds with time zone semantics (i64)
+    /// Like `TimestampSecs`, in place of `TimestampTz`.
+    TimestampTzSecs = 13,
+    Timestamp = 14,   // microseconds since 1970-01-01 00:00:00 (i64)
+    TimestampTz = 15, // microseconds since 1970-01-01 00:00:00 UTC (i64)
+    Interval = 16,    // microseconds (i64), days (i32), months (i32)
 }
 
 impl DataType {
@@ -39,10 +45,12 @@ impl DataType {
             DataType::Date => Some(4),
             DataType::Int64
             | DataType::Float64
+            | DataType::TimestampSecs
+            | DataType::TimestampTzSecs
             | DataType::Timestamp
             | DataType::TimestampTz
             | DataType::Time => Some(8),
-            DataType::Decimal | DataType::Uuid => Some(16),
+            DataType::Decimal | DataType::Uuid | DataType::Interval => Some(16),
             DataType::Text | DataType::Blob | DataType::Jsonb | DataType::Array => None,
         }
     }
@@ -52,14 +60,7 @@ impl DataType {
         match self {
             DataType::Bool => 1,
             DataType::Date => 4,
-            DataType::Int64
-            | DataType::Float64
-            | DataType::Timestamp
-            | DataType::TimestampTz
-            | DataType::Time
-            | DataType::Decimal
-            | DataType::Uuid => 8,
-            DataType::Text | DataType::Blob | DataType::Jsonb | DataType::Array => 8,
+            _ => 8,
         }
     }
 
@@ -73,7 +74,7 @@ impl DataType {
             1 => Some(DataType::Bool),
             2 => Some(DataType::Int64),
             3 => Some(DataType::Float64),
-            4 => Some(DataType::Timestamp),
+            4 => Some(DataType::TimestampSecs),
             5 => Some(DataType::Text),
             6 => Some(DataType::Blob),
             7 => Some(DataType::Jsonb),
@@ -82,7 +83,10 @@ impl DataType {
             10 => Some(DataType::Time),
             11 => Some(DataType::Uuid),
             12 => Some(DataType::Array),
-            13 => Some(DataType::TimestampTz),
+            13 => Some(DataType::TimestampTzSecs),
+            14 => Some(DataType::Timestamp),
+            15 => Some(DataType::TimestampTz),
+            16 => Some(DataType::Interval),
             _ => None,
         }
     }
@@ -94,8 +98,9 @@ impl fmt::Display for DataType {
             DataType::Bool => write!(f, "BOOL"),
             DataType::Int64 => write!(f, "BIGINT"),
             DataType::Float64 => write!(f, "DOUBLE"),
-            DataType::Timestamp => write!(f, "TIMESTAMP"),
-            DataType::TimestampTz => write!(f, "TIMESTAMPTZ"),
+            DataType::Timestamp | DataType::TimestampSecs => write!(f, "TIMESTAMP"),
+            DataType::TimestampTz | DataType::TimestampTzSecs => write!(f, "TIMESTAMPTZ"),
+            DataType::Interval => write!(f, "INTERVAL"),
             DataType::Text => write!(f, "TEXT"),
             DataType::Blob => write!(f, "BLOB"),
             DataType::Jsonb => write!(f, "JSONB"),
@@ -115,8 +120,11 @@ pub enum Value {
     Bool(bool),
     Int64(i64),
     Float64(f64),
+    /// Microseconds since 1970-01-01 00:00:00
     Timestamp(i64),
+    /// Microseconds since 1970-01-01 00:00:00 UTC
     TimestampTz(i64),
+    Interval(Interval),
     Text(String),
     Blob(Vec<u8>),
     Jsonb(Vec<u8>),
@@ -136,6 +144,7 @@ impl Value {
             Value::Float64(_) => Some(DataType::Float64),
             Value::Timestamp(_) => Some(DataType::Timestamp),
             Value::TimestampTz(_) => Some(DataType::TimestampTz),
+            Value::Interval(_) => Some(DataType::Interval),
             Value::Text(_) => Some(DataType::Text),
             Value::Blob(_) => Some(DataType::Blob),
             Value::Jsonb(_) => Some(DataType::Jsonb),
@@ -156,6 +165,7 @@ impl Value {
             Value::Float64(v) => ValueRef::Float64(*v),
             Value::Timestamp(v) => ValueRef::Timestamp(*v),
             Value::TimestampTz(v) => ValueRef::TimestampTz(*v),
+            Value::Interval(v) => ValueRef::Interval(*v),
             Value::Text(s) => ValueRef::Text(s.as_str()),
             Value::Blob(b) => ValueRef::Blob(b.as_slice()),
             Value::Jsonb(b) => ValueRef::Jsonb(b.as_slice()),
@@ -177,6 +187,7 @@ pub enum ValueRef<'a> {
     Float64(f64),
     Timestamp(i64),
     TimestampTz(i64),
+    Interval(Interval),
     Text(&'a str),
     Blob(&'a [u8]),
     Jsonb(&'a [u8]),
@@ -196,6 +207,7 @@ impl<'a> ValueRef<'a> {
             ValueRef::Float64(v) => Value::Float64(v),
             ValueRef::Timestamp(v) => Value::Timestamp(v),
             ValueRef::TimestampTz(v) => Value::TimestampTz(v),
+            ValueRef::Interval(v) => Value::Interval(v),
             ValueRef::Text(s) => Value::Text(s.to_owned()),
             ValueRef::Blob(b) => Value::Blob(b.to_vec()),
             ValueRef::Jsonb(b) => Value::Jsonb(b.to_vec()),

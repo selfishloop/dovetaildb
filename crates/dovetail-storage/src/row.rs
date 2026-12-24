@@ -1,5 +1,5 @@
 use dovetail_common::{
-    ColumnStorage, DataType, Decimal, DovetailError, Result, TableSchema, TxnId, Value, ValueRef,
+    ColumnStorage, DataType, Decimal, DovetailError, Interval, Result, TableSchema, TxnId, Value, ValueRef,
 };
 
 /// Compact Row v3 header flags (stored at byte 0 of every row):
@@ -375,6 +375,21 @@ pub fn encode_row(
                 let rel = if compact_i32 { schema.compact_offsets[idx] } else { offset };
                 let off = body_base + rel;
                 out[off..off + 8].copy_from_slice(&v.to_le_bytes());
+            }
+            (ColumnStorage::Fixed { offset, .. }, DataType::TimestampSecs, Value::Timestamp(v)) => {
+                let rel = if compact_i32 { schema.compact_offsets[idx] } else { offset };
+                let off = body_base + rel;
+                out[off..off + 8].copy_from_slice(&v.div_euclid(1_000_000).to_le_bytes());
+            }
+            (ColumnStorage::Fixed { offset, .. }, DataType::TimestampTzSecs, Value::TimestampTz(v)) => {
+                let rel = if compact_i32 { schema.compact_offsets[idx] } else { offset };
+                let off = body_base + rel;
+                out[off..off + 8].copy_from_slice(&v.div_euclid(1_000_000).to_le_bytes());
+            }
+            (ColumnStorage::Fixed { offset, .. }, DataType::Interval, Value::Interval(v)) => {
+                let rel = if compact_i32 { schema.compact_offsets[idx] } else { offset };
+                let off = body_base + rel;
+                out[off..off + 16].copy_from_slice(&v.to_bytes());
             }
             (ColumnStorage::Fixed { offset, .. }, DataType::Decimal, Value::Decimal(d)) => {
                 let rel = if compact_i32 { schema.compact_offsets[idx] } else { offset };
@@ -850,6 +865,20 @@ impl<'a> RowView<'a> {
                 ValueRef::TimestampTz(i64::from_le_bytes(
                     self.data[off..off + 8].try_into().unwrap(),
                 ))
+            }
+            (DataType::TimestampSecs, ColumnStorage::Fixed { offset, .. }) => {
+                let off = self.fixed_offset(col_idx, offset);
+                let seconds = i64::from_le_bytes(self.data[off..off + 8].try_into().unwrap());
+                ValueRef::Timestamp(seconds.saturating_mul(1_000_000))
+            }
+            (DataType::TimestampTzSecs, ColumnStorage::Fixed { offset, .. }) => {
+                let off = self.fixed_offset(col_idx, offset);
+                let seconds = i64::from_le_bytes(self.data[off..off + 8].try_into().unwrap());
+                ValueRef::TimestampTz(seconds.saturating_mul(1_000_000))
+            }
+            (DataType::Interval, ColumnStorage::Fixed { offset, .. }) => {
+                let off = self.fixed_offset(col_idx, offset);
+                ValueRef::Interval(Interval::from_bytes(self.data[off..off + 16].try_into().unwrap()))
             }
             (DataType::Decimal, ColumnStorage::Fixed { offset, .. }) => {
                 let off = self.fixed_offset(col_idx, offset);
