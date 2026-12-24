@@ -23,11 +23,11 @@ use dovetail_txn::Snapshot;
 
 use crate::catalog::{Constraint, ConstraintKind, ForeignKey, TableEntry, Trigger};
 use crate::deferred::{Check, ConstraintId};
-use crate::read::int;
+use crate::read::{int, set, Walk};
 use crate::rules::{index_key_text, key_text, storage_of, violation, Rules};
 use crate::session::{split_name, Context};
 use crate::Database;
-use crate::tx::{conflict, Key, Put, Tx};
+use crate::tx::{conflict, Key, Put, Rewrite, Tx};
 
 /// Triggers that run because of others.
 const MAX_DEPTH: usize = 16;
@@ -245,10 +245,14 @@ impl Encoded {
     /// Replaces the rows of the table by these and forgets them.
     fn write(&mut self, tx: &mut Tx, db: &Database, entry: &Arc<TableEntry>) -> Result<u64> {
         let count = tx.write_many(db, entry, &self.keys, Some((&self.bytes, &self.ends)))?;
+        self.clear();
+        Ok(count)
+    }
+
+    fn clear(&mut self) {
         self.keys.clear();
         self.bytes.clear();
         self.ends.clear();
-        Ok(count)
     }
 }
 
@@ -325,7 +329,17 @@ impl<'w> Writer<'w> {
     fn statement(&mut self, work: &Work, params: &[Value]) -> Result<Written> {
         // Queries may use indexes that are not up to date yet.
         self.tx.flush_deltas(self.cx.db)?;
-        let env = Env::new(self.cx, params);
+        let env = Env::without_clock(self.cx, params);
+        let is_single = work.first.is_empty() && work.last.is_empty();
+        let by_key = match &work.main {
+            Main::Change(Change::Update(update)) => update.plan.by_key(),
+            Main::Change(Change::Delete(delete)) => delete.plan.by_key(),
+            _ => None,
+        };
+        // These do it themselves if they need to.
+        if !is_single || by_key.is_none() {
+            env.start_clock();
+        }
         if !work.first.is_empty() || !work.last.is_empty() {
             self.changed = Some(HashSet::new());
             self.freeze(work, &env)?;
@@ -543,6 +557,96 @@ impl<'w> Writer<'w> {
         Ok(rows)
     }
 
+    /// Changes or deletes the row that a plan finds by its key, in a single visit. Only for a table where
+    /// nothing else has to be changed. Returns the number of rows, or nothing if it must be done step by
+    /// step, which also finds out why.
+    fn rewrite(&mut self, entry: &Arc<TableEntry>, plan: &ByKey, update: Option<(&[usize], &Rules)>, env: &Env) -> Result<Option<u64>> {
+        let is_pure = || plan.filter.iter().chain(&plan.exprs[1..]).all(Expr::is_pure);
+        if update.is_some_and(|(columns, rules)| !rules.are_pure || entry.key.is_some_and(|k| columns.contains(&k))) || !is_pure() {
+            return Ok(None);
+        }
+        let Some(number) = int(&eval_owned(plan.key, &Scope::new(&[], None), env)?) else { return Ok(Some(0)) };
+        let id = self.tx.id();
+        let is_changed = self.tx.rewrite(self.cx.db, entry, encode_i64_key(number), |old, out| {
+            if plan.filter.is_none() && update.is_none() {
+                return Ok(Rewrite::Delete);
+            }
+            let view = RowView::new(old, &entry.schema)?;
+            let mut row = Row::with_capacity(entry.schema.columns.len() + 1);
+            row.extend((0..entry.schema.columns.len()).map(|i| view.get_value(i).to_owned()));
+            row.push(Value::Int64(number));
+            let scope = Scope::new(&row, None);
+            if let Some(filter) = plan.filter {
+                if filter.test(&scope, env)? != Some(true) {
+                    return Ok(Rewrite::Nothing);
+                }
+            }
+            let Some((columns, rules)) = update else { return Ok(Rewrite::Delete) };
+            let values = plan.exprs[1..].iter().map(|e| eval_owned(e, &scope, env)).collect::<Result<Vec<_>>>()?;
+            row.pop();
+            columns.iter().zip(values).for_each(|(c, v)| row[*c] = v);
+            rules.generate(&mut row, env)?;
+            rules.check(entry, &row, env)?;
+            encode_row(&entry.schema, id, 0, &row, out)?;
+            Ok(Rewrite::Update)
+        })?;
+        Ok(is_changed.map(u64::from))
+    }
+
+    /// [`Writer::rewrite`] for a plan that gives rows in the order of their keys. They are changed a few
+    /// pages at a time, and their new form is made while the old one is on its page.
+    fn rewrite_all(&mut self, entry: &Arc<TableEntry>, plan: &Plan, update: Option<(&[usize], &Rules)>, env: &Env) -> Result<Option<u64>> {
+        /// Bytes of new rows that are kept before they are written.
+        const MAX_BYTES: usize = 1 << 20;
+        let Some((scan, exprs)) = plan.in_key_order() else { return Ok(None) };
+        let count = entry.schema.columns.len();
+        let exprs = &exprs[1..][..update.map_or(0, |(columns, _)| columns.len())];
+        if update.is_some_and(|(columns, rules)| !rules.are_pure || entry.key.is_some_and(|k| columns.contains(&k)))
+            || (scan.offset, scan.key_slot) != (0, Some(count))
+            || !scan.filter.iter().chain(exprs).all(Expr::is_pure)
+        {
+            return Ok(None);
+        }
+        let access = scan.access.map(&mut |e| eval_owned(e, &Scope::new(&[], None), env))?;
+        let Some(mut walk) = Walk::new(&access) else { return Ok(Some(0)) };
+        let (first, rest) = scan.columns.split_at(scan.filter_columns);
+        let all: Vec<usize> = (0..count).filter(|c| !first.contains(c)).collect();
+        let rest = if update.is_some() { &all[..] } else { rest };
+        let (id, snapshot) = (self.tx.id(), self.tx.snapshot);
+        let mut row = vec![Value::Null; count + 1];
+        let mut values = vec![];
+        let mut rows = Encoded::default();
+        let mut affected = 0;
+        while walk.next(self.cx.db, entry, &snapshot, |key, view| {
+            first.iter().for_each(|c| set(&mut row[*c], view.get_value(*c)));
+            row[count] = Value::Int64(key);
+            if let Some(filter) = &scan.filter {
+                if filter.test(&Scope::new(&row, None), env)? != Some(true) {
+                    return Ok(true);
+                }
+            }
+            if let Some((columns, rules)) = update {
+                rest.iter().for_each(|c| set(&mut row[*c], view.get_value(*c)));
+                for e in exprs {
+                    values.push(eval_owned(e, &Scope::new(&row, None), env)?);
+                }
+                columns.iter().zip(values.drain(..)).for_each(|(c, v)| row[*c] = v);
+                rules.generate(&mut row, env)?;
+                rules.check(entry, &row, env)?;
+                encode_row(&entry.schema, id, 0, &row[..count], &mut rows.last)?;
+            }
+            rows.push(encode_i64_key(key));
+            Ok(rows.bytes.len() < MAX_BYTES)
+        })? {
+            affected += match update {
+                Some(_) => rows.write(self.tx, self.cx.db, entry)?,
+                None => self.tx.write_many(self.cx.db, entry, &rows.keys, None)?,
+            };
+            rows.clear();
+        }
+        Ok(Some(affected))
+    }
+
     /// The row that a plan of UPDATE or DELETE finds by its key, with its key and what the plan gives for it.
     fn target_row(&self, entry: &TableEntry, plan: &ByKey, env: &Env) -> Result<Option<(Key, Row, Row)>> {
         let Some(number) = int(&eval_owned(plan.key, &Scope::new(&[], None), env)?) else { return Ok(None) };
@@ -585,6 +689,13 @@ impl<'w> Writer<'w> {
         self.tx.write_to(self.cx.db, &entry)?;
         let mut written = Written { affected: 0, rows: vec![] };
         if let Some(plan) = update.plan.by_key().filter(|_| self.changed.is_none()) {
+            if update.returning.is_none() && self.is_plain(&entry) {
+                if let Some(affected) = self.rewrite(&entry, &plan, Some((&update.columns, &rules)), env)? {
+                    written.affected = affected;
+                    return Ok(written);
+                }
+            }
+            env.start_clock();
             let Some((key, old, values)) = self.target_row(&entry, &plan, env)? else { return Ok(written) };
             let mut new = old.clone();
             update.columns.iter().zip(values).for_each(|(c, v)| new[*c] = v);
@@ -598,6 +709,12 @@ impl<'w> Writer<'w> {
         if update.has_old && keeps_key && self.changed.is_none() && self.is_alone(&entry) {
             // Rows are written while others are still being read.
             let is_plain = update.returning.is_none() && self.is_plain(&entry);
+            if is_plain {
+                if let Some(affected) = self.rewrite_all(&entry, &update.plan, Some((&update.columns, &rules)), env)? {
+                    written.affected = affected;
+                    return Ok(written);
+                }
+            }
             let mut rows = Encoded::default();
             run(&update.plan, None, env, false, &mut |row| {
                 let key = key_in(row)?;
@@ -666,6 +783,13 @@ impl<'w> Writer<'w> {
         self.tx.write_to(self.cx.db, &entry)?;
         let mut written = Written { affected: 0, rows: vec![] };
         if let Some(plan) = delete.plan.by_key().filter(|_| self.changed.is_none()) {
+            if delete.returning.is_none() && self.is_plain(&entry) {
+                if let Some(affected) = self.rewrite(&entry, &plan, None, env)? {
+                    written.affected = affected;
+                    return Ok(written);
+                }
+            }
+            env.start_clock();
             let Some((key, ..)) = self.target_row(&entry, &plan, env)? else { return Ok(written) };
             let needs_old = delete.returning.is_some();
             if !needs_old && self.is_plain(&entry) {
@@ -682,6 +806,12 @@ impl<'w> Writer<'w> {
         }
         if delete.returning.is_none() && delete.plan.is_in_key_order() && self.changed.is_none() && self.is_alone(&entry) {
             let is_plain = self.is_plain(&entry);
+            if is_plain {
+                if let Some(affected) = self.rewrite_all(&entry, &delete.plan, None, env)? {
+                    written.affected = affected;
+                    return Ok(written);
+                }
+            }
             let mut keys = vec![];
             run(&delete.plan, None, env, false, &mut |row| {
                 let key = key_in(row)?;

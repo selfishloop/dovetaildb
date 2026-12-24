@@ -8,8 +8,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use dovetail_common::{DovetailError, Lsn, Result, TableId, TxnId, Value};
-use dovetail_storage::{decode_i64_key, encode_i64_key, encode_row, rewrite_row_mvcc, row_xmin_xmax, tombstone_row_bytes, BTree};
-use dovetail_txn::lock_manager::{lock_block, note_blocker, Blocker, LockedBlock};
+use dovetail_storage::{decode_i64_key, encode_i64_key, encode_row, rewrite_row_mvcc, row_xmin_xmax, tombstone_row_bytes, BTree, LeafHint};
+use dovetail_txn::lock_manager::{lock_block, note_blocker, take_blocker, Blocker, LockedBlock};
 use dovetail_txn::Snapshot;
 use dovetail_sql::RowLock;
 use dovetail_wal::WalRecord;
@@ -41,8 +41,8 @@ enum Undo {
     /// Rows were inserted: `count` neighbours up to `key`, more than one only in a table without indexes.
     Delete { table: TableId, key: Key, count: u32 },
     Restore { table: TableId, key: Key, row: Arc<[u8]>, in_version_store: bool },
-    /// The row before is in a run of the version store.
-    RestoreFromRun { table: TableId, key: Key },
+    /// The rows before are the last `count` ones that the runs of the version store have for the table.
+    RestoreFromRun { table: TableId, count: u32 },
     /// The catalog before a statement changed it, and the definitions of tables with changed rows.
     Schema { catalog: Option<Arc<Catalog>>, tables: Vec<(TableId, Arc<TableEntry>)> },
 }
@@ -121,14 +121,31 @@ struct Written {
     entry: Arc<TableEntry>,
     /// Rows added minus rows deleted.
     added: i64,
+    /// Where [`Tx::rewrite`] was last,
+    hint: LeafHint,
+    /// with which key,
+    last: Key,
+    /// and how many times in a row the key was higher than the one before.
+    ascending: usize,
 }
+
+/// What [`Tx::rewrite`] does with a row.
+pub(crate) enum Rewrite {
+    Nothing,
+    Delete,
+    /// Replaces it by the encoded row that was written to the buffer.
+    Update,
+}
+
+/// Rows changed in the order of their keys, from which on their old versions are kept together.
+const MIN_RUN: usize = 64;
 
 /// A point that a transaction can go back to.
 #[derive(Clone, Copy)]
 pub(crate) struct Mark {
     undo: usize,
     /// The number of rows in the last entry of the undo log, if it has a number.
-    inserted: u32,
+    rows_in_last: u32,
     logged: usize,
     arena: u64,
     locks: LockMark,
@@ -355,7 +372,7 @@ impl Tx {
                 entry.state.writers.fetch_sub(1, Ordering::SeqCst);
                 return Err(conflict());
             }
-            Entry::Vacant(e) => e.insert(Written { entry: entry.clone(), added: 0 }),
+            Entry::Vacant(e) => e.insert(Written { entry: entry.clone(), added: 0, hint: LeafHint::default(), last: [0; 8], ascending: 0 }),
         };
         self.start_writing(db)
     }
@@ -574,6 +591,14 @@ impl Tx {
         }
     }
 
+    /// Adds a row whose old version was put into a run to the undo log.
+    fn undo_from_run(&mut self, table: TableId) {
+        match self.undo.last_mut() {
+            Some(Undo::RestoreFromRun { table: last, count }) if *last == table && *count < u32::MAX => *count += 1,
+            _ => self.undo.push(Undo::RestoreFromRun { table, count: 1 }),
+        }
+    }
+
     fn add(&mut self, table: TableId, rows: i64) {
         if let Some(written) = self.tables.get_mut(&table) {
             written.added += rows;
@@ -673,7 +698,6 @@ impl Tx {
         let vis = db.txn_mgr.visibility_guard();
         let conflicts =
             |xmin, xmax| vis.has_write_conflict(xmin, &snap) || (xmax != 0 && vis.has_write_conflict(xmax, &snap));
-        const MIN_RUN: usize = 64;
         let mut in_run = keys.len() >= MIN_RUN && keys.is_sorted();
         let mut changed = 0;
         let mut recorded = None;
@@ -744,15 +768,15 @@ impl Tx {
                     let (xmin, _) = versions.unwrap_or((snap.txn_id, 0));
                     let keep = xmin != snap.txn_id;
                     in_run = in_run && (!keep || db.version_store.push_to_run(table, key, xmin, snap.txn_id, old));
-                    tx.undo.push(if keep && in_run {
-                        Undo::RestoreFromRun { table, key }
+                    if keep && in_run {
+                        tx.undo_from_run(table);
                     } else {
                         let row: Arc<[u8]> = old.into();
                         if keep {
                             db.version_store.push_old_version(table, &key, xmin, snap.txn_id, row.clone());
                         }
-                        Undo::Restore { table, key, row, in_version_store: keep }
-                    });
+                        tx.undo.push(Undo::Restore { table, key, row, in_version_store: keep });
+                    }
                 }
                 None => tx.undo_insert(table, key, true),
             }
@@ -769,6 +793,87 @@ impl Tx {
             self.add(table, -(changed as i64));
         }
         Ok(changed)
+    }
+
+    /// Changes the row with this key in a table without indexes, finding it only once. `change` decides
+    /// what to do; it must not use the database and may be called twice. Returns whether the row was
+    /// changed, or `None` if nothing was done because the row is not simply there: others have changed or
+    /// locked it, or there is no such row anymore. After an error the caller must undo the statement.
+    pub fn rewrite(
+        &mut self,
+        db: &Database,
+        entry: &Arc<TableEntry>,
+        key: Key,
+        mut change: impl FnMut(&[u8], &mut Vec<u8>) -> Result<Rewrite>,
+    ) -> Result<Option<bool>> {
+        debug_assert!(entry.indexes.is_empty());
+        self.write_to(db, entry)?;
+        let table = entry.table_id();
+        let snap = self.snapshot;
+        let locks = self.locks.mark();
+        match self.lock(db, table, key) {
+            Err(e) if e.sqlstate() == "40001" => {
+                let _ = take_blocker();
+                return Ok(None);
+            }
+            result => result?,
+        }
+        let Some(written) = self.tables.get_mut(&table) else { return Ok(None) };
+        written.ascending = if written.last < key { written.ascending + 1 } else { 0 };
+        written.last = key;
+        let in_order = written.ascending >= MIN_RUN;
+        let mut hint = std::mem::take(&mut written.hint);
+        let mut done = None;
+        let mut is_recorded = false;
+        let vis = db.txn_mgr.visibility_guard();
+        let tx = &mut *self;
+        let result = entry.tree.update_near(&mut hint, &[key], db.wal.current_lsn(), |_, old, out| {
+            let Some(old) = old else { return Ok(false) };
+            let Some((xmin, xmax)) = row_xmin_xmax(old) else { return Ok(false) };
+            if xmax != 0 || vis.has_write_conflict(xmin, &snap) || !vis.is_visible(xmin, xmax, &snap) {
+                return Ok(false);
+            }
+            let is_delete = match change(old, out)? {
+                Rewrite::Nothing => {
+                    done = Some(false);
+                    return Ok(false);
+                }
+                Rewrite::Delete => {
+                    rewrite_row_mvcc(old, xmin, snap.txn_id, out);
+                    true
+                }
+                Rewrite::Update => false,
+            };
+            done = Some(true);
+            if std::mem::replace(&mut is_recorded, true) {
+                return Ok(true);
+            }
+            tx.log(entry, key, (!is_delete).then_some(&out[..]))?;
+            // Snapshot readers must find the old version before it leaves the tree.
+            let keep = xmin != snap.txn_id;
+            if keep && in_order && db.version_store.push_to_run(table, key, xmin, snap.txn_id, old) {
+                tx.undo_from_run(table);
+            } else {
+                let row: Arc<[u8]> = old.into();
+                if keep {
+                    db.version_store.push_old_version(table, &key, xmin, snap.txn_id, row.clone());
+                }
+                tx.undo.push(Undo::Restore { table, key, row, in_version_store: keep });
+            }
+            if is_delete {
+                tx.add(table, -1);
+            }
+            Ok(true)
+        });
+        drop(vis);
+        if let Some(written) = self.tables.get_mut(&table) {
+            written.hint = hint;
+        }
+        result?;
+        if done != Some(true) {
+            self.unlock_since(db, locks);
+        }
+        Ok(done)
     }
 
     /// Adds rows with new keys to a table without indexes.
@@ -810,12 +915,12 @@ impl Tx {
     // -----------------------------------------------------------------------------------------
 
     pub fn mark(&self) -> Mark {
-        let inserted = match self.undo.last() {
-            Some(Undo::Delete { count, .. }) => *count,
+        let rows_in_last = match self.undo.last() {
+            Some(Undo::Delete { count, .. } | Undo::RestoreFromRun { count, .. }) => *count,
             _ => 0,
         };
         let (undo, logged) = (self.undo.len(), self.logged.len());
-        Mark { undo, inserted, logged, arena: self.arena.len(), locks: self.locks.mark(), deferred: self.deferred.mark() }
+        Mark { undo, rows_in_last, logged, arena: self.arena.len(), locks: self.locks.mark(), deferred: self.deferred.mark() }
     }
 
     pub fn savepoint(&mut self, name: &str) {
@@ -843,7 +948,7 @@ impl Tx {
     pub fn undo_to(&mut self, db: &Database, mark: Mark) {
         self.deferred.undo_to(mark.deferred);
         self.deltas.retain(|d| d.undo < mark.undo);
-        self.undo_rows(db, mark.undo, mark.inserted);
+        self.undo_rows(db, mark.undo, mark.rows_in_last);
         self.indexed_to = self.indexed_to.min(mark.undo);
         self.logged.truncate(mark.logged);
         self.arena.truncate(mark.arena);
@@ -852,9 +957,9 @@ impl Tx {
     }
 
     /// Undoes everything after `target` in the undo log, and in the entry before it all rows but the first
-    /// `inserted`. Errors cannot be reported to anybody who could
+    /// `rows_before`. Errors cannot be reported to anybody who could
     /// do something about them.
-    fn undo_rows(&mut self, db: &Database, target: usize, inserted_before: u32) {
+    fn undo_rows(&mut self, db: &Database, target: usize, rows_before: u32) {
         let id = self.id();
         let lsn = db.wal.current_lsn();
         // Rows to delete from a table without indexes, at most so many at once.
@@ -863,7 +968,7 @@ impl Tx {
         loop {
             // The entry before the target may have got more rows.
             let is_done = self.undo.len() <= target;
-            let keep = if is_done { inserted_before } else { 0 };
+            let keep = if is_done { rows_before } else { 0 };
             let at = self.undo.len().wrapping_sub(1);
             let undo = match self.undo.last_mut() {
                 // The last one of several rows.
@@ -872,6 +977,10 @@ impl Tx {
                     *key = encode_i64_key(decode_i64_key(key) - 1);
                     *count -= 1;
                     Undo::Delete { table: *table, key: last, count: 1 }
+                }
+                Some(Undo::RestoreFromRun { table, count }) if *count > keep.max(1) => {
+                    *count -= 1;
+                    Undo::RestoreFromRun { table: *table, count: 1 }
                 }
                 _ if is_done => break,
                 _ => match self.undo.pop() {
@@ -894,10 +1003,10 @@ impl Tx {
                 }
                 Undo::Delete { table, key, .. } => (table, key, None, false, false),
                 Undo::Restore { table, key, row, in_version_store } => (table, key, Some(row), in_version_store, false),
-                Undo::RestoreFromRun { table, key } => {
-                    let row = db.version_store.row_in_run(table, &key, id);
-                    debug_assert!(row.is_some(), "the version of an open transaction is missing");
-                    let Some(row) = row else { continue };
+                Undo::RestoreFromRun { table, .. } => {
+                    let last = db.version_store.last_in_run(table, id);
+                    debug_assert!(last.is_some(), "the version of an open transaction is missing");
+                    let Some((key, row)) = last else { continue };
                     (table, key, Some(row.into()), true, true)
                 }
             };
@@ -907,7 +1016,7 @@ impl Tx {
                 written.added -= 1;
                 inserted.push(key);
                 let has_more = match self.undo.last() {
-                    Some(Undo::Delete { table: next, count, .. }) if *next == table => self.undo.len() > target || *count > inserted_before,
+                    Some(Undo::Delete { table: next, count, .. }) if *next == table => self.undo.len() > target || *count > rows_before,
                     _ => false,
                 };
                 if !has_more || inserted.len() >= MAX_KEYS {
@@ -936,7 +1045,7 @@ impl Tx {
                 };
             }
             if in_run {
-                db.version_store.remove_from_run(table, &key, id);
+                db.version_store.remove_last_from_run(table, id);
             } else if in_store {
                 db.version_store.pop_version_by_xmax(table, &key, id);
             }

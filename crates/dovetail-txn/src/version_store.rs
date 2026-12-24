@@ -172,6 +172,8 @@ struct Run {
     rows: Vec<u8>,
     /// Versions that are not removed.
     left: usize,
+    /// How many entries there are up to the last one that is not removed.
+    end: usize,
 }
 
 const REMOVED: TxnId = TxnId::MAX;
@@ -360,7 +362,7 @@ impl VersionStore {
     }
 
     /// `push_old_version` for a transaction that changes many rows in key order. Returns `false` without
-    /// adding the version if there are too many runs to search. Undone by `remove_from_run`.
+    /// adding the version if there are too many runs to search. Undone by `remove_last_from_run`.
     pub fn push_to_run(
         &self,
         table_id: TableId,
@@ -390,6 +392,7 @@ impl VersionStore {
                     ends: Vec::new(),
                     rows: Vec::new(),
                     left: 0,
+                    end: 0,
                 });
                 self.run_count.store(runs.len(), Ordering::Release);
                 runs.len() - 1
@@ -401,30 +404,33 @@ impl VersionStore {
         run.rows.extend_from_slice(row);
         run.ends.push(run.rows.len() as u32);
         run.left += 1;
+        run.end = run.keys.len();
         self.total_versions.fetch_add(1, Ordering::Relaxed);
         self.additions.fetch_add(1, Ordering::Release);
         true
     }
 
-    /// The row that `xmax` superseded, if `push_to_run` added it.
-    pub fn row_in_run(&self, table_id: TableId, key: &[u8; 8], xmax: TxnId) -> Option<Vec<u8>> {
+    /// Key and row of the last version that `push_to_run` added for `xmax` and that is still there.
+    pub fn last_in_run(&self, table_id: TableId, xmax: TxnId) -> Option<([u8; 8], Vec<u8>)> {
         let runs = self.runs.read().unwrap();
-        runs.iter().rev().filter(|run| run.xmax == xmax).find_map(|run| {
-            run.position(table_id, key).map(|i| run.row(i).to_vec())
-        })
+        let run = runs.iter().rfind(|run| run.xmax == xmax && run.table_id == table_id)?;
+        let last = run.end.checked_sub(1)?;
+        Some((run.keys[last], run.row(last).to_vec()))
     }
 
-    /// Removes a version that `push_to_run` added, for `ROLLBACK`.
-    pub fn remove_from_run(&self, table_id: TableId, key: &[u8; 8], xmax: TxnId) {
+    /// Removes the version that `last_in_run` gives, for `ROLLBACK`.
+    pub fn remove_last_from_run(&self, table_id: TableId, xmax: TxnId) {
         let mut runs = self.runs.write().unwrap();
         self.rollbacks.fetch_add(1, Ordering::Release);
-        let found = runs.iter().enumerate().rev().filter(|(_, run)| run.xmax == xmax).find_map(
-            |(r, run)| run.position(table_id, key).map(|i| (r, i)),
-        );
-        let Some((r, i)) = found else { return };
-        runs[r].xmins[i] = REMOVED;
-        runs[r].left -= 1;
-        if runs[r].left == 0 {
+        let Some(r) = runs.iter().rposition(|run| run.xmax == xmax && run.table_id == table_id) else { return };
+        let run = &mut runs[r];
+        // The entry stays, because readers remember how many they have seen.
+        run.xmins[run.end - 1] = REMOVED;
+        run.left -= 1;
+        while run.end > 0 && run.xmins[run.end - 1] == REMOVED {
+            run.end -= 1;
+        }
+        if run.left == 0 {
             runs.remove(r);
             self.run_count.store(runs.len(), Ordering::Release);
         }
@@ -1042,13 +1048,22 @@ mod tests {
             }
         };
         same("all versions", &readers);
-        for i in (300..ROWS).rev().step_by(2) {
+        let undo = |i: u64| {
             let popped = single.pop_version_by_xmax(1, &key(i), last).unwrap();
-            assert_eq!(runs.row_in_run(1, &key(i), last).as_deref(), Some(&popped.row_bytes[..]));
-            runs.remove_from_run(1, &key(i), last);
-            assert_eq!(runs.row_in_run(1, &key(i), last), None);
+            assert_eq!(runs.last_in_run(1, last), Some((key(i), popped.row_bytes.to_vec())));
+            runs.remove_last_from_run(1, last);
+        };
+        (ROWS - 1000..ROWS).rev().for_each(undo);
+        same("a part of a transaction undone", &readers);
+        for i in ROWS - 700..ROWS {
+            assert!(runs.push_to_run(1, key(i), previous, last, &row(i, 7)));
+            single.push_old_version(1, &key(i), previous, last, row(i, 7));
         }
-        same("half of a transaction undone", &readers);
+        assert_eq!(added(&runs, &mut from_runs), added(&single, &mut from_single));
+        // Those before the first part, which are behind removed ones, follow.
+        (ROWS - 700..ROWS).rev().for_each(undo);
+        (ROWS - 1300..ROWS - 1000).rev().for_each(undo);
+        same("and a part of the rest", &readers);
         for store in [&runs, &single] {
             store.convert_rows(1, |row| Ok::<_, ()>([row, b"new"].concat())).unwrap();
             assert!(store.convert_rows(1, |_| Err::<Vec<u8>, _>(())).is_err());

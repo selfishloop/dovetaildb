@@ -1036,11 +1036,17 @@ impl Plan {
     /// If the plan reads rows of a table in the order of their keys, and nothing else from the database.
     /// Then a row can be changed as soon as the plan has given it, as long as its key stays.
     pub fn is_in_key_order(&self) -> bool {
-        let Plan::Project { input, exprs } = self else { return false };
-        let Plan::Source { source, .. } = &**input else { return false };
-        let Source::Scan(scan) = &**source else { return false };
+        self.in_key_order().is_some()
+    }
+
+    /// The table that such a plan reads, and its results.
+    pub fn in_key_order(&self) -> Option<(&Scan, &[Expr])> {
+        let Plan::Project { input, exprs } = self else { return None };
+        let Plan::Source { source, .. } = &**input else { return None };
+        let Source::Scan(scan) = &**source else { return None };
         let is_ordered = matches!(scan.access, Access::All | Access::KeyRange { .. }) && scan.order.is_none();
-        is_ordered && !scan.in_place && scan.filter.iter().chain(exprs).all(|e| !e.has_subquery())
+        let is_alone = is_ordered && !scan.in_place && scan.filter.iter().chain(exprs).all(|e| !e.has_subquery());
+        is_alone.then_some((scan, exprs))
     }
 }
 

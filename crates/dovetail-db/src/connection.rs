@@ -885,6 +885,11 @@ impl Client {
     }
 
     pub fn all(&mut self, db: &Database, prepared: &PreparedStatement, args: Args) -> Result<QueryResult> {
+        if prepared.is_single() {
+            let mut result = QueryResult::default();
+            result.rows_affected = self.statement(db, prepared, args, &mut result)?;
+            return Ok(result);
+        }
         let mut results = vec![];
         for one in prepared.each() {
             let mut result = QueryResult::default();

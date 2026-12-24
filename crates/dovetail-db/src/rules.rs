@@ -165,11 +165,13 @@ pub(crate) struct Rules {
     /// In the order of their names, as PostgreSQL checks them.
     pub checks: Vec<(String, Expr)>,
     pub generated: Vec<(usize, Expr)>,
+    /// If they need nothing from the database.
+    pub are_pure: bool,
 }
 
 impl Rules {
     pub fn new(entry: &TableEntry, table: &Arc<Table>, db: &dyn Database) -> Result<Rules> {
-        let mut rules = Rules { columns: vec![], checks: vec![], generated: vec![] };
+        let mut rules = Rules { columns: vec![], checks: vec![], generated: vec![], are_pure: true };
         for (i, column) in entry.columns.iter().enumerate() {
             if let Some(sql) = &column.generated {
                 rules.generated.push((i, Analyzer::new(db, vec![]).generated_value(table, &parse_expr_sql(sql)?, i)?));
@@ -186,6 +188,7 @@ impl Rules {
                 rules.checks.push((constraint.name.clone(), condition));
             }
         }
+        rules.are_pure = rules.checks.iter().map(|(_, e)| e).chain(rules.generated.iter().map(|(_, e)| e)).all(Expr::is_pure);
         rules.checks.sort_by(|a, b| a.0.cmp(&b.0));
         Ok(rules)
     }

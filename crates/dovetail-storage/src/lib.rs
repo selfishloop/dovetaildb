@@ -6,7 +6,7 @@ pub mod page;
 pub mod pager;
 pub mod row;
 
-pub use btree::{key_hint, BTree, BTreeScanCursor};
+pub use btree::{key_hint, BTree, BTreeScanCursor, LeafHint};
 pub use buffer_pool::{BufferPool, BufferPoolStats, PageReadGuard, PageWriteGuard, PendingFlush};
 pub use lockfile::FileLock;
 pub use overflow::{INLINE_VALUE_MAX, OVERFLOW_PAGE_PAYLOAD};

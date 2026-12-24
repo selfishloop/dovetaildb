@@ -28,7 +28,7 @@ const LOOKUP_ROWS: usize = 256;
 type Filter<'a> = &'a mut dyn FnMut(&Row) -> Result<bool>;
 
 /// Writes a value into a slot, whose memory is used again.
-fn set(slot: &mut Value, value: ValueRef) {
+pub(crate) fn set(slot: &mut Value, value: ValueRef) {
     match (slot, value) {
         (Value::Int64(old), ValueRef::Int64(new)) => *old = new,
         (Value::Text(old), ValueRef::Text(new)) => new.clone_into(old),
@@ -304,6 +304,70 @@ fn key_range(low: &Limit<Value>, high: &Limit<Value>) -> Option<(Option<Vec<u8>>
         None => None,
     };
     Some((start, end))
+}
+
+/// Goes through the rows of a table in the order of their keys, for statements that change them.
+pub(crate) struct Walk {
+    cursor: BTreeScanCursor,
+    leaves: usize,
+}
+
+impl Walk {
+    /// Nothing if there are no such rows, or `access` is not a range of keys.
+    pub fn new(access: &Access<Value>) -> Option<Walk> {
+        let (start, end) = match access {
+            Access::All => (None, None),
+            Access::KeyRange { low, high } => key_range(low, high)?,
+            _ => return None,
+        };
+        Some(Walk { cursor: BTreeScanCursor::with_range(start.as_deref(), end.as_deref()), leaves: 1 })
+    }
+
+    /// Calls `visit` for the next rows until it returns false or some pages are done. It must not use the
+    /// database, because pages are locked. Returns false if there are no more rows.
+    pub fn next(
+        &mut self,
+        db: &Database,
+        entry: &TableEntry,
+        snapshot: &Snapshot,
+        mut visit: impl FnMut(i64, &RowView) -> Result<bool>,
+    ) -> Result<bool> {
+        if self.cursor.done {
+            return Ok(false);
+        }
+        check_query_canceled()?;
+        let mut older = vec![];
+        let mut result = Ok(true);
+        {
+            let vis = db.txn_mgr.visibility_guard();
+            let mut visible = None;
+            entry.tree.scan_next_chunk(&mut self.cursor, self.leaves, |key, bytes| {
+                let key = decode_i64_key(key);
+                result = RowView::new(bytes, &entry.schema).and_then(|view| {
+                    if view.xmax() == 0 && visible == Some(view.xmin()) {
+                        return visit(key, &view);
+                    }
+                    if vis.is_visible(view.xmin(), view.xmax(), snapshot) {
+                        visible = Some(view.xmin());
+                        return visit(key, &view);
+                    }
+                    if vis.may_have_older_version(view.xmin(), snapshot) {
+                        older.push(key);
+                    }
+                    Ok(true)
+                });
+                matches!(result, Ok(true))
+            })?;
+        }
+        result?;
+        for key in older {
+            if let Some(old) = db.find_older_version(entry, &encode_i64_key(key), snapshot)? {
+                visit(key, &RowView::new(&old, &entry.schema)?)?;
+            }
+        }
+        self.leaves = (self.leaves * 2).min(MAX_LEAVES);
+        Ok(true)
+    }
 }
 
 /// Rows of a table between two keys, for a thread of its own.

@@ -46,14 +46,18 @@ fn divide(a: &Args) -> Result<Value> {
     if a.int(1)? == 0 {
         return Err(division_by_zero());
     }
-    int_op(a, |x, y| x / y)
+    // A division of 128 bits is slow. Only `MIN / -1` needs them, which is out of range.
+    match a.int(0)?.checked_div(a.int(1)?) {
+        Some(result) => check_int(result as i128, a.ret),
+        None => check_int(i128::MAX, a.ret),
+    }
 }
 
 fn remainder(a: &Args) -> Result<Value> {
     if a.int(1)? == 0 {
         return Err(division_by_zero());
     }
-    int_op(a, |x, y| x % y)
+    check_int(a.int(0)?.wrapping_rem(a.int(1)?) as i128, a.ret)
 }
 
 fn float_op(a: &Args, op: fn(f64, f64) -> f64) -> Result<Value> {

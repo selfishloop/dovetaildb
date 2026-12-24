@@ -4,7 +4,7 @@
 //! works with its own until it commits, so that a rollback only has to forget it. Every change goes to
 //! the log together with the rows of the transaction.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicI64, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
@@ -14,6 +14,7 @@ use dovetail_query::plan::Table;
 use dovetail_sql::{ConstraintFlags, ForeignKeyAction, SelectStmt, Statement, TriggerEvent, TriggerTiming};
 use dovetail_storage::BTree;
 
+use crate::fx::FxHashMap;
 use crate::json_index::{self, JsonIndex, JsonIndexKind};
 use crate::rules::{KeyExpression, Predicate, Rules};
 use crate::session::{is_temporary, split_name};
@@ -278,7 +279,7 @@ pub(crate) struct Catalog {
     /// Different for every catalog, so that plans know if they are still right.
     pub version: u64,
     pub tables: BTreeMap<String, Arc<TableEntry>>,
-    pub by_id: HashMap<TableId, Arc<TableEntry>>,
+    pub by_id: FxHashMap<TableId, Arc<TableEntry>>,
     pub views: BTreeMap<String, Arc<View>>,
     pub sequences: BTreeMap<String, Arc<Sequence>>,
     /// By the number of the table and the name.

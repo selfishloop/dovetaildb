@@ -1,7 +1,7 @@
 //! What a running statement knows, and the evaluation of expressions.
 
 use std::borrow::Cow;
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
 use std::hash::{BuildHasher, Hasher, RandomState};
 use std::rc::Rc;
@@ -97,7 +97,8 @@ pub struct Env<'a> {
     pub db: &'a dyn Database,
     pub params: &'a [Value],
     now: i64,
-    started: i64,
+    /// When the statement has begun, if anybody has asked.
+    started: OnceCell<i64>,
     subqueries: RefCell<HashMap<usize, Memo>>,
     sets: RefCell<HashMap<usize, Rc<ValueSet>>>,
     /// Rows of CTEs, recursions and joins.
@@ -156,11 +157,19 @@ impl Names for Env<'_> {
 
 impl<'a> Env<'a> {
     pub fn new(db: &'a dyn Database, params: &'a [Value]) -> Env<'a> {
+        let env = Env::without_clock(db, params);
+        env.start_clock();
+        env
+    }
+
+    /// The time of the statement is that of the first call of [`Env::start_clock`]. Looking at the clock
+    /// takes a noticeable part of a statement that changes one row.
+    pub fn without_clock(db: &'a dyn Database, params: &'a [Value]) -> Env<'a> {
         Env {
             db,
             params,
             now: db.transaction_time(),
-            started: now_micros(),
+            started: OnceCell::new(),
             subqueries: RefCell::default(),
             sets: RefCell::default(),
             rows: RefCell::default(),
@@ -170,13 +179,17 @@ impl<'a> Env<'a> {
         }
     }
 
+    pub fn start_clock(&self) -> i64 {
+        *self.started.get_or_init(now_micros)
+    }
+
     /// The same statement in another thread, where all it reads from the database is a part of a table.
     pub(crate) fn for_part<'p>(db: &'p dyn Database, params: &'p [Value], times: (i64, i64), tables: HashMap<usize, Arc<HashTable>>) -> Env<'p> {
-        Env { now: times.0, started: times.1, tables: RefCell::new(tables), ..Env::new(db, params) }
+        Env { now: times.0, started: times.1.into(), tables: RefCell::new(tables), ..Env::without_clock(db, params) }
     }
 
     pub(crate) fn times(&self) -> (i64, i64) {
-        (self.now, self.started)
+        (self.now, self.start_clock())
     }
 
     /// From now on queries see the table as it is now, whatever happens to it.
@@ -218,7 +231,7 @@ impl<'a> Env<'a> {
     }
 
     pub fn statement_time(&self) -> i64 {
-        self.started
+        self.start_clock()
     }
 
     pub fn system(&self, name: &str, args: &[Value]) -> Result<Value> {

@@ -573,14 +573,17 @@ fn leaf_key8_replace(
     (true, old_ovf_pid)
 }
 
-/// Whether the entry at `idx` of a leaf with 8-byte keys is `key`.
+/// The place of `key` on a leaf with 8-byte keys if it is `idx` or one of the next few entries.
 #[inline]
-fn leaf_key8_is_at(page: &Page, idx: usize, key: &[u8]) -> bool {
-    is_key8_leaf(page)
-        && idx < page.slot_count() as usize
-        && key.len() == 8
-        && key[0..4] == leaf_key8_prefix(page)
-        && Slot::read(page, LEAF_KEY8_SLOTS_START, idx).hint == key_low_bytes(key)
+fn leaf_key8_near(page: &Page, idx: usize, key: &[u8]) -> Option<usize> {
+    const FEW: usize = 8;
+    if !is_key8_leaf(page) || key.len() != 8 || key[0..4] != leaf_key8_prefix(page) {
+        return None;
+    }
+    let wanted = key_low_bytes(key);
+    let end = (page.slot_count() as usize).min(idx + FEW);
+    let hint = |i| Slot::read(page, LEAF_KEY8_SLOTS_START, i).hint;
+    (idx..end).find(|&i| hint(i) >= wanted).filter(|&i| hint(i) == wanted)
 }
 
 fn leaf_try_insert(
@@ -1292,6 +1295,25 @@ pub struct BTree {
     update_lock: std::sync::Mutex<()>,
 }
 
+/// Where a caller has changed a tree last, so that the next change nearby finds its leaf without a way
+/// down from the root. Useless, but never wrong, once pages have been split or removed.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct LeafHint {
+    page: PageId,
+    structure: u64,
+    /// The entry behind the last one.
+    next: usize,
+}
+
+/// Whether `key` belongs on this leaf because it lies between two of its entries or is one.
+fn leaf_covers(page: &Page, key: &[u8]) -> bool {
+    let count = page.slot_count() as usize;
+    page.page_type() == Some(PageType::BTreeLeaf)
+        && count > 0
+        && leaf_entry_key(page, 0).as_slice() <= key
+        && key <= leaf_entry_key(page, count - 1).as_slice()
+}
+
 #[inline]
 fn pack_hint(page_id: PageId, frame_id: u32) -> u64 {
     ((page_id as u64) << 32) | (frame_id as u64)
@@ -1494,12 +1516,24 @@ impl BTree {
         &self,
         keys: &[K],
         lsn: Lsn,
+        f: impl FnMut(usize, Option<&[u8]>, &mut Vec<u8>) -> Result<bool>,
+    ) -> Result<()> {
+        self.update_near(&mut LeafHint::default(), keys, lsn, f)
+    }
+
+    /// [`Self::update_many`] for a caller that comes back with keys near the last ones. The hint must be
+    /// used for this tree only.
+    pub fn update_near<K: AsRef<[u8]>>(
+        &self,
+        hint: &mut LeafHint,
+        keys: &[K],
+        lsn: Lsn,
         mut f: impl FnMut(usize, Option<&[u8]>, &mut Vec<u8>) -> Result<bool>,
     ) -> Result<()> {
         let mut replaced = Vec::new();
         let mut done = 0;
         let result = loop {
-            match self.update_many_in_leaves(keys, &mut done, lsn, &mut f, &mut replaced) {
+            match self.update_many_in_leaves(hint, keys, &mut done, lsn, &mut f, &mut replaced) {
                 Ok(()) if done < keys.len() => {}
                 result => break result,
             }
@@ -1514,9 +1548,10 @@ impl BTree {
         result
     }
 
-    /// `update_many` from position `done` on, until a value does not fit in its leaf.
+    /// `update_near` from position `done` on, until a value does not fit in its leaf.
     fn update_many_in_leaves<K: AsRef<[u8]>>(
         &self,
+        hint: &mut LeafHint,
         keys: &[K],
         done: &mut usize,
         lsn: Lsn,
@@ -1531,12 +1566,23 @@ impl BTree {
         let mut value = Vec::new();
         // The entry after the last one, often that of the next key.
         let mut next = 0;
+        // Pages of the tree only change their place in it under `lock_structure`.
+        let structure = self.structure.load(AtomicOrdering::Relaxed);
+        let last = std::mem::take(hint);
+        if let Some(key) = keys.get(*done).filter(|_| last.page != INVALID_PAGE_ID && last.structure == structure) {
+            let page = self.pool.fetch_page_write(last.page)?;
+            if leaf_covers(&page, key.as_ref()) {
+                leaf = Some((last.page, page));
+                next = last.next;
+            }
+        }
+        let mut is_found = leaf.is_some();
         while let Some(key) = keys.get(*done) {
             let key = key.as_ref();
             let mut page_id = root;
             let mut depth = 0;
-            let is_next = leaf.as_ref().is_some_and(|(_, page)| leaf_key8_is_at(page, next, key));
-            while !is_next {
+            let near = leaf.as_ref().and_then(|(_, page)| leaf_key8_near(page, next, key));
+            while near.is_none() && !std::mem::take(&mut is_found) {
                 if let Some((id, page)) = path.get(depth) {
                     if *id == page_id {
                         page_id = internal_find_child(page, key);
@@ -1568,7 +1614,7 @@ impl BTree {
             }
             let Some((_, page)) = &mut leaf else { unreachable!() };
             value.clear();
-            let position = if is_next { Ok(next) } else { leaf_search(page, key) };
+            let position = near.map_or_else(|| leaf_search(page, key), Ok);
             next = position.map_or(0, |idx| idx + 1);
             let change = match position {
                 Err(_) => f(*done, None, &mut value)?,
@@ -1601,6 +1647,9 @@ impl BTree {
                 }
             }
             *done += 1;
+        }
+        if let Some((page, _)) = leaf {
+            *hint = LeafHint { page, structure, next };
         }
         Ok(())
     }
