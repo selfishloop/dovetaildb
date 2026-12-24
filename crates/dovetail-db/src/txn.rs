@@ -161,6 +161,9 @@ impl<'a> Transaction<'a> {
 
         // Acquire fine-grained exclusive row lock (fails fast on conflict with another active writer).
         let locks_before = self.locked_keys.len();
+        if !self.has_written {
+            self.db.wait_for_checkpoint();
+        }
         let newly_locked = self
             .db
             .lock_mgr
@@ -320,6 +323,9 @@ impl<'a> Transaction<'a> {
         let key = encode_i64_key(pk);
 
         let locks_before = self.locked_keys.len();
+        if !self.has_written {
+            self.db.wait_for_checkpoint();
+        }
         let newly_locked = self
             .db
             .lock_mgr

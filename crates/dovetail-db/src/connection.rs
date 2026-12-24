@@ -11,9 +11,10 @@ use dovetail_storage::{
     encode_i64_key, encode_row, rewrite_row_mvcc, row_xmin_xmax, tombstone_row_bytes,
     try_patch_fixed_i64_in_place, RowView,
 };
+use dovetail_txn::lock_manager::lock_block;
 use dovetail_txn::Snapshot;
 
-use crate::exec::expr::{bind_expr, cast_value, eval_bound, is_truthy, RowLayout};
+use crate::exec::expr::{bind_expr, cast_value, BoundExpr, eval_bound, RowLayout};
 use crate::exec::hash_join::execute_join;
 use crate::exec::trigger;
 use crate::{Database, ForeignKeyDef, PreparedStatement, QueryResult, TableEntry};
@@ -1236,6 +1237,9 @@ impl Connection {
             }
         }
 
+        if !self.active.as_ref().unwrap().has_written {
+            self.db.wait_for_checkpoint();
+        }
         let newly_locked = self.db.lock_mgr.try_lock_8(table_id, key, snap.txn_id)?;
         if let Some(shard) = newly_locked {
             let tx = self.active.as_mut().unwrap();
@@ -1480,6 +1484,9 @@ impl Connection {
         let snap = self.active.as_ref().unwrap().snapshot;
 
         let locks_before = self.active.as_ref().unwrap().locked_keys.len();
+        if !self.active.as_ref().unwrap().has_written {
+            self.db.wait_for_checkpoint();
+        }
         let newly_locked = self.db.lock_mgr.try_lock_8(table_id, key, snap.txn_id)?;
         if let Some(shard) = newly_locked {
             let tx = self.active.as_mut().unwrap();
@@ -1672,30 +1679,59 @@ impl Connection {
         let mut in_run = keys.len() >= MIN_RUN && keys.is_sorted();
         let mut changed = 0;
         let mut recorded = None;
-        entry.tree.update_many(keys, db.wal.current_lsn(), |i, old, out| {
+        // Locks are taken for all following keys of a block. `ahead` are the new ones of keys not reached yet.
+        let (mut locked_to, mut block, mut ahead) = (0, 0, 0u64);
+        // The last versions without a conflict, and whether they are visible. Neighbours often have the same.
+        let mut checked = None;
+        let result = entry.tree.update_many(keys, db.wal.current_lsn(), |i, old, out| {
             let key = keys[i];
-            let newly_locked = db.lock_mgr.try_lock_8(table_id, key, snap.txn_id)?;
-            if let Some(shard) = newly_locked {
-                tx.locked_keys.push((table_id, key));
+            if i >= locked_to {
+                let mut wanted = 0;
+                block = lock_block(key).0;
+                for &next in &keys[i..] {
+                    let (next_block, bit) = lock_block(next);
+                    if next_block != block {
+                        break;
+                    }
+                    wanted |= bit;
+                    locked_to += 1;
+                }
+                let (new, shard) = db.lock_mgr.try_lock_block(table_id, block, wanted, snap.txn_id)?;
+                ahead = new;
                 tx.locked_shard_mask |= 1u64 << shard;
             }
-            let versions = old.and_then(row_xmin_xmax);
-            if versions.is_some_and(|(xmin, xmax)| conflicts(xmin, xmax)) {
-                return Err(DovetailError::TxnAborted(
-                    "Snapshot Isolation write-write conflict (First-Committer-Wins)".into(),
-                ));
+            let bit = lock_block(key).1;
+            let newly_locked = ahead & bit != 0;
+            if newly_locked {
+                ahead &= !bit;
+                tx.locked_keys.push((table_id, key));
             }
+            let versions = old.and_then(row_xmin_xmax);
+            let visible = match (versions, checked) {
+                (None, _) => false,
+                (Some(versions), Some((last, visible))) if versions == last => visible,
+                (Some((xmin, xmax)), _) => {
+                    if conflicts(xmin, xmax) {
+                        return Err(DovetailError::TxnAborted(
+                            "Snapshot Isolation write-write conflict (First-Committer-Wins)".into(),
+                        ));
+                    }
+                    let visible = vis.is_visible(xmin, xmax, &snap);
+                    checked = Some(((xmin, xmax), visible));
+                    visible
+                }
+            };
             match new_rows {
                 Some((bytes, ends)) => {
                     let start = i.checked_sub(1).map_or(0, |previous| ends[previous]);
                     out.extend_from_slice(&bytes[start..ends[i]]);
                 }
                 None => match (old, versions) {
-                    (Some(old), Some((xmin, xmax))) if vis.is_visible(xmin, xmax, &snap) => {
+                    (Some(old), Some((xmin, _))) if visible => {
                         rewrite_row_mvcc(old, xmin, snap.txn_id, out);
                     }
                     _ => {
-                        if newly_locked.is_some() {
+                        if newly_locked {
                             db.lock_mgr.unlock_one_8(table_id, key, snap.txn_id);
                             tx.locked_keys.pop();
                         }
@@ -1745,7 +1781,11 @@ impl Connection {
             changed += 1;
             recorded = Some(i);
             Ok(true)
-        })?;
+        });
+        if ahead != 0 {
+            db.lock_mgr.unlock_block(table_id, block, ahead, snap.txn_id);
+        }
+        result?;
         Ok(changed)
     }
 
@@ -1756,6 +1796,9 @@ impl Connection {
         let snap = self.active.as_ref().unwrap().snapshot;
 
         let locks_before = self.active.as_ref().unwrap().locked_keys.len();
+        if !self.active.as_ref().unwrap().has_written {
+            self.db.wait_for_checkpoint();
+        }
         let newly_locked = self.db.lock_mgr.try_lock_8(table_id, key, snap.txn_id)?;
         if let Some(shard) = newly_locked {
             let tx = self.active.as_mut().unwrap();
@@ -2438,7 +2481,7 @@ impl Connection {
 
         let stmt_res: Result<(u64, Vec<Vec<Value>>)> = if upd.from.is_none() {
             let layout = RowLayout::from_schema(target_alias, &entry.schema);
-            let matched = self.db.find_matching_rows(
+            let mut matched = self.db.find_matching_rows(
                 tid,
                 &entry,
                 &layout,
@@ -2472,10 +2515,55 @@ impl Connection {
                 };
                 let mut updated_count = 0u64;
                 let mut eval_vals: Vec<Value> = Vec::with_capacity(bound_assigns.len());
-                let mut keys: Vec<[u8; 8]> = Vec::new();
-                let (mut new_rows, mut ends) = (Vec::new(), Vec::new());
-                let last = matched.len().wrapping_sub(1);
-                for (i, (old_pk, mut row)) in matched.enumerate() {
+                if in_batches {
+                    // One row is used for all, so that values are neither allocated nor copied again.
+                    let read = |col: usize| bound_assigns.iter().any(|(_, _, be)| be.reads(col));
+                    let assigned = |col: usize| bound_assigns.iter().filter(|(c, _, _)| *c == col).count();
+                    let keep: Vec<bool> = (0..target_width).map(|c| assigned(c) > 0 && !read(c)).collect();
+                    let same_for_all: Vec<bool> = bound_assigns
+                        .iter()
+                        .map(|(c, _, be)| matches!(be, BoundExpr::Literal(_)) && keep[*c] && assigned(*c) == 1)
+                        .collect();
+                    let mut keys: Vec<[u8; 8]> = Vec::new();
+                    let (mut new_rows, mut ends) = (Vec::new(), Vec::new());
+                    let mut row = Vec::new();
+                    let mut first = true;
+                    while let Some(pk) = matched.next_into(&mut row, &keep) {
+                        let changing = || {
+                            let all = bound_assigns.iter().zip(&same_for_all);
+                            all.filter(|(_, same)| first || !**same).map(|(assign, _)| assign)
+                        };
+                        for (_, dt, be) in changing() {
+                            let raw = eval_bound(be, &row, self.db.json_dict())?;
+                            eval_vals.push(if matches!(raw, Value::Null) || raw.data_type() == Some(*dt) {
+                                raw
+                            } else {
+                                cast_value(raw, *dt, self.db.json_dict())?
+                            });
+                        }
+                        for ((col, _, _), val) in changing().zip(eval_vals.drain(..)) {
+                            row[*col] = val;
+                        }
+                        first = false;
+                        self.db.enforce_check_constraints(&entry, &row)?;
+                        encode_row(&entry.schema, snap.txn_id, 0, &row, &mut self.scratch_row_buf)?;
+                        keys.push(encode_i64_key(pk));
+                        new_rows.extend_from_slice(&self.scratch_row_buf);
+                        ends.push(new_rows.len());
+                        if need_returning {
+                            updated_rows.push(row.clone());
+                        }
+                        if matched.len() == 0 || keys.len() == UPDATE_BATCH || new_rows.len() >= UPDATE_BATCH_BYTES {
+                            let batch = Some((&new_rows[..], &ends[..]));
+                            updated_count += self.write_rows_in_active_txn(tid, &entry, &keys, batch)?;
+                            keys.clear();
+                            new_rows.clear();
+                            ends.clear();
+                        }
+                    }
+                    return Ok((updated_count, updated_rows));
+                }
+                for (old_pk, mut row) in matched {
                     eval_vals.clear();
                     for &(_, dt, ref be) in &bound_assigns {
                         let raw = eval_bound(be, &row, self.db.json_dict())?;
@@ -2495,24 +2583,6 @@ impl Connection {
                     };
                     for ((col_idx, _, _), val) in bound_assigns.iter().zip(eval_vals.drain(..)) {
                         row[*col_idx] = val;
-                    }
-                    if in_batches {
-                        self.db.enforce_check_constraints(&entry, &row)?;
-                        encode_row(&entry.schema, snap.txn_id, 0, &row, &mut self.scratch_row_buf)?;
-                        keys.push(encode_i64_key(old_pk));
-                        new_rows.extend_from_slice(&self.scratch_row_buf);
-                        ends.push(new_rows.len());
-                        if need_returning {
-                            updated_rows.push(row);
-                        }
-                        if i == last || keys.len() == UPDATE_BATCH || new_rows.len() >= UPDATE_BATCH_BYTES {
-                            let batch = Some((&new_rows[..], &ends[..]));
-                            updated_count += self.write_rows_in_active_txn(tid, &entry, &keys, batch)?;
-                            keys.clear();
-                            new_rows.clear();
-                            ends.clear();
-                        }
-                        continue;
                     }
                     let new_pk = if entry.constraints.synthetic_pk {
                         old_pk
@@ -2647,9 +2717,7 @@ impl Connection {
             }
             if let Some(ref w) = upd.where_clause {
                 let bw = bind_expr(w, &cur_layout, params)?;
-                cur_rows.retain(|r| {
-                    matches!(eval_bound(&bw, r, self.db.json_dict()), Ok(v) if is_truthy(&v))
-                });
+                crate::exec::expr::retain_matching(&mut cur_rows, &bw, self.db.json_dict())?;
             }
             let mut seen_pks = HashSet::new();
             let mut eval_rows = Vec::new();
@@ -2974,9 +3042,7 @@ impl Connection {
             }
             if let Some(ref w) = del.where_clause {
                 let bw = bind_expr(w, &cur_layout, params)?;
-                cur_rows.retain(|r| {
-                    matches!(eval_bound(&bw, r, self.db.json_dict()), Ok(v) if is_truthy(&v))
-                });
+                crate::exec::expr::retain_matching(&mut cur_rows, &bw, self.db.json_dict())?;
             }
             let mut seen_pks = HashSet::new();
             let mut out = Vec::new();

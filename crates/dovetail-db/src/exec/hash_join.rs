@@ -384,6 +384,8 @@ fn execute_i64_hash_join(
     };
 
     let mut out = Vec::with_capacity(left_rows.len().min(right_rows.len()));
+    // One row can match many others.
+    let mut pairs = 0u32;
 
     if build_right {
         // Build hash table + Bloom Filter on right_rows (ZERO per-entry Vec alloc for unique keys!)
@@ -416,6 +418,10 @@ fn execute_i64_hash_join(
                 if bloom.might_contain_hash(h) {
                     if let Some(bucket) = map.get(&k) {
                         for &ri in bucket.as_slice() {
+                            pairs = pairs.wrapping_add(1);
+                            if (pairs & 1023) == 0 {
+                                dovetail_common::check_query_canceled()?;
+                            }
                             let mut combined = Vec::with_capacity(left_width + right_width);
                             combined.extend(lrow.iter().cloned());
                             combined.extend(right_rows[ri as usize].iter().cloned());
@@ -476,6 +482,10 @@ fn execute_i64_hash_join(
                 if bloom.might_contain_hash(h) {
                     if let Some(bucket) = map.get(&k) {
                         for &li in bucket.as_slice() {
+                            pairs = pairs.wrapping_add(1);
+                            if (pairs & 1023) == 0 {
+                                dovetail_common::check_query_canceled()?;
+                            }
                             let mut combined = Vec::with_capacity(left_width + right_width);
                             combined.extend(left_rows[li as usize].iter().cloned());
                             combined.extend(rrow.iter().cloned());
@@ -522,6 +532,8 @@ fn execute_generic_hash_join(
     };
 
     let mut out = Vec::with_capacity(left_rows.len().min(right_rows.len()));
+    // One row can match many others.
+    let mut pairs = 0u32;
 
     if build_right {
         let mut bloom = JoinBloomFilter::with_capacity(right_rows.len());
@@ -554,6 +566,10 @@ fn execute_generic_hash_join(
                 if bloom.might_contain_hash(hk.fast_hash()) {
                     if let Some(indices) = map.get(&hk) {
                         for &ri in indices {
+                            pairs = pairs.wrapping_add(1);
+                            if (pairs & 1023) == 0 {
+                                dovetail_common::check_query_canceled()?;
+                            }
                             let mut combined = Vec::with_capacity(left_width + right_width);
                             combined.extend(lrow.iter().cloned());
                             combined.extend(right_rows[ri].iter().cloned());
@@ -614,6 +630,10 @@ fn execute_generic_hash_join(
                 if bloom.might_contain_hash(hk.fast_hash()) {
                     if let Some(indices) = map.get(&hk) {
                         for &li in indices {
+                            pairs = pairs.wrapping_add(1);
+                            if (pairs & 1023) == 0 {
+                                dovetail_common::check_query_canceled()?;
+                            }
                             let mut combined = Vec::with_capacity(left_width + right_width);
                             combined.extend(left_rows[li].iter().cloned());
                             combined.extend(rrow.iter().cloned());

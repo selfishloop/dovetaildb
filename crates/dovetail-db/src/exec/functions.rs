@@ -159,8 +159,9 @@ pub fn value_to_unix_secs(v: &Value) -> Result<Option<i64>> {
     }
 }
 
-/// Parses PostgreSQL-style interval spec (`'7 days'`, `'2 hours'`, `'30 minutes'`, `'1 week'`, `'1 month'`, `'1 year'`) into seconds.
-pub fn parse_interval_secs(spec: &str) -> Result<i64> {
+/// Parses PostgreSQL-style interval spec (`'7 days'`, `'2 hours'`, `'1 month 1 day'`, `'1 year'`) into calendar
+/// months and seconds.
+pub fn parse_interval(spec: &str) -> Result<(i64, i64)> {
     let tokens: Vec<&str> = spec.split_whitespace().collect();
     if tokens.is_empty() || tokens.len() % 2 != 0 {
         return Err(DovetailError::InvalidArgument(format!(
@@ -168,21 +169,20 @@ pub fn parse_interval_secs(spec: &str) -> Result<i64> {
             spec
         )));
     }
-    let mut total = 0i64;
-    let mut i = 0;
-    while i < tokens.len() {
-        let amt: i64 = tokens[i].parse().map_err(|_| {
-            DovetailError::InvalidArgument(format!("Invalid INTERVAL amount '{}'", tokens[i]))
+    let (mut months, mut secs) = (0i64, 0i64);
+    for pair in tokens.chunks(2) {
+        let amt: i64 = pair[0].parse().map_err(|_| {
+            DovetailError::InvalidArgument(format!("Invalid INTERVAL amount '{}'", pair[0]))
         })?;
-        let unit = tokens[i + 1].to_ascii_lowercase();
-        let mult: i64 = match unit.trim_end_matches('s') {
-            "second" | "sec" => 1,
-            "minute" | "min" => 60,
-            "hour" | "hr" => 3600,
-            "day" => 86_400,
-            "week" => 7 * 86_400,
-            "month" | "mon" => 30 * 86_400,
-            "year" | "yr" => 365 * 86_400,
+        let unit = pair[1].to_ascii_lowercase();
+        let (total, mult) = match unit.trim_end_matches('s') {
+            "second" | "sec" => (&mut secs, 1),
+            "minute" | "min" => (&mut secs, 60),
+            "hour" | "hr" => (&mut secs, 3600),
+            "day" => (&mut secs, 86_400),
+            "week" => (&mut secs, 7 * 86_400),
+            "month" | "mon" => (&mut months, 1),
+            "year" | "yr" => (&mut months, 12),
             other => {
                 return Err(DovetailError::InvalidArgument(format!(
                     "Unknown INTERVAL unit '{}'",
@@ -190,10 +190,173 @@ pub fn parse_interval_secs(spec: &str) -> Result<i64> {
                 )));
             }
         };
-        total = total.saturating_add(amt.saturating_mul(mult));
-        i += 2;
+        *total = total.saturating_add(amt.saturating_mul(mult));
     }
-    Ok(total)
+    Ok((months, secs))
+}
+
+/// The length of an interval that is not added to a date: a year has 365 days, other months have 30.
+pub fn parse_interval_secs(spec: &str) -> Result<i64> {
+    let (months, secs) = parse_interval(spec)?;
+    let days = (months / 12).saturating_mul(365).saturating_add(months % 12 * 30);
+    Ok(days.saturating_mul(86_400).saturating_add(secs))
+}
+
+/// Moves a timestamp by calendar months. A day that the month does not have becomes its last day.
+pub fn add_months(secs: i64, months: i64) -> Result<i64> {
+    let p = unix_secs_to_parts(secs);
+    let month = p.year.checked_mul(12).and_then(|m| m.checked_add(p.month as i64 - 1)?.checked_add(months));
+    let month = month.filter(|m| m.abs() < 12 * 300_000).ok_or_else(|| {
+        DovetailError::InvalidArgument("Timestamp out of range".into())
+    })?;
+    let first = |m: i64| days_from_civil(m.div_euclid(12), m.rem_euclid(12) as u32 + 1, 1);
+    let day = (p.day as i64).min(first(month + 1) - first(month));
+    Ok((first(month) + day - 1) * 86_400 + secs.rem_euclid(86_400))
+}
+
+/// PostgreSQL `TO_CHAR(ts, format)`. A pattern that is not supported is an error.
+pub fn format_timestamp_pattern(secs: i64, format: &str) -> Result<String> {
+    const MONTHS: [&str; 12] = [
+        "January", "February", "March", "April", "May", "June", "July", "August", "September",
+        "October", "November", "December",
+    ];
+    const DAYS: [&str; 7] =
+        ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+    // Longer patterns first.
+    const PATTERNS: [&str; 34] = [
+        "YYYY", "HH24", "HH12", "MONTH", "Month", "month", "SSSS", "DDD", "DAY", "Day", "day", "MON",
+        "Mon", "mon", "YY", "MM", "DD", "HH", "MI", "SS", "MS", "US", "DY", "Dy", "dy", "AM", "PM",
+        "am", "pm", "D", "Q", "FM", "IYYY", "IW",
+    ];
+    let p = unix_secs_to_parts(secs);
+    let mut out = String::new();
+    let mut rest = format;
+    let mut unpadded = false;
+    while let Some(c) = rest.chars().next() {
+        if c == '"' {
+            let quoted = &rest[1..];
+            let end = quoted.find('"').unwrap_or(quoted.len());
+            out.push_str(&quoted[..end]);
+            rest = quoted.get(end + 1..).unwrap_or("");
+            continue;
+        }
+        let Some(pattern) = PATTERNS.iter().find(|p| rest.starts_with(**p)) else {
+            if c.is_ascii_alphabetic() && c != 'T' {
+                return Err(DovetailError::InvalidArgument(format!(
+                    "TO_CHAR does not support the format '{}'",
+                    format
+                )));
+            }
+            out.push(c);
+            rest = &rest[c.len_utf8()..];
+            continue;
+        };
+        rest = &rest[pattern.len()..];
+        if *pattern == "FM" {
+            unpadded = true;
+            continue;
+        }
+        let number = |n: i64, width: usize| {
+            if unpadded { n.to_string() } else { format!("{n:0width$}") }
+        };
+        let name = |name: &str, width: usize| {
+            let cased = if pattern.chars().all(|c| c.is_ascii_uppercase()) {
+                name.to_ascii_uppercase()
+            } else if pattern.chars().all(|c| c.is_ascii_lowercase()) {
+                name.to_ascii_lowercase()
+            } else {
+                name.to_owned()
+            };
+            if unpadded { cased } else { format!("{cased:<width$}") }
+        };
+        let hour12 = (p.hour as i64 + 11) % 12 + 1;
+        let month = MONTHS[p.month as usize - 1];
+        let day = DAYS[p.dow as usize];
+        out.push_str(&match *pattern {
+            "YYYY" => number(p.year, 4),
+            "YY" => number(p.year.rem_euclid(100), 2),
+            "MM" => number(p.month as i64, 2),
+            "DD" => number(p.day as i64, 2),
+            "DDD" => number(p.doy as i64, 3),
+            "D" => (p.dow + 1).to_string(),
+            "Q" => ((p.month - 1) / 3 + 1).to_string(),
+            "HH24" => number(p.hour as i64, 2),
+            "HH12" | "HH" => number(hour12, 2),
+            "MI" => number(p.minute as i64, 2),
+            "SS" => number(p.second as i64, 2),
+            "SSSS" => secs.rem_euclid(86_400).to_string(),
+            // Timestamps have whole seconds.
+            "MS" => "000".into(),
+            "US" => "000000".into(),
+            "AM" | "PM" => if p.hour < 12 { "AM" } else { "PM" }.into(),
+            "am" | "pm" => if p.hour < 12 { "am" } else { "pm" }.into(),
+            "MONTH" | "Month" | "month" => name(month, 9),
+            "MON" | "Mon" | "mon" => name(&month[..3], 3),
+            "DAY" | "Day" | "day" => name(day, 9),
+            "DY" | "Dy" | "dy" => name(&day[..3], 3),
+            other => {
+                return Err(DovetailError::InvalidArgument(format!(
+                    "TO_CHAR does not support '{}'",
+                    other
+                )));
+            }
+        });
+        unpadded = false;
+    }
+    Ok(out)
+}
+
+/// The elements of an array literal such as `{a,"b,c",NULL}`, as text.
+pub fn parse_array_elements(literal: &str) -> Result<Vec<Value>> {
+    let invalid =
+        || DovetailError::InvalidArgument(format!("Malformed array literal '{}'", literal));
+    let inner = literal
+        .trim()
+        .strip_prefix('{')
+        .and_then(|s| s.strip_suffix('}'))
+        .ok_or_else(invalid)?;
+    let mut items = Vec::new();
+    if inner.trim().is_empty() {
+        return Ok(items);
+    }
+    let mut chars = inner.chars().peekable();
+    loop {
+        while chars.next_if(|c| c.is_whitespace()).is_some() {}
+        let mut item = String::new();
+        if chars.next_if_eq(&'"').is_some() {
+            loop {
+                match chars.next().ok_or_else(invalid)? {
+                    '"' => break,
+                    '\\' => item.push(chars.next().ok_or_else(invalid)?),
+                    c => item.push(c),
+                }
+            }
+            while chars.next_if(|c| c.is_whitespace()).is_some() {}
+            items.push(Value::Text(item));
+        } else {
+            while let Some(c) = chars.next_if(|c| *c != ',') {
+                match c {
+                    '{' | '}' | '"' => return Err(invalid()),
+                    '\\' => item.push(chars.next().ok_or_else(invalid)?),
+                    c => item.push(c),
+                }
+            }
+            let item = item.trim_end();
+            if item.is_empty() {
+                return Err(invalid());
+            }
+            items.push(if item.eq_ignore_ascii_case("NULL") {
+                Value::Null
+            } else {
+                Value::Text(item.to_owned())
+            });
+        }
+        match chars.next() {
+            None => return Ok(items),
+            Some(',') => {}
+            Some(_) => return Err(invalid()),
+        }
+    }
 }
 
 /// PostgreSQL `DATE_TRUNC(unit, ts)`: truncates a timestamp to `year`, `month`, `day`, `hour`, `minute`, `second`, or `week`.

@@ -142,6 +142,8 @@ fn conflicts_undo_the_whole_statement() {
         c.execute_sql("BEGIN").unwrap();
         c.execute_sql("UPDATE plain SET v = v + 1 WHERE id = 6000").unwrap();
         late.execute_sql(change).unwrap_err();
+        // Neither the rows before it nor its neighbours stay locked by the failed statement.
+        c.execute_sql("UPDATE plain SET v = v + 1 WHERE id < 6300").unwrap();
         c.execute_sql("COMMIT").unwrap();
         let after = rows(&mut c, "plain");
         late.execute_sql("ROLLBACK").unwrap();
@@ -158,6 +160,41 @@ fn conflicts_undo_the_whole_statement() {
         // No row stays locked.
         c.execute_sql("UPDATE plain SET v = v + 1").unwrap();
     }
+    drop((c, db));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn assignments_see_the_old_row() {
+    let dir = new_dir("assign");
+    let db = open(&dir);
+    let mut c = Connection::new(db.clone());
+    for t in TABLES {
+        c.execute_sql(&format!("CREATE TABLE {t} (id BIGINT PRIMARY KEY, a BIGINT, b BIGINT, s TEXT, u TEXT, d DOUBLE PRECISION)")).unwrap();
+        for i in 0..700i64 {
+            let text = |n: i64| if i % n == 0 { Value::Null } else { Value::Text("t".repeat((i % 40) as usize) + &i.to_string()) };
+            let row = [Value::Int64(i), Value::Int64(i % 9), Value::Int64(-i), text(5), text(7), Value::Float64(i as f64 / 4.0)];
+            c.execute_sql_params(&format!("INSERT INTO {t} VALUES ($1, $2, $3, $4, $5, $6)"), &row).unwrap();
+        }
+    }
+    c.execute_sql("CREATE INDEX indexed_a ON indexed (a)").unwrap();
+    for set in [
+        "a = b, b = a",
+        "s = u, u = s",
+        "s = 'same', u = s",
+        "s = NULL, a = a + 1",
+        "s = 'again' WHERE a % 2 = 0",
+        "u = CASE WHEN a > 3 THEN u ELSE s END, a = 4",
+        "d = 3, b = b - 1",
+        "u = COALESCE(u, 'none'), s = 'x' WHERE id > 20 AND id < 650",
+        "a = 1, b = CASE WHEN b BETWEEN -300 AND -100 THEN a ELSE b END",
+    ] {
+        assert!(both(&mut c, &format!("UPDATE {{t}} SET {set}")).unwrap() > 100, "{set}");
+        both(&mut c, &format!("UPDATE {{t}} SET {set} RETURNING *")).unwrap();
+    }
+    // The value does not fit the type, which matters only if there is a row.
+    both(&mut c, "UPDATE {t} SET a = 'word'").unwrap_err();
+    assert_eq!(both(&mut c, "UPDATE {t} SET a = 'word' WHERE id > 5000").unwrap(), 0);
     drop((c, db));
     std::fs::remove_dir_all(&dir).unwrap();
 }

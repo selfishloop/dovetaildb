@@ -32,21 +32,80 @@ impl Hasher for FxHasher {
     }
 }
 
-type FastLockMap = HashMap<(TableId, u64), TxnId, BuildHasherDefault<FxHasher>>;
+/// Keys that differ only in their low 6 bits share an entry, so that neighbouring rows are cheap to lock.
+type FastLockMap = HashMap<(TableId, u64), BlockLocks, BuildHasherDefault<FxHasher>>;
+
+/// The locks on the 64 keys of a block, one bit each. No key is in two of the sets.
+struct BlockLocks {
+    owner: TxnId,
+    keys: u64,
+    /// Further owners, which are rare.
+    #[allow(clippy::box_collection)]
+    others: Option<Box<Vec<(TxnId, u64)>>>,
+}
+
+impl BlockLocks {
+    fn others(&self) -> &[(TxnId, u64)] {
+        self.others.as_deref().map_or(&[], Vec::as_slice)
+    }
+
+    /// Another transaction that holds one of `keys`.
+    fn conflict(&self, keys: u64, txn_id: TxnId) -> Option<TxnId> {
+        let own = (self.owner, self.keys);
+        std::iter::once(&own)
+            .chain(self.others())
+            .find(|(owner, held)| *owner != txn_id && held & keys != 0)
+            .map(|(owner, _)| *owner)
+    }
+
+    /// The set of `txn_id`, which is added if it has none.
+    fn keys_of(&mut self, txn_id: TxnId) -> &mut u64 {
+        if self.owner == txn_id {
+            return &mut self.keys;
+        }
+        let others = self.others.get_or_insert_with(Default::default);
+        let i = others.iter().position(|(owner, _)| *owner == txn_id).unwrap_or_else(|| {
+            others.push((txn_id, 0));
+            others.len() - 1
+        });
+        &mut others[i].1
+    }
+
+    /// Releases `keys` of `txn_id`. Returns whether any lock is left.
+    fn release(&mut self, keys: u64, txn_id: TxnId) -> bool {
+        if self.owner == txn_id {
+            self.keys &= !keys;
+        } else if let Some(others) = &mut self.others {
+            others.iter_mut().filter(|(owner, _)| *owner == txn_id).for_each(|(_, held)| *held &= !keys);
+            others.retain(|(_, held)| *held != 0);
+        }
+        if self.keys == 0 {
+            match self.others.as_mut().and_then(|others| others.pop()) {
+                Some((owner, held)) => (self.owner, self.keys) = (owner, held),
+                None => return false,
+            }
+        }
+        true
+    }
+}
+
+/// The block of a key, and its bit there.
+#[inline]
+pub fn lock_block(key: [u8; 8]) -> (u64, u64) {
+    let k = u64::from_be_bytes(key);
+    (k >> 6, 1 << (k & 63))
+}
 
 #[inline]
-fn lock_shard_u64(table_id: TableId, key_u64: u64) -> usize {
+fn block_shard(table_id: TableId, block: u64) -> usize {
     let h = (table_id as u64)
         .wrapping_mul(0x9E37_79B9_7F4A_7C15)
-        ^ key_u64.wrapping_mul(0x517C_C1B7_2722_0A95);
+        ^ block.wrapping_mul(0x517C_C1B7_2722_0A95);
     ((h ^ (h >> 32)) as usize) & (LOCK_SHARDS - 1)
 }
 
 #[inline]
 fn lock_shard(table_id: TableId, key: &[u8]) -> usize {
-    if key.len() == 8 {
-        return lock_shard_u64(table_id, u64::from_be_bytes(key.try_into().unwrap()));
-    }
     let mut h = (table_id as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
     for &b in key.iter().take(8) {
         h = h.wrapping_mul(0x100000001b3) ^ (b as u64);
@@ -131,43 +190,63 @@ impl RowLockManager {
     /// Returns `Ok(Some(shard_idx))` if newly acquired, `Ok(None)` if already held by `txn_id`.
     #[inline]
     pub fn try_lock_8(&self, table_id: TableId, key: [u8; 8], txn_id: TxnId) -> Result<Option<usize>> {
+        let (block, bit) = lock_block(key);
+        let (new, shard) = self.try_lock_block(table_id, block, bit, txn_id)?;
+        Ok((new != 0).then_some(shard))
+    }
+
+    /// `try_lock_8` for several keys of one block (see `lock_block`): all of them or, after an error, none.
+    /// Returns those that `txn_id` did not hold yet, and the shard.
+    pub fn try_lock_block(
+        &self,
+        table_id: TableId,
+        block: u64,
+        keys: u64,
+        txn_id: TxnId,
+    ) -> Result<(u64, usize)> {
         use std::collections::hash_map::Entry;
-        let k = u64::from_be_bytes(key);
-        let shard = lock_shard_u64(table_id, k);
+        let shard = block_shard(table_id, block);
         let mut st = self.fast_shards[shard].lock().unwrap();
-        match st.map.entry((table_id, k)) {
-            Entry::Occupied(e) => {
-                let holder = *e.get();
-                if holder == txn_id {
-                    Ok(None)
-                } else {
-                    Err(DovetailError::TxnAborted(format!(
+        let new = match st.map.entry((table_id, block)) {
+            Entry::Occupied(mut e) => {
+                let locks = e.get_mut();
+                if let Some(holder) = locks.conflict(keys, txn_id) {
+                    return Err(DovetailError::TxnAborted(format!(
                         "Write-write lock conflict on table {} (held by txn {}, requested by txn {})",
                         table_id, holder, txn_id
-                    )))
+                    )));
                 }
+                let held = locks.keys_of(txn_id);
+                let new = keys & !*held;
+                *held |= keys;
+                new
             }
             Entry::Vacant(e) => {
-                e.insert(txn_id);
-                if st.sole_owner.is_none() && !st.mixed {
-                    st.sole_owner = Some(txn_id);
-                } else if st.sole_owner != Some(txn_id) {
-                    st.sole_owner = None;
-                    st.mixed = true;
-                }
-                Ok(Some(shard))
+                e.insert(BlockLocks { owner: txn_id, keys, others: None });
+                keys
             }
+        };
+        if st.sole_owner.is_none() && !st.mixed {
+            st.sole_owner = Some(txn_id);
+        } else if st.sole_owner != Some(txn_id) {
+            st.sole_owner = None;
+            st.mixed = true;
         }
+        Ok((new, shard))
     }
 
     /// Releases a single 8-byte key lock if held by `txn_id` (used when an in-txn insert fails before mutating).
     #[inline]
     pub fn unlock_one_8(&self, table_id: TableId, key: [u8; 8], txn_id: TxnId) {
-        let k = u64::from_be_bytes(key);
-        let shard = lock_shard_u64(table_id, k);
-        let mut st = self.fast_shards[shard].lock().unwrap();
-        if st.map.get(&(table_id, k)) == Some(&txn_id) {
-            st.map.remove(&(table_id, k));
+        let (block, bit) = lock_block(key);
+        self.unlock_block(table_id, block, bit, txn_id);
+    }
+
+    /// Releases those of `keys` that `txn_id` holds.
+    pub fn unlock_block(&self, table_id: TableId, block: u64, keys: u64, txn_id: TxnId) {
+        let mut st = self.fast_shards[block_shard(table_id, block)].lock().unwrap();
+        if st.map.get_mut(&(table_id, block)).is_some_and(|locks| !locks.release(keys, txn_id)) {
+            st.map.remove(&(table_id, block));
             st.released();
         }
     }
@@ -194,20 +273,14 @@ impl RowLockManager {
                 if !st.mixed && st.sole_owner == Some(txn_id) {
                     st.map.clear();
                 } else {
-                    st.map.retain(|_, holder| *holder != txn_id);
+                    st.map.retain(|_, locks| locks.release(u64::MAX, txn_id));
                 }
                 st.released();
             }
             return;
         }
         for &(table_id, key) in keys {
-            let k = u64::from_be_bytes(key);
-            let shard = lock_shard_u64(table_id, k);
-            let mut st = self.fast_shards[shard].lock().unwrap();
-            if st.map.get(&(table_id, k)) == Some(&txn_id) {
-                st.map.remove(&(table_id, k));
-                st.released();
-            }
+            self.unlock_one_8(table_id, key, txn_id);
         }
     }
 
@@ -240,13 +313,7 @@ impl RowLockManager {
     pub fn release_all(&self, txn_id: TxnId, keys: &[(TableId, Vec<u8>)]) {
         for (table_id, key) in keys {
             if key.len() == 8 {
-                let k = u64::from_be_bytes(key.as_slice().try_into().unwrap());
-                let shard = lock_shard_u64(*table_id, k);
-                let mut st = self.fast_shards[shard].lock().unwrap();
-                if st.map.get(&(*table_id, k)) == Some(&txn_id) {
-                    st.map.remove(&(*table_id, k));
-                    st.released();
-                }
+                self.unlock_one_8(*table_id, key.as_slice().try_into().unwrap(), txn_id);
                 continue;
             }
             let shard = lock_shard(*table_id, key);
@@ -256,5 +323,70 @@ impl RowLockManager {
                 map.remove(&lk);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key(k: u64) -> [u8; 8] {
+        k.to_be_bytes()
+    }
+
+    #[test]
+    fn neighbours_belong_to_different_transactions() {
+        let m = RowLockManager::new();
+        for txn in 1..=4 {
+            assert!(m.try_lock_8(1, key(txn), txn).unwrap().is_some());
+            assert!(m.try_lock_8(1, key(txn), txn).unwrap().is_none());
+        }
+        for txn in 1..=4 {
+            for other in (1..=4).filter(|&other| other != txn) {
+                assert!(m.try_lock_8(1, key(other), txn).is_err());
+            }
+        }
+        // The first owner leaves; the others keep their locks.
+        m.unlock_one_8(1, key(1), 1);
+        assert!(m.try_lock_8(1, key(3), 5).is_err());
+        assert!(m.try_lock_8(1, key(1), 5).unwrap().is_some());
+        // Only the owner can release a lock.
+        m.unlock_one_8(1, key(3), 5);
+        assert!(m.try_lock_8(1, key(3), 5).is_err());
+        for txn in 2..=5 {
+            m.release_all_8(txn, &[(1, key(if txn == 5 { 1 } else { txn }))], u64::MAX);
+        }
+        assert!(m.fast_shards.iter().all(|st| st.lock().unwrap().map.is_empty()));
+    }
+
+    #[test]
+    fn a_block_is_locked_completely_or_not_at_all() {
+        let m = RowLockManager::new();
+        assert!(m.try_lock_8(1, key(70), 1).unwrap().is_some());
+        let (block, bit) = lock_block(key(70));
+        assert!(m.try_lock_block(1, block, u64::MAX, 2).is_err());
+        assert!(m.try_lock_8(1, key(71), 3).unwrap().is_some());
+        m.unlock_one_8(1, key(71), 3);
+        assert_eq!(m.try_lock_block(1, block, u64::MAX, 1).unwrap().0, !bit);
+        // Other tables are independent.
+        assert_eq!(m.try_lock_block(2, block, u64::MAX, 2).unwrap().0, u64::MAX);
+    }
+
+    #[test]
+    fn many_locks_are_released_together() {
+        let m = RowLockManager::new();
+        let mut held = [(Vec::new(), 0u64), (Vec::new(), 0u64)];
+        for k in 0..2000 {
+            let txn = k % 2;
+            let shard = m.try_lock_8(1, key(k), txn + 1).unwrap().unwrap();
+            held[txn as usize].0.push((1, key(k)));
+            held[txn as usize].1 |= 1 << shard;
+        }
+        m.release_all_8(1, &held[0].0, held[0].1);
+        for k in 0..2000 {
+            assert_eq!(m.try_lock_8(1, key(k), 3).is_ok(), k % 2 == 0, "{k}");
+        }
+        m.release_all_8(2, &held[1].0, held[1].1);
+        assert!(m.try_lock_8(1, key(1), 3).is_ok());
     }
 }

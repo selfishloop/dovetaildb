@@ -63,6 +63,11 @@ pub struct DatabaseOptions {
     pub encryption_key: Option<[u8; 32]>,
 }
 
+/// How long a checkpoint keeps new write transactions waiting for the running ones.
+const WRITER_PAUSE: std::time::Duration = std::time::Duration::from_millis(100);
+/// After a write transaction was open for longer than that.
+const CHECKPOINT_RETRY: std::time::Duration = std::time::Duration::from_secs(5);
+
 impl Default for DatabaseOptions {
     fn default() -> Self {
         Self {
@@ -897,6 +902,12 @@ pub struct Database {
     rewriting_tables: std::sync::atomic::AtomicBool,
     /// Held by checkpoints and by every change to `catalog_tree`.
     checkpoint_lock: std::sync::Mutex<()>,
+    /// Set while a checkpoint waits for the running write transactions; new ones wait for it.
+    writers_paused: std::sync::atomic::AtomicBool,
+    pause_lock: std::sync::Mutex<()>,
+    pause_ended: std::sync::Condvar,
+    /// When to try again after a transaction has stayed open for too long.
+    next_auto_checkpoint: std::sync::Mutex<Option<std::time::Instant>>,
     /// The in-memory catalog references pages that only the next full checkpoint writes.
     catalog_ahead: std::sync::atomic::AtomicBool,
     /// Catalog keys of indexes created since the last checkpoint (see `UNBUILT_INDEX_CATALOG_PREFIX`).
@@ -1370,6 +1381,10 @@ impl Database {
             ops: op_gate::OpGate::default(),
             rewriting_tables: std::sync::atomic::AtomicBool::new(false),
             checkpoint_lock: std::sync::Mutex::new(()),
+            writers_paused: std::sync::atomic::AtomicBool::new(false),
+            pause_lock: std::sync::Mutex::new(()),
+            pause_ended: std::sync::Condvar::new(),
+            next_auto_checkpoint: std::sync::Mutex::new(None),
             catalog_ahead: std::sync::atomic::AtomicBool::new(false),
             unbuilt_indexes: std::sync::Mutex::new(unbuilt_indexes),
             checkpoint_gate: RwLock::new(()),
@@ -3028,6 +3043,7 @@ impl Database {
         let txn_id = self.txn_mgr.reserve_txn_id();
 
         // Acquire exclusive row lock BEFORE PK check & WAL commit -> ZERO check-then-insert race!
+        self.wait_for_checkpoint();
         let mut locks = HeldLocks::new(&self.lock_mgr, txn_id);
         locks.lock_row(table_id, key)?;
 
@@ -3183,6 +3199,7 @@ impl Database {
 
         // 2. Strict mode: hold exclusive row locks on ALL batch keys across PK check + WAL + B+Tree insert!
         //    So must every batch that changes unique keys.
+        self.wait_for_checkpoint();
         let mut locks = HeldLocks::new(&self.lock_mgr, txn_id);
         let has_unique_index = entry.has_unique_index();
         if !allow_overwrite || has_unique_index {
@@ -3327,6 +3344,7 @@ impl Database {
         let txn_id = self.txn_mgr.reserve_txn_id();
 
         // Acquire exclusive row lock BEFORE deleting -> prevents lost deletes & resurrection races!
+        self.wait_for_checkpoint();
         let mut locks = HeldLocks::new(&self.lock_mgr, txn_id);
         locks.lock_row(table_id, key)?;
 
@@ -3403,6 +3421,7 @@ impl Database {
         let txn_id = self.txn_mgr.reserve_txn_id();
         let keys: Vec<[u8; 8]> = pks.iter().map(|&pk| encode_i64_key(pk)).collect();
 
+        self.wait_for_checkpoint();
         let mut locks = HeldLocks::new(&self.lock_mgr, txn_id);
         locks.keys.reserve(keys.len());
         for &key in &keys {
@@ -4657,17 +4676,58 @@ impl Database {
 
     /// Opportunistically triggers an automatic checkpoint when WAL bytes exceed `wal_checkpoint_threshold_bytes`.
     pub(crate) fn maybe_auto_checkpoint(&self) {
-        if self.auto_checkpoint_threshold == 0 || self.pool.has_active_write_txns() {
+        let due = || self.wal.wal_bytes() >= self.auto_checkpoint_threshold;
+        if self.auto_checkpoint_threshold == 0 || !due() {
             return;
         }
-        if self.wal.stats().wal_bytes_written >= self.auto_checkpoint_threshold {
-            if let Ok(_guard) = self.checkpoint_lock.try_lock() {
-                if !self.pool.has_active_write_txns()
-                    && self.wal.stats().wal_bytes_written >= self.auto_checkpoint_threshold
-                {
-                    let _ = self.checkpoint_inner();
+        let Ok(_guard) = self.checkpoint_lock.try_lock() else {
+            return;
+        };
+        let mut next = self.next_auto_checkpoint.lock().unwrap();
+        let too_early = next.is_some_and(|t| std::time::Instant::now() < t);
+        if !due() || (too_early && self.pool.has_active_write_txns()) {
+            return;
+        }
+        let _ = self.checkpoint_between_writers();
+        *next = due().then(|| std::time::Instant::now() + CHECKPOINT_RETRY);
+    }
+
+    /// Checkpoints as soon as no transaction has written anything uncommitted. With several clients such
+    /// a moment may never come by itself, so new write transactions wait for a short time.
+    ///
+    /// Does nothing if a transaction stays open for longer. The caller holds `checkpoint_lock`.
+    fn checkpoint_between_writers(&self) -> Result<()> {
+        struct Pause<'a>(&'a Database);
+        impl Drop for Pause<'_> {
+            fn drop(&mut self) {
+                let _lock = self.0.pause_lock.lock().unwrap_or_else(|e| e.into_inner());
+                self.0.writers_paused.store(false, Ordering::SeqCst);
+                self.0.pause_ended.notify_all();
+            }
+        }
+        if !self.pool.has_active_write_txns() {
+            let before = self.checkpoints_completed.load(Ordering::Acquire);
+            self.checkpoint_inner()?;
+            if self.checkpoints_completed.load(Ordering::Acquire) != before {
+                return Ok(());
+            }
+        }
+        self.writers_paused.store(true, Ordering::SeqCst);
+        let _pause = Pause(self);
+        let end = std::time::Instant::now() + WRITER_PAUSE;
+        loop {
+            if !self.pool.has_active_write_txns() {
+                // A transaction that did not see the pause may still begin before the checkpoint.
+                let before = self.checkpoints_completed.load(Ordering::Acquire);
+                self.checkpoint_inner()?;
+                if self.checkpoints_completed.load(Ordering::Acquire) != before {
+                    return Ok(());
                 }
             }
+            if std::time::Instant::now() >= end {
+                return Ok(());
+            }
+            std::thread::sleep(std::time::Duration::from_micros(100));
         }
     }
 
@@ -5207,15 +5267,34 @@ impl Database {
     /// Waits for a running checkpoint: checkpoints check for active write transactions only once,
     /// after taking `checkpoint_gate`. Must not be called while holding `checkpoint_gate`.
     pub(crate) fn begin_write_txn(&self) {
+        self.wait_while_writers_are_paused();
         let _gate = self.checkpoint_gate.read().unwrap();
         self.pool.begin_write_txn();
+    }
+
+    /// To be called before the first row lock: who waits for a checkpoint while holding one makes all
+    /// others that need the row fail, for as long as the checkpoint takes.
+    pub(crate) fn wait_for_checkpoint(&self) {
+        self.wait_while_writers_are_paused();
+        if self.checkpoint_in_progress.load(Ordering::Acquire) {
+            drop(self.checkpoint_gate.read().unwrap());
+        }
+    }
+
+    fn wait_while_writers_are_paused(&self) {
+        if self.writers_paused.load(Ordering::SeqCst) {
+            // The limit is for a thread that has another open transaction, which the checkpoint waits for.
+            let lock = self.pause_lock.lock().unwrap();
+            let paused = |_: &mut ()| self.writers_paused.load(Ordering::SeqCst);
+            drop(self.pause_ended.wait_timeout_while(lock, 2 * WRITER_PAUSE, paused).unwrap());
+        }
     }
 
     /// Checkpoints all dirty buffer pool pages to `.dtdb`, updates meta header & index catalog, and recycles the WAL.
     pub fn checkpoint(&self) -> Result<()> {
         self.ensure_writable()?;
         let _guard = self.checkpoint_lock.lock().unwrap();
-        self.checkpoint_inner()
+        self.checkpoint_between_writers()
     }
 
     #[inline]
@@ -5223,7 +5302,7 @@ impl Database {
         !self.catalog_ahead.load(Ordering::Acquire)
             && !self.pool.has_dirty_pages()
             && !self.pool.has_deferred_frees()
-            && self.wal.stats().wal_bytes_written == 0
+            && self.wal.wal_bytes() == 0
             && self.json_dict.len() == self.persisted_dict_len.load(Ordering::Acquire)
             && self.pager.meta_snapshot().checkpoint_lsn >= self.wal.current_lsn()
     }
@@ -5560,6 +5639,57 @@ mod tests {
 
     /// Files written by earlier versions may have duplicates in a unique index. The check must name them,
     /// and the database must still open when it has to build the index again.
+    /// A writer that waited for a checkpoint with its row locked made all others fail until the end.
+    #[test]
+    fn writers_wait_for_a_checkpoint_before_they_lock_rows() {
+        use std::time::{Duration, Instant};
+        let path = std::env::temp_dir().join(format!("dovetail_ckpt_locks_{}.dtdb", std::process::id()));
+        let db = Arc::new(Database::open(&path, DatabaseOptions::default()).unwrap());
+        db.execute_sql("CREATE TABLE t (id BIGINT PRIMARY KEY, n BIGINT)").unwrap();
+        db.execute_sql("INSERT INTO t VALUES (1, 0), (2, 0)").unwrap();
+        let statements = |i: usize| match i % 4 {
+            0 => vec!["UPDATE t SET n = n + 1 WHERE id = 1"],
+            1 => vec!["INSERT INTO t VALUES (1, 0) ON CONFLICT (id) DO UPDATE SET n = t.n + 1"],
+            2 => vec!["BEGIN", "UPDATE t SET n = n + 1 WHERE id = 1", "COMMIT"],
+            _ => vec!["DELETE FROM t WHERE id = 2", "INSERT INTO t VALUES (2, 0)"],
+        };
+        // What a slow checkpoint holds.
+        let gate = db.checkpoint_gate.write().unwrap();
+        db.checkpoint_in_progress.store(true, Ordering::Release);
+        let during = std::sync::atomic::AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            for i in 0..8 {
+                let (db, during) = (db.clone(), &during);
+                scope.spawn(move || {
+                    let end = Instant::now() + Duration::from_secs(20);
+                    let mut c = Connection::new(db.clone());
+                    loop {
+                        let failed = statements(i).into_iter().find_map(|sql| c.execute_sql(sql).err());
+                        let Some(e) = failed else { break };
+                        if i % 4 == 3 && matches!(e, DovetailError::DuplicateKey) {
+                            break; // the other one was faster
+                        }
+                        let _ = c.execute_sql("ROLLBACK");
+                        if db.checkpoint_in_progress.load(Ordering::Acquire) {
+                            during.fetch_add(1, Ordering::Relaxed);
+                        }
+                        assert!(Instant::now() < end, "{e}");
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                });
+            }
+            std::thread::sleep(Duration::from_millis(300));
+            db.checkpoint_in_progress.store(false, Ordering::Release);
+            drop(gate);
+        });
+        assert_eq!(during.load(Ordering::Relaxed), 0, "conflicts while the checkpoint ran");
+        assert_eq!(db.execute_sql("SELECT n FROM t WHERE id = 1").unwrap().rows, [[Value::Int64(6)]]);
+        drop(db);
+        for suffix in ["", ".dtwal", ".dtdwb", ".dtspill", ".lock"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+        }
+    }
+
     #[test]
     fn integrity_check_reports_duplicates_in_unique_indexes() {
         let path = std::env::temp_dir().join(format!("dovetail_unique_dup_{}.dtdb", std::process::id()));

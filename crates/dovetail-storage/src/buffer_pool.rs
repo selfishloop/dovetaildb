@@ -711,18 +711,20 @@ impl BufferPool {
             .count()
     }
 
-    /// If `page_id` is NOT dirty in RAM, re-reads it directly from `.dtdb` on disk to detect
+    /// If `page_id` has no newer version in RAM or in the spill file, re-reads it directly from `.dtdb` on disk to detect
     /// silent bit-rot or tampering (CRC32C + ChaCha20-Poly1305 AEAD), even when cached warm in RAM.
     pub fn verify_page_on_disk_if_clean(&self, page_id: PageId) -> Result<()> {
         let shard = shard_index(page_id);
         let is_dirty = {
+            // Without the lock, the page could be spilled between the two checks.
+            let evictor = self.evictor.lock().unwrap();
             let map = self.page_table[shard].read().unwrap();
             if let Some(&fid) = map.get(&page_id) {
                 let frame = &self.frames[fid];
                 frame.page_id.load(Ordering::Acquire) == page_id
                     && frame.dirty.load(Ordering::Acquire)
             } else {
-                false
+                evictor.spill.slots.contains_key(&page_id)
             }
         };
         if is_dirty {
@@ -739,9 +741,17 @@ impl BufferPool {
     /// WRITE lock and unmapping in that same critical section makes the claim atomic. Without this the
     /// late pinner would keep using a frame that is being refilled with a different page.
     fn claim_victim_frame(&self, evictor: &mut S3FifoState) -> Result<usize> {
+        // The preferred frame may be in use by someone who waits for the evictor, and it can be the only
+        // one that needs no spilling: then selecting it again never succeeds, but any other frame will do.
+        let mut preferred_is_busy = false;
         for _ in 0..self.frames.len().saturating_mul(4).max(16) {
             let uncommitted_ep = self.current_uncommitted_epoch();
-            let fid = match evictor.select_victim(&self.frames, uncommitted_ep) {
+            let preferred = if preferred_is_busy {
+                evictor.free_frames.pop()
+            } else {
+                evictor.select_victim(&self.frames, uncommitted_ep)
+            };
+            let fid = match preferred {
                 Some(f) => f,
                 None => evictor
                     .select_unpinned_for_spill(&self.frames)
@@ -753,6 +763,7 @@ impl BufferPool {
                 // A reader without a pin may still hold the latch of the page that was freed here.
                 if frame.page.try_write().is_err() {
                     evictor.requeue(fid, &self.frames);
+                    preferred_is_busy = true;
                     continue;
                 }
                 frame.pin_count.fetch_add(1, Ordering::AcqRel);
@@ -770,6 +781,7 @@ impl BufferPool {
             let Some(page_guard) = latch else {
                 drop(old_map);
                 evictor.requeue(fid, &self.frames);
+                preferred_is_busy = true;
                 continue;
             };
             if frame.dirty.load(Ordering::Acquire) {
@@ -1518,6 +1530,46 @@ mod tests {
             frame.pin_count.fetch_sub(1, Ordering::Release);
         });
 
+        drop(pool);
+        let _ = std::fs::remove_file(&dir);
+    }
+
+    /// The file does not have the pages yet, or only an old version.
+    #[test]
+    fn spilled_pages_are_not_checked_on_disk() {
+        let dir = std::env::temp_dir().join(format!("dovetail_test_spilled_{}.dtdb", std::process::id()));
+        let _ = std::fs::remove_file(&dir);
+        let pool = BufferPool::new(Arc::new(Pager::open(&dir).unwrap()), 4);
+        let pids: Vec<PageId> = (0..12).map(|_| pool.new_page(PageType::BTreeLeaf).unwrap().0).collect();
+        assert!(!pool.evictor.lock().unwrap().spill.slots.is_empty());
+        for &pid in &pids {
+            pool.verify_page_on_disk_if_clean(pid).unwrap();
+        }
+        drop(pool);
+        let _ = std::fs::remove_file(&dir);
+    }
+
+    /// The only clean page is latched, and all others belong to an open transaction.
+    #[test]
+    fn a_latched_clean_page_does_not_prevent_eviction() {
+        let dir = std::env::temp_dir().join(format!("dovetail_test_latched_{}.dtdb", std::process::id()));
+        let _ = std::fs::remove_file(&dir);
+        let pool = BufferPool::new(Arc::new(Pager::open(&dir).unwrap()), 16);
+        let pids: Vec<PageId> = (0..32).map(|_| pool.new_page(PageType::BTreeLeaf).unwrap().0).collect();
+        pool.flush_all().unwrap();
+        pool.begin_write_txn();
+        for &pid in &pids[..15] {
+            pool.fetch_page_write(pid).unwrap().mark_dirty();
+        }
+        drop(pool.fetch_page_read(pids[15]).unwrap());
+        let clean: Vec<_> = pool.frames.iter().filter(|f| !f.dirty.load(Ordering::Acquire)).collect();
+        assert_eq!(clean.len(), 1);
+        let latch = clean[0].page.read().unwrap();
+        for &pid in &pids[16..] {
+            assert_eq!(pool.fetch_page_read(pid).unwrap().page_id(), pid);
+        }
+        drop(latch);
+        pool.end_write_txn();
         drop(pool);
         let _ = std::fs::remove_file(&dir);
     }

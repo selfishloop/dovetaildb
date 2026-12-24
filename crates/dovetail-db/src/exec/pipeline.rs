@@ -449,6 +449,7 @@ pub fn try_exec_pipelined_star_join_agg(
         let mut duplicate_key = false;
         // The snapshot may see an older version of a row: leave that to the general engine.
         let mut needs_older_version = false;
+        let mut failed = None;
         let vis = db.txn_mgr.visibility_guard();
         let mut map: FxHashMap<i64, u32> =
             FxHashMap::with_capacity_and_hasher(1024, Default::default());
@@ -468,8 +469,13 @@ pub fn try_exec_pipelined_star_join_agg(
                     }
                 } else if let Some(ref bf) = bound_filter {
                     let row = view.decode_all();
-                    if !matches!(eval_bound(bf, &row, &db.json_dict), Ok(v) if is_truthy(&v)) {
-                        return true;
+                    match eval_bound(bf, &row, &db.json_dict) {
+                        Ok(v) if is_truthy(&v) => {}
+                        Ok(_) => return true,
+                        Err(e) => {
+                            failed = Some(e);
+                            return false;
+                        }
                     }
                 }
 
@@ -509,6 +515,9 @@ pub fn try_exec_pipelined_star_join_agg(
         })?;
         drop(vis);
 
+        if let Some(e) = failed {
+            return Err(e);
+        }
         if duplicate_key || needs_older_version {
             return Ok(None); // non-unique dim key -> use general Hash Join
         }

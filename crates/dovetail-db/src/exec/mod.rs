@@ -1792,9 +1792,7 @@ impl Database {
             }
             if let Some(ref w) = upd.where_clause {
                 let bw = bind_expr(w, &cur_layout, params)?;
-                cur_rows.retain(|r| {
-                    matches!(eval_bound(&bw, r, &self.json_dict), Ok(v) if is_truthy(&v))
-                });
+                crate::exec::expr::retain_matching(&mut cur_rows, &bw, &self.json_dict)?;
             }
             let mut seen_pks = HashSet::new();
             let mut pairs = Vec::new();
@@ -2043,9 +2041,7 @@ impl Database {
             }
             if let Some(ref w) = del.where_clause {
                 let bw = bind_expr(w, &cur_layout, params)?;
-                cur_rows.retain(|r| {
-                    matches!(eval_bound(&bw, r, &self.json_dict), Ok(v) if is_truthy(&v))
-                });
+                crate::exec::expr::retain_matching(&mut cur_rows, &bw, &self.json_dict)?;
             }
             let mut seen_pks = HashSet::new();
             let mut out = Vec::new();
@@ -3174,9 +3170,7 @@ impl Database {
                     let mut rows = cte_res.rows.clone();
                     if let Some(pw) = pushed {
                         let b = bind_expr(&pw, &layout, params)?;
-                        rows.retain(|r| {
-                            matches!(eval_bound(&b, r, &self.json_dict), Ok(v) if is_truthy(&v))
-                        });
+                        crate::exec::expr::retain_matching(&mut rows, &b, &self.json_dict)?;
                     }
                     return Ok((layout, rows, rest));
                 }
@@ -3195,9 +3189,7 @@ impl Database {
                     let mut rows = view_res.rows;
                     if let Some(pw) = pushed {
                         let b = bind_expr(&pw, &layout, params)?;
-                        rows.retain(|r| {
-                            matches!(eval_bound(&b, r, &self.json_dict), Ok(v) if is_truthy(&v))
-                        });
+                        crate::exec::expr::retain_matching(&mut rows, &b, &self.json_dict)?;
                     }
                     return Ok((layout, rows, rest));
                 }
@@ -3210,6 +3202,7 @@ impl Database {
                         partition_pushdown_predicates(where_conjuncts, &sys_layout, params);
                     if let Some(pw) = pushed {
                         let b = bind_expr(&pw, &sys_layout, params)?;
+                        // Clients ask the catalog for functions that do not exist here; such rows are left out.
                         sys_rows.retain(|r| {
                             matches!(eval_bound(&b, r, &self.json_dict), Ok(v) if is_truthy(&v))
                         });
@@ -3248,9 +3241,7 @@ impl Database {
                 let mut rows = res.rows;
                 if let Some(pw) = pushed {
                     let b = bind_expr(&pw, &layout, params)?;
-                    rows.retain(|r| {
-                        matches!(eval_bound(&b, r, &self.json_dict), Ok(v) if is_truthy(&v))
-                    });
+                    crate::exec::expr::retain_matching(&mut rows, &b, &self.json_dict)?;
                 }
                 Ok((layout, rows, rest))
             }
@@ -3301,9 +3292,7 @@ impl Database {
                     partition_pushdown_predicates(where_conjuncts, &layout, params);
                 if let Some(pw) = pushed {
                     let b = bind_expr(&pw, &layout, params)?;
-                    rows.retain(|r| {
-                        matches!(eval_bound(&b, r, &self.json_dict), Ok(v) if is_truthy(&v))
-                    });
+                    crate::exec::expr::retain_matching(&mut rows, &b, &self.json_dict)?;
                 }
                 Ok((layout, rows, rest))
             }
@@ -3419,6 +3408,18 @@ impl Database {
                 }
                 return Ok(Vec::new().into());
             }
+            if let Some(pks) = try_extract_pk_in(w, entry, alias, params) {
+                let bound = bind_expr(w, layout, params)?;
+                let mut rows = Vec::new();
+                for pk in pks {
+                    if let Some(row) = self.get_row_i64_at_snapshot(tid, pk, snap)? {
+                        if is_truthy(&eval_bound(&bound, &row, &self.json_dict)?) {
+                            rows.push((pk, row));
+                        }
+                    }
+                }
+                return Ok(rows.into());
+            }
         }
 
         let pk_range = where_expr.and_then(|w| try_extract_pk_range(w, entry, alias, params));
@@ -3443,6 +3444,7 @@ impl Database {
             None => Ok::<bool, DovetailError>(true),
         };
         let mut fallback_keys: Vec<Vec<u8>> = Vec::new();
+        let mut failed = None;
 
         entry.tree.scan_range(
             start_k.as_ref().map(|k| k.as_slice()),
@@ -3451,8 +3453,13 @@ impl Database {
                 if k.len() == 8 {
                     if let Ok(view) = RowView::new(bytes, schema) {
                         if vis.is_visible(view.xmin(), view.xmax(), snap) {
-                            if passes(&view).unwrap_or(false) {
-                                out.push(k.try_into().unwrap(), bytes);
+                            match passes(&view) {
+                                Ok(true) => out.push(k.try_into().unwrap(), bytes),
+                                Ok(false) => {}
+                                Err(e) => {
+                                    failed = Some(e);
+                                    return false;
+                                }
                             }
                         } else if vis.may_have_older_version(view.xmin(), snap) {
                             fallback_keys.push(k.to_vec());
@@ -3463,6 +3470,9 @@ impl Database {
             },
         )?;
         drop(vis);
+        if let Some(e) = failed {
+            return Err(e);
+        }
 
         for k in fallback_keys {
             if k.len() == 8 {
@@ -3538,6 +3548,18 @@ impl Database {
                     }
                 }
                 return Ok(Vec::new());
+            }
+            if let Some(pks) = try_extract_pk_in(w, entry, alias, params) {
+                let bound = bind_expr(w, layout, params)?;
+                let mut rows = Vec::new();
+                for pk in pks {
+                    if let Some(row) = self.get_row_i64_at_snapshot(tid, pk, snap)? {
+                        if is_truthy(&eval_bound(&bound, &row, &self.json_dict)?) {
+                            rows.push(row);
+                        }
+                    }
+                }
+                return Ok(rows);
             }
 
             // 1b. Multi-Column Composite B+Tree Index Scan (matches full key or leading prefix)!
@@ -3678,6 +3700,7 @@ impl Database {
 
         let mut cancel_tick = 0u32;
         let mut canceled = false;
+        let mut failed = None;
         entry.tree.scan_range(
             pk_start.as_ref().map(|k| k.as_slice()),
             pk_end.as_ref().map(|k| k.as_slice()),
@@ -3709,8 +3732,13 @@ impl Database {
                     } else {
                         let row = view.decode_all();
                         if let Some(ref bf) = bound_filter {
-                            if matches!(eval_bound(bf, &row, &self.json_dict), Ok(v) if is_truthy(&v)) {
-                                out.push(row);
+                            match eval_bound(bf, &row, &self.json_dict) {
+                                Ok(v) if is_truthy(&v) => out.push(row),
+                                Ok(_) => {}
+                                Err(e) => {
+                                    failed = Some(e);
+                                    return false;
+                                }
                             }
                         } else {
                             out.push(row);
@@ -3723,6 +3751,9 @@ impl Database {
             true
         })?;
         drop(vis);
+        if let Some(e) = failed {
+            return Err(e);
+        }
         if canceled {
             return Err(DovetailError::QueryCanceled);
         }
@@ -4679,8 +4710,66 @@ pub(crate) fn try_extract_pk_range(
                 true,
             ))
         }
+        Expr::InList { .. } | Expr::Function { .. } => {
+            let pks = pk_in_list(expr, entry, alias, params)?;
+            Some((
+                Some(dovetail_storage::encode_i64_key(*pks.first()?)),
+                Some(dovetail_storage::encode_i64_key(pks.last()?.checked_add(1)?)),
+                false,
+            ))
+        }
         _ => None,
     }
+}
+
+/// The sorted keys of `pk IN (1, 2, 3)` or `pk = ANY($1)`.
+fn pk_in_list(e: &Expr, entry: &TableEntry, alias: &str, params: &[Value]) -> Option<Vec<i64>> {
+    let expr = match e {
+        Expr::InList { expr, negated: false, .. } => expr.as_ref(),
+        Expr::Function { name, args, .. } if name == "__quantified" => match args.as_slice() {
+            [expr, _, Expr::Literal(Literal::String(op)), Expr::Literal(Literal::Bool(false))]
+                if op == "=" => expr,
+            _ => return None,
+        },
+        _ => return None,
+    };
+    let pk_col = &entry.schema.columns[entry.schema.primary_key_col];
+    if entry.constraints.synthetic_pk
+        || pk_col.data_type != DataType::Int64
+        || !matches_col(expr, alias, &pk_col.name)
+    {
+        return None;
+    }
+    let mut pks = match e {
+        Expr::InList { list, .. } => {
+            list.iter().map(|v| eval_const_i64(v, params)).collect::<Option<Vec<i64>>>()?
+        }
+        Expr::Function { args, .. } => crate::exec::expr::const_array_elements(&args[1], params)?
+            .into_iter()
+            .filter(|v| !matches!(v, Value::Null))
+            .map(|v| match v {
+                Value::Int64(n) => Some(n),
+                Value::Text(s) => s.trim().parse().ok(),
+                _ => None,
+            })
+            .collect::<Option<Vec<i64>>>()?,
+        _ => return None,
+    };
+    pks.sort_unstable();
+    pks.dedup();
+    Some(pks)
+}
+
+/// The sorted keys to look up if a condition of `w` is `pk IN (1, 2, 3)`.
+pub(crate) fn try_extract_pk_in(
+    w: &Expr,
+    entry: &TableEntry,
+    alias: &str,
+    params: &[Value],
+) -> Option<Vec<i64>> {
+    let mut conjuncts = Vec::new();
+    flatten_and(w, &mut conjuncts);
+    conjuncts.into_iter().find_map(|c| pk_in_list(c, entry, alias, params))
 }
 
 pub(crate) fn try_extract_pk_eq(
@@ -5348,6 +5437,29 @@ impl MatchedRows {
     }
 }
 
+impl MatchedRows {
+    /// `next` into the row before, see `RowView::decode_into`.
+    pub(crate) fn next_into(&mut self, row: &mut Vec<Value>, keep: &[bool]) -> Option<i64> {
+        match self {
+            MatchedRows::Encoded(rows) => {
+                let (pk, view) = rows.next_view()?;
+                view.decode_into(row, keep);
+                Some(pk)
+            }
+            MatchedRows::Decoded(rows) => {
+                let (pk, mut new) = rows.next()?;
+                if row.len() == new.len() {
+                    for i in (0..new.len()).filter(|&i| keep[i]) {
+                        new[i] = std::mem::replace(&mut row[i], Value::Null);
+                    }
+                }
+                *row = new;
+                Some(pk)
+            }
+        }
+    }
+}
+
 impl From<Vec<(i64, Vec<Value>)>> for MatchedRows {
     fn from(rows: Vec<(i64, Vec<Value>)>) -> Self {
         MatchedRows::Decoded(rows.into_iter())
@@ -5395,11 +5507,15 @@ impl EncodedRows {
         self.rows.push((decode_i64_key(&key), self.bytes.len()));
     }
 
-    fn next(&mut self) -> Option<(i64, Vec<Value>)> {
+    fn next_view(&mut self) -> Option<(i64, RowView<'_>)> {
         let &(pk, end) = self.rows.get(self.next)?;
         let start = self.next.checked_sub(1).map_or(0, |previous| self.rows[previous].1);
         self.next += 1;
         let view = RowView::new(&self.bytes[start..end], &self.schema).expect("the row was read before");
-        Some((pk, view.decode_all()))
+        Some((pk, view))
+    }
+
+    fn next(&mut self) -> Option<(i64, Vec<Value>)> {
+        self.next_view().map(|(pk, view)| (pk, view.decode_all()))
     }
 }

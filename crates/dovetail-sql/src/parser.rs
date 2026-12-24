@@ -2048,6 +2048,12 @@ impl Parser {
                 _ => break,
             };
             self.advance();
+            if (self.peek_kw("ANY") || self.peek_kw("SOME") || self.peek_kw("ALL"))
+                && self.peek_next() == &Token::LParen
+            {
+                lhs = self.parse_quantified(lhs, op)?;
+                continue;
+            }
             let rhs = self.parse_concat()?;
             lhs = Expr::BinaryOp {
                 left: Box::new(lhs),
@@ -2056,6 +2062,61 @@ impl Parser {
             };
         }
         Ok(lhs)
+    }
+
+    /// `ANY(...)`, `SOME(...)` or `ALL(...)` after `lhs op`.
+    fn parse_quantified(&mut self, lhs: Expr, op: BinaryOp) -> Result<Expr> {
+        let all = self.peek_kw("ALL");
+        self.advance();
+        self.expect_token(Token::LParen)?;
+        // `= ANY` is `IN`, and `<> ALL` is `NOT IN`.
+        let list = match (op, all) {
+            (BinaryOp::Eq, false) => Some(false),
+            (BinaryOp::Ne, true) => Some(true),
+            _ => None,
+        };
+        if self.peek_kw("SELECT") || self.peek_kw("WITH") {
+            let Some(negated) = list else {
+                return Err(DovetailError::InvalidArgument(
+                    "Only = ANY and <> ALL are supported with a subquery".into(),
+                ));
+            };
+            let subquery = Box::new(self.parse_select()?);
+            self.expect_token(Token::RParen)?;
+            return Ok(Expr::InSubquery { expr: Box::new(lhs), subquery, negated });
+        }
+        let array = self.parse_expr()?;
+        self.expect_token(Token::RParen)?;
+        let Some(op_name) = quantified_op_name(op) else {
+            return Err(DovetailError::InvalidArgument(
+                "ANY and ALL need one of the operators = <> < <= > >=".into(),
+            ));
+        };
+        match array {
+            Expr::Function { name, args, .. } if name == "__array" => {
+                if let (Some(negated), false) = (list, args.is_empty()) {
+                    return Ok(Expr::InList { expr: Box::new(lhs), list: args, negated });
+                }
+                let join = if all { BinaryOp::And } else { BinaryOp::Or };
+                let compared = args.into_iter().map(|item| Expr::BinaryOp {
+                    left: Box::new(lhs.clone()),
+                    op,
+                    right: Box::new(item),
+                });
+                Ok(compared
+                    .reduce(|a, b| Expr::BinaryOp { left: Box::new(a), op: join, right: Box::new(b) })
+                    .unwrap_or(Expr::Literal(Literal::Bool(all))))
+            }
+            array => Ok(function(
+                "__quantified",
+                vec![
+                    lhs,
+                    array,
+                    Expr::Literal(Literal::String(op_name.into())),
+                    Expr::Literal(Literal::Bool(all)),
+                ],
+            )),
+        }
     }
 
     fn parse_concat(&mut self) -> Result<Expr> {
@@ -2087,10 +2148,14 @@ impl Parser {
             };
             self.advance();
             let rhs = self.parse_multiplicative()?;
-            lhs = Expr::BinaryOp {
-                left: Box::new(lhs),
-                op,
-                right: Box::new(rhs),
+            lhs = match (is_interval(&lhs), is_interval(&rhs)) {
+                (false, true) => add_interval(lhs, &rhs, op == BinaryOp::Sub),
+                (true, false) if op == BinaryOp::Add => add_interval(rhs, &lhs, false),
+                _ => Expr::BinaryOp {
+                    left: Box::new(lhs),
+                    op,
+                    right: Box::new(rhs),
+                },
             };
         }
         Ok(lhs)
@@ -2538,6 +2603,64 @@ fn is_select_boundary(s: &str) -> bool {
             | "ON"
             | "RETURNING"
     )
+}
+
+fn function(name: &str, args: Vec<Expr>) -> Expr {
+    Expr::Function { name: name.into(), args, distinct: false, filter: None, over: None }
+}
+
+fn quantified_op_name(op: BinaryOp) -> Option<&'static str> {
+    Some(match op {
+        BinaryOp::Eq => "=",
+        BinaryOp::Ne => "<>",
+        BinaryOp::Lt => "<",
+        BinaryOp::Le => "<=",
+        BinaryOp::Gt => ">",
+        BinaryOp::Ge => ">=",
+        _ => return None,
+    })
+}
+
+/// Whether `e` is an `INTERVAL` literal, or a sum or multiple of some.
+fn is_interval(e: &Expr) -> bool {
+    match e {
+        Expr::Function { name, .. } => name == "__interval",
+        Expr::UnaryOp { op: UnaryOp::Neg, expr } => is_interval(expr),
+        Expr::BinaryOp { left, op: BinaryOp::Add | BinaryOp::Sub, right } => {
+            is_interval(left) && is_interval(right)
+        }
+        Expr::BinaryOp { left, op: BinaryOp::Mul, right } => is_interval(left) != is_interval(right),
+        Expr::BinaryOp { left, op: BinaryOp::Div, right } => is_interval(left) && !is_interval(right),
+        _ => false,
+    }
+}
+
+/// `value + interval`, or `value - interval`. A month has no fixed length, so months are kept
+/// apart from the seconds.
+fn add_interval(value: Expr, interval: &Expr, subtract: bool) -> Expr {
+    fn part(e: &Expr, name: &str) -> Expr {
+        match e {
+            Expr::Function { name: n, args, .. } if n == "__interval" => function(name, args.clone()),
+            Expr::UnaryOp { op, expr } if is_interval(e) => {
+                Expr::UnaryOp { op: *op, expr: Box::new(part(expr, name)) }
+            }
+            Expr::BinaryOp { left, op, right } if is_interval(e) => Expr::BinaryOp {
+                left: Box::new(part(left, name)),
+                op: *op,
+                right: Box::new(part(right, name)),
+            },
+            other => other.clone(),
+        }
+    }
+    let signed = |name| {
+        let e = part(interval, name);
+        if subtract {
+            Expr::UnaryOp { op: UnaryOp::Neg, expr: Box::new(e) }
+        } else {
+            e
+        }
+    };
+    function("__add_interval", vec![value, signed("__interval_months"), signed("__interval_secs")])
 }
 
 fn is_table_alias_boundary(s: &str) -> bool {

@@ -174,7 +174,9 @@ fn where_has_index_fastpath(
     alias: &str,
     params: &[Value],
 ) -> bool {
-    if try_extract_pk_eq(w, entry, alias, params).is_some() {
+    if try_extract_pk_eq(w, entry, alias, params).is_some()
+        || super::try_extract_pk_in(w, entry, alias, params).is_some()
+    {
         return true;
     }
     if entry.json_indexes.read().unwrap().is_empty() {

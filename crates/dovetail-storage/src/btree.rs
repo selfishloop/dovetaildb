@@ -527,6 +527,62 @@ fn leaf_downgrade_key17_to_general(page: &mut Page) -> bool {
 
 /// Attempts to insert/update a key-value pair on a leaf page (inline, inline-LZ, or 8-byte overflow pointer).
 /// Returns `Ok((inserted_bool, Option<replaced_overflow_first_page_id>))`.
+/// Replaces the value at `idx` of a leaf with 8-byte keys. The result is that of `leaf_try_insert`.
+fn leaf_key8_replace(
+    page: &mut Page,
+    idx: usize,
+    stored_value: &[u8],
+    kind: LeafValKind,
+) -> (bool, Option<PageId>) {
+    let raw_len_field = kind.len_field(stored_value);
+    let tuple_size = stored_value.len();
+    let mut slot = Slot::read(page, LEAF_KEY8_SLOTS_START, idx);
+    let off = slot.offset as usize;
+    let old_raw = slot.key_len;
+    let old_kind = leaf_val_kind(old_raw);
+    let old_stored_len = leaf_stored_val_len(old_raw);
+    let old_ovf_pid = if old_kind == LeafValKind::Overflow {
+        Some(decode_overflow_ptr(&page.data[off..off + old_stored_len]).1)
+    } else {
+        None
+    };
+
+    // Fast path: in-place overwrite when new stored bytes fit inside existing allocation!
+    if tuple_size <= old_stored_len {
+        page.data[off..off + tuple_size].copy_from_slice(stored_value);
+        slot.key_len = raw_len_field;
+        slot.write(page, LEAF_KEY8_SLOTS_START, idx);
+        return (true, old_ovf_pid);
+    }
+
+    if page.free_bytes() < tuple_size {
+        if leaf_live_bytes(page) - old_stored_len + tuple_size > PAGE_SIZE {
+            return (false, None); // Must split!
+        }
+        leaf_compact_excluding(page, Some(idx));
+        slot = Slot::read(page, LEAF_KEY8_SLOTS_START, idx);
+    }
+    let new_end = page.free_space_end() as usize - tuple_size;
+    debug_assert!(new_end >= page.free_space_start() as usize);
+    page.data[new_end..new_end + tuple_size].copy_from_slice(stored_value);
+    page.set_free_space_end(new_end as u16);
+
+    slot.offset = new_end as u16;
+    slot.key_len = raw_len_field;
+    slot.write(page, LEAF_KEY8_SLOTS_START, idx);
+    (true, old_ovf_pid)
+}
+
+/// Whether the entry at `idx` of a leaf with 8-byte keys is `key`.
+#[inline]
+fn leaf_key8_is_at(page: &Page, idx: usize, key: &[u8]) -> bool {
+    is_key8_leaf(page)
+        && idx < page.slot_count() as usize
+        && key.len() == 8
+        && key[0..4] == leaf_key8_prefix(page)
+        && Slot::read(page, LEAF_KEY8_SLOTS_START, idx).hint == key_low_bytes(key)
+}
+
 fn leaf_try_insert(
     page: &mut Page,
     key: &[u8],
@@ -615,41 +671,7 @@ fn leaf_try_insert(
                     if !upsert {
                         return Err(DovetailError::DuplicateKey);
                     }
-                    let mut slot = Slot::read(page, LEAF_KEY8_SLOTS_START, idx);
-                    let off = slot.offset as usize;
-                    let old_raw = slot.key_len;
-                    let old_kind = leaf_val_kind(old_raw);
-                    let old_stored_len = leaf_stored_val_len(old_raw);
-                    let old_ovf_pid = if old_kind == LeafValKind::Overflow {
-                        Some(decode_overflow_ptr(&page.data[off..off + old_stored_len]).1)
-                    } else {
-                        None
-                    };
-
-                    // Fast path: in-place overwrite when new stored bytes fit inside existing allocation!
-                    if tuple_size <= old_stored_len {
-                        page.data[off..off + tuple_size].copy_from_slice(stored_value);
-                        slot.key_len = raw_len_field;
-                        slot.write(page, LEAF_KEY8_SLOTS_START, idx);
-                        return Ok((true, old_ovf_pid));
-                    }
-
-                    if page.free_bytes() < tuple_size {
-                        if leaf_live_bytes(page) - old_stored_len + tuple_size > PAGE_SIZE {
-                            return Ok((false, None)); // Must split!
-                        }
-                        leaf_compact_excluding(page, Some(idx));
-                        slot = Slot::read(page, LEAF_KEY8_SLOTS_START, idx);
-                    }
-                    let new_end = page.free_space_end() as usize - tuple_size;
-                    debug_assert!(new_end >= page.free_space_start() as usize);
-                    page.data[new_end..new_end + tuple_size].copy_from_slice(stored_value);
-                    page.set_free_space_end(new_end as u16);
-
-                    slot.offset = new_end as u16;
-                    slot.key_len = raw_len_field;
-                    slot.write(page, LEAF_KEY8_SLOTS_START, idx);
-                    return Ok((true, old_ovf_pid));
+                    return Ok(leaf_key8_replace(page, idx, stored_value, kind));
                 }
                 Err(insert_idx) => {
                     let needed = SLOT_SIZE + tuple_size;
@@ -1264,6 +1286,8 @@ pub struct BTree {
     /// Packed `(page_id: u32) << 32 | (frame_id: u32)` hint (`0` = unset, `u32::MAX` = unknown frame_id).
     rightmost_leaf_hint: AtomicU64,
     tree_latch: RwLock<()>,
+    /// Changes whenever `tree_latch` is held exclusively.
+    structure: AtomicU64,
     /// See `lock_for_update`.
     update_lock: std::sync::Mutex<()>,
 }
@@ -1284,6 +1308,7 @@ impl BTree {
             root_page_id: AtomicU32::new(root_id),
             rightmost_leaf_hint: AtomicU64::new(pack_hint(root_id, u32::MAX)),
             tree_latch: RwLock::new(()),
+            structure: AtomicU64::new(0),
             update_lock: std::sync::Mutex::new(()),
         })
     }
@@ -1294,6 +1319,7 @@ impl BTree {
             root_page_id: AtomicU32::new(root_page_id),
             rightmost_leaf_hint: AtomicU64::new(0),
             tree_latch: RwLock::new(()),
+            structure: AtomicU64::new(0),
             update_lock: std::sync::Mutex::new(()),
         }
     }
@@ -1303,8 +1329,14 @@ impl BTree {
         self.root_page_id.load(AtomicOrdering::Acquire)
     }
 
+    fn lock_structure(&self) -> std::sync::RwLockWriteGuard<'_, ()> {
+        let guard = self.tree_latch.write().unwrap();
+        self.structure.fetch_add(1, AtomicOrdering::Relaxed);
+        guard
+    }
+
     pub fn set_root_page_id(&self, new_root: PageId) {
-        let _guard = self.tree_latch.write().unwrap();
+        let _guard = self.lock_structure();
         self.root_page_id.store(new_root, AtomicOrdering::Release);
     }
 
@@ -1493,11 +1525,14 @@ impl BTree {
         let mut path: Vec<(PageId, PageReadGuard<'_>)> = Vec::new();
         let mut leaf: Option<(PageId, crate::buffer_pool::PageWriteGuard<'_>)> = None;
         let mut value = Vec::new();
+        // The entry after the last one, often that of the next key.
+        let mut next = 0;
         while let Some(key) = keys.get(*done) {
             let key = key.as_ref();
             let mut page_id = root;
             let mut depth = 0;
-            loop {
+            let is_next = leaf.as_ref().is_some_and(|(_, page)| leaf_key8_is_at(page, next, key));
+            while !is_next {
                 if let Some((id, page)) = path.get(depth) {
                     if *id == page_id {
                         page_id = internal_find_child(page, key);
@@ -1529,7 +1564,9 @@ impl BTree {
             }
             let Some((_, page)) = &mut leaf else { unreachable!() };
             value.clear();
-            let change = match leaf_search(page, key) {
+            let position = if is_next { Ok(next) } else { leaf_search(page, key) };
+            next = position.map_or(0, |idx| idx + 1);
+            let change = match position {
                 Err(_) => f(*done, None, &mut value)?,
                 Ok(idx) => match leaf_entry_val(page, idx) {
                     (LeafValKind::Inline, raw) => f(*done, Some(raw), &mut value)?,
@@ -1547,7 +1584,10 @@ impl BTree {
                 }
                 let prepared = self.prepare_leaf_value(&value, lsn)?;
                 let (stored_value, kind) = prepared.as_parts();
-                let (fits, overflow) = leaf_try_insert(page, key, stored_value, kind, true)?;
+                let (fits, overflow) = match position {
+                    Ok(idx) if is_key8_leaf(page) => leaf_key8_replace(page, idx, stored_value, kind),
+                    _ => leaf_try_insert(page, key, stored_value, kind, true)?,
+                };
                 if !fits {
                     return Ok(());
                 }
@@ -1569,7 +1609,7 @@ impl BTree {
         lsn: Lsn,
         f: &mut impl FnMut(usize, Option<&[u8]>, &mut Vec<u8>) -> Result<bool>,
     ) -> Result<()> {
-        let _tree_guard = self.tree_latch.write().unwrap();
+        let _tree_guard = self.lock_structure();
         let old = self.get_under_lock(key)?;
         let mut value = Vec::new();
         if !f(position, old.as_deref(), &mut value)? {
@@ -1934,7 +1974,7 @@ impl BTree {
         }
 
         // Slow path: exclusive tree lock for leaf split
-        let _tree_guard = self.tree_latch.write().unwrap();
+        let _tree_guard = self.lock_structure();
         let old = match self.get_under_lock(key)? {
             Some(old_bytes) => Some(check_old(&old_bytes)?),
             None => None,
@@ -2034,7 +2074,7 @@ impl BTree {
         }
 
         // Slow path: exclusive tree lock to perform split(s) safely up the ancestor stack.
-        let _tree_guard = self.tree_latch.write().unwrap();
+        let _tree_guard = self.lock_structure();
         if let Some(rm_pid) =
             self.insert_stored_under_write_lock(key, stored_value, val_kind, lsn, upsert)?
         {
@@ -2049,7 +2089,7 @@ impl BTree {
     where
         I: IntoIterator<Item = (&'a [u8], &'a [u8])>,
     {
-        let _tree_guard = self.tree_latch.write().unwrap();
+        let _tree_guard = self.lock_structure();
         // The rightmost leaf, if it received the previous key: larger keys belong there too. It stays
         // latched as long as they fit.
         let mut rightmost: Option<PageWriteGuard<'_>> = None;
@@ -2323,7 +2363,7 @@ impl BTree {
     /// pager's on-disk free list (`VACUUM`), shrinking B+Tree height when appropriate.
     /// Returns the number of reclaimed pages.
     pub fn vacuum_empty_leaves(&self) -> Result<usize> {
-        let _tree_guard = self.tree_latch.write().unwrap();
+        let _tree_guard = self.lock_structure();
         self.rightmost_leaf_hint
             .store(0, AtomicOrdering::Relaxed);
         let root_id = self.root_page_id.load(AtomicOrdering::Acquire);
@@ -2469,29 +2509,16 @@ impl BTree {
     where
         F: FnMut(&[u8], &[u8]) -> bool,
     {
-        let _tree_guard = self.tree_latch.read().unwrap();
-        let mut page_id = self.root_page_id.load(AtomicOrdering::Acquire);
-
-        loop {
-            let page = self.pool.fetch_page_read(page_id)?;
-            match page.page_type() {
-                Some(PageType::BTreeLeaf) => break,
-                Some(PageType::BTreeInternal) => {
-                    page_id = match start_key {
-                        Some(k) => internal_find_child(&page, k),
-                        None => internal_leftmost(&page),
-                    };
-                }
-                other => {
-                    return Err(DovetailError::Corruption(format!(
-                        "Unexpected page type {:?} in B+Tree page {}",
-                        other, page_id
-                    )));
-                }
-            }
-        }
+        // A split waits for the tree latch, and everyone else waits for the split. A long scan therefore
+        // releases the latch from time to time.
+        const LEAVES_PER_LATCH: usize = 32;
+        let mut tree_guard = self.tree_latch.read().unwrap();
+        let mut page_id = self.find_leaf(start_key)?;
+        let mut leaves = 0;
+        let mut last_key: Vec<u8> = Vec::new();
 
         let mut is_first_leaf = true;
+        let mut resume = false;
         while page_id != INVALID_PAGE_ID {
             let page = self.pool.fetch_page_read(page_id)?;
             let count = page.slot_count() as usize;
@@ -2502,6 +2529,12 @@ impl BTree {
                         Ok(i) | Err(i) => i,
                     },
                     None => 0,
+                }
+            } else if resume {
+                resume = false;
+                match leaf_search(&page, &last_key) {
+                    Ok(i) => i + 1,
+                    Err(i) => i,
                 }
             } else {
                 0
@@ -2533,8 +2566,46 @@ impl BTree {
                 }
             }
             page_id = page.next_page_id();
+            leaves += 1;
+            if leaves % LEAVES_PER_LATCH == 0 && count > 0 && page_id != INVALID_PAGE_ID {
+                last_key.clear();
+                last_key.extend_from_slice(leaf_entry_key(&page, count - 1).as_slice());
+                drop(page);
+                let structure = self.structure.load(AtomicOrdering::Relaxed);
+                drop(tree_guard);
+                tree_guard = self.tree_latch.read().unwrap();
+                if self.structure.load(AtomicOrdering::Relaxed) != structure {
+                    // The pages may have moved: go on after the last key.
+                    page_id = self.find_leaf(Some(&last_key))?;
+                    resume = true;
+                }
+            }
         }
+        drop(tree_guard);
         Ok(())
+    }
+
+    /// The caller holds `tree_latch`.
+    fn find_leaf(&self, key: Option<&[u8]>) -> Result<PageId> {
+        let mut page_id = self.root_page_id.load(AtomicOrdering::Acquire);
+        loop {
+            let page = self.pool.fetch_page_read(page_id)?;
+            match page.page_type() {
+                Some(PageType::BTreeLeaf) => return Ok(page_id),
+                Some(PageType::BTreeInternal) => {
+                    page_id = match key {
+                        Some(k) => internal_find_child(&page, k),
+                        None => internal_leftmost(&page),
+                    };
+                }
+                other => {
+                    return Err(DovetailError::Corruption(format!(
+                        "Unexpected page type {:?} in B+Tree page {}",
+                        other, page_id
+                    )));
+                }
+            }
+        }
     }
 
     /// Resumable, latch-free-between-chunks leaf scanner for streaming large result sets

@@ -130,6 +130,32 @@ pub enum BoundExpr {
     },
 }
 
+impl BoundExpr {
+    /// Whether the value depends on column `col`.
+    pub(crate) fn reads(&self, col: usize) -> bool {
+        let any = |exprs: &[BoundExpr]| exprs.iter().any(|e| e.reads(col));
+        match self {
+            BoundExpr::Literal(_) => false,
+            BoundExpr::Column(i) => *i == col,
+            BoundExpr::Binary { left, right, .. } => left.reads(col) || right.reads(col),
+            BoundExpr::Unary { expr, .. }
+            | BoundExpr::IsNull { expr, .. }
+            | BoundExpr::InHashSet { expr, .. }
+            | BoundExpr::Cast { expr, .. } => expr.reads(col),
+            BoundExpr::InList { expr, list, .. } => expr.reads(col) || any(list),
+            BoundExpr::Between { expr, low, high, .. } => {
+                expr.reads(col) || low.reads(col) || high.reads(col)
+            }
+            BoundExpr::Like { expr, pattern, .. } => expr.reads(col) || pattern.reads(col),
+            BoundExpr::Function { args, .. } => any(args),
+            BoundExpr::Case { operand, when_then, else_expr } => {
+                operand.iter().chain(else_expr).any(|e| e.reads(col))
+                    || when_then.iter().any(|(when, then)| when.reads(col) || then.reads(col))
+            }
+        }
+    }
+}
+
 pub fn bind_expr(
     expr: &Expr,
     layout: &RowLayout,
@@ -218,6 +244,25 @@ pub fn bind_expr(
         }),
         Expr::Function { name, args, .. } => {
             let mut bound_args = Vec::with_capacity(args.len());
+            // A literal keeps its elements as they are written, `'{007}'` for example.
+            if let (true, Some(Expr::Cast { expr, data_type: DataType::Array })) =
+                (name == "__quantified", args.get(1))
+            {
+                if matches!(**expr, Expr::Literal(_) | Expr::Param(_)) {
+                    let args = [args[0].clone(), (**expr).clone(), args[2].clone(), args[3].clone()];
+                    return bind_expr(
+                        &Expr::Function {
+                            name: name.clone(),
+                            args: args.to_vec(),
+                            distinct: false,
+                            filter: None,
+                            over: None,
+                        },
+                        layout,
+                        params,
+                    );
+                }
+            }
             for a in args {
                 bound_args.push(bind_expr(a, layout, params)?);
             }
@@ -822,6 +867,120 @@ fn eval_binary_values(lv: Value, op: BinaryOp, rv: Value, dict: &JsonKeyDict) ->
     }
 }
 
+/// Drops the rows that do not meet `filter`. A filter that cannot be evaluated is an error, not a
+/// row that does not match.
+pub(crate) fn retain_matching(
+    rows: &mut Vec<Vec<Value>>,
+    filter: &BoundExpr,
+    dict: &JsonKeyDict,
+) -> Result<()> {
+    let mut failed = None;
+    rows.retain(|row| {
+        failed.is_none()
+            && match eval_bound(filter, row, dict) {
+                Ok(v) => is_truthy(&v),
+                Err(e) => {
+                    failed = Some(e);
+                    false
+                }
+            }
+    });
+    failed.map_or(Ok(()), Err)
+}
+
+/// `value + interval`, with the interval as months and seconds.
+fn add_interval(vals: &[Value]) -> Result<Value> {
+    let whole = |v: &Value| match v {
+        Value::Int64(n) => Ok(Some((*n, 0.0))),
+        Value::Float64(f) => Ok(Some((f.trunc() as i64, f.fract()))),
+        Value::Decimal(d) => Ok(Some((d.to_f64().trunc() as i64, d.to_f64().fract()))),
+        Value::Null => Ok(None),
+        _ => Err(DovetailError::InvalidArgument("INTERVAL needs a number as its factor".into())),
+    };
+    let (Some((months, part)), Some((secs, _))) = (whole(&vals[1])?, whole(&vals[2])?) else {
+        return Ok(Value::Null);
+    };
+    // Like PostgreSQL, a part of a month counts as that part of 30 days.
+    let secs = secs.wrapping_add((part * 30.0 * 86_400.0).round() as i64);
+    let moved = |t: i64| {
+        let t = if months == 0 { t } else { crate::exec::functions::add_months(t, months)? };
+        t.checked_add(secs).ok_or_else(|| DovetailError::InvalidArgument("Timestamp out of range".into()))
+    };
+    match &vals[0] {
+        Value::Null => Ok(Value::Null),
+        Value::Timestamp(t) => Ok(Value::Timestamp(moved(*t)?)),
+        Value::TimestampTz(t) => Ok(Value::TimestampTz(moved(*t)?)),
+        Value::Date(d) => Ok(Value::Timestamp(moved(*d as i64 * 86_400)?)),
+        time @ Value::Time(_) => {
+            eval_binary_values(time.clone(), BinaryOp::Add, Value::Int64(secs), &JsonKeyDict::new())
+        }
+        // The difference of two timestamps, in seconds.
+        Value::Int64(n) => Ok(Value::Int64(n.wrapping_add(months * 30 * 86_400).wrapping_add(secs))),
+        other => Err(DovetailError::TypeMismatch {
+            expected: "DATE, TIME or TIMESTAMP".into(),
+            actual: format!("{:?}", other.data_type()),
+        }),
+    }
+}
+
+/// The elements of an array value. Those of a literal stay text until they are compared.
+fn array_elements(array: &Value) -> Result<Vec<Value>> {
+    match array {
+        Value::Text(s) => crate::exec::functions::parse_array_elements(s),
+        Value::Array(b) | Value::Jsonb(b) if DjbRef::new(b)?.tag() == dovetail_json::DjbTag::Array => {
+            Ok(DjbRef::new(b)?.array_iter().into_iter().flatten().map(djb_ref_to_sql_value).collect())
+        }
+        other => Err(DovetailError::TypeMismatch {
+            expected: "ARRAY".into(),
+            actual: format!("{:?}", other.data_type()),
+        }),
+    }
+}
+
+/// The elements of `$1`, `'{1,2}'` or `'{1,2}'::int[]`, if `e` is one of these.
+pub(crate) fn const_array_elements(e: &Expr, params: &[Value]) -> Option<Vec<Value>> {
+    match e {
+        Expr::Cast { expr, data_type: DataType::Array } => const_array_elements(expr, params),
+        Expr::Literal(Literal::String(s)) => array_elements(&Value::Text(s.clone())).ok(),
+        Expr::Param(i) => array_elements(params.get(i.checked_sub(1)?)?).ok(),
+        _ => None,
+    }
+}
+
+/// `lhs op ANY(array)` or `lhs op ALL(array)`; `vals` are lhs, array, operator and whether it is `ALL`.
+fn eval_quantified(vals: &[Value], dict: &JsonKeyDict) -> Result<Value> {
+    let [lhs, array, Value::Text(op), Value::Bool(all)] = vals else {
+        return Err(DovetailError::InvalidArgument("ANY and ALL need an array".into()));
+    };
+    let op = match op.as_str() {
+        "=" => BinaryOp::Eq,
+        "<>" => BinaryOp::Ne,
+        "<" => BinaryOp::Lt,
+        "<=" => BinaryOp::Le,
+        ">" => BinaryOp::Gt,
+        _ => BinaryOp::Ge,
+    };
+    if matches!(array, Value::Null) {
+        return Ok(Value::Null);
+    }
+    let mut unknown = false;
+    for item in array_elements(array)? {
+        // Array elements have no type of their own, so they take the one of the other side.
+        let item = match (lhs.data_type(), item) {
+            (Some(want), item) if item.data_type().is_some_and(|t| {
+                t != want && (t == DataType::Text || want == DataType::Text)
+            }) => cast_value(item, want, dict)?,
+            (_, item) => item,
+        };
+        match eval_binary_values(lhs.clone(), op, item, dict)? {
+            Value::Bool(b) if b != *all => return Ok(Value::Bool(b)),
+            Value::Bool(_) => {}
+            _ => unknown = true,
+        }
+    }
+    Ok(if unknown { Value::Null } else { Value::Bool(*all) })
+}
+
 fn eval_scalar_function(
     name: &str,
     args: &[BoundExpr],
@@ -1105,6 +1264,15 @@ fn eval_scalar_function(
             )),
             _ => Err(DovetailError::InvalidArgument("INTERVAL expects TEXT".into())),
         },
+        "__interval_months" | "__interval_secs" => match vals.first() {
+            Some(Value::Text(spec)) => {
+                let (months, secs) = crate::exec::functions::parse_interval(spec)?;
+                Ok(Value::Int64(if name == "__interval_months" { months } else { secs }))
+            }
+            _ => Err(DovetailError::InvalidArgument("INTERVAL expects TEXT".into())),
+        },
+        "__add_interval" => add_interval(&vals),
+        "__quantified" => eval_quantified(&vals, dict),
         "to_timestamp" | "timestamp" | "date" => match vals.first() {
             Some(v) => match crate::exec::functions::value_to_unix_secs(v)? {
                 Some(s) => {
@@ -1117,6 +1285,21 @@ fn eval_scalar_function(
                 None => Ok(Value::Null),
             },
             None => Ok(Value::Null),
+        },
+        "to_char" if vals.len() == 2 => match (&vals[0], &vals[1]) {
+            (Value::Null, _) | (_, Value::Null) => Ok(Value::Null),
+            (
+                v @ (Value::Timestamp(_) | Value::TimestampTz(_) | Value::Date(_) | Value::Text(_)),
+                Value::Text(format),
+            ) => match crate::exec::functions::value_to_unix_secs(v)? {
+                Some(s) => {
+                    Ok(Value::Text(crate::exec::functions::format_timestamp_pattern(s, format)?))
+                }
+                None => Ok(Value::Null),
+            },
+            _ => Err(DovetailError::InvalidArgument(
+                "TO_CHAR(value, format) supports only dates and timestamps".into(),
+            )),
         },
         "to_char" | "format_timestamp" => match vals.first() {
             Some(v) => match crate::exec::functions::value_to_unix_secs(v)? {

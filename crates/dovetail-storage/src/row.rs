@@ -913,6 +913,24 @@ impl<'a> RowView<'a> {
             .map(|i| self.get_value(i).to_owned())
             .collect()
     }
+
+    /// `decode_all` into the values of another row of the table, whose memory is used again. Columns
+    /// marked in `keep` stay as they are, unless `row` is empty.
+    pub fn decode_into(&self, row: &mut Vec<Value>, keep: &[bool]) {
+        if row.len() != self.schema.columns.len() {
+            *row = self.decode_all();
+            return;
+        }
+        for (i, value) in row.iter_mut().enumerate().filter(|(i, _)| !keep[*i]) {
+            match (value, self.get_value(i)) {
+                (Value::Text(old), ValueRef::Text(new)) => new.clone_into(old),
+                (Value::Blob(old), ValueRef::Blob(new))
+                | (Value::Jsonb(old), ValueRef::Jsonb(new))
+                | (Value::Array(old), ValueRef::Array(new)) => new.clone_into(old),
+                (value, new) => *value = new.to_owned(),
+            }
+        }
+    }
 }
 
 #[cfg(test)]
