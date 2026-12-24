@@ -476,7 +476,7 @@ impl Expr {
 }
 
 /// For results that must not refer to a row that ends here.
-pub(crate) fn eval_owned(expr: &Expr, scope: &Scope, env: &Env) -> Result<Value> {
+pub fn eval_owned(expr: &Expr, scope: &Scope, env: &Env) -> Result<Value> {
     Ok(expr.eval(scope, env)?.into_owned())
 }
 

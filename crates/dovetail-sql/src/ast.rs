@@ -505,6 +505,10 @@ pub enum BinaryOp {
     ShiftLeft,       // <<
     ShiftRight,      // >>
     Overlap,         // &&
+    Like,            // ~~
+    NotLike,         // !~~
+    ILike,           // ~~*
+    NotILike,        // !~~*
     StartsWith,      // ^@
     IsDistinct,      // IS DISTINCT FROM
     IsNotDistinct,   // IS NOT DISTINCT FROM

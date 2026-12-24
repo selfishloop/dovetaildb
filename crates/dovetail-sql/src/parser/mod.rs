@@ -46,8 +46,8 @@ pub fn rename_column_in_expr(sql: &str, old: &str, new: &str) -> Result<String> 
         // Not a function or the table in `table.column`.
         let is_column = !matches!(tokens.get(i + 1), Some(Token::LParen | Token::Dot)) && !is_type;
         if let Token::Ident(name) | Token::Quoted(name) = &tokens[i] {
-            if is_column && name.eq_ignore_ascii_case(old) {
-                let plain = new.chars().all(|c| c.is_alphanumeric() || c == '_')
+            if is_column && name == old {
+                let plain = new.chars().all(|c| (c.is_alphanumeric() || c == '_') && !c.is_ascii_uppercase())
                     && !new.starts_with(|c: char| c.is_numeric())
                     && !is_reserved(new);
                 tokens[i] = if plain { Token::Ident(new.to_owned()) } else { Token::Quoted(new.to_owned()) };

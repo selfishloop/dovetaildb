@@ -227,6 +227,9 @@ pub const FUNCTIONS: &[Def] = &[
     }),
     ("sqrt", "numeric", "numeric", |a| decimal(exact::sqrt(a.decimal(0)?)?)),
     // PostgreSQL's own result has the same small error for some cubes.
+    ("@", "int2;int4;int8", "int2;int4;int8", |a| check_int((a.int(0)? as i128).abs(), a.ret)),
+    ("@", "float4;float8", "float4;float8", |a| float(a.float(0)?.abs())),
+    ("@", "numeric", "numeric", |a| decimal(a.decimal(0)?.abs())),
     ("cbrt", "float8", "float8", |a| math(a, f64::cbrt)),
     ("exp", "float8", "float8", |a| math(a, f64::exp)),
     ("exp", "numeric", "numeric", |a| decimal(exact::exp(a.decimal(0)?)?)),

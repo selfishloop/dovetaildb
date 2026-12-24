@@ -161,6 +161,12 @@ impl Lexer<'_> {
                 _ => {}
             }
         }
+        if c | 32 == b'u' && self.byte(1) == b'&' && matches!(self.byte(2), b'\'' | b'"') {
+            let quote = self.byte(2) as char;
+            self.at += 2;
+            let text = unescape_unicode(&self.string(quote)?)?;
+            return Ok(if quote == '"' { Token::Quoted(text) } else { Token::String(text) });
+        }
         if self.byte(0) == b'\'' {
             return self.string('\'').map(Token::String);
         }
@@ -196,7 +202,8 @@ impl Lexer<'_> {
         }
         let c = self.rest().chars().next().unwrap();
         if c.is_alphabetic() || c == '_' {
-            return Ok(Token::Ident(self.take_while(|c| c.is_alphanumeric() || c == '_' || c == '$')));
+            // Names are in lower case unless they are quoted.
+            return Ok(Token::Ident(self.take_while(|c| c.is_alphanumeric() || c == '_' || c == '$').to_ascii_lowercase()));
         }
         if let Some(op) = OPERATORS.iter().find(|op| self.rest().starts_with(**op)) {
             self.at += op.len();
@@ -359,6 +366,44 @@ impl Lexer<'_> {
         self.at += len + end.len();
         Ok(Token::String(text))
     }
+}
+
+/// The text of `U&'..'`, where `\0061` and `\+000061` stand for characters.
+fn unescape_unicode(text: &str) -> Result<String> {
+    let invalid = || DovetailError::syntax("invalid Unicode escape");
+    let mut out = String::new();
+    let mut rest = text;
+    let mut high = None;
+    while let Some(at) = rest.find('\\') {
+        if high.is_some() && at > 0 {
+            return Err(invalid());
+        }
+        out.push_str(&rest[..at]);
+        rest = &rest[at + 1..];
+        if rest.starts_with('\\') {
+            out.push('\\');
+            rest = &rest[1..];
+            continue;
+        }
+        let (skip, len) = if rest.starts_with('+') { (1, 6) } else { (0, 4) };
+        let digits = rest.get(skip..skip + len).filter(|d| d.bytes().all(|b| b.is_ascii_hexdigit())).ok_or_else(invalid)?;
+        let code = u32::from_str_radix(digits, 16).map_err(|_| invalid())?;
+        rest = &rest[skip + len..];
+        let code = match (high.take(), code) {
+            (None, 0xD800..=0xDBFF) => {
+                high = Some(code);
+                continue;
+            }
+            (Some(first), 0xDC00..=0xDFFF) => 0x10000 + ((first - 0xD800) << 10) + (code - 0xDC00),
+            (Some(_), _) => return Err(invalid()),
+            (None, code) => code,
+        };
+        out.push(char::from_u32(code).filter(|c| *c != '\0').ok_or_else(invalid)?);
+    }
+    if high.is_some() {
+        return Err(invalid());
+    }
+    Ok(out + rest)
 }
 
 /// SQL text for tokens, for expressions that are stored in the catalog.

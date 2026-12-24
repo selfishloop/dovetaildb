@@ -36,6 +36,19 @@ impl DovetailError {
     pub fn unsupported(what: impl fmt::Display) -> Self {
         Self::sql("0A000", format!("{what} is not supported"))
     }
+
+    /// The SQLSTATE for clients.
+    pub fn sqlstate(&self) -> &'static str {
+        match self {
+            DovetailError::Sql { code, .. } => code,
+            DovetailError::QueryCanceled => "57014",
+            DovetailError::DuplicateKey => "23505",
+            DovetailError::TxnAborted(_) => "40001",
+            DovetailError::Io(_) => "58030",
+            DovetailError::Corruption(_) => "XX001",
+            _ => "XX000",
+        }
+    }
 }
 
 impl fmt::Display for DovetailError {

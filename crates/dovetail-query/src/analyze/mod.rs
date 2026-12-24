@@ -45,6 +45,8 @@ pub struct Rel {
     pub columns: Vec<Column>,
     /// The table with the slot of its first column.
     pub table: Option<(Arc<Table>, usize)>,
+    /// The rows of a function are plain values if they have only one column.
+    pub is_value: bool,
 }
 
 /// The names that an expression can use, and those of the queries around it.
@@ -477,7 +479,8 @@ impl<'a> Analyzer<'a> {
         let alias = factor.alias();
         let named = |source: Source, name: &str, columns: Vec<Column>, table: Option<(Arc<Table>, usize)>| -> Result<(Source, Frame<'f>)> {
             let columns = self.renamed(name, columns, alias)?;
-            let rel = Rel { name: name.to_owned(), columns: columns.clone(), table };
+            let is_value = matches!(source, Source::Functions { .. });
+            let rel = Rel { name: name.to_owned(), columns: columns.clone(), table, is_value };
             Ok((source, Frame { rels: vec![rel], visible: columns, hidden: false, parent: around.parent }))
         };
         let of_query = |query: Query, name: &str, width: &mut usize| {

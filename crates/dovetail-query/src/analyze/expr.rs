@@ -167,6 +167,10 @@ fn symbol(op: BinaryOp) -> &'static str {
         ShiftRight => ">>",
         Overlap => "&&",
         StartsWith => "^@",
+        Like => "~~",
+        NotLike => "!~~",
+        ILike => "~~*",
+        NotILike => "!~~*",
         IsDistinct => "IS DISTINCT FROM",
         IsNotDistinct => "IS NOT DISTINCT FROM",
     }
@@ -409,7 +413,7 @@ impl Analyzer<'_> {
                     let value = |c: &super::Column| Typed::new(c.value.expr.clone().shifted(level), c.value.ty.clone());
                     return Ok(match &rel.columns[..] {
                         // A function that gives single values has these as its rows.
-                        [one] if rel.table.is_none() && one.name == name => value(one),
+                        [one] if rel.is_value => value(one),
                         all => record(all.iter().map(value).collect()),
                     });
                 }

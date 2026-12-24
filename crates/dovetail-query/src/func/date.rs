@@ -327,6 +327,47 @@ fn zone(a: &Args, at: usize) -> Result<i64> {
 }
 
 /// `x AT TIME ZONE zone`: from the time there to the moment, or from the moment to the time there.
+/// The time of the transaction with this many digits after the seconds.
+fn rounded_now(a: &Args) -> Result<i64> {
+    let digits = a.int(0)?.clamp(0, 6) as u32;
+    let unit = 10i64.pow(6 - digits);
+    Ok((a.env.now() + unit / 2).div_euclid(unit) * unit)
+}
+
+/// If two periods have a moment in common. The end of a period is not part of it, and a NULL end is
+/// unknown.
+fn overlaps(a: &Args) -> Result<Value> {
+    let end = |i: usize| match (&a.types[i], a.is_null(i), a.is_null(i - 1)) {
+        (_, true, _) => Ok(None),
+        (SqlType::Interval, _, true) => Ok(None),
+        (SqlType::Interval, ..) => match plus_interval(a, i - 1, a.interval(i)?)? {
+            Value::Timestamp(t) | Value::TimestampTz(t) => Ok(Some(t)),
+            _ => Ok(None),
+        },
+        _ => a.int(i).map(Some),
+    };
+    let start = |i: usize| if a.is_null(i) { Ok(None) } else { a.int(i).map(Some) };
+    // The earlier end is the start; NULL counts as the later one.
+    let ordered = |x: Option<i64>, y: Option<i64>| match (x, y) {
+        (Some(x), Some(y)) => Some((x.min(y), Some(x.max(y)))),
+        (Some(x), None) | (None, Some(x)) => Some((x, None)),
+        _ => None,
+    };
+    let (Some(first), Some(second)) = (ordered(start(0)?, end(1)?), ordered(start(2)?, end(3)?)) else {
+        return Ok(Value::Null);
+    };
+    let (first, second) = if first.0 <= second.0 { (first, second) } else { (second, first) };
+    if first.0 == second.0 {
+        // They share their start, unless an end is not known.
+        return Ok(if first.1.is_some() && second.1.is_some() { Value::Bool(true) } else { Value::Null });
+    }
+    Ok(match first.1 {
+        Some(end) if second.0 < end => Value::Bool(true),
+        Some(_) if second.1.is_some() => Value::Bool(false),
+        _ => Value::Null,
+    })
+}
+
 fn at_zone(a: &Args) -> Result<Value> {
     let t = a.int(1)?;
     let offset = zone(a, 0)?;
@@ -422,6 +463,20 @@ pub const FUNCTIONS: &[Def] = &[
     ("~current_date", "", "date", |a| Ok(Value::Date(a.env.now().div_euclid(MICROS_PER_DAY) as i32))),
     ("~localtimestamp", "", "timestamp", |a| Ok(Value::Timestamp(a.env.now()))),
     ("~localtime", "", "time", |a| Ok(Value::Time(a.env.now().rem_euclid(MICROS_PER_DAY)))),
+    ("~current_time", "", "time", |a| Ok(Value::Time(a.env.now().rem_euclid(MICROS_PER_DAY)))),
+    ("~now", "int4", "timestamptz", |a| Ok(Value::TimestampTz(rounded_now(a)?))),
+    ("~localtimestamp", "int4", "timestamp", |a| Ok(Value::Timestamp(rounded_now(a)?))),
+    ("~localtime", "int4", "time", |a| Ok(Value::Time(rounded_now(a)?.rem_euclid(MICROS_PER_DAY)))),
+    ("~current_time", "int4", "time", |a| Ok(Value::Time(rounded_now(a)?.rem_euclid(MICROS_PER_DAY)))),
+    (
+        "?overlaps",
+        "timestamp,timestamp,timestamp,timestamp;timestamp,interval,timestamp,interval;timestamp,interval,timestamp,timestamp;\
+         timestamp,timestamp,timestamp,interval;timestamptz,timestamptz,timestamptz,timestamptz;\
+         timestamptz,interval,timestamptz,interval;timestamptz,interval,timestamptz,timestamptz;\
+         timestamptz,timestamptz,timestamptz,interval;time,time,time,time",
+        "bool",
+        overlaps,
+    ),
     ("extract", "text,date;text,time;text,timestamp;text,timestamptz;text,interval", "numeric", extract),
     ("date_part", "text,date;text,time;text,timestamp;text,timestamptz;text,interval", "float8", extract),
     ("date_trunc", "text,timestamp;text,timestamptz", STAMPS, |a| stamp(a, truncate(a.text(0)?, a.int(1)?, &a.types[1])?)),

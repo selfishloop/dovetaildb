@@ -531,6 +531,28 @@ pub const FUNCTIONS: &[Def] = &[
         let path = a.texts(1)?;
         Ok(Value::Jsonb(json::jsonb_insert(a.json(0)?, &strs(&path), a.json(2)?, after, a.env.dict())?))
     }),
+    ("__is_json", "text,text,bool;json,text,bool;jsonb,text,bool", "bool", |a| {
+        if a.bool(2)? {
+            return Err(DovetailError::unsupported("IS JSON WITH UNIQUE KEYS"));
+        }
+        let parsed;
+        let bytes = match a.value(0) {
+            Value::Jsonb(bytes) => bytes,
+            _ => match parse_json_to_djb(a.text(0)?, &JsonKeyDict::new()) {
+                Ok(bytes) => {
+                    parsed = bytes;
+                    &parsed
+                }
+                Err(_) => return Ok(Value::Bool(false)),
+            },
+        };
+        let kind = DjbRef::new(bytes)?.type_name();
+        Ok(Value::Bool(match a.text(1)? {
+            "value" => true,
+            "scalar" => kind != "object" && kind != "array",
+            wanted => kind == wanted,
+        }))
+    }),
     ("json_typeof", "json", "text", |a| text(doc(a, 0)?.kind())),
     ("jsonb_typeof", "jsonb", "text", |a| text(doc(a, 0)?.kind())),
     ("json_array_length", "json", "int4", array_length),

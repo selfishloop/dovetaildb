@@ -180,6 +180,17 @@ impl Parser {
                 let (op, _) = binary_op(op).ok_or_else(|| self.unexpected_before())?;
                 (level::OTHER, self.parse_right(left, op, level::OTHER)?)
             }
+            "OVERLAPS" if level::OTHER > above => {
+                self.advance();
+                let right = self.parse_level(level::OTHER)?;
+                match (left.clone(), right) {
+                    (Expr::Row(mut left), Expr::Row(right)) if left.len() == 2 && right.len() == 2 => {
+                        left.extend(right);
+                        (level::OTHER, Expr::call("overlaps", left))
+                    }
+                    _ => return Err(DovetailError::syntax("wrong number of parameters on side of OVERLAPS expression")),
+                }
+            }
             "NOT" | "IN" | "BETWEEN" | "LIKE" | "ILIKE" | "SIMILAR" if level::RANGE > above => {
                 let negated = word == "NOT";
                 if negated {
@@ -232,6 +243,18 @@ impl Parser {
             self.expect_kw("FROM")?;
             let op = if negated { BinaryOp::IsNotDistinct } else { BinaryOp::IsDistinct };
             return Ok(binary(*expr, op, self.parse_level(level::IS)?));
+        }
+        if self.consume_kw("JSON") {
+            let kinds = ["VALUE", "OBJECT", "ARRAY", "SCALAR"];
+            let kind = kinds.into_iter().find(|kind| self.consume_kw(kind)).unwrap_or("VALUE");
+            let unique = self.consume_kw("WITH");
+            if unique || self.consume_kw("WITHOUT") {
+                self.expect_kw("UNIQUE")?;
+                self.consume_kw("KEYS");
+            }
+            let options = Expr::Literal(Literal::Bool(unique));
+            let test = Expr::call("__is_json", vec![*expr, text(kind.to_ascii_lowercase()), options]);
+            return Ok(if negated { Expr::UnaryOp { op: UnaryOp::Not, expr: Box::new(test) } } else { test });
         }
         let value = if self.consume_kw("TRUE") {
             Some(true)
@@ -286,7 +309,13 @@ impl Parser {
     fn parse_like(&mut self, left: Expr, case_insensitive: bool, negated: bool) -> Result<Expr> {
         self.advance();
         if (self.peek_kw("ANY") || self.peek_kw("ALL")) && self.peek_at(1) == &Token::LParen {
-            return Err(DovetailError::unsupported("LIKE ANY"));
+            let op = match (case_insensitive, negated) {
+                (false, false) => BinaryOp::Like,
+                (false, true) => BinaryOp::NotLike,
+                (true, false) => BinaryOp::ILike,
+                (true, true) => BinaryOp::NotILike,
+            };
+            return self.parse_right(left, op, level::RANGE);
         }
         let pattern = Box::new(self.parse_level(level::RANGE)?);
         let escape = match self.consume_kw("ESCAPE") {
