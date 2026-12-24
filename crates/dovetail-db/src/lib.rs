@@ -410,8 +410,11 @@ impl Database {
 }
 
 impl Drop for Database {
-    /// Sequences go on where they are, and not after the values that the log covers in advance.
+    /// Sequences go on where they are, and not after the values that the log covers in advance. A long log
+    /// is not left for the next start.
     fn drop(&mut self) {
+        /// A shorter log costs the next start less than a checkpoint costs now.
+        const LONG_LOG: u64 = 1024 * 1024;
         if self.ensure_writable().is_err() {
             return;
         }
@@ -420,6 +423,10 @@ impl Drop for Database {
             if at.logged > 0 && self.log_change(&catalog::Change::Sequence { id: sequence.id, last: at.last, is_called: at.is_called }).is_ok() {
                 at.logged = 0;
             }
+        }
+        if self.auto_checkpoint_threshold != 0 && self.wal.wal_bytes() > LONG_LOG && !std::thread::panicking() {
+            // If it fails, the log has everything.
+            let _ = self.checkpoint();
         }
     }
 }

@@ -333,7 +333,7 @@ impl WalManager {
             .create(true)
             .open(&path)?;
 
-        let file_len = file.metadata()?.len();
+        let mut file_len = file.metadata()?.len();
         let (header, write_pos, start_lsn) = if file_len < WAL_HEADER_SIZE as u64 {
             let hdr = WalHeader {
                 epoch: 1,
@@ -341,6 +341,7 @@ impl WalManager {
                 checkpoint_lsn: 0,
             };
             file.set_len(prealloc_size)?;
+            file_len = prealloc_size;
             file.seek(SeekFrom::Start(0))?;
             file.write_all(&hdr.encode())?;
             // Write 8-byte zero sentinel at offset 64 to mark clean end-of-log
@@ -396,7 +397,7 @@ impl WalManager {
             disk: Mutex::new(WalDiskState {
                 file: Some(file),
                 write_pos,
-                prealloc_size: prealloc_size.max(file_len),
+                prealloc_size: file_len,
                 initial_prealloc_size: prealloc_size,
                 filled_to: write_pos,
                 just_opened: true,
@@ -923,6 +924,20 @@ impl WalManager {
         disk.write_pos = WAL_HEADER_SIZE as u64;
         self.set_wal_bytes(disk.write_pos);
         Ok(())
+    }
+}
+
+impl Drop for WalManager {
+    /// Gives back the part of the file that was reserved for more records.
+    fn drop(&mut self) {
+        /// The next program needs some room again.
+        const KEEP: u64 = 64 * 1024;
+        let Ok(disk) = self.disk.get_mut() else { return };
+        let end = disk.write_pos.max(KEEP);
+        if let Some(file) = disk.file.as_mut().filter(|_| disk.prealloc_size > end) {
+            // Nothing is lost if this fails.
+            let _ = file.set_len(end);
+        }
     }
 }
 
