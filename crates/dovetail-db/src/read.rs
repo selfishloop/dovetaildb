@@ -12,7 +12,7 @@ use dovetail_storage::{BTreeScanCursor, decode_i64_key, encode_i64_key, RowView}
 use dovetail_txn::Snapshot;
 
 use crate::catalog::TableEntry;
-use crate::json_index::{IndexKeys, JsonIndex};
+use crate::json_index::{may_be_json_container, IndexKeys, JsonIndex, JsonIndexKind};
 use crate::Database;
 
 /// Pages that a scan reads at once, after it has started with a single one.
@@ -213,6 +213,12 @@ fn has_null<'v>(mut values: impl Iterator<Item = &'v Value>) -> bool {
     values.any(|v| *v == Value::Null)
 }
 
+/// A path index has no objects and arrays, whose text can only be found by reading all rows.
+fn is_missing_in(index: &JsonIndex, equal: &[Value]) -> bool {
+    let is_path = matches!(index.kind, JsonIndexKind::PathExpression { .. });
+    is_path && equal.iter().any(|v| matches!(v, Value::Text(text) if may_be_json_container(text)))
+}
+
 /// An end of a range as it is given to an index.
 fn limit(limit: &Limit<Value>) -> Option<(&Value, bool)> {
     limit.as_ref().map(|(value, inclusive)| (value, *inclusive))
@@ -265,6 +271,9 @@ impl Database {
             Access::KeyArray(array) => {
                 let ty = request.table.key.map_or(&SqlType::Int8, type_of);
                 items_of(array, ty)?.iter().filter_map(int).collect()
+            }
+            Access::Index { index, equal, .. } if is_missing_in(&entry.indexes[*index], equal) => {
+                return reader.scan(None, None, row, filter, emit);
             }
             Access::Index { index, equal, low, high } => reader.candidates(*index, |keys, index| {
                 let (start, end) = index.key_range(equal, limit(low), limit(high));

@@ -633,7 +633,19 @@ fn parse_moment(s: &str, type_name: &str) -> Result<Parsed> {
             numbers.push((word.to_owned(), false));
         } else if numbers.is_empty() && month.is_none() && word.starts_with(|c: char| c.is_ascii_digit()) {
             let separator = word.chars().find(|c| !c.is_ascii_digit()).unwrap();
-            // The zone may follow a date directly too, which is rare.
+            // The zone may follow directly: `2024-01-31+03`, `2024-01-31z`.
+            let digits_and = |c: char| c.is_ascii_digit() || c == separator;
+            let zone_at = word.find(|c: char| !digits_and(c)).filter(|at| {
+                let date = &word[..*at];
+                date.matches(separator).count() == 2 && date.ends_with(|c: char| c.is_ascii_digit())
+            });
+            let word = match zone_at {
+                Some(at) => {
+                    offset = Some(parse_zone(&word[at..]).map_err(|e| zone_error(e, invalid()))?);
+                    &word[..at]
+                }
+                None => word,
+            };
             iso = separator == '-';
             for part in word.split(separator) {
                 match name_index(&MONTHS, &FULL_MONTHS, part) {
@@ -644,7 +656,7 @@ fn parse_moment(s: &str, type_name: &str) -> Result<Parsed> {
                     None => return Err(invalid()),
                 }
             }
-        } else if offset.is_none() && time.is_some() {
+        } else if offset.is_none() && (time.is_some() || iso) {
             offset = Some(parse_zone(word).map_err(|e| zone_error(e, invalid()))?);
         } else {
             return Err(invalid());

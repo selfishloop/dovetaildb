@@ -210,11 +210,8 @@ impl RowLockManager {
         let new = match st.map.entry((table_id, block)) {
             Entry::Occupied(mut e) => {
                 let locks = e.get_mut();
-                if let Some(holder) = locks.conflict(keys, txn_id) {
-                    return Err(DovetailError::TxnAborted(format!(
-                        "Write-write lock conflict on table {} (held by txn {}, requested by txn {})",
-                        table_id, holder, txn_id
-                    )));
+                if locks.conflict(keys, txn_id).is_some() {
+                    return Err(DovetailError::sql("40001", "could not serialize access due to concurrent update"));
                 }
                 let held = locks.keys_of(txn_id);
                 let new = keys & !*held;

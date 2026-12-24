@@ -40,7 +40,7 @@ fn pk_uniqueness_normal_on_conflict_upsert_and_prepared() {
 
     // 1. Plain autocommit INSERT -> DuplicateKey (23505), existing row untouched
     let err = conn.execute_sql("INSERT INTO items VALUES (1, 'overwrite', 99);");
-    assert!(matches!(err, Err(DovetailError::DuplicateKey)), "got {:?}", err);
+    assert!(matches!(err, Err(ref e) if e.sqlstate() == "23505"), "got {:?}", err);
     assert_eq!(
         conn.execute_sql("SELECT name, qty FROM items WHERE id = 1;").unwrap().rows,
         vec![vec![Value::Text("orig".into()), Value::Int64(10)]]
@@ -49,14 +49,14 @@ fn pk_uniqueness_normal_on_conflict_upsert_and_prepared() {
     // 2. Prepared statement INSERT (both autocommit and inside explicit txn fast-path!)
     let prep = conn.prepare("INSERT INTO items VALUES ($1, $2, $3);").unwrap();
     let err_p1 = conn.execute_prepared(&prep, &[Value::Int64(1), Value::Text("prep_bad".into()), Value::Int64(50)]);
-    assert!(matches!(err_p1, Err(DovetailError::DuplicateKey)), "got {:?}", err_p1);
+    assert!(matches!(err_p1, Err(ref e) if e.sqlstate() == "23505"), "got {:?}", err_p1);
 
     conn.execute_sql("BEGIN;").unwrap();
     let err_p2 = conn.execute_prepared(&prep, &[Value::Int64(1), Value::Text("tx_prep_bad".into()), Value::Int64(60)]);
-    assert!(matches!(err_p2, Err(DovetailError::DuplicateKey)), "got {:?}", err_p2);
+    assert!(matches!(err_p2, Err(ref e) if e.sqlstate() == "23505"), "got {:?}", err_p2);
     // Literal fast-path 2 inside explicit txn must also fail with DuplicateKey!
     let err_tx_lit = conn.execute_sql("INSERT INTO items VALUES (1, 'tx_lit_bad', 70);");
-    assert!(matches!(err_tx_lit, Err(DovetailError::DuplicateKey)), "got {:?}", err_tx_lit);
+    assert!(matches!(err_tx_lit, Err(ref e) if e.sqlstate() == "23505"), "got {:?}", err_tx_lit);
     conn.execute_sql("COMMIT;").unwrap();
 
     assert_eq!(
@@ -138,7 +138,7 @@ fn pk_uniqueness_multirow_atomicity_indexes_and_reopen_recovery() {
              (1, 'corrupt', 'bad overwrite', '{\"role\":\"bad\"}'), \
              (3, 'ghost2', 'phantom two', '{\"role\":\"ghost\"}');",
         );
-        assert!(matches!(err1, Err(DovetailError::DuplicateKey)), "got {:?}", err1);
+        assert!(matches!(err1, Err(ref e) if e.sqlstate() == "23505"), "got {:?}", err1);
 
         // 2. Autocommit multi-row INSERT with intra-batch duplicate PK (10, 10) -> atomic rollback!
         let err2 = conn.execute_sql(
@@ -146,7 +146,7 @@ fn pk_uniqueness_multirow_atomicity_indexes_and_reopen_recovery() {
              (10, 'dup_a', 'first ten', '{\"role\":\"dup\"}'), \
              (10, 'dup_b', 'second ten', '{\"role\":\"dup\"}');",
         );
-        assert!(matches!(err2, Err(DovetailError::DuplicateKey)), "got {:?}", err2);
+        assert!(matches!(err2, Err(ref e) if e.sqlstate() == "23505"), "got {:?}", err2);
 
         // 3. Explicit transaction multi-row INSERT: prior statement (id=50) stays, failed multi-row (id=20, id=1) rolls back atomically!
         conn.execute_sql("BEGIN;").unwrap();
@@ -159,14 +159,14 @@ fn pk_uniqueness_multirow_atomicity_indexes_and_reopen_recovery() {
              (20, 'partial', 'partial leaked', '{\"role\":\"partial\"}'), \
              (1, 'bad_tx', 'overwrite in tx', '{\"role\":\"bad\"}');",
         );
-        assert!(matches!(err3, Err(DovetailError::DuplicateKey)), "got {:?}", err3);
+        assert!(matches!(err3, Err(ref e) if e.sqlstate() == "23505"), "got {:?}", err3);
         // Intra-batch duplicate inside explicit txn
         let err4 = conn.execute_sql(
             "INSERT INTO docs VALUES \
              (30, 't30a', 'thirty a', '{\"role\":\"t30\"}'), \
              (30, 't30b', 'thirty b', '{\"role\":\"t30\"}');",
         );
-        assert!(matches!(err4, Err(DovetailError::DuplicateKey)), "got {:?}", err4);
+        assert!(matches!(err4, Err(ref e) if e.sqlstate() == "23505"), "got {:?}", err4);
         conn.execute_sql("COMMIT;").unwrap();
 
         // Verify MVCC snapshot reader still only saw id=1
@@ -250,7 +250,7 @@ fn pk_uniqueness_concurrent_insert_race_exactly_one_winner() {
                         w.fetch_add(1, Ordering::AcqRel);
                         Some(tid as i64)
                     }
-                    Err(DovetailError::DuplicateKey) | Err(DovetailError::TxnAborted(_)) => None,
+                    Err(e) if matches!(e.sqlstate(), "40001" | "23505") => None,
                     Err(other) => panic!("Unexpected error in autocommit race: {:?}", other),
                 }
             }));
@@ -291,13 +291,13 @@ fn pk_uniqueness_concurrent_insert_race_exactly_one_winner() {
                             w.fetch_add(1, Ordering::AcqRel);
                             Some(tid as i64)
                         }
-                        Err(DovetailError::TxnAborted(_)) | Err(DovetailError::DuplicateKey) => {
+                        Err(e) if matches!(e.sqlstate(), "40001" | "23505") => {
                             let _ = c.execute_sql("ROLLBACK;");
                             None
                         }
                         Err(other) => panic!("Unexpected commit error: {:?}", other),
                     },
-                    Err(DovetailError::DuplicateKey) | Err(DovetailError::TxnAborted(_)) => {
+                    Err(e) if matches!(e.sqlstate(), "40001" | "23505") => {
                         let _ = c.execute_sql("ROLLBACK;");
                         None
                     }

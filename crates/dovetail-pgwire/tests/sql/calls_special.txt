@@ -1,0 +1,404 @@
+# Functions whose result depends on the moment, the session or the tables, and those with their own syntax
+setup CREATE TABLE t(id INT PRIMARY KEY, n VARCHAR(20) NOT NULL DEFAULT 'x', v NUMERIC(8,2) CHECK (v > 0), CONSTRAINT t_nv UNIQUE (n, v))
+setup CREATE TABLE c(id SERIAL PRIMARY KEY, t INT REFERENCES t(id) ON DELETE CASCADE, d DATE)
+setup CREATE INDEX c_d ON c (d) WHERE d IS NOT NULL
+setup CREATE VIEW w AS SELECT id, n FROM t WHERE v > 1
+setup COMMENT ON TABLE t IS 'a table'
+setup COMMENT ON COLUMN t.n IS 'a name'
+setup CREATE SEQUENCE q START 5 INCREMENT 3
+setup INSERT INTO t VALUES (1, 'a', 2), (2, 'b', 3)
+
+# the current time
+SELECT now() = transaction_timestamp(), now() = current_timestamp, now()::date = current_date, now() <= clock_timestamp(), now() <= statement_timestamp()
+= (t,t,t,t,t)
+: 16,16,16,16,16
+SELECT localtimestamp = now()::timestamp, localtime = now()::time, pg_typeof(current_time), pg_typeof(localtime), pg_typeof(localtimestamp), pg_typeof(now())
+= (t,t,time with time zone,time without time zone,timestamp without time zone,timestamp with time zone)
+: 16,16,2206,2206,2206,2206
+SELECT pg_typeof(timeofday()), length(timeofday()) > 20
+= (text,t)
+: 2206,16
+BEGIN ;; SELECT now() = now() ;; SELECT now() = statement_timestamp() ;; COMMIT
+= BEGIN ;; (t) ;; (f) ;; COMMIT
+: 16
+SELECT age(now()) < interval '1 day', age(current_date::timestamp) = interval '0'
+= (t,t)
+: 16,16
+SELECT pg_sleep(0) IS NULL, pg_postmaster_start_time() <= now(), pg_conf_load_time() <= now()
+= (f,t,t)
+: 16,16,16
+SELECT current_timestamp(0) = date_trunc('second', current_timestamp(0)), localtime(0) = date_trunc('second', localtime(0)::interval)::time
+= (t,t)
+: 16,16
+
+# random values
+SELECT random() >= 0 AND random() < 1, random(1, 6) BETWEEN 1 AND 6, random(1.5, 2.5) BETWEEN 1.5 AND 2.5, random(3::bigint, 3)
+= (t,t,t,3)
+: 16,16,16,20
+SELECT random(5, 1)
+= !22023
+SELECT setseed(0.5) ;; SELECT setseed(2)
+= () ;; !22023
+: 2278
+SELECT setseed(NULL) IS NULL
+= (t)
+: 16
+SELECT count(DISTINCT gen_random_uuid()), count(DISTINCT uuidv4()), count(DISTINCT uuidv7()) FROM generate_series(1, 100)
+= (100,100,100)
+: 20,20,20
+SELECT uuid_extract_version(uuidv7()), uuid_extract_version(gen_random_uuid()), uuid_extract_timestamp(uuidv7()) > now() - interval '1 minute'
+= (7,4,t)
+: 21,21,16
+SELECT (SELECT array_agg(x ORDER BY x) FROM unnest(array_shuffle(ARRAY[3,1,2])) x), cardinality(array_sample(ARRAY[1,2,3], 2)), array_sample(ARRAY[1,2], 0), array_shuffle('{}'::int[])
+= ({1,2,3},2,{},{})
+: 1007,23,1007,1007
+SELECT array_sample(ARRAY[1,2], 3)
+= !22023
+SELECT random_normal() IS NOT NULL, random_normal(5, 0)
+= (t,5)
+: 16,701
+
+# sequences
+SELECT nextval('q'), nextval('q'), currval('q'), lastval()
+= (5,8,8,8)
+: 20,20,20,20
+SELECT setval('q', 20) ;; SELECT nextval('q') ;; SELECT setval('q', 30, false) ;; SELECT nextval('q')
+= (20) ;; (23) ;; (30) ;; (30)
+: 20
+SELECT nextval('nothing')
+= !42P01
+SELECT setval('q', NULL)
+= (NULL)
+: 20
+SELECT setval('q', -5)
+= !22003
+SELECT pg_get_serial_sequence('c', 'id'), pg_get_serial_sequence('t', 'id')
+= (public.c_id_seq,NULL)
+: 25,25
+SELECT pg_get_serial_sequence('nothing', 'id')
+= !42P01
+SELECT pg_get_serial_sequence('c', 'nothing')
+= !42703
+
+# the session
+SELECT current_user = session_user, current_role = current_user, user = current_user, current_schema, current_schema(), current_database() = current_catalog
+= (t,t,t,public,public,t)
+: 16,16,16,19,19,16
+SELECT current_schemas(true), current_schemas(false)
+= ({pg_catalog,public},{public})
+: 1003,1003
+SELECT pg_backend_pid() > 0, pg_is_in_recovery(), pg_client_encoding(), version() LIKE 'PostgreSQL 18%'
+= (t,f,UTF8,t)
+: 16,16,19,16
+SELECT inet_client_port() > 0, inet_server_port() > 0, inet_client_addr() IS NOT NULL, inet_server_addr() IS NOT NULL
+= (t,t,t,t)
+: 16,16,16,16
+SELECT current_setting('search_path'), current_setting('nothing.at_all', true), current_setting('server_version_num')::int >= 180000
+= ("$user", public,NULL,t)
+: 25,25,16
+SELECT current_setting('nothing_at_all')
+= !42704
+SELECT set_config('my.value', 'one', false) ;; SELECT current_setting('my.value') ;; BEGIN ;; SELECT set_config('my.value', 'two', true) ;; SELECT current_setting('my.value') ;; COMMIT ;; SELECT current_setting('my.value')
+= (one) ;; (one) ;; BEGIN ;; (two) ;; (two) ;; COMMIT ;; (one)
+: 25
+SELECT txid_current() > 0, pg_current_xact_id() IS NOT NULL
+= (t,t)
+: 16,16
+SELECT pg_blocking_pids(pg_backend_pid()), pg_cancel_backend(-1), pg_terminate_backend(-1)
+= ({},f,f)
+: 1007,16,16
+SELECT pg_notify('x', 'y') IS NOT NULL
+= (t)
+: 16
+
+# advisory locks
+SELECT pg_try_advisory_lock(1), pg_try_advisory_lock(1, 2), pg_advisory_unlock(1), pg_advisory_unlock(1), pg_advisory_unlock(1, 2)
+= (t,t,t,f,t)
+: 16,16,16,16,16
+SELECT pg_try_advisory_lock_shared(5), pg_advisory_unlock_shared(5), pg_advisory_unlock_shared(5)
+= (t,t,f)
+: 16,16,16
+SELECT pg_advisory_lock(7) ;; SELECT pg_advisory_lock_shared(8) ;; SELECT pg_advisory_unlock_all() ;; SELECT pg_advisory_unlock(7), pg_advisory_unlock_shared(8)
+= () ;; () ;; () ;; (f,f)
+: 16,16
+BEGIN ;; SELECT pg_advisory_xact_lock(9), pg_advisory_xact_lock_shared(10) ;; SELECT pg_try_advisory_xact_lock(9), pg_try_advisory_xact_lock_shared(10) ;; COMMIT ;; SELECT pg_advisory_unlock(9)
+= BEGIN ;; (,) ;; (t,t) ;; COMMIT ;; (f)
+: 16
+
+# sizes
+SELECT pg_relation_size('t') > 0, pg_table_size('t') > 0, pg_indexes_size('t') > 0, pg_total_relation_size('t') >= pg_table_size('t'), pg_database_size(current_database()) > 0
+= (t,t,t,t,t)
+: 16,16,16,16,16
+SELECT pg_size_pretty(0::bigint), pg_size_pretty(10239::bigint), pg_size_pretty(10240::bigint), pg_size_pretty(123456789::bigint), pg_size_pretty(-10240::bigint), pg_size_pretty(1e15::numeric)
+= (0 bytes,10239 bytes,10 kB,118 MB,-10 kB,909 TB)
+: 25,25,25,25,25,25
+SELECT pg_size_bytes('1 kB'), pg_size_bytes('2.5MB'), pg_size_bytes('-3 GB'), pg_size_bytes('17')
+= (1024,2621440,-3221225472,17)
+: 20,20,20,20
+SELECT pg_size_bytes('1 XB')
+= !22023
+SELECT pg_relation_size('nothing')
+= !42P01
+SELECT pg_column_size(1), pg_column_size(1::bigint), pg_column_size('abc'::text), pg_column_size(NULL)
+= (4,8,7,NULL)
+: 23,23,23,23
+
+# definitions
+SELECT pg_get_indexdef('t_pkey'::regclass), pg_get_indexdef('t_nv'::regclass), pg_get_indexdef('c_d'::regclass), pg_get_indexdef('t_nv'::regclass, 2, false)
+= (CREATE UNIQUE INDEX t_pkey ON public.t USING btree (id),CREATE UNIQUE INDEX t_nv ON public.t USING btree (n, v),CREATE INDEX c_d ON public.c USING btree (d) WHERE (d IS NOT NULL),v)
+: 25,25,25,25
+SELECT conname, pg_get_constraintdef(oid) FROM pg_constraint WHERE conrelid IN ('t'::regclass, 'c'::regclass) ORDER BY conname
+= (c_id_not_null,NOT NULL id|c_pkey,PRIMARY KEY (id)|c_t_fkey,FOREIGN KEY (t) REFERENCES t(id) ON DELETE CASCADE|t_id_not_null,NOT NULL id|t_n_not_null,NOT NULL n|t_nv,UNIQUE (n, v)|t_pkey,PRIMARY KEY (id)|t_v_check,CHECK ((v > (0)::numeric)))
+: 19,25
+SELECT pg_get_viewdef('w'::regclass)
+= ( SELECT id,\n    n\n   FROM t\n  WHERE (v > (1)::numeric);)
+: 25
+SELECT pg_get_viewdef('w'::regclass, true)
+= ( SELECT id,\n    n\n   FROM t\n  WHERE v > 1::numeric;)
+: 25
+SELECT pg_get_expr(adbin, adrelid) FROM pg_attrdef WHERE adrelid IN ('t'::regclass, 'c'::regclass) ORDER BY 1
+= ('x'::character varying|nextval('c_id_seq'::regclass))
+: 25
+SELECT pg_get_userbyid(relowner) = current_user, pg_get_userbyid(1) FROM pg_class WHERE relname = 't'
+= (t,unknown (OID=1))
+: 16,19
+SELECT pg_get_partkeydef('t'::regclass), pg_get_statisticsobjdef(1), pg_get_ruledef(1), pg_get_triggerdef(1), pg_get_functiondef(NULL)
+= (NULL,NULL,NULL,NULL,NULL)
+: 25,25,25,25,25
+SELECT pg_get_function_arguments('upper(text)'::regprocedure), pg_get_function_identity_arguments('upper(text)'::regprocedure), pg_get_function_result('upper(text)'::regprocedure)
+= (text,text,text)
+: 25,25,25
+SELECT format_type(23, NULL), format_type(1043, 24), format_type(1700, 524294), format_type(1009, NULL), format_type(NULL, NULL), format_type(0, NULL), format_type(1184, 3)
+= (integer,character varying(20),numeric(8,2),text[],NULL,-,timestamp(3) with time zone)
+: 25,25,25,25,25,25,25
+SELECT obj_description('t'::regclass), obj_description('t'::regclass, 'pg_class'), col_description('t'::regclass, 2), col_description('t'::regclass, 1), shobj_description(1, 'pg_database')
+= (a table,a table,a name,NULL,default template for new databases)
+: 25,25,25,25,25
+SELECT to_regclass('t'), to_regclass('public.t'), to_regclass('nothing'), to_regtype('int'), to_regtype('nothing'), to_regnamespace('public'), to_regnamespace('nothing'), to_regrole('nobody_here')
+= (t,t,NULL,integer,NULL,public,NULL,NULL)
+: 2205,2205,2205,2206,2206,4089,4089,4096
+SELECT 't'::regclass, 't'::regclass::oid = (SELECT oid FROM pg_class WHERE relname = 't'), 'int4'::regtype, 23::regtype, 'nothing'::regclass
+= !42P01
+SELECT pg_typeof(1), pg_typeof('x'), pg_typeof(NULL), pg_typeof(1.5), pg_typeof('x'::varchar(3)), pg_typeof(ARRAY[1]), pg_typeof(true), pg_typeof(1::float4), pg_typeof('{}'::json), pg_typeof('t'::regclass)
+= (integer,unknown,unknown,numeric,character varying,integer[],boolean,real,json,regclass)
+: 2206,2206,2206,2206,2206,2206,2206,2206,2206,2206
+SELECT pg_encoding_to_char(6), pg_char_to_encoding('UTF8'), pg_char_to_encoding('nothing'), pg_encoding_to_char(-1)
+= (UTF8,6,-1,)
+: 19,23,23,19
+
+# what a table can do
+SELECT pg_table_is_visible('t'::regclass), pg_type_is_visible('int4'::regtype), pg_function_is_visible('upper(text)'::regprocedure), pg_table_is_visible(1)
+= (t,t,t,NULL)
+: 16,16,16,16
+SELECT pg_relation_is_updatable('t'::regclass, false), pg_relation_is_updatable('w'::regclass, false), pg_column_is_updatable('t'::regclass, 1::smallint, false)
+= (28,28,t)
+: 23,23,16
+SELECT pg_relation_filenode('t') > 0, pg_relation_filenode('w'), pg_relation_is_publishable('t'), pg_relation_is_publishable('w'), pg_tablespace_location(1663)
+= (t,NULL,t,f,)
+: 16,26,16,16,25
+SELECT * FROM pg_partition_ancestors('t')
+= ()
+: 2205
+SELECT pg_index_column_has_property('t_nv'::regclass, 1, 'asc'), pg_index_column_has_property('t_nv'::regclass, 1, 'desc'), pg_index_column_has_property('t_nv'::regclass, 1, 'nothing')
+= (t,f,NULL)
+: 16,16,16
+SELECT pg_stat_get_numscans('t'::regclass) >= 0, pg_stat_reset() IS NOT NULL
+= (t,t)
+: 16,16
+SELECT pg_input_is_valid('5', 'integer'), pg_input_is_valid('x', 'integer'), pg_input_is_valid('99999999999', 'integer'), pg_input_is_valid('abc', 'varchar(2)'), pg_input_is_valid('2024-02-30', 'date')
+= (t,f,f,f,f)
+: 16,16,16,16,16
+SELECT pg_input_is_valid('x', 'nothing')
+= !42704
+
+# privileges of the owner
+SELECT has_table_privilege('t', 'SELECT'), has_table_privilege('t', 'INSERT, UPDATE'), has_any_column_privilege('t', 'SELECT'), has_column_privilege('t', 'n', 'UPDATE'), has_column_privilege('t', 1::smallint, 'SELECT')
+= (t,t,t,t,t)
+: 16,16,16,16,16
+SELECT has_sequence_privilege('q', 'USAGE'), has_schema_privilege('public', 'CREATE'), has_database_privilege(current_database(), 'CONNECT'), has_function_privilege('upper(text)', 'EXECUTE'), has_type_privilege('int4', 'USAGE')
+= (t,t,t,t,t)
+: 16,16,16,16,16
+SELECT has_table_privilege('nothing', 'SELECT')
+= !42P01
+SELECT has_table_privilege('t', 'FLY')
+= !22023
+SELECT pg_has_role(current_user, 'USAGE'), row_security_active('t')
+= (t,f)
+: 16,16
+
+# own syntax: texts
+SELECT position('lo' IN 'hello'), position('' IN 'x'), position('z' IN 'hello'), position('ş' IN 'işık'), position('\x6c'::bytea IN '\x68656c'::bytea)
+= (4,1,0,2,3)
+: 23,23,23,23,23
+SELECT overlay('abcdef' PLACING 'XY' FROM 3), overlay('abcdef' PLACING 'XY' FROM 3 FOR 0), overlay('abcdef' PLACING 'XY' FROM 9 FOR 2), overlay(NULL PLACING 'x' FROM 1)
+= (abXYef,abXYcdef,abcdefXY,NULL)
+: 25,25,25,25
+SELECT overlay('abcdef' PLACING 'XY' FROM 0)
+= !22011
+SELECT substring('hello' FROM 2 FOR 3), substring('hello' FROM 2), substring('hello' FOR 2), substring('hello' FROM -1 FOR 3), substring('foobar' FROM 'o(.)b'), substring('foobar' SIMILAR '%#"o_b#"%' ESCAPE '#')
+= (ell,ello,he,h,o,oob)
+: 25,25,25,25,25,25
+SELECT substring('hello' FROM 2 FOR -1)
+= !22011
+SELECT trim('  x '), trim(LEADING 'x' FROM 'xxaxx'), trim(TRAILING 'x' FROM 'xxaxx'), trim(BOTH FROM '  a '), trim(BOTH 'xy' FROM 'xyaxy'), trim('x' FROM 'xax'), trim(FROM ' b '), btrim('xax', 'x')
+= (x,axx,xxa,a,a,a,b,a)
+: 25,25,25,25,25,25,25,25
+SELECT 'abc' LIKE 'a%', 'abc' LIKE 'a_c', 'a%c' LIKE 'a\%c', 'a%c' LIKE 'a#%c' ESCAPE '#', 'ABC' ILIKE 'a%', 'abc' NOT LIKE 'b%', NULL LIKE 'a', 'İ' ILIKE 'i'
+= (t,t,t,t,t,t,NULL,t)
+: 16,16,16,16,16,16,16,16
+SELECT 'abc' SIMILAR TO '(a|b)%', 'abc' SIMILAR TO 'b%', 'abc' NOT SIMILAR TO '[a-c]{3}', 'a%' SIMILAR TO 'a#%' ESCAPE '#'
+= (t,f,f,t)
+: 16,16,16,16
+SELECT normalize('é', NFD) = 'é', length(normalize('é', NFD)), 'é' IS NORMALIZED, normalize('ﬁ', NFKC), 'x' IS NFD NORMALIZED
+= (f,2,t,fi,t)
+: 16,23,16,25,16
+SELECT 'abc' COLLATE "C" < 'abd', 'a' || 'b' || NULL, 'a' || 1, 1 || 'a', 'abc' ^@ 'ab', starts_with('abc', 'b')
+= (t,NULL,a1,1a,t,f)
+: 16,25,25,25,16,16
+
+# own syntax: times
+SELECT extract(year FROM date '2024-02-29'), extract(epoch FROM interval '1 day 00:00:01.5'), extract(dow FROM timestamp '2024-02-25 10:00'), extract(isodow FROM timestamp '2024-02-25 10:00')
+= (2024,86401.500000,0,7)
+: 1700,1700,1700,1700
+SELECT extract(week FROM date '2021-01-03'), extract(isoyear FROM date '2021-01-03'), extract(century FROM date '2000-12-31'), extract(millennium FROM date '2001-01-01'), extract(decade FROM date '1999-01-01'), extract(julian FROM date '2000-01-01')
+= (53,2020,20,3,199,2451545)
+: 1700,1700,1700,1700,1700,1700
+SELECT extract(hour FROM time '10:20:30.5'), extract(second FROM time '10:20:30.5'), extract(milliseconds FROM time '10:20:30.5'), extract(microseconds FROM time '10:20:30.5'), extract(minute FROM interval '90 minutes')
+= (10,30.500000,30500.000,30500000,30)
+: 1700,1700,1700,1700,1700
+SELECT extract(timezone FROM timestamptz '2024-01-01 00:00+03'), extract(timezone_hour FROM timestamptz '2024-01-01 00:00+03'), extract(epoch FROM timestamptz '2024-01-01 00:00+03')
+= (0,0,1704056400.000000)
+: 1700,1700,1700
+SELECT extract(hour FROM date '2024-01-01')
+= !0A000
+SELECT extract(nothing FROM date '2024-01-01')
+= !42601
+SELECT extract(day FROM NULL::date), extract(year FROM timestamp 'infinity'), extract(day FROM timestamp 'infinity')
+= (NULL,Infinity,NULL)
+: 1700,1700,1700
+SELECT timestamp '2024-01-01 12:00' AT TIME ZONE 'UTC', timestamptz '2024-01-01 12:00+00' AT TIME ZONE '+03', timestamptz '2024-07-01 12:00+00' AT TIME ZONE 'Europe/Istanbul', timestamptz '2024-07-01 12:00+00' AT TIME ZONE INTERVAL '2 hours'
+= (2024-01-01 12:00:00+00,2024-01-01 09:00:00,2024-07-01 15:00:00,2024-07-01 14:00:00)
+: 1184,1114,1114,1114
+SELECT timestamptz '2024-07-01 12:00+00' AT TIME ZONE 'America/New_York', timestamptz '2024-01-01 12:00+00' AT TIME ZONE 'Europe/Berlin', timestamp '2024-07-01 12:00' AT TIME ZONE 'Europe/Berlin'
+= (2024-07-01 08:00:00,2024-01-01 13:00:00,2024-07-01 10:00:00+00)
+: 1114,1114,1184
+SELECT timestamptz '2024-01-01 12:00+00' AT LOCAL
+= (2024-01-01 12:00:00)
+: 1114
+SELECT (date '2024-01-01', date '2024-02-01') OVERLAPS (date '2024-01-15', interval '1 day'), (time '10:00', time '11:00') OVERLAPS (time '11:00', time '12:00'), (date '2024-01-01', NULL) OVERLAPS (date '2023-01-01', date '2025-01-01')
+= (t,f,t)
+: 16,16,16
+SELECT make_interval(days => 10, hours => 2), make_interval(1, 2, 3, 4, 5, 6, 7.5), make_interval()
+= (10 days 02:00:00,1 year 2 mons 25 days 05:06:07.5,00:00:00)
+: 1186,1186,1186
+SELECT make_date(year => 2024, month => 2, day => 29)
+= (2024-02-29)
+: 1082
+SELECT date '2024-01-31' + interval '1 month', date '2024-03-31' - interval '1 month', date '2024-01-01' + 5, date '2024-03-01' - date '2024-02-01', time '23:00' + interval '2 hours', interval '1 day' * 1.5, interval '1 month' / 4
+= (2024-02-29 00:00:00,2024-02-29 00:00:00,2024-01-06,29,01:00:00,1 day 12:00:00,7 days 12:00:00)
+: 1114,1114,1082,23,1083,1186,1186
+SELECT to_timestamp(0), to_timestamp(1.5), to_timestamp('infinity'::float8), to_timestamp(-1)
+= (1970-01-01 00:00:00+00,1970-01-01 00:00:01.5+00,infinity,1969-12-31 23:59:59+00)
+: 1184,1184,1184,1184
+
+# own syntax: choices
+SELECT coalesce(NULL, 2, 3), coalesce(NULL, NULL), nullif(1, 1), nullif(1, 2), nullif('a', NULL), greatest(1, NULL, 3), least(2.5, 1), greatest(NULL, NULL), least('b', 'a')
+= (2,NULL,NULL,1,a,3,1,NULL,a)
+: 23,25,23,23,25,23,1700,25,25
+SELECT coalesce(1, 1/0), CASE WHEN true THEN 1 ELSE 1/0 END, CASE 2 WHEN 1 THEN 'a' WHEN 2 THEN 'b' END, CASE WHEN NULL THEN 1 END
+= (1,1,b,NULL)
+: 23,23,25,23
+SELECT num_nulls(1, NULL, 'x', NULL), num_nonnulls(1, NULL, 'x'), num_nulls(VARIADIC ARRAY[1, NULL]), num_nulls(NULL)
+= (2,2,1,1)
+: 23,23,23,23
+SELECT 1 IS DISTINCT FROM NULL, NULL IS NOT DISTINCT FROM NULL, true IS TRUE, NULL IS UNKNOWN, false IS NOT TRUE, 5 BETWEEN 1 AND 5, 5 BETWEEN SYMMETRIC 9 AND 1, 5 NOT IN (1, NULL), 5 IN (5, NULL)
+= (t,t,t,t,t,t,t,NULL,t)
+: 16,16,16,16,16,16,16,16,16
+SELECT ROW(1, 2) = ROW(1, 2), ROW(1, 2) < ROW(1, 3), ROW(1, NULL) = ROW(1, 2), ROW(1, NULL) IS NULL, ROW(NULL, NULL) IS NULL, ROW(1, 2) IS NOT NULL, (1, 2) IN ((1, 2), (3, 4))
+= (t,t,NULL,f,t,t,t)
+: 16,16,16,16,16,16,16
+SELECT 5 = ANY(ARRAY[1, 5]), 5 = ALL(ARRAY[5, NULL]), 5 <> ALL('{}'::int[]), 5 > ANY(ARRAY[NULL, 9]), 'a' LIKE ANY(ARRAY['b%', 'a%'])
+= (t,NULL,t,NULL,t)
+: 16,16,16,16,16
+
+# own syntax: arrays
+SELECT ARRAY[1, 2] || 3, 0 || ARRAY[1], ARRAY[1] || ARRAY[2, 3], ARRAY[[1, 2], [3, 4]], ARRAY[1, 2.5], ARRAY[]::int[], ARRAY(SELECT i FROM generate_series(1, 3) i ORDER BY i DESC)
+= ({1,2,3},{0,1},{1,2,3},{{1,2},{3,4}},{1,2.5},{},{3,2,1})
+: 1007,1007,1007,1007,1231,1007,1007
+SELECT (ARRAY[1, 2, 3])[2], (ARRAY[1, 2, 3])[5], (ARRAY[1, 2, 3])[2:3], (ARRAY[1, 2, 3])[:2], (ARRAY[[1, 2], [3, 4]])[2][1], ('[0:1]={5,6}'::int[])[0]
+= (2,NULL,{2,3},{1,2},3,5)
+: 23,23,1007,1007,23,23
+SELECT ARRAY[]
+= !42P18
+SELECT ARRAY[1, 'x']
+= !22P02
+SELECT * FROM unnest(ARRAY[1, 2], ARRAY['a', 'b', 'c']) AS u(a, b)
+= (1,a|2,b|NULL,c)
+: 23,25
+SELECT * FROM unnest(ARRAY[[1, 2], [3, 4]]) WITH ORDINALITY
+= (1,1|2,2|3,3|4,4)
+: 23,20
+
+# own syntax: JSON
+SELECT json_object('a': 1, 'b': NULL), json_object('a': 1, 'b': NULL ABSENT ON NULL), json_object('a' VALUE 1 RETURNING jsonb), json_object('{a,1,b,2}'), json_object('{a,b}', '{1,2}'), jsonb_object('{a,1}')
+= ({"a" : 1, "b" : null},{"a" : 1},{"a": 1},{"a" : "1", "b" : "2"},{"a" : "1", "b" : "2"},{"a": "1"})
+: 114,114,3802,114,114,3802
+SELECT json_object('a': 1, 'a': 2 WITH UNIQUE KEYS)
+= !22030
+SELECT json_array(1, 'a', NULL), json_array(1, NULL NULL ON NULL), json_array(), json_array(SELECT i FROM generate_series(1, 3) i ORDER BY i), json_array(1 RETURNING jsonb)
+= ([1, "a"],[1, null],[],[1, 2, 3],[1])
+: 114,114,114,114,3802
+SELECT json_exists(jsonb '{"a": [1, 2]}', '$.a[*] ? (@ > 1)'), json_exists(jsonb '{"a": 1}', '$.b'), json_exists(jsonb '{"a": 1}', 'strict $.b' ERROR ON ERROR)
+= !2203A
+SELECT json_value(jsonb '{"a": "x"}', '$.a'), json_value(jsonb '{"a": 5}', '$.a' RETURNING int), json_value(jsonb '{"a": [1]}', '$.a'), json_value(jsonb '{}', '$.a' DEFAULT 'none' ON EMPTY)
+= (x,5,NULL,none)
+: 25,23,25,25
+SELECT json_query(jsonb '{"a": [1, 2]}', '$.a'), json_query(jsonb '{"a": [1, 2]}', '$.a[*]' WITH WRAPPER), json_query(jsonb '{"a": "x"}', '$.a' OMIT QUOTES), json_query(jsonb '{}', '$.a')
+= ([1, 2],[1, 2],NULL,NULL)
+: 3802,3802,3802,3802
+SELECT json_scalar(5), json_scalar('x'), json_scalar(NULL), json_serialize('{"a": 1}'), json('{"a": 1}')
+= (5,"x",NULL,{"a": 1},{"a": 1})
+: 114,114,114,25,114
+SELECT '{"a": 1}' IS JSON, 'x' IS JSON, '[1]' IS JSON ARRAY, '{}' IS JSON OBJECT, '5' IS JSON SCALAR, '{"a": 1, "a": 2}' IS JSON WITH UNIQUE KEYS, NULL IS JSON
+= (t,f,t,t,t,f,NULL)
+: 16,16,16,16,16,16,16
+SELECT json_objectagg(n: v) FROM t
+= ({ "a" : 2.00, "b" : 3.00 })
+: 114
+SELECT json_arrayagg(n ORDER BY n DESC), json_arrayagg(v RETURNING jsonb) FROM t WHERE id = 1
+= (["a"],[2.00])
+: 114,3802
+SELECT * FROM json_table(jsonb '[{"a": 1, "b": "x"}, {"a": 2}]', '$[*]' COLUMNS (n FOR ORDINALITY, a int PATH '$.a', b text PATH '$.b')) j
+= (1,1,x|2,2,NULL)
+: 23,23,25
+SELECT row_to_json(t), to_jsonb(t), row_to_json(ROW(1, 'x')) FROM t WHERE id = 1
+= ({"id":1,"n":"a","v":2.00},{"n": "a", "v": 2.00, "id": 1},{"f1":1,"f2":"x"})
+: 114,3802,114
+SELECT * FROM json_to_record('{"a": 1, "b": "x", "c": [1, 2]}') AS r(a int, b text, c int[], d text)
+= (1,x,{1,2},NULL)
+: 23,25,1007,25
+SELECT * FROM jsonb_to_recordset('[{"a": 1}, {"b": "x"}]') AS r(a int, b text)
+= (1,NULL|NULL,x)
+: 23,25
+SELECT * FROM jsonb_to_record('{"a": "x"}') AS r(a int)
+= !22P02
+SELECT jsonb_path_query('{"a": [1, 2, 3]}', '$.a[*] ? (@ >= $min)', '{"min": 2}'), jsonb_path_exists('{"a": 1}', '$.a ? (@ == 1)'), jsonb_path_match('{"a": 1}', '$.a == 1')
+= (2,t,t|3,t,t)
+: 3802,16,16
+
+# sums that need many digits
+SELECT sum(x) FROM (VALUES (99999999999999999999999999999999999999.99), (0.0000000001), (1.5)) v(x)
+= (100000000000000000000000000000000000001.4900000001)
+: 1700
+SELECT sum(x), avg(x) FROM (VALUES (123456789012345678901234567890.123456789), (0.000000000000000000001)) v(x)
+= (123456789012345678901234567890.123456789000000000001,61728394506172839450617283945.061728394500000000001)
+: 1700,1700
+SELECT 123456789012345678901234567890.5 * 987654321098765432109876543210.5, 1e40::numeric + 1, 1::numeric / 3, 2::numeric ^ 200, 'NaN'::numeric + 1, 'NaN'::numeric = 'NaN'::numeric
+= (121932631137021795226185032734178478887293019356616819082450.25,10000000000000000000000000000000000000001,0.33333333333333333333,1606938044258990275541962092341162602522202993782792835301376,NaN,t)
+: 1700,1700,1700,1700,1700,16
+SELECT sum(9223372036854775807::bigint) FROM generate_series(1, 3)
+= (27670116110564327421)
+: 1700
+SELECT 'infinity'::numeric, '-infinity'::numeric + 1, 'infinity'::numeric > 1e100
+= (Infinity,-Infinity,t)
+: 1700,1700,16

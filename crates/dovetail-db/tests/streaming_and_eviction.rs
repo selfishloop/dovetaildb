@@ -29,7 +29,7 @@ fn streaming_cursor_mvcc_limit_offset_and_early_stop() {
     let mut conn = Connection::new(db.clone());
     conn.begin().unwrap();
     let ins = db.prepare("INSERT INTO t VALUES ($1, $2, $3)").unwrap();
-    for i in 1..=500i64 {
+    for i in 1..=5000i64 {
         let grp = if i % 2 == 0 { "even" } else { "odd" };
         conn.execute_prepared(&ins, &[Value::Int64(i), Value::Text(grp.into()), Value::Int64(i * 10)])
             .unwrap();
@@ -47,17 +47,17 @@ fn streaming_cursor_mvcc_limit_offset_and_early_stop() {
         let r = cur.next_row().unwrap().unwrap();
         seen.push((r[0].clone(), r[1].clone()));
     }
-    db.execute_sql("UPDATE t SET val = 999999 WHERE id = 500")
+    db.execute_sql("UPDATE t SET val = 999999 WHERE id = 5000")
         .unwrap();
     while let Some(r) = cur.next_row().unwrap() {
         seen.push((r[0].clone(), r[1].clone()));
     }
-    assert_eq!(seen.len(), 500);
+    assert_eq!(seen.len(), 5000);
     assert_eq!(seen[0], (Value::Int64(1), Value::Int64(10)));
-    assert_eq!(seen[499], (Value::Int64(500), Value::Int64(5000)));
+    assert_eq!(seen[4999], (Value::Int64(5000), Value::Int64(50000)));
 
     let fresh = db
-        .execute_sql("SELECT val FROM t WHERE id = 500")
+        .execute_sql("SELECT val FROM t WHERE id = 5000")
         .unwrap();
     assert_eq!(fresh.rows[0][0], Value::Int64(999999));
 
@@ -121,7 +121,7 @@ fn streaming_single_table_aggregates_and_empty_table_semantics() {
     .unwrap();
 
     let agg = db
-        .execute_sql("SELECT COUNT(*), COUNT(v), SUM(v), MIN(v), MAX(v) FROM m")
+        .execute_sql("SELECT COUNT(*), COUNT(v), SUM(v)::BIGINT, MIN(v), MAX(v) FROM m")
         .unwrap();
     assert_eq!(
         agg.rows[0],
@@ -135,12 +135,12 @@ fn streaming_single_table_aggregates_and_empty_table_semantics() {
     );
 
     let filt = db
-        .execute_sql("SELECT COUNT(*), SUM(v) FROM m WHERE v >= 15")
+        .execute_sql("SELECT COUNT(*), SUM(v)::BIGINT FROM m WHERE v >= 15")
         .unwrap();
     assert_eq!(filt.rows[0], vec![Value::Int64(3), Value::Int64(140)]);
 
     let gb_first = db
-        .execute_sql("SELECT k, COUNT(*), SUM(v) FROM m GROUP BY k ORDER BY k ASC NULLS FIRST")
+        .execute_sql("SELECT k, COUNT(*), SUM(v)::BIGINT FROM m GROUP BY k ORDER BY k ASC NULLS FIRST")
         .unwrap();
     assert_eq!(
         gb_first.rows,
@@ -216,7 +216,7 @@ fn batch_dirty_eviction_tiny_pool_durability_and_reopen() {
         assert_eq!(ic.rows[0][0], Value::Text("ok".into()));
 
         let agg = db
-            .execute_sql("SELECT COUNT(*), SUM(score) FROM big")
+            .execute_sql("SELECT COUNT(*), SUM(score)::BIGINT FROM big")
             .unwrap();
         let expected_sum: i64 = (1..=total_rows).map(|i| i * 3).sum();
         assert_eq!(agg.rows[0], vec![Value::Int64(total_rows), Value::Int64(expected_sum)]);
@@ -608,7 +608,7 @@ fn mvcc_concurrent_hotspot_rollback_never_hides_live_rows() {
         for h in handles {
             h.join().unwrap();
         }
-        let chk = db.execute_sql("SELECT COUNT(*), SUM(bal) FROM acct").unwrap();
+        let chk = db.execute_sql("SELECT COUNT(*), SUM(bal)::BIGINT FROM acct").unwrap();
         assert_eq!(chk.rows[0][0], Value::Int64(16));
         assert_eq!(chk.rows[0][1], Value::Int64(160_000));
         assert_eq!(db.verify_integrity(false), vec!["ok".to_string()]);

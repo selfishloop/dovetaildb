@@ -1,0 +1,7334 @@
+# Made by tools/sql_tests/generate.py; PostgreSQL 18 gives the expected results
+
+# boolean to smallint
+SELECT true::boolean::smallint
+= !42846
+SELECT false::boolean::smallint
+= !42846
+SELECT NULL::boolean::smallint
+= !42846
+
+# boolean to integer
+SELECT true::boolean::integer
+= (1)
+: 23
+SELECT false::boolean::integer
+= (0)
+: 23
+SELECT NULL::boolean::integer
+= (NULL)
+: 23
+
+# boolean to bigint
+SELECT true::boolean::bigint
+= !42846
+SELECT false::boolean::bigint
+= !42846
+SELECT NULL::boolean::bigint
+= !42846
+
+# boolean to real
+SELECT true::boolean::real
+= !42846
+SELECT false::boolean::real
+= !42846
+SELECT NULL::boolean::real
+= !42846
+
+# boolean to double precision
+SELECT true::boolean::double precision
+= !42846
+SELECT false::boolean::double precision
+= !42846
+SELECT NULL::boolean::double precision
+= !42846
+
+# boolean to numeric
+SELECT true::boolean::numeric
+= !42846
+SELECT false::boolean::numeric
+= !42846
+SELECT NULL::boolean::numeric
+= !42846
+
+# boolean to text
+SELECT true::boolean::text
+= (true)
+: 25
+SELECT false::boolean::text
+= (false)
+: 25
+SELECT NULL::boolean::text
+= (NULL)
+: 25
+
+# boolean to character varying
+SELECT true::boolean::character varying
+= (true)
+: 1043
+SELECT false::boolean::character varying
+= (false)
+: 1043
+SELECT NULL::boolean::character varying
+= (NULL)
+: 1043
+
+# boolean to name
+SELECT true::boolean::name
+= (t)
+: 19
+SELECT false::boolean::name
+= (f)
+: 19
+SELECT NULL::boolean::name
+= (NULL)
+: 19
+
+# boolean to bytea
+SELECT true::boolean::bytea
+= !42846
+SELECT false::boolean::bytea
+= !42846
+SELECT NULL::boolean::bytea
+= !42846
+
+# boolean to date
+SELECT true::boolean::date
+= !42846
+SELECT false::boolean::date
+= !42846
+SELECT NULL::boolean::date
+= !42846
+
+# boolean to time without time zone
+SELECT true::boolean::time without time zone
+= !42846
+SELECT false::boolean::time without time zone
+= !42846
+SELECT NULL::boolean::time without time zone
+= !42846
+
+# boolean to timestamp without time zone
+SELECT true::boolean::timestamp without time zone
+= !42846
+SELECT false::boolean::timestamp without time zone
+= !42846
+SELECT NULL::boolean::timestamp without time zone
+= !42846
+
+# boolean to timestamp with time zone
+SELECT true::boolean::timestamp with time zone
+= !42846
+SELECT false::boolean::timestamp with time zone
+= !42846
+SELECT NULL::boolean::timestamp with time zone
+= !42846
+
+# boolean to interval
+SELECT true::boolean::interval
+= !42846
+SELECT false::boolean::interval
+= !42846
+SELECT NULL::boolean::interval
+= !42846
+
+# boolean to uuid
+SELECT true::boolean::uuid
+= !42846
+SELECT false::boolean::uuid
+= !42846
+SELECT NULL::boolean::uuid
+= !42846
+
+# boolean to json
+SELECT true::boolean::json
+= !42846
+SELECT false::boolean::json
+= !42846
+SELECT NULL::boolean::json
+= !42846
+
+# boolean to jsonb
+SELECT true::boolean::jsonb
+= !42846
+SELECT false::boolean::jsonb
+= !42846
+SELECT NULL::boolean::jsonb
+= !42846
+
+# boolean to jsonpath
+SELECT true::boolean::jsonpath
+= !42846
+SELECT false::boolean::jsonpath
+= !42846
+SELECT NULL::boolean::jsonpath
+= !42846
+
+# boolean to text[]
+SELECT true::boolean::text[]
+= !42846
+SELECT false::boolean::text[]
+= !42846
+SELECT NULL::boolean::text[]
+= !42846
+
+# boolean to integer[]
+SELECT true::boolean::integer[]
+= !42846
+SELECT false::boolean::integer[]
+= !42846
+SELECT NULL::boolean::integer[]
+= !42846
+
+# smallint to boolean
+SELECT 7::smallint::boolean
+= !42846
+SELECT 0::smallint::boolean
+= !42846
+SELECT (-3)::smallint::boolean
+= !42846
+SELECT 1::smallint::boolean
+= !42846
+SELECT 32767::smallint::boolean
+= !42846
+SELECT (-32768)::smallint::boolean
+= !42846
+SELECT NULL::smallint::boolean
+= !42846
+
+# smallint to integer
+SELECT 7::smallint::integer
+= (7)
+: 23
+SELECT 0::smallint::integer
+= (0)
+: 23
+SELECT (-3)::smallint::integer
+= (-3)
+: 23
+SELECT 1::smallint::integer
+= (1)
+: 23
+SELECT 32767::smallint::integer
+= (32767)
+: 23
+SELECT (-32768)::smallint::integer
+= (-32768)
+: 23
+SELECT NULL::smallint::integer
+= (NULL)
+: 23
+
+# smallint to bigint
+SELECT 7::smallint::bigint
+= (7)
+: 20
+SELECT 0::smallint::bigint
+= (0)
+: 20
+SELECT (-3)::smallint::bigint
+= (-3)
+: 20
+SELECT 1::smallint::bigint
+= (1)
+: 20
+SELECT 32767::smallint::bigint
+= (32767)
+: 20
+SELECT (-32768)::smallint::bigint
+= (-32768)
+: 20
+SELECT NULL::smallint::bigint
+= (NULL)
+: 20
+
+# smallint to real
+SELECT 7::smallint::real
+= (7)
+: 700
+SELECT 0::smallint::real
+= (0)
+: 700
+SELECT (-3)::smallint::real
+= (-3)
+: 700
+SELECT 1::smallint::real
+= (1)
+: 700
+SELECT 32767::smallint::real
+= (32767)
+: 700
+SELECT (-32768)::smallint::real
+= (-32768)
+: 700
+SELECT NULL::smallint::real
+= (NULL)
+: 700
+
+# smallint to double precision
+SELECT 7::smallint::double precision
+= (7)
+: 701
+SELECT 0::smallint::double precision
+= (0)
+: 701
+SELECT (-3)::smallint::double precision
+= (-3)
+: 701
+SELECT 1::smallint::double precision
+= (1)
+: 701
+SELECT 32767::smallint::double precision
+= (32767)
+: 701
+SELECT (-32768)::smallint::double precision
+= (-32768)
+: 701
+SELECT NULL::smallint::double precision
+= (NULL)
+: 701
+
+# smallint to numeric
+SELECT 7::smallint::numeric
+= (7)
+: 1700
+SELECT 0::smallint::numeric
+= (0)
+: 1700
+SELECT (-3)::smallint::numeric
+= (-3)
+: 1700
+SELECT 1::smallint::numeric
+= (1)
+: 1700
+SELECT 32767::smallint::numeric
+= (32767)
+: 1700
+SELECT (-32768)::smallint::numeric
+= (-32768)
+: 1700
+SELECT NULL::smallint::numeric
+= (NULL)
+: 1700
+
+# smallint to text
+SELECT 7::smallint::text
+= (7)
+: 25
+SELECT 0::smallint::text
+= (0)
+: 25
+SELECT (-3)::smallint::text
+= (-3)
+: 25
+SELECT 1::smallint::text
+= (1)
+: 25
+SELECT 32767::smallint::text
+= (32767)
+: 25
+SELECT (-32768)::smallint::text
+= (-32768)
+: 25
+SELECT NULL::smallint::text
+= (NULL)
+: 25
+
+# smallint to character varying
+SELECT 7::smallint::character varying
+= (7)
+: 1043
+SELECT 0::smallint::character varying
+= (0)
+: 1043
+SELECT (-3)::smallint::character varying
+= (-3)
+: 1043
+SELECT 1::smallint::character varying
+= (1)
+: 1043
+SELECT 32767::smallint::character varying
+= (32767)
+: 1043
+SELECT (-32768)::smallint::character varying
+= (-32768)
+: 1043
+SELECT NULL::smallint::character varying
+= (NULL)
+: 1043
+
+# smallint to name
+SELECT 7::smallint::name
+= (7)
+: 19
+SELECT 0::smallint::name
+= (0)
+: 19
+SELECT (-3)::smallint::name
+= (-3)
+: 19
+SELECT 1::smallint::name
+= (1)
+: 19
+SELECT 32767::smallint::name
+= (32767)
+: 19
+SELECT (-32768)::smallint::name
+= (-32768)
+: 19
+SELECT NULL::smallint::name
+= (NULL)
+: 19
+
+# smallint to bytea
+SELECT 7::smallint::bytea
+= (\\x0007)
+: 17
+SELECT 0::smallint::bytea
+= (\\x0000)
+: 17
+SELECT (-3)::smallint::bytea
+= (\\xfffd)
+: 17
+SELECT 1::smallint::bytea
+= (\\x0001)
+: 17
+SELECT 32767::smallint::bytea
+= (\\x7fff)
+: 17
+SELECT (-32768)::smallint::bytea
+= (\\x8000)
+: 17
+SELECT NULL::smallint::bytea
+= (NULL)
+: 17
+
+# smallint to date
+SELECT 7::smallint::date
+= !42846
+SELECT 0::smallint::date
+= !42846
+SELECT (-3)::smallint::date
+= !42846
+SELECT 1::smallint::date
+= !42846
+SELECT 32767::smallint::date
+= !42846
+SELECT (-32768)::smallint::date
+= !42846
+SELECT NULL::smallint::date
+= !42846
+
+# smallint to time without time zone
+SELECT 7::smallint::time without time zone
+= !42846
+SELECT 0::smallint::time without time zone
+= !42846
+SELECT (-3)::smallint::time without time zone
+= !42846
+SELECT 1::smallint::time without time zone
+= !42846
+SELECT 32767::smallint::time without time zone
+= !42846
+SELECT (-32768)::smallint::time without time zone
+= !42846
+SELECT NULL::smallint::time without time zone
+= !42846
+
+# smallint to timestamp without time zone
+SELECT 7::smallint::timestamp without time zone
+= !42846
+SELECT 0::smallint::timestamp without time zone
+= !42846
+SELECT (-3)::smallint::timestamp without time zone
+= !42846
+SELECT 1::smallint::timestamp without time zone
+= !42846
+SELECT 32767::smallint::timestamp without time zone
+= !42846
+SELECT (-32768)::smallint::timestamp without time zone
+= !42846
+SELECT NULL::smallint::timestamp without time zone
+= !42846
+
+# smallint to timestamp with time zone
+SELECT 7::smallint::timestamp with time zone
+= !42846
+SELECT 0::smallint::timestamp with time zone
+= !42846
+SELECT (-3)::smallint::timestamp with time zone
+= !42846
+SELECT 1::smallint::timestamp with time zone
+= !42846
+SELECT 32767::smallint::timestamp with time zone
+= !42846
+SELECT (-32768)::smallint::timestamp with time zone
+= !42846
+SELECT NULL::smallint::timestamp with time zone
+= !42846
+
+# smallint to interval
+SELECT 7::smallint::interval
+= !42846
+SELECT 0::smallint::interval
+= !42846
+SELECT (-3)::smallint::interval
+= !42846
+SELECT 1::smallint::interval
+= !42846
+SELECT 32767::smallint::interval
+= !42846
+SELECT (-32768)::smallint::interval
+= !42846
+SELECT NULL::smallint::interval
+= !42846
+
+# smallint to uuid
+SELECT 7::smallint::uuid
+= !42846
+SELECT 0::smallint::uuid
+= !42846
+SELECT (-3)::smallint::uuid
+= !42846
+SELECT 1::smallint::uuid
+= !42846
+SELECT 32767::smallint::uuid
+= !42846
+SELECT (-32768)::smallint::uuid
+= !42846
+SELECT NULL::smallint::uuid
+= !42846
+
+# smallint to json
+SELECT 7::smallint::json
+= !42846
+SELECT 0::smallint::json
+= !42846
+SELECT (-3)::smallint::json
+= !42846
+SELECT 1::smallint::json
+= !42846
+SELECT 32767::smallint::json
+= !42846
+SELECT (-32768)::smallint::json
+= !42846
+SELECT NULL::smallint::json
+= !42846
+
+# smallint to jsonb
+SELECT 7::smallint::jsonb
+= !42846
+SELECT 0::smallint::jsonb
+= !42846
+SELECT (-3)::smallint::jsonb
+= !42846
+SELECT 1::smallint::jsonb
+= !42846
+SELECT 32767::smallint::jsonb
+= !42846
+SELECT (-32768)::smallint::jsonb
+= !42846
+SELECT NULL::smallint::jsonb
+= !42846
+
+# smallint to jsonpath
+SELECT 7::smallint::jsonpath
+= !42846
+SELECT 0::smallint::jsonpath
+= !42846
+SELECT (-3)::smallint::jsonpath
+= !42846
+SELECT 1::smallint::jsonpath
+= !42846
+SELECT 32767::smallint::jsonpath
+= !42846
+SELECT (-32768)::smallint::jsonpath
+= !42846
+SELECT NULL::smallint::jsonpath
+= !42846
+
+# smallint to text[]
+SELECT 7::smallint::text[]
+= !42846
+SELECT 0::smallint::text[]
+= !42846
+SELECT (-3)::smallint::text[]
+= !42846
+SELECT 1::smallint::text[]
+= !42846
+SELECT 32767::smallint::text[]
+= !42846
+SELECT (-32768)::smallint::text[]
+= !42846
+SELECT NULL::smallint::text[]
+= !42846
+
+# smallint to integer[]
+SELECT 7::smallint::integer[]
+= !42846
+SELECT 0::smallint::integer[]
+= !42846
+SELECT (-3)::smallint::integer[]
+= !42846
+SELECT 1::smallint::integer[]
+= !42846
+SELECT 32767::smallint::integer[]
+= !42846
+SELECT (-32768)::smallint::integer[]
+= !42846
+SELECT NULL::smallint::integer[]
+= !42846
+
+# integer to boolean
+SELECT 5::integer::boolean
+= (t)
+: 16
+SELECT 0::integer::boolean
+= (f)
+: 16
+SELECT (-3)::integer::boolean
+= (t)
+: 16
+SELECT 1::integer::boolean
+= (t)
+: 16
+SELECT 12::integer::boolean
+= (t)
+: 16
+SELECT 2147483647::integer::boolean
+= (t)
+: 16
+SELECT (-2147483648)::integer::boolean
+= (t)
+: 16
+SELECT NULL::integer::boolean
+= (NULL)
+: 16
+
+# integer to smallint
+SELECT 5::integer::smallint
+= (5)
+: 21
+SELECT 0::integer::smallint
+= (0)
+: 21
+SELECT (-3)::integer::smallint
+= (-3)
+: 21
+SELECT 1::integer::smallint
+= (1)
+: 21
+SELECT 12::integer::smallint
+= (12)
+: 21
+SELECT 2147483647::integer::smallint
+= !22003
+SELECT (-2147483648)::integer::smallint
+= !22003
+SELECT NULL::integer::smallint
+= (NULL)
+: 21
+
+# integer to bigint
+SELECT 5::integer::bigint
+= (5)
+: 20
+SELECT 0::integer::bigint
+= (0)
+: 20
+SELECT (-3)::integer::bigint
+= (-3)
+: 20
+SELECT 1::integer::bigint
+= (1)
+: 20
+SELECT 12::integer::bigint
+= (12)
+: 20
+SELECT 2147483647::integer::bigint
+= (2147483647)
+: 20
+SELECT (-2147483648)::integer::bigint
+= (-2147483648)
+: 20
+SELECT NULL::integer::bigint
+= (NULL)
+: 20
+
+# integer to real
+SELECT 5::integer::real
+= (5)
+: 700
+SELECT 0::integer::real
+= (0)
+: 700
+SELECT (-3)::integer::real
+= (-3)
+: 700
+SELECT 1::integer::real
+= (1)
+: 700
+SELECT 12::integer::real
+= (12)
+: 700
+SELECT 2147483647::integer::real
+= (2.1474836e+09)
+: 700
+SELECT (-2147483648)::integer::real
+= (-2.1474836e+09)
+: 700
+SELECT NULL::integer::real
+= (NULL)
+: 700
+
+# integer to double precision
+SELECT 5::integer::double precision
+= (5)
+: 701
+SELECT 0::integer::double precision
+= (0)
+: 701
+SELECT (-3)::integer::double precision
+= (-3)
+: 701
+SELECT 1::integer::double precision
+= (1)
+: 701
+SELECT 12::integer::double precision
+= (12)
+: 701
+SELECT 2147483647::integer::double precision
+= (2147483647)
+: 701
+SELECT (-2147483648)::integer::double precision
+= (-2147483648)
+: 701
+SELECT NULL::integer::double precision
+= (NULL)
+: 701
+
+# integer to numeric
+SELECT 5::integer::numeric
+= (5)
+: 1700
+SELECT 0::integer::numeric
+= (0)
+: 1700
+SELECT (-3)::integer::numeric
+= (-3)
+: 1700
+SELECT 1::integer::numeric
+= (1)
+: 1700
+SELECT 12::integer::numeric
+= (12)
+: 1700
+SELECT 2147483647::integer::numeric
+= (2147483647)
+: 1700
+SELECT (-2147483648)::integer::numeric
+= (-2147483648)
+: 1700
+SELECT NULL::integer::numeric
+= (NULL)
+: 1700
+
+# integer to text
+SELECT 5::integer::text
+= (5)
+: 25
+SELECT 0::integer::text
+= (0)
+: 25
+SELECT (-3)::integer::text
+= (-3)
+: 25
+SELECT 1::integer::text
+= (1)
+: 25
+SELECT 12::integer::text
+= (12)
+: 25
+SELECT 2147483647::integer::text
+= (2147483647)
+: 25
+SELECT (-2147483648)::integer::text
+= (-2147483648)
+: 25
+SELECT NULL::integer::text
+= (NULL)
+: 25
+
+# integer to character varying
+SELECT 5::integer::character varying
+= (5)
+: 1043
+SELECT 0::integer::character varying
+= (0)
+: 1043
+SELECT (-3)::integer::character varying
+= (-3)
+: 1043
+SELECT 1::integer::character varying
+= (1)
+: 1043
+SELECT 12::integer::character varying
+= (12)
+: 1043
+SELECT 2147483647::integer::character varying
+= (2147483647)
+: 1043
+SELECT (-2147483648)::integer::character varying
+= (-2147483648)
+: 1043
+SELECT NULL::integer::character varying
+= (NULL)
+: 1043
+
+# integer to name
+SELECT 5::integer::name
+= (5)
+: 19
+SELECT 0::integer::name
+= (0)
+: 19
+SELECT (-3)::integer::name
+= (-3)
+: 19
+SELECT 1::integer::name
+= (1)
+: 19
+SELECT 12::integer::name
+= (12)
+: 19
+SELECT 2147483647::integer::name
+= (2147483647)
+: 19
+SELECT (-2147483648)::integer::name
+= (-2147483648)
+: 19
+SELECT NULL::integer::name
+= (NULL)
+: 19
+
+# integer to bytea
+SELECT 5::integer::bytea
+= (\\x00000005)
+: 17
+SELECT 0::integer::bytea
+= (\\x00000000)
+: 17
+SELECT (-3)::integer::bytea
+= (\\xfffffffd)
+: 17
+SELECT 1::integer::bytea
+= (\\x00000001)
+: 17
+SELECT 12::integer::bytea
+= (\\x0000000c)
+: 17
+SELECT 2147483647::integer::bytea
+= (\\x7fffffff)
+: 17
+SELECT (-2147483648)::integer::bytea
+= (\\x80000000)
+: 17
+SELECT NULL::integer::bytea
+= (NULL)
+: 17
+
+# integer to date
+SELECT 5::integer::date
+= !42846
+SELECT 0::integer::date
+= !42846
+SELECT (-3)::integer::date
+= !42846
+SELECT 1::integer::date
+= !42846
+SELECT 12::integer::date
+= !42846
+SELECT 2147483647::integer::date
+= !42846
+SELECT (-2147483648)::integer::date
+= !42846
+SELECT NULL::integer::date
+= !42846
+
+# integer to time without time zone
+SELECT 5::integer::time without time zone
+= !42846
+SELECT 0::integer::time without time zone
+= !42846
+SELECT (-3)::integer::time without time zone
+= !42846
+SELECT 1::integer::time without time zone
+= !42846
+SELECT 12::integer::time without time zone
+= !42846
+SELECT 2147483647::integer::time without time zone
+= !42846
+SELECT (-2147483648)::integer::time without time zone
+= !42846
+SELECT NULL::integer::time without time zone
+= !42846
+
+# integer to timestamp without time zone
+SELECT 5::integer::timestamp without time zone
+= !42846
+SELECT 0::integer::timestamp without time zone
+= !42846
+SELECT (-3)::integer::timestamp without time zone
+= !42846
+SELECT 1::integer::timestamp without time zone
+= !42846
+SELECT 12::integer::timestamp without time zone
+= !42846
+SELECT 2147483647::integer::timestamp without time zone
+= !42846
+SELECT (-2147483648)::integer::timestamp without time zone
+= !42846
+SELECT NULL::integer::timestamp without time zone
+= !42846
+
+# integer to timestamp with time zone
+SELECT 5::integer::timestamp with time zone
+= !42846
+SELECT 0::integer::timestamp with time zone
+= !42846
+SELECT (-3)::integer::timestamp with time zone
+= !42846
+SELECT 1::integer::timestamp with time zone
+= !42846
+SELECT 12::integer::timestamp with time zone
+= !42846
+SELECT 2147483647::integer::timestamp with time zone
+= !42846
+SELECT (-2147483648)::integer::timestamp with time zone
+= !42846
+SELECT NULL::integer::timestamp with time zone
+= !42846
+
+# integer to interval
+SELECT 5::integer::interval
+= !42846
+SELECT 0::integer::interval
+= !42846
+SELECT (-3)::integer::interval
+= !42846
+SELECT 1::integer::interval
+= !42846
+SELECT 12::integer::interval
+= !42846
+SELECT 2147483647::integer::interval
+= !42846
+SELECT (-2147483648)::integer::interval
+= !42846
+SELECT NULL::integer::interval
+= !42846
+
+# integer to uuid
+SELECT 5::integer::uuid
+= !42846
+SELECT 0::integer::uuid
+= !42846
+SELECT (-3)::integer::uuid
+= !42846
+SELECT 1::integer::uuid
+= !42846
+SELECT 12::integer::uuid
+= !42846
+SELECT 2147483647::integer::uuid
+= !42846
+SELECT (-2147483648)::integer::uuid
+= !42846
+SELECT NULL::integer::uuid
+= !42846
+
+# integer to json
+SELECT 5::integer::json
+= !42846
+SELECT 0::integer::json
+= !42846
+SELECT (-3)::integer::json
+= !42846
+SELECT 1::integer::json
+= !42846
+SELECT 12::integer::json
+= !42846
+SELECT 2147483647::integer::json
+= !42846
+SELECT (-2147483648)::integer::json
+= !42846
+SELECT NULL::integer::json
+= !42846
+
+# integer to jsonb
+SELECT 5::integer::jsonb
+= !42846
+SELECT 0::integer::jsonb
+= !42846
+SELECT (-3)::integer::jsonb
+= !42846
+SELECT 1::integer::jsonb
+= !42846
+SELECT 12::integer::jsonb
+= !42846
+SELECT 2147483647::integer::jsonb
+= !42846
+SELECT (-2147483648)::integer::jsonb
+= !42846
+SELECT NULL::integer::jsonb
+= !42846
+
+# integer to jsonpath
+SELECT 5::integer::jsonpath
+= !42846
+SELECT 0::integer::jsonpath
+= !42846
+SELECT (-3)::integer::jsonpath
+= !42846
+SELECT 1::integer::jsonpath
+= !42846
+SELECT 12::integer::jsonpath
+= !42846
+SELECT 2147483647::integer::jsonpath
+= !42846
+SELECT (-2147483648)::integer::jsonpath
+= !42846
+SELECT NULL::integer::jsonpath
+= !42846
+
+# integer to text[]
+SELECT 5::integer::text[]
+= !42846
+SELECT 0::integer::text[]
+= !42846
+SELECT (-3)::integer::text[]
+= !42846
+SELECT 1::integer::text[]
+= !42846
+SELECT 12::integer::text[]
+= !42846
+SELECT 2147483647::integer::text[]
+= !42846
+SELECT (-2147483648)::integer::text[]
+= !42846
+SELECT NULL::integer::text[]
+= !42846
+
+# integer to integer[]
+SELECT 5::integer::integer[]
+= !42846
+SELECT 0::integer::integer[]
+= !42846
+SELECT (-3)::integer::integer[]
+= !42846
+SELECT 1::integer::integer[]
+= !42846
+SELECT 12::integer::integer[]
+= !42846
+SELECT 2147483647::integer::integer[]
+= !42846
+SELECT (-2147483648)::integer::integer[]
+= !42846
+SELECT NULL::integer::integer[]
+= !42846
+
+# bigint to boolean
+SELECT 42::bigint::boolean
+= !42846
+SELECT 0::bigint::boolean
+= !42846
+SELECT (-7)::bigint::boolean
+= !42846
+SELECT 1::bigint::boolean
+= !42846
+SELECT 9223372036854775807::bigint::boolean
+= !42846
+SELECT (-9223372036854775808)::bigint::boolean
+= !42846
+SELECT NULL::bigint::boolean
+= !42846
+
+# bigint to smallint
+SELECT 42::bigint::smallint
+= (42)
+: 21
+SELECT 0::bigint::smallint
+= (0)
+: 21
+SELECT (-7)::bigint::smallint
+= (-7)
+: 21
+SELECT 1::bigint::smallint
+= (1)
+: 21
+SELECT 9223372036854775807::bigint::smallint
+= !22003
+SELECT (-9223372036854775808)::bigint::smallint
+= !22003
+SELECT NULL::bigint::smallint
+= (NULL)
+: 21
+
+# bigint to integer
+SELECT 42::bigint::integer
+= (42)
+: 23
+SELECT 0::bigint::integer
+= (0)
+: 23
+SELECT (-7)::bigint::integer
+= (-7)
+: 23
+SELECT 1::bigint::integer
+= (1)
+: 23
+SELECT 9223372036854775807::bigint::integer
+= !22003
+SELECT (-9223372036854775808)::bigint::integer
+= !22003
+SELECT NULL::bigint::integer
+= (NULL)
+: 23
+
+# bigint to real
+SELECT 42::bigint::real
+= (42)
+: 700
+SELECT 0::bigint::real
+= (0)
+: 700
+SELECT (-7)::bigint::real
+= (-7)
+: 700
+SELECT 1::bigint::real
+= (1)
+: 700
+SELECT 9223372036854775807::bigint::real
+= (9.223372e+18)
+: 700
+SELECT (-9223372036854775808)::bigint::real
+= (-9.223372e+18)
+: 700
+SELECT NULL::bigint::real
+= (NULL)
+: 700
+
+# bigint to double precision
+SELECT 42::bigint::double precision
+= (42)
+: 701
+SELECT 0::bigint::double precision
+= (0)
+: 701
+SELECT (-7)::bigint::double precision
+= (-7)
+: 701
+SELECT 1::bigint::double precision
+= (1)
+: 701
+SELECT 9223372036854775807::bigint::double precision
+= (9.223372036854776e+18)
+: 701
+SELECT (-9223372036854775808)::bigint::double precision
+= (-9.223372036854776e+18)
+: 701
+SELECT NULL::bigint::double precision
+= (NULL)
+: 701
+
+# bigint to numeric
+SELECT 42::bigint::numeric
+= (42)
+: 1700
+SELECT 0::bigint::numeric
+= (0)
+: 1700
+SELECT (-7)::bigint::numeric
+= (-7)
+: 1700
+SELECT 1::bigint::numeric
+= (1)
+: 1700
+SELECT 9223372036854775807::bigint::numeric
+= (9223372036854775807)
+: 1700
+SELECT (-9223372036854775808)::bigint::numeric
+= (-9223372036854775808)
+: 1700
+SELECT NULL::bigint::numeric
+= (NULL)
+: 1700
+
+# bigint to text
+SELECT 42::bigint::text
+= (42)
+: 25
+SELECT 0::bigint::text
+= (0)
+: 25
+SELECT (-7)::bigint::text
+= (-7)
+: 25
+SELECT 1::bigint::text
+= (1)
+: 25
+SELECT 9223372036854775807::bigint::text
+= (9223372036854775807)
+: 25
+SELECT (-9223372036854775808)::bigint::text
+= (-9223372036854775808)
+: 25
+SELECT NULL::bigint::text
+= (NULL)
+: 25
+
+# bigint to character varying
+SELECT 42::bigint::character varying
+= (42)
+: 1043
+SELECT 0::bigint::character varying
+= (0)
+: 1043
+SELECT (-7)::bigint::character varying
+= (-7)
+: 1043
+SELECT 1::bigint::character varying
+= (1)
+: 1043
+SELECT 9223372036854775807::bigint::character varying
+= (9223372036854775807)
+: 1043
+SELECT (-9223372036854775808)::bigint::character varying
+= (-9223372036854775808)
+: 1043
+SELECT NULL::bigint::character varying
+= (NULL)
+: 1043
+
+# bigint to name
+SELECT 42::bigint::name
+= (42)
+: 19
+SELECT 0::bigint::name
+= (0)
+: 19
+SELECT (-7)::bigint::name
+= (-7)
+: 19
+SELECT 1::bigint::name
+= (1)
+: 19
+SELECT 9223372036854775807::bigint::name
+= (9223372036854775807)
+: 19
+SELECT (-9223372036854775808)::bigint::name
+= (-9223372036854775808)
+: 19
+SELECT NULL::bigint::name
+= (NULL)
+: 19
+
+# bigint to bytea
+SELECT 42::bigint::bytea
+= (\\x000000000000002a)
+: 17
+SELECT 0::bigint::bytea
+= (\\x0000000000000000)
+: 17
+SELECT (-7)::bigint::bytea
+= (\\xfffffffffffffff9)
+: 17
+SELECT 1::bigint::bytea
+= (\\x0000000000000001)
+: 17
+SELECT 9223372036854775807::bigint::bytea
+= (\\x7fffffffffffffff)
+: 17
+SELECT (-9223372036854775808)::bigint::bytea
+= (\\x8000000000000000)
+: 17
+SELECT NULL::bigint::bytea
+= (NULL)
+: 17
+
+# bigint to date
+SELECT 42::bigint::date
+= !42846
+SELECT 0::bigint::date
+= !42846
+SELECT (-7)::bigint::date
+= !42846
+SELECT 1::bigint::date
+= !42846
+SELECT 9223372036854775807::bigint::date
+= !42846
+SELECT (-9223372036854775808)::bigint::date
+= !42846
+SELECT NULL::bigint::date
+= !42846
+
+# bigint to time without time zone
+SELECT 42::bigint::time without time zone
+= !42846
+SELECT 0::bigint::time without time zone
+= !42846
+SELECT (-7)::bigint::time without time zone
+= !42846
+SELECT 1::bigint::time without time zone
+= !42846
+SELECT 9223372036854775807::bigint::time without time zone
+= !42846
+SELECT (-9223372036854775808)::bigint::time without time zone
+= !42846
+SELECT NULL::bigint::time without time zone
+= !42846
+
+# bigint to timestamp without time zone
+SELECT 42::bigint::timestamp without time zone
+= !42846
+SELECT 0::bigint::timestamp without time zone
+= !42846
+SELECT (-7)::bigint::timestamp without time zone
+= !42846
+SELECT 1::bigint::timestamp without time zone
+= !42846
+SELECT 9223372036854775807::bigint::timestamp without time zone
+= !42846
+SELECT (-9223372036854775808)::bigint::timestamp without time zone
+= !42846
+SELECT NULL::bigint::timestamp without time zone
+= !42846
+
+# bigint to timestamp with time zone
+SELECT 42::bigint::timestamp with time zone
+= !42846
+SELECT 0::bigint::timestamp with time zone
+= !42846
+SELECT (-7)::bigint::timestamp with time zone
+= !42846
+SELECT 1::bigint::timestamp with time zone
+= !42846
+SELECT 9223372036854775807::bigint::timestamp with time zone
+= !42846
+SELECT (-9223372036854775808)::bigint::timestamp with time zone
+= !42846
+SELECT NULL::bigint::timestamp with time zone
+= !42846
+
+# bigint to interval
+SELECT 42::bigint::interval
+= !42846
+SELECT 0::bigint::interval
+= !42846
+SELECT (-7)::bigint::interval
+= !42846
+SELECT 1::bigint::interval
+= !42846
+SELECT 9223372036854775807::bigint::interval
+= !42846
+SELECT (-9223372036854775808)::bigint::interval
+= !42846
+SELECT NULL::bigint::interval
+= !42846
+
+# bigint to uuid
+SELECT 42::bigint::uuid
+= !42846
+SELECT 0::bigint::uuid
+= !42846
+SELECT (-7)::bigint::uuid
+= !42846
+SELECT 1::bigint::uuid
+= !42846
+SELECT 9223372036854775807::bigint::uuid
+= !42846
+SELECT (-9223372036854775808)::bigint::uuid
+= !42846
+SELECT NULL::bigint::uuid
+= !42846
+
+# bigint to json
+SELECT 42::bigint::json
+= !42846
+SELECT 0::bigint::json
+= !42846
+SELECT (-7)::bigint::json
+= !42846
+SELECT 1::bigint::json
+= !42846
+SELECT 9223372036854775807::bigint::json
+= !42846
+SELECT (-9223372036854775808)::bigint::json
+= !42846
+SELECT NULL::bigint::json
+= !42846
+
+# bigint to jsonb
+SELECT 42::bigint::jsonb
+= !42846
+SELECT 0::bigint::jsonb
+= !42846
+SELECT (-7)::bigint::jsonb
+= !42846
+SELECT 1::bigint::jsonb
+= !42846
+SELECT 9223372036854775807::bigint::jsonb
+= !42846
+SELECT (-9223372036854775808)::bigint::jsonb
+= !42846
+SELECT NULL::bigint::jsonb
+= !42846
+
+# bigint to jsonpath
+SELECT 42::bigint::jsonpath
+= !42846
+SELECT 0::bigint::jsonpath
+= !42846
+SELECT (-7)::bigint::jsonpath
+= !42846
+SELECT 1::bigint::jsonpath
+= !42846
+SELECT 9223372036854775807::bigint::jsonpath
+= !42846
+SELECT (-9223372036854775808)::bigint::jsonpath
+= !42846
+SELECT NULL::bigint::jsonpath
+= !42846
+
+# bigint to text[]
+SELECT 42::bigint::text[]
+= !42846
+SELECT 0::bigint::text[]
+= !42846
+SELECT (-7)::bigint::text[]
+= !42846
+SELECT 1::bigint::text[]
+= !42846
+SELECT 9223372036854775807::bigint::text[]
+= !42846
+SELECT (-9223372036854775808)::bigint::text[]
+= !42846
+SELECT NULL::bigint::text[]
+= !42846
+
+# bigint to integer[]
+SELECT 42::bigint::integer[]
+= !42846
+SELECT 0::bigint::integer[]
+= !42846
+SELECT (-7)::bigint::integer[]
+= !42846
+SELECT 1::bigint::integer[]
+= !42846
+SELECT 9223372036854775807::bigint::integer[]
+= !42846
+SELECT (-9223372036854775808)::bigint::integer[]
+= !42846
+SELECT NULL::bigint::integer[]
+= !42846
+
+# real to boolean
+SELECT 1.5::real::boolean
+= !42846
+SELECT 0::real::boolean
+= !42846
+SELECT (-2.25)::real::boolean
+= !42846
+SELECT 0.1::real::boolean
+= !42846
+SELECT 1e30::real::boolean
+= !42846
+SELECT 'NaN'::real::boolean
+= !42846
+SELECT 'Infinity'::real::boolean
+= !42846
+SELECT NULL::real::boolean
+= !42846
+
+# real to smallint
+SELECT 1.5::real::smallint
+= (2)
+: 21
+SELECT 0::real::smallint
+= (0)
+: 21
+SELECT (-2.25)::real::smallint
+= (-2)
+: 21
+SELECT 0.1::real::smallint
+= (0)
+: 21
+SELECT 1e30::real::smallint
+= !22003
+SELECT 'NaN'::real::smallint
+= !22003
+SELECT 'Infinity'::real::smallint
+= !22003
+SELECT NULL::real::smallint
+= (NULL)
+: 21
+
+# real to integer
+SELECT 1.5::real::integer
+= (2)
+: 23
+SELECT 0::real::integer
+= (0)
+: 23
+SELECT (-2.25)::real::integer
+= (-2)
+: 23
+SELECT 0.1::real::integer
+= (0)
+: 23
+SELECT 1e30::real::integer
+= !22003
+SELECT 'NaN'::real::integer
+= !22003
+SELECT 'Infinity'::real::integer
+= !22003
+SELECT NULL::real::integer
+= (NULL)
+: 23
+
+# real to bigint
+SELECT 1.5::real::bigint
+= (2)
+: 20
+SELECT 0::real::bigint
+= (0)
+: 20
+SELECT (-2.25)::real::bigint
+= (-2)
+: 20
+SELECT 0.1::real::bigint
+= (0)
+: 20
+SELECT 1e30::real::bigint
+= !22003
+SELECT 'NaN'::real::bigint
+= !22003
+SELECT 'Infinity'::real::bigint
+= !22003
+SELECT NULL::real::bigint
+= (NULL)
+: 20
+
+# real to double precision
+SELECT 1.5::real::double precision
+= (1.5)
+: 701
+SELECT 0::real::double precision
+= (0)
+: 701
+SELECT (-2.25)::real::double precision
+= (-2.25)
+: 701
+SELECT 0.1::real::double precision
+= (0.10000000149011612)
+: 701
+SELECT 1e30::real::double precision
+= (1.0000000150474662e+30)
+: 701
+SELECT 'NaN'::real::double precision
+= (NaN)
+: 701
+SELECT 'Infinity'::real::double precision
+= (Infinity)
+: 701
+SELECT NULL::real::double precision
+= (NULL)
+: 701
+
+# real to numeric
+SELECT 1.5::real::numeric
+= (1.5)
+: 1700
+SELECT 0::real::numeric
+= (0)
+: 1700
+SELECT (-2.25)::real::numeric
+= (-2.25)
+: 1700
+SELECT 0.1::real::numeric
+= (0.1)
+: 1700
+SELECT 1e30::real::numeric
+= (1000000000000000000000000000000)
+: 1700
+SELECT 'NaN'::real::numeric
+= (NaN)
+: 1700
+SELECT 'Infinity'::real::numeric
+= (Infinity)
+: 1700
+SELECT NULL::real::numeric
+= (NULL)
+: 1700
+
+# real to text
+SELECT 1.5::real::text
+= (1.5)
+: 25
+SELECT 0::real::text
+= (0)
+: 25
+SELECT (-2.25)::real::text
+= (-2.25)
+: 25
+SELECT 0.1::real::text
+= (0.1)
+: 25
+SELECT 1e30::real::text
+= (1e+30)
+: 25
+SELECT 'NaN'::real::text
+= (NaN)
+: 25
+SELECT 'Infinity'::real::text
+= (Infinity)
+: 25
+SELECT NULL::real::text
+= (NULL)
+: 25
+
+# real to character varying
+SELECT 1.5::real::character varying
+= (1.5)
+: 1043
+SELECT 0::real::character varying
+= (0)
+: 1043
+SELECT (-2.25)::real::character varying
+= (-2.25)
+: 1043
+SELECT 0.1::real::character varying
+= (0.1)
+: 1043
+SELECT 1e30::real::character varying
+= (1e+30)
+: 1043
+SELECT 'NaN'::real::character varying
+= (NaN)
+: 1043
+SELECT 'Infinity'::real::character varying
+= (Infinity)
+: 1043
+SELECT NULL::real::character varying
+= (NULL)
+: 1043
+
+# real to name
+SELECT 1.5::real::name
+= (1.5)
+: 19
+SELECT 0::real::name
+= (0)
+: 19
+SELECT (-2.25)::real::name
+= (-2.25)
+: 19
+SELECT 0.1::real::name
+= (0.1)
+: 19
+SELECT 1e30::real::name
+= (1e+30)
+: 19
+SELECT 'NaN'::real::name
+= (NaN)
+: 19
+SELECT 'Infinity'::real::name
+= (Infinity)
+: 19
+SELECT NULL::real::name
+= (NULL)
+: 19
+
+# real to bytea
+SELECT 1.5::real::bytea
+= !42846
+SELECT 0::real::bytea
+= !42846
+SELECT (-2.25)::real::bytea
+= !42846
+SELECT 0.1::real::bytea
+= !42846
+SELECT 1e30::real::bytea
+= !42846
+SELECT 'NaN'::real::bytea
+= !42846
+SELECT 'Infinity'::real::bytea
+= !42846
+SELECT NULL::real::bytea
+= !42846
+
+# real to date
+SELECT 1.5::real::date
+= !42846
+SELECT 0::real::date
+= !42846
+SELECT (-2.25)::real::date
+= !42846
+SELECT 0.1::real::date
+= !42846
+SELECT 1e30::real::date
+= !42846
+SELECT 'NaN'::real::date
+= !42846
+SELECT 'Infinity'::real::date
+= !42846
+SELECT NULL::real::date
+= !42846
+
+# real to time without time zone
+SELECT 1.5::real::time without time zone
+= !42846
+SELECT 0::real::time without time zone
+= !42846
+SELECT (-2.25)::real::time without time zone
+= !42846
+SELECT 0.1::real::time without time zone
+= !42846
+SELECT 1e30::real::time without time zone
+= !42846
+SELECT 'NaN'::real::time without time zone
+= !42846
+SELECT 'Infinity'::real::time without time zone
+= !42846
+SELECT NULL::real::time without time zone
+= !42846
+
+# real to timestamp without time zone
+SELECT 1.5::real::timestamp without time zone
+= !42846
+SELECT 0::real::timestamp without time zone
+= !42846
+SELECT (-2.25)::real::timestamp without time zone
+= !42846
+SELECT 0.1::real::timestamp without time zone
+= !42846
+SELECT 1e30::real::timestamp without time zone
+= !42846
+SELECT 'NaN'::real::timestamp without time zone
+= !42846
+SELECT 'Infinity'::real::timestamp without time zone
+= !42846
+SELECT NULL::real::timestamp without time zone
+= !42846
+
+# real to timestamp with time zone
+SELECT 1.5::real::timestamp with time zone
+= !42846
+SELECT 0::real::timestamp with time zone
+= !42846
+SELECT (-2.25)::real::timestamp with time zone
+= !42846
+SELECT 0.1::real::timestamp with time zone
+= !42846
+SELECT 1e30::real::timestamp with time zone
+= !42846
+SELECT 'NaN'::real::timestamp with time zone
+= !42846
+SELECT 'Infinity'::real::timestamp with time zone
+= !42846
+SELECT NULL::real::timestamp with time zone
+= !42846
+
+# real to interval
+SELECT 1.5::real::interval
+= !42846
+SELECT 0::real::interval
+= !42846
+SELECT (-2.25)::real::interval
+= !42846
+SELECT 0.1::real::interval
+= !42846
+SELECT 1e30::real::interval
+= !42846
+SELECT 'NaN'::real::interval
+= !42846
+SELECT 'Infinity'::real::interval
+= !42846
+SELECT NULL::real::interval
+= !42846
+
+# real to uuid
+SELECT 1.5::real::uuid
+= !42846
+SELECT 0::real::uuid
+= !42846
+SELECT (-2.25)::real::uuid
+= !42846
+SELECT 0.1::real::uuid
+= !42846
+SELECT 1e30::real::uuid
+= !42846
+SELECT 'NaN'::real::uuid
+= !42846
+SELECT 'Infinity'::real::uuid
+= !42846
+SELECT NULL::real::uuid
+= !42846
+
+# real to json
+SELECT 1.5::real::json
+= !42846
+SELECT 0::real::json
+= !42846
+SELECT (-2.25)::real::json
+= !42846
+SELECT 0.1::real::json
+= !42846
+SELECT 1e30::real::json
+= !42846
+SELECT 'NaN'::real::json
+= !42846
+SELECT 'Infinity'::real::json
+= !42846
+SELECT NULL::real::json
+= !42846
+
+# real to jsonb
+SELECT 1.5::real::jsonb
+= !42846
+SELECT 0::real::jsonb
+= !42846
+SELECT (-2.25)::real::jsonb
+= !42846
+SELECT 0.1::real::jsonb
+= !42846
+SELECT 1e30::real::jsonb
+= !42846
+SELECT 'NaN'::real::jsonb
+= !42846
+SELECT 'Infinity'::real::jsonb
+= !42846
+SELECT NULL::real::jsonb
+= !42846
+
+# real to jsonpath
+SELECT 1.5::real::jsonpath
+= !42846
+SELECT 0::real::jsonpath
+= !42846
+SELECT (-2.25)::real::jsonpath
+= !42846
+SELECT 0.1::real::jsonpath
+= !42846
+SELECT 1e30::real::jsonpath
+= !42846
+SELECT 'NaN'::real::jsonpath
+= !42846
+SELECT 'Infinity'::real::jsonpath
+= !42846
+SELECT NULL::real::jsonpath
+= !42846
+
+# real to text[]
+SELECT 1.5::real::text[]
+= !42846
+SELECT 0::real::text[]
+= !42846
+SELECT (-2.25)::real::text[]
+= !42846
+SELECT 0.1::real::text[]
+= !42846
+SELECT 1e30::real::text[]
+= !42846
+SELECT 'NaN'::real::text[]
+= !42846
+SELECT 'Infinity'::real::text[]
+= !42846
+SELECT NULL::real::text[]
+= !42846
+
+# real to integer[]
+SELECT 1.5::real::integer[]
+= !42846
+SELECT 0::real::integer[]
+= !42846
+SELECT (-2.25)::real::integer[]
+= !42846
+SELECT 0.1::real::integer[]
+= !42846
+SELECT 1e30::real::integer[]
+= !42846
+SELECT 'NaN'::real::integer[]
+= !42846
+SELECT 'Infinity'::real::integer[]
+= !42846
+SELECT NULL::real::integer[]
+= !42846
+
+# double precision to boolean
+SELECT 0.5::double precision::boolean
+= !42846
+SELECT 0::double precision::boolean
+= !42846
+SELECT (-1.25)::double precision::boolean
+= !42846
+SELECT 1::double precision::boolean
+= !42846
+SELECT 2.5::double precision::boolean
+= !42846
+SELECT 1e300::double precision::boolean
+= !42846
+SELECT 'NaN'::double precision::boolean
+= !42846
+SELECT 'Infinity'::double precision::boolean
+= !42846
+SELECT '-Infinity'::double precision::boolean
+= !42846
+SELECT NULL::double precision::boolean
+= !42846
+
+# double precision to smallint
+SELECT 0.5::double precision::smallint
+= (0)
+: 21
+SELECT 0::double precision::smallint
+= (0)
+: 21
+SELECT (-1.25)::double precision::smallint
+= (-1)
+: 21
+SELECT 1::double precision::smallint
+= (1)
+: 21
+SELECT 2.5::double precision::smallint
+= (2)
+: 21
+SELECT 1e300::double precision::smallint
+= !22003
+SELECT 'NaN'::double precision::smallint
+= !22003
+SELECT 'Infinity'::double precision::smallint
+= !22003
+SELECT '-Infinity'::double precision::smallint
+= !22003
+SELECT NULL::double precision::smallint
+= (NULL)
+: 21
+
+# double precision to integer
+SELECT 0.5::double precision::integer
+= (0)
+: 23
+SELECT 0::double precision::integer
+= (0)
+: 23
+SELECT (-1.25)::double precision::integer
+= (-1)
+: 23
+SELECT 1::double precision::integer
+= (1)
+: 23
+SELECT 2.5::double precision::integer
+= (2)
+: 23
+SELECT 1e300::double precision::integer
+= !22003
+SELECT 'NaN'::double precision::integer
+= !22003
+SELECT 'Infinity'::double precision::integer
+= !22003
+SELECT '-Infinity'::double precision::integer
+= !22003
+SELECT NULL::double precision::integer
+= (NULL)
+: 23
+
+# double precision to bigint
+SELECT 0.5::double precision::bigint
+= (0)
+: 20
+SELECT 0::double precision::bigint
+= (0)
+: 20
+SELECT (-1.25)::double precision::bigint
+= (-1)
+: 20
+SELECT 1::double precision::bigint
+= (1)
+: 20
+SELECT 2.5::double precision::bigint
+= (2)
+: 20
+SELECT 1e300::double precision::bigint
+= !22003
+SELECT 'NaN'::double precision::bigint
+= !22003
+SELECT 'Infinity'::double precision::bigint
+= !22003
+SELECT '-Infinity'::double precision::bigint
+= !22003
+SELECT NULL::double precision::bigint
+= (NULL)
+: 20
+
+# double precision to real
+SELECT 0.5::double precision::real
+= (0.5)
+: 700
+SELECT 0::double precision::real
+= (0)
+: 700
+SELECT (-1.25)::double precision::real
+= (-1.25)
+: 700
+SELECT 1::double precision::real
+= (1)
+: 700
+SELECT 2.5::double precision::real
+= (2.5)
+: 700
+SELECT 1e300::double precision::real
+= !22003
+SELECT 'NaN'::double precision::real
+= (NaN)
+: 700
+SELECT 'Infinity'::double precision::real
+= (Infinity)
+: 700
+SELECT '-Infinity'::double precision::real
+= (-Infinity)
+: 700
+SELECT NULL::double precision::real
+= (NULL)
+: 700
+
+# double precision to numeric
+SELECT 0.5::double precision::numeric
+= (0.5)
+: 1700
+SELECT 0::double precision::numeric
+= (0)
+: 1700
+SELECT (-1.25)::double precision::numeric
+= (-1.25)
+: 1700
+SELECT 1::double precision::numeric
+= (1)
+: 1700
+SELECT 2.5::double precision::numeric
+= (2.5)
+: 1700
+SELECT 1e300::double precision::numeric
+= (1000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000)
+: 1700
+SELECT 'NaN'::double precision::numeric
+= (NaN)
+: 1700
+SELECT 'Infinity'::double precision::numeric
+= (Infinity)
+: 1700
+SELECT '-Infinity'::double precision::numeric
+= (-Infinity)
+: 1700
+SELECT NULL::double precision::numeric
+= (NULL)
+: 1700
+
+# double precision to text
+SELECT 0.5::double precision::text
+= (0.5)
+: 25
+SELECT 0::double precision::text
+= (0)
+: 25
+SELECT (-1.25)::double precision::text
+= (-1.25)
+: 25
+SELECT 1::double precision::text
+= (1)
+: 25
+SELECT 2.5::double precision::text
+= (2.5)
+: 25
+SELECT 1e300::double precision::text
+= (1e+300)
+: 25
+SELECT 'NaN'::double precision::text
+= (NaN)
+: 25
+SELECT 'Infinity'::double precision::text
+= (Infinity)
+: 25
+SELECT '-Infinity'::double precision::text
+= (-Infinity)
+: 25
+SELECT NULL::double precision::text
+= (NULL)
+: 25
+
+# double precision to character varying
+SELECT 0.5::double precision::character varying
+= (0.5)
+: 1043
+SELECT 0::double precision::character varying
+= (0)
+: 1043
+SELECT (-1.25)::double precision::character varying
+= (-1.25)
+: 1043
+SELECT 1::double precision::character varying
+= (1)
+: 1043
+SELECT 2.5::double precision::character varying
+= (2.5)
+: 1043
+SELECT 1e300::double precision::character varying
+= (1e+300)
+: 1043
+SELECT 'NaN'::double precision::character varying
+= (NaN)
+: 1043
+SELECT 'Infinity'::double precision::character varying
+= (Infinity)
+: 1043
+SELECT '-Infinity'::double precision::character varying
+= (-Infinity)
+: 1043
+SELECT NULL::double precision::character varying
+= (NULL)
+: 1043
+
+# double precision to name
+SELECT 0.5::double precision::name
+= (0.5)
+: 19
+SELECT 0::double precision::name
+= (0)
+: 19
+SELECT (-1.25)::double precision::name
+= (-1.25)
+: 19
+SELECT 1::double precision::name
+= (1)
+: 19
+SELECT 2.5::double precision::name
+= (2.5)
+: 19
+SELECT 1e300::double precision::name
+= (1e+300)
+: 19
+SELECT 'NaN'::double precision::name
+= (NaN)
+: 19
+SELECT 'Infinity'::double precision::name
+= (Infinity)
+: 19
+SELECT '-Infinity'::double precision::name
+= (-Infinity)
+: 19
+SELECT NULL::double precision::name
+= (NULL)
+: 19
+
+# double precision to bytea
+SELECT 0.5::double precision::bytea
+= !42846
+SELECT 0::double precision::bytea
+= !42846
+SELECT (-1.25)::double precision::bytea
+= !42846
+SELECT 1::double precision::bytea
+= !42846
+SELECT 2.5::double precision::bytea
+= !42846
+SELECT 1e300::double precision::bytea
+= !42846
+SELECT 'NaN'::double precision::bytea
+= !42846
+SELECT 'Infinity'::double precision::bytea
+= !42846
+SELECT '-Infinity'::double precision::bytea
+= !42846
+SELECT NULL::double precision::bytea
+= !42846
+
+# double precision to date
+SELECT 0.5::double precision::date
+= !42846
+SELECT 0::double precision::date
+= !42846
+SELECT (-1.25)::double precision::date
+= !42846
+SELECT 1::double precision::date
+= !42846
+SELECT 2.5::double precision::date
+= !42846
+SELECT 1e300::double precision::date
+= !42846
+SELECT 'NaN'::double precision::date
+= !42846
+SELECT 'Infinity'::double precision::date
+= !42846
+SELECT '-Infinity'::double precision::date
+= !42846
+SELECT NULL::double precision::date
+= !42846
+
+# double precision to time without time zone
+SELECT 0.5::double precision::time without time zone
+= !42846
+SELECT 0::double precision::time without time zone
+= !42846
+SELECT (-1.25)::double precision::time without time zone
+= !42846
+SELECT 1::double precision::time without time zone
+= !42846
+SELECT 2.5::double precision::time without time zone
+= !42846
+SELECT 1e300::double precision::time without time zone
+= !42846
+SELECT 'NaN'::double precision::time without time zone
+= !42846
+SELECT 'Infinity'::double precision::time without time zone
+= !42846
+SELECT '-Infinity'::double precision::time without time zone
+= !42846
+SELECT NULL::double precision::time without time zone
+= !42846
+
+# double precision to timestamp without time zone
+SELECT 0.5::double precision::timestamp without time zone
+= !42846
+SELECT 0::double precision::timestamp without time zone
+= !42846
+SELECT (-1.25)::double precision::timestamp without time zone
+= !42846
+SELECT 1::double precision::timestamp without time zone
+= !42846
+SELECT 2.5::double precision::timestamp without time zone
+= !42846
+SELECT 1e300::double precision::timestamp without time zone
+= !42846
+SELECT 'NaN'::double precision::timestamp without time zone
+= !42846
+SELECT 'Infinity'::double precision::timestamp without time zone
+= !42846
+SELECT '-Infinity'::double precision::timestamp without time zone
+= !42846
+SELECT NULL::double precision::timestamp without time zone
+= !42846
+
+# double precision to timestamp with time zone
+SELECT 0.5::double precision::timestamp with time zone
+= !42846
+SELECT 0::double precision::timestamp with time zone
+= !42846
+SELECT (-1.25)::double precision::timestamp with time zone
+= !42846
+SELECT 1::double precision::timestamp with time zone
+= !42846
+SELECT 2.5::double precision::timestamp with time zone
+= !42846
+SELECT 1e300::double precision::timestamp with time zone
+= !42846
+SELECT 'NaN'::double precision::timestamp with time zone
+= !42846
+SELECT 'Infinity'::double precision::timestamp with time zone
+= !42846
+SELECT '-Infinity'::double precision::timestamp with time zone
+= !42846
+SELECT NULL::double precision::timestamp with time zone
+= !42846
+
+# double precision to interval
+SELECT 0.5::double precision::interval
+= !42846
+SELECT 0::double precision::interval
+= !42846
+SELECT (-1.25)::double precision::interval
+= !42846
+SELECT 1::double precision::interval
+= !42846
+SELECT 2.5::double precision::interval
+= !42846
+SELECT 1e300::double precision::interval
+= !42846
+SELECT 'NaN'::double precision::interval
+= !42846
+SELECT 'Infinity'::double precision::interval
+= !42846
+SELECT '-Infinity'::double precision::interval
+= !42846
+SELECT NULL::double precision::interval
+= !42846
+
+# double precision to uuid
+SELECT 0.5::double precision::uuid
+= !42846
+SELECT 0::double precision::uuid
+= !42846
+SELECT (-1.25)::double precision::uuid
+= !42846
+SELECT 1::double precision::uuid
+= !42846
+SELECT 2.5::double precision::uuid
+= !42846
+SELECT 1e300::double precision::uuid
+= !42846
+SELECT 'NaN'::double precision::uuid
+= !42846
+SELECT 'Infinity'::double precision::uuid
+= !42846
+SELECT '-Infinity'::double precision::uuid
+= !42846
+SELECT NULL::double precision::uuid
+= !42846
+
+# double precision to json
+SELECT 0.5::double precision::json
+= !42846
+SELECT 0::double precision::json
+= !42846
+SELECT (-1.25)::double precision::json
+= !42846
+SELECT 1::double precision::json
+= !42846
+SELECT 2.5::double precision::json
+= !42846
+SELECT 1e300::double precision::json
+= !42846
+SELECT 'NaN'::double precision::json
+= !42846
+SELECT 'Infinity'::double precision::json
+= !42846
+SELECT '-Infinity'::double precision::json
+= !42846
+SELECT NULL::double precision::json
+= !42846
+
+# double precision to jsonb
+SELECT 0.5::double precision::jsonb
+= !42846
+SELECT 0::double precision::jsonb
+= !42846
+SELECT (-1.25)::double precision::jsonb
+= !42846
+SELECT 1::double precision::jsonb
+= !42846
+SELECT 2.5::double precision::jsonb
+= !42846
+SELECT 1e300::double precision::jsonb
+= !42846
+SELECT 'NaN'::double precision::jsonb
+= !42846
+SELECT 'Infinity'::double precision::jsonb
+= !42846
+SELECT '-Infinity'::double precision::jsonb
+= !42846
+SELECT NULL::double precision::jsonb
+= !42846
+
+# double precision to jsonpath
+SELECT 0.5::double precision::jsonpath
+= !42846
+SELECT 0::double precision::jsonpath
+= !42846
+SELECT (-1.25)::double precision::jsonpath
+= !42846
+SELECT 1::double precision::jsonpath
+= !42846
+SELECT 2.5::double precision::jsonpath
+= !42846
+SELECT 1e300::double precision::jsonpath
+= !42846
+SELECT 'NaN'::double precision::jsonpath
+= !42846
+SELECT 'Infinity'::double precision::jsonpath
+= !42846
+SELECT '-Infinity'::double precision::jsonpath
+= !42846
+SELECT NULL::double precision::jsonpath
+= !42846
+
+# double precision to text[]
+SELECT 0.5::double precision::text[]
+= !42846
+SELECT 0::double precision::text[]
+= !42846
+SELECT (-1.25)::double precision::text[]
+= !42846
+SELECT 1::double precision::text[]
+= !42846
+SELECT 2.5::double precision::text[]
+= !42846
+SELECT 1e300::double precision::text[]
+= !42846
+SELECT 'NaN'::double precision::text[]
+= !42846
+SELECT 'Infinity'::double precision::text[]
+= !42846
+SELECT '-Infinity'::double precision::text[]
+= !42846
+SELECT NULL::double precision::text[]
+= !42846
+
+# double precision to integer[]
+SELECT 0.5::double precision::integer[]
+= !42846
+SELECT 0::double precision::integer[]
+= !42846
+SELECT (-1.25)::double precision::integer[]
+= !42846
+SELECT 1::double precision::integer[]
+= !42846
+SELECT 2.5::double precision::integer[]
+= !42846
+SELECT 1e300::double precision::integer[]
+= !42846
+SELECT 'NaN'::double precision::integer[]
+= !42846
+SELECT 'Infinity'::double precision::integer[]
+= !42846
+SELECT '-Infinity'::double precision::integer[]
+= !42846
+SELECT NULL::double precision::integer[]
+= !42846
+
+# numeric to boolean
+SELECT 12.345::numeric::boolean
+= !42846
+SELECT 0::numeric::boolean
+= !42846
+SELECT (-7.50)::numeric::boolean
+= !42846
+SELECT 1::numeric::boolean
+= !42846
+SELECT 2.5::numeric::boolean
+= !42846
+SELECT 99999999999999999999.99::numeric::boolean
+= !42846
+SELECT 0.000001::numeric::boolean
+= !42846
+SELECT 100::numeric::boolean
+= !42846
+SELECT NULL::numeric::boolean
+= !42846
+
+# numeric to smallint
+SELECT 12.345::numeric::smallint
+= (12)
+: 21
+SELECT 0::numeric::smallint
+= (0)
+: 21
+SELECT (-7.50)::numeric::smallint
+= (-8)
+: 21
+SELECT 1::numeric::smallint
+= (1)
+: 21
+SELECT 2.5::numeric::smallint
+= (3)
+: 21
+SELECT 99999999999999999999.99::numeric::smallint
+= !22003
+SELECT 0.000001::numeric::smallint
+= (0)
+: 21
+SELECT 100::numeric::smallint
+= (100)
+: 21
+SELECT NULL::numeric::smallint
+= (NULL)
+: 21
+
+# numeric to integer
+SELECT 12.345::numeric::integer
+= (12)
+: 23
+SELECT 0::numeric::integer
+= (0)
+: 23
+SELECT (-7.50)::numeric::integer
+= (-8)
+: 23
+SELECT 1::numeric::integer
+= (1)
+: 23
+SELECT 2.5::numeric::integer
+= (3)
+: 23
+SELECT 99999999999999999999.99::numeric::integer
+= !22003
+SELECT 0.000001::numeric::integer
+= (0)
+: 23
+SELECT 100::numeric::integer
+= (100)
+: 23
+SELECT NULL::numeric::integer
+= (NULL)
+: 23
+
+# numeric to bigint
+SELECT 12.345::numeric::bigint
+= (12)
+: 20
+SELECT 0::numeric::bigint
+= (0)
+: 20
+SELECT (-7.50)::numeric::bigint
+= (-8)
+: 20
+SELECT 1::numeric::bigint
+= (1)
+: 20
+SELECT 2.5::numeric::bigint
+= (3)
+: 20
+SELECT 99999999999999999999.99::numeric::bigint
+= !22003
+SELECT 0.000001::numeric::bigint
+= (0)
+: 20
+SELECT 100::numeric::bigint
+= (100)
+: 20
+SELECT NULL::numeric::bigint
+= (NULL)
+: 20
+
+# numeric to real
+SELECT 12.345::numeric::real
+= (12.345)
+: 700
+SELECT 0::numeric::real
+= (0)
+: 700
+SELECT (-7.50)::numeric::real
+= (-7.5)
+: 700
+SELECT 1::numeric::real
+= (1)
+: 700
+SELECT 2.5::numeric::real
+= (2.5)
+: 700
+SELECT 99999999999999999999.99::numeric::real
+= (1e+20)
+: 700
+SELECT 0.000001::numeric::real
+= (1e-06)
+: 700
+SELECT 100::numeric::real
+= (100)
+: 700
+SELECT NULL::numeric::real
+= (NULL)
+: 700
+
+# numeric to double precision
+SELECT 12.345::numeric::double precision
+= (12.345)
+: 701
+SELECT 0::numeric::double precision
+= (0)
+: 701
+SELECT (-7.50)::numeric::double precision
+= (-7.5)
+: 701
+SELECT 1::numeric::double precision
+= (1)
+: 701
+SELECT 2.5::numeric::double precision
+= (2.5)
+: 701
+SELECT 99999999999999999999.99::numeric::double precision
+= (1e+20)
+: 701
+SELECT 0.000001::numeric::double precision
+= (1e-06)
+: 701
+SELECT 100::numeric::double precision
+= (100)
+: 701
+SELECT NULL::numeric::double precision
+= (NULL)
+: 701
+
+# numeric to text
+SELECT 12.345::numeric::text
+= (12.345)
+: 25
+SELECT 0::numeric::text
+= (0)
+: 25
+SELECT (-7.50)::numeric::text
+= (-7.50)
+: 25
+SELECT 1::numeric::text
+= (1)
+: 25
+SELECT 2.5::numeric::text
+= (2.5)
+: 25
+SELECT 99999999999999999999.99::numeric::text
+= (99999999999999999999.99)
+: 25
+SELECT 0.000001::numeric::text
+= (0.000001)
+: 25
+SELECT 100::numeric::text
+= (100)
+: 25
+SELECT NULL::numeric::text
+= (NULL)
+: 25
+
+# numeric to character varying
+SELECT 12.345::numeric::character varying
+= (12.345)
+: 1043
+SELECT 0::numeric::character varying
+= (0)
+: 1043
+SELECT (-7.50)::numeric::character varying
+= (-7.50)
+: 1043
+SELECT 1::numeric::character varying
+= (1)
+: 1043
+SELECT 2.5::numeric::character varying
+= (2.5)
+: 1043
+SELECT 99999999999999999999.99::numeric::character varying
+= (99999999999999999999.99)
+: 1043
+SELECT 0.000001::numeric::character varying
+= (0.000001)
+: 1043
+SELECT 100::numeric::character varying
+= (100)
+: 1043
+SELECT NULL::numeric::character varying
+= (NULL)
+: 1043
+
+# numeric to name
+SELECT 12.345::numeric::name
+= (12.345)
+: 19
+SELECT 0::numeric::name
+= (0)
+: 19
+SELECT (-7.50)::numeric::name
+= (-7.50)
+: 19
+SELECT 1::numeric::name
+= (1)
+: 19
+SELECT 2.5::numeric::name
+= (2.5)
+: 19
+SELECT 99999999999999999999.99::numeric::name
+= (99999999999999999999.99)
+: 19
+SELECT 0.000001::numeric::name
+= (0.000001)
+: 19
+SELECT 100::numeric::name
+= (100)
+: 19
+SELECT NULL::numeric::name
+= (NULL)
+: 19
+
+# numeric to bytea
+SELECT 12.345::numeric::bytea
+= !42846
+SELECT 0::numeric::bytea
+= !42846
+SELECT (-7.50)::numeric::bytea
+= !42846
+SELECT 1::numeric::bytea
+= !42846
+SELECT 2.5::numeric::bytea
+= !42846
+SELECT 99999999999999999999.99::numeric::bytea
+= !42846
+SELECT 0.000001::numeric::bytea
+= !42846
+SELECT 100::numeric::bytea
+= !42846
+SELECT NULL::numeric::bytea
+= !42846
+
+# numeric to date
+SELECT 12.345::numeric::date
+= !42846
+SELECT 0::numeric::date
+= !42846
+SELECT (-7.50)::numeric::date
+= !42846
+SELECT 1::numeric::date
+= !42846
+SELECT 2.5::numeric::date
+= !42846
+SELECT 99999999999999999999.99::numeric::date
+= !42846
+SELECT 0.000001::numeric::date
+= !42846
+SELECT 100::numeric::date
+= !42846
+SELECT NULL::numeric::date
+= !42846
+
+# numeric to time without time zone
+SELECT 12.345::numeric::time without time zone
+= !42846
+SELECT 0::numeric::time without time zone
+= !42846
+SELECT (-7.50)::numeric::time without time zone
+= !42846
+SELECT 1::numeric::time without time zone
+= !42846
+SELECT 2.5::numeric::time without time zone
+= !42846
+SELECT 99999999999999999999.99::numeric::time without time zone
+= !42846
+SELECT 0.000001::numeric::time without time zone
+= !42846
+SELECT 100::numeric::time without time zone
+= !42846
+SELECT NULL::numeric::time without time zone
+= !42846
+
+# numeric to timestamp without time zone
+SELECT 12.345::numeric::timestamp without time zone
+= !42846
+SELECT 0::numeric::timestamp without time zone
+= !42846
+SELECT (-7.50)::numeric::timestamp without time zone
+= !42846
+SELECT 1::numeric::timestamp without time zone
+= !42846
+SELECT 2.5::numeric::timestamp without time zone
+= !42846
+SELECT 99999999999999999999.99::numeric::timestamp without time zone
+= !42846
+SELECT 0.000001::numeric::timestamp without time zone
+= !42846
+SELECT 100::numeric::timestamp without time zone
+= !42846
+SELECT NULL::numeric::timestamp without time zone
+= !42846
+
+# numeric to timestamp with time zone
+SELECT 12.345::numeric::timestamp with time zone
+= !42846
+SELECT 0::numeric::timestamp with time zone
+= !42846
+SELECT (-7.50)::numeric::timestamp with time zone
+= !42846
+SELECT 1::numeric::timestamp with time zone
+= !42846
+SELECT 2.5::numeric::timestamp with time zone
+= !42846
+SELECT 99999999999999999999.99::numeric::timestamp with time zone
+= !42846
+SELECT 0.000001::numeric::timestamp with time zone
+= !42846
+SELECT 100::numeric::timestamp with time zone
+= !42846
+SELECT NULL::numeric::timestamp with time zone
+= !42846
+
+# numeric to interval
+SELECT 12.345::numeric::interval
+= !42846
+SELECT 0::numeric::interval
+= !42846
+SELECT (-7.50)::numeric::interval
+= !42846
+SELECT 1::numeric::interval
+= !42846
+SELECT 2.5::numeric::interval
+= !42846
+SELECT 99999999999999999999.99::numeric::interval
+= !42846
+SELECT 0.000001::numeric::interval
+= !42846
+SELECT 100::numeric::interval
+= !42846
+SELECT NULL::numeric::interval
+= !42846
+
+# numeric to uuid
+SELECT 12.345::numeric::uuid
+= !42846
+SELECT 0::numeric::uuid
+= !42846
+SELECT (-7.50)::numeric::uuid
+= !42846
+SELECT 1::numeric::uuid
+= !42846
+SELECT 2.5::numeric::uuid
+= !42846
+SELECT 99999999999999999999.99::numeric::uuid
+= !42846
+SELECT 0.000001::numeric::uuid
+= !42846
+SELECT 100::numeric::uuid
+= !42846
+SELECT NULL::numeric::uuid
+= !42846
+
+# numeric to json
+SELECT 12.345::numeric::json
+= !42846
+SELECT 0::numeric::json
+= !42846
+SELECT (-7.50)::numeric::json
+= !42846
+SELECT 1::numeric::json
+= !42846
+SELECT 2.5::numeric::json
+= !42846
+SELECT 99999999999999999999.99::numeric::json
+= !42846
+SELECT 0.000001::numeric::json
+= !42846
+SELECT 100::numeric::json
+= !42846
+SELECT NULL::numeric::json
+= !42846
+
+# numeric to jsonb
+SELECT 12.345::numeric::jsonb
+= !42846
+SELECT 0::numeric::jsonb
+= !42846
+SELECT (-7.50)::numeric::jsonb
+= !42846
+SELECT 1::numeric::jsonb
+= !42846
+SELECT 2.5::numeric::jsonb
+= !42846
+SELECT 99999999999999999999.99::numeric::jsonb
+= !42846
+SELECT 0.000001::numeric::jsonb
+= !42846
+SELECT 100::numeric::jsonb
+= !42846
+SELECT NULL::numeric::jsonb
+= !42846
+
+# numeric to jsonpath
+SELECT 12.345::numeric::jsonpath
+= !42846
+SELECT 0::numeric::jsonpath
+= !42846
+SELECT (-7.50)::numeric::jsonpath
+= !42846
+SELECT 1::numeric::jsonpath
+= !42846
+SELECT 2.5::numeric::jsonpath
+= !42846
+SELECT 99999999999999999999.99::numeric::jsonpath
+= !42846
+SELECT 0.000001::numeric::jsonpath
+= !42846
+SELECT 100::numeric::jsonpath
+= !42846
+SELECT NULL::numeric::jsonpath
+= !42846
+
+# numeric to text[]
+SELECT 12.345::numeric::text[]
+= !42846
+SELECT 0::numeric::text[]
+= !42846
+SELECT (-7.50)::numeric::text[]
+= !42846
+SELECT 1::numeric::text[]
+= !42846
+SELECT 2.5::numeric::text[]
+= !42846
+SELECT 99999999999999999999.99::numeric::text[]
+= !42846
+SELECT 0.000001::numeric::text[]
+= !42846
+SELECT 100::numeric::text[]
+= !42846
+SELECT NULL::numeric::text[]
+= !42846
+
+# numeric to integer[]
+SELECT 12.345::numeric::integer[]
+= !42846
+SELECT 0::numeric::integer[]
+= !42846
+SELECT (-7.50)::numeric::integer[]
+= !42846
+SELECT 1::numeric::integer[]
+= !42846
+SELECT 2.5::numeric::integer[]
+= !42846
+SELECT 99999999999999999999.99::numeric::integer[]
+= !42846
+SELECT 0.000001::numeric::integer[]
+= !42846
+SELECT 100::numeric::integer[]
+= !42846
+SELECT NULL::numeric::integer[]
+= !42846
+
+# text to boolean
+SELECT 'Hello World'::text::boolean
+= !22P02
+SELECT ''::text::boolean
+= !22P02
+SELECT 'abc'::text::boolean
+= !22P02
+SELECT '  İstanbul ığüşöç '::text::boolean
+= !22P02
+SELECT 'a,b,,c'::text::boolean
+= !22P02
+SELECT '日本'::text::boolean
+= !22P02
+SELECT '12'::text::boolean
+= !22P02
+SELECT '%_\'::text::boolean
+= !22P02
+SELECT NULL::text::boolean
+= (NULL)
+: 16
+
+# text to smallint
+SELECT 'Hello World'::text::smallint
+= !22P02
+SELECT ''::text::smallint
+= !22P02
+SELECT 'abc'::text::smallint
+= !22P02
+SELECT '  İstanbul ığüşöç '::text::smallint
+= !22P02
+SELECT 'a,b,,c'::text::smallint
+= !22P02
+SELECT '日本'::text::smallint
+= !22P02
+SELECT '12'::text::smallint
+= (12)
+: 21
+SELECT '%_\'::text::smallint
+= !22P02
+SELECT NULL::text::smallint
+= (NULL)
+: 21
+
+# text to integer
+SELECT 'Hello World'::text::integer
+= !22P02
+SELECT ''::text::integer
+= !22P02
+SELECT 'abc'::text::integer
+= !22P02
+SELECT '  İstanbul ığüşöç '::text::integer
+= !22P02
+SELECT 'a,b,,c'::text::integer
+= !22P02
+SELECT '日本'::text::integer
+= !22P02
+SELECT '12'::text::integer
+= (12)
+: 23
+SELECT '%_\'::text::integer
+= !22P02
+SELECT NULL::text::integer
+= (NULL)
+: 23
+
+# text to bigint
+SELECT 'Hello World'::text::bigint
+= !22P02
+SELECT ''::text::bigint
+= !22P02
+SELECT 'abc'::text::bigint
+= !22P02
+SELECT '  İstanbul ığüşöç '::text::bigint
+= !22P02
+SELECT 'a,b,,c'::text::bigint
+= !22P02
+SELECT '日本'::text::bigint
+= !22P02
+SELECT '12'::text::bigint
+= (12)
+: 20
+SELECT '%_\'::text::bigint
+= !22P02
+SELECT NULL::text::bigint
+= (NULL)
+: 20
+
+# text to real
+SELECT 'Hello World'::text::real
+= !22P02
+SELECT ''::text::real
+= !22P02
+SELECT 'abc'::text::real
+= !22P02
+SELECT '  İstanbul ığüşöç '::text::real
+= !22P02
+SELECT 'a,b,,c'::text::real
+= !22P02
+SELECT '日本'::text::real
+= !22P02
+SELECT '12'::text::real
+= (12)
+: 700
+SELECT '%_\'::text::real
+= !22P02
+SELECT NULL::text::real
+= (NULL)
+: 700
+
+# text to double precision
+SELECT 'Hello World'::text::double precision
+= !22P02
+SELECT ''::text::double precision
+= !22P02
+SELECT 'abc'::text::double precision
+= !22P02
+SELECT '  İstanbul ığüşöç '::text::double precision
+= !22P02
+SELECT 'a,b,,c'::text::double precision
+= !22P02
+SELECT '日本'::text::double precision
+= !22P02
+SELECT '12'::text::double precision
+= (12)
+: 701
+SELECT '%_\'::text::double precision
+= !22P02
+SELECT NULL::text::double precision
+= (NULL)
+: 701
+
+# text to numeric
+SELECT 'Hello World'::text::numeric
+= !22P02
+SELECT ''::text::numeric
+= !22P02
+SELECT 'abc'::text::numeric
+= !22P02
+SELECT '  İstanbul ığüşöç '::text::numeric
+= !22P02
+SELECT 'a,b,,c'::text::numeric
+= !22P02
+SELECT '日本'::text::numeric
+= !22P02
+SELECT '12'::text::numeric
+= (12)
+: 1700
+SELECT '%_\'::text::numeric
+= !22P02
+SELECT NULL::text::numeric
+= (NULL)
+: 1700
+
+# text to character varying
+SELECT 'Hello World'::text::character varying
+= (Hello World)
+: 1043
+SELECT ''::text::character varying
+= ()
+: 1043
+SELECT 'abc'::text::character varying
+= (abc)
+: 1043
+SELECT '  İstanbul ığüşöç '::text::character varying
+= (  İstanbul ığüşöç )
+: 1043
+SELECT 'a,b,,c'::text::character varying
+= (a,b,,c)
+: 1043
+SELECT '日本'::text::character varying
+= (日本)
+: 1043
+SELECT '12'::text::character varying
+= (12)
+: 1043
+SELECT '%_\'::text::character varying
+= (%_\\)
+: 1043
+SELECT NULL::text::character varying
+= (NULL)
+: 1043
+
+# text to name
+SELECT 'Hello World'::text::name
+= (Hello World)
+: 19
+SELECT ''::text::name
+= ()
+: 19
+SELECT 'abc'::text::name
+= (abc)
+: 19
+SELECT '  İstanbul ığüşöç '::text::name
+= (  İstanbul ığüşöç )
+: 19
+SELECT 'a,b,,c'::text::name
+= (a,b,,c)
+: 19
+SELECT '日本'::text::name
+= (日本)
+: 19
+SELECT '12'::text::name
+= (12)
+: 19
+SELECT '%_\'::text::name
+= (%_\\)
+: 19
+SELECT NULL::text::name
+= (NULL)
+: 19
+
+# text to bytea
+SELECT 'Hello World'::text::bytea
+= (\\x48656c6c6f20576f726c64)
+: 17
+SELECT ''::text::bytea
+= (\\x)
+: 17
+SELECT 'abc'::text::bytea
+= (\\x616263)
+: 17
+SELECT '  İstanbul ığüşöç '::text::bytea
+= (\\x2020c4b07374616e62756c20c4b1c49fc3bcc59fc3b6c3a720)
+: 17
+SELECT 'a,b,,c'::text::bytea
+= (\\x612c622c2c63)
+: 17
+SELECT '日本'::text::bytea
+= (\\xe697a5e69cac)
+: 17
+SELECT '12'::text::bytea
+= (\\x3132)
+: 17
+SELECT '%_\'::text::bytea
+= !22P02
+SELECT NULL::text::bytea
+= (NULL)
+: 17
+
+# text to date
+SELECT 'Hello World'::text::date
+= !22007
+SELECT ''::text::date
+= !22007
+SELECT 'abc'::text::date
+= !22007
+SELECT '  İstanbul ığüşöç '::text::date
+= !22007
+SELECT 'a,b,,c'::text::date
+= !22007
+SELECT '日本'::text::date
+= !22007
+SELECT '12'::text::date
+= !22007
+SELECT '%_\'::text::date
+= !22007
+SELECT NULL::text::date
+= (NULL)
+: 1082
+
+# text to time without time zone
+SELECT 'Hello World'::text::time without time zone
+= !22007
+SELECT ''::text::time without time zone
+= !22007
+SELECT 'abc'::text::time without time zone
+= !22007
+SELECT '  İstanbul ığüşöç '::text::time without time zone
+= !22007
+SELECT 'a,b,,c'::text::time without time zone
+= !22007
+SELECT '日本'::text::time without time zone
+= !22007
+SELECT '12'::text::time without time zone
+= !22007
+SELECT '%_\'::text::time without time zone
+= !22007
+SELECT NULL::text::time without time zone
+= (NULL)
+: 1083
+
+# text to timestamp without time zone
+SELECT 'Hello World'::text::timestamp without time zone
+= !22007
+SELECT ''::text::timestamp without time zone
+= !22007
+SELECT 'abc'::text::timestamp without time zone
+= !22007
+SELECT '  İstanbul ığüşöç '::text::timestamp without time zone
+= !22007
+SELECT 'a,b,,c'::text::timestamp without time zone
+= !22007
+SELECT '日本'::text::timestamp without time zone
+= !22007
+SELECT '12'::text::timestamp without time zone
+= !22007
+SELECT '%_\'::text::timestamp without time zone
+= !22007
+SELECT NULL::text::timestamp without time zone
+= (NULL)
+: 1114
+
+# text to timestamp with time zone
+SELECT 'Hello World'::text::timestamp with time zone
+= !22007
+SELECT ''::text::timestamp with time zone
+= !22007
+SELECT 'abc'::text::timestamp with time zone
+= !22007
+SELECT '  İstanbul ığüşöç '::text::timestamp with time zone
+= !22007
+SELECT 'a,b,,c'::text::timestamp with time zone
+= !22007
+SELECT '日本'::text::timestamp with time zone
+= !22007
+SELECT '12'::text::timestamp with time zone
+= !22007
+SELECT '%_\'::text::timestamp with time zone
+= !22007
+SELECT NULL::text::timestamp with time zone
+= (NULL)
+: 1184
+
+# text to interval
+SELECT 'Hello World'::text::interval
+= !22007
+SELECT ''::text::interval
+= !22007
+SELECT 'abc'::text::interval
+= !22007
+SELECT '  İstanbul ığüşöç '::text::interval
+= !22007
+SELECT 'a,b,,c'::text::interval
+= !22007
+SELECT '日本'::text::interval
+= !22007
+SELECT '12'::text::interval
+= (00:00:12)
+: 1186
+SELECT '%_\'::text::interval
+= !22007
+SELECT NULL::text::interval
+= (NULL)
+: 1186
+
+# text to uuid
+SELECT 'Hello World'::text::uuid
+= !22P02
+SELECT ''::text::uuid
+= !22P02
+SELECT 'abc'::text::uuid
+= !22P02
+SELECT '  İstanbul ığüşöç '::text::uuid
+= !22P02
+SELECT 'a,b,,c'::text::uuid
+= !22P02
+SELECT '日本'::text::uuid
+= !22P02
+SELECT '12'::text::uuid
+= !22P02
+SELECT '%_\'::text::uuid
+= !22P02
+SELECT NULL::text::uuid
+= (NULL)
+: 2950
+
+# text to json
+SELECT 'Hello World'::text::json
+= !22P02
+SELECT ''::text::json
+= !22P02
+SELECT 'abc'::text::json
+= !22P02
+SELECT '  İstanbul ığüşöç '::text::json
+= !22P02
+SELECT 'a,b,,c'::text::json
+= !22P02
+SELECT '日本'::text::json
+= !22P02
+SELECT '12'::text::json
+= (12)
+: 114
+SELECT '%_\'::text::json
+= !22P02
+SELECT NULL::text::json
+= (NULL)
+: 114
+
+# text to jsonb
+SELECT 'Hello World'::text::jsonb
+= !22P02
+SELECT ''::text::jsonb
+= !22P02
+SELECT 'abc'::text::jsonb
+= !22P02
+SELECT '  İstanbul ığüşöç '::text::jsonb
+= !22P02
+SELECT 'a,b,,c'::text::jsonb
+= !22P02
+SELECT '日本'::text::jsonb
+= !22P02
+SELECT '12'::text::jsonb
+= (12)
+: 3802
+SELECT '%_\'::text::jsonb
+= !22P02
+SELECT NULL::text::jsonb
+= (NULL)
+: 3802
+
+# text to jsonpath
+SELECT 'Hello World'::text::jsonpath
+= !42601
+SELECT ''::text::jsonpath
+= !22P02
+SELECT 'abc'::text::jsonpath
+= !42601
+SELECT '  İstanbul ığüşöç '::text::jsonpath
+= !42601
+SELECT 'a,b,,c'::text::jsonpath
+= !42601
+SELECT '日本'::text::jsonpath
+= !42601
+SELECT '12'::text::jsonpath
+= (12)
+: 4072
+SELECT '%_\'::text::jsonpath
+= !42601
+SELECT NULL::text::jsonpath
+= (NULL)
+: 4072
+
+# text to text[]
+SELECT 'Hello World'::text::text[]
+= !22P02
+SELECT ''::text::text[]
+= !22P02
+SELECT 'abc'::text::text[]
+= !22P02
+SELECT '  İstanbul ığüşöç '::text::text[]
+= !22P02
+SELECT 'a,b,,c'::text::text[]
+= !22P02
+SELECT '日本'::text::text[]
+= !22P02
+SELECT '12'::text::text[]
+= !22P02
+SELECT '%_\'::text::text[]
+= !22P02
+SELECT NULL::text::text[]
+= (NULL)
+: 1009
+
+# text to integer[]
+SELECT 'Hello World'::text::integer[]
+= !22P02
+SELECT ''::text::integer[]
+= !22P02
+SELECT 'abc'::text::integer[]
+= !22P02
+SELECT '  İstanbul ığüşöç '::text::integer[]
+= !22P02
+SELECT 'a,b,,c'::text::integer[]
+= !22P02
+SELECT '日本'::text::integer[]
+= !22P02
+SELECT '12'::text::integer[]
+= !22P02
+SELECT '%_\'::text::integer[]
+= !22P02
+SELECT NULL::text::integer[]
+= (NULL)
+: 1007
+
+# character varying to boolean
+SELECT 'Hello'::character varying::boolean
+= !22P02
+SELECT ''::character varying::boolean
+= !22P02
+SELECT 'ığ'::character varying::boolean
+= !22P02
+SELECT NULL::character varying::boolean
+= (NULL)
+: 16
+
+# character varying to smallint
+SELECT 'Hello'::character varying::smallint
+= !22P02
+SELECT ''::character varying::smallint
+= !22P02
+SELECT 'ığ'::character varying::smallint
+= !22P02
+SELECT NULL::character varying::smallint
+= (NULL)
+: 21
+
+# character varying to integer
+SELECT 'Hello'::character varying::integer
+= !22P02
+SELECT ''::character varying::integer
+= !22P02
+SELECT 'ığ'::character varying::integer
+= !22P02
+SELECT NULL::character varying::integer
+= (NULL)
+: 23
+
+# character varying to bigint
+SELECT 'Hello'::character varying::bigint
+= !22P02
+SELECT ''::character varying::bigint
+= !22P02
+SELECT 'ığ'::character varying::bigint
+= !22P02
+SELECT NULL::character varying::bigint
+= (NULL)
+: 20
+
+# character varying to real
+SELECT 'Hello'::character varying::real
+= !22P02
+SELECT ''::character varying::real
+= !22P02
+SELECT 'ığ'::character varying::real
+= !22P02
+SELECT NULL::character varying::real
+= (NULL)
+: 700
+
+# character varying to double precision
+SELECT 'Hello'::character varying::double precision
+= !22P02
+SELECT ''::character varying::double precision
+= !22P02
+SELECT 'ığ'::character varying::double precision
+= !22P02
+SELECT NULL::character varying::double precision
+= (NULL)
+: 701
+
+# character varying to numeric
+SELECT 'Hello'::character varying::numeric
+= !22P02
+SELECT ''::character varying::numeric
+= !22P02
+SELECT 'ığ'::character varying::numeric
+= !22P02
+SELECT NULL::character varying::numeric
+= (NULL)
+: 1700
+
+# character varying to text
+SELECT 'Hello'::character varying::text
+= (Hello)
+: 25
+SELECT ''::character varying::text
+= ()
+: 25
+SELECT 'ığ'::character varying::text
+= (ığ)
+: 25
+SELECT NULL::character varying::text
+= (NULL)
+: 25
+
+# character varying to name
+SELECT 'Hello'::character varying::name
+= (Hello)
+: 19
+SELECT ''::character varying::name
+= ()
+: 19
+SELECT 'ığ'::character varying::name
+= (ığ)
+: 19
+SELECT NULL::character varying::name
+= (NULL)
+: 19
+
+# character varying to bytea
+SELECT 'Hello'::character varying::bytea
+= (\\x48656c6c6f)
+: 17
+SELECT ''::character varying::bytea
+= (\\x)
+: 17
+SELECT 'ığ'::character varying::bytea
+= (\\xc4b1c49f)
+: 17
+SELECT NULL::character varying::bytea
+= (NULL)
+: 17
+
+# character varying to date
+SELECT 'Hello'::character varying::date
+= !22007
+SELECT ''::character varying::date
+= !22007
+SELECT 'ığ'::character varying::date
+= !22007
+SELECT NULL::character varying::date
+= (NULL)
+: 1082
+
+# character varying to time without time zone
+SELECT 'Hello'::character varying::time without time zone
+= !22007
+SELECT ''::character varying::time without time zone
+= !22007
+SELECT 'ığ'::character varying::time without time zone
+= !22007
+SELECT NULL::character varying::time without time zone
+= (NULL)
+: 1083
+
+# character varying to timestamp without time zone
+SELECT 'Hello'::character varying::timestamp without time zone
+= !22007
+SELECT ''::character varying::timestamp without time zone
+= !22007
+SELECT 'ığ'::character varying::timestamp without time zone
+= !22007
+SELECT NULL::character varying::timestamp without time zone
+= (NULL)
+: 1114
+
+# character varying to timestamp with time zone
+SELECT 'Hello'::character varying::timestamp with time zone
+= !22007
+SELECT ''::character varying::timestamp with time zone
+= !22007
+SELECT 'ığ'::character varying::timestamp with time zone
+= !22007
+SELECT NULL::character varying::timestamp with time zone
+= (NULL)
+: 1184
+
+# character varying to interval
+SELECT 'Hello'::character varying::interval
+= !22007
+SELECT ''::character varying::interval
+= !22007
+SELECT 'ığ'::character varying::interval
+= !22007
+SELECT NULL::character varying::interval
+= (NULL)
+: 1186
+
+# character varying to uuid
+SELECT 'Hello'::character varying::uuid
+= !22P02
+SELECT ''::character varying::uuid
+= !22P02
+SELECT 'ığ'::character varying::uuid
+= !22P02
+SELECT NULL::character varying::uuid
+= (NULL)
+: 2950
+
+# character varying to json
+SELECT 'Hello'::character varying::json
+= !22P02
+SELECT ''::character varying::json
+= !22P02
+SELECT 'ığ'::character varying::json
+= !22P02
+SELECT NULL::character varying::json
+= (NULL)
+: 114
+
+# character varying to jsonb
+SELECT 'Hello'::character varying::jsonb
+= !22P02
+SELECT ''::character varying::jsonb
+= !22P02
+SELECT 'ığ'::character varying::jsonb
+= !22P02
+SELECT NULL::character varying::jsonb
+= (NULL)
+: 3802
+
+# character varying to jsonpath
+SELECT 'Hello'::character varying::jsonpath
+= !42601
+SELECT ''::character varying::jsonpath
+= !22P02
+SELECT 'ığ'::character varying::jsonpath
+= !42601
+SELECT NULL::character varying::jsonpath
+= (NULL)
+: 4072
+
+# character varying to text[]
+SELECT 'Hello'::character varying::text[]
+= !22P02
+SELECT ''::character varying::text[]
+= !22P02
+SELECT 'ığ'::character varying::text[]
+= !22P02
+SELECT NULL::character varying::text[]
+= (NULL)
+: 1009
+
+# character varying to integer[]
+SELECT 'Hello'::character varying::integer[]
+= !22P02
+SELECT ''::character varying::integer[]
+= !22P02
+SELECT 'ığ'::character varying::integer[]
+= !22P02
+SELECT NULL::character varying::integer[]
+= (NULL)
+: 1007
+
+# name to boolean
+SELECT 'abc'::name::boolean
+= !22P02
+SELECT ''::name::boolean
+= !22P02
+SELECT NULL::name::boolean
+= (NULL)
+: 16
+
+# name to smallint
+SELECT 'abc'::name::smallint
+= !22P02
+SELECT ''::name::smallint
+= !22P02
+SELECT NULL::name::smallint
+= (NULL)
+: 21
+
+# name to integer
+SELECT 'abc'::name::integer
+= !22P02
+SELECT ''::name::integer
+= !22P02
+SELECT NULL::name::integer
+= (NULL)
+: 23
+
+# name to bigint
+SELECT 'abc'::name::bigint
+= !22P02
+SELECT ''::name::bigint
+= !22P02
+SELECT NULL::name::bigint
+= (NULL)
+: 20
+
+# name to real
+SELECT 'abc'::name::real
+= !22P02
+SELECT ''::name::real
+= !22P02
+SELECT NULL::name::real
+= (NULL)
+: 700
+
+# name to double precision
+SELECT 'abc'::name::double precision
+= !22P02
+SELECT ''::name::double precision
+= !22P02
+SELECT NULL::name::double precision
+= (NULL)
+: 701
+
+# name to numeric
+SELECT 'abc'::name::numeric
+= !22P02
+SELECT ''::name::numeric
+= !22P02
+SELECT NULL::name::numeric
+= (NULL)
+: 1700
+
+# name to text
+SELECT 'abc'::name::text
+= (abc)
+: 25
+SELECT ''::name::text
+= ()
+: 25
+SELECT NULL::name::text
+= (NULL)
+: 25
+
+# name to character varying
+SELECT 'abc'::name::character varying
+= (abc)
+: 1043
+SELECT ''::name::character varying
+= ()
+: 1043
+SELECT NULL::name::character varying
+= (NULL)
+: 1043
+
+# name to bytea
+SELECT 'abc'::name::bytea
+= (\\x616263)
+: 17
+SELECT ''::name::bytea
+= (\\x)
+: 17
+SELECT NULL::name::bytea
+= (NULL)
+: 17
+
+# name to date
+SELECT 'abc'::name::date
+= !22007
+SELECT ''::name::date
+= !22007
+SELECT NULL::name::date
+= (NULL)
+: 1082
+
+# name to time without time zone
+SELECT 'abc'::name::time without time zone
+= !22007
+SELECT ''::name::time without time zone
+= !22007
+SELECT NULL::name::time without time zone
+= (NULL)
+: 1083
+
+# name to timestamp without time zone
+SELECT 'abc'::name::timestamp without time zone
+= !22007
+SELECT ''::name::timestamp without time zone
+= !22007
+SELECT NULL::name::timestamp without time zone
+= (NULL)
+: 1114
+
+# name to timestamp with time zone
+SELECT 'abc'::name::timestamp with time zone
+= !22007
+SELECT ''::name::timestamp with time zone
+= !22007
+SELECT NULL::name::timestamp with time zone
+= (NULL)
+: 1184
+
+# name to interval
+SELECT 'abc'::name::interval
+= !22007
+SELECT ''::name::interval
+= !22007
+SELECT NULL::name::interval
+= (NULL)
+: 1186
+
+# name to uuid
+SELECT 'abc'::name::uuid
+= !22P02
+SELECT ''::name::uuid
+= !22P02
+SELECT NULL::name::uuid
+= (NULL)
+: 2950
+
+# name to json
+SELECT 'abc'::name::json
+= !22P02
+SELECT ''::name::json
+= !22P02
+SELECT NULL::name::json
+= (NULL)
+: 114
+
+# name to jsonb
+SELECT 'abc'::name::jsonb
+= !22P02
+SELECT ''::name::jsonb
+= !22P02
+SELECT NULL::name::jsonb
+= (NULL)
+: 3802
+
+# name to jsonpath
+SELECT 'abc'::name::jsonpath
+= !42601
+SELECT ''::name::jsonpath
+= !22P02
+SELECT NULL::name::jsonpath
+= (NULL)
+: 4072
+
+# name to text[]
+SELECT 'abc'::name::text[]
+= !22P02
+SELECT ''::name::text[]
+= !22P02
+SELECT NULL::name::text[]
+= (NULL)
+: 1009
+
+# name to integer[]
+SELECT 'abc'::name::integer[]
+= !22P02
+SELECT ''::name::integer[]
+= !22P02
+SELECT NULL::name::integer[]
+= (NULL)
+: 1007
+
+# bytea to boolean
+SELECT '\x68656c6c6f'::bytea::boolean
+= !42846
+SELECT '\x'::bytea::boolean
+= !42846
+SELECT '\x00ff10'::bytea::boolean
+= !42846
+SELECT NULL::bytea::boolean
+= !42846
+
+# bytea to smallint
+SELECT '\x68656c6c6f'::bytea::smallint
+= !22003
+SELECT '\x'::bytea::smallint
+= (0)
+: 21
+SELECT '\x00ff10'::bytea::smallint
+= !22003
+SELECT NULL::bytea::smallint
+= (NULL)
+: 21
+
+# bytea to integer
+SELECT '\x68656c6c6f'::bytea::integer
+= !22003
+SELECT '\x'::bytea::integer
+= (0)
+: 23
+SELECT '\x00ff10'::bytea::integer
+= (65296)
+: 23
+SELECT NULL::bytea::integer
+= (NULL)
+: 23
+
+# bytea to bigint
+SELECT '\x68656c6c6f'::bytea::bigint
+= (448378203247)
+: 20
+SELECT '\x'::bytea::bigint
+= (0)
+: 20
+SELECT '\x00ff10'::bytea::bigint
+= (65296)
+: 20
+SELECT NULL::bytea::bigint
+= (NULL)
+: 20
+
+# bytea to real
+SELECT '\x68656c6c6f'::bytea::real
+= !42846
+SELECT '\x'::bytea::real
+= !42846
+SELECT '\x00ff10'::bytea::real
+= !42846
+SELECT NULL::bytea::real
+= !42846
+
+# bytea to double precision
+SELECT '\x68656c6c6f'::bytea::double precision
+= !42846
+SELECT '\x'::bytea::double precision
+= !42846
+SELECT '\x00ff10'::bytea::double precision
+= !42846
+SELECT NULL::bytea::double precision
+= !42846
+
+# bytea to numeric
+SELECT '\x68656c6c6f'::bytea::numeric
+= !42846
+SELECT '\x'::bytea::numeric
+= !42846
+SELECT '\x00ff10'::bytea::numeric
+= !42846
+SELECT NULL::bytea::numeric
+= !42846
+
+# bytea to text
+SELECT '\x68656c6c6f'::bytea::text
+= (\\x68656c6c6f)
+: 25
+SELECT '\x'::bytea::text
+= (\\x)
+: 25
+SELECT '\x00ff10'::bytea::text
+= (\\x00ff10)
+: 25
+SELECT NULL::bytea::text
+= (NULL)
+: 25
+
+# bytea to character varying
+SELECT '\x68656c6c6f'::bytea::character varying
+= (\\x68656c6c6f)
+: 1043
+SELECT '\x'::bytea::character varying
+= (\\x)
+: 1043
+SELECT '\x00ff10'::bytea::character varying
+= (\\x00ff10)
+: 1043
+SELECT NULL::bytea::character varying
+= (NULL)
+: 1043
+
+# bytea to name
+SELECT '\x68656c6c6f'::bytea::name
+= (\\x68656c6c6f)
+: 19
+SELECT '\x'::bytea::name
+= (\\x)
+: 19
+SELECT '\x00ff10'::bytea::name
+= (\\x00ff10)
+: 19
+SELECT NULL::bytea::name
+= (NULL)
+: 19
+
+# bytea to date
+SELECT '\x68656c6c6f'::bytea::date
+= !42846
+SELECT '\x'::bytea::date
+= !42846
+SELECT '\x00ff10'::bytea::date
+= !42846
+SELECT NULL::bytea::date
+= !42846
+
+# bytea to time without time zone
+SELECT '\x68656c6c6f'::bytea::time without time zone
+= !42846
+SELECT '\x'::bytea::time without time zone
+= !42846
+SELECT '\x00ff10'::bytea::time without time zone
+= !42846
+SELECT NULL::bytea::time without time zone
+= !42846
+
+# bytea to timestamp without time zone
+SELECT '\x68656c6c6f'::bytea::timestamp without time zone
+= !42846
+SELECT '\x'::bytea::timestamp without time zone
+= !42846
+SELECT '\x00ff10'::bytea::timestamp without time zone
+= !42846
+SELECT NULL::bytea::timestamp without time zone
+= !42846
+
+# bytea to timestamp with time zone
+SELECT '\x68656c6c6f'::bytea::timestamp with time zone
+= !42846
+SELECT '\x'::bytea::timestamp with time zone
+= !42846
+SELECT '\x00ff10'::bytea::timestamp with time zone
+= !42846
+SELECT NULL::bytea::timestamp with time zone
+= !42846
+
+# bytea to interval
+SELECT '\x68656c6c6f'::bytea::interval
+= !42846
+SELECT '\x'::bytea::interval
+= !42846
+SELECT '\x00ff10'::bytea::interval
+= !42846
+SELECT NULL::bytea::interval
+= !42846
+
+# bytea to uuid
+SELECT '\x68656c6c6f'::bytea::uuid
+= !42846
+SELECT '\x'::bytea::uuid
+= !42846
+SELECT '\x00ff10'::bytea::uuid
+= !42846
+SELECT NULL::bytea::uuid
+= !42846
+
+# bytea to json
+SELECT '\x68656c6c6f'::bytea::json
+= !42846
+SELECT '\x'::bytea::json
+= !42846
+SELECT '\x00ff10'::bytea::json
+= !42846
+SELECT NULL::bytea::json
+= !42846
+
+# bytea to jsonb
+SELECT '\x68656c6c6f'::bytea::jsonb
+= !42846
+SELECT '\x'::bytea::jsonb
+= !42846
+SELECT '\x00ff10'::bytea::jsonb
+= !42846
+SELECT NULL::bytea::jsonb
+= !42846
+
+# bytea to jsonpath
+SELECT '\x68656c6c6f'::bytea::jsonpath
+= !42846
+SELECT '\x'::bytea::jsonpath
+= !42846
+SELECT '\x00ff10'::bytea::jsonpath
+= !42846
+SELECT NULL::bytea::jsonpath
+= !42846
+
+# bytea to text[]
+SELECT '\x68656c6c6f'::bytea::text[]
+= !42846
+SELECT '\x'::bytea::text[]
+= !42846
+SELECT '\x00ff10'::bytea::text[]
+= !42846
+SELECT NULL::bytea::text[]
+= !42846
+
+# bytea to integer[]
+SELECT '\x68656c6c6f'::bytea::integer[]
+= !42846
+SELECT '\x'::bytea::integer[]
+= !42846
+SELECT '\x00ff10'::bytea::integer[]
+= !42846
+SELECT NULL::bytea::integer[]
+= !42846
+
+# date to boolean
+SELECT '2024-02-29'::date::boolean
+= !42846
+SELECT '1999-12-31'::date::boolean
+= !42846
+SELECT '2026-07-15'::date::boolean
+= !42846
+SELECT '0044-03-15 BC'::date::boolean
+= !42846
+SELECT 'infinity'::date::boolean
+= !42846
+SELECT NULL::date::boolean
+= !42846
+
+# date to smallint
+SELECT '2024-02-29'::date::smallint
+= !42846
+SELECT '1999-12-31'::date::smallint
+= !42846
+SELECT '2026-07-15'::date::smallint
+= !42846
+SELECT '0044-03-15 BC'::date::smallint
+= !42846
+SELECT 'infinity'::date::smallint
+= !42846
+SELECT NULL::date::smallint
+= !42846
+
+# date to integer
+SELECT '2024-02-29'::date::integer
+= !42846
+SELECT '1999-12-31'::date::integer
+= !42846
+SELECT '2026-07-15'::date::integer
+= !42846
+SELECT '0044-03-15 BC'::date::integer
+= !42846
+SELECT 'infinity'::date::integer
+= !42846
+SELECT NULL::date::integer
+= !42846
+
+# date to bigint
+SELECT '2024-02-29'::date::bigint
+= !42846
+SELECT '1999-12-31'::date::bigint
+= !42846
+SELECT '2026-07-15'::date::bigint
+= !42846
+SELECT '0044-03-15 BC'::date::bigint
+= !42846
+SELECT 'infinity'::date::bigint
+= !42846
+SELECT NULL::date::bigint
+= !42846
+
+# date to real
+SELECT '2024-02-29'::date::real
+= !42846
+SELECT '1999-12-31'::date::real
+= !42846
+SELECT '2026-07-15'::date::real
+= !42846
+SELECT '0044-03-15 BC'::date::real
+= !42846
+SELECT 'infinity'::date::real
+= !42846
+SELECT NULL::date::real
+= !42846
+
+# date to double precision
+SELECT '2024-02-29'::date::double precision
+= !42846
+SELECT '1999-12-31'::date::double precision
+= !42846
+SELECT '2026-07-15'::date::double precision
+= !42846
+SELECT '0044-03-15 BC'::date::double precision
+= !42846
+SELECT 'infinity'::date::double precision
+= !42846
+SELECT NULL::date::double precision
+= !42846
+
+# date to numeric
+SELECT '2024-02-29'::date::numeric
+= !42846
+SELECT '1999-12-31'::date::numeric
+= !42846
+SELECT '2026-07-15'::date::numeric
+= !42846
+SELECT '0044-03-15 BC'::date::numeric
+= !42846
+SELECT 'infinity'::date::numeric
+= !42846
+SELECT NULL::date::numeric
+= !42846
+
+# date to text
+SELECT '2024-02-29'::date::text
+= (2024-02-29)
+: 25
+SELECT '1999-12-31'::date::text
+= (1999-12-31)
+: 25
+SELECT '2026-07-15'::date::text
+= (2026-07-15)
+: 25
+SELECT '0044-03-15 BC'::date::text
+= (0044-03-15 BC)
+: 25
+SELECT 'infinity'::date::text
+= (infinity)
+: 25
+SELECT NULL::date::text
+= (NULL)
+: 25
+
+# date to character varying
+SELECT '2024-02-29'::date::character varying
+= (2024-02-29)
+: 1043
+SELECT '1999-12-31'::date::character varying
+= (1999-12-31)
+: 1043
+SELECT '2026-07-15'::date::character varying
+= (2026-07-15)
+: 1043
+SELECT '0044-03-15 BC'::date::character varying
+= (0044-03-15 BC)
+: 1043
+SELECT 'infinity'::date::character varying
+= (infinity)
+: 1043
+SELECT NULL::date::character varying
+= (NULL)
+: 1043
+
+# date to name
+SELECT '2024-02-29'::date::name
+= (2024-02-29)
+: 19
+SELECT '1999-12-31'::date::name
+= (1999-12-31)
+: 19
+SELECT '2026-07-15'::date::name
+= (2026-07-15)
+: 19
+SELECT '0044-03-15 BC'::date::name
+= (0044-03-15 BC)
+: 19
+SELECT 'infinity'::date::name
+= (infinity)
+: 19
+SELECT NULL::date::name
+= (NULL)
+: 19
+
+# date to bytea
+SELECT '2024-02-29'::date::bytea
+= !42846
+SELECT '1999-12-31'::date::bytea
+= !42846
+SELECT '2026-07-15'::date::bytea
+= !42846
+SELECT '0044-03-15 BC'::date::bytea
+= !42846
+SELECT 'infinity'::date::bytea
+= !42846
+SELECT NULL::date::bytea
+= !42846
+
+# date to time without time zone
+SELECT '2024-02-29'::date::time without time zone
+= !42846
+SELECT '1999-12-31'::date::time without time zone
+= !42846
+SELECT '2026-07-15'::date::time without time zone
+= !42846
+SELECT '0044-03-15 BC'::date::time without time zone
+= !42846
+SELECT 'infinity'::date::time without time zone
+= !42846
+SELECT NULL::date::time without time zone
+= !42846
+
+# date to timestamp without time zone
+SELECT '2024-02-29'::date::timestamp without time zone
+= (2024-02-29 00:00:00)
+: 1114
+SELECT '1999-12-31'::date::timestamp without time zone
+= (1999-12-31 00:00:00)
+: 1114
+SELECT '2026-07-15'::date::timestamp without time zone
+= (2026-07-15 00:00:00)
+: 1114
+SELECT '0044-03-15 BC'::date::timestamp without time zone
+= (0044-03-15 00:00:00 BC)
+: 1114
+SELECT 'infinity'::date::timestamp without time zone
+= (infinity)
+: 1114
+SELECT NULL::date::timestamp without time zone
+= (NULL)
+: 1114
+
+# date to timestamp with time zone
+SELECT '2024-02-29'::date::timestamp with time zone
+= (2024-02-29 00:00:00+00)
+: 1184
+SELECT '1999-12-31'::date::timestamp with time zone
+= (1999-12-31 00:00:00+00)
+: 1184
+SELECT '2026-07-15'::date::timestamp with time zone
+= (2026-07-15 00:00:00+00)
+: 1184
+SELECT '0044-03-15 BC'::date::timestamp with time zone
+= (0044-03-15 00:00:00+00 BC)
+: 1184
+SELECT 'infinity'::date::timestamp with time zone
+= (infinity)
+: 1184
+SELECT NULL::date::timestamp with time zone
+= (NULL)
+: 1184
+
+# date to interval
+SELECT '2024-02-29'::date::interval
+= !42846
+SELECT '1999-12-31'::date::interval
+= !42846
+SELECT '2026-07-15'::date::interval
+= !42846
+SELECT '0044-03-15 BC'::date::interval
+= !42846
+SELECT 'infinity'::date::interval
+= !42846
+SELECT NULL::date::interval
+= !42846
+
+# date to uuid
+SELECT '2024-02-29'::date::uuid
+= !42846
+SELECT '1999-12-31'::date::uuid
+= !42846
+SELECT '2026-07-15'::date::uuid
+= !42846
+SELECT '0044-03-15 BC'::date::uuid
+= !42846
+SELECT 'infinity'::date::uuid
+= !42846
+SELECT NULL::date::uuid
+= !42846
+
+# date to json
+SELECT '2024-02-29'::date::json
+= !42846
+SELECT '1999-12-31'::date::json
+= !42846
+SELECT '2026-07-15'::date::json
+= !42846
+SELECT '0044-03-15 BC'::date::json
+= !42846
+SELECT 'infinity'::date::json
+= !42846
+SELECT NULL::date::json
+= !42846
+
+# date to jsonb
+SELECT '2024-02-29'::date::jsonb
+= !42846
+SELECT '1999-12-31'::date::jsonb
+= !42846
+SELECT '2026-07-15'::date::jsonb
+= !42846
+SELECT '0044-03-15 BC'::date::jsonb
+= !42846
+SELECT 'infinity'::date::jsonb
+= !42846
+SELECT NULL::date::jsonb
+= !42846
+
+# date to jsonpath
+SELECT '2024-02-29'::date::jsonpath
+= !42846
+SELECT '1999-12-31'::date::jsonpath
+= !42846
+SELECT '2026-07-15'::date::jsonpath
+= !42846
+SELECT '0044-03-15 BC'::date::jsonpath
+= !42846
+SELECT 'infinity'::date::jsonpath
+= !42846
+SELECT NULL::date::jsonpath
+= !42846
+
+# date to text[]
+SELECT '2024-02-29'::date::text[]
+= !42846
+SELECT '1999-12-31'::date::text[]
+= !42846
+SELECT '2026-07-15'::date::text[]
+= !42846
+SELECT '0044-03-15 BC'::date::text[]
+= !42846
+SELECT 'infinity'::date::text[]
+= !42846
+SELECT NULL::date::text[]
+= !42846
+
+# date to integer[]
+SELECT '2024-02-29'::date::integer[]
+= !42846
+SELECT '1999-12-31'::date::integer[]
+= !42846
+SELECT '2026-07-15'::date::integer[]
+= !42846
+SELECT '0044-03-15 BC'::date::integer[]
+= !42846
+SELECT 'infinity'::date::integer[]
+= !42846
+SELECT NULL::date::integer[]
+= !42846
+
+# time without time zone to boolean
+SELECT '10:20:30.123456'::time without time zone::boolean
+= !42846
+SELECT '00:00'::time without time zone::boolean
+= !42846
+SELECT '23:59:59.999999'::time without time zone::boolean
+= !42846
+SELECT NULL::time without time zone::boolean
+= !42846
+
+# time without time zone to smallint
+SELECT '10:20:30.123456'::time without time zone::smallint
+= !42846
+SELECT '00:00'::time without time zone::smallint
+= !42846
+SELECT '23:59:59.999999'::time without time zone::smallint
+= !42846
+SELECT NULL::time without time zone::smallint
+= !42846
+
+# time without time zone to integer
+SELECT '10:20:30.123456'::time without time zone::integer
+= !42846
+SELECT '00:00'::time without time zone::integer
+= !42846
+SELECT '23:59:59.999999'::time without time zone::integer
+= !42846
+SELECT NULL::time without time zone::integer
+= !42846
+
+# time without time zone to bigint
+SELECT '10:20:30.123456'::time without time zone::bigint
+= !42846
+SELECT '00:00'::time without time zone::bigint
+= !42846
+SELECT '23:59:59.999999'::time without time zone::bigint
+= !42846
+SELECT NULL::time without time zone::bigint
+= !42846
+
+# time without time zone to real
+SELECT '10:20:30.123456'::time without time zone::real
+= !42846
+SELECT '00:00'::time without time zone::real
+= !42846
+SELECT '23:59:59.999999'::time without time zone::real
+= !42846
+SELECT NULL::time without time zone::real
+= !42846
+
+# time without time zone to double precision
+SELECT '10:20:30.123456'::time without time zone::double precision
+= !42846
+SELECT '00:00'::time without time zone::double precision
+= !42846
+SELECT '23:59:59.999999'::time without time zone::double precision
+= !42846
+SELECT NULL::time without time zone::double precision
+= !42846
+
+# time without time zone to numeric
+SELECT '10:20:30.123456'::time without time zone::numeric
+= !42846
+SELECT '00:00'::time without time zone::numeric
+= !42846
+SELECT '23:59:59.999999'::time without time zone::numeric
+= !42846
+SELECT NULL::time without time zone::numeric
+= !42846
+
+# time without time zone to text
+SELECT '10:20:30.123456'::time without time zone::text
+= (10:20:30.123456)
+: 25
+SELECT '00:00'::time without time zone::text
+= (00:00:00)
+: 25
+SELECT '23:59:59.999999'::time without time zone::text
+= (23:59:59.999999)
+: 25
+SELECT NULL::time without time zone::text
+= (NULL)
+: 25
+
+# time without time zone to character varying
+SELECT '10:20:30.123456'::time without time zone::character varying
+= (10:20:30.123456)
+: 1043
+SELECT '00:00'::time without time zone::character varying
+= (00:00:00)
+: 1043
+SELECT '23:59:59.999999'::time without time zone::character varying
+= (23:59:59.999999)
+: 1043
+SELECT NULL::time without time zone::character varying
+= (NULL)
+: 1043
+
+# time without time zone to name
+SELECT '10:20:30.123456'::time without time zone::name
+= (10:20:30.123456)
+: 19
+SELECT '00:00'::time without time zone::name
+= (00:00:00)
+: 19
+SELECT '23:59:59.999999'::time without time zone::name
+= (23:59:59.999999)
+: 19
+SELECT NULL::time without time zone::name
+= (NULL)
+: 19
+
+# time without time zone to bytea
+SELECT '10:20:30.123456'::time without time zone::bytea
+= !42846
+SELECT '00:00'::time without time zone::bytea
+= !42846
+SELECT '23:59:59.999999'::time without time zone::bytea
+= !42846
+SELECT NULL::time without time zone::bytea
+= !42846
+
+# time without time zone to date
+SELECT '10:20:30.123456'::time without time zone::date
+= !42846
+SELECT '00:00'::time without time zone::date
+= !42846
+SELECT '23:59:59.999999'::time without time zone::date
+= !42846
+SELECT NULL::time without time zone::date
+= !42846
+
+# time without time zone to timestamp without time zone
+SELECT '10:20:30.123456'::time without time zone::timestamp without time zone
+= !42846
+SELECT '00:00'::time without time zone::timestamp without time zone
+= !42846
+SELECT '23:59:59.999999'::time without time zone::timestamp without time zone
+= !42846
+SELECT NULL::time without time zone::timestamp without time zone
+= !42846
+
+# time without time zone to timestamp with time zone
+SELECT '10:20:30.123456'::time without time zone::timestamp with time zone
+= !42846
+SELECT '00:00'::time without time zone::timestamp with time zone
+= !42846
+SELECT '23:59:59.999999'::time without time zone::timestamp with time zone
+= !42846
+SELECT NULL::time without time zone::timestamp with time zone
+= !42846
+
+# time without time zone to interval
+SELECT '10:20:30.123456'::time without time zone::interval
+= (10:20:30.123456)
+: 1186
+SELECT '00:00'::time without time zone::interval
+= (00:00:00)
+: 1186
+SELECT '23:59:59.999999'::time without time zone::interval
+= (23:59:59.999999)
+: 1186
+SELECT NULL::time without time zone::interval
+= (NULL)
+: 1186
+
+# time without time zone to uuid
+SELECT '10:20:30.123456'::time without time zone::uuid
+= !42846
+SELECT '00:00'::time without time zone::uuid
+= !42846
+SELECT '23:59:59.999999'::time without time zone::uuid
+= !42846
+SELECT NULL::time without time zone::uuid
+= !42846
+
+# time without time zone to json
+SELECT '10:20:30.123456'::time without time zone::json
+= !42846
+SELECT '00:00'::time without time zone::json
+= !42846
+SELECT '23:59:59.999999'::time without time zone::json
+= !42846
+SELECT NULL::time without time zone::json
+= !42846
+
+# time without time zone to jsonb
+SELECT '10:20:30.123456'::time without time zone::jsonb
+= !42846
+SELECT '00:00'::time without time zone::jsonb
+= !42846
+SELECT '23:59:59.999999'::time without time zone::jsonb
+= !42846
+SELECT NULL::time without time zone::jsonb
+= !42846
+
+# time without time zone to jsonpath
+SELECT '10:20:30.123456'::time without time zone::jsonpath
+= !42846
+SELECT '00:00'::time without time zone::jsonpath
+= !42846
+SELECT '23:59:59.999999'::time without time zone::jsonpath
+= !42846
+SELECT NULL::time without time zone::jsonpath
+= !42846
+
+# time without time zone to text[]
+SELECT '10:20:30.123456'::time without time zone::text[]
+= !42846
+SELECT '00:00'::time without time zone::text[]
+= !42846
+SELECT '23:59:59.999999'::time without time zone::text[]
+= !42846
+SELECT NULL::time without time zone::text[]
+= !42846
+
+# time without time zone to integer[]
+SELECT '10:20:30.123456'::time without time zone::integer[]
+= !42846
+SELECT '00:00'::time without time zone::integer[]
+= !42846
+SELECT '23:59:59.999999'::time without time zone::integer[]
+= !42846
+SELECT NULL::time without time zone::integer[]
+= !42846
+
+# timestamp without time zone to boolean
+SELECT '2024-02-29 13:14:15.678901'::timestamp without time zone::boolean
+= !42846
+SELECT '2000-01-01'::timestamp without time zone::boolean
+= !42846
+SELECT '1969-12-31 23:59:59'::timestamp without time zone::boolean
+= !42846
+SELECT 'infinity'::timestamp without time zone::boolean
+= !42846
+SELECT NULL::timestamp without time zone::boolean
+= !42846
+
+# timestamp without time zone to smallint
+SELECT '2024-02-29 13:14:15.678901'::timestamp without time zone::smallint
+= !42846
+SELECT '2000-01-01'::timestamp without time zone::smallint
+= !42846
+SELECT '1969-12-31 23:59:59'::timestamp without time zone::smallint
+= !42846
+SELECT 'infinity'::timestamp without time zone::smallint
+= !42846
+SELECT NULL::timestamp without time zone::smallint
+= !42846
+
+# timestamp without time zone to integer
+SELECT '2024-02-29 13:14:15.678901'::timestamp without time zone::integer
+= !42846
+SELECT '2000-01-01'::timestamp without time zone::integer
+= !42846
+SELECT '1969-12-31 23:59:59'::timestamp without time zone::integer
+= !42846
+SELECT 'infinity'::timestamp without time zone::integer
+= !42846
+SELECT NULL::timestamp without time zone::integer
+= !42846
+
+# timestamp without time zone to bigint
+SELECT '2024-02-29 13:14:15.678901'::timestamp without time zone::bigint
+= !42846
+SELECT '2000-01-01'::timestamp without time zone::bigint
+= !42846
+SELECT '1969-12-31 23:59:59'::timestamp without time zone::bigint
+= !42846
+SELECT 'infinity'::timestamp without time zone::bigint
+= !42846
+SELECT NULL::timestamp without time zone::bigint
+= !42846
+
+# timestamp without time zone to real
+SELECT '2024-02-29 13:14:15.678901'::timestamp without time zone::real
+= !42846
+SELECT '2000-01-01'::timestamp without time zone::real
+= !42846
+SELECT '1969-12-31 23:59:59'::timestamp without time zone::real
+= !42846
+SELECT 'infinity'::timestamp without time zone::real
+= !42846
+SELECT NULL::timestamp without time zone::real
+= !42846
+
+# timestamp without time zone to double precision
+SELECT '2024-02-29 13:14:15.678901'::timestamp without time zone::double precision
+= !42846
+SELECT '2000-01-01'::timestamp without time zone::double precision
+= !42846
+SELECT '1969-12-31 23:59:59'::timestamp without time zone::double precision
+= !42846
+SELECT 'infinity'::timestamp without time zone::double precision
+= !42846
+SELECT NULL::timestamp without time zone::double precision
+= !42846
+
+# timestamp without time zone to numeric
+SELECT '2024-02-29 13:14:15.678901'::timestamp without time zone::numeric
+= !42846
+SELECT '2000-01-01'::timestamp without time zone::numeric
+= !42846
+SELECT '1969-12-31 23:59:59'::timestamp without time zone::numeric
+= !42846
+SELECT 'infinity'::timestamp without time zone::numeric
+= !42846
+SELECT NULL::timestamp without time zone::numeric
+= !42846
+
+# timestamp without time zone to text
+SELECT '2024-02-29 13:14:15.678901'::timestamp without time zone::text
+= (2024-02-29 13:14:15.678901)
+: 25
+SELECT '2000-01-01'::timestamp without time zone::text
+= (2000-01-01 00:00:00)
+: 25
+SELECT '1969-12-31 23:59:59'::timestamp without time zone::text
+= (1969-12-31 23:59:59)
+: 25
+SELECT 'infinity'::timestamp without time zone::text
+= (infinity)
+: 25
+SELECT NULL::timestamp without time zone::text
+= (NULL)
+: 25
+
+# timestamp without time zone to character varying
+SELECT '2024-02-29 13:14:15.678901'::timestamp without time zone::character varying
+= (2024-02-29 13:14:15.678901)
+: 1043
+SELECT '2000-01-01'::timestamp without time zone::character varying
+= (2000-01-01 00:00:00)
+: 1043
+SELECT '1969-12-31 23:59:59'::timestamp without time zone::character varying
+= (1969-12-31 23:59:59)
+: 1043
+SELECT 'infinity'::timestamp without time zone::character varying
+= (infinity)
+: 1043
+SELECT NULL::timestamp without time zone::character varying
+= (NULL)
+: 1043
+
+# timestamp without time zone to name
+SELECT '2024-02-29 13:14:15.678901'::timestamp without time zone::name
+= (2024-02-29 13:14:15.678901)
+: 19
+SELECT '2000-01-01'::timestamp without time zone::name
+= (2000-01-01 00:00:00)
+: 19
+SELECT '1969-12-31 23:59:59'::timestamp without time zone::name
+= (1969-12-31 23:59:59)
+: 19
+SELECT 'infinity'::timestamp without time zone::name
+= (infinity)
+: 19
+SELECT NULL::timestamp without time zone::name
+= (NULL)
+: 19
+
+# timestamp without time zone to bytea
+SELECT '2024-02-29 13:14:15.678901'::timestamp without time zone::bytea
+= !42846
+SELECT '2000-01-01'::timestamp without time zone::bytea
+= !42846
+SELECT '1969-12-31 23:59:59'::timestamp without time zone::bytea
+= !42846
+SELECT 'infinity'::timestamp without time zone::bytea
+= !42846
+SELECT NULL::timestamp without time zone::bytea
+= !42846
+
+# timestamp without time zone to date
+SELECT '2024-02-29 13:14:15.678901'::timestamp without time zone::date
+= (2024-02-29)
+: 1082
+SELECT '2000-01-01'::timestamp without time zone::date
+= (2000-01-01)
+: 1082
+SELECT '1969-12-31 23:59:59'::timestamp without time zone::date
+= (1969-12-31)
+: 1082
+SELECT 'infinity'::timestamp without time zone::date
+= (infinity)
+: 1082
+SELECT NULL::timestamp without time zone::date
+= (NULL)
+: 1082
+
+# timestamp without time zone to time without time zone
+SELECT '2024-02-29 13:14:15.678901'::timestamp without time zone::time without time zone
+= (13:14:15.678901)
+: 1083
+SELECT '2000-01-01'::timestamp without time zone::time without time zone
+= (00:00:00)
+: 1083
+SELECT '1969-12-31 23:59:59'::timestamp without time zone::time without time zone
+= (23:59:59)
+: 1083
+SELECT 'infinity'::timestamp without time zone::time without time zone
+= (NULL)
+: 1083
+SELECT NULL::timestamp without time zone::time without time zone
+= (NULL)
+: 1083
+
+# timestamp without time zone to timestamp with time zone
+SELECT '2024-02-29 13:14:15.678901'::timestamp without time zone::timestamp with time zone
+= (2024-02-29 13:14:15.678901+00)
+: 1184
+SELECT '2000-01-01'::timestamp without time zone::timestamp with time zone
+= (2000-01-01 00:00:00+00)
+: 1184
+SELECT '1969-12-31 23:59:59'::timestamp without time zone::timestamp with time zone
+= (1969-12-31 23:59:59+00)
+: 1184
+SELECT 'infinity'::timestamp without time zone::timestamp with time zone
+= (infinity)
+: 1184
+SELECT NULL::timestamp without time zone::timestamp with time zone
+= (NULL)
+: 1184
+
+# timestamp without time zone to interval
+SELECT '2024-02-29 13:14:15.678901'::timestamp without time zone::interval
+= !42846
+SELECT '2000-01-01'::timestamp without time zone::interval
+= !42846
+SELECT '1969-12-31 23:59:59'::timestamp without time zone::interval
+= !42846
+SELECT 'infinity'::timestamp without time zone::interval
+= !42846
+SELECT NULL::timestamp without time zone::interval
+= !42846
+
+# timestamp without time zone to uuid
+SELECT '2024-02-29 13:14:15.678901'::timestamp without time zone::uuid
+= !42846
+SELECT '2000-01-01'::timestamp without time zone::uuid
+= !42846
+SELECT '1969-12-31 23:59:59'::timestamp without time zone::uuid
+= !42846
+SELECT 'infinity'::timestamp without time zone::uuid
+= !42846
+SELECT NULL::timestamp without time zone::uuid
+= !42846
+
+# timestamp without time zone to json
+SELECT '2024-02-29 13:14:15.678901'::timestamp without time zone::json
+= !42846
+SELECT '2000-01-01'::timestamp without time zone::json
+= !42846
+SELECT '1969-12-31 23:59:59'::timestamp without time zone::json
+= !42846
+SELECT 'infinity'::timestamp without time zone::json
+= !42846
+SELECT NULL::timestamp without time zone::json
+= !42846
+
+# timestamp without time zone to jsonb
+SELECT '2024-02-29 13:14:15.678901'::timestamp without time zone::jsonb
+= !42846
+SELECT '2000-01-01'::timestamp without time zone::jsonb
+= !42846
+SELECT '1969-12-31 23:59:59'::timestamp without time zone::jsonb
+= !42846
+SELECT 'infinity'::timestamp without time zone::jsonb
+= !42846
+SELECT NULL::timestamp without time zone::jsonb
+= !42846
+
+# timestamp without time zone to jsonpath
+SELECT '2024-02-29 13:14:15.678901'::timestamp without time zone::jsonpath
+= !42846
+SELECT '2000-01-01'::timestamp without time zone::jsonpath
+= !42846
+SELECT '1969-12-31 23:59:59'::timestamp without time zone::jsonpath
+= !42846
+SELECT 'infinity'::timestamp without time zone::jsonpath
+= !42846
+SELECT NULL::timestamp without time zone::jsonpath
+= !42846
+
+# timestamp without time zone to text[]
+SELECT '2024-02-29 13:14:15.678901'::timestamp without time zone::text[]
+= !42846
+SELECT '2000-01-01'::timestamp without time zone::text[]
+= !42846
+SELECT '1969-12-31 23:59:59'::timestamp without time zone::text[]
+= !42846
+SELECT 'infinity'::timestamp without time zone::text[]
+= !42846
+SELECT NULL::timestamp without time zone::text[]
+= !42846
+
+# timestamp without time zone to integer[]
+SELECT '2024-02-29 13:14:15.678901'::timestamp without time zone::integer[]
+= !42846
+SELECT '2000-01-01'::timestamp without time zone::integer[]
+= !42846
+SELECT '1969-12-31 23:59:59'::timestamp without time zone::integer[]
+= !42846
+SELECT 'infinity'::timestamp without time zone::integer[]
+= !42846
+SELECT NULL::timestamp without time zone::integer[]
+= !42846
+
+# timestamp with time zone to boolean
+SELECT '2024-02-29 13:14:15.678901+00'::timestamp with time zone::boolean
+= !42846
+SELECT '2000-01-01 00:00+03'::timestamp with time zone::boolean
+= !42846
+SELECT '1969-12-31 23:59:59+00'::timestamp with time zone::boolean
+= !42846
+SELECT '-infinity'::timestamp with time zone::boolean
+= !42846
+SELECT NULL::timestamp with time zone::boolean
+= !42846
+
+# timestamp with time zone to smallint
+SELECT '2024-02-29 13:14:15.678901+00'::timestamp with time zone::smallint
+= !42846
+SELECT '2000-01-01 00:00+03'::timestamp with time zone::smallint
+= !42846
+SELECT '1969-12-31 23:59:59+00'::timestamp with time zone::smallint
+= !42846
+SELECT '-infinity'::timestamp with time zone::smallint
+= !42846
+SELECT NULL::timestamp with time zone::smallint
+= !42846
+
+# timestamp with time zone to integer
+SELECT '2024-02-29 13:14:15.678901+00'::timestamp with time zone::integer
+= !42846
+SELECT '2000-01-01 00:00+03'::timestamp with time zone::integer
+= !42846
+SELECT '1969-12-31 23:59:59+00'::timestamp with time zone::integer
+= !42846
+SELECT '-infinity'::timestamp with time zone::integer
+= !42846
+SELECT NULL::timestamp with time zone::integer
+= !42846
+
+# timestamp with time zone to bigint
+SELECT '2024-02-29 13:14:15.678901+00'::timestamp with time zone::bigint
+= !42846
+SELECT '2000-01-01 00:00+03'::timestamp with time zone::bigint
+= !42846
+SELECT '1969-12-31 23:59:59+00'::timestamp with time zone::bigint
+= !42846
+SELECT '-infinity'::timestamp with time zone::bigint
+= !42846
+SELECT NULL::timestamp with time zone::bigint
+= !42846
+
+# timestamp with time zone to real
+SELECT '2024-02-29 13:14:15.678901+00'::timestamp with time zone::real
+= !42846
+SELECT '2000-01-01 00:00+03'::timestamp with time zone::real
+= !42846
+SELECT '1969-12-31 23:59:59+00'::timestamp with time zone::real
+= !42846
+SELECT '-infinity'::timestamp with time zone::real
+= !42846
+SELECT NULL::timestamp with time zone::real
+= !42846
+
+# timestamp with time zone to double precision
+SELECT '2024-02-29 13:14:15.678901+00'::timestamp with time zone::double precision
+= !42846
+SELECT '2000-01-01 00:00+03'::timestamp with time zone::double precision
+= !42846
+SELECT '1969-12-31 23:59:59+00'::timestamp with time zone::double precision
+= !42846
+SELECT '-infinity'::timestamp with time zone::double precision
+= !42846
+SELECT NULL::timestamp with time zone::double precision
+= !42846
+
+# timestamp with time zone to numeric
+SELECT '2024-02-29 13:14:15.678901+00'::timestamp with time zone::numeric
+= !42846
+SELECT '2000-01-01 00:00+03'::timestamp with time zone::numeric
+= !42846
+SELECT '1969-12-31 23:59:59+00'::timestamp with time zone::numeric
+= !42846
+SELECT '-infinity'::timestamp with time zone::numeric
+= !42846
+SELECT NULL::timestamp with time zone::numeric
+= !42846
+
+# timestamp with time zone to text
+SELECT '2024-02-29 13:14:15.678901+00'::timestamp with time zone::text
+= (2024-02-29 13:14:15.678901+00)
+: 25
+SELECT '2000-01-01 00:00+03'::timestamp with time zone::text
+= (1999-12-31 21:00:00+00)
+: 25
+SELECT '1969-12-31 23:59:59+00'::timestamp with time zone::text
+= (1969-12-31 23:59:59+00)
+: 25
+SELECT '-infinity'::timestamp with time zone::text
+= (-infinity)
+: 25
+SELECT NULL::timestamp with time zone::text
+= (NULL)
+: 25
+
+# timestamp with time zone to character varying
+SELECT '2024-02-29 13:14:15.678901+00'::timestamp with time zone::character varying
+= (2024-02-29 13:14:15.678901+00)
+: 1043
+SELECT '2000-01-01 00:00+03'::timestamp with time zone::character varying
+= (1999-12-31 21:00:00+00)
+: 1043
+SELECT '1969-12-31 23:59:59+00'::timestamp with time zone::character varying
+= (1969-12-31 23:59:59+00)
+: 1043
+SELECT '-infinity'::timestamp with time zone::character varying
+= (-infinity)
+: 1043
+SELECT NULL::timestamp with time zone::character varying
+= (NULL)
+: 1043
+
+# timestamp with time zone to name
+SELECT '2024-02-29 13:14:15.678901+00'::timestamp with time zone::name
+= (2024-02-29 13:14:15.678901+00)
+: 19
+SELECT '2000-01-01 00:00+03'::timestamp with time zone::name
+= (1999-12-31 21:00:00+00)
+: 19
+SELECT '1969-12-31 23:59:59+00'::timestamp with time zone::name
+= (1969-12-31 23:59:59+00)
+: 19
+SELECT '-infinity'::timestamp with time zone::name
+= (-infinity)
+: 19
+SELECT NULL::timestamp with time zone::name
+= (NULL)
+: 19
+
+# timestamp with time zone to bytea
+SELECT '2024-02-29 13:14:15.678901+00'::timestamp with time zone::bytea
+= !42846
+SELECT '2000-01-01 00:00+03'::timestamp with time zone::bytea
+= !42846
+SELECT '1969-12-31 23:59:59+00'::timestamp with time zone::bytea
+= !42846
+SELECT '-infinity'::timestamp with time zone::bytea
+= !42846
+SELECT NULL::timestamp with time zone::bytea
+= !42846
+
+# timestamp with time zone to date
+SELECT '2024-02-29 13:14:15.678901+00'::timestamp with time zone::date
+= (2024-02-29)
+: 1082
+SELECT '2000-01-01 00:00+03'::timestamp with time zone::date
+= (1999-12-31)
+: 1082
+SELECT '1969-12-31 23:59:59+00'::timestamp with time zone::date
+= (1969-12-31)
+: 1082
+SELECT '-infinity'::timestamp with time zone::date
+= (-infinity)
+: 1082
+SELECT NULL::timestamp with time zone::date
+= (NULL)
+: 1082
+
+# timestamp with time zone to time without time zone
+SELECT '2024-02-29 13:14:15.678901+00'::timestamp with time zone::time without time zone
+= (13:14:15.678901)
+: 1083
+SELECT '2000-01-01 00:00+03'::timestamp with time zone::time without time zone
+= (21:00:00)
+: 1083
+SELECT '1969-12-31 23:59:59+00'::timestamp with time zone::time without time zone
+= (23:59:59)
+: 1083
+SELECT '-infinity'::timestamp with time zone::time without time zone
+= (NULL)
+: 1083
+SELECT NULL::timestamp with time zone::time without time zone
+= (NULL)
+: 1083
+
+# timestamp with time zone to timestamp without time zone
+SELECT '2024-02-29 13:14:15.678901+00'::timestamp with time zone::timestamp without time zone
+= (2024-02-29 13:14:15.678901)
+: 1114
+SELECT '2000-01-01 00:00+03'::timestamp with time zone::timestamp without time zone
+= (1999-12-31 21:00:00)
+: 1114
+SELECT '1969-12-31 23:59:59+00'::timestamp with time zone::timestamp without time zone
+= (1969-12-31 23:59:59)
+: 1114
+SELECT '-infinity'::timestamp with time zone::timestamp without time zone
+= (-infinity)
+: 1114
+SELECT NULL::timestamp with time zone::timestamp without time zone
+= (NULL)
+: 1114
+
+# timestamp with time zone to interval
+SELECT '2024-02-29 13:14:15.678901+00'::timestamp with time zone::interval
+= !42846
+SELECT '2000-01-01 00:00+03'::timestamp with time zone::interval
+= !42846
+SELECT '1969-12-31 23:59:59+00'::timestamp with time zone::interval
+= !42846
+SELECT '-infinity'::timestamp with time zone::interval
+= !42846
+SELECT NULL::timestamp with time zone::interval
+= !42846
+
+# timestamp with time zone to uuid
+SELECT '2024-02-29 13:14:15.678901+00'::timestamp with time zone::uuid
+= !42846
+SELECT '2000-01-01 00:00+03'::timestamp with time zone::uuid
+= !42846
+SELECT '1969-12-31 23:59:59+00'::timestamp with time zone::uuid
+= !42846
+SELECT '-infinity'::timestamp with time zone::uuid
+= !42846
+SELECT NULL::timestamp with time zone::uuid
+= !42846
+
+# timestamp with time zone to json
+SELECT '2024-02-29 13:14:15.678901+00'::timestamp with time zone::json
+= !42846
+SELECT '2000-01-01 00:00+03'::timestamp with time zone::json
+= !42846
+SELECT '1969-12-31 23:59:59+00'::timestamp with time zone::json
+= !42846
+SELECT '-infinity'::timestamp with time zone::json
+= !42846
+SELECT NULL::timestamp with time zone::json
+= !42846
+
+# timestamp with time zone to jsonb
+SELECT '2024-02-29 13:14:15.678901+00'::timestamp with time zone::jsonb
+= !42846
+SELECT '2000-01-01 00:00+03'::timestamp with time zone::jsonb
+= !42846
+SELECT '1969-12-31 23:59:59+00'::timestamp with time zone::jsonb
+= !42846
+SELECT '-infinity'::timestamp with time zone::jsonb
+= !42846
+SELECT NULL::timestamp with time zone::jsonb
+= !42846
+
+# timestamp with time zone to jsonpath
+SELECT '2024-02-29 13:14:15.678901+00'::timestamp with time zone::jsonpath
+= !42846
+SELECT '2000-01-01 00:00+03'::timestamp with time zone::jsonpath
+= !42846
+SELECT '1969-12-31 23:59:59+00'::timestamp with time zone::jsonpath
+= !42846
+SELECT '-infinity'::timestamp with time zone::jsonpath
+= !42846
+SELECT NULL::timestamp with time zone::jsonpath
+= !42846
+
+# timestamp with time zone to text[]
+SELECT '2024-02-29 13:14:15.678901+00'::timestamp with time zone::text[]
+= !42846
+SELECT '2000-01-01 00:00+03'::timestamp with time zone::text[]
+= !42846
+SELECT '1969-12-31 23:59:59+00'::timestamp with time zone::text[]
+= !42846
+SELECT '-infinity'::timestamp with time zone::text[]
+= !42846
+SELECT NULL::timestamp with time zone::text[]
+= !42846
+
+# timestamp with time zone to integer[]
+SELECT '2024-02-29 13:14:15.678901+00'::timestamp with time zone::integer[]
+= !42846
+SELECT '2000-01-01 00:00+03'::timestamp with time zone::integer[]
+= !42846
+SELECT '1969-12-31 23:59:59+00'::timestamp with time zone::integer[]
+= !42846
+SELECT '-infinity'::timestamp with time zone::integer[]
+= !42846
+SELECT NULL::timestamp with time zone::integer[]
+= !42846
+
+# interval to boolean
+SELECT '1 year 2 mons 3 days 04:05:06.789'::interval::boolean
+= !42846
+SELECT '0'::interval::boolean
+= !42846
+SELECT '-1 day'::interval::boolean
+= !42846
+SELECT '36:00:00'::interval::boolean
+= !42846
+SELECT '1 mon -1 day'::interval::boolean
+= !42846
+SELECT NULL::interval::boolean
+= !42846
+
+# interval to smallint
+SELECT '1 year 2 mons 3 days 04:05:06.789'::interval::smallint
+= !42846
+SELECT '0'::interval::smallint
+= !42846
+SELECT '-1 day'::interval::smallint
+= !42846
+SELECT '36:00:00'::interval::smallint
+= !42846
+SELECT '1 mon -1 day'::interval::smallint
+= !42846
+SELECT NULL::interval::smallint
+= !42846
+
+# interval to integer
+SELECT '1 year 2 mons 3 days 04:05:06.789'::interval::integer
+= !42846
+SELECT '0'::interval::integer
+= !42846
+SELECT '-1 day'::interval::integer
+= !42846
+SELECT '36:00:00'::interval::integer
+= !42846
+SELECT '1 mon -1 day'::interval::integer
+= !42846
+SELECT NULL::interval::integer
+= !42846
+
+# interval to bigint
+SELECT '1 year 2 mons 3 days 04:05:06.789'::interval::bigint
+= !42846
+SELECT '0'::interval::bigint
+= !42846
+SELECT '-1 day'::interval::bigint
+= !42846
+SELECT '36:00:00'::interval::bigint
+= !42846
+SELECT '1 mon -1 day'::interval::bigint
+= !42846
+SELECT NULL::interval::bigint
+= !42846
+
+# interval to real
+SELECT '1 year 2 mons 3 days 04:05:06.789'::interval::real
+= !42846
+SELECT '0'::interval::real
+= !42846
+SELECT '-1 day'::interval::real
+= !42846
+SELECT '36:00:00'::interval::real
+= !42846
+SELECT '1 mon -1 day'::interval::real
+= !42846
+SELECT NULL::interval::real
+= !42846
+
+# interval to double precision
+SELECT '1 year 2 mons 3 days 04:05:06.789'::interval::double precision
+= !42846
+SELECT '0'::interval::double precision
+= !42846
+SELECT '-1 day'::interval::double precision
+= !42846
+SELECT '36:00:00'::interval::double precision
+= !42846
+SELECT '1 mon -1 day'::interval::double precision
+= !42846
+SELECT NULL::interval::double precision
+= !42846
+
+# interval to numeric
+SELECT '1 year 2 mons 3 days 04:05:06.789'::interval::numeric
+= !42846
+SELECT '0'::interval::numeric
+= !42846
+SELECT '-1 day'::interval::numeric
+= !42846
+SELECT '36:00:00'::interval::numeric
+= !42846
+SELECT '1 mon -1 day'::interval::numeric
+= !42846
+SELECT NULL::interval::numeric
+= !42846
+
+# interval to text
+SELECT '1 year 2 mons 3 days 04:05:06.789'::interval::text
+= (1 year 2 mons 3 days 04:05:06.789)
+: 25
+SELECT '0'::interval::text
+= (00:00:00)
+: 25
+SELECT '-1 day'::interval::text
+= (-1 days)
+: 25
+SELECT '36:00:00'::interval::text
+= (36:00:00)
+: 25
+SELECT '1 mon -1 day'::interval::text
+= (1 mon -1 days)
+: 25
+SELECT NULL::interval::text
+= (NULL)
+: 25
+
+# interval to character varying
+SELECT '1 year 2 mons 3 days 04:05:06.789'::interval::character varying
+= (1 year 2 mons 3 days 04:05:06.789)
+: 1043
+SELECT '0'::interval::character varying
+= (00:00:00)
+: 1043
+SELECT '-1 day'::interval::character varying
+= (-1 days)
+: 1043
+SELECT '36:00:00'::interval::character varying
+= (36:00:00)
+: 1043
+SELECT '1 mon -1 day'::interval::character varying
+= (1 mon -1 days)
+: 1043
+SELECT NULL::interval::character varying
+= (NULL)
+: 1043
+
+# interval to name
+SELECT '1 year 2 mons 3 days 04:05:06.789'::interval::name
+= (1 year 2 mons 3 days 04:05:06.789)
+: 19
+SELECT '0'::interval::name
+= (00:00:00)
+: 19
+SELECT '-1 day'::interval::name
+= (-1 days)
+: 19
+SELECT '36:00:00'::interval::name
+= (36:00:00)
+: 19
+SELECT '1 mon -1 day'::interval::name
+= (1 mon -1 days)
+: 19
+SELECT NULL::interval::name
+= (NULL)
+: 19
+
+# interval to bytea
+SELECT '1 year 2 mons 3 days 04:05:06.789'::interval::bytea
+= !42846
+SELECT '0'::interval::bytea
+= !42846
+SELECT '-1 day'::interval::bytea
+= !42846
+SELECT '36:00:00'::interval::bytea
+= !42846
+SELECT '1 mon -1 day'::interval::bytea
+= !42846
+SELECT NULL::interval::bytea
+= !42846
+
+# interval to date
+SELECT '1 year 2 mons 3 days 04:05:06.789'::interval::date
+= !42846
+SELECT '0'::interval::date
+= !42846
+SELECT '-1 day'::interval::date
+= !42846
+SELECT '36:00:00'::interval::date
+= !42846
+SELECT '1 mon -1 day'::interval::date
+= !42846
+SELECT NULL::interval::date
+= !42846
+
+# interval to time without time zone
+SELECT '1 year 2 mons 3 days 04:05:06.789'::interval::time without time zone
+= (04:05:06.789)
+: 1083
+SELECT '0'::interval::time without time zone
+= (00:00:00)
+: 1083
+SELECT '-1 day'::interval::time without time zone
+= (00:00:00)
+: 1083
+SELECT '36:00:00'::interval::time without time zone
+= (12:00:00)
+: 1083
+SELECT '1 mon -1 day'::interval::time without time zone
+= (00:00:00)
+: 1083
+SELECT NULL::interval::time without time zone
+= (NULL)
+: 1083
+
+# interval to timestamp without time zone
+SELECT '1 year 2 mons 3 days 04:05:06.789'::interval::timestamp without time zone
+= !42846
+SELECT '0'::interval::timestamp without time zone
+= !42846
+SELECT '-1 day'::interval::timestamp without time zone
+= !42846
+SELECT '36:00:00'::interval::timestamp without time zone
+= !42846
+SELECT '1 mon -1 day'::interval::timestamp without time zone
+= !42846
+SELECT NULL::interval::timestamp without time zone
+= !42846
+
+# interval to timestamp with time zone
+SELECT '1 year 2 mons 3 days 04:05:06.789'::interval::timestamp with time zone
+= !42846
+SELECT '0'::interval::timestamp with time zone
+= !42846
+SELECT '-1 day'::interval::timestamp with time zone
+= !42846
+SELECT '36:00:00'::interval::timestamp with time zone
+= !42846
+SELECT '1 mon -1 day'::interval::timestamp with time zone
+= !42846
+SELECT NULL::interval::timestamp with time zone
+= !42846
+
+# interval to uuid
+SELECT '1 year 2 mons 3 days 04:05:06.789'::interval::uuid
+= !42846
+SELECT '0'::interval::uuid
+= !42846
+SELECT '-1 day'::interval::uuid
+= !42846
+SELECT '36:00:00'::interval::uuid
+= !42846
+SELECT '1 mon -1 day'::interval::uuid
+= !42846
+SELECT NULL::interval::uuid
+= !42846
+
+# interval to json
+SELECT '1 year 2 mons 3 days 04:05:06.789'::interval::json
+= !42846
+SELECT '0'::interval::json
+= !42846
+SELECT '-1 day'::interval::json
+= !42846
+SELECT '36:00:00'::interval::json
+= !42846
+SELECT '1 mon -1 day'::interval::json
+= !42846
+SELECT NULL::interval::json
+= !42846
+
+# interval to jsonb
+SELECT '1 year 2 mons 3 days 04:05:06.789'::interval::jsonb
+= !42846
+SELECT '0'::interval::jsonb
+= !42846
+SELECT '-1 day'::interval::jsonb
+= !42846
+SELECT '36:00:00'::interval::jsonb
+= !42846
+SELECT '1 mon -1 day'::interval::jsonb
+= !42846
+SELECT NULL::interval::jsonb
+= !42846
+
+# interval to jsonpath
+SELECT '1 year 2 mons 3 days 04:05:06.789'::interval::jsonpath
+= !42846
+SELECT '0'::interval::jsonpath
+= !42846
+SELECT '-1 day'::interval::jsonpath
+= !42846
+SELECT '36:00:00'::interval::jsonpath
+= !42846
+SELECT '1 mon -1 day'::interval::jsonpath
+= !42846
+SELECT NULL::interval::jsonpath
+= !42846
+
+# interval to text[]
+SELECT '1 year 2 mons 3 days 04:05:06.789'::interval::text[]
+= !42846
+SELECT '0'::interval::text[]
+= !42846
+SELECT '-1 day'::interval::text[]
+= !42846
+SELECT '36:00:00'::interval::text[]
+= !42846
+SELECT '1 mon -1 day'::interval::text[]
+= !42846
+SELECT NULL::interval::text[]
+= !42846
+
+# interval to integer[]
+SELECT '1 year 2 mons 3 days 04:05:06.789'::interval::integer[]
+= !42846
+SELECT '0'::interval::integer[]
+= !42846
+SELECT '-1 day'::interval::integer[]
+= !42846
+SELECT '36:00:00'::interval::integer[]
+= !42846
+SELECT '1 mon -1 day'::interval::integer[]
+= !42846
+SELECT NULL::interval::integer[]
+= !42846
+
+# uuid to boolean
+SELECT '0190163d-8694-739b-aea5-966c26f8ad91'::uuid::boolean
+= !42846
+SELECT '00000000-0000-0000-0000-000000000000'::uuid::boolean
+= !42846
+SELECT 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11'::uuid::boolean
+= !42846
+SELECT NULL::uuid::boolean
+= !42846
+
+# uuid to smallint
+SELECT '0190163d-8694-739b-aea5-966c26f8ad91'::uuid::smallint
+= !42846
+SELECT '00000000-0000-0000-0000-000000000000'::uuid::smallint
+= !42846
+SELECT 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11'::uuid::smallint
+= !42846
+SELECT NULL::uuid::smallint
+= !42846
+
+# uuid to integer
+SELECT '0190163d-8694-739b-aea5-966c26f8ad91'::uuid::integer
+= !42846
+SELECT '00000000-0000-0000-0000-000000000000'::uuid::integer
+= !42846
+SELECT 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11'::uuid::integer
+= !42846
+SELECT NULL::uuid::integer
+= !42846
+
+# uuid to bigint
+SELECT '0190163d-8694-739b-aea5-966c26f8ad91'::uuid::bigint
+= !42846
+SELECT '00000000-0000-0000-0000-000000000000'::uuid::bigint
+= !42846
+SELECT 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11'::uuid::bigint
+= !42846
+SELECT NULL::uuid::bigint
+= !42846
+
+# uuid to real
+SELECT '0190163d-8694-739b-aea5-966c26f8ad91'::uuid::real
+= !42846
+SELECT '00000000-0000-0000-0000-000000000000'::uuid::real
+= !42846
+SELECT 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11'::uuid::real
+= !42846
+SELECT NULL::uuid::real
+= !42846
+
+# uuid to double precision
+SELECT '0190163d-8694-739b-aea5-966c26f8ad91'::uuid::double precision
+= !42846
+SELECT '00000000-0000-0000-0000-000000000000'::uuid::double precision
+= !42846
+SELECT 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11'::uuid::double precision
+= !42846
+SELECT NULL::uuid::double precision
+= !42846
+
+# uuid to numeric
+SELECT '0190163d-8694-739b-aea5-966c26f8ad91'::uuid::numeric
+= !42846
+SELECT '00000000-0000-0000-0000-000000000000'::uuid::numeric
+= !42846
+SELECT 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11'::uuid::numeric
+= !42846
+SELECT NULL::uuid::numeric
+= !42846
+
+# uuid to text
+SELECT '0190163d-8694-739b-aea5-966c26f8ad91'::uuid::text
+= (0190163d-8694-739b-aea5-966c26f8ad91)
+: 25
+SELECT '00000000-0000-0000-0000-000000000000'::uuid::text
+= (00000000-0000-0000-0000-000000000000)
+: 25
+SELECT 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11'::uuid::text
+= (a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11)
+: 25
+SELECT NULL::uuid::text
+= (NULL)
+: 25
+
+# uuid to character varying
+SELECT '0190163d-8694-739b-aea5-966c26f8ad91'::uuid::character varying
+= (0190163d-8694-739b-aea5-966c26f8ad91)
+: 1043
+SELECT '00000000-0000-0000-0000-000000000000'::uuid::character varying
+= (00000000-0000-0000-0000-000000000000)
+: 1043
+SELECT 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11'::uuid::character varying
+= (a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11)
+: 1043
+SELECT NULL::uuid::character varying
+= (NULL)
+: 1043
+
+# uuid to name
+SELECT '0190163d-8694-739b-aea5-966c26f8ad91'::uuid::name
+= (0190163d-8694-739b-aea5-966c26f8ad91)
+: 19
+SELECT '00000000-0000-0000-0000-000000000000'::uuid::name
+= (00000000-0000-0000-0000-000000000000)
+: 19
+SELECT 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11'::uuid::name
+= (a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11)
+: 19
+SELECT NULL::uuid::name
+= (NULL)
+: 19
+
+# uuid to bytea
+SELECT '0190163d-8694-739b-aea5-966c26f8ad91'::uuid::bytea
+= !42846
+SELECT '00000000-0000-0000-0000-000000000000'::uuid::bytea
+= !42846
+SELECT 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11'::uuid::bytea
+= !42846
+SELECT NULL::uuid::bytea
+= !42846
+
+# uuid to date
+SELECT '0190163d-8694-739b-aea5-966c26f8ad91'::uuid::date
+= !42846
+SELECT '00000000-0000-0000-0000-000000000000'::uuid::date
+= !42846
+SELECT 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11'::uuid::date
+= !42846
+SELECT NULL::uuid::date
+= !42846
+
+# uuid to time without time zone
+SELECT '0190163d-8694-739b-aea5-966c26f8ad91'::uuid::time without time zone
+= !42846
+SELECT '00000000-0000-0000-0000-000000000000'::uuid::time without time zone
+= !42846
+SELECT 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11'::uuid::time without time zone
+= !42846
+SELECT NULL::uuid::time without time zone
+= !42846
+
+# uuid to timestamp without time zone
+SELECT '0190163d-8694-739b-aea5-966c26f8ad91'::uuid::timestamp without time zone
+= !42846
+SELECT '00000000-0000-0000-0000-000000000000'::uuid::timestamp without time zone
+= !42846
+SELECT 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11'::uuid::timestamp without time zone
+= !42846
+SELECT NULL::uuid::timestamp without time zone
+= !42846
+
+# uuid to timestamp with time zone
+SELECT '0190163d-8694-739b-aea5-966c26f8ad91'::uuid::timestamp with time zone
+= !42846
+SELECT '00000000-0000-0000-0000-000000000000'::uuid::timestamp with time zone
+= !42846
+SELECT 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11'::uuid::timestamp with time zone
+= !42846
+SELECT NULL::uuid::timestamp with time zone
+= !42846
+
+# uuid to interval
+SELECT '0190163d-8694-739b-aea5-966c26f8ad91'::uuid::interval
+= !42846
+SELECT '00000000-0000-0000-0000-000000000000'::uuid::interval
+= !42846
+SELECT 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11'::uuid::interval
+= !42846
+SELECT NULL::uuid::interval
+= !42846
+
+# uuid to json
+SELECT '0190163d-8694-739b-aea5-966c26f8ad91'::uuid::json
+= !42846
+SELECT '00000000-0000-0000-0000-000000000000'::uuid::json
+= !42846
+SELECT 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11'::uuid::json
+= !42846
+SELECT NULL::uuid::json
+= !42846
+
+# uuid to jsonb
+SELECT '0190163d-8694-739b-aea5-966c26f8ad91'::uuid::jsonb
+= !42846
+SELECT '00000000-0000-0000-0000-000000000000'::uuid::jsonb
+= !42846
+SELECT 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11'::uuid::jsonb
+= !42846
+SELECT NULL::uuid::jsonb
+= !42846
+
+# uuid to jsonpath
+SELECT '0190163d-8694-739b-aea5-966c26f8ad91'::uuid::jsonpath
+= !42846
+SELECT '00000000-0000-0000-0000-000000000000'::uuid::jsonpath
+= !42846
+SELECT 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11'::uuid::jsonpath
+= !42846
+SELECT NULL::uuid::jsonpath
+= !42846
+
+# uuid to text[]
+SELECT '0190163d-8694-739b-aea5-966c26f8ad91'::uuid::text[]
+= !42846
+SELECT '00000000-0000-0000-0000-000000000000'::uuid::text[]
+= !42846
+SELECT 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11'::uuid::text[]
+= !42846
+SELECT NULL::uuid::text[]
+= !42846
+
+# uuid to integer[]
+SELECT '0190163d-8694-739b-aea5-966c26f8ad91'::uuid::integer[]
+= !42846
+SELECT '00000000-0000-0000-0000-000000000000'::uuid::integer[]
+= !42846
+SELECT 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11'::uuid::integer[]
+= !42846
+SELECT NULL::uuid::integer[]
+= !42846
+
+# json to boolean
+SELECT '{"a": 1, "b": [1, null, "x"], "a": 2}'::json::boolean
+= !42846
+SELECT '[1, "iki", null, {"c": 3.50}]'::json::boolean
+= !42846
+SELECT '5'::json::boolean
+= !42846
+SELECT 'null'::json::boolean
+= !42846
+SELECT '{}'::json::boolean
+= !42846
+SELECT NULL::json::boolean
+= !42846
+
+# json to smallint
+SELECT '{"a": 1, "b": [1, null, "x"], "a": 2}'::json::smallint
+= !42846
+SELECT '[1, "iki", null, {"c": 3.50}]'::json::smallint
+= !42846
+SELECT '5'::json::smallint
+= !42846
+SELECT 'null'::json::smallint
+= !42846
+SELECT '{}'::json::smallint
+= !42846
+SELECT NULL::json::smallint
+= !42846
+
+# json to integer
+SELECT '{"a": 1, "b": [1, null, "x"], "a": 2}'::json::integer
+= !42846
+SELECT '[1, "iki", null, {"c": 3.50}]'::json::integer
+= !42846
+SELECT '5'::json::integer
+= !42846
+SELECT 'null'::json::integer
+= !42846
+SELECT '{}'::json::integer
+= !42846
+SELECT NULL::json::integer
+= !42846
+
+# json to bigint
+SELECT '{"a": 1, "b": [1, null, "x"], "a": 2}'::json::bigint
+= !42846
+SELECT '[1, "iki", null, {"c": 3.50}]'::json::bigint
+= !42846
+SELECT '5'::json::bigint
+= !42846
+SELECT 'null'::json::bigint
+= !42846
+SELECT '{}'::json::bigint
+= !42846
+SELECT NULL::json::bigint
+= !42846
+
+# json to real
+SELECT '{"a": 1, "b": [1, null, "x"], "a": 2}'::json::real
+= !42846
+SELECT '[1, "iki", null, {"c": 3.50}]'::json::real
+= !42846
+SELECT '5'::json::real
+= !42846
+SELECT 'null'::json::real
+= !42846
+SELECT '{}'::json::real
+= !42846
+SELECT NULL::json::real
+= !42846
+
+# json to double precision
+SELECT '{"a": 1, "b": [1, null, "x"], "a": 2}'::json::double precision
+= !42846
+SELECT '[1, "iki", null, {"c": 3.50}]'::json::double precision
+= !42846
+SELECT '5'::json::double precision
+= !42846
+SELECT 'null'::json::double precision
+= !42846
+SELECT '{}'::json::double precision
+= !42846
+SELECT NULL::json::double precision
+= !42846
+
+# json to numeric
+SELECT '{"a": 1, "b": [1, null, "x"], "a": 2}'::json::numeric
+= !42846
+SELECT '[1, "iki", null, {"c": 3.50}]'::json::numeric
+= !42846
+SELECT '5'::json::numeric
+= !42846
+SELECT 'null'::json::numeric
+= !42846
+SELECT '{}'::json::numeric
+= !42846
+SELECT NULL::json::numeric
+= !42846
+
+# json to text
+SELECT '{"a": 1, "b": [1, null, "x"], "a": 2}'::json::text
+= ({"a": 1, "b": [1, null, "x"], "a": 2})
+: 25
+SELECT '[1, "iki", null, {"c": 3.50}]'::json::text
+= ([1, "iki", null, {"c": 3.50}])
+: 25
+SELECT '5'::json::text
+= (5)
+: 25
+SELECT 'null'::json::text
+= (null)
+: 25
+SELECT '{}'::json::text
+= ({})
+: 25
+SELECT NULL::json::text
+= (NULL)
+: 25
+
+# json to character varying
+SELECT '{"a": 1, "b": [1, null, "x"], "a": 2}'::json::character varying
+= ({"a": 1, "b": [1, null, "x"], "a": 2})
+: 1043
+SELECT '[1, "iki", null, {"c": 3.50}]'::json::character varying
+= ([1, "iki", null, {"c": 3.50}])
+: 1043
+SELECT '5'::json::character varying
+= (5)
+: 1043
+SELECT 'null'::json::character varying
+= (null)
+: 1043
+SELECT '{}'::json::character varying
+= ({})
+: 1043
+SELECT NULL::json::character varying
+= (NULL)
+: 1043
+
+# json to name
+SELECT '{"a": 1, "b": [1, null, "x"], "a": 2}'::json::name
+= ({"a": 1, "b": [1, null, "x"], "a": 2})
+: 19
+SELECT '[1, "iki", null, {"c": 3.50}]'::json::name
+= ([1, "iki", null, {"c": 3.50}])
+: 19
+SELECT '5'::json::name
+= (5)
+: 19
+SELECT 'null'::json::name
+= (null)
+: 19
+SELECT '{}'::json::name
+= ({})
+: 19
+SELECT NULL::json::name
+= (NULL)
+: 19
+
+# json to bytea
+SELECT '{"a": 1, "b": [1, null, "x"], "a": 2}'::json::bytea
+= !42846
+SELECT '[1, "iki", null, {"c": 3.50}]'::json::bytea
+= !42846
+SELECT '5'::json::bytea
+= !42846
+SELECT 'null'::json::bytea
+= !42846
+SELECT '{}'::json::bytea
+= !42846
+SELECT NULL::json::bytea
+= !42846
+
+# json to date
+SELECT '{"a": 1, "b": [1, null, "x"], "a": 2}'::json::date
+= !42846
+SELECT '[1, "iki", null, {"c": 3.50}]'::json::date
+= !42846
+SELECT '5'::json::date
+= !42846
+SELECT 'null'::json::date
+= !42846
+SELECT '{}'::json::date
+= !42846
+SELECT NULL::json::date
+= !42846
+
+# json to time without time zone
+SELECT '{"a": 1, "b": [1, null, "x"], "a": 2}'::json::time without time zone
+= !42846
+SELECT '[1, "iki", null, {"c": 3.50}]'::json::time without time zone
+= !42846
+SELECT '5'::json::time without time zone
+= !42846
+SELECT 'null'::json::time without time zone
+= !42846
+SELECT '{}'::json::time without time zone
+= !42846
+SELECT NULL::json::time without time zone
+= !42846
+
+# json to timestamp without time zone
+SELECT '{"a": 1, "b": [1, null, "x"], "a": 2}'::json::timestamp without time zone
+= !42846
+SELECT '[1, "iki", null, {"c": 3.50}]'::json::timestamp without time zone
+= !42846
+SELECT '5'::json::timestamp without time zone
+= !42846
+SELECT 'null'::json::timestamp without time zone
+= !42846
+SELECT '{}'::json::timestamp without time zone
+= !42846
+SELECT NULL::json::timestamp without time zone
+= !42846
+
+# json to timestamp with time zone
+SELECT '{"a": 1, "b": [1, null, "x"], "a": 2}'::json::timestamp with time zone
+= !42846
+SELECT '[1, "iki", null, {"c": 3.50}]'::json::timestamp with time zone
+= !42846
+SELECT '5'::json::timestamp with time zone
+= !42846
+SELECT 'null'::json::timestamp with time zone
+= !42846
+SELECT '{}'::json::timestamp with time zone
+= !42846
+SELECT NULL::json::timestamp with time zone
+= !42846
+
+# json to interval
+SELECT '{"a": 1, "b": [1, null, "x"], "a": 2}'::json::interval
+= !42846
+SELECT '[1, "iki", null, {"c": 3.50}]'::json::interval
+= !42846
+SELECT '5'::json::interval
+= !42846
+SELECT 'null'::json::interval
+= !42846
+SELECT '{}'::json::interval
+= !42846
+SELECT NULL::json::interval
+= !42846
+
+# json to uuid
+SELECT '{"a": 1, "b": [1, null, "x"], "a": 2}'::json::uuid
+= !42846
+SELECT '[1, "iki", null, {"c": 3.50}]'::json::uuid
+= !42846
+SELECT '5'::json::uuid
+= !42846
+SELECT 'null'::json::uuid
+= !42846
+SELECT '{}'::json::uuid
+= !42846
+SELECT NULL::json::uuid
+= !42846
+
+# json to jsonb
+SELECT '{"a": 1, "b": [1, null, "x"], "a": 2}'::json::jsonb
+= ({"a": 2, "b": [1, null, "x"]})
+: 3802
+SELECT '[1, "iki", null, {"c": 3.50}]'::json::jsonb
+= ([1, "iki", null, {"c": 3.50}])
+: 3802
+SELECT '5'::json::jsonb
+= (5)
+: 3802
+SELECT 'null'::json::jsonb
+= (null)
+: 3802
+SELECT '{}'::json::jsonb
+= ({})
+: 3802
+SELECT NULL::json::jsonb
+= (NULL)
+: 3802
+
+# json to jsonpath
+SELECT '{"a": 1, "b": [1, null, "x"], "a": 2}'::json::jsonpath
+= !42846
+SELECT '[1, "iki", null, {"c": 3.50}]'::json::jsonpath
+= !42846
+SELECT '5'::json::jsonpath
+= !42846
+SELECT 'null'::json::jsonpath
+= !42846
+SELECT '{}'::json::jsonpath
+= !42846
+SELECT NULL::json::jsonpath
+= !42846
+
+# json to text[]
+SELECT '{"a": 1, "b": [1, null, "x"], "a": 2}'::json::text[]
+= !42846
+SELECT '[1, "iki", null, {"c": 3.50}]'::json::text[]
+= !42846
+SELECT '5'::json::text[]
+= !42846
+SELECT 'null'::json::text[]
+= !42846
+SELECT '{}'::json::text[]
+= !42846
+SELECT NULL::json::text[]
+= !42846
+
+# json to integer[]
+SELECT '{"a": 1, "b": [1, null, "x"], "a": 2}'::json::integer[]
+= !42846
+SELECT '[1, "iki", null, {"c": 3.50}]'::json::integer[]
+= !42846
+SELECT '5'::json::integer[]
+= !42846
+SELECT 'null'::json::integer[]
+= !42846
+SELECT '{}'::json::integer[]
+= !42846
+SELECT NULL::json::integer[]
+= !42846
+
+# jsonb to boolean
+SELECT '{"a": 1, "b": [1, null, "x"], "c": {"d": true}}'::jsonb::boolean
+= !22023
+SELECT '[1, "iki", null, {"c": 3.50}]'::jsonb::boolean
+= !22023
+SELECT '"s"'::jsonb::boolean
+= !22023
+SELECT 'null'::jsonb::boolean
+= (NULL)
+: 16
+SELECT '[]'::jsonb::boolean
+= !22023
+SELECT NULL::jsonb::boolean
+= (NULL)
+: 16
+
+# jsonb to smallint
+SELECT '{"a": 1, "b": [1, null, "x"], "c": {"d": true}}'::jsonb::smallint
+= !22023
+SELECT '[1, "iki", null, {"c": 3.50}]'::jsonb::smallint
+= !22023
+SELECT '"s"'::jsonb::smallint
+= !22023
+SELECT 'null'::jsonb::smallint
+= (NULL)
+: 21
+SELECT '[]'::jsonb::smallint
+= !22023
+SELECT NULL::jsonb::smallint
+= (NULL)
+: 21
+
+# jsonb to integer
+SELECT '{"a": 1, "b": [1, null, "x"], "c": {"d": true}}'::jsonb::integer
+= !22023
+SELECT '[1, "iki", null, {"c": 3.50}]'::jsonb::integer
+= !22023
+SELECT '"s"'::jsonb::integer
+= !22023
+SELECT 'null'::jsonb::integer
+= (NULL)
+: 23
+SELECT '[]'::jsonb::integer
+= !22023
+SELECT NULL::jsonb::integer
+= (NULL)
+: 23
+
+# jsonb to bigint
+SELECT '{"a": 1, "b": [1, null, "x"], "c": {"d": true}}'::jsonb::bigint
+= !22023
+SELECT '[1, "iki", null, {"c": 3.50}]'::jsonb::bigint
+= !22023
+SELECT '"s"'::jsonb::bigint
+= !22023
+SELECT 'null'::jsonb::bigint
+= (NULL)
+: 20
+SELECT '[]'::jsonb::bigint
+= !22023
+SELECT NULL::jsonb::bigint
+= (NULL)
+: 20
+
+# jsonb to real
+SELECT '{"a": 1, "b": [1, null, "x"], "c": {"d": true}}'::jsonb::real
+= !22023
+SELECT '[1, "iki", null, {"c": 3.50}]'::jsonb::real
+= !22023
+SELECT '"s"'::jsonb::real
+= !22023
+SELECT 'null'::jsonb::real
+= (NULL)
+: 700
+SELECT '[]'::jsonb::real
+= !22023
+SELECT NULL::jsonb::real
+= (NULL)
+: 700
+
+# jsonb to double precision
+SELECT '{"a": 1, "b": [1, null, "x"], "c": {"d": true}}'::jsonb::double precision
+= !22023
+SELECT '[1, "iki", null, {"c": 3.50}]'::jsonb::double precision
+= !22023
+SELECT '"s"'::jsonb::double precision
+= !22023
+SELECT 'null'::jsonb::double precision
+= (NULL)
+: 701
+SELECT '[]'::jsonb::double precision
+= !22023
+SELECT NULL::jsonb::double precision
+= (NULL)
+: 701
+
+# jsonb to numeric
+SELECT '{"a": 1, "b": [1, null, "x"], "c": {"d": true}}'::jsonb::numeric
+= !22023
+SELECT '[1, "iki", null, {"c": 3.50}]'::jsonb::numeric
+= !22023
+SELECT '"s"'::jsonb::numeric
+= !22023
+SELECT 'null'::jsonb::numeric
+= (NULL)
+: 1700
+SELECT '[]'::jsonb::numeric
+= !22023
+SELECT NULL::jsonb::numeric
+= (NULL)
+: 1700
+
+# jsonb to text
+SELECT '{"a": 1, "b": [1, null, "x"], "c": {"d": true}}'::jsonb::text
+= ({"a": 1, "b": [1, null, "x"], "c": {"d": true}})
+: 25
+SELECT '[1, "iki", null, {"c": 3.50}]'::jsonb::text
+= ([1, "iki", null, {"c": 3.50}])
+: 25
+SELECT '"s"'::jsonb::text
+= ("s")
+: 25
+SELECT 'null'::jsonb::text
+= (null)
+: 25
+SELECT '[]'::jsonb::text
+= ([])
+: 25
+SELECT NULL::jsonb::text
+= (NULL)
+: 25
+
+# jsonb to character varying
+SELECT '{"a": 1, "b": [1, null, "x"], "c": {"d": true}}'::jsonb::character varying
+= ({"a": 1, "b": [1, null, "x"], "c": {"d": true}})
+: 1043
+SELECT '[1, "iki", null, {"c": 3.50}]'::jsonb::character varying
+= ([1, "iki", null, {"c": 3.50}])
+: 1043
+SELECT '"s"'::jsonb::character varying
+= ("s")
+: 1043
+SELECT 'null'::jsonb::character varying
+= (null)
+: 1043
+SELECT '[]'::jsonb::character varying
+= ([])
+: 1043
+SELECT NULL::jsonb::character varying
+= (NULL)
+: 1043
+
+# jsonb to name
+SELECT '{"a": 1, "b": [1, null, "x"], "c": {"d": true}}'::jsonb::name
+= ({"a": 1, "b": [1, null, "x"], "c": {"d": true}})
+: 19
+SELECT '[1, "iki", null, {"c": 3.50}]'::jsonb::name
+= ([1, "iki", null, {"c": 3.50}])
+: 19
+SELECT '"s"'::jsonb::name
+= ("s")
+: 19
+SELECT 'null'::jsonb::name
+= (null)
+: 19
+SELECT '[]'::jsonb::name
+= ([])
+: 19
+SELECT NULL::jsonb::name
+= (NULL)
+: 19
+
+# jsonb to bytea
+SELECT '{"a": 1, "b": [1, null, "x"], "c": {"d": true}}'::jsonb::bytea
+= !42846
+SELECT '[1, "iki", null, {"c": 3.50}]'::jsonb::bytea
+= !42846
+SELECT '"s"'::jsonb::bytea
+= !42846
+SELECT 'null'::jsonb::bytea
+= !42846
+SELECT '[]'::jsonb::bytea
+= !42846
+SELECT NULL::jsonb::bytea
+= !42846
+
+# jsonb to date
+SELECT '{"a": 1, "b": [1, null, "x"], "c": {"d": true}}'::jsonb::date
+= !42846
+SELECT '[1, "iki", null, {"c": 3.50}]'::jsonb::date
+= !42846
+SELECT '"s"'::jsonb::date
+= !42846
+SELECT 'null'::jsonb::date
+= !42846
+SELECT '[]'::jsonb::date
+= !42846
+SELECT NULL::jsonb::date
+= !42846
+
+# jsonb to time without time zone
+SELECT '{"a": 1, "b": [1, null, "x"], "c": {"d": true}}'::jsonb::time without time zone
+= !42846
+SELECT '[1, "iki", null, {"c": 3.50}]'::jsonb::time without time zone
+= !42846
+SELECT '"s"'::jsonb::time without time zone
+= !42846
+SELECT 'null'::jsonb::time without time zone
+= !42846
+SELECT '[]'::jsonb::time without time zone
+= !42846
+SELECT NULL::jsonb::time without time zone
+= !42846
+
+# jsonb to timestamp without time zone
+SELECT '{"a": 1, "b": [1, null, "x"], "c": {"d": true}}'::jsonb::timestamp without time zone
+= !42846
+SELECT '[1, "iki", null, {"c": 3.50}]'::jsonb::timestamp without time zone
+= !42846
+SELECT '"s"'::jsonb::timestamp without time zone
+= !42846
+SELECT 'null'::jsonb::timestamp without time zone
+= !42846
+SELECT '[]'::jsonb::timestamp without time zone
+= !42846
+SELECT NULL::jsonb::timestamp without time zone
+= !42846
+
+# jsonb to timestamp with time zone
+SELECT '{"a": 1, "b": [1, null, "x"], "c": {"d": true}}'::jsonb::timestamp with time zone
+= !42846
+SELECT '[1, "iki", null, {"c": 3.50}]'::jsonb::timestamp with time zone
+= !42846
+SELECT '"s"'::jsonb::timestamp with time zone
+= !42846
+SELECT 'null'::jsonb::timestamp with time zone
+= !42846
+SELECT '[]'::jsonb::timestamp with time zone
+= !42846
+SELECT NULL::jsonb::timestamp with time zone
+= !42846
+
+# jsonb to interval
+SELECT '{"a": 1, "b": [1, null, "x"], "c": {"d": true}}'::jsonb::interval
+= !42846
+SELECT '[1, "iki", null, {"c": 3.50}]'::jsonb::interval
+= !42846
+SELECT '"s"'::jsonb::interval
+= !42846
+SELECT 'null'::jsonb::interval
+= !42846
+SELECT '[]'::jsonb::interval
+= !42846
+SELECT NULL::jsonb::interval
+= !42846
+
+# jsonb to uuid
+SELECT '{"a": 1, "b": [1, null, "x"], "c": {"d": true}}'::jsonb::uuid
+= !42846
+SELECT '[1, "iki", null, {"c": 3.50}]'::jsonb::uuid
+= !42846
+SELECT '"s"'::jsonb::uuid
+= !42846
+SELECT 'null'::jsonb::uuid
+= !42846
+SELECT '[]'::jsonb::uuid
+= !42846
+SELECT NULL::jsonb::uuid
+= !42846
+
+# jsonb to json
+SELECT '{"a": 1, "b": [1, null, "x"], "c": {"d": true}}'::jsonb::json
+= ({"a": 1, "b": [1, null, "x"], "c": {"d": true}})
+: 114
+SELECT '[1, "iki", null, {"c": 3.50}]'::jsonb::json
+= ([1, "iki", null, {"c": 3.50}])
+: 114
+SELECT '"s"'::jsonb::json
+= ("s")
+: 114
+SELECT 'null'::jsonb::json
+= (null)
+: 114
+SELECT '[]'::jsonb::json
+= ([])
+: 114
+SELECT NULL::jsonb::json
+= (NULL)
+: 114
+
+# jsonb to jsonpath
+SELECT '{"a": 1, "b": [1, null, "x"], "c": {"d": true}}'::jsonb::jsonpath
+= !42846
+SELECT '[1, "iki", null, {"c": 3.50}]'::jsonb::jsonpath
+= !42846
+SELECT '"s"'::jsonb::jsonpath
+= !42846
+SELECT 'null'::jsonb::jsonpath
+= !42846
+SELECT '[]'::jsonb::jsonpath
+= !42846
+SELECT NULL::jsonb::jsonpath
+= !42846
+
+# jsonb to text[]
+SELECT '{"a": 1, "b": [1, null, "x"], "c": {"d": true}}'::jsonb::text[]
+= !42846
+SELECT '[1, "iki", null, {"c": 3.50}]'::jsonb::text[]
+= !42846
+SELECT '"s"'::jsonb::text[]
+= !42846
+SELECT 'null'::jsonb::text[]
+= !42846
+SELECT '[]'::jsonb::text[]
+= !42846
+SELECT NULL::jsonb::text[]
+= !42846
+
+# jsonb to integer[]
+SELECT '{"a": 1, "b": [1, null, "x"], "c": {"d": true}}'::jsonb::integer[]
+= !42846
+SELECT '[1, "iki", null, {"c": 3.50}]'::jsonb::integer[]
+= !42846
+SELECT '"s"'::jsonb::integer[]
+= !42846
+SELECT 'null'::jsonb::integer[]
+= !42846
+SELECT '[]'::jsonb::integer[]
+= !42846
+SELECT NULL::jsonb::integer[]
+= !42846
+
+# jsonpath to boolean
+SELECT '$.a'::jsonpath::boolean
+= !42846
+SELECT '$[*]'::jsonpath::boolean
+= !42846
+SELECT '$.b[1 to 2]'::jsonpath::boolean
+= !42846
+SELECT '$.**.c'::jsonpath::boolean
+= !42846
+SELECT '$.a > 0'::jsonpath::boolean
+= !42846
+SELECT NULL::jsonpath::boolean
+= !42846
+
+# jsonpath to smallint
+SELECT '$.a'::jsonpath::smallint
+= !42846
+SELECT '$[*]'::jsonpath::smallint
+= !42846
+SELECT '$.b[1 to 2]'::jsonpath::smallint
+= !42846
+SELECT '$.**.c'::jsonpath::smallint
+= !42846
+SELECT '$.a > 0'::jsonpath::smallint
+= !42846
+SELECT NULL::jsonpath::smallint
+= !42846
+
+# jsonpath to integer
+SELECT '$.a'::jsonpath::integer
+= !42846
+SELECT '$[*]'::jsonpath::integer
+= !42846
+SELECT '$.b[1 to 2]'::jsonpath::integer
+= !42846
+SELECT '$.**.c'::jsonpath::integer
+= !42846
+SELECT '$.a > 0'::jsonpath::integer
+= !42846
+SELECT NULL::jsonpath::integer
+= !42846
+
+# jsonpath to bigint
+SELECT '$.a'::jsonpath::bigint
+= !42846
+SELECT '$[*]'::jsonpath::bigint
+= !42846
+SELECT '$.b[1 to 2]'::jsonpath::bigint
+= !42846
+SELECT '$.**.c'::jsonpath::bigint
+= !42846
+SELECT '$.a > 0'::jsonpath::bigint
+= !42846
+SELECT NULL::jsonpath::bigint
+= !42846
+
+# jsonpath to real
+SELECT '$.a'::jsonpath::real
+= !42846
+SELECT '$[*]'::jsonpath::real
+= !42846
+SELECT '$.b[1 to 2]'::jsonpath::real
+= !42846
+SELECT '$.**.c'::jsonpath::real
+= !42846
+SELECT '$.a > 0'::jsonpath::real
+= !42846
+SELECT NULL::jsonpath::real
+= !42846
+
+# jsonpath to double precision
+SELECT '$.a'::jsonpath::double precision
+= !42846
+SELECT '$[*]'::jsonpath::double precision
+= !42846
+SELECT '$.b[1 to 2]'::jsonpath::double precision
+= !42846
+SELECT '$.**.c'::jsonpath::double precision
+= !42846
+SELECT '$.a > 0'::jsonpath::double precision
+= !42846
+SELECT NULL::jsonpath::double precision
+= !42846
+
+# jsonpath to numeric
+SELECT '$.a'::jsonpath::numeric
+= !42846
+SELECT '$[*]'::jsonpath::numeric
+= !42846
+SELECT '$.b[1 to 2]'::jsonpath::numeric
+= !42846
+SELECT '$.**.c'::jsonpath::numeric
+= !42846
+SELECT '$.a > 0'::jsonpath::numeric
+= !42846
+SELECT NULL::jsonpath::numeric
+= !42846
+
+# jsonpath to text
+SELECT '$.a'::jsonpath::text
+= ($."a")
+: 25
+SELECT '$[*]'::jsonpath::text
+= ($[*])
+: 25
+SELECT '$.b[1 to 2]'::jsonpath::text
+= ($."b"[1 to 2])
+: 25
+SELECT '$.**.c'::jsonpath::text
+= ($.**."c")
+: 25
+SELECT '$.a > 0'::jsonpath::text
+= (($."a" > 0))
+: 25
+SELECT NULL::jsonpath::text
+= (NULL)
+: 25
+
+# jsonpath to character varying
+SELECT '$.a'::jsonpath::character varying
+= ($."a")
+: 1043
+SELECT '$[*]'::jsonpath::character varying
+= ($[*])
+: 1043
+SELECT '$.b[1 to 2]'::jsonpath::character varying
+= ($."b"[1 to 2])
+: 1043
+SELECT '$.**.c'::jsonpath::character varying
+= ($.**."c")
+: 1043
+SELECT '$.a > 0'::jsonpath::character varying
+= (($."a" > 0))
+: 1043
+SELECT NULL::jsonpath::character varying
+= (NULL)
+: 1043
+
+# jsonpath to name
+SELECT '$.a'::jsonpath::name
+= ($."a")
+: 19
+SELECT '$[*]'::jsonpath::name
+= ($[*])
+: 19
+SELECT '$.b[1 to 2]'::jsonpath::name
+= ($."b"[1 to 2])
+: 19
+SELECT '$.**.c'::jsonpath::name
+= ($.**."c")
+: 19
+SELECT '$.a > 0'::jsonpath::name
+= (($."a" > 0))
+: 19
+SELECT NULL::jsonpath::name
+= (NULL)
+: 19
+
+# jsonpath to bytea
+SELECT '$.a'::jsonpath::bytea
+= !42846
+SELECT '$[*]'::jsonpath::bytea
+= !42846
+SELECT '$.b[1 to 2]'::jsonpath::bytea
+= !42846
+SELECT '$.**.c'::jsonpath::bytea
+= !42846
+SELECT '$.a > 0'::jsonpath::bytea
+= !42846
+SELECT NULL::jsonpath::bytea
+= !42846
+
+# jsonpath to date
+SELECT '$.a'::jsonpath::date
+= !42846
+SELECT '$[*]'::jsonpath::date
+= !42846
+SELECT '$.b[1 to 2]'::jsonpath::date
+= !42846
+SELECT '$.**.c'::jsonpath::date
+= !42846
+SELECT '$.a > 0'::jsonpath::date
+= !42846
+SELECT NULL::jsonpath::date
+= !42846
+
+# jsonpath to time without time zone
+SELECT '$.a'::jsonpath::time without time zone
+= !42846
+SELECT '$[*]'::jsonpath::time without time zone
+= !42846
+SELECT '$.b[1 to 2]'::jsonpath::time without time zone
+= !42846
+SELECT '$.**.c'::jsonpath::time without time zone
+= !42846
+SELECT '$.a > 0'::jsonpath::time without time zone
+= !42846
+SELECT NULL::jsonpath::time without time zone
+= !42846
+
+# jsonpath to timestamp without time zone
+SELECT '$.a'::jsonpath::timestamp without time zone
+= !42846
+SELECT '$[*]'::jsonpath::timestamp without time zone
+= !42846
+SELECT '$.b[1 to 2]'::jsonpath::timestamp without time zone
+= !42846
+SELECT '$.**.c'::jsonpath::timestamp without time zone
+= !42846
+SELECT '$.a > 0'::jsonpath::timestamp without time zone
+= !42846
+SELECT NULL::jsonpath::timestamp without time zone
+= !42846
+
+# jsonpath to timestamp with time zone
+SELECT '$.a'::jsonpath::timestamp with time zone
+= !42846
+SELECT '$[*]'::jsonpath::timestamp with time zone
+= !42846
+SELECT '$.b[1 to 2]'::jsonpath::timestamp with time zone
+= !42846
+SELECT '$.**.c'::jsonpath::timestamp with time zone
+= !42846
+SELECT '$.a > 0'::jsonpath::timestamp with time zone
+= !42846
+SELECT NULL::jsonpath::timestamp with time zone
+= !42846
+
+# jsonpath to interval
+SELECT '$.a'::jsonpath::interval
+= !42846
+SELECT '$[*]'::jsonpath::interval
+= !42846
+SELECT '$.b[1 to 2]'::jsonpath::interval
+= !42846
+SELECT '$.**.c'::jsonpath::interval
+= !42846
+SELECT '$.a > 0'::jsonpath::interval
+= !42846
+SELECT NULL::jsonpath::interval
+= !42846
+
+# jsonpath to uuid
+SELECT '$.a'::jsonpath::uuid
+= !42846
+SELECT '$[*]'::jsonpath::uuid
+= !42846
+SELECT '$.b[1 to 2]'::jsonpath::uuid
+= !42846
+SELECT '$.**.c'::jsonpath::uuid
+= !42846
+SELECT '$.a > 0'::jsonpath::uuid
+= !42846
+SELECT NULL::jsonpath::uuid
+= !42846
+
+# jsonpath to json
+SELECT '$.a'::jsonpath::json
+= !42846
+SELECT '$[*]'::jsonpath::json
+= !42846
+SELECT '$.b[1 to 2]'::jsonpath::json
+= !42846
+SELECT '$.**.c'::jsonpath::json
+= !42846
+SELECT '$.a > 0'::jsonpath::json
+= !42846
+SELECT NULL::jsonpath::json
+= !42846
+
+# jsonpath to jsonb
+SELECT '$.a'::jsonpath::jsonb
+= !42846
+SELECT '$[*]'::jsonpath::jsonb
+= !42846
+SELECT '$.b[1 to 2]'::jsonpath::jsonb
+= !42846
+SELECT '$.**.c'::jsonpath::jsonb
+= !42846
+SELECT '$.a > 0'::jsonpath::jsonb
+= !42846
+SELECT NULL::jsonpath::jsonb
+= !42846
+
+# jsonpath to text[]
+SELECT '$.a'::jsonpath::text[]
+= !42846
+SELECT '$[*]'::jsonpath::text[]
+= !42846
+SELECT '$.b[1 to 2]'::jsonpath::text[]
+= !42846
+SELECT '$.**.c'::jsonpath::text[]
+= !42846
+SELECT '$.a > 0'::jsonpath::text[]
+= !42846
+SELECT NULL::jsonpath::text[]
+= !42846
+
+# jsonpath to integer[]
+SELECT '$.a'::jsonpath::integer[]
+= !42846
+SELECT '$[*]'::jsonpath::integer[]
+= !42846
+SELECT '$.b[1 to 2]'::jsonpath::integer[]
+= !42846
+SELECT '$.**.c'::jsonpath::integer[]
+= !42846
+SELECT '$.a > 0'::jsonpath::integer[]
+= !42846
+SELECT NULL::jsonpath::integer[]
+= !42846
+
+# text[] to boolean
+SELECT '{a,b,NULL,c}'::text[]::boolean
+= !42846
+SELECT '{}'::text[]::boolean
+= !42846
+SELECT '{"x y",""}'::text[]::boolean
+= !42846
+SELECT '{{a,1},{b,2}}'::text[]::boolean
+= !42846
+SELECT NULL::text[]::boolean
+= !42846
+
+# text[] to smallint
+SELECT '{a,b,NULL,c}'::text[]::smallint
+= !42846
+SELECT '{}'::text[]::smallint
+= !42846
+SELECT '{"x y",""}'::text[]::smallint
+= !42846
+SELECT '{{a,1},{b,2}}'::text[]::smallint
+= !42846
+SELECT NULL::text[]::smallint
+= !42846
+
+# text[] to integer
+SELECT '{a,b,NULL,c}'::text[]::integer
+= !42846
+SELECT '{}'::text[]::integer
+= !42846
+SELECT '{"x y",""}'::text[]::integer
+= !42846
+SELECT '{{a,1},{b,2}}'::text[]::integer
+= !42846
+SELECT NULL::text[]::integer
+= !42846
+
+# text[] to bigint
+SELECT '{a,b,NULL,c}'::text[]::bigint
+= !42846
+SELECT '{}'::text[]::bigint
+= !42846
+SELECT '{"x y",""}'::text[]::bigint
+= !42846
+SELECT '{{a,1},{b,2}}'::text[]::bigint
+= !42846
+SELECT NULL::text[]::bigint
+= !42846
+
+# text[] to real
+SELECT '{a,b,NULL,c}'::text[]::real
+= !42846
+SELECT '{}'::text[]::real
+= !42846
+SELECT '{"x y",""}'::text[]::real
+= !42846
+SELECT '{{a,1},{b,2}}'::text[]::real
+= !42846
+SELECT NULL::text[]::real
+= !42846
+
+# text[] to double precision
+SELECT '{a,b,NULL,c}'::text[]::double precision
+= !42846
+SELECT '{}'::text[]::double precision
+= !42846
+SELECT '{"x y",""}'::text[]::double precision
+= !42846
+SELECT '{{a,1},{b,2}}'::text[]::double precision
+= !42846
+SELECT NULL::text[]::double precision
+= !42846
+
+# text[] to numeric
+SELECT '{a,b,NULL,c}'::text[]::numeric
+= !42846
+SELECT '{}'::text[]::numeric
+= !42846
+SELECT '{"x y",""}'::text[]::numeric
+= !42846
+SELECT '{{a,1},{b,2}}'::text[]::numeric
+= !42846
+SELECT NULL::text[]::numeric
+= !42846
+
+# text[] to text
+SELECT '{a,b,NULL,c}'::text[]::text
+= ({a,b,NULL,c})
+: 25
+SELECT '{}'::text[]::text
+= ({})
+: 25
+SELECT '{"x y",""}'::text[]::text
+= ({"x y",""})
+: 25
+SELECT '{{a,1},{b,2}}'::text[]::text
+= ({{a,1},{b,2}})
+: 25
+SELECT NULL::text[]::text
+= (NULL)
+: 25
+
+# text[] to character varying
+SELECT '{a,b,NULL,c}'::text[]::character varying
+= ({a,b,NULL,c})
+: 1043
+SELECT '{}'::text[]::character varying
+= ({})
+: 1043
+SELECT '{"x y",""}'::text[]::character varying
+= ({"x y",""})
+: 1043
+SELECT '{{a,1},{b,2}}'::text[]::character varying
+= ({{a,1},{b,2}})
+: 1043
+SELECT NULL::text[]::character varying
+= (NULL)
+: 1043
+
+# text[] to name
+SELECT '{a,b,NULL,c}'::text[]::name
+= ({a,b,NULL,c})
+: 19
+SELECT '{}'::text[]::name
+= ({})
+: 19
+SELECT '{"x y",""}'::text[]::name
+= ({"x y",""})
+: 19
+SELECT '{{a,1},{b,2}}'::text[]::name
+= ({{a,1},{b,2}})
+: 19
+SELECT NULL::text[]::name
+= (NULL)
+: 19
+
+# text[] to bytea
+SELECT '{a,b,NULL,c}'::text[]::bytea
+= !42846
+SELECT '{}'::text[]::bytea
+= !42846
+SELECT '{"x y",""}'::text[]::bytea
+= !42846
+SELECT '{{a,1},{b,2}}'::text[]::bytea
+= !42846
+SELECT NULL::text[]::bytea
+= !42846
+
+# text[] to date
+SELECT '{a,b,NULL,c}'::text[]::date
+= !42846
+SELECT '{}'::text[]::date
+= !42846
+SELECT '{"x y",""}'::text[]::date
+= !42846
+SELECT '{{a,1},{b,2}}'::text[]::date
+= !42846
+SELECT NULL::text[]::date
+= !42846
+
+# text[] to time without time zone
+SELECT '{a,b,NULL,c}'::text[]::time without time zone
+= !42846
+SELECT '{}'::text[]::time without time zone
+= !42846
+SELECT '{"x y",""}'::text[]::time without time zone
+= !42846
+SELECT '{{a,1},{b,2}}'::text[]::time without time zone
+= !42846
+SELECT NULL::text[]::time without time zone
+= !42846
+
+# text[] to timestamp without time zone
+SELECT '{a,b,NULL,c}'::text[]::timestamp without time zone
+= !42846
+SELECT '{}'::text[]::timestamp without time zone
+= !42846
+SELECT '{"x y",""}'::text[]::timestamp without time zone
+= !42846
+SELECT '{{a,1},{b,2}}'::text[]::timestamp without time zone
+= !42846
+SELECT NULL::text[]::timestamp without time zone
+= !42846
+
+# text[] to timestamp with time zone
+SELECT '{a,b,NULL,c}'::text[]::timestamp with time zone
+= !42846
+SELECT '{}'::text[]::timestamp with time zone
+= !42846
+SELECT '{"x y",""}'::text[]::timestamp with time zone
+= !42846
+SELECT '{{a,1},{b,2}}'::text[]::timestamp with time zone
+= !42846
+SELECT NULL::text[]::timestamp with time zone
+= !42846
+
+# text[] to interval
+SELECT '{a,b,NULL,c}'::text[]::interval
+= !42846
+SELECT '{}'::text[]::interval
+= !42846
+SELECT '{"x y",""}'::text[]::interval
+= !42846
+SELECT '{{a,1},{b,2}}'::text[]::interval
+= !42846
+SELECT NULL::text[]::interval
+= !42846
+
+# text[] to uuid
+SELECT '{a,b,NULL,c}'::text[]::uuid
+= !42846
+SELECT '{}'::text[]::uuid
+= !42846
+SELECT '{"x y",""}'::text[]::uuid
+= !42846
+SELECT '{{a,1},{b,2}}'::text[]::uuid
+= !42846
+SELECT NULL::text[]::uuid
+= !42846
+
+# text[] to json
+SELECT '{a,b,NULL,c}'::text[]::json
+= !42846
+SELECT '{}'::text[]::json
+= !42846
+SELECT '{"x y",""}'::text[]::json
+= !42846
+SELECT '{{a,1},{b,2}}'::text[]::json
+= !42846
+SELECT NULL::text[]::json
+= !42846
+
+# text[] to jsonb
+SELECT '{a,b,NULL,c}'::text[]::jsonb
+= !42846
+SELECT '{}'::text[]::jsonb
+= !42846
+SELECT '{"x y",""}'::text[]::jsonb
+= !42846
+SELECT '{{a,1},{b,2}}'::text[]::jsonb
+= !42846
+SELECT NULL::text[]::jsonb
+= !42846
+
+# text[] to jsonpath
+SELECT '{a,b,NULL,c}'::text[]::jsonpath
+= !42846
+SELECT '{}'::text[]::jsonpath
+= !42846
+SELECT '{"x y",""}'::text[]::jsonpath
+= !42846
+SELECT '{{a,1},{b,2}}'::text[]::jsonpath
+= !42846
+SELECT NULL::text[]::jsonpath
+= !42846
+
+# text[] to integer[]
+SELECT '{a,b,NULL,c}'::text[]::integer[]
+= !22P02
+SELECT '{}'::text[]::integer[]
+= ({})
+: 1007
+SELECT '{"x y",""}'::text[]::integer[]
+= !22P02
+SELECT '{{a,1},{b,2}}'::text[]::integer[]
+= !22P02
+SELECT NULL::text[]::integer[]
+= (NULL)
+: 1007
+
+# integer[] to boolean
+SELECT '{3,1,2}'::integer[]::boolean
+= !42846
+SELECT '{}'::integer[]::boolean
+= !42846
+SELECT '{1,NULL,3}'::integer[]::boolean
+= !42846
+SELECT '{{1,2},{3,4}}'::integer[]::boolean
+= !42846
+SELECT NULL::integer[]::boolean
+= !42846
+
+# integer[] to smallint
+SELECT '{3,1,2}'::integer[]::smallint
+= !42846
+SELECT '{}'::integer[]::smallint
+= !42846
+SELECT '{1,NULL,3}'::integer[]::smallint
+= !42846
+SELECT '{{1,2},{3,4}}'::integer[]::smallint
+= !42846
+SELECT NULL::integer[]::smallint
+= !42846
+
+# integer[] to integer
+SELECT '{3,1,2}'::integer[]::integer
+= !42846
+SELECT '{}'::integer[]::integer
+= !42846
+SELECT '{1,NULL,3}'::integer[]::integer
+= !42846
+SELECT '{{1,2},{3,4}}'::integer[]::integer
+= !42846
+SELECT NULL::integer[]::integer
+= !42846
+
+# integer[] to bigint
+SELECT '{3,1,2}'::integer[]::bigint
+= !42846
+SELECT '{}'::integer[]::bigint
+= !42846
+SELECT '{1,NULL,3}'::integer[]::bigint
+= !42846
+SELECT '{{1,2},{3,4}}'::integer[]::bigint
+= !42846
+SELECT NULL::integer[]::bigint
+= !42846
+
+# integer[] to real
+SELECT '{3,1,2}'::integer[]::real
+= !42846
+SELECT '{}'::integer[]::real
+= !42846
+SELECT '{1,NULL,3}'::integer[]::real
+= !42846
+SELECT '{{1,2},{3,4}}'::integer[]::real
+= !42846
+SELECT NULL::integer[]::real
+= !42846
+
+# integer[] to double precision
+SELECT '{3,1,2}'::integer[]::double precision
+= !42846
+SELECT '{}'::integer[]::double precision
+= !42846
+SELECT '{1,NULL,3}'::integer[]::double precision
+= !42846
+SELECT '{{1,2},{3,4}}'::integer[]::double precision
+= !42846
+SELECT NULL::integer[]::double precision
+= !42846
+
+# integer[] to numeric
+SELECT '{3,1,2}'::integer[]::numeric
+= !42846
+SELECT '{}'::integer[]::numeric
+= !42846
+SELECT '{1,NULL,3}'::integer[]::numeric
+= !42846
+SELECT '{{1,2},{3,4}}'::integer[]::numeric
+= !42846
+SELECT NULL::integer[]::numeric
+= !42846
+
+# integer[] to text
+SELECT '{3,1,2}'::integer[]::text
+= ({3,1,2})
+: 25
+SELECT '{}'::integer[]::text
+= ({})
+: 25
+SELECT '{1,NULL,3}'::integer[]::text
+= ({1,NULL,3})
+: 25
+SELECT '{{1,2},{3,4}}'::integer[]::text
+= ({{1,2},{3,4}})
+: 25
+SELECT NULL::integer[]::text
+= (NULL)
+: 25
+
+# integer[] to character varying
+SELECT '{3,1,2}'::integer[]::character varying
+= ({3,1,2})
+: 1043
+SELECT '{}'::integer[]::character varying
+= ({})
+: 1043
+SELECT '{1,NULL,3}'::integer[]::character varying
+= ({1,NULL,3})
+: 1043
+SELECT '{{1,2},{3,4}}'::integer[]::character varying
+= ({{1,2},{3,4}})
+: 1043
+SELECT NULL::integer[]::character varying
+= (NULL)
+: 1043
+
+# integer[] to name
+SELECT '{3,1,2}'::integer[]::name
+= ({3,1,2})
+: 19
+SELECT '{}'::integer[]::name
+= ({})
+: 19
+SELECT '{1,NULL,3}'::integer[]::name
+= ({1,NULL,3})
+: 19
+SELECT '{{1,2},{3,4}}'::integer[]::name
+= ({{1,2},{3,4}})
+: 19
+SELECT NULL::integer[]::name
+= (NULL)
+: 19
+
+# integer[] to bytea
+SELECT '{3,1,2}'::integer[]::bytea
+= !42846
+SELECT '{}'::integer[]::bytea
+= !42846
+SELECT '{1,NULL,3}'::integer[]::bytea
+= !42846
+SELECT '{{1,2},{3,4}}'::integer[]::bytea
+= !42846
+SELECT NULL::integer[]::bytea
+= !42846
+
+# integer[] to date
+SELECT '{3,1,2}'::integer[]::date
+= !42846
+SELECT '{}'::integer[]::date
+= !42846
+SELECT '{1,NULL,3}'::integer[]::date
+= !42846
+SELECT '{{1,2},{3,4}}'::integer[]::date
+= !42846
+SELECT NULL::integer[]::date
+= !42846
+
+# integer[] to time without time zone
+SELECT '{3,1,2}'::integer[]::time without time zone
+= !42846
+SELECT '{}'::integer[]::time without time zone
+= !42846
+SELECT '{1,NULL,3}'::integer[]::time without time zone
+= !42846
+SELECT '{{1,2},{3,4}}'::integer[]::time without time zone
+= !42846
+SELECT NULL::integer[]::time without time zone
+= !42846
+
+# integer[] to timestamp without time zone
+SELECT '{3,1,2}'::integer[]::timestamp without time zone
+= !42846
+SELECT '{}'::integer[]::timestamp without time zone
+= !42846
+SELECT '{1,NULL,3}'::integer[]::timestamp without time zone
+= !42846
+SELECT '{{1,2},{3,4}}'::integer[]::timestamp without time zone
+= !42846
+SELECT NULL::integer[]::timestamp without time zone
+= !42846
+
+# integer[] to timestamp with time zone
+SELECT '{3,1,2}'::integer[]::timestamp with time zone
+= !42846
+SELECT '{}'::integer[]::timestamp with time zone
+= !42846
+SELECT '{1,NULL,3}'::integer[]::timestamp with time zone
+= !42846
+SELECT '{{1,2},{3,4}}'::integer[]::timestamp with time zone
+= !42846
+SELECT NULL::integer[]::timestamp with time zone
+= !42846
+
+# integer[] to interval
+SELECT '{3,1,2}'::integer[]::interval
+= !42846
+SELECT '{}'::integer[]::interval
+= !42846
+SELECT '{1,NULL,3}'::integer[]::interval
+= !42846
+SELECT '{{1,2},{3,4}}'::integer[]::interval
+= !42846
+SELECT NULL::integer[]::interval
+= !42846
+
+# integer[] to uuid
+SELECT '{3,1,2}'::integer[]::uuid
+= !42846
+SELECT '{}'::integer[]::uuid
+= !42846
+SELECT '{1,NULL,3}'::integer[]::uuid
+= !42846
+SELECT '{{1,2},{3,4}}'::integer[]::uuid
+= !42846
+SELECT NULL::integer[]::uuid
+= !42846
+
+# integer[] to json
+SELECT '{3,1,2}'::integer[]::json
+= !42846
+SELECT '{}'::integer[]::json
+= !42846
+SELECT '{1,NULL,3}'::integer[]::json
+= !42846
+SELECT '{{1,2},{3,4}}'::integer[]::json
+= !42846
+SELECT NULL::integer[]::json
+= !42846
+
+# integer[] to jsonb
+SELECT '{3,1,2}'::integer[]::jsonb
+= !42846
+SELECT '{}'::integer[]::jsonb
+= !42846
+SELECT '{1,NULL,3}'::integer[]::jsonb
+= !42846
+SELECT '{{1,2},{3,4}}'::integer[]::jsonb
+= !42846
+SELECT NULL::integer[]::jsonb
+= !42846
+
+# integer[] to jsonpath
+SELECT '{3,1,2}'::integer[]::jsonpath
+= !42846
+SELECT '{}'::integer[]::jsonpath
+= !42846
+SELECT '{1,NULL,3}'::integer[]::jsonpath
+= !42846
+SELECT '{{1,2},{3,4}}'::integer[]::jsonpath
+= !42846
+SELECT NULL::integer[]::jsonpath
+= !42846
+
+# integer[] to text[]
+SELECT '{3,1,2}'::integer[]::text[]
+= ({3,1,2})
+: 1009
+SELECT '{}'::integer[]::text[]
+= ({})
+: 1009
+SELECT '{1,NULL,3}'::integer[]::text[]
+= ({1,NULL,3})
+: 1009
+SELECT '{{1,2},{3,4}}'::integer[]::text[]
+= ({{1,2},{3,4}})
+: 1009
+SELECT NULL::integer[]::text[]
+= (NULL)
+: 1009
+
+# text in quotes to integer
+SELECT ' 12 '::integer
+= (12)
+: 23
+SELECT '1.5'::integer
+= !22P02
+SELECT '0x1F'::integer
+= (31)
+: 23
+SELECT '1_000'::integer
+= (1000)
+: 23
+SELECT 'abc'::integer
+= !22P02
+SELECT '2147483648'::integer
+= !22003
+SELECT '+7'::integer
+= (7)
+: 23
+
+# text in quotes to numeric(5,2)
+SELECT '123.456'::numeric(5,2)
+= (123.46)
+: 1700
+SELECT '999.995'::numeric(5,2)
+= !22003
+SELECT '-0.005'::numeric(5,2)
+= (-0.01)
+: 1700
+SELECT 'NaN'::numeric(5,2)
+= (NaN)
+: 1700
+
+# text in quotes to varchar(3)
+SELECT 'abcdef'::varchar(3)
+= (abc)
+: 1043
+SELECT 'ab'::varchar(3)
+= (ab)
+: 1043
+
+# text in quotes to char(4)
+SELECT 'ab'::char(4)
+= (ab  )
+: 1042
+SELECT 'abcdef'::char(4)
+= (abcd)
+: 1042
+
+# text in quotes to boolean
+SELECT 'yes'::boolean
+= (t)
+: 16
+SELECT 'off'::boolean
+= (f)
+: 16
+SELECT 't'::boolean
+= (t)
+: 16
+SELECT 'maybe'::boolean
+= !22P02
+SELECT '1'::boolean
+= (t)
+: 16
+
+# text in quotes to double precision
+SELECT '1e400'::double precision
+= !22003
+SELECT 'inf'::double precision
+= (Infinity)
+: 701
+SELECT ' 2 '::double precision
+= (2)
+: 701
+SELECT '1e-400'::double precision
+= !22003
+
+# text in quotes to timestamp(2)
+SELECT '2024-01-01 10:20:30.129'::timestamp(2)
+= (2024-01-01 10:20:30.13)
+: 1114
+SELECT '2024-13-01'::timestamp(2)
+= !22008
+
+# text in quotes to time(0)
+SELECT '10:20:30.5'::time(0)
+= (10:20:31)
+: 1083
+SELECT '24:00'::time(0)
+= (24:00:00)
+: 1083
+SELECT '25:00'::time(0)
+= !22008
+
+# text in quotes to interval
+SELECT '1 year 5 days'::interval
+= (1 year 5 days)
+: 1186
+SELECT 'P1Y2M3DT4H5M6S'::interval
+= (1 year 2 mons 3 days 04:05:06)
+: 1186
+SELECT '2 weeks ago'::interval
+= (-14 days)
+: 1186
+SELECT '1.5 days'::interval
+= (1 day 12:00:00)
+: 1186
+SELECT 'abc'::interval
+= !22007
+
+# text in quotes to date
+SELECT '20240229'::date
+= (2024-02-29)
+: 1082
+SELECT 'Feb 29 2024'::date
+= (2024-02-29)
+: 1082
+SELECT '2023-02-29'::date
+= !22008
+
+# text in quotes to uuid
+SELECT 'A0EEBC999C0B4EF8BB6D6BB9BD380A11'::uuid
+= (a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11)
+: 2950
+SELECT 'x'::uuid
+= !22P02
+
+# text in quotes to jsonb
+SELECT '{"a":1e2}'::jsonb
+= ({"a": 100})
+: 3802
+SELECT '{a:1}'::jsonb
+= !22P02
+SELECT '[1,]'::jsonb
+= !22P02
+
+# text in quotes to integer[]
+SELECT '{1,2'::integer[]
+= !22P02
+SELECT '[0:1]={5,6}'::integer[]
+= ([0:1]={5,6})
+: 1007
+SELECT '{a}'::integer[]
+= !22P02
+
+# text in quotes to bytea
+SELECT 'abc'::bytea
+= (\\x616263)
+: 17
+SELECT '\xZZ'::bytea
+= !22023
+SELECT 'a\\b'::bytea
+= (\\x615c62)
+: 17

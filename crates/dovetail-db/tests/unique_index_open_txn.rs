@@ -27,7 +27,7 @@ const INDEXES: [&str; 4] = [
     "CREATE UNIQUE INDEX u ON t (v)",
     "CREATE UNIQUE INDEX u ON t (v, w)",
     "CREATE UNIQUE INDEX u ON t (v) WHERE v > 0",
-    "CREATE UNIQUE INDEX u ON t ((d->>'$.k'))",
+    "CREATE UNIQUE INDEX u ON t ((d->>'k'))",
 ];
 
 fn insert(id: i64, v: i64) -> String {
@@ -78,7 +78,7 @@ fn assert_unique(db: &Database, case: &str) {
 }
 
 fn is_conflict<T>(result: &Result<T, DovetailError>) -> bool {
-    matches!(result, Err(DovetailError::TxnAborted(_)))
+    matches!(result, Err(ref e) if e.sqlstate() == "40001")
 }
 
 /// Regression: the index was created, and the rollback brought the duplicate back.
@@ -117,7 +117,7 @@ fn new_index_protects_keys_of_open_transactions() {
                 } else {
                     conn.rollback().unwrap();
                     let again = db.execute_sql(&insert(2, 7));
-                    assert!(matches!(again, Err(DovetailError::DuplicateKey)), "{case}");
+                    assert!(matches!(again, Err(ref e) if e.sqlstate() == "23505"), "{case}");
                 }
                 assert_unique(&db, &case);
             }
@@ -152,7 +152,7 @@ fn keys_of_uncommitted_changes_cannot_be_taken() {
                         } else {
                             a.rollback().unwrap();
                             let again = b.execute_sql(&second);
-                            assert!(matches!(again, Err(DovetailError::DuplicateKey)), "{case}");
+                            assert!(matches!(again, Err(ref e) if e.sqlstate() == "23505"), "{case}");
                         }
                         assert_unique(&db, &case);
                     }
@@ -305,11 +305,11 @@ fn direct_writes_are_checked() {
     let row = |id: i64, v: i64| (id, vec![Value::Int64(id), Value::Int64(v)]);
     let put = |id, v| db.put_row_i64(table, id, &row(id, v).1);
     put(1, 7).unwrap();
-    assert!(matches!(put(2, 7), Err(DovetailError::DuplicateKey)));
+    assert!(matches!(put(2, 7), Err(ref e) if e.sqlstate() == "23505"));
     put(1, 7).unwrap();
     let batch = |rows: &[(i64, Vec<Value>)]| db.insert_batch_i64(table, rows);
-    assert!(matches!(batch(&[row(2, 5), row(3, 5)]), Err(DovetailError::DuplicateKey)));
-    assert!(matches!(batch(&[row(2, 5), row(3, 7)]), Err(DovetailError::DuplicateKey)));
+    assert!(matches!(batch(&[row(2, 5), row(3, 5)]), Err(ref e) if e.sqlstate() == "23505"));
+    assert!(matches!(batch(&[row(2, 5), row(3, 7)]), Err(ref e) if e.sqlstate() == "23505"));
     batch(&[row(1, 8), row(2, 7)]).unwrap();
     db.delete_batch_i64(table, &[1]).unwrap();
     put(3, 8).unwrap();

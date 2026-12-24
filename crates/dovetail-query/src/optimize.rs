@@ -577,7 +577,7 @@ fn access(scan: &Scan, conditions: &[Expr], is_known: &dyn Fn(&Expr) -> bool) ->
             IndexKind::FullText => {
                 for condition in conditions {
                     let Expr::Call(call) = condition else { continue };
-                    if let ("fts_match", [text, query]) = (call.function.0.name, &call.args[..]) {
+                    if let ("@@" | "fts_match", [text, query]) = (call.function.0.name, &call.args[..]) {
                         if *text == Expr::Column(scan.offset + def.columns[0]) && is_value(query) {
                             offer(60, Access::Search { index, query: query.clone() });
                         }
@@ -589,30 +589,22 @@ fn access(scan: &Scan, conditions: &[Expr], is_known: &dyn Fn(&Expr) -> bool) ->
     best.map(|b| b.1)
 }
 
-/// The path of `column ->> 'a'` or `column #>> '{a,b}'` in the form `$.a.b`.
+/// The path of `column ->> 'a'` or `column -> 'a' ->> 'b'` in the form `$.a.b`. `None` for keys that
+/// this form cannot tell from a longer path.
 pub fn json_path(e: &Expr, column: usize) -> Option<String> {
-    let Expr::Call(call) = e else { return None };
-    let [document, key] = &call.args[..] else { return None };
-    let Expr::Const(key) = key else { return None };
-    fn steps(e: &Expr, column: usize) -> Option<String> {
-        if *e == Expr::Column(column) {
-            return Some("$".into());
-        }
+    fn steps(e: &Expr, column: usize, operator: &str) -> Option<String> {
         let Expr::Call(call) = e else { return None };
-        let ([document, Expr::Const(key)], "->") = (&call.args[..], call.function.0.name) else { return None };
-        steps(document, column).and_then(|path| step(path, key))
-    }
-    fn step(path: String, key: &Value) -> Option<String> {
+        let [document, Expr::Const(key)] = &call.args[..] else { return None };
+        if call.function.0.name != operator {
+            return None;
+        }
+        let path = if *document == Expr::Column(column) { "$".into() } else { steps(document, column, "->")? };
         match key {
-            Value::Text(key) => Some(format!("{path}.{key}")),
-            Value::Int64(n) if *n >= 0 => Some(format!("{path}[{n}]")),
+            Value::Text(key) if dovetail_sql::is_path_key(key) => Some(format!("{path}.{key}")),
             _ => None,
         }
     }
-    match call.function.0.name {
-        "->>" => steps(document, column).and_then(|path| step(path, key)),
-        _ => None,
-    }
+    steps(e, column, "->>")
 }
 
 // ---------------------------------------------------------------------------------------------

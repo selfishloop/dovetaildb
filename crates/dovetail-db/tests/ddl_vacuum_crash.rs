@@ -110,13 +110,14 @@ fn ddl_survives_a_crash_while_a_write_transaction_is_open() {
         "CREATE TABLE a (id BIGINT PRIMARY KEY, u BIGINT UNIQUE)",
         "INSERT INTO a VALUES (1, 5)",
         "CREATE INDEX t_v ON t (v)",
+        "DROP INDEX doomed_idx",
+        // From here on the transaction has changed `t`, so that nobody else can change its indexes.
         "CREATE INDEX t_s ON t USING fts (s)",
         "INSERT INTO t VALUES (9999, 4242, 'late zebra')",
         "DELETE FROM t WHERE id = 9999",
         "CREATE VIEW w AS SELECT id FROM t WHERE v = 1000",
         "CREATE TABLE j (id BIGINT PRIMARY KEY, d JSONB)",
         "INSERT INTO j VALUES (1, '{\"brand_new_key\": 5}')",
-        "DROP INDEX doomed_idx",
         "DROP TABLE doomed",
         "DROP VIEW w",
     ];

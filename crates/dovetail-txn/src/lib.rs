@@ -4,7 +4,7 @@ mod status_table;
 pub mod version_store;
 
 pub use lock_manager::RowLockManager;
-pub use snapshot::{Snapshot, Timestamp, TxnManager, TxnStatus, VisibilityGuard};
+pub use snapshot::{ReadSnapshot, Snapshot, Timestamp, TxnManager, TxnStatus, VisibilityGuard};
 pub use version_store::{IndexChange, OldVersion, VersionPositions, VersionStore};
 
 #[cfg(test)]

@@ -33,7 +33,7 @@ impl Drop for TempDb {
 const INDEXES: [(&str, &str); 5] = [
     ("btree", "CREATE INDEX ix ON t (g)"),
     ("composite", "CREATE INDEX ix ON t (g, k)"),
-    ("path", "CREATE INDEX ix ON t ((d->>'$.g'))"),
+    ("path", "CREATE INDEX ix ON t ((d->>'g'))"),
     ("gin", "CREATE INDEX ix ON t USING gin (d)"),
     ("fts", "CREATE INDEX ix ON t USING fts (s)"),
 ];
@@ -42,7 +42,7 @@ fn condition(index: &str, g: i64) -> String {
     match index {
         "btree" => format!("g = {g}"),
         "composite" => format!("g = {g} AND k = 1"),
-        "path" => format!("d->>'$.g' = '{g}'"),
+        "path" => format!("d->>'g' = '{g}'"),
         "gin" => format!("d @> '{{\"g\": \"{g}\"}}'"),
         _ => format!("s @@ 'grp{g}'"),
     }

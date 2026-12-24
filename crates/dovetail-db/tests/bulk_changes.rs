@@ -192,9 +192,9 @@ fn assignments_see_the_old_row() {
         assert!(both(&mut c, &format!("UPDATE {{t}} SET {set}")).unwrap() > 100, "{set}");
         both(&mut c, &format!("UPDATE {{t}} SET {set} RETURNING *")).unwrap();
     }
-    // The value does not fit the type, which matters only if there is a row.
+    // The value does not fit the type, which matters even if there is no row.
     both(&mut c, "UPDATE {t} SET a = 'word'").unwrap_err();
-    assert_eq!(both(&mut c, "UPDATE {t} SET a = 'word' WHERE id > 5000").unwrap(), 0);
+    both(&mut c, "UPDATE {t} SET a = 'word' WHERE id > 5000").unwrap_err();
     drop((c, db));
     std::fs::remove_dir_all(&dir).unwrap();
 }

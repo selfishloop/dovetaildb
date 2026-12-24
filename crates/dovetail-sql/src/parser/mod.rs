@@ -1,4 +1,5 @@
 mod ddl;
+pub use ddl::is_path_key;
 mod expr;
 mod query;
 
@@ -307,6 +308,13 @@ impl Parser {
                 }
             }
             "SHOW" => self.parse_show()?,
+            "SET" => self.parse_set()?,
+            "RESET" if self.consume_kw("ALL") => Statement::Reset(None),
+            "RESET" => Statement::Reset(Some(self.parse_setting_name()?)),
+            "DISCARD" => {
+                self.expect_kw("ALL")?;
+                Statement::DiscardAll
+            }
             "DESCRIBE" | "DESC" => Statement::DescribeTable(self.parse_qualified_name()?),
             "PRAGMA" => {
                 let name = self.expect_ident()?.to_ascii_lowercase();
@@ -447,9 +455,71 @@ impl Parser {
             let named = self.consume_kw("FROM") || self.consume_kw("ON");
             ShowKind::Indexes(if named { Some(self.parse_qualified_name()?) } else { None })
         } else {
-            return Err(self.unexpected());
+            return Ok(Statement::ShowSetting(self.parse_setting_name()?));
         };
         Ok(Statement::Show(kind))
+    }
+
+    fn parse_setting_name(&mut self) -> Result<String> {
+        if self.consume_kws(&["TIME", "ZONE"]) {
+            return Ok("timezone".into());
+        }
+        if self.consume_kws(&["TRANSACTION", "ISOLATION", "LEVEL"]) {
+            return Ok("transaction_isolation".into());
+        }
+        let mut name = self.parse_label()?;
+        while self.consume_token(&Token::Dot) {
+            name = format!("{name}.{}", self.parse_label()?);
+        }
+        Ok(name.to_ascii_lowercase())
+    }
+
+    fn parse_set(&mut self) -> Result<Statement> {
+        if self.consume_kws(&["SESSION", "CHARACTERISTICS", "AS", "TRANSACTION"]) {
+            return Ok(Statement::SetTransaction { read_only: self.parse_transaction_modes()?, session: true });
+        }
+        if self.consume_kw("TRANSACTION") {
+            return Ok(Statement::SetTransaction { read_only: self.parse_transaction_modes()?, session: false });
+        }
+        let local = self.consume_kw("LOCAL");
+        if !local {
+            self.consume_kw("SESSION");
+        }
+        for word in ["AUTHORIZATION", "ROLE", "CONSTRAINTS"] {
+            if self.consume_kw(word) {
+                return Err(DovetailError::unsupported(format!("SET {word}")));
+            }
+        }
+        let is_zone = self.consume_kws(&["TIME", "ZONE"]);
+        let name = if is_zone {
+            "timezone".to_owned()
+        } else if self.consume_kw("NAMES") {
+            "client_encoding".to_owned()
+        } else {
+            let name = self.parse_setting_name()?;
+            if !self.consume_token(&Token::Op("=")) {
+                self.expect_kw("TO")?;
+            }
+            name
+        };
+        if self.consume_kw("DEFAULT") || is_zone && self.consume_kw("LOCAL") {
+            return Ok(Statement::Set { name, value: None, local });
+        }
+        let is_names = name == "search_path";
+        let values = self.comma_list(|p| {
+            let minus = p.consume_token(&Token::Op("-"));
+            Ok(match p.advance() {
+                Token::Number(n) if minus => format!("-{n}"),
+                Token::Number(n) if !minus => n,
+                Token::String(s) | Token::Quoted(s) if is_names => {
+                    let is_plain = s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
+                    if is_plain && !s.is_empty() { s } else { format!("\"{}\"", s.replace('"', "\"\"")) }
+                }
+                Token::String(s) | Token::Quoted(s) | Token::Ident(s) if !minus => s,
+                _ => return Err(p.unexpected_before()),
+            })
+        })?;
+        Ok(Statement::Set { name, value: Some(values.join(", ")), local })
     }
 
     fn parse_copy(&mut self) -> Result<Statement> {

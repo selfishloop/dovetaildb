@@ -767,6 +767,14 @@ impl JsonIndex {
                 return Ok(None);
             }
         }
+        if let JsonIndexKind::PathExpression { compiled_path, .. } = &self.kind {
+            let view = RowView::new(row_bytes, schema)?;
+            let document = view.get_bytes(self.json_col_idx).map(DjbRef::new).transpose()?;
+            let value = document.and_then(|d| d.extract_compiled_path(compiled_path));
+            if value.is_some_and(|v| matches!(v.tag(), DjbTag::Array | DjbTag::Object)) {
+                return Err(DovetailError::unsupported("an object or array as the value of a unique index on JSON"));
+            }
+        }
         let mut keys = Vec::new();
         self.extract_keys_for_row(schema, &[0; 8], row_bytes, &mut keys)?;
         Ok(keys.pop().map(|mut key| {

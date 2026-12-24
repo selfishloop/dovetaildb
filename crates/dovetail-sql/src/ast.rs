@@ -84,6 +84,15 @@ pub enum Statement {
     Explain(Box<Statement>),
     ExplainAnalyze(Box<Statement>),
     Show(ShowKind),
+    /// `value` is `None` for DEFAULT.
+    Set { name: String, value: Option<String>, local: bool },
+    /// `SET TRANSACTION`, or for all later ones if `session`
+    SetTransaction { read_only: Option<bool>, session: bool },
+    /// One setting or all
+    Reset(Option<String>),
+    /// `all` for all settings
+    ShowSetting(String),
+    DiscardAll,
     DescribeTable(String),
     Pragma { name: String, arg: Option<String> },
     Copy(CopyStmt),
@@ -734,5 +743,53 @@ impl Expr {
         };
         self.for_each_child(&mut |e| found |= e.uses_column(column));
         found
+    }
+}
+
+impl Statement {
+    /// What the server answers when the statement is done. `count` is the number of rows.
+    pub fn command_tag(&self, count: u64) -> String {
+        use Statement::*;
+        let name = match self {
+            Insert(_) => return format!("INSERT 0 {count}"),
+            Update(_) => return format!("UPDATE {count}"),
+            Delete(_) => return format!("DELETE {count}"),
+            Select(_) => return format!("SELECT {count}"),
+            Copy(_) => return format!("COPY {count}"),
+            CreateTable(stmt) if stmt.as_query.is_some() && stmt.with_data => return format!("SELECT {count}"),
+            CreateTable(stmt) if stmt.as_query.is_some() => "CREATE TABLE AS",
+            CreateTable(_) => "CREATE TABLE",
+            CreateSchema { .. } => "CREATE SCHEMA",
+            DropSchema { .. } => "DROP SCHEMA",
+            CreateSequence { .. } => "CREATE SEQUENCE",
+            AlterSequence { .. } | Rename { kind: RelationKind::Sequence, .. } => "ALTER SEQUENCE",
+            DropSequence { .. } => "DROP SEQUENCE",
+            Rename { kind: RelationKind::Index, .. } => "ALTER INDEX",
+            Rename { kind: RelationKind::View, .. } => "ALTER VIEW",
+            Comment { .. } => "COMMENT",
+            DropTable { .. } => "DROP TABLE",
+            AlterTable { .. } => "ALTER TABLE",
+            TruncateTable { .. } => "TRUNCATE TABLE",
+            CreateIndex(_) => "CREATE INDEX",
+            DropIndex { .. } => "DROP INDEX",
+            CreateView { .. } => "CREATE VIEW",
+            DropView { .. } => "DROP VIEW",
+            CreateTrigger(_) => "CREATE TRIGGER",
+            DropTrigger { .. } => "DROP TRIGGER",
+            Begin { .. } => "BEGIN",
+            Commit { .. } => "COMMIT",
+            Rollback { .. } | RollbackToSavepoint(_) => "ROLLBACK",
+            Savepoint(_) => "SAVEPOINT",
+            ReleaseSavepoint(_) => "RELEASE",
+            Checkpoint => "CHECKPOINT",
+            Vacuum | VacuumInto(_) => "VACUUM",
+            Analyze { .. } => "ANALYZE",
+            Explain(_) | ExplainAnalyze(_) => "EXPLAIN",
+            Set { .. } | SetTransaction { .. } => "SET",
+            Reset(_) => "RESET",
+            Show(_) | ShowSetting(_) | DescribeTable(_) | Pragma { .. } => "SHOW",
+            DiscardAll => "DISCARD ALL",
+        };
+        name.to_owned()
     }
 }

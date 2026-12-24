@@ -228,6 +228,23 @@ impl<'w> Writer<'w> {
         Writer::new(cx, tx, 0).statement(planned, params)
     }
 
+    /// Runs an INSERT for each of many sets of parameters as one statement. Returns the number of rows.
+    pub fn run_many(
+        cx: &'w Context<'w>,
+        tx: &'w mut Tx,
+        planned: &Planned,
+        next: &mut dyn FnMut() -> Result<Option<Vec<Value>>>,
+    ) -> Result<u64> {
+        let Planned::Insert(insert) = planned else { return Err(DovetailError::sql("XX000", "not an INSERT")) };
+        let mut writer = Writer::new(cx, tx, 0);
+        let mut affected = 0;
+        while let Some(params) = next()? {
+            affected += writer.insert(insert, &Env::new(cx, &params))?.affected;
+        }
+        writer.finish()?;
+        Ok(affected)
+    }
+
     fn new(cx: &'w Context<'w>, tx: &'w mut Tx, depth: usize) -> Self {
         Writer { cx, tx, queue: VecDeque::new(), depth, bodies: HashMap::new(), lookups: HashMap::new() }
     }
@@ -662,7 +679,7 @@ impl<'w> Writer<'w> {
                 let equal = columns.iter().enumerate().map(|(i, c)| Ast::BinaryOp {
                     left: Box::new(Ast::Column { table: None, name: entry.schema.columns[*c].name.clone(), at: At::NOWHERE }),
                     op: BinaryOp::Eq,
-                    right: Box::new(Ast::Param(i)),
+                    right: Box::new(Ast::Param(i + 1)),
                 });
                 let all = equal.reduce(|a, b| Ast::BinaryOp { left: Box::new(a), op: BinaryOp::And, right: Box::new(b) });
                 let stmt = DeleteStmt {

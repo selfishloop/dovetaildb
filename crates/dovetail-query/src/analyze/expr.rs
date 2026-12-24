@@ -217,12 +217,14 @@ impl Analyzer<'_> {
     pub(crate) fn expr(&self, e: &Ast, ctx: &mut Ctx) -> Result<Typed> {
         Ok(match e {
             Ast::Literal(literal) => self.literal(literal)?,
-            Ast::Param(i) => {
+            // The first one is $1.
+            Ast::Param(number) => {
+                let i = number - 1;
                 let mut params = self.params.borrow_mut();
-                if params.len() <= *i {
+                if params.len() <= i {
                     params.resize(i + 1, SqlType::Unknown);
                 }
-                Typed::new(Expr::Param(*i), params[*i].clone())
+                Typed::new(Expr::Param(i), params[i].clone())
             }
             Ast::Column { table, name, at } => self.column(table.as_deref(), name, *at, ctx)?,
             Ast::BinaryOp { left, op: op @ (BinaryOp::And | BinaryOp::Or), right } => {

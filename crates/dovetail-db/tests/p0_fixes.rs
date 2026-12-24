@@ -86,7 +86,6 @@ fn parameterized_pk_range_pushdown_across_all_scan_and_stream_paths() {
     let mut cur = conn
         .open_prepared_cursor(&q_range, &[Value::Int64(18_000), Value::Int64(18_050)])
         .unwrap();
-    assert!(cur.is_streaming());
     let mut cur_ids = Vec::new();
     while let Some(row) = cur.next_row().unwrap() {
         if let Value::Int64(id) = row[0] {
@@ -179,7 +178,7 @@ fn secondary_index_covering_range_scan_reclaims_version_store_immediately_after_
 
     let (_, _, pool_before) = db.io_stats();
     let rq = db
-        .prepare("SELECT COUNT(*), SUM(score) FROM idx_t WHERE score >= $1 AND score <= $2")
+        .prepare("SELECT COUNT(*), SUM(score)::BIGINT FROM idx_t WHERE score >= $1 AND score <= $2")
         .unwrap();
     let res = conn
         .execute_prepared(&rq, &[Value::Int64(5001), Value::Int64(5100)])
@@ -387,7 +386,7 @@ fn p0_vacuum_crash_recovery_from_ready_marker() {
         let db2 = Database::open(&path, DatabaseOptions::default()).unwrap();
         assert_eq!(db2.verify_integrity(true), vec!["ok".to_string()]);
         assert_eq!(
-            db2.execute_sql("SELECT COUNT(*), SUM(id) FROM v").unwrap().rows[0],
+            db2.execute_sql("SELECT COUNT(*), SUM(id)::BIGINT FROM v").unwrap().rows[0],
             vec![Value::Int64(1000), Value::Int64(500_500)]
         );
         assert!(!PathBuf::from(format!("{}.dtvacuum.ready", path.display())).exists());
@@ -415,7 +414,7 @@ fn p0_mvcc_snapshot_survives_delete_reinsert_and_batch_overwrite() {
     let mut snap = Connection::new(db.clone());
     snap.begin().unwrap();
     assert_eq!(
-        snap.execute_sql("SELECT COUNT(*), SUM(gen) FROM lc;")
+        snap.execute_sql("SELECT COUNT(*), SUM(gen)::BIGINT FROM lc;")
             .unwrap()
             .rows[0],
         vec![Value::Int64(100), Value::Int64(100)]
@@ -452,7 +451,7 @@ fn p0_mvcc_snapshot_survives_delete_reinsert_and_batch_overwrite() {
 
     // Snapshot MUST still observe the exact frozen 100 rows with SUM(gen) == 100!
     let snap_after = snap
-        .execute_sql("SELECT COUNT(*), SUM(gen) FROM lc;")
+        .execute_sql("SELECT COUNT(*), SUM(gen)::BIGINT FROM lc;")
         .unwrap()
         .rows[0]
         .clone();

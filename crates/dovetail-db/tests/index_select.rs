@@ -203,7 +203,8 @@ fn groups_are_consistent_next_to_writers() {
                             conn.commit().unwrap();
                             commits.fetch_add(1, Relaxed);
                         }
-                        Ok(()) | Err(DovetailError::TxnAborted(_)) => conn.rollback().unwrap(),
+                        Ok(()) => conn.rollback().unwrap(),
+                        Err(e) if e.sqlstate() == "40001" => conn.rollback().unwrap(),
                         Err(e) => panic!("{e:?}"),
                     }
                 }
@@ -270,9 +271,14 @@ fn keys_that_change_are_noticed() {
     early.begin().unwrap();
     early.execute_sql("INSERT INTO s VALUES (100, 1, 0)").unwrap();
     early.execute_sql("UPDATE s SET g = 2 WHERE id = 0").unwrap();
-    db.execute_sql("CREATE INDEX sg ON s (g)").unwrap();
-    assert_eq!(now(), (0..10).collect::<Vec<_>>());
-    early.rollback().unwrap();
+    std::thread::scope(|scope| {
+        // Waits for the transaction.
+        let index = scope.spawn(|| db.execute_sql("CREATE INDEX sg ON s (g)").map(|_| ()));
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert!(!index.is_finished());
+        early.rollback().unwrap();
+        index.join().unwrap().unwrap();
+    });
     assert_eq!(now(), (0..10).collect::<Vec<_>>());
 
     // Open transactions: with another column, with the indexed one, and a savepoint.

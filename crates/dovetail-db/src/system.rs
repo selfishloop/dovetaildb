@@ -1465,6 +1465,7 @@ fn advisory(cx: &Context, name: &str, args: &[Value]) -> Result<Value> {
         "pg_advisory_unlock" => Value::Bool(locks.unlock(key, session, shared)),
         lock => {
             let (tries, in_transaction) = (lock.starts_with("pg_try"), lock.contains("xact"));
+            cx.session.has_locked.set(true);
             let got = locks.lock(key, session, shared, in_transaction, !tries)?;
             if tries { Value::Bool(got) } else { text("") }
         }

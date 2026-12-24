@@ -27,7 +27,7 @@ impl Drop for TempDb {
 const INDEXES: [(&str, &str); 5] = [
     ("btree", "CREATE INDEX btree ON t (v)"),
     ("composite", "CREATE INDEX composite ON t (v, s)"),
-    ("path", "CREATE INDEX path ON t ((d->>'$.k'))"),
+    ("path", "CREATE INDEX path ON t ((d->>'k'))"),
     ("gin", "CREATE INDEX gin ON t USING gin (d)"),
     ("fts", "CREATE INDEX fts ON t USING fts (s)"),
 ];
@@ -60,7 +60,7 @@ fn answers(db: &Database, index: &str) -> Vec<String> {
                 let pad = " pad".repeat(n as usize % 7);
                 format!("SELECT id FROM t WHERE v = {n} AND s = 'all n{n}{pad}'")
             }
-            "path" => format!("SELECT id FROM t WHERE d->>'$.k' = '{n}'"),
+            "path" => format!("SELECT id FROM t WHERE d->>'k' = '{n}'"),
             "gin" => format!("SELECT id FROM t WHERE d @> '{{\"k\": \"{n}\"}}'"),
             _ => {
                 let mut hits = db.query_fts(t, index, &format!("n{n}")).unwrap();
@@ -110,8 +110,14 @@ fn create_index_covers_rows_changed_by_an_open_transaction() {
                     c.execute_sql(&set(6, 52)).unwrap();
                     if own {
                         c.execute_sql(ddl).unwrap();
-                    } else {
-                        db.execute_sql(ddl).unwrap();
+                    }
+                    // Another connection waits until the transaction has ended.
+                    let builder = (!own).then(|| {
+                        let db = db.clone();
+                        std::thread::spawn(move || db.execute_sql(ddl).map(|_| ()))
+                    });
+                    if builder.is_some() {
+                        std::thread::sleep(std::time::Duration::from_millis(20));
                     }
                     c.execute_sql(&set(3, 70)).unwrap();
                     c.execute_sql(&set(100, 71)).unwrap();
@@ -128,6 +134,13 @@ fn create_index_covers_rows_changed_by_an_open_transaction() {
                         sql => drop(c.execute_sql(sql).unwrap()),
                     }
                     drop(c);
+                    // Another end than COMMIT undoes the index too.
+                    if own && end != "COMMIT" {
+                        db.execute_sql(ddl).unwrap();
+                    }
+                    if let Some(builder) = builder {
+                        builder.join().unwrap().unwrap();
+                    }
                     assert_like_fresh_index(&db, index, ddl, &case);
                     if other_indexes {
                         assert_like_fresh_index(&db, "f0", "CREATE INDEX f0 ON t USING fts (s)", &case);

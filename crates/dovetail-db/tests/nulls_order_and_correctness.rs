@@ -40,16 +40,16 @@ fn group_by_and_order_by_nulls_first_last_asc_desc_and_multi_col() {
     )
     .unwrap();
 
-    // 1. GROUP BY without NULLS clause (default: ASC -> NULLS FIRST, DESC -> NULLS LAST)
+    // 1. GROUP BY without NULLS clause (default as in PostgreSQL: ASC -> NULLS LAST, DESC -> NULLS FIRST)
     let r_def_asc = db
         .execute_sql("SELECT k, COUNT(*) AS cnt FROM t GROUP BY k ORDER BY k;")
         .unwrap();
     assert_eq!(
         r_def_asc.rows,
         vec![
-            vec![Value::Null, Value::Int64(2)],
             vec![Value::Int64(1), Value::Int64(2)],
             vec![Value::Int64(2), Value::Int64(2)],
+            vec![Value::Null, Value::Int64(2)],
         ]
     );
 
@@ -59,9 +59,9 @@ fn group_by_and_order_by_nulls_first_last_asc_desc_and_multi_col() {
     assert_eq!(
         r_def_desc.rows,
         vec![
+            vec![Value::Null, Value::Int64(2)],
             vec![Value::Int64(2), Value::Int64(2)],
             vec![Value::Int64(1), Value::Int64(2)],
-            vec![Value::Null, Value::Int64(2)],
         ]
     );
 
@@ -69,19 +69,19 @@ fn group_by_and_order_by_nulls_first_last_asc_desc_and_multi_col() {
     let r_asc_nf = db
         .execute_sql("SELECT k, COUNT(*) AS cnt FROM t GROUP BY k ORDER BY k ASC NULLS FIRST;")
         .unwrap();
-    assert_eq!(r_asc_nf.rows, r_def_asc.rows);
+    assert_eq!(
+        r_asc_nf.rows,
+        vec![
+            vec![Value::Null, Value::Int64(2)],
+            vec![Value::Int64(1), Value::Int64(2)],
+            vec![Value::Int64(2), Value::Int64(2)],
+        ]
+    );
 
     let r_asc_nl = db
         .execute_sql("SELECT k, COUNT(*) AS cnt FROM t GROUP BY k ORDER BY k ASC NULLS LAST;")
         .unwrap();
-    assert_eq!(
-        r_asc_nl.rows,
-        vec![
-            vec![Value::Int64(1), Value::Int64(2)],
-            vec![Value::Int64(2), Value::Int64(2)],
-            vec![Value::Null, Value::Int64(2)],
-        ]
-    );
+    assert_eq!(r_asc_nl.rows, r_def_asc.rows);
 
     // Bare `ORDER BY k NULLS FIRST` / `ORDER BY k NULLS LAST` (omitting ASC)
     let r_bare_nf = db
@@ -97,19 +97,19 @@ fn group_by_and_order_by_nulls_first_last_asc_desc_and_multi_col() {
     let r_desc_nf = db
         .execute_sql("SELECT k, COUNT(*) AS cnt FROM t GROUP BY k ORDER BY k DESC NULLS FIRST;")
         .unwrap();
-    assert_eq!(
-        r_desc_nf.rows,
-        vec![
-            vec![Value::Null, Value::Int64(2)],
-            vec![Value::Int64(2), Value::Int64(2)],
-            vec![Value::Int64(1), Value::Int64(2)],
-        ]
-    );
+    assert_eq!(r_desc_nf.rows, r_def_desc.rows);
 
     let r_desc_nl = db
         .execute_sql("SELECT k, COUNT(*) AS cnt FROM t GROUP BY k ORDER BY k DESC NULLS LAST;")
         .unwrap();
-    assert_eq!(r_desc_nl.rows, r_def_desc.rows);
+    assert_eq!(
+        r_desc_nl.rows,
+        vec![
+            vec![Value::Int64(2), Value::Int64(2)],
+            vec![Value::Int64(1), Value::Int64(2)],
+            vec![Value::Null, Value::Int64(2)],
+        ]
+    );
 
     // 3. Multi-column ORDER BY with independent NULLS FIRST / NULLS LAST
     let r_multi = db

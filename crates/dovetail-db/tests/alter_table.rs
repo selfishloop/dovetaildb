@@ -62,7 +62,7 @@ fn drop_column_keeps_the_indexes_of_other_columns() {
         "CREATE INDEX i2 ON t (g, h)",
         "CREATE INDEX i3 ON t USING fts (s)",
         "CREATE INDEX i4 ON t USING gin (d)",
-        "CREATE INDEX i5 ON t ((d->>'$.a'))",
+        "CREATE INDEX i5 ON t ((d->>'a'))",
         "CREATE INDEX i6 ON t (h) WHERE k = 2",
         "CREATE INDEX i7 ON t (k, h)",
         "CREATE INDEX i8 ON t (h) WHERE g = 10",
@@ -81,8 +81,8 @@ fn drop_column_keeps_the_indexes_of_other_columns() {
         assert_eq!(ids(&db, "SELECT id FROM t WHERE g = 11 AND h = 21").len(), 1 + round);
         assert_eq!(ids(&db, "SELECT id FROM t WHERE s @@ 'red'"), [1]);
         assert_eq!(ids(&db, "SELECT id FROM t WHERE d @> '{\"a\": \"x\"}'"), [1]);
-        assert_eq!(ids(&db, "SELECT id FROM t WHERE d->>'$.a' = 'x'"), [1]);
-        assert_eq!(ids(&db, "SELECT id FROM t WHERE d->>'$.a' = 'y'").len(), 1 + round);
+        assert_eq!(ids(&db, "SELECT id FROM t WHERE d->>'a' = 'x'"), [1]);
+        assert_eq!(ids(&db, "SELECT id FROM t WHERE d->>'a' = 'y'").len(), 1 + round);
         drop(db);
         db = dir.open();
     }
@@ -174,13 +174,15 @@ fn open_transactions_and_cursors_survive_alter_table() {
     run(&db, "ALTER TABLE t ADD COLUMN z BIGINT DEFAULT 5");
     run(&db, "ALTER TABLE t DROP COLUMN g");
     for sql in [
-        "SELECT id, s, z FROM t WHERE s @@ 'grp7'",
-        "SELECT id, s, z FROM t WHERE s || '' = 'text grp7'",
-        "SELECT id, s, z FROM t WHERE id = 7",
+        // The transaction sees the table as it was.
+        "SELECT id, s, g FROM t WHERE s @@ 'grp7'",
+        "SELECT id, s, g FROM t WHERE s || '' = 'text grp7'",
+        "SELECT id, s, g FROM t WHERE id = 7",
     ] {
         let rows = old.execute_sql(sql).unwrap().rows;
-        assert_eq!(rows, [[Value::Int64(7), Value::Text("text grp7".into()), Value::Int64(5)]], "{sql}");
+        assert_eq!(rows, [[Value::Int64(7), Value::Text("text grp7".into()), Value::Int64(7)]], "{sql}");
     }
+    assert_eq!(old.execute_sql("SELECT z FROM t").unwrap_err().sqlstate(), "42703");
     assert_eq!(old.execute_sql("SELECT COUNT(*) FROM t").unwrap().rows, [[Value::Int64(5000)]]);
     // The cursor may finish or report an error, but must not return rows it misread.
     let mut rows = 1;
@@ -203,18 +205,18 @@ fn json_path_indexes_find_every_kind_of_value() {
     for t in ["plain", "indexed"] {
         run(&db, &format!("CREATE TABLE {t} (id BIGINT PRIMARY KEY, d JSONB)"));
     }
-    run(&db, "CREATE INDEX ip ON indexed ((d->>'$.g'))");
+    run(&db, "CREATE INDEX ip ON indexed ((d->>'g'))");
     let values = ["\"5\"", "5", "5.0", "1.5", "\"1.5\"", "true", "\"true\"", "false", "null", "[1]", "{\"a\": 1}", "\"[1]\""];
     for (id, v) in values.iter().enumerate() {
         for t in ["plain", "indexed"] {
             run(&db, &format!("INSERT INTO {t} VALUES ({id}, '{{\"g\": {v}}}')"));
         }
     }
-    for text in ["5", "1.5", "true", "false", "null", "[1]", "{\"a\":1}", "{\"a\": 1}"] {
-        let q = |t: &str| format!("SELECT id FROM {t} WHERE d->>'$.g' = '{text}'");
+    for text in ["5", "5.0", "1.5", "true", "false", "null", "[1]", "{\"a\":1}", "{\"a\": 1}"] {
+        let q = |t: &str| format!("SELECT id FROM {t} WHERE d->>'g' = '{text}'");
         assert_eq!(ids(&db, &q("indexed")), ids(&db, &q("plain")), "{text}");
     }
-    assert_eq!(ids(&db, "SELECT id FROM indexed WHERE d->>'$.g' = '5'").len(), 3);
+    assert_eq!(ids(&db, "SELECT id FROM indexed WHERE d->>'g' = '5'"), [0, 1]);
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -251,6 +253,10 @@ struct Session {
     /// What an open transaction sees.
     own: Option<Model>,
     wrote: bool,
+    /// The table and its columns when the transaction began.
+    begun: Option<(String, Vec<(String, Type)>)>,
+    /// Others have rewritten the table since, so that the transaction sees it as it was.
+    is_old: bool,
 }
 
 struct Fuzz {
@@ -278,10 +284,13 @@ impl Fuzz {
             let result = session.conn.execute_sql(&sql);
             result.unwrap_or_else(|e| panic!("{sql}: {e}\n{}", log.join("\n"))).rows
         };
-        let table = self.table.clone();
+        let table = match &session.begun {
+            Some((table, _)) if session.is_old => table.clone(),
+            _ => self.table.clone(),
+        };
         for (at, (name, ty)) in model.columns.iter().enumerate() {
             let n = self.random(12) as i64;
-            let shown = if *ty == Json { format!("{name}->>'$.g'") } else { name.clone() };
+            let shown = if *ty == Json { format!("{name}->>'g'") } else { name.clone() };
             let mut got = select(&self.log, format!("SELECT id, {shown} FROM {table}"));
             let expected: Vec<Vec<Value>> = model
                 .rows
@@ -312,7 +321,7 @@ impl Fuzz {
                 Float => vec![(format!("{name} = {n}.5"), Box::new(move |v| v == n))],
                 Bool => vec![(format!("{name} = {}", n % 2 == 0), Box::new(move |v| v % 2 == n % 2))],
                 Json => vec![
-                    (format!("{name}->>'$.g' = '{n}'"), Box::new(move |v| v == n)),
+                    (format!("{name}->>'g' = '{n}'"), Box::new(move |v| v == n)),
                     (format!("{name} @> {}", literal(Json, Some(n))), Box::new(move |v| v == n)),
                 ],
             };
@@ -354,7 +363,15 @@ impl Fuzz {
         }
         result.unwrap_or_else(|e| panic!("{e}\n{}", self.log.join("\n")));
         change(&mut self.committed);
-        sessions.iter_mut().filter_map(|s| s.own.as_mut()).for_each(change);
+        for session in sessions.iter_mut().filter(|s| !s.is_old) {
+            let (Some(own), Some((_, columns))) = (&mut session.own, &session.begun) else { continue };
+            if sql.contains(" ADD COLUMN ") || sql.contains(" DROP COLUMN ") {
+                session.is_old = true;
+                own.columns = columns.clone();
+            } else {
+                change(own);
+            }
+        }
         true
     }
 }
@@ -379,7 +396,7 @@ fn fuzz(seed: u64) {
     };
     run(&db, "CREATE TABLE t0 (id BIGINT PRIMARY KEY, c0 BIGINT CHECK (c0 >= 0), c1 TEXT)");
     let connect = |db: &Arc<Database>| -> Vec<Session> {
-        (0..3).map(|_| Session { conn: Connection::new(db.clone()), own: None, wrote: false }).collect()
+        (0..3).map(|_| Session { conn: Connection::new(db.clone()), own: None, wrote: false, begun: None, is_old: false }).collect()
     };
     let mut sessions = connect(&db);
     for step in 0..220 {
@@ -426,12 +443,14 @@ fn fuzz(seed: u64) {
                     f.table = format!("t{new}");
                 }
             }
+            // An open transaction that has written keeps others from changing indexes.
+            6 | 7 | 8 | 9 if sessions.iter().any(|s| s.wrote) => {}
             6 | 7 | 8 => {
                 let (name, ty) = &cols[f.random(cols.len())];
                 let int_col = cols.iter().rev().find(|c| c.1 == Int && c.0 != *name);
                 let on = match (ty, f.random(3), int_col) {
                     (Json, 0, _) => format!("USING gin ({name})"),
-                    (Json, ..) => format!("(({name}->>'$.g'))"),
+                    (Json, ..) => format!("(({name}->>'g'))"),
                     (Text, 0, _) => format!("USING fts ({name})"),
                     (_, 1, Some((other, _))) => format!("({name}, {other})"),
                     (_, 2, Some((other, _))) => format!("({name}) WHERE {other} = 1"),
@@ -452,6 +471,8 @@ fn fuzz(seed: u64) {
                 f.log.push(format!("-- {who} BEGIN"));
                 sessions[who].conn.begin().unwrap();
                 sessions[who].own = Some(f.committed.clone());
+                sessions[who].begun = Some((f.table.clone(), f.committed.columns.clone()));
+                sessions[who].is_old = false;
             }
             11 if sessions[who].own.is_some() => {
                 let s = &mut sessions[who];
@@ -493,6 +514,12 @@ fn fuzz(seed: u64) {
                 if who == 0 && !in_txn {
                     continue;
                 }
+                if in_txn && sessions[0].is_old {
+                    let table = sessions[0].begun.as_ref().unwrap().0.clone();
+                    let error = sessions[0].conn.execute_sql(&format!("DELETE FROM {table}")).unwrap_err();
+                    assert_eq!(error.sqlstate(), "40001");
+                    continue;
+                }
                 let id = f.random(15) as i64 + if in_txn { 1000 } else { 0 };
                 let model = if in_txn { sessions[0].own.as_mut().unwrap() } else { &mut f.committed };
                 let exists = model.rows.contains_key(&id);
@@ -528,7 +555,7 @@ fn fuzz(seed: u64) {
             let reader = f.random(3);
             let mut session = std::mem::replace(
                 &mut sessions[reader],
-                Session { conn: Connection::new(db.clone()), own: None, wrote: false },
+                Session { conn: Connection::new(db.clone()), own: None, wrote: false, begun: None, is_old: false },
             );
             f.check(&mut session);
             sessions[reader] = session;

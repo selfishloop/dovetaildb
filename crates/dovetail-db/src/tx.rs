@@ -78,6 +78,7 @@ pub(crate) struct Mark {
     undo: usize,
     logged: usize,
     arena: u64,
+    locks: usize,
 }
 
 pub(crate) struct Tx {
@@ -128,9 +129,7 @@ fn is_list(index: &JsonIndex) -> bool {
 
 impl Tx {
     pub fn begin(db: &Database) -> Tx {
-        // In this order: rows of a table that was rewritten later are not visible.
-        let begun_with = db.catalog();
-        let snapshot = db.txn_mgr.begin();
+        let (begun_with, snapshot) = db.begin_view();
         Tx {
             snapshot,
             begun_with,
@@ -617,7 +616,7 @@ impl Tx {
     // -----------------------------------------------------------------------------------------
 
     pub fn mark(&self) -> Mark {
-        Mark { undo: self.undo.len(), logged: self.logged.len(), arena: self.arena.len() }
+        Mark { undo: self.undo.len(), logged: self.logged.len(), arena: self.arena.len(), locks: self.locks.len() }
     }
 
     pub fn savepoint(&mut self, name: &str) {
@@ -648,6 +647,8 @@ impl Tx {
         self.indexed_to = self.indexed_to.min(mark.undo);
         self.logged.truncate(mark.logged);
         self.arena.truncate(mark.arena);
+        // Only now, when the rows are as they were.
+        self.unlock_since(db, mark.locks.min(self.locks.len()));
     }
 
     /// Undoes everything after `target` in the undo log. Errors cannot be reported to anybody who could
@@ -810,14 +811,15 @@ impl Tx {
         if !self.logged.is_empty() {
             self.write_log(db)?;
         }
-        db.txn_mgr.commit(self.id());
-        // Whoever sees the new catalog also sees the rows, but not the other way round.
+        let id = self.id();
         if let Some(own) = self.catalog.take() {
             let earlier = self.undo.iter().filter_map(|u| match u {
                 Undo::Schema { catalog, .. } => catalog.as_deref(),
                 _ => None,
             });
-            db.set_catalog(own, earlier);
+            db.set_catalog(id, own, earlier);
+        } else {
+            db.txn_mgr.commit(id);
         }
         for written in self.tables.values() {
             written.entry.state.rows.fetch_add(written.added, Ordering::Relaxed);
@@ -939,9 +941,21 @@ impl Database {
         self.schema_unlocked.notify_one();
     }
 
-    /// Publishes a committed catalog. `earlier` are those that the transaction had before it.
-    fn set_catalog<'a>(&self, new: Arc<Catalog>, earlier: impl Iterator<Item = &'a Catalog>) {
-        let old = std::mem::replace(&mut *self.catalog.write().unwrap(), new.clone());
+    /// The committed catalog and a new transaction that sees exactly what belongs to it.
+    pub(crate) fn begin_view(&self) -> (Arc<Catalog>, Snapshot) {
+        let catalog = self.catalog.read().unwrap();
+        let snapshot = self.txn_mgr.begin();
+        (catalog.clone(), snapshot)
+    }
+
+    /// Commits a transaction with its catalog. `earlier` are those that it had before.
+    fn set_catalog<'a>(&self, id: TxnId, new: Arc<Catalog>, earlier: impl Iterator<Item = &'a Catalog>) {
+        let old = {
+            // Nobody may see one without the other.
+            let mut catalog = self.catalog.write().unwrap();
+            self.txn_mgr.commit(id);
+            std::mem::replace(&mut *catalog, new.clone())
+        };
         for (id, entry) in &old.by_id {
             match new.by_id.get(id) {
                 Some(after) if Arc::ptr_eq(&after.state, &entry.state) => {}

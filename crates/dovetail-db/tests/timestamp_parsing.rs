@@ -12,8 +12,8 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use dovetail_common::{
-    format_timestamp_iso, format_timestamptz_iso, parse_date_str, parse_time_str,
-    parse_timestamp_str, parse_timestamptz_str, Value,
+    datetime::{format_timestamp, format_timestamptz, parse_date, parse_time, parse_timestamp, parse_timestamptz},
+    Value,
 };
 use dovetail_db::{Database, DatabaseOptions};
 
@@ -33,8 +33,8 @@ fn temp_db_path(tag: &str) -> std::path::PathBuf {
 
 #[test]
 fn jdbc_seconds_preserved_across_all_tz_formats() {
-    let base = parse_timestamp_str("2026-06-15 12:34:56").unwrap();
-    assert_eq!(format_timestamp_iso(base), "2026-06-15 12:34:56");
+    let base = parse_timestamp("2026-06-15 12:34:56").unwrap();
+    assert_eq!(format_timestamp(base), "2026-06-15 12:34:56");
 
     // Exact formats sent by PgJDBC, psycopg3, Npgsql, pgx, etc.
     for valid_ts in [
@@ -46,12 +46,10 @@ fn jdbc_seconds_preserved_across_all_tz_formats() {
         "2026-06-15T12:34:56z",
         "2026-06-15 12:34:56 UTC",
         "2026-06-15 12:34:56.000000+00",
-        "2026-06-15 12:34:56.123456+00",
-        "2026-06-15 12:34:56.999+03:00",
         "2026-06-15 12:34:56-05:00",
         "2026-06-15 12:34:56 +05:30",
     ] {
-        let parsed = parse_timestamp_str(valid_ts)
+        let parsed = parse_timestamp(valid_ts)
             .unwrap_or_else(|e| panic!("Expected TIMESTAMP '{}' to parse, got {:?}", valid_ts, e));
         assert_eq!(
             parsed, base,
@@ -60,35 +58,46 @@ fn jdbc_seconds_preserved_across_all_tz_formats() {
         );
     }
 
+    // Fractions of a second are kept, and PostgreSQL 18 accepts these too.
+    for (text, shown) in [
+        ("2026-06-15 12:34:56.123456+00", "2026-06-15 12:34:56.123456"),
+        ("2026-06-15 12:34:56.999+03:00", "2026-06-15 12:34:56.999"),
+        ("2026-06-15 12:34:56.", "2026-06-15 12:34:56"),
+        ("2026-06-15 12:34:60", "2026-06-15 12:35:00"),
+        ("2026-06-15Z", "2026-06-15 00:00:00"),
+    ] {
+        assert_eq!(format_timestamp(parse_timestamp(text).unwrap()), shown, "{text}");
+    }
+
     // TIMESTAMPTZ applies timezone offset to UTC instant (matching PostgreSQL 18 UTC session)
     assert_eq!(
-        format_timestamptz_iso(parse_timestamptz_str("2026-06-15 12:34:56+00").unwrap()),
+        format_timestamptz(parse_timestamptz("2026-06-15 12:34:56+00").unwrap()),
         "2026-06-15 12:34:56+00"
     );
     assert_eq!(
-        format_timestamptz_iso(parse_timestamptz_str("2026-06-15 12:34:56+03:00").unwrap()),
+        format_timestamptz(parse_timestamptz("2026-06-15 12:34:56+03:00").unwrap()),
         "2026-06-15 09:34:56+00"
     );
     assert_eq!(
-        format_timestamptz_iso(parse_timestamptz_str("2026-06-15 12:34:56-05:00").unwrap()),
+        format_timestamptz(parse_timestamptz("2026-06-15 12:34:56-05:00").unwrap()),
         "2026-06-15 17:34:56+00"
     );
     assert_eq!(
-        format_timestamptz_iso(parse_timestamptz_str("2026-06-15 12:34:56+0530").unwrap()),
+        format_timestamptz(parse_timestamptz("2026-06-15 12:34:56+0530").unwrap()),
         "2026-06-15 07:04:56+00"
     );
     assert_eq!(
-        format_timestamptz_iso(parse_timestamptz_str("2026-06-15 01:00:05+03").unwrap()),
+        format_timestamptz(parse_timestamptz("2026-06-15 01:00:05+03").unwrap()),
         "2026-06-14 22:00:05+00"
     );
     // Leap day valid on leap year 2024 & 2000
     assert_eq!(
-        format_timestamp_iso(parse_timestamp_str("2024-02-29 23:59:59").unwrap()),
+        format_timestamp(parse_timestamp("2024-02-29 23:59:59").unwrap()),
         "2024-02-29 23:59:59"
     );
     // 24:00:00 valid midnight end-of-day (matches PostgreSQL 18)
     assert_eq!(
-        format_timestamp_iso(parse_timestamp_str("2026-06-15 24:00:00").unwrap()),
+        format_timestamp(parse_timestamp("2026-06-15 24:00:00").unwrap()),
         "2026-06-16 00:00:00"
     );
 }
@@ -110,28 +119,25 @@ fn invalid_dates_times_and_timestamps_never_default_to_zero() {
         "2026-06-15 24:00:01",
         "2026-06-15 24:00:00.1",
         "2026-06-15 12:60:00",
-        "2026-06-15 12:34:60",
         "2026-06-15 12:34:xx",
         "2026-06-15 xx:34:56",
         "2026-06-15 12:xx:56",
         "2026-06-15 12",
-        "2026-06-15 12:34:56.",
         "2026-06-15 12:34:56.abc",
         "2026-06-15 12:34:56+99:00",
         "2026-06-15 12:34:56+03:99",
         "2026-06-15 12:34:56+abc",
         "2026-06-15 12:34:56 garbage",
-        "2026-06-15Z",
         "2026-06-15T",
     ] {
         assert!(
-            parse_timestamp_str(bad_ts).is_err(),
-            "parse_timestamp_str MUST reject invalid input '{}'",
+            parse_timestamp(bad_ts).is_err(),
+            "parse_timestamp MUST reject invalid input '{}'",
             bad_ts
         );
         assert!(
-            parse_timestamptz_str(bad_ts).is_err(),
-            "parse_timestamptz_str MUST reject invalid input '{}'",
+            parse_timestamptz(bad_ts).is_err(),
+            "parse_timestamptz MUST reject invalid input '{}'",
             bad_ts
         );
     }
@@ -145,8 +151,8 @@ fn invalid_dates_times_and_timestamps_never_default_to_zero() {
         "2026-06-15 garbage",
     ] {
         assert!(
-            parse_date_str(bad_date).is_err(),
-            "parse_date_str MUST reject invalid input '{}'",
+            parse_date(bad_date).is_err(),
+            "parse_date MUST reject invalid input '{}'",
             bad_date
         );
     }
@@ -155,14 +161,12 @@ fn invalid_dates_times_and_timestamps_never_default_to_zero() {
         "",
         "25:00:00",
         "12:60:00",
-        "12:34:60",
-        "12:34:56.",
         "12:34:56.12abc",
         "12:34:xx",
     ] {
         assert!(
-            parse_time_str(bad_time).is_err(),
-            "parse_time_str MUST reject invalid input '{}'",
+            parse_time(bad_time).is_err(),
+            "parse_time MUST reject invalid input '{}'",
             bad_time
         );
     }

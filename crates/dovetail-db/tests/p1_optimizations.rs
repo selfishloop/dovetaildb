@@ -230,7 +230,7 @@ fn bulk_update_delete_churn_autocommit_and_explicit_txn_consistency() {
     }
 
     let check = conn
-        .execute_sql("SELECT COUNT(*), SUM(val) FROM churn")
+        .execute_sql("SELECT COUNT(*), SUM(val)::BIGINT FROM churn")
         .unwrap();
     assert_eq!(check.rows[0][0], Value::Int64(expected_cnt));
     assert_eq!(check.rows[0][1], Value::Int64(expected_sum));
@@ -243,7 +243,7 @@ fn bulk_update_delete_churn_autocommit_and_explicit_txn_consistency() {
     let db2 = Database::open(&path, DatabaseOptions::default()).unwrap();
     assert_eq!(db2.verify_integrity(false), vec!["ok".to_string()]);
     let check2 = db2
-        .execute_sql("SELECT COUNT(*), SUM(val) FROM churn")
+        .execute_sql("SELECT COUNT(*), SUM(val)::BIGINT FROM churn")
         .unwrap();
     assert_eq!(check2.rows[0][0], Value::Int64(expected_cnt));
     assert_eq!(check2.rows[0][1], Value::Int64(expected_sum));

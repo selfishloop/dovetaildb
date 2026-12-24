@@ -1,0 +1,1581 @@
+F|RI_FKey_cascade_del|f|f|v|-|0||trigger
+F|RI_FKey_cascade_upd|f|f|v|-|0||trigger
+F|RI_FKey_check_ins|f|f|v|-|0||trigger
+F|RI_FKey_check_upd|f|f|v|-|0||trigger
+F|RI_FKey_noaction_del|f|f|v|-|0||trigger
+F|RI_FKey_noaction_upd|f|f|v|-|0||trigger
+F|RI_FKey_restrict_del|f|f|v|-|0||trigger
+F|RI_FKey_restrict_upd|f|f|v|-|0||trigger
+F|RI_FKey_setdefault_del|f|f|v|-|0||trigger
+F|RI_FKey_setdefault_upd|f|f|v|-|0||trigger
+F|RI_FKey_setnull_del|f|f|v|-|0||trigger
+F|RI_FKey_setnull_upd|f|f|v|-|0||trigger
+F|abs|f|f|i|-|0|real|real
+F|abs|f|f|i|-|0|double precision|double precision
+F|abs|f|f|i|-|0|bigint|bigint
+F|abs|f|f|i|-|0|integer|integer
+F|abs|f|f|i|-|0|smallint|smallint
+F|abs|f|f|i|-|0|numeric|numeric
+F|acos|f|f|i|-|0|double precision|double precision
+F|acosd|f|f|i|-|0|double precision|double precision
+F|acosh|f|f|i|-|0|double precision|double precision
+F|age|f|f|i|-|0|timestamp with time zone,timestamp with time zone|interval
+F|age|f|f|s|-|0|timestamp with time zone|interval
+F|age|f|f|i|-|0|timestamp without time zone,timestamp without time zone|interval
+F|age|f|f|s|-|0|timestamp without time zone|interval
+F|any_out|f|f|i|-|0|"any"|cstring
+F|any_value|a|f|i|-|0|anyelement|anyelement
+F|any_value_transfn|f|f|i|-|0|anyelement,anyelement|anyelement
+F|anyarray_out|f|f|s|-|0|anyarray|cstring
+F|anyarray_send|f|f|s|-|0|anyarray|bytea
+F|anycompatible_out|f|f|i|-|0|anycompatible|cstring
+F|anycompatiblearray_out|f|f|s|-|0|anycompatiblearray|cstring
+F|anycompatiblearray_send|f|f|s|-|0|anycompatiblearray|bytea
+F|anyelement_out|f|f|i|-|0|anyelement|cstring
+F|anynonarray_out|f|f|i|-|0|anynonarray|cstring
+F|array_agg|a|f|i|-|0|anynonarray|anyarray
+F|array_agg|a|f|i|-|0|anyarray|anyarray
+F|array_dims|f|f|i|-|0|anyarray|text
+F|array_fill|f|f|i|-|0|anyelement,integer[]|anyarray
+F|array_fill|f|f|i|-|0|anyelement,integer[],integer[]|anyarray
+F|array_larger|f|f|i|-|0|anyarray,anyarray|anyarray
+F|array_length|f|f|i|-|0|anyarray,integer|integer
+F|array_lower|f|f|i|-|0|anyarray,integer|integer
+F|array_ndims|f|f|i|-|0|anyarray|integer
+F|array_out|f|f|s|-|0|anyarray|cstring
+F|array_position|f|f|i|-|0|anycompatiblearray,anycompatible|integer
+F|array_position|f|f|i|-|0|anycompatiblearray,anycompatible,integer|integer
+F|array_positions|f|f|i|-|0|anycompatiblearray,anycompatible|integer[]
+F|array_remove|f|f|i|-|0|anycompatiblearray,anycompatible|anycompatiblearray
+F|array_replace|f|f|i|-|0|anycompatiblearray,anycompatible,anycompatible|anycompatiblearray
+F|array_reverse|f|f|i|-|0|anyarray|anyarray
+F|array_sample|f|f|v|-|0|anyarray,integer|anyarray
+F|array_send|f|f|s|-|0|anyarray|bytea
+F|array_shuffle|f|f|v|-|0|anyarray|anyarray
+F|array_smaller|f|f|i|-|0|anyarray,anyarray|anyarray
+F|array_sort|f|f|i|-|0|anyarray|anyarray
+F|array_sort|f|f|i|-|0|anyarray,boolean|anyarray
+F|array_sort|f|f|i|-|0|anyarray,boolean,boolean|anyarray
+F|array_to_json|f|f|s|-|0|anyarray|json
+F|array_to_json|f|f|s|-|0|anyarray,boolean|json
+F|array_to_string|f|f|s|-|0|anyarray,text,text|text
+F|array_to_string|f|f|s|-|0|anyarray,text|text
+F|array_to_tsvector|f|f|i|-|0|text[]|tsvector
+F|array_upper|f|f|i|-|0|anyarray,integer|integer
+F|ascii|f|f|i|-|0|text|integer
+F|asin|f|f|i|-|0|double precision|double precision
+F|asind|f|f|i|-|0|double precision|double precision
+F|asinh|f|f|i|-|0|double precision|double precision
+F|atan|f|f|i|-|0|double precision|double precision
+F|atan2|f|f|i|-|0|double precision,double precision|double precision
+F|atan2d|f|f|i|-|0|double precision,double precision|double precision
+F|atand|f|f|i|-|0|double precision|double precision
+F|atanh|f|f|i|-|0|double precision|double precision
+F|avg|a|f|i|-|0|bigint|numeric
+F|avg|a|f|i|-|0|integer|numeric
+F|avg|a|f|i|-|0|smallint|numeric
+F|avg|a|f|i|-|0|numeric|numeric
+F|avg|a|f|i|-|0|real|double precision
+F|avg|a|f|i|-|0|double precision|double precision
+F|avg|a|f|i|-|0|interval|interval
+F|binary_upgrade_logical_slot_has_caught_up|f|f|v|-|0|name|boolean
+F|binary_upgrade_set_record_init_privs|f|f|v|-|0|boolean|void
+F|bit|f|f|i|-|0|integer,integer|bit
+F|bit|f|f|i|-|0|bigint,integer|bit
+F|bit_and|a|f|i|-|0|smallint|smallint
+F|bit_and|a|f|i|-|0|integer|integer
+F|bit_and|a|f|i|-|0|bigint|bigint
+F|bit_count|f|f|i|-|0|bytea|bigint
+F|bit_length|f|f|i|-|0|bytea|integer
+F|bit_length|f|f|i|-|0|text|integer
+F|bit_or|a|f|i|-|0|smallint|smallint
+F|bit_or|a|f|i|-|0|integer|integer
+F|bit_or|a|f|i|-|0|bigint|bigint
+F|bit_xor|a|f|i|-|0|smallint|smallint
+F|bit_xor|a|f|i|-|0|integer|integer
+F|bit_xor|a|f|i|-|0|bigint|bigint
+F|bittypmodout|f|f|i|-|0|integer|cstring
+F|bool|f|f|i|-|0|integer|boolean
+F|bool|f|f|i|-|0|jsonb|boolean
+F|bool_and|a|f|i|-|0|boolean|boolean
+F|bool_or|a|f|i|-|0|boolean|boolean
+F|booland_statefunc|f|f|i|-|0|boolean,boolean|boolean
+F|boolor_statefunc|f|f|i|-|0|boolean,boolean|boolean
+F|boolout|f|f|i|-|0|boolean|cstring
+F|boolsend|f|f|i|-|0|boolean|bytea
+F|bpchar|f|f|i|-|0|name|character
+F|bpchartypmodout|f|f|i|-|0|integer|cstring
+F|btarraycmp|f|f|i|-|0|anyarray,anyarray|integer
+F|btboolcmp|f|f|i|-|0|boolean,boolean|integer
+F|btfloat48cmp|f|f|i|-|0|real,double precision|integer
+F|btfloat4cmp|f|f|i|-|0|real,real|integer
+F|btfloat84cmp|f|f|i|-|0|double precision,real|integer
+F|btfloat8cmp|f|f|i|-|0|double precision,double precision|integer
+F|btint24cmp|f|f|i|-|0|smallint,integer|integer
+F|btint28cmp|f|f|i|-|0|smallint,bigint|integer
+F|btint2cmp|f|f|i|-|0|smallint,smallint|integer
+F|btint42cmp|f|f|i|-|0|integer,smallint|integer
+F|btint48cmp|f|f|i|-|0|integer,bigint|integer
+F|btint4cmp|f|f|i|-|0|integer,integer|integer
+F|btint82cmp|f|f|i|-|0|bigint,smallint|integer
+F|btint84cmp|f|f|i|-|0|bigint,integer|integer
+F|btint8cmp|f|f|i|-|0|bigint,bigint|integer
+F|btnamecmp|f|f|i|-|0|name,name|integer
+F|btnametextcmp|f|f|i|-|0|name,text|integer
+F|btrim|f|f|i|-|0|text,text|text
+F|btrim|f|f|i|-|0|text|text
+F|btrim|f|f|i|-|0|bytea,bytea|bytea
+F|bttext_pattern_cmp|f|f|i|-|0|text,text|integer
+F|bttextcmp|f|f|i|-|0|text,text|integer
+F|bttextnamecmp|f|f|i|-|0|text,name|integer
+F|bytea|f|f|i|-|0|smallint|bytea
+F|bytea|f|f|i|-|0|integer|bytea
+F|bytea|f|f|i|-|0|bigint|bytea
+F|bytea_larger|f|f|i|-|0|bytea,bytea|bytea
+F|bytea_smaller|f|f|i|-|0|bytea,bytea|bytea
+F|byteacmp|f|f|i|-|0|bytea,bytea|integer
+F|byteaout|f|f|i|-|0|bytea|cstring
+F|byteasend|f|f|i|-|0|bytea|bytea
+F|cardinality|f|f|i|-|0|anyarray|integer
+F|casefold|f|f|i|-|0|text|text
+F|cbrt|f|f|i|-|0|double precision|double precision
+F|ceil|f|f|i|-|0|numeric|numeric
+F|ceil|f|f|i|-|0|double precision|double precision
+F|ceiling|f|f|i|-|0|numeric|numeric
+F|ceiling|f|f|i|-|0|double precision|double precision
+F|char|f|f|i|-|0|integer|"char"
+F|char|f|f|i|-|0|text|"char"
+F|char_length|f|f|i|-|0|text|integer
+F|character_length|f|f|i|-|0|text|integer
+F|chr|f|f|i|-|0|integer|text
+F|clock_timestamp|f|f|v|-|0||timestamp with time zone
+F|concat|f|f|s|"any"|0|"any"|text
+F|concat_ws|f|f|s|"any"|0|text,"any"|text
+F|convert|f|f|s|-|0|bytea,name,name|bytea
+F|convert_from|f|f|s|-|0|bytea,name|text
+F|convert_to|f|f|s|-|0|text,name|bytea
+F|corr|a|f|i|-|0|double precision,double precision|double precision
+F|cos|f|f|i|-|0|double precision|double precision
+F|cosd|f|f|i|-|0|double precision|double precision
+F|cosh|f|f|i|-|0|double precision|double precision
+F|cot|f|f|i|-|0|double precision|double precision
+F|cotd|f|f|i|-|0|double precision|double precision
+F|count|a|f|i|-|0|"any"|bigint
+F|count|a|f|i|-|0||bigint
+F|covar_pop|a|f|i|-|0|double precision,double precision|double precision
+F|covar_samp|a|f|i|-|0|double precision,double precision|double precision
+F|crc32|f|f|i|-|0|bytea|bigint
+F|crc32c|f|f|i|-|0|bytea|bigint
+F|cume_dist|w|f|i|-|0||double precision
+F|cume_dist|a|f|i|"any"|0|"any"|double precision
+F|current_database|f|f|s|-|0||name
+F|current_query|f|f|v|-|0||text
+F|current_schema|f|f|s|-|0||name
+F|current_schemas|f|f|s|-|0|boolean|name[]
+F|current_setting|f|f|s|-|0|text|text
+F|current_setting|f|f|s|-|0|text,boolean|text
+F|current_user|f|f|s|-|0||name
+F|database_to_xml|f|f|s|-|0|boolean,boolean,text|xml
+F|database_to_xml_and_xmlschema|f|f|s|-|0|boolean,boolean,text|xml
+F|database_to_xmlschema|f|f|s|-|0|boolean,boolean,text|xml
+F|date|f|f|s|-|0|timestamp with time zone|date
+F|date|f|f|i|-|0|timestamp without time zone|date
+F|date_add|f|f|s|-|0|timestamp with time zone,interval|timestamp with time zone
+F|date_add|f|f|i|-|0|timestamp with time zone,interval,text|timestamp with time zone
+F|date_bin|f|f|i|-|0|interval,timestamp without time zone,timestamp without time zone|timestamp without time zone
+F|date_bin|f|f|i|-|0|interval,timestamp with time zone,timestamp with time zone|timestamp with time zone
+F|date_cmp|f|f|i|-|0|date,date|integer
+F|date_cmp_timestamp|f|f|i|-|0|date,timestamp without time zone|integer
+F|date_cmp_timestamptz|f|f|s|-|0|date,timestamp with time zone|integer
+F|date_larger|f|f|i|-|0|date,date|date
+F|date_out|f|f|s|-|0|date|cstring
+F|date_part|f|f|s|-|0|text,timestamp with time zone|double precision
+F|date_part|f|f|i|-|0|text,interval|double precision
+F|date_part|f|f|i|-|0|text,date|double precision
+F|date_part|f|f|i|-|0|text,time without time zone|double precision
+F|date_part|f|f|i|-|0|text,timestamp without time zone|double precision
+F|date_send|f|f|i|-|0|date|bytea
+F|date_smaller|f|f|i|-|0|date,date|date
+F|date_subtract|f|f|s|-|0|timestamp with time zone,interval|timestamp with time zone
+F|date_subtract|f|f|i|-|0|timestamp with time zone,interval,text|timestamp with time zone
+F|date_trunc|f|f|s|-|0|text,timestamp with time zone|timestamp with time zone
+F|date_trunc|f|f|i|-|0|text,interval|interval
+F|date_trunc|f|f|i|-|0|text,timestamp with time zone,text|timestamp with time zone
+F|date_trunc|f|f|i|-|0|text,timestamp without time zone|timestamp without time zone
+F|datemultirange|f|f|i|-|0||datemultirange
+F|daterange|f|f|i|-|0|date,date|daterange
+F|daterange|f|f|i|-|0|date,date,text|daterange
+F|daterange_subdiff|f|f|i|-|0|date,date|double precision
+F|decode|f|f|i|-|0|text,text|bytea
+F|degrees|f|f|i|-|0|double precision|double precision
+F|dense_rank|w|f|i|-|0||bigint
+F|dense_rank|a|f|i|"any"|0|"any"|bigint
+F|dexp|f|f|i|-|0|double precision|double precision
+F|div|f|f|i|-|0|numeric,numeric|numeric
+F|dlog1|f|f|i|-|0|double precision|double precision
+F|dlog10|f|f|i|-|0|double precision|double precision
+F|dround|f|f|i|-|0|double precision|double precision
+F|dtrunc|f|f|i|-|0|double precision|double precision
+F|encode|f|f|i|-|0|bytea,text|text
+F|erf|f|f|i|-|0|double precision|double precision
+F|erfc|f|f|i|-|0|double precision|double precision
+F|every|a|f|i|-|0|boolean|boolean
+F|exp|f|f|i|-|0|double precision|double precision
+F|exp|f|f|i|-|0|numeric|numeric
+F|extract|f|f|i|-|0|text,date|numeric
+F|extract|f|f|i|-|0|text,time without time zone|numeric
+F|extract|f|f|i|-|0|text,timestamp without time zone|numeric
+F|extract|f|f|s|-|0|text,timestamp with time zone|numeric
+F|extract|f|f|i|-|0|text,interval|numeric
+F|factorial|f|f|i|-|0|bigint|numeric
+F|first_value|w|f|i|-|0|anyelement|anyelement
+F|float4|f|f|i|-|0|smallint|real
+F|float4|f|f|i|-|0|double precision|real
+F|float4|f|f|i|-|0|integer|real
+F|float4|f|f|i|-|0|bigint|real
+F|float4|f|f|i|-|0|numeric|real
+F|float4|f|f|i|-|0|jsonb|real
+F|float4larger|f|f|i|-|0|real,real|real
+F|float4out|f|f|i|-|0|real|cstring
+F|float4send|f|f|i|-|0|real|bytea
+F|float4smaller|f|f|i|-|0|real,real|real
+F|float8|f|f|i|-|0|smallint|double precision
+F|float8|f|f|i|-|0|real|double precision
+F|float8|f|f|i|-|0|integer|double precision
+F|float8|f|f|i|-|0|bigint|double precision
+F|float8|f|f|i|-|0|numeric|double precision
+F|float8|f|f|i|-|0|jsonb|double precision
+F|float8larger|f|f|i|-|0|double precision,double precision|double precision
+F|float8out|f|f|i|-|0|double precision|cstring
+F|float8send|f|f|i|-|0|double precision|bytea
+F|float8smaller|f|f|i|-|0|double precision,double precision|double precision
+F|floor|f|f|i|-|0|numeric|numeric
+F|floor|f|f|i|-|0|double precision|double precision
+F|format|f|f|s|"any"|0|text,"any"|text
+F|format|f|f|s|-|0|text|text
+F|gamma|f|f|i|-|0|double precision|double precision
+F|gcd|f|f|i|-|0|integer,integer|integer
+F|gcd|f|f|i|-|0|bigint,bigint|bigint
+F|gcd|f|f|i|-|0|numeric,numeric|numeric
+F|gen_random_uuid|f|f|v|-|0||uuid
+F|generate_series|f|t|i|-|0|timestamp without time zone,timestamp without time zone,interval|timestamp without time zone
+F|generate_series|f|t|s|-|0|timestamp with time zone,timestamp with time zone,interval|timestamp with time zone
+F|generate_series|f|t|i|-|0|integer,integer,integer|integer
+F|generate_series|f|t|i|-|0|integer,integer|integer
+F|generate_series|f|t|i|-|0|bigint,bigint,bigint|bigint
+F|generate_series|f|t|i|-|0|bigint,bigint|bigint
+F|generate_series|f|t|i|-|0|numeric,numeric,numeric|numeric
+F|generate_series|f|t|i|-|0|numeric,numeric|numeric
+F|generate_series|f|t|i|-|0|timestamp with time zone,timestamp with time zone,interval,text|timestamp with time zone
+F|generate_subscripts|f|t|i|-|0|anyarray,integer,boolean|integer
+F|generate_subscripts|f|t|i|-|0|anyarray,integer|integer
+F|get_bit|f|f|i|-|0|bytea,bigint|integer
+F|get_byte|f|f|i|-|0|bytea,integer|integer
+F|get_current_ts_config|f|f|s|-|0||regconfig
+F|getdatabaseencoding|f|f|s|-|0||name
+F|getpgusername|f|f|s|-|0||name
+F|gin_cmp_tslexeme|f|f|i|-|0|text,text|integer
+F|gin_compare_jsonb|f|f|i|-|0|text,text|integer
+F|gist_translate_cmptype_common|f|f|i|-|0|integer|smallint
+F|has_any_column_privilege|f|f|s|-|0|name,text,text|boolean
+F|has_any_column_privilege|f|f|s|-|0|text,text|boolean
+F|has_column_privilege|f|f|s|-|0|name,text,text,text|boolean
+F|has_column_privilege|f|f|s|-|0|name,text,smallint,text|boolean
+F|has_column_privilege|f|f|s|-|0|text,text,text|boolean
+F|has_column_privilege|f|f|s|-|0|text,smallint,text|boolean
+F|has_database_privilege|f|f|s|-|0|name,text,text|boolean
+F|has_database_privilege|f|f|s|-|0|text,text|boolean
+F|has_foreign_data_wrapper_privilege|f|f|s|-|0|name,text,text|boolean
+F|has_foreign_data_wrapper_privilege|f|f|s|-|0|text,text|boolean
+F|has_function_privilege|f|f|s|-|0|name,text,text|boolean
+F|has_function_privilege|f|f|s|-|0|text,text|boolean
+F|has_language_privilege|f|f|s|-|0|name,text,text|boolean
+F|has_language_privilege|f|f|s|-|0|text,text|boolean
+F|has_parameter_privilege|f|f|s|-|0|name,text,text|boolean
+F|has_parameter_privilege|f|f|s|-|0|text,text|boolean
+F|has_schema_privilege|f|f|s|-|0|name,text,text|boolean
+F|has_schema_privilege|f|f|s|-|0|text,text|boolean
+F|has_sequence_privilege|f|f|s|-|0|name,text,text|boolean
+F|has_sequence_privilege|f|f|s|-|0|text,text|boolean
+F|has_server_privilege|f|f|s|-|0|name,text,text|boolean
+F|has_server_privilege|f|f|s|-|0|text,text|boolean
+F|has_table_privilege|f|f|s|-|0|name,text,text|boolean
+F|has_table_privilege|f|f|s|-|0|text,text|boolean
+F|has_tablespace_privilege|f|f|s|-|0|name,text,text|boolean
+F|has_tablespace_privilege|f|f|s|-|0|text,text|boolean
+F|has_type_privilege|f|f|s|-|0|name,text,text|boolean
+F|has_type_privilege|f|f|s|-|0|text,text|boolean
+F|hash_array|f|f|i|-|0|anyarray|integer
+F|hash_array_extended|f|f|i|-|0|anyarray,bigint|bigint
+F|hash_numeric|f|f|i|-|0|numeric|integer
+F|hash_numeric_extended|f|f|i|-|0|numeric,bigint|bigint
+F|hashbool|f|f|i|-|0|boolean|integer
+F|hashboolextended|f|f|i|-|0|boolean,bigint|bigint
+F|hashbytea|f|f|i|-|0|bytea|integer
+F|hashbyteaextended|f|f|i|-|0|bytea,bigint|bigint
+F|hashdate|f|f|i|-|0|date|integer
+F|hashdateextended|f|f|i|-|0|date,bigint|bigint
+F|hashfloat4|f|f|i|-|0|real|integer
+F|hashfloat4extended|f|f|i|-|0|real,bigint|bigint
+F|hashfloat8|f|f|i|-|0|double precision|integer
+F|hashfloat8extended|f|f|i|-|0|double precision,bigint|bigint
+F|hashint2|f|f|i|-|0|smallint|integer
+F|hashint2extended|f|f|i|-|0|smallint,bigint|bigint
+F|hashint4|f|f|i|-|0|integer|integer
+F|hashint4extended|f|f|i|-|0|integer,bigint|bigint
+F|hashint8|f|f|i|-|0|bigint|integer
+F|hashint8extended|f|f|i|-|0|bigint,bigint|bigint
+F|hashname|f|f|i|-|0|name|integer
+F|hashnameextended|f|f|i|-|0|name,bigint|bigint
+F|hashtext|f|f|i|-|0|text|integer
+F|hashtextextended|f|f|i|-|0|text,bigint|bigint
+F|icu_unicode_version|f|f|i|-|0||text
+F|in_range|f|f|i|-|0|bigint,bigint,bigint,boolean,boolean|boolean
+F|in_range|f|f|i|-|0|integer,integer,bigint,boolean,boolean|boolean
+F|in_range|f|f|i|-|0|integer,integer,integer,boolean,boolean|boolean
+F|in_range|f|f|i|-|0|integer,integer,smallint,boolean,boolean|boolean
+F|in_range|f|f|i|-|0|smallint,smallint,bigint,boolean,boolean|boolean
+F|in_range|f|f|i|-|0|smallint,smallint,integer,boolean,boolean|boolean
+F|in_range|f|f|i|-|0|smallint,smallint,smallint,boolean,boolean|boolean
+F|in_range|f|f|i|-|0|date,date,interval,boolean,boolean|boolean
+F|in_range|f|f|i|-|0|timestamp without time zone,timestamp without time zone,interval,boolean,boolean|boolean
+F|in_range|f|f|s|-|0|timestamp with time zone,timestamp with time zone,interval,boolean,boolean|boolean
+F|in_range|f|f|i|-|0|interval,interval,interval,boolean,boolean|boolean
+F|in_range|f|f|i|-|0|time without time zone,time without time zone,interval,boolean,boolean|boolean
+F|in_range|f|f|i|-|0|double precision,double precision,double precision,boolean,boolean|boolean
+F|in_range|f|f|i|-|0|real,real,double precision,boolean,boolean|boolean
+F|in_range|f|f|i|-|0|numeric,numeric,numeric,boolean,boolean|boolean
+F|inet_client_addr|f|f|s|-|0||inet
+F|inet_client_port|f|f|s|-|0||integer
+F|inet_server_addr|f|f|s|-|0||inet
+F|inet_server_port|f|f|s|-|0||integer
+F|initcap|f|f|i|-|0|text|text
+F|int2|f|f|i|-|0|double precision|smallint
+F|int2|f|f|i|-|0|real|smallint
+F|int2|f|f|i|-|0|integer|smallint
+F|int2|f|f|i|-|0|bigint|smallint
+F|int2|f|f|i|-|0|numeric|smallint
+F|int2|f|f|i|-|0|jsonb|smallint
+F|int2|f|f|i|-|0|bytea|smallint
+F|int2_sum|f|f|i|-|0|bigint,smallint|bigint
+F|int2larger|f|f|i|-|0|smallint,smallint|smallint
+F|int2out|f|f|i|-|0|smallint|cstring
+F|int2send|f|f|i|-|0|smallint|bytea
+F|int2smaller|f|f|i|-|0|smallint,smallint|smallint
+F|int4|f|f|i|-|0|smallint|integer
+F|int4|f|f|i|-|0|double precision|integer
+F|int4|f|f|i|-|0|real|integer
+F|int4|f|f|i|-|0|bigint|integer
+F|int4|f|f|i|-|0|numeric|integer
+F|int4|f|f|i|-|0|boolean|integer
+F|int4|f|f|i|-|0|jsonb|integer
+F|int4|f|f|i|-|0|bytea|integer
+F|int4_sum|f|f|i|-|0|bigint,integer|bigint
+F|int4inc|f|f|i|-|0|integer|integer
+F|int4larger|f|f|i|-|0|integer,integer|integer
+F|int4multirange|f|f|i|-|0||int4multirange
+F|int4out|f|f|i|-|0|integer|cstring
+F|int4range|f|f|i|-|0|integer,integer|int4range
+F|int4range|f|f|i|-|0|integer,integer,text|int4range
+F|int4range_subdiff|f|f|i|-|0|integer,integer|double precision
+F|int4send|f|f|i|-|0|integer|bytea
+F|int4smaller|f|f|i|-|0|integer,integer|integer
+F|int8|f|f|i|-|0|integer|bigint
+F|int8|f|f|i|-|0|double precision|bigint
+F|int8|f|f|i|-|0|real|bigint
+F|int8|f|f|i|-|0|smallint|bigint
+F|int8|f|f|i|-|0|numeric|bigint
+F|int8|f|f|i|-|0|jsonb|bigint
+F|int8|f|f|i|-|0|bytea|bigint
+F|int8_sum|f|f|i|-|0|numeric,bigint|numeric
+F|int8dec|f|f|i|-|0|bigint|bigint
+F|int8dec_any|f|f|i|-|0|bigint,"any"|bigint
+F|int8inc|f|f|i|-|0|bigint|bigint
+F|int8inc_any|f|f|i|-|0|bigint,"any"|bigint
+F|int8inc_float8_float8|f|f|i|-|0|bigint,double precision,double precision|bigint
+F|int8larger|f|f|i|-|0|bigint,bigint|bigint
+F|int8multirange|f|f|i|-|0||int8multirange
+F|int8out|f|f|i|-|0|bigint|cstring
+F|int8range|f|f|i|-|0|bigint,bigint|int8range
+F|int8range|f|f|i|-|0|bigint,bigint,text|int8range
+F|int8range_subdiff|f|f|i|-|0|bigint,bigint|double precision
+F|int8send|f|f|i|-|0|bigint|bytea
+F|int8smaller|f|f|i|-|0|bigint,bigint|bigint
+F|interval|f|f|i|-|0|interval,integer|interval
+F|interval|f|f|i|-|0|time without time zone|interval
+F|interval_cmp|f|f|i|-|0|interval,interval|integer
+F|interval_hash|f|f|i|-|0|interval|integer
+F|interval_hash_extended|f|f|i|-|0|interval,bigint|bigint
+F|interval_larger|f|f|i|-|0|interval,interval|interval
+F|interval_out|f|f|s|-|0|interval|cstring
+F|interval_send|f|f|i|-|0|interval|bytea
+F|interval_smaller|f|f|i|-|0|interval,interval|interval
+F|intervaltypmodout|f|f|i|-|0|integer|cstring
+F|is_normalized|f|f|i|-|1|text,text|boolean
+F|isfinite|f|f|i|-|0|date|boolean
+F|isfinite|f|f|i|-|0|timestamp with time zone|boolean
+F|isfinite|f|f|i|-|0|interval|boolean
+F|isfinite|f|f|i|-|0|timestamp without time zone|boolean
+F|json_agg|a|f|s|-|0|anyelement|json
+F|json_agg_strict|a|f|s|-|0|anyelement|json
+F|json_array_elements|f|t|i|-|0|json|json
+F|json_array_elements_text|f|t|i|-|0|json|text
+F|json_array_length|f|f|i|-|0|json|integer
+F|json_build_array|f|f|s|"any"|0|"any"|json
+F|json_build_array|f|f|s|-|0||json
+F|json_build_object|f|f|s|"any"|0|"any"|json
+F|json_build_object|f|f|s|-|0||json
+F|json_each|f|t|i|-|0|json|record
+F|json_each_text|f|t|i|-|0|json|record
+F|json_object|f|f|i|-|0|text[]|json
+F|json_object|f|f|i|-|0|text[],text[]|json
+F|json_object_agg|a|f|s|-|0|"any","any"|json
+F|json_object_agg_strict|a|f|s|-|0|"any","any"|json
+F|json_object_agg_unique|a|f|s|-|0|"any","any"|json
+F|json_object_agg_unique_strict|a|f|s|-|0|"any","any"|json
+F|json_object_keys|f|t|i|-|0|json|text
+F|json_out|f|f|i|-|0|json|cstring
+F|json_populate_record|f|f|s|-|1|anyelement,json,boolean|anyelement
+F|json_populate_recordset|f|t|s|-|1|anyelement,json,boolean|anyelement
+F|json_send|f|f|i|-|0|json|bytea
+F|json_strip_nulls|f|f|i|-|1|json,boolean|json
+F|json_to_record|f|f|s|-|0|json|record
+F|json_to_recordset|f|t|s|-|0|json|record
+F|json_to_tsvector|f|f|s|-|0|json,jsonb|tsvector
+F|json_typeof|f|f|i|-|0|json|text
+F|jsonb_agg|a|f|s|-|0|anyelement|jsonb
+F|jsonb_agg_strict|a|f|s|-|0|anyelement|jsonb
+F|jsonb_array_elements|f|t|i|-|0|jsonb|jsonb
+F|jsonb_array_elements_text|f|t|i|-|0|jsonb|text
+F|jsonb_array_length|f|f|i|-|0|jsonb|integer
+F|jsonb_build_array|f|f|s|"any"|0|"any"|jsonb
+F|jsonb_build_array|f|f|s|-|0||jsonb
+F|jsonb_build_object|f|f|s|"any"|0|"any"|jsonb
+F|jsonb_build_object|f|f|s|-|0||jsonb
+F|jsonb_cmp|f|f|i|-|0|jsonb,jsonb|integer
+F|jsonb_each|f|t|i|-|0|jsonb|record
+F|jsonb_each_text|f|t|i|-|0|jsonb|record
+F|jsonb_hash|f|f|i|-|0|jsonb|integer
+F|jsonb_hash_extended|f|f|i|-|0|jsonb,bigint|bigint
+F|jsonb_insert|f|f|i|-|1|jsonb,text[],jsonb,boolean|jsonb
+F|jsonb_object|f|f|i|-|0|text[]|jsonb
+F|jsonb_object|f|f|i|-|0|text[],text[]|jsonb
+F|jsonb_object_agg|a|f|i|-|0|"any","any"|jsonb
+F|jsonb_object_agg_strict|a|f|i|-|0|"any","any"|jsonb
+F|jsonb_object_agg_unique|a|f|i|-|0|"any","any"|jsonb
+F|jsonb_object_agg_unique_strict|a|f|i|-|0|"any","any"|jsonb
+F|jsonb_object_keys|f|t|i|-|0|jsonb|text
+F|jsonb_out|f|f|i|-|0|jsonb|cstring
+F|jsonb_path_exists|f|f|i|-|2|jsonb,jsonpath,jsonb,boolean|boolean
+F|jsonb_path_exists_tz|f|f|s|-|2|jsonb,jsonpath,jsonb,boolean|boolean
+F|jsonb_path_match|f|f|i|-|2|jsonb,jsonpath,jsonb,boolean|boolean
+F|jsonb_path_match_tz|f|f|s|-|2|jsonb,jsonpath,jsonb,boolean|boolean
+F|jsonb_path_query|f|t|i|-|2|jsonb,jsonpath,jsonb,boolean|jsonb
+F|jsonb_path_query_array|f|f|i|-|2|jsonb,jsonpath,jsonb,boolean|jsonb
+F|jsonb_path_query_array_tz|f|f|s|-|2|jsonb,jsonpath,jsonb,boolean|jsonb
+F|jsonb_path_query_first|f|f|i|-|2|jsonb,jsonpath,jsonb,boolean|jsonb
+F|jsonb_path_query_first_tz|f|f|s|-|2|jsonb,jsonpath,jsonb,boolean|jsonb
+F|jsonb_path_query_tz|f|t|s|-|2|jsonb,jsonpath,jsonb,boolean|jsonb
+F|jsonb_populate_record|f|f|s|-|0|anyelement,jsonb|anyelement
+F|jsonb_populate_record_valid|f|f|s|-|0|anyelement,jsonb|boolean
+F|jsonb_populate_recordset|f|t|s|-|0|anyelement,jsonb|anyelement
+F|jsonb_pretty|f|f|i|-|0|jsonb|text
+F|jsonb_send|f|f|i|-|0|jsonb|bytea
+F|jsonb_set|f|f|i|-|1|jsonb,text[],jsonb,boolean|jsonb
+F|jsonb_set_lax|f|f|i|-|2|jsonb,text[],jsonb,boolean,text|jsonb
+F|jsonb_strip_nulls|f|f|i|-|1|jsonb,boolean|jsonb
+F|jsonb_to_record|f|f|s|-|0|jsonb|record
+F|jsonb_to_recordset|f|t|s|-|0|jsonb|record
+F|jsonb_to_tsvector|f|f|s|-|0|jsonb,jsonb|tsvector
+F|jsonb_typeof|f|f|i|-|0|jsonb|text
+F|jsonpath_out|f|f|i|-|0|jsonpath|cstring
+F|jsonpath_send|f|f|i|-|0|jsonpath|bytea
+F|justify_days|f|f|i|-|0|interval|interval
+F|justify_hours|f|f|i|-|0|interval|interval
+F|justify_interval|f|f|i|-|0|interval|interval
+F|lag|w|f|i|-|0|anyelement|anyelement
+F|lag|w|f|i|-|0|anyelement,integer|anyelement
+F|lag|w|f|i|-|0|anycompatible,integer,anycompatible|anycompatible
+F|last_value|w|f|i|-|0|anyelement|anyelement
+F|lastval|f|f|v|-|0||bigint
+F|lcm|f|f|i|-|0|integer,integer|integer
+F|lcm|f|f|i|-|0|bigint,bigint|bigint
+F|lcm|f|f|i|-|0|numeric,numeric|numeric
+F|lead|w|f|i|-|0|anyelement|anyelement
+F|lead|w|f|i|-|0|anyelement,integer|anyelement
+F|lead|w|f|i|-|0|anycompatible,integer,anycompatible|anycompatible
+F|left|f|f|i|-|0|text,integer|text
+F|length|f|f|i|-|0|text|integer
+F|length|f|f|s|-|0|bytea,name|integer
+F|length|f|f|i|-|0|bytea|integer
+F|lgamma|f|f|i|-|0|double precision|double precision
+F|like|f|f|i|-|0|text,text|boolean
+F|like|f|f|i|-|0|name,text|boolean
+F|like|f|f|i|-|0|bytea,bytea|boolean
+F|like_escape|f|f|i|-|0|text,text|text
+F|like_escape|f|f|i|-|0|bytea,bytea|bytea
+F|ln|f|f|i|-|0|double precision|double precision
+F|ln|f|f|i|-|0|numeric|numeric
+F|lo_close|f|f|v|-|0|integer|integer
+F|lo_creat|f|f|v|-|0|integer|oid
+F|lo_import|f|f|v|-|0|text|oid
+F|lo_lseek|f|f|v|-|0|integer,integer,integer|integer
+F|lo_lseek64|f|f|v|-|0|integer,bigint,integer|bigint
+F|lo_tell|f|f|v|-|0|integer|integer
+F|lo_tell64|f|f|v|-|0|integer|bigint
+F|lo_truncate|f|f|v|-|0|integer,integer|integer
+F|lo_truncate64|f|f|v|-|0|integer,bigint|integer
+F|log|f|f|i|-|0|double precision|double precision
+F|log|f|f|i|-|0|numeric,numeric|numeric
+F|log|f|f|i|-|0|numeric|numeric
+F|log10|f|f|i|-|0|double precision|double precision
+F|log10|f|f|i|-|0|numeric|numeric
+F|loread|f|f|v|-|0|integer,integer|bytea
+F|lower|f|f|i|-|0|text|text
+F|lowrite|f|f|v|-|0|integer,bytea|integer
+F|lpad|f|f|i|-|0|text,integer,text|text
+F|lpad|f|f|i|-|0|text,integer|text
+F|ltrim|f|f|i|-|0|text,text|text
+F|ltrim|f|f|i|-|0|text|text
+F|ltrim|f|f|i|-|0|bytea,bytea|bytea
+F|make_date|f|f|i|-|0|integer,integer,integer|date
+F|make_interval|f|f|i|-|7|integer,integer,integer,integer,integer,integer,double precision|interval
+F|make_time|f|f|i|-|0|integer,integer,double precision|time without time zone
+F|make_timestamp|f|f|i|-|0|integer,integer,integer,integer,integer,double precision|timestamp without time zone
+F|make_timestamptz|f|f|s|-|0|integer,integer,integer,integer,integer,double precision|timestamp with time zone
+F|make_timestamptz|f|f|s|-|0|integer,integer,integer,integer,integer,double precision,text|timestamp with time zone
+F|max|a|f|i|-|0|anyarray|anyarray
+F|max|a|f|i|-|0|bigint|bigint
+F|max|a|f|i|-|0|integer|integer
+F|max|a|f|i|-|0|smallint|smallint
+F|max|a|f|i|-|0|real|real
+F|max|a|f|i|-|0|double precision|double precision
+F|max|a|f|i|-|0|date|date
+F|max|a|f|i|-|0|time without time zone|time without time zone
+F|max|a|f|i|-|0|timestamp without time zone|timestamp without time zone
+F|max|a|f|i|-|0|timestamp with time zone|timestamp with time zone
+F|max|a|f|i|-|0|interval|interval
+F|max|a|f|i|-|0|text|text
+F|max|a|f|i|-|0|numeric|numeric
+F|max|a|f|i|-|0|bytea|bytea
+F|md5|f|f|i|-|0|text|text
+F|md5|f|f|i|-|0|bytea|text
+F|min|a|f|i|-|0|anyarray|anyarray
+F|min|a|f|i|-|0|bigint|bigint
+F|min|a|f|i|-|0|integer|integer
+F|min|a|f|i|-|0|smallint|smallint
+F|min|a|f|i|-|0|real|real
+F|min|a|f|i|-|0|double precision|double precision
+F|min|a|f|i|-|0|date|date
+F|min|a|f|i|-|0|time without time zone|time without time zone
+F|min|a|f|i|-|0|timestamp without time zone|timestamp without time zone
+F|min|a|f|i|-|0|timestamp with time zone|timestamp with time zone
+F|min|a|f|i|-|0|interval|interval
+F|min|a|f|i|-|0|text|text
+F|min|a|f|i|-|0|numeric|numeric
+F|min|a|f|i|-|0|bytea|bytea
+F|min_scale|f|f|i|-|0|numeric|integer
+F|mod|f|f|i|-|0|smallint,smallint|smallint
+F|mod|f|f|i|-|0|integer,integer|integer
+F|mod|f|f|i|-|0|bigint,bigint|bigint
+F|mod|f|f|i|-|0|numeric,numeric|numeric
+F|mode|a|f|i|-|0|anyelement|anyelement
+F|money|f|f|s|-|0|integer|money
+F|money|f|f|s|-|0|bigint|money
+F|money|f|f|s|-|0|numeric|money
+F|name|f|f|i|-|0|text|name
+F|name|f|f|i|-|0|character varying|name
+F|nameout|f|f|i|-|0|name|cstring
+F|namesend|f|f|s|-|0|name|bytea
+F|normalize|f|f|i|-|1|text,text|text
+F|notlike|f|f|i|-|0|text,text|boolean
+F|notlike|f|f|i|-|0|name,text|boolean
+F|notlike|f|f|i|-|0|bytea,bytea|boolean
+F|now|f|f|s|-|0||timestamp with time zone
+F|nth_value|w|f|i|-|0|anyelement,integer|anyelement
+F|ntile|w|f|i|-|0|integer|integer
+F|num_nonnulls|f|f|i|"any"|0|"any"|integer
+F|num_nulls|f|f|i|"any"|0|"any"|integer
+F|numeric|f|f|i|-|0|numeric,integer|numeric
+F|numeric|f|f|i|-|0|integer|numeric
+F|numeric|f|f|i|-|0|real|numeric
+F|numeric|f|f|i|-|0|double precision|numeric
+F|numeric|f|f|i|-|0|bigint|numeric
+F|numeric|f|f|i|-|0|smallint|numeric
+F|numeric|f|f|i|-|0|jsonb|numeric
+F|numeric_cmp|f|f|i|-|0|numeric,numeric|integer
+F|numeric_div_trunc|f|f|i|-|0|numeric,numeric|numeric
+F|numeric_exp|f|f|i|-|0|numeric|numeric
+F|numeric_inc|f|f|i|-|0|numeric|numeric
+F|numeric_larger|f|f|i|-|0|numeric,numeric|numeric
+F|numeric_ln|f|f|i|-|0|numeric|numeric
+F|numeric_log|f|f|i|-|0|numeric,numeric|numeric
+F|numeric_out|f|f|i|-|0|numeric|cstring
+F|numeric_send|f|f|i|-|0|numeric|bytea
+F|numeric_smaller|f|f|i|-|0|numeric,numeric|numeric
+F|numeric_sqrt|f|f|i|-|0|numeric|numeric
+F|numerictypmodout|f|f|i|-|0|integer|cstring
+F|nummultirange|f|f|i|-|0||nummultirange
+F|numrange|f|f|i|-|0|numeric,numeric|numrange
+F|numrange|f|f|i|-|0|numeric,numeric,text|numrange
+F|numrange_subdiff|f|f|i|-|0|numeric,numeric|double precision
+F|octet_length|f|f|i|-|0|bytea|integer
+F|octet_length|f|f|i|-|0|text|integer
+F|oid|f|f|i|-|0|bigint|oid
+F|overlaps|f|f|i|-|0|timestamp with time zone,timestamp with time zone,timestamp with time zone,timestamp with time zone|boolean
+F|overlaps|f|f|s|-|0|timestamp with time zone,interval,timestamp with time zone,interval|boolean
+F|overlaps|f|f|s|-|0|timestamp with time zone,timestamp with time zone,timestamp with time zone,interval|boolean
+F|overlaps|f|f|s|-|0|timestamp with time zone,interval,timestamp with time zone,timestamp with time zone|boolean
+F|overlaps|f|f|i|-|0|time without time zone,time without time zone,time without time zone,time without time zone|boolean
+F|overlaps|f|f|i|-|0|time without time zone,interval,time without time zone,interval|boolean
+F|overlaps|f|f|i|-|0|time without time zone,time without time zone,time without time zone,interval|boolean
+F|overlaps|f|f|i|-|0|time without time zone,interval,time without time zone,time without time zone|boolean
+F|overlaps|f|f|i|-|0|timestamp without time zone,timestamp without time zone,timestamp without time zone,timestamp without time zone|boolean
+F|overlaps|f|f|i|-|0|timestamp without time zone,interval,timestamp without time zone,interval|boolean
+F|overlaps|f|f|i|-|0|timestamp without time zone,timestamp without time zone,timestamp without time zone,interval|boolean
+F|overlaps|f|f|i|-|0|timestamp without time zone,interval,timestamp without time zone,timestamp without time zone|boolean
+F|overlay|f|f|i|-|0|bytea,bytea,integer,integer|bytea
+F|overlay|f|f|i|-|0|bytea,bytea,integer|bytea
+F|overlay|f|f|i|-|0|text,text,integer,integer|text
+F|overlay|f|f|i|-|0|text,text,integer|text
+F|parse_ident|f|f|i|-|1|text,boolean|text[]
+F|percent_rank|w|f|i|-|0||double precision
+F|percent_rank|a|f|i|"any"|0|"any"|double precision
+F|percentile_cont|a|f|i|-|0|double precision,double precision|double precision
+F|percentile_cont|a|f|i|-|0|double precision,interval|interval
+F|percentile_disc|a|f|i|-|0|double precision,anyelement|anyelement
+F|pg_advisory_lock|f|f|v|-|0|bigint|void
+F|pg_advisory_lock|f|f|v|-|0|integer,integer|void
+F|pg_advisory_lock_shared|f|f|v|-|0|bigint|void
+F|pg_advisory_lock_shared|f|f|v|-|0|integer,integer|void
+F|pg_advisory_unlock|f|f|v|-|0|bigint|boolean
+F|pg_advisory_unlock|f|f|v|-|0|integer,integer|boolean
+F|pg_advisory_unlock_all|f|f|v|-|0||void
+F|pg_advisory_unlock_shared|f|f|v|-|0|bigint|boolean
+F|pg_advisory_unlock_shared|f|f|v|-|0|integer,integer|boolean
+F|pg_advisory_xact_lock|f|f|v|-|0|bigint|void
+F|pg_advisory_xact_lock|f|f|v|-|0|integer,integer|void
+F|pg_advisory_xact_lock_shared|f|f|v|-|0|bigint|void
+F|pg_advisory_xact_lock_shared|f|f|v|-|0|integer,integer|void
+F|pg_available_extension_versions|f|t|s|-|0||record
+F|pg_available_extensions|f|t|s|-|0||record
+F|pg_available_wal_summaries|f|t|v|-|0||record
+F|pg_backend_pid|f|f|s|-|0||integer
+F|pg_backup_start|f|f|v|-|1|text,boolean|pg_lsn
+F|pg_backup_stop|f|f|v|-|1|boolean|record
+F|pg_blocking_pids|f|f|v|-|0|integer|integer[]
+F|pg_cancel_backend|f|f|v|-|0|integer|boolean
+F|pg_char_to_encoding|f|f|s|-|0|name|integer
+F|pg_clear_attribute_stats|f|f|v|-|0|text,text,text,boolean|void
+F|pg_clear_relation_stats|f|f|v|-|0|text,text|void
+F|pg_client_encoding|f|f|s|-|0||name
+F|pg_collation_for|f|f|s|-|0|"any"|text
+F|pg_column_compression|f|f|s|-|0|"any"|text
+F|pg_column_size|f|f|s|-|0|"any"|integer
+F|pg_column_toast_chunk_id|f|f|s|-|0|"any"|oid
+F|pg_conf_load_time|f|f|s|-|0||timestamp with time zone
+F|pg_config|f|t|s|-|0||record
+F|pg_control_checkpoint|f|f|v|-|0||record
+F|pg_control_init|f|f|v|-|0||record
+F|pg_control_recovery|f|f|v|-|0||record
+F|pg_control_system|f|f|v|-|0||record
+F|pg_copy_logical_replication_slot|f|f|v|-|0|name,name,boolean,name|record
+F|pg_copy_logical_replication_slot|f|f|v|-|0|name,name,boolean|record
+F|pg_copy_logical_replication_slot|f|f|v|-|0|name,name|record
+F|pg_copy_physical_replication_slot|f|f|v|-|0|name,name,boolean|record
+F|pg_copy_physical_replication_slot|f|f|v|-|0|name,name|record
+F|pg_create_logical_replication_slot|f|f|v|-|3|name,name,boolean,boolean,boolean|record
+F|pg_create_physical_replication_slot|f|f|v|-|2|name,boolean,boolean|record
+F|pg_create_restore_point|f|f|v|-|0|text|pg_lsn
+F|pg_current_logfile|f|f|v|-|0||text
+F|pg_current_logfile|f|f|v|-|0|text|text
+F|pg_current_snapshot|f|f|s|-|0||pg_snapshot
+F|pg_current_wal_flush_lsn|f|f|v|-|0||pg_lsn
+F|pg_current_wal_insert_lsn|f|f|v|-|0||pg_lsn
+F|pg_current_wal_lsn|f|f|v|-|0||pg_lsn
+F|pg_current_xact_id|f|f|s|-|0||xid8
+F|pg_current_xact_id_if_assigned|f|f|s|-|0||xid8
+F|pg_cursor|f|t|s|-|0||record
+F|pg_database_size|f|f|v|-|0|name|bigint
+F|pg_drop_replication_slot|f|f|v|-|0|name|void
+F|pg_encoding_max_length|f|f|i|-|0|integer|integer
+F|pg_encoding_to_char|f|f|s|-|0|integer|name
+F|pg_event_trigger_ddl_commands|f|t|s|-|0||record
+F|pg_event_trigger_dropped_objects|f|t|s|-|0||record
+F|pg_event_trigger_table_rewrite_oid|f|f|s|-|0||oid
+F|pg_event_trigger_table_rewrite_reason|f|f|s|-|0||integer
+F|pg_export_snapshot|f|f|v|-|0||text
+F|pg_extension_update_paths|f|t|s|-|0|name|record
+F|pg_get_aios|f|t|v|-|0||record
+F|pg_get_backend_memory_contexts|f|t|v|-|0||record
+F|pg_get_catalog_foreign_keys|f|t|s|-|0||record
+F|pg_get_keywords|f|t|s|-|0||record
+F|pg_get_loaded_modules|f|t|v|-|0||record
+F|pg_get_object_address|f|f|s|-|0|text,text[],text[]|record
+F|pg_get_publication_tables|f|t|s|text|0|text[]|record
+F|pg_get_replication_slots|f|t|s|-|0||record
+F|pg_get_serial_sequence|f|f|s|-|0|text,text|text
+F|pg_get_shmem_allocations|f|t|v|-|0||record
+F|pg_get_shmem_allocations_numa|f|t|v|-|0||record
+F|pg_get_viewdef|f|f|s|-|0|text|text
+F|pg_get_viewdef|f|f|s|-|0|text,boolean|text
+F|pg_get_wait_events|f|t|v|-|0||record
+F|pg_get_wal_replay_pause_state|f|f|v|-|0||text
+F|pg_get_wal_resource_managers|f|t|v|-|0||record
+F|pg_get_wal_summarizer_state|f|f|v|-|0||record
+F|pg_has_role|f|f|s|-|0|name,name,text|boolean
+F|pg_has_role|f|f|s|-|0|name,text|boolean
+F|pg_hba_file_rules|f|t|v|-|0||record
+F|pg_ident_file_mappings|f|t|v|-|0||record
+F|pg_input_error_info|f|f|s|-|0|text,text|record
+F|pg_input_is_valid|f|f|s|-|0|text,text|boolean
+F|pg_is_in_recovery|f|f|v|-|0||boolean
+F|pg_is_wal_replay_paused|f|f|v|-|0||boolean
+F|pg_isolation_test_session_is_blocked|f|f|v|-|0|integer,integer[]|boolean
+F|pg_jit_available|f|f|v|-|0||boolean
+F|pg_last_committed_xact|f|f|v|-|0||record
+F|pg_last_wal_receive_lsn|f|f|v|-|0||pg_lsn
+F|pg_last_wal_replay_lsn|f|f|v|-|0||pg_lsn
+F|pg_last_xact_replay_timestamp|f|f|v|-|0||timestamp with time zone
+F|pg_listening_channels|f|t|s|-|0||text
+F|pg_lock_status|f|t|v|-|0||record
+F|pg_log_backend_memory_contexts|f|f|v|-|0|integer|boolean
+F|pg_log_standby_snapshot|f|f|v|-|0||pg_lsn
+F|pg_logical_emit_message|f|f|v|-|1|boolean,text,text,boolean|pg_lsn
+F|pg_logical_emit_message|f|f|v|-|1|boolean,text,bytea,boolean|pg_lsn
+F|pg_ls_archive_statusdir|f|t|v|-|0||record
+F|pg_ls_dir|f|t|v|-|0|text|text
+F|pg_ls_dir|f|t|v|-|0|text,boolean,boolean|text
+F|pg_ls_logdir|f|t|v|-|0||record
+F|pg_ls_logicalmapdir|f|t|v|-|0||record
+F|pg_ls_logicalsnapdir|f|t|v|-|0||record
+F|pg_ls_replslotdir|f|t|v|-|0|text|record
+F|pg_ls_summariesdir|f|t|v|-|0||record
+F|pg_ls_tmpdir|f|t|v|-|0||record
+F|pg_ls_waldir|f|t|v|-|0||record
+F|pg_lsn|f|f|i|-|0|numeric|pg_lsn
+F|pg_my_temp_schema|f|f|s|-|0||oid
+F|pg_notification_queue_usage|f|f|v|-|0||double precision
+F|pg_notify|f|f|v|-|0|text,text|void
+F|pg_numa_available|f|f|s|-|0||boolean
+F|pg_options_to_table|f|t|s|-|0|text[]|record
+F|pg_postmaster_start_time|f|f|s|-|0||timestamp with time zone
+F|pg_prepared_statement|f|t|s|-|0||record
+F|pg_prepared_xact|f|t|v|-|0||record
+F|pg_promote|f|f|v|-|2|boolean,integer|boolean
+F|pg_read_binary_file|f|f|v|-|0|text,bigint,bigint,boolean|bytea
+F|pg_read_binary_file|f|f|v|-|0|text,bigint,bigint|bytea
+F|pg_read_binary_file|f|f|v|-|0|text|bytea
+F|pg_read_binary_file|f|f|v|-|0|text,boolean|bytea
+F|pg_read_file|f|f|v|-|0|text,bigint,bigint|text
+F|pg_read_file|f|f|v|-|0|text,bigint,bigint,boolean|text
+F|pg_read_file|f|f|v|-|0|text|text
+F|pg_read_file|f|f|v|-|0|text,boolean|text
+F|pg_reload_conf|f|f|v|-|0||boolean
+F|pg_replication_origin_create|f|f|v|-|0|text|oid
+F|pg_replication_origin_drop|f|f|v|-|0|text|void
+F|pg_replication_origin_oid|f|f|s|-|0|text|oid
+F|pg_replication_origin_progress|f|f|v|-|0|text,boolean|pg_lsn
+F|pg_replication_origin_session_is_setup|f|f|v|-|0||boolean
+F|pg_replication_origin_session_progress|f|f|v|-|0|boolean|pg_lsn
+F|pg_replication_origin_session_reset|f|f|v|-|0||void
+F|pg_replication_origin_session_setup|f|f|v|-|0|text|void
+F|pg_replication_origin_xact_reset|f|f|v|-|0||void
+F|pg_restore_attribute_stats|f|f|v|"any"|0|"any"|boolean
+F|pg_restore_relation_stats|f|f|v|"any"|0|"any"|boolean
+F|pg_rotate_logfile|f|f|v|-|0||boolean
+F|pg_safe_snapshot_blocking_pids|f|f|v|-|0|integer|integer[]
+F|pg_settings_get_flags|f|f|s|-|0|text|text[]
+F|pg_show_all_file_settings|f|t|v|-|0||record
+F|pg_show_all_settings|f|t|s|-|0||record
+F|pg_show_replication_origin_status|f|t|v|-|0||record
+F|pg_size_bytes|f|f|i|-|0|text|bigint
+F|pg_size_pretty|f|f|i|-|0|bigint|text
+F|pg_size_pretty|f|f|i|-|0|numeric|text
+F|pg_sleep|f|f|v|-|0|double precision|void
+F|pg_sleep_for|f|f|v|-|0|interval|void
+F|pg_sleep_until|f|f|v|-|0|timestamp with time zone|void
+F|pg_split_walfile_name|f|f|s|-|0|text|record
+F|pg_stat_clear_snapshot|f|f|v|-|0||void
+F|pg_stat_file|f|f|v|-|0|text|record
+F|pg_stat_file|f|f|v|-|0|text,boolean|record
+F|pg_stat_force_next_flush|f|f|v|-|0||void
+F|pg_stat_get_activity|f|t|s|-|0|integer|record
+F|pg_stat_get_archiver|f|f|s|-|0||record
+F|pg_stat_get_backend_activity|f|f|s|-|0|integer|text
+F|pg_stat_get_backend_activity_start|f|f|s|-|0|integer|timestamp with time zone
+F|pg_stat_get_backend_client_addr|f|f|s|-|0|integer|inet
+F|pg_stat_get_backend_client_port|f|f|s|-|0|integer|integer
+F|pg_stat_get_backend_dbid|f|f|s|-|0|integer|oid
+F|pg_stat_get_backend_idset|f|t|s|-|0||integer
+F|pg_stat_get_backend_io|f|t|v|-|0|integer|record
+F|pg_stat_get_backend_pid|f|f|s|-|0|integer|integer
+F|pg_stat_get_backend_start|f|f|s|-|0|integer|timestamp with time zone
+F|pg_stat_get_backend_subxact|f|f|s|-|0|integer|record
+F|pg_stat_get_backend_userid|f|f|s|-|0|integer|oid
+F|pg_stat_get_backend_wait_event|f|f|s|-|0|integer|text
+F|pg_stat_get_backend_wait_event_type|f|f|s|-|0|integer|text
+F|pg_stat_get_backend_wal|f|f|v|-|0|integer|record
+F|pg_stat_get_backend_xact_start|f|f|s|-|0|integer|timestamp with time zone
+F|pg_stat_get_bgwriter_buf_written_clean|f|f|s|-|0||bigint
+F|pg_stat_get_bgwriter_maxwritten_clean|f|f|s|-|0||bigint
+F|pg_stat_get_bgwriter_stat_reset_time|f|f|s|-|0||timestamp with time zone
+F|pg_stat_get_buf_alloc|f|f|s|-|0||bigint
+F|pg_stat_get_checkpointer_buffers_written|f|f|s|-|0||bigint
+F|pg_stat_get_checkpointer_num_performed|f|f|s|-|0||bigint
+F|pg_stat_get_checkpointer_num_requested|f|f|s|-|0||bigint
+F|pg_stat_get_checkpointer_num_timed|f|f|s|-|0||bigint
+F|pg_stat_get_checkpointer_restartpoints_performed|f|f|s|-|0||bigint
+F|pg_stat_get_checkpointer_restartpoints_requested|f|f|s|-|0||bigint
+F|pg_stat_get_checkpointer_restartpoints_timed|f|f|s|-|0||bigint
+F|pg_stat_get_checkpointer_slru_written|f|f|s|-|0||bigint
+F|pg_stat_get_checkpointer_stat_reset_time|f|f|s|-|0||timestamp with time zone
+F|pg_stat_get_checkpointer_sync_time|f|f|s|-|0||double precision
+F|pg_stat_get_checkpointer_write_time|f|f|s|-|0||double precision
+F|pg_stat_get_io|f|t|v|-|0||record
+F|pg_stat_get_progress_info|f|t|s|-|0|text|record
+F|pg_stat_get_recovery_prefetch|f|t|v|-|0||record
+F|pg_stat_get_replication_slot|f|f|s|-|0|text|record
+F|pg_stat_get_slru|f|t|s|-|0||record
+F|pg_stat_get_snapshot_timestamp|f|f|s|-|0||timestamp with time zone
+F|pg_stat_get_wal|f|f|s|-|0||record
+F|pg_stat_get_wal_receiver|f|f|s|-|0||record
+F|pg_stat_get_wal_senders|f|t|s|-|0||record
+F|pg_stat_reset|f|f|v|-|0||void
+F|pg_stat_reset_backend_stats|f|f|v|-|0|integer|void
+F|pg_stat_reset_replication_slot|f|f|v|-|0|text|void
+F|pg_stat_reset_shared|f|f|v|-|1|text|void
+F|pg_stat_reset_slru|f|f|v|-|1|text|void
+F|pg_stop_making_pinned_objects|f|f|v|-|0||void
+F|pg_switch_wal|f|f|v|-|0||pg_lsn
+F|pg_sync_replication_slots|f|f|v|-|0||void
+F|pg_tablespace_size|f|f|v|-|0|name|bigint
+F|pg_terminate_backend|f|f|v|-|1|integer,bigint|boolean
+F|pg_timezone_abbrevs_abbrevs|f|t|s|-|0||record
+F|pg_timezone_abbrevs_zone|f|t|s|-|0||record
+F|pg_timezone_names|f|t|s|-|0||record
+F|pg_trigger_depth|f|f|s|-|0||integer
+F|pg_try_advisory_lock|f|f|v|-|0|bigint|boolean
+F|pg_try_advisory_lock|f|f|v|-|0|integer,integer|boolean
+F|pg_try_advisory_lock_shared|f|f|v|-|0|bigint|boolean
+F|pg_try_advisory_lock_shared|f|f|v|-|0|integer,integer|boolean
+F|pg_try_advisory_xact_lock|f|f|v|-|0|bigint|boolean
+F|pg_try_advisory_xact_lock|f|f|v|-|0|integer,integer|boolean
+F|pg_try_advisory_xact_lock_shared|f|f|v|-|0|bigint|boolean
+F|pg_try_advisory_xact_lock_shared|f|f|v|-|0|integer,integer|boolean
+F|pg_typeof|f|f|s|-|0|"any"|regtype
+F|pg_wal_replay_pause|f|f|v|-|0||void
+F|pg_wal_replay_resume|f|f|v|-|0||void
+F|phraseto_tsquery|f|f|s|-|0|text|tsquery
+F|pi|f|f|i|-|0||double precision
+F|plainto_tsquery|f|f|s|-|0|text|tsquery
+F|plpgsql_call_handler|f|f|v|-|0||language_handler
+F|point|f|f|i|-|0|double precision,double precision|point
+F|position|f|f|i|-|0|text,text|integer
+F|position|f|f|i|-|0|bytea,bytea|integer
+F|pow|f|f|i|-|0|double precision,double precision|double precision
+F|pow|f|f|i|-|0|numeric,numeric|numeric
+F|power|f|f|i|-|0|double precision,double precision|double precision
+F|power|f|f|i|-|0|numeric,numeric|numeric
+F|query_to_xml|f|f|v|-|0|text,boolean,boolean,text|xml
+F|query_to_xml_and_xmlschema|f|f|v|-|0|text,boolean,boolean,text|xml
+F|query_to_xmlschema|f|f|v|-|0|text,boolean,boolean,text|xml
+F|quote_ident|f|f|i|-|0|text|text
+F|quote_literal|f|f|i|-|0|text|text
+F|quote_literal|f|f|s|-|0|anyelement|text
+F|quote_nullable|f|f|i|-|0|text|text
+F|quote_nullable|f|f|s|-|0|anyelement|text
+F|radians|f|f|i|-|0|double precision|double precision
+F|random|f|f|v|-|0||double precision
+F|random|f|f|v|-|0|integer,integer|integer
+F|random|f|f|v|-|0|bigint,bigint|bigint
+F|random|f|f|v|-|0|numeric,numeric|numeric
+F|random_normal|f|f|v|-|2|double precision,double precision|double precision
+F|rank|w|f|i|-|0||bigint
+F|rank|a|f|i|"any"|0|"any"|bigint
+F|regclass|f|f|s|-|0|text|regclass
+F|regexp_count|f|f|i|-|0|text,text|integer
+F|regexp_count|f|f|i|-|0|text,text,integer|integer
+F|regexp_count|f|f|i|-|0|text,text,integer,text|integer
+F|regexp_instr|f|f|i|-|0|text,text|integer
+F|regexp_instr|f|f|i|-|0|text,text,integer|integer
+F|regexp_instr|f|f|i|-|0|text,text,integer,integer|integer
+F|regexp_instr|f|f|i|-|0|text,text,integer,integer,integer|integer
+F|regexp_instr|f|f|i|-|0|text,text,integer,integer,integer,text|integer
+F|regexp_instr|f|f|i|-|0|text,text,integer,integer,integer,text,integer|integer
+F|regexp_like|f|f|i|-|0|text,text|boolean
+F|regexp_like|f|f|i|-|0|text,text,text|boolean
+F|regexp_match|f|f|i|-|0|text,text|text[]
+F|regexp_match|f|f|i|-|0|text,text,text|text[]
+F|regexp_matches|f|t|i|-|0|text,text|text[]
+F|regexp_matches|f|t|i|-|0|text,text,text|text[]
+F|regexp_replace|f|f|i|-|0|text,text,text|text
+F|regexp_replace|f|f|i|-|0|text,text,text,text|text
+F|regexp_replace|f|f|i|-|0|text,text,text,integer,integer,text|text
+F|regexp_replace|f|f|i|-|0|text,text,text,integer,integer|text
+F|regexp_replace|f|f|i|-|0|text,text,text,integer|text
+F|regexp_split_to_array|f|f|i|-|0|text,text|text[]
+F|regexp_split_to_array|f|f|i|-|0|text,text,text|text[]
+F|regexp_split_to_table|f|t|i|-|0|text,text|text
+F|regexp_split_to_table|f|t|i|-|0|text,text,text|text
+F|regexp_substr|f|f|i|-|0|text,text|text
+F|regexp_substr|f|f|i|-|0|text,text,integer|text
+F|regexp_substr|f|f|i|-|0|text,text,integer,integer|text
+F|regexp_substr|f|f|i|-|0|text,text,integer,integer,text|text
+F|regexp_substr|f|f|i|-|0|text,text,integer,integer,text,integer|text
+F|regr_avgx|a|f|i|-|0|double precision,double precision|double precision
+F|regr_avgy|a|f|i|-|0|double precision,double precision|double precision
+F|regr_count|a|f|i|-|0|double precision,double precision|bigint
+F|regr_intercept|a|f|i|-|0|double precision,double precision|double precision
+F|regr_r2|a|f|i|-|0|double precision,double precision|double precision
+F|regr_slope|a|f|i|-|0|double precision,double precision|double precision
+F|regr_sxx|a|f|i|-|0|double precision,double precision|double precision
+F|regr_sxy|a|f|i|-|0|double precision,double precision|double precision
+F|regr_syy|a|f|i|-|0|double precision,double precision|double precision
+F|repeat|f|f|i|-|0|text,integer|text
+F|replace|f|f|i|-|0|text,text,text|text
+F|reverse|f|f|i|-|0|text|text
+F|reverse|f|f|i|-|0|bytea|bytea
+F|right|f|f|i|-|0|text,integer|text
+F|round|f|f|i|-|0|double precision|double precision
+F|round|f|f|i|-|0|numeric,integer|numeric
+F|round|f|f|i|-|0|numeric|numeric
+F|row_number|w|f|i|-|0||bigint
+F|row_security_active|f|f|s|-|0|text|boolean
+F|rpad|f|f|i|-|0|text,integer,text|text
+F|rpad|f|f|i|-|0|text,integer|text
+F|rtrim|f|f|i|-|0|text,text|text
+F|rtrim|f|f|i|-|0|text|text
+F|rtrim|f|f|i|-|0|bytea,bytea|bytea
+F|scale|f|f|i|-|0|numeric|integer
+F|schema_to_xml|f|f|s|-|0|name,boolean,boolean,text|xml
+F|schema_to_xml_and_xmlschema|f|f|s|-|0|name,boolean,boolean,text|xml
+F|schema_to_xmlschema|f|f|s|-|0|name,boolean,boolean,text|xml
+F|session_user|f|f|s|-|0||name
+F|set_bit|f|f|i|-|0|bytea,bigint,integer|bytea
+F|set_byte|f|f|i|-|0|bytea,integer,integer|bytea
+F|set_config|f|f|v|-|0|text,text,boolean|text
+F|setseed|f|f|v|-|0|double precision|void
+F|sha224|f|f|i|-|0|bytea|bytea
+F|sha256|f|f|i|-|0|bytea|bytea
+F|sha384|f|f|i|-|0|bytea|bytea
+F|sha512|f|f|i|-|0|bytea|bytea
+F|sign|f|f|i|-|0|numeric|numeric
+F|sign|f|f|i|-|0|double precision|double precision
+F|similar_escape|f|f|i|-|0|text,text|text
+F|similar_to_escape|f|f|i|-|0|text,text|text
+F|similar_to_escape|f|f|i|-|0|text|text
+F|sin|f|f|i|-|0|double precision|double precision
+F|sind|f|f|i|-|0|double precision|double precision
+F|sinh|f|f|i|-|0|double precision|double precision
+F|split_part|f|f|i|-|0|text,text,integer|text
+F|sqrt|f|f|i|-|0|double precision|double precision
+F|sqrt|f|f|i|-|0|numeric|numeric
+F|statement_timestamp|f|f|s|-|0||timestamp with time zone
+F|stddev|a|f|i|-|0|bigint|numeric
+F|stddev|a|f|i|-|0|integer|numeric
+F|stddev|a|f|i|-|0|smallint|numeric
+F|stddev|a|f|i|-|0|real|double precision
+F|stddev|a|f|i|-|0|double precision|double precision
+F|stddev|a|f|i|-|0|numeric|numeric
+F|stddev_pop|a|f|i|-|0|bigint|numeric
+F|stddev_pop|a|f|i|-|0|integer|numeric
+F|stddev_pop|a|f|i|-|0|smallint|numeric
+F|stddev_pop|a|f|i|-|0|real|double precision
+F|stddev_pop|a|f|i|-|0|double precision|double precision
+F|stddev_pop|a|f|i|-|0|numeric|numeric
+F|stddev_samp|a|f|i|-|0|bigint|numeric
+F|stddev_samp|a|f|i|-|0|integer|numeric
+F|stddev_samp|a|f|i|-|0|smallint|numeric
+F|stddev_samp|a|f|i|-|0|real|double precision
+F|stddev_samp|a|f|i|-|0|double precision|double precision
+F|stddev_samp|a|f|i|-|0|numeric|numeric
+F|string_agg|a|f|i|-|0|text,text|text
+F|string_agg|a|f|i|-|0|bytea,bytea|bytea
+F|string_to_array|f|f|i|-|0|text,text,text|text[]
+F|string_to_array|f|f|i|-|0|text,text|text[]
+F|string_to_table|f|t|i|-|0|text,text|text
+F|string_to_table|f|t|i|-|0|text,text,text|text
+F|strpos|f|f|i|-|0|text,text|integer
+F|substr|f|f|i|-|0|text,integer,integer|text
+F|substr|f|f|i|-|0|text,integer|text
+F|substr|f|f|i|-|0|bytea,integer,integer|bytea
+F|substr|f|f|i|-|0|bytea,integer|bytea
+F|substring|f|f|i|-|0|text,integer,integer|text
+F|substring|f|f|i|-|0|text,integer|text
+F|substring|f|f|i|-|0|bytea,integer,integer|bytea
+F|substring|f|f|i|-|0|bytea,integer|bytea
+F|substring|f|f|i|-|0|text,text|text
+F|substring|f|f|i|-|0|text,text,text|text
+F|sum|a|f|i|-|0|bigint|numeric
+F|sum|a|f|i|-|0|integer|bigint
+F|sum|a|f|i|-|0|smallint|bigint
+F|sum|a|f|i|-|0|real|real
+F|sum|a|f|i|-|0|double precision|double precision
+F|sum|a|f|i|-|0|interval|interval
+F|sum|a|f|i|-|0|numeric|numeric
+F|suppress_redundant_updates_trigger|f|f|v|-|0||trigger
+F|system_user|f|f|s|-|0||text
+F|tan|f|f|i|-|0|double precision|double precision
+F|tand|f|f|i|-|0|double precision|double precision
+F|tanh|f|f|i|-|0|double precision|double precision
+F|text|f|f|i|-|0|name|text
+F|text|f|f|i|-|0|boolean|text
+F|text_larger|f|f|i|-|0|text,text|text
+F|text_smaller|f|f|i|-|0|text,text|text
+F|textlen|f|f|i|-|0|text|integer
+F|textout|f|f|i|-|0|text|cstring
+F|textsend|f|f|s|-|0|text|bytea
+F|time|f|f|i|-|0|timestamp without time zone|time without time zone
+F|time|f|f|i|-|0|interval|time without time zone
+F|time|f|f|i|-|0|time without time zone,integer|time without time zone
+F|time|f|f|s|-|0|timestamp with time zone|time without time zone
+F|time_cmp|f|f|i|-|0|time without time zone,time without time zone|integer
+F|time_hash|f|f|i|-|0|time without time zone|integer
+F|time_hash_extended|f|f|i|-|0|time without time zone,bigint|bigint
+F|time_larger|f|f|i|-|0|time without time zone,time without time zone|time without time zone
+F|time_out|f|f|i|-|0|time without time zone|cstring
+F|time_send|f|f|i|-|0|time without time zone|bytea
+F|time_smaller|f|f|i|-|0|time without time zone,time without time zone|time without time zone
+F|timeofday|f|f|v|-|0||text
+F|timestamp|f|f|i|-|0|timestamp without time zone,integer|timestamp without time zone
+F|timestamp|f|f|i|-|0|date|timestamp without time zone
+F|timestamp|f|f|i|-|0|date,time without time zone|timestamp without time zone
+F|timestamp|f|f|s|-|0|timestamp with time zone|timestamp without time zone
+F|timestamp_cmp|f|f|i|-|0|timestamp without time zone,timestamp without time zone|integer
+F|timestamp_cmp_date|f|f|i|-|0|timestamp without time zone,date|integer
+F|timestamp_cmp_timestamptz|f|f|s|-|0|timestamp without time zone,timestamp with time zone|integer
+F|timestamp_hash|f|f|i|-|0|timestamp without time zone|integer
+F|timestamp_hash_extended|f|f|i|-|0|timestamp without time zone,bigint|bigint
+F|timestamp_larger|f|f|i|-|0|timestamp without time zone,timestamp without time zone|timestamp without time zone
+F|timestamp_out|f|f|s|-|0|timestamp without time zone|cstring
+F|timestamp_send|f|f|i|-|0|timestamp without time zone|bytea
+F|timestamp_smaller|f|f|i|-|0|timestamp without time zone,timestamp without time zone|timestamp without time zone
+F|timestamptypmodout|f|f|i|-|0|integer|cstring
+F|timestamptz|f|f|s|-|0|date|timestamp with time zone
+F|timestamptz|f|f|s|-|0|date,time without time zone|timestamp with time zone
+F|timestamptz|f|f|i|-|0|timestamp with time zone,integer|timestamp with time zone
+F|timestamptz|f|f|s|-|0|timestamp without time zone|timestamp with time zone
+F|timestamptz_cmp|f|f|i|-|0|timestamp with time zone,timestamp with time zone|integer
+F|timestamptz_cmp_date|f|f|s|-|0|timestamp with time zone,date|integer
+F|timestamptz_cmp_timestamp|f|f|s|-|0|timestamp with time zone,timestamp without time zone|integer
+F|timestamptz_hash|f|f|i|-|0|timestamp with time zone|integer
+F|timestamptz_hash_extended|f|f|i|-|0|timestamp with time zone,bigint|bigint
+F|timestamptz_larger|f|f|i|-|0|timestamp with time zone,timestamp with time zone|timestamp with time zone
+F|timestamptz_out|f|f|s|-|0|timestamp with time zone|cstring
+F|timestamptz_send|f|f|i|-|0|timestamp with time zone|bytea
+F|timestamptz_smaller|f|f|i|-|0|timestamp with time zone,timestamp with time zone|timestamp with time zone
+F|timestamptztypmodout|f|f|i|-|0|integer|cstring
+F|timetypmodout|f|f|i|-|0|integer|cstring
+F|timetz|f|f|s|-|0|timestamp with time zone|time with time zone
+F|timetz|f|f|s|-|0|time without time zone|time with time zone
+F|timetztypmodout|f|f|i|-|0|integer|cstring
+F|timezone|f|f|i|-|0|interval,timestamp with time zone|timestamp without time zone
+F|timezone|f|f|i|-|0|text,timestamp with time zone|timestamp without time zone
+F|timezone|f|f|i|-|0|text,timestamp without time zone|timestamp with time zone
+F|timezone|f|f|i|-|0|interval,timestamp without time zone|timestamp with time zone
+F|timezone|f|f|s|-|0|timestamp with time zone|timestamp without time zone
+F|timezone|f|f|s|-|0|timestamp without time zone|timestamp with time zone
+F|to_ascii|f|f|i|-|0|text|text
+F|to_ascii|f|f|i|-|0|text,integer|text
+F|to_ascii|f|f|i|-|0|text,name|text
+F|to_bin|f|f|i|-|0|integer|text
+F|to_bin|f|f|i|-|0|bigint|text
+F|to_char|f|f|s|-|0|interval,text|text
+F|to_char|f|f|s|-|0|timestamp with time zone,text|text
+F|to_char|f|f|s|-|0|numeric,text|text
+F|to_char|f|f|s|-|0|integer,text|text
+F|to_char|f|f|s|-|0|bigint,text|text
+F|to_char|f|f|s|-|0|real,text|text
+F|to_char|f|f|s|-|0|double precision,text|text
+F|to_char|f|f|s|-|0|timestamp without time zone,text|text
+F|to_date|f|f|s|-|0|text,text|date
+F|to_hex|f|f|i|-|0|integer|text
+F|to_hex|f|f|i|-|0|bigint|text
+F|to_json|f|f|s|-|0|anyelement|json
+F|to_jsonb|f|f|s|-|0|anyelement|jsonb
+F|to_number|f|f|s|-|0|text,text|numeric
+F|to_oct|f|f|i|-|0|integer|text
+F|to_oct|f|f|i|-|0|bigint|text
+F|to_regclass|f|f|s|-|0|text|regclass
+F|to_regcollation|f|f|s|-|0|text|regcollation
+F|to_regnamespace|f|f|s|-|0|text|regnamespace
+F|to_regoper|f|f|s|-|0|text|regoper
+F|to_regoperator|f|f|s|-|0|text|regoperator
+F|to_regproc|f|f|s|-|0|text|regproc
+F|to_regprocedure|f|f|s|-|0|text|regprocedure
+F|to_regrole|f|f|s|-|0|text|regrole
+F|to_regtype|f|f|s|-|0|text|regtype
+F|to_regtypemod|f|f|s|-|0|text|integer
+F|to_timestamp|f|f|i|-|0|double precision|timestamp with time zone
+F|to_timestamp|f|f|s|-|0|text,text|timestamp with time zone
+F|to_tsquery|f|f|s|-|0|text|tsquery
+F|to_tsvector|f|f|s|-|0|text|tsvector
+F|to_tsvector|f|f|s|-|0|jsonb|tsvector
+F|to_tsvector|f|f|s|-|0|json|tsvector
+F|transaction_timestamp|f|f|s|-|0||timestamp with time zone
+F|translate|f|f|i|-|0|text,text,text|text
+F|trim_array|f|f|i|-|0|anyarray,integer|anyarray
+F|trim_scale|f|f|i|-|0|numeric|numeric
+F|trunc|f|f|i|-|0|double precision|double precision
+F|trunc|f|f|i|-|0|numeric,integer|numeric
+F|trunc|f|f|i|-|0|numeric|numeric
+F|ts_debug|f|t|s|-|0|text|record
+F|ts_parse|f|t|s|-|0|text,text|record
+F|ts_stat|f|t|v|-|0|text|record
+F|ts_stat|f|t|v|-|0|text,text|record
+F|ts_token_type|f|t|s|-|0|text|record
+F|tsmultirange|f|f|i|-|0||tsmultirange
+F|tsrange|f|f|i|-|0|timestamp without time zone,timestamp without time zone|tsrange
+F|tsrange|f|f|i|-|0|timestamp without time zone,timestamp without time zone,text|tsrange
+F|tsrange_subdiff|f|f|i|-|0|timestamp without time zone,timestamp without time zone|double precision
+F|tstzmultirange|f|f|i|-|0||tstzmultirange
+F|tstzrange|f|f|i|-|0|timestamp with time zone,timestamp with time zone|tstzrange
+F|tstzrange|f|f|i|-|0|timestamp with time zone,timestamp with time zone,text|tstzrange
+F|tstzrange_subdiff|f|f|i|-|0|timestamp with time zone,timestamp with time zone|double precision
+F|tsvector_update_trigger|f|f|v|-|0||trigger
+F|tsvector_update_trigger_column|f|f|v|-|0||trigger
+F|txid_current|f|f|s|-|0||bigint
+F|txid_current_if_assigned|f|f|s|-|0||bigint
+F|txid_current_snapshot|f|f|s|-|0||txid_snapshot
+F|txid_status|f|f|v|-|0|bigint|text
+F|unicode_assigned|f|f|i|-|0|text|boolean
+F|unicode_version|f|f|i|-|0||text
+F|unique_key_recheck|f|f|v|-|0||trigger
+F|unistr|f|f|i|-|0|text|text
+F|unnest|f|t|i|-|0|anyarray|anyelement
+F|upper|f|f|i|-|0|text|text
+F|uuid_cmp|f|f|i|-|0|uuid,uuid|integer
+F|uuid_extract_timestamp|f|f|i|-|0|uuid|timestamp with time zone
+F|uuid_extract_version|f|f|i|-|0|uuid|smallint
+F|uuid_hash|f|f|i|-|0|uuid|integer
+F|uuid_hash_extended|f|f|i|-|0|uuid,bigint|bigint
+F|uuid_out|f|f|i|-|0|uuid|cstring
+F|uuid_send|f|f|i|-|0|uuid|bytea
+F|uuidv4|f|f|v|-|0||uuid
+F|uuidv7|f|f|v|-|0||uuid
+F|uuidv7|f|f|v|-|0|interval|uuid
+F|var_pop|a|f|i|-|0|bigint|numeric
+F|var_pop|a|f|i|-|0|integer|numeric
+F|var_pop|a|f|i|-|0|smallint|numeric
+F|var_pop|a|f|i|-|0|real|double precision
+F|var_pop|a|f|i|-|0|double precision|double precision
+F|var_pop|a|f|i|-|0|numeric|numeric
+F|var_samp|a|f|i|-|0|bigint|numeric
+F|var_samp|a|f|i|-|0|integer|numeric
+F|var_samp|a|f|i|-|0|smallint|numeric
+F|var_samp|a|f|i|-|0|real|double precision
+F|var_samp|a|f|i|-|0|double precision|double precision
+F|var_samp|a|f|i|-|0|numeric|numeric
+F|varbittypmodout|f|f|i|-|0|integer|cstring
+F|varchar|f|f|i|-|0|character varying,integer,boolean|character varying
+F|varchar|f|f|i|-|0|name|character varying
+F|varcharout|f|f|i|-|0|character varying|cstring
+F|varcharsend|f|f|s|-|0|character varying|bytea
+F|varchartypmodout|f|f|i|-|0|integer|cstring
+F|variance|a|f|i|-|0|bigint|numeric
+F|variance|a|f|i|-|0|integer|numeric
+F|variance|a|f|i|-|0|smallint|numeric
+F|variance|a|f|i|-|0|real|double precision
+F|variance|a|f|i|-|0|double precision|double precision
+F|variance|a|f|i|-|0|numeric|numeric
+F|version|f|f|s|-|0||text
+F|websearch_to_tsquery|f|f|s|-|0|text|tsquery
+F|width_bucket|f|f|i|-|0|double precision,double precision,double precision,integer|integer
+F|width_bucket|f|f|i|-|0|numeric,numeric,numeric,integer|integer
+F|width_bucket|f|f|i|-|0|anycompatible,anycompatiblearray|integer
+F|xml|f|f|s|-|0|text|xml
+F|xml_is_well_formed|f|f|s|-|0|text|boolean
+F|xml_is_well_formed_content|f|f|i|-|0|text|boolean
+F|xml_is_well_formed_document|f|f|i|-|0|text|boolean
+F|xmlcomment|f|f|i|-|0|text|xml
+F|xmltext|f|f|i|-|0|text|xml
+O|!~|name|text|boolean
+O|!~|text|text|boolean
+O|!~*|name|text|boolean
+O|!~*|text|text|boolean
+O|!~~|name|text|boolean
+O|!~~|text|text|boolean
+O|!~~|bytea|bytea|boolean
+O|!~~*|name|text|boolean
+O|!~~*|text|text|boolean
+O|#|smallint|smallint|smallint
+O|#|integer|integer|integer
+O|#|bigint|bigint|bigint
+O|#-|jsonb|text[]|jsonb
+O|#>|jsonb|text[]|jsonb
+O|#>|json|text[]|json
+O|#>>|jsonb|text[]|text
+O|#>>|json|text[]|text
+O|%|bigint|bigint|bigint
+O|%|smallint|smallint|smallint
+O|%|integer|integer|integer
+O|%|numeric|numeric|numeric
+O|&|smallint|smallint|smallint
+O|&|integer|integer|integer
+O|&|bigint|bigint|bigint
+O|&&|anyarray|anyarray|boolean
+O|*|integer|integer|integer
+O|*|smallint|smallint|smallint
+O|*|smallint|integer|integer
+O|*|integer|smallint|integer
+O|*|real|real|real
+O|*|double precision|double precision|double precision
+O|*|bigint|bigint|bigint
+O|*|bigint|integer|bigint
+O|*|integer|bigint|bigint
+O|*|bigint|smallint|bigint
+O|*|smallint|bigint|bigint
+O|*|real|double precision|double precision
+O|*|double precision|real|double precision
+O|*|interval|double precision|interval
+O|*|double precision|interval|interval
+O|*|numeric|numeric|numeric
+O|+|smallint|smallint|smallint
+O|+|integer|integer|integer
+O|+|smallint|integer|integer
+O|+|integer|smallint|integer
+O|+|real|real|real
+O|+|double precision|double precision|double precision
+O|+|bigint|bigint|bigint
+O|+|bigint|integer|bigint
+O|+|integer|bigint|bigint
+O|+|bigint|smallint|bigint
+O|+|smallint|bigint|bigint
+O|+|date|interval|timestamp without time zone
+O|+|date|integer|date
+O|+|real|double precision|double precision
+O|+|double precision|real|double precision
+O|+|timestamp with time zone|interval|timestamp with time zone
+O|+|interval|interval|interval
+O|+|date|time without time zone|timestamp without time zone
+O|+|time without time zone|date|timestamp without time zone
+O|+|numeric|numeric|numeric
+O|+|time without time zone|interval|time without time zone
+O|+|interval|time without time zone|time without time zone
+O|+||bigint|bigint
+O|+||smallint|smallint
+O|+||integer|integer
+O|+||real|real
+O|+||double precision|double precision
+O|+||numeric|numeric
+O|+|timestamp without time zone|interval|timestamp without time zone
+O|+|interval|date|timestamp without time zone
+O|+|interval|timestamp without time zone|timestamp without time zone
+O|+|interval|timestamp with time zone|timestamp with time zone
+O|+|integer|date|date
+O|-||bigint|bigint
+O|-|smallint|smallint|smallint
+O|-|integer|integer|integer
+O|-|smallint|integer|integer
+O|-|integer|smallint|integer
+O|-||integer|integer
+O|-||smallint|smallint
+O|-||real|real
+O|-||double precision|double precision
+O|-|real|real|real
+O|-|double precision|double precision|double precision
+O|-|bigint|bigint|bigint
+O|-|bigint|integer|bigint
+O|-|integer|bigint|bigint
+O|-|bigint|smallint|bigint
+O|-|smallint|bigint|bigint
+O|-|date|interval|timestamp without time zone
+O|-|date|date|integer
+O|-|date|integer|date
+O|-|real|double precision|double precision
+O|-|double precision|real|double precision
+O|-|timestamp with time zone|timestamp with time zone|interval
+O|-|timestamp with time zone|interval|timestamp with time zone
+O|-||interval|interval
+O|-|interval|interval|interval
+O|-|time without time zone|time without time zone|interval
+O|-||numeric|numeric
+O|-|numeric|numeric|numeric
+O|-|time without time zone|interval|time without time zone
+O|-|timestamp without time zone|timestamp without time zone|interval
+O|-|timestamp without time zone|interval|timestamp without time zone
+O|-|jsonb|text|jsonb
+O|-|jsonb|integer|jsonb
+O|-|jsonb|text[]|jsonb
+O|->|jsonb|text|jsonb
+O|->|jsonb|integer|jsonb
+O|->|json|text|json
+O|->|json|integer|json
+O|->>|jsonb|text|text
+O|->>|jsonb|integer|text
+O|->>|json|text|text
+O|->>|json|integer|text
+O|/|smallint|smallint|smallint
+O|/|integer|integer|integer
+O|/|smallint|integer|integer
+O|/|integer|smallint|integer
+O|/|real|real|real
+O|/|double precision|double precision|double precision
+O|/|bigint|bigint|bigint
+O|/|bigint|integer|bigint
+O|/|integer|bigint|bigint
+O|/|bigint|smallint|bigint
+O|/|smallint|bigint|bigint
+O|/|real|double precision|double precision
+O|/|double precision|real|double precision
+O|/|interval|double precision|interval
+O|/|numeric|numeric|numeric
+O|<|integer|bigint|boolean
+O|<|boolean|boolean|boolean
+O|<|smallint|smallint|boolean
+O|<|integer|integer|boolean
+O|<|name|text|boolean
+O|<|text|name|boolean
+O|<|bigint|bigint|boolean
+O|<|bigint|integer|boolean
+O|<|smallint|integer|boolean
+O|<|integer|smallint|boolean
+O|<|real|real|boolean
+O|<|name|name|boolean
+O|<|text|text|boolean
+O|<|double precision|double precision|boolean
+O|<|anyarray|anyarray|boolean
+O|<|date|date|boolean
+O|<|time without time zone|time without time zone|boolean
+O|<|real|double precision|boolean
+O|<|double precision|real|boolean
+O|<|timestamp with time zone|timestamp with time zone|boolean
+O|<|interval|interval|boolean
+O|<|numeric|numeric|boolean
+O|<|smallint|bigint|boolean
+O|<|bigint|smallint|boolean
+O|<|bytea|bytea|boolean
+O|<|timestamp without time zone|timestamp without time zone|boolean
+O|<|date|timestamp without time zone|boolean
+O|<|date|timestamp with time zone|boolean
+O|<|timestamp without time zone|date|boolean
+O|<|timestamp with time zone|date|boolean
+O|<|timestamp without time zone|timestamp with time zone|boolean
+O|<|timestamp with time zone|timestamp without time zone|boolean
+O|<|uuid|uuid|boolean
+O|<|jsonb|jsonb|boolean
+O|<<|smallint|integer|smallint
+O|<<|integer|integer|integer
+O|<<|bigint|integer|bigint
+O|<=|integer|bigint|boolean
+O|<=|name|text|boolean
+O|<=|text|name|boolean
+O|<=|bigint|bigint|boolean
+O|<=|bigint|integer|boolean
+O|<=|smallint|smallint|boolean
+O|<=|integer|integer|boolean
+O|<=|smallint|integer|boolean
+O|<=|integer|smallint|boolean
+O|<=|real|real|boolean
+O|<=|name|name|boolean
+O|<=|text|text|boolean
+O|<=|double precision|double precision|boolean
+O|<=|anyarray|anyarray|boolean
+O|<=|date|date|boolean
+O|<=|time without time zone|time without time zone|boolean
+O|<=|real|double precision|boolean
+O|<=|double precision|real|boolean
+O|<=|timestamp with time zone|timestamp with time zone|boolean
+O|<=|interval|interval|boolean
+O|<=|boolean|boolean|boolean
+O|<=|numeric|numeric|boolean
+O|<=|smallint|bigint|boolean
+O|<=|bigint|smallint|boolean
+O|<=|bytea|bytea|boolean
+O|<=|timestamp without time zone|timestamp without time zone|boolean
+O|<=|date|timestamp without time zone|boolean
+O|<=|date|timestamp with time zone|boolean
+O|<=|timestamp without time zone|date|boolean
+O|<=|timestamp with time zone|date|boolean
+O|<=|timestamp without time zone|timestamp with time zone|boolean
+O|<=|timestamp with time zone|timestamp without time zone|boolean
+O|<=|uuid|uuid|boolean
+O|<=|jsonb|jsonb|boolean
+O|<>|integer|bigint|boolean
+O|<>|boolean|boolean|boolean
+O|<>|name|text|boolean
+O|<>|text|name|boolean
+O|<>|bigint|bigint|boolean
+O|<>|bigint|integer|boolean
+O|<>|integer|integer|boolean
+O|<>|smallint|smallint|boolean
+O|<>|text|text|boolean
+O|<>|smallint|integer|boolean
+O|<>|integer|smallint|boolean
+O|<>|real|real|boolean
+O|<>|name|name|boolean
+O|<>|double precision|double precision|boolean
+O|<>|anyarray|anyarray|boolean
+O|<>|date|date|boolean
+O|<>|time without time zone|time without time zone|boolean
+O|<>|real|double precision|boolean
+O|<>|double precision|real|boolean
+O|<>|timestamp with time zone|timestamp with time zone|boolean
+O|<>|interval|interval|boolean
+O|<>|numeric|numeric|boolean
+O|<>|smallint|bigint|boolean
+O|<>|bigint|smallint|boolean
+O|<>|bytea|bytea|boolean
+O|<>|timestamp without time zone|timestamp without time zone|boolean
+O|<>|date|timestamp without time zone|boolean
+O|<>|date|timestamp with time zone|boolean
+O|<>|timestamp without time zone|date|boolean
+O|<>|timestamp with time zone|date|boolean
+O|<>|timestamp without time zone|timestamp with time zone|boolean
+O|<>|timestamp with time zone|timestamp without time zone|boolean
+O|<>|uuid|uuid|boolean
+O|<>|jsonb|jsonb|boolean
+O|<@|anyarray|anyarray|boolean
+O|<@|jsonb|jsonb|boolean
+O|=|integer|bigint|boolean
+O|=|boolean|boolean|boolean
+O|=|name|name|boolean
+O|=|smallint|smallint|boolean
+O|=|integer|integer|boolean
+O|=|text|text|boolean
+O|=|name|text|boolean
+O|=|text|name|boolean
+O|=|bigint|bigint|boolean
+O|=|bigint|integer|boolean
+O|=|smallint|integer|boolean
+O|=|integer|smallint|boolean
+O|=|real|real|boolean
+O|=|double precision|double precision|boolean
+O|=|anyarray|anyarray|boolean
+O|=|date|date|boolean
+O|=|time without time zone|time without time zone|boolean
+O|=|real|double precision|boolean
+O|=|double precision|real|boolean
+O|=|timestamp with time zone|timestamp with time zone|boolean
+O|=|interval|interval|boolean
+O|=|numeric|numeric|boolean
+O|=|smallint|bigint|boolean
+O|=|bigint|smallint|boolean
+O|=|bytea|bytea|boolean
+O|=|timestamp without time zone|timestamp without time zone|boolean
+O|=|date|timestamp without time zone|boolean
+O|=|date|timestamp with time zone|boolean
+O|=|timestamp without time zone|date|boolean
+O|=|timestamp with time zone|date|boolean
+O|=|timestamp without time zone|timestamp with time zone|boolean
+O|=|timestamp with time zone|timestamp without time zone|boolean
+O|=|uuid|uuid|boolean
+O|=|jsonb|jsonb|boolean
+O|>|boolean|boolean|boolean
+O|>|integer|bigint|boolean
+O|>|name|text|boolean
+O|>|text|name|boolean
+O|>|bigint|bigint|boolean
+O|>|bigint|integer|boolean
+O|>|smallint|smallint|boolean
+O|>|integer|integer|boolean
+O|>|smallint|integer|boolean
+O|>|integer|smallint|boolean
+O|>|real|real|boolean
+O|>|name|name|boolean
+O|>|text|text|boolean
+O|>|double precision|double precision|boolean
+O|>|anyarray|anyarray|boolean
+O|>|date|date|boolean
+O|>|time without time zone|time without time zone|boolean
+O|>|real|double precision|boolean
+O|>|double precision|real|boolean
+O|>|timestamp with time zone|timestamp with time zone|boolean
+O|>|interval|interval|boolean
+O|>|numeric|numeric|boolean
+O|>|smallint|bigint|boolean
+O|>|bigint|smallint|boolean
+O|>|bytea|bytea|boolean
+O|>|timestamp without time zone|timestamp without time zone|boolean
+O|>|date|timestamp without time zone|boolean
+O|>|date|timestamp with time zone|boolean
+O|>|timestamp without time zone|date|boolean
+O|>|timestamp with time zone|date|boolean
+O|>|timestamp without time zone|timestamp with time zone|boolean
+O|>|timestamp with time zone|timestamp without time zone|boolean
+O|>|uuid|uuid|boolean
+O|>|jsonb|jsonb|boolean
+O|>=|integer|bigint|boolean
+O|>=|name|text|boolean
+O|>=|text|name|boolean
+O|>=|bigint|bigint|boolean
+O|>=|bigint|integer|boolean
+O|>=|smallint|smallint|boolean
+O|>=|integer|integer|boolean
+O|>=|smallint|integer|boolean
+O|>=|integer|smallint|boolean
+O|>=|real|real|boolean
+O|>=|name|name|boolean
+O|>=|text|text|boolean
+O|>=|double precision|double precision|boolean
+O|>=|anyarray|anyarray|boolean
+O|>=|date|date|boolean
+O|>=|time without time zone|time without time zone|boolean
+O|>=|real|double precision|boolean
+O|>=|double precision|real|boolean
+O|>=|timestamp with time zone|timestamp with time zone|boolean
+O|>=|interval|interval|boolean
+O|>=|boolean|boolean|boolean
+O|>=|numeric|numeric|boolean
+O|>=|smallint|bigint|boolean
+O|>=|bigint|smallint|boolean
+O|>=|bytea|bytea|boolean
+O|>=|timestamp without time zone|timestamp without time zone|boolean
+O|>=|date|timestamp without time zone|boolean
+O|>=|date|timestamp with time zone|boolean
+O|>=|timestamp without time zone|date|boolean
+O|>=|timestamp with time zone|date|boolean
+O|>=|timestamp without time zone|timestamp with time zone|boolean
+O|>=|timestamp with time zone|timestamp without time zone|boolean
+O|>=|uuid|uuid|boolean
+O|>=|jsonb|jsonb|boolean
+O|>>|smallint|integer|smallint
+O|>>|integer|integer|integer
+O|>>|bigint|integer|bigint
+O|?|jsonb|text|boolean
+O|?&|jsonb|text[]|boolean
+O|?||jsonb|text[]|boolean
+O|@||bigint|bigint
+O|@||real|real
+O|@||double precision|double precision
+O|@||smallint|smallint
+O|@||integer|integer
+O|@||numeric|numeric
+O|@>|anyarray|anyarray|boolean
+O|@>|jsonb|jsonb|boolean
+O|@?|jsonb|jsonpath|boolean
+O|@@|text|text|boolean
+O|@@|jsonb|jsonpath|boolean
+O|^|double precision|double precision|double precision
+O|^|numeric|numeric|numeric
+O|^@|text|text|boolean
+O|||smallint|smallint|smallint
+O|||integer|integer|integer
+O|||bigint|bigint|bigint
+O||/||double precision|double precision
+O||||anycompatiblearray|anycompatible|anycompatiblearray
+O||||anycompatible|anycompatiblearray|anycompatiblearray
+O||||anycompatiblearray|anycompatiblearray|anycompatiblearray
+O||||text|text|text
+O||||bytea|bytea|bytea
+O||||text|anynonarray|text
+O||||anynonarray|text|text
+O||||jsonb|jsonb|jsonb
+O|||/||double precision|double precision
+O|~|name|text|boolean
+O|~|text|text|boolean
+O|~||smallint|smallint
+O|~||integer|integer
+O|~||bigint|bigint
+O|~*|name|text|boolean
+O|~*|text|text|boolean
+O|~<=~|text|text|boolean
+O|~<~|text|text|boolean
+O|~>=~|text|text|boolean
+O|~>~|text|text|boolean
+O|~~|name|text|boolean
+O|~~|text|text|boolean
+O|~~|bytea|bytea|boolean
+O|~~*|name|text|boolean
+O|~~*|text|text|boolean

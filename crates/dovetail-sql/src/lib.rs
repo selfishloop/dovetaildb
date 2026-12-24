@@ -4,7 +4,7 @@ pub mod parser;
 
 pub use ast::*;
 use lexer::Token;
-pub use parser::{is_reserved, parse_expr_sql, parse_sql, rename_column_in_expr};
+pub use parser::{is_path_key, is_reserved, parse_expr_sql, parse_sql, rename_column_in_expr};
 
 /// Splits a script at the `;` between its statements, but not at those inside the body of a trigger.
 /// A script that cannot be read is returned as one statement, so that parsing it reports the error.
@@ -101,7 +101,7 @@ mod tests {
             })
         ));
         let idx2 =
-            parse_sql("CREATE INDEX idx_city ON orders ((doc ->> '$.shipping.address.city'))")
+            parse_sql("CREATE INDEX idx_city ON orders ((doc -> 'shipping' -> 'address' ->> 'city'))")
                 .unwrap();
         assert!(matches!(
             idx2,

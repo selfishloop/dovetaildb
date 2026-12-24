@@ -1,0 +1,707 @@
+# Made by tools/sql_tests/generate.py; PostgreSQL 18 gives the expected results
+
+# row_number()
+SELECT i, row_number() OVER (ORDER BY x, i) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,4|2,5|3,6|4,7|5,2|6,3|7,1)
+: 23,20
+SELECT i, row_number() OVER (ORDER BY x DESC, i DESC) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,4|2,3|3,2|4,1|5,6|6,5|7,7)
+: 23,20
+SELECT i, row_number() OVER (PARTITION BY g ORDER BY i) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,1|2,2|3,3|4,1|5,2|6,3|7,1)
+: 23,20
+SELECT i, row_number() OVER (PARTITION BY g ORDER BY x, i DESC) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,1|2,3|3,2|4,3|5,2|6,1|7,1)
+: 23,20
+SELECT i, row_number() OVER (ORDER BY i ROWS BETWEEN 2 PRECEDING AND CURRENT ROW) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,1|2,2|3,3|4,4|5,5|6,6|7,7)
+: 23,20
+SELECT i, row_number() OVER (ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING EXCLUDE TIES) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,1|2,2|3,3|4,4|5,5|6,6|7,7)
+: 23,20
+
+# rank()
+SELECT i, rank() OVER (ORDER BY x, i) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,4|2,5|3,6|4,7|5,2|6,3|7,1)
+: 23,20
+SELECT i, rank() OVER (ORDER BY x DESC) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,4|2,2|3,2|4,1|5,5|6,5|7,7)
+: 23,20
+SELECT i, rank() OVER (PARTITION BY g ORDER BY i) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,1|2,2|3,3|4,1|5,2|6,3|7,1)
+: 23,20
+SELECT i, rank() OVER (PARTITION BY g ORDER BY x) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,1|2,2|3,2|4,3|5,1|6,1|7,1)
+: 23,20
+SELECT i, rank() OVER (ORDER BY i ROWS BETWEEN 2 PRECEDING AND CURRENT ROW) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,1|2,2|3,3|4,4|5,5|6,6|7,7)
+: 23,20
+SELECT i, rank() OVER (ORDER BY x RANGE BETWEEN 5 PRECEDING AND 5 FOLLOWING) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,4|2,5|3,5|4,7|5,2|6,2|7,1)
+: 23,20
+SELECT i, rank() OVER (ORDER BY x GROUPS BETWEEN 1 PRECEDING AND 1 FOLLOWING EXCLUDE CURRENT ROW) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,4|2,5|3,5|4,7|5,2|6,2|7,1)
+: 23,20
+SELECT i, rank() OVER (ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING EXCLUDE TIES) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,1|2,2|3,3|4,4|5,5|6,6|7,7)
+: 23,20
+
+# dense_rank()
+SELECT i, dense_rank() OVER (ORDER BY x, i) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,4|2,5|3,6|4,7|5,2|6,3|7,1)
+: 23,20
+SELECT i, dense_rank() OVER (ORDER BY x DESC) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,3|2,2|3,2|4,1|5,4|6,4|7,5)
+: 23,20
+SELECT i, dense_rank() OVER (PARTITION BY g ORDER BY i) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,1|2,2|3,3|4,1|5,2|6,3|7,1)
+: 23,20
+SELECT i, dense_rank() OVER (PARTITION BY g ORDER BY x) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,1|2,2|3,2|4,2|5,1|6,1|7,1)
+: 23,20
+SELECT i, dense_rank() OVER (ORDER BY i ROWS BETWEEN 2 PRECEDING AND CURRENT ROW) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,1|2,2|3,3|4,4|5,5|6,6|7,7)
+: 23,20
+SELECT i, dense_rank() OVER (ORDER BY x RANGE BETWEEN 5 PRECEDING AND 5 FOLLOWING) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,3|2,4|3,4|4,5|5,2|6,2|7,1)
+: 23,20
+SELECT i, dense_rank() OVER (ORDER BY x GROUPS BETWEEN 1 PRECEDING AND 1 FOLLOWING EXCLUDE CURRENT ROW) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,3|2,4|3,4|4,5|5,2|6,2|7,1)
+: 23,20
+SELECT i, dense_rank() OVER (ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING EXCLUDE TIES) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,1|2,2|3,3|4,4|5,5|6,6|7,7)
+: 23,20
+
+# percent_rank()
+SELECT i, percent_rank() OVER (ORDER BY x, i) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,0.5|2,0.6666666666666666|3,0.8333333333333334|4,1|5,0.16666666666666666|6,0.3333333333333333|7,0)
+: 23,701
+SELECT i, percent_rank() OVER (ORDER BY x DESC) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,0.5|2,0.16666666666666666|3,0.16666666666666666|4,0|5,0.6666666666666666|6,0.6666666666666666|7,1)
+: 23,701
+SELECT i, percent_rank() OVER (PARTITION BY g ORDER BY i) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,0|2,0.5|3,1|4,0|5,0.5|6,1|7,0)
+: 23,701
+SELECT i, percent_rank() OVER (PARTITION BY g ORDER BY x) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,0|2,0.5|3,0.5|4,1|5,0|6,0|7,0)
+: 23,701
+SELECT i, percent_rank() OVER (ORDER BY i ROWS BETWEEN 2 PRECEDING AND CURRENT ROW) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,0|2,0.16666666666666666|3,0.3333333333333333|4,0.5|5,0.6666666666666666|6,0.8333333333333334|7,1)
+: 23,701
+SELECT i, percent_rank() OVER (ORDER BY x RANGE BETWEEN 5 PRECEDING AND 5 FOLLOWING) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,0.5|2,0.6666666666666666|3,0.6666666666666666|4,1|5,0.16666666666666666|6,0.16666666666666666|7,0)
+: 23,701
+SELECT i, percent_rank() OVER (ORDER BY x GROUPS BETWEEN 1 PRECEDING AND 1 FOLLOWING EXCLUDE CURRENT ROW) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,0.5|2,0.6666666666666666|3,0.6666666666666666|4,1|5,0.16666666666666666|6,0.16666666666666666|7,0)
+: 23,701
+SELECT i, percent_rank() OVER (ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING EXCLUDE TIES) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,0|2,0.16666666666666666|3,0.3333333333333333|4,0.5|5,0.6666666666666666|6,0.8333333333333334|7,1)
+: 23,701
+
+# cume_dist()
+SELECT i, cume_dist() OVER (ORDER BY x, i) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,0.5714285714285714|2,0.7142857142857143|3,0.8571428571428571|4,1|5,0.2857142857142857|6,0.42857142857142855|7,0.14285714285714285)
+: 23,701
+SELECT i, cume_dist() OVER (ORDER BY x DESC) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,0.5714285714285714|2,0.42857142857142855|3,0.42857142857142855|4,0.14285714285714285|5,0.8571428571428571|6,0.8571428571428571|7,1)
+: 23,701
+SELECT i, cume_dist() OVER (PARTITION BY g ORDER BY i) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,0.3333333333333333|2,0.6666666666666666|3,1|4,0.3333333333333333|5,0.6666666666666666|6,1|7,1)
+: 23,701
+SELECT i, cume_dist() OVER (PARTITION BY g ORDER BY x) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,0.3333333333333333|2,1|3,1|4,1|5,0.6666666666666666|6,0.6666666666666666|7,1)
+: 23,701
+SELECT i, cume_dist() OVER (ORDER BY i ROWS BETWEEN 2 PRECEDING AND CURRENT ROW) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,0.14285714285714285|2,0.2857142857142857|3,0.42857142857142855|4,0.5714285714285714|5,0.7142857142857143|6,0.8571428571428571|7,1)
+: 23,701
+SELECT i, cume_dist() OVER (ORDER BY x RANGE BETWEEN 5 PRECEDING AND 5 FOLLOWING) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,0.5714285714285714|2,0.8571428571428571|3,0.8571428571428571|4,1|5,0.42857142857142855|6,0.42857142857142855|7,0.14285714285714285)
+: 23,701
+SELECT i, cume_dist() OVER (ORDER BY x GROUPS BETWEEN 1 PRECEDING AND 1 FOLLOWING EXCLUDE CURRENT ROW) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,0.5714285714285714|2,0.8571428571428571|3,0.8571428571428571|4,1|5,0.42857142857142855|6,0.42857142857142855|7,0.14285714285714285)
+: 23,701
+SELECT i, cume_dist() OVER (ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING EXCLUDE TIES) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,0.14285714285714285|2,0.2857142857142857|3,0.42857142857142855|4,0.5714285714285714|5,0.7142857142857143|6,0.8571428571428571|7,1)
+: 23,701
+
+# ntile(2)
+SELECT i, ntile(2) OVER (ORDER BY x, i) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,1|2,2|3,2|4,2|5,1|6,1|7,1)
+: 23,23
+SELECT i, ntile(2) OVER (ORDER BY x DESC, i DESC) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,1|2,1|3,1|4,1|5,2|6,2|7,2)
+: 23,23
+SELECT i, ntile(2) OVER (PARTITION BY g ORDER BY i) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,1|2,1|3,2|4,1|5,1|6,2|7,1)
+: 23,23
+SELECT i, ntile(2) OVER (PARTITION BY g ORDER BY x, i DESC) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,1|2,2|3,1|4,2|5,1|6,1|7,1)
+: 23,23
+SELECT i, ntile(2) OVER (ORDER BY i ROWS BETWEEN 2 PRECEDING AND CURRENT ROW) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,1|2,1|3,1|4,1|5,2|6,2|7,2)
+: 23,23
+SELECT i, ntile(2) OVER (ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING EXCLUDE TIES) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,1|2,1|3,1|4,1|5,2|6,2|7,2)
+: 23,23
+
+# ntile(9)
+SELECT i, ntile(9) OVER (ORDER BY x, i) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,4|2,5|3,6|4,7|5,2|6,3|7,1)
+: 23,23
+SELECT i, ntile(9) OVER (ORDER BY x DESC, i DESC) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,4|2,3|3,2|4,1|5,6|6,5|7,7)
+: 23,23
+SELECT i, ntile(9) OVER (PARTITION BY g ORDER BY i) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,1|2,2|3,3|4,1|5,2|6,3|7,1)
+: 23,23
+SELECT i, ntile(9) OVER (PARTITION BY g ORDER BY x, i DESC) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,1|2,3|3,2|4,3|5,2|6,1|7,1)
+: 23,23
+SELECT i, ntile(9) OVER (ORDER BY i ROWS BETWEEN 2 PRECEDING AND CURRENT ROW) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,1|2,2|3,3|4,4|5,5|6,6|7,7)
+: 23,23
+SELECT i, ntile(9) OVER (ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING EXCLUDE TIES) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,1|2,2|3,3|4,4|5,5|6,6|7,7)
+: 23,23
+
+# ntile(0)
+SELECT i, ntile(0) OVER (ORDER BY x, i) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= !22014
+SELECT i, ntile(0) OVER (ORDER BY x DESC, i DESC) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= !22014
+SELECT i, ntile(0) OVER (PARTITION BY g ORDER BY i) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= !22014
+SELECT i, ntile(0) OVER (PARTITION BY g ORDER BY x, i DESC) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= !22014
+SELECT i, ntile(0) OVER (ORDER BY i ROWS BETWEEN 2 PRECEDING AND CURRENT ROW) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= !22014
+SELECT i, ntile(0) OVER (ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING EXCLUDE TIES) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= !22014
+
+# ntile(NULL)
+SELECT i, ntile(NULL) OVER (ORDER BY x, i) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,NULL|2,NULL|3,NULL|4,NULL|5,NULL|6,NULL|7,NULL)
+: 23,23
+SELECT i, ntile(NULL) OVER (ORDER BY x DESC, i DESC) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,NULL|2,NULL|3,NULL|4,NULL|5,NULL|6,NULL|7,NULL)
+: 23,23
+SELECT i, ntile(NULL) OVER (PARTITION BY g ORDER BY i) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,NULL|2,NULL|3,NULL|4,NULL|5,NULL|6,NULL|7,NULL)
+: 23,23
+SELECT i, ntile(NULL) OVER (PARTITION BY g ORDER BY x, i DESC) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,NULL|2,NULL|3,NULL|4,NULL|5,NULL|6,NULL|7,NULL)
+: 23,23
+SELECT i, ntile(NULL) OVER (ORDER BY i ROWS BETWEEN 2 PRECEDING AND CURRENT ROW) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,NULL|2,NULL|3,NULL|4,NULL|5,NULL|6,NULL|7,NULL)
+: 23,23
+SELECT i, ntile(NULL) OVER (ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING EXCLUDE TIES) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,NULL|2,NULL|3,NULL|4,NULL|5,NULL|6,NULL|7,NULL)
+: 23,23
+
+# lag(x)
+SELECT i, lag(x) OVER (ORDER BY x, i) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,5|2,10|3,20|4,20|5,1|6,5|7,NULL)
+: 23,23
+SELECT i, lag(x) OVER (ORDER BY x DESC, i DESC) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,20|2,20|3,NULL|4,NULL|5,5|6,10|7,5)
+: 23,23
+SELECT i, lag(x) OVER (PARTITION BY g ORDER BY i) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,NULL|2,10|3,20|4,NULL|5,NULL|6,5|7,NULL)
+: 23,23
+SELECT i, lag(x) OVER (PARTITION BY g ORDER BY x, i DESC) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,NULL|2,20|3,10|4,5|5,5|6,NULL|7,NULL)
+: 23,23
+SELECT i, lag(x) OVER (ORDER BY i ROWS BETWEEN 2 PRECEDING AND CURRENT ROW) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,NULL|2,10|3,20|4,20|5,NULL|6,5|7,5)
+: 23,23
+SELECT i, lag(x) OVER (ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING EXCLUDE TIES) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,NULL|2,10|3,20|4,20|5,NULL|6,5|7,5)
+: 23,23
+
+# lag(x, 2)
+SELECT i, lag(x, 2) OVER (ORDER BY x, i) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,5|2,5|3,10|4,20|5,NULL|6,1|7,NULL)
+: 23,23
+SELECT i, lag(x, 2) OVER (ORDER BY x DESC, i DESC) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,20|2,NULL|3,NULL|4,NULL|5,10|6,20|7,5)
+: 23,23
+SELECT i, lag(x, 2) OVER (PARTITION BY g ORDER BY i) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,NULL|2,NULL|3,10|4,NULL|5,NULL|6,NULL|7,NULL)
+: 23,23
+SELECT i, lag(x, 2) OVER (PARTITION BY g ORDER BY x, i DESC) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,NULL|2,10|3,NULL|4,5|5,NULL|6,NULL|7,NULL)
+: 23,23
+SELECT i, lag(x, 2) OVER (ORDER BY i ROWS BETWEEN 2 PRECEDING AND CURRENT ROW) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,NULL|2,NULL|3,10|4,20|5,20|6,NULL|7,5)
+: 23,23
+SELECT i, lag(x, 2) OVER (ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING EXCLUDE TIES) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,NULL|2,NULL|3,10|4,20|5,20|6,NULL|7,5)
+: 23,23
+
+# lag(x, 1, -1)
+SELECT i, lag(x, 1, -1) OVER (ORDER BY x, i) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,5|2,10|3,20|4,20|5,1|6,5|7,-1)
+: 23,23
+SELECT i, lag(x, 1, -1) OVER (ORDER BY x DESC, i DESC) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,20|2,20|3,NULL|4,-1|5,5|6,10|7,5)
+: 23,23
+SELECT i, lag(x, 1, -1) OVER (PARTITION BY g ORDER BY i) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,-1|2,10|3,20|4,-1|5,NULL|6,5|7,-1)
+: 23,23
+SELECT i, lag(x, 1, -1) OVER (PARTITION BY g ORDER BY x, i DESC) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,-1|2,20|3,10|4,5|5,5|6,-1|7,-1)
+: 23,23
+SELECT i, lag(x, 1, -1) OVER (ORDER BY i ROWS BETWEEN 2 PRECEDING AND CURRENT ROW) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,-1|2,10|3,20|4,20|5,NULL|6,5|7,5)
+: 23,23
+SELECT i, lag(x, 1, -1) OVER (ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING EXCLUDE TIES) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,-1|2,10|3,20|4,20|5,NULL|6,5|7,5)
+: 23,23
+
+# lag(x, NULL)
+SELECT i, lag(x, NULL) OVER (ORDER BY x, i) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,NULL|2,NULL|3,NULL|4,NULL|5,NULL|6,NULL|7,NULL)
+: 23,23
+SELECT i, lag(x, NULL) OVER (ORDER BY x DESC, i DESC) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,NULL|2,NULL|3,NULL|4,NULL|5,NULL|6,NULL|7,NULL)
+: 23,23
+SELECT i, lag(x, NULL) OVER (PARTITION BY g ORDER BY i) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,NULL|2,NULL|3,NULL|4,NULL|5,NULL|6,NULL|7,NULL)
+: 23,23
+SELECT i, lag(x, NULL) OVER (PARTITION BY g ORDER BY x, i DESC) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,NULL|2,NULL|3,NULL|4,NULL|5,NULL|6,NULL|7,NULL)
+: 23,23
+SELECT i, lag(x, NULL) OVER (ORDER BY i ROWS BETWEEN 2 PRECEDING AND CURRENT ROW) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,NULL|2,NULL|3,NULL|4,NULL|5,NULL|6,NULL|7,NULL)
+: 23,23
+SELECT i, lag(x, NULL) OVER (ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING EXCLUDE TIES) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,NULL|2,NULL|3,NULL|4,NULL|5,NULL|6,NULL|7,NULL)
+: 23,23
+
+# lag(x, -1)
+SELECT i, lag(x, -1) OVER (ORDER BY x, i) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,20|2,20|3,NULL|4,NULL|5,5|6,10|7,5)
+: 23,23
+SELECT i, lag(x, -1) OVER (ORDER BY x DESC, i DESC) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,5|2,10|3,20|4,20|5,1|6,5|7,NULL)
+: 23,23
+SELECT i, lag(x, -1) OVER (PARTITION BY g ORDER BY i) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,20|2,20|3,NULL|4,5|5,5|6,NULL|7,NULL)
+: 23,23
+SELECT i, lag(x, -1) OVER (PARTITION BY g ORDER BY x, i DESC) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,20|2,NULL|3,20|4,NULL|5,NULL|6,5|7,NULL)
+: 23,23
+SELECT i, lag(x, -1) OVER (ORDER BY i ROWS BETWEEN 2 PRECEDING AND CURRENT ROW) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,20|2,20|3,NULL|4,5|5,5|6,1|7,NULL)
+: 23,23
+SELECT i, lag(x, -1) OVER (ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING EXCLUDE TIES) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,20|2,20|3,NULL|4,5|5,5|6,1|7,NULL)
+: 23,23
+
+# lead(x)
+SELECT i, lead(x) OVER (ORDER BY x, i) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,20|2,20|3,NULL|4,NULL|5,5|6,10|7,5)
+: 23,23
+SELECT i, lead(x) OVER (ORDER BY x DESC, i DESC) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,5|2,10|3,20|4,20|5,1|6,5|7,NULL)
+: 23,23
+SELECT i, lead(x) OVER (PARTITION BY g ORDER BY i) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,20|2,20|3,NULL|4,5|5,5|6,NULL|7,NULL)
+: 23,23
+SELECT i, lead(x) OVER (PARTITION BY g ORDER BY x, i DESC) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,20|2,NULL|3,20|4,NULL|5,NULL|6,5|7,NULL)
+: 23,23
+SELECT i, lead(x) OVER (ORDER BY i ROWS BETWEEN 2 PRECEDING AND CURRENT ROW) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,20|2,20|3,NULL|4,5|5,5|6,1|7,NULL)
+: 23,23
+SELECT i, lead(x) OVER (ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING EXCLUDE TIES) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,20|2,20|3,NULL|4,5|5,5|6,1|7,NULL)
+: 23,23
+
+# lead(x, 2)
+SELECT i, lead(x, 2) OVER (ORDER BY x, i) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,20|2,NULL|3,NULL|4,NULL|5,10|6,20|7,5)
+: 23,23
+SELECT i, lead(x, 2) OVER (ORDER BY x DESC, i DESC) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,5|2,5|3,10|4,20|5,NULL|6,1|7,NULL)
+: 23,23
+SELECT i, lead(x, 2) OVER (PARTITION BY g ORDER BY i) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,20|2,NULL|3,NULL|4,5|5,NULL|6,NULL|7,NULL)
+: 23,23
+SELECT i, lead(x, 2) OVER (PARTITION BY g ORDER BY x, i DESC) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,20|2,NULL|3,NULL|4,NULL|5,NULL|6,NULL|7,NULL)
+: 23,23
+SELECT i, lead(x, 2) OVER (ORDER BY i ROWS BETWEEN 2 PRECEDING AND CURRENT ROW) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,20|2,NULL|3,5|4,5|5,1|6,NULL|7,NULL)
+: 23,23
+SELECT i, lead(x, 2) OVER (ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING EXCLUDE TIES) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,20|2,NULL|3,5|4,5|5,1|6,NULL|7,NULL)
+: 23,23
+
+# lead(x, 1, -1)
+SELECT i, lead(x, 1, -1) OVER (ORDER BY x, i) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,20|2,20|3,NULL|4,-1|5,5|6,10|7,5)
+: 23,23
+SELECT i, lead(x, 1, -1) OVER (ORDER BY x DESC, i DESC) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,5|2,10|3,20|4,20|5,1|6,5|7,-1)
+: 23,23
+SELECT i, lead(x, 1, -1) OVER (PARTITION BY g ORDER BY i) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,20|2,20|3,-1|4,5|5,5|6,-1|7,-1)
+: 23,23
+SELECT i, lead(x, 1, -1) OVER (PARTITION BY g ORDER BY x, i DESC) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,20|2,-1|3,20|4,-1|5,NULL|6,5|7,-1)
+: 23,23
+SELECT i, lead(x, 1, -1) OVER (ORDER BY i ROWS BETWEEN 2 PRECEDING AND CURRENT ROW) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,20|2,20|3,NULL|4,5|5,5|6,1|7,-1)
+: 23,23
+SELECT i, lead(x, 1, -1) OVER (ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING EXCLUDE TIES) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,20|2,20|3,NULL|4,5|5,5|6,1|7,-1)
+: 23,23
+
+# lead(x, 0)
+SELECT i, lead(x, 0) OVER (ORDER BY x, i) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,10|2,20|3,20|4,NULL|5,5|6,5|7,1)
+: 23,23
+SELECT i, lead(x, 0) OVER (ORDER BY x DESC, i DESC) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,10|2,20|3,20|4,NULL|5,5|6,5|7,1)
+: 23,23
+SELECT i, lead(x, 0) OVER (PARTITION BY g ORDER BY i) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,10|2,20|3,20|4,NULL|5,5|6,5|7,1)
+: 23,23
+SELECT i, lead(x, 0) OVER (PARTITION BY g ORDER BY x, i DESC) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,10|2,20|3,20|4,NULL|5,5|6,5|7,1)
+: 23,23
+SELECT i, lead(x, 0) OVER (ORDER BY i ROWS BETWEEN 2 PRECEDING AND CURRENT ROW) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,10|2,20|3,20|4,NULL|5,5|6,5|7,1)
+: 23,23
+SELECT i, lead(x, 0) OVER (ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING EXCLUDE TIES) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,10|2,20|3,20|4,NULL|5,5|6,5|7,1)
+: 23,23
+
+# first_value(x)
+SELECT i, first_value(x) OVER (ORDER BY x, i) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,1|2,1|3,1|4,1|5,1|6,1|7,1)
+: 23,23
+SELECT i, first_value(x) OVER (ORDER BY x DESC, i DESC) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,NULL|2,NULL|3,NULL|4,NULL|5,NULL|6,NULL|7,NULL)
+: 23,23
+SELECT i, first_value(x) OVER (PARTITION BY g ORDER BY i) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,10|2,10|3,10|4,NULL|5,NULL|6,NULL|7,1)
+: 23,23
+SELECT i, first_value(x) OVER (PARTITION BY g ORDER BY x, i DESC) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,10|2,10|3,10|4,5|5,5|6,5|7,1)
+: 23,23
+SELECT i, first_value(x) OVER (ORDER BY i ROWS BETWEEN 2 PRECEDING AND CURRENT ROW) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,10|2,10|3,10|4,20|5,20|6,NULL|7,5)
+: 23,23
+SELECT i, first_value(x) OVER (ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING EXCLUDE TIES) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,10|2,10|3,10|4,10|5,10|6,10|7,10)
+: 23,23
+
+# last_value(x)
+SELECT i, last_value(x) OVER (ORDER BY x, i) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,10|2,20|3,20|4,NULL|5,5|6,5|7,1)
+: 23,23
+SELECT i, last_value(x) OVER (ORDER BY x DESC, i DESC) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,10|2,20|3,20|4,NULL|5,5|6,5|7,1)
+: 23,23
+SELECT i, last_value(x) OVER (PARTITION BY g ORDER BY i) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,10|2,20|3,20|4,NULL|5,5|6,5|7,1)
+: 23,23
+SELECT i, last_value(x) OVER (PARTITION BY g ORDER BY x, i DESC) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,10|2,20|3,20|4,NULL|5,5|6,5|7,1)
+: 23,23
+SELECT i, last_value(x) OVER (ORDER BY i ROWS BETWEEN 2 PRECEDING AND CURRENT ROW) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,10|2,20|3,20|4,NULL|5,5|6,5|7,1)
+: 23,23
+SELECT i, last_value(x) OVER (ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING EXCLUDE TIES) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,1|2,1|3,1|4,1|5,1|6,1|7,1)
+: 23,23
+
+# nth_value(x, 2)
+SELECT i, nth_value(x, 2) OVER (ORDER BY x, i) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,5|2,5|3,5|4,5|5,5|6,5|7,NULL)
+: 23,23
+SELECT i, nth_value(x, 2) OVER (ORDER BY x DESC, i DESC) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,20|2,20|3,20|4,NULL|5,20|6,20|7,20)
+: 23,23
+SELECT i, nth_value(x, 2) OVER (PARTITION BY g ORDER BY i) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,NULL|2,20|3,20|4,NULL|5,5|6,5|7,NULL)
+: 23,23
+SELECT i, nth_value(x, 2) OVER (PARTITION BY g ORDER BY x, i DESC) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,NULL|2,20|3,20|4,5|5,5|6,NULL|7,NULL)
+: 23,23
+SELECT i, nth_value(x, 2) OVER (ORDER BY i ROWS BETWEEN 2 PRECEDING AND CURRENT ROW) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,NULL|2,20|3,20|4,20|5,NULL|6,5|7,5)
+: 23,23
+SELECT i, nth_value(x, 2) OVER (ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING EXCLUDE TIES) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,20|2,20|3,20|4,20|5,20|6,20|7,20)
+: 23,23
+
+# nth_value(x, 0)
+SELECT i, nth_value(x, 0) OVER (ORDER BY x, i) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= !22016
+SELECT i, nth_value(x, 0) OVER (ORDER BY x DESC, i DESC) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= !22016
+SELECT i, nth_value(x, 0) OVER (PARTITION BY g ORDER BY i) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= !22016
+SELECT i, nth_value(x, 0) OVER (PARTITION BY g ORDER BY x, i DESC) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= !22016
+SELECT i, nth_value(x, 0) OVER (ORDER BY i ROWS BETWEEN 2 PRECEDING AND CURRENT ROW) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= !22016
+SELECT i, nth_value(x, 0) OVER (ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING EXCLUDE TIES) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= !22016
+
+# nth_value(x, 9)
+SELECT i, nth_value(x, 9) OVER (ORDER BY x, i) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,NULL|2,NULL|3,NULL|4,NULL|5,NULL|6,NULL|7,NULL)
+: 23,23
+SELECT i, nth_value(x, 9) OVER (ORDER BY x DESC, i DESC) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,NULL|2,NULL|3,NULL|4,NULL|5,NULL|6,NULL|7,NULL)
+: 23,23
+SELECT i, nth_value(x, 9) OVER (PARTITION BY g ORDER BY i) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,NULL|2,NULL|3,NULL|4,NULL|5,NULL|6,NULL|7,NULL)
+: 23,23
+SELECT i, nth_value(x, 9) OVER (PARTITION BY g ORDER BY x, i DESC) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,NULL|2,NULL|3,NULL|4,NULL|5,NULL|6,NULL|7,NULL)
+: 23,23
+SELECT i, nth_value(x, 9) OVER (ORDER BY i ROWS BETWEEN 2 PRECEDING AND CURRENT ROW) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,NULL|2,NULL|3,NULL|4,NULL|5,NULL|6,NULL|7,NULL)
+: 23,23
+SELECT i, nth_value(x, 9) OVER (ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING EXCLUDE TIES) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,NULL|2,NULL|3,NULL|4,NULL|5,NULL|6,NULL|7,NULL)
+: 23,23
+
+# nth_value(x, NULL)
+SELECT i, nth_value(x, NULL) OVER (ORDER BY x, i) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,NULL|2,NULL|3,NULL|4,NULL|5,NULL|6,NULL|7,NULL)
+: 23,23
+SELECT i, nth_value(x, NULL) OVER (ORDER BY x DESC, i DESC) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,NULL|2,NULL|3,NULL|4,NULL|5,NULL|6,NULL|7,NULL)
+: 23,23
+SELECT i, nth_value(x, NULL) OVER (PARTITION BY g ORDER BY i) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,NULL|2,NULL|3,NULL|4,NULL|5,NULL|6,NULL|7,NULL)
+: 23,23
+SELECT i, nth_value(x, NULL) OVER (PARTITION BY g ORDER BY x, i DESC) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,NULL|2,NULL|3,NULL|4,NULL|5,NULL|6,NULL|7,NULL)
+: 23,23
+SELECT i, nth_value(x, NULL) OVER (ORDER BY i ROWS BETWEEN 2 PRECEDING AND CURRENT ROW) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,NULL|2,NULL|3,NULL|4,NULL|5,NULL|6,NULL|7,NULL)
+: 23,23
+SELECT i, nth_value(x, NULL) OVER (ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING EXCLUDE TIES) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,NULL|2,NULL|3,NULL|4,NULL|5,NULL|6,NULL|7,NULL)
+: 23,23
+
+# sum(x)
+SELECT i, sum(x) OVER (ORDER BY x, i) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,21|2,41|3,61|4,61|5,6|6,11|7,1)
+: 23,20
+SELECT i, sum(x) OVER (ORDER BY x DESC) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,50|2,40|3,40|4,NULL|5,60|6,60|7,61)
+: 23,20
+SELECT i, sum(x) OVER (PARTITION BY g ORDER BY i) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,10|2,30|3,50|4,NULL|5,5|6,10|7,1)
+: 23,20
+SELECT i, sum(x) OVER (PARTITION BY g ORDER BY x) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,10|2,50|3,50|4,10|5,10|6,10|7,1)
+: 23,20
+SELECT i, sum(x) OVER (ORDER BY i ROWS BETWEEN 2 PRECEDING AND CURRENT ROW) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,10|2,30|3,50|4,40|5,25|6,10|7,11)
+: 23,20
+SELECT i, sum(x) OVER (ORDER BY x RANGE BETWEEN 5 PRECEDING AND 5 FOLLOWING) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,20|2,40|3,40|4,NULL|5,21|6,21|7,11)
+: 23,20
+SELECT i, sum(x) OVER (ORDER BY x GROUPS BETWEEN 1 PRECEDING AND 1 FOLLOWING EXCLUDE CURRENT ROW) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,50|2,30|3,30|4,40|5,16|6,16|7,10)
+: 23,20
+SELECT i, sum(x) OVER (ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING EXCLUDE TIES) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,61|2,61|3,61|4,61|5,61|6,61|7,61)
+: 23,20
+SELECT i, sum(x) OVER () FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,61|2,61|3,61|4,61|5,61|6,61|7,61)
+: 23,20
+
+# count(*)
+SELECT i, count(*) OVER (ORDER BY x, i) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,4|2,5|3,6|4,7|5,2|6,3|7,1)
+: 23,20
+SELECT i, count(*) OVER (ORDER BY x DESC) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,4|2,3|3,3|4,1|5,6|6,6|7,7)
+: 23,20
+SELECT i, count(*) OVER (PARTITION BY g ORDER BY i) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,1|2,2|3,3|4,1|5,2|6,3|7,1)
+: 23,20
+SELECT i, count(*) OVER (PARTITION BY g ORDER BY x) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,1|2,3|3,3|4,3|5,2|6,2|7,1)
+: 23,20
+SELECT i, count(*) OVER (ORDER BY i ROWS BETWEEN 2 PRECEDING AND CURRENT ROW) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,1|2,2|3,3|4,3|5,3|6,3|7,3)
+: 23,20
+SELECT i, count(*) OVER (ORDER BY x RANGE BETWEEN 5 PRECEDING AND 5 FOLLOWING) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,3|2,2|3,2|4,1|5,4|6,4|7,3)
+: 23,20
+SELECT i, count(*) OVER (ORDER BY x GROUPS BETWEEN 1 PRECEDING AND 1 FOLLOWING EXCLUDE CURRENT ROW) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,4|2,3|3,3|4,2|5,3|6,3|7,2)
+: 23,20
+SELECT i, count(*) OVER (ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING EXCLUDE TIES) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,7|2,7|3,7|4,7|5,7|6,7|7,7)
+: 23,20
+SELECT i, count(*) OVER () FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,7|2,7|3,7|4,7|5,7|6,7|7,7)
+: 23,20
+
+# count(x)
+SELECT i, count(x) OVER (ORDER BY x, i) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,4|2,5|3,6|4,6|5,2|6,3|7,1)
+: 23,20
+SELECT i, count(x) OVER (ORDER BY x DESC) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,3|2,2|3,2|4,0|5,5|6,5|7,6)
+: 23,20
+SELECT i, count(x) OVER (PARTITION BY g ORDER BY i) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,1|2,2|3,3|4,0|5,1|6,2|7,1)
+: 23,20
+SELECT i, count(x) OVER (PARTITION BY g ORDER BY x) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,1|2,3|3,3|4,2|5,2|6,2|7,1)
+: 23,20
+SELECT i, count(x) OVER (ORDER BY i ROWS BETWEEN 2 PRECEDING AND CURRENT ROW) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,1|2,2|3,3|4,2|5,2|6,2|7,3)
+: 23,20
+SELECT i, count(x) OVER (ORDER BY x RANGE BETWEEN 5 PRECEDING AND 5 FOLLOWING) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,3|2,2|3,2|4,0|5,4|6,4|7,3)
+: 23,20
+SELECT i, count(x) OVER (ORDER BY x GROUPS BETWEEN 1 PRECEDING AND 1 FOLLOWING EXCLUDE CURRENT ROW) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,4|2,2|3,2|4,2|5,3|6,3|7,2)
+: 23,20
+SELECT i, count(x) OVER (ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING EXCLUDE TIES) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,6|2,6|3,6|4,6|5,6|6,6|7,6)
+: 23,20
+SELECT i, count(x) OVER () FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,6|2,6|3,6|4,6|5,6|6,6|7,6)
+: 23,20
+
+# avg(x)
+SELECT i, avg(x) OVER (ORDER BY x, i) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,5.2500000000000000|2,8.2000000000000000|3,10.1666666666666667|4,10.1666666666666667|5,3.0000000000000000|6,3.6666666666666667|7,1.00000000000000000000)
+: 23,1700
+SELECT i, avg(x) OVER (ORDER BY x DESC) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,16.6666666666666667|2,20.0000000000000000|3,20.0000000000000000|4,NULL|5,12.0000000000000000|6,12.0000000000000000|7,10.1666666666666667)
+: 23,1700
+SELECT i, avg(x) OVER (PARTITION BY g ORDER BY i) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,10.0000000000000000|2,15.0000000000000000|3,16.6666666666666667|4,NULL|5,5.0000000000000000|6,5.0000000000000000|7,1.00000000000000000000)
+: 23,1700
+SELECT i, avg(x) OVER (PARTITION BY g ORDER BY x) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,10.0000000000000000|2,16.6666666666666667|3,16.6666666666666667|4,5.0000000000000000|5,5.0000000000000000|6,5.0000000000000000|7,1.00000000000000000000)
+: 23,1700
+SELECT i, avg(x) OVER (ORDER BY i ROWS BETWEEN 2 PRECEDING AND CURRENT ROW) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,10.0000000000000000|2,15.0000000000000000|3,16.6666666666666667|4,20.0000000000000000|5,12.5000000000000000|6,5.0000000000000000|7,3.6666666666666667)
+: 23,1700
+SELECT i, avg(x) OVER (ORDER BY x RANGE BETWEEN 5 PRECEDING AND 5 FOLLOWING) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,6.6666666666666667|2,20.0000000000000000|3,20.0000000000000000|4,NULL|5,5.2500000000000000|6,5.2500000000000000|7,3.6666666666666667)
+: 23,1700
+SELECT i, avg(x) OVER (ORDER BY x GROUPS BETWEEN 1 PRECEDING AND 1 FOLLOWING EXCLUDE CURRENT ROW) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,12.5000000000000000|2,15.0000000000000000|3,15.0000000000000000|4,20.0000000000000000|5,5.3333333333333333|6,5.3333333333333333|7,5.0000000000000000)
+: 23,1700
+SELECT i, avg(x) OVER (ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING EXCLUDE TIES) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,10.1666666666666667|2,10.1666666666666667|3,10.1666666666666667|4,10.1666666666666667|5,10.1666666666666667|6,10.1666666666666667|7,10.1666666666666667)
+: 23,1700
+SELECT i, avg(x) OVER () FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,10.1666666666666667|2,10.1666666666666667|3,10.1666666666666667|4,10.1666666666666667|5,10.1666666666666667|6,10.1666666666666667|7,10.1666666666666667)
+: 23,1700
+
+# min(x)
+SELECT i, min(x) OVER (ORDER BY x, i) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,1|2,1|3,1|4,1|5,1|6,1|7,1)
+: 23,23
+SELECT i, min(x) OVER (ORDER BY x DESC) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,10|2,20|3,20|4,NULL|5,5|6,5|7,1)
+: 23,23
+SELECT i, min(x) OVER (PARTITION BY g ORDER BY i) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,10|2,10|3,10|4,NULL|5,5|6,5|7,1)
+: 23,23
+SELECT i, min(x) OVER (PARTITION BY g ORDER BY x) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,10|2,10|3,10|4,5|5,5|6,5|7,1)
+: 23,23
+SELECT i, min(x) OVER (ORDER BY i ROWS BETWEEN 2 PRECEDING AND CURRENT ROW) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,10|2,10|3,10|4,20|5,5|6,5|7,1)
+: 23,23
+SELECT i, min(x) OVER (ORDER BY x RANGE BETWEEN 5 PRECEDING AND 5 FOLLOWING) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,5|2,20|3,20|4,NULL|5,1|6,1|7,1)
+: 23,23
+SELECT i, min(x) OVER (ORDER BY x GROUPS BETWEEN 1 PRECEDING AND 1 FOLLOWING EXCLUDE CURRENT ROW) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,5|2,10|3,10|4,20|5,1|6,1|7,5)
+: 23,23
+SELECT i, min(x) OVER (ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING EXCLUDE TIES) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,1|2,1|3,1|4,1|5,1|6,1|7,1)
+: 23,23
+SELECT i, min(x) OVER () FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,1|2,1|3,1|4,1|5,1|6,1|7,1)
+: 23,23
+
+# max(x)
+SELECT i, max(x) OVER (ORDER BY x, i) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,10|2,20|3,20|4,20|5,5|6,5|7,1)
+: 23,23
+SELECT i, max(x) OVER (ORDER BY x DESC) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,20|2,20|3,20|4,NULL|5,20|6,20|7,20)
+: 23,23
+SELECT i, max(x) OVER (PARTITION BY g ORDER BY i) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,10|2,20|3,20|4,NULL|5,5|6,5|7,1)
+: 23,23
+SELECT i, max(x) OVER (PARTITION BY g ORDER BY x) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,10|2,20|3,20|4,5|5,5|6,5|7,1)
+: 23,23
+SELECT i, max(x) OVER (ORDER BY i ROWS BETWEEN 2 PRECEDING AND CURRENT ROW) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,10|2,20|3,20|4,20|5,20|6,5|7,5)
+: 23,23
+SELECT i, max(x) OVER (ORDER BY x RANGE BETWEEN 5 PRECEDING AND 5 FOLLOWING) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,10|2,20|3,20|4,NULL|5,10|6,10|7,5)
+: 23,23
+SELECT i, max(x) OVER (ORDER BY x GROUPS BETWEEN 1 PRECEDING AND 1 FOLLOWING EXCLUDE CURRENT ROW) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,20|2,20|3,20|4,20|5,10|6,10|7,5)
+: 23,23
+SELECT i, max(x) OVER (ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING EXCLUDE TIES) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,20|2,20|3,20|4,20|5,20|6,20|7,20)
+: 23,23
+SELECT i, max(x) OVER () FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,20|2,20|3,20|4,20|5,20|6,20|7,20)
+: 23,23
+
+# array_agg(x)
+SELECT i, array_agg(x) OVER (ORDER BY x, i) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,{1,5,5,10}|2,{1,5,5,10,20}|3,{1,5,5,10,20,20}|4,{1,5,5,10,20,20,NULL}|5,{1,5}|6,{1,5,5}|7,{1})
+: 23,1007
+SELECT i, array_agg(x) OVER (ORDER BY x DESC, i DESC) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,{NULL,20,20,10}|2,{NULL,20,20}|3,{NULL,20}|4,{NULL}|5,{NULL,20,20,10,5,5}|6,{NULL,20,20,10,5}|7,{NULL,20,20,10,5,5,1})
+: 23,1007
+SELECT i, array_agg(x) OVER (PARTITION BY g ORDER BY i) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,{10}|2,{10,20}|3,{10,20,20}|4,{NULL}|5,{NULL,5}|6,{NULL,5,5}|7,{1})
+: 23,1007
+SELECT i, array_agg(x) OVER (PARTITION BY g ORDER BY x, i DESC) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,{10}|2,{10,20,20}|3,{10,20}|4,{5,5,NULL}|5,{5,5}|6,{5}|7,{1})
+: 23,1007
+SELECT i, array_agg(x) OVER (ORDER BY i ROWS BETWEEN 2 PRECEDING AND CURRENT ROW) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,{10}|2,{10,20}|3,{10,20,20}|4,{20,20,NULL}|5,{20,NULL,5}|6,{NULL,5,5}|7,{5,5,1})
+: 23,1007
+SELECT i, array_agg(x) OVER (ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING EXCLUDE TIES) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,{10,20,20,NULL,5,5,1}|2,{10,20,20,NULL,5,5,1}|3,{10,20,20,NULL,5,5,1}|4,{10,20,20,NULL,5,5,1}|5,{10,20,20,NULL,5,5,1}|6,{10,20,20,NULL,5,5,1}|7,{10,20,20,NULL,5,5,1})
+: 23,1007
+
+# string_agg(g, ',')
+SELECT i, string_agg(g, ',') OVER (ORDER BY x, i) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,b,b,a|2,b,b,a,a|3,b,b,a,a,a|4,b,b,a,a,a,b|5,b|6,b,b|7,NULL)
+: 23,25
+SELECT i, string_agg(g, ',') OVER (ORDER BY x DESC, i DESC) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,b,a,a,a|2,b,a,a|3,b,a|4,b|5,b,a,a,a,b,b|6,b,a,a,a,b|7,b,a,a,a,b,b)
+: 23,25
+SELECT i, string_agg(g, ',') OVER (PARTITION BY g ORDER BY i) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,a|2,a,a|3,a,a,a|4,b|5,b,b|6,b,b,b|7,NULL)
+: 23,25
+SELECT i, string_agg(g, ',') OVER (PARTITION BY g ORDER BY x, i DESC) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,a|2,a,a,a|3,a,a|4,b,b,b|5,b,b|6,b|7,NULL)
+: 23,25
+SELECT i, string_agg(g, ',') OVER (ORDER BY i ROWS BETWEEN 2 PRECEDING AND CURRENT ROW) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,a|2,a,a|3,a,a,a|4,a,a,b|5,a,b,b|6,b,b,b|7,b,b)
+: 23,25
+SELECT i, string_agg(g, ',') OVER (ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING EXCLUDE TIES) FROM (VALUES (1,'a',10),(2,'a',20),(3,'a',20),(4,'b',NULL),(5,'b',5),(6,'b',5),(7,NULL,1)) v(i,g,x) ORDER BY i
+= (1,a,a,a,b,b,b|2,a,a,a,b,b,b|3,a,a,a,b,b,b|4,a,a,a,b,b,b|5,a,a,a,b,b,b|6,a,a,a,b,b,b|7,a,a,a,b,b,b)
+: 23,25

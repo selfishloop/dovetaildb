@@ -161,11 +161,11 @@ fn to_char_uses_the_format() {
         ("Dy DDD Q", "Thu 127 2"),
         ("YYYY-MM-DD\"T\"HH24:MI", "2026-05-07T15:04"),
         ("YYYYMM", "202605"),
+        ("YYYY-IW", "2026-19"),
     ] {
         let sql = format!("SELECT to_char({at}, '{format}')");
         assert_eq!(db.execute_sql(&sql).unwrap().rows[0][0], Value::Text(want.into()), "{format}");
     }
-    // Not supported: must not return something else.
-    assert!(db.execute_sql(&format!("SELECT to_char({at}, 'YYYY-IW')")).is_err());
-    assert!(db.execute_sql("SELECT to_char(1234, 'FM9999.00')").is_err());
+    let number = db.execute_sql("SELECT to_char(1234, 'FM9999.00')").unwrap();
+    assert_eq!(number.rows[0][0], Value::Text("1234.00".into()));
 }

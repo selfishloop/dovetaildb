@@ -712,20 +712,16 @@ impl Parser {
         for item in &items {
             match item {
                 Expr::Column { name, .. } => columns.push(name.clone()),
-                Expr::BinaryOp {
-                    left,
-                    op: BinaryOp::JsonArrowText | BinaryOp::JsonArrow | BinaryOp::JsonHashText,
-                    right,
-                } if items.len() == 1 => {
-                    if let (Expr::Column { name, .. }, Expr::Literal(Literal::String(path))) = (&**left, &**right) {
-                        target = Some(IndexTarget::JsonPathExpr { column: name.clone(), path: path.clone() });
+                expr if items.len() == 1 => {
+                    if let Some((column, path)) = json_path(expr, BinaryOp::JsonArrowText) {
+                        target = Some(IndexTarget::JsonPathExpr { column, path });
                     }
                 }
                 _ => {}
             }
         }
         if target.is_none() && columns.len() != items.len() {
-            return Err(DovetailError::unsupported("an index on an expression other than (column ->> 'path')"));
+            return Err(DovetailError::unsupported("an index on an expression other than (column ->> 'key') or (column -> 'key' ->> 'key')"));
         }
         let predicate = match self.consume_kw("WHERE") {
             true => Some(self.parse_stored_expr()?),
@@ -743,4 +739,23 @@ fn check_collation(name: &str) -> Result<()> {
         true => Ok(()),
         false => Err(DovetailError::unsupported(format!("the collation \"{name}\""))),
     }
+}
+
+/// Whether a key of a JSON object can stand in a path like `$.a.b`.
+pub fn is_path_key(key: &str) -> bool {
+    !key.is_empty() && key.trim() == key && !key.contains(['.', '[', ']', '$', '"'])
+}
+
+/// The column and the path of `column -> 'a' ->> 'b'`, which is `$.a.b`.
+fn json_path(e: &Expr, last: BinaryOp) -> Option<(String, String)> {
+    let Expr::BinaryOp { left, op, right } = e else { return None };
+    let Expr::Literal(Literal::String(key)) = &**right else { return None };
+    if *op != last || !is_path_key(key) {
+        return None;
+    }
+    let (column, path) = match &**left {
+        Expr::Column { name, .. } => (name.clone(), "$".into()),
+        inner => json_path(inner, BinaryOp::JsonArrow)?,
+    };
+    Some((column, format!("{path}.{key}")))
 }

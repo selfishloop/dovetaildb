@@ -10,6 +10,7 @@ pub mod func;
 pub mod optimize;
 pub mod plan;
 pub mod regex;
+pub mod search;
 pub mod text;
 pub mod value;
 mod window;

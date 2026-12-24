@@ -3,6 +3,8 @@
 mod arena;
 mod catalog;
 pub mod connection;
+mod copy;
+mod cursor;
 mod ddl;
 mod definitions;
 pub mod fts;
@@ -19,6 +21,7 @@ mod session;
 mod system;
 mod tx;
 pub mod txn;
+mod utility;
 mod write;
 
 use std::path::{Path, PathBuf};
@@ -33,7 +36,7 @@ use dovetail_txn::{RowLockManager, TxnManager, VersionStore};
 use dovetail_wal::{replay_wal_batches_with_key, SyncMode, WalManager, DEFAULT_PREALLOC_BYTES};
 
 use catalog::{Catalog, TableEntry};
-pub use connection::{Connection, PreparedStatement, QueryResult, SqlRowCursor};
+pub use connection::{Args, Connection, Description, Notice, PreparedStatement, QueryResult, Sink, SqlRowCursor};
 pub use json_index::{JsonIndex, JsonIndexKind, SecondaryIndex};
 use recovery::Recovery;
 pub use txn::Transaction;
@@ -207,6 +210,8 @@ pub struct Database {
     pub(crate) lock_mgr: RowLockManager,
     pub(crate) shares: tx::Shares,
     pub(crate) advisory: system::AdvisoryLocks,
+    /// For statements without a connection.
+    pub(crate) idle_clients: Mutex<Vec<connection::Client>>,
     pub(crate) opened_at: i64,
     pub(crate) version_store: VersionStore,
     json_dict: Arc<JsonKeyDict>,
@@ -306,6 +311,7 @@ impl Database {
             lock_mgr: RowLockManager::new(),
             shares: Default::default(),
             advisory: Default::default(),
+            idle_clients: Mutex::default(),
             opened_at: dovetail_common::datetime::now_micros(),
             version_store: VersionStore::new(),
             logged_keys: AtomicUsize::new(dict.len()),
@@ -382,5 +388,20 @@ impl Database {
 
     pub(crate) fn new_id(&self) -> u32 {
         self.next_id.fetch_add(1, Ordering::SeqCst)
+    }
+}
+
+impl Drop for Database {
+    /// Sequences go on where they are, and not after the values that the log covers in advance.
+    fn drop(&mut self) {
+        if self.ensure_writable().is_err() {
+            return;
+        }
+        for sequence in self.catalog().sequences.values().filter(|s| !session::is_temporary(&s.name)) {
+            let Ok(mut at) = sequence.state.lock() else { continue };
+            if at.logged > 0 && self.log_change(&catalog::Change::Sequence { id: sequence.id, last: at.last, is_called: at.is_called }).is_ok() {
+                at.logged = 0;
+            }
+        }
     }
 }

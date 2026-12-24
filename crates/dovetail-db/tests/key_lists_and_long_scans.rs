@@ -35,7 +35,12 @@ fn fill(db: &Database, rows: i64) {
 }
 
 fn int(v: &Value) -> i64 {
-    if let Value::Int64(n) = v { *n } else { panic!("{v:?}") }
+    match v {
+        Value::Int64(n) => *n,
+        // The type of the sum of BIGINT values
+        Value::Decimal(n) => n.to_string().parse().unwrap(),
+        v => panic!("{v:?}"),
+    }
 }
 
 #[test]
@@ -76,7 +81,8 @@ fn a_transaction_finds_old_versions_and_own_changes_by_key_list() {
     c.execute_sql("BEGIN").unwrap();
     c.execute_sql("UPDATE t SET n = 100 WHERE id = 2").unwrap();
     c.execute_sql("DELETE FROM t WHERE id = 6").unwrap();
-    assert_eq!(c.execute_sql(sum).unwrap().rows, [[Value::Int64(102), Value::Int64(2)]]);
+    let rows = c.execute_sql(sum).unwrap().rows;
+    assert_eq!((int(&rows[0][0]), int(&rows[0][1])), (102, 2));
     c.execute_sql("COMMIT").unwrap();
     assert_eq!(old.execute_sql(sum).unwrap().rows, before);
     old.execute_sql("COMMIT").unwrap();

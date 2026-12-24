@@ -41,7 +41,7 @@ fn write(db: &Arc<Database>, seed: u64, until: Instant, commits: &AtomicU64) {
                 commits.fetch_add(1, Relaxed);
             }
             Ok(()) => conn.rollback().unwrap(),
-            Err(DovetailError::TxnAborted(_) | DovetailError::DuplicateKey) => conn.rollback().unwrap(),
+            Err(e) if matches!(e.sqlstate(), "40001" | "23505") => conn.rollback().unwrap(),
             Err(e) => panic!("{e:?}"),
         }
     }

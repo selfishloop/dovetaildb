@@ -501,7 +501,7 @@ fn persisted_serial_default_unique_and_read_only_shared_readers() {
 
         let dup = db.execute_sql("INSERT INTO accounts (email) VALUES ('a@dt.io')");
         assert!(
-            matches!(dup, Err(dovetail_common::DovetailError::DuplicateKey)),
+            matches!(dup, Err(ref e) if e.sqlstate() == "23505"),
             "UNIQUE constraint must persist across reopen, got {:?}",
             dup
         );
@@ -783,7 +783,7 @@ fn no_steal_uncommitted_crash_never_leaks_dirty_pages() {
             .execute_sql("SELECT COUNT(*), SUM(bal) FROM ledger")
             .unwrap();
         assert_eq!(cnt.rows[0][0], Value::Int64(100));
-        assert_eq!(cnt.rows[0][1], Value::Int64(100_000));
+        assert_eq!(cnt.rows[0][1], Value::Decimal(dovetail_common::Decimal { mantissa: 100_000, scale: 0 }));
 
         let ghosts = recovered
             .execute_sql("SELECT COUNT(*) FROM ledger WHERE id > 100 OR bal = 999999")

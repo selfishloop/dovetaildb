@@ -148,6 +148,13 @@ pub(crate) fn constraint(catalog: &Catalog, table: &TableEntry, constraint: &Con
     }
 }
 
+/// `$.a.b` as an expression.
+fn json_path(column: &str, path: &str) -> String {
+    let keys: Vec<&str> = path.trim_start_matches('$').split('.').filter(|k| !k.is_empty()).collect();
+    let step = |(i, key): (usize, &&str)| (if i + 1 == keys.len() { "->>" } else { "->" }, quote(key));
+    keys.iter().enumerate().map(step).fold(column.to_owned(), |e, (arrow, key)| format!("({e} {arrow} {key}::text)"))
+}
+
 /// `index` is `None` for the primary key that is the key of the rows in storage.
 pub(crate) fn index(table: &TableEntry, name: &str, index: Option<&JsonIndex>) -> String {
     let (unique, method, what, predicate) = match index {
@@ -156,7 +163,7 @@ pub(crate) fn index(table: &TableEntry, name: &str, index: Option<&JsonIndex>) -
             let columns = names(table, &index.columns());
             let (method, what) = match &index.kind {
                 JsonIndexKind::ScalarBTree | JsonIndexKind::CompositeBTree { .. } => ("btree", columns),
-                JsonIndexKind::PathExpression { path_str, .. } => ("btree", format!("json_path({columns}, {})", quote(path_str))),
+                JsonIndexKind::PathExpression { path_str, .. } => ("btree", json_path(&columns, path_str)),
                 JsonIndexKind::Gin => ("gin", columns),
                 JsonIndexKind::Fts => ("fts", columns),
             };

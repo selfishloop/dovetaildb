@@ -490,7 +490,7 @@ fn differential_sql_fuzzer_matches_sqlite_across_250_queries_and_txns() {
             let p = preds[rng.range(preds.len())];
             let sql = if i % 2 == 0 {
                 format!(
-                    "SELECT id, grp, salary, ROW_NUMBER() OVER (PARTITION BY grp ORDER BY salary DESC, id ASC) AS rn \
+                    "SELECT id, grp, salary, ROW_NUMBER() OVER (PARTITION BY grp ORDER BY salary DESC NULLS LAST, id ASC) AS rn \
                      FROM emps e WHERE {} ORDER BY id ASC",
                     p
                 )

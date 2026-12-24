@@ -41,7 +41,7 @@ const INDEXES: [&str; 9] = [
     "CREATE INDEX ix ON t (x)",
     "CREATE INDEX i_s ON t USING fts (s)",
     "CREATE INDEX id ON t USING gin (d)",
-    "CREATE INDEX ie ON t ((e->>'$.g'))",
+    "CREATE INDEX ie ON t ((e->>'g'))",
     "CREATE INDEX ip ON t (g) WHERE k = 2",
 ];
 
@@ -84,7 +84,7 @@ fn conditions(g: i64) -> Vec<(String, String)> {
         format!("s @@ '\"all grp{g}\"'"),
         format!("d @> '{{\"g\": \"{g}\"}}'"),
         format!("d ? 'k{g}'"),
-        format!("e->>'$.g' = '{g}'"),
+        format!("e->>'g' = '{g}'"),
     ]
     .into_iter()
     .map(|c| (c, plain.clone()))
@@ -212,7 +212,7 @@ fn index_queries_stay_fast_while_old_versions_pile_up() {
     };
     let conditions: [(&str, fn(i64) -> String); 4] = [
         ("btree", |g| format!("g = {g}")),
-        ("path", |g| format!("e->>'$.g' = '{g}'")),
+        ("path", |g| format!("e->>'g' = '{g}'")),
         ("gin", |g| format!("d @> '{{\"g\": \"{g}\"}}'")),
         ("fts", |g| format!("s @@ 'grp{g}'")),
     ];

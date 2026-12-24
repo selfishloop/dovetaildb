@@ -112,6 +112,8 @@ pub(crate) struct Session {
     /// Values that `nextval` gave this session, by the number of the sequence.
     current: RefCell<HashMap<u32, i64>>,
     last_sequence: Cell<Option<u32>>,
+    /// If the transaction may have advisory locks.
+    pub has_locked: Cell<bool>,
 }
 
 impl Session {
@@ -126,6 +128,7 @@ impl Session {
             changed: RefCell::default(),
             current: RefCell::default(),
             last_sequence: Cell::new(None),
+            has_locked: Cell::new(false),
         }
     }
 
@@ -140,11 +143,17 @@ impl Session {
             changed: RefCell::default(),
             current: self.current.clone(),
             last_sequence: self.last_sequence.clone(),
+            has_locked: Cell::new(false),
         }
     }
 
     pub fn setting(&self, name: &str) -> Option<String> {
         self.settings.borrow().get(&name.to_ascii_lowercase()).cloned()
+    }
+
+    /// `name` in small letters.
+    pub fn is_set_to(&self, name: &str, value: &str) -> bool {
+        self.settings.borrow().get(name).is_some_and(|v| v == value)
     }
 
     pub fn settings(&self) -> Vec<(String, String)> {
@@ -176,7 +185,19 @@ impl Session {
     }
 
     pub fn reset_all(&self) {
-        *self.settings.borrow_mut() = self.first.borrow().clone();
+        let first = self.first.borrow().clone();
+        for (name, _) in self.settings() {
+            // The transaction goes on as it is.
+            if name.starts_with("transaction_") {
+                continue;
+            }
+            let value = first.get(&name).cloned();
+            let before = self.settings.borrow().get(&name).cloned();
+            if value != before {
+                self.put_back(name.clone(), value);
+                self.changed.borrow_mut().push((name, before, false));
+            }
+        }
     }
 
     /// Sets what a client wants before its first statement.
@@ -188,11 +209,26 @@ impl Session {
     pub fn end_transaction(&self, committed: bool) {
         for (name, before, local) in self.changed.borrow_mut().drain(..).rev() {
             if local || !committed {
-                match before {
-                    Some(value) => self.settings.borrow_mut().insert(name, value),
-                    None => self.settings.borrow_mut().remove(&name),
-                };
+                self.put_back(name, before);
             }
+        }
+    }
+
+    fn put_back(&self, name: String, before: Option<String>) {
+        match before {
+            Some(value) => self.settings.borrow_mut().insert(name, value),
+            None => self.settings.borrow_mut().remove(&name),
+        };
+    }
+
+    /// A point that [`Session::undo_to`] can go back to.
+    pub fn mark(&self) -> usize {
+        self.changed.borrow().len()
+    }
+
+    pub fn undo_to(&self, mark: usize) {
+        for (name, before, _) in self.changed.borrow_mut().drain(mark..).rev() {
+            self.put_back(name, before);
         }
     }
 

@@ -89,7 +89,7 @@ fn autocommit_update_connection_zero_lost_updates_per_key_and_reopen() {
                             expected[key_idx].fetch_add(1, Ordering::Relaxed);
                             break;
                         }
-                        Err(DovetailError::TxnAborted(_)) => {
+                        Err(e) if e.sqlstate() == "40001" => {
                             conflicts.fetch_add(1, Ordering::Relaxed);
                             thread::yield_now();
                         }
@@ -183,7 +183,7 @@ fn autocommit_update_direct_database_zero_lost_updates_per_key() {
                             expected[key_idx].fetch_add(1, Ordering::Relaxed);
                             break;
                         }
-                        Err(DovetailError::TxnAborted(_)) => thread::yield_now(),
+                        Err(e) if e.sqlstate() == "40001" => thread::yield_now(),
                         Err(e) => panic!("Unexpected error on direct Database UPDATE: {:?}", e),
                     }
                 }
@@ -240,7 +240,7 @@ fn prepared_update_and_fast_pk_update_atomicity() {
                             assert_eq!(r.rows_affected, 1);
                             break;
                         }
-                        Err(DovetailError::TxnAborted(_)) => thread::yield_now(),
+                        Err(e) if e.sqlstate() == "40001" => thread::yield_now(),
                         Err(e) => panic!("Unexpected prepared UPDATE error: {:?}", e),
                     }
                 }
@@ -267,7 +267,7 @@ fn prepared_update_and_fast_pk_update_atomicity() {
         .execute_prepared(&fast_stmt, &[Value::Int64(999), Value::Int64(2)])
         .unwrap_err();
     assert!(
-        matches!(err, DovetailError::TxnAborted(_)),
+        err.sqlstate() == "40001",
         "Expected TxnAborted on locked row for autocommit fast_pk_update, got {:?}",
         err
     );
@@ -327,7 +327,7 @@ fn update_returning_concurrent_sequence_is_exact_and_gapless() {
                             returned.lock().unwrap().push(v);
                             break;
                         }
-                        Err(DovetailError::TxnAborted(_)) => thread::yield_now(),
+                        Err(e) if e.sqlstate() == "40001" => thread::yield_now(),
                         Err(e) => panic!("Unexpected UPDATE RETURNING error: {:?}", e),
                     }
                 }
@@ -392,7 +392,7 @@ fn concurrent_delete_returning_and_update_vs_delete_atomicity() {
                             }
                             break;
                         }
-                        Err(DovetailError::TxnAborted(_)) => thread::yield_now(),
+                        Err(e) if e.sqlstate() == "40001" => thread::yield_now(),
                         Err(e) => panic!("Unexpected DELETE error: {:?}", e),
                     }
                 }
@@ -437,7 +437,7 @@ fn concurrent_delete_returning_and_update_vs_delete_atomicity() {
         .execute_sql("UPDATE del_t SET val = 2 WHERE id = 500")
         .unwrap_err();
     assert!(
-        matches!(upd_err, DovetailError::TxnAborted(_)),
+        upd_err.sqlstate() == "40001",
         "UPDATE after concurrent DELETE must abort with FCW, got {:?}",
         upd_err
     );
@@ -488,7 +488,7 @@ fn concurrent_upsert_on_conflict_do_update_and_do_nothing_atomicity() {
                             expected[key_idx].fetch_add(1, Ordering::Relaxed);
                             break;
                         }
-                        Err(DovetailError::TxnAborted(_)) => thread::yield_now(),
+                        Err(e) if e.sqlstate() == "40001" => thread::yield_now(),
                         Err(e) => panic!("Unexpected UPSERT error on id={}: {:?}", pk, e),
                     }
                 }
@@ -534,7 +534,7 @@ fn concurrent_upsert_on_conflict_do_update_and_do_nothing_atomicity() {
                         pk, tid
                     )) {
                         Ok(_) => break,
-                        Err(DovetailError::TxnAborted(_)) => thread::yield_now(),
+                        Err(e) if e.sqlstate() == "40001" => thread::yield_now(),
                         Err(e) => panic!("Unexpected DO NOTHING error: {:?}", e),
                     }
                 }
@@ -583,7 +583,7 @@ fn disjoint_keys_update_concurrently_without_global_lock_conflicts() {
                     my_pk
                 )) {
                     Ok(r) => assert_eq!(r.rows_affected, 1),
-                    Err(DovetailError::TxnAborted(_)) => {
+                    Err(e) if e.sqlstate() == "40001" => {
                         conflicts.fetch_add(1, Ordering::Relaxed);
                     }
                     Err(e) => panic!("Unexpected error on disjoint key: {:?}", e),
@@ -632,7 +632,7 @@ fn multi_row_update_in_explicit_txn_is_statement_atomic_on_conflict() {
     let err = c1
         .execute_sql("UPDATE mrow SET val = val + 5")
         .unwrap_err();
-    assert!(matches!(err, DovetailError::TxnAborted(_)));
+    assert!(err.sqlstate() == "40001");
 
     // Verify c1 still sees id=1 as 10 (statement rolled back atomically)
     let r1 = c1.execute_sql("SELECT val FROM mrow WHERE id = 1").unwrap();
