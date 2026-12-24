@@ -3052,3 +3052,362 @@ wait
 = C DROP TABLE
 = Z I
 
+# PREPARE and EXECUTE
+Q drop table if exists pe; create table pe (id int primary key, v text, n numeric)
+wait
+= N VNOTICE C00000
+= C DROP TABLE
+= C CREATE TABLE
+= Z I
+Q prepare ins (int, text) as insert into pe values ($1, $2, $3) returning *
+wait
+= C PREPARE
+= Z I
+Q execute ins (1, 'a', 2.5)
+wait
+= T id:23:4:-1 v:25:-1:-1 n:1700:-1:-1
+= D 1 | a | 2.5
+= C INSERT 0 1
+= Z I
+Q execute ins (2, 'b')
+wait
+= E VERROR C42601
+= Z I
+Q execute ins ('3', 4, null)
+wait
+= T id:23:4:-1 v:25:-1:-1 n:1700:-1:-1
+= D 3 | 4 | NULL
+= C INSERT 0 1
+= Z I
+Q execute ins (true, 'x', 1)
+wait
+= E VERROR C42804
+= Z I
+Q execute ins (1, 'dup', 1)
+wait
+= E VERROR C23505 spublic tpe npe_pkey
+= Z I
+Q execute ins (1 + 9, upper('q'), 1)
+wait
+= T id:23:4:-1 v:25:-1:-1 n:1700:-1:-1
+= D 10 | Q | 1
+= C INSERT 0 1
+= Z I
+Q execute ins ((select 5), 'x', 1)
+wait
+= E VERROR C0A000
+= Z I
+Q execute ins ($1, 'x', 1)
+wait
+= E VERROR C42P02
+= Z I
+Q prepare ins as select 1
+wait
+= E VERROR C42P05
+= Z I
+Q prepare sel as select id, v from pe where id >= $1 order by id
+wait
+= C PREPARE
+= Z I
+Q execute sel (2)
+wait
+= T id:23:4:-1 v:25:-1:-1
+= D 3 | 4
+= D 10 | Q
+= C SELECT 2
+= Z I
+Q execute sel(2); execute sel(100)
+wait
+= T id:23:4:-1 v:25:-1:-1
+= D 3 | 4
+= D 10 | Q
+= C SELECT 2
+= T id:23:4:-1 v:25:-1:-1
+= C SELECT 0
+= Z I
+Q prepare u as update pe set v = $2 where id = $1
+wait
+= C PREPARE
+= Z I
+Q execute u (1, 'z')
+wait
+= C UPDATE 1
+= Z I
+Q prepare d as delete from pe where id = $1
+wait
+= C PREPARE
+= Z I
+Q execute d(1)
+wait
+= C DELETE 1
+= Z I
+Q execute nothing
+wait
+= E VERROR C26000
+= Z I
+Q execute nothing(1)
+wait
+= E VERROR C26000
+= Z I
+Q prepare t as select $1
+wait
+= C PREPARE
+= Z I
+Q execute t(5)
+wait
+= T ?column?:25:-1:-1
+= D 5
+= C SELECT 1
+= Z I
+Q execute t('x')
+wait
+= T ?column?:25:-1:-1
+= D x
+= C SELECT 1
+= Z I
+Q prepare vv as values (1), (2)
+wait
+= C PREPARE
+= Z I
+Q execute vv
+wait
+= T column1:23:4:-1
+= D 1
+= D 2
+= C SELECT 2
+= Z I
+Q prepare bad as create table x (id int)
+wait
+= E VERROR C42601
+= Z I
+Q prepare bad as select nosuch
+wait
+= E VERROR C42703
+= Z I
+Q prepare bad (nosuch) as select 1
+wait
+= E VERROR C42704
+= Z I
+Q execute bad
+wait
+= E VERROR C26000
+= Z I
+Q begin; prepare inside as select 7 as seven; rollback
+wait
+= C BEGIN
+= C PREPARE
+= C ROLLBACK
+= Z I
+Q execute inside
+wait
+= T seven:23:4:-1
+= D 7
+= C SELECT 1
+= Z I
+Q deallocate inside
+wait
+= C DEALLOCATE
+= Z I
+Q execute inside
+wait
+= E VERROR C26000
+= Z I
+Q deallocate inside
+wait
+= E VERROR C26000
+= Z I
+Q begin; select nosuch
+wait
+= C BEGIN
+= E VERROR C42703
+= Z E
+Q execute sel(1)
+wait
+= E VERROR C25P02
+= Z E
+Q rollback
+wait
+= C ROLLBACK
+= Z I
+Q alter table pe add z int; execute sel(2)
+wait
+= C ALTER TABLE
+= T id:23:4:-1 v:25:-1:-1
+= D 3 | 4
+= D 10 | Q
+= C SELECT 2
+= Z I
+Q prepare st as select * from pe
+wait
+= C PREPARE
+= Z I
+Q alter table pe drop z
+wait
+= C ALTER TABLE
+= Z I
+Q execute st
+wait
+= E VERROR C0A000
+= Z I
+Q alter table pe alter v type varchar(9)
+wait
+= C ALTER TABLE
+= Z I
+Q execute sel(2)
+wait
+= E VERROR C0A000
+= Z I
+Q deallocate prepare all
+wait
+= C DEALLOCATE ALL
+= Z I
+Q execute sel(2)
+wait
+= E VERROR C26000
+= Z I
+Q discard all
+wait
+= C DISCARD ALL
+= Z I
+Q drop table pe
+wait
+= C DROP TABLE
+= Z I
+
+# EXECUTE next to statements of the protocol
+P one | select $1::int + 1 as n |
+S
+wait
+= 1
+= Z I
+Q execute one (4)
+wait
+= T n:23:4:-1
+= D 5
+= C SELECT 1
+= Z I
+Q prepare one as select 1
+wait
+= E VERROR C42P05
+= Z I
+Q prepare two (int) as select x from generate_series(1, $1) x
+wait
+= C PREPARE
+= Z I
+D S two
+B | two | | 3
+D P
+E | 2
+E | 0
+S
+wait
+= t 23
+= T x:23:4:-1
+= 2
+= T x:23:4:-1
+= D 1
+= D 2
+= s
+= D 3
+= C SELECT 1
+= Z I
+P two | select 1 |
+S
+wait
+= E VERROR C42P05
+= Z I
+P ex | execute two (3) |
+D S ex
+B p | ex | |
+D P p
+E p | 2
+E p | 2
+S
+wait
+= 1
+= t
+= T x:23:4:-1
+= 2
+= T x:23:4:-1
+= D 1
+= D 2
+= s
+= D 3
+= C SELECT 1
+= Z I
+P e2 | execute nothing |
+B | e2 | |
+E | 0
+S
+wait
+= 1
+= 2
+= E VERROR C26000
+= Z I
+P self | execute self |
+B | self | |
+E | 0
+S
+wait
+= 1
+= 2
+= E VERROR C54001
+= Z I
+C S two
+S
+wait
+= 3
+= Z I
+Q execute two (1)
+wait
+= E VERROR C26000
+= Z I
+Q execute ex
+wait
+= E VERROR C26000
+= Z I
+Q deallocate one; deallocate one
+wait
+= C DEALLOCATE
+= E VERROR C26000
+= Z I
+
+# names with a database
+Q drop table if exists nd; create table nd (id int); insert into nd values (1)
+wait
+= N VNOTICE C00000
+= C DROP TABLE
+= C CREATE TABLE
+= C INSERT 0 1
+= Z I
+Q select * from other.public.nd
+wait
+= E VERROR C0A000
+= Z I
+Q insert into other.public.nd values (1)
+wait
+= E VERROR C0A000
+= Z I
+Q select nd.id from public.nd
+wait
+= T id:23:4:-1
+= D 1
+= C SELECT 1
+= Z I
+Q update nd set nd.id = 5
+wait
+= E VERROR C42703
+= Z I
+Q update nd set id = 5
+wait
+= C UPDATE 1
+= Z I
+Q select * from a.b.c.d
+wait
+= E VERROR C42601
+= Z I
+Q drop table nd
+wait
+= C DROP TABLE
+= Z I
+

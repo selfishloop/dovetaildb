@@ -316,6 +316,15 @@ impl Analyzer<'_> {
         self.assigned(typed, column, ty, "default expression")
     }
 
+    /// An argument of `EXECUTE` for the parameter with this number.
+    pub fn argument_value(&self, e: &Ast, number: usize, ty: &SqlType) -> Result<Expr> {
+        let typed = self.stored(&Frame::default(), e, "EXECUTE parameters")?;
+        match cast_kind(&typed.ty, ty) {
+            Some(kind) if kind <= CastKind::Assignment => self.convert(typed, ty, false),
+            _ => error("42804", format!("parameter ${number} of type {} cannot be coerced to the expected type {ty}", typed.ty)),
+        }
+    }
+
     /// The value of a generated column.
     pub fn generated_value(&self, table: &Arc<Table>, e: &Ast, column: usize) -> Result<Expr> {
         let typed = self.over_table(table, e, "column generation expressions")?;

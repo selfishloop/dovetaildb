@@ -13,6 +13,7 @@ use dovetail_sql::{
 };
 
 use crate::catalog::TableEntry;
+use crate::connection::no_statement;
 use crate::connection::{none_open, plan_for, Args, Client, Counter, PreparedStatement, QueryResult, Sink};
 use crate::json_index::JsonIndexKind;
 use crate::session::{no_relation, split_name, Context};
@@ -75,6 +76,7 @@ impl Client {
         match stmt {
             Statement::Vacuum => columns(&[("pages_reclaimed", Int8)]),
             Statement::Fetch { name, is_move: false, .. } => self.cursors.get(name).map_or(vec![], |c| c.columns.clone()),
+            Statement::Execute { name, .. } => self.prepared.get(name).map_or(vec![], |s| s.columns.clone()),
             Statement::VacuumInto(_) => columns(&[("backup_path", Text), ("rows_backed_up", Int8)]),
             Statement::Analyze { .. } => columns(&[("table", Text), ("row_count", Int8)]),
             Statement::Explain(_) | Statement::ExplainAnalyze(_) => texts(&["QUERY PLAN"]),
@@ -156,12 +158,17 @@ impl Client {
                 }
                 self.session.reset_all();
                 self.cursors.clear();
+                self.prepared.clear();
                 db.advisory.release(self.session.id, false);
                 crate::ddl::drop_temporary(db, &self.session)?;
                 return Ok(0);
             }
-            // There are no channels, and only servers have statements with names.
-            Statement::Deallocate(None) | Statement::Unlisten => return Ok(0),
+            // There are no channels.
+            Statement::Unlisten => return Ok(0),
+            Statement::Deallocate(None) => {
+                self.prepared.clear();
+                return Ok(0);
+            }
             Statement::CloseCursor(None) => {
                 self.cursors.clear();
                 return Ok(0);
@@ -169,7 +176,7 @@ impl Client {
             Statement::CloseCursor(Some(name)) => return self.close_cursor(name).map(|_| 0),
             Statement::LockTable { names, is_strong, nowait } => return self.lock_tables(db, names, *is_strong, *nowait),
             Statement::SetConstraints { names, deferred } => return self.set_constraints(db, names.as_deref(), *deferred).map(|_| 0),
-            Statement::Deallocate(Some(name)) => return Err(DovetailError::sql("26000", format!("prepared statement \"{name}\" does not exist"))),
+            Statement::Deallocate(Some(name)) => return if self.prepared.remove(name).is_some() { Ok(0) } else { no_statement(name) },
             Statement::ShowSetting(name) if name == "all" => {
                 let row = |(name, value): (String, String)| vec![text(setting_title(&name)), text(value), text("")];
                 self.session.settings().into_iter().map(row).collect()

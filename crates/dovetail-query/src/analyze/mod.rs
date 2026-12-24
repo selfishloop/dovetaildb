@@ -699,6 +699,9 @@ impl<'a> Analyzer<'a> {
                         query.columns.iter_mut().zip(columns).for_each(|(c, name)| c.0 = name);
                         of_query(query, short, width)
                     }
+                    None if name.matches('.').count() > 1 => {
+                        error("0A000", format!("cross-database references are not implemented: \"{name}\""))
+                    }
                     None => error("42P01", format!("relation \"{name}\" does not exist")),
                 }
             }

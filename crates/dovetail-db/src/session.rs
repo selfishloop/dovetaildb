@@ -323,6 +323,9 @@ pub(crate) fn full_name(schema: &str, name: &str) -> String {
 }
 
 pub(crate) fn no_relation<T>(name: &str) -> Result<T> {
+    if name.matches('.').count() > 1 {
+        return Err(DovetailError::sql("0A000", format!("cross-database references are not implemented: \"{name}\"")));
+    }
     Err(DovetailError::sql("42P01", format!("relation \"{name}\" does not exist")))
 }
 
@@ -370,6 +373,11 @@ impl<'a> Context<'a> {
     /// The name in the catalog of what `name` stands for, if `exists` knows it.
     pub fn resolve(&self, name: &str, exists: &dyn Fn(&str) -> bool) -> Option<String> {
         if let Some((schema, short)) = name.split_once('.') {
+            // `database.schema.name`
+            let (schema, short) = match short.split_once('.') {
+                Some(rest) if schema == self.session.database => rest,
+                _ => (schema, short),
+            };
             let schema = if schema == "pg_temp" { self.session.temporary_schema() } else { schema.to_owned() };
             return Some(full_name(&schema, short)).filter(|n| exists(n));
         }

@@ -8,6 +8,8 @@ use std::time::{Duration, Instant};
 
 use dovetail_common::datetime::now_micros;
 use dovetail_common::{check_query_canceled, DovetailError, Result, SqlType, Value, ValueRef};
+use dovetail_query::analyze::Analyzer;
+use dovetail_query::eval::{eval_owned, Scope};
 use dovetail_query::cast::{parse, Names};
 use dovetail_query::eval::Env;
 use dovetail_query::exec::run;
@@ -359,10 +361,24 @@ pub(crate) struct Client {
     /// If the transaction was opened for several statements at once, not by `BEGIN`.
     pub is_implicit: bool,
     pub cursors: BTreeMap<String, NamedCursor>,
+    /// What `PREPARE` has made
+    pub prepared: BTreeMap<String, Arc<NamedStatement>>,
     /// If statements of others may run in between, so that nothing can stay open.
     is_shared: bool,
     /// Whether COPY may use files.
     pub may_use_files: bool,
+}
+
+/// A statement of `PREPARE`.
+pub(crate) struct NamedStatement {
+    statement: PreparedStatement,
+    declared: Vec<SqlType>,
+    params: Vec<SqlType>,
+    pub columns: Vec<(String, SqlType)>,
+}
+
+pub(crate) fn no_statement<T>(name: &str) -> Result<T> {
+    Err(DovetailError::sql("26000", format!("prepared statement \"{name}\" does not exist")))
 }
 
 pub(crate) fn none_open<T>(what: &str) -> Result<T> {
@@ -406,6 +422,7 @@ impl Client {
             savepoints: vec![],
             is_implicit: false,
             cursors: BTreeMap::new(),
+            prepared: BTreeMap::new(),
             is_shared,
             may_use_files: true,
         }
@@ -719,6 +736,21 @@ impl Client {
             Statement::ReleaseSavepoint(name) => self.release_savepoint(name).map(|_| 0),
             Statement::RollbackToSavepoint(name) => self.rollback_to_savepoint(db, name).map(|_| 0),
             Statement::DeclareCursor { .. } => self.declare_cursor(db, &prepared.stmt, args),
+            Statement::Prepare { name, types, statement } => {
+                if self.prepared.contains_key(name) {
+                    return Err(DovetailError::sql("42P05", format!("prepared statement \"{name}\" already exists")));
+                }
+                let statement = PreparedStatement::new((**statement).clone(), "");
+                let Description { params, columns } = self.describe(db, &statement, types)?;
+                self.prepared.insert(name.clone(), Arc::new(NamedStatement { statement, declared: types.clone(), params, columns }));
+                Ok(0)
+            }
+            Statement::Execute { name, args } => {
+                let Some(named) = self.prepared.get(name).cloned() else { return no_statement(name) };
+                let values = self.argument_values(db, name, args, &named.params)?;
+                let args = Args::Typed { declared: &named.declared, types: &named.params, values: &values };
+                self.run(db, &named.statement, args, sink)
+            }
             Statement::Fetch { name, direction, is_move } => self.fetch_cursor(db, name, *direction, *is_move, sink),
             stmt if ddl::changes_schema(stmt) => {
                 self.check_writable("schema changes")?;
@@ -726,6 +758,20 @@ impl Client {
             }
             stmt => self.utility(db, stmt, args, sink),
         }
+    }
+
+    /// The arguments of `EXECUTE` for parameters of these types.
+    pub fn argument_values(&mut self, db: &Database, name: &str, args: &[dovetail_sql::Expr], types: &[SqlType]) -> Result<Vec<Value>> {
+        if args.len() != types.len() {
+            return Err(DovetailError::sql("42601", format!("wrong number of parameters for prepared statement \"{name}\"")));
+        }
+        self.reading(db, |cx| {
+            let one = |(i, (arg, ty))| {
+                let value = Analyzer::new(cx, vec![]).argument_value(arg, i + 1, ty)?;
+                eval_owned(&value, &Scope::new(&[], None), &Env::new(cx, &[]))
+            };
+            args.iter().zip(types).enumerate().map(one).collect()
+        })
     }
 
     fn change_rows(&mut self, db: &Database, prepared: &PreparedStatement, args: Args, sink: &mut dyn Sink) -> Result<u64> {
@@ -804,6 +850,7 @@ fn check_shared(stmt: &Statement) -> Result<()> {
     let needs_own = match stmt {
         Statement::Begin(_) | Statement::Commit { .. } | Statement::Rollback { .. } | Statement::Savepoint(_) => true,
         Statement::DeclareCursor { .. } | Statement::Fetch { .. } | Statement::LockTable { .. } => true,
+        Statement::Prepare { .. } | Statement::Execute { .. } => true,
         Statement::RollbackToSavepoint(_) | Statement::ReleaseSavepoint(_) | Statement::Set { .. } | Statement::SetTransaction { .. } => true,
         Statement::CreateTable(create) => create.temporary,
         Statement::CreateSequence { temporary, .. } => *temporary,
@@ -987,6 +1034,12 @@ impl Connection {
     /// The types of the parameters, of which some may be `declared`, and those of the result.
     pub fn describe(&mut self, prepared: &PreparedStatement, declared: &[SqlType]) -> Result<Description> {
         self.client.describe(&self.db, prepared, declared)
+    }
+
+    /// The arguments of `EXECUTE` for the parameters of a statement that the caller keeps.
+    pub fn argument_values(&mut self, name: &str, args: &[dovetail_sql::Expr], types: &[SqlType]) -> Result<Vec<Value>> {
+        let _op = self.db.ops.enter();
+        self.client.argument_values(&self.db, name, args, types)
     }
 
     /// Warnings since the last call.

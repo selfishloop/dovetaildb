@@ -63,6 +63,9 @@ pub enum Statement {
     /// `scroll` is `Some(false)` for `NO SCROLL`.
     DeclareCursor { name: String, hold: bool, scroll: Option<bool>, query: Box<Statement> },
     Fetch { name: String, direction: FetchDirection, is_move: bool },
+    /// `types` may be fewer than the parameters.
+    Prepare { name: String, types: Vec<SqlType>, statement: Box<Statement> },
+    Execute { name: String, args: Vec<Expr> },
     /// `is_strong` if the lock keeps others from changing rows.
     LockTable { names: Vec<String>, is_strong: bool, nowait: bool },
     /// `None` for `ALL`
@@ -982,6 +985,11 @@ impl Expr {
 }
 
 impl Statement {
+    /// If `PREPARE` takes it.
+    pub fn is_preparable(&self) -> bool {
+        matches!(self, Statement::Select(_) | Statement::Insert(_) | Statement::Update(_) | Statement::Delete(_) | Statement::Merge(_))
+    }
+
     /// What the server answers when the statement is done. `count` is the number of rows.
     pub fn command_tag(&self, count: u64) -> String {
         use Statement::*;
@@ -1034,6 +1042,8 @@ impl Statement {
             DeclareCursor { .. } => "DECLARE CURSOR",
             Fetch { is_move, .. } => return format!("{} {count}", if *is_move { "MOVE" } else { "FETCH" }),
             LockTable { .. } => "LOCK TABLE",
+            Prepare { .. } => "PREPARE",
+            Execute { .. } => "EXECUTE",
             SetConstraints { .. } => "SET CONSTRAINTS",
             CreateExtension { .. } => "CREATE EXTENSION",
             DropExtension { .. } => "DROP EXTENSION",

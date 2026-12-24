@@ -287,11 +287,15 @@ impl Parser {
 
     /// The name of a table, view or index, with its schema if that is given. SQLite's `main` is `public`.
     fn parse_qualified_name(&mut self) -> Result<String> {
-        let mut name = self.expect_ident()?;
+        let (mut name, mut parts) = (self.expect_ident()?, 1);
         while self.consume_token(&Token::Dot) {
             let part = self.parse_label()?;
             let schema = if name == "main" { "public" } else { &name };
             name = format!("{schema}.{part}");
+            parts += 1;
+        }
+        if parts > 3 {
+            return Err(DovetailError::syntax(format!("improper qualified name (too many dotted names): {name}")));
         }
         Ok(name)
     }
@@ -366,6 +370,8 @@ impl Parser {
             }
             "CLOSE" => Statement::CloseCursor(if self.consume_kw("ALL") { None } else { Some(self.expect_ident()?) }),
             "DECLARE" => self.parse_declare()?,
+            "PREPARE" => self.parse_prepare()?,
+            "EXECUTE" => self.parse_execute()?,
             "FETCH" | "MOVE" => self.parse_fetch(word == "MOVE")?,
             "LOCK" => self.parse_lock()?,
             "UNLISTEN" => {
@@ -456,8 +462,8 @@ impl Parser {
             }
             _ => {
                 const KNOWN: &[&str] = &[
-                    "CALL", "CLUSTER", "DO", "EXECUTE", "GRANT", "IMPORT", "LISTEN", "LOAD", "NOTIFY",
-                    "PREPARE", "REASSIGN", "REFRESH", "REINDEX", "REVOKE", "SECURITY",
+                    "CALL", "CLUSTER", "DO", "GRANT", "IMPORT", "LISTEN", "LOAD", "NOTIFY",
+                    "REASSIGN", "REFRESH", "REINDEX", "REVOKE", "SECURITY",
                 ];
                 self.rewind(self.pos - 1);
                 return Err(match KNOWN.contains(&word.as_str()) {
@@ -466,6 +472,38 @@ impl Parser {
                 });
             }
         })
+    }
+
+    /// After `PREPARE`
+    fn parse_prepare(&mut self) -> Result<Statement> {
+        if self.peek_kw("TRANSACTION") && matches!(self.peek_at(1), Token::String(_)) {
+            return Err(DovetailError::unsupported("PREPARE TRANSACTION"));
+        }
+        let name = self.expect_ident()?;
+        let mut types = vec![];
+        if self.consume_token(&Token::LParen) {
+            types = self.comma_list(|p| p.parse_type())?;
+            self.expect_token(Token::RParen)?;
+        }
+        self.expect_kw("AS")?;
+        let start = self.pos;
+        let statement = Box::new(self.nested(|p| p.parse_statement())?);
+        if !statement.is_preparable() {
+            self.rewind(start);
+            return Err(self.unexpected());
+        }
+        Ok(Statement::Prepare { name, types, statement })
+    }
+
+    /// After `EXECUTE`
+    fn parse_execute(&mut self) -> Result<Statement> {
+        let name = self.expect_ident()?;
+        let mut args = vec![];
+        if self.consume_token(&Token::LParen) {
+            args = self.parse_expr_list()?;
+            self.expect_token(Token::RParen)?;
+        }
+        Ok(Statement::Execute { name, args })
     }
 
     /// After `DECLARE`

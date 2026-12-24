@@ -13,7 +13,7 @@ use std::time::Duration;
 use dovetail_common::{DovetailError, QueryCancelGuard, Result, SqlType, Value};
 use dovetail_db::{Args, Connection, Database, Notice, PreparedStatement, Sink, SqlRowCursor};
 use dovetail_query::cast::Names;
-use dovetail_sql::{parse_sql_batch, CopyDirection, CopyStmt, Statement, TransactionModes};
+use dovetail_sql::{parse_sql_batch, CopyDirection, CopyStmt, Expr, Statement, TransactionModes};
 
 use crate::value;
 use crate::wire::{self, put, StartupPacket};
@@ -623,10 +623,21 @@ impl<R: Read, W: Write> Session<R, W> {
         if self.aborted.is_some() {
             return self.run_aborted(prepared);
         }
+        if let Statement::Execute { name, args } = stmt {
+            let (target, values) = self.executed(name, args)?;
+            let Some(prepared) = &target.prepared else { return Ok(()) };
+            let args = Args::Typed { declared: &target.declared, types: &target.params, values: &values };
+            return self.run(prepared, args, known, formats);
+        }
         self.cancel.store(false, Ordering::Relaxed);
         let _cancel = QueryCancelGuard::enter(self.cancel.clone());
         let tag = match stmt {
             Statement::Copy(copy) if copy.path.is_none() => stmt.command_tag(self.copy(copy)?),
+            Statement::Prepare { name, types, statement } => {
+                let prepared = PreparedStatement::new((**statement).clone(), "");
+                self.keep(name.clone(), Some(prepared), types.clone())?;
+                stmt.command_tag(0)
+            }
             Statement::Deallocate(Some(name)) => {
                 if self.parsed.remove(name).is_none() {
                     return error("26000", format!("prepared statement \"{name}\" does not exist"));
@@ -786,20 +797,47 @@ impl<R: Read, W: Write> Session<R, W> {
         }
         if name.is_empty() {
             self.parsed.remove("");
-        } else if self.parsed.contains_key(&name) {
+        }
+        self.keep(name, prepared, declared)?;
+        put(&mut self.out.buf, b'1', &[]);
+        Ok(())
+    }
+
+    /// Keeps a statement under a name.
+    fn keep(&mut self, name: String, prepared: Option<PreparedStatement>, declared: Vec<SqlType>) -> Result<()> {
+        if self.parsed.contains_key(&name) {
             return error("42P05", format!("prepared statement \"{name}\" already exists"));
         }
         let (mut params, mut columns) = (vec![], vec![]);
         if let Some(prepared) = &prepared {
             let description = self.conn.describe(prepared, &declared)?;
             params = description.params;
-            if !is_silent(&prepared.stmt) {
+            if let Statement::Execute { name, .. } = &prepared.stmt {
+                columns = self.parsed.get(name).map_or(vec![], |target| target.columns.clone());
+            } else if !is_silent(&prepared.stmt) {
                 columns = description.columns;
             }
         }
         self.parsed.insert(name, Rc::new(Parsed { version: Cell::new(self.conn.catalog_version()), prepared, declared, params, columns }));
-        put(&mut self.out.buf, b'1', &[]);
         Ok(())
+    }
+
+    /// The statement that `EXECUTE` runs, and the values for its parameters.
+    fn executed(&mut self, name: &str, args: &[Expr]) -> Result<(Rc<Parsed>, Vec<Value>)> {
+        let mut target = self.find(name)?;
+        self.check_types(&target)?;
+        let mut values = self.conn.argument_values(name, args, &target.params)?;
+        // It may be an EXECUTE too, even of itself.
+        for _ in 0..100 {
+            let Some(PreparedStatement { stmt: Statement::Execute { name, args }, .. }) = &target.prepared else {
+                return Ok((target, values));
+            };
+            let next = self.find(name)?;
+            self.check_types(&next)?;
+            values = self.conn.argument_values(name, args, &next.params)?;
+            target = next;
+        }
+        error("54001", "stack depth limit exceeded")
     }
 
     fn find(&self, name: &str) -> Result<Rc<Parsed>> {
@@ -821,7 +859,7 @@ impl<R: Read, W: Write> Session<R, W> {
         if now.params != parsed.params {
             return error("0A000", "cached plan must not change the types of its parameters");
         }
-        if !is_silent(&prepared.stmt) {
+        if !is_silent(&prepared.stmt) && !matches!(prepared.stmt, Statement::Execute { .. }) {
             check_columns(&parsed.columns, &now.columns)?;
         }
         parsed.version.set(version);
@@ -910,6 +948,11 @@ impl<R: Read, W: Write> Session<R, W> {
         let Some(mut portal) = self.portals.remove(&name) else {
             return error("34000", format!("portal \"{name}\" does not exist"));
         };
+        if let (Some(PreparedStatement { stmt: Statement::Execute { name, args }, .. }), None) = (&portal.parsed.prepared, &self.aborted) {
+            let (target, values) = self.executed(name, args)?;
+            check_columns(&portal.parsed.columns, &target.columns)?;
+            (portal.parsed, portal.values) = (target, values);
+        }
         let parsed = portal.parsed.clone();
         let Some(prepared) = &parsed.prepared else {
             put(&mut self.out.buf, b'I', &[]);
