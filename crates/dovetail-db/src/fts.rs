@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use dovetail_common::{Lsn, Result};
 use dovetail_storage::BTree;
 
-use crate::exec::hash_join::FxHashMap;
+use crate::fx::FxHashMap;
 use crate::json_index::EntrySet;
 
 /// B+Tree key prefix for packed positional FTS posting lists:

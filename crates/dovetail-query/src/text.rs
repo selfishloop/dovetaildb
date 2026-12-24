@@ -74,6 +74,11 @@ pub fn to_text(value: &Value, ty: &SqlType, dict: &JsonKeyDict, names: &dyn Fn(&
     }
 }
 
+/// [`to_text`] with the numbers of tables, types and so on as they are.
+pub fn without_names(value: &Value, ty: &SqlType, dict: &JsonKeyDict) -> String {
+    to_text(value, ty, dict, &|_, oid| oid.to_string())
+}
+
 pub fn bytea(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(2 + bytes.len() * 2);
     out.push_str("\\x");

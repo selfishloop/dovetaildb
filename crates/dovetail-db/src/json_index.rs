@@ -3,12 +3,16 @@ use std::ops::Bound;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard};
 
-use dovetail_common::{DataType, DovetailError, PageId, Result, TableId, TableSchema};
+use dovetail_common::{DataType, DovetailError, PageId, Result, TableId, TableSchema, Value, ValueRef};
 use dovetail_json::{
     compile_json_path, extract_gin_contains_query_tokens, extract_gin_doc_tokens,
     gin_key_exists_token, op_contains, CompiledPathStep, DjbRef, DjbTag, JsonKeyDict,
 };
+use dovetail_query::value::push_key;
+
 use crate::fts::FtsNode;
+use crate::fx::FxHashMap;
+use crate::rules::Predicate;
 use dovetail_storage::{decode_i64_key, encode_i64_key, BTree, RowView};
 use dovetail_txn::{Snapshot, TxnManager, VersionPositions, VersionStore};
 
@@ -37,14 +41,15 @@ pub struct JsonIndex {
     pub json_col_idx: usize,
     pub kind: JsonIndexKind,
     pub tree: Arc<BTree>,
-    /// Optional Partial Index filter (`CREATE INDEX ... WHERE <predicate>`): `(raw_sql, ast, json_dict)`.
-    pub predicate: Option<(String, dovetail_sql::Expr, Arc<JsonKeyDict>)>,
+    /// The condition of a partial index.
+    pub(crate) predicate: Option<Predicate>,
     /// True for `CREATE UNIQUE INDEX` (enforces uniqueness on insert/update/backfill).
     pub unique: bool,
-    /// `Database::ddl_epoch` that `CREATE INDEX` ended with; 0 if no transaction can predate the index.
-    pub(crate) created_epoch: u64,
-    pub(crate) old_keys: OldKeys,
-    pub(crate) key_changes: KeyChanges,
+    /// In a unique index, NULL is equal to NULL. Such an index is always of the composite kind.
+    pub nulls_not_distinct: bool,
+    /// Shared by all definitions of an index with the same tree.
+    pub(crate) old_keys: Arc<OldKeys>,
+    pub(crate) key_changes: Arc<KeyChanges>,
 }
 
 /// Tells readers whether the current keys of an index are exactly those that their snapshot sees. That is
@@ -154,7 +159,8 @@ pub type SecondaryIndex = JsonIndex;
 /// Order-preserving IEEE-754 f64 key encoding (positive flips sign bit; negative flips all bits).
 #[inline]
 pub fn encode_f64_key(v: f64) -> [u8; 8] {
-    let norm = if v == 0.0 { 0.0f64 } else { v };
+    // NaN is greater than all other numbers.
+    let norm = if v.is_nan() { f64::NAN.abs() } else if v == 0.0 { 0.0 } else { v };
     let bits = norm.to_bits();
     let ordered = if (bits & (1u64 << 63)) != 0 {
         !bits
@@ -198,6 +204,67 @@ pub fn encode_f64_idx_key(val: f64, pk_be: &[u8; 8]) -> [u8; 17] {
     k[1..9].copy_from_slice(&encode_f64_key(val));
     k[9..17].copy_from_slice(pk_be);
     k
+}
+
+/// Adds a value to an index key. No encoding is the start of another one, and integers, times, floats and
+/// texts sort like their values.
+pub(crate) fn push_index_value(value: ValueRef<'_>, key: &mut Vec<u8>) {
+    let mut text = |s: &str| {
+        key.push(0x02);
+        key.extend_from_slice(s.as_bytes());
+        key.push(0x00);
+    };
+    match value {
+        ValueRef::Null => key.push(0x00),
+        ValueRef::Text(s) => text(s),
+        ValueRef::Uuid(u) => text(&dovetail_common::format_uuid(&u)),
+        ValueRef::Decimal(d) => text(&d.normalize().to_string()),
+        ValueRef::Int64(n) | ValueRef::Timestamp(n) | ValueRef::TimestampTz(n) | ValueRef::Time(n) => {
+            key.push(0x01);
+            key.extend_from_slice(&encode_i64_key(n));
+        }
+        ValueRef::Date(d) => {
+            key.push(0x01);
+            key.extend_from_slice(&encode_i64_key(d as i64));
+        }
+        ValueRef::Bool(b) => key.extend_from_slice(&[0x03, b as u8]),
+        ValueRef::Float64(f) => {
+            key.push(0x04);
+            key.extend_from_slice(&encode_f64_key(f));
+        }
+        other => {
+            let mut bytes = Vec::new();
+            push_key(&other.to_owned(), &mut bytes);
+            key.push(0x06);
+            for b in bytes {
+                key.push(b);
+                if b == 0 {
+                    key.push(0xFF);
+                }
+            }
+            key.extend_from_slice(&[0x00, 0x01]);
+        }
+    }
+}
+
+fn as_ref(value: &Value) -> ValueRef<'_> {
+    match value {
+        Value::Null => ValueRef::Null,
+        Value::Bool(b) => ValueRef::Bool(*b),
+        Value::Int64(n) => ValueRef::Int64(*n),
+        Value::Float64(n) => ValueRef::Float64(*n),
+        Value::Timestamp(n) => ValueRef::Timestamp(*n),
+        Value::TimestampTz(n) => ValueRef::TimestampTz(*n),
+        Value::Interval(i) => ValueRef::Interval(*i),
+        Value::Text(s) => ValueRef::Text(s),
+        Value::Blob(b) => ValueRef::Blob(b),
+        Value::Jsonb(b) => ValueRef::Jsonb(b),
+        Value::Decimal(d) => ValueRef::Decimal(*d),
+        Value::Date(d) => ValueRef::Date(*d),
+        Value::Time(n) => ValueRef::Time(*n),
+        Value::Uuid(u) => ValueRef::Uuid(*u),
+        Value::Array(b) => ValueRef::Array(b),
+    }
 }
 
 /// Tag byte for packed 512-PK delta-varint GIN posting buckets.
@@ -306,7 +373,7 @@ fn decode_gin_bucket_pks(bucket_hi: u64, bytes: &[u8], out: &mut Vec<i64>) {
     }
 }
 
-fn prefix_upper_bound(prefix: &[u8]) -> Option<Vec<u8>> {
+pub(crate) fn prefix_upper_bound(prefix: &[u8]) -> Option<Vec<u8>> {
     let mut end = prefix.to_vec();
     for b in end.iter_mut().rev() {
         if *b < 0xFF {
@@ -342,6 +409,7 @@ pub struct PersistedIndexMeta {
     pub path_str: String,
     pub predicate_sql: Option<String>,
     pub unique: bool,
+    pub nulls_not_distinct: bool,
 }
 
 /// Path indexes with this tag hold every value as text, like `->>` returns it.
@@ -391,15 +459,15 @@ pub fn encode_index_catalog_entry(table_id: TableId, idx: &JsonIndex) -> Vec<u8>
     out.extend_from_slice(nb);
     out.extend_from_slice(&(pb.len() as u16).to_le_bytes());
     out.extend_from_slice(pb);
-    if let Some((ref pred_sql, _, _)) = idx.predicate {
-        let prb = pred_sql.as_bytes();
+    if let Some(predicate) = &idx.predicate {
+        let prb = predicate.sql.as_bytes();
         out.push(INDEX_PREDICATE_MAGIC);
         out.extend_from_slice(&(prb.len() as u16).to_le_bytes());
         out.extend_from_slice(prb);
     }
     if idx.unique {
         out.push(INDEX_UNIQUE_MAGIC);
-        out.push(1u8);
+        out.push(1 + idx.nulls_not_distinct as u8);
     }
     out
 }
@@ -439,9 +507,10 @@ pub fn decode_index_catalog_entry(buf: &[u8]) -> Result<PersistedIndexMeta> {
             tail += 3 + pr_len;
         }
     }
-    let mut unique = false;
+    let (mut unique, mut nulls_not_distinct) = (false, false);
     if tail + 2 <= buf.len() && buf[tail] == INDEX_UNIQUE_MAGIC {
         unique = buf[tail + 1] != 0;
+        nulls_not_distinct = buf[tail + 1] == 2;
     }
 
     Ok(PersistedIndexMeta {
@@ -453,12 +522,27 @@ pub fn decode_index_catalog_entry(buf: &[u8]) -> Result<PersistedIndexMeta> {
         path_str,
         predicate_sql,
         unique,
+        nulls_not_distinct,
     })
 }
 
 impl JsonIndex {
-    /// The same index, on the same tree, as `ALTER TABLE` needs it.
-    pub(crate) fn copy(&self, name: &str) -> Self {
+    pub(crate) fn new(name: String, column: usize, kind: JsonIndexKind, tree: Arc<BTree>, unique: bool) -> Self {
+        Self {
+            name,
+            json_col_idx: column,
+            kind,
+            tree,
+            predicate: None,
+            unique,
+            nulls_not_distinct: false,
+            old_keys: Arc::default(),
+            key_changes: Arc::default(),
+        }
+    }
+
+    /// The same index, on the same tree, with another name.
+    pub(crate) fn renamed(&self, name: &str) -> Self {
         Self {
             name: name.to_owned(),
             json_col_idx: self.json_col_idx,
@@ -466,108 +550,72 @@ impl JsonIndex {
             tree: self.tree.clone(),
             predicate: self.predicate.clone(),
             unique: self.unique,
-            created_epoch: self.created_epoch,
-            old_keys: OldKeys::default(),
-            key_changes: KeyChanges::default(),
+            nulls_not_distinct: self.nulls_not_distinct,
+            old_keys: self.old_keys.clone(),
+            key_changes: self.key_changes.clone(),
         }
     }
 
-    /// The index after column number `dropped` was removed from the table; `None` if it needs that column.
-    pub(crate) fn without_column(&self, name: &str, dropped: usize, column: &str) -> Option<Self> {
-        let moved = |c: usize| match c.cmp(&dropped) {
-            std::cmp::Ordering::Less => Some(c),
-            std::cmp::Ordering::Equal => None,
-            std::cmp::Ordering::Greater => Some(c - 1),
-        };
-        if self.predicate.as_ref().is_some_and(|(_, expr, _)| expr.uses_column(column)) {
-            return None;
+    /// The same definition for other rows: a new tree, and columns with other numbers. The predicate, if
+    /// there is one, must be set again.
+    pub(crate) fn rebuilt(&self, tree: Arc<BTree>, column: impl Fn(usize) -> usize) -> Self {
+        let mut kind = self.kind.clone();
+        if let JsonIndexKind::CompositeBTree { col_indices } = &mut kind {
+            col_indices.iter_mut().for_each(|c| *c = column(*c));
         }
-        let mut index = self.copy(name);
-        index.json_col_idx = moved(index.json_col_idx)?;
-        if let JsonIndexKind::CompositeBTree { col_indices } = &mut index.kind {
-            for c in col_indices {
-                *c = moved(*c)?;
-            }
-        }
-        Some(index)
+        let mut index = Self::new(self.name.clone(), column(self.json_col_idx), kind, tree, self.unique);
+        index.nulls_not_distinct = self.nulls_not_distinct;
+        index
     }
 
-    /// Returns true if this index has no partial-index predicate, or if `values` satisfies it.
-    pub fn values_match_predicate(
-        &self,
-        schema: &TableSchema,
-        values: &[dovetail_common::Value],
-    ) -> Result<bool> {
-        let Some((_, ref pred_expr, ref dict)) = self.predicate else {
-            return Ok(true);
-        };
-        let layout = crate::exec::expr::RowLayout::from_schema(&schema.name, schema);
-        let bound = crate::exec::expr::bind_expr(pred_expr, &layout, &[])?;
-        let res = crate::exec::expr::eval_bound(&bound, values, dict)?;
-        Ok(crate::exec::expr::is_truthy(&res))
-    }
-
-    /// Returns true if this index has no partial-index predicate, or if `row_bytes` satisfies it.
-    pub fn row_matches_predicate(&self, schema: &TableSchema, row_bytes: &[u8]) -> Result<bool> {
-        if self.predicate.is_none() {
-            return Ok(true);
-        }
-        let view = RowView::new(row_bytes, schema)?;
-        let vals = view.decode_all();
-        self.values_match_predicate(schema, &vals)
-    }
-
-    /// Looks up all existing PKs in this index that match `values` (for UNIQUE index / ON CONFLICT checks).
-    pub fn lookup_matching_pks_for_values(
-        &self,
-        schema: &TableSchema,
-        values: &[dovetail_common::Value],
-    ) -> Result<Vec<i64>> {
-        if !self.values_match_predicate(schema, values)? {
-            return Ok(Vec::new());
-        }
+    pub(crate) fn columns(&self) -> Vec<usize> {
         match &self.kind {
-            JsonIndexKind::ScalarBTree => {
-                let val = &values[self.json_col_idx];
-                match val {
-                    dovetail_common::Value::Null => Ok(Vec::new()),
-                    dovetail_common::Value::Text(s) => self.current_keys().lookup_expr_str(s),
-                    dovetail_common::Value::Int64(n)
-                    | dovetail_common::Value::Timestamp(n) | dovetail_common::Value::TimestampTz(n)
-                    | dovetail_common::Value::Time(n) => self.current_keys().lookup_expr_i64(*n),
-                    dovetail_common::Value::Date(d) => self.current_keys().lookup_expr_i64(*d as i64),
-                    dovetail_common::Value::Bool(b) => self.current_keys().lookup_bool(*b),
-                    dovetail_common::Value::Float64(f) => self.current_keys().lookup_f64(*f),
-                    dovetail_common::Value::Uuid(u) => {
-                        self.current_keys().lookup_expr_str(&dovetail_common::format_uuid(u))
-                    }
-                    dovetail_common::Value::Decimal(d) => {
-                        self.current_keys().lookup_expr_str(&d.normalize().to_string())
-                    }
-                    _ => Ok(Vec::new()),
-                }
-            }
-            JsonIndexKind::CompositeBTree { col_indices } => {
-                let mut key_vals = Vec::with_capacity(col_indices.len());
-                for &ci in col_indices {
-                    if matches!(values[ci], dovetail_common::Value::Null) {
-                        return Ok(Vec::new());
-                    }
-                    key_vals.push(values[ci].clone());
-                }
-                self.current_keys().lookup_composite_prefix(&key_vals)
-            }
-            JsonIndexKind::PathExpression { compiled_path, .. } => {
-                if let dovetail_common::Value::Jsonb(ref bytes) = values[self.json_col_idx] {
-                    let doc = DjbRef::new(bytes)?;
-                    if let Some(text) = json_path_text(doc, compiled_path) {
-                        return self.current_keys().lookup_expr_str(&text);
-                    }
-                }
-                Ok(Vec::new())
-            }
-            _ => Ok(Vec::new()),
+            JsonIndexKind::CompositeBTree { col_indices } => col_indices.clone(),
+            _ => vec![self.json_col_idx],
         }
+    }
+
+    /// True if this index has no predicate, or if the row fulfills it.
+    pub(crate) fn row_matches_predicate(&self, schema: &TableSchema, row_bytes: &[u8]) -> Result<bool> {
+        match &self.predicate {
+            Some(predicate) => predicate.holds(&RowView::new(row_bytes, schema)?.decode_all()),
+            None => Ok(true),
+        }
+    }
+
+    /// What the keys of all rows start with whose first columns have these values.
+    pub(crate) fn key_prefix(&self, values: &[Value]) -> Vec<u8> {
+        let mut key = Vec::with_capacity(32);
+        if matches!(self.kind, JsonIndexKind::CompositeBTree { .. }) {
+            key.push(0x05);
+        }
+        values.iter().for_each(|v| push_index_value(as_ref(v), &mut key));
+        key
+    }
+
+    /// The keys, start included and end excluded, of rows whose first columns have the values `equal`
+    /// and whose next one is in a range. NULL is in no range.
+    pub(crate) fn key_range(&self, equal: &[Value], low: Option<(&Value, bool)>, high: Option<(&Value, bool)>) -> (Vec<u8>, Option<Vec<u8>>) {
+        let prefix = self.key_prefix(equal);
+        let with = |value: &Value| {
+            let mut key = prefix.clone();
+            push_index_value(as_ref(value), &mut key);
+            key
+        };
+        let after = |key: Vec<u8>| prefix_upper_bound(&key);
+        let start = match low {
+            Some((value, true)) => with(value),
+            Some((value, false)) => after(with(value)).unwrap_or_else(|| vec![0xFF; 9]),
+            // Behind NULL.
+            None if high.is_some() => [&prefix[..], &[0x01]].concat(),
+            None => prefix.clone(),
+        };
+        let end = match high {
+            Some((value, true)) => after(with(value)),
+            Some((value, false)) => Some(with(value)),
+            None => after(prefix),
+        };
+        (start, end)
     }
 
     /// Extracts all B+Tree index key(s) produced by `row_bytes` for this index.
@@ -620,46 +668,11 @@ impl JsonIndex {
         let view = RowView::new(row_bytes, schema)?;
         match &self.kind {
             JsonIndexKind::ScalarBTree => {
-                if view.is_null(self.json_col_idx) {
-                    return Ok(());
-                }
-                match schema.columns[self.json_col_idx].data_type {
-                    DataType::Int64 | DataType::Timestamp | DataType::TimestampTz | DataType::Time => {
-                        if let Some(v) = view.get_i64(self.json_col_idx) {
-                            out.push(encode_expr_i64_key(v, pk_be).to_vec());
-                        }
-                    }
-                    DataType::Date => {
-                        if let dovetail_common::ValueRef::Date(d) = view.get_value(self.json_col_idx) {
-                            out.push(encode_expr_i64_key(d as i64, pk_be).to_vec());
-                        }
-                    }
-                    DataType::Text => {
-                        if let Some(s) = view.get_str(self.json_col_idx) {
-                            out.push(encode_expr_str_key(s, pk_be));
-                        }
-                    }
-                    DataType::Uuid => {
-                        if let dovetail_common::ValueRef::Uuid(u) = view.get_value(self.json_col_idx) {
-                            out.push(encode_expr_str_key(&dovetail_common::format_uuid(&u), pk_be));
-                        }
-                    }
-                    DataType::Decimal => {
-                        if let dovetail_common::ValueRef::Decimal(d) = view.get_value(self.json_col_idx) {
-                            out.push(encode_expr_str_key(&d.normalize().to_string(), pk_be));
-                        }
-                    }
-                    DataType::Bool => {
-                        if let Some(b) = view.get_bool(self.json_col_idx) {
-                            out.push(encode_bool_key(b, pk_be).to_vec());
-                        }
-                    }
-                    DataType::Float64 => {
-                        if let Some(f) = view.get_f64(self.json_col_idx) {
-                            out.push(encode_f64_idx_key(f, pk_be).to_vec());
-                        }
-                    }
-                    _ => {}
+                if !view.is_null(self.json_col_idx) {
+                    let mut key = Vec::with_capacity(24);
+                    push_index_value(view.get_value(self.json_col_idx), &mut key);
+                    key.extend_from_slice(pk_be);
+                    out.push(key);
                 }
             }
             JsonIndexKind::PathExpression { compiled_path, .. } => {
@@ -680,74 +693,7 @@ impl JsonIndex {
             JsonIndexKind::CompositeBTree { col_indices } => {
                 let mut key = Vec::with_capacity(32);
                 key.push(0x05);
-                for &ci in col_indices {
-                    if view.is_null(ci) {
-                        key.push(0x00); // NULL sorts first
-                        continue;
-                    }
-                    match schema.columns[ci].data_type {
-                        DataType::Int64 | DataType::Timestamp | DataType::TimestampTz | DataType::Time => {
-                            if let Some(v) = view.get_i64(ci) {
-                                key.push(0x01);
-                                key.extend_from_slice(&encode_i64_key(v));
-                            } else {
-                                key.push(0x00);
-                            }
-                        }
-                        DataType::Date => {
-                            if let dovetail_common::ValueRef::Date(d) = view.get_value(ci) {
-                                key.push(0x01);
-                                key.extend_from_slice(&encode_i64_key(d as i64));
-                            } else {
-                                key.push(0x00);
-                            }
-                        }
-                        DataType::Text => {
-                            if let Some(s) = view.get_str(ci) {
-                                key.push(0x02);
-                                key.extend_from_slice(s.as_bytes());
-                                key.push(0x00);
-                            } else {
-                                key.push(0x00);
-                            }
-                        }
-                        DataType::Uuid => {
-                            if let dovetail_common::ValueRef::Uuid(u) = view.get_value(ci) {
-                                key.push(0x02);
-                                key.extend_from_slice(dovetail_common::format_uuid(&u).as_bytes());
-                                key.push(0x00);
-                            } else {
-                                key.push(0x00);
-                            }
-                        }
-                        DataType::Decimal => {
-                            if let dovetail_common::ValueRef::Decimal(d) = view.get_value(ci) {
-                                key.push(0x02);
-                                key.extend_from_slice(d.normalize().to_string().as_bytes());
-                                key.push(0x00);
-                            } else {
-                                key.push(0x00);
-                            }
-                        }
-                        DataType::Bool => {
-                            if let Some(b) = view.get_bool(ci) {
-                                key.push(0x03);
-                                key.push(b as u8);
-                            } else {
-                                key.push(0x00);
-                            }
-                        }
-                        DataType::Float64 => {
-                            if let Some(f) = view.get_f64(ci) {
-                                key.push(0x04);
-                                key.extend_from_slice(&encode_f64_key(f));
-                            } else {
-                                key.push(0x00);
-                            }
-                        }
-                        _ => key.push(0x00),
-                    }
-                }
+                col_indices.iter().for_each(|&c| push_index_value(view.get_value(c), &mut key));
                 key.extend_from_slice(pk_be);
                 out.push(key);
             }
@@ -815,7 +761,7 @@ impl JsonIndex {
         if !self.unique {
             return Ok(None);
         }
-        if let JsonIndexKind::CompositeBTree { col_indices } = &self.kind {
+        if let (JsonIndexKind::CompositeBTree { col_indices }, false) = (&self.kind, self.nulls_not_distinct) {
             let view = RowView::new(row_bytes, schema)?;
             if col_indices.iter().any(|&c| view.is_null(c)) {
                 return Ok(None);
@@ -1192,10 +1138,10 @@ impl JsonIndex {
             }
             JsonIndexKind::Gin => {
                 // Map `(token, bucket_hi) -> (removes, adds)`
-                let mut buckets: crate::exec::hash_join::FxHashMap<
+                let mut buckets: FxHashMap<
                     (Vec<u8>, u64),
                     (Vec<u16>, Vec<u16>),
-                > = crate::exec::hash_join::FxHashMap::with_capacity_and_hasher(
+                > = FxHashMap::with_capacity_and_hasher(
                     512,
                     Default::default(),
                 );
@@ -1398,7 +1344,7 @@ impl JsonIndex {
         for (pk_be, row_bytes) in rows {
             row_keys.clear();
             self.extract_keys_for_row(schema, pk_be, row_bytes, &mut row_keys)?;
-            let has_null = if let JsonIndexKind::CompositeBTree { ref col_indices } = self.kind {
+            let has_null = if let (JsonIndexKind::CompositeBTree { col_indices }, false) = (&self.kind, self.nulls_not_distinct) {
                 RowView::new(row_bytes, schema)
                     .map(|v| col_indices.iter().any(|&ci| v.is_null(ci)))
                     .unwrap_or(false)
@@ -1659,9 +1605,8 @@ impl JsonIndex {
                                 row_keys.clear();
                                 match self.extract_keys_for_row(schema, &pk_be, bytes, &mut row_keys) {
                                     Ok(()) => {
-                                        let has_null = if let JsonIndexKind::CompositeBTree {
-                                            ref col_indices,
-                                        } = self.kind
+                                        let has_null = if let (JsonIndexKind::CompositeBTree { col_indices }, false) =
+                                            (&self.kind, self.nulls_not_distinct)
                                         {
                                             col_indices.iter().any(|&ci| view.is_null(ci))
                                         } else {
@@ -1764,47 +1709,10 @@ impl JsonIndex {
         Ok(())
     }
 
-    /// Zero-allocation O(log N + K) covering scan over an Int64/Timestamp ScalarBTree index,
-    /// invoking `f(col_val, pk)` directly from each 17-byte index key `[0x01][val_be: 8][pk_be: 8]`.
-    pub fn scan_range_i64_values<F: FnMut(i64, i64)>(
-        &self,
-        min_inclusive: Option<i64>,
-        max_inclusive: Option<i64>,
-        mut f: F,
-    ) -> Result<()> {
-        let mut start = [0u8; 17];
-        start[0] = 0x01;
-        if let Some(lo) = min_inclusive {
-            start[1..9].copy_from_slice(&encode_i64_key(lo));
-        }
-        let end_exclusive: [u8; 17] = match max_inclusive {
-            Some(hi) if hi < i64::MAX => {
-                let mut e = [0u8; 17];
-                e[0] = 0x01;
-                e[1..9].copy_from_slice(&encode_i64_key(hi + 1));
-                e
-            }
-            _ => {
-                let mut e = [0u8; 17];
-                e[0] = 0x02;
-                e
-            }
-        };
-        self.tree
-            .scan_range(Some(&start), Some(&end_exclusive), |k, _| {
-                if k.len() == 17 && k[0] == 0x01 {
-                    let val = decode_i64_key(&k[1..9]);
-                    let pk = decode_i64_key(&k[9..17]);
-                    f(val, pk);
-                }
-                true
-            })?;
-        Ok(())
-    }
 }
 
 impl IndexKeys<'_> {
-    fn scan_range(
+    pub(crate) fn scan_range(
         self,
         start: Option<&[u8]>,
         end: Option<&[u8]>,
@@ -1895,166 +1803,25 @@ impl IndexKeys<'_> {
         Ok(found.unwrap_or_default())
     }
 
-    /// O(log N) Multi-column Composite B+Tree lookup on any non-empty leading prefix of indexed columns!
-    pub(crate) fn lookup_composite_prefix(self, prefix_values: &[dovetail_common::Value]) -> Result<Vec<i64>> {
-        let mut prefix = Vec::with_capacity(32);
-        prefix.push(0x05);
-        for v in prefix_values {
-            match v {
-                dovetail_common::Value::Null => prefix.push(0x00),
-                dovetail_common::Value::Int64(n)
-                | dovetail_common::Value::Timestamp(n) | dovetail_common::Value::TimestampTz(n)
-                | dovetail_common::Value::Time(n) => {
-                    prefix.push(0x01);
-                    prefix.extend_from_slice(&encode_i64_key(*n));
-                }
-                dovetail_common::Value::Date(d) => {
-                    prefix.push(0x01);
-                    prefix.extend_from_slice(&encode_i64_key(*d as i64));
-                }
-                dovetail_common::Value::Text(s) => {
-                    prefix.push(0x02);
-                    prefix.extend_from_slice(s.as_bytes());
-                    prefix.push(0x00);
-                }
-                dovetail_common::Value::Uuid(u) => {
-                    prefix.push(0x02);
-                    prefix.extend_from_slice(dovetail_common::format_uuid(u).as_bytes());
-                    prefix.push(0x00);
-                }
-                dovetail_common::Value::Decimal(d) => {
-                    prefix.push(0x02);
-                    prefix.extend_from_slice(d.normalize().to_string().as_bytes());
-                    prefix.push(0x00);
-                }
-                dovetail_common::Value::Bool(b) => {
-                    prefix.push(0x03);
-                    prefix.push(*b as u8);
-                }
-                dovetail_common::Value::Float64(f) => {
-                    prefix.push(0x04);
-                    prefix.extend_from_slice(&encode_f64_key(*f));
-                }
-                _ => return Ok(Vec::new()),
-            }
-        }
-        let upper = prefix_upper_bound(&prefix);
+    /// The rows with keys in a range, in the order of the keys.
+    pub(crate) fn rows_between(self, start: &[u8], end: Option<&[u8]>) -> Result<Vec<i64>> {
         let mut pks = Vec::new();
-        self
-            .scan_range(Some(&prefix), upper.as_deref(), |k, _| {
-                if k.len() >= prefix.len() + 8 && k.starts_with(&prefix) {
-                    pks.push(decode_i64_key(&k[k.len() - 8..]));
-                }
-                true
-            })?;
+        self.scan_range(Some(start), end, |k, _| {
+            pks.push(decode_i64_key(&k[k.len() - 8..]));
+            true
+        })?;
         Ok(pks)
     }
 
-    /// O(log N) lookup for `col = target_str` (ScalarBTree TEXT or JSON PathExpression).
+    /// The rows whose keys start with `prefix`.
+    pub(crate) fn rows_with(self, prefix: &[u8]) -> Result<Vec<i64>> {
+        self.rows_between(prefix, prefix_upper_bound(prefix).as_deref())
+    }
+
     pub(crate) fn lookup_expr_str(self, target: &str) -> Result<Vec<i64>> {
-        let mut prefix = Vec::with_capacity(1 + target.len() + 1);
-        prefix.push(0x02);
-        prefix.extend_from_slice(target.as_bytes());
-        prefix.push(0x00);
-        let upper = prefix_upper_bound(&prefix);
-
-        let mut pks = Vec::new();
-        self
-            .scan_range(Some(&prefix), upper.as_deref(), |k, _| {
-                if k.len() == prefix.len() + 8 && k.starts_with(&prefix) {
-                    pks.push(decode_i64_key(&k[prefix.len()..]));
-                }
-                true
-            })?;
-        Ok(pks)
-    }
-
-    /// O(log N) lookup for `col = target_i64` (ScalarBTree BIGINT or JSON PathExpression).
-    pub(crate) fn lookup_expr_i64(self, target: i64) -> Result<Vec<i64>> {
-        let mut prefix = [0u8; 9];
-        prefix[0] = 0x01;
-        prefix[1..9].copy_from_slice(&encode_i64_key(target));
-        let upper = prefix_upper_bound(&prefix);
-
-        let mut pks = Vec::new();
-        self
-            .scan_range(Some(&prefix), upper.as_deref(), |k, _| {
-                if k.len() == 17 && k.starts_with(&prefix) {
-                    pks.push(decode_i64_key(&k[9..17]));
-                }
-                true
-            })?;
-        Ok(pks)
-    }
-
-    /// O(log N + K) ordered range scan on an Int64/Timestamp ScalarBTree index!
-    /// Supports `[min_inclusive, max_inclusive]` (`BETWEEN`, `>=`, `<=`, `>`, `<`).
-    pub(crate) fn range_scan_i64(
-        self,
-        min_inclusive: Option<i64>,
-        max_inclusive: Option<i64>,
-    ) -> Result<Vec<i64>> {
-        let mut start = [0u8; 17];
-        start[0] = 0x01;
-        if let Some(lo) = min_inclusive {
-            start[1..9].copy_from_slice(&encode_i64_key(lo));
-        }
-
-        let end_exclusive: [u8; 17] = match max_inclusive {
-            Some(hi) if hi < i64::MAX => {
-                let mut e = [0u8; 17];
-                e[0] = 0x01;
-                e[1..9].copy_from_slice(&encode_i64_key(hi + 1));
-                e
-            }
-            _ => {
-                let mut e = [0u8; 17];
-                e[0] = 0x02; // exclusive upper bound of all tag 0x01 keys
-                e
-            }
-        };
-
-        let mut pks = Vec::new();
-        self
-            .scan_range(Some(&start), Some(&end_exclusive), |k, _| {
-                if k.len() == 17 && k[0] == 0x01 {
-                    pks.push(decode_i64_key(&k[9..17]));
-                }
-                true
-            })?;
-        Ok(pks)
-    }
-
-    /// O(log N) lookup for `col = target_bool` on a ScalarBTree BOOL index.
-    pub(crate) fn lookup_bool(self, target: bool) -> Result<Vec<i64>> {
-        let prefix = [0x03u8, target as u8];
-        let upper = prefix_upper_bound(&prefix);
-        let mut pks = Vec::new();
-        self
-            .scan_range(Some(&prefix), upper.as_deref(), |k, _| {
-                if k.len() == 10 && k.starts_with(&prefix) {
-                    pks.push(decode_i64_key(&k[2..10]));
-                }
-                true
-            })?;
-        Ok(pks)
-    }
-
-    /// O(log N) lookup for `col = target_f64` on a ScalarBTree DOUBLE index.
-    pub(crate) fn lookup_f64(self, target: f64) -> Result<Vec<i64>> {
-        let mut prefix = [0u8; 9];
-        prefix[0] = 0x04;
-        prefix[1..9].copy_from_slice(&encode_f64_key(target));
-        let upper = prefix_upper_bound(&prefix);
-        let mut pks = Vec::new();
-        self
-            .scan_range(Some(&prefix), upper.as_deref(), |k, _| {
-                if k.len() == 17 && k.starts_with(&prefix) {
-                    pks.push(decode_i64_key(&k[9..17]));
-                }
-                true
-            })?;
-        Ok(pks)
+        let mut prefix = Vec::with_capacity(target.len() + 2);
+        push_index_value(ValueRef::Text(target), &mut prefix);
+        self.rows_with(&prefix)
     }
 
     fn scan_gin_token(self, token: &[u8]) -> Result<Vec<i64>> {

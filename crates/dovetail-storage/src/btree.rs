@@ -2437,6 +2437,25 @@ impl BTree {
         self.update_lock.lock().unwrap()
     }
 
+    /// About how many entries there are, from one path to a page in the middle.
+    pub fn estimated_len(&self) -> Result<u64> {
+        let _tree_guard = self.tree_latch.read().unwrap();
+        let mut page_id = self.root_page_id.load(AtomicOrdering::Acquire);
+        let mut pages = 1;
+        loop {
+            let page = self.pool.fetch_page_read(page_id)?;
+            let count = page.slot_count() as usize;
+            if page.page_type() != Some(PageType::BTreeInternal) {
+                return Ok(pages * count as u64);
+            }
+            pages *= count as u64 + 1;
+            page_id = match count / 2 {
+                0 => internal_leftmost(&page),
+                n => internal_child(&page, Slot::read(&page, INTERNAL_SLOTS_START, n - 1)),
+            };
+        }
+    }
+
     /// Returns every page of this tree, including overflow chains.
     pub fn all_pages(&self) -> Result<Vec<PageId>> {
         let _tree_guard = self.tree_latch.read().unwrap();

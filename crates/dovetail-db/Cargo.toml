@@ -17,3 +17,4 @@ dovetail-wal = { path = "../dovetail-wal" }
 dovetail-txn = { path = "../dovetail-txn" }
 dovetail-json = { path = "../dovetail-json" }
 dovetail-sql = { path = "../dovetail-sql" }
+dovetail-query = { path = "../dovetail-query" }
