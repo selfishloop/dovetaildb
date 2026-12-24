@@ -430,11 +430,15 @@ impl S3FifoState {
             return Some(free);
         }
 
+        /// Pages of open transactions that are passed before one of them is spilled. If a transaction has
+        /// changed more pages than there are frames, there may be no other pages to find.
+        const MAX_UNCOMMITTED: usize = 64;
+        let mut uncommitted = 0;
         let max_probes = (frames.len() * 4).max(16);
         let mut small_skips = 0usize;
         let mut main_skips = 0usize;
         for _ in 0..max_probes {
-            if small_skips >= self.small.len() && main_skips >= self.main.len() {
+            if small_skips >= self.small.len() && main_skips >= self.main.len() || uncommitted > MAX_UNCOMMITTED {
                 break;
             }
             let prefer_small = (self.small.len() >= self.small_target
@@ -447,6 +451,7 @@ impl S3FifoState {
                         frame.dirty.load(Ordering::Acquire)
                             && frame.uncommitted_epoch.load(Ordering::Acquire) == ep
                     });
+                    uncommitted += is_uncommitted as usize;
                     if frame.pin_count.load(Ordering::Acquire) > 0 || is_uncommitted {
                         // Pinned or uncommitted (NO-STEAL): rotate back to tail of small
                         self.small.push_back(fid);
@@ -477,6 +482,7 @@ impl S3FifoState {
                         frame.dirty.load(Ordering::Acquire)
                             && frame.uncommitted_epoch.load(Ordering::Acquire) == ep
                     });
+                    uncommitted += is_uncommitted as usize;
                     if frame.pin_count.load(Ordering::Acquire) > 0 || is_uncommitted {
                         self.main.push_back(fid);
                         main_skips += 1;
