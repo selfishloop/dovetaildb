@@ -164,7 +164,9 @@ fn keys_of_uncommitted_changes_cannot_be_taken() {
                         if in_txn {
                             b.begin().unwrap();
                         }
-                        assert!(is_conflict(&b.execute_sql(&second)), "{case}");
+                        let refused = b.execute_sql(&second);
+                        // Whoever is in a transaction learns that it was the waiting that ended.
+                        assert!(if in_txn { is_lock_timeout(&refused) } else { is_conflict(&refused) }, "{case}");
                         if in_txn {
                             b.rollback().unwrap();
                         }

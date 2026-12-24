@@ -166,7 +166,7 @@ fn open_transactions_and_cursors_survive_alter_table() {
         run(&db, &format!("INSERT INTO t VALUES ({id}, {id}, 'text grp{id}', '{{\"g\": \"{id}\"}}')"));
     }
     let mut old = Connection::new(db.clone());
-    old.begin().unwrap();
+    old.execute_sql_batch("BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1").unwrap();
     old.execute_sql("SELECT id FROM t WHERE id = 0").unwrap();
     run(&db, "UPDATE t SET s = 'changed' WHERE id = 7");
     run(&db, "DELETE FROM t WHERE id = 8");
@@ -471,7 +471,7 @@ fn fuzz(seed: u64) {
             }
             10 if sessions[who].own.is_none() => {
                 f.log.push(format!("-- {who} BEGIN"));
-                sessions[who].conn.begin().unwrap();
+                sessions[who].conn.execute_sql_batch("BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1").unwrap();
                 sessions[who].own = Some(f.committed.clone());
                 sessions[who].begun = Some((f.table.clone(), f.committed.columns.clone()));
                 sessions[who].is_old = false;

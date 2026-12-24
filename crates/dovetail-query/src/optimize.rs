@@ -126,6 +126,7 @@ fn estimate_plan(plan: &Plan) -> f64 {
         | Plan::Distinct(input)
         | Plan::DistinctOn { input, .. }
         | Plan::Limit { input, .. }
+        | Plan::Lock { input, .. }
         | Plan::Truncate { input, .. } => estimate_plan(input),
         Plan::SetOperation { left, right, .. } => estimate_plan(left) + estimate_plan(right),
         Plan::Cte { plan, .. } => estimate_plan(plan),
@@ -716,6 +717,12 @@ fn prune(plan: &mut Plan, wanted: Option<&Slots>, uses: &HashMap<usize, usize>, 
         }
         Plan::Sort { input, keys, .. } | Plan::Limit { input, ties: keys, .. } => {
             add(&mut keys.iter().map(|k| &k.expr));
+            prune(input, own.as_ref(), uses, once);
+        }
+        Plan::Lock { input, tables } => {
+            if let Some(slots) = &mut own {
+                slots.extend(tables.iter().map(|t| t.slot));
+            }
             prune(input, own.as_ref(), uses, once);
         }
         Plan::DistinctOn { input, keys } => {

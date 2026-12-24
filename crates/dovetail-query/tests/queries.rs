@@ -90,6 +90,11 @@ impl Database for Memory {
     fn transaction_time(&self) -> i64 {
         dovetail_common::datetime::now_micros()
     }
+
+    /// Nobody else is here.
+    fn lock_row(&self, _: &dovetail_query::plan::LockedTable, _: i64) -> Result<bool> {
+        Ok(true)
+    }
 }
 
 impl Memory {
@@ -326,5 +331,5 @@ fn queries_match_postgresql() {
     }
     // What is left needs more than this database has. Lower the number when it gets smaller.
     // Statements that are skipped change the data for the cases after them.
-    assert!(wrong <= 132, "{wrong} cases do not match PostgreSQL, 132 did not before");
+    assert!(wrong <= 109, "{wrong} cases do not match PostgreSQL, 109 did not before");
 }

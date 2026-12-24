@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use dovetail_common::stack;
 use dovetail_common::{SqlType, Value};
-use dovetail_sql::{FrameExclude, FrameUnits, SelectStmt};
+use dovetail_sql::{FrameExclude, FrameUnits, LockWait, RowLock, SelectStmt};
 
 use crate::func::aggregate::{Aggregate, WindowFunction};
 use crate::func::{Function, Kind, Volatility};
@@ -922,6 +922,8 @@ pub enum Plan {
     DistinctOn { input: Box<Plan>, keys: Vec<Expr> },
     /// With `ties`, also the rows that are equal to the last one by these keys.
     Limit { input: Box<Plan>, limit: Option<Expr>, offset: Option<Expr>, ties: Vec<SortKey> },
+    /// Locks the rows of tables, and leaves out those that it must skip.
+    Lock { input: Box<Plan>, tables: Vec<LockedTable> },
     /// Only the first columns.
     Truncate { input: Box<Plan>, width: usize },
     SetOperation { kind: SetKind, all: bool, left: Box<Plan>, right: Box<Plan> },
@@ -930,6 +932,16 @@ pub enum Plan {
     Recursive { id: usize, base: Box<Plan>, step: Box<Plan>, distinct: bool },
     /// The rows that the last step of a recursion has found.
     Working { id: usize },
+}
+
+/// A table whose rows a query locks.
+#[derive(Debug, Clone)]
+pub struct LockedTable {
+    pub table: Arc<Table>,
+    /// The slot with the key of the row.
+    pub slot: usize,
+    pub lock: RowLock,
+    pub wait: LockWait,
 }
 
 /// By hand, because it calls itself and must not use up the stack.
@@ -951,6 +963,7 @@ impl Clone for Plan {
             Plan::DistinctOn { input, keys } => Plan::DistinctOn { input: input.clone(), keys: keys.clone() },
             Plan::Limit { input, limit, offset, ties } => Plan::Limit { input: input.clone(), limit: limit.clone(), offset: offset.clone(), ties: ties.clone() },
             Plan::Truncate { input, width } => Plan::Truncate { input: input.clone(), width: width.clone() },
+            Plan::Lock { input, tables } => Plan::Lock { input: input.clone(), tables: tables.clone() },
             Plan::SetOperation { kind, all, left, right } => Plan::SetOperation { kind: kind.clone(), all: all.clone(), left: left.clone(), right: right.clone() },
             Plan::Cte { id, plan, cached } => Plan::Cte { id: id.clone(), plan: plan.clone(), cached: cached.clone() },
             Plan::Recursive { id, base, step, distinct } => Plan::Recursive { id: id.clone(), base: base.clone(), step: step.clone(), distinct: distinct.clone() },
@@ -1012,7 +1025,7 @@ impl Plan {
                 limit.iter().chain(offset).for_each(|e| f(e, 0));
                 sort_keys(ties, f);
             }
-            Plan::Distinct(input) | Plan::Truncate { input, .. } => input.exprs(f),
+            Plan::Distinct(input) | Plan::Truncate { input, .. } | Plan::Lock { input, .. } => input.exprs(f),
             Plan::SetOperation { left, right, .. } | Plan::Recursive { base: left, step: right, .. } => {
                 left.exprs(f);
                 right.exprs(f);
@@ -1076,7 +1089,7 @@ impl Plan {
                 limit.iter_mut().chain(offset).for_each(|e| f(e, 0));
                 sort_keys(ties, f);
             }
-            Plan::Distinct(input) | Plan::Truncate { input, .. } => input.exprs_mut(f),
+            Plan::Distinct(input) | Plan::Truncate { input, .. } | Plan::Lock { input, .. } => input.exprs_mut(f),
             Plan::SetOperation { left, right, .. } | Plan::Recursive { base: left, step: right, .. } => {
                 left.exprs_mut(f);
                 right.exprs_mut(f);
@@ -1113,6 +1126,7 @@ impl Plan {
             | Plan::DistinctOn { input, .. }
             | Plan::Limit { input, .. }
             | Plan::Truncate { input, .. }
+            | Plan::Lock { input, .. }
             | Plan::Distinct(input) => f(input),
             Plan::Aggregate(a) => f(&mut a.input),
             Plan::SetOperation { left, right, .. } | Plan::Recursive { base: left, step: right, .. } => {
@@ -1222,6 +1236,7 @@ impl Plan {
             | Plan::DistinctOn { input, .. }
             | Plan::Limit { input, .. }
             | Plan::Truncate { input, .. }
+            | Plan::Lock { input, .. }
             | Plan::Distinct(input) => input.any_outside_subqueries(f),
             Plan::Aggregate(a) => a.input.any_outside_subqueries(f),
             Plan::SetOperation { left, right, .. } | Plan::Recursive { base: left, step: right, .. } => {

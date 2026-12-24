@@ -365,7 +365,7 @@ impl Parser {
                     let _ = self.consume_kw("IMMEDIATE") || self.consume_kw("DEFERRED") || self.consume_kw("EXCLUSIVE");
                     self.parse_transaction_word();
                 }
-                Statement::Begin { read_only: self.parse_transaction_modes()? }
+                Statement::Begin(self.parse_transaction_modes()?)
             }
             "COMMIT" | "END" => {
                 self.parse_transaction_word();
@@ -445,25 +445,27 @@ impl Parser {
         Ok(false)
     }
 
-    /// The isolation level is accepted, as all transactions see one snapshot. Returns whether the
-    /// transaction only reads, if given.
-    fn parse_transaction_modes(&mut self) -> Result<Option<bool>> {
-        let mut read_only = None;
+    fn parse_transaction_modes(&mut self) -> Result<TransactionModes> {
+        let mut modes = TransactionModes::default();
         loop {
             if self.consume_kws(&["ISOLATION", "LEVEL"]) {
-                let known = self.consume_kws(&["READ", "COMMITTED"])
-                    || self.consume_kws(&["READ", "UNCOMMITTED"])
-                    || self.consume_kws(&["REPEATABLE", "READ"])
-                    || self.consume_kw("SERIALIZABLE");
-                if !known {
+                modes.isolation = Some(if self.consume_kws(&["READ", "COMMITTED"]) {
+                    "read committed"
+                } else if self.consume_kws(&["READ", "UNCOMMITTED"]) {
+                    "read uncommitted"
+                } else if self.consume_kws(&["REPEATABLE", "READ"]) {
+                    "repeatable read"
+                } else if self.consume_kw("SERIALIZABLE") {
+                    "serializable"
+                } else {
                     return Err(self.unexpected());
-                }
+                });
             } else if self.consume_kws(&["READ", "ONLY"]) {
-                read_only = Some(true);
+                modes.read_only = Some(true);
             } else if self.consume_kws(&["READ", "WRITE"]) {
-                read_only = Some(false);
+                modes.read_only = Some(false);
             } else if !self.consume_kws(&["NOT", "DEFERRABLE"]) && !self.consume_kw("DEFERRABLE") {
-                return Ok(read_only);
+                return Ok(modes);
             }
             self.consume_token(&Token::Comma);
         }
@@ -501,10 +503,10 @@ impl Parser {
 
     fn parse_set(&mut self) -> Result<Statement> {
         if self.consume_kws(&["SESSION", "CHARACTERISTICS", "AS", "TRANSACTION"]) {
-            return Ok(Statement::SetTransaction { read_only: self.parse_transaction_modes()?, session: true });
+            return Ok(Statement::SetTransaction { modes: self.parse_transaction_modes()?, session: true });
         }
         if self.consume_kw("TRANSACTION") {
-            return Ok(Statement::SetTransaction { read_only: self.parse_transaction_modes()?, session: false });
+            return Ok(Statement::SetTransaction { modes: self.parse_transaction_modes()?, session: false });
         }
         let local = self.consume_kw("LOCAL");
         if !local {

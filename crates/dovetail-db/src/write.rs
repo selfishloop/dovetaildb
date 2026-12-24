@@ -18,6 +18,7 @@ use dovetail_query::plan::{Expr, Plan, Row, SubqueryKind, Table};
 use dovetail_sql::lexer::{tokenize, tokens_to_sql, Token};
 use dovetail_sql::{parse_sql, At, BinaryOp, DeleteStmt, Expr as Ast, ForeignKeyAction, Statement, TriggerEvent, TriggerTiming};
 use dovetail_storage::{decode_i64_key, encode_i64_key, encode_row, row_xmin_xmax, RowView};
+use dovetail_txn::lock_manager::{lock_block, note_blocker, Blocker};
 use dovetail_txn::Snapshot;
 
 use crate::catalog::{ConstraintKind, ForeignKey, TableEntry, Trigger};
@@ -48,6 +49,16 @@ impl Planned {
             Planned::Delete(d) => &d.returning,
         };
         returning.as_ref().map_or(&[], |r| &r.columns)
+    }
+
+    /// What finds the rows.
+    pub fn plan(&self) -> &Plan {
+        match self {
+            Planned::Select(query) => &query.plan,
+            Planned::Insert(i) => &i.plan,
+            Planned::Update(u) => &u.plan,
+            Planned::Delete(d) => &d.plan,
+        }
     }
 
     pub fn is_write(&self) -> bool {
@@ -259,12 +270,8 @@ impl<'w> Writer<'w> {
         let env = Env::new(self.cx, params);
         let written = match planned {
             Planned::Select(query) => {
-                let mut affected = 0;
-                run(&query.plan, None, &env, false, &mut |_| {
-                    affected += 1;
-                    Ok(true)
-                })?;
-                Written { affected, rows: vec![] }
+                let rows = collect(&query.plan, None, &env)?;
+                Written { affected: rows.len() as u64, rows }
             }
             Planned::Insert(insert) => self.insert(insert, &env)?,
             Planned::Update(update) => self.update(update, &env)?,
@@ -713,6 +720,12 @@ impl<'w> Writer<'w> {
         let types = foreign.columns.iter().map(|c| child.columns[*c].ty.clone()).collect::<Vec<_>>();
         if let Some(row) = self.find(&parent, &foreign.ref_columns, values, types)?.first() {
             self.tx.share_row(self.cx.db, &parent, *row);
+            let owners = self.cx.db.exclusive.owners(parent.table_id(), *row);
+            if let Some(holder) = owners.into_iter().find(|id| *id != self.tx.id()) {
+                let (block, keys) = lock_block(*row);
+                note_blocker(Blocker { table: parent.table_id(), block, keys, holder, is_share: false });
+                return Err(conflict());
+            }
             // Whoever changes the row from now on finds the share. Somebody may have done it just before.
             let expected = self.latest_values(&parent, *row, &foreign.ref_columns)?;
             let current = parent.tree.get_with(row, |bytes| {
@@ -804,14 +817,6 @@ fn foreign_key(entry: &TableEntry, constraint: usize) -> Result<&ForeignKey> {
         Some(ConstraintKind::ForeignKey(key)) => Ok(key),
         _ => Err(DovetailError::sql("XX000", "the constraint is not a foreign key")),
     }
-}
-
-/// Locks the rows of `SELECT .. FOR UPDATE`, whose plan gives their keys.
-pub(crate) fn lock_rows(cx: &Context, tx: &mut Tx, entry: &Arc<TableEntry>, keys: impl Iterator<Item = i64>) -> Result<()> {
-    for key in keys {
-        tx.lock_row(cx.db, entry, encode_i64_key(key))?;
-    }
-    Ok(())
 }
 
 /// The key of a row as a number, for messages and system columns.

@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use dovetail_common::stack;
 use dovetail_common::{DovetailError, Result, SqlType, Value};
-use dovetail_sql::{At, Expr as Ast, JoinClause, JoinType, Literal, SelectItem, SelectStmt, SetOpKind, TableAlias, TableFactor};
+use dovetail_sql::{At, Expr as Ast, JoinClause, JoinType, Literal, LockWait, SelectItem, SelectStmt, SetOpKind, TableAlias, TableFactor};
 
 use crate::cast::{cast_kind, common_type, CastKind};
 use crate::eval::{Database, Env};
@@ -18,6 +18,7 @@ use crate::plan::*;
 mod expr;
 pub use expr::symbol;
 mod group;
+mod lock;
 pub mod write;
 
 pub(crate) use expr::{Ctx, Found, Place};
@@ -234,6 +235,14 @@ impl<'a> Analyzer<'a> {
         }
         let ctes = self.with(&stmt.ctes, parent, ctes)?;
         let bare = Frame::below(parent);
+        if let Some(lock) = stmt.locks.first() {
+            if !stmt.set_ops.is_empty() {
+                return error("0A000", format!("{} is not allowed with UNION/INTERSECT/EXCEPT", lock.lock.sql()));
+            }
+            if !stmt.values.is_empty() {
+                return error("0A000", format!("{} cannot be applied to VALUES", lock.lock.sql()));
+            }
+        }
         let mut query = if !stmt.values.is_empty() {
             self.values(&stmt.values, &bare, &ctes)?
         } else if stmt.set_ops.is_empty() {
@@ -260,7 +269,7 @@ impl<'a> Analyzer<'a> {
             check_sortable(&query.columns[at].1)?;
             keys.push(sort_key(Expr::Column(at), item));
         }
-        self.limited(query, keys, stmt, &bare, &ctes)
+        self.limited(query, keys, vec![], stmt, &bare, &ctes)
     }
 
     fn position(&self, n: i64, count: usize, what: &str) -> Result<usize> {
@@ -271,7 +280,7 @@ impl<'a> Analyzer<'a> {
     }
 
     /// Adds sorting, LIMIT and OFFSET.
-    fn limited(&self, query: Query, keys: Vec<SortKey>, stmt: &SelectStmt, bare: &Frame, ctes: &Ctes) -> Result<Query> {
+    fn limited(&self, query: Query, keys: Vec<SortKey>, locks: Vec<LockedTable>, stmt: &SelectStmt, bare: &Frame, ctes: &Ctes) -> Result<Query> {
         let Query { mut plan, columns } = query;
         let number = |e: &Option<Ast>, what: &'static str| -> Result<Option<Expr>> {
             let Some(e) = e else { return Ok(None) };
@@ -285,12 +294,18 @@ impl<'a> Analyzer<'a> {
         let (limit, offset) = (number(&stmt.limit, "LIMIT")?, number(&stmt.offset, "OFFSET")?);
         if !keys.is_empty() {
             let top = match &limit {
-                Some(limit) if !stmt.with_ties => std::iter::once(limit).chain(&offset).cloned().collect(),
+                Some(limit) if !stmt.with_ties && locks.is_empty() => std::iter::once(limit).chain(&offset).cloned().collect(),
                 _ => vec![],
             };
             plan = Plan::Sort { input: Box::new(plan), keys: keys.clone(), limit: top };
         } else if stmt.with_ties {
             return error("42601", "WITH TIES cannot be specified without ORDER BY clause");
+        }
+        if !locks.is_empty() {
+            if stmt.with_ties && locks.iter().any(|l| l.wait == LockWait::SkipLocked) {
+                return error("42601", "SKIP LOCKED and WITH TIES options cannot be used together");
+            }
+            plan = Plan::Lock { input: Box::new(plan), tables: locks };
         }
         if limit.is_some() || offset.is_some() {
             let ties = if stmt.with_ties { keys } else { vec![] };
@@ -745,7 +760,13 @@ impl<'a> Analyzer<'a> {
     /// A SELECT without set operations.
     fn core(&self, stmt: &SelectStmt, parent: Option<&Frame>, ctes: &Ctes) -> Result<Query> {
         let mut width = 0;
-        let (source, frame) = self.from(stmt.from.as_ref(), &stmt.joins, parent, ctes, &mut width)?;
+        let handed_on = if stmt.locks.is_empty() { None } else { Some(self.handed_on(stmt, ctes)?) };
+        let (from, joins) = handed_on.as_ref().map_or((&stmt.from, &stmt.joins), |(from, joins)| (from, joins));
+        let (mut source, frame) = self.from(from.as_ref(), joins, parent, ctes, &mut width)?;
+        let locks = match &handed_on {
+            Some(from) => self.locked(stmt, from, &mut source, &frame, ctes, &mut width)?,
+            None => vec![],
+        };
         let mut conditions = vec![];
         if let Some(condition) = &stmt.where_clause {
             let mut ctx = Ctx::new(&frame, ctes, Place::Clause("WHERE"));
@@ -819,6 +840,20 @@ impl<'a> Analyzer<'a> {
             None => None,
         };
         let mut found = ctx.found;
+        if let Some(clause) = stmt.locks.first() {
+            let is_grouped = !stmt.group_by.is_empty() || stmt.grouping_sets.is_some();
+            let refused = [
+                (stmt.distinct || !distinct_on.is_empty(), "DISTINCT clause"),
+                (is_grouped, "GROUP BY clause"),
+                (having.is_some(), "HAVING clause"),
+                (!found.aggregates.is_empty(), "aggregate functions"),
+                (!found.window_calls.is_empty(), "window functions"),
+                (!found.sets.is_empty(), "set-returning functions in the target list"),
+            ];
+            if let Some((_, what)) = refused.iter().find(|r| r.0) {
+                return error("0A000", format!("{} is not allowed with {what}", clause.lock.sql()));
+            }
+        }
         let mut exprs: Vec<Expr> = vec![];
         let mut columns = vec![];
         for (i, (name, typed)) in items.into_iter().enumerate() {
@@ -861,14 +896,14 @@ impl<'a> Analyzer<'a> {
         // Values that are not needed for the order are computed only for the rows that are left.
         let is_costly = |e: &Expr| e.is_volatile() || e.has_subquery();
         let sort_first = !order.is_empty() && !stmt.distinct && distinct_on.is_empty() && stmt.limit.is_some() && exprs.iter().any(is_costly);
-        if sort_first && !order.iter().any(|k| matches!(k.expr, Expr::Column(i) if is_costly(&exprs[i]))) {
+        if !locks.is_empty() || sort_first && !order.iter().any(|k| matches!(k.expr, Expr::Column(i) if is_costly(&exprs[i]))) {
             for key in &mut order {
                 if let Expr::Column(i) = key.expr {
                     key.expr = exprs[i].clone();
                 }
             }
             exprs.truncate(count);
-            let sorted = self.limited(Query { plan, columns }, order, stmt, &bare, ctes)?;
+            let sorted = self.limited(Query { plan, columns }, order, locks, stmt, &bare, ctes)?;
             return Ok(Query { plan: Plan::Project { input: Box::new(sorted.plan), exprs }, columns: sorted.columns });
         }
         let hidden = exprs.len() > count;
@@ -881,7 +916,7 @@ impl<'a> Analyzer<'a> {
             plan = Plan::Sort { input: Box::new(plan), keys: std::mem::take(&mut order), limit: vec![] };
             plan = Plan::DistinctOn { input: Box::new(plan), keys: distinct_on.into_iter().map(Expr::Column).collect() };
         }
-        let mut query = self.limited(Query { plan, columns }, order, stmt, &bare, ctes)?;
+        let mut query = self.limited(Query { plan, columns }, order, vec![], stmt, &bare, ctes)?;
         if hidden {
             query.plan = Plan::Truncate { input: Box::new(query.plan), width: count };
         }

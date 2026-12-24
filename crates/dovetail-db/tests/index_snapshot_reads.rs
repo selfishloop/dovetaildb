@@ -113,7 +113,7 @@ fn readers_find_the_row_versions_they_must_see() {
             setup(&db, ddl, 20);
             let t = db.table_id("t").unwrap();
             let mut old_reader = Connection::new(db.clone());
-            old_reader.begin().unwrap();
+            old_reader.execute_sql_batch("BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1").unwrap();
             old_reader.execute_sql("SELECT id FROM t WHERE id = 0").unwrap();
             let mut writer = Connection::new(db.clone());
 
@@ -155,7 +155,7 @@ fn readers_find_the_row_versions_they_must_see() {
                     db.execute_sql(sql).unwrap();
                 }
             } else {
-                writer.begin().unwrap();
+                writer.execute_sql_batch("BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1").unwrap();
                 for sql in &changes {
                     writer.execute_sql(sql).unwrap();
                 }
@@ -187,7 +187,7 @@ fn foreign_keys_see_children_that_are_still_visible() {
     db.execute_sql("INSERT INTO p VALUES (1)").unwrap();
     db.execute_sql("INSERT INTO c VALUES (10, 1)").unwrap();
     let mut other = Connection::new(db.clone());
-    other.begin().unwrap();
+    other.execute_sql_batch("BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1").unwrap();
     other.execute_sql("DELETE FROM c WHERE id = 10").unwrap();
     assert!(db.execute_sql("DELETE FROM p WHERE id = 1").is_err());
     other.rollback().unwrap();
@@ -203,14 +203,14 @@ fn a_rolled_back_delete_leaves_no_version_behind() {
         let mut writer = Connection::new(db.clone());
         let insert = "INSERT INTO t VALUES (3, 3, 1, 0, 'grp3', '{\"g\": \"3\"}')";
         for change in [None, Some(insert)] {
-            writer.begin().unwrap();
+            writer.execute_sql_batch("BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1").unwrap();
             writer.execute_sql("DELETE FROM t WHERE id = 3").unwrap();
             if let Some(sql) = change {
                 writer.execute_sql(sql).unwrap();
             }
             writer.rollback().unwrap();
         }
-        reader.begin().unwrap();
+        reader.execute_sql_batch("BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1").unwrap();
         reader.execute_sql("SELECT id FROM t WHERE id = 0").unwrap();
         db.execute_sql("DELETE FROM t WHERE id = 3").unwrap();
         for sql in queries(index, 3) {
@@ -247,7 +247,7 @@ fn concurrent_changes_never_hide_rows_from_index_queries() {
                                 continue;
                             }
                             let (ga, gb) = (groups[a as usize], groups[b as usize]);
-                            c.begin().unwrap();
+                            c.execute_sql_batch("BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1").unwrap();
                             c.execute_sql(&set_group(a, gb)).unwrap();
                             c.execute_sql(&set_group(b, ga)).unwrap();
                             if mode == "swap" {
@@ -270,7 +270,7 @@ fn concurrent_changes_never_hide_rows_from_index_queries() {
                             for sql in queries(index, reads % 10) {
                                 let in_txn = reader == 0;
                                 if in_txn {
-                                    c.begin().unwrap();
+                                    c.execute_sql_batch("BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1").unwrap();
                                 }
                                 let got = c.execute_sql(&sql).unwrap().rows.len() as i64;
                                 if in_txn {

@@ -22,6 +22,7 @@ mod system;
 mod tx;
 pub mod txn;
 mod utility;
+mod waits;
 mod write;
 
 use std::path::{Path, PathBuf};
@@ -214,6 +215,11 @@ pub struct Database {
     pub(crate) lock_mgr: RowLockManager,
     pub(crate) lock_wait: std::time::Duration,
     pub(crate) shares: tx::Shares,
+    /// Rows locked by `FOR UPDATE`, which nobody may refer to for the first time.
+    pub(crate) exclusive: tx::Shares,
+    pub(crate) waits: waits::Waits,
+    /// Held by a serializable transaction while it checks what it has read, and commits.
+    pub(crate) serializable: Mutex<()>,
     pub(crate) advisory: system::AdvisoryLocks,
     /// For statements without a connection.
     pub(crate) idle_clients: Mutex<Vec<connection::Client>>,
@@ -316,6 +322,9 @@ impl Database {
             lock_mgr: RowLockManager::new(),
             lock_wait: opts.lock_wait,
             shares: Default::default(),
+            exclusive: Default::default(),
+            waits: Default::default(),
+            serializable: Mutex::new(()),
             advisory: Default::default(),
             idle_clients: Mutex::default(),
             opened_at: dovetail_common::datetime::now_micros(),

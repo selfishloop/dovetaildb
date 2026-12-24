@@ -91,6 +91,8 @@ pub(crate) struct TableState {
     pub changing: AtomicU64,
     /// [`TableEntry::definition`] of the committed definition; [`GONE`] if the rows are not used anymore.
     pub current: AtomicU64,
+    /// When a serializable transaction has changed rows last.
+    pub last_commit: AtomicU64,
 }
 
 pub(crate) const GONE: u64 = u64::MAX;

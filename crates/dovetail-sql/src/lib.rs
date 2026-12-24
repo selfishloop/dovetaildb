@@ -496,7 +496,7 @@ mod tests {
         assert_eq!(parsed.len(), 7);
         assert!(matches!(parsed[0].0, Statement::CreateTable(_)));
         assert!(matches!(parsed[2].0, Statement::CreateTrigger(_)));
-        assert!(matches!(parsed[3].0, Statement::Begin { read_only: None }));
+        assert!(matches!(parsed[3].0, Statement::Begin(_)));
         assert!(matches!(parsed[4].0, Statement::Insert(_)));
         assert!(matches!(parsed[5].0, Statement::Select(_)));
         assert!(matches!(parsed[6].0, Statement::Commit { chain: false }));

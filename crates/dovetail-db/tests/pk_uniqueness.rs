@@ -129,7 +129,7 @@ fn pk_uniqueness_multirow_atomicity_indexes_and_reopen_recovery() {
 
         // Active MVCC reader snapshot before failed inserts
         let mut reader = Connection::new(db.clone());
-        reader.execute_sql("BEGIN;").unwrap();
+        reader.execute_sql_batch("BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1").unwrap();
 
         // 1. Autocommit multi-row INSERT colliding with existing PK 1 -> atomic rollback (row 2 & 3 must NOT exist!)
         let err1 = conn.execute_sql(

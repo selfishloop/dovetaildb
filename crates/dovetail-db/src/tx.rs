@@ -9,8 +9,9 @@ use std::time::{Duration, Instant};
 
 use dovetail_common::{DovetailError, Lsn, Result, TableId, TxnId, Value};
 use dovetail_storage::{encode_row, rewrite_row_mvcc, row_xmin_xmax, tombstone_row_bytes, BTree};
-use dovetail_txn::lock_manager::lock_block;
+use dovetail_txn::lock_manager::{lock_block, note_blocker, Blocker};
 use dovetail_txn::Snapshot;
+use dovetail_sql::RowLock;
 use dovetail_wal::WalRecord;
 
 use crate::arena::Arena;
@@ -102,6 +103,78 @@ pub(crate) struct Tx {
     row: Vec<u8>,
     /// Rows that must stay because rows of this transaction refer to them.
     shares: Vec<(TableId, Key)>,
+    /// Rows that it has locked with `FOR UPDATE`.
+    exclusive: Vec<(TableId, Key)>,
+    /// The tables that a serializable transaction has read.
+    pub reads: FxHashMap<TableId, Arc<TableState>>,
+    pub is_serializable: bool,
+}
+
+/// Locks that a running query has taken for its transaction.
+#[derive(Default)]
+pub(crate) struct Held {
+    /// The tables that the transaction may change.
+    pub tables: Vec<TableId>,
+    pub locks: Vec<(TableId, Key)>,
+    pub shards: u64,
+    pub shares: Vec<(TableId, Key)>,
+    pub exclusive: Vec<(TableId, Key)>,
+}
+
+impl Held {
+    /// Locks a row for the transaction of `snapshot`. Fails if somebody else has locked it or has changed it
+    /// since the snapshot; only in the first case there is a [`Blocker`].
+    pub fn lock(&mut self, db: &Database, entry: &TableEntry, key: Key, snapshot: Snapshot, lock: RowLock) -> Result<()> {
+        let (row, id) = ((entry.table_id(), key), snapshot.txn_id);
+        if lock == RowLock::KeyShare {
+            if db.shares.add(row, id) {
+                self.shares.push(row);
+            }
+            if let Some(holder) = db.exclusive.owners(row.0, key).into_iter().find(|other| *other != id) {
+                let (block, keys) = lock_block(key);
+                note_blocker(Blocker { table: row.0, block, keys, holder, is_share: false });
+                return Err(conflict());
+            }
+            // Others may change the row, but not delete it.
+            let is_deleted = entry.tree.get_with(&key, |bytes| !is_live(bytes))?;
+            if is_deleted == Some(false) {
+                return Ok(());
+            }
+            if let Some(holder) = db.lock_mgr.holder(row.0, lock_block(key).0, lock_block(key).1, id) {
+                let (block, keys) = lock_block(key);
+                note_blocker(Blocker { table: row.0, block, keys, holder, is_share: false });
+            }
+            return Err(conflict());
+        }
+        let new = db.lock_mgr.try_lock_8(row.0, key, id)?;
+        if lock == RowLock::Update {
+            let is_new = db.exclusive.add(row, id);
+            if let Some(holder) = db.shares.owners(row.0, key).into_iter().find(|other| *other != id) {
+                if is_new {
+                    db.exclusive.remove(&row, id);
+                }
+                if new.is_some() {
+                    db.lock_mgr.unlock_one_8(row.0, key, id);
+                }
+                note_blocker(Blocker { table: row.0, block: u64::from_be_bytes(key), keys: 0, holder, is_share: true });
+                return Err(conflict());
+            }
+            if is_new {
+                self.exclusive.push(row);
+            }
+        }
+        if let Some(shard) = new {
+            self.locks.push(row);
+            self.shards |= 1 << shard;
+        }
+        let vis = db.txn_mgr.visibility_guard();
+        let is_changed = entry.tree.get_with(&key, |bytes| {
+            row_xmin_xmax(bytes).is_some_and(|(xmin, xmax)| {
+                vis.has_write_conflict(xmin, &snapshot) || (xmax != 0 && vis.has_write_conflict(xmax, &snapshot))
+            })
+        })?;
+        if is_changed == Some(false) { Ok(()) } else { Err(conflict()) }
+    }
 }
 
 /// Which open transactions rely on which rows.
@@ -111,6 +184,31 @@ pub(crate) struct Shares([Mutex<FxHashMap<(TableId, Key), Vec<TxnId>>>; 32]);
 impl Shares {
     fn shard(&self, row: &(TableId, Key)) -> &Mutex<FxHashMap<(TableId, Key), Vec<TxnId>>> {
         &self.0[(row.1[7] ^ row.1[6] ^ row.0 as u8) as usize % self.0.len()]
+    }
+
+    pub fn owners(&self, table: TableId, key: Key) -> Vec<TxnId> {
+        self.shard(&(table, key)).lock().unwrap().get(&(table, key)).cloned().unwrap_or_default()
+    }
+
+    /// Returns whether `owner` did not have it before.
+    pub fn add(&self, row: (TableId, Key), owner: TxnId) -> bool {
+        let mut shard = self.shard(&row).lock().unwrap();
+        let owners = shard.entry(row).or_default();
+        let is_new = !owners.contains(&owner);
+        if is_new {
+            owners.push(owner);
+        }
+        is_new
+    }
+
+    fn remove(&self, row: &(TableId, Key), owner: TxnId) {
+        let mut shard = self.shard(row).lock().unwrap();
+        if let Some(owners) = shard.get_mut(row) {
+            owners.retain(|id| *id != owner);
+            if owners.is_empty() {
+                shard.remove(row);
+            }
+        }
     }
 }
 
@@ -148,6 +246,17 @@ impl Tx {
             has_written: false,
             row: vec![],
             shares: vec![],
+            exclusive: vec![],
+            reads: FxHashMap::default(),
+            is_serializable: false,
+        }
+    }
+
+    /// Lets the transaction see what others have committed until now.
+    pub fn renew(&mut self, db: &Database) {
+        // Every commit gets a new timestamp.
+        if db.txn_mgr.current_commit_ts() != self.snapshot.read_ts {
+            (self.begun_with, self.snapshot) = db.renewed_view(self.id());
         }
     }
 
@@ -278,23 +387,29 @@ impl Tx {
         if changed == Some(false) { Ok(()) } else { Err(conflict()) }
     }
 
+    /// Takes over the locks of a query.
+    pub fn adopt(&mut self, held: Held) {
+        self.locks.extend(held.locks);
+        self.lock_shards |= held.shards;
+        self.shares.extend(held.shares);
+        self.exclusive.extend(held.exclusive);
+    }
+
     /// Keeps others from deleting a row until the end of the transaction. The caller must then check that
     /// the row still exists.
     pub fn share_row(&mut self, db: &Database, entry: &TableEntry, key: Key) {
         let row = (entry.table_id(), key);
-        let mut shard = db.shares.shard(&row).lock().unwrap();
-        let owners = shard.entry(row).or_default();
-        if !owners.contains(&self.id()) {
-            owners.push(self.id());
+        if db.shares.add(row, self.id()) {
             self.shares.push(row);
         }
     }
 
     /// If another transaction relies on a row. To be called after the row was changed.
     pub fn is_shared(&self, db: &Database, entry: &TableEntry, key: Key) -> bool {
-        let row = (entry.table_id(), key);
-        let shard = db.shares.shard(&row).lock().unwrap();
-        shard.get(&row).is_some_and(|owners| owners.iter().any(|id| *id != self.id()))
+        let table = entry.table_id();
+        let Some(holder) = db.shares.owners(table, key).into_iter().find(|id| *id != self.id()) else { return false };
+        note_blocker(Blocker { table, block: u64::from_be_bytes(key), keys: 0, holder, is_share: true });
+        true
     }
 
     /// Writes a row. Unless `overwrite`, there must not be one with the same key.
@@ -744,15 +859,8 @@ impl Tx {
             written.entry.state.writers.fetch_sub(1, Ordering::SeqCst);
         }
         self.tables.clear();
-        for row in self.shares.drain(..) {
-            let mut shard = db.shares.shard(&row).lock().unwrap();
-            if let Some(owners) = shard.get_mut(&row) {
-                owners.retain(|id| *id != self.snapshot.txn_id);
-                if owners.is_empty() {
-                    shard.remove(&row);
-                }
-            }
-        }
+        self.shares.drain(..).for_each(|row| db.shares.remove(&row, self.snapshot.txn_id));
+        self.exclusive.drain(..).for_each(|row| db.exclusive.remove(&row, self.snapshot.txn_id));
         for state in self.changing.drain(..) {
             state.changing.store(0, Ordering::SeqCst);
         }
@@ -797,6 +905,11 @@ impl Tx {
         if !self.logged.is_empty() || self.catalog.is_some() {
             db.log_json_keys()?;
         }
+        let serializable = self.is_serializable.then(|| db.serializable.lock().unwrap());
+        if serializable.is_some() && self.reads.values().any(|t| t.last_commit.load(Ordering::Relaxed) > self.snapshot.read_ts) {
+            let message = "could not serialize access due to read/write dependencies among transactions";
+            return Err(DovetailError::sql("40001", message));
+        }
         // A checkpoint must find the rows and the catalog either both committed or not at all.
         let _gate = db.checkpoint_gate.read().unwrap();
         if let Some(own) = &self.catalog {
@@ -823,6 +936,9 @@ impl Tx {
         }
         for written in self.tables.values() {
             written.entry.state.rows.fetch_add(written.added, Ordering::Relaxed);
+            if serializable.is_some() {
+                written.entry.state.last_commit.store(db.txn_mgr.current_commit_ts(), Ordering::Relaxed);
+            }
         }
         Ok(())
     }
@@ -945,6 +1061,13 @@ impl Database {
     pub(crate) fn begin_view(&self) -> (Arc<Catalog>, Snapshot) {
         let catalog = self.catalog.read().unwrap();
         let snapshot = self.txn_mgr.begin();
+        (catalog.clone(), snapshot)
+    }
+
+    /// The same for a transaction that goes on.
+    fn renewed_view(&self, id: TxnId) -> (Arc<Catalog>, Snapshot) {
+        let catalog = self.catalog.read().unwrap();
+        let snapshot = self.txn_mgr.renew(id);
         (catalog.clone(), snapshot)
     }
 

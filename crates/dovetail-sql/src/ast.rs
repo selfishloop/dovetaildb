@@ -71,7 +71,7 @@ pub enum Statement {
     Update(UpdateStmt),
     Delete(DeleteStmt),
     Select(SelectStmt),
-    Begin { read_only: Option<bool> },
+    Begin(TransactionModes),
     /// `chain` starts the next transaction.
     Commit { chain: bool },
     Rollback { chain: bool },
@@ -88,7 +88,7 @@ pub enum Statement {
     /// `value` is `None` for DEFAULT.
     Set { name: String, value: Option<String>, local: bool },
     /// `SET TRANSACTION`, or for all later ones if `session`
-    SetTransaction { read_only: Option<bool>, session: bool },
+    SetTransaction { modes: TransactionModes, session: bool },
     /// One setting or all
     Reset(Option<String>),
     /// `all` for all settings
@@ -358,10 +358,49 @@ pub struct SetOperation {
     pub right: Box<SelectStmt>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// What `BEGIN` and `SET TRANSACTION` say about a transaction.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TransactionModes {
+    pub read_only: Option<bool>,
+    /// The name of the level in small letters.
+    pub isolation: Option<&'static str>,
+}
+
+/// From the weakest to the strongest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum RowLock {
-    Update,
+    KeyShare,
     Share,
+    NoKeyUpdate,
+    Update,
+}
+
+/// What to do about a row that somebody else has locked. The last one wins.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum LockWait {
+    Block,
+    SkipLocked,
+    NoWait,
+}
+
+/// `FOR UPDATE OF .. NOWAIT` and its like
+#[derive(Debug, Clone, PartialEq)]
+pub struct LockClause {
+    pub lock: RowLock,
+    /// No names stand for all tables.
+    pub of: Vec<String>,
+    pub wait: LockWait,
+}
+
+impl RowLock {
+    pub fn sql(self) -> &'static str {
+        match self {
+            RowLock::KeyShare => "FOR KEY SHARE",
+            RowLock::Share => "FOR SHARE",
+            RowLock::NoKeyUpdate => "FOR NO KEY UPDATE",
+            RowLock::Update => "FOR UPDATE",
+        }
+    }
 }
 
 /// A query. `set_ops` are applied from left to right to the rows of the SELECT; `order_by`, `limit` and
@@ -387,7 +426,7 @@ pub struct SelectStmt {
     /// `FETCH FIRST n ROWS WITH TIES`
     pub with_ties: bool,
     pub offset: Option<Expr>,
-    pub lock: Option<RowLock>,
+    pub locks: Vec<LockClause>,
 }
 
 /// By hand, because it calls itself and must not use up the stack.
@@ -414,7 +453,7 @@ impl Clone for SelectStmt {
             limit: self.limit.clone(),
             with_ties: self.with_ties.clone(),
             offset: self.offset.clone(),
-            lock: self.lock.clone(),
+            locks: self.locks.clone(),
         }
     }
 }
@@ -474,10 +513,11 @@ impl TableFactor {
         }
     }
 
+    /// The name for its columns, without a schema.
     pub fn effective_name(&self) -> &str {
         match (self, &self.alias().name) {
             (_, Some(alias)) => alias,
-            (TableFactor::Table { name, .. }, None) => name,
+            (TableFactor::Table { name, .. }, None) => name.rsplit('.').next().unwrap_or(name),
             (TableFactor::Functions { calls, .. }, None) => &calls[0].0,
             _ => "",
         }
@@ -846,7 +886,7 @@ impl Statement {
             DropView { .. } => "DROP VIEW",
             CreateTrigger(_) => "CREATE TRIGGER",
             DropTrigger { .. } => "DROP TRIGGER",
-            Begin { .. } => "BEGIN",
+            Begin(_) => "BEGIN",
             Commit { .. } => "COMMIT",
             Rollback { .. } | RollbackToSavepoint(_) => "ROLLBACK",
             Savepoint(_) => "SAVEPOINT",

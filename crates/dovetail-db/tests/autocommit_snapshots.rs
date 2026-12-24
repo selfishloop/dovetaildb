@@ -37,7 +37,7 @@ fn check(name: &str, write: impl Fn(&Database, u32, i64) + Sync) {
             s.spawn(|| {
                 let mut conn = Connection::new(db.clone());
                 while Instant::now() < until {
-                    conn.begin().unwrap();
+                    conn.execute_sql_batch("BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1").unwrap();
                     let mut look = || conn.execute_sql("SELECT id, v FROM t ORDER BY id").unwrap().rows;
                     let first = look();
                     for _ in 0..3 {

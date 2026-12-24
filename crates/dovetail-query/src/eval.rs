@@ -18,7 +18,7 @@ use crate::array::Array;
 use crate::cast::{cast, value_text, Names};
 use crate::exec::{self, HashTable};
 use crate::func::{array as arrays, Args, Kind};
-use crate::plan::{Access, Call, Expr, Order, Relation, Row, Subquery, SubqueryKind, Table};
+use crate::plan::{Access, Call, Expr, LockedTable, Order, Relation, Row, Subquery, SubqueryKind, Table};
 use crate::text::push_record_field;
 use crate::value::{compare, compare_nullable, push_key};
 
@@ -51,6 +51,10 @@ pub trait Database: Names {
     fn system(&self, name: &str, args: &[Value]) -> Result<Value>;
     /// When the transaction started.
     fn transaction_time(&self) -> i64;
+    /// Locks the row with this key. The result is false if it must be skipped.
+    fn lock_row(&self, locked: &LockedTable, _key: i64) -> Result<bool> {
+        Err(DovetailError::unsupported(format!("{} here", locked.lock.sql())))
+    }
 }
 
 thread_local! {

@@ -412,7 +412,7 @@ fn p0_mvcc_snapshot_survives_delete_reinsert_and_batch_overwrite() {
 
     // Open a snapshot before concurrent/subsequent DELETE + autocommit re-INSERT!
     let mut snap = Connection::new(db.clone());
-    snap.begin().unwrap();
+    snap.execute_sql_batch("BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1").unwrap();
     assert_eq!(
         snap.execute_sql("SELECT COUNT(*), SUM(gen)::BIGINT FROM lc;")
             .unwrap()

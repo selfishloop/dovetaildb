@@ -10,8 +10,9 @@ use dovetail_common::{check_query_canceled, DovetailError, Result, SqlType, Valu
 use dovetail_query::cast::{parse, Names};
 use dovetail_query::eval::Env;
 use dovetail_query::exec::run;
-use dovetail_query::plan::Row;
-use dovetail_sql::{parse_sql_batch, Statement};
+use dovetail_query::plan::{Plan, Row, Table};
+use dovetail_sql::{parse_sql_batch, Statement, TransactionModes};
+use dovetail_txn::lock_manager::take_blocker;
 use dovetail_txn::Snapshot;
 
 use crate::catalog::{Catalog, TableEntry};
@@ -109,6 +110,10 @@ pub(crate) struct Ready {
     /// Not 0 if there are temporary tables, which are others in every session.
     session: u32,
     used: Vec<(u64, Arc<TableEntry>)>,
+    /// The tables whose rows the query locks.
+    pub locked: Vec<Arc<Table>>,
+    /// Literals in the plan have been read with it.
+    zone: String,
 }
 
 /// A statement, or several, that can run many times.
@@ -231,7 +236,15 @@ pub(crate) fn make_plan(cx: &Context, stmt: &Statement, declared: Vec<SqlType>) 
     let (planned, params) = plan(cx, stmt, declared.clone())?;
     let session = if cx.catalog.has_temporary() { cx.session.id } else { 0 };
     let search_path = cx.session.setting("search_path").unwrap_or_default();
-    Ok(Ready { planned, declared, params, version: cx.catalog.version, search_path, session, used: cx.used.take() })
+    let zone = cx.session.setting("timezone").unwrap_or_default();
+    let mut locked = vec![];
+    planned.plan().any(&mut |p| {
+        if let Plan::Lock { tables, .. } = p {
+            locked.extend(tables.iter().map(|t| t.table.clone()));
+        }
+        false
+    });
+    Ok(Ready { planned, declared, params, version: cx.catalog.version, search_path, session, used: cx.used.take(), locked, zone })
 }
 
 /// The plan of a statement: the last one if it is still good.
@@ -242,9 +255,13 @@ pub(crate) fn plan_for(cx: &Context, prepared: &PreparedStatement, args: Args) -
             && (ready.session == 0 || ready.session == cx.session.id)
             && args.fit(&ready.declared)
             && cx.session.is_set_to("search_path", &ready.search_path)
+            && cx.session.is_set_to("timezone", &ready.zone)
             && ready.used.iter().all(|(_, entry)| is_same(entry))
             && are_current(&ready.used)
         {
+            if let Some(reads) = &cx.reads {
+                reads.borrow_mut().extend(ready.used.iter().map(|(_, entry)| entry.clone()));
+            }
             return Ok(ready.clone());
         }
     }
@@ -283,6 +300,8 @@ pub(crate) struct Client {
     pub tx: Option<Tx>,
     /// When the transaction began.
     now: i64,
+    /// If the transaction has run a query or changed something, which fixes its isolation.
+    has_run: bool,
     /// Savepoints with the settings that had been changed before.
     savepoints: Vec<(String, usize)>,
     /// If statements of others may run in between, so that nothing can stay open.
@@ -303,6 +322,7 @@ impl Client {
             session: Session::new(NEXT.fetch_add(1, Ordering::Relaxed)),
             tx: None,
             now: 0,
+            has_run: false,
             savepoints: vec![],
             is_shared,
             notices: vec![],
@@ -317,6 +337,7 @@ impl Client {
     fn start(&mut self, db: &Database) {
         self.tx = Some(Tx::begin(db));
         self.now = now_micros();
+        self.has_run = false;
     }
 
     /// Ends the transaction. An error means that it was rolled back.
@@ -342,12 +363,35 @@ impl Client {
         }
     }
 
-    pub fn begin(&mut self, db: &Database, read_only: Option<bool>) -> Result<()> {
+    pub fn begin(&mut self, db: &Database, modes: &TransactionModes) -> Result<()> {
         self.start(db);
-        let read_only = read_only.unwrap_or_else(|| self.session.is_set_to("default_transaction_read_only", "on"));
-        let isolation = self.session.setting("default_transaction_isolation").unwrap_or_default();
+        let read_only = modes.read_only.unwrap_or_else(|| self.session.is_set_to("default_transaction_read_only", "on"));
+        let isolation = match modes.isolation {
+            Some(level) => level.to_owned(),
+            None => self.session.setting("default_transaction_isolation").unwrap_or_default(),
+        };
         self.session.set("transaction_isolation", &isolation, true)?;
         self.session.set("transaction_read_only", if read_only { "on" } else { "off" }, true)
+    }
+
+    pub fn set_isolation(&mut self, level: &str) -> Result<()> {
+        if self.has_run && !self.session.is_set_to("transaction_isolation", level) {
+            return Err(DovetailError::sql("25001", "SET TRANSACTION ISOLATION LEVEL must be called before any query"));
+        }
+        self.session.set("transaction_isolation", level, true)
+    }
+
+    /// If every statement sees what others have committed before it.
+    fn is_read_committed(&self) -> bool {
+        ["read committed", "read uncommitted"].iter().any(|level| self.session.is_set_to("transaction_isolation", level))
+    }
+
+    /// Gives the open transaction the snapshot for its next statement.
+    fn renew(&mut self, db: &Database) {
+        let is_first = !std::mem::replace(&mut self.has_run, true);
+        if self.tx.is_some() && (is_first || self.is_read_committed()) {
+            self.tx.iter_mut().for_each(|tx| tx.renew(db));
+        }
     }
 
     pub fn check_writable(&self, what: &str) -> Result<()> {
@@ -393,11 +437,15 @@ impl Client {
 
     /// Calls `f` with the database as a query sees it now, which must not write.
     pub fn reading<R>(&mut self, db: &Database, f: impl FnOnce(&Context) -> Result<R>) -> Result<R> {
+        self.renew(db);
         if let Some(tx) = &mut self.tx {
             tx.flush_deltas(db)?;
         }
         if let Some((catalog, snapshot)) = self.view(db) {
-            return f(&Context::new(db, &self.session, catalog, snapshot, self.now));
+            let cx = Context::new(db, &self.session, catalog, snapshot, self.now);
+            let result = f(&cx);
+            self.tx.iter_mut().for_each(|tx| cx.end(tx));
+            return result;
         }
         let (catalog, snapshot) = db.view();
         let result = f(&Context::new(db, &self.session, catalog, *snapshot, now_micros()));
@@ -407,21 +455,28 @@ impl Client {
     }
 
     /// Runs `f`, which changes something, in the open transaction or in one of its own. If others get in
-    /// its way, it is undone and runs again as long as that helps.
+    /// its way, it is undone and runs again once they are done, with a new snapshot if the isolation of
+    /// the transaction allows that.
     pub fn writing<R>(&mut self, db: &Database, mut f: impl FnMut(&Session, &mut Tx, i64) -> Result<R>) -> Result<R> {
         let is_own = self.tx.is_none();
         let timeout = self.session.lock_timeout();
         let wait = timeout.unwrap_or(db.lock_wait);
         let end = Instant::now() + wait;
         let mut tries = 0;
+        let is_renewed = is_own || self.is_read_committed();
         loop {
             if is_own {
                 self.start(db);
+            } else {
+                self.renew(db);
             }
+            let _ = take_blocker();
             let Some(tx) = &mut self.tx else { return Err(DovetailError::sql("XX000", "there is no transaction")) };
             tx.lock_wait = wait;
             let (mark, settings) = (tx.mark(), self.session.mark());
             let result = f(&self.session, tx, self.now);
+            let blocker = take_blocker();
+            let id = if is_own { 0 } else { tx.id() };
             let error = match result {
                 Ok(value) if !is_own => return Ok(value),
                 Ok(value) => match self.finish(db, true) {
@@ -442,11 +497,18 @@ impl Client {
             match error {
                 DovetailError::StalePlan if tries < MAX_PLANS => {}
                 DovetailError::StalePlan => return Err(conflict()),
-                e if e.sqlstate() == "40001" && is_own && Instant::now() < end => {
-                    std::thread::sleep(Duration::from_micros(50 << tries.min(6)));
-                }
-                e if e.sqlstate() == "40001" && is_own && timeout.is_some() => {
-                    return Err(DovetailError::sql("55P03", "canceling statement due to lock timeout"));
+                e if e.sqlstate() == "40001" && (is_renewed || blocker.is_some()) => {
+                    let is_free = match blocker {
+                        Some(blocker) => db.wait_for(id, blocker, end)?,
+                        None => {
+                            std::thread::sleep(Duration::from_micros(50 << tries.min(6)));
+                            Instant::now() < end
+                        }
+                    };
+                    if !is_free {
+                        let is_told = !is_own || timeout.is_some();
+                        return Err(if is_told { DovetailError::sql("55P03", "canceling statement due to lock timeout") } else { e });
+                    }
                 }
                 e => return Err(e),
             }
@@ -472,24 +534,27 @@ impl Client {
         }
         let _op = db.ops.enter();
         match &prepared.stmt {
-            Statement::Select(select) if select.lock.is_some() => {
-                Err(DovetailError::unsupported("SELECT FOR UPDATE"))
+            Statement::Select(_) => {
+                let has_locks = self.reading(db, |cx| {
+                    let ready = plan_for(cx, prepared, args)?;
+                    if !ready.locked.is_empty() {
+                        return Ok(true);
+                    }
+                    let params = args.bind(&ready, cx)?;
+                    let Planned::Select(query) = &ready.planned else { return Err(DovetailError::StalePlan) };
+                    sink.start(&query.columns)?;
+                    run(&query.plan, None, &Env::new(cx, &params), true, &mut |row| sink.row(row, cx))?;
+                    Ok(false)
+                })?;
+                if has_locks { self.change_rows(db, prepared, args, sink) } else { Ok(0) }
             }
-            Statement::Select(_) => self.reading(db, |cx| {
-                let ready = plan_for(cx, prepared, args)?;
-                let params = args.bind(&ready, cx)?;
-                let Planned::Select(query) = &ready.planned else { return Err(DovetailError::StalePlan) };
-                sink.start(&query.columns)?;
-                run(&query.plan, None, &Env::new(cx, &params), true, &mut |row| sink.row(row, cx))?;
-                Ok(0)
-            }),
             Statement::Insert(_) | Statement::Update(_) | Statement::Delete(_) => self.change_rows(db, prepared, args, sink),
-            Statement::Begin { read_only } => {
+            Statement::Begin(modes) => {
                 if self.tx.is_some() {
                     self.notices.push(("25001", "there is already a transaction in progress".into()));
                     return Ok(0);
                 }
-                self.begin(db, *read_only).map(|_| 0)
+                self.begin(db, modes).map(|_| 0)
             }
             Statement::Commit { chain } | Statement::Rollback { chain } => {
                 if self.tx.is_none() {
@@ -499,10 +564,12 @@ impl Client {
                     self.notices.push(("25P01", "there is no transaction in progress".into()));
                     return Ok(0);
                 }
-                let read_only = self.session.is_set_to("transaction_read_only", "on");
+                let read_only = Some(self.session.is_set_to("transaction_read_only", "on"));
+                let level = self.session.setting("transaction_isolation").unwrap_or_default();
                 self.finish(db, matches!(prepared.stmt, Statement::Commit { .. }))?;
                 if *chain {
-                    self.begin(db, Some(read_only))?;
+                    self.begin(db, &TransactionModes { read_only, isolation: None })?;
+                    self.session.set("transaction_isolation", &level, true)?;
                 }
                 Ok(0)
             }
@@ -521,6 +588,7 @@ impl Client {
         self.check_writable(match prepared.stmt {
             Statement::Insert(_) => "INSERT",
             Statement::Update(_) => "UPDATE",
+            Statement::Select(_) => "SELECT FOR UPDATE",
             _ => "DELETE",
         })?;
         let (ready, written) = self.writing(db, |session, tx, now| {
@@ -528,8 +596,10 @@ impl Client {
             let cx = Context::new(db, session, catalog, tx.snapshot, now);
             let ready = plan_for(&cx, prepared, args)?;
             let params = args.bind(&ready, &cx)?;
-            let written = Writer::run(&cx, tx, &ready.planned, &params)?;
-            Ok((ready, written))
+            cx.allow_locks(tx, &ready.locked)?;
+            let written = Writer::run(&cx, tx, &ready.planned, &params);
+            cx.end(tx);
+            Ok((ready, written?))
         })?;
         let columns = ready.planned.columns();
         if !columns.is_empty() {
@@ -544,7 +614,7 @@ impl Client {
                 Ok(())
             })?;
         }
-        Ok(written.affected)
+        Ok(if ready.planned.is_write() { written.affected } else { 0 })
     }
 
     /// The types of the parameters and of the result, without running the statement.
@@ -581,7 +651,7 @@ impl Client {
 
 fn check_shared(stmt: &Statement) -> Result<()> {
     let needs_own = match stmt {
-        Statement::Begin { .. } | Statement::Commit { .. } | Statement::Rollback { .. } | Statement::Savepoint(_) => true,
+        Statement::Begin(_) | Statement::Commit { .. } | Statement::Rollback { .. } | Statement::Savepoint(_) => true,
         Statement::RollbackToSavepoint(_) | Statement::ReleaseSavepoint(_) | Statement::Set { .. } | Statement::SetTransaction { .. } => true,
         Statement::CreateTable(create) => create.temporary,
         Statement::CreateSequence { temporary, .. } => *temporary,
@@ -625,7 +695,7 @@ impl Connection {
             return Err(DovetailError::sql("25001", "there is already a transaction in progress"));
         }
         let _op = self.db.ops.enter();
-        self.client.begin(&self.db, None)
+        self.client.begin(&self.db, &TransactionModes::default())
     }
 
     pub fn commit(&mut self) -> Result<()> {

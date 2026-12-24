@@ -101,13 +101,13 @@ fn same_result_as_the_general_executor() {
         compare(&mut |sql| db.execute_sql(sql), "after loading");
 
         let mut old = Connection::new(db.clone());
-        old.begin().unwrap();
+        old.execute_sql_batch("BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1").unwrap();
         let read = "SELECT id, body FROM a WHERE i = 7";
         let before = sorted(old.execute_sql(read).unwrap().rows);
         assert!(before.len() > 20);
 
         let mut open = Connection::new(db.clone());
-        open.begin().unwrap();
+        open.execute_sql_batch("BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1").unwrap();
         for sql in [
             "UPDATE a SET i = 7 WHERE id > 100 AND id < 160",
             "UPDATE a SET i = 8, t = 'text4' WHERE i = 7 AND id > 300",
@@ -128,7 +128,7 @@ fn same_result_as_the_general_executor() {
         old.commit().unwrap();
         compare(&mut |sql| db.execute_sql(sql), "without old versions");
 
-        open.begin().unwrap();
+        open.execute_sql_batch("BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1").unwrap();
         open.execute_sql("UPDATE a SET i = 7, c1 = 3 WHERE id < 300").unwrap();
         open.rollback().unwrap();
         compare(&mut |sql| db.execute_sql(sql), "after a rollback");
@@ -188,7 +188,7 @@ fn groups_are_consistent_next_to_writers() {
                     n += 2;
                     let group = n * 7 % GROUPS;
                     let row = |k: i64| group + GROUPS * (k % PER_GROUP);
-                    conn.begin().unwrap();
+                    conn.execute_sql_batch("BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1").unwrap();
                     let result = [
                         format!("UPDATE g SET v = v - 5 WHERE id = {}", row(n)),
                         format!("UPDATE g SET v = v + 5 WHERE id = {}", row(n + 1)),
@@ -268,7 +268,7 @@ fn keys_that_change_are_noticed() {
 
     // A transaction that began before the index has uncommitted rows in it.
     let mut early = conn();
-    early.begin().unwrap();
+    early.execute_sql_batch("BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1").unwrap();
     early.execute_sql("INSERT INTO s VALUES (100, 1, 0)").unwrap();
     early.execute_sql("UPDATE s SET g = 2 WHERE id = 0").unwrap();
     std::thread::scope(|scope| {
@@ -283,12 +283,12 @@ fn keys_that_change_are_noticed() {
 
     // Open transactions: with another column, with the indexed one, and a savepoint.
     let (mut old, mut other, mut writer) = (conn(), conn(), conn());
-    old.begin().unwrap();
+    old.execute_sql_batch("BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1").unwrap();
     assert_eq!(seen_by(&mut old).len(), 10);
-    other.begin().unwrap();
+    other.execute_sql_batch("BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1").unwrap();
     other.execute_sql("UPDATE s SET v = 7 WHERE id = 1").unwrap();
     assert_eq!(now().len(), 10);
-    writer.begin().unwrap();
+    writer.execute_sql_batch("BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1").unwrap();
     writer.execute_sql("UPDATE s SET v = 8 WHERE id = 2").unwrap();
     writer.execute_sql("SAVEPOINT a").unwrap();
     writer.execute_sql("UPDATE s SET g = 2 WHERE id = 2").unwrap();
@@ -360,7 +360,7 @@ fn rows_that_move_between_groups() {
                     let row = |(id, g): (i64, i64)| (id, [id, g, n].map(Value::Int64).to_vec());
                     db.insert_batch_i64(table, &rows.map(row)).unwrap();
                 } else {
-                    conn.begin().unwrap();
+                    conn.execute_sql_batch("BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1").unwrap();
                     for (id, g) in rows {
                         conn.execute_sql(&format!("UPDATE m SET g = {g} WHERE id = {id}")).unwrap();
                     }
@@ -387,7 +387,7 @@ fn rows_that_move_between_groups() {
                         let sql = |g: i64| format!("SELECT {columns} FROM m WHERE g = {g}");
                         let one = db.execute_sql(&sql(r)).unwrap().rows;
                         assert_eq!(one.len() as i64, ROWS / 2, "{columns}");
-                        conn.begin().unwrap();
+                        conn.execute_sql_batch("BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1").unwrap();
                         let mut both = conn.execute_sql(&sql(0)).unwrap().rows;
                         both.extend(conn.execute_sql(&sql(1)).unwrap().rows);
                         conn.commit().unwrap();

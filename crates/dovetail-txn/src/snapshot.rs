@@ -138,6 +138,16 @@ impl TxnManager {
         Snapshot { txn_id, read_ts }
     }
 
+    /// Lets a running transaction see everything that was committed until now. Older versions of rows are
+    /// not kept for it anymore.
+    pub fn renew(&self, txn_id: TxnId) -> Snapshot {
+        let mut active = self.active_txns.write().unwrap();
+        let _commits = self.commits.lock().unwrap();
+        let read_ts = self.commit_ts.load(Ordering::Acquire);
+        active.insert(txn_id, read_ts);
+        Snapshot { txn_id, read_ts }
+    }
+
     /// Snapshot for a read outside a transaction that looks at more than one row.
     pub fn read_snapshot(&self) -> ReadSnapshot<'_> {
         let read_ts = {

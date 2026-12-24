@@ -123,20 +123,26 @@ impl Parser {
                     self.expect_kw("ONLY")?;
                 }
             } else if self.consume_kw("FOR") {
-                let lock = if self.consume_kw("UPDATE") || self.consume_kws(&["NO", "KEY", "UPDATE"]) {
+                let lock = if self.consume_kw("UPDATE") {
                     RowLock::Update
-                } else if self.consume_kw("SHARE") || self.consume_kws(&["KEY", "SHARE"]) {
+                } else if self.consume_kws(&["NO", "KEY", "UPDATE"]) {
+                    RowLock::NoKeyUpdate
+                } else if self.consume_kw("SHARE") {
                     RowLock::Share
+                } else if self.consume_kws(&["KEY", "SHARE"]) {
+                    RowLock::KeyShare
                 } else {
                     return Err(self.unexpected());
                 };
-                if self.consume_kw("OF") {
-                    self.comma_list(|p| p.expect_ident())?;
-                }
-                if self.consume_kw("NOWAIT") || self.consume_kws(&["SKIP", "LOCKED"]) {
-                    return Err(DovetailError::unsupported("NOWAIT and SKIP LOCKED"));
-                }
-                stmt.lock = Some(lock);
+                let of = if self.consume_kw("OF") { self.comma_list(|p| p.expect_ident())? } else { vec![] };
+                let wait = if self.consume_kw("NOWAIT") {
+                    LockWait::NoWait
+                } else if self.consume_kws(&["SKIP", "LOCKED"]) {
+                    LockWait::SkipLocked
+                } else {
+                    LockWait::Block
+                };
+                stmt.locks.push(LockClause { lock, of, wait });
             } else {
                 break;
             }

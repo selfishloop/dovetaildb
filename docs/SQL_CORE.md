@@ -7,7 +7,7 @@ How a statement is executed, and why it is built this way. The reference for res
 
 1. **Parser** (`dovetail-sql`): text to syntax tree. It decides nothing about names or types. What is not
    supported is an error, never skipped.
-2. **Analyzer** (`dovetail-db/src/sql/`): syntax tree to plan. Every column reference becomes a position and
+2. **Analyzer** (`crates/dovetail-query/src/`): syntax tree to plan. Every column reference becomes a position and
    every expression gets a type (`SqlType`) before a row is read. Quoted literals and parameters take their
    type from the context, implicit casts become explicit nodes, `ORDER BY` and `GROUP BY` refer to
    expressions and never to names of output columns. Errors about names and types are found here.
@@ -26,3 +26,25 @@ How a statement is executed, and why it is built this way. The reference for res
 - Integer arithmetic that overflows is an error.
 - Result types are known before execution; `Describe` and the rows use the same ones.
 - User input never ends the process: nesting is limited, no `unwrap` on values from a statement.
+
+## Transactions and locks
+
+The levels are those of PostgreSQL, and `READ COMMITTED` is the default for SQL. The typed `Transaction`
+API keeps one snapshot (`REPEATABLE READ`).
+
+| Level | Snapshot | Somebody else has changed the row |
+|---|---|---|
+| `READ COMMITTED` | new for every statement | waits, then runs the statement again with a new snapshot |
+| `REPEATABLE READ` | from the first statement | waits, then `40001` unless the other one has rolled back |
+| `SERIALIZABLE` | from the first statement | as above, and `40001` at COMMIT if a table that it has read was changed |
+
+* Waiting ends with `55P03` after `lock_timeout` (or the option `lock_wait`), and with `40P01` in a circle.
+* `Plan::Lock` stands between sorting and `LIMIT`, so `ORDER BY .. LIMIT 1 FOR UPDATE SKIP LOCKED` locks one row.
+
+Different from PostgreSQL:
+
+* `SERIALIZABLE` looks at whole tables, so it gives up more often.
+* `FOR SHARE` lets nobody else have the row; two of them wait for each other.
+* The wait has an end even without `lock_timeout`, and a statement outside of a transaction then gets `40001`.
+* `COPY FROM` in a transaction does not wait, because its input can be read only once.
+* `FOR UPDATE` for a view next to a `WITH` clause is refused.

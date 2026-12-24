@@ -11,11 +11,15 @@ use dovetail_common::{DovetailError, Result, SqlType, TableId, Value};
 use dovetail_json::JsonKeyDict;
 use dovetail_query::cast::Names;
 use dovetail_query::eval::{Database as QueryDatabase, Emit, ScanRequest};
-use dovetail_query::plan::{Relation, Row, Table};
+use dovetail_query::plan::{LockedTable, Relation, Row, Table};
+use dovetail_sql::LockWait;
+use dovetail_storage::encode_i64_key;
+use dovetail_txn::lock_manager::{note_blocker, take_blocker};
 use dovetail_txn::Snapshot;
 
 use crate::catalog::{quote_name, Catalog, Change, Position, Sequence, TableEntry};
 use crate::rules::{plan_table, storage_of, Rules};
+use crate::tx::{Held, Tx};
 use crate::{system, Database};
 
 /// Settings that every session starts with.
@@ -25,7 +29,7 @@ const SETTINGS: &[(&str, &str)] = &[
     ("client_encoding", "UTF8"),
     ("client_min_messages", "notice"),
     ("datestyle", "ISO, MDY"),
-    ("default_transaction_isolation", "repeatable read"),
+    ("default_transaction_isolation", "read committed"),
     ("default_transaction_read_only", "off"),
     ("extra_float_digits", "1"),
     ("idle_in_transaction_session_timeout", "0"),
@@ -42,7 +46,7 @@ const SETTINGS: &[(&str, &str)] = &[
     ("standard_conforming_strings", "on"),
     ("statement_timeout", "0"),
     ("timezone", "UTC"),
-    ("transaction_isolation", "repeatable read"),
+    ("transaction_isolation", "read committed"),
     ("transaction_read_only", "off"),
     ("work_mem", "4MB"),
 ];
@@ -294,12 +298,35 @@ pub(crate) struct Context<'a> {
     pub now: i64,
     /// The tables that were asked for, with the number of rows that a plan was made for.
     pub used: RefCell<Vec<(u64, Arc<TableEntry>)>>,
+    /// The tables that a serializable transaction reads.
+    pub reads: Option<RefCell<Vec<Arc<TableEntry>>>>,
+    /// The locks of the query.
+    held: RefCell<Held>,
     zone: OnceCell<Zone>,
 }
 
 impl<'a> Context<'a> {
     pub fn new(db: &'a Database, session: &'a Session, catalog: Arc<Catalog>, snapshot: Snapshot, now: i64) -> Self {
-        Context { db, session, catalog, snapshot, now, used: RefCell::default(), zone: OnceCell::new() }
+        let reads = session.is_set_to("transaction_isolation", "serializable").then(RefCell::default);
+        Context { db, session, catalog, snapshot, now, used: RefCell::default(), reads, held: RefCell::default(), zone: OnceCell::new() }
+    }
+
+    /// Lets a query lock rows of these tables. [`Context::end`] must follow.
+    pub fn allow_locks(&self, tx: &mut Tx, tables: &[Arc<Table>]) -> Result<()> {
+        for table in tables.iter().filter(|t| t.handle.is::<TableId>()) {
+            let entry = self.entry_of(table)?;
+            tx.write_to(self.db, entry)?;
+            self.held.borrow_mut().tables.push(entry.table_id());
+        }
+        Ok(())
+    }
+
+    /// Gives the transaction what it has read and locked, also after an error.
+    pub fn end(&self, tx: &mut Tx) {
+        tx.adopt(self.held.take());
+        tx.is_serializable = self.reads.is_some();
+        let reads = self.reads.iter().flat_map(|reads| reads.take());
+        tx.reads.extend(reads.map(|entry| (entry.table_id(), entry.state.clone())));
     }
 
     /// The name in the catalog of what `name` stands for, if `exists` knows it.
@@ -357,6 +384,9 @@ impl<'a> Context<'a> {
     pub fn plan_table(&self, entry: &Arc<TableEntry>) -> Arc<Table> {
         let table = plan_table(entry);
         self.used.borrow_mut().push((table.rows, entry.clone()));
+        if let Some(reads) = &self.reads {
+            reads.borrow_mut().push(entry.clone());
+        }
         table
     }
 
@@ -540,6 +570,31 @@ impl QueryDatabase for Context<'_> {
 
     fn transaction_time(&self) -> i64 {
         self.now
+    }
+
+    fn lock_row(&self, locked: &LockedTable, key: i64) -> Result<bool> {
+        if !locked.table.handle.is::<TableId>() {
+            return Ok(true);
+        }
+        let entry = self.entry_of(&locked.table)?;
+        let mut held = self.held.borrow_mut();
+        if !held.tables.contains(&entry.table_id()) {
+            return Err(DovetailError::unsupported(format!("{} here", locked.lock.sql())));
+        }
+        match held.lock(self.db, entry, encode_i64_key(key), self.snapshot, locked.lock) {
+            Err(e) if e.sqlstate() == "40001" => match (locked.wait, take_blocker()) {
+                (LockWait::SkipLocked, Some(_)) => Ok(false),
+                (LockWait::NoWait, Some(_)) => {
+                    let name = split_name(entry.name()).1;
+                    Err(DovetailError::sql("55P03", format!("could not obtain lock on row in relation \"{name}\"")))
+                }
+                (_, blocker) => {
+                    blocker.into_iter().for_each(note_blocker);
+                    Err(e)
+                }
+            },
+            result => result.map(|_| true),
+        }
     }
 }
 

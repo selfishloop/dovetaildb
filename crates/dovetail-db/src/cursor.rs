@@ -140,17 +140,21 @@ impl SqlRowCursor {
     }
 
     pub(crate) fn open(db: &Arc<Database>, client: &mut Client, prepared: &PreparedStatement, params: &[Value]) -> Result<Self> {
-        let is_query = matches!(&prepared.stmt, Statement::Select(s) if s.lock.is_none());
+        let is_query = matches!(&prepared.stmt, Statement::Select(s) if s.locks.is_empty());
         if client.tx.is_some() || !prepared.is_single() || !is_query {
             return client.all(db, prepared, params).map(Self::of);
         }
-        let _op = db.ops.enter();
+        let op = db.ops.enter();
         let (catalog, snapshot) = db.begin_view();
         let view = Registered { db: db.clone(), snapshot };
         let now = now_micros();
         let cx = Context::new(db, &client.session, catalog.clone(), snapshot, now);
         let args = Args::Values(params);
         let ready = plan_for(&cx, prepared, args)?;
+        if !ready.locked.is_empty() {
+            drop((cx, view, op));
+            return client.all(db, prepared, params).map(Self::of);
+        }
         let params = args.bind(&ready, &cx)?.into_owned();
         let Planned::Select(query) = &ready.planned else { return Err(DovetailError::StalePlan) };
         let can_restart = is_streaming(&query.plan) && !query.plan.is_volatile();

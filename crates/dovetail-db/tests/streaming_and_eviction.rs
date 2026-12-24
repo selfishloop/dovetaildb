@@ -583,7 +583,7 @@ fn mvcc_concurrent_hotspot_rollback_never_hides_live_rows() {
                     let (id1, id2) = if a < b { (a, b) } else { (b, a) };
                     loop {
                         let res = (|| -> dovetail_common::Result<()> {
-                            conn.begin()?;
+                            conn.execute_sql("BEGIN ISOLATION LEVEL REPEATABLE READ")?;
                             let r1 = conn.execute_prepared(&sel_c, &[Value::Int64(id1)])?;
                             let r2 = conn.execute_prepared(&sel_c, &[Value::Int64(id2)])?;
                             assert_eq!(r1.rows.len(), 1, "live row id={} vanished during rollback!", id1);

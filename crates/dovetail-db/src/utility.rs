@@ -103,6 +103,7 @@ impl Client {
         let rows = match stmt {
             Statement::Set { name, value, local } => {
                 match value {
+                    Some(value) if name == "transaction_isolation" && self.tx.is_some() => self.set_isolation(value)?,
                     Some(value) => self.session.set(name, value, *local)?,
                     None => self.session.reset(name)?,
                 }
@@ -114,8 +115,15 @@ impl Client {
                 }
                 return Ok(0);
             }
-            Statement::SetTransaction { read_only, session } => {
-                if let Some(read_only) = read_only {
+            Statement::SetTransaction { modes, session } => {
+                if let Some(level) = modes.isolation {
+                    if *session {
+                        self.session.set("default_transaction_isolation", level, false)?;
+                    } else if self.tx.is_some() {
+                        self.set_isolation(level)?;
+                    }
+                }
+                if let Some(read_only) = &modes.read_only {
                     let value = if *read_only { "on" } else { "off" };
                     if *session {
                         self.session.set("default_transaction_read_only", value, false)?;
@@ -370,6 +378,7 @@ impl Lines {
             Plan::Sort { input, .. } => ("Sort".into(), vec![input]),
             Plan::Distinct(input) | Plan::DistinctOn { input, .. } => ("Unique".into(), vec![input]),
             Plan::Limit { input, .. } => ("Limit".into(), vec![input]),
+            Plan::Lock { input, .. } => ("LockRows".into(), vec![input]),
             Plan::SetOperation { kind, all, left, right } => (format!("{kind:?}{}", if *all { " All" } else { "" }), vec![left, right]),
             Plan::Cte { plan, cached, .. } => (if *cached { "CTE Scan" } else { "Subquery Scan" }.into(), vec![plan]),
             Plan::Recursive { base, step, .. } => ("Recursive Union".into(), vec![base, step]),

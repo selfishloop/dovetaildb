@@ -154,6 +154,16 @@ pub fn run(plan: &Plan, parent: Option<&Scope>, env: &Env, takes: bool, sink: Em
             })?;
             Ok(more)
         }
+        Plan::Lock { input, tables } => run(input, parent, env, takes, &mut |row| {
+            for locked in tables {
+                if let Value::Int64(key) = row[locked.slot] {
+                    if !env.db.lock_row(locked, key)? {
+                        return Ok(true);
+                    }
+                }
+            }
+            sink(row)
+        }),
         Plan::Truncate { input, width } => {
             let mut out = vec![];
             run(input, parent, env, takes, &mut |row| {

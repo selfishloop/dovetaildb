@@ -233,3 +233,20 @@ fn sql_timestamp_and_timestamptz_columns_and_casts_persist_across_reopen() {
         let _ = std::fs::remove_dir_all(p);
     }
 }
+
+/// The plan of a statement holds literals that were read with the time zone.
+#[test]
+fn a_prepared_statement_follows_the_time_zone() {
+    let dir = std::env::temp_dir().join(format!("dovetail_zone_plan_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let db = std::sync::Arc::new(dovetail_db::Database::open(dir.join("a.dtdb"), Default::default()).unwrap());
+    let mut conn = dovetail_db::Connection::new(db);
+    let read = conn.prepare("SELECT extract(epoch FROM '2024-01-01 00:00'::timestamptz)::BIGINT").unwrap();
+    for (zone, expected) in [("UTC", 1704067200), ("Europe/Istanbul", 1704056400), ("UTC", 1704067200)] {
+        conn.execute_sql(&format!("SET timezone = '{zone}'")).unwrap();
+        let rows = conn.execute_prepared(&read, &[]).unwrap().rows;
+        assert_eq!(rows, [[dovetail_common::Value::Int64(expected)]], "{zone}");
+    }
+    drop(conn);
+    let _ = std::fs::remove_dir_all(&dir);
+}

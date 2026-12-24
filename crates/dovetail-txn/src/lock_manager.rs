@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -87,6 +88,31 @@ impl BlockLocks {
         }
         true
     }
+}
+
+/// A lock that was refused, and who has it.
+#[derive(Debug, Clone, Copy)]
+pub struct Blocker {
+    pub table: TableId,
+    pub block: u64,
+    pub keys: u64,
+    pub holder: TxnId,
+    /// If it is not a lock of this manager, but a share of the row.
+    pub is_share: bool,
+}
+
+thread_local! {
+    static BLOCKER: Cell<Option<Blocker>> = const { Cell::new(None) };
+}
+
+/// Remembers what the running statement could not lock.
+pub fn note_blocker(blocker: Blocker) {
+    BLOCKER.set(Some(blocker));
+}
+
+/// What was refused last in this thread since the last call.
+pub fn take_blocker() -> Option<Blocker> {
+    BLOCKER.take()
 }
 
 /// The block of a key, and its bit there.
@@ -210,7 +236,8 @@ impl RowLockManager {
         let new = match st.map.entry((table_id, block)) {
             Entry::Occupied(mut e) => {
                 let locks = e.get_mut();
-                if locks.conflict(keys, txn_id).is_some() {
+                if let Some(holder) = locks.conflict(keys, txn_id) {
+                    note_blocker(Blocker { table: table_id, block, keys, holder, is_share: false });
                     return Err(DovetailError::sql("40001", "could not serialize access due to concurrent update"));
                 }
                 let held = locks.keys_of(txn_id);
@@ -230,6 +257,12 @@ impl RowLockManager {
             st.mixed = true;
         }
         Ok((new, shard))
+    }
+
+    /// Another transaction than `txn_id` that holds one of `keys`.
+    pub fn holder(&self, table_id: TableId, block: u64, keys: u64, txn_id: TxnId) -> Option<TxnId> {
+        let st = self.fast_shards[block_shard(table_id, block)].lock().unwrap();
+        st.map.get(&(table_id, block)).and_then(|locks| locks.conflict(keys, txn_id))
     }
 
     /// Releases a single 8-byte key lock if held by `txn_id` (used when an in-txn insert fails before mutating).

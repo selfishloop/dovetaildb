@@ -419,7 +419,7 @@ fn concurrent_delete_returning_and_update_vs_delete_atomicity() {
     let mut c_upd = Connection::new(db.clone());
     let mut c_del = Connection::new(db.clone());
 
-    c_upd.begin().unwrap();
+    c_upd.execute_sql_batch("BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1").unwrap();
     // c_upd reads row 500 at its snapshot
     let seen = c_upd
         .execute_sql("SELECT val FROM del_t WHERE id = 500")
@@ -628,11 +628,12 @@ fn multi_row_update_in_explicit_txn_is_statement_atomic_on_conflict() {
     c2.execute_sql("UPDATE mrow SET val = 200 WHERE id = 2")
         .unwrap();
 
-    // c1 tries to update BOTH id=1 and id=2; row 2 conflicts -> row 1 MUST also roll back!
+    // c1 tries to update BOTH id=1 and id=2; it waits for row 2 in vain -> row 1 MUST also roll back!
+    c1.execute_sql("SET lock_timeout = '50ms'").unwrap();
     let err = c1
         .execute_sql("UPDATE mrow SET val = val + 5")
         .unwrap_err();
-    assert!(err.sqlstate() == "40001");
+    assert_eq!(err.sqlstate(), "55P03");
 
     // Verify c1 still sees id=1 as 10 (statement rolled back atomically)
     let r1 = c1.execute_sql("SELECT val FROM mrow WHERE id = 1").unwrap();

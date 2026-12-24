@@ -33,7 +33,7 @@ fn body(i: i64) -> String {
 fn fill(c: &mut Connection) {
     for t in TABLES {
         c.execute_sql(&format!("CREATE TABLE {t} (id BIGINT PRIMARY KEY, v BIGINT, body TEXT, CHECK (v < 1000000))")).unwrap();
-        c.execute_sql("BEGIN").unwrap();
+        c.execute_sql_batch("BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1").unwrap();
         for i in 0..ROWS {
             let row = [Value::Int64(i * 3), Value::Int64(i % 100), Value::Text(body(i))];
             c.execute_sql_params(&format!("INSERT INTO {t} VALUES ($1, $2, $3)"), &row).unwrap();
@@ -75,10 +75,10 @@ fn same_effect_as_single_changes() {
 
     // A snapshot keeps seeing the old rows, whatever happens to them.
     let mut reader = Connection::new(db.clone());
-    reader.execute_sql("BEGIN").unwrap();
+    reader.execute_sql_batch("BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1").unwrap();
     assert_eq!(rows(&mut reader, "plain"), before);
 
-    c.execute_sql("BEGIN").unwrap();
+    c.execute_sql_batch("BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1").unwrap();
     // Grows the rows, so that leaves are split.
     let grown = format!("UPDATE {{t}} SET v = v + 1, body = '{}' WHERE id >= 300 AND id < 6000", "x".repeat(300));
     assert_eq!(both(&mut c, &grown).unwrap(), 1900);
@@ -135,11 +135,11 @@ fn conflicts_undo_the_whole_statement() {
     for change in ["UPDATE plain SET v = 0", "DELETE FROM plain", "DELETE FROM plain WHERE id >= 0"] {
         let before = rows(&mut c, "plain");
         let mut late = Connection::new(db.clone());
-        late.execute_sql("BEGIN").unwrap();
+        late.execute_sql_batch("BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1").unwrap();
         assert_eq!(rows(&mut late, "plain"), before);
 
         // Row locked by an open transaction.
-        c.execute_sql("BEGIN").unwrap();
+        c.execute_sql_batch("BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1").unwrap();
         c.execute_sql("UPDATE plain SET v = v + 1 WHERE id = 6000").unwrap();
         late.execute_sql(change).unwrap_err();
         // Neither the rows before it nor its neighbours stay locked by the failed statement.
@@ -149,7 +149,7 @@ fn conflicts_undo_the_whole_statement() {
         late.execute_sql("ROLLBACK").unwrap();
 
         // Row changed after the snapshot.
-        late.execute_sql("BEGIN").unwrap();
+        late.execute_sql_batch("BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1").unwrap();
         assert_eq!(rows(&mut late, "plain"), after);
         c.execute_sql("UPDATE plain SET v = v + 1 WHERE id = 6000").unwrap();
         let after = rows(&mut c, "plain");
