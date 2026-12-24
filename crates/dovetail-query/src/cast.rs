@@ -207,7 +207,7 @@ pub fn cast(value: Value, from: &SqlType, to: &SqlType, explicit: bool, names: &
         (Value::TimestampTz(t), Timestamp(_)) => Value::Timestamp(t),
         (Value::Time(t), Interval) => Value::Interval(dovetail_common::Interval::new(0, 0, t)),
         (Value::Interval(i), Time(_)) => Value::Time(i.micros.rem_euclid(MICROS_PER_DAY)),
-        (Value::Jsonb(b), Json | Jsonb) => Value::Jsonb(b),
+        (Value::Jsonb(b), Json) => Value::Text(crate::text::json(&b, names.dict())),
         (Value::Jsonb(b), t) if !t.is_string() => json_to_scalar(&b, from, t)?,
         (Value::Text(s), t) if t.is_string() => {
             // The blanks at the end of a `char(n)` do not count.
@@ -250,16 +250,13 @@ fn json_to_scalar(bytes: &[u8], from: &SqlType, to: &SqlType) -> Result<Value> {
                 t => check_int(n as i128, t),
             }
         }
+        (DjbTag::Float64, t) if t.is_float() => check_float(json.as_f64().unwrap_or(0.0), t),
         (DjbTag::Float64, t) if t.is_number() => {
-            let n = json.as_f64().unwrap_or(0.0);
+            let d = Decimal::parse_str(&json.number_text().unwrap_or_default())?;
             match t {
-                SqlType::Numeric(_) => Ok(Value::Decimal(Decimal::parse_str(&crate::text::float8(n))?)),
-                t if t.is_float() => check_float(n, t),
-                // As through `numeric`, where a half is rounded away from zero.
-                t => match Decimal::parse_str(&crate::text::float8(n))?.to_i64() {
-                    Some(n) => check_int(n as i128, t),
-                    None => Err(out_of_range(t)),
-                },
+                SqlType::Numeric(_) => Ok(Value::Decimal(d)),
+                // A half is rounded away from zero, as from `numeric`.
+                t => check_int(d.to_i64().ok_or_else(|| out_of_range(t))? as i128, t),
             }
         }
         _ if to.is_number() || *to == SqlType::Bool => Err(error()),
@@ -270,9 +267,12 @@ fn json_to_scalar(bytes: &[u8], from: &SqlType, to: &SqlType) -> Result<Value> {
 /// Reads a text as a value of any type.
 pub fn parse(text: &str, ty: &SqlType, explicit: bool, names: &dyn Names) -> Result<Value> {
     let value = match ty {
-        SqlType::Json | SqlType::Jsonb => parse_json_to_djb(text, names.dict())
-            .map(Value::Jsonb)
-            .map_err(|_| DovetailError::sql("22P02", format!("invalid input syntax for type json: \"{text}\"")))?,
+        SqlType::Jsonb => Value::Jsonb(parse_json_to_djb(text, names.dict())?),
+        // `json` keeps its text, so this only checks it.
+        SqlType::Json => {
+            parse_json_to_djb(text, &JsonKeyDict::new())?;
+            Value::Text(text.to_owned())
+        }
         SqlType::Array(item) => parse_array(text, &|s| parse(s, item, explicit, names))?.into_value(),
         SqlType::RegClass | SqlType::RegType | SqlType::RegProc | SqlType::RegNamespace | SqlType::RegRole => {
             match text.trim().parse::<u32>() {

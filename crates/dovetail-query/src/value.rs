@@ -111,10 +111,15 @@ fn compare_json(a: DjbRef<'_>, b: DjbRef<'_>) -> Ordering {
     }
 }
 
-fn json_number(v: DjbRef<'_>) -> Value {
-    match v.tag() {
-        DjbTag::Int64 => Value::Int64(v.as_i64().unwrap_or(0)),
-        _ => Value::Float64(v.as_f64().unwrap_or(0.0)),
+/// A number as a decimal, or as a float if it has too many digits.
+pub fn json_number(v: DjbRef<'_>) -> Value {
+    match (v.as_i64(), v.number_text()) {
+        (Some(n), _) => Value::Int64(n),
+        (_, Some(text)) => match Decimal::parse_str(&text) {
+            Ok(d) => Value::Decimal(d),
+            Err(_) => Value::Float64(v.as_f64().unwrap_or(0.0)),
+        },
+        _ => Value::Null,
     }
 }
 
@@ -180,20 +185,14 @@ fn push_json_key(json: DjbRef<'_>, out: &mut Vec<u8>) {
         DjbTag::Null => out.push(0),
         DjbTag::False => out.push(1),
         DjbTag::True => out.push(2),
-        DjbTag::Int64 => {
-            out.push(3);
-            out.extend(json.as_i64().unwrap_or(0).to_le_bytes());
-        }
-        DjbTag::Float64 => {
-            let n = json.as_f64().unwrap_or(0.0);
+        DjbTag::Int64 | DjbTag::Float64 => {
             // `1.0` is equal to `1`.
-            if compare_int_float(n as i64, n).is_eq() {
-                out.push(3);
-                out.extend((n as i64).to_le_bytes());
-            } else {
-                out.push(4);
-                out.extend(float_key(n));
-            }
+            let text = json.number_text().unwrap_or_default();
+            let digits = match text.contains('.') {
+                true => text.trim_end_matches('0').trim_end_matches('.'),
+                false => &text,
+            };
+            push_bytes(3, digits.as_bytes(), out);
         }
         DjbTag::String => push_bytes(5, json.as_str().unwrap_or("").as_bytes(), out),
         DjbTag::Array => {

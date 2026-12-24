@@ -2,5 +2,6 @@
 
 pub mod array;
 pub mod cast;
+pub mod regex;
 pub mod text;
 pub mod value;

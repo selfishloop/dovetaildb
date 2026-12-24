@@ -211,10 +211,11 @@ impl SqlType {
             Int2 | Int4 | Int8 | Oid | RegClass | RegType | RegProc | RegNamespace | RegRole => DataType::Int64,
             Float4 | Float8 => DataType::Float64,
             Numeric(_) => DataType::Decimal,
-            Unknown | Text | Varchar(_) | Char(_) | Name | Record | Void => DataType::Text,
+            // `json` keeps the text as it was written.
+            Unknown | Text | Varchar(_) | Char(_) | Name | Json | Record | Void => DataType::Text,
             Interval => DataType::Interval,
             Bytea => DataType::Blob,
-            Json | Jsonb => DataType::Jsonb,
+            Jsonb => DataType::Jsonb,
             Date => DataType::Date,
             Time(_) => DataType::Time,
             Timestamp(_) => DataType::Timestamp,

@@ -57,7 +57,7 @@ pub fn to_text(value: &Value, ty: &SqlType, dict: &JsonKeyDict, names: &dyn Fn(&
         Value::Decimal(d) => d.to_string(),
         Value::Text(s) => s.clone(),
         Value::Blob(b) => bytea(b),
-        Value::Jsonb(b) => json(b, dict, *ty == SqlType::Json),
+        Value::Jsonb(b) => json(b, dict),
         Value::Date(d) => format_date(*d),
         Value::Time(t) => format_time(*t),
         Value::Timestamp(t) => format_timestamp(*t),
@@ -88,9 +88,9 @@ pub fn push_hex(bytes: &[u8], out: &mut String) {
     }
 }
 
-pub fn json(bytes: &[u8], dict: &JsonKeyDict, _compact: bool) -> String {
+pub fn json(bytes: &[u8], dict: &JsonKeyDict) -> String {
     match DjbRef::new(bytes) {
-        Ok(json) => json.to_owned_value(dict).to_json_string(),
+        Ok(json) => json.to_json_string(dict),
         Err(_) => "null".into(),
     }
 }

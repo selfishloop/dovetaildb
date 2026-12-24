@@ -1,9 +1,9 @@
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use dovetail_common::{DovetailError, Result};
 
 use crate::dict::{JsonKeyDict, KeyId};
-use crate::value::JsonValue;
 
 /// Logical DJB value type exposed to operators, GIN tokenizer, and SQL execution.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,6 +33,8 @@ const WIRE_INT32: u8 = 9;
 const WIRE_STR8: u8 = 10;
 const WIRE_ARR16: u8 = 11;
 const WIRE_OBJ16: u8 = 12;
+/// Digits of a number that neither an `i64` nor an `f64` holds exactly.
+const WIRE_NUMBER: u8 = 13;
 
 /// Pre-compiled JSON path step allowing nanosecond-speed traversal across millions of rows
 /// with ZERO string hashing or dictionary lookups inside the hot loop!
@@ -138,51 +140,6 @@ fn encode_str_compact(b: &[u8], out: &mut Vec<u8>) {
     }
 }
 
-/// Encodes a `JsonValue` into compact Dovetail JSON Binary (`DJB`) using `dict` for key interning.
-pub fn encode_djb(val: &JsonValue, dict: &JsonKeyDict) -> Vec<u8> {
-    let mut out = Vec::with_capacity(64);
-    encode_djb_into(val, dict, &mut out);
-    out
-}
-
-pub fn encode_djb_into(val: &JsonValue, dict: &JsonKeyDict, out: &mut Vec<u8>) {
-    match val {
-        JsonValue::Null => out.push(WIRE_NULL),
-        JsonValue::Bool(false) => out.push(WIRE_FALSE),
-        JsonValue::Bool(true) => out.push(WIRE_TRUE),
-        JsonValue::Int(n) => encode_int_compact(*n, out),
-        JsonValue::Float(f) => {
-            out.push(WIRE_FLOAT64);
-            out.extend_from_slice(&f.to_le_bytes());
-        }
-        JsonValue::String(s) => encode_str_compact(s.as_bytes(), out),
-        JsonValue::Array(items) => {
-            let start = out.len();
-            let mut offsets: Vec<usize> = Vec::with_capacity(items.len());
-            for item in items {
-                offsets.push(out.len() - start);
-                encode_djb_into(item, dict, out);
-            }
-            close_array(out, start, offsets.into_iter());
-        }
-        JsonValue::Object(map) => {
-            let mut keyed: Vec<(KeyId, &JsonValue)> = Vec::with_capacity(map.len());
-            for (k, v) in map {
-                keyed.push((dict.intern(k), v));
-            }
-            keyed.sort_unstable_by_key(|(kid, _)| *kid);
-
-            let start = out.len();
-            let mut entries: Vec<(KeyId, usize)> = Vec::with_capacity(keyed.len());
-            for (kid, v) in keyed {
-                entries.push((kid, out.len() - start));
-                encode_djb_into(v, dict, out);
-            }
-            close_object(out, start, &entries);
-        }
-    }
-}
-
 /// Makes room for a header of `len` bytes in front of `out[start..]`.
 fn open_header(out: &mut Vec<u8>, start: usize, len: usize) -> &mut [u8] {
     let end = out.len();
@@ -245,321 +202,362 @@ fn close_object(out: &mut Vec<u8>, start: usize, entries: &[(KeyId, usize)]) {
     }
 }
 
-// ============================================================================
-// Direct Streaming JSON -> DJB Parser (ZERO BTreeMap / ZERO key String allocs!)
-// ============================================================================
-
-/// Parses a JSON string directly into compact `DJB` binary bytes without constructing
-/// an intermediate `JsonValue` / `BTreeMap` AST (eliminates ~95% of heap allocations!).
-pub fn parse_json_to_djb(json_text: &str, dict: &JsonKeyDict) -> Result<Vec<u8>> {
-    let mut out = Vec::with_capacity(json_text.len());
-    let mut p = DirectDjbParser {
-        bytes: json_text.as_bytes(),
-        pos: 0,
-        dict,
-        open: Vec::with_capacity(16),
-    };
-    p.skip_ws();
-    match p.parse_value_into(&mut out, 0) {
-        Ok(true) => {
-            p.skip_ws();
-            if p.pos != p.bytes.len() {
-                return Err(DovetailError::InvalidArgument(format!(
-                    "Trailing characters in JSON at byte {}",
-                    p.pos
-                )));
-            }
-            Ok(out)
-        }
-        // Fallback to full AST parser only if a string contained escape sequences (\u, \n, etc.)
-        Ok(false) => {
-            let val = JsonValue::parse(json_text)?;
-            Ok(encode_djb(&val, dict))
-        }
-        Err(e) => Err(e),
+/// Builds an array of values that are already encoded.
+pub fn build_array<'a>(items: impl IntoIterator<Item = &'a [u8]>) -> Vec<u8> {
+    let (mut out, mut offsets) = (vec![], vec![]);
+    for item in items {
+        offsets.push(out.len());
+        out.extend_from_slice(item);
     }
+    close_array(&mut out, 0, offsets.into_iter());
+    out
 }
 
-struct DirectDjbParser<'a> {
-    bytes: &'a [u8],
+/// Builds an object of values that are already encoded. Of equal keys the last one is kept.
+pub fn build_object<'a>(entries: impl IntoIterator<Item = (KeyId, &'a [u8])>) -> Vec<u8> {
+    let entries: BTreeMap<KeyId, &[u8]> = entries.into_iter().collect();
+    let (mut out, mut offsets) = (vec![], vec![]);
+    for (key, value) in entries {
+        offsets.push((key, out.len()));
+        out.extend_from_slice(value);
+    }
+    close_object(&mut out, 0, &offsets);
+    out
+}
+
+pub fn build_string(s: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(s.len() + 5);
+    encode_str_compact(s.as_bytes(), &mut out);
+    out
+}
+
+pub fn build_bool(b: bool) -> Vec<u8> {
+    vec![if b { WIRE_TRUE } else { WIRE_FALSE }]
+}
+
+pub fn build_null() -> Vec<u8> {
+    vec![WIRE_NULL]
+}
+
+fn invalid(what: &str) -> DovetailError {
+    DovetailError::sql("22P02", format!("invalid input syntax for type json: {what}"))
+}
+
+/// `text` must be a number as JSON writes it. Digits are never lost.
+pub fn build_number(text: &str) -> Result<Vec<u8>> {
+    let mut out = vec![];
+    encode_number(text, &mut out)?;
+    Ok(out)
+}
+
+/// The most digits that PostgreSQL's `numeric` has after the decimal point.
+const MAX_DIGITS: i64 = 16383;
+
+fn encode_number(text: &str, out: &mut Vec<u8>) -> Result<()> {
+    if let Ok(n) = text.parse::<i64>() {
+        encode_int_compact(n, out);
+        return Ok(());
+    }
+    let plain = plain_number(text)?;
+    if let Ok(n) = plain.parse::<i64>() {
+        encode_int_compact(n, out);
+        return Ok(());
+    }
+    match plain.parse::<f64>() {
+        // Most fractions are stored in 9 bytes, the others as text.
+        Ok(n) if n.to_string() == plain => {
+            out.push(WIRE_FLOAT64);
+            out.extend_from_slice(&n.to_le_bytes());
+        }
+        _ => {
+            out.push(WIRE_NUMBER);
+            out.extend_from_slice(&(plain.len() as u16).to_le_bytes());
+            out.extend_from_slice(plain.as_bytes());
+        }
+    }
+    Ok(())
+}
+
+/// Writes a number without an exponent and without `-0`.
+fn plain_number(text: &str) -> Result<String> {
+    let (negative, rest) = match text.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, text),
+    };
+    let (mantissa, exponent) = match rest.split_once(['e', 'E']) {
+        Some((mantissa, exponent)) => (mantissa, exponent.parse::<i64>().unwrap_or(i64::MAX / 2)),
+        None => (rest, 0),
+    };
+    let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    let mut digits = format!("{whole}{fraction}");
+    let mut scale = fraction.len() as i64 - exponent;
+    if digits.bytes().all(|b| b == b'0') {
+        digits = "0".into();
+        scale = scale.max(0);
+    }
+    if scale > MAX_DIGITS || digits.len() as i64 - scale > MAX_DIGITS {
+        return Err(DovetailError::sql("22003", "value overflows numeric format"));
+    }
+    if scale < 0 {
+        digits.push_str(&"0".repeat(-scale as usize));
+        scale = 0;
+    }
+    let scale = scale as usize;
+    if digits.len() <= scale {
+        digits.insert_str(0, &"0".repeat(scale + 1 - digits.len()));
+    }
+    let zeros = digits.len() - scale - 1;
+    let leading = digits.bytes().take_while(|b| *b == b'0').count().min(zeros);
+    digits.drain(..leading);
+    if scale > 0 {
+        digits.insert(digits.len() - scale, '.');
+    }
+    if negative && digits.bytes().any(|b| (b'1'..=b'9').contains(&b)) {
+        digits.insert(0, '-');
+    }
+    Ok(digits)
+}
+
+/// Reads JSON text. Of equal keys in an object the last one is kept.
+pub fn parse_json_to_djb(json_text: &str, dict: &JsonKeyDict) -> Result<Vec<u8>> {
+    let mut out = Vec::with_capacity(json_text.len());
+    let mut parser = Parser { text: json_text, pos: 0, dict, open: Vec::with_capacity(16) };
+    parser.value(&mut out, 0)?;
+    parser.skip_space();
+    if parser.pos < json_text.len() {
+        return Err(invalid("unexpected characters at the end"));
+    }
+    Ok(out)
+}
+
+const MAX_NESTING: usize = 500;
+
+struct Parser<'a> {
+    text: &'a str,
     pos: usize,
     dict: &'a JsonKeyDict,
     /// Entries of the objects and arrays being parsed, the innermost last. Arrays have no keys.
     open: Vec<(KeyId, usize)>,
 }
 
-impl<'a> DirectDjbParser<'a> {
-    #[inline]
-    fn skip_ws(&mut self) {
-        while self.pos < self.bytes.len() {
-            match self.bytes[self.pos] {
-                b' ' | b'\t' | b'\n' | b'\r' => self.pos += 1,
-                _ => break,
-            }
-        }
-    }
-
-    #[inline]
+impl<'a> Parser<'a> {
     fn peek(&self) -> Option<u8> {
-        self.bytes.get(self.pos).copied()
+        self.text.as_bytes().get(self.pos).copied()
     }
 
-    /// Returns `Ok(true)` if encoded directly, `Ok(false)` to request AST fallback (escapes).
-    fn parse_value_into(&mut self, out: &mut Vec<u8>, depth: usize) -> Result<bool> {
-        if depth > 128 {
-            return Err(DovetailError::InvalidArgument(
-                "JSON nesting depth limit exceeded".into(),
-            ));
-        }
-        self.skip_ws();
-        let b = self
-            .peek()
-            .ok_or_else(|| DovetailError::InvalidArgument("Unexpected EOF in JSON".into()))?;
-        match b {
-            b'n' => {
-                if self.bytes.get(self.pos..self.pos + 4) == Some(b"null") {
-                    self.pos += 4;
-                    out.push(WIRE_NULL);
-                    Ok(true)
-                } else {
-                    Err(DovetailError::InvalidArgument("Invalid JSON literal".into()))
-                }
-            }
-            b't' => {
-                if self.bytes.get(self.pos..self.pos + 4) == Some(b"true") {
-                    self.pos += 4;
-                    out.push(WIRE_TRUE);
-                    Ok(true)
-                } else {
-                    Err(DovetailError::InvalidArgument("Invalid JSON literal".into()))
-                }
-            }
-            b'f' => {
-                if self.bytes.get(self.pos..self.pos + 5) == Some(b"false") {
-                    self.pos += 5;
-                    out.push(WIRE_FALSE);
-                    Ok(true)
-                } else {
-                    Err(DovetailError::InvalidArgument("Invalid JSON literal".into()))
-                }
-            }
-            b'"' => match self.parse_unescaped_str_slice()? {
-                Some(s) => {
-                    encode_str_compact(s.as_bytes(), out);
-                    Ok(true)
-                }
-                None => Ok(false),
-            },
-            b'-' | b'0'..=b'9' => {
-                self.parse_number_into(out)?;
-                Ok(true)
-            }
-            b'[' => self.parse_array_into(out, depth + 1),
-            b'{' => self.parse_object_into(out, depth + 1),
-            other => Err(DovetailError::InvalidArgument(format!(
-                "Unexpected byte '{}' at JSON offset {}",
-                other as char, self.pos
-            ))),
+    fn skip_space(&mut self) {
+        while matches!(self.peek(), Some(b' ' | b'\t' | b'\n' | b'\r')) {
+            self.pos += 1;
         }
     }
 
-    /// Scans a JSON string zero-copy if it contains no backslash escapes. Returns `Ok(None)` if escaped.
-    #[inline]
-    fn parse_unescaped_str_slice(&mut self) -> Result<Option<&'a str>> {
-        self.pos += 1; // skip opening '"'
+    fn eat(&mut self, byte: u8) -> bool {
+        let found = self.peek() == Some(byte);
+        self.pos += found as usize;
+        found
+    }
+
+    fn value(&mut self, out: &mut Vec<u8>, depth: usize) -> Result<()> {
+        if depth > MAX_NESTING {
+            return Err(DovetailError::sql("54001", "JSON is nested too deeply"));
+        }
+        self.skip_space();
+        match self.peek().ok_or_else(|| invalid("unexpected end"))? {
+            b'"' => {
+                let s = self.string()?;
+                encode_str_compact(s.as_bytes(), out);
+                Ok(())
+            }
+            b'-' | b'0'..=b'9' => self.number(out),
+            b'[' => self.array(out, depth + 1),
+            b'{' => self.object(out, depth + 1),
+            _ => {
+                for (word, tag) in [("null", WIRE_NULL), ("true", WIRE_TRUE), ("false", WIRE_FALSE)] {
+                    if self.text.as_bytes()[self.pos..].starts_with(word.as_bytes()) {
+                        self.pos += word.len();
+                        out.push(tag);
+                        return Ok(());
+                    }
+                }
+                Err(invalid("unexpected token"))
+            }
+        }
+    }
+
+    fn string(&mut self) -> Result<Cow<'a, str>> {
+        self.pos += 1;
         let start = self.pos;
-        while self.pos < self.bytes.len() {
-            let b = self.bytes[self.pos];
-            if b == b'"' {
-                let s = std::str::from_utf8(&self.bytes[start..self.pos]).map_err(|_| {
-                    DovetailError::InvalidArgument("Invalid UTF-8 in JSON string".into())
-                })?;
-                self.pos += 1;
-                return Ok(Some(s));
+        let mut unescaped: Option<String> = None;
+        let mut copied = start;
+        loop {
+            match self.peek().ok_or_else(|| invalid("unterminated string"))? {
+                b'"' => {
+                    let rest = &self.text[copied..self.pos];
+                    self.pos += 1;
+                    return Ok(match unescaped {
+                        None => Cow::Borrowed(rest),
+                        Some(mut s) => {
+                            s.push_str(rest);
+                            Cow::Owned(s)
+                        }
+                    });
+                }
+                b'\\' => {
+                    let out = unescaped.get_or_insert_default();
+                    out.push_str(&self.text[copied..self.pos]);
+                    self.pos += 1;
+                    let c = self.escape()?;
+                    unescaped.get_or_insert_default().push(c);
+                    copied = self.pos;
+                }
+                0..0x20 => return Err(invalid("control characters in a string must be escaped")),
+                _ => self.pos += 1,
             }
-            if b == b'\\' || b < 0x20 {
-                return Ok(None);
-            }
-            self.pos += 1;
         }
-        Err(DovetailError::InvalidArgument(
-            "Unterminated JSON string".into(),
-        ))
     }
 
-    #[inline]
-    fn parse_number_into(&mut self, out: &mut Vec<u8>) -> Result<()> {
-        let start = self.pos;
-        let mut is_float = false;
-        let neg = if self.peek() == Some(b'-') {
-            self.pos += 1;
-            true
-        } else {
-            false
-        };
-        let digits_start = self.pos;
-        let mut acc: i64 = 0;
-        let mut overflow = false;
-        while let Some(b @ b'0'..=b'9') = self.peek() {
-            let d = (b - b'0') as i64;
-            if !overflow {
-                match acc.checked_mul(10).and_then(|v| v.checked_add(d)) {
-                    Some(v) => acc = v,
-                    None => overflow = true,
+    fn escape(&mut self) -> Result<char> {
+        let byte = self.peek().ok_or_else(|| invalid("unterminated string"))?;
+        if !byte.is_ascii() {
+            return Err(invalid("invalid escape sequence"));
+        }
+        self.pos += 1;
+        Ok(match byte {
+            b'"' | b'\\' | b'/' => byte as char,
+            b'b' => '\x08',
+            b'f' => '\x0c',
+            b'n' => '\n',
+            b'r' => '\r',
+            b't' => '\t',
+            b'u' => {
+                let mut code = self.hex()?;
+                if (0xd800..0xdc00).contains(&code) && self.eat(b'\\') && self.eat(b'u') {
+                    let low = self.hex()?;
+                    if !(0xdc00..0xe000).contains(&low) {
+                        return Err(invalid("invalid surrogate pair"));
+                    }
+                    code = 0x10000 + ((code - 0xd800) << 10) + (low - 0xdc00);
                 }
+                if code == 0 {
+                    return Err(DovetailError::sql("22P05", "unsupported Unicode escape sequence"));
+                }
+                char::from_u32(code).ok_or_else(|| invalid("invalid surrogate pair"))?
             }
+            _ => return Err(invalid("invalid escape sequence")),
+        })
+    }
+
+    fn hex(&mut self) -> Result<u32> {
+        let mut code = 0;
+        for _ in 0..4 {
+            let digit = self.peek().and_then(|b| (b as char).to_digit(16));
+            code = code * 16 + digit.ok_or_else(|| invalid("\"\\u\" must be followed by four hexadecimal digits"))?;
             self.pos += 1;
         }
-        if self.pos == digits_start {
-            return Err(DovetailError::InvalidArgument("Invalid JSON number".into()));
-        }
-        if self.peek() == Some(b'.') {
-            is_float = true;
+        Ok(code)
+    }
+
+    fn digits(&mut self) -> Result<usize> {
+        let start = self.pos;
+        while matches!(self.peek(), Some(b'0'..=b'9')) {
             self.pos += 1;
-            while let Some(b'0'..=b'9') = self.peek() {
-                self.pos += 1;
-            }
+        }
+        if self.pos == start {
+            return Err(invalid("invalid number"));
+        }
+        Ok(self.pos - start)
+    }
+
+    fn number(&mut self, out: &mut Vec<u8>) -> Result<()> {
+        let start = self.pos;
+        self.eat(b'-');
+        let zero = self.peek() == Some(b'0');
+        if self.digits()? > 1 && zero {
+            return Err(invalid("invalid number"));
+        }
+        if self.eat(b'.') {
+            self.digits()?;
         }
         if matches!(self.peek(), Some(b'e' | b'E')) {
-            is_float = true;
             self.pos += 1;
             if matches!(self.peek(), Some(b'+' | b'-')) {
                 self.pos += 1;
             }
-            while let Some(b'0'..=b'9') = self.peek() {
-                self.pos += 1;
+            self.digits()?;
+        }
+        if self.peek().is_some_and(|b| b.is_ascii_alphanumeric()) {
+            return Err(invalid("invalid number"));
+        }
+        encode_number(&self.text[start..self.pos], out)
+    }
+
+    fn array(&mut self, out: &mut Vec<u8>, depth: usize) -> Result<()> {
+        self.pos += 1;
+        let (start, first) = (out.len(), self.open.len());
+        self.skip_space();
+        if !self.eat(b']') {
+            loop {
+                self.open.push((0, out.len() - start));
+                self.value(out, depth)?;
+                self.skip_space();
+                if self.eat(b']') {
+                    break;
+                }
+                if !self.eat(b',') {
+                    return Err(invalid("expected \",\" or \"]\""));
+                }
             }
         }
-        if !is_float && !overflow {
-            let val = if neg { -acc } else { acc };
-            encode_int_compact(val, out);
-            return Ok(());
-        }
-        let s = std::str::from_utf8(&self.bytes[start..self.pos])
-            .map_err(|_| DovetailError::InvalidArgument("Invalid JSON number".into()))?;
-        if !is_float {
-            if let Ok(i) = s.parse::<i64>() {
-                encode_int_compact(i, out);
-                return Ok(());
-            }
-        }
-        let f = s
-            .parse::<f64>()
-            .map_err(|_| DovetailError::InvalidArgument(format!("Invalid JSON number '{}'", s)))?;
-        out.push(WIRE_FLOAT64);
-        out.extend_from_slice(&f.to_le_bytes());
+        close_array(out, start, self.open[first..].iter().map(|&(_, offset)| offset));
+        self.open.truncate(first);
         Ok(())
     }
 
-    fn parse_array_into(&mut self, out: &mut Vec<u8>, depth: usize) -> Result<bool> {
-        self.pos += 1; // skip '['
-        self.skip_ws();
-        if self.peek() == Some(b']') {
-            self.pos += 1;
-            close_array(out, out.len(), [].into_iter());
-            return Ok(true);
-        }
+    fn object(&mut self, out: &mut Vec<u8>, depth: usize) -> Result<()> {
+        self.pos += 1;
         let (start, first) = (out.len(), self.open.len());
-        loop {
-            self.open.push((0, out.len() - start));
-            if !self.parse_value_into(out, depth)? {
-                return Ok(false);
-            }
-            self.skip_ws();
-            match self.peek() {
-                Some(b',') => self.pos += 1,
-                Some(b']') => {
-                    self.pos += 1;
-                    close_array(out, start, self.open[first..].iter().map(|&(_, offset)| offset));
-                    self.open.truncate(first);
-                    return Ok(true);
+        self.skip_space();
+        if !self.eat(b'}') {
+            loop {
+                self.skip_space();
+                if self.peek() != Some(b'"') {
+                    return Err(invalid("expected a string as key"));
                 }
-                _ => {
-                    return Err(DovetailError::InvalidArgument(format!(
-                        "Expected ',' or ']' in JSON array at offset {}",
-                        self.pos
-                    )));
+                let key = self.string()?;
+                let previous = self.open[first..].last().map(|(k, _)| *k);
+                let key = self.dict.intern_after(previous, &key);
+                self.skip_space();
+                if !self.eat(b':') {
+                    return Err(invalid("expected \":\""));
                 }
-            }
-        }
-    }
-
-    fn parse_object_into(&mut self, out: &mut Vec<u8>, depth: usize) -> Result<bool> {
-        self.pos += 1; // skip '{'
-        self.skip_ws();
-        if self.peek() == Some(b'}') {
-            self.pos += 1;
-            close_object(out, out.len(), &[]);
-            return Ok(true);
-        }
-
-        let (start, first) = (out.len(), self.open.len());
-        let mut has_dups = false;
-
-        loop {
-            self.skip_ws();
-            if self.peek() != Some(b'"') {
-                return Err(DovetailError::InvalidArgument(format!(
-                    "Expected string key in JSON object at offset {}",
-                    self.pos
-                )));
-            }
-            let Some(key_str) = self.parse_unescaped_str_slice()? else {
-                return Ok(false);
-            };
-            let previous = self.open[first..].last().map(|(k, _)| *k);
-            let kid = self.dict.intern_after(previous, key_str);
-
-            self.skip_ws();
-            if self.peek() != Some(b':') {
-                return Err(DovetailError::InvalidArgument(format!(
-                    "Expected ':' after key in JSON object at offset {}",
-                    self.pos
-                )));
-            }
-            self.pos += 1;
-
-            let val_off = out.len() - start;
-            if !self.parse_value_into(out, depth)? {
-                return Ok(false);
-            }
-            // Track insertion order so duplicate keys keep the last value (PostgreSQL jsonb semantics)
-            if self.open[first..].iter().any(|(k, _)| *k == kid) {
-                has_dups = true;
-            }
-            self.open.push((kid, val_off));
-
-            self.skip_ws();
-            match self.peek() {
-                Some(b',') => self.pos += 1,
-                Some(b'}') => {
-                    self.pos += 1;
-                    if has_dups {
-                        // Keep only the last occurrence of each KeyId
-                        let mut deduped: Vec<(KeyId, usize)> = Vec::new();
-                        for (k, off) in self.open.drain(first..) {
-                            if let Some(slot) = deduped.iter_mut().find(|(ek, _)| *ek == k) {
-                                slot.1 = off;
-                            } else {
-                                deduped.push((k, off));
-                            }
-                        }
-                        self.open.append(&mut deduped);
-                    }
-                    let entries = &mut self.open[first..];
-                    entries.sort_unstable_by_key(|(k, _)| *k);
-                    close_object(out, start, entries);
-                    self.open.truncate(first);
-                    return Ok(true);
+                self.open.push((key, out.len() - start));
+                self.value(out, depth)?;
+                self.skip_space();
+                if self.eat(b'}') {
+                    break;
                 }
-                _ => {
-                    return Err(DovetailError::InvalidArgument(format!(
-                        "Expected ',' or '}}' in JSON object at offset {}",
-                        self.pos
-                    )));
+                if !self.eat(b',') {
+                    return Err(invalid("expected \",\" or \"}\""));
                 }
             }
         }
+        let entries = &mut self.open[first..];
+        // Entries with the same key stay in their order, so the last one can be found.
+        entries.sort_by_key(|(k, _)| *k);
+        if entries.windows(2).any(|w| w[0].0 == w[1].0) {
+            let kept: Vec<(KeyId, usize)> = (0..entries.len())
+                .filter(|&i| entries.get(i + 1).is_none_or(|next| next.0 != entries[i].0))
+                .map(|i| entries[i])
+                .collect();
+            // Copies the values, so that the replaced ones do not take space.
+            let body = out.split_off(start);
+            let object = build_object(kept.iter().map(|&(k, offset)| (k, DjbRef { data: &body[offset..] }.as_bytes())));
+            out.extend(object);
+        } else {
+            close_object(out, start, entries);
+        }
+        self.open.truncate(first);
+        Ok(())
     }
 }
 
@@ -578,7 +576,7 @@ pub struct DjbRef<'a> {
 impl<'a> DjbRef<'a> {
     #[inline]
     pub fn new(data: &'a [u8]) -> Result<Self> {
-        if data.is_empty() || data[0] > WIRE_OBJ16 {
+        if data.is_empty() || data[0] > WIRE_NUMBER {
             return Err(DovetailError::Corruption("Invalid DJB binary header".into()));
         }
         Ok(Self { data })
@@ -598,6 +596,7 @@ impl<'a> DjbRef<'a> {
             WIRE_INT32 => 5,
             WIRE_INT64 | WIRE_FLOAT64 => 9,
             WIRE_STR8 => 2 + self.data[1] as usize,
+            WIRE_NUMBER => 3 + u16::from_le_bytes([self.data[1], self.data[2]]) as usize,
             WIRE_STR32 => 5 + u32::from_le_bytes(self.data[1..5].try_into().unwrap()) as usize,
             WIRE_ARR16 | WIRE_OBJ16 => {
                 u16::from_le_bytes(self.data[1..3].try_into().unwrap()) as usize
@@ -616,7 +615,7 @@ impl<'a> DjbRef<'a> {
             WIRE_FALSE => DjbTag::False,
             WIRE_TRUE => DjbTag::True,
             WIRE_INT16 | WIRE_INT32 | WIRE_INT64 => DjbTag::Int64,
-            WIRE_FLOAT64 => DjbTag::Float64,
+            WIRE_FLOAT64 | WIRE_NUMBER => DjbTag::Float64,
             WIRE_STR8 | WIRE_STR32 => DjbTag::String,
             WIRE_ARR16 | WIRE_ARR32 => DjbTag::Array,
             WIRE_OBJ16 | WIRE_OBJ32 => DjbTag::Object,
@@ -665,7 +664,21 @@ impl<'a> DjbRef<'a> {
         match self.data[0] {
             WIRE_FLOAT64 => Some(f64::from_le_bytes(self.data[1..9].try_into().unwrap())),
             WIRE_INT16 | WIRE_INT32 | WIRE_INT64 => self.as_i64().map(|v| v as f64),
+            WIRE_NUMBER => self.digits()?.parse().ok(),
             _ => None,
+        }
+    }
+
+    fn digits(&self) -> Option<&'a str> {
+        std::str::from_utf8(&self.data[3..self.encoded_len()]).ok()
+    }
+
+    /// A number with all its digits.
+    pub fn number_text(&self) -> Option<String> {
+        match self.data[0] {
+            WIRE_NUMBER => self.digits().map(str::to_owned),
+            WIRE_FLOAT64 => self.as_f64().map(|n| n.to_string()),
+            _ => self.as_i64().map(|n| n.to_string()),
         }
     }
 
@@ -838,46 +851,99 @@ impl<'a> DjbRef<'a> {
         Some(cur)
     }
 
+    /// The value as `->>` gives it, which is `None` for null.
     pub fn to_pg_text(&self, dict: &JsonKeyDict) -> Option<String> {
         match self.tag() {
             DjbTag::Null => None,
-            DjbTag::False => Some("false".into()),
-            DjbTag::True => Some("true".into()),
-            DjbTag::Int64 => Some(self.as_i64().unwrap().to_string()),
-            DjbTag::Float64 => Some(self.as_f64().unwrap().to_string()),
-            DjbTag::String => Some(self.as_str().unwrap().to_owned()),
-            DjbTag::Array | DjbTag::Object => Some(self.to_owned_value(dict).to_json_string()),
+            DjbTag::String => self.as_str().map(str::to_owned),
+            _ => Some(self.to_json_string(dict)),
         }
     }
 
-    pub fn to_owned_value(&self, dict: &JsonKeyDict) -> JsonValue {
+    pub fn to_json_string(&self, dict: &JsonKeyDict) -> String {
+        let mut out = String::new();
+        self.write_json(dict, None, &mut out);
+        out
+    }
+
+    pub fn to_json_pretty(&self, dict: &JsonKeyDict) -> String {
+        let mut out = String::new();
+        self.write_json(dict, Some(0), &mut out);
+        out
+    }
+
+    /// The members of an object in PostgreSQL's order: short keys first.
+    pub fn sorted_entries(&self, dict: &JsonKeyDict) -> Vec<(String, DjbRef<'a>)> {
+        let entries = self.object_entries().into_iter().flatten();
+        let mut entries: Vec<_> = entries.map(|(k, v)| (dict.resolve(k).unwrap_or_default(), v)).collect();
+        entries.sort_by(|(a, _), (b, _)| a.len().cmp(&b.len()).then_with(|| a.cmp(b)));
+        entries
+    }
+
+    /// `indent` is the depth if every member gets its own line.
+    fn write_json(&self, dict: &JsonKeyDict, indent: Option<usize>, out: &mut String) {
+        let separate = |out: &mut String, first: bool, depth: usize| {
+            if !first {
+                out.push_str(if indent.is_some() { "," } else { ", " });
+            }
+            if indent.is_some() {
+                out.push('\n');
+                out.extend(std::iter::repeat_n("    ", depth));
+            }
+        };
+        let depth = indent.unwrap_or(0);
+        let inner = indent.map(|n| n + 1);
         match self.tag() {
-            DjbTag::Null => JsonValue::Null,
-            DjbTag::False => JsonValue::Bool(false),
-            DjbTag::True => JsonValue::Bool(true),
-            DjbTag::Int64 => JsonValue::Int(self.as_i64().unwrap()),
-            DjbTag::Float64 => JsonValue::Float(self.as_f64().unwrap()),
-            DjbTag::String => JsonValue::String(self.as_str().unwrap().to_owned()),
+            DjbTag::Null => out.push_str("null"),
+            DjbTag::False => out.push_str("false"),
+            DjbTag::True => out.push_str("true"),
+            DjbTag::Int64 | DjbTag::Float64 => out.push_str(&self.number_text().unwrap_or_default()),
+            DjbTag::String => push_json_string(self.as_str().unwrap_or(""), out),
             DjbTag::Array => {
-                let items = self
-                    .array_iter()
-                    .unwrap()
-                    .map(|e| e.to_owned_value(dict))
-                    .collect();
-                JsonValue::Array(items)
+                out.push('[');
+                for (i, item) in self.array_iter().into_iter().flatten().enumerate() {
+                    separate(out, i == 0, depth + 1);
+                    item.write_json(dict, inner, out);
+                }
+                if self.array_len() != Some(0) {
+                    separate(out, true, depth);
+                }
+                out.push(']');
             }
             DjbTag::Object => {
-                let mut map = BTreeMap::new();
-                for (kid, val) in self.object_entries().unwrap() {
-                    let key = dict
-                        .resolve(kid)
-                        .unwrap_or_else(|| format!("__unknown_{}", kid));
-                    map.insert(key, val.to_owned_value(dict));
+                out.push('{');
+                for (i, (key, value)) in self.sorted_entries(dict).into_iter().enumerate() {
+                    separate(out, i == 0, depth + 1);
+                    push_json_string(&key, out);
+                    out.push_str(": ");
+                    value.write_json(dict, inner, out);
                 }
-                JsonValue::Object(map)
+                if self.object_len() != Some(0) {
+                    separate(out, true, depth);
+                }
+                out.push('}');
             }
         }
     }
+}
+
+/// Appends a text as a JSON string.
+pub fn push_json_string(s: &str, out: &mut String) {
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\x08' => out.push_str("\\b"),
+            '\x0c' => out.push_str("\\f"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
 }
 
 pub struct ObjectEntriesIter<'a> {

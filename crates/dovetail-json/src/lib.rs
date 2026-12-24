@@ -2,192 +2,175 @@ pub mod dict;
 pub mod djb;
 pub mod gin;
 pub mod ops;
-pub mod value;
 
 pub use dict::{JsonKeyDict, KeyId};
 pub use djb::{
-    compile_json_path, compile_path_segments, encode_djb, encode_djb_into, parse_json_to_djb,
-    CompiledPathStep, DjbRef, DjbTag,
+    build_array, build_bool, build_null, build_number, build_object, build_string, compile_json_path,
+    compile_path_segments, parse_json_to_djb, push_json_string, CompiledPathStep, DjbRef, DjbTag,
 };
-pub use gin::{
-    extract_gin_contains_query_tokens, extract_gin_doc_tokens, gin_key_exists_token,
-};
+pub use gin::{extract_gin_contains_query_tokens, extract_gin_doc_tokens, gin_key_exists_token};
 pub use ops::{
-    djb_equals, jsonb_array_elements, jsonb_array_elements_text, jsonb_array_length, jsonb_each,
-    jsonb_each_text, jsonb_insert, jsonb_object_keys, jsonb_path_query, jsonb_pretty, jsonb_set,
-    jsonb_strip_nulls, jsonb_typeof, op_all_keys_exist, op_any_key_exists, op_arrow_idx,
-    op_arrow_key, op_arrow_text_idx, op_arrow_text_key, op_concat, op_contained_by, op_contains,
-    op_delete_index, op_delete_key, op_delete_keys, op_delete_path, op_hash_arrow,
-    op_hash_arrow_text, op_key_exists, op_path_exists, op_path_match,
+    djb_equals, get_path, jsonb_insert, jsonb_set, jsonb_strip_nulls, op_concat, op_contains, op_delete_index,
+    op_delete_keys, op_delete_path, op_key_exists,
 };
-pub use value::JsonValue;
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// Parsing directly must give the same bytes as encoding the parsed value, for all header sizes.
-    #[test]
-    fn direct_parser_agrees_with_encoder() {
-        let long = "x".repeat(40_000);
-        let list = |n: usize| (0..n).map(|i| i.to_string()).collect::<Vec<_>>().join(",");
-        // Sorted, as the encoder writes the values in key order.
-        let object = |n: usize, value: &str| {
-            let fields: Vec<_> = (0..n).map(|i| format!(r#""k{i:05}":{value}"#)).collect();
-            format!("{{{}}}", fields.join(","))
-        };
-        let mut docs = vec!["[]".into(), "{}".into(), "[[],{},[{}]]".into(), " [ 1 , -2.5e3 , \"a\" , null ] ".into()];
-        for n in [1, 5, 255, 256, 300] {
-            docs.push(format!("[{}]", list(n)));
-            docs.push(object(n, "7"));
-            docs.push(object(n, &format!("[{}]", list(n))));
-            docs.push(format!(r#"{{"k00000":[{},{}],"k00001":{}}}"#, object(n, "[true]"), list(n), object(3, "{}")));
+    fn text(json: &str, dict: &JsonKeyDict) -> Result<String, String> {
+        match parse_json_to_djb(json, dict) {
+            Ok(djb) => Ok(DjbRef::new(&djb).unwrap().to_json_string(dict)),
+            Err(dovetail_common::DovetailError::Sql { code, .. }) => Err(code.into()),
+            Err(other) => panic!("{other}"),
         }
-        docs.push(format!(r#"{{"k00000":"{long}","k00001":{{"k00000":"{long}"}},"k00002":[1,"{long}"]}}"#));
-        // Around the largest size of the short headers.
+    }
+
+    /// The answers are PostgreSQL's.
+    #[test]
+    fn reads_and_writes_json_like_postgresql() {
+        let dict = JsonKeyDict::new();
+        for (json, expected) in [
+            (r#" {"bb":1,"a":[1,2,{}],"a":[]} "#, Ok(r#"{"a": [], "bb": 1}"#)),
+            (r#"{"b":{"x":1,"x":{"y":2,"y":3}},"a":1}"#, Ok(r#"{"a": 1, "b": {"x": {"y": 3}}}"#)),
+            ("1.10", Ok("1.10")),
+            ("-0", Ok("0")),
+            ("-0.0", Ok("0.0")),
+            ("1e5", Ok("100000")),
+            ("1.5E-3", Ok("0.0015")),
+            ("0.1", Ok("0.1")),
+            ("12345678901234567890", Ok("12345678901234567890")),
+            ("9223372036854775808", Ok("9223372036854775808")),
+            ("1e400000", Err("22003")),
+            (r#""x\"y\\z\u015f\n\ud83d\ude00/\/""#, Ok(r#""x\"y\\zş\n😀//""#)),
+            ("\"ş\u{1f600}\"", Ok("\"ş\u{1f600}\"")),
+            (r#""\ud83d""#, Err("22P02")),
+            (r#""\ud83d\u0041""#, Err("22P02")),
+            (r#""\u0000""#, Err("22P05")),
+            ("01", Err("22P02")),
+            ("1.", Err("22P02")),
+            (".5", Err("22P02")),
+            ("1x", Err("22P02")),
+            ("\"a\nb\"", Err("22P02")),
+            ("", Err("22P02")),
+            ("nul", Err("22P02")),
+            ("[1,]", Err("22P02")),
+            ("[1", Err("22P02")),
+            (r#"{"a"}"#, Err("22P02")),
+            (r#"{"a":1,}"#, Err("22P02")),
+            ("[1] 2", Err("22P02")),
+        ] {
+            assert_eq!(text(json, &dict), expected.map(str::to_owned).map_err(str::to_owned), "{json}");
+        }
+        assert_eq!(text(&"[".repeat(100_000), &dict), Err("54001".into()));
+    }
+
+    /// Values of all sizes, as the headers have a short and a long form.
+    #[test]
+    fn values_of_all_sizes_survive() {
+        let list = |n: usize| (0..n).map(|i| i.to_string()).collect::<Vec<_>>().join(", ");
+        let object = |n: usize, value: &str| {
+            let fields: Vec<_> = (0..n).map(|i| format!(r#""k{i:05}": {value}"#)).collect();
+            format!("{{{}}}", fields.join(", "))
+        };
+        let mut docs = vec![];
+        for n in [0, 1, 5, 255, 256, 300] {
+            docs.push(format!("[{}]", list(n)));
+            docs.push(object(n, &format!("[{}]", list(n))));
+            docs.push(format!(r#"{{"k00000": [{}, [{}]], "k00001": {}}}"#, object(n, "[true]"), list(n), object(3, "{}")));
+        }
         for n in 65_520..65_540 {
             docs.push(format!(r#"["{}"]"#, "y".repeat(n)));
-            docs.push(format!(r#"{{"k00000":"{}"}}"#, "y".repeat(n)));
+            docs.push(format!(r#"{{"k00000": "{}"}}"#, "y".repeat(n)));
         }
-        for first_key in [0, 65_400] {
+        for other_keys in [0, 65_400] {
             let dict = JsonKeyDict::new();
-            for i in 0..first_key {
+            for i in 0..other_keys {
                 dict.intern(&format!("other{i}"));
             }
-            for i in 0..300 {
-                dict.intern(&format!("k{i:05}"));
-            }
             for doc in &docs {
-                let direct = parse_json_to_djb(doc, &dict).unwrap();
-                let value = JsonValue::parse(doc).unwrap();
-                let encoded = encode_djb(&value, &dict);
-                assert!(direct == encoded, "{:.100}", doc);
-                let djb = DjbRef::new(&direct).unwrap();
-                assert!(djb.encoded_len() == direct.len(), "{:.100}", doc);
-                assert!(djb.to_owned_value(&dict) == value, "{:.100}", doc);
+                assert_eq!(text(doc, &dict).as_ref(), Ok(doc));
             }
         }
     }
 
     #[test]
-    fn repeated_and_unordered_keys() {
+    fn operators_agree_with_postgresql() {
         let dict = JsonKeyDict::new();
-        for doc in [
-            r#"{"a":1,"b":{"c":2,"a":3},"d":4}"#,
-            r#"{"d":4,"b":{"a":3,"c":2},"a":1}"#,
-            r#"{"d":0,"b":[9,{"a":1}],"b":{"c":0,"a":3,"c":2},"a":1,"d":4}"#,
+        let json = |s: &str| parse_json_to_djb(s, &dict).unwrap();
+        let read = |b: &[u8]| DjbRef::new(b).unwrap().to_json_string(&dict);
+        let contains = |a: &str, b: &str| op_contains(DjbRef::new(&json(a)).unwrap(), DjbRef::new(&json(b)).unwrap());
+        for (a, b, expected) in [
+            (r#"{"a":{"b":1,"c":2}}"#, r#"{"a":{"b":1.0}}"#, true),
+            ("[1,2,3]", "[3,1,1]", true),
+            (r#"["foo","bar"]"#, r#""bar""#, true),
+            ("[[1,2]]", "[1]", false),
+            ("[[1,2]]", "1", false),
+            ("[[1,2]]", "[[1]]", true),
+            ("1", "[1]", false),
+            (r#"{"a":[1]}"#, r#"{"a":1}"#, false),
         ] {
-            let djb = parse_json_to_djb(doc, &dict).unwrap();
-            let value = DjbRef::new(&djb).unwrap().to_owned_value(&dict);
-            assert_eq!(value, JsonValue::parse(r#"{"a":1,"b":{"a":3,"c":2},"d":4}"#).unwrap());
+            assert_eq!(contains(a, b), expected, "{a} @> {b}");
         }
-        assert_eq!(dict.len(), 4);
-        for broken in [r#"{"a":1"#, r#"[1,{"a":2]"#, r#"{"a"}"#, "[1,", "[1] 2"] {
-            assert!(parse_json_to_djb(broken, &dict).is_err(), "{broken}");
+
+        let doc = json(r#"{"a":{"b":[1,2]},"n":null}"#);
+        let doc = DjbRef::new(&doc).unwrap();
+        let new = json("9");
+        let new = DjbRef::new(&new).unwrap();
+        let edited = [
+            jsonb_set(doc, &["a", "b", "-1"], new, true, &dict).unwrap(),
+            jsonb_set(doc, &["a", "b", "7"], new, true, &dict).unwrap(),
+            jsonb_set(doc, &["x"], new, false, &dict).unwrap(),
+            jsonb_set(doc, &["x", "y"], new, true, &dict).unwrap(),
+            jsonb_insert(doc, &["a", "b", "0"], new, true, &dict).unwrap(),
+            op_delete_path(doc, &["a", "b", "0"], &dict).unwrap(),
+            op_delete_keys(doc, &["a", "zz"], &dict).unwrap(),
+            jsonb_strip_nulls(doc),
+        ];
+        let expected = [
+            r#"{"a": {"b": [1, 9]}, "n": null}"#,
+            r#"{"a": {"b": [1, 2, 9]}, "n": null}"#,
+            r#"{"a": {"b": [1, 2]}, "n": null}"#,
+            r#"{"a": {"b": [1, 2]}, "n": null}"#,
+            r#"{"a": {"b": [1, 9, 2]}, "n": null}"#,
+            r#"{"a": {"b": [2]}, "n": null}"#,
+            r#"{"n": null}"#,
+            r#"{"a": {"b": [1, 2]}}"#,
+        ];
+        assert_eq!(edited.map(|e| read(&e)), expected);
+        assert!(jsonb_set(doc, &["a", "b", "x"], new, true, &dict).is_err());
+        assert!(jsonb_insert(doc, &["a"], new, false, &dict).is_err());
+        assert!(op_delete_index(doc, 0).is_err());
+        assert_eq!(get_path(doc, &["a", "b", "-1"], &dict).unwrap().as_i64(), Some(2));
+        let path = compile_json_path("$.a.b", &dict).unwrap();
+        assert_eq!(doc.extract_compiled_path(&path).unwrap().array_len(), Some(2));
+    }
+
+    /// A row must have all tokens of a document that it contains, else an index misses it.
+    #[test]
+    fn index_tokens_of_a_part_are_among_those_of_the_whole() {
+        let dict = JsonKeyDict::new();
+        let json = |s: &str| parse_json_to_djb(s, &dict).unwrap();
+        for (doc, part) in [
+            (r#"{"u":{"id":1.0,"c":"x"},"tags":["a","b"]}"#, r#"{"tags":["b"],"u":{"id":1}}"#),
+            (r#"["foo","bar"]"#, r#""bar""#),
+            ("[[1,2],3]", "[[2]]"),
+        ] {
+            let (doc, part) = (json(doc), json(part));
+            let (doc, part) = (DjbRef::new(&doc).unwrap(), DjbRef::new(&part).unwrap());
+            assert!(op_contains(doc, part));
+            let tokens = extract_gin_doc_tokens(doc);
+            assert!(extract_gin_contains_query_tokens(part).iter().all(|t| tokens.contains(t)));
         }
     }
 
     #[test]
-    fn full_postgresql_jsonb_operator_parity_and_gin_tokens() {
+    fn dictionary_survives_saving() {
         let dict = JsonKeyDict::new();
-        let raw = r#"{
-            "user": {"id": 42, "name": "Serkan", "address": {"city": "Istanbul", "zip": 34000}},
-            "tags": ["rust", "database", "vip"],
-            "items": [
-                {"sku": "A1", "price": 120},
-                {"sku": "B2", "price": 45},
-                {"sku": "C3", "price": 300}
-            ],
-            "note": null
-        }"#;
-
-        let djb_bytes = parse_json_to_djb(raw, &dict).unwrap();
-        let doc = DjbRef::new(&djb_bytes).unwrap();
-
-        // 1. Access operators: ->, ->>, #>, #>>
-        assert_eq!(
-            op_hash_arrow_text(doc, &["user", "address", "city"], &dict).as_deref(),
-            Some("Istanbul")
-        );
-        assert_eq!(
-            op_hash_arrow(doc, &["items", "-1", "price"], &dict)
-                .unwrap()
-                .as_i64(),
-            Some(300)
-        );
-        assert_eq!(
-            op_arrow_text_idx(op_arrow_key(doc, "tags", &dict).unwrap(), 0, &dict).as_deref(),
-            Some("rust")
-        );
-
-        // Pre-compiled path zero-copy lookup
-        let compiled = compile_json_path("$.user.address.city", &dict).unwrap();
-        assert_eq!(
-            doc.extract_compiled_path(&compiled).unwrap().as_str(),
-            Some("Istanbul")
-        );
-
-        // 2. Containment & existence: @>, <@, ?, ?|, ?&
-        let probe1 = parse_json_to_djb(r#"{"user":{"address":{"city":"Istanbul"}},"tags":["vip"]}"#, &dict).unwrap();
-        let probe2 = parse_json_to_djb(r#"{"user":{"address":{"city":"Ankara"}}}"#, &dict).unwrap();
-        assert!(op_contains(doc, DjbRef::new(&probe1).unwrap()));
-        assert!(op_contained_by(DjbRef::new(&probe1).unwrap(), doc));
-        assert!(!op_contains(doc, DjbRef::new(&probe2).unwrap()));
-
-        assert!(op_key_exists(doc, "user", &dict));
-        assert!(!op_key_exists(doc, "missing", &dict));
-        assert!(op_any_key_exists(doc, &["missing", "tags"], &dict));
-        assert!(op_all_keys_exist(doc, &["user", "tags", "items"], &dict));
-        assert!(!op_all_keys_exist(doc, &["user", "missing"], &dict));
-
-        // 3. Concatenation & deletion: ||, -, #-
-        let extra = parse_json_to_djb(r#"{"tier":"gold"}"#, &dict).unwrap();
-        let merged = op_concat(doc, DjbRef::new(&extra).unwrap(), &dict);
-        let merged_ref = DjbRef::new(&merged).unwrap();
-        assert_eq!(
-            op_arrow_text_key(merged_ref, "tier", &dict).as_deref(),
-            Some("gold")
-        );
-
-        let del_key = op_delete_key(merged_ref, "tier", &dict);
-        assert!(!op_key_exists(DjbRef::new(&del_key).unwrap(), "tier", &dict));
-
-        let del_path = op_delete_path(doc, &["user", "address", "zip"], &dict);
-        assert!(op_hash_arrow(DjbRef::new(&del_path).unwrap(), &["user", "address", "zip"], &dict).is_none());
-
-        // 4. Functions: jsonb_set, jsonb_insert, jsonb_strip_nulls, jsonb_each, jsonb_path_query
-        let new_city = parse_json_to_djb(r#""Izmir""#, &dict).unwrap();
-        let updated = jsonb_set(doc, &["user", "address", "city"], DjbRef::new(&new_city).unwrap(), true, &dict);
-        assert_eq!(
-            op_hash_arrow_text(DjbRef::new(&updated).unwrap(), &["user", "address", "city"], &dict).as_deref(),
-            Some("Izmir")
-        );
-
-        let stripped = jsonb_strip_nulls(doc, &dict);
-        assert!(!op_key_exists(DjbRef::new(&stripped).unwrap(), "note", &dict));
-
-        // SQL/JSON Path: wildcard + filter predicate + recursive descent!
-        let expensive = jsonb_path_query(doc, "$.items[*] ? (@.price > 100).sku", &dict).unwrap();
-        let skus: Vec<&str> = expensive.iter().filter_map(|v| v.as_str()).collect();
-        assert_eq!(skus, vec!["A1", "C3"]);
-        assert!(op_path_exists(doc, "$..city", &dict).unwrap());
-        assert!(op_path_match(doc, "$.items[*] ? (@.price >= 300)", &dict).unwrap());
-
-        // 5. GIN Token containment subset property: every query token MUST appear in doc tokens!
-        let doc_tokens = extract_gin_doc_tokens(doc);
-        let q_tokens = extract_gin_contains_query_tokens(DjbRef::new(&probe1).unwrap());
-        assert!(!q_tokens.is_empty());
-        for qt in &q_tokens {
-            assert!(
-                doc_tokens.contains(qt),
-                "GIN doc tokens must contain every probe token"
-            );
-        }
-
-        // 6. Dictionary encode/decode persistence roundtrip
-        let dict_bytes = dict.encode();
-        let dict2 = JsonKeyDict::decode(&dict_bytes).unwrap();
-        assert_eq!(dict2.lookup("city"), dict.lookup("city"));
-        assert_eq!(dict2.resolve(dict.lookup("city").unwrap()).as_deref(), Some("city"));
+        dict.intern("a");
+        dict.intern("city");
+        let loaded = JsonKeyDict::decode(&dict.encode()).unwrap();
+        assert_eq!(loaded.lookup("city"), dict.lookup("city"));
+        assert_eq!(loaded.resolve(dict.lookup("city").unwrap()).as_deref(), Some("city"));
     }
 }

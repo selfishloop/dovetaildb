@@ -46,7 +46,11 @@ pub fn extract_gin_doc_tokens(doc: DjbRef<'_>) -> Vec<Vec<u8>> {
 
 /// Extracts the required GIN tokens for a `@>` containment probe document.
 /// Any row containing `probe` MUST contain ALL tokens returned here!
+/// A single value has none, as it is also contained in an array, where its token differs.
 pub fn extract_gin_contains_query_tokens(probe: DjbRef<'_>) -> Vec<Vec<u8>> {
+    if !matches!(probe.tag(), DjbTag::Array | DjbTag::Object) {
+        return vec![];
+    }
     let mut tokens = Vec::new();
     collect_path_value_tokens(probe, 0xA5A5_5A5A, &mut tokens);
     tokens.sort_unstable();
