@@ -972,6 +972,40 @@ pub enum Plan {
     Changed { id: usize },
 }
 
+/// A plan that finds a row of a table by its key.
+pub struct ByKey<'p> {
+    pub key: &'p Expr,
+    /// For the row with its key behind its columns
+    pub filter: &'p Option<Expr>,
+    pub exprs: &'p [Expr],
+}
+
+impl Plan {
+    /// If the plan reads one row of a table and nothing else before it computes its results.
+    pub fn by_key(&self) -> Option<ByKey<'_>> {
+        let Plan::Project { input, exprs } = self else { return None };
+        let Plan::Source { source, width } = &**input else { return None };
+        let Source::Scan(scan) = &**source else { return None };
+        let count = scan.table.columns.len();
+        match &scan.access {
+            Access::Keys(keys) if keys.len() == 1 && scan.offset == 0 && scan.key_slot == Some(count) && *width == count + 1 => {
+                Some(ByKey { key: &keys[0], filter: &scan.filter, exprs })
+            }
+            _ => None,
+        }
+    }
+
+    /// If the plan reads rows of a table in the order of their keys, and nothing else from the database.
+    /// Then a row can be changed as soon as the plan has given it, as long as its key stays.
+    pub fn is_in_key_order(&self) -> bool {
+        let Plan::Project { input, exprs } = self else { return false };
+        let Plan::Source { source, .. } = &**input else { return false };
+        let Source::Scan(scan) = &**source else { return false };
+        let is_ordered = matches!(scan.access, Access::All | Access::KeyRange { .. }) && scan.order.is_none();
+        is_ordered && !scan.in_place && scan.filter.iter().chain(exprs).all(|e| !e.has_subquery())
+    }
+}
+
 /// A table whose rows a query locks.
 #[derive(Debug, Clone)]
 pub struct LockedTable {

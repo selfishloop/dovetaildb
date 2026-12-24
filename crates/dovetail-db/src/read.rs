@@ -258,7 +258,7 @@ fn items_of(array: &Value, item: &SqlType) -> Result<Vec<Value>> {
     }
 }
 
-fn int(value: &Value) -> Option<i64> {
+pub(crate) fn int(value: &Value) -> Option<i64> {
     match value {
         Value::Int64(n) => Some(*n),
         _ => None,

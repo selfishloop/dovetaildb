@@ -379,11 +379,19 @@ fn run_source(source: &Source, row: &mut Row, parent: Option<&Scope>, env: &Env,
             let frozen = env.frozen.borrow().get(&scan.table.oid).cloned();
             if let Some(rows) = frozen {
                 let count = scan.table.columns.len();
+                // The filter does not check a single key.
+                let key = match &access {
+                    Access::Keys(keys) if keys.len() == 1 => keys.first(),
+                    _ => None,
+                };
                 // They are in the order of their keys.
                 let is_back = scan.order.is_some_and(|order| order.descending);
                 for i in 0..rows.len() {
                     check_query_canceled()?;
                     let found = &rows[if is_back { rows.len() - 1 - i } else { i }];
+                    if key.is_some_and(|key| *key != found[count]) {
+                        continue;
+                    }
                     for c in request.columns {
                         row[request.offset + c] = found[*c].clone();
                     }

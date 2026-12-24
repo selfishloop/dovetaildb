@@ -14,7 +14,7 @@ use dovetail_query::analyze::write::{Arbiter, Change, Delete, Insert, Main, Merg
 use dovetail_query::analyze::{Analyzer, Query};
 use dovetail_query::eval::{eval_owned, Env, Scope};
 use dovetail_query::exec::{collect, run};
-use dovetail_query::plan::{Expr, Plan, Row, SubqueryKind, Table};
+use dovetail_query::plan::{ByKey, Expr, Plan, Row, SubqueryKind, Table};
 use dovetail_sql::lexer::{tokenize, tokens_to_sql, Token};
 use dovetail_sql::{parse_sql, At, BinaryOp, DeleteStmt, Expr as Ast, ForeignKeyAction, MergeWhen, Statement, TriggerEvent, TriggerTiming};
 use dovetail_storage::{decode_i64_key, encode_i64_key, encode_row, row_xmin_xmax, RowView};
@@ -23,8 +23,10 @@ use dovetail_txn::Snapshot;
 
 use crate::catalog::{Constraint, ConstraintKind, ForeignKey, TableEntry, Trigger};
 use crate::deferred::{Check, ConstraintId};
+use crate::read::int;
 use crate::rules::{key_text, storage_of, violation, Rules};
 use crate::session::{split_name, Context};
+use crate::Database;
 use crate::tx::{conflict, Key, Put, Tx};
 
 /// Triggers that run because of others.
@@ -220,6 +222,33 @@ fn key_in(row: &[Value]) -> Result<Key> {
     match row.first() {
         Some(Value::Int64(n)) => Ok(encode_i64_key(*n)),
         _ => Err(DovetailError::sql("XX000", "the plan gives no key")),
+    }
+}
+
+/// New rows in the form in which they are stored, with their keys.
+#[derive(Default)]
+struct Encoded {
+    keys: Vec<Key>,
+    bytes: Vec<u8>,
+    ends: Vec<usize>,
+    /// The row that [`Encoded::push`] adds
+    last: Vec<u8>,
+}
+
+impl Encoded {
+    fn push(&mut self, key: Key) {
+        self.bytes.extend_from_slice(&self.last);
+        self.ends.push(self.bytes.len());
+        self.keys.push(key);
+    }
+
+    /// Replaces the rows of the table by these and forgets them.
+    fn write(&mut self, tx: &mut Tx, db: &Database, entry: &Arc<TableEntry>) -> Result<u64> {
+        let count = tx.write_many(db, entry, &self.keys, Some((&self.bytes, &self.ends)))?;
+        self.keys.clear();
+        self.bytes.clear();
+        self.ends.clear();
+        Ok(count)
     }
 }
 
@@ -513,10 +542,37 @@ impl<'w> Writer<'w> {
         Ok(rows)
     }
 
+    /// The row that a plan of UPDATE or DELETE finds by its key, with its key and what the plan gives for it.
+    fn target_row(&self, entry: &TableEntry, plan: &ByKey, env: &Env) -> Result<Option<(Key, Row, Row)>> {
+        let Some(number) = int(&eval_owned(plan.key, &Scope::new(&[], None), env)?) else { return Ok(None) };
+        let key = encode_i64_key(number);
+        // The first one gives the key.
+        let exprs = &plan.exprs[1..];
+        if plan.filter.is_none() && exprs.is_empty() {
+            let found = self.cx.db.read_row(entry, &key, &self.tx.snapshot, |_| ())?;
+            return Ok(found.map(|_| (key, vec![], vec![])));
+        }
+        let Some(mut old) = self.read(entry, key)? else { return Ok(None) };
+        old.push(Value::Int64(number));
+        let scope = Scope::new(&old, None);
+        if let Some(filter) = plan.filter {
+            if filter.test(&scope, env)? != Some(true) {
+                return Ok(None);
+            }
+        }
+        let values = exprs.iter().map(|e| eval_owned(e, &scope, env)).collect::<Result<_>>()?;
+        old.pop();
+        Ok(Some((key, old, values)))
+    }
+
     /// If nothing but the row itself has to be changed.
     fn is_plain(&self, entry: &TableEntry) -> bool {
-        entry.indexes.is_empty()
-            && self.cx.catalog.triggers.keys().all(|(table, _)| *table != entry.id)
+        entry.indexes.is_empty() && self.is_alone(entry)
+    }
+
+    /// If a change of the table can have no effect on others, and none on its own rows but those that it is for.
+    fn is_alone(&self, entry: &TableEntry) -> bool {
+        self.cx.catalog.triggers.keys().all(|(table, _)| *table != entry.id)
             && entry.foreign_keys().next().is_none()
             && self.cx.catalog.references_to(entry.id).is_empty()
     }
@@ -527,28 +583,62 @@ impl<'w> Writer<'w> {
         run_subqueries_first(exprs_of(&update.returning), &update.table, env)?;
         self.tx.write_to(self.cx.db, &entry)?;
         let mut written = Written { affected: 0, rows: vec![] };
-        let rows = self.target_rows(&update.plan, env)?;
+        if let Some(plan) = update.plan.by_key().filter(|_| self.changed.is_none()) {
+            let Some((key, old, values)) = self.target_row(&entry, &plan, env)? else { return Ok(written) };
+            let mut new = old.clone();
+            update.columns.iter().zip(values).for_each(|(c, v)| new[*c] = v);
+            let Some((_, new)) = self.update_row(&entry, &rules, key, &old, new, env)? else { return Ok(written) };
+            written.affected = 1;
+            self.give(&update.returning, &new, &old, &[], env, &mut written)?;
+            return Ok(written);
+        }
         let count = update.columns.len();
+        let keeps_key = !entry.key.is_some_and(|k| update.columns.contains(&k));
+        if update.has_old && keeps_key && self.changed.is_none() && self.is_alone(&entry) {
+            // Rows are written while others are still being read.
+            let is_plain = update.returning.is_none() && self.is_plain(&entry);
+            let mut rows = Encoded::default();
+            run(&update.plan, None, env, false, &mut |row| {
+                let key = key_in(row)?;
+                let old: Row = row.drain(1 + count..).collect();
+                let mut new = if is_plain { vec![] } else { old.clone() };
+                let old = if is_plain { std::mem::replace(&mut new, old) } else { old };
+                update.columns.iter().zip(row.drain(1..)).for_each(|(c, v)| new[*c] = v);
+                if is_plain {
+                    rules.generate(&mut new, env)?;
+                    rules.check(&entry, &new, env)?;
+                    encode_row(&entry.schema, self.tx.id(), 0, &new, &mut rows.last)?;
+                    rows.push(key);
+                    if rows.keys.len() == CHUNK {
+                        written.affected += rows.write(self.tx, self.cx.db, &entry)?;
+                    }
+                } else if let Some((_, new)) = self.update_row(&entry, &rules, key, &old, new, env)? {
+                    written.affected += 1;
+                    self.give(&update.returning, &new, &old, &[], env, &mut written)?;
+                }
+                Ok(true)
+            })?;
+            written.affected += rows.write(self.tx, self.cx.db, &entry)?;
+            return Ok(written);
+        }
+        let rows = self.target_rows(&update.plan, env)?;
         let changed = |old: &Row, row: &Row| {
             let mut new = old.clone();
             update.columns.iter().zip(&row[1..]).for_each(|(c, v)| new[*c] = v.clone());
             new
         };
-        if rows.len() > 1 && update.returning.is_none() && self.changed.is_none() && self.is_plain(&entry) && !entry.key.is_some_and(|k| update.columns.contains(&k)) {
+        if rows.len() > 1 && update.returning.is_none() && self.changed.is_none() && self.is_plain(&entry) && keeps_key {
             for chunk in rows.chunks(CHUNK) {
-                let (mut keys, mut bytes, mut ends) = (vec![], vec![], vec![]);
-                let mut encoded = vec![];
+                let mut rows = Encoded::default();
                 for (key, row) in chunk {
                     let Some(old) = self.read(&entry, *key)? else { continue };
                     let mut new = changed(&old, row);
                     rules.generate(&mut new, env)?;
                     rules.check(&entry, &new, env)?;
-                    encode_row(&entry.schema, self.tx.id(), 0, &new, &mut encoded)?;
-                    bytes.extend_from_slice(&encoded);
-                    ends.push(bytes.len());
-                    keys.push(*key);
+                    encode_row(&entry.schema, self.tx.id(), 0, &new, &mut rows.last)?;
+                    rows.push(*key);
                 }
-                written.affected += self.tx.write_many(self.cx.db, &entry, &keys, Some((&bytes, &ends)))?;
+                written.affected += rows.write(self.tx, self.cx.db, &entry)?;
             }
             return Ok(written);
         }
@@ -563,7 +653,8 @@ impl<'w> Writer<'w> {
             self.note(&entry, key);
             self.note(&entry, new_key);
             written.affected += 1;
-            self.give(&update.returning, &new, &old, &row[count + 1..], env, &mut written)?;
+            let others = if update.has_old { &[] } else { &row[count + 1..] };
+            self.give(&update.returning, &new, &old, others, env, &mut written)?;
         }
         Ok(written)
     }
@@ -573,6 +664,40 @@ impl<'w> Writer<'w> {
         run_subqueries_first(exprs_of(&delete.returning), &delete.table, env)?;
         self.tx.write_to(self.cx.db, &entry)?;
         let mut written = Written { affected: 0, rows: vec![] };
+        if let Some(plan) = delete.plan.by_key().filter(|_| self.changed.is_none()) {
+            let Some((key, ..)) = self.target_row(&entry, &plan, env)? else { return Ok(written) };
+            let needs_old = delete.returning.is_some();
+            if !needs_old && self.is_plain(&entry) {
+                written.affected = self.tx.write_many(self.cx.db, &entry, &[key], None)?;
+                return Ok(written);
+            }
+            let Some(old) = self.delete_row(&entry, key, needs_old)? else { return Ok(written) };
+            written.affected = 1;
+            if needs_old {
+                let nothing = vec![Value::Null; old.len()];
+                self.give(&delete.returning, &nothing, &old, &[], env, &mut written)?;
+            }
+            return Ok(written);
+        }
+        if delete.returning.is_none() && delete.plan.is_in_key_order() && self.changed.is_none() && self.is_alone(&entry) {
+            let is_plain = self.is_plain(&entry);
+            let mut keys = vec![];
+            run(&delete.plan, None, env, false, &mut |row| {
+                let key = key_in(row)?;
+                if !is_plain {
+                    written.affected += self.delete_row(&entry, key, false)?.is_some() as u64;
+                    return Ok(true);
+                }
+                keys.push(key);
+                if keys.len() == CHUNK {
+                    written.affected += self.tx.write_many(self.cx.db, &entry, &keys, None)?;
+                    keys.clear();
+                }
+                Ok(true)
+            })?;
+            written.affected += self.tx.write_many(self.cx.db, &entry, &keys, None)?;
+            return Ok(written);
+        }
         let rows = self.target_rows(&delete.plan, env)?;
         if rows.len() > 1 && delete.returning.is_none() && self.changed.is_none() && self.is_plain(&entry) {
             let keys: Vec<Key> = rows.into_iter().map(|(key, _)| key).collect();

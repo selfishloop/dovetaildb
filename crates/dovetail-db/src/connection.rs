@@ -22,7 +22,7 @@ use dovetail_txn::Snapshot;
 use crate::catalog::{Catalog, TableEntry};
 pub use crate::cursor::SqlRowCursor;
 use crate::deferred::ConstraintId;
-use crate::session::{are_current, split_name, Context, Session};
+use crate::session::{are_current, split_name, Context, PlanSettings, Session};
 use crate::sql_cursor::NamedCursor;
 use crate::tx::{conflict, Tx};
 use crate::write::{columns, only_query, plan, plans, Writer};
@@ -154,14 +154,13 @@ pub(crate) struct Ready {
     declared: Vec<SqlType>,
     pub params: Vec<SqlType>,
     version: u64,
-    search_path: String,
+    /// Names have been looked up and literals read with them.
+    settings: Arc<PlanSettings>,
     /// Not 0 if there are temporary tables, which are others in every session.
     session: u32,
     used: Vec<(u64, Arc<TableEntry>)>,
     /// The tables whose rows the query locks.
     pub locked: Vec<Arc<Table>>,
-    /// Literals in the plan have been read with it.
-    zone: String,
 }
 
 /// A statement, or several, that can run many times.
@@ -286,8 +285,7 @@ pub(crate) fn make_plan(cx: &Context, stmt: &Statement, declared: Vec<SqlType>) 
     cx.used.borrow_mut().clear();
     let (work, params) = plan(cx, stmt, declared.clone())?;
     let session = if cx.catalog.has_temporary() { cx.session.id } else { 0 };
-    let search_path = cx.session.setting("search_path").unwrap_or_default();
-    let zone = cx.session.setting("timezone").unwrap_or_default();
+    let settings = cx.session.plan_settings();
     let mut locked = vec![];
     for plan in plans(&work) {
         plan.any(&mut |p| {
@@ -298,7 +296,7 @@ pub(crate) fn make_plan(cx: &Context, stmt: &Statement, declared: Vec<SqlType>) 
         });
     }
     let is_write = !locked.is_empty() || only_query(&work).is_none();
-    Ok(Ready { work, is_write, declared, params, version: cx.catalog.version, search_path, session, used: cx.used.take(), locked, zone })
+    Ok(Ready { work, is_write, declared, params, version: cx.catalog.version, settings, session, used: cx.used.take(), locked })
 }
 
 /// The plan of a statement: the last one if it is still good.
@@ -308,8 +306,7 @@ pub(crate) fn plan_for(cx: &Context, prepared: &PreparedStatement, args: Args) -
         if ready.version == cx.catalog.version
             && (ready.session == 0 || ready.session == cx.session.id)
             && args.fit(&ready.declared)
-            && cx.session.is_set_to("search_path", &ready.search_path)
-            && cx.session.is_set_to("timezone", &ready.zone)
+            && cx.session.has_plan_settings(&ready.settings)
             && ready.used.iter().all(|(_, entry)| is_same(entry))
             && are_current(&ready.used)
         {
@@ -517,7 +514,7 @@ impl Client {
 
     /// If every statement sees what others have committed before it.
     fn is_read_committed(&self) -> bool {
-        ["read committed", "read uncommitted"].iter().any(|level| self.session.is_set_to("transaction_isolation", level))
+        self.session.flags().is_read_committed
     }
 
     /// Gives the open transaction the snapshot for its next statement.
@@ -529,8 +526,8 @@ impl Client {
     }
 
     pub fn check_writable(&self, what: &str) -> Result<()> {
-        let setting = if self.tx.is_some() { "transaction_read_only" } else { "default_transaction_read_only" };
-        if self.session.is_set_to(setting, "on") {
+        let flags = self.session.flags();
+        if if self.tx.is_some() { flags.is_read_only } else { flags.are_new_read_only } {
             return Err(DovetailError::sql("25006", format!("cannot execute {what} in a read-only transaction")));
         }
         Ok(())
@@ -601,7 +598,8 @@ impl Client {
         let is_own = self.tx.is_none();
         let timeout = self.session.lock_timeout();
         let wait = timeout.unwrap_or(db.lock_wait);
-        let end = Instant::now() + wait;
+        // From the first time that others are in the way.
+        let mut end = None;
         let mut tries = 0;
         let is_renewed = is_own || self.is_read_committed();
         loop {
@@ -638,6 +636,7 @@ impl Client {
                 DovetailError::StalePlan if tries < MAX_PLANS => {}
                 DovetailError::StalePlan => return Err(conflict()),
                 e if e.sqlstate() == "40001" && (is_renewed || blocker.is_some()) => {
+                    let end = *end.get_or_insert_with(|| Instant::now() + wait);
                     let is_free = match blocker {
                         Some(blocker) => db.wait_for(id, blocker, end)?,
                         None => {
@@ -662,7 +661,8 @@ impl Client {
 
     /// Runs one statement and returns how many rows it has changed.
     pub fn statement(&mut self, db: &Database, prepared: &PreparedStatement, args: Args, sink: &mut dyn Sink) -> Result<u64> {
-        match self.session.duration("statement_timeout") {
+        let has_limit = self.session.flags().has_statement_timeout;
+        match has_limit.then(|| self.session.duration("statement_timeout")).flatten() {
             Some(limit) => crate::timeout::run(limit, || self.run(db, prepared, args, sink)),
             None => self.run(db, prepared, args, sink),
         }

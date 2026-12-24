@@ -80,6 +80,8 @@ pub struct Update {
     /// Gives the key of a row, the new values of `columns` and those of the other tables.
     pub plan: Plan,
     pub columns: Vec<usize>,
+    /// If all columns of the old row follow, because the plan [`Plan::is_in_key_order`].
+    pub has_old: bool,
     pub returning: Option<Returning>,
 }
 
@@ -608,9 +610,13 @@ impl Analyzer<'_> {
             exprs.extend((count + 1..width).map(Expr::Column));
         }
         let mut plan = Plan::Project { input: Box::new(self.optimized(source, conditions, width)), exprs };
+        let has_old = plan.is_in_key_order();
+        if let Plan::Project { exprs, .. } = &mut plan {
+            exprs.extend((0..if has_old { count } else { 0 }).map(Expr::Column));
+        }
         crate::optimize::finish(&mut plan);
         let returning = self.returning(stmt.returning.as_deref(), table, name, others, count + 1, false, &ctes)?;
-        Ok(Update { table: table.clone(), plan, columns, returning })
+        Ok(Update { table: table.clone(), plan, columns, has_old, returning })
     }
 
     pub(super) fn delete(&self, stmt: &DeleteStmt, target: Target, ctes: &Ctes) -> Result<Delete> {

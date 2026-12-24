@@ -116,6 +116,26 @@ pub(crate) fn parse_duration(text: &str) -> Option<u64> {
     number.checked_mul(unit)
 }
 
+/// What the settings say that every statement asks for.
+#[derive(Clone, Copy)]
+pub(crate) struct Flags {
+    /// If every statement sees what others have committed before it.
+    pub is_read_committed: bool,
+    pub is_serializable: bool,
+    /// Whether the open transaction must not write, and whether new ones must not.
+    pub is_read_only: bool,
+    pub are_new_read_only: bool,
+    pub has_statement_timeout: bool,
+    pub has_lock_timeout: bool,
+}
+
+/// The settings that plans depend on.
+#[derive(PartialEq)]
+pub(crate) struct PlanSettings {
+    search_path: String,
+    zone: String,
+}
+
 pub(crate) struct Session {
     pub id: u32,
     pub user: String,
@@ -125,6 +145,9 @@ pub(crate) struct Session {
     pub notices: RefCell<Vec<(&'static str, String)>>,
     /// Another number after every change of a setting.
     pub settings_version: Cell<u64>,
+    /// `None` after a change until somebody asks.
+    flags: Cell<Option<Flags>>,
+    plan_settings: RefCell<Option<Arc<PlanSettings>>>,
     first: RefCell<BTreeMap<String, String>>,
     /// Settings that the transaction has changed, with their values before and if that is only for it.
     changed: RefCell<Vec<(String, Option<String>, bool)>>,
@@ -138,7 +161,7 @@ pub(crate) struct Session {
 impl Session {
     /// How long the settings let a statement wait for locks, or `None` if they say nothing.
     pub fn lock_timeout(&self) -> Option<Duration> {
-        self.duration("lock_timeout")
+        if self.flags().has_lock_timeout { self.duration("lock_timeout") } else { None }
     }
 
     /// A setting that is a time, or `None` if there is no limit.
@@ -153,8 +176,50 @@ impl Session {
         self.notices.borrow_mut().push((code, message.into()));
     }
 
-    fn touch(&self) {
+    /// To be called when a setting changes.
+    fn touch(&self, name: &str) {
         self.settings_version.set(self.settings_version.get() + 1);
+        self.flags.set(None);
+        if matches!(name, "search_path" | "timezone") {
+            *self.plan_settings.borrow_mut() = None;
+        }
+    }
+
+    pub fn flags(&self) -> Flags {
+        if let Some(flags) = self.flags.get() {
+            return flags;
+        }
+        let is_isolation = |level| self.is_set_to("transaction_isolation", level);
+        let flags = Flags {
+            is_read_committed: is_isolation("read committed") || is_isolation("read uncommitted"),
+            is_serializable: is_isolation("serializable"),
+            is_read_only: self.is_set_to("transaction_read_only", "on"),
+            are_new_read_only: self.is_set_to("default_transaction_read_only", "on"),
+            has_statement_timeout: self.duration("statement_timeout").is_some(),
+            has_lock_timeout: self.duration("lock_timeout").is_some(),
+        };
+        self.flags.set(Some(flags));
+        flags
+    }
+
+    pub fn plan_settings(&self) -> Arc<PlanSettings> {
+        let read = || {
+            let setting = |name| self.setting(name).unwrap_or_default();
+            Arc::new(PlanSettings { search_path: setting("search_path"), zone: setting("timezone") })
+        };
+        self.plan_settings.borrow_mut().get_or_insert_with(read).clone()
+    }
+
+    /// If plans made with these settings are good for the session.
+    pub fn has_plan_settings(&self, settings: &Arc<PlanSettings>) -> bool {
+        let own = self.plan_settings.borrow();
+        match &*own {
+            Some(own) => Arc::ptr_eq(own, settings) || own == settings,
+            None => {
+                drop(own);
+                self.plan_settings() == *settings
+            }
+        }
     }
 
     pub fn new(id: u32) -> Session {
@@ -166,6 +231,8 @@ impl Session {
             first: RefCell::new(settings.clone()),
             settings: RefCell::new(settings),
             settings_version: Cell::new(0),
+            flags: Cell::new(None),
+            plan_settings: RefCell::default(),
             notices: RefCell::default(),
             changed: RefCell::default(),
             current: RefCell::default(),
@@ -182,6 +249,8 @@ impl Session {
             database: self.database.clone(),
             settings: self.settings.clone(),
             settings_version: Cell::new(0),
+            flags: Cell::new(None),
+            plan_settings: RefCell::default(),
             notices: RefCell::default(),
             first: self.first.clone(),
             changed: RefCell::default(),
@@ -210,7 +279,7 @@ impl Session {
         let name = name.to_ascii_lowercase();
         let value = checked_setting(&name, value)?;
         let before = self.settings.borrow_mut().insert(name.clone(), value);
-        self.touch();
+        self.touch(&name);
         self.changed.borrow_mut().push((name, before, local));
         Ok(())
     }
@@ -223,7 +292,7 @@ impl Session {
             Some(value) => self.set(&name, &value, false),
             None if name.contains('.') => {
                 self.settings.borrow_mut().remove(&name);
-                self.touch();
+                self.touch(&name);
                 Ok(())
             }
             None => Err(unknown_setting(&name)),
@@ -256,7 +325,7 @@ impl Session {
 
     /// The same for one that a client cannot change.
     pub fn start_as(&self, name: &str, value: &str) {
-        self.touch();
+        self.touch(name);
         self.settings.borrow_mut().insert(name.to_owned(), value.to_owned());
         *self.first.borrow_mut() = self.settings.borrow().clone();
     }
@@ -270,7 +339,7 @@ impl Session {
     }
 
     fn put_back(&self, name: String, before: Option<String>) {
-        self.touch();
+        self.touch(&name);
         match before {
             Some(value) => self.settings.borrow_mut().insert(name, value),
             None => self.settings.borrow_mut().remove(&name),
@@ -352,7 +421,7 @@ pub(crate) struct Context<'a> {
 
 impl<'a> Context<'a> {
     pub fn new(db: &'a Database, session: &'a Session, catalog: Arc<Catalog>, snapshot: Snapshot, now: i64) -> Self {
-        let reads = session.is_set_to("transaction_isolation", "serializable").then(RefCell::default);
+        let reads = session.flags().is_serializable.then(RefCell::default);
         Context { db, session, catalog, snapshot, now, used: RefCell::default(), reads, held: RefCell::default(), zone: OnceCell::new() }
     }
 

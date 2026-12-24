@@ -812,6 +812,21 @@ fn prune_source(source: &mut Source, slots: &Slots, uses: &HashMap<usize, usize>
         Source::Nothing | Source::Functions { .. } => {}
         Source::Filter { source, .. } => prune_source(source, slots, uses, once),
         Source::Scan(scan) => {
+            let key = scan.table.key.map(|k| k + scan.offset);
+            // The row with a key needs no check of its key. Before this step the access path may still change.
+            if let (Access::Keys(found), true) = (&scan.access, scan.filter.is_some()) {
+                let is_checked = |c: &Expr| match (c, &found[..], key) {
+                    (Expr::Compare { op: CompareOp::Eq, left, right }, [value], Some(key)) => {
+                        let is_key = |e: &Expr| matches!(e, Expr::Column(i) if *i == key);
+                        is_key(left) && **right == *value || is_key(right) && **left == *value
+                    }
+                    _ => false,
+                };
+                let mut conditions = vec![];
+                scan.filter.take().into_iter().for_each(|filter| filter.split(&mut conditions));
+                conditions.retain(|c| !is_checked(c));
+                scan.filter = Expr::all(conditions);
+            }
             let count = scan.table.columns.len();
             let filter = scan.filter.as_ref().map(slots_of).unwrap_or_default();
             let columns = || (0..count).filter(|c| slots.contains(&(scan.offset + c)));

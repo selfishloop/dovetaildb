@@ -139,6 +139,17 @@ fn lock_shard(table_id: TableId, key: &[u8]) -> usize {
     (h as usize) & (LOCK_SHARDS - 1)
 }
 
+/// From this number on, locks are released by going through their shards.
+const MANY_LOCKS: usize = 128;
+
+/// Locks of a transaction in one block of keys (see [`lock_block`]), a bit for each.
+#[derive(Debug, Clone, Copy)]
+pub struct LockedBlock {
+    pub table: TableId,
+    pub block: u64,
+    pub keys: u64,
+}
+
 struct FastShard {
     map: FastLockMap,
     sole_owner: Option<TxnId>,
@@ -287,6 +298,31 @@ impl RowLockManager {
         if keys.is_empty() {
             return;
         }
+        self.release_foreign(txn_id);
+        if keys.len() >= MANY_LOCKS {
+            return self.release_shards(txn_id, shard_mask);
+        }
+        for &(table_id, key) in keys {
+            self.unlock_one_8(table_id, key, txn_id);
+        }
+    }
+
+    /// Releases all locks of a transaction: those that it knows of, and others that it was given.
+    /// `shard_mask` has a bit for the shard of every lock.
+    pub fn release_blocks(&self, txn_id: TxnId, blocks: &[LockedBlock], shard_mask: u64) {
+        if blocks.is_empty() {
+            return;
+        }
+        self.release_foreign(txn_id);
+        if blocks.len() >= MANY_LOCKS {
+            return self.release_shards(txn_id, shard_mask);
+        }
+        for held in blocks {
+            self.unlock_block(held.table, held.block, held.keys, txn_id);
+        }
+    }
+
+    fn release_foreign(&self, txn_id: TxnId) {
         if self.foreign_owners.load(Ordering::Acquire) != 0 {
             let mut foreign = self.foreign.lock().unwrap();
             for (table_id, key) in foreign.remove(&txn_id).into_iter().flatten() {
@@ -294,23 +330,19 @@ impl RowLockManager {
             }
             self.foreign_owners.store(foreign.len(), Ordering::Release);
         }
-        if keys.len() >= 128 {
-            let mut mask = shard_mask;
-            while mask != 0 {
-                let shard = mask.trailing_zeros() as usize;
-                mask &= mask - 1;
-                let mut st = self.fast_shards[shard].lock().unwrap();
-                if !st.mixed && st.sole_owner == Some(txn_id) {
-                    st.map.clear();
-                } else {
-                    st.map.retain(|_, locks| locks.release(u64::MAX, txn_id));
-                }
-                st.released();
+    }
+
+    fn release_shards(&self, txn_id: TxnId, mut mask: u64) {
+        while mask != 0 {
+            let shard = mask.trailing_zeros() as usize;
+            mask &= mask - 1;
+            let mut st = self.fast_shards[shard].lock().unwrap();
+            if !st.mixed && st.sole_owner == Some(txn_id) {
+                st.map.clear();
+            } else {
+                st.map.retain(|_, locks| locks.release(u64::MAX, txn_id));
             }
-            return;
-        }
-        for &(table_id, key) in keys {
-            self.unlock_one_8(table_id, key, txn_id);
+            st.released();
         }
     }
 

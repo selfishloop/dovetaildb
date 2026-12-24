@@ -53,8 +53,9 @@ impl Arena {
         self.in_file + self.ram.len() as u64
     }
 
+    /// Adds a row behind the others and returns its length.
     #[inline]
-    pub fn push(&mut self, bytes: &[u8]) -> Result<(u64, u64)> {
+    pub fn push(&mut self, bytes: &[u8]) -> Result<u32> {
         let limit = match self.file {
             Some(_) => WAL_ARENA_SPILL_CHUNK,
             None => WAL_ARENA_SPILL_THRESHOLD,
@@ -62,9 +63,8 @@ impl Arena {
         if self.ram.len() + bytes.len() > limit {
             self.spill()?;
         }
-        let start = self.len();
         self.ram.extend_from_slice(bytes);
-        Ok((start, self.len()))
+        Ok(bytes.len() as u32)
     }
 
     /// Moves everything to the file. After an error nothing has changed.
