@@ -311,6 +311,9 @@ impl Parser<'_> {
     }
 
     fn parse_or(&mut self) -> Result<Node> {
+        if stack::is_low() {
+            return stack::grow(|| self.parse_or());
+        }
         self.depth += 1;
         if self.depth > MAX_DEPTH {
             return Err(DovetailError::sql("54001", "jsonpath is nested too deeply"));
