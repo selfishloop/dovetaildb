@@ -5,6 +5,7 @@ mod suite_conc;
 mod suite_conn;
 mod suite_ext;
 mod suite_proto;
+mod suite_long;
 mod suite_rel;
 mod types;
 
@@ -69,6 +70,7 @@ fn run_scenario(id: u32, cfg: &BenchConfig) -> Option<ScenarioReport> {
         51 => Some(suite_ext::run_51_cancel_during_checkpoint(cfg)),
         52 => Some(suite_ext::run_52_pg_wire_diff(cfg)),
         53 => Some(suite_ext::run_53_repeated_cancellation(cfg)),
+        60 => Some(suite_long::run_60_long_soak(cfg)),
         _ => None,
     }
 }

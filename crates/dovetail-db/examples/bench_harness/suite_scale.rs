@@ -59,6 +59,9 @@ fn dt_opts(pages: usize) -> DatabaseOptions {
     }
 }
 
+/// Enough queries for a time well above the noise.
+const LIMIT10_QUERIES: u64 = 20_000;
+
 /// Runs a `scale` scenario. Note: `scale_1m_build` creates the persisted 1M-row DB in `db_path`;
 /// all subsequent `scale_1m_*` read scenarios reopen that persisted DB in a fresh isolated process!
 pub fn run(scenario: &str, engine: &str, db_path: &Path) -> WorkerResult {
@@ -411,7 +414,7 @@ pub fn run(scenario: &str, engine: &str, db_path: &Path) -> WorkerResult {
             let stmt = db
                 .prepare("SELECT id, user_id, score, status, payload FROM items LIMIT 10")
                 .unwrap();
-            let iters = 100u64;
+            let iters = LIMIT10_QUERIES;
             let t0 = Instant::now();
             let mut total_rows = 0usize;
             for _ in 0..iters {
@@ -433,7 +436,7 @@ pub fn run(scenario: &str, engine: &str, db_path: &Path) -> WorkerResult {
                 disk_bytes: disk,
                 live_rss_bytes: live,
                 peak_rss_bytes: peak,
-                note: "100x prepared LIMIT 10 (all 5 cols)".into(),
+                note: format!("{LIMIT10_QUERIES}x prepared LIMIT 10 (all 5 cols)"),
             }
         }
 
@@ -445,7 +448,7 @@ pub fn run(scenario: &str, engine: &str, db_path: &Path) -> WorkerResult {
                     db,
                     "SELECT id, user_id, score, status, payload FROM items LIMIT 10;",
                 );
-                let iters = 100u64;
+                let iters = LIMIT10_QUERIES;
                 let t0 = Instant::now();
                 let mut total_rows = 0usize;
                 for _ in 0..iters {
@@ -475,7 +478,7 @@ pub fn run(scenario: &str, engine: &str, db_path: &Path) -> WorkerResult {
                     disk_bytes: disk,
                     live_rss_bytes: live,
                     peak_rss_bytes: peak,
-                    note: "100x prepared LIMIT 10 (all 5 cols)".into(),
+                    note: format!("{LIMIT10_QUERIES}x prepared LIMIT 10 (all 5 cols)"),
                 }
             }
         }

@@ -84,7 +84,7 @@ impl ServerProcess {
             .arg("--port")
             .arg(port.to_string())
             .stdout(Stdio::null())
-            .stderr(Stdio::null());
+            .stderr(Stdio::inherit());
         for a in extra_args {
             cmd.arg(a);
         }
