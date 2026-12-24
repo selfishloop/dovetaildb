@@ -9,3 +9,4 @@ dovetail-json = { path = "../dovetail-json" }
 dovetail-sql = { path = "../dovetail-sql" }
 dovetail-wal = { path = "../dovetail-wal" }
 dovetail-db = { path = "../dovetail-db" }
+dovetail-query = { path = "../dovetail-query" }

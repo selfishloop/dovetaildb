@@ -7,7 +7,8 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::Duration;
 
-use dovetail_common::{DovetailError, Result, SqlType, Value};
+use dovetail_common::timezone::{self, Zone};
+use dovetail_common::{DovetailError, Interval, Result, SqlType, Value};
 use dovetail_query::analyze::Analyzer;
 use dovetail_query::array::Array;
 use dovetail_query::cast::{self, Names};
@@ -914,12 +915,18 @@ fn pg_catalog(cx: &Context, name: &str, out: &mut Rows) -> Result<()> {
             }
         }
         "pg_stat_database" => out.add(&[("datid", int(DATABASE)), ("datname", text(&cx.session.database))]),
-        "pg_timezone_names" => out.add(&[
-            ("name", text("UTC")),
-            ("abbrev", text("UTC")),
-            ("utc_offset", cast::parse("0", &SqlType::Interval, false, cx)?),
-            ("is_dst", Value::Bool(false)),
-        ]),
+        "pg_timezone_names" => {
+            for name in timezone::names() {
+                let Some(zone) = Zone::named(name) else { continue };
+                let clock = zone.at(cx.now().div_euclid(1_000_000));
+                out.add(&[
+                    ("name", text(name)),
+                    ("abbrev", text(&clock.abbreviation)),
+                    ("utc_offset", Value::Interval(Interval { months: 0, days: 0, micros: clock.offset * 1_000_000 })),
+                    ("is_dst", Value::Bool(clock.summer)),
+                ]);
+            }
+        }
         _ => {}
     }
     Ok(())

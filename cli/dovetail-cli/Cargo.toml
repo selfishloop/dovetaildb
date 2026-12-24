@@ -7,4 +7,5 @@ edition.workspace = true
 dovetail-common = { path = "../../crates/dovetail-common" }
 dovetail-json = { path = "../../crates/dovetail-json" }
 dovetail-db = { path = "../../crates/dovetail-db" }
+dovetail-query = { path = "../../crates/dovetail-query" }
 dovetail-wal = { path = "../../crates/dovetail-wal" }

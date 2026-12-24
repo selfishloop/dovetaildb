@@ -1,0 +1,1554 @@
+# simple queries
+Q select 1 as a, 'x'::text b, null::int c, 1.5 d
+wait
+= T a:23:4:-1 b:25:-1:-1 c:23:4:-1 d:1700:-1:-1
+= D 1 | x | NULL | 1.5
+= C SELECT 1
+= Z I
+Q
+wait
+= I
+= Z I
+Q ;
+wait
+= I
+= Z I
+Q select 1; select 2; select 'three'
+wait
+= T ?column?:23:4:-1
+= D 1
+= C SELECT 1
+= T ?column?:23:4:-1
+= D 2
+= C SELECT 1
+= T ?column?:25:-1:-1
+= D three
+= C SELECT 1
+= Z I
+Q select 1 where false
+wait
+= T ?column?:23:4:-1
+= C SELECT 0
+= Z I
+Q selec 1
+wait
+= E VERROR C42601
+= Z I
+Q select nosuch
+wait
+= E VERROR C42703
+= Z I
+
+# an error undoes the statements before it in the same text
+Q drop table if exists p1; create table p1(id int primary key, n int)
+wait
+= N VNOTICE C00000
+= C DROP TABLE
+= C CREATE TABLE
+= Z I
+Q insert into p1 values(1,1); insert into p1 values(2,2); select 1/g from generate_series(0,0) g; insert into p1 values(3,3)
+wait
+= C INSERT 0 1
+= C INSERT 0 1
+= T ?column?:23:4:-1
+= E VERROR C22012
+= Z I
+Q select count(*) from p1
+wait
+= T count:20:8:-1
+= D 0
+= C SELECT 1
+= Z I
+Q insert into p1 values(1,1); commit; insert into p1 values(2,2); select 1/g from generate_series(0,0) g
+wait
+= C INSERT 0 1
+= N VWARNING C25P01
+= C COMMIT
+= C INSERT 0 1
+= T ?column?:23:4:-1
+= E VERROR C22012
+= Z I
+Q select id from p1 order by id
+wait
+= T id:23:4:-1
+= D 1
+= C SELECT 1
+= Z I
+Q insert into p1 values(5,5); rollback; insert into p1 values(6,6)
+wait
+= C INSERT 0 1
+= N VWARNING C25P01
+= C ROLLBACK
+= C INSERT 0 1
+= Z I
+Q select id from p1 order by id
+wait
+= T id:23:4:-1
+= D 1
+= D 6
+= C SELECT 2
+= Z I
+Q insert into p1 values(7,7); begin; insert into p1 values(8,8)
+wait
+= C INSERT 0 1
+= C BEGIN
+= C INSERT 0 1
+= Z T
+Q rollback
+wait
+= C ROLLBACK
+= Z I
+Q select id from p1 order by id
+wait
+= T id:23:4:-1
+= D 1
+= D 6
+= C SELECT 2
+= Z I
+Q select 1; savepoint a
+wait
+= T ?column?:23:4:-1
+= D 1
+= C SELECT 1
+= E VERROR C25P01
+= Z I
+Q begin; insert into p1 values(9,9); commit; select 1/g from generate_series(0,0) g
+wait
+= C BEGIN
+= C INSERT 0 1
+= C COMMIT
+= T ?column?:23:4:-1
+= E VERROR C22012
+= Z I
+Q select id from p1 order by id
+wait
+= T id:23:4:-1
+= D 1
+= D 6
+= D 9
+= C SELECT 3
+= Z I
+Q drop table p1
+wait
+= C DROP TABLE
+= Z I
+
+# transactions
+Q begin
+wait
+= C BEGIN
+= Z T
+Q begin
+wait
+= N VWARNING C25001
+= C BEGIN
+= Z T
+Q select 1
+wait
+= T ?column?:23:4:-1
+= D 1
+= C SELECT 1
+= Z T
+Q select 1/g from generate_series(0,0) g
+wait
+= T ?column?:23:4:-1
+= E VERROR C22012
+= Z E
+Q select 1
+wait
+= E VERROR C25P02
+= Z E
+Q commit
+wait
+= C ROLLBACK
+= Z I
+Q commit
+wait
+= N VWARNING C25P01
+= C COMMIT
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+Q start transaction isolation level repeatable read read only
+wait
+= C START TRANSACTION
+= Z T
+Q show transaction_isolation
+wait
+= T transaction_isolation:25:-1:-1
+= D repeatable read
+= C SHOW
+= Z T
+Q commit and chain
+wait
+= C COMMIT
+= Z T
+Q show transaction_read_only
+wait
+= T transaction_read_only:25:-1:-1
+= D on
+= C SHOW
+= Z T
+Q select 1/g from generate_series(0,0) g
+wait
+= T ?column?:23:4:-1
+= E VERROR C22012
+= Z E
+Q rollback and chain
+wait
+= C ROLLBACK
+= Z T
+Q show transaction_isolation
+wait
+= T transaction_isolation:25:-1:-1
+= D repeatable read
+= C SHOW
+= Z T
+Q end
+wait
+= C COMMIT
+= Z I
+Q abort
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+Q commit and chain
+wait
+= E VERROR C25P01
+= Z I
+
+# savepoints and errors
+Q create temp table s(a int)
+wait
+= C CREATE TABLE
+= Z I
+Q begin; insert into s values(1); savepoint x; insert into s values(2)
+wait
+= C BEGIN
+= C INSERT 0 1
+= C SAVEPOINT
+= C INSERT 0 1
+= Z T
+Q select 1/g from generate_series(0,0) g
+wait
+= T ?column?:23:4:-1
+= E VERROR C22012
+= Z E
+Q rollback to x
+wait
+= C ROLLBACK
+= Z T
+Q select a from s
+wait
+= T a:23:4:-1
+= D 1
+= C SELECT 1
+= Z T
+Q select 1/g from generate_series(0,0) g
+wait
+= T ?column?:23:4:-1
+= E VERROR C22012
+= Z E
+Q rollback to nosuch
+wait
+= E VERROR C3B001
+= Z E
+Q rollback to x; release x; insert into s values(3); commit
+wait
+= C ROLLBACK
+= C RELEASE
+= C INSERT 0 1
+= C COMMIT
+= Z I
+Q select a from s order by a
+wait
+= T a:23:4:-1
+= D 1
+= D 3
+= C SELECT 2
+= Z I
+Q release savepoint x
+wait
+= E VERROR C25P01
+= Z I
+
+# read only
+Q create temp table ro(a int)
+wait
+= C CREATE TABLE
+= Z I
+Q begin read only; create table ro2(a int)
+wait
+= C BEGIN
+= E VERROR C25006
+= Z E
+Q rollback
+wait
+= C ROLLBACK
+= Z I
+Q set default_transaction_read_only = on
+wait
+= C SET
+= S default_transaction_read_only=on
+= Z I
+Q create table ro3(a int)
+wait
+= E VERROR C25006
+= Z I
+Q reset default_transaction_read_only
+wait
+= C RESET
+= S default_transaction_read_only=off
+= Z I
+
+# parse bind describe execute
+P s | select $1::int + 1 as n, $2 as t |
+D S s
+B | s | | 41, hello |
+D P
+E | 0
+S
+wait
+= 1
+= t 23 25
+= T n:23:4:-1 t:25:-1:-1
+= 2
+= T n:23:4:-1 t:25:-1:-1
+= D 42 | hello
+= C SELECT 1
+= Z I
+P s | select 1 |
+S
+wait
+= E VERROR C42P05
+= Z I
+C S s
+P s | select 1 |
+S
+wait
+= 3
+= 1
+= Z I
+B | nosuch | | |
+S
+wait
+= E VERROR C26000
+= Z I
+E nosuch | 0
+S
+wait
+= E VERROR C34000
+= Z I
+D S nosuch
+S
+wait
+= E VERROR C26000
+= Z I
+D P nosuch
+S
+wait
+= E VERROR C34000
+= Z I
+C S nosuch
+C P nosuch
+S
+wait
+= 3
+= 3
+= Z I
+
+# errors in the extended protocol skip to sync
+P | selec 1 |
+B | | | |
+E | 0
+S
+wait
+= E VERROR C42601
+= Z I
+P | select nosuch |
+B | | | |
+S
+wait
+= E VERROR C42703
+= Z I
+P | select 1; select 2 |
+S
+wait
+= E VERROR C42601
+= Z I
+P | |
+D S
+B | | | |
+D P
+E | 0
+S
+wait
+= 1
+= t
+= n
+= 2
+= n
+= I
+= Z I
+P | select $1::int |
+B | | | abc |
+E | 0
+S
+wait
+= 1
+= E VERROR C22P02
+= Z I
+P | select $1::int |
+B | | | 1, 2 |
+S
+wait
+= 1
+= E VERROR C08P01
+= Z I
+P | select $1::int |
+B | | 0 0 | 1 |
+S
+wait
+= 1
+= E VERROR C08P01
+= Z I
+P | select 1 |
+B | | | | 1 1
+S
+wait
+= 1
+= E VERROR C08P01
+= Z I
+P | select $1 |
+D S
+S
+wait
+= 1
+= t 25
+= T ?column?:25:-1:-1
+= Z I
+P | select $1::int + $1::text |
+S
+wait
+= E VERROR C42883
+= Z I
+Q select 'still here'
+wait
+= T ?column?:25:-1:-1
+= D still here
+= C SELECT 1
+= Z I
+
+# binary parameters and results
+P b | select $1::int2 a, $2::int4 b, $3::int8 c, $4::float4 d, $5::float8 e, $6::bool f | 21 23 20 700 701 16
+D S b
+B | b | 1 | 0x8000, 0x7fffffff, 0x0000000100000000, 0x3fc00000, 0xc000000000000000, 0x01 | 1
+D P
+E | 0
+S
+wait
+= 1
+= t 21 23 20 700 701 16
+= T a:21:2:-1 b:23:4:-1 c:20:8:-1 d:700:4:-1 e:701:8:-1 f:16:1:-1
+= 2
+= T a:21:2:-1:binary b:23:4:-1:binary c:20:8:-1:binary d:700:4:-1:binary e:701:8:-1:binary f:16:1:-1:binary
+= D 0x8000 | 0x7fffffff | 0x0000000100000000 | 0x3fc00000 | 0xc000000000000000 | 0x01
+= C SELECT 1
+= Z I
+P n2 | select $1::numeric a, $2::text b, $3::bytea c, $4::uuid d | 1700 25 17 2950
+B | n2 | 1 | 0x0003000140000004000109291a85, 0x616263, 0x00ff, 0x00112233445566778899aabbccddeeff | 1
+E | 0
+S
+wait
+= 1
+= 2
+= D 0x0003000140000004000109291a85 | 0x616263 | 0x00ff | 0x00112233445566778899aabbccddeeff
+= C SELECT 1
+= Z I
+B | n2 | 1 | 0x00000000c0000000, NULL, NULL, NULL | 1
+E | 0
+S
+wait
+= 2
+= D 0x00000000c0000000 | NULL | NULL | NULL
+= C SELECT 1
+= Z I
+P t | select $1::date a, $2::time b, $3::timestamp c, $4::timestamptz d, $5::interval e | 1082 1083 1114 1184 1186
+B | t | 1 | 0x00000001, 0x0000000000000001, 0x0000000000000001, 0xffffffffffffffff, 0x00000000000000010000000200000003 | 0
+E | 0
+S
+wait
+= 1
+= 2
+= D 0x323030302d30312d3032 | 0x30303a30303a30302e303030303031 | 0x323030302d30312d30312030303a30303a30302e303030303031 | 0x313939392d31322d33312032333a35393a35392e3939393939392b3030 | 0x33206d6f6e73203220646179732030303a30303a30302e303030303031
+= C SELECT 1
+= Z I
+B | t | 0 | 2024-02-29, 01:02:03.5, 2024-02-29 01:02:03, 2024-02-29 01:02:03+03, 1 mon 2 days 00:00:03 | 1
+E | 0
+S
+wait
+= 2
+= D 0x00002279 | 0x00000000ddf019e0 | 0x0002b5799374d8c0 | 0x0002b5770fb9ecc0 | 0x00000000002dc6c00000000200000001
+= C SELECT 1
+= Z I
+B | t | 0 | infinity, 24:00:00, -infinity, infinity, 0 | 1
+E | 0
+S
+wait
+= 2
+= D 0x7fffffff | 0x000000141dd76000 | 0x8000000000000000 | 0x7fffffffffffffff | 0x00000000000000000000000000000000
+= C SELECT 1
+= Z I
+P a | select $1::int[] a, $2::text[] b | 1007 1009
+B | a | 1 | 0x00000001000000010000001700000002000000010000000400000005ffffffff, 0x000000000000000000000019 | 1
+E | 0
+S
+wait
+= 1
+= 2
+= D 0x00000001000000010000001700000002000000010000000400000005ffffffff | 0x000000000000000000000019
+= C SELECT 1
+= Z I
+P j | select $1::json a, $2::jsonb b | 114 3802
+B | j | 1 | 0x7b2261223a317d, 0x017b2261223a317d | 1
+E | 0
+S
+wait
+= 1
+= 2
+= D 0x7b2261223a317d | 0x017b2261223a20317d
+= C SELECT 1
+= Z I
+P w | select $1::int |
+B | w | 1 | 0x0001 |
+S
+wait
+= 1
+= E VERROR C08P01
+= Z I
+B | w | 2 | 1 |
+S
+wait
+= E VERROR C22023
+= Z I
+P w2 | select $1::text | 25
+B | w2 | 1 | 0xff |
+S
+wait
+= 1
+= E VERROR C22021
+= Z I
+P w3 | select $1::text | 25
+B | w3 | 1 | 0x6100 |
+S
+wait
+= 1
+= E VERROR C22021
+= Z I
+
+# result formats
+P f | select 1::int a, 'x'::text b, 2::int8 c |
+B | f | | | 1 0 1
+D P
+E | 0
+S
+wait
+= 1
+= 2
+= T a:23:4:-1:binary b:25:-1:-1 c:20:8:-1:binary
+= D 0x00000001 | x | 0x0000000000000002
+= C SELECT 1
+= Z I
+Q select 1::oid a, 'pg_class'::regclass b, 'abc'::varchar(5) c, 'ab'::char(4) d, 1.50::numeric(5,2) e, now()::timestamp(3) is null f
+wait
+= T a:26:4:-1 b:2205:4:-1 c:1043:-1:9 d:1042:-1:8 e:1700:-1:327686 f:16:1:-1
+= D 1 | pg_class | abc | ab   | 1.50 | f
+= C SELECT 1
+= Z I
+P o | select 1::oid a, 'n'::name b, 'ab'::char(4) c, '{1,2}'::int8[] d, 0::numeric e, 10000::numeric f, 0.0001::numeric g, 'Infinity'::numeric h |
+B | o | | | 1
+D P
+E | 0
+S
+wait
+= 1
+= 2
+= T a:26:4:-1:binary b:19:64:-1:binary c:1042:-1:8:binary d:1016:-1:-1:binary e:1700:-1:-1:binary f:1700:-1:-1:binary g:1700:-1:-1:binary h:1700:-1:-1:binary
+= D 0x00000001 | 0x6e | 0x61622020 | 0x0000000100000000000000140000000200000001000000080000000000000001000000080000000000000002 | 0x0000000000000000 | 0x00010001000000000001 | 0x0001ffff000000040001 | 0x00000000d0000020
+= C SELECT 1
+= Z I
+
+# portals
+Q begin
+wait
+= C BEGIN
+= Z T
+P p | select g from generate_series(1,5) g |
+B c1 | p | | |
+E c1 | 2
+E c1 | 2
+E c1 | 2
+E c1 | 2
+E c1 | 0
+S
+wait
+= 1
+= 2
+= D 1
+= D 2
+= s
+= D 3
+= D 4
+= s
+= D 5
+= C SELECT 1
+= C SELECT 0
+= C SELECT 0
+= Z T
+B c1 | p | | |
+S
+wait
+= E VERROR C42P03
+= Z E
+Q rollback
+wait
+= C ROLLBACK
+= Z I
+P p5 | select g from generate_series(1,5) g |
+B c5 | p5 | | |
+E c5 | 5
+E c5 | 5
+S
+wait
+= 1
+= 2
+= D 1
+= D 2
+= D 3
+= D 4
+= D 5
+= s
+= C SELECT 0
+= Z I
+E c5 | 1
+S
+wait
+= E VERROR C34000
+= Z I
+Q begin
+wait
+= C BEGIN
+= Z T
+B c2 | p5 | | |
+E c2 | 1
+S
+wait
+= 2
+= D 1
+= s
+= Z T
+Q select 'between'
+wait
+= T ?column?:25:-1:-1
+= D between
+= C SELECT 1
+= Z T
+E c2 | 1
+S
+wait
+= D 2
+= s
+= Z T
+Q commit
+wait
+= C COMMIT
+= Z I
+E c2 | 1
+S
+wait
+= E VERROR C34000
+= Z I
+B | p5 | | |
+E | 1
+P | select 'replaced' |
+B | | | |
+E | 0
+S
+wait
+= 2
+= D 1
+= s
+= 1
+= 2
+= D replaced
+= C SELECT 1
+= Z I
+
+# a pipeline is one transaction
+Q create temp table pl(a int primary key)
+wait
+= C CREATE TABLE
+= Z I
+P | insert into pl values(1) |
+B | | | |
+E | 0
+P | insert into pl values(1) |
+B | | | |
+E | 0
+S
+wait
+= 1
+= 2
+= C INSERT 0 1
+= 1
+= 2
+= E VERROR C23505 spg_temp tpl npl_pkey
+= Z I
+Q select count(*) from pl
+wait
+= T count:20:8:-1
+= D 0
+= C SELECT 1
+= Z I
+P i | insert into pl values($1) returning a | 23
+B | i | | 1 |
+D P
+E | 0
+B | i | | 2 |
+E | 0
+S
+P | select count(*) from pl |
+B | | | |
+E | 0
+S
+wait
+= 1
+= 2
+= T a:23:4:-1
+= D 1
+= C INSERT 0 1
+= 2
+= D 2
+= C INSERT 0 1
+= Z I
+wait
+= 1
+= 2
+= D 2
+= C SELECT 1
+= Z I
+B | i | | 3 |
+E | 1
+E | 1
+S
+wait
+= 2
+= D 3
+= s
+= C INSERT 0 0
+= Z I
+Q select a from pl order by a
+wait
+= T a:23:4:-1
+= D 1
+= D 2
+= D 3
+= C SELECT 3
+= Z I
+P | insert into pl values(9) |
+B | | | |
+E | 0
+E | 0
+S
+wait
+= 1
+= 2
+= C INSERT 0 1
+= E VERROR C55000
+= Z I
+Q select a from pl order by a
+wait
+= T a:23:4:-1
+= D 1
+= D 2
+= D 3
+= C SELECT 3
+= Z I
+P | insert into pl values(20) |
+B | | | |
+E | 0
+P | commit |
+B | | | |
+E | 0
+P | select 1/g from generate_series(0,0) g |
+B | | | |
+E | 0
+S
+wait
+= 1
+= 2
+= C INSERT 0 1
+= 1
+= 2
+= N VWARNING C25P01
+= C COMMIT
+= 1
+= 2
+= E VERROR C22012
+= Z I
+Q select a from pl order by a
+wait
+= T a:23:4:-1
+= D 1
+= D 2
+= D 3
+= D 20
+= C SELECT 4
+= Z I
+P | begin |
+B | | | |
+E | 0
+P | insert into pl values(30) |
+B | | | |
+E | 0
+S
+wait
+= 1
+= 2
+= C BEGIN
+= 1
+= 2
+= C INSERT 0 1
+= Z T
+P | rollback |
+B | | | |
+E | 0
+S
+wait
+= 1
+= 2
+= C ROLLBACK
+= Z I
+Q select a from pl order by a
+wait
+= T a:23:4:-1
+= D 1
+= D 2
+= D 3
+= D 20
+= C SELECT 4
+= Z I
+
+# prepared statements in an aborted transaction
+P sel | select 1 |
+P com | commit |
+S
+wait
+= 1
+= 1
+= Z I
+Q begin; select 1/g from generate_series(0,0) g
+wait
+= C BEGIN
+= T ?column?:23:4:-1
+= E VERROR C22012
+= Z E
+P | select 1 |
+S
+wait
+= E VERROR C25P02
+= Z E
+B | sel | | |
+S
+wait
+= E VERROR C25P02
+= Z E
+P | rollback |
+S
+wait
+= 1
+= Z E
+B | com | | |
+D P
+E | 0
+S
+wait
+= 2
+= n
+= C ROLLBACK
+= Z I
+
+# a statement whose table has changed
+Q create temp table ch(a int); insert into ch values(1)
+wait
+= C CREATE TABLE
+= C INSERT 0 1
+= Z I
+P st | select * from ch |
+B | st | | |
+E | 0
+S
+wait
+= 1
+= 2
+= D 1
+= C SELECT 1
+= Z I
+Q alter table ch add b text default 'x'
+wait
+= C ALTER TABLE
+= Z I
+B | st | | |
+E | 0
+S
+wait
+= E VERROR C0A000
+= Z I
+P st2 | select a from ch where a = $1 |
+D S st2
+S
+wait
+= 1
+= t 23
+= T a:23:4:-1
+= Z I
+Q insert into ch values(2)
+wait
+= C INSERT 0 1
+= Z I
+B | st2 | | 2 |
+E | 0
+S
+wait
+= 2
+= D 2
+= C SELECT 1
+= Z I
+Q deallocate st
+wait
+= C DEALLOCATE
+= Z I
+Q deallocate st
+wait
+= E VERROR C26000
+= Z I
+B | st | | |
+S
+wait
+= E VERROR C26000
+= Z I
+Q deallocate all
+wait
+= C DEALLOCATE ALL
+= Z I
+B | st2 | | |
+S
+wait
+= E VERROR C26000
+= Z I
+Q discard all
+wait
+= C DISCARD ALL
+= Z I
+Q close all
+wait
+= C CLOSE CURSOR ALL
+= Z I
+Q unlisten *
+wait
+= C UNLISTEN
+= Z I
+
+# copy out
+Q create temp table co(a int, b text); insert into co values(1,'x'),(2,null),(3,E'a\tb')
+wait
+= C CREATE TABLE
+= C INSERT 0 3
+= Z I
+Q copy co to stdout
+wait
+= H 00000200000000
+= d 1	x\n
+= d 2	\N\n
+= d 3	a\tb\n
+= c
+= C COPY 3
+= Z I
+Q copy (select a from co where a > 1) to stdout with (format csv, header)
+wait
+= H 0000010000
+= d a\n
+= d 2\n
+= d 3\n
+= c
+= C COPY 2
+= Z I
+Q copy nosuch to stdout
+wait
+= E VERROR C42P01
+= Z I
+P | copy co to stdout |
+B | | | |
+D P
+E | 0
+S
+wait
+= 1
+= 2
+= n
+= H 00000200000000
+= d 1	x\n
+= d 2	\N\n
+= d 3	a\tb\n
+= c
+= C COPY 3
+= Z I
+
+# copy in
+Q create temp table ci(a int primary key, b text)
+wait
+= C CREATE TABLE
+= Z I
+Q copy ci from stdin
+copy
+= G 00000200000000
+d 1\tone\n2\t\\N\n
+d 3\tthr
+d ee\n
+c
+wait
+= C COPY 3
+= Z I
+Q select * from ci order by a
+wait
+= T a:23:4:-1 b:25:-1:-1
+= D 1 | one
+= D 2 | \N
+= D 3 | three
+= C SELECT 3
+= Z I
+Q copy ci from stdin
+copy
+= G 00000200000000
+d 4\tfour\n
+f no more
+wait
+= E VERROR C57014
+= Z I
+Q copy ci from stdin
+copy
+= G 00000200000000
+d 5\tfive\nx\tbad\n
+d 6\tsix\n
+c
+wait
+= E VERROR C22P02
+= Z I
+Q copy ci from stdin
+copy
+= G 00000200000000
+d 1\tagain\n
+c
+wait
+= E VERROR C23505 spg_temp tci nci_pkey
+= Z I
+Q select count(*) from ci
+wait
+= T count:20:8:-1
+= D 3
+= C SELECT 1
+= Z I
+Q copy ci from stdin with (format csv)
+copy
+= G 00000200000000
+d 7,"a, b"\n
+c
+wait
+= C COPY 1
+= Z I
+Q begin; copy ci from stdin; select count(*) from ci
+copy
+= C BEGIN
+= G 00000200000000
+d 8\teight\n
+c
+wait
+= C COPY 1
+= T count:20:8:-1
+= D 5
+= C SELECT 1
+= Z T
+Q rollback
+wait
+= C ROLLBACK
+= Z I
+Q copy ci from stdin
+copy
+= G 00000200000000
+d 9\tnine\n\.\n
+c
+wait
+= C COPY 1
+= Z I
+Q select a, b from ci order by a
+wait
+= T a:23:4:-1 b:25:-1:-1
+= D 1 | one
+= D 2 | \N
+= D 3 | three
+= D 7 | a, b
+= D 9 | nine
+= C SELECT 5
+= Z I
+P | copy ci from stdin |
+B | | | |
+E | 0
+S
+copy
+= 1
+= 2
+= G 00000200000000
+d 10\tten\n
+c
+S
+wait
+= C COPY 1
+= Z I
+Q select count(*) from ci
+wait
+= T count:20:8:-1
+= D 6
+= C SELECT 1
+= Z I
+
+# settings are reported
+Q set application_name = 'abc'
+wait
+= C SET
+= S application_name=abc
+= Z I
+Q set timezone = 'Europe/Istanbul'
+wait
+= C SET
+= S TimeZone=Europe/Istanbul
+= Z I
+Q select '2024-01-01 00:00:00+00'::timestamptz
+wait
+= T timestamptz:1184:8:-1
+= D 2024-01-01 03:00:00+03
+= C SELECT 1
+= Z I
+Q reset all
+wait
+= C RESET
+= S TimeZone=UTC
+= S application_name=
+= Z I
+Q begin; set local timezone = 'Asia/Tokyo'
+wait
+= C BEGIN
+= C SET
+= S TimeZone=Asia/Tokyo
+= Z T
+Q rollback
+wait
+= C ROLLBACK
+= S TimeZone=UTC
+= Z I
+Q begin; set application_name = 'gone'; select 1/g from generate_series(0,0) g
+wait
+= C BEGIN
+= C SET
+= T ?column?:23:4:-1
+= E VERROR C22012
+= Z E
+Q rollback
+wait
+= C ROLLBACK
+= Z I
+Q show application_name
+wait
+= T application_name:25:-1:-1
+= D
+= C SHOW
+= Z I
+Q set client_encoding = 'nosuch'
+wait
+= E VERROR C22023
+= Z I
+Q set timezone = 'nosuch'
+wait
+= E VERROR C22023
+= Z I
+Q select set_config('application_name', 'cfg', false)
+wait
+= T set_config:25:-1:-1
+= D cfg
+= C SELECT 1
+= S application_name=cfg
+= Z I
+
+# login with settings
+start application_name=myapp
+start options=-c timezone=Asia/Tokyo -c statement_timeout=0 --search_path=pg_catalog
+Q show application_name
+wait
+= T application_name:25:-1:-1
+= D myapp
+= C SHOW
+= Z I
+Q show timezone
+wait
+= T TimeZone:25:-1:-1
+= D Asia/Tokyo
+= C SHOW
+= Z I
+Q show search_path
+wait
+= T search_path:25:-1:-1
+= D pg_catalog
+= C SHOW
+= Z I
+Q reset timezone
+wait
+= C RESET
+= Z I
+Q show timezone
+wait
+= T TimeZone:25:-1:-1
+= D Asia/Tokyo
+= C SHOW
+= Z I
+
+# login with a bad setting
+start timezone=nosuch
+= E VFATAL C22023
+
+# notices
+Q drop table if exists nosuch_table
+wait
+= N VNOTICE C00000
+= C DROP TABLE
+= Z I
+Q set client_min_messages = warning
+wait
+= C SET
+= Z I
+Q drop table if exists nosuch_table
+wait
+= C DROP TABLE
+= Z I
+Q rollback
+wait
+= N VWARNING C25P01
+= C ROLLBACK
+= Z I
+Q set client_min_messages = error
+wait
+= C SET
+= Z I
+Q rollback
+wait
+= C ROLLBACK
+= Z I
+
+# constraint errors name what is wrong
+Q create temp table ce(a int primary key, b int not null, c int check(c > 0), d int unique)
+wait
+= C CREATE TABLE
+= Z I
+Q insert into ce values(1,1,1,1)
+wait
+= C INSERT 0 1
+= Z I
+Q insert into ce values(1,1,1,2)
+wait
+= E VERROR C23505 spg_temp tce nce_pkey
+= Z I
+Q insert into ce values(2,null,1,2)
+wait
+= E VERROR C23502 spg_temp tce cb
+= Z I
+Q insert into ce values(2,1,0,2)
+wait
+= E VERROR C23514 spg_temp tce nce_c_check
+= Z I
+Q insert into ce values(2,1,1,1)
+wait
+= E VERROR C23505 spg_temp tce nce_d_key
+= Z I
+Q create temp table cf(a int references ce(a)); insert into cf values(1)
+wait
+= C CREATE TABLE
+= C INSERT 0 1
+= Z I
+Q insert into cf values(1)
+wait
+= C INSERT 0 1
+= Z I
+Q insert into cf values(9)
+wait
+= E VERROR C23503 spg_temp tcf ncf_a_fkey
+= Z I
+Q insert into cf select 1; delete from ce
+wait
+= C INSERT 0 1
+= E VERROR C23503 spg_temp tcf ncf_a_fkey
+= Z I
+
+# timeouts
+Q set statement_timeout = 50
+wait
+= C SET
+= Z I
+Q select pg_sleep(5)
+wait
+= T pg_sleep:2278:4:-1
+= E VERROR C57014
+= Z I
+Q select 1
+wait
+= T ?column?:23:4:-1
+= D 1
+= C SELECT 1
+= Z I
+Q begin
+wait
+= C BEGIN
+= Z T
+Q select pg_sleep(5)
+wait
+= T pg_sleep:2278:4:-1
+= E VERROR C57014
+= Z E
+Q rollback
+wait
+= C ROLLBACK
+= Z I
+P | select pg_sleep(5) |
+B | | | |
+E | 0
+S
+wait
+= 1
+= 2
+= E VERROR C57014
+= Z I
+Q set statement_timeout = 0
+wait
+= C SET
+= Z I
+Q select pg_sleep(0.01)
+wait
+= T pg_sleep:2278:4:-1
+= D
+= C SELECT 1
+= Z I
+
+# idle in a transaction
+Q set idle_in_transaction_session_timeout = 100
+wait
+= C SET
+= Z I
+Q begin
+wait
+= C BEGIN
+= Z T
+wait
+= E VFATAL C25P03
+= connection closed
+
+# tags
+Q create temp table tg(a int)
+wait
+= C CREATE TABLE
+= Z I
+Q insert into tg values(1),(2),(3)
+wait
+= C INSERT 0 3
+= Z I
+Q update tg set a = a + 1 where a > 1
+wait
+= C UPDATE 2
+= Z I
+Q delete from tg where a = 1 returning a
+wait
+= T a:23:4:-1
+= D 1
+= C DELETE 1
+= Z I
+Q truncate tg
+wait
+= C TRUNCATE TABLE
+= Z I
+Q create index on tg(a)
+wait
+= C CREATE INDEX
+= Z I
+Q analyze tg
+wait
+= C ANALYZE
+= Z I
+Q vacuum tg
+wait
+= C VACUUM
+= Z I
+Q table tg
+wait
+= T a:23:4:-1
+= C SELECT 0
+= Z I
+Q values (1),(2)
+wait
+= T column1:23:4:-1
+= D 1
+= D 2
+= C SELECT 2
+= Z I
+Q explain (costs off) select 1
+wait
+= T QUERY PLAN:25:-1:-1
+= D Result
+= C EXPLAIN
+= Z I
+Q show server_encoding
+wait
+= T server_encoding:25:-1:-1
+= D UTF8
+= C SHOW
+= Z I
+Q with x as (insert into tg values(5) returning a) select * from x
+wait
+= T a:23:4:-1
+= D 5
+= C SELECT 1
+= Z I
+Q create temp table tg2 as select 1 as a
+wait
+= C SELECT 1
+= Z I
+Q begin; vacuum
+wait
+= C BEGIN
+= E VERROR C25001
+= Z E
+Q rollback
+wait
+= C ROLLBACK
+= Z I
+Q select 1; vacuum
+wait
+= T ?column?:23:4:-1
+= D 1
+= C SELECT 1
+= E VERROR C25001
+= Z I
+
+# known: PostgreSQL sees errors in constants before it runs the statement
+Q select 1/0
+wait
+= E VERROR C22012
+= Z I
+
+# known: date styles other than ISO
+Q set datestyle = 'German'
+wait
+= C SET
+= S DateStyle=German, DMY
+= Z I
+Q select '2024-01-31'::date
+wait
+= T date:1082:4:-1
+= D 31.01.2024
+= C SELECT 1
+= Z I
+
+# known: temporary views
+Q create temp view vw as select 1 x
+wait
+= C CREATE VIEW
+= Z I
+
+# more notices
+Q create temp table mn(a int); create temp table if not exists mn(a int)
+wait
+= C CREATE TABLE
+= N VNOTICE C42P07
+= C CREATE TABLE
+= Z I
+Q alter table mn add column if not exists a int; alter table mn drop column if exists b, drop constraint if exists c
+wait
+= N VNOTICE C42701
+= C ALTER TABLE
+= N VNOTICE C00000
+= N VNOTICE C00000
+= C ALTER TABLE
+= Z I
+Q alter table if exists nosuch add column a int
+wait
+= N VNOTICE C00000
+= C ALTER TABLE
+= Z I
+Q drop index if exists nosuch; drop view if exists nosuch; drop sequence if exists nosuch; drop schema if exists nosuch
+wait
+= N VNOTICE C00000
+= C DROP INDEX
+= N VNOTICE C00000
+= C DROP VIEW
+= N VNOTICE C00000
+= C DROP SEQUENCE
+= N VNOTICE C00000
+= C DROP SCHEMA
+= Z I
+Q create schema mns; create schema if not exists mns; drop schema mns
+wait
+= C CREATE SCHEMA
+= N VNOTICE C42P06
+= C CREATE SCHEMA
+= C DROP SCHEMA
+= Z I
+
+# rows with a bad end in copy
+Q create temp table cb(a int, b int)
+wait
+= C CREATE TABLE
+= Z I
+Q copy cb from stdin
+copy
+= G 00000200000000
+d 1\n
+c
+wait
+= E VERROR C22P04
+= Z I
+Q copy cb from stdin
+copy
+= G 00000200000000
+d x\n
+c
+wait
+= E VERROR C22P02
+= Z I
+Q copy cb from stdin
+copy
+= G 00000200000000
+d 1\t2\t3\n
+c
+wait
+= E VERROR C22P04
+= Z I
+Q copy cb from stdin
+copy
+= G 00000200000000
+Q select 1
+wait
+= E VERROR C08P01
+= E VFATAL C08P01
+= connection closed
+wait
+= connection closed
+

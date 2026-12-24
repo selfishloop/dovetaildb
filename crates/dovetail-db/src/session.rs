@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use dovetail_common::timezone::Zone;
+use dovetail_common::unicode::Encoding;
 use dovetail_common::{DovetailError, Result, SqlType, TableId, Value};
 use dovetail_json::JsonKeyDict;
 use dovetail_query::analyze::write::TargetTable;
@@ -65,6 +66,9 @@ fn checked_setting(name: &str, value: &str) -> Result<String> {
         "timezone" if is_one_of(&["default", "local"]) => Ok("UTC".into()),
         "timezone" => Ok(Zone::setting(value)?.name().to_owned()),
         "client_encoding" if is_one_of(&["utf8", "utf-8", "unicode"]) => Ok("UTF8".into()),
+        "client_encoding" if Encoding::named(value).is_none() => {
+            Err(DovetailError::sql("22023", format!("invalid value for parameter \"client_encoding\": \"{value}\"")))
+        }
         "client_encoding" => refused(),
         "datestyle" if value.to_ascii_lowercase().contains("iso") || is_one_of(&["mdy"]) => {
             if value.to_ascii_lowercase().contains("dmy") || value.to_ascii_lowercase().contains("ymd") { refused() } else { Ok("ISO, MDY".into()) }
@@ -113,6 +117,10 @@ pub(crate) struct Session {
     pub user: String,
     pub database: String,
     settings: RefCell<BTreeMap<String, String>>,
+    /// Codes and texts of messages for the client that are not errors.
+    pub notices: RefCell<Vec<(&'static str, String)>>,
+    /// Another number after every change of a setting.
+    pub settings_version: Cell<u64>,
     first: RefCell<BTreeMap<String, String>>,
     /// Settings that the transaction has changed, with their values before and if that is only for it.
     changed: RefCell<Vec<(String, Option<String>, bool)>>,
@@ -126,10 +134,23 @@ pub(crate) struct Session {
 impl Session {
     /// How long the settings let a statement wait for locks, or `None` if they say nothing.
     pub fn lock_timeout(&self) -> Option<Duration> {
-        if self.is_set_to("lock_timeout", "0") {
+        self.duration("lock_timeout")
+    }
+
+    /// A setting that is a time, or `None` if there is no limit.
+    pub fn duration(&self, name: &str) -> Option<Duration> {
+        if self.is_set_to(name, "0") {
             return None;
         }
-        self.setting("lock_timeout").and_then(|text| parse_duration(&text)).map(Duration::from_millis)
+        self.setting(name).and_then(|text| parse_duration(&text)).map(Duration::from_millis)
+    }
+
+    pub fn notice(&self, code: &'static str, message: impl Into<String>) {
+        self.notices.borrow_mut().push((code, message.into()));
+    }
+
+    fn touch(&self) {
+        self.settings_version.set(self.settings_version.get() + 1);
     }
 
     pub fn new(id: u32) -> Session {
@@ -140,6 +161,8 @@ impl Session {
             database: "dovetail".into(),
             first: RefCell::new(settings.clone()),
             settings: RefCell::new(settings),
+            settings_version: Cell::new(0),
+            notices: RefCell::default(),
             changed: RefCell::default(),
             current: RefCell::default(),
             last_sequence: Cell::new(None),
@@ -154,6 +177,8 @@ impl Session {
             user: self.user.clone(),
             database: self.database.clone(),
             settings: self.settings.clone(),
+            settings_version: Cell::new(0),
+            notices: RefCell::default(),
             first: self.first.clone(),
             changed: RefCell::default(),
             current: self.current.clone(),
@@ -181,6 +206,7 @@ impl Session {
         let name = name.to_ascii_lowercase();
         let value = checked_setting(&name, value)?;
         let before = self.settings.borrow_mut().insert(name.clone(), value);
+        self.touch();
         self.changed.borrow_mut().push((name, before, local));
         Ok(())
     }
@@ -193,6 +219,7 @@ impl Session {
             Some(value) => self.set(&name, &value, false),
             None if name.contains('.') => {
                 self.settings.borrow_mut().remove(&name);
+                self.touch();
                 Ok(())
             }
             None => Err(unknown_setting(&name)),
@@ -216,8 +243,17 @@ impl Session {
     }
 
     /// Sets what a client wants before its first statement.
-    pub fn start_with(&self, name: &str, value: &str) {
-        self.settings.borrow_mut().insert(name.to_ascii_lowercase(), value.to_owned());
+    pub fn start_with(&self, name: &str, value: &str) -> Result<()> {
+        let name = name.to_ascii_lowercase();
+        let value = checked_setting(&name, value)?;
+        self.start_as(&name, &value);
+        Ok(())
+    }
+
+    /// The same for one that a client cannot change.
+    pub fn start_as(&self, name: &str, value: &str) {
+        self.touch();
+        self.settings.borrow_mut().insert(name.to_owned(), value.to_owned());
         *self.first.borrow_mut() = self.settings.borrow().clone();
     }
 
@@ -230,6 +266,7 @@ impl Session {
     }
 
     fn put_back(&self, name: String, before: Option<String>) {
+        self.touch();
         match before {
             Some(value) => self.settings.borrow_mut().insert(name, value),
             None => self.settings.borrow_mut().remove(&name),

@@ -44,7 +44,8 @@ impl Database {
             if waiter != 0 && tries >= 6 {
                 self.check_deadlock(waiter, blocker)?;
             }
-            std::thread::sleep(Duration::from_micros(20 << tries.min(6)));
+            // Its holder may be behind somebody who wants to run exclusively.
+            self.ops.pause(|| std::thread::sleep(Duration::from_micros(20 << tries.min(6))));
         }
         Ok(false)
     }

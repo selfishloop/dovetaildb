@@ -36,7 +36,7 @@ fn statement(shape: &str, n: usize) -> String {
         "subscript" => chain("ARRAY[1]", "[1:1]"),
         "union" => chain("1", " UNION ALL SELECT 1"),
         "except" => chain("1", " EXCEPT SELECT 1"),
-        "join" => format!("SELECT 1 FROM t{}", (0..n.min(1000)).map(|i| format!(" JOIN t t{i} ON true")).collect::<String>()),
+        "join" => format!("SELECT 1 FROM t{}", (0..n.min(3000)).map(|i| format!(" JOIN t t{i} ON true")).collect::<String>()),
         "list" => format!("SELECT * FROM t WHERE a IN (1{})", ", 1".repeat(n)),
         "json" => format!("SELECT '{}{}'::jsonb", "[".repeat(n), "]".repeat(n)),
         "json object" => format!("SELECT '{}1{}'::jsonb", "{\"a\":".repeat(n), "}".repeat(n)),

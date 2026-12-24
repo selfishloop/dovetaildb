@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex};
 
 use dovetail_common::{parse_hex_key_32, Value};
 use dovetail_db::{Connection, Database, DatabaseOptions, PreparedStatement, SqlRowCursor};
+use dovetail_query::cast::value_text;
 use dovetail_wal::SyncMode;
 
 pub const DT_OK: c_int = 0;
@@ -44,8 +45,8 @@ impl DtDb {
 
 /// Opaque C handle representing a prepared SQL statement and its active streaming result cursor.
 pub struct DtStmt {
+    /// Never null
     owner: *mut DtDb,
-    db: Arc<Database>,
     prepared: PreparedStatement,
     params: Vec<Value>,
     cursor: Option<SqlRowCursor>,
@@ -64,27 +65,18 @@ impl DtStmt {
             self.row_text_cache.resize(row.len(), None);
         }
         if self.row_text_cache[col_idx].is_none() {
-            let opt = match &row[col_idx] {
-                Value::Text(s) => CString::new(s.replace('\0', " ")).ok(),
-                Value::Jsonb(b) | Value::Array(b) => {
-                    let s = dovetail_json::DjbRef::new(b)
-                        .map(|d| d.to_owned_value(self.db.json_dict()).to_json_string())
-                        .unwrap_or_default();
-                    CString::new(s).ok()
+            let text = match &row[col_idx] {
+                Value::Null | Value::Blob(_) => return None,
+                Value::Bool(b) => b.to_string(),
+                Value::Text(s) => s.clone(),
+                value => {
+                    let ty = self.cursor.as_ref()?.types().get(col_idx)?;
+                    // SAFETY: A statement must not be used after its database is closed.
+                    let mut conn = unsafe { &*self.owner }.conn.lock().unwrap();
+                    conn.with_names(|names| Ok(value_text(value, ty, names))).ok()?
                 }
-                Value::Int64(n) => CString::new(n.to_string()).ok(),
-                Value::Timestamp(n) => CString::new(dovetail_common::format_timestamp_iso(*n)).ok(),
-                Value::TimestampTz(n) => {
-                    CString::new(dovetail_common::format_timestamptz_iso(*n)).ok()
-                }
-                Value::Float64(f) => CString::new(f.to_string()).ok(),
-                Value::Decimal(d) => CString::new(d.to_string()).ok(),
-                Value::Date(d) => CString::new(dovetail_common::format_date_days(*d)).ok(),
-                Value::Time(t) => CString::new(dovetail_common::format_time_micros(*t)).ok(),
-                Value::Uuid(u) => CString::new(dovetail_common::format_uuid(u)).ok(),
-                Value::Bool(b) => CString::new(if *b { "true" } else { "false" }).ok(),
-                _ => None,
             };
+            let opt = CString::new(text.replace('\0', " ")).ok();
             self.row_text_cache[col_idx] = opt;
         }
         self.row_text_cache[col_idx].as_ref()
@@ -323,7 +315,6 @@ pub unsafe extern "C" fn dt_prepare(
             handle.clear_error();
             let stmt = Box::new(DtStmt {
                 owner: db,
-                db: handle.db.clone(),
                 prepared,
                 params: Vec::new(),
                 cursor: None,
@@ -466,15 +457,7 @@ pub unsafe extern "C" fn dt_step(stmt: *mut DtStmt) -> c_int {
     }
     let s = &mut *stmt;
     if s.cursor.is_none() {
-        let cur_res = if !s.owner.is_null() {
-            (*s.owner)
-                .conn
-                .lock()
-                .unwrap()
-                .open_prepared_cursor(&s.prepared, &s.params)
-        } else {
-            Database::open_prepared_cursor_arc(s.db.clone(), &s.prepared, &s.params)
-        };
+        let cur_res = (*s.owner).conn.lock().unwrap().open_prepared_cursor(&s.prepared, &s.params);
         match cur_res {
             Ok(cur) => {
                 if s.col_names_c.len() != cur.columns().len() {
@@ -488,9 +471,7 @@ pub unsafe extern "C" fn dt_step(stmt: *mut DtStmt) -> c_int {
                 s.current_row = None;
             }
             Err(e) => {
-                if !s.owner.is_null() {
-                    (*s.owner).set_error(e.to_string());
-                }
+                (*s.owner).set_error(e.to_string());
                 return DT_ERR;
             }
         }
@@ -515,9 +496,7 @@ pub unsafe extern "C" fn dt_step(stmt: *mut DtStmt) -> c_int {
         Err(e) => {
             s.current_row = None;
             s.row_text_cache.clear();
-            if !s.owner.is_null() {
-                (*s.owner).set_error(e.to_string());
-            }
+            (*s.owner).set_error(e.to_string());
             DT_ERR
         }
     }
@@ -590,9 +569,11 @@ pub unsafe extern "C" fn dt_column_type(stmt: *mut DtStmt, col_idx: c_int) -> c_
         | Some(Value::Decimal(_))
         | Some(Value::Date(_))
         | Some(Value::Time(_))
+        | Some(Value::Interval(_))
+        | Some(Value::Array(_))
         | Some(Value::Uuid(_)) => DT_TYPE_TEXT,
         Some(Value::Blob(_)) => DT_TYPE_BLOB,
-        Some(Value::Jsonb(_)) | Some(Value::Array(_)) => DT_TYPE_JSONB,
+        Some(Value::Jsonb(_)) => DT_TYPE_JSONB,
         _ => DT_TYPE_NULL,
     }
 }
@@ -614,10 +595,12 @@ pub unsafe extern "C" fn dt_column_int64(stmt: *mut DtStmt, col_idx: c_int) -> i
         return 0;
     }
     match current_value(&*stmt, col_idx) {
-        Some(Value::Int64(n))
-        | Some(Value::Timestamp(n))
-        | Some(Value::TimestampTz(n))
-        | Some(Value::Time(n)) => *n,
+        Some(Value::Int64(n)) | Some(Value::Time(n)) => *n,
+        // Whole seconds. Infinity stays the largest or smallest number.
+        Some(Value::Timestamp(n)) | Some(Value::TimestampTz(n)) => match *n {
+            i64::MAX | i64::MIN => *n,
+            n => n.div_euclid(1_000_000),
+        },
         Some(Value::Date(d)) => *d as i64,
         Some(Value::Float64(f)) => *f as i64,
         Some(Value::Bool(b)) => *b as i64,
@@ -677,7 +660,7 @@ pub unsafe extern "C" fn dt_column_blob(
         return ptr::null();
     }
     match current_value(&*stmt, col_idx) {
-        Some(Value::Blob(b)) | Some(Value::Jsonb(b)) | Some(Value::Array(b)) => {
+        Some(Value::Blob(b)) | Some(Value::Jsonb(b)) => {
             if !out_len.is_null() {
                 *out_len = b.len();
             }

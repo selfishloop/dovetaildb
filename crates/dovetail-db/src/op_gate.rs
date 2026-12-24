@@ -6,13 +6,14 @@
 
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::marker::PhantomData;
 use std::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use dovetail_common::{DovetailError, Result};
 
 thread_local! {
     /// Gates this thread has entered. Its address also identifies the thread.
-    static ENTERED: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
+    static ENTERED: RefCell<Vec<(usize, RwLockReadGuard<'static, ()>)>> = const { RefCell::new(Vec::new()) };
 }
 
 fn thread_token() -> usize {
@@ -32,18 +33,48 @@ impl OpGate {
     }
 
     fn entered_by_this_thread(&self) -> bool {
-        ENTERED.with(|e| e.borrow().contains(&self.id()))
+        ENTERED.with(|e| e.borrow().iter().any(|(id, _)| *id == self.id()))
     }
 
     /// Enters a statement. Nested statements on the same thread are free and cannot deadlock.
     #[inline]
     pub(crate) fn enter(&self) -> OpGuard<'_> {
         if self.entered_by_this_thread() || self.is_exclusive_here() {
-            return OpGuard { entered: None };
+            return OpGuard { gate: None, thread: PhantomData };
         }
+        self.lock();
+        OpGuard { gate: Some(self), thread: PhantomData }
+    }
+
+    fn lock(&self) {
         let guard = self.lock.read().unwrap();
-        ENTERED.with(|e| e.borrow_mut().push(self.id()));
-        OpGuard { entered: Some((self.id(), guard)) }
+        // SAFETY: Only an `OpGuard`, which borrows the gate, or `pause`, which such a guard surrounds,
+        // leaves the lock here, and its drop takes it out.
+        let guard = unsafe { std::mem::transmute::<RwLockReadGuard<'_, ()>, RwLockReadGuard<'static, ()>>(guard) };
+        ENTERED.with(|e| e.borrow_mut().push((self.id(), guard)));
+    }
+
+    /// Returns whether this thread had entered.
+    fn unlock(&self) -> bool {
+        let guard = ENTERED.with(|e| {
+            let mut entered = e.borrow_mut();
+            let at = entered.iter().rposition(|(id, _)| *id == self.id());
+            at.map(|at| entered.swap_remove(at))
+        });
+        guard.is_some()
+    }
+
+    /// Calls `f`, which waits for something outside, without keeping others from running exclusively.
+    /// The statement must be registered as a transaction and must not be in the middle of a change.
+    pub(crate) fn pause<R>(&self, f: impl FnOnce() -> R) -> R {
+        struct Resume<'a>(&'a OpGate);
+        impl Drop for Resume<'_> {
+            fn drop(&mut self) {
+                self.0.lock();
+            }
+        }
+        let _resume = self.unlock().then(|| Resume(self));
+        f()
     }
 
     /// Waits for running statements to finish and keeps new ones out until the guard is dropped.
@@ -71,19 +102,15 @@ impl OpGate {
 }
 
 pub(crate) struct OpGuard<'a> {
-    entered: Option<(usize, RwLockReadGuard<'a, ()>)>,
+    /// `None` inside another statement.
+    gate: Option<&'a OpGate>,
+    /// It belongs to its thread.
+    thread: PhantomData<*const ()>,
 }
 
 impl Drop for OpGuard<'_> {
     fn drop(&mut self) {
-        if let Some((id, _)) = self.entered {
-            ENTERED.with(|e| {
-                let mut entered = e.borrow_mut();
-                if let Some(pos) = entered.iter().rposition(|&g| g == id) {
-                    entered.swap_remove(pos);
-                }
-            });
-        }
+        self.gate.map(OpGate::unlock);
     }
 }
 

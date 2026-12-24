@@ -13,6 +13,9 @@ use crate::session::{split_name, Context};
 use crate::write::Writer;
 use crate::Database;
 
+/// After so many bytes the rows of COPY TO are flushed.
+const FULL: usize = 60 << 10;
+
 fn bad<T>(message: impl Into<String>) -> Result<T> {
     Err(DovetailError::sql("22P04", message))
 }
@@ -23,6 +26,8 @@ struct Output<'w> {
     types: Vec<SqlType>,
     line: String,
     count: u64,
+    /// Bytes since the last flush
+    written: usize,
 }
 
 impl Output<'_> {
@@ -67,6 +72,7 @@ impl Output<'_> {
     fn end_line(&mut self) -> Result<()> {
         self.line.push('\n');
         self.to.write_all(self.line.as_bytes())?;
+        self.written += self.line.len();
         self.line.clear();
         Ok(())
     }
@@ -93,10 +99,20 @@ impl Sink for Output<'_> {
         self.count += 1;
         Ok(true)
     }
+
+    fn is_full(&self) -> bool {
+        self.written >= FULL
+    }
+
+    fn flush(&mut self) -> Result<()> {
+        self.written = 0;
+        Ok(self.to.flush()?)
+    }
 }
 
 /// Reads records. A field is `None` for NULL.
 struct Input<'r> {
+    db: &'r Database,
     copy: &'r CopyStmt,
     from: &'r mut dyn BufRead,
     line: Vec<u8>,
@@ -108,7 +124,9 @@ impl Input<'_> {
     fn read_line(&mut self) -> Result<bool> {
         self.line.clear();
         self.number += 1;
-        if self.from.read_until(b'\n', &mut self.line)? == 0 {
+        // Whoever sends the lines may be slow.
+        let (from, line) = (&mut self.from, &mut self.line);
+        if self.db.ops.pause(|| from.read_until(b'\n', line))? == 0 {
             return Ok(false);
         }
         if self.line.last() == Some(&b'\n') {
@@ -292,7 +310,7 @@ impl Client {
 
     pub(crate) fn copy_to(&mut self, db: &Database, copy: &CopyStmt, to: &mut dyn Write) -> Result<u64> {
         let query = self.copy_query(db, copy)?;
-        let mut output = Output { copy, to, types: vec![], line: String::new(), count: 0 };
+        let mut output = Output { copy, to, types: vec![], line: String::new(), count: 0, written: 0 };
         self.statement(db, &query, Args::Values(&[]), &mut output)?;
         Ok(output.count)
     }
@@ -322,7 +340,7 @@ impl Client {
             // From here on nobody changes the table, so that the statement does not have to start again.
             tx.write_to(db, &entry)?;
             let Some(from) = input.take() else { return Err(crate::tx::conflict()) };
-            let mut input = Input { copy, from, line: vec![], number: 0 };
+            let mut input = Input { db, copy, from, line: vec![], number: 0 };
             if copy.header {
                 input.next()?;
             }
@@ -332,11 +350,15 @@ impl Client {
                 if fields.len() > columns.len() {
                     return bad("extra data after last expected column");
                 }
-                if let Some(missing) = columns.get(fields.len()) {
+                let missing = columns.get(fields.len());
+                let mut values: Vec<Value> = fields.into_iter().map(|f| f.map_or(Value::Null, Value::Text)).collect();
+                values.resize(columns.len(), Value::Null);
+                let row = Args::Values(&values).bind(&ready, &cx)?.into_owned();
+                // After what is wrong with the columns before it
+                if let Some(missing) = missing {
                     return bad(format!("missing data for column \"{}\"", entry.schema.columns[*missing].name));
                 }
-                let values: Vec<Value> = fields.into_iter().map(|f| f.map_or(Value::Null, Value::Text)).collect();
-                Ok(Some(Args::Values(&values).bind(&ready, &cx)?.into_owned()))
+                Ok(Some(row))
             });
             written.map_err(|e| match e {
                 // Not again, the input is gone.

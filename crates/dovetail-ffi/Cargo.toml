@@ -10,4 +10,5 @@ crate-type = ["cdylib", "rlib"]
 dovetail-common = { path = "../dovetail-common" }
 dovetail-json = { path = "../dovetail-json" }
 dovetail-db = { path = "../dovetail-db" }
+dovetail-query = { path = "../dovetail-query" }
 dovetail-wal = { path = "../dovetail-wal" }

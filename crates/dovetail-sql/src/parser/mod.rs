@@ -313,8 +313,13 @@ impl Parser {
             "DELETE" => Statement::Delete(self.parse_delete(vec![])?),
             "MERGE" => Statement::Merge(Box::new(self.parse_merge(vec![])?)),
             "EXPLAIN" => {
-                let analyze = self.consume_kw("ANALYZE");
-                self.consume_kw("VERBOSE");
+                let analyze = if self.peek() == &Token::LParen && matches!(self.peek_at(1), Token::Ident(w) if !is_reserved(w) || w.eq_ignore_ascii_case("ANALYZE")) {
+                    self.parse_explain_options()?
+                } else {
+                    let analyze = self.consume_kw("ANALYZE");
+                    self.consume_kw("VERBOSE");
+                    analyze
+                };
                 let inner = Box::new(self.nested(|p| p.parse_statement())?);
                 match analyze {
                     true => Statement::ExplainAnalyze(inner),
@@ -328,6 +333,17 @@ impl Parser {
             "DISCARD" => {
                 self.expect_kw("ALL")?;
                 Statement::DiscardAll
+            }
+            "DEALLOCATE" => {
+                self.consume_kw("PREPARE");
+                Statement::Deallocate(if self.consume_kw("ALL") { None } else { Some(self.expect_ident()?) })
+            }
+            "CLOSE" => Statement::CloseCursor(if self.consume_kw("ALL") { None } else { Some(self.expect_ident()?) }),
+            "UNLISTEN" => {
+                if !self.consume_token(&Token::Op("*")) {
+                    self.expect_ident()?;
+                }
+                Statement::Unlisten
             }
             "DESCRIBE" | "DESC" => Statement::DescribeTable(self.parse_qualified_name()?),
             "PRAGMA" => {
@@ -354,7 +370,8 @@ impl Parser {
                     let _ = self.consume_kw("IMMEDIATE") || self.consume_kw("DEFERRED") || self.consume_kw("EXCLUSIVE");
                     self.parse_transaction_word();
                 }
-                Statement::Begin(self.parse_transaction_modes()?)
+                let is_start = word == "START";
+                Statement::Begin(TransactionModes { is_start, ..self.parse_transaction_modes()? })
             }
             "COMMIT" | "END" => {
                 self.parse_transaction_word();
@@ -410,8 +427,8 @@ impl Parser {
             }
             _ => {
                 const KNOWN: &[&str] = &[
-                    "CALL", "CLOSE", "CLUSTER", "DECLARE", "DO", "FETCH", "GRANT", "IMPORT", "LOAD", "LOCK",
-                    "MERGE", "MOVE", "REASSIGN", "REFRESH", "REINDEX", "REVOKE", "SECURITY",
+                    "CALL", "CLUSTER", "DECLARE", "DO", "EXECUTE", "FETCH", "GRANT", "IMPORT", "LISTEN", "LOAD", "LOCK",
+                    "MOVE", "NOTIFY", "PREPARE", "REASSIGN", "REFRESH", "REINDEX", "REVOKE", "SECURITY",
                 ];
                 self.rewind(self.pos - 1);
                 return Err(match KNOWN.contains(&word.as_str()) {
@@ -424,6 +441,47 @@ impl Parser {
 
     fn parse_transaction_word(&mut self) -> bool {
         self.consume_kw("TRANSACTION") || self.consume_kw("WORK")
+    }
+
+    /// The options of EXPLAIN in parentheses. Returns if the statement shall run. The others have no
+    /// influence on plans in text form, which have no costs.
+    fn parse_explain_options(&mut self) -> Result<bool> {
+        let mut analyze = false;
+        self.expect_token(Token::LParen)?;
+        loop {
+            // `ANALYZE` is reserved.
+            let name = if self.consume_kw("ANALYZE") { "analyze".into() } else { self.expect_ident()?.to_ascii_lowercase() };
+            let value = match self.peek() {
+                Token::Comma | Token::RParen => "true".into(),
+                _ => match self.advance() {
+                    Token::Ident(s) | Token::Quoted(s) | Token::String(s) | Token::Number(s) => s.to_ascii_lowercase(),
+                    _ => return Err(self.unexpected_before()),
+                },
+            };
+            let is_on = matches!(&value[..], "true" | "on" | "1");
+            let is_bool = is_on || matches!(&value[..], "false" | "off" | "0");
+            match &name[..] {
+                "analyze" if is_bool => analyze = is_on,
+                "verbose" | "costs" | "settings" | "generic_plan" | "buffers" | "wal" | "timing" | "summary" | "memory" if is_bool => {}
+                "serialize" if matches!(&value[..], "none" | "text" | "binary") => {}
+                "format" if value == "text" => {}
+                "format" if matches!(&value[..], "xml" | "json" | "yaml") => {
+                    return Err(DovetailError::unsupported(&format!("EXPLAIN (FORMAT {value})")));
+                }
+                "analyze" | "verbose" | "costs" | "settings" | "generic_plan" | "buffers" | "wal" | "timing" | "summary" | "memory" => {
+                    return Err(DovetailError::sql("42601", format!("{name} requires a Boolean value")));
+                }
+                "serialize" | "format" => {
+                    return Err(DovetailError::sql("22023", format!("unrecognized value for EXPLAIN option \"{name}\": \"{value}\"")));
+                }
+                _ => return Err(DovetailError::sql("42601", format!("unrecognized EXPLAIN option \"{name}\""))),
+            }
+            if !self.consume_token(&Token::Comma) {
+                break;
+            }
+        }
+        self.expect_token(Token::RParen)?;
+        Ok(analyze)
     }
 
     fn parse_chain(&mut self) -> Result<bool> {

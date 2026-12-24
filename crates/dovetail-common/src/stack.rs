@@ -9,8 +9,8 @@ use std::sync::Arc;
 
 use crate::error::QueryCancelGuard;
 
-/// So much must be left for everything between two questions.
-const RESERVE: usize = 256 << 10;
+/// So much must be left for everything between two questions. Without optimization it needs far more.
+const RESERVE: usize = if cfg!(debug_assertions) { 640 << 10 } else { 256 << 10 };
 /// Only the part that is used takes memory.
 const SIZE: usize = 64 << 20;
 

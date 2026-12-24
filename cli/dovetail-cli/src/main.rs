@@ -4,42 +4,25 @@ use std::time::Instant;
 
 use dovetail_common::Value;
 use dovetail_db::{Connection, Database, DatabaseOptions, QueryResult};
-use dovetail_json::{DjbRef, JsonKeyDict};
+use dovetail_query::cast::{value_text, Names};
 
-fn format_value(val: &Value, dict: &JsonKeyDict) -> String {
-    match val {
-        Value::Null => "NULL".into(),
-        Value::Bool(b) => b.to_string(),
-        Value::Int64(n) | Value::Timestamp(n) | Value::TimestampTz(n) => n.to_string(),
-        Value::Float64(f) => format!("{:.4}", f),
-        Value::Decimal(d) => d.to_string(),
-        Value::Date(d) => dovetail_common::format_date_days(*d),
-        Value::Time(t) => dovetail_common::format_time_micros(*t),
-        Value::Uuid(u) => dovetail_common::format_uuid(u),
-        Value::Text(s) => s.clone(),
-        Value::Blob(b) => format!("<blob {}B>", b.len()),
-        Value::Jsonb(b) | Value::Array(b) => DjbRef::new(b)
-            .map(|d| d.to_owned_value(dict).to_json_string())
-            .unwrap_or_else(|_| "<invalid djb>".into()),
-    }
-}
-
-fn print_table(res: &QueryResult, dict: &JsonKeyDict) {
+fn print_table(res: &QueryResult, names: &dyn Names) {
     if res.columns.is_empty() {
         return;
     }
     let formatted: Vec<Vec<String>> = res
         .rows
         .iter()
-        .map(|r| r.iter().map(|v| format_value(v, dict)).collect())
+        .map(|r| {
+            let cells = r.iter().zip(&res.types);
+            cells.map(|(v, ty)| if *v == Value::Null { "NULL".into() } else { value_text(v, ty, names) }).collect()
+        })
         .collect();
 
-    let mut widths: Vec<usize> = res.columns.iter().map(|c| c.len()).collect();
+    let mut widths: Vec<usize> = res.columns.iter().map(|c| c.chars().count()).collect();
     for row in &formatted {
         for (i, cell) in row.iter().enumerate() {
-            if cell.len() > widths[i] {
-                widths[i] = cell.len();
-            }
+            widths[i] = widths[i].max(cell.chars().count());
         }
     }
 
@@ -176,7 +159,7 @@ fn main() {
                     let name = cmd.trim_start_matches(".schema ").trim();
                     match db.table_schema(name) {
                         Some(schema) => {
-                            println!("TABLE {} (pk={}):", schema.name, schema.columns[schema.primary_key_col].name);
+                            println!("TABLE {}:", schema.name);
                             for c in &schema.columns {
                                 println!(
                                     "  {} {} {}",
@@ -195,8 +178,9 @@ fn main() {
             continue;
         }
 
-        sql_buf.push_str(trimmed);
-        sql_buf.push(' ');
+        // As it is: a string may go over several lines, and a comment ends with its line.
+        sql_buf.push_str(&line);
+        sql_buf.push('\n');
         if !trimmed.ends_with(';') {
             continue;
         }
@@ -216,7 +200,13 @@ fn main() {
                 } else {
                     for res in &results {
                         if !res.columns.is_empty() {
-                            print_table(res, db.json_dict());
+                            let shown = conn.with_names(|names| {
+                                print_table(res, names);
+                                Ok(())
+                            });
+                            if let Err(e) = shown {
+                                eprintln!("Error: {}\n", e);
+                            }
                             println!("({} rows)\n", res.rows.len());
                         } else {
                             println!("OK ({} rows affected)\n", res.rows_affected);

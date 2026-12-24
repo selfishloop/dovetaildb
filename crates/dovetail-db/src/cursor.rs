@@ -139,21 +139,20 @@ impl SqlRowCursor {
         }
     }
 
-    pub(crate) fn open(db: &Arc<Database>, client: &mut Client, prepared: &PreparedStatement, params: &[Value]) -> Result<Self> {
+    pub(crate) fn open(db: &Arc<Database>, client: &mut Client, prepared: &PreparedStatement, args: Args) -> Result<Self> {
         let is_query = matches!(&prepared.stmt, Statement::Select(s) if s.locks.is_empty());
         if client.tx.is_some() || !prepared.is_single() || !is_query {
-            return client.all(db, prepared, params).map(Self::of);
+            return client.all(db, prepared, args).map(Self::of);
         }
         let op = db.ops.enter();
         let (catalog, snapshot) = db.begin_view();
         let view = Registered { db: db.clone(), snapshot };
         let now = now_micros();
         let cx = Context::new(db, &client.session, catalog.clone(), snapshot, now);
-        let args = Args::Values(params);
         let ready = plan_for(&cx, prepared, args)?;
         if ready.is_write {
             drop((cx, view, op));
-            return client.all(db, prepared, params).map(Self::of);
+            return client.all(db, prepared, args).map(Self::of);
         }
         let params = args.bind(&ready, &cx)?.into_owned();
         let Some(query) = only_query(&ready.work) else { return Err(DovetailError::StalePlan) };

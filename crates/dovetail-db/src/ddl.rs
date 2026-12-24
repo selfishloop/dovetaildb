@@ -226,6 +226,7 @@ impl<'d> Ddl<'d> {
             Statement::AlterTable { name, if_exists, ops } => {
                 let Some(mut entry) = self.cx().find_table(name).cloned() else {
                     if *if_exists && self.cx().resolve(name, &|n| self.catalog.has_relation(n)).is_none() {
+                        self.skip(format_args!("relation \"{}\"", short(name)));
                         return Ok(0);
                     }
                     return self.cx().table(name).map(|_| 0);
@@ -290,8 +291,17 @@ impl<'d> Ddl<'d> {
     fn is_taken(&self, name: &str, is_allowed: bool) -> Result<bool> {
         match self.catalog.has_relation(name) {
             true if !is_allowed => error("42P07", format!("relation \"{}\" already exists", short(name))),
-            taken => Ok(taken),
+            true => {
+                self.session.notice("42P07", format!("relation \"{}\" already exists, skipping", short(name)));
+                Ok(true)
+            }
+            false => Ok(false),
         }
+    }
+
+    /// Tells that there is nothing to drop or change.
+    fn skip(&self, what: std::fmt::Arguments) {
+        self.session.notice("00000", format!("{what} does not exist, skipping"));
     }
 
     /// What to say if there is no `kind` with this name.
@@ -302,6 +312,7 @@ impl<'d> Ddl<'d> {
             return error("42809", format!("\"{}\" is not {article} {kind}", short(name)));
         }
         if if_exists {
+            self.skip(format_args!("{kind} \"{}\"", short(name)));
             return Ok(());
         }
         let code = if kind == "index" { "42704" } else { "42P01" };
@@ -963,6 +974,7 @@ impl<'d> Ddl<'d> {
                 return self.set_nullable(entry, column, true);
             }
             if if_exists {
+                self.skip(format_args!("constraint \"{name}\" of relation \"{table}\""));
                 return Ok(());
             }
             return error("42704", format!("constraint \"{name}\" of relation \"{table}\" does not exist"));
@@ -1004,6 +1016,7 @@ impl<'d> Ddl<'d> {
             AlterTableOp::AddColumn { column, constraints, if_not_exists } => {
                 if entry.schema.column_index(&column.name).is_some() {
                     if *if_not_exists {
+                        self.session.notice("42701", format!("column \"{}\" of relation \"{table}\" already exists, skipping", column.name));
                         return Ok(());
                     }
                     return error("42701", format!("column \"{}\" of relation \"{table}\" already exists", column.name));
@@ -1012,7 +1025,10 @@ impl<'d> Ddl<'d> {
             }
             AlterTableOp::DropColumn { name, if_exists, cascade } => match entry.schema.column_index(name) {
                 Some(at) => self.drop_column(&entry, at, *cascade),
-                None if *if_exists => Ok(()),
+                None if *if_exists => {
+                    self.skip(format_args!("column \"{name}\" of relation \"{table}\""));
+                    Ok(())
+                }
                 None => Self::column_of(&entry, name).map(|_| ()),
             },
             AlterTableOp::RenameTable(name) => {
@@ -1083,6 +1099,8 @@ impl<'d> Ddl<'d> {
             AlterTableOp::DropIdentity { column, if_exists } => {
                 let at = Self::column_of(&entry, column)?;
                 if entry.columns[at].identity.is_none() && *if_exists {
+                    let message = format!("column \"{column}\" of relation \"{table}\" is not an identity column, skipping");
+                    self.session.notice("00000", message);
                     return Ok(());
                 }
                 let sequence = self.identity(&entry, column)?;
@@ -2163,7 +2181,11 @@ impl<'d> Ddl<'d> {
             return Err(DovetailError::unsupported("a name with a dot in it"));
         }
         if self.catalog.schemas.contains_key(name) || name == "public" || name == "information_schema" {
-            return if if_not_exists { Ok(()) } else { error("42P06", format!("schema \"{name}\" already exists")) };
+            if if_not_exists {
+                self.session.notice("42P06", format!("schema \"{name}\" already exists, skipping"));
+                return Ok(());
+            }
+            return error("42P06", format!("schema \"{name}\" already exists"));
         }
         self.catalog.schemas.insert(name.to_owned(), self.db.new_id());
         Ok(())
@@ -2174,7 +2196,10 @@ impl<'d> Ddl<'d> {
             return match name {
                 "public" => Err(DovetailError::unsupported("DROP SCHEMA public")),
                 "pg_catalog" | "information_schema" => error("2BP01", format!("cannot drop schema {name} because it is required by the database system")),
-                _ if if_exists => Ok(()),
+                _ if if_exists => {
+                    self.skip(format_args!("schema \"{name}\""));
+                    Ok(())
+                }
                 _ => error("3F000", format!("schema \"{name}\" does not exist")),
             };
         }
@@ -2227,14 +2252,20 @@ impl<'d> Ddl<'d> {
         let id = match table {
             Some(table) => match self.cx().find_table(table) {
                 Some(entry) => Some(entry.id),
-                None if if_exists => return Ok(()),
+                None if if_exists => {
+                    self.skip(format_args!("relation \"{}\"", short(table)));
+                    return Ok(());
+                }
                 None => return no_relation(table),
             },
             None => None,
         };
         let found: Vec<_> = self.catalog.triggers.keys().filter(|(t, n)| n == name && id.is_none_or(|id| id == *t)).cloned().collect();
         match &found[..] {
-            [] if if_exists => Ok(()),
+            [] if if_exists => {
+                self.skip(format_args!("trigger \"{name}\""));
+                Ok(())
+            }
             [] => match table {
                 Some(table) => error("42704", format!("trigger \"{name}\" for table \"{}\" does not exist", short(table))),
                 None => error("42704", format!("trigger \"{name}\" does not exist")),

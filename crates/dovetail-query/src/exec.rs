@@ -25,6 +25,16 @@ pub struct HashTable {
     buckets: HashMap<Vec<u8>, Vec<u32>>,
 }
 
+/// Gives a row to the next step. Every step of a plan calls the one above it, so many joins or nested
+/// queries take as much of the stack on this way as on the way down.
+#[inline]
+fn hand_on(sink: Emit, row: &mut Row) -> Result<bool> {
+    if stack::is_low() {
+        return stack::grow(|| sink(row));
+    }
+    sink(row)
+}
+
 /// Runs a plan that stands in the row of `parent`. If `takes`, the sink may take the rows that it
 /// gets, else it leaves them as they are. The result is false if the sink wants no more rows.
 pub fn run(plan: &Plan, parent: Option<&Scope>, env: &Env, takes: bool, sink: Emit) -> Result<bool> {
@@ -37,18 +47,18 @@ pub fn run(plan: &Plan, parent: Option<&Scope>, env: &Env, takes: bool, sink: Em
             let mut row = vec![Value::Null; *width];
             match (&**source, takes) {
                 (Source::Scan(_), true) => run_source(source, &mut row, parent, env, &mut |row| {
-                    let more = sink(row)?;
+                    let more = hand_on(sink, row)?;
                     row.resize(*width, Value::Null);
                     Ok(more)
                 }),
-                (_, true) => run_source(source, &mut row, parent, env, &mut |row| sink(&mut row.clone())),
+                (_, true) => run_source(source, &mut row, parent, env, &mut |row| hand_on(sink, &mut row.clone())),
                 (_, false) => run_source(source, &mut row, parent, env, sink),
             }
         }
         Plan::Values(rows) => {
             for exprs in rows {
                 let mut row = exprs.iter().map(|e| eval_owned(e, &nothing, env)).collect::<Result<Row>>()?;
-                if !sink(&mut row)? {
+                if !hand_on(sink, &mut row)? {
                     return Ok(false);
                 }
             }
@@ -56,7 +66,7 @@ pub fn run(plan: &Plan, parent: Option<&Scope>, env: &Env, takes: bool, sink: Em
         }
         Plan::Filter { input, condition } => run(input, parent, env, takes, &mut |row| {
             match condition.test(&Scope::new(row, parent), env)? {
-                Some(true) => sink(row),
+                Some(true) => hand_on(sink, row),
                 _ => Ok(true),
             }
         }),
@@ -68,7 +78,7 @@ pub fn run(plan: &Plan, parent: Option<&Scope>, env: &Env, takes: bool, sink: Em
                 for e in exprs {
                     out.push(eval_owned(e, &scope, env)?);
                 }
-                sink(&mut out)
+                hand_on(sink, &mut out)
             })
         }
         Plan::ProjectSet { input, calls } => run(input, parent, env, true, &mut |row| {
@@ -78,7 +88,7 @@ pub fn run(plan: &Plan, parent: Option<&Scope>, env: &Env, takes: bool, sink: Em
             for _ in 0..count {
                 let mut out = row.clone();
                 out.extend(columns.iter_mut().flat_map(|c| c.next().unwrap_or_else(|| vec![Value::Null])));
-                if !sink(&mut out)? {
+                if !hand_on(sink, &mut out)? {
                     return Ok(false);
                 }
             }
@@ -102,7 +112,7 @@ pub fn run(plan: &Plan, parent: Option<&Scope>, env: &Env, takes: bool, sink: Em
         }
         Plan::Distinct(input) => {
             let mut seen = HashSet::new();
-            run(input, parent, env, takes, &mut |row| if seen.insert(row_key(row)) { sink(row) } else { Ok(true) })
+            run(input, parent, env, takes, &mut |row| if seen.insert(row_key(row)) { hand_on(sink, row) } else { Ok(true) })
         }
         Plan::DistinctOn { input, keys } => {
             let mut last: Option<Vec<u8>> = None;
@@ -112,7 +122,7 @@ pub fn run(plan: &Plan, parent: Option<&Scope>, env: &Env, takes: bool, sink: Em
                     return Ok(true);
                 }
                 last = Some(key);
-                sink(row)
+                hand_on(sink, row)
             })
         }
         Plan::Limit { input, limit, offset, ties } => {
@@ -135,7 +145,7 @@ pub fn run(plan: &Plan, parent: Option<&Scope>, env: &Env, takes: bool, sink: Em
                     return Ok(true);
                 }
                 let Some(left) = &mut left else {
-                    more = sink(row)?;
+                    more = hand_on(sink, row)?;
                     return Ok(more);
                 };
                 if !ties.is_empty() && *left <= 1 {
@@ -149,7 +159,7 @@ pub fn run(plan: &Plan, parent: Option<&Scope>, env: &Env, takes: bool, sink: Em
                     last_key = key;
                 }
                 *left = left.saturating_sub(1);
-                more = sink(row)?;
+                more = hand_on(sink, row)?;
                 Ok(more && (*left > 0 || !ties.is_empty()))
             })?;
             Ok(more)
@@ -162,18 +172,18 @@ pub fn run(plan: &Plan, parent: Option<&Scope>, env: &Env, takes: bool, sink: Em
                     }
                 }
             }
-            sink(row)
+            hand_on(sink, row)
         }),
         Plan::Truncate { input, width } => {
             let mut out = vec![];
             run(input, parent, env, takes, &mut |row| {
                 if takes {
                     row.truncate(*width);
-                    return sink(row);
+                    return hand_on(sink, row);
                 }
                 out.clear();
                 out.extend_from_slice(&row[..*width]);
-                sink(&mut out)
+                hand_on(sink, &mut out)
             })
         }
         Plan::SetOperation { kind, all, left, right } => run_set_operation(*kind, *all, left, right, parent, env, takes, sink),
@@ -203,7 +213,7 @@ pub fn run(plan: &Plan, parent: Option<&Scope>, env: &Env, takes: bool, sink: Em
                         return Ok(true);
                     }
                     found.push(row.clone());
-                    sink(row)
+                    hand_on(sink, row)
                 })?;
                 if !more || found.is_empty() {
                     env.rows.borrow_mut().remove(id);
@@ -227,7 +237,7 @@ pub fn run(plan: &Plan, parent: Option<&Scope>, env: &Env, takes: bool, sink: Em
 
 fn emit_all(rows: Vec<Row>, sink: Emit) -> Result<bool> {
     for mut row in rows {
-        if !sink(&mut row)? {
+        if !hand_on(sink, &mut row)? {
             return Ok(false);
         }
     }
@@ -236,7 +246,7 @@ fn emit_all(rows: Vec<Row>, sink: Emit) -> Result<bool> {
 
 fn emit_copies(rows: &[Row], sink: Emit) -> Result<bool> {
     for row in rows {
-        if !sink(&mut row.clone())? {
+        if !hand_on(sink, &mut row.clone())? {
             return Ok(false);
         }
     }
@@ -332,7 +342,7 @@ fn run_source(source: &Source, row: &mut Row, parent: Option<&Scope>, env: &Env,
             }
             let mut more = true;
             env.db.scan(&request, row, &mut |row| accepts(&scan.filter, row, parent, env), &mut |row| {
-                more = sink(row)?;
+                more = hand_on(sink, row)?;
                 Ok(more)
             })?;
             Ok(more)
@@ -341,7 +351,7 @@ fn run_source(source: &Source, row: &mut Row, parent: Option<&Scope>, env: &Env,
             let around = if *lateral { row.clone() } else { vec![] };
             run(plan, Some(&Scope::new(&around, parent)), env, true, &mut |found| {
                 row[*offset..offset + width].swap_with_slice(&mut found[..*width]);
-                if accepts(filter, row, parent, env)? { sink(row) } else { Ok(true) }
+                if accepts(filter, row, parent, env)? { hand_on(sink, row) } else { Ok(true) }
             })
         }
         Source::Functions { calls, ordinality, offset, filter } => {
@@ -356,7 +366,7 @@ fn run_source(source: &Source, row: &mut Row, parent: Option<&Scope>, env: &Env,
                 if *ordinality {
                     row[at] = Value::Int64(number);
                 }
-                if accepts(filter, row, parent, env)? { sink(row) } else { Ok(true) }
+                if accepts(filter, row, parent, env)? { hand_on(sink, row) } else { Ok(true) }
             };
             if let [call] = &calls[..] {
                 let args = call.args(&Scope::new(row, parent), env)?;
@@ -378,7 +388,7 @@ fn run_source(source: &Source, row: &mut Row, parent: Option<&Scope>, env: &Env,
         }
         Source::Filter { source, condition } => run_source(source, row, parent, env, &mut |row| {
             match condition.test(&Scope::new(row, parent), env)? {
-                Some(true) => sink(row),
+                Some(true) => hand_on(sink, row),
                 _ => Ok(true),
             }
         }),
@@ -390,7 +400,7 @@ fn run_source(source: &Source, row: &mut Row, parent: Option<&Scope>, env: &Env,
                 for (slot, value) in slots.iter().zip(&table.rows[i as usize]) {
                     row[*slot] = value.clone();
                 }
-                if accepts(filter, row, parent, env)? && !sink(row)? {
+                if accepts(filter, row, parent, env)? && !hand_on(sink, row)? {
                     return Ok(false);
                 }
             }
@@ -488,11 +498,11 @@ fn run_join(join: &Join, row: &mut Row, parent: Option<&Scope>, env: &Env, sink:
                     return Ok(true);
                 }
                 matched = true;
-                sink(row)
+                hand_on(sink, row)
             })?;
             if more && keeps_left && !matched {
                 clear(row, &join.right_slots);
-                return sink(row);
+                return hand_on(sink, row);
             }
             Ok(more)
         });
@@ -516,7 +526,7 @@ fn run_join(join: &Join, row: &mut Row, parent: Option<&Scope>, env: &Env, sink:
             if keeps_right {
                 used[i] = true;
             }
-            sink(row)
+            hand_on(sink, row)
         };
         if join.keys.is_empty() {
             for i in 0..table.rows.len() {
@@ -533,7 +543,7 @@ fn run_join(join: &Join, row: &mut Row, parent: Option<&Scope>, env: &Env, sink:
         }
         if keeps_left && !matched {
             clear(row, &join.right_slots);
-            return sink(row);
+            return hand_on(sink, row);
         }
         Ok(true)
     })?;
@@ -545,7 +555,7 @@ fn run_join(join: &Join, row: &mut Row, parent: Option<&Scope>, env: &Env, sink:
         for (slot, value) in join.right_slots.iter().zip(values) {
             row[*slot] = value.clone();
         }
-        if !sink(row)? {
+        if !hand_on(sink, row)? {
             return Ok(false);
         }
     }
@@ -708,7 +718,7 @@ fn run_aggregate(plan: &AggregatePlan, parent: Option<&Scope>, env: &Env, sink: 
             row.push(acc.state.result(definition)?);
         }
         row.push(Value::Int64(group.set as i64));
-        if !sink(&mut row)? {
+        if !hand_on(sink, &mut row)? {
             return Ok(false);
         }
     }
@@ -736,7 +746,7 @@ fn run_set_operation(
     if kind == SetKind::Union {
         let mut seen = HashSet::new();
         for part in [left, right] {
-            if !run(part, parent, env, takes, &mut |row| if all || seen.insert(row_key(row)) { sink(row) } else { Ok(true) })? {
+            if !run(part, parent, env, takes, &mut |row| if all || seen.insert(row_key(row)) { hand_on(sink, row) } else { Ok(true) })? {
                 return Ok(false);
             }
         }
@@ -766,6 +776,6 @@ fn run_set_operation(
                 true
             }
         };
-        if wanted { sink(row) } else { Ok(true) }
+        if wanted { hand_on(sink, row) } else { Ok(true) }
     })
 }

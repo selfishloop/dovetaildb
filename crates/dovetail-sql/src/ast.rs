@@ -95,6 +95,11 @@ pub enum Statement {
     /// `all` for all settings
     ShowSetting(String),
     DiscardAll,
+    /// Forgets one prepared statement or all of them.
+    Deallocate(Option<String>),
+    /// `CLOSE` for one cursor or `ALL`
+    CloseCursor(Option<String>),
+    Unlisten,
     DescribeTable(String),
     Pragma { name: String, arg: Option<String> },
     Copy(CopyStmt),
@@ -406,6 +411,8 @@ pub struct TransactionModes {
     pub read_only: Option<bool>,
     /// The name of the level in small letters.
     pub isolation: Option<&'static str>,
+    /// Whether it was `START TRANSACTION`, which only matters for the tag.
+    pub is_start: bool,
 }
 
 /// From the weakest to the strongest.
@@ -929,6 +936,7 @@ impl Statement {
             DropView { .. } => "DROP VIEW",
             CreateTrigger(_) => "CREATE TRIGGER",
             DropTrigger { .. } => "DROP TRIGGER",
+            Begin(modes) if modes.is_start => "START TRANSACTION",
             Begin(_) => "BEGIN",
             Commit { .. } => "COMMIT",
             Rollback { .. } | RollbackToSavepoint(_) => "ROLLBACK",
@@ -942,6 +950,11 @@ impl Statement {
             Reset(_) => "RESET",
             Show(_) | ShowSetting(_) | DescribeTable(_) | Pragma { .. } => "SHOW",
             DiscardAll => "DISCARD ALL",
+            Deallocate(None) => "DEALLOCATE ALL",
+            Deallocate(_) => "DEALLOCATE",
+            CloseCursor(None) => "CLOSE CURSOR ALL",
+            CloseCursor(_) => "CLOSE CURSOR",
+            Unlisten => "UNLISTEN",
         };
         name.to_owned()
     }

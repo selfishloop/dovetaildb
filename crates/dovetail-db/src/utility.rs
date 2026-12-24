@@ -108,7 +108,7 @@ impl Client {
                     None => self.session.reset(name)?,
                 }
                 if *local && self.tx.is_none() {
-                    self.notices.push(("25P01", "SET LOCAL can only be used in transaction blocks".into()));
+                    self.session.notice("25P01", "SET LOCAL can only be used in transaction blocks");
                 }
                 if self.tx.is_none() {
                     self.session.end_transaction(true);
@@ -134,7 +134,7 @@ impl Client {
                 if self.tx.is_none() {
                     self.session.end_transaction(true);
                     if !session {
-                        self.notices.push(("25P01", "SET TRANSACTION can only be used in transaction blocks".into()));
+                        self.session.notice("25P01", "SET TRANSACTION can only be used in transaction blocks");
                     }
                 }
                 return Ok(0);
@@ -158,6 +158,10 @@ impl Client {
                 crate::ddl::drop_temporary(db, &self.session)?;
                 return Ok(0);
             }
+            // There are no cursors and no channels, and only servers have statements with names.
+            Statement::Deallocate(None) | Statement::CloseCursor(None) | Statement::Unlisten => return Ok(0),
+            Statement::Deallocate(Some(name)) => return Err(DovetailError::sql("26000", format!("prepared statement \"{name}\" does not exist"))),
+            Statement::CloseCursor(Some(name)) => return Err(DovetailError::sql("34000", format!("cursor \"{name}\" does not exist"))),
             Statement::ShowSetting(name) if name == "all" => {
                 let row = |(name, value): (String, String)| vec![text(setting_title(&name)), text(value), text("")];
                 self.session.settings().into_iter().map(row).collect()

@@ -1,17 +1,23 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use dovetail_common::Value;
+use dovetail_common::{SqlType, Value};
 use dovetail_db::{Connection, Database, DatabaseOptions};
-use dovetail_pgwire::wire::{
-    OID_BOOL, OID_BYTEA, OID_FLOAT8, OID_INT8, OID_JSONB, OID_NUMERIC, OID_TEXT, OID_TEXT_ARRAY,
-    OID_TIMESTAMP,
-};
+use dovetail_pgwire::value;
+use dovetail_pgwire::wire::{OID_INT8, OID_TEXT};
 
 use crate::client::PgClient;
 use crate::proc_metrics::{cleanup_db, mib, summarize_us, Rng64};
 use crate::server_proc::ServerProcess;
 use crate::types::{BenchConfig, Profile, ScenarioReport, Status};
+
+const OID_BOOL: i32 = 16;
+const OID_BYTEA: i32 = 17;
+const OID_FLOAT8: i32 = 701;
+const OID_TEXT_ARRAY: i32 = 1009;
+const OID_TIMESTAMP: i32 = 1114;
+const OID_NUMERIC: i32 = 1700;
+const OID_JSONB: i32 = 3802;
 
 /// #34 — Native vs PG Wire (100K [20K quick] SELECT 1)
 pub fn run_34_native_vs_pgwire(cfg: &BenchConfig) -> ScenarioReport {
@@ -605,7 +611,8 @@ pub fn run_37_text_vs_binary(cfg: &BenchConfig) -> ScenarioReport {
         }
         for &(id, d_lit, a_lit) in edge_cases {
             let dec = dovetail_common::Decimal::parse_str(d_lit).unwrap();
-            let d_bin = dovetail_pgwire::wire::encode_pg_numeric_binary(dec);
+            let mut d_bin = vec![];
+            value::write_numeric(&mut d_bin, &dec);
             let id_b = id.to_be_bytes();
             c.send_bind("", "edge_ins", &[1, 1, 0], &[Some(&id_b), Some(&d_bin), Some(a_lit.as_bytes())], &[0]).unwrap();
             c.send_execute("", 0).unwrap();
@@ -619,12 +626,11 @@ pub fn run_37_text_vs_binary(cfg: &BenchConfig) -> ScenarioReport {
         }
         // Read back in BINARY mode and verify exact decoded values match!
         c.send_parse("edge_sel", "SELECT id, d, a FROM edge_t ORDER BY id ASC", &[]).unwrap();
-        c.send_bind("", "edge_sel", &[], &[], &[1]).unwrap();
+        c.send_bind("", "edge_sel", &[], &[], &[1, 1, 0]).unwrap();
         c.send_execute("", 0).unwrap();
         c.send_sync().unwrap();
         c.flush().unwrap();
         let er = c.read_until_ready(true).unwrap();
-        let tmp_dict = dovetail_json::JsonKeyDict::new();
         if er.rows.len() != edge_cases.len() {
             unsupported_notes.push("BUG:EDGE_ROW_CNT");
             bin_decode_fails += 1;
@@ -632,24 +638,16 @@ pub fn run_37_text_vs_binary(cfg: &BenchConfig) -> ScenarioReport {
             for (row, &(_, d_lit, a_lit)) in er.rows.iter().zip(edge_cases.iter()) {
                 let got_d = row[1]
                     .as_deref()
-                    .and_then(|b| dovetail_pgwire::wire::decode_pg_numeric_binary(b).ok())
-                    .map(|d| d.to_string())
+                    .and_then(|b| value::read(b, &SqlType::Numeric(None), true, None).ok())
+                    .map(|v| if let Value::Decimal(d) = v { d.to_string() } else { String::new() })
                     .unwrap_or_default();
                 let exp_d = dovetail_common::Decimal::parse_str(d_lit).unwrap().to_string();
                 if got_d != exp_d {
                     unsupported_notes.push("BUG:NUMERIC_VAL_MISMATCH");
                     bin_decode_fails += 1;
                 }
-                let got_a = row[2]
-                    .as_deref()
-                    .and_then(|b| dovetail_pgwire::wire::decode_pg_array_binary(b, &tmp_dict).ok())
-                    .and_then(|djb| dovetail_json::DjbRef::new(&djb).ok().map(|r| r.to_owned_value(&tmp_dict).to_json_string()))
-                    .unwrap_or_default();
-                let exp_a = dovetail_pgwire::wire::decode_pg_array_text(a_lit, &tmp_dict)
-                    .ok()
-                    .and_then(|djb| dovetail_json::DjbRef::new(&djb).ok().map(|r| r.to_owned_value(&tmp_dict).to_json_string()))
-                    .unwrap_or_default();
-                if got_a != exp_a {
+                let got_a = row[2].as_deref().unwrap_or_default();
+                if got_a != a_lit.as_bytes() {
                     unsupported_notes.push("BUG:ARRAY_VAL_MISMATCH");
                     bin_decode_fails += 1;
                 }

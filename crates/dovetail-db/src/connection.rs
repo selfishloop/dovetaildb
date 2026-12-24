@@ -13,6 +13,7 @@ use dovetail_query::exec::run;
 use dovetail_query::plan::{Plan, Row, Table};
 use dovetail_sql::{parse_sql_batch, Statement, TransactionModes};
 use dovetail_txn::lock_manager::take_blocker;
+use dovetail_common::TxnId;
 use dovetail_txn::Snapshot;
 
 use crate::catalog::{Catalog, TableEntry};
@@ -47,6 +48,45 @@ pub trait Sink {
     fn start(&mut self, columns: &[(String, SqlType)]) -> Result<()>;
     /// Returns false if it wants no more rows. It may take the row.
     fn row(&mut self, row: &mut Vec<Value>, names: &dyn Names) -> Result<bool>;
+    /// Whether `flush` should be called before the next row.
+    fn is_full(&self) -> bool {
+        false
+    }
+    /// Gives the rows to somebody who may be slow. Meanwhile others can even run `VACUUM`.
+    fn flush(&mut self) -> Result<()> {
+        Ok(())
+    }
+}
+
+/// Gives rows to a sink and lets others work while it waits.
+struct Giver<'a> {
+    db: &'a Database,
+    sink: &'a mut dyn Sink,
+    /// Keeps the pages of the tables where they are.
+    held: Option<TxnId>,
+}
+
+impl<'a> Giver<'a> {
+    fn new(db: &'a Database, sink: &'a mut dyn Sink) -> Self {
+        Giver { db, sink, held: None }
+    }
+
+    fn give(&mut self, row: &mut Vec<Value>, names: &dyn Names) -> Result<bool> {
+        let goes_on = self.sink.row(row, names)?;
+        if goes_on && self.sink.is_full() {
+            self.held.get_or_insert_with(|| self.db.txn_mgr.begin().txn_id);
+            self.db.ops.pause(|| self.sink.flush())?;
+        }
+        Ok(goes_on)
+    }
+}
+
+impl Drop for Giver<'_> {
+    fn drop(&mut self) {
+        if let Some(id) = self.held {
+            self.db.txn_mgr.end_read_only(id);
+        }
+    }
 }
 
 impl Sink for QueryResult {
@@ -161,8 +201,8 @@ impl PreparedStatement {
 pub enum Args<'a> {
     /// Values as a program has them. A text can stand for any type, like a literal in quotes.
     Values(&'a [Value]),
-    /// Values that have the types which [`Connection::describe`] gives for these declared types.
-    Typed { declared: &'a [SqlType], values: &'a [Value] },
+    /// Values of the types `types`, which [`Connection::describe`] gave for these declared types.
+    Typed { declared: &'a [SqlType], types: &'a [SqlType], values: &'a [Value] },
 }
 
 fn type_of(value: &Value) -> SqlType {
@@ -215,7 +255,10 @@ impl<'a> Args<'a> {
             let (given, wanted) = (values.len(), ready.params.len());
             return Err(DovetailError::sql("08P01", format!("{given} parameters were given, but the statement requires {wanted}")));
         }
-        if let Args::Typed { .. } = self {
+        if let Args::Typed { types, .. } = self {
+            if types != ready.params {
+                return Err(DovetailError::sql("0A000", "cached plan must not change the types of its parameters"));
+            }
             return Ok(Cow::Borrowed(values));
         }
         let mut bound = Cow::Borrowed(values);
@@ -310,9 +353,10 @@ pub(crate) struct Client {
     has_run: bool,
     /// Savepoints with the settings that had been changed before.
     savepoints: Vec<(String, usize)>,
+    /// If the transaction was opened for several statements at once, not by `BEGIN`.
+    pub is_implicit: bool,
     /// If statements of others may run in between, so that nothing can stay open.
     is_shared: bool,
-    pub notices: Vec<Notice>,
     /// Whether COPY may use files.
     pub may_use_files: bool,
 }
@@ -330,8 +374,8 @@ impl Client {
             now: 0,
             has_run: false,
             savepoints: vec![],
+            is_implicit: false,
             is_shared,
-            notices: vec![],
             may_use_files: true,
         }
     }
@@ -357,6 +401,7 @@ impl Client {
             None => Ok(()),
         };
         self.savepoints.clear();
+        self.is_implicit = false;
         self.end_statement(db, commit && result.is_ok());
         result
     }
@@ -409,7 +454,7 @@ impl Client {
     }
 
     fn savepoint(&mut self, name: &str) -> Result<()> {
-        let Some(tx) = &mut self.tx else { return none_open("SAVEPOINT") };
+        let Some(tx) = self.tx.as_mut().filter(|_| !self.is_implicit) else { return none_open("SAVEPOINT") };
         tx.savepoint(name);
         self.savepoints.push((name.to_owned(), self.session.mark()));
         Ok(())
@@ -528,6 +573,13 @@ impl Client {
 
     /// Runs one statement and returns how many rows it has changed.
     pub fn statement(&mut self, db: &Database, prepared: &PreparedStatement, args: Args, sink: &mut dyn Sink) -> Result<u64> {
+        match self.session.duration("statement_timeout") {
+            Some(limit) => crate::timeout::run(limit, || self.run(db, prepared, args, sink)),
+            None => self.run(db, prepared, args, sink),
+        }
+    }
+
+    fn run(&mut self, db: &Database, prepared: &PreparedStatement, args: Args, sink: &mut dyn Sink) -> Result<u64> {
         if self.is_shared {
             check_shared(&prepared.stmt)?;
         }
@@ -549,32 +601,44 @@ impl Client {
                     let params = args.bind(&ready, cx)?;
                     let Some(query) = only_query(&ready.work) else { return Err(DovetailError::StalePlan) };
                     sink.start(&query.columns)?;
-                    run(&query.plan, None, &Env::new(cx, &params), true, &mut |row| sink.row(row, cx))?;
+                    let mut giver = Giver::new(db, sink);
+                    run(&query.plan, None, &Env::new(cx, &params), true, &mut |row| giver.give(row, cx))?;
                     Ok(false)
                 })?;
                 if is_write { self.change_rows(db, prepared, args, sink) } else { Ok(0) }
             }
             Statement::Insert(_) | Statement::Update(_) | Statement::Delete(_) | Statement::Merge(_) => self.change_rows(db, prepared, args, sink),
             Statement::Begin(modes) => {
+                if self.is_implicit {
+                    // What has run before in it belongs to the transaction.
+                    self.is_implicit = false;
+                    if let Some(level) = modes.isolation {
+                        self.set_isolation(level)?;
+                    }
+                    if let Some(read_only) = modes.read_only {
+                        self.session.set("transaction_read_only", if read_only { "on" } else { "off" }, true)?;
+                    }
+                    return Ok(0);
+                }
                 if self.tx.is_some() {
-                    self.notices.push(("25001", "there is already a transaction in progress".into()));
+                    self.session.notice("25001", "there is already a transaction in progress");
                     return Ok(0);
                 }
                 self.begin(db, modes).map(|_| 0)
             }
             Statement::Commit { chain } | Statement::Rollback { chain } => {
-                if self.tx.is_none() {
+                if self.tx.is_none() || self.is_implicit {
                     if *chain {
                         return none_open(if matches!(prepared.stmt, Statement::Commit { .. }) { "COMMIT AND CHAIN" } else { "ROLLBACK AND CHAIN" });
                     }
-                    self.notices.push(("25P01", "there is no transaction in progress".into()));
-                    return Ok(0);
+                    self.session.notice("25P01", "there is no transaction in progress");
+                    return self.finish(db, matches!(prepared.stmt, Statement::Commit { .. })).map(|_| 0);
                 }
                 let read_only = Some(self.session.is_set_to("transaction_read_only", "on"));
                 let level = self.session.setting("transaction_isolation").unwrap_or_default();
                 self.finish(db, matches!(prepared.stmt, Statement::Commit { .. }))?;
                 if *chain {
-                    self.begin(db, &TransactionModes { read_only, isolation: None })?;
+                    self.begin(db, &TransactionModes { read_only, ..Default::default() })?;
                     self.session.set("transaction_isolation", &level, true)?;
                 }
                 Ok(0)
@@ -613,8 +677,9 @@ impl Client {
             // Names of tables in the rows are those after the statement.
             self.reading(db, |cx| {
                 sink.start(columns)?;
+                let mut giver = Giver::new(db, sink);
                 for mut row in written.rows {
-                    if !sink.row(&mut row, cx)? {
+                    if !giver.give(&mut row, cx)? {
                         break;
                     }
                 }
@@ -629,18 +694,18 @@ impl Client {
         let _op = db.ops.enter();
         match &prepared.stmt {
             Statement::Select(_) | Statement::Insert(_) | Statement::Update(_) | Statement::Delete(_) | Statement::Merge(_) => self.reading(db, |cx| {
-                let ready = plan_for(cx, prepared, Args::Typed { declared, values: &[] })?;
+                let ready = plan_for(cx, prepared, Args::Typed { declared, types: &[], values: &[] })?;
                 Ok(Description { params: ready.params.clone(), columns: columns(&ready.work).to_vec() })
             }),
             stmt => Ok(Description { params: vec![], columns: self.utility_columns(stmt) }),
         }
     }
 
-    pub fn all(&mut self, db: &Database, prepared: &PreparedStatement, params: &[Value]) -> Result<QueryResult> {
+    pub fn all(&mut self, db: &Database, prepared: &PreparedStatement, args: Args) -> Result<QueryResult> {
         let mut results = vec![];
         for one in prepared.each() {
             let mut result = QueryResult::default();
-            result.rows_affected = self.statement(db, one, Args::Values(params), &mut result)?;
+            result.rows_affected = self.statement(db, one, args, &mut result)?;
             results.push(result);
         }
         Ok(merged(results))
@@ -686,8 +751,83 @@ impl Connection {
         &self.db
     }
 
+    /// A connection for a user of a server.
+    pub fn for_client(db: Arc<Database>, user: &str, database: &str) -> Self {
+        let mut conn = Self::new(db);
+        conn.client.session.user = user.to_owned();
+        conn.client.session.database = database.to_owned();
+        conn.client.may_use_files = false;
+        conn
+    }
+
+    /// What `pg_backend_pid()` gives.
+    pub fn id(&self) -> u32 {
+        self.client.session.id
+    }
+
+    /// Whether a transaction is open that `BEGIN` or [`Connection::begin`] has started.
     pub fn in_transaction(&self) -> bool {
-        self.client.tx.is_some()
+        self.client.tx.is_some() && !self.client.is_implicit
+    }
+
+    /// Opens a transaction for several statements that belong together although nobody wrote `BEGIN`,
+    /// if none is open.
+    pub fn begin_implicit(&mut self) -> Result<()> {
+        if self.client.tx.is_none() {
+            let _op = self.db.ops.enter();
+            self.client.begin(&self.db, &TransactionModes::default())?;
+            self.client.is_implicit = true;
+        }
+        Ok(())
+    }
+
+    /// Ends such a transaction if one is open.
+    pub fn end_implicit(&mut self, commit: bool) -> Result<()> {
+        if !self.client.is_implicit {
+            return Ok(());
+        }
+        let _op = self.db.ops.enter();
+        self.client.finish(&self.db, commit)
+    }
+
+    pub fn has_savepoints(&self) -> bool {
+        !self.client.savepoints.is_empty()
+    }
+
+    /// The value of a setting. `name` in small letters.
+    pub fn setting(&self, name: &str) -> Option<String> {
+        self.client.session.setting(name)
+    }
+
+    /// A setting that is a time, or `None` if there is no limit.
+    pub fn time_limit(&self, name: &str) -> Option<Duration> {
+        self.client.session.duration(name)
+    }
+
+    /// Changes whenever tables or other things in the catalog have changed.
+    pub fn catalog_version(&self) -> u64 {
+        self.client.view(&self.db).map_or_else(|| self.db.catalog().version, |(catalog, _)| catalog.version)
+    }
+
+    /// Changes whenever a setting may have changed.
+    pub fn settings_version(&self) -> u64 {
+        self.client.session.settings_version.get()
+    }
+
+    /// Sets what `RESET` goes back to.
+    pub fn start_with(&mut self, name: &str, value: &str) -> Result<()> {
+        self.client.session.start_with(name, value)
+    }
+
+    /// The same for a setting that nobody can change with SQL.
+    pub fn start_as(&mut self, name: &str, value: &str) {
+        self.client.session.start_as(name, value);
+    }
+
+    /// Calls `f` with what is needed to read and write values as text.
+    pub fn with_names<R>(&mut self, f: impl FnOnce(&dyn Names) -> Result<R>) -> Result<R> {
+        let _op = self.db.ops.enter();
+        self.client.reading(&self.db, |cx| f(cx))
     }
 
     fn need_transaction(&self) -> Result<()> {
@@ -698,7 +838,7 @@ impl Connection {
     }
 
     pub fn begin(&mut self) -> Result<()> {
-        if self.in_transaction() {
+        if self.client.tx.is_some() {
             return Err(DovetailError::sql("25001", "there is already a transaction in progress"));
         }
         let _op = self.db.ops.enter();
@@ -748,11 +888,11 @@ impl Connection {
     /// Runs several statements and returns the result of each.
     pub fn execute_sql_batch(&mut self, sql: &str) -> Result<Vec<QueryResult>> {
         let Some(prepared) = PreparedStatement::parse(sql)? else { return Ok(vec![]) };
-        prepared.each().map(|one| self.client.all(&self.db, &PreparedStatement { more: vec![], ..one.clone() }, &[])).collect()
+        prepared.each().map(|one| self.client.all(&self.db, &PreparedStatement { more: vec![], ..one.clone() }, Args::Values(&[]))).collect()
     }
 
     pub fn execute_prepared(&mut self, prepared: &PreparedStatement, params: &[Value]) -> Result<QueryResult> {
-        self.client.all(&self.db, prepared, params)
+        self.client.all(&self.db, prepared, Args::Values(params))
     }
 
     pub fn execute_stmt(&mut self, stmt: &Statement, params: &[Value]) -> Result<QueryResult> {
@@ -771,12 +911,7 @@ impl Connection {
 
     /// Warnings since the last call.
     pub fn take_notices(&mut self) -> Vec<Notice> {
-        std::mem::take(&mut self.client.notices)
-    }
-
-    /// For servers, whose clients must not read or write files.
-    pub fn forbid_files(&mut self) {
-        self.client.may_use_files = false;
+        self.client.session.notices.take()
     }
 
     pub fn open_cursor(&mut self, sql: &str, params: &[Value]) -> Result<SqlRowCursor> {
@@ -785,7 +920,11 @@ impl Connection {
 
     /// Opens a cursor. Many rows of a query are not kept in memory, except in a transaction.
     pub fn open_prepared_cursor(&mut self, prepared: &PreparedStatement, params: &[Value]) -> Result<SqlRowCursor> {
-        SqlRowCursor::open(&self.db, &mut self.client, prepared, params)
+        self.open_cursor_with(prepared, Args::Values(params))
+    }
+
+    pub fn open_cursor_with(&mut self, prepared: &PreparedStatement, args: Args) -> Result<SqlRowCursor> {
+        SqlRowCursor::open(&self.db, &mut self.client, prepared, args)
     }
 
     pub(crate) fn parts(&mut self) -> (&Arc<Database>, &mut Client) {
@@ -838,7 +977,7 @@ impl Database {
     }
 
     pub fn execute_prepared(&self, prepared: &PreparedStatement, params: &[Value]) -> Result<QueryResult> {
-        self.with_client(|client| client.all(self, prepared, params))
+        self.with_client(|client| client.all(self, prepared, Args::Values(params)))
     }
 
     pub fn execute_stmt(&self, stmt: &Statement, params: &[Value]) -> Result<QueryResult> {
@@ -851,7 +990,7 @@ impl Database {
     }
 
     pub fn open_prepared_cursor_arc(db: Arc<Self>, prepared: &PreparedStatement, params: &[Value]) -> Result<SqlRowCursor> {
-        db.with_client(|client| SqlRowCursor::open(&db, client, prepared, params))
+        db.with_client(|client| SqlRowCursor::open(&db, client, prepared, Args::Values(params)))
     }
 
     /// Calls `on_row` with every row until it returns false. Returns the names of the columns and the

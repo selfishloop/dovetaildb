@@ -1,4 +1,7 @@
+//! A server for clients of PostgreSQL.
+
 pub mod session;
+pub mod value;
 pub mod wire;
 
 use std::collections::HashMap;
@@ -6,14 +9,14 @@ use std::io;
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use dovetail_db::Database;
 
-pub type CancelRegistry = Arc<Mutex<HashMap<(i32, i32), Arc<AtomicBool>>>>;
-pub type ColOidRegistry = Arc<RwLock<HashMap<String, HashMap<String, (i32, i16)>>>>;
+/// For every session its secret key and the flag that cancels its statement.
+pub type CancelRegistry = Arc<Mutex<HashMap<i32, (i32, Arc<AtomicBool>)>>>;
 
 /// Configuration for DovetailDB's zero-dependency PostgreSQL Wire Protocol v3.0 server.
 #[derive(Debug, Clone)]
@@ -26,7 +29,7 @@ pub struct PgServerConfig {
     pub username: String,
     /// Optional cleartext password (`None` = trust local connections without password prompt).
     pub password: Option<String>,
-    /// Reported `server_version` parameter (default: `"15.0 (DovetailDB <CARGO_PKG_VERSION>)"`).
+    /// Reported `server_version` parameter (default: `"18.0 (DovetailDB <CARGO_PKG_VERSION>)"`).
     pub server_version: String,
     /// Log incoming client SQL statements & errors to stderr for live debugging.
     pub log_queries: bool,
@@ -45,7 +48,7 @@ impl Default for PgServerConfig {
             port: 5432,
             username: "postgres".into(),
             password: None,
-            server_version: concat!("15.0 (DovetailDB ", env!("CARGO_PKG_VERSION"), ")").into(),
+            server_version: concat!("18.0 (DovetailDB ", env!("CARGO_PKG_VERSION"), ")").into(),
             log_queries: false,
             max_connections: 1024,
             read_only: false,
@@ -66,7 +69,6 @@ pub struct PgWireServer {
     next_conn_id: Arc<AtomicI32>,
     active_conns: Arc<AtomicUsize>,
     cancels: CancelRegistry,
-    col_oids: ColOidRegistry,
 }
 
 #[cfg(unix)]
@@ -149,7 +151,6 @@ impl PgWireServer {
             ));
         }
 
-        let initial_oids = db.all_table_pg_col_oids();
         Ok(Self {
             listener,
             #[cfg(unix)]
@@ -160,7 +161,6 @@ impl PgWireServer {
             next_conn_id: Arc::new(AtomicI32::new(1000)),
             active_conns: Arc::new(AtomicUsize::new(0)),
             cancels: Arc::new(Mutex::new(HashMap::new())),
-            col_oids: Arc::new(RwLock::new(initial_oids)),
         })
     }
 
@@ -184,7 +184,6 @@ impl PgWireServer {
             let next_cid = self.next_conn_id.clone();
             let active = self.active_conns.clone();
             let cancels = self.cancels.clone();
-            let col_oids = self.col_oids.clone();
             Some(
                 thread::Builder::new()
                     .name("pgwire-uds-accept".into())
@@ -203,13 +202,12 @@ impl PgWireServer {
                                     let cid = next_cid.fetch_add(1, Ordering::AcqRel);
                                     let active = active.clone();
                                     let cancels = cancels.clone();
-                                    let col_oids = col_oids.clone();
                                     let _ = thread::Builder::new()
                                         .name(format!("pgwire-uds-{}", cid))
                                         .stack_size(2 * 1024 * 1024)
                                         .spawn(move || {
                                             session::handle_unix_client(
-                                                stream, db, cfg, cid, active, cancels, col_oids,
+                                                stream, db, cfg, active, cancels,
                                             );
                                         });
                                 }
@@ -245,12 +243,11 @@ impl PgWireServer {
                     let cid = self.next_conn_id.fetch_add(1, Ordering::AcqRel);
                     let active = self.active_conns.clone();
                     let cancels = self.cancels.clone();
-                    let col_oids = self.col_oids.clone();
                     let builder = thread::Builder::new()
                         .name(format!("pgwire-{}", cid))
                         .stack_size(2 * 1024 * 1024);
                     let _ = builder.spawn(move || {
-                        session::handle_client(stream, db, cfg, cid, active, cancels, col_oids);
+                        session::handle_client(stream, db, cfg, active, cancels);
                     });
                 }
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
@@ -546,7 +543,7 @@ mod tests {
         assert_eq!(rows[0][2], Some("19.95".into()));
         assert_eq!(rows[0][3], Some("2026-06-15".into()));
         assert_eq!(rows[0][4], Some("550e8400-e29b-41d4-a716-446655440000".into()));
-        assert_eq!(rows[0][5], Some("{\"vip\":true}".into()));
+        assert_eq!(rows[0][5], Some("{\"vip\": true}".into()));
         assert_eq!(rows[0][6], Some("{fast,rust}".into()));
 
         // pg_catalog metadata queries used by DBeaver / DataGrip / psql
@@ -565,6 +562,10 @@ mod tests {
 
         // 3. Extended Query Protocol: Parse + Bind (binary INT8 + text TEXT) + Describe + Execute (with max_rows=1 cursor!) + Sync
         {
+            // Without a transaction the portal would end with the first Sync.
+            send_simple_query(&mut client, "BEGIN");
+            assert_eq!(read_until_ready(&mut client).1, b'T');
+
             // Parse statement `s1`: SELECT id, customer FROM orders WHERE id >= $1 ORDER BY id ASC
             let mut p_body = Vec::new();
             p_body.extend_from_slice(b"s1\0");
@@ -596,7 +597,7 @@ mod tests {
             send_msg(&mut client, b'S', &[]);
 
             let (msgs1, state1) = read_until_ready(&mut client);
-            assert_eq!(state1, b'I');
+            assert_eq!(state1, b'T');
             assert!(msgs1.iter().any(|(t, _)| *t == b'1')); // ParseComplete
             assert!(msgs1.iter().any(|(t, _)| *t == b't')); // ParameterDescription
             assert!(msgs1.iter().any(|(t, _)| *t == b'T')); // RowDescription
@@ -623,9 +624,12 @@ mod tests {
             );
             assert!(msgs2.iter().any(|(t, b)| {
                 let mut pos = 0;
-                *t == b'C' && read_cstr(b, &mut pos).ok().as_deref() == Some("SELECT 2")
+                // The rows of this Execute, not of all together
+                *t == b'C' && read_cstr(b, &mut pos).ok().as_deref() == Some("SELECT 1")
             }));
             assert_eq!(msgs2.iter().filter(|(t, _)| *t == b'3').count(), 2); // 2x CloseComplete
+            send_simple_query(&mut client, "COMMIT");
+            assert_eq!(read_until_ready(&mut client).1, b'I');
         }
 
         // 4. Extended Query INSERT with text params & binary result retrieval
@@ -831,63 +835,8 @@ mod tests {
     }
 
     #[test]
-    fn pgwire_binary_numeric_array_and_protocol_hardening() {
-        use crate::wire::{
-            decode_pg_array_binary, decode_pg_array_text, decode_pg_numeric_binary,
-            encode_pg_array_binary, encode_pg_numeric_binary,
-        };
-        use dovetail_common::Decimal;
-        use dovetail_json::JsonKeyDict;
-
-        // 1. Exact PG binary NUMERIC roundtrips
-        for lit in ["0", "0.00", "19.95", "-42.05", "10000.00", "0.0001", "123456789.123456", "-0.000005"] {
-            let dec = Decimal::parse_str(lit).unwrap();
-            let bin = encode_pg_numeric_binary(dec);
-            let back = decode_pg_numeric_binary(&bin).unwrap();
-            assert_eq!(back.to_string(), dec.to_string(), "NUMERIC binary mismatch for {}", lit);
-        }
-
-        // 2. Exact PG binary & text ARRAY roundtrips
-        let dict = JsonKeyDict::new();
-        let arr_djb = dovetail_json::parse_json_to_djb("[\"fast\",\"rust\",null,\"a,b\"]", &dict).unwrap();
-        let arr_bin = encode_pg_array_binary(&arr_djb, &dict);
-        let back_djb = decode_pg_array_binary(&arr_bin, &dict).unwrap();
-        let back_txt = decode_pg_array_text("{fast,rust,NULL,\"a,b\"}", &dict).unwrap();
-        assert_eq!(
-            dovetail_json::DjbRef::new(&back_djb).unwrap().to_owned_value(&dict).to_json_string(),
-            "[\"fast\",\"rust\",null,\"a,b\"]"
-        );
-        assert_eq!(
-            dovetail_json::DjbRef::new(&back_txt).unwrap().to_owned_value(&dict).to_json_string(),
-            "[\"fast\",\"rust\",null,\"a,b\"]"
-        );
-
-        // Typed binary arrays, as drivers send them for `= ANY($1)`
-        let binary = |elem_oid: i32, items: &[&[u8]]| {
-            let mut raw = Vec::new();
-            for n in [1, 0, elem_oid, items.len() as i32, 1] {
-                raw.extend_from_slice(&n.to_be_bytes());
-            }
-            for item in items {
-                raw.extend_from_slice(&(item.len() as i32).to_be_bytes());
-                raw.extend_from_slice(item);
-            }
-            raw
-        };
-        for (array_oid, raw, want) in [
-            (1007, binary(23, &[&7i32.to_be_bytes(), &(-1i32).to_be_bytes()]), "[7,-1]"),
-            (1016, binary(20, &[&(1i64 << 40).to_be_bytes()]), "[1099511627776]"),
-            (1015, binary(1043, &[b"a", b"b,c"]), "[\"a\",\"b,c\"]"),
-            (1182, binary(1082, &[&0i32.to_be_bytes()]), "[\"2000-01-01\"]"),
-            (2951, binary(2950, &[&[0x11; 16]]), "[\"11111111-1111-1111-1111-111111111111\"]"),
-        ] {
-            let Ok(dovetail_common::Value::Array(djb)) = crate::wire::decode_pg_param(&raw, 1, array_oid, &dict) else {
-                panic!("array type {array_oid}");
-            };
-            assert_eq!(dovetail_json::DjbRef::new(&djb).unwrap().to_owned_value(&dict).to_json_string(), want);
-        }
-
-        // 3. max_connections (53300), trust username check (28000), and read_only GUC
+    fn pgwire_login_limits_and_read_only() {
+        // max_connections (53300), trust username check (28000), and read_only GUC
         let db_path = std::env::temp_dir().join("dovetail_pgwire_hardening.dtdb");
         let _ = std::fs::remove_file(&db_path);
         let _ = std::fs::remove_file(format!("{}.dtwal", db_path.display()));
@@ -943,6 +892,53 @@ mod tests {
         let _ = std::fs::remove_file(&db_path);
         let _ = std::fs::remove_file(format!("{}.dtwal", db_path.display()));
         let _ = std::fs::remove_file(format!("{}.lock", db_path.display()));
+    }
+
+    /// Arrays in the binary format, as drivers send them for `= ANY($1)`, against the text format.
+    #[test]
+    fn arrays_survive_the_binary_format() {
+        use crate::value::{read, write_binary, write_text};
+        use dovetail_common::SqlType;
+
+        let binary = |item_oid: i32, items: &[Option<&[u8]>]| {
+            let mut raw = Vec::new();
+            for n in [1, items.contains(&None) as i32, item_oid, items.len() as i32, 1] {
+                raw.extend(n.to_be_bytes());
+            }
+            for item in items {
+                raw.extend(item.map_or(-1, |i| i.len() as i32).to_be_bytes());
+                raw.extend(item.unwrap_or_default());
+            }
+            raw
+        };
+        let db_path = std::env::temp_dir().join(format!("dovetail_pgwire_arrays_{}.dtdb", std::process::id()));
+        let db = Arc::new(Database::open(&db_path, DatabaseOptions::default()).unwrap());
+        let mut conn = dovetail_db::Connection::new(db);
+        for (array_oid, raw, want) in [
+            (1007, binary(23, &[Some(&7i32.to_be_bytes()), Some(&(-1i32).to_be_bytes())]), "{7,-1}"),
+            (1016, binary(20, &[Some(&(1i64 << 40).to_be_bytes())]), "{1099511627776}"),
+            (1015, binary(1043, &[Some(b"a"), Some(b"b,c")]), "{a,\"b,c\"}"),
+            (1009, binary(25, &[Some(b"fast"), None, Some(b"NULL"), Some(b"")]), "{fast,NULL,\"NULL\",\"\"}"),
+            (1182, binary(1082, &[Some(&0i32.to_be_bytes())]), "{2000-01-01}"),
+            (2951, binary(2950, &[Some(&[0x11; 16])]), "{11111111-1111-1111-1111-111111111111}"),
+        ] {
+            let ty = SqlType::from_oid(array_oid, -1).unwrap();
+            conn.with_names(|names| {
+                let value = read(&raw, &ty, true, Some(names))?;
+                let (mut text, mut back) = (vec![], vec![]);
+                write_text(&mut text, &value, &ty, names);
+                write_binary(&mut back, &value, &ty, names)?;
+                assert_eq!(String::from_utf8(text).unwrap(), want);
+                assert_eq!(back, raw, "{want}");
+                assert_eq!(read(want.as_bytes(), &ty, false, Some(names))?, value);
+                Ok(())
+            })
+            .unwrap();
+        }
+        drop(conn);
+        for suffix in ["", ".dtwal", ".lock", ".dtdwb"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", db_path.display()));
+        }
     }
 
     #[test]

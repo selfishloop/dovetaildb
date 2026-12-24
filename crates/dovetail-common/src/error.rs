@@ -138,7 +138,7 @@ impl QueryCancelGuard {
 
 impl QueryCancelGuard {
     /// The flag of this thread, for another one that goes on with its work.
-    pub(crate) fn current() -> Option<Arc<AtomicBool>> {
+    pub fn current() -> Option<Arc<AtomicBool>> {
         let ptr = ACTIVE_CANCEL_FLAG.with(Cell::get);
         if ptr.is_null() {
             return None;
