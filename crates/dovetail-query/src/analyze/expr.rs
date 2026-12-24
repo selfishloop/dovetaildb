@@ -96,6 +96,7 @@ pub fn type_name(ty: &SqlType) -> &'static str {
         Bytea => "bytea",
         Json => "json",
         Jsonb => "jsonb",
+        JsonPath => "jsonpath",
         Date => "date",
         Time(_) => "time",
         Timestamp(_) => "timestamp",
@@ -524,7 +525,7 @@ impl Analyzer<'_> {
         let common = common_type([left, right], symbol).map_err(|_| missing())?.base();
         // Blanks at the end of a `char(n)` do not count.
         Ok(match common {
-            SqlType::Json | SqlType::Void => return Err(missing()),
+            SqlType::Json | SqlType::JsonPath | SqlType::Void => return Err(missing()),
             SqlType::Char(_) => SqlType::Text,
             other => other,
         })

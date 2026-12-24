@@ -469,20 +469,31 @@ fn is_silent(a: &Args) -> Result<bool> {
 
 /// All values that a path finds. With `silent` an error ends the search.
 fn query(a: &Args, silent: bool) -> Result<Option<Vec<Vec<u8>>>> {
+    query_in(a, silent, false)
+}
+
+/// With `use_zone` times with and without a time zone can be compared and converted.
+fn query_in(a: &Args, silent: bool, use_zone: bool) -> Result<Option<Vec<Vec<u8>>>> {
     let path = jsonpath::cached(a.text(1)?)?;
-    match path.query(a.json(0)?, variables(a)?, a.env.dict()) {
+    let clock = jsonpath::SessionClock { zone: a.env.zone(), now: a.env.now(), use_zone };
+    let variables = variables(a)?;
+    // `silent` does not hide this error.
+    if variables.is_some_and(|v| v.tag() != DjbTag::Object) {
+        return Err(DovetailError::sql("22023", "\"vars\" argument is not an object"));
+    }
+    match path.query(a.json(0)?, variables, a.env.dict(), clock) {
         Ok(found) => Ok(Some(found)),
         Err(e) if silent && jsonpath::can_be_silenced(&e) => Ok(None),
         Err(e) => Err(e),
     }
 }
 
-fn path_exists(a: &Args, silent: bool) -> Result<Value> {
-    Ok(query(a, silent)?.map_or(Value::Null, |found| Value::Bool(!found.is_empty())))
+fn path_exists(a: &Args, silent: bool, use_zone: bool) -> Result<Value> {
+    Ok(query_in(a, silent, use_zone)?.map_or(Value::Null, |found| Value::Bool(!found.is_empty())))
 }
 
-fn path_match(a: &Args, silent: bool) -> Result<Value> {
-    let Some(found) = query(a, silent)? else { return Ok(Value::Null) };
+fn path_match(a: &Args, silent: bool, use_zone: bool) -> Result<Value> {
+    let Some(found) = query_in(a, silent, use_zone)? else { return Ok(Value::Null) };
     if let [one] = &found[..] {
         match DjbRef::new(one)?.tag() {
             DjbTag::True => return Ok(Value::Bool(true)),
@@ -497,8 +508,27 @@ fn path_match(a: &Args, silent: bool) -> Result<Value> {
     Err(DovetailError::sql("22038", "single boolean result is expected"))
 }
 
+fn path_array(a: &Args, use_zone: bool) -> Result<Value> {
+    let found = query_in(a, is_silent(a)?, use_zone)?.unwrap_or_default();
+    Ok(Value::Jsonb(build_array(found.iter().map(Vec::as_slice))))
+}
+
+fn path_first(a: &Args, use_zone: bool) -> Result<Value> {
+    let found = query_in(a, is_silent(a)?, use_zone)?.unwrap_or_default();
+    Ok(found.into_iter().next().map_or(Value::Null, Value::Jsonb))
+}
+
+fn path_rows(a: &Args, use_zone: bool, emit: &mut dyn FnMut(Vec<Value>) -> Result<bool>) -> Result<()> {
+    for value in query_in(a, is_silent(a)?, use_zone)?.unwrap_or_default() {
+        if !emit(vec![Value::Jsonb(value)])? {
+            break;
+        }
+    }
+    Ok(())
+}
+
 const BOTH: &str = "json;jsonb";
-const PATH_ARGS: &str = "jsonb,text;jsonb,text,jsonb;jsonb,text,jsonb,bool";
+const PATH_ARGS: &str = "jsonb,jsonpath;jsonb,jsonpath,jsonb;jsonb,jsonpath,jsonb,bool";
 
 pub const FUNCTIONS: &[Def] = &[
     ("->", "json,text;jsonb,text", BOTH, |a| part(doc(a, 0)?.field(a.text(1)?)?, false)),
@@ -635,22 +665,20 @@ pub const FUNCTIONS: &[Def] = &[
         let fields = object_from_texts(a)?.into_iter().map(|(key, v)| (key, value(v))).collect();
         Ok(Value::Jsonb(object(fields, a.env.dict())))
     }),
-    ("@?", "jsonb,text", "bool", |a| path_exists(a, true)),
-    ("@@", "jsonb,text", "bool", |a| path_match(a, true)),
-    ("jsonb_path_exists", PATH_ARGS, "bool", |a| path_exists(a, is_silent(a)?)),
-    ("jsonb_path_match", PATH_ARGS, "bool", |a| path_match(a, is_silent(a)?)),
-    ("jsonb_path_query_array", PATH_ARGS, "jsonb", |a| {
-        let found = query(a, is_silent(a)?)?.unwrap_or_default();
-        Ok(Value::Jsonb(build_array(found.iter().map(Vec::as_slice))))
-    }),
-    ("jsonb_path_query_first", PATH_ARGS, "jsonb", |a| {
-        let found = query(a, is_silent(a)?)?.unwrap_or_default();
-        Ok(found.into_iter().next().map_or(Value::Null, Value::Jsonb))
-    }),
-    ("json_exists", "jsonb,text", "bool", |a| {
+    ("@?", "jsonb,jsonpath", "bool", |a| path_exists(a, true, false)),
+    ("@@", "jsonb,jsonpath", "bool", |a| path_match(a, true, false)),
+    ("jsonb_path_exists", PATH_ARGS, "bool", |a| path_exists(a, is_silent(a)?, false)),
+    ("~jsonb_path_exists_tz", PATH_ARGS, "bool", |a| path_exists(a, is_silent(a)?, true)),
+    ("jsonb_path_match", PATH_ARGS, "bool", |a| path_match(a, is_silent(a)?, false)),
+    ("~jsonb_path_match_tz", PATH_ARGS, "bool", |a| path_match(a, is_silent(a)?, true)),
+    ("jsonb_path_query_array", PATH_ARGS, "jsonb", |a| path_array(a, false)),
+    ("~jsonb_path_query_array_tz", PATH_ARGS, "jsonb", |a| path_array(a, true)),
+    ("jsonb_path_query_first", PATH_ARGS, "jsonb", |a| path_first(a, false)),
+    ("~jsonb_path_query_first_tz", PATH_ARGS, "jsonb", |a| path_first(a, true)),
+    ("json_exists", "jsonb,jsonpath", "bool", |a| {
         Ok(Value::Bool(query(a, true)?.is_some_and(|found| !found.is_empty())))
     }),
-    ("json_value", "jsonb,text", "text", |a| match query(a, true)?.unwrap_or_default().as_slice() {
+    ("json_value", "jsonb,jsonpath", "text", |a| match query(a, true)?.unwrap_or_default().as_slice() {
         [one] if !matches!(DjbRef::new(one)?.tag(), DjbTag::Array | DjbTag::Object) => {
             Doc::Binary(DjbRef::new(one)?, a.env.dict()).text()
         }
@@ -745,12 +773,6 @@ pub const SETS: &[SetDef] = &[
     ("jsonb_to_record", "jsonb", "", |a, emit| emit(record(a, doc(a, 0)?)?).map(drop)),
     ("json_to_recordset", "json", "", records),
     ("jsonb_to_recordset", "jsonb", "", records),
-    ("jsonb_path_query", PATH_ARGS, "jsonb_path_query jsonb", |a, emit| {
-        for value in query(a, is_silent(a)?)?.unwrap_or_default() {
-            if !emit(vec![Value::Jsonb(value)])? {
-                break;
-            }
-        }
-        Ok(())
-    }),
+    ("jsonb_path_query", PATH_ARGS, "jsonb_path_query jsonb", |a, emit| path_rows(a, false, emit)),
+    ("jsonb_path_query_tz", PATH_ARGS, "jsonb_path_query_tz jsonb", |a, emit| path_rows(a, true, emit)),
 ];

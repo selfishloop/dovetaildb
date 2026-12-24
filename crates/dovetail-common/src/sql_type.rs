@@ -24,6 +24,8 @@ pub enum SqlType {
     Bytea,
     Json,
     Jsonb,
+    /// Kept as the text that PostgreSQL shows for a path.
+    JsonPath,
     Date,
     /// Digits after the decimal point of the seconds, 6 if not given.
     Time(Option<u8>),
@@ -73,6 +75,7 @@ const TYPES: &[(SqlType, &str, i32, i32, i16)] = &[
     (Void, "void", 2278, 0, 4),
     (Uuid, "uuid", 2950, 2951, 16),
     (Jsonb, "jsonb", 3802, 3807, -1),
+    (JsonPath, "jsonpath", 4072, 4073, -1),
     (RegNamespace, "regnamespace", 4089, 4090, 4),
     (RegRole, "regrole", 4096, 4097, 4),
 ];
@@ -162,6 +165,7 @@ impl SqlType {
             "bytea" | "blob" | "binary" => Bytea,
             "json" => Json,
             "jsonb" => Jsonb,
+            "jsonpath" => JsonPath,
             "date" => Date,
             "time" => Time(None),
             "timestamp" | "datetime" => Timestamp(None),
@@ -212,7 +216,7 @@ impl SqlType {
             Float4 | Float8 => DataType::Float64,
             Numeric(_) => DataType::Decimal,
             // `json` keeps the text as it was written.
-            Unknown | Text | Varchar(_) | Char(_) | Name | Json | Record | Void => DataType::Text,
+            Unknown | Text | Varchar(_) | Char(_) | Name | Json | JsonPath | Record | Void => DataType::Text,
             Interval => DataType::Interval,
             Bytea => DataType::Blob,
             Jsonb => DataType::Jsonb,

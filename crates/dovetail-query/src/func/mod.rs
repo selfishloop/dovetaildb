@@ -18,6 +18,7 @@ mod date;
 mod hash;
 pub mod json;
 pub mod jsonpath;
+mod moment;
 mod number;
 pub mod pattern;
 mod string;

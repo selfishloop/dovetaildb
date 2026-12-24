@@ -864,7 +864,9 @@ fn sort_key(expr: Expr, item: &dovetail_sql::OrderByExpr) -> SortKey {
 
 fn check_sortable(ty: &SqlType) -> Result<()> {
     match ty {
-        SqlType::Json => error("42883", "could not identify an ordering operator for type json"),
+        SqlType::Json | SqlType::JsonPath => {
+            error("42883", format!("could not identify an ordering operator for type {ty}"))
+        }
         _ => Ok(()),
     }
 }

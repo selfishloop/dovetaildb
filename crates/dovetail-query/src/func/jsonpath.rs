@@ -5,11 +5,14 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use dovetail_common::{Decimal, DovetailError, Result, Value};
+use dovetail_common::{stack, Decimal, DovetailError, Result, SqlType, Value};
 use dovetail_json::{
     build_bool, build_null, build_number, build_object, build_string, parse_json_to_djb, DjbRef, DjbTag, JsonKeyDict,
 };
 
+use super::moment::{Kind, Moment};
+pub use super::moment::SessionClock;
+use crate::cast::{apply_modifier, parse_plain};
 use crate::regex;
 use crate::value::{compare, json_number};
 
@@ -28,6 +31,24 @@ enum Op {
     Mod,
 }
 
+impl Op {
+    fn sign(self) -> &'static str {
+        match self {
+            Op::Eq => "==",
+            Op::Ne => "!=",
+            Op::Lt => "<",
+            Op::Le => "<=",
+            Op::Gt => ">",
+            Op::Ge => ">=",
+            Op::Add => "+",
+            Op::Sub => "-",
+            Op::Mul => "*",
+            Op::Div => "/",
+            Op::Mod => "%",
+        }
+    }
+}
+
 #[derive(Debug)]
 enum Node {
     Root,
@@ -44,7 +65,7 @@ enum Node {
     Or(Box<Node>, Box<Node>),
     Not(Box<Node>),
     Compare(Op, Box<Node>, Box<Node>),
-    LikeRegex(Box<Node>, String, String),
+    LikeRegex { of: Box<Node>, pattern: String, flags: String, own: String },
     StartsWith(Box<Node>, Box<Node>),
     Exists(Box<Node>),
     IsUnknown(Box<Node>),
@@ -55,7 +76,7 @@ impl Node {
         use Node::*;
         matches!(
             self,
-            And(..) | Or(..) | Not(_) | Compare(..) | LikeRegex(..) | StartsWith(..) | Exists(_) | IsUnknown(_)
+            And(..) | Or(..) | Not(_) | Compare(..) | LikeRegex { .. } | StartsWith(..) | Exists(_) | IsUnknown(_)
         )
     }
 }
@@ -69,7 +90,16 @@ enum Step {
     AnyItem,
     Items(Vec<(Node, Option<Node>)>),
     Filter(Box<Node>),
-    Method(String),
+    Method(Method),
+}
+
+#[derive(Debug)]
+struct Method {
+    name: String,
+    /// Such as those of `.decimal(5, 2)`.
+    numbers: Vec<Decimal>,
+    /// The format for `.datetime()`.
+    format: Option<String>,
 }
 
 pub struct Path {
@@ -79,6 +109,8 @@ pub struct Path {
 
 /// How deep a path may be nested.
 const MAX_DEPTH: usize = 200;
+/// How many links its chains may have: `1 + 1 + 1`, `$.a.b.c`.
+const MAX_LINKS: usize = 5000;
 
 // ---------------------------------------------------------------------------------------------
 // Parser
@@ -105,7 +137,7 @@ fn syntax_error(path: &str, near: &str) -> DovetailError {
 }
 
 fn lex(path: &str) -> Result<Vec<Token>> {
-    let is_word = |c: char| c.is_alphanumeric() || c == '_' || c == '$' || !c.is_ascii();
+    let is_word = |c: char| !c.is_whitespace() && !"?%$.[]{}()|&!=<>@#,*:-+/\"".contains(c);
     let mut tokens = vec![];
     let mut rest = path.trim_start();
     // Gives the text of the quoted string at the start and its length.
@@ -120,7 +152,28 @@ fn lex(path: &str) -> Result<Vec<Token>> {
         let value = parse_json_to_djb(&s[..end], &JsonKeyDict::new()).map_err(|_| syntax_error(path, &s[..end]))?;
         Ok((DjbRef::new(&value)?.as_str().unwrap_or_default().to_owned(), end))
     };
+    // Gives the word at the start, in which `\u0061` and the like may stand, and its length.
+    let word = |s: &str| -> Result<(String, usize)> {
+        let mut escaped = false;
+        let end = s.find(|c: char| {
+            let ends = !escaped && !is_word(c);
+            escaped = c == '\\' && !escaped;
+            ends
+        });
+        let end = end.unwrap_or(s.len());
+        if !s[..end].contains('\\') {
+            return Ok((s[..end].to_owned(), end));
+        }
+        let value = parse_json_to_djb(&format!("\"{}\"", &s[..end]), &JsonKeyDict::new());
+        let value = value.map_err(|_| syntax_error(path, &s[..end]))?;
+        Ok((DjbRef::new(&value)?.as_str().unwrap_or_default().to_owned(), end))
+    };
     while let Some(c) = rest.chars().next() {
+        if let Some(comment) = rest.strip_prefix("/*") {
+            let end = comment.find("*/").ok_or_else(|| syntax_error(path, ""))?;
+            rest = comment[end + 2..].trim_start();
+            continue;
+        }
         let next = rest[c.len_utf8()..].chars().next();
         let length = if c == '"' {
             let (text, end) = quoted(rest)?;
@@ -131,9 +184,9 @@ fn lex(path: &str) -> Result<Vec<Token>> {
             tokens.push(Token::Variable(text));
             end + 1
         } else if c == '$' && next.is_some_and(is_word) {
-            let end = rest[1..].find(|c| !is_word(c)).map_or(rest.len(), |i| i + 1);
-            tokens.push(Token::Variable(rest[1..end].into()));
-            end
+            let (name, end) = word(&rest[1..])?;
+            tokens.push(Token::Variable(name));
+            end + 1
         } else if c.is_ascii_digit() || (c == '.' && next.is_some_and(|n| n.is_ascii_digit())) {
             let mut end = 0;
             let bytes = rest.as_bytes();
@@ -146,9 +199,9 @@ fn lex(path: &str) -> Result<Vec<Token>> {
             }
             tokens.push(Token::Number(rest[..end].into()));
             end
-        } else if c != '$' && is_word(c) {
-            let end = rest.find(|c| !is_word(c)).unwrap_or(rest.len());
-            tokens.push(Token::Word(rest[..end].into()));
+        } else if is_word(c) {
+            let (name, end) = word(rest)?;
+            tokens.push(Token::Word(name));
             end
         } else {
             let symbol = SYMBOLS.into_iter().find(|s| rest.starts_with(s)).ok_or_else(|| syntax_error(path, &c.to_string()))?;
@@ -160,11 +213,49 @@ fn lex(path: &str) -> Result<Vec<Token>> {
     Ok(tokens)
 }
 
+/// The digits of a number: `1_000`, `0x1F`, `.5` and `5.` are allowed, but not `01`.
+fn read_number(text: &str) -> Option<Decimal> {
+    let grouped = |digits: &str| !digits.starts_with('_') && !digits.ends_with('_') && !digits.contains("__");
+    let bytes = text.as_bytes();
+    if bytes.len() > 2 && bytes[0] == b'0' && bytes[1].is_ascii_alphabetic() && !matches!(bytes[1], b'e' | b'E') {
+        let radix = match bytes[1] {
+            b'x' | b'X' => 16,
+            b'o' | b'O' => 8,
+            b'b' | b'B' => 2,
+            _ => return None,
+        };
+        let digits = text[2..].strip_prefix('_').unwrap_or(&text[2..]);
+        if !grouped(digits) {
+            return None;
+        }
+        let base = Decimal::from_i64(radix as i64);
+        return digits.chars().filter(|c| *c != '_').try_fold(Decimal::from_i64(0), |n, c| {
+            n.checked_mul(&base).ok()?.checked_add(&Decimal::from_i64(c.to_digit(radix)? as i64)).ok()
+        });
+    }
+    let (mantissa, exponent) = match text.split_once(['e', 'E']) {
+        Some((mantissa, exponent)) => (mantissa, Some(exponent.strip_prefix(['+', '-']).unwrap_or(exponent))),
+        None => (text, None),
+    };
+    let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    let valid = |digits: &str| digits.bytes().all(|b| b.is_ascii_digit() || b == b'_') && grouped(digits);
+    let leading_zero = whole.len() > 1 && whole.starts_with('0');
+    if !valid(whole) || !valid(fraction) || leading_zero || exponent.is_some_and(|e| e.is_empty() || !valid(e)) {
+        return None;
+    }
+    Decimal::parse_str(&text.replace('_', "")).ok()
+}
+
 struct Parser<'a> {
     path: &'a str,
     tokens: Vec<Token>,
     at: usize,
     depth: usize,
+    links: usize,
+    /// How many filters are around, which give `@` a meaning.
+    filters: usize,
+    /// Inside of `[..]`, where `last` has a meaning.
+    in_subscript: bool,
 }
 
 impl Parser<'_> {
@@ -185,7 +276,7 @@ impl Parser<'_> {
     }
 
     fn eat_word(&mut self, word: &str) -> bool {
-        let found = matches!(self.peek(), Token::Word(w) if w == word);
+        let found = matches!(self.peek(), Token::Word(w) if w.eq_ignore_ascii_case(word));
         self.at += found as usize;
         found
     }
@@ -203,6 +294,14 @@ impl Parser<'_> {
         if self.eat(symbol) { Ok(()) } else { Err(self.error()) }
     }
 
+    fn link(&mut self) -> Result<()> {
+        self.links += 1;
+        if self.links > MAX_LINKS {
+            return Err(DovetailError::sql("54001", "jsonpath is too long"));
+        }
+        Ok(())
+    }
+
     fn condition(&self, node: Node) -> Result<Box<Node>> {
         if node.is_condition() { Ok(Box::new(node)) } else { Err(self.error()) }
     }
@@ -218,6 +317,7 @@ impl Parser<'_> {
         }
         let mut left = self.parse_and()?;
         while self.eat("||") {
+            self.link()?;
             let right = self.parse_and()?;
             left = Node::Or(self.condition(left)?, self.condition(right)?);
         }
@@ -228,6 +328,7 @@ impl Parser<'_> {
     fn parse_and(&mut self) -> Result<Node> {
         let mut left = self.parse_comparison()?;
         while self.eat("&&") {
+            self.link()?;
             let right = self.parse_comparison()?;
             left = Node::And(self.condition(left)?, self.condition(right)?);
         }
@@ -236,7 +337,13 @@ impl Parser<'_> {
 
     fn parse_comparison(&mut self) -> Result<Node> {
         if self.eat("!") {
-            let inner = self.parse_comparison()?;
+            // Only something in parentheses or `exists (..)` can follow.
+            if !matches!(self.peek(), Token::Symbol("("))
+                && !matches!(self.peek(), Token::Word(w) if w.eq_ignore_ascii_case("exists"))
+            {
+                return Err(self.error());
+            }
+            let inner = self.parse_primary()?;
             return Ok(Node::Not(self.condition(inner)?));
         }
         let left = self.parse_sum()?;
@@ -247,7 +354,7 @@ impl Parser<'_> {
             Token::Symbol("<=") => Op::Le,
             Token::Symbol(">") => Op::Gt,
             Token::Symbol(">=") => Op::Ge,
-            Token::Word(w) if w == "like_regex" => {
+            Token::Word(w) if w.eq_ignore_ascii_case("like_regex") => {
                 self.at += 1;
                 let Token::Text(pattern) = self.next() else { return Err(self.error()) };
                 let mut flags = String::new();
@@ -255,9 +362,13 @@ impl Parser<'_> {
                     let Token::Text(given) = self.next() else { return Err(self.error()) };
                     flags = given;
                 }
-                if let Some(c) = flags.chars().find(|c| !"ismq".contains(*c)) {
+                if let Some(c) = flags.chars().find(|c| !"ismxq".contains(*c)) {
                     let message = format!("unrecognized flag character \"{c}\" in LIKE_REGEX predicate");
                     return Err(DovetailError::sql("42601", message));
+                }
+                if flags.contains('x') && !flags.contains('q') {
+                    let message = "XQuery \"x\" flag (expanded regular expressions) is not implemented";
+                    return Err(DovetailError::sql("0A000", message));
                 }
                 // Without `s` a dot does not match the end of a line, with `m` lines have ends of their own.
                 let mut own = String::new();
@@ -270,9 +381,10 @@ impl Parser<'_> {
                     (true, false) => {}
                 }
                 regex::cached(&pattern, &own)?;
-                return Ok(Node::LikeRegex(self.value(left)?, pattern, own));
+                let flags = "ismxq".chars().filter(|c| flags.contains(*c)).collect();
+                return Ok(Node::LikeRegex { of: self.value(left)?, pattern, flags, own });
             }
-            Token::Word(w) if w == "starts" => {
+            Token::Word(w) if w.eq_ignore_ascii_case("starts") => {
                 self.at += 1;
                 if !self.eat_word("with") {
                     return Err(self.error());
@@ -300,6 +412,7 @@ impl Parser<'_> {
                 _ => return Ok(left),
             };
             self.at += 1;
+            self.link()?;
             let right = self.parse_product()?;
             left = Node::Arithmetic(op, self.value(left)?, self.value(right)?);
         }
@@ -315,6 +428,7 @@ impl Parser<'_> {
                 _ => return Ok(left),
             };
             self.at += 1;
+            self.link()?;
             let right = self.parse_sign()?;
             left = Node::Arithmetic(op, self.value(left)?, self.value(right)?);
         }
@@ -332,7 +446,14 @@ impl Parser<'_> {
         }
         for sign in signs.into_iter().rev() {
             let inner = self.value(node)?;
-            node = if sign == "-" { Node::Neg(inner) } else { Node::Plus(inner) };
+            node = match (*inner, sign) {
+                (Node::Literal(value), sign) if DjbRef::new(&value)?.type_name() == "number" => match sign {
+                    "-" => Node::Literal(negated(&value)?),
+                    _ => Node::Literal(value),
+                },
+                (inner, "-") => Node::Neg(Box::new(inner)),
+                (inner, _) => Node::Plus(Box::new(inner)),
+            };
         }
         Ok(node)
     }
@@ -341,21 +462,27 @@ impl Parser<'_> {
         let at = self.at;
         Ok(match self.next() {
             Token::Symbol("$") => Node::Root,
-            Token::Symbol("@") => Node::Current,
+            Token::Symbol("@") => {
+                if self.filters == 0 {
+                    return Err(error("42601", "@ is not allowed in root expressions"));
+                }
+                Node::Current
+            }
             Token::Variable(name) => Node::Variable(name),
             Token::Text(s) => Node::Literal(build_string(&s)),
             Token::Number(n) => {
-                let number = build_number(&n.replace('_', "")).ok().or_else(|| {
-                    // JSON does not know `.5` and `5.`, but paths do.
-                    let d = Decimal::parse_str(&n).ok()?;
-                    build_number(&d.to_string()).ok()
-                });
-                Node::Literal(number.ok_or_else(|| syntax_error(self.path, &n))?)
+                let number = read_number(&n).ok_or_else(|| syntax_error(self.path, &n))?;
+                Node::Literal(build_number(&number.to_string())?)
             }
             Token::Word(w) if w == "null" => Node::Literal(build_null()),
             Token::Word(w) if w == "true" || w == "false" => Node::Literal(build_bool(w == "true")),
-            Token::Word(w) if w == "last" => Node::Last,
-            Token::Word(w) if w == "exists" => {
+            Token::Word(w) if w.eq_ignore_ascii_case("last") => {
+                if !self.in_subscript {
+                    return Err(error("42601", "LAST is allowed only in array subscripts"));
+                }
+                Node::Last
+            }
+            Token::Word(w) if w.eq_ignore_ascii_case("exists") => {
                 self.expect("(")?;
                 let inner = self.parse_or()?;
                 self.expect(")")?;
@@ -396,16 +523,8 @@ impl Parser<'_> {
                 } else {
                     match self.next() {
                         Token::Text(key) => Step::Key(key),
-                        Token::Word(name) if self.eat("(") => {
-                            self.expect(")")?;
-                            if !METHODS.contains(&name.as_str()) {
-                                return Err(syntax_error(self.path, &name));
-                            }
-                            Step::Method(name)
-                        }
+                        Token::Word(name) if self.eat("(") => Step::Method(self.parse_method(name)?),
                         Token::Word(key) => Step::Key(key),
-                        // A key such as `$a` is not a variable here.
-                        Token::Variable(key) => Step::Key(format!("${key}")),
                         _ => {
                             self.at -= 1;
                             return Err(self.error());
@@ -418,6 +537,7 @@ impl Parser<'_> {
                     Step::AnyItem
                 } else {
                     let mut items = vec![];
+                    let outside = std::mem::replace(&mut self.in_subscript, true);
                     loop {
                         let first = self.parse_sum()?;
                         let last = if self.eat_word("to") { Some(self.parse_sum()?) } else { None };
@@ -427,40 +547,256 @@ impl Parser<'_> {
                         }
                     }
                     self.expect("]")?;
+                    self.in_subscript = outside;
                     Step::Items(items)
                 }
             } else if self.eat("?") {
                 self.expect("(")?;
+                self.filters += 1;
                 let inner = self.parse_or()?;
+                self.filters -= 1;
                 let condition = self.condition(inner)?;
                 self.expect(")")?;
                 Step::Filter(condition)
             } else {
                 return Ok(node);
             };
-            node = Node::Step(self.value(node)?, step);
+            self.link()?;
+            node = Node::Step(Box::new(node), step);
         }
+    }
+
+    /// The rest of a method after its name and `(`.
+    fn parse_method(&mut self, name: String) -> Result<Method> {
+        let name = name.to_ascii_lowercase();
+        if !METHODS.contains(&name.as_str()) {
+            return Err(syntax_error(self.path, &name));
+        }
+        let (mut numbers, mut format) = (vec![], None);
+        let most = match name.as_str() {
+            "decimal" => 2,
+            "time" | "time_tz" | "timestamp" | "timestamp_tz" => 1,
+            _ => 0,
+        };
+        if name == "datetime" {
+            if let Token::Text(given) = self.peek() {
+                format = Some(given.clone());
+                self.at += 1;
+            }
+        } else if most > 0 && !matches!(self.peek(), Token::Symbol(")")) {
+            loop {
+                let negative = name == "decimal" && self.eat("-");
+                let _ = !negative && name == "decimal" && self.eat("+");
+                let Token::Number(digits) = self.next() else { return Err(self.error()) };
+                let n = read_number(&digits).filter(|n| n.scale() == 0).ok_or_else(|| syntax_error(self.path, &digits))?;
+                numbers.push(if negative { n.neg() } else { n });
+                if numbers.len() == most || !self.eat(",") {
+                    break;
+                }
+            }
+        }
+        self.expect(")")?;
+        Ok(Method { name, numbers, format })
     }
 
     fn parse_level(&mut self) -> Result<u32> {
         match self.next() {
             Token::Number(n) => n.parse().map_err(|_| self.error()),
-            Token::Word(w) if w == "last" => Ok(u32::MAX),
+            Token::Word(w) if w.eq_ignore_ascii_case("last") => Ok(u32::MAX),
             _ => Err(self.error()),
         }
     }
 }
 
-const METHODS: [&str; 13] = [
+const METHODS: [&str; 19] = [
     "type", "size", "double", "ceiling", "floor", "abs", "keyvalue", "number", "integer", "bigint", "decimal", "boolean",
-    "string",
+    "string", "datetime", "date", "time", "time_tz", "timestamp", "timestamp_tz",
 ];
+
+fn negated(number: &[u8]) -> Result<Vec<u8>> {
+    let digits = DjbRef::new(number)?.number_text().unwrap_or_default();
+    build_number(&Decimal::parse_str(&digits)?.neg().to_string())
+}
+
+// ---------------------------------------------------------------------------------------------
+// Text
+// ---------------------------------------------------------------------------------------------
+
+/// Writes a path as PostgreSQL shows it.
+struct Writer {
+    out: String,
+    dict: JsonKeyDict,
+}
+
+impl Writer {
+    fn json(&mut self, value: &[u8]) -> Result<()> {
+        self.out.push_str(&DjbRef::new(value)?.to_json_string(&self.dict));
+        Ok(())
+    }
+
+    fn quoted(&mut self, text: &str) -> Result<()> {
+        self.json(&build_string(text))
+    }
+
+    /// How strongly the parts of a node hold together. Parts that hold no stronger need parentheses.
+    fn strength(node: &Node) -> u8 {
+        match node {
+            Node::Or(..) => 0,
+            Node::And(..) => 1,
+            Node::Compare(..) | Node::StartsWith(..) => 2,
+            Node::Arithmetic(Op::Add | Op::Sub, ..) => 3,
+            Node::Arithmetic(..) => 4,
+            Node::Neg(_) | Node::Plus(_) => 5,
+            _ => 6,
+        }
+    }
+
+    fn part(&mut self, part: &Node, of: &Node) -> Result<()> {
+        self.node(part, Self::strength(part) <= Self::strength(of))
+    }
+
+    fn pair(&mut self, of: &Node, left: &Node, sign: &str, right: &Node) -> Result<()> {
+        self.part(left, of)?;
+        self.out.push_str(&format!(" {sign} "));
+        self.part(right, of)
+    }
+
+    fn enclosed(&mut self, before: &str, node: &Node, after: &str) -> Result<()> {
+        self.out.push_str(before);
+        self.node(node, false)?;
+        self.out.push_str(after);
+        Ok(())
+    }
+
+    fn node(&mut self, node: &Node, parentheses: bool) -> Result<()> {
+        if stack::is_low() {
+            return stack::grow(|| self.node(node, parentheses));
+        }
+        let operation = Self::strength(node) < 6 || matches!(node, Node::LikeRegex { .. });
+        let parentheses = parentheses && operation;
+        if parentheses {
+            self.out.push('(');
+        }
+        match node {
+            Node::Root => self.out.push('$'),
+            Node::Current => self.out.push('@'),
+            Node::Last => self.out.push_str("last"),
+            Node::Variable(name) => {
+                self.out.push('$');
+                self.quoted(name)?;
+            }
+            Node::Literal(value) => self.json(value)?,
+            Node::Step(inner, step) => {
+                let number = matches!(&**inner, Node::Literal(v) if DjbRef::new(v)?.type_name() == "number");
+                if number || matches!(**inner, Node::Not(_) | Node::Exists(_) | Node::IsUnknown(_)) {
+                    self.enclosed("(", inner, ")")?;
+                } else {
+                    self.node(inner, true)?;
+                }
+                self.step(step)?;
+            }
+            Node::Neg(inner) | Node::Plus(inner) => {
+                self.out.push(if matches!(node, Node::Neg(_)) { '-' } else { '+' });
+                self.part(inner, node)?;
+            }
+            Node::Arithmetic(op, a, b) | Node::Compare(op, a, b) => self.pair(node, a, op.sign(), b)?,
+            Node::And(a, b) => self.pair(node, a, "&&", b)?,
+            Node::Or(a, b) => self.pair(node, a, "||", b)?,
+            Node::StartsWith(a, b) => self.pair(node, a, "starts with", b)?,
+            Node::LikeRegex { of, pattern, flags, .. } => {
+                self.part(of, node)?;
+                self.out.push_str(" like_regex ");
+                self.quoted(pattern)?;
+                if !flags.is_empty() {
+                    self.out.push_str(&format!(" flag \"{flags}\""));
+                }
+            }
+            Node::Not(inner) => self.enclosed("!(", inner, ")")?,
+            Node::Exists(inner) => self.enclosed("exists (", inner, ")")?,
+            Node::IsUnknown(inner) => self.enclosed("(", inner, ") is unknown")?,
+        }
+        if parentheses {
+            self.out.push(')');
+        }
+        Ok(())
+    }
+
+    fn step(&mut self, step: &Step) -> Result<()> {
+        match step {
+            Step::Key(key) => {
+                self.out.push('.');
+                self.quoted(key)?;
+            }
+            Step::AnyKey => self.out.push_str(".*"),
+            Step::AnyItem => self.out.push_str("[*]"),
+            Step::Deep(first, last) => {
+                let level = |n: u32| if n == u32::MAX { "last".to_owned() } else { n.to_string() };
+                self.out.push_str(&match (*first, *last) {
+                    (0, u32::MAX) => ".**".to_owned(),
+                    (first, last) if first == last => format!(".**{{{}}}", level(first)),
+                    (first, last) => format!(".**{{{} to {}}}", level(first), level(last)),
+                });
+            }
+            Step::Items(ranges) => {
+                for (i, (first, last)) in ranges.iter().enumerate() {
+                    self.enclosed(if i == 0 { "[" } else { "," }, first, "")?;
+                    if let Some(last) = last {
+                        self.enclosed(" to ", last, "")?;
+                    }
+                }
+                self.out.push(']');
+            }
+            Step::Filter(condition) => self.enclosed("?(", condition, ")")?,
+            Step::Method(method) => {
+                self.out.push_str(&format!(".{}(", method.name));
+                if let Some(format) = &method.format {
+                    self.quoted(format)?;
+                }
+                let numbers: Vec<String> = method.numbers.iter().map(Decimal::to_string).collect();
+                self.out.push_str(&format!("{})", numbers.join(",")));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Checks a path and gives it as PostgreSQL shows it.
+pub fn canonical(path: &str) -> Result<String> {
+    let path = cached(path)?;
+    let mut writer = Writer { out: if path.strict { "strict ".into() } else { String::new() }, dict: JsonKeyDict::new() };
+    writer.node(&path.node, true)?;
+    Ok(writer.out)
+}
 
 // ---------------------------------------------------------------------------------------------
 // Evaluation
 // ---------------------------------------------------------------------------------------------
 
-type Item<'a> = Cow<'a, [u8]>;
+/// A value that a path has found. A date or time is also there as the text that JSON has for it.
+#[derive(Clone)]
+struct Item<'a> {
+    json: Cow<'a, [u8]>,
+    moment: Option<Moment>,
+}
+
+impl<'a> Item<'a> {
+    fn owned(json: Vec<u8>) -> Item<'a> {
+        Item { json: Cow::Owned(json), moment: None }
+    }
+
+    fn borrowed(json: &'a [u8]) -> Item<'a> {
+        Item { json: Cow::Borrowed(json), moment: None }
+    }
+
+    fn moment(moment: Moment) -> Item<'a> {
+        Item { json: Cow::Owned(build_string(&moment.text())), moment: Some(moment) }
+    }
+
+    /// The text of a string, which a date is not.
+    fn text(&self) -> Result<Option<&str>> {
+        Ok(if self.moment.is_some() { None } else { DjbRef::new(&self.json)?.as_str() })
+    }
+}
 
 fn error(code: &'static str, message: impl Into<String>) -> DovetailError {
     DovetailError::sql(code, message)
@@ -476,27 +812,28 @@ struct Run<'a> {
     root: DjbRef<'a>,
     variables: Option<DjbRef<'a>>,
     dict: &'a JsonKeyDict,
+    clock: SessionClock<'a>,
 }
 
 /// What `@` and `last` mean.
 #[derive(Clone, Copy)]
 struct Place<'c> {
-    current: Option<&'c [u8]>,
+    current: Option<&'c Item<'c>>,
     last: Option<i64>,
 }
 
 fn read<'x>(item: &'x Item<'_>) -> Result<DjbRef<'x>> {
-    DjbRef::new(item)
+    DjbRef::new(&item.json)
 }
 
 /// Parts of an item: borrowed from the document if the item is.
 fn parts<'a>(item: &Item<'a>, f: impl Fn(DjbRef<'_>) -> Vec<(usize, usize)>) -> Result<Vec<Item<'a>>> {
-    let ranges = f(DjbRef::new(item)?);
+    let ranges = f(read(item)?);
     Ok(ranges
         .into_iter()
-        .map(|(from, to)| match item {
-            Cow::Borrowed(b) => Cow::Borrowed(&b[from..to]),
-            Cow::Owned(b) => Cow::Owned(b[from..to].to_vec()),
+        .map(|(from, to)| match &item.json {
+            Cow::Borrowed(b) => Item::borrowed(&b[from..to]),
+            Cow::Owned(b) => Item::owned(b[from..to].to_vec()),
         })
         .collect())
 }
@@ -524,15 +861,18 @@ fn number(item: &Item<'_>) -> Result<Option<Decimal>> {
 }
 
 fn from_number<'a>(d: Decimal) -> Result<Item<'a>> {
-    Ok(Cow::Owned(build_number(&d.to_string())?))
+    Ok(Item::owned(build_number(&d.to_string())?))
 }
 
 impl<'a> Run<'a> {
     fn eval(&self, node: &Node, place: Place<'_>) -> Result<Vec<Item<'a>>> {
+        if stack::is_low() {
+            return stack::grow(|| self.eval(node, place));
+        }
         Ok(match node {
-            Node::Root => vec![Cow::Borrowed(&self.root.as_bytes()[..self.root.encoded_len()])],
+            Node::Root => vec![Item::borrowed(&self.root.as_bytes()[..self.root.encoded_len()])],
             Node::Current => match place.current {
-                Some(item) => vec![Cow::Owned(item.to_vec())],
+                Some(item) => vec![Item { json: Cow::Owned(item.json.to_vec()), moment: item.moment }],
                 None => return Err(error("42601", "@ is not allowed in root expressions")),
             },
             Node::Last => match place.last {
@@ -542,9 +882,9 @@ impl<'a> Run<'a> {
             Node::Variable(name) => {
                 let found = self.variables.and_then(|v| v.object_get(name, self.dict));
                 let found = found.ok_or_else(|| error("42704", format!("could not find jsonpath variable \"{name}\"")))?;
-                vec![Cow::Borrowed(&found.as_bytes()[..found.encoded_len()])]
+                vec![Item::borrowed(&found.as_bytes()[..found.encoded_len()])]
             }
-            Node::Literal(value) => vec![Cow::Owned(value.clone())],
+            Node::Literal(value) => vec![Item::owned(value.clone())],
             Node::Neg(inner) | Node::Plus(inner) => {
                 let mut out = vec![];
                 for item in self.unwrapped(inner, place)? {
@@ -555,13 +895,7 @@ impl<'a> Run<'a> {
                 out
             }
             Node::Arithmetic(op, left, right) => {
-                let sign = match op {
-                    Op::Add => "+",
-                    Op::Sub => "-",
-                    Op::Mul => "*",
-                    Op::Div => "/",
-                    _ => "%",
-                };
+                let sign = op.sign();
                 let operand = |node: &Node, side: &str| {
                     let message = || {
                         error("22038", format!("{side} operand of jsonpath operator {sign} is not a single numeric value"))
@@ -587,7 +921,7 @@ impl<'a> Run<'a> {
                 }
                 out
             }
-            condition => vec![Cow::Owned(self.test(condition, place)?.map_or_else(build_null, build_bool))],
+            condition => vec![Item::owned(self.test(condition, place)?.map_or_else(build_null, build_bool))],
         })
     }
 
@@ -612,7 +946,7 @@ impl<'a> Run<'a> {
         let tag = read(&item)?.tag();
         let unwraps = match step {
             Step::Key(_) | Step::AnyKey | Step::Filter(_) => true,
-            Step::Method(name) => name != "type" && name != "size",
+            Step::Method(method) => method.name != "type" && method.name != "size",
             _ => false,
         };
         if unwraps && !self.strict && tag == DjbTag::Array {
@@ -680,7 +1014,7 @@ impl<'a> Run<'a> {
                     out.push(item);
                 }
             }
-            Step::Method(name) => self.method(item, name, out)?,
+            Step::Method(method) => self.method(item, method, out)?,
         }
         Ok(())
     }
@@ -708,22 +1042,43 @@ impl<'a> Run<'a> {
         Ok(())
     }
 
-    fn method(&self, item: Item<'a>, name: &str, out: &mut Vec<Item<'a>>) -> Result<()> {
+    fn method(&self, item: Item<'a>, method: &Method, out: &mut Vec<Item<'a>>) -> Result<()> {
+        let name = method.name.as_str();
+        let target = match name {
+            "datetime" => Some(None),
+            "date" => Some(Some(Kind::Date)),
+            "time" => Some(Some(Kind::Time)),
+            "time_tz" => Some(Some(Kind::TimeTz)),
+            "timestamp" => Some(Some(Kind::Timestamp)),
+            "timestamp_tz" => Some(Some(Kind::TimestampTz)),
+            _ => None,
+        };
+        if let Some(target) = target {
+            out.push(Item::moment(self.to_moment(&item, method, target)?));
+            return Ok(());
+        }
         let json = read(&item)?;
         let not_number = || error("22036", format!("jsonpath item method .{name}() can only be applied to a numeric value"));
         let invalid = |text: &str| error("22036", format!("argument \"{text}\" of jsonpath item method .{name}() is invalid"));
         let own_text = || json.to_pg_text(self.dict).unwrap_or_else(|| "null".into());
-        // Numbers and the texts of numbers.
-        let to_number = || match number(&item)? {
-            Some(d) => Ok(d),
-            None if json.tag() == DjbTag::String => {
-                let text = json.as_str().unwrap_or_default();
-                Decimal::parse_str(text).map_err(|_| invalid(text))
+        let text = item.text()?;
+        // Numbers, and texts that are read as another type.
+        let to_number = |ty: SqlType| match number(&item)? {
+            _ if text.is_some() => {
+                let text = text.unwrap_or_default();
+                let d = match parse_plain(text, &ty).map_err(|_| invalid(text))? {
+                    Value::Int64(n) => Decimal::from_i64(n),
+                    Value::Float64(n) => Decimal::from_f64(n)?,
+                    Value::Decimal(d) => d,
+                    _ => return Err(invalid(text)),
+                };
+                if d.is_finite() { Ok(d) } else { Err(invalid(text)) }
             }
+            Some(d) => Ok(d),
             None => Err(error("22036", format!("jsonpath item method .{name}() can only be applied to a string or numeric value"))),
         };
         let result = match name {
-            "type" => build_string(json.type_name()),
+            "type" => build_string(item.moment.map_or(json.type_name(), |m| m.kind.name())),
             "size" => match json.array_len() {
                 Some(n) => build_number(&n.to_string())?,
                 None if self.strict => {
@@ -731,9 +1086,42 @@ impl<'a> Run<'a> {
                 }
                 None => build_number("1")?,
             },
-            "double" | "number" | "decimal" => build_number(&to_number()?.to_string())?,
+            "double" => {
+                let d = to_number(SqlType::Float8)?;
+                if d.to_f64().is_infinite() {
+                    return Err(invalid(&own_text()));
+                }
+                build_number(&d.to_string())?
+            }
+            "number" => build_number(&to_number(SqlType::Numeric(None))?.to_string())?,
+            "decimal" => {
+                let d = to_number(SqlType::Numeric(None))?;
+                let argument = |n: &Decimal| n.to_i64().and_then(|n| i32::try_from(n).ok());
+                let mut arguments = vec![];
+                for n in &method.numbers {
+                    arguments.push(argument(n).ok_or_else(|| invalid(&n.to_string()))?);
+                }
+                let Some(&precision) = arguments.first() else {
+                    out.push(from_number(d)?);
+                    return Ok(());
+                };
+                let scale = arguments.get(1).copied().unwrap_or(0);
+                if !(1..=1000).contains(&precision) {
+                    let message = format!("NUMERIC precision {precision} must be between 1 and 1000");
+                    return Err(error("22023", message));
+                }
+                if !(-1000..=1000).contains(&scale) {
+                    return Err(error("22023", format!("NUMERIC scale {scale} must be between -1000 and 1000")));
+                }
+                let ty = SqlType::Numeric(Some((precision as u16, scale as i16)));
+                match apply_modifier(Value::Decimal(d), &ty, true).map_err(|_| invalid(&own_text()))? {
+                    Value::Decimal(d) => build_number(&d.to_string())?,
+                    _ => return Err(invalid(&own_text())),
+                }
+            }
             "integer" | "bigint" => {
-                let n = to_number()?.to_i64();
+                let ty = if name == "integer" { SqlType::Int4 } else { SqlType::Int8 };
+                let n = to_number(ty)?.to_i64();
                 let n = n.filter(|n| name == "bigint" || i32::try_from(*n).is_ok()).ok_or_else(|| invalid(&own_text()))?;
                 build_number(&n.to_string())?
             }
@@ -741,8 +1129,21 @@ impl<'a> Run<'a> {
             "floor" => build_number(&number(&item)?.ok_or_else(not_number)?.to_integer(false)?.to_string())?,
             "abs" => build_number(&number(&item)?.ok_or_else(not_number)?.abs().to_string())?,
             "boolean" => {
-                let text = own_text();
-                build_bool(crate::cast::parse_bool(&text).ok_or_else(|| invalid(&text))?)
+                let found = match (json.tag(), text, number(&item)?) {
+                    (DjbTag::True, ..) => true,
+                    (DjbTag::False, ..) => false,
+                    (_, Some(text), _) => crate::cast::parse_bool(text).ok_or_else(|| invalid(text))?,
+                    (.., Some(d)) => {
+                        let whole = d.normalize().scale() <= 0;
+                        let n = d.to_i64().filter(|n| whole && i32::try_from(*n).is_ok());
+                        n.ok_or_else(|| invalid(&d.to_string()))? != 0
+                    }
+                    _ => {
+                        let message = "jsonpath item method .boolean() can only be applied to a boolean, string, or numeric value";
+                        return Err(error("22036", message));
+                    }
+                };
+                build_bool(found)
             }
             "string" => match json.tag() {
                 DjbTag::Array | DjbTag::Object | DjbTag::Null => {
@@ -759,17 +1160,42 @@ impl<'a> Run<'a> {
                 for (key, value) in json.sorted_entries(self.dict) {
                     let (id, key) = (build_number("0")?, build_string(&key));
                     let value = &value.as_bytes()[..value.encoded_len()];
-                    out.push(Cow::Owned(build_object([(keys[0], &id[..]), (keys[1], &key[..]), (keys[2], value)])));
+                    out.push(Item::owned(build_object([(keys[0], &id[..]), (keys[1], &key[..]), (keys[2], value)])));
                 }
                 return Ok(());
             }
         };
-        out.push(Cow::Owned(result));
+        out.push(Item::owned(result));
         Ok(())
+    }
+
+    fn to_moment(&self, item: &Item<'a>, method: &Method, target: Option<Kind>) -> Result<Moment> {
+        let name = &method.name;
+        let not_text = || error("22031", format!("jsonpath item method .{name}() can only be applied to a string"));
+        let text = item.text()?.ok_or_else(not_text)?;
+        if let Some(format) = &method.format {
+            return Moment::parse_with(text, format, self.clock.zone);
+        }
+        let unknown = || error("22031", format!("{name} format is not recognized: \"{text}\""));
+        let found = Moment::parse(text, self.clock.zone).ok_or_else(unknown)?;
+        let Some(target) = target else { return Ok(found) };
+        let found = found.convert(target, self.clock)?.ok_or_else(unknown)?;
+        let digits = method.numbers.first().map(|n| n.to_i64().filter(|n| *n <= i32::MAX as i64));
+        Ok(match digits {
+            None => found,
+            Some(Some(n)) => found.round(n.min(6) as u8),
+            Some(None) => {
+                let message = format!("time precision of jsonpath item method .{name}() is out of range for type integer");
+                return Err(error("22031", message));
+            }
+        })
     }
 
     /// The truth of a condition, `None` if it is unknown. Errors inside make it unknown.
     fn test(&self, node: &Node, place: Place<'_>) -> Result<Option<bool>> {
+        if stack::is_low() {
+            return stack::grow(|| self.test(node, place));
+        }
         let hidden = |result: Result<Vec<Item<'a>>>| match result {
             Ok(found) => Ok(Some(found)),
             Err(e) if can_be_silenced(&e) => Ok(None),
@@ -798,12 +1224,12 @@ impl<'a> Run<'a> {
             Node::Compare(op, a, b) => {
                 let (left, right) = (hidden(self.unwrapped(a, place))?, hidden(self.unwrapped(b, place))?);
                 let (Some(left), Some(right)) = (left, right) else { return Ok(None) };
-                self.any(left.iter().flat_map(|x| right.iter().map(move |y| compare_items(*op, x, y))))?
+                self.any(left.iter().flat_map(|x| right.iter().map(move |y| self.compare(*op, x, y))))?
             }
-            Node::LikeRegex(a, pattern, flags) => {
+            Node::LikeRegex { of: a, pattern, own, .. } => {
                 let Some(found) = hidden(self.unwrapped(a, place))? else { return Ok(None) };
-                let regex = regex::cached(pattern, flags)?;
-                self.any(found.iter().map(|item| match read(item)?.as_str() {
+                let regex = regex::cached(pattern, own)?;
+                self.any(found.iter().map(|item| match item.text()? {
                     Some(s) => regex.is_match(&s.chars().collect::<Vec<_>>()).map(Some),
                     None => Ok(None),
                 }))?
@@ -812,10 +1238,39 @@ impl<'a> Run<'a> {
                 let Some(found) = hidden(self.unwrapped(a, place))? else { return Ok(None) };
                 let start = self.eval(start, place)?;
                 let Some(start) = start.first().map(read).transpose()?.and_then(|s| s.as_str()) else { return Ok(None) };
-                self.any(found.iter().map(|item| Ok(read(item)?.as_str().map(|s| s.starts_with(start)))))?
+                self.any(found.iter().map(|item| Ok(item.text()?.map(|s| s.starts_with(start)))))?
             }
             _ => return Err(error("XX000", "jsonpath expression is not a condition")),
         })
+    }
+
+    fn compare(&self, op: Op, a: &Item<'_>, b: &Item<'_>) -> Result<Option<bool>> {
+        let (x, y) = (read(a)?, read(b)?);
+        let kind = |d: DjbRef<'_>| d.type_name();
+        if kind(x) != kind(y) {
+            // Null is comparable with everything but equal only to itself.
+            let null = x.tag() == DjbTag::Null || y.tag() == DjbTag::Null;
+            return Ok(if null { Some(op == Op::Ne) } else { None });
+        }
+        if matches!(x.tag(), DjbTag::Array | DjbTag::Object) {
+            return Ok(None);
+        }
+        let order = match (a.moment, b.moment) {
+            (Some(a), Some(b)) => match a.compare(b, self.clock)? {
+                Some(order) => order,
+                None => return Ok(None),
+            },
+            (None, None) => compare(&Value::Jsonb(a.json.to_vec()), &Value::Jsonb(b.json.to_vec())),
+            _ => return Ok(None),
+        };
+        Ok(Some(match op {
+            Op::Eq => order.is_eq(),
+            Op::Ne => order.is_ne(),
+            Op::Lt => order.is_lt(),
+            Op::Le => order.is_le(),
+            Op::Gt => order.is_gt(),
+            _ => order.is_ge(),
+        }))
     }
 
     /// If one of the tests is true. In strict mode one that is unknown makes all unknown.
@@ -834,31 +1289,13 @@ impl<'a> Run<'a> {
     }
 }
 
-fn compare_items(op: Op, a: &Item<'_>, b: &Item<'_>) -> Result<Option<bool>> {
-    let (x, y) = (read(a)?, read(b)?);
-    let kind = |d: DjbRef<'_>| d.type_name();
-    if kind(x) != kind(y) {
-        // Null is comparable with everything but equal only to itself.
-        let null = x.tag() == DjbTag::Null || y.tag() == DjbTag::Null;
-        return Ok(if null { Some(op == Op::Ne) } else { None });
-    }
-    if matches!(x.tag(), DjbTag::Array | DjbTag::Object) {
-        return Ok(None);
-    }
-    let order = compare(&Value::Jsonb(a.to_vec()), &Value::Jsonb(b.to_vec()));
-    Ok(Some(match op {
-        Op::Eq => order.is_eq(),
-        Op::Ne => order.is_ne(),
-        Op::Lt => order.is_lt(),
-        Op::Le => order.is_le(),
-        Op::Gt => order.is_gt(),
-        _ => order.is_ge(),
-    }))
-}
-
 impl Path {
     pub fn parse(path: &str) -> Result<Path> {
-        let mut parser = Parser { path, tokens: lex(path)?, at: 0, depth: 0 };
+        if path.trim().is_empty() {
+            return Err(error("22P02", format!("invalid input syntax for type jsonpath: \"{path}\"")));
+        }
+        let tokens = lex(path)?;
+        let mut parser = Parser { path, tokens, at: 0, depth: 0, links: 0, filters: 0, in_subscript: false };
         let strict = parser.eat_word("strict");
         if !strict {
             parser.eat_word("lax");
@@ -870,13 +1307,16 @@ impl Path {
         Ok(Path { strict, node })
     }
 
-    pub fn query(&self, root: DjbRef<'_>, variables: Option<DjbRef<'_>>, dict: &JsonKeyDict) -> Result<Vec<Vec<u8>>> {
-        if variables.is_some_and(|v| v.tag() != DjbTag::Object) {
-            return Err(error("22023", "\"vars\" argument is not an object"));
-        }
-        let run = Run { strict: self.strict, root, variables, dict };
+    pub fn query(
+        &self,
+        root: DjbRef<'_>,
+        variables: Option<DjbRef<'_>>,
+        dict: &JsonKeyDict,
+        clock: SessionClock<'_>,
+    ) -> Result<Vec<Vec<u8>>> {
+        let run = Run { strict: self.strict, root, variables, dict, clock };
         let found = run.eval(&self.node, Place { current: None, last: None })?;
-        Ok(found.into_iter().map(Cow::into_owned).collect())
+        Ok(found.into_iter().map(|item| item.json.into_owned()).collect())
     }
 }
 
@@ -906,6 +1346,7 @@ mod tests {
     fn finds_like_postgresql() {
         let dict = JsonKeyDict::new();
         let variables = parse_json_to_djb(r#"{"x":1}"#, &dict).unwrap();
+        let clock = SessionClock { zone: dovetail_common::timezone::Zone::utc(), now: 0, use_zone: false };
         for (doc, path, expected) in [
             ("[1,2,3,4]", "$[1 to last]", Ok("[2, 3, 4]")),
             (r#"{"a":[{"b":1},{"b":2}]}"#, "$.a.b", Ok("[1, 2]")),
@@ -934,7 +1375,7 @@ mod tests {
             ("1", "$ / 0", Err("22012")),
         ] {
             let json = parse_json_to_djb(doc, &dict).unwrap();
-            let run = |p: Path| p.query(DjbRef::new(&json)?, Some(DjbRef::new(&variables)?), &dict);
+            let run = |p: Path| p.query(DjbRef::new(&json)?, Some(DjbRef::new(&variables)?), &dict, clock);
             let found = Path::parse(path).and_then(run).map(|found| {
                 let array = dovetail_json::build_array(found.iter().map(Vec::as_slice));
                 DjbRef::new(&array).unwrap().to_json_string(&dict)

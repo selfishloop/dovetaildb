@@ -597,8 +597,29 @@ pub fn date_to_char(moment: &Moment, format: &str) -> Result<String> {
     Ok(out)
 }
 
+/// Whether a format has parts of a date, of a time, and a time zone.
+pub fn format_parts(format: &str) -> (bool, bool, bool) {
+    let mut parts = (false, false, false);
+    for token in parse_date_format(format) {
+        let Token::Pattern { name, .. } = token else { continue };
+        match name {
+            "TZ" | "TZH" | "TZM" | "OF" => parts.2 = true,
+            "HH" | "HH12" | "HH24" | "MI" | "SS" | "MS" | "US" | "SSSS" | "SSSSS" => parts.1 = true,
+            "AM" | "PM" | "A.M." | "P.M." => parts.1 = true,
+            _ if name.starts_with("FF") => parts.1 = true,
+            _ => parts.0 = true,
+        }
+    }
+    parts
+}
+
 /// Reads a text by a format. Gives the date and time as written and the zone, if there is one.
 pub fn parse_with_format(text: &str, format: &str, session: &Zone) -> Result<(i64, Option<Zone>)> {
+    read_with_format(text, format, session, false)
+}
+
+/// With `strict` the text must have all that the format has, and nothing more.
+pub fn read_with_format(text: &str, format: &str, session: &Zone, strict: bool) -> Result<(i64, Option<Zone>)> {
     let out_of_range = || DovetailError::sql("22008", format!("date/time field value out of range: \"{text}\""));
     let tokens = parse_date_format(format);
     let (mut year, mut month, mut day, mut day_of_year) = (None, None, None, None);
@@ -626,6 +647,9 @@ pub fn parse_with_format(text: &str, format: &str, session: &Zone) -> Result<(i6
         };
         rest = rest.trim_start();
         if rest.is_empty() {
+            if strict {
+                return Err(DovetailError::sql("22007", "input string is too short for datetime format"));
+            }
             break;
         }
         let word = |options: &[&str], length: usize| {
@@ -731,6 +755,9 @@ pub fn parse_with_format(text: &str, format: &str, session: &Zone) -> Result<(i6
             _ if fraction => micros = n * 10i64.pow(6 - length as u32),
             _ => {}
         }
+    }
+    if strict && !rest.trim_start().is_empty() {
+        return Err(DovetailError::sql("22007", "trailing characters remain in input string after datetime format"));
     }
     if half_day && !(1..=12).contains(&hour) {
         let message = format!("hour \"{hour}\" is invalid for the 12-hour clock");

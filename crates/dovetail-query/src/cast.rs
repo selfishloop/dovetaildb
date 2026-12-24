@@ -78,7 +78,7 @@ pub fn cast_kind(from: &SqlType, to: &SqlType) -> Option<CastKind> {
         (Json, Jsonb) | (Jsonb, Json) => Assignment,
         (Jsonb, Bool | Int2 | Int4 | Int8 | Float4 | Float8 | Numeric(_)) => Explicit,
         (Void, Text) => Implicit,
-        (_, Text | Varchar(_) | Char(_)) => Assignment,
+        (_, Text | Varchar(_) | Char(_) | Name) => Assignment,
         (Text | Varchar(_) | Char(_) | Name, to) if !matches!(to, Unknown | Void | Record) => Explicit,
         _ => return None,
     })
@@ -197,7 +197,7 @@ pub fn cast(value: Value, from: &SqlType, to: &SqlType, explicit: bool, names: &
     let converted = match (value, to) {
         (value, _) if from.base() == to.base() => value,
         (Value::Bool(b), Int4) => Value::Int64(b as i64),
-        (Value::Bool(b), t) if t.is_string() => Value::Text(b.to_string()),
+        (Value::Bool(b), t) if t.is_string() && *t != Name => Value::Text(b.to_string()),
         (Value::Int64(n), Bool) => Value::Bool(n != 0),
         (Value::Int64(n), t) if t.is_integer() || t.is_oid() => check_int(n as i128, t)?,
         (Value::Int64(n), t) if t.is_float() => check_float(n as f64, t)?,
@@ -303,6 +303,7 @@ pub fn parse(text: &str, ty: &SqlType, explicit: bool, names: &dyn Names) -> Res
             parse_json_to_djb(text, &JsonKeyDict::new())?;
             Value::Text(text.to_owned())
         }
+        SqlType::JsonPath => Value::Text(crate::func::jsonpath::canonical(text)?),
         SqlType::Array(item) => parse_array(text, &|s| parse(s, item, explicit, names))?.into_value(),
         SqlType::Date | SqlType::Time(_) | SqlType::Timestamp(_) | SqlType::TimestampTz(_) => {
             parse_moment(text, ty, &Local { zone: names.zone(), now: names.now() })?

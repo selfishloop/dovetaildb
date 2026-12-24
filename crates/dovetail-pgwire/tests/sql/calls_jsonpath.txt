@@ -1,0 +1,2546 @@
+# The path language: how a path is written, and what its methods for dates and numbers give
+
+# as text
+SELECT '$'::jsonpath
+= ($)
+: 4072
+SELECT '$.a.b[*]'::jsonpath
+= ($."a"."b"[*])
+: 4072
+SELECT 'strict $.a'::jsonpath
+= (strict $."a")
+: 4072
+SELECT 'lax $.a'::jsonpath
+= ($."a")
+: 4072
+SELECT '$."a b"'::jsonpath
+= ($."a b")
+: 4072
+SELECT '$.a ? (@ > 1 && @ < 5 || @ == 3)'::jsonpath
+= ($."a"?(@ > 1 && @ < 5 || @ == 3))
+: 4072
+SELECT '$ ? (!(@.a > 1))'::jsonpath
+= ($?(!(@."a" > 1)))
+: 4072
+SELECT '$ ? ((@.a > 1) is unknown)'::jsonpath
+= ($?((@."a" > 1) is unknown))
+: 4072
+SELECT '$ ? (exists (@.b))'::jsonpath
+= ($?(exists (@."b")))
+: 4072
+SELECT '$.**{2}'::jsonpath
+= ($.**{2})
+: 4072
+SELECT '$.**{1 to 3}'::jsonpath
+= ($.**{1 to 3})
+: 4072
+SELECT '$.**{last}'::jsonpath
+= ($.**{last})
+: 4072
+SELECT '$.**{1 to last}'::jsonpath
+= ($.**{1 to last})
+: 4072
+SELECT '$.**{last to 5}'::jsonpath
+= ($.**{last to 5})
+: 4072
+SELECT '($.a + 1).abs()'::jsonpath
+= (($."a" + 1).abs())
+: 4072
+SELECT '-$.a'::jsonpath
+= ((-$."a"))
+: 4072
+SELECT '-($.a).abs()'::jsonpath
+= ((-$."a".abs()))
+: 4072
+SELECT '(-$.a).abs()'::jsonpath
+= ((-$."a").abs())
+: 4072
+SELECT '- 1'::jsonpath
+= (-1)
+: 4072
+SELECT '-1'::jsonpath
+= (-1)
+: 4072
+SELECT '+$.a'::jsonpath
+= ((+$."a"))
+: 4072
+SELECT '1 + 2 * 3'::jsonpath
+= ((1 + 2 * 3))
+: 4072
+SELECT '(1 + 2) * 3'::jsonpath
+= (((1 + 2) * 3))
+: 4072
+SELECT '1 - (2 - 3)'::jsonpath
+= ((1 - (2 - 3)))
+: 4072
+SELECT '1 - 2 - 3'::jsonpath
+= (((1 - 2) - 3))
+: 4072
+SELECT '$x + $"y z"'::jsonpath
+= (($"x" + $"y z"))
+: 4072
+SELECT '1.50'::jsonpath
+= (1.50)
+: 4072
+SELECT '.5'::jsonpath
+= (0.5)
+: 4072
+SELECT '5.'::jsonpath
+= (5)
+: 4072
+SELECT '1e3'::jsonpath
+= (1000)
+: 4072
+SELECT '1.type()'::jsonpath
+= !42601
+SELECT '(1).type()'::jsonpath
+= ((1).type())
+: 4072
+SELECT '(1.5).type()'::jsonpath
+= ((1.5).type())
+: 4072
+SELECT '"a\nb"'::jsonpath
+= ("a\\nb")
+: 4072
+SELECT '$ ? (@ like_regex "^a" flag "is")'::jsonpath
+= ($?(@ like_regex "^a" flag "is"))
+: 4072
+SELECT '$ ? (@ like_regex "^a" flag "q")'::jsonpath
+= ($?(@ like_regex "^a" flag "q"))
+: 4072
+SELECT '$ ? (@ starts with "x")'::jsonpath
+= ($?(@ starts with "x"))
+: 4072
+SELECT '$ ? (@ starts with $v)'::jsonpath
+= ($?(@ starts with $"v"))
+: 4072
+SELECT '$[1, 2 to 4, last]'::jsonpath
+= ($[1,2 to 4,last])
+: 4072
+SELECT '$[$.a + 1]'::jsonpath
+= ($[$."a" + 1])
+: 4072
+SELECT '$.*'::jsonpath
+= ($.*)
+: 4072
+SELECT '$.a.type()'::jsonpath
+= ($."a".type())
+: 4072
+SELECT '$.decimal(5,2)'::jsonpath
+= ($.decimal(5,2))
+: 4072
+SELECT '$.decimal()'::jsonpath
+= ($.decimal())
+: 4072
+SELECT '$.decimal(5)'::jsonpath
+= ($.decimal(5))
+: 4072
+SELECT '$.datetime()'::jsonpath
+= ($.datetime())
+: 4072
+SELECT '$.datetime("yyyy")'::jsonpath
+= ($.datetime("yyyy"))
+: 4072
+SELECT '$.date()'::jsonpath
+= ($.date())
+: 4072
+SELECT '$.time(2)'::jsonpath
+= ($.time(2))
+: 4072
+SELECT '$.time()'::jsonpath
+= ($.time())
+: 4072
+SELECT '$.time_tz(2)'::jsonpath
+= ($.time_tz(2))
+: 4072
+SELECT '$.timestamp()'::jsonpath
+= ($.timestamp())
+: 4072
+SELECT '$.timestamp_tz(1)'::jsonpath
+= ($.timestamp_tz(1))
+: 4072
+SELECT '$.keyvalue()'::jsonpath
+= ($.keyvalue())
+: 4072
+SELECT 'true'::jsonpath
+= (true)
+: 4072
+SELECT 'null'::jsonpath
+= (null)
+: 4072
+SELECT 'false'::jsonpath
+= (false)
+: 4072
+SELECT '($.a > 1).type()'::jsonpath
+= (($."a" > 1).type())
+: 4072
+SELECT '($.a > 1) == true'::jsonpath
+= !42601
+SELECT '!($.a > 1)'::jsonpath
+= (!($."a" > 1))
+: 4072
+SELECT '$.a == 1 && $.b == 2 || $.c == 3'::jsonpath
+= (($."a" == 1 && $."b" == 2 || $."c" == 3))
+: 4072
+SELECT '($.a == 1 || $.b == 2) && $.c == 3'::jsonpath
+= ((($."a" == 1 || $."b" == 2) && $."c" == 3))
+: 4072
+SELECT '0x1F'::jsonpath
+= (31)
+: 4072
+SELECT '1_000'::jsonpath
+= (1000)
+: 4072
+SELECT '$.a-1'::jsonpath
+= (($."a" - 1))
+: 4072
+SELECT '$.a ? (@.b == null).c'::jsonpath
+= ($."a"?(@."b" == null)."c")
+: 4072
+SELECT '$."$a"'::jsonpath
+= ($."$a")
+: 4072
+SELECT '$.strict'::jsonpath
+= ($."strict")
+: 4072
+SELECT '$.last'::jsonpath
+= ($."last")
+: 4072
+SELECT '$.to'::jsonpath
+= ($."to")
+: 4072
+SELECT 'exists($.a)'::jsonpath
+= (exists ($."a"))
+: 4072
+SELECT '$.é'::jsonpath
+= ($."é")
+: 4072
+SELECT '"\u0041"'::jsonpath
+= ("A")
+: 4072
+SELECT '$.a /* c */ .b'::jsonpath
+= ($."a"."b")
+: 4072
+SELECT '$ ? (@ > 1) ? (@ < 5)'::jsonpath
+= ($?(@ > 1)?(@ < 5))
+: 4072
+SELECT 'last'::jsonpath
+= !42601
+SELECT '@'::jsonpath
+= !42601
+SELECT '$.a ? (@.x'::jsonpath
+= !42601
+SELECT '$.time(1).type()'::jsonpath
+= ($.time(1).type())
+: 4072
+SELECT '$.string()'::jsonpath
+= ($.string())
+: 4072
+SELECT '$.boolean()'::jsonpath
+= ($.boolean())
+: 4072
+SELECT '$.a.nosuch()'::jsonpath
+= !42601
+SELECT '$ ? ($.a)'::jsonpath
+= !42601
+SELECT '1 +'::jsonpath
+= !42601
+SELECT '$..a'::jsonpath
+= !42601
+SELECT '$.a ? (@ like_regex "(")'::jsonpath
+= !2201B
+SELECT '$[last - 1]'::jsonpath
+= ($[last - 1])
+: 4072
+SELECT '- - 1'::jsonpath
+= (1)
+: 4072
+SELECT '-(-$.a)'::jsonpath
+= ((-(-$."a")))
+: 4072
+SELECT '$.a ? (@ == -1.5)'::jsonpath
+= ($."a"?(@ == -1.5))
+: 4072
+SELECT '2 % 3 / 4'::jsonpath
+= (((2 % 3) / 4))
+: 4072
+SELECT 'strict'::jsonpath
+= !42601
+SELECT ''::jsonpath
+= !22P02
+SELECT 'lax'::jsonpath
+= !42601
+SELECT '$.a.'::jsonpath
+= !42601
+SELECT '$.time(-1)'::jsonpath
+= !42601
+SELECT '$.decimal(-5,-2)'::jsonpath
+= ($.decimal(-5,-2))
+: 4072
+SELECT '$.decimal(1,2,3)'::jsonpath
+= !42601
+SELECT '$.datetime(1)'::jsonpath
+= !42601
+SELECT '$.date(1)'::jsonpath
+= !42601
+SELECT '1__0'::jsonpath
+= !42601
+SELECT '01'::jsonpath
+= !42601
+SELECT '0b101'::jsonpath
+= (5)
+: 4072
+SELECT '0o17'::jsonpath
+= (15)
+: 4072
+SELECT '1a'::jsonpath
+= !42601
+SELECT '$."a'::jsonpath
+= !42601
+SELECT '$ ? (@ like_regex "a" flag "x")'::jsonpath
+= !0A000
+SELECT '$ ? (@ like_regex "a" flag "z")'::jsonpath
+= !42601
+SELECT '$ ? (@ like_regex "a" flag "qi")'::jsonpath
+= ($?(@ like_regex "a" flag "iq"))
+: 4072
+SELECT '$ ? (@ like_regex "a" flag "xsmiq")'::jsonpath
+= ($?(@ like_regex "a" flag "ismxq"))
+: 4072
+SELECT '$ ? (@ starts with 1)'::jsonpath
+= !42601
+SELECT '$ ? (@ == "a\u00e9\"b")'::jsonpath
+= ($?(@ == "aé\\"b"))
+: 4072
+SELECT '$.a ? (last > 1)'::jsonpath
+= !42601
+SELECT '$[last ? (@ > 1)]'::jsonpath
+= ($[last?(@ > 1)])
+: 4072
+SELECT '$ ? (@ ? (@ > 1) > 2)'::jsonpath
+= ($?(@?(@ > 1) > 2))
+: 4072
+SELECT '$.a[*].b ? (@.c == $x).d'::jsonpath
+= ($."a"[*]."b"?(@."c" == $"x")."d")
+: 4072
+SELECT '$x.a[0]'::jsonpath
+= ($"x"."a"[0])
+: 4072
+SELECT '"a".type()'::jsonpath
+= ("a".type())
+: 4072
+SELECT 'null.type()'::jsonpath
+= (null.type())
+: 4072
+SELECT '$.type'::jsonpath
+= ($."type")
+: 4072
+SELECT '$.size'::jsonpath
+= ($."size")
+: 4072
+SELECT '$.a.size() > 2'::jsonpath
+= (($."a".size() > 2))
+: 4072
+SELECT '$.double() + 1'::jsonpath
+= (($.double() + 1))
+: 4072
+SELECT '2 * -$.a'::jsonpath
+= ((2 * -$."a"))
+: 4072
+SELECT '-(1)'::jsonpath
+= (-1)
+: 4072
+SELECT '-(1 + 2)'::jsonpath
+= ((-(1 + 2)))
+: 4072
+SELECT '-1.5e-3'::jsonpath
+= (-0.0015)
+: 4072
+SELECT '$.ab_c1'::jsonpath
+= ($."ab_c1")
+: 4072
+SELECT '$.a$b'::jsonpath
+= !42601
+SELECT '$.\u0061b'::jsonpath
+= ($."ab")
+: 4072
+
+# type
+SELECT pg_typeof('$'::jsonpath), '$.a'::jsonpath = '$.a'::jsonpath
+= !42883
+SELECT DISTINCT p FROM (VALUES ('$'::jsonpath)) v(p)
+= !42883
+SELECT p FROM (VALUES ('$'::jsonpath)) v(p) ORDER BY p
+= !42883
+CREATE TABLE jp(id INT PRIMARY KEY, p JSONPATH) ;; INSERT INTO jp VALUES (1, '$.a  .b'), (2, NULL) ;; SELECT id, p FROM jp ORDER BY id
+= CREATE TABLE ;; INSERT 0 2 ;; (1,$."a"."b"|2,NULL)
+: 23,4072
+CREATE TABLE jp2(id INT PRIMARY KEY, p JSONPATH) ;; INSERT INTO jp2 VALUES (1, '$.')
+= CREATE TABLE ;; !42601
+SELECT ARRAY['$.a'::jsonpath, '$[1]']
+= ({"$.\\"a\\"",$[1]})
+: 4073
+SELECT '{"a": 1}'::jsonb @? '$.a'::text
+= !42883
+SELECT jsonb_path_query('{"a": 1}', '$.a'::text)
+= !42883
+
+# datetime()
+SELECT jsonb_path_query_array('"2024-02-29"', '$.datetime()')
+= (["2024-02-29"])
+: 3802
+SELECT jsonb_path_query_array('"2024-02-29"', '$.datetime().type()')
+= (["date"])
+: 3802
+SELECT jsonb_path_query_array('"2024-02-29 13:14:15"', '$.datetime()')
+= (["2024-02-29T13:14:15"])
+: 3802
+SELECT jsonb_path_query_array('"2024-02-29 13:14:15"', '$.datetime().type()')
+= (["timestamp without time zone"])
+: 3802
+SELECT jsonb_path_query_array('"2024-02-29T13:14:15.123456"', '$.datetime()')
+= (["2024-02-29T13:14:15.123456"])
+: 3802
+SELECT jsonb_path_query_array('"2024-02-29T13:14:15.123456"', '$.datetime().type()')
+= (["timestamp without time zone"])
+: 3802
+SELECT jsonb_path_query_array('"2024-02-29 13:14:15+03"', '$.datetime()')
+= (["2024-02-29T13:14:15+03:00"])
+: 3802
+SELECT jsonb_path_query_array('"2024-02-29 13:14:15+03"', '$.datetime().type()')
+= (["timestamp with time zone"])
+: 3802
+SELECT jsonb_path_query_array('"2024-02-29T13:14:15.5-03:30"', '$.datetime()')
+= (["2024-02-29T13:14:15.5-03:30"])
+: 3802
+SELECT jsonb_path_query_array('"2024-02-29T13:14:15.5-03:30"', '$.datetime().type()')
+= (["timestamp with time zone"])
+: 3802
+SELECT jsonb_path_query_array('"13:14:15"', '$.datetime()')
+= (["13:14:15"])
+: 3802
+SELECT jsonb_path_query_array('"13:14:15"', '$.datetime().type()')
+= (["time without time zone"])
+: 3802
+SELECT jsonb_path_query_array('"13:14:15.123456"', '$.datetime()')
+= (["13:14:15.123456"])
+: 3802
+SELECT jsonb_path_query_array('"13:14:15.123456"', '$.datetime().type()')
+= (["time without time zone"])
+: 3802
+SELECT jsonb_path_query_array('"13:14:15+03"', '$.datetime()')
+= (["13:14:15+03:00"])
+: 3802
+SELECT jsonb_path_query_array('"13:14:15+03"', '$.datetime().type()')
+= (["time with time zone"])
+: 3802
+SELECT jsonb_path_query_array('"13:14:15.25-03:30"', '$.datetime()')
+= (["13:14:15.25-03:30"])
+: 3802
+SELECT jsonb_path_query_array('"13:14:15.25-03:30"', '$.datetime().type()')
+= (["time with time zone"])
+: 3802
+SELECT jsonb_path_query_array('"2024-02-30"', '$.datetime()')
+= !22031
+SELECT jsonb_path_query_array('"2024-02-30"', '$.datetime().type()')
+= !22031
+SELECT jsonb_path_query_array('"2024-2-9"', '$.datetime()')
+= (["2024-02-09"])
+: 3802
+SELECT jsonb_path_query_array('"2024-2-9"', '$.datetime().type()')
+= (["date"])
+: 3802
+SELECT jsonb_path_query_array('"24-02-09"', '$.datetime()')
+= (["0024-02-09"])
+: 3802
+SELECT jsonb_path_query_array('"24-02-09"', '$.datetime().type()')
+= (["date"])
+: 3802
+SELECT jsonb_path_query_array('"13:14"', '$.datetime()')
+= !22031
+SELECT jsonb_path_query_array('"13:14"', '$.datetime().type()')
+= !22031
+SELECT jsonb_path_query_array('"2024-02-29 13:14"', '$.datetime()')
+= !22031
+SELECT jsonb_path_query_array('"2024-02-29 13:14"', '$.datetime().type()')
+= !22031
+SELECT jsonb_path_query_array('"abc"', '$.datetime()')
+= !22031
+SELECT jsonb_path_query_array('"abc"', '$.datetime().type()')
+= !22031
+SELECT jsonb_path_query_array('""', '$.datetime()')
+= !22031
+SELECT jsonb_path_query_array('""', '$.datetime().type()')
+= !22031
+SELECT jsonb_path_query_array('"2024-02-29 "', '$.datetime()')
+= (["2024-02-29"])
+: 3802
+SELECT jsonb_path_query_array('"2024-02-29 "', '$.datetime().type()')
+= (["date"])
+: 3802
+SELECT jsonb_path_query_array('" 2024-02-29"', '$.datetime()')
+= (["2024-02-29"])
+: 3802
+SELECT jsonb_path_query_array('" 2024-02-29"', '$.datetime().type()')
+= (["date"])
+: 3802
+SELECT jsonb_path_query_array('"2024-02-29 13:14:15 +03"', '$.datetime()')
+= (["2024-02-29T13:14:15+03:00"])
+: 3802
+SELECT jsonb_path_query_array('"2024-02-29 13:14:15 +03"', '$.datetime().type()')
+= (["timestamp with time zone"])
+: 3802
+SELECT jsonb_path_query_array('"2024-02-29 13:14:15Z"', '$.datetime()')
+= (["2024-02-29T13:14:15+00:00"])
+: 3802
+SELECT jsonb_path_query_array('"2024-02-29 13:14:15Z"', '$.datetime().type()')
+= (["timestamp with time zone"])
+: 3802
+SELECT jsonb_path_query_array('"2024-02-29 13:14:15 UTC"', '$.datetime()')
+= !22031
+SELECT jsonb_path_query_array('"2024-02-29 13:14:15 UTC"', '$.datetime().type()')
+= !22031
+SELECT jsonb_path_query_array('"24:00:00"', '$.datetime()')
+= !22031
+SELECT jsonb_path_query_array('"24:00:00"', '$.datetime().type()')
+= !22031
+SELECT jsonb_path_query_array('"infinity"', '$.datetime()')
+= !22031
+SELECT jsonb_path_query_array('"infinity"', '$.datetime().type()')
+= !22031
+SELECT jsonb_path_query_array('"20240229"', '$.datetime()')
+= !22031
+SELECT jsonb_path_query_array('"20240229"', '$.datetime().type()')
+= !22031
+SELECT jsonb_path_query_array('1', '$.datetime()')
+= !22031
+SELECT jsonb_path_query_array('1', '$.datetime().type()')
+= !22031
+SELECT jsonb_path_query_array('null', '$.datetime()')
+= !22031
+SELECT jsonb_path_query_array('null', '$.datetime().type()')
+= !22031
+SELECT jsonb_path_query_array('true', '$.datetime()')
+= !22031
+SELECT jsonb_path_query_array('true', '$.datetime().type()')
+= !22031
+SELECT jsonb_path_query_array('{}', '$.datetime()')
+= !22031
+SELECT jsonb_path_query_array('{}', '$.datetime().type()')
+= !22031
+
+# date()
+SELECT jsonb_path_query_array('"2024-02-29"', '$.date()')
+= (["2024-02-29"])
+: 3802
+SELECT jsonb_path_query_array_tz('"2024-02-29"', '$.date()')
+= (["2024-02-29"])
+: 3802
+SELECT jsonb_path_query_array('"2024-02-29 13:14:15"', '$.date()')
+= (["2024-02-29"])
+: 3802
+SELECT jsonb_path_query_array_tz('"2024-02-29 13:14:15"', '$.date()')
+= (["2024-02-29"])
+: 3802
+SELECT jsonb_path_query_array('"2024-02-29T13:14:15.123456"', '$.date()')
+= (["2024-02-29"])
+: 3802
+SELECT jsonb_path_query_array_tz('"2024-02-29T13:14:15.123456"', '$.date()')
+= (["2024-02-29"])
+: 3802
+SELECT jsonb_path_query_array('"2024-02-29 13:14:15+03"', '$.date()')
+= !0A000
+SELECT jsonb_path_query_array_tz('"2024-02-29 13:14:15+03"', '$.date()')
+= (["2024-02-29"])
+: 3802
+SELECT jsonb_path_query_array('"2024-02-29T13:14:15.5-03:30"', '$.date()')
+= !0A000
+SELECT jsonb_path_query_array_tz('"2024-02-29T13:14:15.5-03:30"', '$.date()')
+= (["2024-02-29"])
+: 3802
+SELECT jsonb_path_query_array('"13:14:15"', '$.date()')
+= !22031
+SELECT jsonb_path_query_array_tz('"13:14:15"', '$.date()')
+= !22031
+SELECT jsonb_path_query_array('"13:14:15.123456"', '$.date()')
+= !22031
+SELECT jsonb_path_query_array_tz('"13:14:15.123456"', '$.date()')
+= !22031
+SELECT jsonb_path_query_array('"13:14:15+03"', '$.date()')
+= !22031
+SELECT jsonb_path_query_array_tz('"13:14:15+03"', '$.date()')
+= !22031
+SELECT jsonb_path_query_array('"13:14:15.25-03:30"', '$.date()')
+= !22031
+SELECT jsonb_path_query_array_tz('"13:14:15.25-03:30"', '$.date()')
+= !22031
+SELECT jsonb_path_query_array('"2024-02-30"', '$.date()')
+= !22031
+SELECT jsonb_path_query_array_tz('"2024-02-30"', '$.date()')
+= !22031
+SELECT jsonb_path_query_array('"2024-2-9"', '$.date()')
+= (["2024-02-09"])
+: 3802
+SELECT jsonb_path_query_array_tz('"2024-2-9"', '$.date()')
+= (["2024-02-09"])
+: 3802
+SELECT jsonb_path_query_array('"24-02-09"', '$.date()')
+= (["0024-02-09"])
+: 3802
+SELECT jsonb_path_query_array_tz('"24-02-09"', '$.date()')
+= (["0024-02-09"])
+: 3802
+SELECT jsonb_path_query_array('"13:14"', '$.date()')
+= !22031
+SELECT jsonb_path_query_array_tz('"13:14"', '$.date()')
+= !22031
+SELECT jsonb_path_query_array('"2024-02-29 13:14"', '$.date()')
+= !22031
+SELECT jsonb_path_query_array_tz('"2024-02-29 13:14"', '$.date()')
+= !22031
+SELECT jsonb_path_query_array('"abc"', '$.date()')
+= !22031
+SELECT jsonb_path_query_array_tz('"abc"', '$.date()')
+= !22031
+SELECT jsonb_path_query_array('""', '$.date()')
+= !22031
+SELECT jsonb_path_query_array_tz('""', '$.date()')
+= !22031
+SELECT jsonb_path_query_array('"2024-02-29 "', '$.date()')
+= (["2024-02-29"])
+: 3802
+SELECT jsonb_path_query_array_tz('"2024-02-29 "', '$.date()')
+= (["2024-02-29"])
+: 3802
+SELECT jsonb_path_query_array('" 2024-02-29"', '$.date()')
+= (["2024-02-29"])
+: 3802
+SELECT jsonb_path_query_array_tz('" 2024-02-29"', '$.date()')
+= (["2024-02-29"])
+: 3802
+SELECT jsonb_path_query_array('"2024-02-29 13:14:15 +03"', '$.date()')
+= !0A000
+SELECT jsonb_path_query_array_tz('"2024-02-29 13:14:15 +03"', '$.date()')
+= (["2024-02-29"])
+: 3802
+SELECT jsonb_path_query_array('"2024-02-29 13:14:15Z"', '$.date()')
+= !0A000
+SELECT jsonb_path_query_array_tz('"2024-02-29 13:14:15Z"', '$.date()')
+= (["2024-02-29"])
+: 3802
+SELECT jsonb_path_query_array('"2024-02-29 13:14:15 UTC"', '$.date()')
+= !22031
+SELECT jsonb_path_query_array_tz('"2024-02-29 13:14:15 UTC"', '$.date()')
+= !22031
+SELECT jsonb_path_query_array('"24:00:00"', '$.date()')
+= !22031
+SELECT jsonb_path_query_array_tz('"24:00:00"', '$.date()')
+= !22031
+SELECT jsonb_path_query_array('"infinity"', '$.date()')
+= !22031
+SELECT jsonb_path_query_array_tz('"infinity"', '$.date()')
+= !22031
+SELECT jsonb_path_query_array('"20240229"', '$.date()')
+= !22031
+SELECT jsonb_path_query_array_tz('"20240229"', '$.date()')
+= !22031
+SELECT jsonb_path_query_array('1', '$.date()')
+= !22031
+SELECT jsonb_path_query_array_tz('1', '$.date()')
+= !22031
+SELECT jsonb_path_query_array('null', '$.date()')
+= !22031
+SELECT jsonb_path_query_array_tz('null', '$.date()')
+= !22031
+SELECT jsonb_path_query_array('true', '$.date()')
+= !22031
+SELECT jsonb_path_query_array_tz('true', '$.date()')
+= !22031
+SELECT jsonb_path_query_array('{}', '$.date()')
+= !22031
+SELECT jsonb_path_query_array_tz('{}', '$.date()')
+= !22031
+
+# time()
+SELECT jsonb_path_query_array('"2024-02-29"', '$.time()')
+= !22031
+SELECT jsonb_path_query_array_tz('"2024-02-29"', '$.time()')
+= !22031
+SELECT jsonb_path_query_array('"2024-02-29 13:14:15"', '$.time()')
+= (["13:14:15"])
+: 3802
+SELECT jsonb_path_query_array_tz('"2024-02-29 13:14:15"', '$.time()')
+= (["13:14:15"])
+: 3802
+SELECT jsonb_path_query_array('"2024-02-29T13:14:15.123456"', '$.time()')
+= (["13:14:15.123456"])
+: 3802
+SELECT jsonb_path_query_array_tz('"2024-02-29T13:14:15.123456"', '$.time()')
+= (["13:14:15.123456"])
+: 3802
+SELECT jsonb_path_query_array('"2024-02-29 13:14:15+03"', '$.time()')
+= !0A000
+SELECT jsonb_path_query_array_tz('"2024-02-29 13:14:15+03"', '$.time()')
+= (["10:14:15"])
+: 3802
+SELECT jsonb_path_query_array('"2024-02-29T13:14:15.5-03:30"', '$.time()')
+= !0A000
+SELECT jsonb_path_query_array_tz('"2024-02-29T13:14:15.5-03:30"', '$.time()')
+= (["16:44:15.5"])
+: 3802
+SELECT jsonb_path_query_array('"13:14:15"', '$.time()')
+= (["13:14:15"])
+: 3802
+SELECT jsonb_path_query_array_tz('"13:14:15"', '$.time()')
+= (["13:14:15"])
+: 3802
+SELECT jsonb_path_query_array('"13:14:15.123456"', '$.time()')
+= (["13:14:15.123456"])
+: 3802
+SELECT jsonb_path_query_array_tz('"13:14:15.123456"', '$.time()')
+= (["13:14:15.123456"])
+: 3802
+SELECT jsonb_path_query_array('"13:14:15+03"', '$.time()')
+= !0A000
+SELECT jsonb_path_query_array_tz('"13:14:15+03"', '$.time()')
+= (["13:14:15"])
+: 3802
+SELECT jsonb_path_query_array('"13:14:15.25-03:30"', '$.time()')
+= !0A000
+SELECT jsonb_path_query_array_tz('"13:14:15.25-03:30"', '$.time()')
+= (["13:14:15.25"])
+: 3802
+SELECT jsonb_path_query_array('"2024-02-30"', '$.time()')
+= !22031
+SELECT jsonb_path_query_array_tz('"2024-02-30"', '$.time()')
+= !22031
+SELECT jsonb_path_query_array('"2024-2-9"', '$.time()')
+= !22031
+SELECT jsonb_path_query_array_tz('"2024-2-9"', '$.time()')
+= !22031
+SELECT jsonb_path_query_array('"24-02-09"', '$.time()')
+= !22031
+SELECT jsonb_path_query_array_tz('"24-02-09"', '$.time()')
+= !22031
+SELECT jsonb_path_query_array('"13:14"', '$.time()')
+= !22031
+SELECT jsonb_path_query_array_tz('"13:14"', '$.time()')
+= !22031
+SELECT jsonb_path_query_array('"2024-02-29 13:14"', '$.time()')
+= !22031
+SELECT jsonb_path_query_array_tz('"2024-02-29 13:14"', '$.time()')
+= !22031
+SELECT jsonb_path_query_array('"abc"', '$.time()')
+= !22031
+SELECT jsonb_path_query_array_tz('"abc"', '$.time()')
+= !22031
+SELECT jsonb_path_query_array('""', '$.time()')
+= !22031
+SELECT jsonb_path_query_array_tz('""', '$.time()')
+= !22031
+SELECT jsonb_path_query_array('"2024-02-29 "', '$.time()')
+= !22031
+SELECT jsonb_path_query_array_tz('"2024-02-29 "', '$.time()')
+= !22031
+SELECT jsonb_path_query_array('" 2024-02-29"', '$.time()')
+= !22031
+SELECT jsonb_path_query_array_tz('" 2024-02-29"', '$.time()')
+= !22031
+SELECT jsonb_path_query_array('"2024-02-29 13:14:15 +03"', '$.time()')
+= !0A000
+SELECT jsonb_path_query_array_tz('"2024-02-29 13:14:15 +03"', '$.time()')
+= (["10:14:15"])
+: 3802
+SELECT jsonb_path_query_array('"2024-02-29 13:14:15Z"', '$.time()')
+= !0A000
+SELECT jsonb_path_query_array_tz('"2024-02-29 13:14:15Z"', '$.time()')
+= (["13:14:15"])
+: 3802
+SELECT jsonb_path_query_array('"2024-02-29 13:14:15 UTC"', '$.time()')
+= !22031
+SELECT jsonb_path_query_array_tz('"2024-02-29 13:14:15 UTC"', '$.time()')
+= !22031
+SELECT jsonb_path_query_array('"24:00:00"', '$.time()')
+= !22031
+SELECT jsonb_path_query_array_tz('"24:00:00"', '$.time()')
+= !22031
+SELECT jsonb_path_query_array('"infinity"', '$.time()')
+= !22031
+SELECT jsonb_path_query_array_tz('"infinity"', '$.time()')
+= !22031
+SELECT jsonb_path_query_array('"20240229"', '$.time()')
+= !22031
+SELECT jsonb_path_query_array_tz('"20240229"', '$.time()')
+= !22031
+SELECT jsonb_path_query_array('1', '$.time()')
+= !22031
+SELECT jsonb_path_query_array_tz('1', '$.time()')
+= !22031
+SELECT jsonb_path_query_array('null', '$.time()')
+= !22031
+SELECT jsonb_path_query_array_tz('null', '$.time()')
+= !22031
+SELECT jsonb_path_query_array('true', '$.time()')
+= !22031
+SELECT jsonb_path_query_array_tz('true', '$.time()')
+= !22031
+SELECT jsonb_path_query_array('{}', '$.time()')
+= !22031
+SELECT jsonb_path_query_array_tz('{}', '$.time()')
+= !22031
+
+# time_tz()
+SELECT jsonb_path_query_array('"2024-02-29"', '$.time_tz()')
+= !22031
+SELECT jsonb_path_query_array_tz('"2024-02-29"', '$.time_tz()')
+= !22031
+SELECT jsonb_path_query_array('"2024-02-29 13:14:15"', '$.time_tz()')
+= !22031
+SELECT jsonb_path_query_array_tz('"2024-02-29 13:14:15"', '$.time_tz()')
+= !22031
+SELECT jsonb_path_query_array('"2024-02-29T13:14:15.123456"', '$.time_tz()')
+= !22031
+SELECT jsonb_path_query_array_tz('"2024-02-29T13:14:15.123456"', '$.time_tz()')
+= !22031
+SELECT jsonb_path_query_array('"2024-02-29 13:14:15+03"', '$.time_tz()')
+= (["10:14:15+00:00"])
+: 3802
+SELECT jsonb_path_query_array_tz('"2024-02-29 13:14:15+03"', '$.time_tz()')
+= (["10:14:15+00:00"])
+: 3802
+SELECT jsonb_path_query_array('"2024-02-29T13:14:15.5-03:30"', '$.time_tz()')
+= (["16:44:15.5+00:00"])
+: 3802
+SELECT jsonb_path_query_array_tz('"2024-02-29T13:14:15.5-03:30"', '$.time_tz()')
+= (["16:44:15.5+00:00"])
+: 3802
+SELECT jsonb_path_query_array('"13:14:15"', '$.time_tz()')
+= !0A000
+SELECT jsonb_path_query_array_tz('"13:14:15"', '$.time_tz()')
+= (["13:14:15+00:00"])
+: 3802
+SELECT jsonb_path_query_array('"13:14:15.123456"', '$.time_tz()')
+= !0A000
+SELECT jsonb_path_query_array_tz('"13:14:15.123456"', '$.time_tz()')
+= (["13:14:15.123456+00:00"])
+: 3802
+SELECT jsonb_path_query_array('"13:14:15+03"', '$.time_tz()')
+= (["13:14:15+03:00"])
+: 3802
+SELECT jsonb_path_query_array_tz('"13:14:15+03"', '$.time_tz()')
+= (["13:14:15+03:00"])
+: 3802
+SELECT jsonb_path_query_array('"13:14:15.25-03:30"', '$.time_tz()')
+= (["13:14:15.25-03:30"])
+: 3802
+SELECT jsonb_path_query_array_tz('"13:14:15.25-03:30"', '$.time_tz()')
+= (["13:14:15.25-03:30"])
+: 3802
+SELECT jsonb_path_query_array('"2024-02-30"', '$.time_tz()')
+= !22031
+SELECT jsonb_path_query_array_tz('"2024-02-30"', '$.time_tz()')
+= !22031
+SELECT jsonb_path_query_array('"2024-2-9"', '$.time_tz()')
+= !22031
+SELECT jsonb_path_query_array_tz('"2024-2-9"', '$.time_tz()')
+= !22031
+SELECT jsonb_path_query_array('"24-02-09"', '$.time_tz()')
+= !22031
+SELECT jsonb_path_query_array_tz('"24-02-09"', '$.time_tz()')
+= !22031
+SELECT jsonb_path_query_array('"13:14"', '$.time_tz()')
+= !22031
+SELECT jsonb_path_query_array_tz('"13:14"', '$.time_tz()')
+= !22031
+SELECT jsonb_path_query_array('"2024-02-29 13:14"', '$.time_tz()')
+= !22031
+SELECT jsonb_path_query_array_tz('"2024-02-29 13:14"', '$.time_tz()')
+= !22031
+SELECT jsonb_path_query_array('"abc"', '$.time_tz()')
+= !22031
+SELECT jsonb_path_query_array_tz('"abc"', '$.time_tz()')
+= !22031
+SELECT jsonb_path_query_array('""', '$.time_tz()')
+= !22031
+SELECT jsonb_path_query_array_tz('""', '$.time_tz()')
+= !22031
+SELECT jsonb_path_query_array('"2024-02-29 "', '$.time_tz()')
+= !22031
+SELECT jsonb_path_query_array_tz('"2024-02-29 "', '$.time_tz()')
+= !22031
+SELECT jsonb_path_query_array('" 2024-02-29"', '$.time_tz()')
+= !22031
+SELECT jsonb_path_query_array_tz('" 2024-02-29"', '$.time_tz()')
+= !22031
+SELECT jsonb_path_query_array('"2024-02-29 13:14:15 +03"', '$.time_tz()')
+= (["10:14:15+00:00"])
+: 3802
+SELECT jsonb_path_query_array_tz('"2024-02-29 13:14:15 +03"', '$.time_tz()')
+= (["10:14:15+00:00"])
+: 3802
+SELECT jsonb_path_query_array('"2024-02-29 13:14:15Z"', '$.time_tz()')
+= (["13:14:15+00:00"])
+: 3802
+SELECT jsonb_path_query_array_tz('"2024-02-29 13:14:15Z"', '$.time_tz()')
+= (["13:14:15+00:00"])
+: 3802
+SELECT jsonb_path_query_array('"2024-02-29 13:14:15 UTC"', '$.time_tz()')
+= !22031
+SELECT jsonb_path_query_array_tz('"2024-02-29 13:14:15 UTC"', '$.time_tz()')
+= !22031
+SELECT jsonb_path_query_array('"24:00:00"', '$.time_tz()')
+= !22031
+SELECT jsonb_path_query_array_tz('"24:00:00"', '$.time_tz()')
+= !22031
+SELECT jsonb_path_query_array('"infinity"', '$.time_tz()')
+= !22031
+SELECT jsonb_path_query_array_tz('"infinity"', '$.time_tz()')
+= !22031
+SELECT jsonb_path_query_array('"20240229"', '$.time_tz()')
+= !22031
+SELECT jsonb_path_query_array_tz('"20240229"', '$.time_tz()')
+= !22031
+SELECT jsonb_path_query_array('1', '$.time_tz()')
+= !22031
+SELECT jsonb_path_query_array_tz('1', '$.time_tz()')
+= !22031
+SELECT jsonb_path_query_array('null', '$.time_tz()')
+= !22031
+SELECT jsonb_path_query_array_tz('null', '$.time_tz()')
+= !22031
+SELECT jsonb_path_query_array('true', '$.time_tz()')
+= !22031
+SELECT jsonb_path_query_array_tz('true', '$.time_tz()')
+= !22031
+SELECT jsonb_path_query_array('{}', '$.time_tz()')
+= !22031
+SELECT jsonb_path_query_array_tz('{}', '$.time_tz()')
+= !22031
+
+# timestamp()
+SELECT jsonb_path_query_array('"2024-02-29"', '$.timestamp()')
+= (["2024-02-29T00:00:00"])
+: 3802
+SELECT jsonb_path_query_array_tz('"2024-02-29"', '$.timestamp()')
+= (["2024-02-29T00:00:00"])
+: 3802
+SELECT jsonb_path_query_array('"2024-02-29 13:14:15"', '$.timestamp()')
+= (["2024-02-29T13:14:15"])
+: 3802
+SELECT jsonb_path_query_array_tz('"2024-02-29 13:14:15"', '$.timestamp()')
+= (["2024-02-29T13:14:15"])
+: 3802
+SELECT jsonb_path_query_array('"2024-02-29T13:14:15.123456"', '$.timestamp()')
+= (["2024-02-29T13:14:15.123456"])
+: 3802
+SELECT jsonb_path_query_array_tz('"2024-02-29T13:14:15.123456"', '$.timestamp()')
+= (["2024-02-29T13:14:15.123456"])
+: 3802
+SELECT jsonb_path_query_array('"2024-02-29 13:14:15+03"', '$.timestamp()')
+= !0A000
+SELECT jsonb_path_query_array_tz('"2024-02-29 13:14:15+03"', '$.timestamp()')
+= (["2024-02-29T10:14:15"])
+: 3802
+SELECT jsonb_path_query_array('"2024-02-29T13:14:15.5-03:30"', '$.timestamp()')
+= !0A000
+SELECT jsonb_path_query_array_tz('"2024-02-29T13:14:15.5-03:30"', '$.timestamp()')
+= (["2024-02-29T16:44:15.5"])
+: 3802
+SELECT jsonb_path_query_array('"13:14:15"', '$.timestamp()')
+= !22031
+SELECT jsonb_path_query_array_tz('"13:14:15"', '$.timestamp()')
+= !22031
+SELECT jsonb_path_query_array('"13:14:15.123456"', '$.timestamp()')
+= !22031
+SELECT jsonb_path_query_array_tz('"13:14:15.123456"', '$.timestamp()')
+= !22031
+SELECT jsonb_path_query_array('"13:14:15+03"', '$.timestamp()')
+= !22031
+SELECT jsonb_path_query_array_tz('"13:14:15+03"', '$.timestamp()')
+= !22031
+SELECT jsonb_path_query_array('"13:14:15.25-03:30"', '$.timestamp()')
+= !22031
+SELECT jsonb_path_query_array_tz('"13:14:15.25-03:30"', '$.timestamp()')
+= !22031
+SELECT jsonb_path_query_array('"2024-02-30"', '$.timestamp()')
+= !22031
+SELECT jsonb_path_query_array_tz('"2024-02-30"', '$.timestamp()')
+= !22031
+SELECT jsonb_path_query_array('"2024-2-9"', '$.timestamp()')
+= (["2024-02-09T00:00:00"])
+: 3802
+SELECT jsonb_path_query_array_tz('"2024-2-9"', '$.timestamp()')
+= (["2024-02-09T00:00:00"])
+: 3802
+SELECT jsonb_path_query_array('"24-02-09"', '$.timestamp()')
+= (["0024-02-09T00:00:00"])
+: 3802
+SELECT jsonb_path_query_array_tz('"24-02-09"', '$.timestamp()')
+= (["0024-02-09T00:00:00"])
+: 3802
+SELECT jsonb_path_query_array('"13:14"', '$.timestamp()')
+= !22031
+SELECT jsonb_path_query_array_tz('"13:14"', '$.timestamp()')
+= !22031
+SELECT jsonb_path_query_array('"2024-02-29 13:14"', '$.timestamp()')
+= !22031
+SELECT jsonb_path_query_array_tz('"2024-02-29 13:14"', '$.timestamp()')
+= !22031
+SELECT jsonb_path_query_array('"abc"', '$.timestamp()')
+= !22031
+SELECT jsonb_path_query_array_tz('"abc"', '$.timestamp()')
+= !22031
+SELECT jsonb_path_query_array('""', '$.timestamp()')
+= !22031
+SELECT jsonb_path_query_array_tz('""', '$.timestamp()')
+= !22031
+SELECT jsonb_path_query_array('"2024-02-29 "', '$.timestamp()')
+= (["2024-02-29T00:00:00"])
+: 3802
+SELECT jsonb_path_query_array_tz('"2024-02-29 "', '$.timestamp()')
+= (["2024-02-29T00:00:00"])
+: 3802
+SELECT jsonb_path_query_array('" 2024-02-29"', '$.timestamp()')
+= (["2024-02-29T00:00:00"])
+: 3802
+SELECT jsonb_path_query_array_tz('" 2024-02-29"', '$.timestamp()')
+= (["2024-02-29T00:00:00"])
+: 3802
+SELECT jsonb_path_query_array('"2024-02-29 13:14:15 +03"', '$.timestamp()')
+= !0A000
+SELECT jsonb_path_query_array_tz('"2024-02-29 13:14:15 +03"', '$.timestamp()')
+= (["2024-02-29T10:14:15"])
+: 3802
+SELECT jsonb_path_query_array('"2024-02-29 13:14:15Z"', '$.timestamp()')
+= !0A000
+SELECT jsonb_path_query_array_tz('"2024-02-29 13:14:15Z"', '$.timestamp()')
+= (["2024-02-29T13:14:15"])
+: 3802
+SELECT jsonb_path_query_array('"2024-02-29 13:14:15 UTC"', '$.timestamp()')
+= !22031
+SELECT jsonb_path_query_array_tz('"2024-02-29 13:14:15 UTC"', '$.timestamp()')
+= !22031
+SELECT jsonb_path_query_array('"24:00:00"', '$.timestamp()')
+= !22031
+SELECT jsonb_path_query_array_tz('"24:00:00"', '$.timestamp()')
+= !22031
+SELECT jsonb_path_query_array('"infinity"', '$.timestamp()')
+= !22031
+SELECT jsonb_path_query_array_tz('"infinity"', '$.timestamp()')
+= !22031
+SELECT jsonb_path_query_array('"20240229"', '$.timestamp()')
+= !22031
+SELECT jsonb_path_query_array_tz('"20240229"', '$.timestamp()')
+= !22031
+SELECT jsonb_path_query_array('1', '$.timestamp()')
+= !22031
+SELECT jsonb_path_query_array_tz('1', '$.timestamp()')
+= !22031
+SELECT jsonb_path_query_array('null', '$.timestamp()')
+= !22031
+SELECT jsonb_path_query_array_tz('null', '$.timestamp()')
+= !22031
+SELECT jsonb_path_query_array('true', '$.timestamp()')
+= !22031
+SELECT jsonb_path_query_array_tz('true', '$.timestamp()')
+= !22031
+SELECT jsonb_path_query_array('{}', '$.timestamp()')
+= !22031
+SELECT jsonb_path_query_array_tz('{}', '$.timestamp()')
+= !22031
+
+# timestamp_tz()
+SELECT jsonb_path_query_array('"2024-02-29"', '$.timestamp_tz()')
+= !0A000
+SELECT jsonb_path_query_array_tz('"2024-02-29"', '$.timestamp_tz()')
+= (["2024-02-29T00:00:00+00:00"])
+: 3802
+SELECT jsonb_path_query_array('"2024-02-29 13:14:15"', '$.timestamp_tz()')
+= !0A000
+SELECT jsonb_path_query_array_tz('"2024-02-29 13:14:15"', '$.timestamp_tz()')
+= (["2024-02-29T13:14:15+00:00"])
+: 3802
+SELECT jsonb_path_query_array('"2024-02-29T13:14:15.123456"', '$.timestamp_tz()')
+= !0A000
+SELECT jsonb_path_query_array_tz('"2024-02-29T13:14:15.123456"', '$.timestamp_tz()')
+= (["2024-02-29T13:14:15.123456+00:00"])
+: 3802
+SELECT jsonb_path_query_array('"2024-02-29 13:14:15+03"', '$.timestamp_tz()')
+= (["2024-02-29T13:14:15+03:00"])
+: 3802
+SELECT jsonb_path_query_array_tz('"2024-02-29 13:14:15+03"', '$.timestamp_tz()')
+= (["2024-02-29T13:14:15+03:00"])
+: 3802
+SELECT jsonb_path_query_array('"2024-02-29T13:14:15.5-03:30"', '$.timestamp_tz()')
+= (["2024-02-29T13:14:15.5-03:30"])
+: 3802
+SELECT jsonb_path_query_array_tz('"2024-02-29T13:14:15.5-03:30"', '$.timestamp_tz()')
+= (["2024-02-29T13:14:15.5-03:30"])
+: 3802
+SELECT jsonb_path_query_array('"13:14:15"', '$.timestamp_tz()')
+= !22031
+SELECT jsonb_path_query_array_tz('"13:14:15"', '$.timestamp_tz()')
+= !22031
+SELECT jsonb_path_query_array('"13:14:15.123456"', '$.timestamp_tz()')
+= !22031
+SELECT jsonb_path_query_array_tz('"13:14:15.123456"', '$.timestamp_tz()')
+= !22031
+SELECT jsonb_path_query_array('"13:14:15+03"', '$.timestamp_tz()')
+= !22031
+SELECT jsonb_path_query_array_tz('"13:14:15+03"', '$.timestamp_tz()')
+= !22031
+SELECT jsonb_path_query_array('"13:14:15.25-03:30"', '$.timestamp_tz()')
+= !22031
+SELECT jsonb_path_query_array_tz('"13:14:15.25-03:30"', '$.timestamp_tz()')
+= !22031
+SELECT jsonb_path_query_array('"2024-02-30"', '$.timestamp_tz()')
+= !22031
+SELECT jsonb_path_query_array_tz('"2024-02-30"', '$.timestamp_tz()')
+= !22031
+SELECT jsonb_path_query_array('"2024-2-9"', '$.timestamp_tz()')
+= !0A000
+SELECT jsonb_path_query_array_tz('"2024-2-9"', '$.timestamp_tz()')
+= (["2024-02-09T00:00:00+00:00"])
+: 3802
+SELECT jsonb_path_query_array('"24-02-09"', '$.timestamp_tz()')
+= !0A000
+SELECT jsonb_path_query_array_tz('"24-02-09"', '$.timestamp_tz()')
+= (["0024-02-09T00:00:00+00:00"])
+: 3802
+SELECT jsonb_path_query_array('"13:14"', '$.timestamp_tz()')
+= !22031
+SELECT jsonb_path_query_array_tz('"13:14"', '$.timestamp_tz()')
+= !22031
+SELECT jsonb_path_query_array('"2024-02-29 13:14"', '$.timestamp_tz()')
+= !22031
+SELECT jsonb_path_query_array_tz('"2024-02-29 13:14"', '$.timestamp_tz()')
+= !22031
+SELECT jsonb_path_query_array('"abc"', '$.timestamp_tz()')
+= !22031
+SELECT jsonb_path_query_array_tz('"abc"', '$.timestamp_tz()')
+= !22031
+SELECT jsonb_path_query_array('""', '$.timestamp_tz()')
+= !22031
+SELECT jsonb_path_query_array_tz('""', '$.timestamp_tz()')
+= !22031
+SELECT jsonb_path_query_array('"2024-02-29 "', '$.timestamp_tz()')
+= !0A000
+SELECT jsonb_path_query_array_tz('"2024-02-29 "', '$.timestamp_tz()')
+= (["2024-02-29T00:00:00+00:00"])
+: 3802
+SELECT jsonb_path_query_array('" 2024-02-29"', '$.timestamp_tz()')
+= !0A000
+SELECT jsonb_path_query_array_tz('" 2024-02-29"', '$.timestamp_tz()')
+= (["2024-02-29T00:00:00+00:00"])
+: 3802
+SELECT jsonb_path_query_array('"2024-02-29 13:14:15 +03"', '$.timestamp_tz()')
+= (["2024-02-29T13:14:15+03:00"])
+: 3802
+SELECT jsonb_path_query_array_tz('"2024-02-29 13:14:15 +03"', '$.timestamp_tz()')
+= (["2024-02-29T13:14:15+03:00"])
+: 3802
+SELECT jsonb_path_query_array('"2024-02-29 13:14:15Z"', '$.timestamp_tz()')
+= (["2024-02-29T13:14:15+00:00"])
+: 3802
+SELECT jsonb_path_query_array_tz('"2024-02-29 13:14:15Z"', '$.timestamp_tz()')
+= (["2024-02-29T13:14:15+00:00"])
+: 3802
+SELECT jsonb_path_query_array('"2024-02-29 13:14:15 UTC"', '$.timestamp_tz()')
+= !22031
+SELECT jsonb_path_query_array_tz('"2024-02-29 13:14:15 UTC"', '$.timestamp_tz()')
+= !22031
+SELECT jsonb_path_query_array('"24:00:00"', '$.timestamp_tz()')
+= !22031
+SELECT jsonb_path_query_array_tz('"24:00:00"', '$.timestamp_tz()')
+= !22031
+SELECT jsonb_path_query_array('"infinity"', '$.timestamp_tz()')
+= !22031
+SELECT jsonb_path_query_array_tz('"infinity"', '$.timestamp_tz()')
+= !22031
+SELECT jsonb_path_query_array('"20240229"', '$.timestamp_tz()')
+= !22031
+SELECT jsonb_path_query_array_tz('"20240229"', '$.timestamp_tz()')
+= !22031
+SELECT jsonb_path_query_array('1', '$.timestamp_tz()')
+= !22031
+SELECT jsonb_path_query_array_tz('1', '$.timestamp_tz()')
+= !22031
+SELECT jsonb_path_query_array('null', '$.timestamp_tz()')
+= !22031
+SELECT jsonb_path_query_array_tz('null', '$.timestamp_tz()')
+= !22031
+SELECT jsonb_path_query_array('true', '$.timestamp_tz()')
+= !22031
+SELECT jsonb_path_query_array_tz('true', '$.timestamp_tz()')
+= !22031
+SELECT jsonb_path_query_array('{}', '$.timestamp_tz()')
+= !22031
+SELECT jsonb_path_query_array_tz('{}', '$.timestamp_tz()')
+= !22031
+
+# time zone of the session
+SET TimeZone = 'America/New_York' ;; SELECT jsonb_path_query_array_tz('"2024-02-29"', '$.date()')
+= SET ;; (["2024-02-29"])
+: 3802
+SET TimeZone = 'America/New_York' ;; SELECT jsonb_path_query_array_tz('"2024-02-29"', '$.time()')
+= SET ;; !22031
+SET TimeZone = 'America/New_York' ;; SELECT jsonb_path_query_array_tz('"2024-02-29"', '$.time_tz()')
+= SET ;; !22031
+SET TimeZone = 'America/New_York' ;; SELECT jsonb_path_query_array_tz('"2024-02-29"', '$.timestamp()')
+= SET ;; (["2024-02-29T00:00:00"])
+: 3802
+SET TimeZone = 'America/New_York' ;; SELECT jsonb_path_query_array_tz('"2024-02-29"', '$.timestamp_tz()')
+= SET ;; (["2024-02-29T00:00:00-05:00"])
+: 3802
+SET TimeZone = 'America/New_York' ;; SELECT jsonb_path_query_array_tz('"2024-02-29"', '$.datetime().string()')
+= SET ;; (["2024-02-29"])
+: 3802
+SET TimeZone = 'America/New_York' ;; SELECT jsonb_path_query_array_tz('"2024-02-29"', '$.time_tz().string()')
+= SET ;; !22031
+SET TimeZone = 'America/New_York' ;; SELECT jsonb_path_query_array_tz('"2024-02-29"', '$.timestamp_tz().string()')
+= SET ;; (["2024-02-29T00:00:00-05:00"])
+: 3802
+SET TimeZone = 'America/New_York' ;; SELECT jsonb_path_query_array_tz('"2024-02-29 13:14:15"', '$.date()')
+= SET ;; (["2024-02-29"])
+: 3802
+SET TimeZone = 'America/New_York' ;; SELECT jsonb_path_query_array_tz('"2024-02-29 13:14:15"', '$.time()')
+= SET ;; (["13:14:15"])
+: 3802
+SET TimeZone = 'America/New_York' ;; SELECT jsonb_path_query_array_tz('"2024-02-29 13:14:15"', '$.time_tz()')
+= SET ;; !22031
+SET TimeZone = 'America/New_York' ;; SELECT jsonb_path_query_array_tz('"2024-02-29 13:14:15"', '$.timestamp()')
+= SET ;; (["2024-02-29T13:14:15"])
+: 3802
+SET TimeZone = 'America/New_York' ;; SELECT jsonb_path_query_array_tz('"2024-02-29 13:14:15"', '$.timestamp_tz()')
+= SET ;; (["2024-02-29T13:14:15-05:00"])
+: 3802
+SET TimeZone = 'America/New_York' ;; SELECT jsonb_path_query_array_tz('"2024-02-29 13:14:15"', '$.datetime().string()')
+= SET ;; (["2024-02-29T13:14:15"])
+: 3802
+SET TimeZone = 'America/New_York' ;; SELECT jsonb_path_query_array_tz('"2024-02-29 13:14:15"', '$.time_tz().string()')
+= SET ;; !22031
+SET TimeZone = 'America/New_York' ;; SELECT jsonb_path_query_array_tz('"2024-02-29 13:14:15"', '$.timestamp_tz().string()')
+= SET ;; (["2024-02-29T13:14:15-05:00"])
+: 3802
+SET TimeZone = 'America/New_York' ;; SELECT jsonb_path_query_array_tz('"2024-02-29T13:14:15.123456"', '$.date()')
+= SET ;; (["2024-02-29"])
+: 3802
+SET TimeZone = 'America/New_York' ;; SELECT jsonb_path_query_array_tz('"2024-02-29T13:14:15.123456"', '$.time()')
+= SET ;; (["13:14:15.123456"])
+: 3802
+SET TimeZone = 'America/New_York' ;; SELECT jsonb_path_query_array_tz('"2024-02-29T13:14:15.123456"', '$.time_tz()')
+= SET ;; !22031
+SET TimeZone = 'America/New_York' ;; SELECT jsonb_path_query_array_tz('"2024-02-29T13:14:15.123456"', '$.timestamp()')
+= SET ;; (["2024-02-29T13:14:15.123456"])
+: 3802
+SET TimeZone = 'America/New_York' ;; SELECT jsonb_path_query_array_tz('"2024-02-29T13:14:15.123456"', '$.timestamp_tz()')
+= SET ;; (["2024-02-29T13:14:15.123456-05:00"])
+: 3802
+SET TimeZone = 'America/New_York' ;; SELECT jsonb_path_query_array_tz('"2024-02-29T13:14:15.123456"', '$.datetime().string()')
+= SET ;; (["2024-02-29T13:14:15.123456"])
+: 3802
+SET TimeZone = 'America/New_York' ;; SELECT jsonb_path_query_array_tz('"2024-02-29T13:14:15.123456"', '$.time_tz().string()')
+= SET ;; !22031
+SET TimeZone = 'America/New_York' ;; SELECT jsonb_path_query_array_tz('"2024-02-29T13:14:15.123456"', '$.timestamp_tz().string()')
+= SET ;; (["2024-02-29T13:14:15.123456-05:00"])
+: 3802
+SET TimeZone = 'America/New_York' ;; SELECT jsonb_path_query_array_tz('"2024-02-29 13:14:15+03"', '$.date()')
+= SET ;; (["2024-02-29"])
+: 3802
+SET TimeZone = 'America/New_York' ;; SELECT jsonb_path_query_array_tz('"2024-02-29 13:14:15+03"', '$.time()')
+= SET ;; (["05:14:15"])
+: 3802
+SET TimeZone = 'America/New_York' ;; SELECT jsonb_path_query_array_tz('"2024-02-29 13:14:15+03"', '$.time_tz()')
+= SET ;; (["05:14:15-05:00"])
+: 3802
+SET TimeZone = 'America/New_York' ;; SELECT jsonb_path_query_array_tz('"2024-02-29 13:14:15+03"', '$.timestamp()')
+= SET ;; (["2024-02-29T05:14:15"])
+: 3802
+SET TimeZone = 'America/New_York' ;; SELECT jsonb_path_query_array_tz('"2024-02-29 13:14:15+03"', '$.timestamp_tz()')
+= SET ;; (["2024-02-29T13:14:15+03:00"])
+: 3802
+SET TimeZone = 'America/New_York' ;; SELECT jsonb_path_query_array_tz('"2024-02-29 13:14:15+03"', '$.datetime().string()')
+= SET ;; (["2024-02-29T13:14:15+03:00"])
+: 3802
+SET TimeZone = 'America/New_York' ;; SELECT jsonb_path_query_array_tz('"2024-02-29 13:14:15+03"', '$.time_tz().string()')
+= SET ;; (["05:14:15-05:00"])
+: 3802
+SET TimeZone = 'America/New_York' ;; SELECT jsonb_path_query_array_tz('"2024-02-29 13:14:15+03"', '$.timestamp_tz().string()')
+= SET ;; (["2024-02-29T13:14:15+03:00"])
+: 3802
+SET TimeZone = 'America/New_York' ;; SELECT jsonb_path_query_array_tz('"2024-02-29T13:14:15.5-03:30"', '$.date()')
+= SET ;; (["2024-02-29"])
+: 3802
+SET TimeZone = 'America/New_York' ;; SELECT jsonb_path_query_array_tz('"2024-02-29T13:14:15.5-03:30"', '$.time()')
+= SET ;; (["11:44:15.5"])
+: 3802
+SET TimeZone = 'America/New_York' ;; SELECT jsonb_path_query_array_tz('"2024-02-29T13:14:15.5-03:30"', '$.time_tz()')
+= SET ;; (["11:44:15.5-05:00"])
+: 3802
+SET TimeZone = 'America/New_York' ;; SELECT jsonb_path_query_array_tz('"2024-02-29T13:14:15.5-03:30"', '$.timestamp()')
+= SET ;; (["2024-02-29T11:44:15.5"])
+: 3802
+SET TimeZone = 'America/New_York' ;; SELECT jsonb_path_query_array_tz('"2024-02-29T13:14:15.5-03:30"', '$.timestamp_tz()')
+= SET ;; (["2024-02-29T13:14:15.5-03:30"])
+: 3802
+SET TimeZone = 'America/New_York' ;; SELECT jsonb_path_query_array_tz('"2024-02-29T13:14:15.5-03:30"', '$.datetime().string()')
+= SET ;; (["2024-02-29T13:14:15.5-03:30"])
+: 3802
+SET TimeZone = 'America/New_York' ;; SELECT jsonb_path_query_array_tz('"2024-02-29T13:14:15.5-03:30"', '$.time_tz().string()')
+= SET ;; (["11:44:15.5-05:00"])
+: 3802
+SET TimeZone = 'America/New_York' ;; SELECT jsonb_path_query_array_tz('"2024-02-29T13:14:15.5-03:30"', '$.timestamp_tz().string()')
+= SET ;; (["2024-02-29T13:14:15.5-03:30"])
+: 3802
+SET TimeZone = 'America/New_York' ;; SELECT jsonb_path_query_array_tz('"13:14:15"', '$.date()')
+= SET ;; !22031
+SET TimeZone = 'America/New_York' ;; SELECT jsonb_path_query_array_tz('"13:14:15"', '$.time()')
+= SET ;; (["13:14:15"])
+: 3802
+SET TimeZone = 'America/New_York' ;; SELECT jsonb_path_query_array_tz('"13:14:15"', '$.time_tz()')
+= SET ;; (["13:14:15-05:00"])
+: 3802
+SET TimeZone = 'America/New_York' ;; SELECT jsonb_path_query_array_tz('"13:14:15"', '$.timestamp()')
+= SET ;; !22031
+SET TimeZone = 'America/New_York' ;; SELECT jsonb_path_query_array_tz('"13:14:15"', '$.timestamp_tz()')
+= SET ;; !22031
+SET TimeZone = 'America/New_York' ;; SELECT jsonb_path_query_array_tz('"13:14:15"', '$.datetime().string()')
+= SET ;; (["13:14:15"])
+: 3802
+SET TimeZone = 'America/New_York' ;; SELECT jsonb_path_query_array_tz('"13:14:15"', '$.time_tz().string()')
+= SET ;; (["13:14:15-05:00"])
+: 3802
+SET TimeZone = 'America/New_York' ;; SELECT jsonb_path_query_array_tz('"13:14:15"', '$.timestamp_tz().string()')
+= SET ;; !22031
+SET TimeZone = 'America/New_York' ;; SELECT jsonb_path_query_array_tz('"13:14:15.123456"', '$.date()')
+= SET ;; !22031
+SET TimeZone = 'America/New_York' ;; SELECT jsonb_path_query_array_tz('"13:14:15.123456"', '$.time()')
+= SET ;; (["13:14:15.123456"])
+: 3802
+SET TimeZone = 'America/New_York' ;; SELECT jsonb_path_query_array_tz('"13:14:15.123456"', '$.time_tz()')
+= SET ;; (["13:14:15.123456-05:00"])
+: 3802
+SET TimeZone = 'America/New_York' ;; SELECT jsonb_path_query_array_tz('"13:14:15.123456"', '$.timestamp()')
+= SET ;; !22031
+SET TimeZone = 'America/New_York' ;; SELECT jsonb_path_query_array_tz('"13:14:15.123456"', '$.timestamp_tz()')
+= SET ;; !22031
+SET TimeZone = 'America/New_York' ;; SELECT jsonb_path_query_array_tz('"13:14:15.123456"', '$.datetime().string()')
+= SET ;; (["13:14:15.123456"])
+: 3802
+SET TimeZone = 'America/New_York' ;; SELECT jsonb_path_query_array_tz('"13:14:15.123456"', '$.time_tz().string()')
+= SET ;; (["13:14:15.123456-05:00"])
+: 3802
+SET TimeZone = 'America/New_York' ;; SELECT jsonb_path_query_array_tz('"13:14:15.123456"', '$.timestamp_tz().string()')
+= SET ;; !22031
+SET TimeZone = 'America/New_York' ;; SELECT jsonb_path_query_array_tz('"13:14:15+03"', '$.date()')
+= SET ;; !22031
+SET TimeZone = 'America/New_York' ;; SELECT jsonb_path_query_array_tz('"13:14:15+03"', '$.time()')
+= SET ;; (["13:14:15"])
+: 3802
+SET TimeZone = 'America/New_York' ;; SELECT jsonb_path_query_array_tz('"13:14:15+03"', '$.time_tz()')
+= SET ;; (["13:14:15+03:00"])
+: 3802
+SET TimeZone = 'America/New_York' ;; SELECT jsonb_path_query_array_tz('"13:14:15+03"', '$.timestamp()')
+= SET ;; !22031
+SET TimeZone = 'America/New_York' ;; SELECT jsonb_path_query_array_tz('"13:14:15+03"', '$.timestamp_tz()')
+= SET ;; !22031
+SET TimeZone = 'America/New_York' ;; SELECT jsonb_path_query_array_tz('"13:14:15+03"', '$.datetime().string()')
+= SET ;; (["13:14:15+03:00"])
+: 3802
+SET TimeZone = 'America/New_York' ;; SELECT jsonb_path_query_array_tz('"13:14:15+03"', '$.time_tz().string()')
+= SET ;; (["13:14:15+03:00"])
+: 3802
+SET TimeZone = 'America/New_York' ;; SELECT jsonb_path_query_array_tz('"13:14:15+03"', '$.timestamp_tz().string()')
+= SET ;; !22031
+SET TimeZone = 'America/New_York' ;; SELECT jsonb_path_query_array_tz('"13:14:15.25-03:30"', '$.date()')
+= SET ;; !22031
+SET TimeZone = 'America/New_York' ;; SELECT jsonb_path_query_array_tz('"13:14:15.25-03:30"', '$.time()')
+= SET ;; (["13:14:15.25"])
+: 3802
+SET TimeZone = 'America/New_York' ;; SELECT jsonb_path_query_array_tz('"13:14:15.25-03:30"', '$.time_tz()')
+= SET ;; (["13:14:15.25-03:30"])
+: 3802
+SET TimeZone = 'America/New_York' ;; SELECT jsonb_path_query_array_tz('"13:14:15.25-03:30"', '$.timestamp()')
+= SET ;; !22031
+SET TimeZone = 'America/New_York' ;; SELECT jsonb_path_query_array_tz('"13:14:15.25-03:30"', '$.timestamp_tz()')
+= SET ;; !22031
+SET TimeZone = 'America/New_York' ;; SELECT jsonb_path_query_array_tz('"13:14:15.25-03:30"', '$.datetime().string()')
+= SET ;; (["13:14:15.25-03:30"])
+: 3802
+SET TimeZone = 'America/New_York' ;; SELECT jsonb_path_query_array_tz('"13:14:15.25-03:30"', '$.time_tz().string()')
+= SET ;; (["13:14:15.25-03:30"])
+: 3802
+SET TimeZone = 'America/New_York' ;; SELECT jsonb_path_query_array_tz('"13:14:15.25-03:30"', '$.timestamp_tz().string()')
+= SET ;; !22031
+
+# digits
+SELECT jsonb_path_query('"2024-02-29T13:14:15.123456"', '$.timestamp(3)')
+= ("2024-02-29T13:14:15.123")
+: 3802
+SELECT jsonb_path_query('"2024-02-29T13:14:15.123456"', '$.timestamp(0)')
+= ("2024-02-29T13:14:15")
+: 3802
+SELECT jsonb_path_query('"2024-02-29T13:14:15.123456"', '$.timestamp(9)')
+= ("2024-02-29T13:14:15.123456")
+: 3802
+SELECT jsonb_path_query('"13:14:15.123456"', '$.time(2)')
+= ("13:14:15.12")
+: 3802
+SELECT jsonb_path_query('"13:14:15.25-03:30"', '$.time_tz(1)')
+= ("13:14:15.3-03:30")
+: 3802
+SELECT jsonb_path_query('"2024-02-29T13:14:15.5-03:30"', '$.timestamp_tz(0)')
+= ("2024-02-29T13:14:16-03:30")
+: 3802
+SELECT jsonb_path_query('"2024-02-29T13:14:15.123456"', '$.time(0)')
+= ("13:14:15")
+: 3802
+SELECT jsonb_path_query('"23:59:59.9"', '$.time(0)')
+= ("24:00:00")
+: 3802
+
+# formats
+SELECT jsonb_path_query('"29.02.2024"', '$.datetime("DD.MM.YYYY")')
+= ("2024-02-29")
+: 3802
+SELECT jsonb_path_query('"29.02.2024"', '$.datetime("DD.MM.YYYY").type()')
+= ("date")
+: 3802
+SELECT jsonb_path_query('"29.02.2024 13:14"', '$.datetime("DD.MM.YYYY HH24:MI")')
+= ("2024-02-29T13:14:00")
+: 3802
+SELECT jsonb_path_query('"29.02.2024 13:14"', '$.datetime("DD.MM.YYYY HH24:MI").type()')
+= ("timestamp without time zone")
+: 3802
+SELECT jsonb_path_query('"13:14"', '$.datetime("HH24:MI")')
+= ("13:14:00")
+: 3802
+SELECT jsonb_path_query('"13:14"', '$.datetime("HH24:MI").type()')
+= ("time without time zone")
+: 3802
+SELECT jsonb_path_query('"13:14 +03"', '$.datetime("HH24:MI TZH")')
+= ("13:14:00+03:00")
+: 3802
+SELECT jsonb_path_query('"13:14 +03"', '$.datetime("HH24:MI TZH").type()')
+= ("time with time zone")
+: 3802
+SELECT jsonb_path_query('"29.02.2024 13:14 +03"', '$.datetime("DD.MM.YYYY HH24:MI TZH")')
+= ("2024-02-29T13:14:00+03:00")
+: 3802
+SELECT jsonb_path_query('"29.02.2024 13:14 +03"', '$.datetime("DD.MM.YYYY HH24:MI TZH").type()')
+= ("timestamp with time zone")
+: 3802
+SELECT jsonb_path_query('"29.02.2024 13:14 +03:30"', '$.datetime("DD.MM.YYYY HH24:MI TZH:TZM")')
+= ("2024-02-29T13:14:00+03:30")
+: 3802
+SELECT jsonb_path_query('"29.02.2024 13:14 +03:30"', '$.datetime("DD.MM.YYYY HH24:MI TZH:TZM").type()')
+= ("timestamp with time zone")
+: 3802
+SELECT jsonb_path_query('"29.02.2024 +03"', '$.datetime("DD.MM.YYYY TZH")')
+= !22007
+SELECT jsonb_path_query('"29.02.2024 +03"', '$.datetime("DD.MM.YYYY TZH").type()')
+= !22007
+SELECT jsonb_path_query('"29.02.2024 13"', '$.datetime("DD.MM.YYYY")')
+= !22007
+SELECT jsonb_path_query('"29.02.2024 13"', '$.datetime("DD.MM.YYYY").type()')
+= !22007
+SELECT jsonb_path_query('"abc"', '$.datetime("DD.MM.YYYY")')
+= !22007
+SELECT jsonb_path_query('"abc"', '$.datetime("DD.MM.YYYY").type()')
+= !22007
+SELECT jsonb_path_query('"31.02.2024"', '$.datetime("DD.MM.YYYY")')
+= !22008
+SELECT jsonb_path_query('"31.02.2024"', '$.datetime("DD.MM.YYYY").type()')
+= !22008
+SELECT jsonb_path_query('"13:14"', '$.datetime("HH24:MI TZH")')
+= !22007
+SELECT jsonb_path_query('"13:14"', '$.datetime("HH24:MI TZH").type()')
+= !22007
+SELECT jsonb_path_query('"12"', '$.datetime("dd")')
+= ("0001-01-12 BC")
+: 3802
+SELECT jsonb_path_query('"12"', '$.datetime("dd").type()')
+= ("date")
+: 3802
+SELECT jsonb_path_query('"x"', '$.datetime("\"x\"")')
+= !22007
+SELECT jsonb_path_query('"x"', '$.datetime("\"x\"").type()')
+= !22007
+SELECT jsonb_path_query('""', '$.datetime("yyyy")')
+= !22007
+SELECT jsonb_path_query('""', '$.datetime("yyyy").type()')
+= !22007
+SELECT jsonb_path_query('1', '$.datetime("yyyy")')
+= !22031
+SELECT jsonb_path_query('1', '$.datetime("yyyy").type()')
+= !22031
+SELECT jsonb_path_query('"2024 05"', '$.datetime("YYYY MM")')
+= ("2024-05-01")
+: 3802
+SELECT jsonb_path_query('"2024 05"', '$.datetime("YYYY MM").type()')
+= ("date")
+: 3802
+
+# comparisons
+SELECT jsonb_path_query_array('["2024-02-29","2024-02-29 00:00:00","2024-02-29 03:00:00+03","2024-02-28 23:00:00","10:00:00","10:00:00+03","07:00:00+00","2024-03-01"]', '$[*].datetime() ? (@ == "2024-02-29".date())')
+= !0A000
+SELECT jsonb_path_query_array_tz('["2024-02-29","2024-02-29 00:00:00","2024-02-29 03:00:00+03","2024-02-28 23:00:00","10:00:00","10:00:00+03","07:00:00+00","2024-03-01"]', '$[*].datetime() ? (@ == "2024-02-29".date())')
+= (["2024-02-29", "2024-02-29T00:00:00"])
+: 3802
+SELECT jsonb_path_query_array('["2024-02-29","2024-02-29 00:00:00","2024-02-29 03:00:00+03","2024-02-28 23:00:00","10:00:00","10:00:00+03","07:00:00+00","2024-03-01"]', '$[*].datetime() ? (@ < "2024-02-29".date())')
+= !0A000
+SELECT jsonb_path_query_array_tz('["2024-02-29","2024-02-29 00:00:00","2024-02-29 03:00:00+03","2024-02-28 23:00:00","10:00:00","10:00:00+03","07:00:00+00","2024-03-01"]', '$[*].datetime() ? (@ < "2024-02-29".date())')
+= (["2024-02-29T03:00:00+03:00", "2024-02-28T23:00:00"])
+: 3802
+SELECT jsonb_path_query_array('["2024-02-29","2024-02-29 00:00:00","2024-02-29 03:00:00+03","2024-02-28 23:00:00","10:00:00","10:00:00+03","07:00:00+00","2024-03-01"]', '$[*].datetime() ? (@ >= "2024-02-29".date())')
+= !0A000
+SELECT jsonb_path_query_array_tz('["2024-02-29","2024-02-29 00:00:00","2024-02-29 03:00:00+03","2024-02-28 23:00:00","10:00:00","10:00:00+03","07:00:00+00","2024-03-01"]', '$[*].datetime() ? (@ >= "2024-02-29".date())')
+= (["2024-02-29", "2024-02-29T00:00:00", "2024-03-01"])
+: 3802
+SELECT jsonb_path_query_array('["2024-02-29","2024-02-29 00:00:00","2024-02-29 03:00:00+03","2024-02-28 23:00:00","10:00:00","10:00:00+03","07:00:00+00","2024-03-01"]', '$[*].datetime() ? (@ != "2024-02-29".date())')
+= !0A000
+SELECT jsonb_path_query_array_tz('["2024-02-29","2024-02-29 00:00:00","2024-02-29 03:00:00+03","2024-02-28 23:00:00","10:00:00","10:00:00+03","07:00:00+00","2024-03-01"]', '$[*].datetime() ? (@ != "2024-02-29".date())')
+= (["2024-02-29T03:00:00+03:00", "2024-02-28T23:00:00", "2024-03-01"])
+: 3802
+SELECT jsonb_path_query_array('["2024-02-29","2024-02-29 00:00:00","2024-02-29 03:00:00+03","2024-02-28 23:00:00","10:00:00","10:00:00+03","07:00:00+00","2024-03-01"]', '$[*] ? (@.datetime() == "2024-02-29".date())', '{}', true)
+= !0A000
+SELECT jsonb_path_query_array('["2024-02-29","2024-02-29 00:00:00","2024-02-29 03:00:00+03","2024-02-28 23:00:00","10:00:00","10:00:00+03","07:00:00+00","2024-03-01"]', '$[*].datetime() ? (@ == "2024-02-29 00:00:00".timestamp())')
+= !0A000
+SELECT jsonb_path_query_array_tz('["2024-02-29","2024-02-29 00:00:00","2024-02-29 03:00:00+03","2024-02-28 23:00:00","10:00:00","10:00:00+03","07:00:00+00","2024-03-01"]', '$[*].datetime() ? (@ == "2024-02-29 00:00:00".timestamp())')
+= (["2024-02-29", "2024-02-29T00:00:00"])
+: 3802
+SELECT jsonb_path_query_array('["2024-02-29","2024-02-29 00:00:00","2024-02-29 03:00:00+03","2024-02-28 23:00:00","10:00:00","10:00:00+03","07:00:00+00","2024-03-01"]', '$[*].datetime() ? (@ < "2024-02-29 00:00:00".timestamp())')
+= !0A000
+SELECT jsonb_path_query_array_tz('["2024-02-29","2024-02-29 00:00:00","2024-02-29 03:00:00+03","2024-02-28 23:00:00","10:00:00","10:00:00+03","07:00:00+00","2024-03-01"]', '$[*].datetime() ? (@ < "2024-02-29 00:00:00".timestamp())')
+= (["2024-02-29T03:00:00+03:00", "2024-02-28T23:00:00"])
+: 3802
+SELECT jsonb_path_query_array('["2024-02-29","2024-02-29 00:00:00","2024-02-29 03:00:00+03","2024-02-28 23:00:00","10:00:00","10:00:00+03","07:00:00+00","2024-03-01"]', '$[*].datetime() ? (@ >= "2024-02-29 00:00:00".timestamp())')
+= !0A000
+SELECT jsonb_path_query_array_tz('["2024-02-29","2024-02-29 00:00:00","2024-02-29 03:00:00+03","2024-02-28 23:00:00","10:00:00","10:00:00+03","07:00:00+00","2024-03-01"]', '$[*].datetime() ? (@ >= "2024-02-29 00:00:00".timestamp())')
+= (["2024-02-29", "2024-02-29T00:00:00", "2024-03-01"])
+: 3802
+SELECT jsonb_path_query_array('["2024-02-29","2024-02-29 00:00:00","2024-02-29 03:00:00+03","2024-02-28 23:00:00","10:00:00","10:00:00+03","07:00:00+00","2024-03-01"]', '$[*].datetime() ? (@ != "2024-02-29 00:00:00".timestamp())')
+= !0A000
+SELECT jsonb_path_query_array_tz('["2024-02-29","2024-02-29 00:00:00","2024-02-29 03:00:00+03","2024-02-28 23:00:00","10:00:00","10:00:00+03","07:00:00+00","2024-03-01"]', '$[*].datetime() ? (@ != "2024-02-29 00:00:00".timestamp())')
+= (["2024-02-29T03:00:00+03:00", "2024-02-28T23:00:00", "2024-03-01"])
+: 3802
+SELECT jsonb_path_query_array('["2024-02-29","2024-02-29 00:00:00","2024-02-29 03:00:00+03","2024-02-28 23:00:00","10:00:00","10:00:00+03","07:00:00+00","2024-03-01"]', '$[*] ? (@.datetime() == "2024-02-29 00:00:00".timestamp())', '{}', true)
+= !0A000
+SELECT jsonb_path_query_array('["2024-02-29","2024-02-29 00:00:00","2024-02-29 03:00:00+03","2024-02-28 23:00:00","10:00:00","10:00:00+03","07:00:00+00","2024-03-01"]', '$[*].datetime() ? (@ == "2024-02-29 03:00:00+03".timestamp_tz())')
+= !0A000
+SELECT jsonb_path_query_array_tz('["2024-02-29","2024-02-29 00:00:00","2024-02-29 03:00:00+03","2024-02-28 23:00:00","10:00:00","10:00:00+03","07:00:00+00","2024-03-01"]', '$[*].datetime() ? (@ == "2024-02-29 03:00:00+03".timestamp_tz())')
+= (["2024-02-29T03:00:00+03:00"])
+: 3802
+SELECT jsonb_path_query_array('["2024-02-29","2024-02-29 00:00:00","2024-02-29 03:00:00+03","2024-02-28 23:00:00","10:00:00","10:00:00+03","07:00:00+00","2024-03-01"]', '$[*].datetime() ? (@ < "2024-02-29 03:00:00+03".timestamp_tz())')
+= !0A000
+SELECT jsonb_path_query_array_tz('["2024-02-29","2024-02-29 00:00:00","2024-02-29 03:00:00+03","2024-02-28 23:00:00","10:00:00","10:00:00+03","07:00:00+00","2024-03-01"]', '$[*].datetime() ? (@ < "2024-02-29 03:00:00+03".timestamp_tz())')
+= ([])
+: 3802
+SELECT jsonb_path_query_array('["2024-02-29","2024-02-29 00:00:00","2024-02-29 03:00:00+03","2024-02-28 23:00:00","10:00:00","10:00:00+03","07:00:00+00","2024-03-01"]', '$[*].datetime() ? (@ >= "2024-02-29 03:00:00+03".timestamp_tz())')
+= !0A000
+SELECT jsonb_path_query_array_tz('["2024-02-29","2024-02-29 00:00:00","2024-02-29 03:00:00+03","2024-02-28 23:00:00","10:00:00","10:00:00+03","07:00:00+00","2024-03-01"]', '$[*].datetime() ? (@ >= "2024-02-29 03:00:00+03".timestamp_tz())')
+= (["2024-02-29", "2024-02-29T00:00:00", "2024-02-29T03:00:00+03:00", "2024-02-28T23:00:00", "2024-03-01"])
+: 3802
+SELECT jsonb_path_query_array('["2024-02-29","2024-02-29 00:00:00","2024-02-29 03:00:00+03","2024-02-28 23:00:00","10:00:00","10:00:00+03","07:00:00+00","2024-03-01"]', '$[*].datetime() ? (@ != "2024-02-29 03:00:00+03".timestamp_tz())')
+= !0A000
+SELECT jsonb_path_query_array_tz('["2024-02-29","2024-02-29 00:00:00","2024-02-29 03:00:00+03","2024-02-28 23:00:00","10:00:00","10:00:00+03","07:00:00+00","2024-03-01"]', '$[*].datetime() ? (@ != "2024-02-29 03:00:00+03".timestamp_tz())')
+= (["2024-02-29", "2024-02-29T00:00:00", "2024-02-28T23:00:00", "2024-03-01"])
+: 3802
+SELECT jsonb_path_query_array('["2024-02-29","2024-02-29 00:00:00","2024-02-29 03:00:00+03","2024-02-28 23:00:00","10:00:00","10:00:00+03","07:00:00+00","2024-03-01"]', '$[*] ? (@.datetime() == "2024-02-29 03:00:00+03".timestamp_tz())', '{}', true)
+= !0A000
+SELECT jsonb_path_query_array('["2024-02-29","2024-02-29 00:00:00","2024-02-29 03:00:00+03","2024-02-28 23:00:00","10:00:00","10:00:00+03","07:00:00+00","2024-03-01"]', '$[*].datetime() ? (@ == "10:00:00".time())')
+= !0A000
+SELECT jsonb_path_query_array_tz('["2024-02-29","2024-02-29 00:00:00","2024-02-29 03:00:00+03","2024-02-28 23:00:00","10:00:00","10:00:00+03","07:00:00+00","2024-03-01"]', '$[*].datetime() ? (@ == "10:00:00".time())')
+= (["10:00:00"])
+: 3802
+SELECT jsonb_path_query_array('["2024-02-29","2024-02-29 00:00:00","2024-02-29 03:00:00+03","2024-02-28 23:00:00","10:00:00","10:00:00+03","07:00:00+00","2024-03-01"]', '$[*].datetime() ? (@ < "10:00:00".time())')
+= !0A000
+SELECT jsonb_path_query_array_tz('["2024-02-29","2024-02-29 00:00:00","2024-02-29 03:00:00+03","2024-02-28 23:00:00","10:00:00","10:00:00+03","07:00:00+00","2024-03-01"]', '$[*].datetime() ? (@ < "10:00:00".time())')
+= (["10:00:00+03:00", "07:00:00+00:00"])
+: 3802
+SELECT jsonb_path_query_array('["2024-02-29","2024-02-29 00:00:00","2024-02-29 03:00:00+03","2024-02-28 23:00:00","10:00:00","10:00:00+03","07:00:00+00","2024-03-01"]', '$[*].datetime() ? (@ >= "10:00:00".time())')
+= !0A000
+SELECT jsonb_path_query_array_tz('["2024-02-29","2024-02-29 00:00:00","2024-02-29 03:00:00+03","2024-02-28 23:00:00","10:00:00","10:00:00+03","07:00:00+00","2024-03-01"]', '$[*].datetime() ? (@ >= "10:00:00".time())')
+= (["10:00:00"])
+: 3802
+SELECT jsonb_path_query_array('["2024-02-29","2024-02-29 00:00:00","2024-02-29 03:00:00+03","2024-02-28 23:00:00","10:00:00","10:00:00+03","07:00:00+00","2024-03-01"]', '$[*].datetime() ? (@ != "10:00:00".time())')
+= !0A000
+SELECT jsonb_path_query_array_tz('["2024-02-29","2024-02-29 00:00:00","2024-02-29 03:00:00+03","2024-02-28 23:00:00","10:00:00","10:00:00+03","07:00:00+00","2024-03-01"]', '$[*].datetime() ? (@ != "10:00:00".time())')
+= (["10:00:00+03:00", "07:00:00+00:00"])
+: 3802
+SELECT jsonb_path_query_array('["2024-02-29","2024-02-29 00:00:00","2024-02-29 03:00:00+03","2024-02-28 23:00:00","10:00:00","10:00:00+03","07:00:00+00","2024-03-01"]', '$[*] ? (@.datetime() == "10:00:00".time())', '{}', true)
+= !0A000
+SELECT jsonb_path_query_array('["2024-02-29","2024-02-29 00:00:00","2024-02-29 03:00:00+03","2024-02-28 23:00:00","10:00:00","10:00:00+03","07:00:00+00","2024-03-01"]', '$[*].datetime() ? (@ == "10:00:00+03".time_tz())')
+= !0A000
+SELECT jsonb_path_query_array_tz('["2024-02-29","2024-02-29 00:00:00","2024-02-29 03:00:00+03","2024-02-28 23:00:00","10:00:00","10:00:00+03","07:00:00+00","2024-03-01"]', '$[*].datetime() ? (@ == "10:00:00+03".time_tz())')
+= (["10:00:00+03:00"])
+: 3802
+SELECT jsonb_path_query_array('["2024-02-29","2024-02-29 00:00:00","2024-02-29 03:00:00+03","2024-02-28 23:00:00","10:00:00","10:00:00+03","07:00:00+00","2024-03-01"]', '$[*].datetime() ? (@ < "10:00:00+03".time_tz())')
+= !0A000
+SELECT jsonb_path_query_array_tz('["2024-02-29","2024-02-29 00:00:00","2024-02-29 03:00:00+03","2024-02-28 23:00:00","10:00:00","10:00:00+03","07:00:00+00","2024-03-01"]', '$[*].datetime() ? (@ < "10:00:00+03".time_tz())')
+= ([])
+: 3802
+SELECT jsonb_path_query_array('["2024-02-29","2024-02-29 00:00:00","2024-02-29 03:00:00+03","2024-02-28 23:00:00","10:00:00","10:00:00+03","07:00:00+00","2024-03-01"]', '$[*].datetime() ? (@ >= "10:00:00+03".time_tz())')
+= !0A000
+SELECT jsonb_path_query_array_tz('["2024-02-29","2024-02-29 00:00:00","2024-02-29 03:00:00+03","2024-02-28 23:00:00","10:00:00","10:00:00+03","07:00:00+00","2024-03-01"]', '$[*].datetime() ? (@ >= "10:00:00+03".time_tz())')
+= (["10:00:00", "10:00:00+03:00", "07:00:00+00:00"])
+: 3802
+SELECT jsonb_path_query_array('["2024-02-29","2024-02-29 00:00:00","2024-02-29 03:00:00+03","2024-02-28 23:00:00","10:00:00","10:00:00+03","07:00:00+00","2024-03-01"]', '$[*].datetime() ? (@ != "10:00:00+03".time_tz())')
+= !0A000
+SELECT jsonb_path_query_array_tz('["2024-02-29","2024-02-29 00:00:00","2024-02-29 03:00:00+03","2024-02-28 23:00:00","10:00:00","10:00:00+03","07:00:00+00","2024-03-01"]', '$[*].datetime() ? (@ != "10:00:00+03".time_tz())')
+= (["10:00:00", "07:00:00+00:00"])
+: 3802
+SELECT jsonb_path_query_array('["2024-02-29","2024-02-29 00:00:00","2024-02-29 03:00:00+03","2024-02-28 23:00:00","10:00:00","10:00:00+03","07:00:00+00","2024-03-01"]', '$[*] ? (@.datetime() == "10:00:00+03".time_tz())', '{}', true)
+= !0A000
+SELECT jsonb_path_query_array('["2024-02-29","2024-02-29 00:00:00","2024-02-29 03:00:00+03","2024-02-28 23:00:00","10:00:00","10:00:00+03","07:00:00+00","2024-03-01"]', '$[*].datetime() ? (@ == "2024-02-29")')
+= ([])
+: 3802
+SELECT jsonb_path_query_array_tz('["2024-02-29","2024-02-29 00:00:00","2024-02-29 03:00:00+03","2024-02-28 23:00:00","10:00:00","10:00:00+03","07:00:00+00","2024-03-01"]', '$[*].datetime() ? (@ == "2024-02-29")')
+= ([])
+: 3802
+SELECT jsonb_path_query_array('["2024-02-29","2024-02-29 00:00:00","2024-02-29 03:00:00+03","2024-02-28 23:00:00","10:00:00","10:00:00+03","07:00:00+00","2024-03-01"]', '$[*].datetime() ? (@ < "2024-02-29")')
+= ([])
+: 3802
+SELECT jsonb_path_query_array_tz('["2024-02-29","2024-02-29 00:00:00","2024-02-29 03:00:00+03","2024-02-28 23:00:00","10:00:00","10:00:00+03","07:00:00+00","2024-03-01"]', '$[*].datetime() ? (@ < "2024-02-29")')
+= ([])
+: 3802
+SELECT jsonb_path_query_array('["2024-02-29","2024-02-29 00:00:00","2024-02-29 03:00:00+03","2024-02-28 23:00:00","10:00:00","10:00:00+03","07:00:00+00","2024-03-01"]', '$[*].datetime() ? (@ >= "2024-02-29")')
+= ([])
+: 3802
+SELECT jsonb_path_query_array_tz('["2024-02-29","2024-02-29 00:00:00","2024-02-29 03:00:00+03","2024-02-28 23:00:00","10:00:00","10:00:00+03","07:00:00+00","2024-03-01"]', '$[*].datetime() ? (@ >= "2024-02-29")')
+= ([])
+: 3802
+SELECT jsonb_path_query_array('["2024-02-29","2024-02-29 00:00:00","2024-02-29 03:00:00+03","2024-02-28 23:00:00","10:00:00","10:00:00+03","07:00:00+00","2024-03-01"]', '$[*].datetime() ? (@ != "2024-02-29")')
+= ([])
+: 3802
+SELECT jsonb_path_query_array_tz('["2024-02-29","2024-02-29 00:00:00","2024-02-29 03:00:00+03","2024-02-28 23:00:00","10:00:00","10:00:00+03","07:00:00+00","2024-03-01"]', '$[*].datetime() ? (@ != "2024-02-29")')
+= ([])
+: 3802
+SELECT jsonb_path_query_array('["2024-02-29","2024-02-29 00:00:00","2024-02-29 03:00:00+03","2024-02-28 23:00:00","10:00:00","10:00:00+03","07:00:00+00","2024-03-01"]', '$[*] ? (@.datetime() == "2024-02-29")', '{}', true)
+= ([])
+: 3802
+SELECT jsonb_path_query('"2024-02-29"', '$.datetime() ? (@ starts with "2024")')
+= ()
+: 3802
+SELECT jsonb_path_query('"2024-02-29"', '$.datetime() ? (@ like_regex "^2024")')
+= ()
+: 3802
+SELECT jsonb_path_query('"2024-02-29"', '$.datetime().datetime()')
+= !22031
+SELECT jsonb_path_query('"2024-02-29"', '$.datetime().double()')
+= !22036
+SELECT jsonb_path_query('"2024-02-29"', '$.datetime().boolean()')
+= !22036
+SELECT jsonb_path_query('"2024-02-29"', '$.datetime().size()')
+= (1)
+: 3802
+SELECT jsonb_path_query('"2024-02-29"', '$.datetime() == null')
+= (false)
+: 3802
+SELECT jsonb_path_query('"2024-02-29"', '$.datetime() + 1')
+= !22038
+SELECT jsonb_path_query('"2024-02-29"', '$.datetime().a')
+= ()
+: 3802
+SELECT jsonb_path_exists('"2024-02-29"', '$.time()', '{}', true)
+= (NULL)
+: 16
+SELECT '"2024-02-29"' @? '$.time()', '"2024-02-29"' @? '$.date()'
+= (NULL,t)
+: 16,16
+
+# conversions
+SELECT jsonb_path_query_array('1.5', '$.double()')
+= ([1.5])
+: 3802
+SELECT jsonb_path_query_array('"1.5"', '$.double()')
+= ([1.5])
+: 3802
+SELECT jsonb_path_query_array('"12"', '$.double()')
+= ([12])
+: 3802
+SELECT jsonb_path_query_array('"abc"', '$.double()')
+= !22036
+SELECT jsonb_path_query_array('true', '$.double()')
+= !22036
+SELECT jsonb_path_query_array('"true"', '$.double()')
+= !22036
+SELECT jsonb_path_query_array('"t"', '$.double()')
+= !22036
+SELECT jsonb_path_query_array('"on"', '$.double()')
+= !22036
+SELECT jsonb_path_query_array('0', '$.double()')
+= ([0])
+: 3802
+SELECT jsonb_path_query_array('1', '$.double()')
+= ([1])
+: 3802
+SELECT jsonb_path_query_array('2', '$.double()')
+= ([2])
+: 3802
+SELECT jsonb_path_query_array('"1"', '$.double()')
+= ([1])
+: 3802
+SELECT jsonb_path_query_array('null', '$.double()')
+= !22036
+SELECT jsonb_path_query_array('"nan"', '$.double()')
+= !22036
+SELECT jsonb_path_query_array('"inf"', '$.double()')
+= !22036
+SELECT jsonb_path_query_array('1e10', '$.double()')
+= ([10000000000])
+: 3802
+SELECT jsonb_path_query_array('"99999999999"', '$.double()')
+= ([99999999999])
+: 3802
+SELECT jsonb_path_query_array('"1e400"', '$.double()')
+= !22036
+SELECT jsonb_path_query_array('-2.5', '$.double()')
+= ([-2.5])
+: 3802
+SELECT jsonb_path_query_array('2.5', '$.double()')
+= ([2.5])
+: 3802
+SELECT jsonb_path_query_array('[1,"2"]', '$.double()')
+= ([1, 2])
+: 3802
+SELECT jsonb_path_query_array('{}', '$.double()')
+= !22036
+SELECT jsonb_path_query_array('123.456', '$.double()')
+= ([123.456])
+: 3802
+SELECT jsonb_path_query_array('1.5', '$.number()')
+= ([1.5])
+: 3802
+SELECT jsonb_path_query_array('"1.5"', '$.number()')
+= ([1.5])
+: 3802
+SELECT jsonb_path_query_array('"12"', '$.number()')
+= ([12])
+: 3802
+SELECT jsonb_path_query_array('"abc"', '$.number()')
+= !22036
+SELECT jsonb_path_query_array('true', '$.number()')
+= !22036
+SELECT jsonb_path_query_array('"true"', '$.number()')
+= !22036
+SELECT jsonb_path_query_array('"t"', '$.number()')
+= !22036
+SELECT jsonb_path_query_array('"on"', '$.number()')
+= !22036
+SELECT jsonb_path_query_array('0', '$.number()')
+= ([0])
+: 3802
+SELECT jsonb_path_query_array('1', '$.number()')
+= ([1])
+: 3802
+SELECT jsonb_path_query_array('2', '$.number()')
+= ([2])
+: 3802
+SELECT jsonb_path_query_array('"1"', '$.number()')
+= ([1])
+: 3802
+SELECT jsonb_path_query_array('null', '$.number()')
+= !22036
+SELECT jsonb_path_query_array('"nan"', '$.number()')
+= !22036
+SELECT jsonb_path_query_array('"inf"', '$.number()')
+= !22036
+SELECT jsonb_path_query_array('1e10', '$.number()')
+= ([10000000000])
+: 3802
+SELECT jsonb_path_query_array('"99999999999"', '$.number()')
+= ([99999999999])
+: 3802
+SELECT jsonb_path_query_array('"1e400"', '$.number()')
+= ([10000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000])
+: 3802
+SELECT jsonb_path_query_array('-2.5', '$.number()')
+= ([-2.5])
+: 3802
+SELECT jsonb_path_query_array('2.5', '$.number()')
+= ([2.5])
+: 3802
+SELECT jsonb_path_query_array('[1,"2"]', '$.number()')
+= ([1, 2])
+: 3802
+SELECT jsonb_path_query_array('{}', '$.number()')
+= !22036
+SELECT jsonb_path_query_array('123.456', '$.number()')
+= ([123.456])
+: 3802
+SELECT jsonb_path_query_array('1.5', '$.integer()')
+= ([2])
+: 3802
+SELECT jsonb_path_query_array('"1.5"', '$.integer()')
+= !22036
+SELECT jsonb_path_query_array('"12"', '$.integer()')
+= ([12])
+: 3802
+SELECT jsonb_path_query_array('"abc"', '$.integer()')
+= !22036
+SELECT jsonb_path_query_array('true', '$.integer()')
+= !22036
+SELECT jsonb_path_query_array('"true"', '$.integer()')
+= !22036
+SELECT jsonb_path_query_array('"t"', '$.integer()')
+= !22036
+SELECT jsonb_path_query_array('"on"', '$.integer()')
+= !22036
+SELECT jsonb_path_query_array('0', '$.integer()')
+= ([0])
+: 3802
+SELECT jsonb_path_query_array('1', '$.integer()')
+= ([1])
+: 3802
+SELECT jsonb_path_query_array('2', '$.integer()')
+= ([2])
+: 3802
+SELECT jsonb_path_query_array('"1"', '$.integer()')
+= ([1])
+: 3802
+SELECT jsonb_path_query_array('null', '$.integer()')
+= !22036
+SELECT jsonb_path_query_array('"nan"', '$.integer()')
+= !22036
+SELECT jsonb_path_query_array('"inf"', '$.integer()')
+= !22036
+SELECT jsonb_path_query_array('1e10', '$.integer()')
+= !22036
+SELECT jsonb_path_query_array('"99999999999"', '$.integer()')
+= !22036
+SELECT jsonb_path_query_array('"1e400"', '$.integer()')
+= !22036
+SELECT jsonb_path_query_array('-2.5', '$.integer()')
+= ([-3])
+: 3802
+SELECT jsonb_path_query_array('2.5', '$.integer()')
+= ([3])
+: 3802
+SELECT jsonb_path_query_array('[1,"2"]', '$.integer()')
+= ([1, 2])
+: 3802
+SELECT jsonb_path_query_array('{}', '$.integer()')
+= !22036
+SELECT jsonb_path_query_array('123.456', '$.integer()')
+= ([123])
+: 3802
+SELECT jsonb_path_query_array('1.5', '$.bigint()')
+= ([2])
+: 3802
+SELECT jsonb_path_query_array('"1.5"', '$.bigint()')
+= !22036
+SELECT jsonb_path_query_array('"12"', '$.bigint()')
+= ([12])
+: 3802
+SELECT jsonb_path_query_array('"abc"', '$.bigint()')
+= !22036
+SELECT jsonb_path_query_array('true', '$.bigint()')
+= !22036
+SELECT jsonb_path_query_array('"true"', '$.bigint()')
+= !22036
+SELECT jsonb_path_query_array('"t"', '$.bigint()')
+= !22036
+SELECT jsonb_path_query_array('"on"', '$.bigint()')
+= !22036
+SELECT jsonb_path_query_array('0', '$.bigint()')
+= ([0])
+: 3802
+SELECT jsonb_path_query_array('1', '$.bigint()')
+= ([1])
+: 3802
+SELECT jsonb_path_query_array('2', '$.bigint()')
+= ([2])
+: 3802
+SELECT jsonb_path_query_array('"1"', '$.bigint()')
+= ([1])
+: 3802
+SELECT jsonb_path_query_array('null', '$.bigint()')
+= !22036
+SELECT jsonb_path_query_array('"nan"', '$.bigint()')
+= !22036
+SELECT jsonb_path_query_array('"inf"', '$.bigint()')
+= !22036
+SELECT jsonb_path_query_array('1e10', '$.bigint()')
+= ([10000000000])
+: 3802
+SELECT jsonb_path_query_array('"99999999999"', '$.bigint()')
+= ([99999999999])
+: 3802
+SELECT jsonb_path_query_array('"1e400"', '$.bigint()')
+= !22036
+SELECT jsonb_path_query_array('-2.5', '$.bigint()')
+= ([-3])
+: 3802
+SELECT jsonb_path_query_array('2.5', '$.bigint()')
+= ([3])
+: 3802
+SELECT jsonb_path_query_array('[1,"2"]', '$.bigint()')
+= ([1, 2])
+: 3802
+SELECT jsonb_path_query_array('{}', '$.bigint()')
+= !22036
+SELECT jsonb_path_query_array('123.456', '$.bigint()')
+= ([123])
+: 3802
+SELECT jsonb_path_query_array('1.5', '$.decimal()')
+= ([1.5])
+: 3802
+SELECT jsonb_path_query_array('"1.5"', '$.decimal()')
+= ([1.5])
+: 3802
+SELECT jsonb_path_query_array('"12"', '$.decimal()')
+= ([12])
+: 3802
+SELECT jsonb_path_query_array('"abc"', '$.decimal()')
+= !22036
+SELECT jsonb_path_query_array('true', '$.decimal()')
+= !22036
+SELECT jsonb_path_query_array('"true"', '$.decimal()')
+= !22036
+SELECT jsonb_path_query_array('"t"', '$.decimal()')
+= !22036
+SELECT jsonb_path_query_array('"on"', '$.decimal()')
+= !22036
+SELECT jsonb_path_query_array('0', '$.decimal()')
+= ([0])
+: 3802
+SELECT jsonb_path_query_array('1', '$.decimal()')
+= ([1])
+: 3802
+SELECT jsonb_path_query_array('2', '$.decimal()')
+= ([2])
+: 3802
+SELECT jsonb_path_query_array('"1"', '$.decimal()')
+= ([1])
+: 3802
+SELECT jsonb_path_query_array('null', '$.decimal()')
+= !22036
+SELECT jsonb_path_query_array('"nan"', '$.decimal()')
+= !22036
+SELECT jsonb_path_query_array('"inf"', '$.decimal()')
+= !22036
+SELECT jsonb_path_query_array('1e10', '$.decimal()')
+= ([10000000000])
+: 3802
+SELECT jsonb_path_query_array('"99999999999"', '$.decimal()')
+= ([99999999999])
+: 3802
+SELECT jsonb_path_query_array('"1e400"', '$.decimal()')
+= ([10000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000])
+: 3802
+SELECT jsonb_path_query_array('-2.5', '$.decimal()')
+= ([-2.5])
+: 3802
+SELECT jsonb_path_query_array('2.5', '$.decimal()')
+= ([2.5])
+: 3802
+SELECT jsonb_path_query_array('[1,"2"]', '$.decimal()')
+= ([1, 2])
+: 3802
+SELECT jsonb_path_query_array('{}', '$.decimal()')
+= !22036
+SELECT jsonb_path_query_array('123.456', '$.decimal()')
+= ([123.456])
+: 3802
+SELECT jsonb_path_query_array('1.5', '$.decimal(5,1)')
+= ([1.5])
+: 3802
+SELECT jsonb_path_query_array('"1.5"', '$.decimal(5,1)')
+= ([1.5])
+: 3802
+SELECT jsonb_path_query_array('"12"', '$.decimal(5,1)')
+= ([12.0])
+: 3802
+SELECT jsonb_path_query_array('"abc"', '$.decimal(5,1)')
+= !22036
+SELECT jsonb_path_query_array('true', '$.decimal(5,1)')
+= !22036
+SELECT jsonb_path_query_array('"true"', '$.decimal(5,1)')
+= !22036
+SELECT jsonb_path_query_array('"t"', '$.decimal(5,1)')
+= !22036
+SELECT jsonb_path_query_array('"on"', '$.decimal(5,1)')
+= !22036
+SELECT jsonb_path_query_array('0', '$.decimal(5,1)')
+= ([0.0])
+: 3802
+SELECT jsonb_path_query_array('1', '$.decimal(5,1)')
+= ([1.0])
+: 3802
+SELECT jsonb_path_query_array('2', '$.decimal(5,1)')
+= ([2.0])
+: 3802
+SELECT jsonb_path_query_array('"1"', '$.decimal(5,1)')
+= ([1.0])
+: 3802
+SELECT jsonb_path_query_array('null', '$.decimal(5,1)')
+= !22036
+SELECT jsonb_path_query_array('"nan"', '$.decimal(5,1)')
+= !22036
+SELECT jsonb_path_query_array('"inf"', '$.decimal(5,1)')
+= !22036
+SELECT jsonb_path_query_array('1e10', '$.decimal(5,1)')
+= !22036
+SELECT jsonb_path_query_array('"99999999999"', '$.decimal(5,1)')
+= !22036
+SELECT jsonb_path_query_array('"1e400"', '$.decimal(5,1)')
+= !22036
+SELECT jsonb_path_query_array('-2.5', '$.decimal(5,1)')
+= ([-2.5])
+: 3802
+SELECT jsonb_path_query_array('2.5', '$.decimal(5,1)')
+= ([2.5])
+: 3802
+SELECT jsonb_path_query_array('[1,"2"]', '$.decimal(5,1)')
+= ([1.0, 2.0])
+: 3802
+SELECT jsonb_path_query_array('{}', '$.decimal(5,1)')
+= !22036
+SELECT jsonb_path_query_array('123.456', '$.decimal(5,1)')
+= ([123.5])
+: 3802
+SELECT jsonb_path_query_array('1.5', '$.decimal(3)')
+= ([2])
+: 3802
+SELECT jsonb_path_query_array('"1.5"', '$.decimal(3)')
+= ([2])
+: 3802
+SELECT jsonb_path_query_array('"12"', '$.decimal(3)')
+= ([12])
+: 3802
+SELECT jsonb_path_query_array('"abc"', '$.decimal(3)')
+= !22036
+SELECT jsonb_path_query_array('true', '$.decimal(3)')
+= !22036
+SELECT jsonb_path_query_array('"true"', '$.decimal(3)')
+= !22036
+SELECT jsonb_path_query_array('"t"', '$.decimal(3)')
+= !22036
+SELECT jsonb_path_query_array('"on"', '$.decimal(3)')
+= !22036
+SELECT jsonb_path_query_array('0', '$.decimal(3)')
+= ([0])
+: 3802
+SELECT jsonb_path_query_array('1', '$.decimal(3)')
+= ([1])
+: 3802
+SELECT jsonb_path_query_array('2', '$.decimal(3)')
+= ([2])
+: 3802
+SELECT jsonb_path_query_array('"1"', '$.decimal(3)')
+= ([1])
+: 3802
+SELECT jsonb_path_query_array('null', '$.decimal(3)')
+= !22036
+SELECT jsonb_path_query_array('"nan"', '$.decimal(3)')
+= !22036
+SELECT jsonb_path_query_array('"inf"', '$.decimal(3)')
+= !22036
+SELECT jsonb_path_query_array('1e10', '$.decimal(3)')
+= !22036
+SELECT jsonb_path_query_array('"99999999999"', '$.decimal(3)')
+= !22036
+SELECT jsonb_path_query_array('"1e400"', '$.decimal(3)')
+= !22036
+SELECT jsonb_path_query_array('-2.5', '$.decimal(3)')
+= ([-3])
+: 3802
+SELECT jsonb_path_query_array('2.5', '$.decimal(3)')
+= ([3])
+: 3802
+SELECT jsonb_path_query_array('[1,"2"]', '$.decimal(3)')
+= ([1, 2])
+: 3802
+SELECT jsonb_path_query_array('{}', '$.decimal(3)')
+= !22036
+SELECT jsonb_path_query_array('123.456', '$.decimal(3)')
+= ([123])
+: 3802
+SELECT jsonb_path_query_array('1.5', '$.decimal(2,1)')
+= ([1.5])
+: 3802
+SELECT jsonb_path_query_array('"1.5"', '$.decimal(2,1)')
+= ([1.5])
+: 3802
+SELECT jsonb_path_query_array('"12"', '$.decimal(2,1)')
+= !22036
+SELECT jsonb_path_query_array('"abc"', '$.decimal(2,1)')
+= !22036
+SELECT jsonb_path_query_array('true', '$.decimal(2,1)')
+= !22036
+SELECT jsonb_path_query_array('"true"', '$.decimal(2,1)')
+= !22036
+SELECT jsonb_path_query_array('"t"', '$.decimal(2,1)')
+= !22036
+SELECT jsonb_path_query_array('"on"', '$.decimal(2,1)')
+= !22036
+SELECT jsonb_path_query_array('0', '$.decimal(2,1)')
+= ([0.0])
+: 3802
+SELECT jsonb_path_query_array('1', '$.decimal(2,1)')
+= ([1.0])
+: 3802
+SELECT jsonb_path_query_array('2', '$.decimal(2,1)')
+= ([2.0])
+: 3802
+SELECT jsonb_path_query_array('"1"', '$.decimal(2,1)')
+= ([1.0])
+: 3802
+SELECT jsonb_path_query_array('null', '$.decimal(2,1)')
+= !22036
+SELECT jsonb_path_query_array('"nan"', '$.decimal(2,1)')
+= !22036
+SELECT jsonb_path_query_array('"inf"', '$.decimal(2,1)')
+= !22036
+SELECT jsonb_path_query_array('1e10', '$.decimal(2,1)')
+= !22036
+SELECT jsonb_path_query_array('"99999999999"', '$.decimal(2,1)')
+= !22036
+SELECT jsonb_path_query_array('"1e400"', '$.decimal(2,1)')
+= !22036
+SELECT jsonb_path_query_array('-2.5', '$.decimal(2,1)')
+= ([-2.5])
+: 3802
+SELECT jsonb_path_query_array('2.5', '$.decimal(2,1)')
+= ([2.5])
+: 3802
+SELECT jsonb_path_query_array('[1,"2"]', '$.decimal(2,1)')
+= ([1.0, 2.0])
+: 3802
+SELECT jsonb_path_query_array('{}', '$.decimal(2,1)')
+= !22036
+SELECT jsonb_path_query_array('123.456', '$.decimal(2,1)')
+= !22036
+SELECT jsonb_path_query_array('1.5', '$.boolean()')
+= !22036
+SELECT jsonb_path_query_array('"1.5"', '$.boolean()')
+= !22036
+SELECT jsonb_path_query_array('"12"', '$.boolean()')
+= !22036
+SELECT jsonb_path_query_array('"abc"', '$.boolean()')
+= !22036
+SELECT jsonb_path_query_array('true', '$.boolean()')
+= ([true])
+: 3802
+SELECT jsonb_path_query_array('"true"', '$.boolean()')
+= ([true])
+: 3802
+SELECT jsonb_path_query_array('"t"', '$.boolean()')
+= ([true])
+: 3802
+SELECT jsonb_path_query_array('"on"', '$.boolean()')
+= ([true])
+: 3802
+SELECT jsonb_path_query_array('0', '$.boolean()')
+= ([false])
+: 3802
+SELECT jsonb_path_query_array('1', '$.boolean()')
+= ([true])
+: 3802
+SELECT jsonb_path_query_array('2', '$.boolean()')
+= ([true])
+: 3802
+SELECT jsonb_path_query_array('"1"', '$.boolean()')
+= ([true])
+: 3802
+SELECT jsonb_path_query_array('null', '$.boolean()')
+= !22036
+SELECT jsonb_path_query_array('"nan"', '$.boolean()')
+= !22036
+SELECT jsonb_path_query_array('"inf"', '$.boolean()')
+= !22036
+SELECT jsonb_path_query_array('1e10', '$.boolean()')
+= !22036
+SELECT jsonb_path_query_array('"99999999999"', '$.boolean()')
+= !22036
+SELECT jsonb_path_query_array('"1e400"', '$.boolean()')
+= !22036
+SELECT jsonb_path_query_array('-2.5', '$.boolean()')
+= !22036
+SELECT jsonb_path_query_array('2.5', '$.boolean()')
+= !22036
+SELECT jsonb_path_query_array('[1,"2"]', '$.boolean()')
+= !22036
+SELECT jsonb_path_query_array('{}', '$.boolean()')
+= !22036
+SELECT jsonb_path_query_array('123.456', '$.boolean()')
+= !22036
+SELECT jsonb_path_query_array('1.5', '$.string()')
+= (["1.5"])
+: 3802
+SELECT jsonb_path_query_array('"1.5"', '$.string()')
+= (["1.5"])
+: 3802
+SELECT jsonb_path_query_array('"12"', '$.string()')
+= (["12"])
+: 3802
+SELECT jsonb_path_query_array('"abc"', '$.string()')
+= (["abc"])
+: 3802
+SELECT jsonb_path_query_array('true', '$.string()')
+= (["true"])
+: 3802
+SELECT jsonb_path_query_array('"true"', '$.string()')
+= (["true"])
+: 3802
+SELECT jsonb_path_query_array('"t"', '$.string()')
+= (["t"])
+: 3802
+SELECT jsonb_path_query_array('"on"', '$.string()')
+= (["on"])
+: 3802
+SELECT jsonb_path_query_array('0', '$.string()')
+= (["0"])
+: 3802
+SELECT jsonb_path_query_array('1', '$.string()')
+= (["1"])
+: 3802
+SELECT jsonb_path_query_array('2', '$.string()')
+= (["2"])
+: 3802
+SELECT jsonb_path_query_array('"1"', '$.string()')
+= (["1"])
+: 3802
+SELECT jsonb_path_query_array('null', '$.string()')
+= !22036
+SELECT jsonb_path_query_array('"nan"', '$.string()')
+= (["nan"])
+: 3802
+SELECT jsonb_path_query_array('"inf"', '$.string()')
+= (["inf"])
+: 3802
+SELECT jsonb_path_query_array('1e10', '$.string()')
+= (["10000000000"])
+: 3802
+SELECT jsonb_path_query_array('"99999999999"', '$.string()')
+= (["99999999999"])
+: 3802
+SELECT jsonb_path_query_array('"1e400"', '$.string()')
+= (["1e400"])
+: 3802
+SELECT jsonb_path_query_array('-2.5', '$.string()')
+= (["-2.5"])
+: 3802
+SELECT jsonb_path_query_array('2.5', '$.string()')
+= (["2.5"])
+: 3802
+SELECT jsonb_path_query_array('[1,"2"]', '$.string()')
+= (["1", "2"])
+: 3802
+SELECT jsonb_path_query_array('{}', '$.string()')
+= !22036
+SELECT jsonb_path_query_array('123.456', '$.string()')
+= (["123.456"])
+: 3802
+SELECT jsonb_path_query_array('1.5', '$.abs()')
+= ([1.5])
+: 3802
+SELECT jsonb_path_query_array('"1.5"', '$.abs()')
+= !22036
+SELECT jsonb_path_query_array('"12"', '$.abs()')
+= !22036
+SELECT jsonb_path_query_array('"abc"', '$.abs()')
+= !22036
+SELECT jsonb_path_query_array('true', '$.abs()')
+= !22036
+SELECT jsonb_path_query_array('"true"', '$.abs()')
+= !22036
+SELECT jsonb_path_query_array('"t"', '$.abs()')
+= !22036
+SELECT jsonb_path_query_array('"on"', '$.abs()')
+= !22036
+SELECT jsonb_path_query_array('0', '$.abs()')
+= ([0])
+: 3802
+SELECT jsonb_path_query_array('1', '$.abs()')
+= ([1])
+: 3802
+SELECT jsonb_path_query_array('2', '$.abs()')
+= ([2])
+: 3802
+SELECT jsonb_path_query_array('"1"', '$.abs()')
+= !22036
+SELECT jsonb_path_query_array('null', '$.abs()')
+= !22036
+SELECT jsonb_path_query_array('"nan"', '$.abs()')
+= !22036
+SELECT jsonb_path_query_array('"inf"', '$.abs()')
+= !22036
+SELECT jsonb_path_query_array('1e10', '$.abs()')
+= ([10000000000])
+: 3802
+SELECT jsonb_path_query_array('"99999999999"', '$.abs()')
+= !22036
+SELECT jsonb_path_query_array('"1e400"', '$.abs()')
+= !22036
+SELECT jsonb_path_query_array('-2.5', '$.abs()')
+= ([2.5])
+: 3802
+SELECT jsonb_path_query_array('2.5', '$.abs()')
+= ([2.5])
+: 3802
+SELECT jsonb_path_query_array('[1,"2"]', '$.abs()')
+= !22036
+SELECT jsonb_path_query_array('{}', '$.abs()')
+= !22036
+SELECT jsonb_path_query_array('123.456', '$.abs()')
+= ([123.456])
+: 3802
+SELECT jsonb_path_query_array('1.5', '$.floor()')
+= ([1])
+: 3802
+SELECT jsonb_path_query_array('"1.5"', '$.floor()')
+= !22036
+SELECT jsonb_path_query_array('"12"', '$.floor()')
+= !22036
+SELECT jsonb_path_query_array('"abc"', '$.floor()')
+= !22036
+SELECT jsonb_path_query_array('true', '$.floor()')
+= !22036
+SELECT jsonb_path_query_array('"true"', '$.floor()')
+= !22036
+SELECT jsonb_path_query_array('"t"', '$.floor()')
+= !22036
+SELECT jsonb_path_query_array('"on"', '$.floor()')
+= !22036
+SELECT jsonb_path_query_array('0', '$.floor()')
+= ([0])
+: 3802
+SELECT jsonb_path_query_array('1', '$.floor()')
+= ([1])
+: 3802
+SELECT jsonb_path_query_array('2', '$.floor()')
+= ([2])
+: 3802
+SELECT jsonb_path_query_array('"1"', '$.floor()')
+= !22036
+SELECT jsonb_path_query_array('null', '$.floor()')
+= !22036
+SELECT jsonb_path_query_array('"nan"', '$.floor()')
+= !22036
+SELECT jsonb_path_query_array('"inf"', '$.floor()')
+= !22036
+SELECT jsonb_path_query_array('1e10', '$.floor()')
+= ([10000000000])
+: 3802
+SELECT jsonb_path_query_array('"99999999999"', '$.floor()')
+= !22036
+SELECT jsonb_path_query_array('"1e400"', '$.floor()')
+= !22036
+SELECT jsonb_path_query_array('-2.5', '$.floor()')
+= ([-3])
+: 3802
+SELECT jsonb_path_query_array('2.5', '$.floor()')
+= ([2])
+: 3802
+SELECT jsonb_path_query_array('[1,"2"]', '$.floor()')
+= !22036
+SELECT jsonb_path_query_array('{}', '$.floor()')
+= !22036
+SELECT jsonb_path_query_array('123.456', '$.floor()')
+= ([123])
+: 3802
+SELECT jsonb_path_query_array('1.5', '$.ceiling()')
+= ([2])
+: 3802
+SELECT jsonb_path_query_array('"1.5"', '$.ceiling()')
+= !22036
+SELECT jsonb_path_query_array('"12"', '$.ceiling()')
+= !22036
+SELECT jsonb_path_query_array('"abc"', '$.ceiling()')
+= !22036
+SELECT jsonb_path_query_array('true', '$.ceiling()')
+= !22036
+SELECT jsonb_path_query_array('"true"', '$.ceiling()')
+= !22036
+SELECT jsonb_path_query_array('"t"', '$.ceiling()')
+= !22036
+SELECT jsonb_path_query_array('"on"', '$.ceiling()')
+= !22036
+SELECT jsonb_path_query_array('0', '$.ceiling()')
+= ([0])
+: 3802
+SELECT jsonb_path_query_array('1', '$.ceiling()')
+= ([1])
+: 3802
+SELECT jsonb_path_query_array('2', '$.ceiling()')
+= ([2])
+: 3802
+SELECT jsonb_path_query_array('"1"', '$.ceiling()')
+= !22036
+SELECT jsonb_path_query_array('null', '$.ceiling()')
+= !22036
+SELECT jsonb_path_query_array('"nan"', '$.ceiling()')
+= !22036
+SELECT jsonb_path_query_array('"inf"', '$.ceiling()')
+= !22036
+SELECT jsonb_path_query_array('1e10', '$.ceiling()')
+= ([10000000000])
+: 3802
+SELECT jsonb_path_query_array('"99999999999"', '$.ceiling()')
+= !22036
+SELECT jsonb_path_query_array('"1e400"', '$.ceiling()')
+= !22036
+SELECT jsonb_path_query_array('-2.5', '$.ceiling()')
+= ([-2])
+: 3802
+SELECT jsonb_path_query_array('2.5', '$.ceiling()')
+= ([3])
+: 3802
+SELECT jsonb_path_query_array('[1,"2"]', '$.ceiling()')
+= !22036
+SELECT jsonb_path_query_array('{}', '$.ceiling()')
+= !22036
+SELECT jsonb_path_query_array('123.456', '$.ceiling()')
+= ([124])
+: 3802
+SELECT jsonb_path_query_array('1.5', '$.size()')
+= ([1])
+: 3802
+SELECT jsonb_path_query_array('"1.5"', '$.size()')
+= ([1])
+: 3802
+SELECT jsonb_path_query_array('"12"', '$.size()')
+= ([1])
+: 3802
+SELECT jsonb_path_query_array('"abc"', '$.size()')
+= ([1])
+: 3802
+SELECT jsonb_path_query_array('true', '$.size()')
+= ([1])
+: 3802
+SELECT jsonb_path_query_array('"true"', '$.size()')
+= ([1])
+: 3802
+SELECT jsonb_path_query_array('"t"', '$.size()')
+= ([1])
+: 3802
+SELECT jsonb_path_query_array('"on"', '$.size()')
+= ([1])
+: 3802
+SELECT jsonb_path_query_array('0', '$.size()')
+= ([1])
+: 3802
+SELECT jsonb_path_query_array('1', '$.size()')
+= ([1])
+: 3802
+SELECT jsonb_path_query_array('2', '$.size()')
+= ([1])
+: 3802
+SELECT jsonb_path_query_array('"1"', '$.size()')
+= ([1])
+: 3802
+SELECT jsonb_path_query_array('null', '$.size()')
+= ([1])
+: 3802
+SELECT jsonb_path_query_array('"nan"', '$.size()')
+= ([1])
+: 3802
+SELECT jsonb_path_query_array('"inf"', '$.size()')
+= ([1])
+: 3802
+SELECT jsonb_path_query_array('1e10', '$.size()')
+= ([1])
+: 3802
+SELECT jsonb_path_query_array('"99999999999"', '$.size()')
+= ([1])
+: 3802
+SELECT jsonb_path_query_array('"1e400"', '$.size()')
+= ([1])
+: 3802
+SELECT jsonb_path_query_array('-2.5', '$.size()')
+= ([1])
+: 3802
+SELECT jsonb_path_query_array('2.5', '$.size()')
+= ([1])
+: 3802
+SELECT jsonb_path_query_array('[1,"2"]', '$.size()')
+= ([2])
+: 3802
+SELECT jsonb_path_query_array('{}', '$.size()')
+= ([1])
+: 3802
+SELECT jsonb_path_query_array('123.456', '$.size()')
+= ([1])
+: 3802
+SELECT jsonb_path_query_array('1.5', '$.type()')
+= (["number"])
+: 3802
+SELECT jsonb_path_query_array('"1.5"', '$.type()')
+= (["string"])
+: 3802
+SELECT jsonb_path_query_array('"12"', '$.type()')
+= (["string"])
+: 3802
+SELECT jsonb_path_query_array('"abc"', '$.type()')
+= (["string"])
+: 3802
+SELECT jsonb_path_query_array('true', '$.type()')
+= (["boolean"])
+: 3802
+SELECT jsonb_path_query_array('"true"', '$.type()')
+= (["string"])
+: 3802
+SELECT jsonb_path_query_array('"t"', '$.type()')
+= (["string"])
+: 3802
+SELECT jsonb_path_query_array('"on"', '$.type()')
+= (["string"])
+: 3802
+SELECT jsonb_path_query_array('0', '$.type()')
+= (["number"])
+: 3802
+SELECT jsonb_path_query_array('1', '$.type()')
+= (["number"])
+: 3802
+SELECT jsonb_path_query_array('2', '$.type()')
+= (["number"])
+: 3802
+SELECT jsonb_path_query_array('"1"', '$.type()')
+= (["string"])
+: 3802
+SELECT jsonb_path_query_array('null', '$.type()')
+= (["null"])
+: 3802
+SELECT jsonb_path_query_array('"nan"', '$.type()')
+= (["string"])
+: 3802
+SELECT jsonb_path_query_array('"inf"', '$.type()')
+= (["string"])
+: 3802
+SELECT jsonb_path_query_array('1e10', '$.type()')
+= (["number"])
+: 3802
+SELECT jsonb_path_query_array('"99999999999"', '$.type()')
+= (["string"])
+: 3802
+SELECT jsonb_path_query_array('"1e400"', '$.type()')
+= (["string"])
+: 3802
+SELECT jsonb_path_query_array('-2.5', '$.type()')
+= (["number"])
+: 3802
+SELECT jsonb_path_query_array('2.5', '$.type()')
+= (["number"])
+: 3802
+SELECT jsonb_path_query_array('[1,"2"]', '$.type()')
+= (["array"])
+: 3802
+SELECT jsonb_path_query_array('{}', '$.type()')
+= (["object"])
+: 3802
+SELECT jsonb_path_query_array('123.456', '$.type()')
+= (["number"])
+: 3802
+SELECT jsonb_path_query('12.5', '$.decimal(0)')
+= !22023
+SELECT jsonb_path_query('12.5', '$.decimal(1001)')
+= !22023
+SELECT jsonb_path_query('12.5', '$.decimal(5,1001)')
+= !22023
+SELECT jsonb_path_query('12.5', '$.decimal(5,-1)')
+= (10)
+: 3802
+SELECT jsonb_path_query('12.5', '$.decimal(5,3000000000)')
+= !22036
