@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
+use dovetail_common::stack;
 use dovetail_common::{DovetailError, Result, SqlType, Value};
 use dovetail_sql::{At, Expr as Ast, JoinClause, JoinType, Literal, SelectItem, SelectStmt, SetOpKind, TableAlias, TableFactor};
 
@@ -102,7 +103,7 @@ pub struct Analyzer<'a> {
     /// The types of the parameters as far as they are known.
     params: RefCell<Vec<SqlType>>,
     next_id: Cell<usize>,
-    views: Cell<usize>,
+    views: RefCell<Vec<String>>,
     notes: Option<RefCell<Notes>>,
     env: Env<'a>,
 }
@@ -133,7 +134,7 @@ fn one_of<'c>(columns: impl Iterator<Item = &'c Column>, name: &str) -> Result<O
 impl<'a> Analyzer<'a> {
     /// `params` may have fewer types than there are parameters, or `Unknown` for some.
     pub fn new(db: &'a dyn Database, params: Vec<SqlType>) -> Analyzer<'a> {
-        Analyzer { db, params: RefCell::new(params), next_id: Cell::new(0), views: Cell::new(0), notes: None, env: Env::new(db, &[]) }
+        Analyzer { db, params: RefCell::new(params), next_id: Cell::new(0), views: RefCell::default(), notes: None, env: Env::new(db, &[]) }
     }
 
     /// Finds out what the names in a query stand for. `*` in its places is noted, too.
@@ -145,7 +146,7 @@ impl<'a> Analyzer<'a> {
     }
 
     fn note(&self, at: At, note: impl FnOnce(&mut Notes, usize)) {
-        if let (Some(notes), 0, true) = (&self.notes, self.views.get(), at.0 != usize::MAX) {
+        if let (Some(notes), 0, true) = (&self.notes, self.views.borrow().len(), at.0 != usize::MAX) {
             note(&mut notes.borrow_mut(), at.0);
         }
     }
@@ -208,6 +209,9 @@ impl<'a> Analyzer<'a> {
 
     /// Decides the type of literals and parameters where they are.
     fn set_unknown(&self, plan: &mut Plan, i: usize, to: &SqlType) -> Result<bool> {
+        if stack::is_low() {
+            return stack::grow(|| self.set_unknown(plan, i, to));
+        }
         let set = |e: &mut Expr| -> Result<()> {
             let known = std::mem::replace(e, Expr::Const(Value::Null));
             *e = self.convert(Typed::new(known, SqlType::Unknown), to, false)?;
@@ -225,6 +229,9 @@ impl<'a> Analyzer<'a> {
     }
 
     fn query(&self, stmt: &SelectStmt, parent: Option<&Frame>, ctes: &Ctes) -> Result<Query> {
+        if stack::is_low() {
+            return stack::grow(|| self.query(stmt, parent, ctes));
+        }
         let ctes = self.with(&stmt.ctes, parent, ctes)?;
         let bare = Frame::below(parent);
         let mut query = if !stmt.values.is_empty() {
@@ -566,13 +573,13 @@ impl<'a> Analyzer<'a> {
                         named(Source::Scan(Box::new(Scan::new(table.clone(), offset))), short, columns, Some((table, offset)))
                     }
                     Some(Relation::View { columns, query }) => {
-                        let depth = self.views.get();
-                        if depth > 64 {
+                        let is_open = self.views.borrow().iter().any(|open| *open == name.to_string());
+                        if is_open {
                             return error("42P17", format!("infinite recursion detected in rules for relation \"{name}\""));
                         }
-                        self.views.set(depth + 1);
+                        self.views.borrow_mut().push(name.to_string());
                         let mut query = self.query(&query, None, &vec![])?;
-                        self.views.set(depth);
+                        self.views.borrow_mut().pop();
                         self.settle(&mut query)?;
                         query.columns.iter_mut().zip(columns).for_each(|(c, name)| c.0 = name);
                         of_query(query, short, width)

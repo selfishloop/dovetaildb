@@ -1,5 +1,6 @@
 //! Expressions: names, types, the choice of operators and functions.
 
+use dovetail_common::stack;
 use dovetail_common::{DovetailError, Result, SqlType, Value};
 use dovetail_sql::{
     At, BinaryOp, Expr as Ast, FrameExclude, FrameUnits, FunctionCall, Literal, SelectStmt, UnaryOp, WindowFrameBound, WindowSpec,
@@ -215,6 +216,9 @@ fn is_json_builder(name: &str) -> bool {
 
 impl Analyzer<'_> {
     pub(crate) fn expr(&self, e: &Ast, ctx: &mut Ctx) -> Result<Typed> {
+        if stack::is_low() {
+            return stack::grow(|| self.expr(e, ctx));
+        }
         Ok(match e {
             Ast::Literal(literal) => self.literal(literal)?,
             // The first one is $1.

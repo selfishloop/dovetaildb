@@ -136,6 +136,21 @@ impl QueryCancelGuard {
     }
 }
 
+impl QueryCancelGuard {
+    /// The flag of this thread, for another one that goes on with its work.
+    pub(crate) fn current() -> Option<Arc<AtomicBool>> {
+        let ptr = ACTIVE_CANCEL_FLAG.with(Cell::get);
+        if ptr.is_null() {
+            return None;
+        }
+        // SAFETY: The pointer comes from an `Arc` that the guard of this thread keeps alive.
+        unsafe {
+            Arc::increment_strong_count(ptr);
+            Some(Arc::from_raw(ptr))
+        }
+    }
+}
+
 impl Drop for QueryCancelGuard {
     fn drop(&mut self) {
         ACTIVE_CANCEL_FLAG.with(|c| c.set(self.prev));

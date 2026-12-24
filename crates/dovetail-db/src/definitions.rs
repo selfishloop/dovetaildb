@@ -1,5 +1,6 @@
 //! Definitions as PostgreSQL writes them, for programs that read them from the system tables.
 
+use dovetail_common::stack;
 use dovetail_common::SqlType;
 use dovetail_query::analyze::symbol;
 use dovetail_sql::{parse_expr_sql, BinaryOp, Expr, ForeignKeyAction, Literal, UnaryOp};
@@ -10,6 +11,9 @@ use crate::session::split_name;
 
 /// An expression with parentheses and types like PostgreSQL. `None` if it has something else in it.
 fn expr_text(e: &Expr, table: Option<&TableEntry>) -> Option<String> {
+    if stack::is_low() {
+        return stack::grow(|| expr_text(e, table));
+    }
     let text = |e: &Expr| expr_text(e, table);
     let list = |all: &[Expr]| all.iter().map(text).collect::<Option<Vec<_>>>().map(|v| v.join(", "));
     Some(match e {
@@ -28,6 +32,9 @@ fn expr_text(e: &Expr, table: Option<&TableEntry>) -> Option<String> {
         Expr::UnaryOp { op: UnaryOp::Not, expr } => format!("(NOT {})", text(expr)?),
         Expr::BinaryOp { left, op: op @ (BinaryOp::And | BinaryOp::Or), right } => {
             fn parts<'e>(e: &'e Expr, wanted: BinaryOp, out: &mut Vec<&'e Expr>) {
+                if stack::is_low() {
+                    return stack::grow(|| parts(e, wanted, out));
+                }
                 match e {
                     Expr::BinaryOp { left, op, right } if *op == wanted => {
                         parts(left, wanted, out);

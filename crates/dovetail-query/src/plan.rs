@@ -6,6 +6,7 @@
 use std::any::Any;
 use std::sync::Arc;
 
+use dovetail_common::stack;
 use dovetail_common::{SqlType, Value};
 use dovetail_sql::{FrameExclude, FrameUnits, SelectStmt};
 
@@ -176,7 +177,7 @@ pub struct Call {
     pub ret: SqlType,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, PartialEq)]
 pub enum Expr {
     Const(Value),
     /// A slot of the current row.
@@ -222,6 +223,46 @@ pub enum Expr {
     SetRef(usize),
 }
 
+/// By hand, because it calls itself and must not use up the stack.
+impl Clone for Expr {
+    fn clone(&self) -> Self {
+        if stack::is_low() {
+            return stack::grow(|| self.clone());
+        }
+        match self {
+            Expr::Const(a) => Expr::Const(a.clone()),
+            Expr::Column(a) => Expr::Column(a.clone()),
+            Expr::Outer { level, index } => Expr::Outer { level: level.clone(), index: index.clone() },
+            Expr::Param(a) => Expr::Param(a.clone()),
+            Expr::Call(a) => Expr::Call(a.clone()),
+            Expr::Cast { expr, from, to, explicit } => Expr::Cast { expr: expr.clone(), from: from.clone(), to: to.clone(), explicit: explicit.clone() },
+            Expr::Compare { op, left, right } => Expr::Compare { op: op.clone(), left: left.clone(), right: right.clone() },
+            Expr::And(a) => Expr::And(a.clone()),
+            Expr::Or(a) => Expr::Or(a.clone()),
+            Expr::Not(a) => Expr::Not(a.clone()),
+            Expr::IsNull { expr, negated } => Expr::IsNull { expr: expr.clone(), negated: negated.clone() },
+            Expr::IsBool { expr, value, negated } => Expr::IsBool { expr: expr.clone(), value: value.clone(), negated: negated.clone() },
+            Expr::Distinct { left, right, negated } => Expr::Distinct { left: left.clone(), right: right.clone(), negated: negated.clone() },
+            Expr::InList { expr, items, id } => Expr::InList { expr: expr.clone(), items: items.clone(), id: id.clone() },
+            Expr::InArray { expr, array, item, id } => Expr::InArray { expr: expr.clone(), array: array.clone(), item: item.clone(), id: id.clone() },
+            Expr::Quantified { left, array, item, test, all } => Expr::Quantified { left: left.clone(), array: array.clone(), item: item.clone(), test: test.clone(), all: all.clone() },
+            Expr::Let { value, body } => Expr::Let { value: value.clone(), body: body.clone() },
+            Expr::Case { whens, otherwise } => Expr::Case { whens: whens.clone(), otherwise: otherwise.clone() },
+            Expr::Coalesce(a) => Expr::Coalesce(a.clone()),
+            Expr::Extreme { items, greatest } => Expr::Extreme { items: items.clone(), greatest: greatest.clone() },
+            Expr::Array { items, item, nested } => Expr::Array { items: items.clone(), item: item.clone(), nested: nested.clone() },
+            Expr::Record { items, types } => Expr::Record { items: items.clone(), types: types.clone() },
+            Expr::Subscript { array, item, indexes } => Expr::Subscript { array: array.clone(), item: item.clone(), indexes: indexes.clone() },
+            Expr::Slice { array, item, bounds } => Expr::Slice { array: array.clone(), item: item.clone(), bounds: bounds.clone() },
+            Expr::Subquery(a) => Expr::Subquery(a.clone()),
+            Expr::Grouping { column, values } => Expr::Grouping { column: column.clone(), values: values.clone() },
+            Expr::AggregateRef(a) => Expr::AggregateRef(a.clone()),
+            Expr::WindowRef(a) => Expr::WindowRef(a.clone()),
+            Expr::SetRef(a) => Expr::SetRef(a.clone()),
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Subquery {
     /// Under which results are kept.
@@ -265,6 +306,9 @@ impl Expr {
 
     /// The conditions that must all be true for this one to be true.
     pub fn split(self, out: &mut Vec<Expr>) {
+        if stack::is_low() {
+            return stack::grow(|| self.split(out));
+        }
         match self {
             Expr::And(parts) => parts.into_iter().for_each(|p| p.split(out)),
             other => out.push(other),
@@ -401,6 +445,9 @@ impl Expr {
     /// Calls `f` for this expression and all inside it until it returns true.
     pub fn any(&self, f: &mut dyn FnMut(&Expr, usize) -> bool) -> bool {
         fn visit(e: &Expr, depth: usize, f: &mut dyn FnMut(&Expr, usize) -> bool) -> bool {
+            if stack::is_low() {
+                return stack::grow(|| visit(e, depth, f));
+            }
             if f(e, depth) {
                 return true;
             }
@@ -486,7 +533,27 @@ impl Expr {
     }
 
     /// Calls `f` for the subqueries of this expression, but not for those inside them.
+    pub fn each_subquery<'e>(&'e self, f: &mut dyn FnMut(&'e Subquery)) {
+        if stack::is_low() {
+            return stack::grow(|| self.each_subquery(f));
+        }
+        if let Expr::Subquery(q) = self {
+            match &q.kind {
+                SubqueryKind::In(left) => left.iter().for_each(|e| e.each_subquery(f)),
+                SubqueryKind::Quantified { test, .. } => test.each_subquery(f),
+                _ => {}
+            }
+            f(q);
+        } else {
+            self.children(&mut |child, _| child.each_subquery(f));
+        }
+    }
+
+    /// Calls `f` for the subqueries of this expression, but not for those inside them.
     pub fn each_subquery_mut(&mut self, f: &mut dyn FnMut(&mut Subquery)) {
+        if stack::is_low() {
+            return stack::grow(|| self.each_subquery_mut(f));
+        }
         if let Expr::Subquery(q) = self {
             match &mut q.kind {
                 SubqueryKind::In(left) => left.iter_mut().for_each(|e| e.each_subquery_mut(f)),
@@ -502,6 +569,9 @@ impl Expr {
     /// Puts what `f` gives in place of an expression. It gets the number of rows in between.
     pub fn replace(&mut self, f: &mut dyn FnMut(&Expr, usize) -> Option<Expr>) {
         fn visit(e: &mut Expr, depth: usize, f: &mut dyn FnMut(&Expr, usize) -> Option<Expr>) {
+            if stack::is_low() {
+                return stack::grow(|| visit(e, depth, f));
+            }
             match f(e, depth) {
                 Some(other) => *e = other,
                 None => e.children_mut(&mut |child, more| visit(child, depth + more, f)),
@@ -584,7 +654,7 @@ pub struct Join {
     pub id: Option<usize>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub enum Source {
     /// One row without columns.
     Nothing,
@@ -601,8 +671,29 @@ pub enum Source {
     Lookup { source: Box<Source>, keys: Vec<Expr>, probes: Vec<Expr>, slots: Vec<usize>, filter: Option<Expr>, id: usize },
 }
 
+/// By hand, because it calls itself and must not use up the stack.
+impl Clone for Source {
+    fn clone(&self) -> Self {
+        if stack::is_low() {
+            return stack::grow(|| self.clone());
+        }
+        match self {
+            Source::Nothing => Source::Nothing,
+            Source::Scan(a) => Source::Scan(a.clone()),
+            Source::Query { plan, offset, width, filter, lateral } => Source::Query { plan: plan.clone(), offset: offset.clone(), width: width.clone(), filter: filter.clone(), lateral: lateral.clone() },
+            Source::Functions { calls, ordinality, offset, filter } => Source::Functions { calls: calls.clone(), ordinality: ordinality.clone(), offset: offset.clone(), filter: filter.clone() },
+            Source::Join(a) => Source::Join(a.clone()),
+            Source::Filter { source, condition } => Source::Filter { source: source.clone(), condition: condition.clone() },
+            Source::Lookup { source, keys, probes, slots, filter, id } => Source::Lookup { source: source.clone(), keys: keys.clone(), probes: probes.clone(), slots: slots.clone(), filter: filter.clone(), id: id.clone() },
+        }
+    }
+}
+
 impl Source {
     pub fn exprs<'e>(&'e self, f: &mut dyn FnMut(&'e Expr, usize)) {
+        if stack::is_low() {
+            return stack::grow(|| self.exprs(f));
+        }
         match self {
             Source::Nothing => {}
             Source::Scan(scan) => {
@@ -633,6 +724,9 @@ impl Source {
     }
 
     fn exprs_mut(&mut self, f: &mut dyn FnMut(&mut Expr, usize)) {
+        if stack::is_low() {
+            return stack::grow(|| self.exprs_mut(f));
+        }
         match self {
             Source::Nothing => {}
             Source::Scan(scan) => {
@@ -809,7 +903,7 @@ pub enum SetKind {
     Except,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub enum Plan {
     /// Rows with `width` slots.
     Source { source: Box<Source>, width: usize },
@@ -838,8 +932,38 @@ pub enum Plan {
     Working { id: usize },
 }
 
+/// By hand, because it calls itself and must not use up the stack.
+impl Clone for Plan {
+    fn clone(&self) -> Self {
+        if stack::is_low() {
+            return stack::grow(|| self.clone());
+        }
+        match self {
+            Plan::Source { source, width } => Plan::Source { source: source.clone(), width: width.clone() },
+            Plan::Values(a) => Plan::Values(a.clone()),
+            Plan::Filter { input, condition } => Plan::Filter { input: input.clone(), condition: condition.clone() },
+            Plan::Project { input, exprs } => Plan::Project { input: input.clone(), exprs: exprs.clone() },
+            Plan::ProjectSet { input, calls } => Plan::ProjectSet { input: input.clone(), calls: calls.clone() },
+            Plan::Aggregate(a) => Plan::Aggregate(a.clone()),
+            Plan::Window { input, windows, calls } => Plan::Window { input: input.clone(), windows: windows.clone(), calls: calls.clone() },
+            Plan::Sort { input, keys, limit } => Plan::Sort { input: input.clone(), keys: keys.clone(), limit: limit.clone() },
+            Plan::Distinct(a) => Plan::Distinct(a.clone()),
+            Plan::DistinctOn { input, keys } => Plan::DistinctOn { input: input.clone(), keys: keys.clone() },
+            Plan::Limit { input, limit, offset, ties } => Plan::Limit { input: input.clone(), limit: limit.clone(), offset: offset.clone(), ties: ties.clone() },
+            Plan::Truncate { input, width } => Plan::Truncate { input: input.clone(), width: width.clone() },
+            Plan::SetOperation { kind, all, left, right } => Plan::SetOperation { kind: kind.clone(), all: all.clone(), left: left.clone(), right: right.clone() },
+            Plan::Cte { id, plan, cached } => Plan::Cte { id: id.clone(), plan: plan.clone(), cached: cached.clone() },
+            Plan::Recursive { id, base, step, distinct } => Plan::Recursive { id: id.clone(), base: base.clone(), step: step.clone(), distinct: distinct.clone() },
+            Plan::Working { id } => Plan::Working { id: id.clone() },
+        }
+    }
+}
+
 impl Plan {
     pub fn exprs<'e>(&'e self, f: &mut dyn FnMut(&'e Expr, usize)) {
+        if stack::is_low() {
+            return stack::grow(|| self.exprs(f));
+        }
         let sort_keys = |keys: &'e [SortKey], f: &mut dyn FnMut(&'e Expr, usize)| keys.iter().for_each(|k| f(&k.expr, 0));
         match self {
             Plan::Source { source, .. } => source.exprs(f),
@@ -899,6 +1023,9 @@ impl Plan {
     }
 
     pub fn exprs_mut(&mut self, f: &mut dyn FnMut(&mut Expr, usize)) {
+        if stack::is_low() {
+            return stack::grow(|| self.exprs_mut(f));
+        }
         fn sort_keys(keys: &mut [SortKey], f: &mut dyn FnMut(&mut Expr, usize)) {
             keys.iter_mut().for_each(|k| f(&mut k.expr, 0));
         }
@@ -962,6 +1089,9 @@ impl Plan {
     /// Calls `f` for the plans directly inside this one, but not for those of subqueries.
     pub fn children_mut(&mut self, f: &mut dyn FnMut(&mut Plan)) {
         fn in_source(source: &mut Source, f: &mut dyn FnMut(&mut Plan)) {
+            if stack::is_low() {
+                return stack::grow(|| in_source(source, f));
+            }
             match source {
                 Source::Query { plan, .. } => f(plan),
                 Source::Join(join) => {
@@ -1025,6 +1155,9 @@ impl Plan {
     /// Gives all recursions new numbers.
     pub fn renumber(&mut self, id: &mut dyn FnMut() -> usize) {
         fn walk(plan: &mut Plan, known: &mut Vec<(usize, usize)>, id: &mut dyn FnMut() -> usize) {
+            if stack::is_low() {
+                return stack::grow(|| walk(plan, known, id));
+            }
             match plan {
                 Plan::Recursive { id: own, .. } => {
                     let new = id();
@@ -1049,9 +1182,27 @@ impl Plan {
 
     /// Calls `f` for this plan and all inside it, also those of subqueries, until it returns true.
     pub fn any(&self, f: &mut dyn FnMut(&Plan) -> bool) -> bool {
+        // The expressions of all plans inside this one are visited here, so every subquery is entered once.
+        // Entering them at every level would double the work with every level.
+        let mut found = self.any_outside_subqueries(f);
+        self.exprs(&mut |e, _| {
+            if !found {
+                e.each_subquery(&mut |q| found = found || q.plan.any(f));
+            }
+        });
+        found
+    }
+
+    fn any_outside_subqueries(&self, f: &mut dyn FnMut(&Plan) -> bool) -> bool {
+        if stack::is_low() {
+            return stack::grow(|| self.any_outside_subqueries(f));
+        }
         fn in_source(source: &Source, f: &mut dyn FnMut(&Plan) -> bool) -> bool {
+            if stack::is_low() {
+                return stack::grow(|| in_source(source, f));
+            }
             match source {
-                Source::Query { plan, .. } => plan.any(f),
+                Source::Query { plan, .. } => plan.any_outside_subqueries(f),
                 Source::Join(join) => in_source(&join.left, f) || in_source(&join.right, f),
                 Source::Lookup { source, .. } | Source::Filter { source, .. } => in_source(source, f),
                 _ => false,
@@ -1060,7 +1211,7 @@ impl Plan {
         if f(self) {
             return true;
         }
-        let inside = match self {
+        match self {
             Plan::Source { source, .. } => in_source(source, f),
             Plan::Values(_) | Plan::Working { .. } => false,
             Plan::Filter { input, .. }
@@ -1071,19 +1222,13 @@ impl Plan {
             | Plan::DistinctOn { input, .. }
             | Plan::Limit { input, .. }
             | Plan::Truncate { input, .. }
-            | Plan::Distinct(input) => input.any(f),
-            Plan::Aggregate(a) => a.input.any(f),
-            Plan::SetOperation { left, right, .. } | Plan::Recursive { base: left, step: right, .. } => left.any(f) || right.any(f),
-            Plan::Cte { plan, .. } => plan.any(f),
-        };
-        if inside {
-            return true;
+            | Plan::Distinct(input) => input.any_outside_subqueries(f),
+            Plan::Aggregate(a) => a.input.any_outside_subqueries(f),
+            Plan::SetOperation { left, right, .. } | Plan::Recursive { base: left, step: right, .. } => {
+                left.any_outside_subqueries(f) || right.any_outside_subqueries(f)
+            }
+            Plan::Cte { plan, .. } => plan.any_outside_subqueries(f),
         }
-        let mut found = false;
-        self.exprs(&mut |e, _| {
-            found = found || e.any(&mut |e, _| matches!(e, Expr::Subquery(q) if q.plan.any(f)));
-        });
-        found
     }
 
     /// The columns of rows around this plan, seen from the row in which the plan stands (level 0).

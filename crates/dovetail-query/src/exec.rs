@@ -5,6 +5,7 @@ use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
+use dovetail_common::stack;
 use dovetail_common::{check_query_canceled, DovetailError, Result, Value};
 
 use crate::eval::{eval_owned, row_key, Emit, Env, ScanRequest, Scope};
@@ -27,6 +28,9 @@ pub struct HashTable {
 /// Runs a plan that stands in the row of `parent`. If `takes`, the sink may take the rows that it
 /// gets, else it leaves them as they are. The result is false if the sink wants no more rows.
 pub fn run(plan: &Plan, parent: Option<&Scope>, env: &Env, takes: bool, sink: Emit) -> Result<bool> {
+    if stack::is_low() {
+        return stack::grow(|| run(plan, parent, env, takes, sink));
+    }
     let nothing = Scope::new(&[], parent);
     match plan {
         Plan::Source { source, width } => {
@@ -279,6 +283,9 @@ fn accepts(filter: &Option<Expr>, row: &Row, parent: Option<&Scope>, env: &Env) 
 
 /// Writes the rows of a source into its slots of `row`.
 fn run_source(source: &Source, row: &mut Row, parent: Option<&Scope>, env: &Env, sink: Emit) -> Result<bool> {
+    if stack::is_low() {
+        return stack::grow(|| run_source(source, row, parent, env, sink));
+    }
     match source {
         Source::Nothing => sink(row),
         Source::Scan(scan) => {

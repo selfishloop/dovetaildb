@@ -1,3 +1,4 @@
+use dovetail_common::stack;
 use dovetail_common::SqlType;
 
 /// Where in its statement something is, counted in tokens. It does not matter for equality.
@@ -365,7 +366,7 @@ pub enum RowLock {
 
 /// A query. `set_ops` are applied from left to right to the rows of the SELECT; `order_by`, `limit` and
 /// `offset` then apply to the combined rows.
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, PartialEq, Default)]
 pub struct SelectStmt {
     pub ctes: Vec<CteDef>,
     pub distinct: bool,
@@ -387,6 +388,35 @@ pub struct SelectStmt {
     pub with_ties: bool,
     pub offset: Option<Expr>,
     pub lock: Option<RowLock>,
+}
+
+/// By hand, because it calls itself and must not use up the stack.
+impl Clone for SelectStmt {
+    fn clone(&self) -> Self {
+        if stack::is_low() {
+            return stack::grow(|| self.clone());
+        }
+        SelectStmt {
+            ctes: self.ctes.clone(),
+            distinct: self.distinct.clone(),
+            distinct_on: self.distinct_on.clone(),
+            projection: self.projection.clone(),
+            values: self.values.clone(),
+            from: self.from.clone(),
+            joins: self.joins.clone(),
+            where_clause: self.where_clause.clone(),
+            group_by: self.group_by.clone(),
+            grouping_sets: self.grouping_sets.clone(),
+            having: self.having.clone(),
+            windows: self.windows.clone(),
+            set_ops: self.set_ops.clone(),
+            order_by: self.order_by.clone(),
+            limit: self.limit.clone(),
+            with_ties: self.with_ties.clone(),
+            offset: self.offset.clone(),
+            lock: self.lock.clone(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -621,7 +651,7 @@ pub struct FunctionCall {
     pub over: Option<WindowSpec>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, PartialEq)]
 pub enum Expr {
     Literal(Literal),
     Param(usize),
@@ -654,6 +684,43 @@ pub enum Expr {
     Collate { expr: Box<Expr>, collation: String },
     /// `DEFAULT` in place of a value
     Default,
+}
+
+/// By hand, because it calls itself and must not use up the stack.
+impl Clone for Expr {
+    fn clone(&self) -> Self {
+        if stack::is_low() {
+            return stack::grow(|| self.clone());
+        }
+        match self {
+            Expr::Literal(a) => Expr::Literal(a.clone()),
+            Expr::Param(a) => Expr::Param(a.clone()),
+            Expr::Column { table, name, at } => Expr::Column { table: table.clone(), name: name.clone(), at: at.clone() },
+            Expr::BinaryOp { left, op, right } => Expr::BinaryOp { left: left.clone(), op: op.clone(), right: right.clone() },
+            Expr::UnaryOp { op, expr } => Expr::UnaryOp { op: op.clone(), expr: expr.clone() },
+            Expr::IsNull { expr, negated } => Expr::IsNull { expr: expr.clone(), negated: negated.clone() },
+            Expr::IsBool { expr, value, negated } => Expr::IsBool { expr: expr.clone(), value: value.clone(), negated: negated.clone() },
+            Expr::InList { expr, list, negated } => Expr::InList { expr: expr.clone(), list: list.clone(), negated: negated.clone() },
+            Expr::InSubquery { expr, subquery, negated } => Expr::InSubquery { expr: expr.clone(), subquery: subquery.clone(), negated: negated.clone() },
+            Expr::Quantified { expr, op, array, all } => Expr::Quantified { expr: expr.clone(), op: op.clone(), array: array.clone(), all: all.clone() },
+            Expr::QuantifiedSubquery { expr, op, subquery, all } => Expr::QuantifiedSubquery { expr: expr.clone(), op: op.clone(), subquery: subquery.clone(), all: all.clone() },
+            Expr::Exists(a) => Expr::Exists(a.clone()),
+            Expr::ScalarSubquery(a) => Expr::ScalarSubquery(a.clone()),
+            Expr::ArraySubquery(a) => Expr::ArraySubquery(a.clone()),
+            Expr::Between { expr, low, high, negated, symmetric } => Expr::Between { expr: expr.clone(), low: low.clone(), high: high.clone(), negated: negated.clone(), symmetric: symmetric.clone() },
+            Expr::Like { expr, pattern, escape, negated, case_insensitive } => Expr::Like { expr: expr.clone(), pattern: pattern.clone(), escape: escape.clone(), negated: negated.clone(), case_insensitive: case_insensitive.clone() },
+            Expr::Cast { expr, ty } => Expr::Cast { expr: expr.clone(), ty: ty.clone() },
+            Expr::Function(a) => Expr::Function(a.clone()),
+            Expr::Case { operand, when_then, else_expr } => Expr::Case { operand: operand.clone(), when_then: when_then.clone(), else_expr: else_expr.clone() },
+            Expr::Array(a) => Expr::Array(a.clone()),
+            Expr::Row(a) => Expr::Row(a.clone()),
+            Expr::Subscript { expr, index } => Expr::Subscript { expr: expr.clone(), index: index.clone() },
+            Expr::Slice { expr, low, high } => Expr::Slice { expr: expr.clone(), low: low.clone(), high: high.clone() },
+            Expr::Field { expr, name } => Expr::Field { expr: expr.clone(), name: name.clone() },
+            Expr::Collate { expr, collation } => Expr::Collate { expr: expr.clone(), collation: collation.clone() },
+            Expr::Default => Expr::Default,
+        }
+    }
 }
 
 impl Expr {
@@ -736,6 +803,9 @@ impl Expr {
     /// True if the expression refers to a column called `column`. Subqueries and window functions,
     /// which cannot occur in constraints and index predicates, always count.
     pub fn uses_column(&self, column: &str) -> bool {
+        if stack::is_low() {
+            return stack::grow(|| self.uses_column(column));
+        }
         let mut found = match self {
             Expr::Column { name, .. } => name.eq_ignore_ascii_case(column),
             Expr::Function(call) => call.over.is_some(),

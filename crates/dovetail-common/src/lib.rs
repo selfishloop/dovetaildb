@@ -8,6 +8,7 @@ pub mod failpoint;
 pub mod german_string;
 pub mod schema;
 pub mod sql_type;
+pub mod stack;
 pub mod sync;
 pub mod timezone;
 pub mod types;

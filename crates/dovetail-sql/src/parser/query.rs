@@ -4,6 +4,10 @@ use super::Parser;
 use crate::ast::*;
 use crate::lexer::Token;
 
+/// The most queries inside each other. The work for them grows with the square of their number, and
+/// PostgreSQL ends between 1000 and 3000 too.
+const MAX_QUERIES: usize = 1500;
+
 impl Parser {
     /// Whether a query starts here, possibly after opening parentheses.
     pub(super) fn at_query_after_parens(&self) -> bool {
@@ -65,6 +69,16 @@ impl Parser {
     }
 
     pub(super) fn parse_select(&mut self) -> Result<SelectStmt> {
+        if self.queries >= MAX_QUERIES {
+            return Err(DovetailError::sql("54001", "stack depth limit exceeded"));
+        }
+        self.queries += 1;
+        let result = self.parse_whole_select();
+        self.queries -= 1;
+        result
+    }
+
+    fn parse_whole_select(&mut self) -> Result<SelectStmt> {
         self.nested(|p| {
             let ctes = match p.consume_kw("WITH") {
                 true => p.parse_ctes()?,
@@ -157,6 +171,7 @@ impl Parser {
             if stmt.is_finished() {
                 stmt = as_table(stmt);
             }
+            self.link()?;
             stmt.set_ops.push(SetOperation { op, all, right });
         }
     }
@@ -273,6 +288,7 @@ impl Parser {
                 if !inner.is_empty() {
                     right = TableFactor::Nested { from: Box::new(right), joins: inner, alias: TableAlias::default() };
                 }
+                self.link()?;
                 joins.push(JoinClause { join_type: JoinType::Cross, natural: false, right, on: None, using_cols: vec![] });
                 continue;
             }
@@ -315,6 +331,7 @@ impl Parser {
                     join.on = Some(self.parse_expr()?);
                 }
             }
+            self.link()?;
             joins.push(join);
         }
     }

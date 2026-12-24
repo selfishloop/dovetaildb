@@ -1,5 +1,6 @@
 //! GROUP BY and what a query can use after it.
 
+use dovetail_common::stack;
 use dovetail_common::{Result, SqlType, Value};
 use dovetail_sql::{Expr as Ast, Literal, SelectStmt};
 
@@ -155,6 +156,9 @@ impl Analyzer<'_> {
 
 /// The key that an expression is, seen from `depth` rows further in.
 fn position(keys: &[Expr], e: &Expr, depth: usize) -> Option<usize> {
+    if stack::is_low() {
+        return stack::grow(|| position(keys, e, depth));
+    }
     // Constants stay as they are.
     if matches!(e, Expr::Const(_) | Expr::Param(_)) {
         return None;
@@ -164,6 +168,9 @@ fn position(keys: &[Expr], e: &Expr, depth: usize) -> Option<usize> {
 
 /// Collects the slots that are used outside of keys and aggregates.
 fn ungrouped(e: &Expr, depth: usize, keys: &[Expr], out: &mut Vec<usize>) {
+    if stack::is_low() {
+        return stack::grow(|| ungrouped(e, depth, keys, out));
+    }
     if position(keys, e, depth).is_some() {
         return;
     }

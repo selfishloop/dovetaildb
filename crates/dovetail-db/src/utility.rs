@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 use std::time::Instant;
 
+use dovetail_common::stack;
 use dovetail_common::{ColumnDef, DovetailError, Result, SqlType, TableId, Value};
 use dovetail_query::plan::{Access, IndexKind, JoinKind, Plan, Scan, Source};
 use dovetail_sql::{
@@ -352,6 +353,9 @@ impl Lines {
     }
 
     fn plan(&mut self, plan: &Plan, depth: usize) {
+        if stack::is_low() {
+            return stack::grow(|| self.plan(plan, depth));
+        }
         let (name, inputs): (String, Vec<&Plan>) = match plan {
             Plan::Source { source, .. } => return self.source(source, depth),
             Plan::Project { input, .. } | Plan::Truncate { input, .. } => return self.plan(input, depth),
@@ -378,6 +382,9 @@ impl Lines {
     }
 
     fn source(&mut self, source: &Source, depth: usize) {
+        if stack::is_low() {
+            return stack::grow(|| self.source(source, depth));
+        }
         match source {
             Source::Nothing => self.add(depth, "Result".into()),
             Source::Scan(scan) => self.add(depth, scan_line(scan)),

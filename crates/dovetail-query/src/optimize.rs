@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 
+use dovetail_common::stack;
 use dovetail_common::{SqlType, Value};
 
 use crate::analyze::Analyzer;
@@ -20,17 +21,28 @@ fn slots_of(e: &Expr) -> Slots {
 
 /// The slots that a source fills.
 fn filled(source: &Source) -> Slots {
-    match source {
-        Source::Nothing => Slots::new(),
-        Source::Scan(scan) => (scan.offset..scan.offset + scan.table.columns.len()).chain(scan.key_slot).collect(),
-        Source::Query { offset, width, .. } => (*offset..offset + width).collect(),
-        Source::Functions { calls, ordinality, offset, .. } => {
-            let width = calls.iter().map(|c| c.columns.len()).sum::<usize>() + *ordinality as usize;
-            (*offset..offset + width).collect()
+    fn add(source: &Source, slots: &mut Slots) {
+        if stack::is_low() {
+            return stack::grow(|| add(source, slots));
         }
-        Source::Join(join) => &filled(&join.left) | &filled(&join.right),
-        Source::Filter { source, .. } | Source::Lookup { source, .. } => filled(source),
+        match source {
+            Source::Nothing => {}
+            Source::Scan(scan) => slots.extend((scan.offset..scan.offset + scan.table.columns.len()).chain(scan.key_slot)),
+            Source::Query { offset, width, .. } => slots.extend(*offset..offset + width),
+            Source::Functions { calls, ordinality, offset, .. } => {
+                let width = calls.iter().map(|c| c.columns.len()).sum::<usize>() + *ordinality as usize;
+                slots.extend(*offset..offset + width);
+            }
+            Source::Join(join) => {
+                add(&join.left, slots);
+                add(&join.right, slots);
+            }
+            Source::Filter { source, .. } | Source::Lookup { source, .. } => add(source, slots),
+        }
     }
+    let mut slots = Slots::new();
+    add(source, &mut slots);
+    slots
 }
 
 /// The slots of other sources that a source needs.
@@ -55,6 +67,9 @@ fn needed(source: &Source) -> Slots {
 
 /// About how many rows a source gives.
 fn estimate(source: &Source) -> f64 {
+    if stack::is_low() {
+        return stack::grow(|| estimate(source));
+    }
     match source {
         Source::Nothing => 1.0,
         Source::Scan(scan) => {
@@ -94,6 +109,9 @@ fn estimate(source: &Source) -> f64 {
 }
 
 fn estimate_plan(plan: &Plan) -> f64 {
+    if stack::is_low() {
+        return stack::grow(|| estimate_plan(plan));
+    }
     match plan {
         Plan::Source { source, .. } => estimate(source),
         Plan::Values(rows) => rows.len() as f64,
@@ -118,6 +136,9 @@ fn estimate_plan(plan: &Plan) -> f64 {
 
 /// If the condition is not true whenever this source has only NULLs.
 fn rejects_nulls(condition: &Expr, slots: &Slots) -> bool {
+    if stack::is_low() {
+        return stack::grow(|| rejects_nulls(condition, slots));
+    }
     let is_null = |e: &Expr| {
         let mut e = e;
         while let Expr::Cast { expr, .. } = e {
@@ -160,6 +181,9 @@ impl Analyzer<'_> {
 
     /// Checks the conditions as early as possible.
     fn place(&self, source: Source, mut conditions: Vec<Expr>) -> Source {
+        if stack::is_low() {
+            return stack::grow(|| self.place(source, conditions));
+        }
         let Source::Join(mut join) = source else { return self.leaf(source, conditions) };
         if join.kind == JoinKind::Right {
             std::mem::swap(&mut join.left, &mut join.right);
@@ -295,33 +319,45 @@ impl Analyzer<'_> {
             conditions = others;
             rest.push(self.place(leaf, own));
         }
-        let independent = |source: &Source, done: &Slots, rest: &[Source]| {
-            let other: Slots = rest.iter().flat_map(filled).collect();
-            needed(source).intersection(&other).all(|s| done.contains(s))
-        };
+        // What the choice below asks about every source, found out once. No two sources fill the same slot.
+        struct Leaf {
+            source: Source,
+            slots: Slots,
+            /// The slots of the other sources that must be there before it.
+            needed: Slots,
+            size: f64,
+        }
+        let all: Slots = rest.iter().flat_map(filled).collect();
+        let mut rest: Vec<Leaf> = rest
+            .into_iter()
+            .map(|source| Leaf { slots: filled(&source), needed: &needed(&source) & &all, size: estimate(&source), source })
+            .collect();
         let mut done = Slots::new();
         let mut current: Option<Source> = None;
         while !rest.is_empty() {
-            let mut best: Option<(bool, f64, usize)> = None;
-            for (i, source) in rest.iter().enumerate() {
-                if !independent(source, &done, &rest) {
-                    continue;
-                }
-                let with: Slots = &done | &filled(source);
-                let own = filled(source);
-                let connected = current.is_some()
-                    && (!needed(source).is_disjoint(&done)
-                        || conditions.iter().any(|c| {
-                            let used = slots_of(c);
-                            matches!(c, Expr::Compare { op: CompareOp::Eq, .. }) && used.is_subset(&with) && !used.is_disjoint(&own) && !used.is_disjoint(&done)
-                        }));
-                let size = estimate(source);
-                if best.is_none_or(|(c, s, _)| (connected, -size) > (c, -s)) {
-                    best = Some((connected, size, i));
+            // The slots of sources that an equality joins to those that are done.
+            let mut joined = Slots::new();
+            for c in conditions.iter().filter(|c| matches!(c, Expr::Compare { op: CompareOp::Eq, .. })) {
+                let used = slots_of(c);
+                let mut open = used.difference(&done);
+                if let (Some(first), false) = (open.next(), used.is_disjoint(&done)) {
+                    if rest.iter().find(|leaf| leaf.slots.contains(first)).is_some_and(|leaf| open.all(|s| leaf.slots.contains(s))) {
+                        joined.insert(*first);
+                    }
                 }
             }
-            let next = rest.remove(best.map_or(0, |b| b.2));
-            done.extend(filled(&next));
+            let mut best: Option<(bool, f64, usize)> = None;
+            for (i, leaf) in rest.iter().enumerate() {
+                if !leaf.needed.is_subset(&done) {
+                    continue;
+                }
+                let connected = current.is_some() && (!leaf.needed.is_empty() || !leaf.slots.is_disjoint(&joined));
+                if best.is_none_or(|(c, s, _)| (connected, -leaf.size) > (c, -s)) {
+                    best = Some((connected, leaf.size, i));
+                }
+            }
+            let Leaf { source: next, slots, .. } = rest.remove(best.map_or(0, |b| b.2));
+            done.extend(slots);
             let (now, later): (Vec<_>, Vec<_>) = conditions.into_iter().partition(|c| slots_of(c).is_subset(&done));
             conditions = later;
             current = Some(match current {
@@ -427,6 +463,9 @@ fn has_outer(e: &Expr) -> bool {
 
 /// Takes inner joins apart.
 fn flatten(source: Source, leaves: &mut Vec<Source>, conditions: &mut Vec<Expr>) {
+    if stack::is_low() {
+        return stack::grow(|| flatten(source, leaves, conditions));
+    }
     match source {
         Source::Join(join) if join.kind == JoinKind::Inner => {
             if let Some(on) = join.on {
@@ -628,6 +667,9 @@ pub fn finish(plan: &mut Plan) {
 /// `wanted` are the columns of the result that somebody uses, or `None` for all. `once` if the plan
 /// runs only once.
 fn prune(plan: &mut Plan, wanted: Option<&Slots>, uses: &HashMap<usize, usize>, once: bool) {
+    if stack::is_low() {
+        return stack::grow(|| prune(plan, wanted, uses, once));
+    }
     let mut own: Option<Slots> = wanted.cloned();
     let mut add = |more: &mut dyn Iterator<Item = &Expr>| {
         if let Some(slots) = &mut own {
@@ -720,6 +762,9 @@ fn source_slots(source: &Source) -> Slots {
 }
 
 fn prune_source(source: &mut Source, slots: &Slots, uses: &HashMap<usize, usize>, once: bool) {
+    if stack::is_low() {
+        return stack::grow(|| prune_source(source, slots, uses, once));
+    }
     match source {
         Source::Nothing | Source::Functions { .. } => {}
         Source::Filter { source, .. } => prune_source(source, slots, uses, once),
@@ -758,6 +803,9 @@ fn prune_source(source: &mut Source, slots: &Slots, uses: &HashMap<usize, usize>
 }
 
 fn walk(source: &Source, f: &mut dyn FnMut(&Plan)) {
+    if stack::is_low() {
+        return stack::grow(|| walk(source, f));
+    }
     match source {
         Source::Query { plan, .. } => f(plan),
         Source::Join(join) => {

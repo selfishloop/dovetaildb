@@ -36,7 +36,7 @@ fn change(db: &Arc<Database>) -> Connection {
 }
 
 fn owned(row: &[ValueRef<'_>]) -> Vec<Value> {
-    row.iter().map(|v| ValueRef::to_owned(*v)).collect()
+    row.iter().map(|v| ValueRef::to_owned(v.clone())).collect()
 }
 
 fn visit_all(mut cursor: SqlRowCursor) -> Vec<Vec<Value>> {

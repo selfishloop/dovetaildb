@@ -110,7 +110,7 @@ fn parameterized_pk_range_pushdown_across_all_scan_and_stream_paths() {
     let mut ref_first = -1i64;
     let mut ref_last = -1i64;
     db.execute_prepared_stream_refs(&q_between, &[Value::Int64(10_000), Value::Int64(10_099)], |vals| {
-        if let Value::Int64(id) = vals[0].to_owned() {
+        if let Value::Int64(id) = vals[0].clone().to_owned() {
             if ref_cnt == 0 {
                 ref_first = id;
             }

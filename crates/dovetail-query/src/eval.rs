@@ -8,6 +8,7 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicI64, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
+use dovetail_common::stack;
 use dovetail_common::datetime::now_micros;
 use dovetail_common::timezone::Zone;
 use dovetail_common::{check_query_canceled, DovetailError, Result, SqlType, Value};
@@ -289,6 +290,9 @@ impl Call {
 
 impl Expr {
     pub fn eval<'v>(&'v self, scope: &Scope<'v>, env: &'v Env<'v>) -> Result<Cow<'v, Value>> {
+        if stack::is_low() {
+            return stack::grow(|| self.eval(scope, env));
+        }
         Ok(match self {
             Expr::Const(value) => Cow::Borrowed(value),
             Expr::Column(i) => Cow::Borrowed(scope.row.get(*i).ok_or_else(|| internal("no such column"))?),
@@ -420,6 +424,9 @@ impl Expr {
 
     /// The value of a condition, `None` for NULL.
     pub fn test(&self, scope: &Scope, env: &Env) -> Result<Option<bool>> {
+        if stack::is_low() {
+            return stack::grow(|| self.test(scope, env));
+        }
         match self {
             Expr::Compare { op, left, right } => {
                 let left = left.eval(scope, env)?;

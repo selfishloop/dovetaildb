@@ -93,61 +93,84 @@ impl Parser {
         self.nested(|p| {
             let mut left = p.parse_prefix()?;
             let mut compared = 0;
-            while let Some((next, level)) = p.parse_operator(&left, above, compared)? {
+            loop {
+                let kind = if p.peek_kw("AND") { (BinaryOp::And, level::AND) } else { (BinaryOp::Or, level::OR) };
+                if kind.1 > above && (kind.0 == BinaryOp::And || p.peek_kw("OR")) {
+                    left = p.parse_logic(left, kind.0, kind.1)?;
+                    compared = kind.1;
+                    continue;
+                }
+                let (next, level) = p.parse_operator(left, above, compared)?;
                 left = next;
+                let Some(level) = level else { break };
+                p.link()?;
                 compared = level;
             }
             Ok(left)
         })
     }
 
-    /// Continues `left` with the operator that follows, if it binds tighter than `above`. The
+    /// All that `AND` or `OR` connects to `left`. Programs write thousands of them, so they do not become
+    /// a chain but a tree of the least height. The order stays the same.
+    fn parse_logic(&mut self, left: Expr, op: BinaryOp, level: u8) -> Result<Expr> {
+        let word = if op == BinaryOp::And { "AND" } else { "OR" };
+        let mut items = vec![left];
+        while self.consume_kw(word) {
+            items.push(self.parse_level(level)?);
+        }
+        // Each round halves the number.
+        while items.len() > 1 {
+            self.link()?;
+            let mut rest = items.into_iter();
+            items = std::iter::from_fn(|| {
+                let left = rest.next()?;
+                Some(match rest.next() {
+                    Some(right) => binary(left, op, right),
+                    None => left,
+                })
+            })
+            .collect();
+        }
+        Ok(items.remove(0))
+    }
+
+    /// Continues `left` with the operator that follows, if there is one that binds tighter than `above`. The
     /// comparison before it is in `before`, because `a < b < c` is not allowed.
-    fn parse_operator(&mut self, left: &Expr, above: u8, before: u8) -> Result<Option<(Expr, u8)>> {
+    fn parse_operator(&mut self, left: Expr, above: u8, before: u8) -> Result<(Expr, Option<u8>)> {
         let word = match self.peek().clone() {
             Token::Op(op) => {
                 if op.trim_matches(['!', '*']) == "~~" {
                     if level::RANGE <= above {
-                        return Ok(None);
+                        return Ok((left, None));
                     }
-                    let like = self.parse_like(left.clone(), op.ends_with('*'), op.starts_with('!'))?;
-                    return Ok(Some((like, level::RANGE)));
+                    let like = self.parse_like(left, op.ends_with('*'), op.starts_with('!'))?;
+                    return Ok((like, Some(level::RANGE)));
                 }
-                let Some((op, level)) = binary_op(op) else { return Ok(None) };
+                let Some((op, level)) = binary_op(op) else { return Ok((left, None)) };
                 if level <= above {
-                    return Ok(None);
+                    return Ok((left, None));
                 }
                 if level == level::COMPARE && before == level::COMPARE {
                     return Err(self.unexpected());
                 }
                 self.advance();
-                return Ok(Some((self.parse_right(left.clone(), op, level)?, level)));
+                return Ok((self.parse_right(left, op, level)?, Some(level)));
             }
             Token::DoubleColon if level::POSTFIX > above => {
                 self.advance();
                 let ty = self.parse_type()?;
-                return Ok(Some((cast(left.clone(), ty), level::POSTFIX)));
+                return Ok((cast(left, ty), Some(level::POSTFIX)));
             }
             Token::LBracket if level::POSTFIX > above => {
-                return Ok(Some((self.parse_subscript(left.clone())?, level::POSTFIX)));
+                return Ok((self.parse_subscript(left)?, Some(level::POSTFIX)));
             }
             Token::Ident(word) => word.to_ascii_uppercase(),
-            _ => return Ok(None),
+            _ => return Ok((left, None)),
         };
-        let left = left.clone();
-        let expr = Box::new(left.clone());
         let (level, result) = match word.as_str() {
-            "OR" if level::OR > above => {
-                self.advance();
-                (level::OR, binary(left, BinaryOp::Or, self.parse_level(level::OR)?))
-            }
-            "AND" if level::AND > above => {
-                self.advance();
-                (level::AND, binary(left, BinaryOp::And, self.parse_level(level::AND)?))
-            }
             "ISNULL" | "NOTNULL" if level::IS > above => {
                 self.advance();
-                (level::IS, Expr::IsNull { expr, negated: word == "NOTNULL" })
+                (level::IS, Expr::IsNull { expr: Box::new(left), negated: word == "NOTNULL" })
             }
             "IS" if level::IS > above => {
                 self.advance();
@@ -163,7 +186,7 @@ impl Parser {
             "COLLATE" if level::COLLATE > above => {
                 self.advance();
                 let collation = self.parse_qualified_name()?;
-                (level::COLLATE, Expr::Collate { expr, collation })
+                (level::COLLATE, Expr::Collate { expr: Box::new(left), collation })
             }
             "OPERATOR" if level::OTHER > above && self.peek_at(1) == &Token::LParen => {
                 self.advance();
@@ -183,7 +206,7 @@ impl Parser {
             "OVERLAPS" if level::OTHER > above => {
                 self.advance();
                 let right = self.parse_level(level::OTHER)?;
-                match (left.clone(), right) {
+                match (left, right) {
                     (Expr::Row(mut left), Expr::Row(right)) if left.len() == 2 && right.len() == 2 => {
                         left.extend(right);
                         (level::OTHER, Expr::call("overlaps", left))
@@ -196,7 +219,7 @@ impl Parser {
                 if negated {
                     let next = ["IN", "BETWEEN", "LIKE", "ILIKE", "SIMILAR"];
                     if !next.iter().any(|kw| self.peek_kw_at(1, kw)) {
-                        return Ok(None);
+                        return Ok((left, None));
                     }
                     self.advance();
                 }
@@ -205,9 +228,9 @@ impl Parser {
                 }
                 (level::RANGE, self.parse_range(left, negated)?)
             }
-            _ => return Ok(None),
+            _ => return Ok((left, None)),
         };
-        Ok(Some((result, level)))
+        Ok((result, Some(level)))
     }
 
     fn parse_right(&mut self, left: Expr, op: BinaryOp, level: u8) -> Result<Expr> {

@@ -8,6 +8,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 use std::sync::Arc;
 
+use dovetail_common::stack;
 use dovetail_common::{DovetailError, Result, SqlType, Value};
 use dovetail_query::analyze::write::{Arbiter, Delete, Insert, OnConflict, Returning, Update};
 use dovetail_query::analyze::{Analyzer, Query};
@@ -158,6 +159,9 @@ fn reads(e: &Expr, table: &Table) -> bool {
 fn plan_reads(plan: &Plan, table: &Table) -> bool {
     use dovetail_query::plan::Source;
     fn in_source(source: &Source, table: &Table) -> bool {
+        if stack::is_low() {
+            return stack::grow(|| in_source(source, table));
+        }
         match source {
             Source::Scan(scan) => scan.table.oid == table.oid,
             Source::Join(join) => in_source(&join.left, table) || in_source(&join.right, table),

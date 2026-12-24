@@ -3,13 +3,11 @@ pub use ddl::is_path_key;
 mod expr;
 mod query;
 
+use dovetail_common::stack::{self, MAX_LEVELS};
 use dovetail_common::{DovetailError, Result};
 
 use crate::ast::*;
 use crate::lexer::{tokens_to_sql, tokenize, tokenize_with_offsets, Token};
-
-/// Every level of nesting uses some of the stack, which must not run out.
-const MAX_DEPTH: usize = 200;
 
 struct Parser {
     tokens: Vec<Token>,
@@ -17,6 +15,10 @@ struct Parser {
     sql: String,
     pos: usize,
     depth: usize,
+    /// How many queries the current one is inside of, with itself.
+    queries: usize,
+    /// The most levels below the current one in what was read at it so far.
+    levels: usize,
 }
 
 pub fn parse_sql(sql: &str) -> Result<Statement> {
@@ -86,7 +88,7 @@ fn is_reserved_as_alias(word: &str) -> bool {
 impl Parser {
     fn new(sql: &str) -> Result<Self> {
         let (tokens, offsets) = tokenize_with_offsets(sql)?;
-        Ok(Parser { tokens, offsets, sql: sql.to_owned(), pos: 0, depth: 0 })
+        Ok(Parser { tokens, offsets, sql: sql.to_owned(), pos: 0, depth: 0, queries: 0, levels: 0 })
     }
 
     fn peek(&self) -> &Token {
@@ -188,13 +190,28 @@ impl Parser {
     }
 
     fn nested<T>(&mut self, f: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
-        if self.depth >= MAX_DEPTH {
+        if stack::is_low() {
+            return stack::grow(|| self.nested(f));
+        }
+        let before = std::mem::take(&mut self.levels);
+        self.depth += 1;
+        let result = self.check_levels().and_then(|_| f(self));
+        self.depth -= 1;
+        self.levels = before.max(self.levels + 1);
+        result
+    }
+
+    /// Counts a link of a chain like `1 + 1 + 1`, which puts all before it one level deeper.
+    fn link(&mut self) -> Result<()> {
+        self.levels += 1;
+        self.check_levels()
+    }
+
+    fn check_levels(&self) -> Result<()> {
+        if self.depth + self.levels > MAX_LEVELS {
             return Err(DovetailError::sql("54001", "stack depth limit exceeded"));
         }
-        self.depth += 1;
-        let result = f(self);
-        self.depth -= 1;
-        result
+        Ok(())
     }
 
     fn comma_list<T>(&mut self, mut item: impl FnMut(&mut Self) -> Result<T>) -> Result<Vec<T>> {
