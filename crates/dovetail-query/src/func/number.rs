@@ -3,6 +3,24 @@ use dovetail_common::{bignum, Decimal, DovetailError, Result, SqlType, Value};
 use super::{Args, Def, SetDef};
 use crate::cast::{check_float, check_int};
 use crate::exact;
+use crate::value::compare;
+
+/// Functions of the C library that Rust does not have, or computes in another way than PostgreSQL.
+mod c {
+    use std::ffi::c_double;
+    extern "C" {
+        pub fn erf(x: c_double) -> c_double;
+        pub fn erfc(x: c_double) -> c_double;
+        pub fn tgamma(x: c_double) -> c_double;
+        pub fn lgamma(x: c_double) -> c_double;
+        pub fn asinh(x: c_double) -> c_double;
+        pub fn acosh(x: c_double) -> c_double;
+        pub fn atanh(x: c_double) -> c_double;
+    }
+}
+
+/// PostgreSQL's constant, with which `degrees` and `radians` round in the same way.
+const RADIANS_PER_DEGREE: f64 = 0.0174532925199432957692;
 
 fn float(n: f64) -> Result<Value> {
     Ok(Value::Float64(n))
@@ -66,9 +84,44 @@ fn math(a: &Args, f: fn(f64) -> f64) -> Result<Value> {
         return Err(overflow());
     }
     if y.is_nan() && !x.is_nan() {
-        return Err(DovetailError::sql("22003", "input is out of range"));
+        return Err(out_of_range());
     }
     float(y)
+}
+
+fn out_of_range() -> DovetailError {
+    DovetailError::sql("22003", "input is out of range")
+}
+
+fn underflow() -> DovetailError {
+    DovetailError::sql("22003", "value out of range: underflow")
+}
+
+fn exp(x: f64) -> Result<Value> {
+    let y = x.exp();
+    match y {
+        _ if !x.is_finite() => float(y),
+        _ if y.is_infinite() => Err(overflow()),
+        0.0 => Err(underflow()),
+        _ => float(y),
+    }
+}
+
+fn gamma(x: f64) -> Result<Value> {
+    // SAFETY: A function of a number that touches no memory.
+    let y = unsafe { c::tgamma(x) };
+    match y {
+        _ if x.is_nan() || x == f64::INFINITY => float(x),
+        _ if !y.is_finite() => Err(overflow()),
+        0.0 => Err(underflow()),
+        _ => float(y),
+    }
+}
+
+fn lgamma(x: f64) -> Result<Value> {
+    // SAFETY: Besides the result it only sets the C library's `signgam`, which nobody here reads.
+    let y = unsafe { c::lgamma(x) };
+    if y.is_infinite() && x.is_finite() { Err(overflow()) } else { float(y) }
 }
 
 fn log_argument(x: f64) -> Result<()> {
@@ -77,6 +130,13 @@ fn log_argument(x: f64) -> Result<()> {
         x if x < 0.0 => Err(DovetailError::sql("2201E", "cannot take logarithm of a negative number")),
         _ => Ok(()),
     }
+}
+
+fn sqrt(x: f64) -> Result<Value> {
+    if x < 0.0 {
+        return Err(DovetailError::sql("2201F", "cannot take square root of a negative number"));
+    }
+    float(x.sqrt())
 }
 
 fn power(x: f64, y: f64) -> Result<Value> {
@@ -88,24 +148,116 @@ fn power(x: f64, y: f64) -> Result<Value> {
         return Err(DovetailError::sql("2201F", message));
     }
     let result = x.powf(y);
-    if result.is_infinite() && x.is_finite() && y.is_finite() {
-        return Err(overflow());
+    if x.is_finite() && y.is_finite() {
+        if result.is_infinite() {
+            return Err(overflow());
+        }
+        if result == 0.0 && x != 0.0 {
+            return Err(underflow());
+        }
     }
     float(result)
 }
 
-/// Functions of degrees are exact where the result is.
-fn degrees(a: &Args, f: fn(f64) -> f64, exact: [(f64, f64); 4]) -> Result<Value> {
+/// Functions of degrees, which are exact where the result is. The calculations are PostgreSQL's, so that
+/// all digits are the same.
+mod degrees {
+    use std::hint::black_box;
+
+    use super::RADIANS_PER_DEGREE;
+
+    fn sin_to_30(x: f64) -> f64 {
+        let sin_30 = black_box(30.0 * RADIANS_PER_DEGREE).sin();
+        ((x * RADIANS_PER_DEGREE).sin() / sin_30) / 2.0
+    }
+
+    fn cos_to_60(x: f64) -> f64 {
+        let one_minus_cos_60 = 1.0 - black_box(60.0 * RADIANS_PER_DEGREE).cos();
+        1.0 - ((1.0 - (x * RADIANS_PER_DEGREE).cos()) / one_minus_cos_60) / 2.0
+    }
+
+    /// From 0 to 90 degrees.
+    fn sin_first(x: f64) -> f64 {
+        if x <= 30.0 { sin_to_30(x) } else { cos_to_60(90.0 - x) }
+    }
+
+    fn cos_first(x: f64) -> f64 {
+        if x <= 60.0 { cos_to_60(x) } else { sin_to_30(90.0 - x) }
+    }
+
+    /// The angle from 0 to 90 with the same values, and the signs of its sine and cosine.
+    fn fold(x: f64) -> (f64, f64, f64) {
+        let mut x = x % 360.0;
+        let (mut sin, mut cos) = (1.0, 1.0);
+        if x < 0.0 {
+            (x, sin) = (-x, -sin);
+        }
+        if x > 180.0 {
+            (x, sin) = (360.0 - x, -sin);
+        }
+        if x > 90.0 {
+            (x, cos) = (180.0 - x, -cos);
+        }
+        (x, sin, cos)
+    }
+
+    pub fn sin(x: f64) -> f64 {
+        let (x, sign, _) = fold(x);
+        sign * sin_first(x)
+    }
+
+    pub fn cos(x: f64) -> f64 {
+        let (x, _, sign) = fold(x);
+        sign * cos_first(x)
+    }
+
+    pub fn tan(x: f64) -> f64 {
+        let (x, sin, cos) = fold(x);
+        let tan_45 = sin_first(45.0) / cos_first(45.0);
+        // Never `-0`.
+        sin * cos * ((sin_first(x) / cos_first(x)) / tan_45) + 0.0
+    }
+
+    pub fn cot(x: f64) -> f64 {
+        let (x, sin, cos) = fold(x);
+        let cot_45 = cos_first(45.0) / sin_first(45.0);
+        sin * cos * ((cos_first(x) / sin_first(x)) / cot_45) + 0.0
+    }
+
+    fn asin_first(x: f64) -> f64 {
+        if x <= 0.5 { (x.asin() / black_box(0.5f64).asin()) * 30.0 } else { 90.0 - (x.acos() / black_box(0.5f64).acos()) * 60.0 }
+    }
+
+    pub fn asin(x: f64) -> f64 {
+        if x >= 0.0 { asin_first(x) } else { -asin_first(-x) }
+    }
+
+    pub fn acos(x: f64) -> f64 {
+        if x < 0.0 {
+            return 90.0 + asin_first(-x);
+        }
+        if x <= 0.5 { 90.0 - (x.asin() / black_box(0.5f64).asin()) * 30.0 } else { (x.acos() / black_box(0.5f64).acos()) * 60.0 }
+    }
+
+    pub fn atan(x: f64) -> f64 {
+        (x.atan() / black_box(1.0f64).atan()) * 45.0
+    }
+
+    pub fn atan2(y: f64, x: f64) -> f64 {
+        (y.atan2(x) / black_box(1.0f64).atan()) * 45.0
+    }
+}
+
+/// A function of an angle, which cannot be infinite.
+fn of_angle(a: &Args, f: fn(f64) -> f64) -> Result<Value> {
     let x = a.float(0)?;
-    if x.is_infinite() {
-        return Err(DovetailError::sql("22003", "input is out of range"));
-    }
-    let x = x % 360.0;
-    let turned = if x < 0.0 { x + 360.0 } else { x };
-    match exact.iter().find(|(at, _)| *at == turned) {
-        Some((_, y)) => float(*y),
-        None => float(f(x.to_radians())),
-    }
+    if x.is_infinite() { Err(out_of_range()) } else { float(f(x)) }
+}
+
+/// A function of a sine or cosine.
+fn to_angle(a: &Args, f: fn(f64) -> f64) -> Result<Value> {
+    let x = a.float(0)?;
+    if x.abs() > 1.0 { Err(out_of_range()) } else { float(f(x)) }
 }
 
 fn gcd(a: i128, b: i128) -> i128 {
@@ -114,6 +266,31 @@ fn gcd(a: i128, b: i128) -> i128 {
 
 fn lcm(a: i128, b: i128) -> i128 {
     if a == 0 || b == 0 { 0 } else { (a / gcd(a, b) * b).abs() }
+}
+
+/// The greatest common divisor of numbers with digits after the point: `gcd(7.5, 12.345)` is `0.015`.
+fn decimal_gcd(x: &Decimal, y: &Decimal) -> Result<Decimal> {
+    if !x.is_finite() || !y.is_finite() {
+        return Ok(Decimal::NAN);
+    }
+    let (mut a, mut b) = (x.abs(), y.abs());
+    while !b.is_zero() {
+        let rest = a.checked_rem(&b)?;
+        (a, b) = (b, rest);
+        dovetail_common::check_query_canceled()?;
+    }
+    a.rescale(x.scale().max(y.scale()))
+}
+
+fn decimal_lcm(x: &Decimal, y: &Decimal) -> Result<Decimal> {
+    if !x.is_finite() || !y.is_finite() {
+        return Ok(Decimal::NAN);
+    }
+    let scale = x.scale().max(y.scale());
+    if x.is_zero() || y.is_zero() {
+        return Decimal::from_i64(0).rescale(scale);
+    }
+    x.div_whole(&decimal_gcd(x, y)?)?.checked_mul(y)?.abs().rescale(scale)
 }
 
 fn digits_argument(a: &Args) -> Result<i64> {
@@ -130,25 +307,118 @@ fn scale_of(d: &Decimal) -> Value {
     if d.is_finite() { Value::Int64(d.scale() as i64) } else { Value::Null }
 }
 
+fn bucket_error(message: &str) -> DovetailError {
+    DovetailError::sql("2201G", message)
+}
+
+/// The number of buckets, and the bucket of `x` if it is outside of all.
+fn outside<T: PartialOrd>(a: &Args, x: &T, low: &T, high: &T, count: i64) -> Result<Option<Value>> {
+    let up = low < high;
+    let bucket = if if up { x < low } else { x > low } {
+        0
+    } else if if up { x >= high } else { x <= high } {
+        count + 1
+    } else {
+        return Ok(None);
+    };
+    check_int(bucket as i128, a.ret).map(Some)
+}
+
+fn bucket_count(a: &Args) -> Result<i64> {
+    match a.int(3)? {
+        count if count <= 0 => Err(bucket_error("count must be greater than zero")),
+        count => Ok(count),
+    }
+}
+
 fn width_bucket(a: &Args) -> Result<Value> {
-    let numbers = |i: usize| match a.value(i) {
-        Value::Decimal(d) => Ok(d.to_f64()),
-        _ => a.float(i),
-    };
-    let (x, low, high, count) = (numbers(0)?, numbers(1)?, numbers(2)?, a.int(3)?);
-    if count <= 0 {
-        return Err(DovetailError::sql("2201G", "count must be greater than zero"));
+    let count = bucket_count(a)?;
+    let (x, low, high) = (a.float(0)?, a.float(1)?, a.float(2)?);
+    if x.is_nan() || low.is_nan() || high.is_nan() {
+        return Err(bucket_error("operand, lower bound, and upper bound cannot be NaN"));
     }
-    if low == high || low.is_nan() || high.is_nan() || x.is_nan() {
-        return Err(DovetailError::sql("2201G", "lower bound cannot equal upper bound"));
+    if low.is_infinite() || high.is_infinite() {
+        return Err(bucket_error("lower and upper bounds must be finite"));
     }
-    let (x, low, high) = if low < high { (x, low, high) } else { (-x, -low, -high) };
-    let bucket = match x {
-        x if x < low => 0,
-        x if x >= high => count + 1,
-        _ => ((x - low) / (high - low) * count as f64) as i64 + 1,
-    };
-    check_int(bucket as i128, a.ret)
+    if low == high {
+        return Err(bucket_error("lower bound cannot equal upper bound"));
+    }
+    if let Some(found) = outside(a, &x, &low, &high, count)? {
+        return Ok(found);
+    }
+    let width = high - low;
+    // Halves if the difference is too large for a float.
+    let part = if width.is_finite() { (x - low) / width } else { (x / 2.0 - low / 2.0) / (high / 2.0 - low / 2.0) };
+    // Rounding must not lead into the bucket behind the last one.
+    Ok(Value::Int64(((part * count as f64) as i64).min(count - 1) + 1))
+}
+
+fn exact_width_bucket(a: &Args) -> Result<Value> {
+    let count = bucket_count(a)?;
+    let (x, low, high) = (a.decimal(0)?, a.decimal(1)?, a.decimal(2)?);
+    if x.is_nan() || low.is_nan() || high.is_nan() {
+        return Err(bucket_error("operand, lower bound, and upper bound cannot be NaN"));
+    }
+    if !low.is_finite() || !high.is_finite() {
+        return Err(bucket_error("lower and upper bounds must be finite"));
+    }
+    if low == high {
+        return Err(bucket_error("lower bound cannot equal upper bound"));
+    }
+    if let Some(found) = outside(a, x, low, high, count)? {
+        return Ok(found);
+    }
+    let before = x.checked_sub(low)?.checked_mul(&Decimal::from_i64(count))?.div_whole(&high.checked_sub(low)?)?;
+    Ok(Value::Int64(before.to_i64().unwrap_or(count).min(count - 1) + 1))
+}
+
+/// How many of the sorted items are not greater than the value.
+fn bucket_of(a: &Args) -> Result<Value> {
+    let array = a.array(1)?;
+    if array.dims.len() > 1 {
+        return Err(DovetailError::sql("2202E", "thresholds must be one-dimensional array"));
+    }
+    if array.items.contains(&Value::Null) {
+        return Err(DovetailError::sql("22004", "thresholds array must not contain NULLs"));
+    }
+    let (mut low, mut high) = (0, array.items.len());
+    while low < high {
+        let middle = (low + high) / 2;
+        if compare(a.value(0), &array.items[middle]).is_lt() { high = middle } else { low = middle + 1 }
+    }
+    Ok(Value::Int64(low as i64))
+}
+
+/// A number between two others, with as many digits after the point as they have.
+fn random_decimal(a: &Args) -> Result<Value> {
+    let (low, high) = (a.decimal(0)?, a.decimal(1)?);
+    for (d, what) in [(low, "lower"), (high, "upper")] {
+        if !d.is_finite() {
+            let kind = if d.is_nan() { "NaN" } else { "infinity" };
+            return Err(DovetailError::sql("22023", format!("{what} bound cannot be {kind}")));
+        }
+    }
+    if low > high {
+        return Err(DovetailError::sql("22023", "lower bound must be less than or equal to upper bound"));
+    }
+    let scale = low.scale().max(high.scale());
+    let step = Decimal::from_digits(false, vec![1], scale)?;
+    let range = high.checked_sub(low)?.checked_add(&step)?;
+    // 18 more digits than the range has, so that no number is noticeably more likely.
+    let mut digits = String::from("0.");
+    while digits.len() < range.digits().len() + 20 {
+        digits.push_str(&format!("{:018}", a.env.random_bits() % 1_000_000_000_000_000_000));
+    }
+    let product = range.checked_mul(&Decimal::parse_str(&digits)?)?.trunc(scale)?;
+    decimal(low.checked_add(&product)?.rescale(scale)?)
+}
+
+/// A number of the normal distribution (Box and Muller).
+fn random_normal(a: &Args) -> Result<Value> {
+    let (mean, deviation) = (if a.len() > 0 { a.float(0)? } else { 0.0 }, if a.len() > 1 { a.float(1)? } else { 1.0 });
+    let uniform = || ((a.env.random_bits() >> 11) + 1) as f64 / (1u64 << 53) as f64;
+    let (x, y) = (uniform(), uniform());
+    float(mean + deviation * (-2.0 * x.ln()).sqrt() * (2.0 * std::f64::consts::PI * y).cos())
 }
 
 fn random_between(a: &Args) -> Result<Value> {
@@ -215,17 +485,16 @@ pub const FUNCTIONS: &[Def] = &[
     ("power", "numeric,numeric", "numeric", |a| decimal(exact::power(a.decimal(0)?, a.decimal(1)?)?)),
     ("pow", "float8,float8", "float8", |a| power(a.float(0)?, a.float(1)?)),
     ("pow", "numeric,numeric", "numeric", |a| decimal(exact::power(a.decimal(0)?, a.decimal(1)?)?)),
-    ("sqrt", "float8", "float8", |a| match a.float(0)? {
-        x if x < 0.0 => Err(DovetailError::sql("2201F", "cannot take square root of a negative number")),
-        x => float(x.sqrt()),
-    }),
+    ("sqrt", "float8", "float8", |a| sqrt(a.float(0)?)),
+    ("|/", "float8", "float8", |a| sqrt(a.float(0)?)),
+    ("||/", "float8", "float8", |a| math(a, f64::cbrt)),
     ("sqrt", "numeric", "numeric", |a| decimal(exact::sqrt(a.decimal(0)?)?)),
-    // PostgreSQL's own result has the same small error for some cubes.
     ("@", "int2;int4;int8", "int2;int4;int8", |a| check_int((a.int(0)? as i128).abs(), a.ret)),
     ("@", "float4;float8", "float4;float8", |a| float(a.float(0)?.abs())),
     ("@", "numeric", "numeric", |a| decimal(a.decimal(0)?.abs())),
+    // The last digit depends on the C library; PostgreSQL uses the same function.
     ("cbrt", "float8", "float8", |a| math(a, f64::cbrt)),
-    ("exp", "float8", "float8", |a| math(a, f64::exp)),
+    ("exp", "float8", "float8", |a| exp(a.float(0)?)),
     ("exp", "numeric", "numeric", |a| decimal(exact::exp(a.decimal(0)?)?)),
     ("ln", "float8", "float8", |a| {
         log_argument(a.float(0)?)?;
@@ -263,7 +532,7 @@ pub const FUNCTIONS: &[Def] = &[
     ("ceiling", "numeric", "numeric", |a| decimal(a.decimal(0)?.to_integer(true)?)),
     ("sign", "float8", "float8", |a| {
         let x = a.float(0)?;
-        float(if x == 0.0 { 0.0 } else { x.signum() })
+        float(if x > 0.0 { 1.0 } else if x < 0.0 { -1.0 } else { 0.0 })
     }),
     ("sign", "numeric", "numeric", |a| {
         let d = a.decimal(0)?;
@@ -274,6 +543,8 @@ pub const FUNCTIONS: &[Def] = &[
     ("trim_scale", "numeric", "numeric", |a| decimal(a.decimal(0)?.normalize())),
     ("gcd", "int4,int4;int8,int8", "int4;int8", |a| int_op(a, gcd)),
     ("lcm", "int4,int4;int8,int8", "int4;int8", |a| int_op(a, lcm)),
+    ("gcd", "numeric,numeric", "numeric", |a| decimal(decimal_gcd(a.decimal(0)?, a.decimal(1)?)?)),
+    ("lcm", "numeric,numeric", "numeric", |a| decimal(decimal_lcm(a.decimal(0)?, a.decimal(1)?)?)),
     ("factorial", "int8", "numeric", |a| {
         let n = a.int(0)?;
         if n < 0 {
@@ -285,14 +556,16 @@ pub const FUNCTIONS: &[Def] = &[
         let product = (2..=n as u32).fold(vec![1], |product, i| bignum::mul_small(&product, i));
         decimal(Decimal::from_digits(false, product, 0)?)
     }),
-    ("width_bucket", "float8,float8,float8,int4;numeric,numeric,numeric,int4", "int4", width_bucket),
+    ("width_bucket", "float8,float8,float8,int4", "int4", width_bucket),
+    ("width_bucket", "numeric,numeric,numeric,int4", "int4", exact_width_bucket),
+    ("width_bucket", "anyelement,anyarray", "int4", bucket_of),
     ("pi", "", "float8", |_| float(std::f64::consts::PI)),
-    ("degrees", "float8", "float8", |a| math(a, f64::to_degrees)),
-    ("radians", "float8", "float8", |a| math(a, f64::to_radians)),
+    ("degrees", "float8", "float8", |a| math(a, |x| x / RADIANS_PER_DEGREE)),
+    ("radians", "float8", "float8", |a| math(a, |x| x * RADIANS_PER_DEGREE)),
     ("sin", "float8", "float8", |a| math(a, f64::sin)),
     ("cos", "float8", "float8", |a| math(a, f64::cos)),
     ("tan", "float8", "float8", |a| math(a, f64::tan)),
-    ("cot", "float8", "float8", |a| float(1.0 / a.float(0)?.tan())),
+    ("cot", "float8", "float8", |a| of_angle(a, |x| 1.0 / x.tan())),
     ("asin", "float8", "float8", |a| math(a, f64::asin)),
     ("acos", "float8", "float8", |a| math(a, f64::acos)),
     ("atan", "float8", "float8", |a| math(a, f64::atan)),
@@ -300,12 +573,24 @@ pub const FUNCTIONS: &[Def] = &[
     ("sinh", "float8", "float8", |a| float(a.float(0)?.sinh())),
     ("cosh", "float8", "float8", |a| float(a.float(0)?.cosh())),
     ("tanh", "float8", "float8", |a| float(a.float(0)?.tanh())),
-    ("asinh", "float8", "float8", |a| float(a.float(0)?.asinh())),
-    ("acosh", "float8", "float8", |a| math(a, f64::acosh)),
-    ("atanh", "float8", "float8", |a| math(a, f64::atanh)),
-    ("sind", "float8", "float8", |a| degrees(a, f64::sin, [(30.0, 0.5), (150.0, 0.5), (180.0, 0.0), (330.0, -0.5)])),
-    ("cosd", "float8", "float8", |a| degrees(a, f64::cos, [(60.0, 0.5), (90.0, 0.0), (270.0, 0.0), (300.0, 0.5)])),
-    ("tand", "float8", "float8", |a| degrees(a, f64::tan, [(45.0, 1.0), (135.0, -1.0), (180.0, 0.0), (225.0, 1.0)])),
+    ("asinh", "float8", "float8", |a| float(unsafe { c::asinh(a.float(0)?) })),
+    ("acosh", "float8", "float8", |a| math(a, |x| unsafe { c::acosh(x) })),
+    ("atanh", "float8", "float8", |a| to_angle(a, |x| unsafe { c::atanh(x) })),
+    ("sind", "float8", "float8", |a| of_angle(a, degrees::sin)),
+    ("cosd", "float8", "float8", |a| of_angle(a, degrees::cos)),
+    ("tand", "float8", "float8", |a| of_angle(a, degrees::tan)),
+    ("cotd", "float8", "float8", |a| of_angle(a, degrees::cot)),
+    ("asind", "float8", "float8", |a| to_angle(a, degrees::asin)),
+    ("acosd", "float8", "float8", |a| to_angle(a, degrees::acos)),
+    ("atand", "float8", "float8", |a| float(degrees::atan(a.float(0)?))),
+    ("atan2d", "float8,float8", "float8", |a| float(degrees::atan2(a.float(0)?, a.float(1)?))),
+    // SAFETY of these: functions of numbers that touch no memory.
+    ("erf", "float8", "float8", |a| a.float(0).and_then(|x| float(unsafe { c::erf(x) }))),
+    ("erfc", "float8", "float8", |a| a.float(0).and_then(|x| float(unsafe { c::erfc(x) }))),
+    ("gamma", "float8", "float8", |a| gamma(a.float(0)?)),
+    ("lgamma", "float8", "float8", |a| lgamma(a.float(0)?)),
+    ("!random_normal", ";float8;float8,float8", "float8", random_normal),
+    ("!random", "numeric,numeric", "numeric", random_decimal),
     ("!random", "", "float8", |a| float((a.env.random_bits() >> 11) as f64 / (1u64 << 53) as f64)),
     ("!random", "int4,int4;int8,int8", "int4;int8", random_between),
     ("!setseed", "float8", "void", |a| {
