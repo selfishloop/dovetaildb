@@ -696,6 +696,28 @@ impl Scan {
     pub fn new(table: Arc<Table>, offset: usize) -> Scan {
         Scan { table, offset, columns: vec![], filter_columns: 0, key_slot: None, access: Access::All, order: None, filter: None, in_place: false }
     }
+
+    /// The parts of the filter without the search for words that `access` stands for. `None` if there is none.
+    pub(crate) fn besides_search(&self) -> Option<Vec<&Expr>> {
+        let Access::Search { index, query } = &self.access else { return None };
+        let place = self.table.indexes[*index].columns[0];
+        let document = match place.checked_sub(EXPRESSION) {
+            Some(i) => self.table.expressions[i].0.clone().moved(self.offset),
+            None => Expr::Column(self.offset + place),
+        };
+        let is_search = |e: &Expr| match e {
+            Expr::Call(call) if matches!(call.function.0.name, "@@" | "ts_match_vq" | "ts_match_qv") => {
+                matches!(&call.args[..], [a, b] if (*a == document && b == query) || (*b == document && a == query))
+            }
+            _ => false,
+        };
+        let parts = match self.filter.as_ref()? {
+            Expr::And(parts) => &parts[..],
+            one => std::slice::from_ref(one),
+        };
+        let others: Vec<&Expr> = parts.iter().filter(|e| !is_search(e)).collect();
+        (others.len() < parts.len()).then_some(others)
+    }
 }
 
 /// A call of a function that gives rows.

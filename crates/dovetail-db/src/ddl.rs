@@ -4,6 +4,7 @@
 //! succeeded. Rows are never changed in place: a table whose rows change gets new storage, so that others
 //! go on reading the old one until the commit, and a rollback only has to forget the new one.
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
@@ -434,6 +435,7 @@ impl<'d> Ddl<'d> {
             has_filter: true,
             filter_is_pure: true,
             in_place: false,
+            is_sure: &Cell::new(false),
         };
         let snapshot = self.cx().snapshot;
         let mut row = vec![Value::Null; width + 1];
@@ -509,6 +511,7 @@ impl<'d> Ddl<'d> {
             has_filter: true,
             filter_is_pure: true,
             in_place: false,
+            is_sure: &Cell::new(false),
         };
         let snapshot = self.cx().snapshot;
         let mut row = vec![Value::Null; width + 1];

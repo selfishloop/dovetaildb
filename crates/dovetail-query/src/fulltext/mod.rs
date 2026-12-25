@@ -728,6 +728,19 @@ impl TsQuery {
         self.0.as_ref().map_or(Ok(Some(vec![])), |node| rows(node, find))
     }
 
+    /// If `candidates` gives only rows that match, when `find` does. The index does not know the places
+    /// and weights of words, and only the beginning of very long ones.
+    pub fn is_exact(&self) -> bool {
+        fn check(node: &Node) -> bool {
+            match node {
+                Node::Value(o) => o.weights == 0 && o.text.len() < 1000,
+                Node::And(l, r) | Node::Or(l, r) => check(l) && check(r),
+                Node::Not(_) | Node::Phrase(..) | Node::Stop => false,
+            }
+        }
+        self.0.as_ref().is_none_or(check)
+    }
+
     /// If an index on the words is of no help.
     pub fn needs_all_rows(&self) -> bool {
         matches!(self.candidates(&mut |_| Ok(vec![])), Ok(None))

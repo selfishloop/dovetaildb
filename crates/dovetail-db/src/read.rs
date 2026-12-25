@@ -3,6 +3,8 @@
 //! Rows are read in chunks. While pages are locked only filters run that cannot call back into the
 //! database; the rows found are given out after the locks are released.
 
+use std::collections::HashSet;
+
 use dovetail_common::{check_query_canceled, DataType, DovetailError, Result, SqlType, Value, ValueRef};
 use dovetail_common::timezone::Zone;
 use dovetail_json::{DjbRef, JsonKeyDict};
@@ -56,6 +58,8 @@ struct Reader<'r> {
     values: Vec<Value>,
     /// No more rows are wanted.
     is_done: bool,
+    /// All rows that an index has found match, except for these, which others have changed.
+    unsure: Option<HashSet<i64>>,
 }
 
 impl Reader<'_> {
@@ -69,6 +73,8 @@ impl Reader<'_> {
     #[inline]
     fn keep(&mut self, key: i64, view: &RowView, row: &mut Row, filter: Filter, emit: Emit) -> Result<()> {
         let (first, rest) = self.request.columns.split_at(self.request.filter_columns);
+        // A version that is not in the tree is always checked.
+        self.request.is_sure.set(self.unsure.as_ref().is_some_and(|unsure| !unsure.contains(&key)));
         // Rows behind an older version, which must be looked up first, have to wait for it.
         if self.request.in_place && self.found.is_empty() {
             self.load(view, first, row);
@@ -119,6 +125,8 @@ impl Reader<'_> {
             if let Some(slot) = self.request.key_slot {
                 row[slot] = Value::Int64(key);
             }
+            // Unknown for the rows that waited.
+            self.request.is_sure.set(false);
             if (is_checked || !self.request.has_filter || filter(row)?) && !emit(row)? {
                 return Ok(false);
             }
@@ -454,7 +462,7 @@ impl QueryDatabase for Part<'_> {
     }
 
     fn scan(&self, request: &ScanRequest, row: &mut Row, filter: Filter, emit: Emit) -> Result<()> {
-        let mut reader = Reader { db: self.db, entry: self.entry, snapshot: self.snapshot, request, found: vec![], values: vec![], is_done: false };
+        let mut reader = Reader { db: self.db, entry: self.entry, snapshot: self.snapshot, request, found: vec![], values: vec![], is_done: false, unsure: None };
         reader.scan(self.start.as_deref(), self.end.as_deref(), row, filter, emit)
     }
 
@@ -587,7 +595,7 @@ impl Database {
         filter: Filter,
         emit: Emit,
     ) -> Result<()> {
-        let mut reader = Reader { db: self, entry, snapshot, request, found: vec![], values: vec![], is_done: false };
+        let mut reader = Reader { db: self, entry, snapshot, request, found: vec![], values: vec![], is_done: false, unsure: None };
         let type_of = |column: usize| request.table.type_of(column);
         let padded = with_blanks(request.table, request.access)?;
         let keys = match padded.as_ref().unwrap_or(request.access) {
@@ -653,7 +661,10 @@ impl Database {
                 if query.needs_all_rows() {
                     return reader.scan(None, None, row, filter, emit);
                 }
-                reader.candidates(*index, |keys, _| Ok(keys.lookup_lexemes(&query)?.unwrap_or_default()))?
+                let index = &entry.indexes[*index];
+                let found = self.index_candidates(entry, index, |keys| Ok(keys.lookup_lexemes(&query)?.unwrap_or_default()))?;
+                reader.unsure = query.is_exact().then_some(found.changed);
+                found.pks
             }
             Access::Search { index, query: Value::Text(query) } => reader.candidates(*index, |keys, _| {
                 Ok(keys.lookup_fts(query)?.0.into_iter().map(|(key, _)| key).collect())

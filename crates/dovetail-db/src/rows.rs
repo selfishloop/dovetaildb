@@ -826,6 +826,10 @@ impl Database {
             if self.version_store.rollbacks() == rollbacks {
                 return Ok(pks);
             }
+            // They may have been found by what is no longer in the index.
+            if let Some(changed) = changed.as_deref_mut() {
+                changed.extend(&pks);
+            }
         }
     }
 

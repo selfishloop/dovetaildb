@@ -44,6 +44,9 @@ pub struct ScanRequest<'a> {
     pub filter_is_pure: bool,
     /// If rows may be given out while pages are locked.
     pub in_place: bool,
+    /// To be set before the filter is called: if `access` alone tells that the row matches its condition,
+    /// which the filter then need not check.
+    pub is_sure: &'a Cell<bool>,
 }
 
 /// Gets a row and returns false if it wants no more.
@@ -227,6 +230,7 @@ impl<'a> Env<'a> {
             has_filter: true,
             filter_is_pure: true,
             in_place: false,
+            is_sure: &Cell::new(false),
         };
         let (mut rows, mut row) = (vec![], vec![Value::Null; count + 1]);
         self.db.scan(&request, &mut row, &mut |_| Ok(true), &mut |row| {

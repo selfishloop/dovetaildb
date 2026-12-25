@@ -1,6 +1,7 @@
 //! Runs plans. Every step calls the next one for each of its rows, so that a query without sorting
 //! or grouping needs memory for one row only and can stop at any time.
 
+use std::cell::Cell;
 use std::cmp::Ordering;
 use std::rc::Rc;
 
@@ -322,6 +323,7 @@ pub(crate) fn run_source(source: &Source, row: &mut Row, parent: Option<&Scope>,
         Source::Nothing => sink(row),
         Source::Scan(scan) => {
             let access = scan.access.map(&mut |e| eval_owned(e, &Scope::new(row, parent), env))?;
+            let is_sure = Cell::new(false);
             let request = ScanRequest {
                 table: &scan.table,
                 access: &access,
@@ -333,6 +335,7 @@ pub(crate) fn run_source(source: &Source, row: &mut Row, parent: Option<&Scope>,
                 has_filter: scan.filter.is_some(),
                 filter_is_pure: scan.filter.as_ref().is_none_or(Expr::is_pure),
                 in_place: scan.in_place,
+                is_sure: &is_sure,
             };
             let frozen = env.frozen.borrow().get(&scan.table.oid).cloned();
             if let Some(rows) = frozen {
@@ -361,7 +364,19 @@ pub(crate) fn run_source(source: &Source, row: &mut Row, parent: Option<&Scope>,
                 return Ok(true);
             }
             let mut more = true;
-            env.db.scan(&request, row, &mut |row| accepts(&scan.filter, row, parent, env), &mut |row| {
+            let others = scan.besides_search();
+            let mut filter = |row: &Row| match &others {
+                Some(others) if is_sure.get() => {
+                    for e in others {
+                        if e.test(&Scope::new(row, parent), env)? != Some(true) {
+                            return Ok(false);
+                        }
+                    }
+                    Ok(true)
+                }
+                _ => accepts(&scan.filter, row, parent, env),
+            };
+            env.db.scan(&request, row, &mut filter, &mut |row| {
                 more = hand_on(sink, row)?;
                 Ok(more)
             })?;

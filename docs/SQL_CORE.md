@@ -95,8 +95,9 @@ endings).
   `to_tsvector('turkish', body)`. As in PostgreSQL, the expression must name the configuration, and only conditions
   with the same expression use the index. A generated column
   (`v tsvector GENERATED ALWAYS AS (to_tsvector('turkish', body)) STORED`) needs more space, but the words are not made
-  again for the rows that are found. An index on the expression makes them again for each of these rows, so a search
-  that finds a large part of the table is much slower than in PostgreSQL (44,154 of 100,000 rows: 1.6 s and 15 ms).
+  again for the rows that are found. With an index on the expression this is only necessary for searches with
+  `<->`, `!` or weights, and for rows that others change meanwhile. So `a & b` that finds 44,154 of 100,000 rows takes
+  30 ms (PostgreSQL 15 ms), but `a <-> b` 1 s (PostgreSQL 1.3 s).
 - `ts_headline` takes a text, with the options of PostgreSQL. Of 4,805 random calls one gave another part of the text,
   for a query with `!(a <3> b) <-> c`. The forms for `json` and `jsonb` are not there.
 - As in PostgreSQL, `I` becomes `i` and not `ı`, so `IŞIK` is not found with `ışık`.

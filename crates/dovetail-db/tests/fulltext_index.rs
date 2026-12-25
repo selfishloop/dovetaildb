@@ -94,3 +94,79 @@ fn an_index_on_to_tsvector_finds_the_same_rows() {
     drop(c);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The index answers most searches without looking at the texts. Rows that others change meanwhile must
+/// still be those of the snapshot.
+#[test]
+fn searches_next_to_writers_see_their_snapshot() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let dir = std::env::temp_dir().join(format!("dovetail_fulltext_writers_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let db = Arc::new(Database::open(dir.join("db"), DatabaseOptions::default()).unwrap());
+    let mut c = Connection::new(db.clone());
+    c.execute_sql("CREATE TABLE a (id INT PRIMARY KEY, body TEXT)").unwrap();
+    c.execute_sql("CREATE INDEX a_body ON a USING gin (to_tsvector('turkish', body))").unwrap();
+    for n in 0..400 {
+        c.execute_sql(&format!("INSERT INTO a VALUES ({n}, '{}')", text(n))).unwrap();
+    }
+    let is_done = AtomicBool::new(false);
+    let searches = std::thread::scope(|s| {
+        for w in 0..3usize {
+            let (db, is_done) = (db.clone(), &is_done);
+            s.spawn(move || {
+                let mut c = Connection::new(db);
+                let mut n = w * 1000;
+                while !is_done.load(Ordering::Relaxed) {
+                    n += 1;
+                    let own = |k: usize| (n * k % 133) * 3 + w;
+                    c.execute_sql("BEGIN").unwrap();
+                    c.execute_sql(&format!("UPDATE a SET body = '{}' WHERE id = {}", text(n * 31), own(7))).unwrap();
+                    if n % 3 == 0 {
+                        c.execute_sql("SAVEPOINT s").unwrap();
+                        c.execute_sql(&format!("DELETE FROM a WHERE id = {}", own(11))).unwrap();
+                        c.execute_sql("SELECT count(*) FROM a WHERE to_tsvector('turkish', body) @@ to_tsquery('turkish', 'conta')").unwrap();
+                        c.execute_sql(if n % 2 == 0 { "ROLLBACK TO s" } else { "RELEASE s" }).unwrap();
+                    }
+                    let id = own(13);
+                    c.execute_sql(&format!("INSERT INTO a VALUES ({id}, 'conta') ON CONFLICT (id) DO UPDATE SET body = 'çelik ' || a.id")).unwrap();
+                    c.execute_sql(if n % 4 == 0 { "ROLLBACK" } else { "COMMIT" }).unwrap();
+                }
+            });
+        }
+        let readers: Vec<_> = (0..2)
+            .map(|_| {
+                let db = db.clone();
+                s.spawn(move || {
+                    let mut c = Connection::new(db);
+                    let (start, mut count) = (std::time::Instant::now(), 0);
+                    let mut result = Ok(());
+                    while start.elapsed().as_secs() < 3 && result.is_ok() {
+                        c.execute_sql("BEGIN ISOLATION LEVEL REPEATABLE READ").unwrap();
+                        for query in ["çelik", "somun | conta", "boru & çelik", "boru & !somun", "so:*"] {
+                            let search = |c: &mut Connection, body: &str| {
+                                let sql = format!("SELECT id, body FROM a WHERE to_tsvector('turkish', {body}) @@ to_tsquery('turkish', '{query}') AND id % 5 <> 1 ORDER BY id");
+                                c.execute_sql(&sql).unwrap_or_else(|e| panic!("{sql}: {e}")).rows
+                            };
+                            let (found, right) = (search(&mut c, "body"), search(&mut c, "body || ''"));
+                            if found != right {
+                                let only = |a: &[Vec<_>], b: &[Vec<_>]| format!("{:?}", a.iter().filter(|r| !b.contains(r)).collect::<Vec<_>>());
+                                result = Err(format!("{query}: too many {}, missing {}", only(&found, &right), only(&right, &found)));
+                            }
+                            count += 1;
+                        }
+                        c.execute_sql("COMMIT").unwrap();
+                    }
+                    (result, count)
+                })
+            })
+            .collect();
+        let results: Vec<_> = readers.into_iter().map(|r| r.join()).collect();
+        is_done.store(true, Ordering::Relaxed);
+        results.into_iter().map(|r| r.unwrap()).map(|(result, count)| result.map(|()| count).unwrap_or_else(|e| panic!("{e}"))).sum::<i32>()
+    });
+    assert!(searches > 50, "{searches}");
+    assert!(rows(&mut c, "PRAGMA integrity_check").contains("ok"));
+    drop((c, db));
+    let _ = std::fs::remove_dir_all(&dir);
+}
