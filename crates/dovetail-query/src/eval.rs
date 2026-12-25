@@ -404,6 +404,19 @@ impl Expr {
         }
     }
 
+    /// The value if it is an integer that is quick to get. Otherwise [`Expr::eval`] tells what it is.
+    #[inline]
+    fn quick_int(&self, scope: &Scope, env: &Env, depth: usize) -> Option<i64> {
+        let value = match self {
+            Expr::Const(value) => value,
+            Expr::Column(i) => scope.row.get(*i)?,
+            Expr::Param(i) => env.params.get(*i)?,
+            Expr::Call(call) if depth > 0 => return call.quick_int(scope, env, depth - 1),
+            _ => return None,
+        };
+        if let Value::Int64(n) = value { Some(*n) } else { None }
+    }
+
     fn eval_more<'v>(&'v self, scope: &Scope<'v>, env: &'v Env<'v>) -> Result<Cow<'v, Value>> {
         if stack::is_low() {
             return stack::grow(|| self.eval_more(scope, env));
@@ -421,7 +434,15 @@ impl Expr {
             Expr::Call(call) => match &call.args[..] {
                 [] => call.call(&[], env)?,
                 [a] => call.call(&[a.eval(scope, env)?], env)?,
-                [a, b] => call.call(&[a.eval(scope, env)?, b.eval(scope, env)?], env)?,
+                [a, b] => {
+                    let (a, b) = (a.eval(scope, env)?, b.eval(scope, env)?);
+                    if let (Some(op), Value::Int64(x), Value::Int64(y)) = (call.function.0.arithmetic, &*a, &*b) {
+                        if let Some(n) = op.apply(*x, *y, &call.ret) {
+                            return Ok(Cow::Owned(Value::Int64(n)));
+                        }
+                    }
+                    call.call(&[a, b], env)?
+                }
                 [a, b, c] => call.call(&[a.eval(scope, env)?, b.eval(scope, env)?, c.eval(scope, env)?], env)?,
                 args => call.call(&args.iter().map(|a| a.eval(scope, env)).collect::<Result<Vec<_>>>()?, env)?,
             },
@@ -544,6 +565,11 @@ impl Expr {
         }
         match self {
             Expr::Compare { op, left, right } => {
+                if let Some(x) = left.quick_int(scope, env, QUICK_DEPTH) {
+                    if let Some(y) = right.quick_int(scope, env, QUICK_DEPTH) {
+                        return Ok(Some(op.holds(x.cmp(&y))));
+                    }
+                }
                 let left = left.eval(scope, env)?;
                 if matches!(*left, Value::Null) {
                     return Ok(None);
@@ -603,6 +629,17 @@ impl Expr {
             Expr::Column(i) => to_truth(&scope.row[*i]),
             _ => to_truth(&*self.eval(scope, env)?),
         }
+    }
+}
+
+/// How deep [`Expr::quick_int`] looks into a calculation.
+const QUICK_DEPTH: usize = 4;
+
+impl Call {
+    fn quick_int(&self, scope: &Scope, env: &Env, depth: usize) -> Option<i64> {
+        let op = self.function.0.arithmetic?;
+        let [a, b] = &self.args[..] else { return None };
+        op.apply(a.quick_int(scope, env, depth)?, b.quick_int(scope, env, depth)?, &self.ret)
     }
 }
 

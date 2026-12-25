@@ -185,6 +185,53 @@ pub struct Function {
     pub ret: Sig,
     pub volatility: Volatility,
     pub kind: Kind,
+    /// If it is an operator for two integers of the same size.
+    pub arithmetic: Option<Arithmetic>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Arithmetic {
+    Add,
+    Subtract,
+    Multiply,
+    Divide,
+    Remainder,
+}
+
+impl Arithmetic {
+    fn of(name: &str, args: &[Sig], ret: &Sig) -> Option<Arithmetic> {
+        let is_int = |sig: &Sig| matches!(sig, Sig::Type(SqlType::Int2 | SqlType::Int4 | SqlType::Int8));
+        if args.len() != 2 || !args.iter().chain([ret]).all(is_int) {
+            return None;
+        }
+        Some(match name {
+            "+" => Arithmetic::Add,
+            "-" => Arithmetic::Subtract,
+            "*" => Arithmetic::Multiply,
+            "/" => Arithmetic::Divide,
+            "%" => Arithmetic::Remainder,
+            _ => return None,
+        })
+    }
+
+    /// Nothing if the result would be an error, which only the function itself can describe.
+    #[inline]
+    pub fn apply(self, x: i64, y: i64, ret: &SqlType) -> Option<i64> {
+        let result = match self {
+            Arithmetic::Add => x.checked_add(y)?,
+            Arithmetic::Subtract => x.checked_sub(y)?,
+            Arithmetic::Multiply => x.checked_mul(y)?,
+            Arithmetic::Divide => x.checked_div(y)?,
+            Arithmetic::Remainder => x.checked_rem(y)?,
+        };
+        let fits = match ret {
+            SqlType::Int8 => true,
+            SqlType::Int4 => i32::try_from(result).is_ok(),
+            SqlType::Int2 => i16::try_from(result).is_ok(),
+            _ => false,
+        };
+        fits.then_some(result)
+    }
 }
 
 /// Arguments, result and code of a function. Signatures with the same code are separated by `;`.
@@ -249,7 +296,8 @@ fn add(registry: &mut Registry, name: &'static str, signatures: &'static str, re
             },
             _ => parse_sig(returns.get(i).unwrap_or(&returns[0]).trim()),
         };
-        registry.entry(bare).or_default().push(Function { name: bare, args, variadic, ret, volatility, kind });
+        let arithmetic = Arithmetic::of(bare, &args, &ret);
+        registry.entry(bare).or_default().push(Function { name: bare, args, variadic, ret, volatility, kind, arithmetic });
     }
 }
 
