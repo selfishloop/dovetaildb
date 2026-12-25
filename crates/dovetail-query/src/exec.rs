@@ -314,6 +314,70 @@ pub(crate) fn accepts(filter: &Option<Expr>, row: &Row, parent: Option<&Scope>, 
     }
 }
 
+/// Writes the rows of a table into their slots of `row`. The filter only runs for those that `is_wanted`
+/// accepts, which may look at all columns if the filter is not pure, else only at those of the filter.
+pub(crate) fn run_scan(scan: &Scan, row: &mut Row, parent: Option<&Scope>, env: &Env, is_wanted: &dyn Fn(&Row) -> bool, sink: Emit) -> Result<bool> {
+    let access = scan.access.map(&mut |e| eval_owned(e, &Scope::new(row, parent), env))?;
+    let is_sure = Cell::new(false);
+    let request = ScanRequest {
+        table: &scan.table,
+        access: &access,
+        order: scan.order,
+        columns: &scan.columns,
+        filter_columns: scan.filter_columns,
+        offset: scan.offset,
+        key_slot: scan.key_slot,
+        has_filter: scan.filter.is_some(),
+        filter_is_pure: scan.filter.as_ref().is_none_or(Expr::is_pure),
+        in_place: scan.in_place,
+        is_sure: &is_sure,
+    };
+    let frozen = env.frozen.borrow().get(&scan.table.oid).cloned();
+    if let Some(rows) = frozen {
+        let count = scan.table.columns.len();
+        // The filter does not check a single key.
+        let key = match &access {
+            Access::Keys(keys) if keys.len() == 1 => keys.first(),
+            _ => None,
+        };
+        // They are in the order of their keys.
+        let is_back = scan.order.is_some_and(|order| order.descending);
+        for i in 0..rows.len() {
+            check_query_canceled()?;
+            let found = &rows[if is_back { rows.len() - 1 - i } else { i }];
+            if key.is_some_and(|key| *key != found[count]) {
+                continue;
+            }
+            for c in request.columns {
+                row[request.offset + c] = found[*c].clone();
+            }
+            request.key_slot.into_iter().for_each(|slot| row[slot] = found[count].clone());
+            if is_wanted(row) && accepts(&scan.filter, row, parent, env)? && !sink(row)? {
+                return Ok(false);
+            }
+        }
+        return Ok(true);
+    }
+    let mut more = true;
+    let others = scan.besides_search();
+    let mut filter = |row: &Row| match &others {
+        Some(others) if is_sure.get() => {
+            for e in others {
+                if e.test(&Scope::new(row, parent), env)? != Some(true) {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        }
+        _ => Ok(is_wanted(row) && accepts(&scan.filter, row, parent, env)?),
+    };
+    env.db.scan(&request, row, &mut filter, &mut |row| {
+        more = hand_on(sink, row)?;
+        Ok(more)
+    })?;
+    Ok(more)
+}
+
 /// Writes the rows of a source into its slots of `row`.
 pub(crate) fn run_source(source: &Source, row: &mut Row, parent: Option<&Scope>, env: &Env, sink: Emit) -> Result<bool> {
     if stack::is_low() {
@@ -321,67 +385,7 @@ pub(crate) fn run_source(source: &Source, row: &mut Row, parent: Option<&Scope>,
     }
     match source {
         Source::Nothing => sink(row),
-        Source::Scan(scan) => {
-            let access = scan.access.map(&mut |e| eval_owned(e, &Scope::new(row, parent), env))?;
-            let is_sure = Cell::new(false);
-            let request = ScanRequest {
-                table: &scan.table,
-                access: &access,
-                order: scan.order,
-                columns: &scan.columns,
-                filter_columns: scan.filter_columns,
-                offset: scan.offset,
-                key_slot: scan.key_slot,
-                has_filter: scan.filter.is_some(),
-                filter_is_pure: scan.filter.as_ref().is_none_or(Expr::is_pure),
-                in_place: scan.in_place,
-                is_sure: &is_sure,
-            };
-            let frozen = env.frozen.borrow().get(&scan.table.oid).cloned();
-            if let Some(rows) = frozen {
-                let count = scan.table.columns.len();
-                // The filter does not check a single key.
-                let key = match &access {
-                    Access::Keys(keys) if keys.len() == 1 => keys.first(),
-                    _ => None,
-                };
-                // They are in the order of their keys.
-                let is_back = scan.order.is_some_and(|order| order.descending);
-                for i in 0..rows.len() {
-                    check_query_canceled()?;
-                    let found = &rows[if is_back { rows.len() - 1 - i } else { i }];
-                    if key.is_some_and(|key| *key != found[count]) {
-                        continue;
-                    }
-                    for c in request.columns {
-                        row[request.offset + c] = found[*c].clone();
-                    }
-                    request.key_slot.into_iter().for_each(|slot| row[slot] = found[count].clone());
-                    if accepts(&scan.filter, row, parent, env)? && !sink(row)? {
-                        return Ok(false);
-                    }
-                }
-                return Ok(true);
-            }
-            let mut more = true;
-            let others = scan.besides_search();
-            let mut filter = |row: &Row| match &others {
-                Some(others) if is_sure.get() => {
-                    for e in others {
-                        if e.test(&Scope::new(row, parent), env)? != Some(true) {
-                            return Ok(false);
-                        }
-                    }
-                    Ok(true)
-                }
-                _ => accepts(&scan.filter, row, parent, env),
-            };
-            env.db.scan(&request, row, &mut filter, &mut |row| {
-                more = hand_on(sink, row)?;
-                Ok(more)
-            })?;
-            Ok(more)
-        }
+        Source::Scan(scan) => run_scan(scan, row, parent, env, &|_| true, sink),
         Source::Query { plan, offset, width, filter, lateral } => {
             let around = if *lateral { row.clone() } else { vec![] };
             run(plan, Some(&Scope::new(&around, parent)), env, true, &mut |found| {

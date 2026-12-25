@@ -147,11 +147,22 @@ fn rows_read_in_key_order_are_the_same_as_sorted_ones() {
 fn the_first_rows_are_those_of_the_whole_order() {
     let (dir, db) = setup("first", 0);
     db.execute_sql("UPDATE t SET v = NULL WHERE id % 11 = 5").unwrap();
-    for order in ["v, id", "v DESC, id DESC", "v NULLS FIRST, s", "v DESC NULLS LAST, s DESC", "v", "s, v", "v % 3, id"] {
-        let all = db.execute_sql(&format!("SELECT s, v, id FROM t ORDER BY {order}")).unwrap().rows;
-        for (limit, offset) in [(1, 0), (10, 0), (40, 7), (500, 390), (3990, 5)] {
-            let sql = format!("SELECT s, v, id FROM t ORDER BY {order} LIMIT {limit} OFFSET {offset}");
-            assert!(db.execute_sql(&sql).unwrap().rows[..] == all[offset..offset + limit], "{sql}");
+    // Subqueries run only for rows that may be among the first.
+    let filters = [
+        "",
+        "WHERE id % 3 <> 1",
+        "WHERE NOT EXISTS (SELECT 1 FROM generate_series(1, 2) g HAVING count(*) = t.id % 3)",
+        "WHERE v > 2 AND NOT EXISTS (SELECT 1 FROM generate_series(1, 2) g HAVING count(*) = t.id % 3)",
+        "WHERE NOT (v > 2 AND NOT EXISTS (SELECT 1 FROM generate_series(1, t.id % 4) g HAVING count(*) > 1))",
+    ];
+    for filter in filters {
+        for order in ["v, id", "v DESC, id DESC", "v NULLS FIRST, s", "v DESC NULLS LAST, s DESC", "v", "s, v", "v % 3, id", "s::char(6) DESC, id"] {
+            let all = db.execute_sql(&format!("SELECT s, v, id FROM t {filter} ORDER BY {order}")).unwrap().rows;
+            for (limit, offset) in [(1, 0), (10, 0), (40, 7), (500, 390), (3990, 5)] {
+                let sql = format!("SELECT s, v, id FROM t {filter} ORDER BY {order} LIMIT {limit} OFFSET {offset}");
+                let right = &all[offset..(offset + limit).min(all.len())];
+                assert!(db.execute_sql(&sql).unwrap().rows[..] == *right, "{sql}");
+            }
         }
     }
     drop(db);

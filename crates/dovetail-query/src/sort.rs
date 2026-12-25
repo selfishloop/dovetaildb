@@ -1,5 +1,6 @@
 //! Sorting of more rows than fit in memory.
 
+use std::cell::RefCell;
 use std::cmp::Ordering;
 
 use dovetail_common::{check_query_canceled, memory, Result, Value};
@@ -253,14 +254,18 @@ pub(crate) fn run_sort(input: &Plan, keys: &[SortKey], keep: Option<usize>, pare
     })
 }
 
-/// What a plan reads if it only picks columns, these columns, and the one of them with the first key.
-/// So a row that comes too late in the order need not be copied.
-fn chosen_columns<'p>(plan: &'p Plan, keys: &[SortKey]) -> Option<(&'p Plan, Vec<usize>, usize)> {
-    let (Plan::Project { input, exprs }, Expr::Column(first)) = (plan, &keys.first()?.expr) else { return None };
+/// What a plan reads if it only picks columns, and these columns.
+fn chosen_columns(plan: &Plan) -> Option<(&Plan, Vec<usize>)> {
+    let Plan::Project { input, exprs } = plan else { return None };
     let column = |e: &Expr| if let Expr::Column(at) = e { Some(*at) } else { None };
-    let columns = exprs.iter().map(column).collect::<Option<Vec<usize>>>()?;
-    let first = *columns.get(*first)?;
-    Some((input, columns, first))
+    Some((input, exprs.iter().map(column).collect::<Option<Vec<usize>>>()?))
+}
+
+/// The table that a plan reads if its filter runs subqueries. They need not run for rows that come too late.
+fn costly_scan(plan: &Plan) -> Option<(&Scan, usize)> {
+    let Plan::Source { source, width } = plan else { return None };
+    let Source::Scan(scan) = &**source else { return None };
+    scan.filter.as_ref().is_some_and(|f| f.has_subquery() && !f.is_volatile()).then_some((scan, *width))
 }
 
 /// The rows of `input` in order, each with `room` NULLs behind its columns, and the number of columns
@@ -269,8 +274,33 @@ pub(crate) fn sorted(input: &Plan, keys: &[SortKey], room: usize, keep: Option<u
     // The width of the rows is known with the first of them.
     let sort_part = |env: &Env| -> Result<(Sorted, usize)> {
         let (mut order, mut sorter) = (Order::new(keys, 0), Sorter::new(keep));
-        if let Some((input, columns, first)) = chosen_columns(input, keys).filter(|_| keep.is_some()) {
+        // A row that comes too late in the order need not be copied.
+        let chosen = if keep.is_some() && !keys.is_empty() { chosen_columns(input) } else { None };
+        if let Some((input, columns)) = &chosen {
             order = Order::new(keys, columns.len() + room);
+            let mut out = Row::new();
+            let mut first = keys[0].expr.clone();
+            if let (Some((scan, width)), true) = (costly_scan(input), first.is_pure()) {
+                first.replace(&mut |e, _| if let Expr::Column(i) = e { Some(Expr::Column(columns[*i])) } else { None });
+                let sorter = RefCell::new(sorter);
+                let is_wanted = |row: &Row| {
+                    // An error only counts if the filter accepts the row.
+                    let is_late = |value: &Value| sorter.borrow().is_late(&order, value);
+                    !sorter.borrow().is_cut || !first.eval(&Scope::new(row, parent), env).is_ok_and(|value| is_late(&value))
+                };
+                crate::exec::run_scan(scan, &mut vec![Value::Null; width], parent, env, &is_wanted, &mut |row| {
+                    out.clear();
+                    out.extend(columns.iter().map(|&at| row[at].clone()));
+                    out.resize(columns.len() + room, Value::Null);
+                    sorter.borrow_mut().push(&order, &mut out, parent, env)?;
+                    Ok(true)
+                })?;
+                check_query_canceled()?;
+                return Ok((sorter.into_inner().finish(&order), order.width));
+            }
+        }
+        if let (Some((input, columns)), Some(Expr::Column(first))) = (&chosen, keys.first().map(|k| &k.expr)) {
+            let first = columns[*first];
             let mut out = Row::new();
             crate::exec::run(input, parent, env, false, &mut |row| {
                 if sorter.is_late(&order, &row[first]) {
