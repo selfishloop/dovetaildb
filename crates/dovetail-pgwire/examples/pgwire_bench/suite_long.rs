@@ -675,7 +675,7 @@ fn verify(path: &std::path::Path, s: &Shared, clients: &[Client]) -> (Vec<String
     };
     let open_ms = t.elapsed().as_secs_f64() * 1e3;
     let mut c = Connection::new(db.clone());
-    let int = |v: &Value| if let Value::Int64(n) = v { *n } else { i64::MIN };
+    let int = |v: &Value| if let Value::Int64(n) = v { *n } else { panic!("{v:?} is not a bigint") };
     let mut check = |sql: &str, expected: usize, right: &dyn Fn(&[Value]) -> bool| -> usize {
         let mut count = 0;
         let mut cursor = c.open_cursor(sql, &[]).unwrap();
@@ -714,7 +714,7 @@ fn verify(path: &std::path::Path, s: &Shared, clients: &[Client]) -> (Vec<String
         c.blobs[n] as i64 == v && r[2] == Value::Text(text_of(id, v))
     });
     let count = |c: &mut Connection, sql: &str| int(&c.execute_sql(sql).unwrap().rows[0][0]);
-    if count(&mut c, "SELECT SUM(val) FROM hot") != HOT_ROWS * HOT_START {
+    if count(&mut c, "SELECT SUM(val)::bigint FROM hot") != HOT_ROWS * HOT_START {
         wrong.push("the sum of the transfers has changed".into());
     }
     for k in 0..200i64 {
