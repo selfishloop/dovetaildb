@@ -1259,6 +1259,11 @@ impl Tx {
 
 /// How the database lets transactions change tables and the schema.
 impl Database {
+    /// If this is the catalog that is committed now.
+    pub(crate) fn is_catalog(&self, catalog: &Arc<Catalog>) -> bool {
+        Arc::ptr_eq(&self.catalog.read().unwrap(), catalog)
+    }
+
     pub(crate) fn catalog(&self) -> Arc<Catalog> {
         self.catalog.read().unwrap().clone()
     }

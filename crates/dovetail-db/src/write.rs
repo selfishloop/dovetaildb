@@ -256,6 +256,42 @@ impl Encoded {
     }
 }
 
+/// Changes or deletes the row that a plan finds by its key, in a single visit. Only for a table where
+/// nothing else has to be changed. Returns the number of rows, or nothing if it must be done step by
+/// step, which also finds out why.
+pub(crate) fn rewrite(db: &Database, tx: &mut Tx, entry: &Arc<TableEntry>, plan: &ByKey, update: Option<(&[usize], &Rules)>, env: &Env) -> Result<Option<u64>> {
+    let is_pure = || plan.filter.iter().chain(&plan.exprs[1..]).all(Expr::is_pure);
+    if update.is_some_and(|(columns, rules)| !rules.are_pure || entry.key.is_some_and(|k| columns.contains(&k))) || !is_pure() {
+        return Ok(None);
+    }
+    let Some(number) = int(&eval_owned(plan.key, &Scope::new(&[], None), env)?) else { return Ok(Some(0)) };
+    let id = tx.id();
+    let is_changed = tx.rewrite(db, entry, encode_i64_key(number), |old, out| {
+        if plan.filter.is_none() && update.is_none() {
+            return Ok(Rewrite::Delete);
+        }
+        let view = RowView::new(old, &entry.schema)?;
+        let mut row = Row::with_capacity(entry.schema.columns.len() + 1);
+        row.extend((0..entry.schema.columns.len()).map(|i| view.get_value(i).to_owned()));
+        row.push(Value::Int64(number));
+        let scope = Scope::new(&row, None);
+        if let Some(filter) = plan.filter {
+            if filter.test(&scope, env)? != Some(true) {
+                return Ok(Rewrite::Nothing);
+            }
+        }
+        let Some((columns, rules)) = update else { return Ok(Rewrite::Delete) };
+        let values = plan.exprs[1..].iter().map(|e| eval_owned(e, &scope, env)).collect::<Result<Vec<_>>>()?;
+        row.pop();
+        columns.iter().zip(values).for_each(|(c, v)| row[*c] = v);
+        rules.generate(&mut row, env)?;
+        rules.check(entry, &row, env)?;
+        encode_row(&entry.schema, id, 0, &row, out)?;
+        Ok(Rewrite::Update)
+    })?;
+    Ok(is_changed.map(u64::from))
+}
+
 pub(crate) struct Writer<'w> {
     cx: &'w Context<'w>,
     tx: &'w mut Tx,
@@ -557,43 +593,7 @@ impl<'w> Writer<'w> {
         Ok(rows)
     }
 
-    /// Changes or deletes the row that a plan finds by its key, in a single visit. Only for a table where
-    /// nothing else has to be changed. Returns the number of rows, or nothing if it must be done step by
-    /// step, which also finds out why.
-    fn rewrite(&mut self, entry: &Arc<TableEntry>, plan: &ByKey, update: Option<(&[usize], &Rules)>, env: &Env) -> Result<Option<u64>> {
-        let is_pure = || plan.filter.iter().chain(&plan.exprs[1..]).all(Expr::is_pure);
-        if update.is_some_and(|(columns, rules)| !rules.are_pure || entry.key.is_some_and(|k| columns.contains(&k))) || !is_pure() {
-            return Ok(None);
-        }
-        let Some(number) = int(&eval_owned(plan.key, &Scope::new(&[], None), env)?) else { return Ok(Some(0)) };
-        let id = self.tx.id();
-        let is_changed = self.tx.rewrite(self.cx.db, entry, encode_i64_key(number), |old, out| {
-            if plan.filter.is_none() && update.is_none() {
-                return Ok(Rewrite::Delete);
-            }
-            let view = RowView::new(old, &entry.schema)?;
-            let mut row = Row::with_capacity(entry.schema.columns.len() + 1);
-            row.extend((0..entry.schema.columns.len()).map(|i| view.get_value(i).to_owned()));
-            row.push(Value::Int64(number));
-            let scope = Scope::new(&row, None);
-            if let Some(filter) = plan.filter {
-                if filter.test(&scope, env)? != Some(true) {
-                    return Ok(Rewrite::Nothing);
-                }
-            }
-            let Some((columns, rules)) = update else { return Ok(Rewrite::Delete) };
-            let values = plan.exprs[1..].iter().map(|e| eval_owned(e, &scope, env)).collect::<Result<Vec<_>>>()?;
-            row.pop();
-            columns.iter().zip(values).for_each(|(c, v)| row[*c] = v);
-            rules.generate(&mut row, env)?;
-            rules.check(entry, &row, env)?;
-            encode_row(&entry.schema, id, 0, &row, out)?;
-            Ok(Rewrite::Update)
-        })?;
-        Ok(is_changed.map(u64::from))
-    }
-
-    /// [`Writer::rewrite`] for a plan that gives rows in the order of their keys. They are changed a few
+    /// [`rewrite`] for a plan that gives rows in the order of their keys. They are changed a few
     /// pages at a time, and their new form is made while the old one is on its page.
     fn rewrite_all(&mut self, entry: &Arc<TableEntry>, plan: &Plan, update: Option<(&[usize], &Rules)>, env: &Env) -> Result<Option<u64>> {
         /// Bytes of new rows that are kept before they are written.
@@ -690,7 +690,7 @@ impl<'w> Writer<'w> {
         let mut written = Written { affected: 0, rows: vec![] };
         if let Some(plan) = update.plan.by_key().filter(|_| self.changed.is_none()) {
             if update.returning.is_none() && self.is_plain(&entry) {
-                if let Some(affected) = self.rewrite(&entry, &plan, Some((&update.columns, &rules)), env)? {
+                if let Some(affected) = rewrite(self.cx.db, self.tx, &entry, &plan, Some((&update.columns, &rules)), env)? {
                     written.affected = affected;
                     return Ok(written);
                 }
@@ -785,7 +785,7 @@ impl<'w> Writer<'w> {
         let mut written = Written { affected: 0, rows: vec![] };
         if let Some(plan) = delete.plan.by_key().filter(|_| self.changed.is_none()) {
             if delete.returning.is_none() && self.is_plain(&entry) {
-                if let Some(affected) = self.rewrite(&entry, &plan, None, env)? {
+                if let Some(affected) = rewrite(self.cx.db, self.tx, &entry, &plan, None, env)? {
                     written.affected = affected;
                     return Ok(written);
                 }

@@ -18,9 +18,15 @@ use crate::json_index::{JsonIndex, JsonIndexKind};
 use crate::session::split_name;
 
 /// Stands for the database where an expression may not use it.
-struct Nothing {
+pub(crate) struct Nothing {
     dict: Arc<JsonKeyDict>,
     types: Types,
+}
+
+impl Nothing {
+    pub fn new(dict: &Arc<JsonKeyDict>, types: &Types) -> Nothing {
+        Nothing { dict: dict.clone(), types: types.clone() }
+    }
 }
 
 fn not_immutable<T>(what: &str) -> Result<T> {
@@ -167,11 +173,13 @@ pub(crate) struct Rules {
     pub generated: Vec<(usize, Expr)>,
     /// If they need nothing from the database.
     pub are_pure: bool,
+    /// If they need no setting of the session either.
+    pub are_immutable: bool,
 }
 
 impl Rules {
     pub fn new(entry: &TableEntry, table: &Arc<Table>, db: &dyn Database) -> Result<Rules> {
-        let mut rules = Rules { columns: vec![], checks: vec![], generated: vec![], are_pure: true };
+        let mut rules = Rules { columns: vec![], checks: vec![], generated: vec![], are_pure: true, are_immutable: true };
         for (i, column) in entry.columns.iter().enumerate() {
             if let Some(sql) = &column.generated {
                 rules.generated.push((i, Analyzer::new(db, vec![]).generated_value(table, &parse_expr_sql(sql)?, i)?));
@@ -188,7 +196,8 @@ impl Rules {
                 rules.checks.push((constraint.name.clone(), condition));
             }
         }
-        rules.are_pure = rules.checks.iter().map(|(_, e)| e).chain(rules.generated.iter().map(|(_, e)| e)).all(Expr::is_pure);
+        let all = || rules.checks.iter().map(|(_, e)| e).chain(rules.generated.iter().map(|(_, e)| e));
+        (rules.are_pure, rules.are_immutable) = (all().all(Expr::is_pure), all().all(Expr::is_immutable));
         rules.checks.sort_by(|a, b| a.0.cmp(&b.0));
         Ok(rules)
     }

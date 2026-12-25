@@ -16,6 +16,7 @@ mod maintenance;
 mod op_gate;
 mod read;
 mod recovery;
+mod repeat;
 mod rows;
 mod rules;
 mod session;

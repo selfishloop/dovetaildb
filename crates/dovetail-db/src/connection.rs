@@ -23,6 +23,7 @@ use dovetail_txn::Snapshot;
 use crate::catalog::{Catalog, TableEntry};
 pub use crate::cursor::SqlRowCursor;
 use crate::deferred::ConstraintId;
+use crate::repeat::Repeats;
 use crate::session::{are_current, split_name, Context, PlanSettings, Session};
 use crate::sql_cursor::NamedCursor;
 use crate::tx::{conflict, Tx};
@@ -280,11 +281,30 @@ impl<'a> Args<'a> {
                 let fits = |(value, ty): (&Value, &SqlType)| match value {
                     Value::Null => true,
                     Value::Int64(_) if *ty == SqlType::Int4 => is_small(value),
+                    Value::Int64(_) if *ty == SqlType::Int8 => true,
+                    Value::Text(_) if *ty == SqlType::Unknown => true,
                     value => type_of(value) == *ty,
                 };
                 values.len() == declared.len() && values.iter().zip(declared).all(fits)
             }
         }
+    }
+
+    /// The values if the plan can use them as they are.
+    pub(crate) fn ready_values(self, ready: &Ready) -> Option<&'a [Value]> {
+        let values = self.values();
+        if values.len() < ready.params.len() || !self.fit(&ready.declared) {
+            return None;
+        }
+        let is_ready = match self {
+            Args::Typed { types, .. } => types == ready.params,
+            Args::Values(_) => values.iter().zip(&ready.params).all(|(value, ty)| match value {
+                Value::Text(_) => matches!(ty, SqlType::Text | SqlType::Varchar(_) | SqlType::Name),
+                Value::Array(_) => false,
+                _ => true,
+            }),
+        };
+        is_ready.then_some(values)
     }
 
     /// The values as the plan wants them.
@@ -398,6 +418,7 @@ pub(crate) struct Client {
     pub tx: Option<Tx>,
     /// When the transaction began.
     now: i64,
+    repeats: Repeats,
     /// If the transaction has run a query or changed something, which fixes its isolation.
     has_run: bool,
     /// Savepoints with the settings that had been changed before.
@@ -462,6 +483,7 @@ impl Client {
             session: Session::new(NEXT.fetch_add(1, Ordering::Relaxed)),
             tx: None,
             now: 0,
+            repeats: Repeats::default(),
             has_run: false,
             savepoints: vec![],
             is_implicit: false,
@@ -498,6 +520,7 @@ impl Client {
             None => Ok(()),
         };
         self.savepoints.clear();
+        self.repeats.clear();
         self.is_implicit = false;
         self.end_cursors(commit && result.is_ok());
         self.end_statement(db, commit && result.is_ok());
@@ -833,6 +856,14 @@ impl Client {
     }
 
     fn change_rows(&mut self, db: &Database, prepared: &PreparedStatement, args: Args, sink: &mut dyn Sink) -> Result<u64> {
+        if self.tx.is_some() {
+            self.renew(db);
+            if let Some(tx) = &mut self.tx {
+                if let Some(count) = self.repeats.run(db, &self.session, tx, &prepared.ready, args)? {
+                    return Ok(count);
+                }
+            }
+        }
         self.check_writable(match prepared.stmt {
             Statement::Insert(_) => "INSERT",
             Statement::Update(_) => "UPDATE",
@@ -850,6 +881,9 @@ impl Client {
             cx.end(tx);
             Ok((ready, written?))
         })?;
+        if let Some(tx) = &self.tx {
+            self.repeats.note(db, &self.session, tx, &prepared.ready, &ready);
+        }
         let columns = columns(&ready.work);
         if !columns.is_empty() {
             // Names of tables in the rows are those after the statement.
