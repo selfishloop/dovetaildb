@@ -3,7 +3,7 @@
 //! Rows are read in chunks. While pages are locked only filters run that cannot call back into the
 //! database; the rows found are given out after the locks are released.
 
-use dovetail_common::{check_query_canceled, DovetailError, Result, SqlType, Value, ValueRef};
+use dovetail_common::{check_query_canceled, DataType, DovetailError, Result, SqlType, Value, ValueRef};
 use dovetail_common::timezone::Zone;
 use dovetail_json::{DjbRef, JsonKeyDict};
 use dovetail_query::array::Array;
@@ -11,6 +11,7 @@ use dovetail_query::cast::Names;
 use dovetail_query::eval::{Database as QueryDatabase, Emit, ScanRequest};
 use dovetail_query::fulltext::TsQuery;
 use dovetail_query::plan::{Access, Limit, Relation, Row};
+use dovetail_query::totals::{Condition, Totals, TotalsRequest};
 use dovetail_storage::{BTreeScanCursor, decode_i64_key, encode_i64_key, row_xmin_xmax, RowView};
 use dovetail_txn::Snapshot;
 
@@ -418,6 +419,10 @@ impl QueryDatabase for Part<'_> {
         reader.scan(self.start.as_deref(), self.end.as_deref(), row, filter, emit)
     }
 
+    fn add_up(&self, request: &TotalsRequest, totals: &mut [Totals]) -> Result<Option<i64>> {
+        self.db.add_up_range(self.entry, self.snapshot, self.start.as_deref(), self.end.as_deref(), request.conditions, totals)
+    }
+
     fn system(&self, _: &str, _: &[Value]) -> Result<Value> {
         Err(DovetailError::sql("XX000", ONLY_ROWS))
     }
@@ -448,6 +453,89 @@ impl Database {
         ends.push(end);
         let mut from = start;
         Ok(ends.into_iter().map(|to| (std::mem::replace(&mut from, to.clone()), to)).collect())
+    }
+
+    /// See [`dovetail_query::eval::Database::add_up`].
+    pub(crate) fn add_up(&self, entry: &TableEntry, snapshot: &Snapshot, request: &TotalsRequest, totals: &mut [Totals]) -> Result<Option<i64>> {
+        let (start, end) = match request.access {
+            Access::All => (None, None),
+            Access::KeyRange { low, high } => match key_range(low, high) {
+                Some(range) => range,
+                None => return Ok(Some(0)),
+            },
+            _ => return Ok(None),
+        };
+        self.add_up_range(entry, snapshot, start.as_deref(), end.as_deref(), request.conditions, totals)
+    }
+
+    fn add_up_range(
+        &self,
+        entry: &TableEntry,
+        snapshot: &Snapshot,
+        start: Option<&[u8]>,
+        end: Option<&[u8]>,
+        conditions: &[Condition],
+        totals: &mut [Totals],
+    ) -> Result<Option<i64>> {
+        let mut columns = conditions.iter().map(|c| c.column).chain(totals.iter().map(|t| t.column));
+        if !columns.all(|c| entry.schema.layouts.get(c).is_some_and(|l| l.data_type == DataType::Int64)) {
+            return Ok(None);
+        }
+        let needs_values = !conditions.is_empty() || !totals.is_empty();
+        let mut rows = 0;
+        let mut add = |bytes: &[u8]| -> Result<()> {
+            if needs_values {
+                let view = RowView::new(bytes, &entry.schema)?;
+                if !conditions.iter().all(|c| view.get_i64(c.column).is_some_and(|n| c.holds(n))) {
+                    return Ok(());
+                }
+                for total in totals.iter_mut() {
+                    if let Some(n) = view.get_i64(total.column) {
+                        total.add(n);
+                    }
+                }
+            }
+            rows += 1;
+            Ok(())
+        };
+        let mut cursor = BTreeScanCursor::with_range(start, end);
+        let mut leaves = 1;
+        let mut older = vec![];
+        // See `Reader::scan`.
+        let mut visible = None;
+        while !cursor.done {
+            check_query_canceled()?;
+            let mut result = Ok(());
+            {
+                let vis = self.txn_mgr.visibility_guard();
+                entry.tree.scan_next_chunk(&mut cursor, leaves, |key, bytes| {
+                    result = match row_xmin_xmax(bytes) {
+                        Some((xmin, 0)) if visible == Some(xmin) => add(bytes),
+                        Some((xmin, xmax)) if vis.is_visible(xmin, xmax, snapshot) => {
+                            visible = Some(xmin);
+                            add(bytes)
+                        }
+                        Some((xmin, _)) => {
+                            if vis.may_have_older_version(xmin, snapshot) {
+                                older.push(decode_i64_key(key));
+                            }
+                            Ok(())
+                        }
+                        // Tells what is wrong.
+                        None => RowView::new(bytes, &entry.schema).map(|_| ()),
+                    };
+                    result.is_ok() && older.len() < MAX_ROWS
+                })?;
+            }
+            result?;
+            for key in older.drain(..) {
+                if let Some(old) = self.find_older_version(entry, &encode_i64_key(key), snapshot)? {
+                    add(&old)?;
+                }
+            }
+            leaves = (leaves * 2).min(MAX_LEAVES);
+        }
+        Ok(Some(rows))
     }
 
     /// See [`dovetail_query::eval::Database::scan`].

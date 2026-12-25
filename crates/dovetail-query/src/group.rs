@@ -13,6 +13,7 @@ use crate::func::aggregate::{Call, State};
 use crate::parallel::{in_parts, in_threads};
 use crate::plan::*;
 use crate::store::{size_of_values, Place, RowStore};
+use crate::totals::add_up;
 use crate::value::{hash_key, push_key, KeyTable};
 
 /// What one aggregate of one group keeps for DISTINCT and ORDER BY.
@@ -104,6 +105,10 @@ pub(crate) fn run_aggregate(plan: &AggregatePlan, parent: Option<&Scope>, env: &
     let can_merge = plan.calls.iter().all(|c| c.distinct || !c.order.is_empty() || c.kind.can_merge());
     let read = |env: &Env, is_part: bool| {
         let mut grouper = Grouper::new(plan, parent, env, is_part, 0);
+        if let Some(states) = add_up(plan, parent, env)? {
+            grouper.groups.calls = states;
+            return grouper.finish();
+        }
         run(&plan.input, parent, env, false, &mut |row| {
             grouper.add(row, None)?;
             Ok(true)

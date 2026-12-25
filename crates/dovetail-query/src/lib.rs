@@ -18,5 +18,6 @@ pub mod search;
 mod sort;
 pub mod store;
 pub mod text;
+pub mod totals;
 pub mod value;
 mod window;

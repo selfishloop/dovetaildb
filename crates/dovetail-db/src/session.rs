@@ -15,6 +15,7 @@ use dovetail_query::cast::Names;
 use dovetail_query::fulltext::Config;
 use dovetail_query::eval::{Database as QueryDatabase, Emit, ScanRequest};
 use dovetail_query::plan::{Access, LockedTable, Relation, Row, Table};
+use dovetail_query::totals::{Totals, TotalsRequest};
 use dovetail_sql::LockWait;
 use dovetail_storage::encode_i64_key;
 use dovetail_txn::lock_manager::{note_blocker, take_blocker};
@@ -737,6 +738,13 @@ impl QueryDatabase for Context<'_> {
             }
         }
         Ok(())
+    }
+
+    fn add_up(&self, request: &TotalsRequest, totals: &mut [Totals]) -> Result<Option<i64>> {
+        if !request.table.handle.is::<TableId>() {
+            return Ok(None);
+        }
+        self.db.add_up(self.entry_of(request.table)?, &self.snapshot, request, totals)
     }
 
     fn split<'s>(&'s self, table: &Table, access: &Access<Value>, count: usize) -> Result<Vec<Box<dyn QueryDatabase + Send + 's>>> {

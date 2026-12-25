@@ -23,6 +23,7 @@ use crate::join::HashTable;
 use crate::func::{array as arrays, Args, Kind};
 use crate::plan::{Access, Call, Expr, LockedTable, Order, Relation, Row, Subquery, SubqueryKind, Table};
 use crate::text::push_record_field;
+use crate::totals::{Totals, TotalsRequest};
 use crate::value::{compare, compare_nullable, push_key, KeyTable};
 
 /// The rows and columns of a table that a query wants.
@@ -58,6 +59,11 @@ pub trait Database: Names {
     /// Each knows nothing but its rows, so that other threads can read them. Empty if there is too little to read.
     fn split<'s>(&'s self, _table: &Table, _access: &Access<Value>, _count: usize) -> Result<Vec<Box<dyn Database + Send + 's>>> {
         Ok(vec![])
+    }
+    /// Adds the values of all rows that fit to `totals` and returns how many rows that are. Nothing is
+    /// done if the database cannot do this, or only by building rows.
+    fn add_up(&self, _request: &TotalsRequest, _totals: &mut [Totals]) -> Result<Option<i64>> {
+        Ok(None)
     }
     /// Calls a function that depends on the database or the session, such as `nextval`.
     fn system(&self, name: &str, args: &[Value]) -> Result<Value>;
