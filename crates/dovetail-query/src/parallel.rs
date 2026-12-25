@@ -86,6 +86,10 @@ pub fn in_parts<T: Send>(input: &Plan, parent: Option<&Scope>, env: &Env, work: 
     if parts.len() < 2 {
         return Ok(None);
     }
+    // The last rows of the table come first.
+    if scan.order.as_ref().is_some_and(|order| order.descending) {
+        parts.reverse();
+    }
     // All threads use the same hash tables.
     for (join, width) in joins {
         // The rows of a query inside FROM stand one level further in, but a table that is kept uses no outer rows of it.
