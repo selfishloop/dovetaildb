@@ -78,6 +78,9 @@ fn estimate(source: &Source) -> f64 {
                 Access::All => rows,
                 Access::Keys(keys) => keys.len() as f64,
                 Access::KeyArray(_) | Access::IndexArray { .. } => rows.min(10.0),
+                Access::KeyRange { low: Some((Expr::Const(Value::Int64(low)), _)), high: Some((Expr::Const(Value::Int64(high)), _)) } => {
+                    (*high as f64 - *low as f64 + 1.0).clamp(1.0, rows)
+                }
                 Access::KeyRange { low, high } => rows * if low.is_some() && high.is_some() { 0.05 } else { 0.3 },
                 Access::Index { index, equal, low, high } => {
                     let index = &scan.table.indexes[*index];
@@ -173,6 +176,9 @@ fn may_be_range(ty: &SqlType) -> bool {
 const ROWS_PER_LOOKUP: u64 = 64;
 /// Larger tables are not put into memory only because an index is used often.
 const MAX_KEPT_ROWS: u64 = 5_000_000;
+/// For how many rows a join tries an index before it makes a hash table. A small table is read at once.
+const MIN_FEW: usize = 100;
+const MAX_FEW: usize = 20_000;
 
 impl Analyzer<'_> {
     /// A plan for the rows of `source` that fulfill all conditions.
@@ -249,12 +255,30 @@ impl Analyzer<'_> {
         let (left_slots, right_slots) = (filled(&left), filled(&right));
         let mut dependent = !needed(&right).is_disjoint(&left_slots);
         let mut right = right;
+        let mut few = None;
+        // Another way for the case that the estimates are far too high, or that only the first rows are wanted.
+        let way = |(scan, most): (Source, f64)| {
+            let is_worth_it = most >= MIN_FEW as f64 && !conditions.iter().any(Expr::has_subquery) && !scan_has_subquery(&scan);
+            let most = most.min(MAX_FEW as f64) as usize;
+            is_worth_it.then(|| Box::new(ByIndex { scan, on: Expr::all(conditions.clone()), most, is_left: false }))
+        };
         if !dependent && kind != JoinKind::Full {
-            if let Some(indexed) = self.by_index(&left, &right, &conditions, &right_slots) {
-                right = indexed;
-                dependent = true;
+            if let Some((scan, most)) = by_index(&right, &conditions, &right_slots) {
+                if estimate(&left) < most {
+                    right = scan;
+                    dependent = true;
+                } else {
+                    few = way((scan, most));
+                }
             }
         }
+        // For a whole table on the left side, which has too many rows to look up all their partners.
+        let first_rows = match &left {
+            Source::Scan(scan) if !dependent && matches!(scan.access, Access::All) && scan.filter.is_none() && scan.table.rows > MAX_FEW as u64 => {
+                by_index(&left, &conditions, &left_slots).and_then(&way)
+            }
+            _ => None,
+        };
         let mut keys = vec![];
         let mut on = vec![];
         for condition in conditions {
@@ -276,6 +300,8 @@ impl Analyzer<'_> {
         let (left, right) = match kind == JoinKind::Inner && !dependent && estimate(&right) > 2.0 * estimate(&left) && needed(&left).is_disjoint(&right_slots) {
             true => {
                 keys.iter_mut().for_each(|(l, r)| std::mem::swap(l, r));
+                few.iter_mut().for_each(|few| few.is_left = true);
+                few = first_rows.or(few);
                 (right, left)
             }
             false => (left, right),
@@ -290,28 +316,8 @@ impl Analyzer<'_> {
             right_slots: vec![],
             dependent,
             id: if dependent { None } else { Some(self.id()) },
+            few,
         }))
-    }
-
-    /// The right side with an index that finds the partners of one row of the left side, if that is
-    /// less work than reading all of it.
-    fn by_index(&self, left: &Source, right: &Source, conditions: &[Expr], right_slots: &Slots) -> Option<Source> {
-        let Source::Scan(scan) = right else { return None };
-        // An access path without the join has already been chosen.
-        let before = estimate(right);
-        let usable = conditions.iter().filter(|c| can_move(c) && !c.has_subquery());
-        let mut all: Vec<Expr> = usable.cloned().collect();
-        if let Some(filter) = scan.filter.clone() {
-            filter.split(&mut all);
-        }
-        let mut found = scan.clone();
-        found.access = access(scan, &all, &|e| slots_of(e).is_disjoint(right_slots))?;
-        let mut uses_left = false;
-        found.access.exprs(&mut |e| uses_left |= e.uses_row());
-        let found = Source::Scan(found);
-        // Looking up a row costs more than passing it while reading all.
-        let cheap = uses_left && estimate(left) * (5.0 + estimate(&found)) < before.max(scan.table.rows as f64 * 0.2);
-        cheap.then_some(found)
     }
 
     /// Orders the sources of inner joins, starting with the smallest.
@@ -447,6 +453,62 @@ impl Analyzer<'_> {
     }
 }
 
+/// The right side of a join with an index that finds the partners of one row of the left side, and for
+/// how many rows that is less work than reading all of it.
+fn by_index(right: &Source, conditions: &[Expr], right_slots: &Slots) -> Option<(Source, f64)> {
+    let Source::Scan(scan) = right else { return None };
+    // An access path without the join has already been chosen.
+    let before = estimate(right);
+    let usable = conditions.iter().filter(|c| can_move(c) && !c.has_subquery());
+    let mut all: Vec<Expr> = usable.cloned().collect();
+    if let Some(filter) = scan.filter.clone() {
+        filter.split(&mut all);
+    }
+    let mut found = scan.clone();
+    found.access = access(scan, &all, &|e| slots_of(e).is_disjoint(right_slots))?;
+    let mut uses_left = false;
+    found.access.exprs(&mut |e| uses_left |= e.uses_row());
+    let found = Source::Scan(found);
+    // Looking up a row costs more than passing it while reading all.
+    let most = before.max(scan.table.rows as f64 * 0.2) / (5.0 + estimate(&found));
+    uses_left.then_some((found, most))
+}
+
+fn scan_has_subquery(source: &Source) -> bool {
+    let mut found = false;
+    source.exprs(&mut |e, _| found |= e.has_subquery() || e.is_volatile());
+    found
+}
+
+/// If the source gives the same rows in the same order when it is read once more.
+fn is_repeatable(source: &Source) -> bool {
+    if stack::is_low() {
+        return stack::grow(|| is_repeatable(source));
+    }
+    match source {
+        Source::Nothing | Source::Scan(_) => true,
+        Source::Filter { source, .. } => is_repeatable(source),
+        Source::Join(join) if matches!(join.kind, JoinKind::Inner | JoinKind::Left) => {
+            // Several partners of a row may have another order in an index than in a hash table.
+            let one_partner = |few: &ByIndex| match &few.scan {
+                Source::Scan(scan) => match &scan.access {
+                    Access::Keys(keys) => keys.len() == 1,
+                    Access::Index { index, equal, .. } => {
+                        let index = &scan.table.indexes[*index];
+                        index.unique && equal.len() == index.columns.len()
+                    }
+                    _ => false,
+                },
+                _ => false,
+            };
+            is_repeatable(&join.left)
+                && if join.dependent { is_repeatable(&join.right) } else { join.id.is_some() }
+                && join.few.as_ref().is_none_or(|few| few.is_left || one_partner(few))
+        }
+        _ => false,
+    }
+}
+
 fn filtered(source: Source, conditions: Vec<Expr>) -> Source {
     match Expr::all(conditions) {
         Some(condition) => Source::Filter { source: Box::new(source), condition },
@@ -468,6 +530,7 @@ fn guarded(source: Source, conditions: Vec<Expr>) -> Source {
         right_slots: vec![],
         dependent: true,
         id: None,
+        few: None,
     }))
 }
 
@@ -853,6 +916,15 @@ fn prune_source(source: &mut Source, slots: &Slots, uses: &HashMap<usize, usize>
             }
             prune_source(&mut join.left, slots, uses, once);
             prune_source(&mut join.right, slots, uses, once && !join.dependent);
+            // The first rows of the left side are read twice if there are more of them.
+            let mut is_volatile = false;
+            join.left.exprs(&mut |e, _| is_volatile |= e.is_volatile());
+            if join.few.as_ref().is_some_and(|few| !few.is_left && (is_volatile || !is_repeatable(&join.left))) {
+                join.few = None;
+            }
+            if let Some(few) = &mut join.few {
+                prune_source(&mut few.scan, slots, uses, false);
+            }
             // This side is read into memory before the other one.
             if !join.dependent && join.keys.iter().all(|k| k.1.is_pure()) {
                 read_source_in_place(&mut join.right);
@@ -926,6 +998,9 @@ fn read_source_in_place(source: &mut Source) {
                 read_source_in_place(&mut join.right);
             } else if join.keys.iter().all(|k| k.0.is_pure()) {
                 read_source_in_place(&mut join.left);
+                if let Some(few) = &mut join.few {
+                    read_source_in_place(&mut few.scan);
+                }
             }
         }
         _ => {}

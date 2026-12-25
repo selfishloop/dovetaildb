@@ -640,16 +640,25 @@ impl Plan {
             (Plan::Filter { input, .. }, _) => input.read_in_order(key, descending, only),
             (Plan::Source { source, .. }, Expr::Column(slot)) => {
                 let mut source = &mut **source;
+                let mut by_right_rows = vec![];
                 loop {
                     match source {
                         // These read the left side once, and give all partners of a row before the next one.
-                        Source::Join(join) if only && matches!(join.kind, JoinKind::Inner | JoinKind::Left) => source = &mut join.left,
+                        Source::Join(join) if only && matches!(join.kind, JoinKind::Inner | JoinKind::Left) => {
+                            let Join { left, few, .. } = &mut **join;
+                            if few.as_ref().is_some_and(|few| few.is_left) {
+                                by_right_rows.push(few);
+                            }
+                            source = left;
+                        }
                         Source::Filter { source: inner, .. } => source = inner,
                         Source::Scan(scan) => {
                             let is_key = scan.table.key.is_some_and(|column| scan.offset + column == *slot);
                             let is_scan = matches!(scan.access, Access::All | Access::KeyRange { .. });
                             if is_key && is_scan {
                                 scan.order = Some(Order { descending });
+                                // This would give the rows in the order of the other side.
+                                by_right_rows.into_iter().for_each(|few| *few = None);
                             }
                             return is_key && is_scan;
                         }
@@ -723,6 +732,21 @@ pub struct Join {
     pub dependent: bool,
     /// Under which the rows of the right side are kept, if they do not change during the statement.
     pub id: Option<usize>,
+    /// Another way for a join with a hash table, if one side has only few rows.
+    pub few: Option<Box<ByIndex>>,
+}
+
+/// Finds the partners of the rows of one side of a join in the other one by an index.
+#[derive(Debug, Clone)]
+pub struct ByIndex {
+    /// The scan of a table, whose access path uses the slots of the other side.
+    pub scan: Source,
+    /// All conditions of the join.
+    pub on: Option<Expr>,
+    /// With more rows the hash table is less work.
+    pub most: usize,
+    /// The table is the left side, and the rows of the right side are in memory.
+    pub is_left: bool,
 }
 
 #[derive(Debug)]
@@ -787,6 +811,10 @@ impl Source {
                 join.left.exprs(f);
                 join.right.exprs(f);
                 join.keys.iter().flat_map(|(l, r)| [l, r]).chain(&join.on).for_each(|e| f(e, 0));
+                if let Some(few) = &join.few {
+                    few.scan.exprs(f);
+                    few.on.iter().for_each(|e| f(e, 0));
+                }
             }
             Source::Lookup { source, direct, keys, probes, filter, .. } => {
                 source.exprs(f);
@@ -821,6 +849,10 @@ impl Source {
                 join.left.exprs_mut(f);
                 join.right.exprs_mut(f);
                 join.keys.iter_mut().flat_map(|(l, r)| [l, r]).chain(&mut join.on).for_each(|e| f(e, 0));
+                if let Some(few) = &mut join.few {
+                    few.scan.exprs_mut(f);
+                    few.on.iter_mut().for_each(|e| f(e, 0));
+                }
             }
             Source::Lookup { source, direct, keys, probes, filter, .. } => {
                 source.exprs_mut(f);

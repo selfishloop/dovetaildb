@@ -96,7 +96,9 @@ pub fn in_parts<T: Send>(input: &Plan, parent: Option<&Scope>, env: &Env, work: 
     for (join, width) in joins {
         // The rows of a query inside FROM stand one level further in, but a table that is kept uses no outer rows of it.
         // If it does not fit in memory, one thread goes on with what has been read.
-        if !build(&right_side(join), width, parent, env)?.is_whole() {
+        // The same if it has so few rows that an index finds their partners.
+        let table = build(&right_side(join), width, parent, env)?;
+        if !table.is_whole() || join.few.as_ref().is_some_and(|few| few.is_for(&table)) {
             return Ok(None);
         }
     }

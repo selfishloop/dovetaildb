@@ -113,6 +113,8 @@ pub struct Env<'a> {
     pub(crate) tables: RefCell<HashMap<usize, Arc<HashTable>>>,
     /// How often an index was used in place of the hash table with this number.
     lookups: RefCell<HashMap<usize, u64>>,
+    /// For the join that begins next: how many of its rows are perhaps enough.
+    pub(crate) wanted: Cell<Option<usize>>,
     /// Rows of tables, with their keys, as they were before the statement changed them; by OID.
     pub(crate) frozen: RefCell<HashMap<i64, Rc<Vec<Row>>>>,
 }
@@ -183,6 +185,7 @@ impl<'a> Env<'a> {
             rows: RefCell::default(),
             tables: RefCell::default(),
             lookups: RefCell::default(),
+            wanted: Cell::new(None),
             frozen: RefCell::default(),
         }
     }
@@ -616,6 +619,21 @@ impl Env<'_> {
         let count = lookups.entry(id).or_default();
         *count += 1;
         *count == limit || self.tables.borrow().contains_key(&id)
+    }
+
+    /// How many more rows a join may look up in an index in place of making the hash table with this number.
+    pub(crate) fn lookups_left(&self, id: Option<usize>, most: usize) -> usize {
+        let Some(id) = id else { return most };
+        if self.tables.borrow().contains_key(&id) {
+            return 0;
+        }
+        most.saturating_sub(self.lookups.borrow().get(&id).copied().unwrap_or(0) as usize)
+    }
+
+    pub(crate) fn count_lookups(&self, id: Option<usize>, count: usize) {
+        if let Some(id) = id {
+            *self.lookups.borrow_mut().entry(id).or_default() += count as u64;
+        }
     }
 
     /// The set with this number, which `items` gives the first time.

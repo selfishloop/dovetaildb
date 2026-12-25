@@ -133,6 +133,9 @@ pub fn run(plan: &Plan, parent: Option<&Scope>, env: &Env, takes: bool, sink: Em
             if left == Some(0) {
                 return Ok(true);
             }
+            if let (Some(left), true) = (left, begins_with_join(input)) {
+                env.wanted.set(Some(left.saturating_add(skip)));
+            }
             let mut last_key = vec![];
             let mut more = true;
             run(input, parent, env, takes, &mut |row| {
@@ -547,4 +550,24 @@ fn run_set_operation(
         };
         if wanted { hand_on(sink, row) } else { Ok(true) }
     })
+}
+
+/// If the first thing that the plan does is to run a join, whose rows it gives one by one.
+fn begins_with_join(plan: &Plan) -> bool {
+    let mut plan = plan;
+    loop {
+        plan = match plan {
+            Plan::Project { input, .. } | Plan::Filter { input, .. } | Plan::Truncate { input, .. } => input,
+            Plan::Source { source, .. } => return is_join(source),
+            _ => return false,
+        }
+    }
+}
+
+pub(crate) fn is_join(source: &Source) -> bool {
+    let mut source = source;
+    while let Source::Filter { source: inner, .. } = source {
+        source = inner;
+    }
+    matches!(source, Source::Join(_))
 }

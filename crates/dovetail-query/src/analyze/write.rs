@@ -613,6 +613,7 @@ impl Analyzer<'_> {
                 on: None,
                 left_slots: vec![],
                 right_slots: vec![],
+                few: None,
                 dependent: false,
                 id: None,
             }));
@@ -748,6 +749,7 @@ impl Analyzer<'_> {
             on: Some(on),
             left_slots: vec![],
             right_slots: vec![],
+            few: None,
             dependent: false,
             id: None,
         }));

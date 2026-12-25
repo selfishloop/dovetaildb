@@ -504,6 +504,10 @@ impl Lines {
                 self.add(depth, format!("{how}{kind}"));
                 self.source(&join.left, depth + 1);
                 self.source(&join.right, depth + 1);
+                if let Some(few) = &join.few {
+                    self.add(depth + 1, format!("For at most {} rows instead", few.most));
+                    self.source(&few.scan, depth + 2);
+                }
             }
         }
     }

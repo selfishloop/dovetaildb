@@ -620,6 +620,7 @@ impl<'a> Analyzer<'a> {
                 on: Expr::all(on),
                 left_slots: vec![],
                 right_slots: vec![],
+                few: None,
                 dependent: false,
                 id: None,
             }));

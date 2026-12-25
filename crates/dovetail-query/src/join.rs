@@ -6,7 +6,7 @@ use std::sync::Arc;
 use dovetail_common::{check_query_canceled, memory, DovetailError, Result, Value};
 
 use crate::eval::{Env, Emit, Scope};
-use crate::exec::{accepts, hand_on, join_key, run_source};
+use crate::exec::{accepts, hand_on, is_join, join_key, run_source};
 use crate::plan::*;
 use crate::store::{push_row, Place, RowStore, Values};
 use crate::value::{hash_key, KeyTable};
@@ -64,7 +64,7 @@ impl HashTable {
         })
     }
 
-    fn len(&self) -> usize {
+    pub(crate) fn len(&self) -> usize {
         self.ends.len()
     }
 
@@ -226,6 +226,24 @@ impl Joiner<'_, '_> {
         Ok(true)
     }
 
+    /// Joins one row of a side with those that an index finds in the other one.
+    fn look_up(&self, few: &ByIndex, row: &mut Row, sink: Emit) -> Result<bool> {
+        check_query_canceled()?;
+        let mut matched = false;
+        let more = run_source(&few.scan, row, self.parent, self.env, &mut |row| {
+            if !accepts(&few.on, row, self.parent, self.env)? {
+                return Ok(true);
+            }
+            matched = true;
+            hand_on(sink, row)
+        })?;
+        if more && self.keeps_left && !matched {
+            clear(row, &self.join.right_slots);
+            return hand_on(sink, row);
+        }
+        Ok(more)
+    }
+
     /// Gives the rows of the table that have matched nothing.
     fn unmatched(&self, row: &mut Row, table: &HashTable, used: &[bool], sink: Emit) -> Result<bool> {
         if !self.keeps_right {
@@ -244,6 +262,13 @@ impl Joiner<'_, '_> {
     fn key_of(&self, row: &Row, is_right: bool, key: &mut Vec<u8>) -> Result<bool> {
         let exprs = self.join.keys.iter().map(|k| if is_right { &k.1 } else { &k.0 });
         join_key(exprs, &Scope::new(row, self.parent), self.env, key)
+    }
+}
+
+impl ByIndex {
+    /// If the partners of the few rows in this table are found by an index.
+    pub(crate) fn is_for(&self, table: &HashTable) -> bool {
+        self.is_left && table.is_whole() && table.len() <= self.most
     }
 }
 
@@ -266,6 +291,7 @@ pub(crate) fn right_side(join: &Join) -> Side<'_> {
 pub(crate) fn run_join(join: &Join, row: &mut Row, parent: Option<&Scope>, env: &Env, sink: Emit) -> Result<bool> {
     let keeps_left = matches!(join.kind, JoinKind::Left | JoinKind::Full);
     let keeps_right = matches!(join.kind, JoinKind::Right | JoinKind::Full);
+    let wanted = env.wanted.take();
     if join.dependent {
         return run_source(&join.left, row, parent, env, &mut |row| {
             check_query_canceled()?;
@@ -285,8 +311,50 @@ pub(crate) fn run_join(join: &Join, row: &mut Row, parent: Option<&Scope>, env: 
         });
     }
     let joiner = Joiner { join, parent, env, keeps_left, keeps_right };
+    let mut done = 0;
+    if let Some(few) = join.few.as_ref().filter(|few| !few.is_left) {
+        let mut most = env.lookups_left(join.id, few.most);
+        if let Some(wanted) = wanted {
+            // Some of the rows may have no partner.
+            most = most.min(wanted.saturating_mul(2).max(100));
+        }
+        if most > 0 {
+            if is_join(&join.left) {
+                env.wanted.set(Some(most));
+            }
+            // Nothing else can be read while the left side gives its rows.
+            let mut first = RowStore::new(env.memory);
+            let is_all = run_source(&join.left, row, parent, env, &mut |row| {
+                check_query_canceled()?;
+                first.push(join.left_slots.iter().map(|s| &row[*s]))?;
+                Ok(first.len() < most)
+            })?;
+            first.rest()?;
+            env.count_lookups(join.id, first.len());
+            let mut place = Place::default();
+            while let Some(bytes) = first.next_bytes(&mut place)? {
+                read_into(bytes, &join.left_slots, row)?;
+                if !joiner.look_up(few, row, sink)? {
+                    return Ok(false);
+                }
+            }
+            if is_all {
+                return Ok(true);
+            }
+            done = first.len();
+        }
+    }
     let table = build(&right_side(join), row.len(), parent, env)?;
     if table.len() == 0 && table.is_whole() && !keeps_left {
+        return Ok(true);
+    }
+    if let Some(few) = join.few.as_ref().filter(|few| few.is_for(&table)) {
+        for i in 0..table.len() {
+            table.read(i, &join.right_slots, row)?;
+            if !joiner.look_up(few, row, sink)? {
+                return Ok(false);
+            }
+        }
         return Ok(true);
     }
     let used_of = |table: &HashTable| vec![false; if keeps_right { table.len() } else { 0 }];
@@ -296,6 +364,11 @@ pub(crate) fn run_join(join: &Join, row: &mut Row, parent: Option<&Scope>, env: 
     let mut waiting: Vec<RowStore> = table.rest.iter().map(|_| RowStore::new(0)).collect();
     let more = run_source(&join.left, row, parent, env, &mut |row| {
         check_query_canceled()?;
+        // These have been looked up.
+        if done > 0 {
+            done -= 1;
+            return Ok(true);
+        }
         let has_key = !join.keys.is_empty() && joiner.key_of(row, false, &mut key)?;
         if has_key && !waiting.is_empty() {
             let part = part_of(&key);
