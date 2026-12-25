@@ -135,7 +135,13 @@ fn expr_text(e: &Expr, table: Option<&TableEntry>, pretty: bool) -> Option<Strin
                     format!("{}({})", name.to_ascii_uppercase(), args.collect::<Option<Vec<_>>>()?.join(", "))
                 }
                 (name, args) => {
-                    let args = args.iter().map(|e| Some(if is_varchar(e) { format!("{}::text", cast(text(e)?, true)) } else { text(e)? }));
+                    let is_search = matches!(name, "to_tsvector" | "json_to_tsvector" | "jsonb_to_tsvector" | "ts_headline") || name.ends_with("to_tsquery");
+                    let args = args.iter().enumerate().map(|(i, e)| Some(match e {
+                        // A search has the name of a language first.
+                        Expr::Literal(Literal::String(s)) if i == 0 && args.len() > 1 && is_search => format!("{}::regconfig", quote(s)),
+                        e if is_varchar(e) => format!("{}::text", cast(text(e)?, true)),
+                        e => text(e)?,
+                    }));
                     format!("{name}({})", args.collect::<Option<Vec<_>>>()?.join(", "))
                 }
             }

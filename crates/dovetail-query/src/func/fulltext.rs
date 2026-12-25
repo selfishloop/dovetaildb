@@ -1,11 +1,11 @@
 //! The functions and operators of `tsvector` and `tsquery`.
 
-use dovetail_common::{DovetailError, Result, Value};
+use dovetail_common::{DovetailError, Result, SqlType, Value};
 
 use super::json::{doc, Doc};
 use super::{Args, Def, SetDef};
 use crate::array::Array;
-use crate::fulltext::{rank, rank_cover, weight, Config, TsQuery, TsVector};
+use crate::fulltext::{headline, rank, rank_cover, weight, Config, TsQuery, TsVector};
 
 fn vector(a: &Args, i: usize) -> Result<TsVector> {
     TsVector::parse(a.text(i)?)
@@ -150,6 +150,15 @@ fn contains(all: &TsQuery, some: &TsQuery) -> Result<Value> {
     Ok(Value::Bool(some.operands().iter().all(|o| all.iter().any(|a| a.text == o.text))))
 }
 
+/// `ts_headline([config,] text, query [, options])`
+fn marked(a: &Args) -> Result<Value> {
+    let has_config = matches!(a.types[0], SqlType::RegConfig);
+    let config = if has_config { Config::of_oid(a.int(0)?)? } else { config(a, a.len())? };
+    let at = has_config as usize;
+    let options = if a.len() > at + 2 { a.text(at + 2)? } else { "" };
+    Ok(Value::Text(headline(config, a.text(at)?, &query(a, at + 1)?, options)?))
+}
+
 const STRINGS: Parts = Parts { keys: false, strings: true, numbers: false, booleans: false };
 
 pub const FUNCTIONS: &[Def] = &[
@@ -247,6 +256,8 @@ pub const FUNCTIONS: &[Def] = &[
     ("ts_rank_cd", "tsvector,tsquery;tsvector,tsquery,int4;real[],tsvector,tsquery;real[],tsvector,tsquery,int4", "float4", |a| {
         ranked(a, rank_cover)
     }),
+    ("~ts_headline", "text,tsquery;text,tsquery,text", "text", marked),
+    ("ts_headline", "regconfig,text,tsquery;regconfig,text,tsquery,text", "text", marked),
 ];
 
 pub const SETS: &[SetDef] = &[("unnest", "tsvector", "lexeme text,positions int2[],weights text[]", |a, emit| {

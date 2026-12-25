@@ -1,0 +1,2299 @@
+SELECT ts_headline('simple', '1.2.3', to_tsquery('simple', '!((''somun'' & ''çelik'':*) <3> (''ki'' & ''çelik''))'), 'MaxFragments=5, MaxWords=5, MinWords=2')
+= (1.2.3)
+: 25
+SELECT ts_headline('simple', 'x-ray', to_tsquery('simple', '(((''dn'' & ''istanbul'') & ''boru'') | ''x-ray'')'), 'StartSel=''a')
+= !42601
+SELECT ts_headline('turkish', '', to_tsquery('turkish', '!''yok'''), 'ShortWord=0')
+= ()
+: 25
+SELECT ts_headline('turkish', 'İstanbul''da a@b.com çelik <br> somunlar somun up-to-date somun ile boruları de boru -4 up-to-date kelime m² a@b.com somun uzunca o', to_tsquery('turkish', '(((''ki'' | ''ki'') | (''boru'' & ''dn'')) <2> (''somun'' & ''so''))'), 'MinWords=6, MaxWords=26')
+= (İstanbul'da a@b.com çelik   somunlar <b>somun</b>)
+: 25
+SELECT ts_headline('turkish', '! www.ornek.com/yol/1 . . ile http://a.bc/x -4 x-ray o m² o somunlar -4 çelik up-to-date o x-ray kitaplar a@b.com http://a.bc/x 10.5 somunlar <br> o up-to-date ve 3x2,5 x-ray ! ile de boruları vida &amp; kitapların ev <b>kalın</b> İstanbul''da ev <b>kalın</b> somunlar ve www.ornek.com/yol/1 vida uzunca 1.2.3 ev boruları de somun ! DN-100/PN16 boruları . kitaplar de . vida kitapların somunlar', to_tsquery('turkish', '''vida'''), 'HighlightAll=1, MaxFragments=2')
+= (a.bc/x 10.5 somunlar <br> o up-to-date ve 3x2,5 x-ray ! ile de boruları <b>vida</b> &amp; kitapların ev <b>kalın</b> İstanbul'da ev <b>kalın</b> somunlar ve www.ornek.com/yol/1 <b>vida</b> uzunca 1.2.3 ev boruları ... somun ! DN-100/PN16 boruları . kitaplar de . <b>vida</b> kitapların somunlar)
+: 25
+SELECT ts_headline('turkish', '10.5', to_tsquery('turkish', '''x-ray'''), 'MinWords=15, MaxWords=16')
+= (10.5)
+: 25
+SELECT ts_headline('simple', '. . .', to_tsquery('simple', '(((''up-to-date'' & ''a@b.com'') | (''çelik'' | ''çelik'')) | (''x-ray'' & (''vida'' | ''ki'')))'), 'MinWords=5, MaxWords=4')
+= !22023
+SELECT ts_headline('simple', '-4 &amp; up-to-date o ve ile kelime m² somun somun o çelik ile ile www.ornek.com/yol/1 DN-100/PN16 çelik somun uzunca boru . 10.5 ve DN-100/PN16 &amp; somunlar m² kitapların ! <br> de DN-100/PN16 ve ! DN-100/PN16 çelikler somunlar kitapların 3x2,5 www.ornek.com/yol/1 x-ray kelime -4 1.2.3 uzunca x-ray uzunca a@b.com İstanbul''da 3x2,5 DN-100/PN16 . kitaplar de www.ornek.com/yol/1 1.2.3 1.2.3 ev up-to-date boru', to_tsquery('simple', '(!(''vida'' <2> ''yok'') & (''kitap'' & ''vida''))'))
+= (-4 &amp; up-to-date o ve ile kelime m² somun somun o çelik ile)
+: 25
+SELECT ts_headline('english', 'kitapların vida kitaplar', to_tsquery('english', '''istanbul'''), 'StartSel=''a')
+= !42601
+SELECT ts_headline('simple', 've x-ray -4 ev x-ray -4 uzunca kitaplar', to_tsquery('simple', '(''yok'' & (''somun'' & !''so''))'), 'MinWords=x')
+= !22P02
+SELECT ts_headline('turkish', 'www.ornek.com/yol/1 İstanbul''da up-to-date ! &amp; <b>kalın</b> a@b.com 3x2,5 x-ray ve m² <br> çelikler boru kitapların http://a.bc/x kelime 3x2,5 1.2.3 &amp; www.ornek.com/yol/1 kitaplar kitaplar m² http://a.bc/x 3x2,5 boruları de x-ray kitaplar x-ray çelikler boru o boru uzunca ve <br> o boru 1.2.3 ile kitaplar o bir ile ev o de DN-100/PN16 de , ev -4 ev x-ray o o kitapların .', to_tsquery('turkish', '(''ki'' & ''boru'')'), 'MinWords=3, MaxWords=4')
+= (<b>boru</b> o <b>boru</b>)
+: 25
+SELECT ts_headline('simple', 'çelik', to_tsquery('simple', '''1.2.3'''), 'HighlightAll=1, MaxFragments=2')
+= (çelik)
+: 25
+SELECT ts_headline('simple', 'up-to-date www.ornek.com/yol/1 vida uzunca <br> <br> http://a.bc/x 3x2,5', to_tsquery('simple', '!(''vida'' & (''www.ornek.com/yol/1'' & ''1.2.3''))'), 'MinWords=15, MaxWords=16')
+= (up-to-date <b>www.ornek.com</b><b>/yol/1</b> <b>vida</b> uzunca     http://a.bc/x 3x2,5)
+: 25
+SELECT ts_headline('english', 'uzunca çelik somun <br> somunlar http://a.bc/x www.ornek.com/yol/1 İstanbul''da www.ornek.com/yol/1 x-ray &amp; çelikler ve ev -4 m² ! www.ornek.com/yol/1 kitaplar 3x2,5', to_tsquery('english', '''vida'''), 'MaxFragments=1, MaxWords=10, MinWords=3')
+= (uzunca çelik somun)
+: 25
+SELECT ts_headline('turkish', 'm² 1.2.3 kitaplar kitapların kitaplar bir DN-100/PN16 çelik bir a@b.com kelime de çelikler 10.5 DN-100/PN16 1.2.3 , boru m² ile İstanbul''da ile http://a.bc/x boruları m² boru , <b>kalın</b> o de ! http://a.bc/x de vida ! DN-100/PN16 3x2,5 -4 DN-100/PN16 ve a@b.com kelime kitaplar 10.5 boruları , m² ile somunlar ! ve 10.5 ve a@b.com çelikler somunlar ve , boruları bir', to_tsquery('turkish', '''yok'':*'), 'MinWords=15, MaxWords=35')
+= (m² 1.2.3 kitaplar kitapların kitaplar bir DN-100/PN16 çelik bir a@b.com kelime de çelikler)
+: 25
+SELECT ts_headline('turkish', 'de', to_tsquery('turkish', '((''istanbul'' | (''so'' | ''boru'')) | ''kitap'')'), 'MinWords=15, MaxWords=35')
+= (de)
+: 25
+SELECT ts_headline('english', 'kitapların', to_tsquery('english', '(''a@b.com'':* | ''dn'')'), 'StartSel = [, StopSel = ]')
+= (kitapların)
+: 25
+SELECT ts_headline('turkish', 'somunlar', to_tsquery('turkish', '(((''www.ornek.com/yol/1'' <2> ''çelik'') & (''çelik'' | ''a@b.com'')) & ''yok'')'), 'MaxFragments=5, MaxWords=10, MinWords=3')
+= (somunlar)
+: 25
+SELECT ts_headline('simple', 'çelik somun x-ray', to_tsquery('simple', '(''somun'':* & ((''1.2.3'' & ''so'') <-> ''www.ornek.com/yol/1''))'), 'MaxFragments=-1')
+= !22023
+SELECT ts_headline('turkish', '', to_tsquery('turkish', '''çelik'''))
+= ()
+: 25
+SELECT ts_headline('turkish', 'İstanbul''da 3x2,5 kelime <b>kalın</b> kelime vida kitapların o', to_tsquery('turkish', '((!''vida'' & ''up-to-date'') & ''yok'')'), 'StartSel=''a')
+= !42601
+SELECT ts_headline('simple', 'm²', to_tsquery('simple', '(''somun'' | ((''yok'' <2> ''ki'') & (''vida'' & ''www.ornek.com/yol/1'')))'), 'MaxFragments=5, MaxWords=5, MinWords=2')
+= (m²)
+: 25
+SELECT ts_headline('turkish', 'bir m² kelime somunlar <br> up-to-date -4 somun a@b.com http://a.bc/x <br> <br> ! , 10.5 ev 3x2,5 bir de www.ornek.com/yol/1', to_tsquery('turkish', '''somun'''), 'MaxFragments=1, MaxWords=35, MinWords=15')
+= (kelime somunlar   up-to-date -4 <b>somun</b> a@b.com http://a.bc/x     ! , 10.5 ev 3x2,5 bir de www.ornek.com/yol/1)
+: 25
+SELECT ts_headline('simple', '. x-ray kitaplar <b>kalın</b> x-ray http://a.bc/x somunlar , uzunca &amp; kelime , , a@b.com . m² ve çelik çelikler &amp;', to_tsquery('simple', '(''www.ornek.com/yol/1'':* & !!''www.ornek.com/yol/1'')'))
+= (. x-ray kitaplar  kalın  x-ray http://a.bc/x somunlar , uzunca &amp; kelime , , a@b.com . m)
+: 25
+SELECT ts_headline('simple', 'DN-100/PN16 up-to-date ev de m² kelime boru kitaplar boru ev m² boru 10.5 up-to-date kelime somunlar boru a@b.com &amp; bir', to_tsquery('simple', '''dn'''))
+= (<b>DN</b>-100/PN16 up-to-date ev de m² kelime boru kitaplar boru ev m² boru)
+: 25
+SELECT ts_headline('simple', '', to_tsquery('simple', '!((''çelik'' & ''istanbul'') & !''up-to-date'')'), 'MinWords=15, MaxWords=35')
+= ()
+: 25
+SELECT ts_headline('english', 'www.ornek.com/yol/1 ev kelime somunlar a@b.com kitapların ev up-to-date DN-100/PN16 m² -4 <b>kalın</b> boru m² a@b.com &amp; www.ornek.com/yol/1 http://a.bc/x ile bir kitapların ! ! ile de de somunlar up-to-date 3x2,5 &amp; somun kelime 1.2.3 a@b.com http://a.bc/x ! 1.2.3 <b>kalın</b> vida somun 1.2.3 x-ray somunlar http://a.bc/x vida www.ornek.com/yol/1 -4 a@b.com boruları m² . ! 3x2,5 <br> ev . <br> vida kitapların &amp;', to_tsquery('english', '(''çelik'' | ''somun'':*)'), 'MinWords=15, MaxWords=16')
+= (<b>somun</b> kelime 1.2.3 a@b.com http://a.bc/x ! 1.2.3  kalın  vida <b>somun</b> 1.2.3 x-ray <b>somunlar</b>)
+: 25
+SELECT ts_headline('english', '', to_tsquery('english', '''so'''))
+= ()
+: 25
+SELECT ts_headline('simple', 'de', to_tsquery('simple', '''ki'''), 'ShortWord=-1')
+= !22023
+SELECT ts_headline('simple', 'de up-to-date DN-100/PN16 3x2,5 m² kitaplar o x-ray', to_tsquery('simple', '''x-ray'''), 'MinWords=3, MaxWords=4')
+= (kitaplar o <b>x</b>-<b>ray</b>)
+: 25
+SELECT ts_headline('english', '. http://a.bc/x a@b.com <b>kalın</b> vida uzunca m² somun', to_tsquery('english', '''somun'''))
+= (. http://a.bc/x a@b.com  kalın  vida uzunca m² <b>somun</b>)
+: 25
+SELECT ts_headline('turkish', '-4 de www.ornek.com/yol/1 ev İstanbul''da boru kitaplar http://a.bc/x çelikler 3x2,5 up-to-date <br> boru İstanbul''da ile a@b.com uzunca ve a@b.com www.ornek.com/yol/1', to_tsquery('turkish', '(''x-ray'':* <3> !(''so'' & ''a@b.com'':*))'), '')
+= (-4 de www.ornek.com/yol/1 ev İstanbul'da boru kitaplar http://a.bc/x çelikler 3x2,5)
+: 25
+SELECT ts_headline('turkish', 've', to_tsquery('turkish', '(''www.ornek.com/yol/1'' & ''boru'')'), 'MaxFragments=1, MaxWords=5, MinWords=2')
+= (ve)
+: 25
+SELECT ts_headline('simple', 'kitaplar', to_tsquery('simple', '''so'''), 'MaxFragments=2, MaxWords=5, MinWords=2')
+= (kitaplar)
+: 25
+SELECT ts_headline('turkish', 'İstanbul''da www.ornek.com/yol/1 vida', to_tsquery('turkish', '(''1.2.3'' | ''yok'')'), 'ShortWord=0')
+= (İstanbul'da www.ornek.com/yol/1 vida)
+: 25
+SELECT ts_headline('english', 'çelikler', to_tsquery('english', '(((''vida'':* | ''vida'') & ''www.ornek.com/yol/1'') & !(''ki'' | ''vida'':*))'), 'MinWords=6, MaxWords=7')
+= (çelikler)
+: 25
+SELECT ts_headline('english', 'kitaplar . m² m² 10.5 boruları m² çelikler', to_tsquery('english', '((''ki'' <3> (''1.2.3'' | ''istanbul'')) | ''yok'')'), 'MaxFragments=5, MaxWords=10, MinWords=3')
+= (kitaplar . m² m)
+: 25
+SELECT ts_headline('english', ', 1.2.3 m²', to_tsquery('english', '''somun'''), 'MaxFragments=2, MaxWords=10, MinWords=3')
+= (, 1.2.3 m²)
+: 25
+SELECT ts_headline('turkish', 'çelik', to_tsquery('turkish', '(''yok'' & ((''ki'' & ''kitap'':*) & ''istanbul''))'), 'MinWords=3, MaxWords=4')
+= (çelik)
+: 25
+SELECT ts_headline('simple', 'up-to-date', to_tsquery('simple', '''ki'''), 'MaxFragments=1, MaxWords=10, MinWords=3')
+= (up-to-date)
+: 25
+SELECT ts_headline('turkish', 'boruları', to_tsquery('turkish', '(''yok'' <3> ((''x-ray'' | ''1.2.3'') & ''so''))'), 'MaxFragments=-1')
+= !22023
+SELECT ts_headline('simple', '', to_tsquery('simple', '''istanbul'''), 'StartSel=''a''')
+= ()
+: 25
+SELECT ts_headline('english', '', to_tsquery('english', '!(!''so'' | (''çelik'' | ''boru''))'), 'HighlightAll=true')
+= ()
+: 25
+SELECT ts_headline('turkish', 'çelikler', to_tsquery('turkish', '(''x-ray'' & ((''somun'' <-> ''çelik'') & (''dn'' & ''boru'')))'), 'MaxFragments=1, MaxWords=5, MinWords=2')
+= (<b>çelikler</b>)
+: 25
+SELECT ts_headline('simple', 'http://a.bc/x a@b.com çelik', to_tsquery('simple', '''boru'''), 'MaxFragments=1, MaxWords=35, MinWords=15')
+= (http://a.bc/x a@b.com çelik)
+: 25
+SELECT ts_headline('english', 'http://a.bc/x', to_tsquery('english', '(''dn'' <2> (''somun'' | ''dn''))'))
+= (http://a.bc/x)
+: 25
+SELECT ts_headline('simple', 'çelik -4 çelikler , vida &amp; , o', to_tsquery('simple', '''kitap'''), 'MinWords=15, MaxWords=16')
+= (çelik -4 çelikler , vida &amp; , o)
+: 25
+SELECT ts_headline('english', 'çelik a@b.com vida ev http://a.bc/x ve 3x2,5 somun', to_tsquery('english', '(((''dn'':* | ''www.ornek.com/yol/1'') & (''dn'' | ''somun'')) & ''boru'')'))
+= (çelik a@b.com vida ev http://a.bc/x ve 3x2,5 <b>somun</b>)
+: 25
+SELECT ts_headline('simple', 'kelime 1.2.3 up-to-date -4 http://a.bc/x http://a.bc/x www.ornek.com/yol/1 çelik kelime somun İstanbul''da boru 10.5 boru çelik http://a.bc/x -4 up-to-date 10.5 &amp; çelikler http://a.bc/x http://a.bc/x www.ornek.com/yol/1 somun m² <br> boru 3x2,5 boru DN-100/PN16 3x2,5 çelik boruları -4 somun -4 a@b.com , ev ev <br> çelikler çelik somun uzunca &amp; . . bir somunlar kelime 3x2,5 vida vida m² ile bir kitaplar çelikler', to_tsquery('simple', '(''x-ray'' | (''kitap'' <2> ''1.2.3''))'), 'MaxFragments=1, MaxWords=10, MinWords=3')
+= (kelime <b>1.2.3</b> up)
+: 25
+SELECT ts_headline('english', 'x-ray 3x2,5 kelime bir www.ornek.com/yol/1 somun 3x2,5 kelime', to_tsquery('english', '(''yok'' | ''a@b.com'')'))
+= (x-ray 3x2,5 kelime bir www.ornek.com/yol/1 somun 3x2,5 kelime)
+: 25
+SELECT ts_headline('english', '', to_tsquery('english', '(''çelik'' | ''1.2.3'')'), '')
+= ()
+: 25
+SELECT ts_headline('turkish', 'up-to-date , <br> ile a@b.com 10.5 x-ray çelikler somun 10.5 boru ile <b>kalın</b> de boru boruları kitaplar x-ray <br> 1.2.3', to_tsquery('turkish', '((!''somun'' & (''ki'' <2> ''çelik'')) | ''ki'')'), 'MaxFragments=1, MaxWords=10, MinWords=3')
+= (up-to-date)
+: 25
+SELECT ts_headline('turkish', 'ile ve uzunca 1.2.3 <b>kalın</b> <b>kalın</b> kitaplar boru de o up-to-date o somunlar DN-100/PN16 up-to-date 3x2,5 DN-100/PN16 boru boru vida . m² bir de ile uzunca uzunca ve ile İstanbul''da kitaplar http://a.bc/x boruları ile somun . x-ray kelime up-to-date <br> çelik çelik çelik &amp; ev <br> x-ray ve m² , somun İstanbul''da <b>kalın</b> İstanbul''da &amp; 10.5 www.ornek.com/yol/1 kitapların ve boruları', to_tsquery('turkish', '''1.2.3'''), 'HighlightAll=true')
+= (ile ve uzunca <b>1.2.3</b> <b>kalın</b> <b>kalın</b> kitaplar boru de o up-to-date o somunlar DN-100/PN16 up-to-date 3x2,5 DN-100/PN16 boru boru vida . m² bir de ile uzunca uzunca ve ile İstanbul'da kitaplar http://a.bc/x boruları ile somun . x-ray kelime up-to-date <br> çelik çelik çelik &amp; ev <br> x-ray ve m² , somun İstanbul'da <b>kalın</b> İstanbul'da &amp; 10.5 www.ornek.com/yol/1 kitapların ve boruları)
+: 25
+SELECT ts_headline('turkish', '. <br> çelik 10.5 boruları <br> kitapların çelikler', to_tsquery('turkish', '''x-ray'''), 'MinWords=6, MaxWords=10')
+= (.   çelik 10.5 boruları   kitapların çelikler)
+: 25
+SELECT ts_headline('turkish', 'ev somun kitapların', to_tsquery('turkish', '((''up-to-date'' <-> ''so'') & ''boru'')'), '')
+= (ev <b>somun</b> kitapların)
+: 25
+SELECT ts_headline('simple', 'vida', to_tsquery('simple', '!''istanbul'''), 'MinWords=6, MaxWords=26')
+= (vida)
+: 25
+SELECT ts_headline('turkish', '', to_tsquery('turkish', '(((''çelik'' | ''a@b.com'':*) & !''so'') | (''x-ray'' & !''yok''))'), 'MinWords=3, MaxWords=7')
+= ()
+: 25
+SELECT ts_headline('turkish', 'vida somun somunlar ev vida ve 3x2,5 boru', to_tsquery('turkish', '!''istanbul'''), 'ShortWord=6, MinWords=3, MaxWords=9')
+= (vida somun somunlar)
+: 25
+SELECT ts_headline('simple', 'uzunca ! <br>', to_tsquery('simple', '''dn'''), 'MinWords=6, MaxWords=10')
+= (uzunca !  )
+: 25
+SELECT ts_headline('turkish', 'vida <br> ev', to_tsquery('turkish', '''1.2.3'''), 'MinWords=99999999999')
+= !22003
+SELECT ts_headline('turkish', '1.2.3 DN-100/PN16 10.5 İstanbul''da <br> uzunca www.ornek.com/yol/1 İstanbul''da bir kitaplar uzunca , http://a.bc/x kitapların boruları ! up-to-date çelik kitaplar <br> <b>kalın</b> x-ray , ! boruları , somun DN-100/PN16 boruları &amp; &amp; çelik vida ile 1.2.3 3x2,5 boru 10.5 kitapların kitaplar bir uzunca www.ornek.com/yol/1 x-ray boruları x-ray ev somunlar a@b.com bir kitaplar boru <b>kalın</b> kitapların ! 1.2.3 somun x-ray ! kitaplar', to_tsquery('turkish', '''www.ornek.com/yol/1'''))
+= (<b>www.ornek.com</b><b>/yol/1</b> İstanbul'da bir kitaplar uzunca , http://a.bc/x kitapların boruları ! up-to-date)
+: 25
+SELECT ts_headline('turkish', 'vida kelime ile vida <b>kalın</b> vida DN-100/PN16 x-ray', to_tsquery('turkish', '(!!''1.2.3'' & (''dn'' & (''a@b.com'' | ''somun'')))'), 'MaxFragments=2, MaxWords=35, MinWords=15')
+= (vida kelime ile vida  kalın  vida <b>DN</b>-100/PN16 x-ray)
+: 25
+SELECT ts_headline('english', 'bir o x-ray 10.5 3x2,5 ile www.ornek.com/yol/1 , http://a.bc/x <b>kalın</b> a@b.com kitaplar uzunca somunlar m² kitapların a@b.com 1.2.3 DN-100/PN16 boru somun ve m² 10.5 somunlar a@b.com 1.2.3 10.5 a@b.com a@b.com -4 ! boruları ! a@b.com , http://a.bc/x kelime . 10.5 http://a.bc/x <b>kalın</b> o İstanbul''da somun çelik boru ile vida x-ray DN-100/PN16 up-to-date boru kelime kelime boru çelik www.ornek.com/yol/1 www.ornek.com/yol/1 somunlar', to_tsquery('english', '(''ki'' <2> ((''x-ray'' | ''1.2.3'') | ''boru''))'), 'MaxFragments=2, MaxWords=10, MinWords=3')
+= (bir o <b>x</b>)
+: 25
+SELECT ts_headline('english', 'çelik www.ornek.com/yol/1 up-to-date DN-100/PN16 boru boru &amp; DN-100/PN16 somun çelikler uzunca http://a.bc/x kelime çelik çelik boru ev boru m² kitaplar', to_tsquery('english', '((''dn'' | ''a@b.com'') | !(''vida'' & ''yok''))'), 'MaxFragments=1, MaxWords=10, MinWords=3')
+= (/yol/1 up-to-date <b>DN</b>-100/PN16 boru boru)
+: 25
+SELECT ts_headline('turkish', 'a@b.com kitapların ev 3x2,5 vida . İstanbul''da kelime o a@b.com somun uzunca o boruları <b>kalın</b> <br> ve çelikler ! 1.2.3', to_tsquery('turkish', '''x-ray'''), 'MinWords=1, MaxWords=5')
+= (a@b.com)
+: 25
+SELECT ts_headline('simple', 'a@b.com , -4 ev vida <b>kalın</b> ev !', to_tsquery('simple', '((''1.2.3'' <3> (''so'' | ''x-ray'')) <-> (''kitap'' | (''dn'' | ''1.2.3'')))'))
+= (a@b.com , -4 ev vida  kalın  ev !)
+: 25
+SELECT ts_headline('turkish', 'İstanbul''da , o vida ile ! kelime boru http://a.bc/x boru bir ev kitapların İstanbul''da kitapların somun çelikler <br> çelik x-ray www.ornek.com/yol/1 . . kitapların çelikler çelik <b>kalın</b> ile m² boruları , uzunca http://a.bc/x o vida somun kitaplar www.ornek.com/yol/1 vida -4 ! <br> <br> ve çelikler boruları up-to-date x-ray ile somunlar , kitaplar 10.5 kelime <br> , vida boru kelime de', to_tsquery('turkish', '''dn'''), 'StartSel=''a')
+= !42601
+SELECT ts_headline('turkish', '', to_tsquery('turkish', '''kitap'''), 'MinWords=6, MaxWords=7')
+= ()
+: 25
+SELECT ts_headline('simple', 'çelik &amp; . vida http://a.bc/x bir www.ornek.com/yol/1 uzunca http://a.bc/x <br> o ile vida İstanbul''da m² 1.2.3 up-to-date boruları somunlar boruları 10.5 . http://a.bc/x &amp; <br> kelime ile &amp; 10.5 <b>kalın</b> de somun vida -4 kelime m² a@b.com çelik &amp; . www.ornek.com/yol/1 ev ev boru çelikler a@b.com uzunca -4 boru somun bir bir x-ray kitapların kelime somun çelikler up-to-date http://a.bc/x x-ray', to_tsquery('simple', '(((''so'' | ''somun'') | (''çelik'' | ''yok'')) & ''çelik'')'), 'MinWords=99999999999')
+= !22003
+SELECT ts_headline('english', 'somun vida ile', to_tsquery('english', '''up-to-date'''), 'MinWords=3, MaxWords=23')
+= (somun vida ile)
+: 25
+SELECT ts_headline('simple', '', to_tsquery('simple', '''yok'''), 'MinWords=6, MaxWords=10')
+= ()
+: 25
+SELECT ts_headline('turkish', '3x2,5 10.5 ve m² x-ray &amp; kitapların kelime', to_tsquery('turkish', '''boru'''), 'MaxFragments=5, MaxWords=10, MinWords=3')
+= (3x2,5 10.5)
+: 25
+SELECT ts_headline('english', 'vida <b>kalın</b> bir 3x2,5 . http://a.bc/x , kitapların', to_tsquery('english', '(((''1.2.3'' & ''1.2.3'') & ''ki'') <-> ((''çelik'' <3> ''so'') | (''up-to-date'' & ''www.ornek.com/yol/1'')))'), 'MaxFragments=-1')
+= !22023
+SELECT ts_headline('simple', '', to_tsquery('simple', '''boru'''), 'MaxFragments=-1')
+= !22023
+SELECT ts_headline('turkish', 'vida somun m² 1.2.3 ! <b>kalın</b> ! boruları bir www.ornek.com/yol/1 bir ve 10.5 , ile ! x-ray a@b.com de somunlar', to_tsquery('turkish', '!(''ki'' & ''x-ray'')'), 'MaxFragments=1, MaxWords=10, MinWords=3')
+= (vida somun m)
+: 25
+SELECT ts_headline('simple', 'up-to-date boruları boruları İstanbul''da çelik 3x2,5 somun ev 3x2,5 DN-100/PN16 boru kitaplar m² boruları 10.5 ! a@b.com -4 10.5 !', to_tsquery('simple', '(!''x-ray'' & ''up-to-date'')'), 'MaxFragments=5, MaxWords=35, MinWords=15')
+= (<b>up</b>-<b>to</b>-<b>date</b> boruları boruları İstanbul'da çelik 3x2,5 somun ev 3x2,5 DN-100/PN16 boru kitaplar m² boruları 10.5 ! a@b.com)
+: 25
+SELECT ts_headline('simple', 'kitapların somun kitaplar kitaplar , de boruları çelik <b>kalın</b> kitaplar 3x2,5 <br> vida boruları www.ornek.com/yol/1 ! somunlar o m² DN-100/PN16', to_tsquery('simple', '(''1.2.3'' <2> ''1.2.3'')'), 'MaxFragments=1, MaxWords=5, MinWords=2')
+= (kitapların somun)
+: 25
+SELECT ts_headline('english', 'kitaplar 10.5 3x2,5', to_tsquery('english', '(''vida'' | ''so'')'), 'MinWords=3, MaxWords=4')
+= (kitaplar 10.5 3x2)
+: 25
+SELECT ts_headline('english', 'kelime uzunca İstanbul''da', to_tsquery('english', '''çelik'':*'), 'MinWords=1, MaxWords=5')
+= (kelime)
+: 25
+SELECT ts_headline('turkish', 'somunlar <br> çelik 1.2.3 ve up-to-date up-to-date <b>kalın</b> , m² ev bir somun ile <b>kalın</b> o somunlar m² x-ray &amp;', to_tsquery('turkish', '((''www.ornek.com/yol/1'':* <3> ''çelik'') & (''yok'' | (''so'' & ''istanbul'')))'), 'MaxFragments=-1')
+= !22023
+SELECT ts_headline('turkish', 'm²', to_tsquery('turkish', '!''a@b.com'''), 'ShortWord=0')
+= (m²)
+: 25
+SELECT ts_headline('simple', '', to_tsquery('simple', '''up-to-date'''), 'MinWords=6, MaxWords=7')
+= ()
+: 25
+SELECT ts_headline('turkish', 'up-to-date somun !', to_tsquery('turkish', '(''kitap'' & ''so'')'), 'StartSel=''a')
+= !42601
+SELECT ts_headline('simple', 'm²', to_tsquery('simple', '''çelik'''), 'MinWords=6, MaxWords=7')
+= (m²)
+: 25
+SELECT ts_headline('english', 'o o ile -4 up-to-date kelime bir x-ray', to_tsquery('english', '((!''somun'' | ''çelik'') & ''vida'')'))
+= (o o ile -4 up-to-date kelime bir x-ray)
+: 25
+SELECT ts_headline('simple', ', İstanbul''da somun', to_tsquery('simple', '(((''www.ornek.com/yol/1'' | ''dn'') & (''istanbul'' <2> ''x-ray'')) | ''somun'')'))
+= (, <b>İstanbul</b>'da <b>somun</b>)
+: 25
+SELECT ts_headline('turkish', 'up-to-date -4 uzunca up-to-date &amp; 3x2,5 &amp; 10.5 uzunca ve ve boru de ev 3x2,5 . İstanbul''da kitaplar ve uzunca DN-100/PN16 boru ev kitaplar kitapların &amp; kitapların x-ray de o m² DN-100/PN16 boru İstanbul''da up-to-date boru http://a.bc/x vida çelikler somunlar 3x2,5 çelikler 1.2.3 <b>kalın</b> kitaplar kitapların ve İstanbul''da somunlar vida somun <br> m² 10.5 kelime 1.2.3 çelikler somunlar 3x2,5 1.2.3', to_tsquery('turkish', '(''yok'':* <2> (''vida'' & ''somun''))'), 'MinWords=6, MaxWords=10')
+= (up-to-date -4 uzunca up)
+: 25
+SELECT ts_headline('turkish', 'ile çelik ev', to_tsquery('turkish', '(''up-to-date'' <3> ((''a@b.com'' & ''x-ray'') & (''ki'' <-> ''up-to-date'')))'), 'MaxFragments=1, MaxWords=5, MinWords=2')
+= (ile çelik)
+: 25
+SELECT ts_headline('turkish', '', to_tsquery('turkish', '''boru'''), 'maxwords=20,minwords=2')
+= ()
+: 25
+SELECT ts_headline('simple', '', to_tsquery('simple', '(((''çelik'' | ''somun'') | (''dn'' & ''kitap'')) <-> ''kitap'')'))
+= ()
+: 25
+SELECT ts_headline('english', '', to_tsquery('english', '''dn'''), 'MinWords=99999999999')
+= !22003
+SELECT ts_headline('turkish', '<b>kalın</b> 1.2.3 somun somunlar o çelikler , boruları kelime vida ! ve çelik uzunca boruları kitapların ve . up-to-date boruları kelime http://a.bc/x boru vida <b>kalın</b> up-to-date kelime . ev o , a@b.com www.ornek.com/yol/1 ve kitapların <b>kalın</b> www.ornek.com/yol/1 DN-100/PN16 o vida o boru uzunca çelikler uzunca uzunca 3x2,5 ve bir . ev <br> kelime kelime . a@b.com İstanbul''da ile ile kitaplar', to_tsquery('turkish', '((''somun'' | !''yok'') & (''dn'':* | (''somun'' & ''x-ray'':*)))'), 'MinWords=1, MaxWords=5')
+= (<b>somun</b> somunlar o çelikler)
+: 25
+SELECT ts_headline('simple', 'çelikler ve bir', to_tsquery('simple', '((''yok'' <-> (''1.2.3'' & ''çelik'')) | (''çelik'' | (''www.ornek.com/yol/1'' & ''www.ornek.com/yol/1'')))'))
+= (çelikler ve bir)
+: 25
+SELECT ts_headline('turkish', '', to_tsquery('turkish', '''dn'''), 'MaxFragments=5, MaxWords=5, MinWords=2')
+= ()
+: 25
+SELECT ts_headline('simple', 'de', to_tsquery('simple', '''a@b.com'''), 'MaxFragments=1, MaxWords=35, MinWords=15')
+= (de)
+: 25
+SELECT ts_headline('turkish', '', to_tsquery('turkish', '(''ki'' & ((''a@b.com'' & ''x-ray'') & (''çelik'' & ''up-to-date'')))'), 'MinWords=99999999999')
+= !22003
+SELECT ts_headline('simple', '10.5 ! 1.2.3', to_tsquery('simple', '(''ki'':* & !''1.2.3'':*)'), 'MaxFragments=2, MaxWords=5, MinWords=2')
+= (10.5 ! <b>1.2.3</b>)
+: 25
+SELECT ts_headline('simple', 'kitaplar www.ornek.com/yol/1 ile , <b>kalın</b> &amp; m² İstanbul''da ve ! İstanbul''da o . m² ! ! bir ile uzunca &amp; çelik kelime ev somun &amp; ve www.ornek.com/yol/1 boru http://a.bc/x o ve kitaplar boru 1.2.3 <br> ! &amp; de up-to-date boruları 1.2.3 ev ile İstanbul''da boruları kitaplar ev ve -4 ev kelime vida http://a.bc/x ve kitaplar 10.5 boru &amp; boruları .', to_tsquery('simple', '(!(''up-to-date'' & ''istanbul'') | ''vida'')'), 'MinWords=1, MaxWords=2')
+= (<b>vida</b>)
+: 25
+SELECT ts_headline('turkish', '', to_tsquery('turkish', '(''istanbul'' | ''www.ornek.com/yol/1'':*)'), 'MaxFragments=1, MaxWords=10, MinWords=3')
+= ()
+: 25
+SELECT ts_headline('simple', 'de', to_tsquery('simple', '(((''vida'' & ''www.ornek.com/yol/1'') <2> ''kitap'') & !''kitap'')'), 'MinWords=5, MaxWords=4')
+= !22023
+SELECT ts_headline('simple', 'kitapların kitapların çelik de x-ray . . ! bir a@b.com kitapların kitaplar somunlar ile ve çelikler çelik ! kelime boruları up-to-date , kitapların ile ve x-ray de . 10.5 de somun somunlar uzunca 10.5 de . <b>kalın</b> &amp; www.ornek.com/yol/1 somunlar kitaplar www.ornek.com/yol/1 vida , ev 3x2,5 somun , İstanbul''da x-ray somunlar http://a.bc/x kitapların DN-100/PN16 somun <br> o DN-100/PN16 . .', to_tsquery('simple', '!''ki'''), 'MinWords=x')
+= !22P02
+SELECT ts_headline('simple', 'çelikler uzunca <b>kalın</b> -4 ile kitaplar ve kitapların İstanbul''da kelime http://a.bc/x çelik somunlar boruları 1.2.3 İstanbul''da -4 vida o o İstanbul''da o kitapların , somun ve <br> boru x-ray kitapların somun www.ornek.com/yol/1 kitapların <br> m² DN-100/PN16 o 3x2,5 , kelime vida somunlar a@b.com uzunca kitapların http://a.bc/x a@b.com m² <b>kalın</b> ve &amp; boruları up-to-date www.ornek.com/yol/1 ev o bir boruları İstanbul''da http://a.bc/x', to_tsquery('simple', '(((''up-to-date'' <-> ''www.ornek.com/yol/1'') & ''x-ray'') <-> ''up-to-date'')'), 'StartSel = [, StopSel = ]')
+= (çelikler uzunca  kalın  -4 ile kitaplar ve kitapların İstanbul'da kelime http://a.bc/x çelik)
+: 25
+SELECT ts_headline('english', '10.5 çelikler ve', to_tsquery('english', '!(''dn'' & ''up-to-date'')'), 'MaxFragments=1, MaxWords=35, MinWords=15')
+= (10.5 çelikler ve)
+: 25
+SELECT ts_headline('turkish', 'de boruları DN-100/PN16', to_tsquery('turkish', '(''1.2.3'' | ''ki'')'))
+= (de boruları DN-100/PN16)
+: 25
+SELECT ts_headline('simple', '-4 ev çelik ile ve çelik somunlar bir çelik x-ray ve . İstanbul''da m² ile kitaplar boruları m² de ev', to_tsquery('simple', '''x-ray'''), 'MinWords=5, MaxWords=4')
+= !22023
+SELECT ts_headline('turkish', '', to_tsquery('turkish', '''vida'''))
+= ()
+: 25
+SELECT ts_headline('turkish', 'www.ornek.com/yol/1 o m² somun de <b>kalın</b> boruları <b>kalın</b>', to_tsquery('turkish', '''a@b.com'''), 'MinWords=6, MaxWords=26')
+= (www.ornek.com/yol/1 o m² somun de)
+: 25
+SELECT ts_headline('simple', 'boru', to_tsquery('simple', '(((''istanbul'' & ''istanbul'') | (''yok'' <-> ''çelik'')) & ((''dn'' | ''kitap'') & !''x-ray'':*))'), 'MinWords=6, MaxWords=10')
+= (boru)
+: 25
+SELECT ts_headline('turkish', '', to_tsquery('turkish', '''vida'':*'))
+= ()
+: 25
+SELECT ts_headline('english', '<br> ile http://a.bc/x &amp; ile &amp; İstanbul''da ve somun vida a@b.com somun kelime up-to-date kitaplar vida , İstanbul''da uzunca a@b.com boruları www.ornek.com/yol/1 bir <br> o somun çelik www.ornek.com/yol/1 x-ray somunlar up-to-date bir . somunlar <br> ve -4 o somun o up-to-date DN-100/PN16 kitapların o x-ray o <br> <b>kalın</b> ve somunlar ev de 1.2.3 somunlar http://a.bc/x m² kitaplar o -4 kitapların', to_tsquery('english', '(((''vida'' | ''boru'') | ''www.ornek.com/yol/1'') & ''boru'')'), 'MinWords=x')
+= !22P02
+SELECT ts_headline('english', 'ile -4 vida İstanbul''da . a@b.com kitaplar m² somunlar kitapların up-to-date ve somun . uzunca 1.2.3 o ! ev de', to_tsquery('english', '(((''up-to-date'' | ''boru'') & (''www.ornek.com/yol/1'' & ''kitap'')) & (''dn'' & (''çelik'' & ''yok'')))'), 'MinWords=1, MaxWords=5')
+= (ile)
+: 25
+SELECT ts_headline('turkish', 'de kelime boruları', to_tsquery('turkish', '!''vida'''), 'MaxFragments=1, MaxWords=10, MinWords=3')
+= (de kelime boruları)
+: 25
+SELECT ts_headline('english', 'DN-100/PN16 www.ornek.com/yol/1 a@b.com', to_tsquery('english', '((''1.2.3'' | (''ki'' | ''so'')) & ''up-to-date'')'), 'MinWords=3, MaxWords=7')
+= (DN-100/PN16)
+: 25
+SELECT ts_headline('turkish', 've kelime uzunca , DN-100/PN16 boru kelime m²', to_tsquery('turkish', '''www.ornek.com/yol/1'''), 'MaxFragments=-1')
+= !22023
+SELECT ts_headline('turkish', '', to_tsquery('turkish', '(((''so'' | ''x-ray'') | ''boru'') & (!''www.ornek.com/yol/1'' <-> ''1.2.3''))'), 'MinWords=5, MaxWords=4')
+= !22023
+SELECT ts_headline('english', 'a@b.com http://a.bc/x 10.5 m² 10.5 ve çelik ev', to_tsquery('english', '!''up-to-date'':*'), 'MaxFragments=2, MaxWords=10, MinWords=3')
+= (a@b.com http://a.bc)
+: 25
+SELECT ts_headline('english', 'm² <b>kalın</b> 10.5', to_tsquery('english', '''ki'''), 'MinWords=6, MaxWords=10')
+= (m²  kalın  10.5)
+: 25
+SELECT ts_headline('simple', 'ile çelik ile ev www.ornek.com/yol/1 çelik de www.ornek.com/yol/1 &amp; o ! www.ornek.com/yol/1 kitaplar uzunca <br> somun . bir ve 3x2,5', to_tsquery('simple', '((''çelik'' & (''vida'' & ''boru'')) & ((''so'' & ''dn'':*) <2> ''çelik''))'), 'Bad=1')
+= !22023
+SELECT ts_headline('turkish', '. ! <br> somun çelikler somun çelik up-to-date', to_tsquery('turkish', '''www.ornek.com/yol/1'''), 'MaxFragments=5, MaxWords=10, MinWords=3')
+= (. !   somun çelikler somun)
+: 25
+SELECT ts_headline('turkish', 'm² up-to-date 3x2,5 somun up-to-date somunlar -4 DN-100/PN16 de , somunlar o &amp; boru vida bir somunlar bir boru çelik kitapların kelime o boru m² o çelik o ve &amp; 10.5 de DN-100/PN16 ! 10.5 o x-ray 1.2.3 ! İstanbul''da boru 3x2,5 a@b.com 10.5 o <br> 1.2.3 a@b.com , somunlar ile x-ray 1.2.3 bir m² çelikler o ile m² <b>kalın</b>', to_tsquery('turkish', '!!''kitap'''), 'MinWords=15, MaxWords=35')
+= (m² up-to-date 3x2,5 somun up-to-date somunlar -4 DN-100/PN16)
+: 25
+SELECT ts_headline('simple', 'kitaplar somun uzunca , boru o up-to-date de İstanbul''da bir bir ev İstanbul''da çelikler boruları boru <b>kalın</b> ! İstanbul''da http://a.bc/x', to_tsquery('simple', '(((''1.2.3'' | ''up-to-date'') | ''so'') | (''up-to-date'' & (''çelik'' & ''so'')))'))
+= (<b>up</b>-<b>to</b>-<b>date</b> de İstanbul'da bir bir ev İstanbul'da çelikler)
+: 25
+SELECT ts_headline('turkish', 'www.ornek.com/yol/1 İstanbul''da çelikler -4 ev 3x2,5 somun 10.5 vida kitaplar uzunca de boru de somunlar vida uzunca DN-100/PN16 ile ve up-to-date somun vida çelikler ev 1.2.3 http://a.bc/x de somun http://a.bc/x kitaplar ! çelikler somun İstanbul''da kitaplar 10.5 DN-100/PN16 http://a.bc/x www.ornek.com/yol/1 İstanbul''da 1.2.3 somun , up-to-date a@b.com çelik boruları o o bir çelik www.ornek.com/yol/1 ! kitapların de a@b.com up-to-date 1.2.3 www.ornek.com/yol/1', to_tsquery('turkish', '''up-to-date'''), 'MinWords=15, MaxWords=19')
+= (<b>up</b>-<b>to</b>-<b>date</b> somun vida çelikler ev 1.2.3 http://a.bc/x de somun http://a.bc)
+: 25
+SELECT ts_headline('simple', '', to_tsquery('simple', '''dn'''), 'MaxFragments=1, MaxWords=35, MinWords=15')
+= ()
+: 25
+SELECT ts_headline('turkish', 've çelikler çelikler', to_tsquery('turkish', '''ki'''), 'Bad=1')
+= !22023
+SELECT ts_headline('turkish', 'çelik up-to-date çelikler up-to-date kitapların <b>kalın</b> bir İstanbul''da www.ornek.com/yol/1 kitaplar x-ray vida çelik , 1.2.3 ile m² boruları <b>kalın</b> somun vida www.ornek.com/yol/1 <b>kalın</b> kitapların uzunca x-ray çelikler çelik o kelime x-ray çelik 1.2.3 10.5 up-to-date çelik <b>kalın</b> , &amp; çelik İstanbul''da &amp; uzunca x-ray 3x2,5 kelime 3x2,5 çelik 3x2,5 , o ve boruları çelikler , İstanbul''da boru 1.2.3 o -4', to_tsquery('turkish', '(''vida'' <2> ((''1.2.3'' | ''a@b.com'') <3> ''kitap'':*))'), 'MaxFragments=2, MaxWords=10, MinWords=3')
+= (çelik up-to)
+: 25
+SELECT ts_headline('english', 'kitapların DN-100/PN16 , çelikler 10.5 up-to-date somun 10.5 DN-100/PN16 <b>kalın</b> somun m² &amp; de http://a.bc/x çelik somunlar o çelik -4', to_tsquery('english', '!''www.ornek.com/yol/1'''), 'MaxFragments=2, MaxWords=35, MinWords=15')
+= (kitapların DN-100/PN16 , çelikler 10.5 up-to-date somun 10.5 DN-100/PN16  kalın)
+: 25
+SELECT ts_headline('turkish', 'm² de 10.5 o . x-ray uzunca ev İstanbul''da boru m² m² o de 3x2,5 <b>kalın</b> x-ray boruları x-ray a@b.com', to_tsquery('turkish', '''1.2.3'':*'), 'StartSel = [, StopSel = ]')
+= (m² de 10.5 o . x-ray uzunca ev İstanbul'da boru m² m² o de)
+: 25
+SELECT ts_headline('turkish', 'x-ray', to_tsquery('turkish', '''ki'''), 'MaxFragments=2, MaxWords=35, MinWords=15')
+= (x-ray)
+: 25
+SELECT ts_headline('simple', '', to_tsquery('simple', '(((''a@b.com'' | ''çelik'') & ''kitap'') | ''vida'')'), 'MaxFragments=2, MaxWords=35, MinWords=15')
+= ()
+: 25
+SELECT ts_headline('simple', 'www.ornek.com/yol/1', to_tsquery('simple', '''a@b.com'''), 'ShortWord=6, MinWords=3, MaxWords=9')
+= (www.ornek.com/yol/1)
+: 25
+SELECT ts_headline('english', 'vida boruları up-to-date 1.2.3 ! ve ve 3x2,5 boru DN-100/PN16 vida , ev &amp; bir 1.2.3 de kitaplar . DN-100/PN16', to_tsquery('english', '(''dn'' | (''1.2.3'' | ''x-ray'':*))'))
+= (<b>1.2.3</b> ! ve ve 3x2,5 boru <b>DN</b>-100/PN16 vida , ev &amp; bir <b>1.2.3</b> de kitaplar . <b>DN</b>-100/PN16)
+: 25
+SELECT ts_headline('turkish', 'kitapların İstanbul''da uzunca ve x-ray m² DN-100/PN16 ile boruları vida vida www.ornek.com/yol/1 de ! somunlar ve çelik bir vida boruları', to_tsquery('turkish', '!!(''up-to-date'' & ''dn'')'), 'MaxFragments=2, MaxWords=5, MinWords=2')
+= (kitapların İstanbul)
+: 25
+SELECT ts_headline('turkish', '', to_tsquery('turkish', '''x-ray'''), 'MaxFragments=1, MaxWords=5, MinWords=2')
+= ()
+: 25
+SELECT ts_headline('turkish', 'kitapların çelikler kitaplar 10.5 a@b.com www.ornek.com/yol/1 m² <b>kalın</b>', to_tsquery('turkish', '((!''kitap'' & ''up-to-date'':*) <3> ((''up-to-date'' | ''kitap'':*) | ''yok''))'))
+= (<b>kitapların</b> çelikler <b>kitaplar</b> 10.5 a@b.com www.ornek.com/yol/1 m²  kalın )
+: 25
+SELECT ts_headline('turkish', '<b>kalın</b> , bir 10.5 3x2,5 İstanbul''da o ve ile kitapların kitapların ile kelime uzunca up-to-date kelime boru çelik , ve', to_tsquery('turkish', '(''yok'' | ''vida'')'), 'MaxFragments=-1')
+= !22023
+SELECT ts_headline('english', '', to_tsquery('english', '''yok'''), 'MinWords=3, MaxWords=4')
+= ()
+: 25
+SELECT ts_headline('simple', 'kelime a@b.com bir . o ve boruları http://a.bc/x', to_tsquery('simple', '(''somun'' | ''istanbul'')'))
+= (kelime a@b.com bir . o ve boruları http://a.bc/x)
+: 25
+SELECT ts_headline('turkish', 'x-ray DN-100/PN16 çelikler çelikler 1.2.3 de 10.5 10.5 o ve İstanbul''da çelikler <br> 3x2,5 10.5 -4 uzunca kitapların up-to-date 3x2,5 up-to-date up-to-date -4 up-to-date http://a.bc/x a@b.com kitapların , http://a.bc/x , boru çelik ve . somunlar somun vida http://a.bc/x boruları kelime ile m² &amp; o 10.5 somun <br> 10.5 m² uzunca İstanbul''da çelikler o ev vida 3x2,5 somun 10.5 10.5 somunlar', to_tsquery('turkish', '((''boru'' | ''dn'') | !!''boru'')'), 'Bad=1')
+= !22023
+SELECT ts_headline('simple', 'kitaplar vida !', to_tsquery('simple', '(''somun'' & (!''a@b.com'' | ''boru''))'), 'MinWords=99999999999')
+= !22003
+SELECT ts_headline('english', 'x-ray m² o boruları 3x2,5 -4 , İstanbul''da çelikler uzunca ! somun ! a@b.com ev ve , bir x-ray kitaplar', to_tsquery('english', '''çelik'''))
+= (x-ray m² o boruları 3x2,5 -4 , İstanbul'da çelikler uzunca ! somun ! a@b.com ev)
+: 25
+SELECT ts_headline('turkish', '-4 &amp; 3x2,5 somun o 10.5 &amp; İstanbul''da', to_tsquery('turkish', '((''1.2.3'' | (''kitap'' & ''so'')) | ''kitap'')'), 'ShortWord=-1')
+= !22023
+SELECT ts_headline('turkish', 'up-to-date up-to-date somunlar ! 3x2,5 -4 uzunca de ev DN-100/PN16 de <b>kalın</b> www.ornek.com/yol/1 kelime somunlar ! m² . , www.ornek.com/yol/1', to_tsquery('turkish', '((''yok'' & ''kitap'') <2> ((''dn'' & ''a@b.com'') & !''boru''))'), 'StartSel="<i x=""1"">", StopSel=''</i>'', FragmentDelimiter=" || ", MaxFragments=3, MaxWords=6, MinWords=2')
+= (up-to)
+: 25
+SELECT ts_headline('turkish', 'x-ray', to_tsquery('turkish', '(((''istanbul'' | ''istanbul'') | ''www.ornek.com/yol/1'') <2> ''yok'')'), 'ShortWord=6, MinWords=3, MaxWords=9')
+= (x-ray)
+: 25
+SELECT ts_headline('english', 'ev ! o <br> <br> de ile uzunca kitaplar çelik bir DN-100/PN16 3x2,5 ! somunlar http://a.bc/x <br> kelime boruları 10.5 ile o www.ornek.com/yol/1 vida DN-100/PN16 . vida . . ! çelik -4 ! de somun ev 3x2,5 3x2,5 kitaplar www.ornek.com/yol/1 uzunca m² 1.2.3 ! , 3x2,5 www.ornek.com/yol/1 ! ! boruları uzunca ! ve boru somun somun m² <b>kalın</b> çelikler ve', to_tsquery('english', '''so'''), 'MinWords=x')
+= !22P02
+SELECT ts_headline('simple', 'a@b.com boruları bir x-ray 3x2,5 a@b.com . m² bir kitapların vida de kitaplar &amp; ile boruları kelime kitaplar , İstanbul''da', to_tsquery('simple', '''so'''), 'ShortWord=0')
+= (a@b.com boruları bir x-ray 3x2,5 a@b.com . m² bir kitapların vida de kitaplar &amp;)
+: 25
+SELECT ts_headline('simple', '-4 ev kitapların kitaplar -4 &amp; kitaplar , www.ornek.com/yol/1 . o somunlar www.ornek.com/yol/1 3x2,5 ev DN-100/PN16 10.5 x-ray boruları 10.5 İstanbul''da boru o somunlar 10.5 3x2,5 vida http://a.bc/x boru ! <br> ve DN-100/PN16 somun uzunca ile kitapların DN-100/PN16 1.2.3 -4 up-to-date kitaplar up-to-date www.ornek.com/yol/1 <br> http://a.bc/x -4 vida uzunca <br> İstanbul''da uzunca uzunca çelik &amp; kelime m² DN-100/PN16 1.2.3 3x2,5', to_tsquery('simple', '(!''x-ray'' & ((''ki'' | ''kitap'') | (''up-to-date'' | ''somun'')))'), 'ShortWord=0')
+= (-4 ev kitapların kitaplar -4 &amp; kitaplar , www.ornek.com/yol/1 . o somunlar www.ornek.com/yol/1 3x2,5)
+: 25
+SELECT ts_headline('simple', '', to_tsquery('simple', '((''www.ornek.com/yol/1'' | ''çelik'') | ''vida'')'), 'MinWords')
+= !42601
+SELECT ts_headline('turkish', ', DN-100/PN16 boru somunlar up-to-date 3x2,5 o <b>kalın</b> DN-100/PN16 İstanbul''da boruları , vida <b>kalın</b> 10.5 DN-100/PN16 3x2,5 <b>kalın</b> 10.5 &amp; ! çelik somunlar kitapların &amp; vida 10.5 , çelik ev çelik somun o www.ornek.com/yol/1 uzunca , o boru boru somun ve <br> , <b>kalın</b> ev çelikler İstanbul''da boruları boruları 1.2.3 m² İstanbul''da kitaplar -4 a@b.com <br> çelik ! çelikler <b>kalın</b>', to_tsquery('turkish', '''up-to-date'''), 'MaxFragments=5, MaxWords=10, MinWords=3')
+= (/PN16 boru somunlar <b>up</b>-<b>to</b>-<b>date</b> 3x2,5 o  kalın)
+: 25
+SELECT ts_headline('turkish', 'kitaplar somunlar kitapların boru -4 ile somun de', to_tsquery('turkish', '''somun'''), 'maxwords=20,minwords=2')
+= (<b>somun</b> de)
+: 25
+SELECT ts_headline('turkish', '<br> ve İstanbul''da', to_tsquery('turkish', '(''up-to-date'' <2> ''boru'')'), 'MinWords=1, MaxWords=21')
+= (  ve)
+: 25
+SELECT ts_headline('simple', '<b>kalın</b> 3x2,5 kelime . boru , 3x2,5 boruları o uzunca up-to-date kitapların çelikler kitaplar o 1.2.3 , <br> <br> DN-100/PN16 m² a@b.com m² kelime DN-100/PN16 somun bir kitaplar kitaplar çelik DN-100/PN16 kitapların kelime m² boru m² . DN-100/PN16 bir DN-100/PN16 . bir DN-100/PN16 ev boru kelime a@b.com 3x2,5 kitaplar , somunlar somunlar ! kitaplar kitapların m² 10.5 vida . o', to_tsquery('simple', '(''çelik'' <3> ((''istanbul'' | ''1.2.3'') | ''so''))'), 'Bad=1')
+= !22023
+SELECT ts_headline('simple', 'uzunca <b>kalın</b> . boruları ! <br> up-to-date m² çelik vida kelime a@b.com o ile up-to-date ! ile a@b.com m² kitaplar <b>kalın</b> x-ray &amp; kitaplar kelime ile ! <b>kalın</b> somun 1.2.3 <br> vida somun a@b.com bir www.ornek.com/yol/1 ev ile www.ornek.com/yol/1 uzunca de vida <b>kalın</b> m² de boru çelikler x-ray 10.5 <b>kalın</b> www.ornek.com/yol/1 de <br> http://a.bc/x boruları ev somunlar çelik kitaplar boru', to_tsquery('simple', '!''so'''))
+= (uzunca  kalın  . boruları !   up-to-date m² çelik vida kelime a@b.com o ile up-to)
+: 25
+SELECT ts_headline('simple', 'm²', to_tsquery('simple', '!''dn'''), 'HighlightAll=1, MaxFragments=2')
+= (m²)
+: 25
+SELECT ts_headline('turkish', '', to_tsquery('turkish', '((''x-ray'':* & ''a@b.com'') | !(''ki'' | ''somun''))'), 'StartSel=''a')
+= !42601
+SELECT ts_headline('simple', '.', to_tsquery('simple', '(((''yok'' <-> ''kitap'') | ''www.ornek.com/yol/1'') & ''somun'':*)'), 'MaxFragments=-1')
+= !22023
+SELECT ts_headline('english', 'm² http://a.bc/x o -4 up-to-date boru DN-100/PN16 vida ve somunlar ve somun -4 çelikler DN-100/PN16 -4 İstanbul''da a@b.com kitaplar http://a.bc/x ev . &amp; İstanbul''da kitaplar somun ile 10.5 vida www.ornek.com/yol/1 o bir ! kitapların , kitaplar çelik . DN-100/PN16 vida 10.5 1.2.3 1.2.3 -4 vida <br> . 1.2.3 ile boruları up-to-date 1.2.3 <b>kalın</b> bir 1.2.3 ev www.ornek.com/yol/1 boru kitapların kitaplar', to_tsquery('english', '(''www.ornek.com/yol/1'' | (''1.2.3'' <-> (''up-to-date'' | ''1.2.3'':*)))'), 'MinWords=15, MaxWords=16')
+= (up-to-<b>date</b> <b>1.2.3</b>  kalın  bir <b>1.2.3</b> ev <b>www.ornek.com</b><b>/yol/1</b> boru kitapların kitaplar)
+: 25
+SELECT ts_headline('simple', 'uzunca kitaplar boruları kelime <b>kalın</b> ev bir çelikler', to_tsquery('simple', '''a@b.com'''), 'Bad=1')
+= !22023
+SELECT ts_headline('turkish', 'a@b.com . o vida -4 http://a.bc/x a@b.com <b>kalın</b>', to_tsquery('turkish', '!''kitap'''))
+= (a@b.com . o vida -4 http://a.bc/x a@b.com  kalın )
+: 25
+SELECT ts_headline('simple', '', to_tsquery('simple', '''vida'''), 'MinWords=3, MaxWords=23')
+= ()
+: 25
+SELECT ts_headline('simple', '', to_tsquery('simple', '(''so'' <-> (''a@b.com'' & (''vida'' & ''www.ornek.com/yol/1'':*)))'), 'MinWords=15, MaxWords=35')
+= ()
+: 25
+SELECT ts_headline('english', 'İstanbul''da 10.5 10.5 somun x-ray çelik çelik somunlar 10.5 10.5 www.ornek.com/yol/1 ev -4 m² de o boruları kelime 3x2,5 3x2,5 bir &amp; somun DN-100/PN16 çelikler İstanbul''da ile kitapların çelik kitaplar somunlar kitaplar DN-100/PN16 <b>kalın</b> 1.2.3 <b>kalın</b> boru 3x2,5 1.2.3 somun uzunca bir kitapların kelime kitaplar somun x-ray 3x2,5 kitapların kitapların , boru -4 &amp; o kitapların ev kelime 1.2.3 çelikler', to_tsquery('english', '!''dn'''), 'MaxFragments=2, MaxWords=5, MinWords=2')
+= (İstanbul'da)
+: 25
+SELECT ts_headline('turkish', '-4 boruları uzunca , , http://a.bc/x up-to-date İstanbul''da somunlar boru <b>kalın</b> up-to-date çelikler boruları . de o çelik de DN-100/PN16', to_tsquery('turkish', '''www.ornek.com/yol/1'''), 'MinWords=3, MaxWords=7')
+= (-4 boruları uzunca)
+: 25
+SELECT ts_headline('turkish', '', to_tsquery('turkish', '!(''a@b.com'' <3> (''boru'' | ''somun''))'), 'StartSel = [, StopSel = ]')
+= ()
+: 25
+SELECT ts_headline('turkish', '-4', to_tsquery('turkish', '(((''dn'' & ''vida'') | (''so'' | ''vida'')) & !!''vida'')'), 'MaxFragments=1, MaxWords=35, MinWords=15')
+= (-4)
+: 25
+SELECT ts_headline('turkish', 'kitaplar çelik İstanbul''da boru &amp; vida . 10.5', to_tsquery('turkish', '''up-to-date'''), 'Bad=1')
+= !22023
+SELECT ts_headline('english', 'çelik', to_tsquery('english', '''boru'''), 'ShortWord=-1')
+= !22023
+SELECT ts_headline('turkish', 'a@b.com . a@b.com', to_tsquery('turkish', '(''ki'' | (''dn'' & ''www.ornek.com/yol/1''))'), 'Bad=1')
+= !22023
+SELECT ts_headline('turkish', 'kitapların www.ornek.com/yol/1 <br>', to_tsquery('turkish', '(''so'':* & ''çelik'')'), 'ShortWord=6, MinWords=3, MaxWords=9')
+= (kitapların www.ornek.com/yol/1)
+: 25
+SELECT ts_headline('simple', 'somun', to_tsquery('simple', '''1.2.3'''), 'MaxFragments=5, MaxWords=10, MinWords=3')
+= (somun)
+: 25
+SELECT ts_headline('simple', 'x-ray', to_tsquery('simple', '(''yok'' & (''x-ray'' | (''vida'' & ''a@b.com'')))'), 'MaxFragments=5, MaxWords=35, MinWords=15')
+= (<b>x</b>-<b>ray</b>)
+: 25
+SELECT ts_headline('turkish', '!', to_tsquery('turkish', '(''çelik'':* & ''so'')'), 'StartSel="<i x=""1"">", StopSel=''</i>'', FragmentDelimiter=" || ", MaxFragments=3, MaxWords=6, MinWords=2')
+= (!)
+: 25
+SELECT ts_headline('turkish', 'ile', to_tsquery('turkish', '((''up-to-date'' | ''1.2.3'') | !(''boru'':* | ''yok''))'), 'maxwords=20,minwords=2')
+= (ile)
+: 25
+SELECT ts_headline('turkish', 'çelik', to_tsquery('turkish', '(((''so'' | ''kitap'') | (''çelik'' & ''1.2.3'')) & (''vida'' & (''kitap'' | ''vida'')))'), 'MaxFragments=2, MaxWords=10, MinWords=3')
+= (<b>çelik</b>)
+: 25
+SELECT ts_headline('english', '! çelik de', to_tsquery('english', '''ki'''), 'MaxFragments=5, MaxWords=5, MinWords=2')
+= (! çelik de)
+: 25
+SELECT ts_headline('turkish', '10.5 çelik www.ornek.com/yol/1 m² DN-100/PN16 . ve vida', to_tsquery('turkish', '((''boru'' <-> (''somun'' | ''yok'')) <3> ((''1.2.3'' & ''kitap'') & !''so''))'), 'MaxFragments=1, MaxWords=35, MinWords=15')
+= (10.5 çelik www.ornek.com/yol/1 m² DN-100/PN16 . ve vida)
+: 25
+SELECT ts_headline('english', 'DN-100/PN16', to_tsquery('english', '''dn'''), 'MaxFragments=2, MaxWords=35, MinWords=15')
+= (<b>DN</b>-100/PN16)
+: 25
+SELECT ts_headline('turkish', 'up-to-date up-to-date kitaplar 3x2,5 http://a.bc/x uzunca boru kitapların 3x2,5 çelikler çelikler <b>kalın</b> boruları uzunca 1.2.3 kitaplar www.ornek.com/yol/1 <br> x-ray &amp; bir -4 çelik boru vida boru x-ray -4 İstanbul''da ! de www.ornek.com/yol/1 kitaplar 10.5 3x2,5 çelikler m² http://a.bc/x ve -4 ile 10.5 up-to-date www.ornek.com/yol/1 bir ve , <b>kalın</b> m² a@b.com kelime ev http://a.bc/x bir ile up-to-date boruları &amp; ve ,', to_tsquery('turkish', '((!''somun'' <2> ''boru'') <-> ''kitap'')'), 'MinWords=6, MaxWords=7')
+= (<b>boru</b> <b>kitapların</b> 3x2,5 çelikler çelikler)
+: 25
+SELECT ts_headline('turkish', 'www.ornek.com/yol/1 vida uzunca', to_tsquery('turkish', '''kitap'''), 'MaxFragments=1, MaxWords=35, MinWords=15')
+= (www.ornek.com/yol/1 vida uzunca)
+: 25
+SELECT ts_headline('turkish', 've . İstanbul''da www.ornek.com/yol/1 somunlar <br> www.ornek.com/yol/1 boruları', to_tsquery('turkish', '((''ki'' | (''ki'' | ''ki'')) | ''so'':*)'), 'MaxFragments=5, MaxWords=35, MinWords=15')
+= (İstanbul'da www.ornek.com/yol/1 <b>somunlar</b>   www.ornek.com/yol/1 boruları)
+: 25
+SELECT ts_headline('simple', 'http://a.bc/x www.ornek.com/yol/1 çelikler a@b.com boru ! -4 somun', to_tsquery('simple', '(!!''a@b.com'' & ((''x-ray'' | ''so'':*) <3> (''boru'' & ''kitap'')))'), 'MinWords=3, MaxWords=4')
+= (http://a.bc/x)
+: 25
+SELECT ts_headline('english', 'http://a.bc/x çelikler kitapların', to_tsquery('english', '!((''istanbul'' & ''www.ornek.com/yol/1'') | (''a@b.com'' | ''x-ray'':*))'), 'MinWords=1, MaxWords=2')
+= (http://)
+: 25
+SELECT ts_headline('english', '! kitaplar ve http://a.bc/x -4 ev çelikler o', to_tsquery('english', '''1.2.3'''), 'maxwords=20,minwords=2')
+= (! kitaplar ve)
+: 25
+SELECT ts_headline('english', '! boruları ! kelime x-ray 3x2,5 . -4 <b>kalın</b> çelikler somun 3x2,5 ev kitapların DN-100/PN16 İstanbul''da &amp; m² 3x2,5 çelikler', to_tsquery('english', '(((''x-ray'' | ''so'') & ''www.ornek.com/yol/1'') | ''ki'')'), 'maxwords=20,minwords=2')
+= (! boruları ! kelime)
+: 25
+SELECT ts_headline('turkish', '<br> o boru DN-100/PN16 ile de ev kitaplar', to_tsquery('turkish', '(((''so'' <-> ''istanbul'') | ''1.2.3'') & ''yok'')'), 'MinWords=5, MaxWords=4')
+= !22023
+SELECT ts_headline('english', '', to_tsquery('english', '(''vida'' & ((''1.2.3'' | ''up-to-date'') | (''istanbul'' & ''so'')))'))
+= ()
+: 25
+SELECT ts_headline('simple', '', to_tsquery('simple', '!(''ki'' & (''a@b.com'' <3> ''www.ornek.com/yol/1'':*))'), 'MaxFragments=1, MaxWords=5, MinWords=2')
+= ()
+: 25
+SELECT ts_headline('turkish', '. up-to-date kelime x-ray kitapların kelime somunlar ev', to_tsquery('turkish', '(''a@b.com'' <3> ((''somun'' & ''1.2.3'') | ''kitap''))'), 'MinWords=x')
+= !22P02
+SELECT ts_headline('turkish', 'de çelikler 10.5 DN-100/PN16 1.2.3 ile uzunca de 3x2,5 çelikler somunlar m² kitaplar a@b.com boruları vida 10.5 de çelik http://a.bc/x de vida somun DN-100/PN16 a@b.com çelikler ! çelik http://a.bc/x uzunca somunlar o bir x-ray ile İstanbul''da 1.2.3 DN-100/PN16 <br> http://a.bc/x İstanbul''da vida kitaplar DN-100/PN16 kitapların x-ray <br> de <br> -4 kitapların ile 1.2.3 kelime o x-ray ve vida ve kelime', to_tsquery('turkish', '(((''boru'' <-> ''istanbul'') <3> (''so'' & ''so'')) | ''www.ornek.com/yol/1'')'), 'StartSel = [, StopSel = ]')
+= (de çelikler 10.5 DN-100/PN16 1.2.3 ile uzunca de 3x2,5 çelikler somunlar m)
+: 25
+SELECT ts_headline('turkish', '3x2,5 o m² ve ! x-ray &amp; çelik', to_tsquery('turkish', '((''a@b.com'' & ''boru'') | !(''istanbul'' & ''somun''))'), 'MinWords=6, MaxWords=10')
+= (3x2,5 o m² ve ! x)
+: 25
+SELECT ts_headline('english', '', to_tsquery('english', '''istanbul'''), 'MinWords=1, MaxWords=5')
+= ()
+: 25
+SELECT ts_headline('english', 'kitapların', to_tsquery('english', '''dn'''))
+= (kitapların)
+: 25
+SELECT ts_headline('turkish', 'uzunca www.ornek.com/yol/1 www.ornek.com/yol/1', to_tsquery('turkish', '(((''so'' | ''a@b.com'') & ''a@b.com'') | !(''yok'' <3> ''1.2.3''))'), 'ShortWord=6, MinWords=3, MaxWords=9')
+= (uzunca www.ornek.com/yol/1)
+: 25
+SELECT ts_headline('english', '<b>kalın</b> uzunca çelikler http://a.bc/x , somun -4 <br>', to_tsquery('english', '!((''dn'' | ''dn'') | ''ki'')'), 'MinWords=x')
+= !22P02
+SELECT ts_headline('simple', 'de www.ornek.com/yol/1 çelikler , somun çelik kitaplar DN-100/PN16', to_tsquery('simple', '''up-to-date'''))
+= (de www.ornek.com/yol/1 çelikler , somun çelik kitaplar DN-100/PN16)
+: 25
+SELECT ts_headline('simple', '', to_tsquery('simple', '(!(''up-to-date'' <3> ''1.2.3'') <3> ''somun'')'), '')
+= ()
+: 25
+SELECT ts_headline('english', 'ile ! http://a.bc/x', to_tsquery('english', '(((''up-to-date'' | ''so'') & ''up-to-date'') & (''a@b.com'' <3> (''vida'' <2> ''çelik'')))'), 'MinWords=15, MaxWords=16')
+= (ile ! http://a.bc/x)
+: 25
+SELECT ts_headline('turkish', '1.2.3 http://a.bc/x boruları somun 10.5 www.ornek.com/yol/1 , 3x2,5', to_tsquery('turkish', '((''1.2.3'' <-> ''vida'') | ((''çelik'' & ''a@b.com'':*) | ''www.ornek.com/yol/1''))'), 'MinWords=0')
+= !22023
+SELECT ts_headline('turkish', 'www.ornek.com/yol/1 de ev up-to-date İstanbul''da www.ornek.com/yol/1 ev ev 1.2.3 kitapların kelime www.ornek.com/yol/1 1.2.3 www.ornek.com/yol/1 kitaplar boru de <b>kalın</b> &amp; İstanbul''da', to_tsquery('turkish', '!((''up-to-date'' & ''vida'') <2> ''kitap'')'), 'MinWords=15, MaxWords=19')
+= (www.ornek.com/yol/1 de ev <b>up</b>-<b>to</b>-<b>date</b> İstanbul'da www.ornek.com/yol/1 ev ev 1.2.3 <b>kitapların</b>)
+: 25
+SELECT ts_headline('simple', '', to_tsquery('simple', '(((''somun'' | ''so'':*) | (''çelik'' & ''so'')) & ''1.2.3'')'), 'StartSel="<i x=""1"">", StopSel=''</i>'', FragmentDelimiter=" || ", MaxFragments=3, MaxWords=6, MinWords=2')
+= ()
+: 25
+SELECT ts_headline('turkish', '', to_tsquery('turkish', '((''1.2.3'' | ''up-to-date'') | (''somun'' | (''www.ornek.com/yol/1'' & ''istanbul'')))'), 'ShortWord=6, MinWords=3, MaxWords=9')
+= ()
+: 25
+SELECT ts_headline('english', '', to_tsquery('english', '''istanbul'''), '')
+= ()
+: 25
+SELECT ts_headline('turkish', 'a@b.com', to_tsquery('turkish', '(((''vida'' & ''1.2.3'') | ''boru'') & !(''dn'' & ''a@b.com''))'), 'MinWords=1, MaxWords=5')
+= (<b>a@b.com</b>)
+: 25
+SELECT ts_headline('turkish', 'kitaplar uzunca çelik kitaplar 1.2.3 ve ev kelime', to_tsquery('turkish', '!((''boru'' & ''çelik'') & ''vida'')'), '')
+= (kitaplar uzunca <b>çelik</b> kitaplar 1.2.3 ve ev kelime)
+: 25
+SELECT ts_headline('turkish', 'kelime &amp; somunlar x-ray boru uzunca boruları www.ornek.com/yol/1 <br> 1.2.3 somunlar http://a.bc/x m² http://a.bc/x İstanbul''da ! ve m² http://a.bc/x boru', to_tsquery('turkish', '(''kitap'' & ((''boru'':* & ''www.ornek.com/yol/1'':*) & (''1.2.3'' | ''vida'')))'), 'MinWords=1, MaxWords=5')
+= (kelime)
+: 25
+SELECT ts_headline('simple', 'de 3x2,5 boru kitapların çelik boruları www.ornek.com/yol/1 kitaplar ev o 3x2,5 boruları <br> çelik <br> <b>kalın</b> &amp; kitaplar İstanbul''da <br> ev www.ornek.com/yol/1 -4 x-ray somun uzunca boruları , ve bir 3x2,5 kitapların <br> çelikler İstanbul''da . boruları ve , İstanbul''da ile kelime somun up-to-date ve 3x2,5 -4 up-to-date kitaplar boruları uzunca somunlar m² boru 3x2,5 <b>kalın</b> bir m² İstanbul''da <b>kalın</b>', to_tsquery('simple', '(!''x-ray'' & (''so'' | !''somun''))'), 'MaxFragments=5, MaxWords=35, MinWords=15')
+= (de 3x2,5 boru kitapların çelik boruları www.ornek.com/yol/1 kitaplar ev o 3x2,5 boruları)
+: 25
+SELECT ts_headline('turkish', '', to_tsquery('turkish', '''dn'''), 'MinWords=1, MaxWords=5')
+= ()
+: 25
+SELECT ts_headline('english', 'somunlar 1.2.3 10.5', to_tsquery('english', '(''boru'' <2> ((''so'' & ''www.ornek.com/yol/1'') & ''yok''))'))
+= (somunlar 1.2.3 10.5)
+: 25
+SELECT ts_headline('simple', '!', to_tsquery('simple', '((''çelik'' <-> (''vida'' | ''a@b.com'')) | (''yok'' & (''somun'' <2> ''kitap'')))'), 'MinWords=15, MaxWords=35')
+= (!)
+: 25
+SELECT ts_headline('simple', 'boruları çelik <br> www.ornek.com/yol/1 ve www.ornek.com/yol/1 boru vida <b>kalın</b> ev de <br> 1.2.3 . o somunlar . ! boru 10.5 kelime 1.2.3 3x2,5 a@b.com somun www.ornek.com/yol/1 a@b.com www.ornek.com/yol/1 somun ve o 10.5 m² kitapların m² kitapların 3x2,5 çelik 10.5 m² boru . 3x2,5 çelikler de ! -4 &amp; ev boruları İstanbul''da &amp; 10.5 a@b.com ile somun www.ornek.com/yol/1 ile kelime çelik', to_tsquery('simple', '((''1.2.3'' | ''a@b.com'') & (''ki'' <2> (''dn'' | ''yok'')))'), 'MaxFragments=2, MaxWords=5, MinWords=2')
+= (boruları çelik)
+: 25
+SELECT ts_headline('simple', 'bir boru http://a.bc/x http://a.bc/x uzunca 3x2,5 ve 10.5 kitaplar boru boru 10.5 uzunca ! 10.5 , de uzunca çelikler kitapların', to_tsquery('simple', '''up-to-date'''), 'StartSel="<i x=""1"">", StopSel=''</i>'', FragmentDelimiter=" || ", MaxFragments=3, MaxWords=6, MinWords=2')
+= (bir boru)
+: 25
+SELECT ts_headline('simple', 'DN-100/PN16', to_tsquery('simple', '''kitap'''), 'MinWords=x')
+= !22P02
+SELECT ts_headline('simple', '', to_tsquery('simple', '''www.ornek.com/yol/1'''), 'MinWords=15, MaxWords=16')
+= ()
+: 25
+SELECT ts_headline('turkish', '<br> ile somun <br> de ev a@b.com o vida boruları çelikler kelime vida <br> 3x2,5 , http://a.bc/x m² , uzunca', to_tsquery('turkish', '(((''kitap'' | ''a@b.com'') <-> (''ki'' | ''boru'')) | (''x-ray'' <2> ''dn''))'), '')
+= (  ile somun   de ev <b>a@b.com</b> o vida boruları çelikler kelime vida   3x2,5 , http://a.bc)
+: 25
+SELECT ts_headline('turkish', 'bir bir DN-100/PN16', to_tsquery('turkish', '(''dn'' | (''somun'':* & (''vida'' & ''istanbul'')))'), 'MinWords=6, MaxWords=7')
+= (bir bir <b>DN</b>-100/PN16)
+: 25
+SELECT ts_headline('english', 'çelikler', to_tsquery('english', '''çelik'''), 'MaxFragments=2, MaxWords=5, MinWords=2')
+= (çelikler)
+: 25
+SELECT ts_headline('turkish', 'kitapların', to_tsquery('turkish', '(''çelik'':* & (''a@b.com'' & (''yok'' & ''boru'')))'), 'MinWords')
+= !42601
+SELECT ts_headline('turkish', '<b>kalın</b>', to_tsquery('turkish', '(!''up-to-date'' & (''yok'' | ''kitap''))'), 'MaxFragments=5, MaxWords=35, MinWords=15')
+= ( kalın )
+: 25
+SELECT ts_headline('turkish', '-4 de 1.2.3 <br> www.ornek.com/yol/1 çelik , kitaplar bir çelik up-to-date ve İstanbul''da ev kelime http://a.bc/x ile 1.2.3 çelik -4', to_tsquery('turkish', '!(''çelik'' & ''ki'')'))
+= (-4 de 1.2.3   www.ornek.com/yol/1 <b>çelik</b> , kitaplar bir <b>çelik</b> up-to-date ve İstanbul'da)
+: 25
+SELECT ts_headline('simple', '', to_tsquery('simple', '(''1.2.3'' & !(''yok'' | ''1.2.3''))'), 'MinWords=3, MaxWords=7')
+= ()
+: 25
+SELECT ts_headline('turkish', 'http://a.bc/x çelikler de m² somun boru ! ev -4 kelime bir <br> up-to-date boru 3x2,5 &amp; ev www.ornek.com/yol/1 <br> a@b.com', to_tsquery('turkish', '((''somun'' & (''1.2.3'' | ''ki'')) & ''a@b.com'')'), '')
+= (http://a.bc/x çelikler de m² <b>somun</b> boru ! ev -4 kelime bir   up-to-date)
+: 25
+SELECT ts_headline('turkish', 'boruları', to_tsquery('turkish', '(((''up-to-date'' & ''istanbul'') & ''çelik'') & ''www.ornek.com/yol/1'')'), 'MinWords=6, MaxWords=7')
+= (boruları)
+: 25
+SELECT ts_headline('turkish', 've ev ! x-ray çelik bir up-to-date a@b.com', to_tsquery('turkish', '(''boru'' | ''www.ornek.com/yol/1'')'), 'MinWords=99999999999')
+= !22003
+SELECT ts_headline('english', '.', to_tsquery('english', '(((''kitap'' & ''somun'') | (''boru'' | ''dn'')) & ''yok'')'))
+= (.)
+: 25
+SELECT ts_headline('simple', '<br>', to_tsquery('simple', '''istanbul'''), 'MaxFragments=2, MaxWords=5, MinWords=2')
+= ( )
+: 25
+SELECT ts_headline('turkish', '1.2.3 DN-100/PN16 a@b.com ve . . 3x2,5 10.5 up-to-date boru www.ornek.com/yol/1 boruları İstanbul''da uzunca DN-100/PN16 <br> up-to-date vida bir de <br> <b>kalın</b> up-to-date kelime çelikler kitapların http://a.bc/x de 3x2,5 kelime ev çelik x-ray www.ornek.com/yol/1 boruları ev ev kitaplar boru uzunca ! <br> somun uzunca . ! kitaplar İstanbul''da 10.5 bir uzunca &amp; ! vida www.ornek.com/yol/1 boru boruları de somun 3x2,5', to_tsquery('turkish', '(((''kitap'' | ''www.ornek.com/yol/1'') <-> ''1.2.3'') & ''kitap'')'), 'MinWords=15, MaxWords=35')
+= (<b>1.2.3</b> DN-100/PN16 a@b.com ve . . 3x2,5 10.5 up-to-date boru <b>www.ornek.com</b><b>/yol/1</b>)
+: 25
+SELECT ts_headline('turkish', 'çelik . <b>kalın</b>', to_tsquery('turkish', '''yok'''), 'MaxFragments=2, MaxWords=10, MinWords=3')
+= (çelik .  kalın )
+: 25
+SELECT ts_headline('turkish', '3x2,5 x-ray !', to_tsquery('turkish', '''x-ray'''), 'MinWords=15, MaxWords=16')
+= (3x2,5 <b>x</b>-<b>ray</b> !)
+: 25
+SELECT ts_headline('turkish', 'boruları <br> ile vida çelikler . boruları uzunca', to_tsquery('turkish', '''ki'''), 'MinWords=3, MaxWords=7')
+= (boruları   ile vida)
+: 25
+SELECT ts_headline('turkish', 'somun kitapların o 1.2.3 -4 o uzunca http://a.bc/x uzunca boruları ! boruları somunlar <br> boru boru up-to-date www.ornek.com/yol/1 İstanbul''da vida de boruları x-ray &amp; somunlar çelik -4 de ! ev somun http://a.bc/x . kitapların <br> . ile m² up-to-date İstanbul''da 1.2.3 m² 3x2,5 boru bir www.ornek.com/yol/1 ev uzunca ile çelikler somunlar ve ev somun o ve kitaplar 1.2.3 DN-100/PN16 .', to_tsquery('turkish', '((''a@b.com'' & (''up-to-date'' & ''vida'')) <3> (!''dn'' <-> (''yok'' | ''x-ray'')))'), 'StartSel=''a''')
+= (somun kitapların o 1.2.3 -4 o uzunca http://a.bc/x uzunca boruları ! boruları somunlar   boru)
+: 25
+SELECT ts_headline('turkish', 'vida', to_tsquery('turkish', '(''kitap'' & ''x-ray'')'), '')
+= (vida)
+: 25
+SELECT ts_headline('simple', '3x2,5 m² vida o -4 -4 -4 x-ray', to_tsquery('simple', '''so'''), 'MinWords=15, MaxWords=16')
+= (3x2,5 m² vida o -4 -4 -4 x-ray)
+: 25
+SELECT ts_headline('turkish', 'boru 10.5 ile m² a@b.com http://a.bc/x a@b.com boruları DN-100/PN16 http://a.bc/x ! ev somunlar somunlar kitaplar kelime ev boru kelime -4 kitapların DN-100/PN16 bir <b>kalın</b> www.ornek.com/yol/1 ev çelik somun kelime 3x2,5 ile -4 kelime up-to-date x-ray 1.2.3 kitaplar kitaplar ve uzunca DN-100/PN16 bir &amp; bir kelime www.ornek.com/yol/1 <br> ! ile <b>kalın</b> 3x2,5 uzunca -4 somunlar bir o x-ray çelikler vida çelik', to_tsquery('turkish', '''boru'''), 'StartSel=''a''')
+= (aboru</b> 10.5 ile m² a@b.com http://a.bc/x a@b.com boruları DN-100/PN16 http://a.bc)
+: 25
+SELECT ts_headline('english', 'kitapların çelikler ! &amp; x-ray <b>kalın</b> boruları kelime', to_tsquery('english', '!''kitap'''))
+= (kitapların çelikler ! &amp; x-ray  kalın  boruları kelime)
+: 25
+SELECT ts_headline('english', '', to_tsquery('english', '(''çelik'' & ((''www.ornek.com/yol/1'' & ''boru'') | ''dn''))'), 'MinWords=1, MaxWords=5')
+= ()
+: 25
+SELECT ts_headline('simple', 'boruları', to_tsquery('simple', '''a@b.com'':*'), 'MinWords=1, MaxWords=2')
+= (boruları)
+: 25
+SELECT ts_headline('simple', 'İstanbul''da a@b.com uzunca ve boru İstanbul''da çelikler bir', to_tsquery('simple', '''istanbul'''), 'MaxFragments=2, MaxWords=5, MinWords=2')
+= (<b>İstanbul</b>'da a@b.com uzunca ... boru <b>İstanbul</b>'da çelikler)
+: 25
+SELECT ts_headline('simple', ', ve <br> vida vida İstanbul''da ev boru bir boruları ! DN-100/PN16 http://a.bc/x . bir de 1.2.3 www.ornek.com/yol/1 ve .', to_tsquery('simple', '((''somun'' | ''kitap'') | (''so'' & (''1.2.3'':* <3> ''1.2.3'')))'), 'ShortWord=0')
+= (, ve   vida vida İstanbul'da ev boru bir boruları ! DN-100/PN16 http://a.bc/x)
+: 25
+SELECT ts_headline('turkish', '. <b>kalın</b> ! vida ile somunlar ve çelik DN-100/PN16 ile http://a.bc/x somunlar www.ornek.com/yol/1 vida ile ev İstanbul''da çelik 1.2.3 .', to_tsquery('turkish', '''çelik'''), 'StartSel = [, StopSel = ]')
+= ([çelik] DN-100/PN16 ile http://a.bc/x somunlar www.ornek.com/yol/1 vida ile ev İstanbul)
+: 25
+SELECT ts_headline('turkish', 'bir 3x2,5 bir', to_tsquery('turkish', '''dn'''), 'MinWords')
+= !42601
+SELECT ts_headline('english', '', to_tsquery('english', '(''kitap'' & !(''yok'':* | ''www.ornek.com/yol/1''))'), 'MinWords=0')
+= !22023
+SELECT ts_headline('simple', 'http://a.bc/x vida ,', to_tsquery('simple', '(''istanbul'' & ''so'')'), 'MinWords=x')
+= !22P02
+SELECT ts_headline('turkish', '! ile 10.5', to_tsquery('turkish', '''ki'''), 'MinWords=15, MaxWords=19')
+= (! ile 10.5)
+: 25
+SELECT ts_headline('turkish', '10.5 çelik ile 10.5 http://a.bc/x a@b.com www.ornek.com/yol/1 boruları kelime uzunca ev . kitaplar <br> ile de &amp; kelime x-ray &amp; ev a@b.com ! 1.2.3 &amp; ! ! boruları -4 bir bir -4 çelikler bir . m² kelime kelime . , somunlar ev 10.5 vida 3x2,5 de çelik up-to-date 1.2.3 DN-100/PN16 x-ray somunlar ! İstanbul''da a@b.com İstanbul''da . ev . 3x2,5', to_tsquery('turkish', '(!(''www.ornek.com/yol/1'' <-> ''istanbul'') | (''boru'' | ''boru''))'), 'maxwords=20,minwords=2')
+= (10.5 çelik)
+: 25
+SELECT ts_headline('turkish', 'uzunca DN-100/PN16 10.5 up-to-date kitaplar ile a@b.com uzunca', to_tsquery('turkish', '(''so'' & ''www.ornek.com/yol/1'')'), 'MinWords=6, MaxWords=26')
+= (uzunca DN-100/PN16 10.5 up)
+: 25
+SELECT ts_headline('turkish', 'DN-100/PN16 <b>kalın</b> -4', to_tsquery('turkish', '(((''somun'' & ''yok'') & ''boru'') | ((''boru'' | ''x-ray'') <3> ''yok''))'), 'MinWords=15, MaxWords=16')
+= (DN-100/PN16  kalın  -4)
+: 25
+SELECT ts_headline('turkish', 'up-to-date kitapların ile somun 1.2.3 . o kitapların uzunca http://a.bc/x -4 ev çelik -4 3x2,5 ! . m² kitapların m²', to_tsquery('turkish', '(''kitap'' | ((''dn'' & ''somun'') & (''up-to-date'' & ''x-ray'')))'), 'MinWords=6, MaxWords=26')
+= (<b>kitapların</b> ile <b>somun</b> 1.2.3 . o <b>kitapların</b>)
+: 25
+SELECT ts_headline('english', '1.2.3 boru a@b.com 10.5 http://a.bc/x uzunca , ve', to_tsquery('english', '!((''istanbul'':* <3> ''somun'') <2> (''www.ornek.com/yol/1'':* <3> ''1.2.3''))'), 'MinWords=1, MaxWords=2')
+= (<b>1.2.3</b>)
+: 25
+SELECT ts_headline('turkish', 'x-ray x-ray bir -4 çelik 1.2.3 DN-100/PN16 !', to_tsquery('turkish', '''istanbul'''), 'MaxFragments=1, MaxWords=10, MinWords=3')
+= (x-ray x)
+: 25
+SELECT ts_headline('turkish', 'bir , !', to_tsquery('turkish', '((''dn'' | !''somun'') & ''yok'')'), 'MaxFragments=1, MaxWords=35, MinWords=15')
+= (bir , !)
+: 25
+SELECT ts_headline('simple', '<br> &amp; &amp; kitapların İstanbul''da a@b.com kelime www.ornek.com/yol/1', to_tsquery('simple', '(!(''a@b.com'':* <2> ''yok'') <-> ((''istanbul'' | ''a@b.com'') & ''www.ornek.com/yol/1''))'), 'MinWords=3, MaxWords=23')
+= (  &amp; &amp; kitapların)
+: 25
+SELECT ts_headline('simple', '', to_tsquery('simple', '''boru'''), 'MinWords=5, MaxWords=4')
+= !22023
+SELECT ts_headline('english', 'kitaplar ile <b>kalın</b> , kitapların de DN-100/PN16 kitaplar DN-100/PN16 <b>kalın</b> , de vida uzunca kitaplar up-to-date a@b.com 1.2.3 www.ornek.com/yol/1 de boru çelikler ev &amp; çelik DN-100/PN16 , up-to-date çelik DN-100/PN16 . somun boruları o kitaplar www.ornek.com/yol/1 kelime somun somunlar a@b.com x-ray uzunca o up-to-date 3x2,5 vida ev <br> uzunca ile kelime ve boru &amp; kitaplar somunlar de 10.5 o kelime', to_tsquery('english', '!''kitap'''), 'MaxFragments=1, MaxWords=5, MinWords=2')
+= (kitaplar ile)
+: 25
+SELECT ts_headline('turkish', 'a@b.com vida uzunca de <b>kalın</b> çelikler somun boru somun m² x-ray somun de 10.5 www.ornek.com/yol/1 <br> de -4 kitapların x-ray bir kitaplar vida kitapların ! ve ! , 3x2,5 somunlar www.ornek.com/yol/1 -4 somunlar kitaplar vida 3x2,5 . <br> o &amp; İstanbul''da somun 10.5 ve 10.5 a@b.com boruları uzunca up-to-date x-ray www.ornek.com/yol/1 , 1.2.3 a@b.com -4 m² <br> m² http://a.bc/x www.ornek.com/yol/1', to_tsquery('turkish', '''ki'''))
+= (a@b.com vida uzunca de  kalın  çelikler somun boru somun m² x-ray somun de 10.5)
+: 25
+SELECT ts_headline('turkish', 'çelikler 3x2,5 İstanbul''da boruları ev somun DN-100/PN16 kelime', to_tsquery('turkish', '''up-to-date'''), 'ShortWord=0')
+= (çelikler 3x2,5 İstanbul'da boruları ev somun DN-100/PN16 kelime)
+: 25
+SELECT ts_headline('turkish', 'http://a.bc/x', to_tsquery('turkish', '(''vida'' & ((''istanbul'' <-> ''a@b.com'':*) & (''so'':* & ''çelik'')))'), 'MaxFragments=1, MaxWords=5, MinWords=2')
+= (http://a.bc)
+: 25
+SELECT ts_headline('simple', 'm²', to_tsquery('simple', '(!''a@b.com'' <-> ''www.ornek.com/yol/1'':*)'), 'MaxFragments=5, MaxWords=5, MinWords=2')
+= (m²)
+: 25
+SELECT ts_headline('turkish', '!', to_tsquery('turkish', '(!''yok'' <3> (!''a@b.com'' | (''yok'' | ''x-ray'')))'))
+= (!)
+: 25
+SELECT ts_headline('english', 'bir -4 ! kelime , de 10.5 http://a.bc/x çelikler o o m² -4 somunlar ile <b>kalın</b> ev de x-ray 1.2.3', to_tsquery('english', '(''up-to-date'' <-> ((''up-to-date'' & ''yok'') & (''yok'' & ''dn'')))'), 'ShortWord=6, MinWords=3, MaxWords=9')
+= (bir -4 ! kelime)
+: 25
+SELECT ts_headline('turkish', '', to_tsquery('turkish', '(''dn'' & ''www.ornek.com/yol/1'')'), 'MaxFragments=-1')
+= !22023
+SELECT ts_headline('simple', 'a@b.com', to_tsquery('simple', '''up-to-date'''), 'HighlightAll=true')
+= (a@b.com)
+: 25
+SELECT ts_headline('turkish', '', to_tsquery('turkish', '(((''a@b.com'' | ''yok'') | ''istanbul'') | ''somun'')'), 'MaxFragments=5, MaxWords=5, MinWords=2')
+= ()
+: 25
+SELECT ts_headline('simple', 'www.ornek.com/yol/1', to_tsquery('simple', '((''kitap'' <3> (''yok'' <2> ''dn'')) | ''1.2.3'')'))
+= (www.ornek.com/yol/1)
+: 25
+SELECT ts_headline('turkish', 'a@b.com ve bir m² kitaplar -4 x-ray bir de de somunlar bir &amp; vida bir <br> somun -4 kitaplar <b>kalın</b>', to_tsquery('turkish', '!''up-to-date'':*'), 'MinWords=1, MaxWords=21')
+= (a@b.com)
+: 25
+SELECT ts_headline('simple', '', to_tsquery('simple', '(''yok'' <-> (''so'' | !''1.2.3''))'), 'StartSel=''a')
+= !42601
+SELECT ts_headline('turkish', ', çelikler www.ornek.com/yol/1 İstanbul''da somunlar ev www.ornek.com/yol/1 www.ornek.com/yol/1', to_tsquery('turkish', '''boru'''), 'MinWords')
+= !42601
+SELECT ts_headline('simple', '3x2,5 ev www.ornek.com/yol/1 kitapların DN-100/PN16 çelikler DN-100/PN16 .', to_tsquery('simple', '!''x-ray'''), 'MaxFragments=2, MaxWords=5, MinWords=2')
+= (3x2,5)
+: 25
+SELECT ts_headline('turkish', 'ev 10.5 uzunca', to_tsquery('turkish', '''www.ornek.com/yol/1'''))
+= (ev 10.5 uzunca)
+: 25
+SELECT ts_headline('english', ', kitapların o <br> 3x2,5 vida x-ray İstanbul''da boru o http://a.bc/x İstanbul''da http://a.bc/x . kelime <b>kalın</b> 10.5 somun kelime ! http://a.bc/x a@b.com ile çelik uzunca somunlar -4 kitaplar m² 1.2.3 ile ev -4 <b>kalın</b> bir ev www.ornek.com/yol/1 3x2,5 up-to-date kitapların boru çelikler up-to-date , kitaplar boruları www.ornek.com/yol/1 kitapların bir kelime 1.2.3 boruları de ile boruları kelime kitaplar ile 10.5 up-to-date', to_tsquery('english', '(!(''somun'' | ''www.ornek.com/yol/1'') & ((''vida'' & ''x-ray'') | (''istanbul'' & ''1.2.3'')))'), 'MaxFragments=1, MaxWords=35, MinWords=15')
+= (, kitapların o   3x2,5 <b>vida</b> <b>x</b>-<b>ray</b> <b>İstanbul</b>'da boru o http://a.bc/x <b>İstanbul</b>)
+: 25
+SELECT ts_headline('turkish', '', to_tsquery('turkish', '((''1.2.3'' | ''istanbul'') & (''boru'' & ''dn''))'), 'MinWords=15, MaxWords=35')
+= ()
+: 25
+SELECT ts_headline('turkish', '', to_tsquery('turkish', '(''up-to-date'' | (''boru'' & ''somun''))'))
+= ()
+: 25
+SELECT ts_headline('english', 'http://a.bc/x', to_tsquery('english', '((''kitap'' | (''vida'' & ''1.2.3'')) | ''çelik'')'), 'ShortWord=6, MinWords=3, MaxWords=9')
+= (http://a.bc/x)
+: 25
+SELECT ts_headline('simple', 'bir', to_tsquery('simple', '''somun'''), 'MinWords=1, MaxWords=21')
+= (bir)
+: 25
+SELECT ts_headline('english', 'DN-100/PN16 vida DN-100/PN16 ! kitapların bir uzunca kitaplar boru ile bir 1.2.3 m² , <br> ev m² m² ! de', to_tsquery('english', '(''dn'' & ''boru'')'), 'MaxFragments=2, MaxWords=35, MinWords=15')
+= (<b>DN</b>-100/PN16 vida <b>DN</b>-100/PN16 ! kitapların bir uzunca kitaplar <b>boru</b>)
+: 25
+SELECT ts_headline('turkish', '', to_tsquery('turkish', '!((''istanbul'' <3> ''a@b.com'') | ''vida'')'), 'ShortWord=-1')
+= !22023
+SELECT ts_headline('simple', 've up-to-date o , ev çelik 3x2,5 vida DN-100/PN16 ! kitaplar <br> &amp; m² o uzunca ! 3x2,5 kelime x-ray İstanbul''da DN-100/PN16 ev kitapların de <b>kalın</b> somunlar boru &amp; &amp; www.ornek.com/yol/1 up-to-date kitapların İstanbul''da up-to-date m² up-to-date vida ile de boru vida boruları kitaplar ev kitapların , <br> <b>kalın</b> İstanbul''da somunlar http://a.bc/x somunlar boru ile 3x2,5 çelikler <br> ve İstanbul''da', to_tsquery('simple', '!''vida'''), 'MaxFragments=1, MaxWords=10, MinWords=3')
+= (ve up-to)
+: 25
+SELECT ts_headline('turkish', '-4', to_tsquery('turkish', '(''vida'' <3> (''www.ornek.com/yol/1'' & (''çelik'' & ''so'')))'), 'MaxFragments=2, MaxWords=10, MinWords=3')
+= (-4)
+: 25
+SELECT ts_headline('english', 'çelik', to_tsquery('english', '''x-ray'''))
+= (çelik)
+: 25
+SELECT ts_headline('english', '<b>kalın</b>', to_tsquery('english', '((''somun'' & (''x-ray'' | ''çelik'')) | ((''kitap'' & ''somun'') <2> (''istanbul'' & ''yok'')))'), 'MaxFragments=5, MaxWords=10, MinWords=3')
+= ( kalın )
+: 25
+SELECT ts_headline('english', '3x2,5 m² İstanbul''da ve 3x2,5 x-ray m² DN-100/PN16 &amp; vida somunlar &amp; uzunca <b>kalın</b> http://a.bc/x m² bir , 10.5 ve', to_tsquery('english', '''somun'''), 'StartSel="<i x=""1"">", StopSel=''</i>'', FragmentDelimiter=" || ", MaxFragments=3, MaxWords=6, MinWords=2')
+= (3x2,5)
+: 25
+SELECT ts_headline('english', 'ile çelikler http://a.bc/x <b>kalın</b> kelime vida ! ile', to_tsquery('english', '''up-to-date'''), 'Bad=1')
+= !22023
+SELECT ts_headline('simple', 'www.ornek.com/yol/1 de &amp; somun ile kelime www.ornek.com/yol/1 somun', to_tsquery('simple', '(((''çelik'' | ''x-ray'') | !''istanbul'') & ''dn'')'))
+= (www.ornek.com/yol/1 de &amp; somun ile kelime www.ornek.com/yol/1 somun)
+: 25
+SELECT ts_headline('english', 'www.ornek.com/yol/1', to_tsquery('english', '''vida'''), 'MinWords=15, MaxWords=16')
+= (www.ornek.com/yol/1)
+: 25
+SELECT ts_headline('turkish', '<br> kelime 3x2,5', to_tsquery('turkish', '(!''boru'' & ''ki'')'))
+= (  kelime 3x2,5)
+: 25
+SELECT ts_headline('simple', ', 1.2.3 ve www.ornek.com/yol/1 çelikler somun somunlar 3x2,5 ! çelik DN-100/PN16 vida boruları somun somunlar bir o vida <b>kalın</b> <br>', to_tsquery('simple', '!(''yok'' <3> (''1.2.3'' & ''1.2.3''))'), 'MinWords=5, MaxWords=4')
+= !22023
+SELECT ts_headline('turkish', 'de <b>kalın</b> 1.2.3 . de 1.2.3 -4 somun o vida up-to-date -4 DN-100/PN16 1.2.3 &amp; 1.2.3 ile x-ray x-ray 10.5', to_tsquery('turkish', '(''yok'' <2> (!''boru'' & ''kitap''))'), 'HighlightAll=1, MaxFragments=2')
+= (de <b>kalın</b> 1.2.3 . de 1.2.3 -4 somun o vida up-to-date -4 DN-100)
+: 25
+SELECT ts_headline('turkish', 'çelikler 10.5 bir vida 10.5 x-ray 3x2,5 x-ray -4 &amp; 3x2,5 çelikler 3x2,5 x-ray x-ray bir de a@b.com bir ve', to_tsquery('turkish', '''a@b.com'''), 'MinWords=5, MaxWords=4')
+= !22023
+SELECT ts_headline('turkish', '3x2,5 a@b.com ile somun 3x2,5 kelime boruları boruları de 10.5 10.5 m² m² 3x2,5 çelikler 3x2,5 çelikler kelime <br> somunlar ! boru kelime http://a.bc/x up-to-date x-ray , boruları somun <b>kalın</b> kitaplar de ile kelime çelik <br> çelikler somun ! çelik -4 İstanbul''da up-to-date ! <br> <b>kalın</b> . <br> x-ray boruları kelime http://a.bc/x kitapların ile İstanbul''da a@b.com de çelik <br> somun', to_tsquery('turkish', '''somun'''), 'MinWords=1, MaxWords=5')
+= (<b>somun</b>)
+: 25
+SELECT ts_headline('turkish', '&amp; x-ray somunlar çelikler somunlar a@b.com uzunca boruları &amp; , kitapların çelik ile <br> m² -4 , kitapların kitapların İstanbul''da <br> &amp; vida uzunca a@b.com somun ev DN-100/PN16 a@b.com kitapların x-ray , 3x2,5 <b>kalın</b> DN-100/PN16 çelik a@b.com kitaplar , o up-to-date 3x2,5 www.ornek.com/yol/1 x-ray vida somunlar a@b.com ! somunlar . <b>kalın</b> m² 1.2.3 boru ile <br> -4 çelik -4 m²', to_tsquery('turkish', '''up-to-date'''), 'maxwords=20,minwords=2')
+= (<b>up</b>-<b>to</b>-<b>date</b>)
+: 25
+SELECT ts_headline('simple', '-4 o , a@b.com de de www.ornek.com/yol/1 up-to-date uzunca , , somunlar İstanbul''da <b>kalın</b> bir 10.5 kitaplar <b>kalın</b> de www.ornek.com/yol/1 kelime x-ray boruları , . <br> http://a.bc/x -4 10.5 İstanbul''da uzunca x-ray DN-100/PN16 x-ray boru çelikler . uzunca İstanbul''da a@b.com bir somunlar x-ray up-to-date <br> DN-100/PN16 , , x-ray , x-ray de m² boruları ! ile uzunca kitaplar çelik o', to_tsquery('simple', '((''1.2.3'' | (''up-to-date'' & ''somun'')) & ((''a@b.com'' | ''x-ray'') & (''vida'' | ''somun'')))'), 'MaxFragments=1, MaxWords=10, MinWords=3')
+= (-4 o , <b>a@b.com</b>)
+: 25
+SELECT ts_headline('turkish', 'de up-to-date somun -4 somunlar de up-to-date kitapların', to_tsquery('turkish', '(''1.2.3'' & ''boru'')'))
+= (de up-to-date somun -4 somunlar de up-to-date kitapların)
+: 25
+SELECT ts_headline('turkish', 'o', to_tsquery('turkish', '(((''çelik'' & ''x-ray'') | ''boru'') & !''so'')'), 'ShortWord=-1')
+= !22023
+SELECT ts_headline('english', '. m² vida <b>kalın</b> http://a.bc/x 3x2,5 m² çelik çelikler 10.5 &amp; a@b.com çelik <br> kitaplar 3x2,5 çelikler 10.5 <b>kalın</b> ! up-to-date <br> x-ray a@b.com 10.5 İstanbul''da &amp; &amp; 1.2.3 kitapların somunlar kitaplar <br> -4 kelime m² somunlar www.ornek.com/yol/1 somun kitaplar up-to-date <b>kalın</b> <b>kalın</b> İstanbul''da çelikler 10.5 3x2,5 çelikler a@b.com çelik İstanbul''da vida 10.5 &amp; uzunca bir İstanbul''da İstanbul''da www.ornek.com/yol/1 www.ornek.com/yol/1', to_tsquery('english', '''yok'':*'), 'MaxFragments=5, MaxWords=10, MinWords=3')
+= (. m² vida  kalın)
+: 25
+SELECT ts_headline('english', '&amp; www.ornek.com/yol/1 &amp; http://a.bc/x -4 3x2,5 -4 -4', to_tsquery('english', '!''so'''), 'HighlightAll=true')
+= (&amp; www.ornek.com/yol/1 &amp; http://a.bc/x -4 3x2,5 -4 -4)
+: 25
+SELECT ts_headline('simple', '. up-to-date !', to_tsquery('simple', '((''x-ray'' & (''dn'' & ''dn'')) | ((''vida'' & ''vida'') | ''so''))'), 'MinWords=6, MaxWords=26')
+= (. up-to-date !)
+: 25
+SELECT ts_headline('turkish', 'boruları a@b.com x-ray çelik çelikler kitaplar ! -4 ve uzunca kelime boruları uzunca 3x2,5 çelik up-to-date m² İstanbul''da DN-100/PN16 DN-100/PN16', to_tsquery('turkish', '''vida'':*'), 'MinWords=3, MaxWords=23')
+= (boruları a@b.com x)
+: 25
+SELECT ts_headline('simple', '', to_tsquery('simple', '(''x-ray'' <2> ''somun'':*)'), 'MaxFragments=5, MaxWords=35, MinWords=15')
+= ()
+: 25
+SELECT ts_headline('simple', '', to_tsquery('simple', '((''a@b.com'' <-> ''dn'') & (''dn'':* & (''up-to-date'' <3> ''somun'')))'), 'MaxFragments=5, MaxWords=10, MinWords=3')
+= ()
+: 25
+SELECT ts_headline('simple', 'boru', to_tsquery('simple', '''1.2.3'''), 'StartSel = [, StopSel = ]')
+= (boru)
+: 25
+SELECT ts_headline('turkish', 'somun', to_tsquery('turkish', '(((''up-to-date'' | ''1.2.3'') | (''x-ray'' | ''kitap'')) & ((''1.2.3'' & ''so'') | (''x-ray'' & ''1.2.3'')))'), 'MinWords=x')
+= !22P02
+SELECT ts_headline('turkish', 'ev ile boruları', to_tsquery('turkish', '(''a@b.com'' & ''somun'')'), 'MaxFragments=2, MaxWords=10, MinWords=3')
+= (ev ile boruları)
+: 25
+SELECT ts_headline('english', '-4 . kitapların İstanbul''da DN-100/PN16 boru x-ray <br> kitapların ve DN-100/PN16 1.2.3 www.ornek.com/yol/1 kelime <b>kalın</b> somunlar kitaplar 3x2,5 ile <br> somun kitapların kelime vida kelime &amp; <br> kelime 3x2,5 kitaplar çelik boru &amp; uzunca vida ile 10.5 boruları o -4 DN-100/PN16 de 3x2,5 somunlar çelikler kitaplar somunlar -4 3x2,5 1.2.3 ev . m² ! somunlar ev vida www.ornek.com/yol/1 de somunlar', to_tsquery('english', '!''boru'''), 'MinWords=0')
+= !22023
+SELECT ts_headline('simple', 'boru', to_tsquery('simple', '''istanbul'''), 'MaxFragments=2, MaxWords=35, MinWords=15')
+= (boru)
+: 25
+SELECT ts_headline('english', 'ev -4 kitaplar <br> x-ray <b>kalın</b> a@b.com boruları m² 3x2,5 boruları kitapların . kelime kelime m² . ile boru kelime www.ornek.com/yol/1 İstanbul''da a@b.com İstanbul''da bir kitapların 3x2,5 ile çelikler x-ray çelikler www.ornek.com/yol/1 vida <br> uzunca &amp; DN-100/PN16 ve . somunlar 3x2,5 10.5 çelikler kitapların ve boru bir somunlar ve 3x2,5 kitapların &amp; somun up-to-date 1.2.3 , vida <br> bir -4', to_tsquery('english', '!((''somun'' & ''1.2.3'') <2> !''yok'')'), 'MinWords=1, MaxWords=21')
+= (ev)
+: 25
+SELECT ts_headline('english', '', to_tsquery('english', '(((''www.ornek.com/yol/1'':* & ''so'') | (''boru'' & ''www.ornek.com/yol/1'')) | (''yok'' & !''vida''))'))
+= ()
+: 25
+SELECT ts_headline('turkish', 'o <b>kalın</b> çelikler ev -4 . o çelikler 3x2,5 a@b.com -4 -4 kelime boru . boru kitaplar o DN-100/PN16 boruları', to_tsquery('turkish', '''somun'''), 'MinWords=3, MaxWords=4')
+= (o  kalın  çelikler)
+: 25
+SELECT ts_headline('english', 'ile çelik <br> 1.2.3 çelik http://a.bc/x ile uzunca', to_tsquery('english', '(((''up-to-date'' <-> ''yok'':*) & (''çelik'' <3> ''www.ornek.com/yol/1'')) <2> ((''çelik'' | ''kitap'') & ''kitap''))'), 'MaxFragments=1, MaxWords=35, MinWords=15')
+= (ile <b>çelik</b>   1.2.3 <b>çelik</b> http://a.bc/x ile uzunca)
+: 25
+SELECT ts_headline('turkish', '! <b>kalın</b> , a@b.com somunlar ile İstanbul''da &amp; ev -4 www.ornek.com/yol/1 1.2.3 . de www.ornek.com/yol/1 ev ile kitaplar . 1.2.3', to_tsquery('turkish', '((''boru'':* | ''çelik'') | ''a@b.com'')'), 'MaxFragments=5, MaxWords=35, MinWords=15')
+= (kalın  , <b>a@b.com</b> somunlar ile İstanbul'da &amp; ev -4 www.ornek.com/yol/1 1.2.3 . de www.ornek.com/yol/1 ev ile kitaplar)
+: 25
+SELECT ts_headline('turkish', 'bir a@b.com boru 1.2.3 up-to-date kitapların kitaplar 1.2.3 vida çelik ile ev ile . de x-ray kitapların somun , vida çelikler o çelik m² boruları &amp; http://a.bc/x vida somunlar ile kitapların kelime kitaplar İstanbul''da http://a.bc/x &amp; <b>kalın</b> -4 m² ev 10.5 uzunca DN-100/PN16 ev kitaplar , <b>kalın</b> x-ray boru o www.ornek.com/yol/1 boruları kelime kitaplar o çelikler <b>kalın</b> , x-ray up-to-date', to_tsquery('turkish', '''1.2.3'''), 'MaxFragments=5, MaxWords=10, MinWords=3')
+= (a@b.com boru <b>1.2.3</b> up-to-date kitapların kitaplar <b>1.2.3</b> vida)
+: 25
+SELECT ts_headline('english', 'çelik', to_tsquery('english', '''somun'''), 'MinWords=1, MaxWords=5')
+= (çelik)
+: 25
+SELECT ts_headline('english', '', to_tsquery('english', '(((''x-ray'' | ''so'':*) <2> ''kitap'') & ''istanbul'')'), 'Bad=1')
+= !22023
+SELECT ts_headline('english', '&amp;', to_tsquery('english', '''kitap'''), 'MinWords=6, MaxWords=10')
+= (&amp;)
+: 25
+SELECT ts_headline('turkish', 'kitapların', to_tsquery('turkish', '''ki'''), 'StartSel=''a')
+= !42601
+SELECT ts_headline('turkish', 'boru', to_tsquery('turkish', '((''yok'' <2> ''www.ornek.com/yol/1'') | ((''dn'' | ''x-ray'') | (''çelik'' | ''so'')))'), 'MaxFragments=-1')
+= !22023
+SELECT ts_headline('english', '<br> -4 -4 http://a.bc/x up-to-date somun 3x2,5 ev &amp; ve çelik boruları bir boruları İstanbul''da 1.2.3 bir www.ornek.com/yol/1 http://a.bc/x boruları', to_tsquery('english', '''1.2.3'''))
+= (somun 3x2,5 ev &amp; ve çelik boruları bir boruları İstanbul'da <b>1.2.3</b> bir www.ornek.com/yol/1 http://a.bc/x boruları)
+: 25
+SELECT ts_headline('simple', '', to_tsquery('simple', '''so'''), 'MaxFragments=2, MaxWords=35, MinWords=15')
+= ()
+: 25
+SELECT ts_headline('english', '', to_tsquery('english', '(''ki'' & (''1.2.3'' & (''kitap'' & ''x-ray'')))'), 'HighlightAll=1, MaxFragments=2')
+= ()
+: 25
+SELECT ts_headline('simple', '3x2,5', to_tsquery('simple', '''ki'''), 'MaxFragments=5, MaxWords=10, MinWords=3')
+= (3x2,5)
+: 25
+SELECT ts_headline('turkish', 'bir boruları -4', to_tsquery('turkish', '''www.ornek.com/yol/1'':*'), 'MinWords=6, MaxWords=26')
+= (bir boruları -4)
+: 25
+SELECT ts_headline('english', '', to_tsquery('english', '''istanbul'''), 'ShortWord=6, MinWords=3, MaxWords=9')
+= ()
+: 25
+SELECT ts_headline('simple', 'kitapların İstanbul''da 3x2,5 . o x-ray <br> İstanbul''da . <b>kalın</b> çelik vida m² vida 10.5 İstanbul''da uzunca 1.2.3 DN-100/PN16 somun', to_tsquery('simple', '''www.ornek.com/yol/1'''), 'MinWords=3, MaxWords=7')
+= (kitapların İstanbul'da)
+: 25
+SELECT ts_headline('english', 've . http://a.bc/x . vida www.ornek.com/yol/1 vida somun a@b.com kitaplar bir m² ile kitapların çelik up-to-date İstanbul''da http://a.bc/x ve DN-100/PN16 çelik a@b.com ev m² m² 1.2.3 &amp; İstanbul''da boru kitapların x-ray kitaplar -4 www.ornek.com/yol/1 <b>kalın</b> boruları de kitapların somun x-ray ! çelik çelik bir ev ev çelik kelime o ve http://a.bc/x ! İstanbul''da &amp; 10.5 boru vida a@b.com a@b.com 10.5', to_tsquery('english', '(''kitap'':* <-> ''boru'')'))
+= (ve . http://a.bc/x . vida www.ornek.com/yol/1 vida somun a@b.com <b>kitaplar</b> bir m² ile <b>kitapların</b>)
+: 25
+SELECT ts_headline('simple', 'çelik kelime kitaplar boru o somun kelime !', to_tsquery('simple', '(((''www.ornek.com/yol/1'' | ''somun'') & (''kitap'' | ''kitap'')) | ''istanbul'')'))
+= (çelik kelime kitaplar boru o <b>somun</b> kelime !)
+: 25
+SELECT ts_headline('turkish', 'vida x-ray &amp;', to_tsquery('turkish', '(''çelik'' <2> (''somun'' <2> ''somun''))'), 'MaxFragments=1, MaxWords=35, MinWords=15')
+= (vida x-ray &amp;)
+: 25
+SELECT ts_headline('turkish', '', to_tsquery('turkish', '((!''yok'' & !''kitap'') & !!''a@b.com'')'), 'StartSel=''a''')
+= ()
+: 25
+SELECT ts_headline('turkish', 'kitaplar 1.2.3 kitaplar çelik , çelik x-ray 1.2.3', to_tsquery('turkish', '''a@b.com'''))
+= (kitaplar 1.2.3 kitaplar çelik , çelik x-ray 1.2.3)
+: 25
+SELECT ts_headline('turkish', 'ile ile boru de ev kitapların ! İstanbul''da çelik o http://a.bc/x o boruları somun boruları ev www.ornek.com/yol/1 uzunca boruları m² de ev ! somun uzunca 1.2.3 1.2.3 bir somun www.ornek.com/yol/1 . <b>kalın</b> http://a.bc/x a@b.com kelime http://a.bc/x ! çelik kelime çelikler uzunca de kitapların boruları 10.5 kitapların . . a@b.com somun . -4 kelime -4 kitaplar <br> , kitaplar DN-100/PN16 kelime', to_tsquery('turkish', '((''boru'':* | (''boru'' & ''kitap'')) | ''x-ray'')'), 'MinWords=5, MaxWords=4')
+= !22023
+SELECT ts_headline('turkish', 'vida <br> somunlar <b>kalın</b> up-to-date uzunca çelikler <br> <br> o vida DN-100/PN16 . up-to-date o İstanbul''da uzunca o , m² x-ray http://a.bc/x . ile www.ornek.com/yol/1 x-ray kelime ve -4 . boruları vida de somun , kelime http://a.bc/x <b>kalın</b> de 1.2.3 kitaplar -4 ev bir somunlar a@b.com &amp; , . <br> 10.5 . de x-ray up-to-date http://a.bc/x , somunlar <b>kalın</b> o', to_tsquery('turkish', '''yok'':*'), 'MinWords=15, MaxWords=35')
+= (vida   somunlar  kalın  up-to-date uzunca çelikler     o vida DN-100/PN16 . up-to)
+: 25
+SELECT ts_headline('english', '', to_tsquery('english', '(''x-ray'' <2> ''istanbul'')'), 'MaxFragments=2, MaxWords=35, MinWords=15')
+= ()
+: 25
+SELECT ts_headline('turkish', '', to_tsquery('turkish', '''istanbul'''))
+= ()
+: 25
+SELECT ts_headline('turkish', '', to_tsquery('turkish', '(((''kitap'' | ''kitap'') & !''1.2.3'') & !''www.ornek.com/yol/1'')'))
+= ()
+: 25
+SELECT ts_headline('english', '-4 somun çelikler &amp; m² ev 10.5 o kitaplar DN-100/PN16 ve vida ev 3x2,5 kitapların www.ornek.com/yol/1 ev -4 ile kitapların', to_tsquery('english', '(((''kitap'':* & ''x-ray'') | ''x-ray'') & (''çelik'':* <3> (''yok'' | ''ki'')))'), 'MinWords=x')
+= !22P02
+SELECT ts_headline('simple', 'çelikler', to_tsquery('simple', '(''somun'' | (''yok'' | (''dn'' | ''x-ray'')))'), 'HighlightAll=true')
+= (çelikler)
+: 25
+SELECT ts_headline('simple', '', to_tsquery('simple', '!(''1.2.3'' | (''x-ray'' | ''1.2.3''))'))
+= ()
+: 25
+SELECT ts_headline('english', 'a@b.com', to_tsquery('english', '(!''so'' <-> ((''x-ray'' | ''x-ray'') | !''somun''))'), 'MinWords=6, MaxWords=7')
+= (a@b.com)
+: 25
+SELECT ts_headline('simple', '', to_tsquery('simple', '''kitap'''), 'MinWords=3, MaxWords=23')
+= ()
+: 25
+SELECT ts_headline('simple', 'a@b.com uzunca DN-100/PN16', to_tsquery('simple', '((''somun'' <2> ''vida'') & ''istanbul'')'), 'MinWords=5, MaxWords=4')
+= !22023
+SELECT ts_headline('simple', 'somunlar kitaplar 1.2.3 somun bir 1.2.3 <br> 10.5', to_tsquery('simple', '''www.ornek.com/yol/1'''), 'MinWords=99999999999')
+= !22003
+SELECT ts_headline('english', '', to_tsquery('english', '!((''boru'' <3> ''kitap'') & !''x-ray'':*)'), 'maxwords=20,minwords=2')
+= ()
+: 25
+SELECT ts_headline('turkish', 've kitaplar bir <b>kalın</b> boruları çelikler ve www.ornek.com/yol/1 m² -4 çelik somunlar uzunca bir m² o somunlar , -4 <br> &amp; a@b.com uzunca m² x-ray ! uzunca çelik a@b.com ile uzunca boruları kitapların , boruları ev <br> somun up-to-date ! çelik up-to-date http://a.bc/x çelikler İstanbul''da a@b.com http://a.bc/x bir &amp; boru . kitapların bir 1.2.3 çelikler www.ornek.com/yol/1 kelime kitapların -4 ve', to_tsquery('turkish', '(''www.ornek.com/yol/1'' & ((''kitap'' | ''a@b.com'') & (''ki'' | ''up-to-date'')))'))
+= (<b>www.ornek.com</b><b>/yol/1</b> m² -4 çelik somunlar uzunca bir m² o somunlar , -4   &amp; <b>a@b.com</b> uzunca m² x-ray ! uzunca çelik <b>a@b.com</b> ile uzunca boruları <b>kitapların</b> , boruları ev   somun <b>up</b>-<b>to</b>-<b>date</b>)
+: 25
+SELECT ts_headline('turkish', '', to_tsquery('turkish', '''vida'''), 'MaxFragments=2, MaxWords=35, MinWords=15')
+= ()
+: 25
+SELECT ts_headline('english', '', to_tsquery('english', '(''www.ornek.com/yol/1'' & ((''çelik'' | ''a@b.com'') & (''so'' <-> ''yok'':*)))'), 'MinWords=6, MaxWords=7')
+= ()
+: 25
+SELECT ts_headline('turkish', '1.2.3 3x2,5 kitaplar , ve 3x2,5 çelik www.ornek.com/yol/1', to_tsquery('turkish', '''somun'''))
+= (1.2.3 3x2,5 kitaplar , ve 3x2,5 çelik www.ornek.com/yol/1)
+: 25
+SELECT ts_headline('english', '&amp; -4 x-ray ile x-ray -4 http://a.bc/x m²', to_tsquery('english', '(''boru'' <2> ''somun'')'), 'MinWords=6, MaxWords=26')
+= (&amp; -4 x-ray ile x)
+: 25
+SELECT ts_headline('english', '', to_tsquery('english', '((''x-ray'':* | (''vida'' | ''somun'':*)) & ((''boru'' | ''vida'') <-> (''up-to-date'' <2> ''x-ray'')))'), 'MaxFragments=2, MaxWords=5, MinWords=2')
+= ()
+: 25
+SELECT ts_headline('turkish', '', to_tsquery('turkish', '(''ki'' & (''so'' & ''a@b.com''))'), 'MaxFragments=2, MaxWords=35, MinWords=15')
+= ()
+: 25
+SELECT ts_headline('english', '! <br> kitaplar o ! kelime çelikler bir bir boru , http://a.bc/x çelik -4 çelikler boruları ile ! <b>kalın</b> www.ornek.com/yol/1 somunlar 3x2,5 -4 -4 http://a.bc/x çelikler a@b.com &amp; boruları 1.2.3 ! çelikler somun bir somun DN-100/PN16 m² boruları de <br> up-to-date o 1.2.3 up-to-date kelime somunlar up-to-date www.ornek.com/yol/1 http://a.bc/x ev ev kelime somun <br> 1.2.3 ve uzunca http://a.bc/x somun kelime', to_tsquery('english', '(((''ki'':* <-> ''ki'':*) | ''yok'') <3> (''boru'' & (''kitap'' | ''dn'')))'), 'MinWords=5, MaxWords=4')
+= !22023
+SELECT ts_headline('turkish', '! ile 1.2.3 de boru İstanbul''da a@b.com İstanbul''da', to_tsquery('turkish', '''somun'''), 'MinWords=0')
+= !22023
+SELECT ts_headline('english', '', to_tsquery('english', '((''istanbul'' | (''1.2.3'' <2> ''somun'')) | ((''dn'' | ''1.2.3'') | (''yok'' | ''çelik'')))'), '')
+= ()
+: 25
+SELECT ts_headline('turkish', 'somunlar ! up-to-date 3x2,5 kelime , boruları 10.5', to_tsquery('turkish', '''boru'''), 'MinWords=3, MaxWords=4')
+= (somunlar ! up-to)
+: 25
+SELECT ts_headline('turkish', '&amp;', to_tsquery('turkish', '''1.2.3'''), 'maxwords=20,minwords=2')
+= (&amp;)
+: 25
+SELECT ts_headline('simple', 'http://a.bc/x 1.2.3 http://a.bc/x', to_tsquery('simple', '!((''kitap'' | ''www.ornek.com/yol/1'') <-> (''so'':* & ''www.ornek.com/yol/1'':*))'), 'MinWords=99999999999')
+= !22003
+SELECT ts_headline('simple', 'çelik 10.5 3x2,5 m² up-to-date çelik kelime somun 3x2,5 uzunca &amp; <br> <b>kalın</b> <br> kelime http://a.bc/x <br> 10.5 up-to-date up-to-date de &amp; kitapların <b>kalın</b> a@b.com ev vida . ! www.ornek.com/yol/1 <b>kalın</b> DN-100/PN16 o 3x2,5 &amp; kelime boruları x-ray up-to-date 10.5 ! up-to-date -4 kitapların http://a.bc/x http://a.bc/x kelime bir a@b.com ve DN-100/PN16 o İstanbul''da ile kitapların 1.2.3 <br> www.ornek.com/yol/1 http://a.bc/x -4', to_tsquery('simple', '!((''vida'' & ''dn'') | (''ki'' | ''kitap''))'), 'MinWords=3, MaxWords=7')
+= (çelik 10.5 3x2)
+: 25
+SELECT ts_headline('turkish', 'm² &amp; İstanbul''da', to_tsquery('turkish', '''1.2.3'''), 'maxwords=20,minwords=2')
+= (m² &amp;)
+: 25
+SELECT ts_headline('english', 'http://a.bc/x', to_tsquery('english', '''up-to-date'''), 'MaxFragments=2, MaxWords=35, MinWords=15')
+= (http://a.bc/x)
+: 25
+SELECT ts_headline('english', '3x2,5 a@b.com çelikler', to_tsquery('english', '''a@b.com'''), 'MaxFragments=2, MaxWords=10, MinWords=3')
+= (<b>a@b.com</b> çelikler)
+: 25
+SELECT ts_headline('turkish', '1.2.3 ile o &amp; 1.2.3 kelime kitaplar <br>', to_tsquery('turkish', '(''yok'' & ((''yok'' & ''istanbul'') & (''up-to-date'':* & ''up-to-date'':*)))'), 'HighlightAll=1, MaxFragments=2')
+= (1.2.3 ile o &amp; 1.2.3 kelime kitaplar <br>)
+: 25
+SELECT ts_headline('english', 'o ! vida', to_tsquery('english', '(''yok'' & ((''kitap'' <3> ''a@b.com'') & (''so'' <-> ''istanbul'')))'), 'MinWords=3, MaxWords=4')
+= (o ! vida)
+: 25
+SELECT ts_headline('english', '<br> <br> DN-100/PN16 , http://a.bc/x vida somunlar de', to_tsquery('english', '''www.ornek.com/yol/1'':*'), 'HighlightAll=true')
+= (<br> <br> DN-100/PN16 , http://a.bc/x vida somunlar de)
+: 25
+SELECT ts_headline('english', 'a@b.com kitapların 3x2,5', to_tsquery('english', '(''a@b.com'' & !(''yok'' | ''a@b.com''))'), 'StartSel=''a''')
+= (aa@b.com</b> kitapların 3x2,5)
+: 25
+SELECT ts_headline('turkish', '', to_tsquery('turkish', '''1.2.3'''))
+= ()
+: 25
+SELECT ts_headline('simple', 'somunlar boruları &amp; , vida , somun ve', to_tsquery('simple', '(''çelik'' & !''ki'':*)'), '')
+= (somunlar boruları &amp; , vida , somun ve)
+: 25
+SELECT ts_headline('turkish', 'ev http://a.bc/x çelik', to_tsquery('turkish', '''boru'''), 'MinWords=3, MaxWords=7')
+= (ev http://a.bc)
+: 25
+SELECT ts_headline('turkish', 'vida de somun', to_tsquery('turkish', '!''dn'''))
+= (vida de somun)
+: 25
+SELECT ts_headline('english', 'İstanbul''da bir a@b.com x-ray ile somun somun 1.2.3 somunlar uzunca up-to-date ! kitapların 3x2,5 up-to-date x-ray ile DN-100/PN16 ! vida', to_tsquery('english', '''a@b.com'''), 'MinWords=0')
+= !22023
+SELECT ts_headline('turkish', 'vida &amp; somun m² www.ornek.com/yol/1 ev , -4 , çelik kitaplar boru m² -4 çelikler ile vida bir , ve', to_tsquery('turkish', '''so'''))
+= (<b>somun</b> m² www.ornek.com/yol/1 ev , -4 , çelik kitaplar boru m² -4 çelikler ile vida bir , ve)
+: 25
+SELECT ts_headline('turkish', '10.5', to_tsquery('turkish', '(''kitap'' | (''1.2.3'' | ''kitap''))'), 'MaxFragments=1, MaxWords=5, MinWords=2')
+= (10.5)
+: 25
+SELECT ts_headline('turkish', 'çelikler . , 1.2.3 <b>kalın</b> somunlar çelikler www.ornek.com/yol/1', to_tsquery('turkish', '!''a@b.com'''), 'MaxFragments=2, MaxWords=10, MinWords=3')
+= (çelikler . , 1.2.3  kalın)
+: 25
+SELECT ts_headline('turkish', 'http://a.bc/x ! kelime kitaplar de 3x2,5 1.2.3 somun DN-100/PN16 kelime kelime çelikler &amp; http://a.bc/x ev x-ray m² DN-100/PN16 kelime x-ray <br> 1.2.3 ve . <br> kelime ev de ile kitapların somun ! DN-100/PN16 3x2,5 up-to-date x-ray ile çelikler m² boru 10.5 , ev somun ile <br> kelime boru somun ve boruları kitapların çelikler &amp; . İstanbul''da kitaplar m² bir <br>', to_tsquery('turkish', '''up-to-date'''), 'MaxFragments=2, MaxWords=35, MinWords=15')
+= (kelime x-ray   1.2.3 ve .   kelime ev de ile kitapların somun ! DN-100/PN16 3x2,5 <b>up</b>-<b>to</b>-<b>date</b> x-ray ile çelikler m² boru 10.5 , ev somun ile   kelime boru somun ve boruları kitapların)
+: 25
+SELECT ts_headline('english', '', to_tsquery('english', '((''çelik'':* & (''dn'' & ''ki'')) & ((''somun'' & ''up-to-date'') | ''çelik''))'), 'ShortWord=-1')
+= !22023
+SELECT ts_headline('turkish', '', to_tsquery('turkish', '(((''kitap'' | ''x-ray'') | ''kitap'') & ''istanbul'')'))
+= ()
+: 25
+SELECT ts_headline('simple', '', to_tsquery('simple', '(((''so'' <-> ''ki'') <3> ''dn'') | ''dn'')'), 'MaxFragments=5, MaxWords=5, MinWords=2')
+= ()
+: 25
+SELECT ts_headline('turkish', '1.2.3 &amp; ve', to_tsquery('turkish', '(((''x-ray'' <3> ''somun'') | !''istanbul'') | (''x-ray'' | ''boru''))'), 'ShortWord=-1')
+= !22023
+SELECT ts_headline('turkish', 'vida -4 <br> ev http://a.bc/x o o . somun çelik , somun İstanbul''da uzunca somun 1.2.3 10.5 bir çelikler ev', to_tsquery('turkish', '''so'''), 'maxwords=20,minwords=2')
+= (<b>somun</b> çelik)
+: 25
+SELECT ts_headline('turkish', 'www.ornek.com/yol/1 kitaplar bir', to_tsquery('turkish', '!''ki'''), 'ShortWord=6, MinWords=3, MaxWords=9')
+= (www.ornek.com/yol/1 kitaplar)
+: 25
+SELECT ts_headline('turkish', '', to_tsquery('turkish', '''istanbul'''), 'MaxFragments=5, MaxWords=35, MinWords=15')
+= ()
+: 25
+SELECT ts_headline('turkish', '. boru -4 boru İstanbul''da somunlar somun x-ray 1.2.3 <b>kalın</b> çelikler çelik somunlar ve somun &amp; bir boru 1.2.3 boru', to_tsquery('turkish', '''ki'':*'), 'MaxFragments=5, MaxWords=35, MinWords=15')
+= (. boru -4 boru İstanbul'da somunlar somun x-ray 1.2.3  kalın  çelikler çelik somunlar ve)
+: 25
+SELECT ts_headline('turkish', '', to_tsquery('turkish', '''x-ray'''), 'MinWords=3, MaxWords=7')
+= ()
+: 25
+SELECT ts_headline('turkish', '', to_tsquery('turkish', '(''boru'' | ''istanbul'')'), 'StartSel="<i x=""1"">", StopSel=''</i>'', FragmentDelimiter=" || ", MaxFragments=3, MaxWords=6, MinWords=2')
+= ()
+: 25
+SELECT ts_headline('english', '', to_tsquery('english', '''yok'''), 'HighlightAll=1, MaxFragments=2')
+= ()
+: 25
+SELECT ts_headline('turkish', '-4 ev up-to-date 1.2.3 <br> kitaplar www.ornek.com/yol/1 &amp; ve kelime -4 , o çelik kitapların o ! ev up-to-date &amp;', to_tsquery('turkish', '''yok'':*'), 'ShortWord=0')
+= (-4 ev up-to-date 1.2.3   kitaplar www.ornek.com/yol/1 &amp; ve kelime -4 , o çelik)
+: 25
+SELECT ts_headline('simple', 'vida ! boru', to_tsquery('simple', '((''www.ornek.com/yol/1'' & (''a@b.com'' <2> ''ki'')) | !''x-ray'')'), 'StartSel=''a')
+= !42601
+SELECT ts_headline('simple', ',', to_tsquery('simple', '''boru'''), 'ShortWord=0')
+= (,)
+: 25
+SELECT ts_headline('simple', 'kitapların', to_tsquery('simple', '''so'''), 'MinWords=1, MaxWords=21')
+= (kitapların)
+: 25
+SELECT ts_headline('english', 'somunlar', to_tsquery('english', '''istanbul'''), 'MaxFragments=2, MaxWords=5, MinWords=2')
+= (somunlar)
+: 25
+SELECT ts_headline('simple', 'somunlar', to_tsquery('simple', '!(''x-ray'' & ''çelik'':*)'), 'MaxFragments=-1')
+= !22023
+SELECT ts_headline('english', 've DN-100/PN16 ev', to_tsquery('english', '''dn'''), 'StartSel="<i x=""1"">", StopSel=''</i>'', FragmentDelimiter=" || ", MaxFragments=3, MaxWords=6, MinWords=2')
+= (<i x="1">DN</i>-100/PN16)
+: 25
+SELECT ts_headline('turkish', '', to_tsquery('turkish', '''yok'''), 'MinWords=6, MaxWords=10')
+= ()
+: 25
+SELECT ts_headline('english', '', to_tsquery('english', '''www.ornek.com/yol/1'''))
+= ()
+: 25
+SELECT ts_headline('english', 'http://a.bc/x 1.2.3 -4 www.ornek.com/yol/1 kelime -4 1.2.3 . somunlar 10.5 somunlar &amp; boruları çelik de kitaplar <br> kitapların kelime kitaplar boruları çelikler a@b.com x-ray ile <b>kalın</b> <br> çelik m² kitapların 3x2,5 çelik -4 çelikler kitapların ! kitapların 3x2,5 up-to-date kitapların çelik <b>kalın</b> &amp; http://a.bc/x kitaplar x-ray . kitapların ! de up-to-date m² boru ile ev up-to-date o <br> -4 vida', to_tsquery('english', '(((''vida'' | ''www.ornek.com/yol/1'') | (''istanbul'' & ''somun'')) <2> ((''yok'' | ''somun'') | (''a@b.com'' | ''istanbul'')))'), 'MinWords=99999999999')
+= !22003
+SELECT ts_headline('turkish', 'kelime', to_tsquery('turkish', '(((''yok'' | ''a@b.com'') & (''vida'' | ''x-ray'')) & (''istanbul'' <2> (''istanbul'' | ''so'')))'), 'MaxFragments=-1')
+= !22023
+SELECT ts_headline('turkish', 'çelikler somunlar de x-ray bir ile kitaplar 3x2,5 boruları çelik , ve İstanbul''da http://a.bc/x çelikler kitaplar www.ornek.com/yol/1 up-to-date somunlar boru x-ray <br> m² 10.5 &amp; 10.5 up-to-date 3x2,5 <br> ve kelime vida de de <b>kalın</b> İstanbul''da http://a.bc/x -4 up-to-date www.ornek.com/yol/1 ile &amp; ile vida boru kelime uzunca kitaplar çelik ev de , uzunca 10.5 ile vida kitaplar çelikler kitaplar somunlar', to_tsquery('turkish', '''istanbul'''), 'ShortWord=-1')
+= !22023
+SELECT ts_headline('simple', 'ev', to_tsquery('simple', '(''so'' & ((''yok'' & ''ki'') & (''www.ornek.com/yol/1'' | ''kitap'')))'), 'MinWords=6, MaxWords=7')
+= (ev)
+: 25
+SELECT ts_headline('turkish', 'İstanbul''da', to_tsquery('turkish', '((''vida'' <2> (''istanbul'' | ''dn'':*)) & ((''boru'' <3> ''so'') <2> (''yok'' <2> ''çelik'')))'), 'MinWords=6, MaxWords=10')
+= (<b>İstanbul</b>'da)
+: 25
+SELECT ts_headline('simple', 'somun vida ile &amp; -4 3x2,5 a@b.com kitaplar boruları İstanbul''da çelik çelik 3x2,5 ile 3x2,5 -4 10.5 http://a.bc/x 10.5 somunlar <b>kalın</b> kitapların somun o . ile vida boru İstanbul''da o somunlar up-to-date a@b.com 1.2.3 somun &amp; 1.2.3 kitapların kitaplar up-to-date o x-ray de o . . çelikler kelime 1.2.3 çelikler kitapların ev kitapların http://a.bc/x çelik ev boruları <b>kalın</b> &amp; boru', to_tsquery('simple', '!(''boru'' & ''1.2.3'')'), 'ShortWord=6, MinWords=3, MaxWords=9')
+= (somun vida ile)
+: 25
+SELECT ts_headline('turkish', 'x-ray kitapların boru 3x2,5 x-ray www.ornek.com/yol/1 10.5 ev -4 , ve -4 <br> a@b.com &amp; 1.2.3 bir 10.5 x-ray kelime', to_tsquery('turkish', '''boru'''), 'StartSel=''a')
+= !42601
+SELECT ts_headline('turkish', '10.5 somun ev ve 10.5 10.5 DN-100/PN16 !', to_tsquery('turkish', '''dn'''), 'StartSel=''a''')
+= (10.5 somun ev ve 10.5 10.5 aDN</b>-100/PN16 !)
+: 25
+SELECT ts_headline('english', '. vida 10.5 www.ornek.com/yol/1 x-ray o o kelime', to_tsquery('english', '((''ki'':* <-> ''so'') <3> (!''www.ornek.com/yol/1'' & (''kitap'' & ''somun'')))'), 'HighlightAll=true')
+= (. vida 10.5 <b>www.ornek.com</b><b>/yol/1</b> x-ray o o kelime)
+: 25
+SELECT ts_headline('turkish', '', to_tsquery('turkish', '(''somun'' | ((''boru'' & ''a@b.com'') & (''kitap'' & ''dn'')))'))
+= ()
+: 25
+SELECT ts_headline('turkish', 'somun çelik ev İstanbul''da İstanbul''da <br> x-ray çelikler o -4 m² -4 1.2.3 kitaplar www.ornek.com/yol/1 boruları www.ornek.com/yol/1 3x2,5 kelime .', to_tsquery('turkish', '((''1.2.3'' | !''x-ray'') | ''istanbul'')'), 'StartSel=''a')
+= !42601
+SELECT ts_headline('simple', 'm²', to_tsquery('simple', '((''çelik'' | ''www.ornek.com/yol/1'') & ''çelik'')'), 'MinWords=1, MaxWords=2')
+= (m)
+: 25
+SELECT ts_headline('simple', 'İstanbul''da http://a.bc/x boru', to_tsquery('simple', '!(!''somun'' <3> ''vida'')'), 'maxwords=20,minwords=2')
+= (İstanbul'da)
+: 25
+SELECT ts_headline('english', 'de boruları -4 3x2,5 , -4 vida 3x2,5', to_tsquery('english', '((''x-ray'' | (''yok'':* & ''1.2.3'')) | !(''kitap'' & ''so''))'), 'MaxFragments=2, MaxWords=35, MinWords=15')
+= (de boruları -4 3x2,5 , -4 vida 3x2,5)
+: 25
+SELECT ts_headline('simple', '', to_tsquery('simple', '''vida'''), 'MinWords=6, MaxWords=7')
+= ()
+: 25
+SELECT ts_headline('simple', '!', to_tsquery('simple', '((''up-to-date'' <-> ''kitap'') | (''www.ornek.com/yol/1'' <-> ''ki''))'), 'MinWords=3, MaxWords=7')
+= (!)
+: 25
+SELECT ts_headline('turkish', 'o somunlar uzunca x-ray somunlar ve kelime <b>kalın</b> x-ray 3x2,5 ile somun &amp; boru 3x2,5 10.5 www.ornek.com/yol/1 10.5 <br> de', to_tsquery('turkish', '((''yok'' | (''yok'':* & ''1.2.3'')) <2> ((''somun'' & ''somun'') <3> !''up-to-date''))'), 'MaxFragments=1, MaxWords=5, MinWords=2')
+= (o somunlar)
+: 25
+SELECT ts_headline('turkish', 'uzunca x-ray uzunca kitapların vida ve up-to-date bir bir &amp; uzunca bir x-ray çelik kelime , vida &amp; <b>kalın</b> ile kitapların http://a.bc/x o de a@b.com up-to-date 3x2,5 uzunca . çelik o , uzunca DN-100/PN16 &amp; , vida a@b.com www.ornek.com/yol/1 up-to-date somunlar www.ornek.com/yol/1 somun &amp; 3x2,5 www.ornek.com/yol/1 DN-100/PN16 somunlar , www.ornek.com/yol/1 uzunca çelik <br> x-ray boruları <br> ve kelime 10.5 somun', to_tsquery('turkish', '''ki'''), 'MinWords=0')
+= !22023
+SELECT ts_headline('turkish', '', to_tsquery('turkish', '''vida'''), 'MinWords=6, MaxWords=10')
+= ()
+: 25
+SELECT ts_headline('turkish', 'ev çelikler çelikler boru x-ray a@b.com kitaplar up-to-date m² kelime http://a.bc/x ve http://a.bc/x somun ev up-to-date up-to-date boru &amp; m² çelikler kitaplar http://a.bc/x <br> kitapların kitaplar -4 vida somun DN-100/PN16 o İstanbul''da vida çelikler somunlar &amp; boru somun somun vida kelime kelime vida vida a@b.com vida &amp; 1.2.3 çelikler somunlar ve 10.5 boruları www.ornek.com/yol/1 1.2.3 ile http://a.bc/x . ve çelik', to_tsquery('turkish', '''yok'''), 'MinWords=15, MaxWords=19')
+= (ev çelikler çelikler boru x-ray a@b.com kitaplar up-to-date m² kelime http://a.bc)
+: 25
+SELECT ts_headline('turkish', 'boru', to_tsquery('turkish', '(!''1.2.3'' | ''x-ray'':*)'), 'MinWords')
+= !42601
+SELECT ts_headline('turkish', 'kelime', to_tsquery('turkish', '(!!''vida'' <3> ''up-to-date'')'), 'MinWords=99999999999')
+= !22003
+SELECT ts_headline('simple', '', to_tsquery('simple', '''a@b.com'''))
+= ()
+: 25
+SELECT ts_headline('turkish', '&amp; -4 kitaplar', to_tsquery('turkish', '''x-ray'''), 'MinWords=6, MaxWords=10')
+= (&amp; -4 kitaplar)
+: 25
+SELECT ts_headline('turkish', 'kitapların ve !', to_tsquery('turkish', '''dn'''), 'HighlightAll=true')
+= (kitapların ve !)
+: 25
+SELECT ts_headline('turkish', 'kitaplar <b>kalın</b> DN-100/PN16', to_tsquery('turkish', '((''çelik'' | !''1.2.3'') & (''1.2.3'' | ''istanbul''))'), 'MinWords=x')
+= !22P02
+SELECT ts_headline('english', '', to_tsquery('english', '(((''çelik'' & ''yok'') & (''yok'' & ''ki'')) & ((''a@b.com'' | ''so'') <3> (''boru'' <3> ''kitap'')))'), 'MaxFragments=1, MaxWords=35, MinWords=15')
+= ()
+: 25
+SELECT ts_headline('simple', 'www.ornek.com/yol/1 DN-100/PN16 boruları bir çelikler <b>kalın</b> &amp; ile çelik İstanbul''da <b>kalın</b> 1.2.3 somun kitapların . uzunca somun boruları DN-100/PN16 &amp; o de somunlar ev 1.2.3 1.2.3 ev a@b.com 3x2,5 İstanbul''da çelik 10.5 3x2,5 m² DN-100/PN16 &amp; 3x2,5 www.ornek.com/yol/1 uzunca 3x2,5 çelikler boruları boru o <b>kalın</b> 3x2,5 ! boru kelime . çelik , boruları up-to-date . http://a.bc/x <b>kalın</b> somun de www.ornek.com/yol/1', to_tsquery('simple', '''x-ray'''))
+= (www.ornek.com/yol/1 DN-100/PN16 boruları bir çelikler  kalın  &amp; ile çelik İstanbul'da  kalın)
+: 25
+SELECT ts_headline('simple', 'a@b.com', to_tsquery('simple', '(''1.2.3'' | !(''vida'' & ''yok''))'), 'MaxFragments=1, MaxWords=10, MinWords=3')
+= (a@b.com)
+: 25
+SELECT ts_headline('english', '<b>kalın</b> boruları çelikler', to_tsquery('english', '(''so'' & (''up-to-date'' & (''x-ray'' <2> ''çelik'')))'), 'Bad=1')
+= !22023
+SELECT ts_headline('turkish', 'www.ornek.com/yol/1 ! x-ray', to_tsquery('turkish', '(''dn'' & (''x-ray'' & (''www.ornek.com/yol/1'' | ''www.ornek.com/yol/1'')))'), 'MinWords=1, MaxWords=2')
+= (<b>www.ornek.com</b>)
+: 25
+SELECT ts_headline('turkish', 'o', to_tsquery('turkish', '((''somun'' & ''1.2.3'') | !(''çelik'' | ''www.ornek.com/yol/1''))'), 'StartSel=''a')
+= !42601
+SELECT ts_headline('english', '', to_tsquery('english', '''1.2.3'''), 'MaxFragments=2, MaxWords=10, MinWords=3')
+= ()
+: 25
+SELECT ts_headline('turkish', 'a@b.com , ve ile somun 1.2.3 <b>kalın</b> -4 o &amp; çelik boru somun İstanbul''da ! boru &amp; ve bir kelime -4 . ve DN-100/PN16 çelikler , <b>kalın</b> vida ev a@b.com kelime a@b.com ! &amp; ile bir kitaplar , somunlar www.ornek.com/yol/1 1.2.3 kitaplar boru up-to-date ve kitaplar 3x2,5 www.ornek.com/yol/1 boru 3x2,5 kitaplar uzunca ev vida somunlar ! <b>kalın</b> kitapların de www.ornek.com/yol/1', to_tsquery('turkish', '(((''up-to-date'' & ''1.2.3'') | ''a@b.com'') | (!''çelik'' | (''yok'' | ''www.ornek.com/yol/1'')))'), '')
+= (<b>www.ornek.com</b><b>/yol/1</b> <b>1.2.3</b> kitaplar boru <b>up</b>-<b>to</b>-<b>date</b> ve kitaplar 3x2,5 <b>www.ornek.com</b><b>/yol/1</b> boru)
+: 25
+SELECT ts_headline('english', 'İstanbul''da bir somun . ! somunlar vida <br>', to_tsquery('english', '''boru'''), 'MinWords=15, MaxWords=35')
+= (İstanbul'da bir somun . ! somunlar vida  )
+: 25
+SELECT ts_headline('simple', 'somun ve &amp; uzunca kitaplar kitaplar , çelik o -4 &amp; somunlar <b>kalın</b> , ile çelikler , kitapların <br> www.ornek.com/yol/1', to_tsquery('simple', '(''vida'' | (''up-to-date'' & (''so'' | ''www.ornek.com/yol/1'')))'))
+= (somun ve &amp; uzunca kitaplar kitaplar , çelik o -4 &amp; somunlar  kalın  , ile çelikler , kitapların)
+: 25
+SELECT ts_headline('simple', '', to_tsquery('simple', '''istanbul'''), 'MinWords=1, MaxWords=21')
+= ()
+: 25
+SELECT ts_headline('english', 'http://a.bc/x ve http://a.bc/x 10.5 m² DN-100/PN16 boru www.ornek.com/yol/1 çelikler ! DN-100/PN16 somun vida ! , ve kitapların çelik çelik -4', to_tsquery('english', '''yok'''), 'MinWords=6, MaxWords=7')
+= (http://a.bc/x ve http://a.bc)
+: 25
+SELECT ts_headline('turkish', 'boru x-ray <br>', to_tsquery('turkish', '((''somun'' <3> (''vida'' <2> ''dn'')) & ''boru'')'), 'MaxFragments=-1')
+= !22023
+SELECT ts_headline('turkish', 'boruları boruları ve &amp; up-to-date somun vida x-ray', to_tsquery('turkish', '(''istanbul'':* & ((''so'' | ''çelik'') <3> (''ki'' | ''ki'')))'), 'HighlightAll=true')
+= (boruları boruları ve &amp; up-to-date <b>somun</b> vida x-ray)
+: 25
+SELECT ts_headline('turkish','çelik borular', ''::tsquery)
+= (çelik borular)
+: 25
+SELECT '  ', to_tsvector('simple', '  ')
+= (  ,)
+: 25,3614
+SELECT ' #~@', to_tsvector('simple', ' #~@')
+= ( #~@,)
+: 25,3614
+SELECT ' ''12:5E5', to_tsvector('simple', ' ''12:5E5')
+= ( '12:5E5,'12':1 '5e5':2)
+: 25,3614
+SELECT ' ,3http://', to_tsvector('simple', ' ,3http://')
+= ( ,3http://,'3http':1)
+: 25,3614
+SELECT ' /''@-:abb', to_tsvector('simple', ' /''@-:abb')
+= ( /'@-:abb,'abb':1)
+: 25,3614
+SELECT ' 100abx1;I%,', to_tsvector('simple', ' 100abx1;I%,')
+= ( 100abx1;I%,,'100abx1':1 'i':2)
+: 25,3614
+SELECT ' 3-ıİ', to_tsvector('simple', ' 3-ıİ')
+= ( 3-ıİ,'3':1 'ıi':2)
+: 25,3614
+SELECT ' ;E5''100,.²', to_tsvector('simple', ' ;E5''100,.²')
+= ( ;E5'100,.²,'100':2 'e5':1)
+: 25,3614
+SELECT ' =@;a#aş', to_tsvector('simple', ' =@;a#aş')
+= ( =@;a#aş,'a':1 'aş':2)
+: 25,3614
+SELECT ' I,', to_tsvector('simple', ' I,')
+= ( I,,'i':1)
+: 25,3614
+SELECT ' ab', to_tsvector('simple', ' ab')
+= ( ab,'ab':1)
+: 25,3614
+SELECT ' http://)@100 &amp;', to_tsvector('simple', ' http://)@100 &amp;')
+= ( http://)@100 &amp;,'100':1)
+: 25,3614
+SELECT ' ~# ,&12', to_tsvector('simple', ' ~# ,&12')
+= ( ~# ,&12,'12':1)
+: 25,3614
+SELECT ' ø5/1', to_tsvector('simple', ' ø5/1')
+= ( ø5/1,'ø5/1':1)
+: 25,3614
+SELECT '!!100_', to_tsvector('simple', '!!100_')
+= (!!100_,'100':1)
+: 25,3614
+SELECT '!*~ab2026;', to_tsvector('simple', '!*~ab2026;')
+= (!*~ab2026;,'ab2026':1)
+: 25,3614
+SELECT '!.çelik.) :-', to_tsvector('simple', '!.çelik.) :-')
+= (!.çelik.) :-,'çelik':1)
+: 25,3614
+SELECT '!5www²é&amp; ', to_tsvector('simple', '!5www²é&amp; ')
+= (!5www²é&amp; ,'5www':1 'é':2)
+: 25,3614
+SELECT '!E5', to_tsvector('simple', '!E5')
+= (!E5,'e5':1)
+: 25,3614
+SELECT '!e.I/', to_tsvector('simple', '!e.I/')
+= (!e.I/,'e.i':1)
+: 25,3614
+SELECT '!é+', to_tsvector('simple', '!é+')
+= (!é+,'é':1)
+: 25,3614
+SELECT '#&amp;E5<b><', to_tsvector('simple', '#&amp;E5<b><')
+= (#&amp;E5<b><,'e5':1)
+: 25,3614
+SELECT '#..2026', to_tsvector('simple', '#..2026')
+= (#..2026,'2026':1)
+: 25,3614
+SELECT '#:b', to_tsvector('simple', '#:b')
+= (#:b,'b':1)
+: 25,3614
+SELECT '#>PN1wwwcom''', to_tsvector('simple', '#>PN1wwwcom''')
+= (#>PN1wwwcom','pn1wwwcom':1)
+: 25,3614
+SELECT '#b5', to_tsvector('simple', '#b5')
+= (#b5,'b5':1)
+: 25,3614
+SELECT '#x15dn#&amp;/', to_tsvector('simple', '#x15dn#&amp;/')
+= (#x15dn#&amp;/,'x15dn':1)
+: 25,3614
+SELECT '#şcom:', to_tsvector('simple', '#şcom:')
+= (#şcom:,'şcom':1)
+: 25,3614
+SELECT '%+2026', to_tsvector('simple', '%+2026')
+= (%+2026,'+2026':1)
+: 25,3614
+SELECT '%12-', to_tsvector('simple', '%12-')
+= (%12-,'12':1)
+: 25,3614
+SELECT '%;ıı*&', to_tsvector('simple', '%;ıı*&')
+= (%;ıı*&,'ıı':1)
+: 25,3614
+SELECT '%PN>a', to_tsvector('simple', '%PN>a')
+= (%PN>a,'a':2 'pn':1)
+: 25,3614
+SELECT '%www@.+-', to_tsvector('simple', '%www@.+-')
+= (%www@.+-,'www':1)
+: 25,3614
+SELECT '%ıa', to_tsvector('simple', '%ıa')
+= (%ıa,'ıa':1)
+: 25,3614
+SELECT '&''/', to_tsvector('simple', '&''/')
+= (&'/,)
+: 25,3614
+SELECT '&.x1)-100,', to_tsvector('simple', '&.x1)-100,')
+= (&.x1)-100,,'-100':2 'x1':1)
+: 25,3614
+SELECT '&;dn?PNİ_*', to_tsvector('simple', '&;dn?PNİ_*')
+= (&;dn?PNİ_*,'dn':1 'pni':2)
+: 25,3614
+SELECT '&_', to_tsvector('simple', '&_')
+= (&_,)
+: 25,3614
+SELECT '&amp;&amp;éa3²', to_tsvector('simple', '&amp;&amp;éa3²')
+= (&amp;&amp;éa3²,'éa3':1)
+: 25,3614
+SELECT '&amp;._-', to_tsvector('simple', '&amp;._-')
+= (&amp;._-,)
+: 25,3614
+SELECT '&amp;:comwww(ıwww', to_tsvector('simple', '&amp;:comwww(ıwww')
+= (&amp;:comwww(ıwww,'comwww':1 'ıwww':2)
+: 25,3614
+SELECT '&amp;E512PN!1@', to_tsvector('simple', '&amp;E512PN!1@')
+= (&amp;E512PN!1@,'1':2 'e512pn':1)
+: 25,3614
+SELECT '&amp;bba</b>,', to_tsvector('simple', '&amp;bba</b>,')
+= (&amp;bba</b>,,'bba':1)
+: 25,3614
+SELECT '&amp;wwwx1', to_tsvector('simple', '&amp;wwwx1')
+= (&amp;wwwx1,'wwwx1':1)
+: 25,3614
+SELECT '&ba', to_tsvector('simple', '&ba')
+= (&ba,'ba':1)
+: 25,3614
+SELECT '&~5(</b>/(/', to_tsvector('simple', '&~5(</b>/(/')
+= (&~5(</b>/(/,'5':1)
+: 25,3614
+SELECT '&ı?comE5 ', to_tsvector('simple', '&ı?comE5 ')
+= (&ı?comE5 ,'come5':2 'ı':1)
+: 25,3614
+SELECT '''''+İ é', to_tsvector('simple', '''''+İ é')
+= (''+İ é,'i':1 'é':2)
+: 25,3614
+SELECT '''./</b></b>', to_tsvector('simple', '''./</b></b>')
+= ('./</b></b>,)
+: 25,3614
+SELECT '''3)5+', to_tsvector('simple', '''3)5+')
+= ('3)5+,'3':1 '5':2)
+: 25,3614
+SELECT '''>ı:</b>/', to_tsvector('simple', '''>ı:</b>/')
+= ('>ı:</b>/,'ı':1)
+: 25,3614
+SELECT '''comb100', to_tsvector('simple', '''comb100')
+= ('comb100,'comb100':1)
+: 25,3614
+SELECT '''é/é,/''', to_tsvector('simple', '''é/é,/''')
+= ('é/é,/','é':1,2)
+: 25,3614
+SELECT '(!x1', to_tsvector('simple', '(!x1')
+= ((!x1,'x1':1)
+: 25,3614
+SELECT '(*_', to_tsvector('simple', '(*_')
+= ((*_,)
+: 25,3614
+SELECT '(100', to_tsvector('simple', '(100')
+= ((100,'100':1)
+: 25,3614
+SELECT '(<b>12<2026;', to_tsvector('simple', '(<b>12<2026;')
+= ((<b>12<2026;,'12':1 '2026':2)
+: 25,3614
+SELECT '(I/*bdnhttp://ş', to_tsvector('simple', '(I/*bdnhttp://ş')
+= ((I/*bdnhttp://ş,'i':1 'ş':2)
+: 25,3614
+SELECT '(http://)e%http://ø*', to_tsvector('simple', '(http://)e%http://ø*')
+= ((http://)e%http://ø*,'e':1 'ø':2)
+: 25,3614
+SELECT '(écom', to_tsvector('simple', '(écom')
+= ((écom,'écom':1)
+: 25,3614
+SELECT ')''#dn5-ş', to_tsvector('simple', ')''#dn5-ş')
+= ()'#dn5-ş,'dn5':2 'dn5-ş':1 'ş':3)
+: 25,3614
+SELECT ')./E5b/', to_tsvector('simple', ')./E5b/')
+= ()./E5b/,'/e5b':1)
+: 25,3614
+SELECT ')5', to_tsvector('simple', ')5')
+= ()5,'5':1)
+: 25,3614
+SELECT ')?e', to_tsvector('simple', ')?e')
+= ()?e,'e':1)
+: 25,3614
+SELECT ')b/', to_tsvector('simple', ')b/')
+= ()b/,'b':1)
+: 25,3614
+SELECT ')²I', to_tsvector('simple', ')²I')
+= ()²I,'i':1)
+: 25,3614
+SELECT '* 3é1', to_tsvector('simple', '* 3é1')
+= (* 3é1,'3é1':1)
+: 25,3614
+SELECT '*(', to_tsvector('simple', '*(')
+= (*(,)
+: 25,3614
+SELECT '*.', to_tsvector('simple', '*.')
+= (*.,)
+: 25,3614
+SELECT '*20262026b', to_tsvector('simple', '*20262026b')
+= (*20262026b,'20262026b':1)
+: 25,3614
+SELECT '*=é:x1.', to_tsvector('simple', '*=é:x1.')
+= (*=é:x1.,'x1':2 'é':1)
+: 25,3614
+SELECT '*ab,', to_tsvector('simple', '*ab,')
+= (*ab,,'ab':1)
+: 25,3614
+SELECT '*www2026100)', to_tsvector('simple', '*www2026100)')
+= (*www2026100),'www2026100':1)
+: 25,3614
+SELECT '*øİ!', to_tsvector('simple', '*øİ!')
+= (*øİ!,'øi':1)
+: 25,3614
+SELECT '+&ex1²', to_tsvector('simple', '+&ex1²')
+= (+&ex1²,'ex1':1)
+: 25,3614
+SELECT '+._', to_tsvector('simple', '+._')
+= (+._,)
+: 25,3614
+SELECT '+3com-', to_tsvector('simple', '+3com-')
+= (+3com-,'+3':1 'com':2)
+: 25,3614
+SELECT '+>#tre', to_tsvector('simple', '+>#tre')
+= (+>#tre,'tre':1)
+: 25,3614
+SELECT '+b!é;!%', to_tsvector('simple', '+b!é;!%')
+= (+b!é;!%,'b':1 'é':2)
+: 25,3614
+SELECT '+²11', to_tsvector('simple', '+²11')
+= (+²11,'11':1)
+: 25,3614
+SELECT ',% #', to_tsvector('simple', ',% #')
+= (,% #,)
+: 25,3614
+SELECT ',)/e', to_tsvector('simple', ',)/e')
+= (,)/e,'/e':1)
+: 25,3614
+SELECT ',/.wwwE5-', to_tsvector('simple', ',/.wwwE5-')
+= (,/.wwwE5-,'/.wwwe5-':1)
+: 25,3614
+SELECT ',5//', to_tsvector('simple', ',5//')
+= (,5//,'5':1)
+: 25,3614
+SELECT ',E5/', to_tsvector('simple', ',E5/')
+= (,E5/,'e5':1)
+: 25,3614
+SELECT ',bé#12', to_tsvector('simple', ',bé#12')
+= (,bé#12,'12':2 'bé':1)
+: 25,3614
+SELECT ',²', to_tsvector('simple', ',²')
+= (,²,)
+: 25,3614
+SELECT '- a-', to_tsvector('simple', '- a-')
+= (- a-,'a':1)
+: 25,3614
+SELECT '-%''e&amp;.trwww', to_tsvector('simple', '-%''e&amp;.trwww')
+= (-%'e&amp;.trwww,'e':1 'trwww':2)
+: 25,3614
+SELECT '-(www.øé100', to_tsvector('simple', '-(www.øé100')
+= (-(www.øé100,'www':1 'øé100':2)
+: 25,3614
+SELECT '--*x1tr ', to_tsvector('simple', '--*x1tr ')
+= (--*x1tr ,'x1tr':1)
+: 25,3614
+SELECT '-/-)b%', to_tsvector('simple', '-/-)b%')
+= (-/-)b%,'b':1)
+: 25,3614
+SELECT '-20265@ I2026çelik', to_tsvector('simple', '-20265@ I2026çelik')
+= (-20265@ I2026çelik,'-20265':1 'i2026çelik':2)
+: 25,3614
+SELECT '-;x1', to_tsvector('simple', '-;x1')
+= (-;x1,'x1':1)
+: 25,3614
+SELECT '->#/', to_tsvector('simple', '->#/')
+= (->#/,)
+: 25,3614
+SELECT '-I#', to_tsvector('simple', '-I#')
+= (-I#,'i':1)
+: 25,3614
+SELECT '-abİ', to_tsvector('simple', '-abİ')
+= (-abİ,'abi':1)
+: 25,3614
+SELECT '-dn12com;123a', to_tsvector('simple', '-dn12com;123a')
+= (-dn12com;123a,'123a':2 'dn12com':1)
+: 25,3614
+SELECT '-x1<  </b>1', to_tsvector('simple', '-x1<  </b>1')
+= (-x1<  </b>1,'1':2 'x1':1)
+: 25,3614
+SELECT '-øx1-:', to_tsvector('simple', '-øx1-:')
+= (-øx1-:,'øx1':1)
+: 25,3614
+SELECT '.!com100ab', to_tsvector('simple', '.!com100ab')
+= (.!com100ab,'com100ab':1)
+: 25,3614
+SELECT '.''(</b>>>com', to_tsvector('simple', '.''(</b>>>com')
+= (.'(</b>>>com,'com':1)
+: 25,3614
+SELECT '.+#.5>1;', to_tsvector('simple', '.+#.5>1;')
+= (.+#.5>1;,'1':2 '5':1)
+: 25,3614
+SELECT '.-ab', to_tsvector('simple', '.-ab')
+= (.-ab,'ab':1)
+: 25,3614
+SELECT './a-/www33', to_tsvector('simple', './a-/www33')
+= (./a-/www33,'./a-/www33':1)
+: 25,3614
+SELECT '.1<b>+-12²', to_tsvector('simple', '.1<b>+-12²')
+= (.1<b>+-12²,'-12':2 '1':1)
+: 25,3614
+SELECT '.5ıhttp://', to_tsvector('simple', '.5ıhttp://')
+= (.5ıhttp://,'5ıhttp':1)
+: 25,3614
+SELECT '.<b>com>I +1', to_tsvector('simple', '.<b>com>I +1')
+= (.<b>com>I +1,'+1':3 'com':1 'i':2)
+: 25,3614
+SELECT '.@,com', to_tsvector('simple', '.@,com')
+= (.@,com,'com':1)
+: 25,3614
+SELECT '.PN!', to_tsvector('simple', '.PN!')
+= (.PN!,'pn':1)
+: 25,3614
+SELECT '.b<ab5,_', to_tsvector('simple', '.b<ab5,_')
+= (.b<ab5,_,'ab5':2 'b':1)
+: 25,3614
+SELECT '.www.<b>(', to_tsvector('simple', '.www.<b>(')
+= (.www.<b>(,'www':1)
+: 25,3614
+SELECT '.é', to_tsvector('simple', '.é')
+= (.é,'é':1)
+: 25,3614
+SELECT '.şhttp://', to_tsvector('simple', '.şhttp://')
+= (.şhttp://,'şhttp':1)
+: 25,3614
+SELECT '/#</%', to_tsvector('simple', '/#</%')
+= (/#</%,)
+: 25,3614
+SELECT '/''12-', to_tsvector('simple', '/''12-')
+= (/'12-,'12':1)
+: 25,3614
+SELECT '/,é;x1', to_tsvector('simple', '/,é;x1')
+= (/,é;x1,'x1':2 'é':1)
+: 25,3614
+SELECT '//', to_tsvector('simple', '//')
+= (//,)
+: 25,3614
+SELECT '/1~ab-éİ', to_tsvector('simple', '/1~ab-éİ')
+= (/1~ab-éİ,'/1':1 '~ab-':2 'éi':3)
+: 25,3614
+SELECT '/</PN=I2026http://', to_tsvector('simple', '/</PN=I2026http://')
+= (/</PN=I2026http://,'/pn':1 'i2026http':2)
+: 25,3614
+SELECT '/?(E5tr,(', to_tsvector('simple', '/?(E5tr,(')
+= (/?(E5tr,(,'e5tr':1)
+: 25,3614
+SELECT '/_-abcom', to_tsvector('simple', '/_-abcom')
+= (/_-abcom,'/_-abcom':1)
+: 25,3614
+SELECT '/coméab''#a', to_tsvector('simple', '/coméab''#a')
+= (/coméab'#a,'/com':1 'a':3 'éab':2)
+: 25,3614
+SELECT '/tre', to_tsvector('simple', '/tre')
+= (/tre,'/tre':1)
+: 25,3614
+SELECT '/çelikhttp://İ&amp;!', to_tsvector('simple', '/çelikhttp://İ&amp;!')
+= (/çelikhttp://İ&amp;!,'i':2 'çelikhttp':1)
+: 25,3614
+SELECT '1 1&', to_tsvector('simple', '1 1&')
+= (1 1&,'1':1,2)
+: 25,3614
+SELECT '1,', to_tsvector('simple', '1,')
+= (1,,'1':1)
+: 25,3614
+SELECT '100!100&amp;#', to_tsvector('simple', '100!100&amp;#')
+= (100!100&amp;#,'100':1,2)
+: 25,3614
+SELECT '100()_', to_tsvector('simple', '100()_')
+= (100()_,'100':1)
+: 25,3614
+SELECT '100.53', to_tsvector('simple', '100.53')
+= (100.53,'100.53':1)
+: 25,3614
+SELECT '1002026İ51', to_tsvector('simple', '1002026İ51')
+= (1002026İ51,'1002026i51':1)
+: 25,3614
+SELECT '100@²>5', to_tsvector('simple', '100@²>5')
+= (100@²>5,'100':1 '5':2)
+: 25,3614
+SELECT '100etré&', to_tsvector('simple', '100etré&')
+= (100etré&,'100etré':1)
+: 25,3614
+SELECT '100çelik', to_tsvector('simple', '100çelik')
+= (100çelik,'100çelik':1)
+: 25,3614
+SELECT '11ø100çeliké²</b>', to_tsvector('simple', '11ø100çeliké²</b>')
+= (11ø100çeliké²</b>,'11ø100çeliké':1)
+: 25,3614
+SELECT '12(&*', to_tsvector('simple', '12(&*')
+= (12(&*,'12':1)
+: 25,3614
+SELECT '12/ ;İ', to_tsvector('simple', '12/ ;İ')
+= (12/ ;İ,'12':1 'i':2)
+: 25,3614
+SELECT '12;-;>%', to_tsvector('simple', '12;-;>%')
+= (12;-;>%,'12':1)
+: 25,3614
+SELECT '12E5.', to_tsvector('simple', '12E5.')
+= (12E5.,'12e5':1)
+: 25,3614
+SELECT '12dn;PN<b>', to_tsvector('simple', '12dn;PN<b>')
+= (12dn;PN<b>,'12dn':1 'pn':2)
+: 25,3614
+SELECT '12é>', to_tsvector('simple', '12é>')
+= (12é>,'12é':1)
+: 25,3614
+SELECT '1<+2026', to_tsvector('simple', '1<+2026')
+= (1<+2026,'+2026':2 '1':1)
+: 25,3614
+SELECT '1E5http://>I=@çelik', to_tsvector('simple', '1E5http://>I=@çelik')
+= (1E5http://>I=@çelik,'1e5':1 'i':2 'çelik':3)
+: 25,3614
+SELECT '1e1_', to_tsvector('simple', '1e1_')
+= (1e1_,'1e1':1)
+: 25,3614
+SELECT '1²=ı#İ?', to_tsvector('simple', '1²=ı#İ?')
+= (1²=ı#İ?,'1':1 'i':3 'ı':2)
+: 25,3614
+SELECT '2026!', to_tsvector('simple', '2026!')
+= (2026!,'2026':1)
+: 25,3614
+SELECT '2026*!!>(&', to_tsvector('simple', '2026*!!>(&')
+= (2026*!!>(&,'2026':1)
+: 25,3614
+SELECT '2026.5www', to_tsvector('simple', '2026.5www')
+= (2026.5www,'2026.5':1 'www':2)
+: 25,3614
+SELECT '2026; E5-tr~1', to_tsvector('simple', '2026; E5-tr~1')
+= (2026; E5-tr~1,'2026':1 'e5':3 'e5-tr':2 'tr':4 '~1':5)
+: 25,3614
+SELECT '2026_11E512=;', to_tsvector('simple', '2026_11E512=;')
+= (2026_11E512=;,'11e512':2 '2026':1)
+: 25,3614
+SELECT '2026x1', to_tsvector('simple', '2026x1')
+= (2026x1,'2026x1':1)
+: 25,3614
+SELECT '3!', to_tsvector('simple', '3!')
+= (3!,'3':1)
+: 25,3614
+SELECT '3)''', to_tsvector('simple', '3)''')
+= (3)','3':1)
+: 25,3614
+SELECT '3/1ı_http://*</b>', to_tsvector('simple', '3/1ı_http://*</b>')
+= (3/1ı_http://*</b>,'3/1':1 'ı':2)
+: 25,3614
+SELECT '3</b>I,tr''', to_tsvector('simple', '3</b>I,tr''')
+= (3</b>I,tr','3':1 'i':2 'tr':3)
+: 25,3614
+SELECT '3I-www', to_tsvector('simple', '3I-www')
+= (3I-www,'3i':2 '3i-www':1 'www':3)
+: 25,3614
+SELECT '3tr!ı=', to_tsvector('simple', '3tr!ı=')
+= (3tr!ı=,'3tr':1 'ı':2)
+: 25,3614
+SELECT '3İşE5', to_tsvector('simple', '3İşE5')
+= (3İşE5,'3işe5':1)
+: 25,3614
+SELECT '5&ab-</b>a', to_tsvector('simple', '5&ab-</b>a')
+= (5&ab-</b>a,'5':1 'a':3 'ab':2)
+: 25,3614
+SELECT '5-~!øçelik)>', to_tsvector('simple', '5-~!øçelik)>')
+= (5-~!øçelik)>,'5':1 'øçelik':2)
+: 25,3614
+SELECT '52026E5/', to_tsvector('simple', '52026E5/')
+= (52026E5/,'52026e5':1)
+: 25,3614
+SELECT '5=PNa%;.www', to_tsvector('simple', '5=PNa%;.www')
+= (5=PNa%;.www,'5':1 'pna':2 'www':3)
+: 25,3614
+SELECT '5_PN=ab', to_tsvector('simple', '5_PN=ab')
+= (5_PN=ab,'5':1 'ab':3 'pn':2)
+: 25,3614
+SELECT '5x1~', to_tsvector('simple', '5x1~')
+= (5x1~,'5x1':1)
+: 25,3614
+SELECT ': ee3øcomhttp://', to_tsvector('simple', ': ee3øcomhttp://')
+= (: ee3øcomhttp://,'ee3øcomhttp':1)
+: 25,3614
+SELECT ':,', to_tsvector('simple', ':,')
+= (:,,)
+: 25,3614
+SELECT ':1', to_tsvector('simple', ':1')
+= (:1,'1':1)
+: 25,3614
+SELECT ':;http://_', to_tsvector('simple', ':;http://_')
+= (:;http://_,)
+: 25,3614
+SELECT ':Idn/-', to_tsvector('simple', ':Idn/-')
+= (:Idn/-,'idn':1)
+: 25,3614
+SELECT ':dnİbçelik/~=', to_tsvector('simple', ':dnİbçelik/~=')
+= (:dnİbçelik/~=,'dnibçelik':1)
+: 25,3614
+SELECT ':çelike', to_tsvector('simple', ':çelike')
+= (:çelike,'çelike':1)
+: 25,3614
+SELECT ';!) %', to_tsvector('simple', ';!) %')
+= (;!) %,)
+: 25,3614
+SELECT ';*çelik', to_tsvector('simple', ';*çelik')
+= (;*çelik,'çelik':1)
+: 25,3614
+SELECT ';12çelik, @', to_tsvector('simple', ';12çelik, @')
+= (;12çelik, @,'12çelik':1)
+: 25,3614
+SELECT ';<b>ıePNhttp://', to_tsvector('simple', ';<b>ıePNhttp://')
+= (;<b>ıePNhttp://,'ıepnhttp':1)
+: 25,3614
+SELECT ';_-<+-.ab', to_tsvector('simple', ';_-<+-.ab')
+= (;_-<+-.ab,'ab':1)
+: 25,3614
+SELECT ';http://.²2026şPN)', to_tsvector('simple', ';http://.²2026şPN)')
+= (;http://.²2026şPN),'2026şpn':1)
+: 25,3614
+SELECT ';ø*+', to_tsvector('simple', ';ø*+')
+= (;ø*+,'ø':1)
+: 25,3614
+SELECT '<&amp;''<b>*5* ', to_tsvector('simple', '<&amp;''<b>*5* ')
+= (<&amp;'<b>*5* ,'5':1)
+: 25,3614
+SELECT '<-;dnıhttp://.', to_tsvector('simple', '<-;dnıhttp://.')
+= (<-;dnıhttp://.,'dnıhttp':1)
+: 25,3614
+SELECT '</b>!+tr', to_tsvector('simple', '</b>!+tr')
+= (</b>!+tr,'tr':1)
+: 25,3614
+SELECT '</b>).<b>', to_tsvector('simple', '</b>).<b>')
+= (</b>).<b>,)
+: 25,3614
+SELECT '</b>/tr<b-', to_tsvector('simple', '</b>/tr<b-')
+= (</b>/tr<b-,'/tr':1 'b':2)
+: 25,3614
+SELECT '</b><b>İ²,', to_tsvector('simple', '</b><b>İ²,')
+= (</b><b>İ²,,'i':1)
+: 25,3614
+SELECT '</b>b,', to_tsvector('simple', '</b>b,')
+= (</b>b,,'b':1)
+: 25,3614
+SELECT '</b>é-(ab)tr', to_tsvector('simple', '</b>é-(ab)tr')
+= (</b>é-(ab)tr,'ab':2 'tr':3 'é':1)
+: 25,3614
+SELECT '<12tr+-e<b>', to_tsvector('simple', '<12tr+-e<b>')
+= (<12tr+-e<b>,'12tr':1 'e':2)
+: 25,3614
+SELECT '<;?3øb,(', to_tsvector('simple', '<;?3øb,(')
+= (<;?3øb,(,'3øb':1)
+: 25,3614
+SELECT '<E5şşe&amp;)#', to_tsvector('simple', '<E5şşe&amp;)#')
+= (<E5şşe&amp;)#,'e5şşe':1)
+: 25,3614
+SELECT '<b>%12)=&amp;', to_tsvector('simple', '<b>%12)=&amp;')
+= (<b>%12)=&amp;,'12':1)
+: 25,3614
+SELECT '<b>,/', to_tsvector('simple', '<b>,/')
+= (<b>,/,)
+: 25,3614
+SELECT '<b>100b+&amp;', to_tsvector('simple', '<b>100b+&amp;')
+= (<b>100b+&amp;,'100b':1)
+: 25,3614
+SELECT '<b></b>,</b>ş''', to_tsvector('simple', '<b></b>,</b>ş''')
+= (<b></b>,</b>ş','ş':1)
+: 25,3614
+SELECT '<b>E5.ş', to_tsvector('simple', '<b>E5.ş')
+= (<b>E5.ş,'e5':1 'ş':2)
+: 25,3614
+SELECT '<b>eI 12&amp;', to_tsvector('simple', '<b>eI 12&amp;')
+= (<b>eI 12&amp;,'12':2 'ei':1)
+: 25,3614
+SELECT '<b>øe ²²&', to_tsvector('simple', '<b>øe ²²&')
+= (<b>øe ²²&,'øe':1)
+: 25,3614
+SELECT '<tr''ø', to_tsvector('simple', '<tr''ø')
+= (<tr'ø,'tr':1 'ø':2)
+: 25,3614
+SELECT '<İab', to_tsvector('simple', '<İab')
+= (<İab,'iab':1)
+: 25,3614
+SELECT '=&amp; dn##', to_tsvector('simple', '=&amp; dn##')
+= (=&amp; dn##,'dn':1)
+: 25,3614
+SELECT '=-E5%a', to_tsvector('simple', '=-E5%a')
+= (=-E5%a,'a':2 'e5':1)
+: 25,3614
+SELECT '=:-2026bİ,', to_tsvector('simple', '=:-2026bİ,')
+= (=:-2026bİ,,'-2026':1 'bi':2)
+: 25,3614
+SELECT '=E5&', to_tsvector('simple', '=E5&')
+= (=E5&,'e5':1)
+: 25,3614
+SELECT '=e''trcom', to_tsvector('simple', '=e''trcom')
+= (=e'trcom,'e':1 'trcom':2)
+: 25,3614
+SELECT '=é/-5øwww12', to_tsvector('simple', '=é/-5øwww12')
+= (=é/-5øwww12,'-5':2 'é':1 'øwww12':3)
+: 25,3614
+SELECT '>%http://(1', to_tsvector('simple', '>%http://(1')
+= (>%http://(1,'1':1)
+: 25,3614
+SELECT '>-PNE5', to_tsvector('simple', '>-PNE5')
+= (>-PNE5,'pne5':1)
+: 25,3614
+SELECT '>12+', to_tsvector('simple', '>12+')
+= (>12+,'12':1)
+: 25,3614
+SELECT '>>;-aE5PN', to_tsvector('simple', '>>;-aE5PN')
+= (>>;-aE5PN,'ae5pn':1)
+: 25,3614
+SELECT '>abdn', to_tsvector('simple', '>abdn')
+= (>abdn,'abdn':1)
+: 25,3614
+SELECT '>çelik;(ı;', to_tsvector('simple', '>çelik;(ı;')
+= (>çelik;(ı;,'çelik':1 'ı':2)
+: 25,3614
+SELECT '? ~@&amp;', to_tsvector('simple', '? ~@&amp;')
+= (? ~@&amp;,)
+: 25,3614
+SELECT '?*/', to_tsvector('simple', '?*/')
+= (?*/,)
+: 25,3614
+SELECT '?1(/b', to_tsvector('simple', '?1(/b')
+= (?1(/b,'/b':2 '1':1)
+: 25,3614
+SELECT '?;2026+I', to_tsvector('simple', '?;2026+I')
+= (?;2026+I,'2026':1 'i':2)
+: 25,3614
+SELECT '?I3!', to_tsvector('simple', '?I3!')
+= (?I3!,'i3':1)
+: 25,3614
+SELECT '?e?_ab~E52026', to_tsvector('simple', '?e?_ab~E52026')
+= (?e?_ab~E52026,'ab':2 'e':1 '~e52026':3)
+: 25,3614
+SELECT '?ıa@İ?', to_tsvector('simple', '?ıa@İ?')
+= (?ıa@İ?,'i':2 'ıa':1)
+: 25,3614
+SELECT '@(*İ@', to_tsvector('simple', '@(*İ@')
+= (@(*İ@,'i':1)
+: 25,3614
+SELECT '@/e12', to_tsvector('simple', '@/e12')
+= (@/e12,'/e12':1)
+: 25,3614
+SELECT '@5é', to_tsvector('simple', '@5é')
+= (@5é,'5é':1)
+: 25,3614
+SELECT '@? /3', to_tsvector('simple', '@? /3')
+= (@? /3,'/3':1)
+: 25,3614
+SELECT '@dn-%çelik tr', to_tsvector('simple', '@dn-%çelik tr')
+= (@dn-%çelik tr,'dn':1 'tr':3 'çelik':2)
+: 25,3614
+SELECT '@øşab~:', to_tsvector('simple', '@øşab~:')
+= (@øşab~:,'øşab':1)
+: 25,3614
+SELECT 'E5&Ia3;/_', to_tsvector('simple', 'E5&Ia3;/_')
+= (E5&Ia3;/_,'/_':2 'e5':1)
+: 25,3614
+SELECT 'E5- 1-com,', to_tsvector('simple', 'E5- 1-com,')
+= (E5- 1-com,,'1':2 'com':3 'e5':1)
+: 25,3614
+SELECT 'E53', to_tsvector('simple', 'E53')
+= (E53,'e53':1)
+: 25,3614
+SELECT 'E5=dnécom(~(', to_tsvector('simple', 'E5=dnécom(~(')
+= (E5=dnécom(~(,'dnécom':2 'e5':1)
+: 25,3614
+SELECT 'E5ab/atrab3ø', to_tsvector('simple', 'E5ab/atrab3ø')
+= (E5ab/atrab3ø,'e5ab/atrab3':1 'ø':2)
+: 25,3614
+SELECT 'E5²''btr~.</b>', to_tsvector('simple', 'E5²''btr~.</b>')
+= (E5²'btr~.</b>,'btr':2 'e5':1)
+: 25,3614
+SELECT 'I!=.', to_tsvector('simple', 'I!=.')
+= (I!=.,'i':1)
+: 25,3614
+SELECT 'I..', to_tsvector('simple', 'I..')
+= (I..,'..':2 'i':1)
+: 25,3614
+SELECT 'I1?*a', to_tsvector('simple', 'I1?*a')
+= (I1?*a,'a':2 'i1':1)
+: 25,3614
+SELECT 'I>( x1~', to_tsvector('simple', 'I>( x1~')
+= (I>( x1~,'i':1 'x1':2)
+: 25,3614
+SELECT 'Ib@125+&amp;', to_tsvector('simple', 'Ib@125+&amp;')
+= (Ib@125+&amp;,'125':2 'ib':1)
+: 25,3614
+SELECT 'Iø2026<http://_', to_tsvector('simple', 'Iø2026<http://_')
+= (Iø2026<http://_,'iø2026':1)
+: 25,3614
+SELECT 'PN&amp;e%/?)', to_tsvector('simple', 'PN&amp;e%/?)')
+= (PN&amp;e%/?),'e':2 'pn':1)
+: 25,3614
+SELECT 'PN-<b>*!PN-', to_tsvector('simple', 'PN-<b>*!PN-')
+= (PN-<b>*!PN-,'pn':1,2)
+: 25,3614
+SELECT 'PN2026.', to_tsvector('simple', 'PN2026.')
+= (PN2026.,'pn2026':1)
+: 25,3614
+SELECT 'PN?', to_tsvector('simple', 'PN?')
+= (PN?,'pn':1)
+: 25,3614
+SELECT 'PNahttp://!', to_tsvector('simple', 'PNahttp://!')
+= (PNahttp://!,)
+: 25,3614
+SELECT 'PNx15²~-', to_tsvector('simple', 'PNx15²~-')
+= (PNx15²~-,'pnx15':1)
+: 25,3614
+SELECT 'PNşI', to_tsvector('simple', 'PNşI')
+= (PNşI,'pnşi':1)
+: 25,3614
+SELECT '_(!,', to_tsvector('simple', '_(!,')
+= (_(!,,)
+: 25,3614
+SELECT '_.?', to_tsvector('simple', '_.?')
+= (_.?,)
+: 25,3614
+SELECT '_5)', to_tsvector('simple', '_5)')
+= (_5),'5':1)
+: 25,3614
+SELECT '_>_com5%+', to_tsvector('simple', '_>_com5%+')
+= (_>_com5%+,'com5':1)
+: 25,3614
+SELECT '_abbI%PN é', to_tsvector('simple', '_abbI%PN é')
+= (_abbI%PN é,'abbi':1 'pn':2 'é':3)
+: 25,3614
+SELECT '_www_1=', to_tsvector('simple', '_www_1=')
+= (_www_1=,'1':2 'www':1)
+: 25,3614
+SELECT 'a ', to_tsvector('simple', 'a ')
+= (a ,'a':1)
+: 25,3614
+SELECT 'a(.tr.-1', to_tsvector('simple', 'a(.tr.-1')
+= (a(.tr.-1,'-1':3 'a':1 'tr':2)
+: 25,3614
+SELECT 'a/@', to_tsvector('simple', 'a/@')
+= (a/@,'a':1)
+: 25,3614
+SELECT 'a:2026comcomdn', to_tsvector('simple', 'a:2026comcomdn')
+= (a:2026comcomdn,'2026comcomdn':2 'a':1)
+: 25,3614
+SELECT 'aE5!éé?,~', to_tsvector('simple', 'aE5!éé?,~')
+= (aE5!éé?,~,'ae5':1 'éé':2)
+: 25,3614
+SELECT 'ab#5&²:é', to_tsvector('simple', 'ab#5&²:é')
+= (ab#5&²:é,'5':2 'ab':1 'é':3)
+: 25,3614
+SELECT 'ab+-ı=', to_tsvector('simple', 'ab+-ı=')
+= (ab+-ı=,'ab':1 'ı':2)
+: 25,3614
+SELECT 'ab/com@', to_tsvector('simple', 'ab/com@')
+= (ab/com@,'ab/com':1)
+: 25,3614
+SELECT 'ab</b>çelikı_2026#?', to_tsvector('simple', 'ab</b>çelikı_2026#?')
+= (ab</b>çelikı_2026#?,'2026':3 'ab':1 'çelikı':2)
+: 25,3614
+SELECT 'abI>#bab,''', to_tsvector('simple', 'abI>#bab,''')
+= (abI>#bab,','abi':1 'bab':2)
+: 25,3614
+SELECT 'abhttp://(http://', to_tsvector('simple', 'abhttp://(http://')
+= (abhttp://(http://,)
+: 25,3614
+SELECT 'abİE5dnI12', to_tsvector('simple', 'abİE5dnI12')
+= (abİE5dnI12,'abie5dni12':1)
+: 25,3614
+SELECT 'açelik<2026wwwwwwx1>', to_tsvector('simple', 'açelik<2026wwwwwwx1>')
+= (açelik<2026wwwwwwx1>,'2026wwwwwwx1':2 'açelik':1)
+: 25,3614
+SELECT 'b%', to_tsvector('simple', 'b%')
+= (b%,'b':1)
+: 25,3614
+SELECT 'b,#', to_tsvector('simple', 'b,#')
+= (b,#,'b':1)
+: 25,3614
+SELECT 'b100-%www', to_tsvector('simple', 'b100-%www')
+= (b100-%www,'b100':1 'www':2)
+: 25,3614
+SELECT 'b;ş.ø', to_tsvector('simple', 'b;ş.ø')
+= (b;ş.ø,'b':1 'ø':3 'ş':2)
+: 25,3614
+SELECT 'b_', to_tsvector('simple', 'b_')
+= (b_,'b':1)
+: 25,3614
+SELECT 'btr', to_tsvector('simple', 'btr')
+= (btr,'btr':1)
+: 25,3614
+SELECT 'bøşI/', to_tsvector('simple', 'bøşI/')
+= (bøşI/,'bøşi':1)
+: 25,3614
+SELECT 'com&:@&', to_tsvector('simple', 'com&:@&')
+= (com&:@&,'com':1)
+: 25,3614
+SELECT 'com-&amp;', to_tsvector('simple', 'com-&amp;')
+= (com-&amp;,'com':1)
+: 25,3614
+SELECT 'com12 com.çelikdn', to_tsvector('simple', 'com12 com.çelikdn')
+= (com12 com.çelikdn,'com':2 'com12':1 'çelikdn':3)
+: 25,3614
+SELECT 'com<I', to_tsvector('simple', 'com<I')
+= (com<I,'com':1 'i':2)
+: 25,3614
+SELECT 'comI<<b> çelik', to_tsvector('simple', 'comI<<b> çelik')
+= (comI<<b> çelik,'comi':1 'çelik':2)
+: 25,3614
+SELECT 'come_Ihttp://', to_tsvector('simple', 'come_Ihttp://')
+= (come_Ihttp://,'come':1)
+: 25,3614
+SELECT 'com²ş=İ<b>', to_tsvector('simple', 'com²ş=İ<b>')
+= (com²ş=İ<b>,'com':1 'i':3 'ş':2)
+: 25,3614
+SELECT 'comşa&amp;1', to_tsvector('simple', 'comşa&amp;1')
+= (comşa&amp;1,'1':2 'comşa':1)
+: 25,3614
+SELECT 'dn&amp;com', to_tsvector('simple', 'dn&amp;com')
+= (dn&amp;com,'com':2 'dn':1)
+: 25,3614
+SELECT 'dn.*www* ø', to_tsvector('simple', 'dn.*www* ø')
+= (dn.*www* ø,'dn':1 'www':2 'ø':3)
+: 25,3614
+SELECT 'dn2026:', to_tsvector('simple', 'dn2026:')
+= (dn2026:,'dn2026':1)
+: 25,3614
+SELECT 'dn=E5', to_tsvector('simple', 'dn=E5')
+= (dn=E5,'dn':1 'e5':2)
+: 25,3614
+SELECT 'dnabİştrhttp://1', to_tsvector('simple', 'dnabİştrhttp://1')
+= (dnabİştrhttp://1,'/1':2 'dnabiştrhttp':1)
+: 25,3614
+SELECT 'dnçelik', to_tsvector('simple', 'dnçelik')
+= (dnçelik,'dnçelik':1)
+: 25,3614
+SELECT 'e %&amp;çelik1', to_tsvector('simple', 'e %&amp;çelik1')
+= (e %&amp;çelik1,'e':1 'çelik1':2)
+: 25,3614
+SELECT 'e*e''%II', to_tsvector('simple', 'e*e''%II')
+= (e*e'%II,'e':1,2 'ii':3)
+: 25,3614
+SELECT 'e/com', to_tsvector('simple', 'e/com')
+= (e/com,'e/com':1)
+: 25,3614
+SELECT 'e;İé12(<', to_tsvector('simple', 'e;İé12(<')
+= (e;İé12(<,'e':1 'ié12':2)
+: 25,3614
+SELECT 'ePN<&=:+', to_tsvector('simple', 'ePN<&=:+')
+= (ePN<&=:+,'epn':1)
+: 25,3614
+SELECT 'etr!!.PNI', to_tsvector('simple', 'etr!!.PNI')
+= (etr!!.PNI,'etr':1 'pni':2)
+: 25,3614
+SELECT 'eı</b>', to_tsvector('simple', 'eı</b>')
+= (eı</b>,'eı':1)
+: 25,3614
+SELECT 'http://)/:%', to_tsvector('simple', 'http://)/:%')
+= (http://)/:%,)
+: 25,3614
+SELECT 'http:///', to_tsvector('simple', 'http:///')
+= (http:///,)
+: 25,3614
+SELECT 'http://52026!100ab12#', to_tsvector('simple', 'http://52026!100ab12#')
+= (http://52026!100ab12#,'100ab12':2 '52026':1)
+: 25,3614
+SELECT 'http://?.a<b>', to_tsvector('simple', 'http://?.a<b>')
+= (http://?.a<b>,'a':1)
+: 25,3614
+SELECT 'http://bb.1,?²', to_tsvector('simple', 'http://bb.1,?²')
+= (http://bb.1,?²,'bb.1':1)
+: 25,3614
+SELECT 'http://çelik!5-5 ', to_tsvector('simple', 'http://çelik!5-5 ')
+= (http://çelik!5-5 ,'-5':3 '5':2 'çelik':1)
+: 25,3614
+SELECT 'tr#é1PN', to_tsvector('simple', 'tr#é1PN')
+= (tr#é1PN,'tr':1 'é1pn':2)
+: 25,3614
+SELECT 'tr-a', to_tsvector('simple', 'tr-a')
+= (tr-a,'a':3 'tr':2 'tr-a':1)
+: 25,3614
+SELECT 'tr122026=.', to_tsvector('simple', 'tr122026=.')
+= (tr122026=.,'tr122026':1)
+: 25,3614
+SELECT 'tr</b><<', to_tsvector('simple', 'tr</b><<')
+= (tr</b><<,'tr':1)
+: 25,3614
+SELECT 'trPN', to_tsvector('simple', 'trPN')
+= (trPN,'trpn':1)
+: 25,3614
+SELECT 'trdntr</b>', to_tsvector('simple', 'trdntr</b>')
+= (trdntr</b>,'trdntr':1)
+: 25,3614
+SELECT 'tré~,', to_tsvector('simple', 'tré~,')
+= (tré~,,'tré':1)
+: 25,3614
+SELECT 'www%=<;?*', to_tsvector('simple', 'www%=<;?*')
+= (www%=<;?*,'www':1)
+: 25,3614
+SELECT 'www,şø', to_tsvector('simple', 'www,şø')
+= (www,şø,'www':1 'şø':2)
+: 25,3614
+SELECT 'www3', to_tsvector('simple', 'www3')
+= (www3,'www3':1)
+: 25,3614
+SELECT 'www>2026', to_tsvector('simple', 'www>2026')
+= (www>2026,'2026':2 'www':1)
+: 25,3614
+SELECT 'wwwbtr:1', to_tsvector('simple', 'wwwbtr:1')
+= (wwwbtr:1,'1':2 'wwwbtr':1)
+: 25,3614
+SELECT 'www²*?(é ', to_tsvector('simple', 'www²*?(é ')
+= (www²*?(é ,'www':1 'é':2)
+: 25,3614
+SELECT 'x1 ı', to_tsvector('simple', 'x1 ı')
+= (x1 ı,'x1':1 'ı':2)
+: 25,3614
+SELECT 'x1*²', to_tsvector('simple', 'x1*²')
+= (x1*²,'x1':1)
+: 25,3614
+SELECT 'x111/?şı', to_tsvector('simple', 'x111/?şı')
+= (x111/?şı,'x111':1 'şı':2)
+: 25,3614
+SELECT 'x1<b>+3E5/', to_tsvector('simple', 'x1<b>+3E5/')
+= (x1<b>+3E5/,'+3e5':2 'x1':1)
+: 25,3614
+SELECT 'x1_?a', to_tsvector('simple', 'x1_?a')
+= (x1_?a,'a':2 'x1':1)
+: 25,3614
+SELECT 'x1www5>é', to_tsvector('simple', 'x1www5>é')
+= (x1www5>é,'x1www5':1 'é':2)
+: 25,3614
+SELECT 'x1ı', to_tsvector('simple', 'x1ı')
+= (x1ı,'x1ı':1)
+: 25,3614
+SELECT '~'',', to_tsvector('simple', '~'',')
+= (~',,)
+: 25,3614
+SELECT '~//1', to_tsvector('simple', '~//1')
+= (~//1,'/1':1)
+: 25,3614
+SELECT '~5çelik/e:', to_tsvector('simple', '~5çelik/e:')
+= (~5çelik/e:,'/e':3 '~5':1 'çelik':2)
+: 25,3614
+SELECT '~@+,İ=www²', to_tsvector('simple', '~@+,İ=www²')
+= (~@+,İ=www²,'i':1 'www':2)
+: 25,3614
+SELECT '~etr%-%', to_tsvector('simple', '~etr%-%')
+= (~etr%-%,'~etr':1)
+: 25,3614
+SELECT '~ı ', to_tsvector('simple', '~ı ')
+= (~ı ,'ı':1)
+: 25,3614
+SELECT '²( 2026', to_tsvector('simple', '²( 2026')
+= (²( 2026,'2026':1)
+: 25,3614
+SELECT '²/ 12com-e', to_tsvector('simple', '²/ 12com-e')
+= (²/ 12com-e,'12com':2 '12com-e':1 'e':3)
+: 25,3614
+SELECT '²</b>PN1?', to_tsvector('simple', '²</b>PN1?')
+= (²</b>PN1?,'pn1':1)
+: 25,3614
+SELECT '²ab''&%²', to_tsvector('simple', '²ab''&%²')
+= (²ab'&%²,'ab':1)
+: 25,3614
+SELECT '²ø=com', to_tsvector('simple', '²ø=com')
+= (²ø=com,'com':2 'ø':1)
+: 25,3614
+SELECT 'çelik&amp;%;b100²', to_tsvector('simple', 'çelik&amp;%;b100²')
+= (çelik&amp;%;b100²,'b100':2 'çelik':1)
+: 25,3614
+SELECT 'çelik-çelik,2026', to_tsvector('simple', 'çelik-çelik,2026')
+= (çelik-çelik,2026,'2026':4 'çelik':2,3 'çelik-çelik':1)
+: 25,3614
+SELECT 'çelik3tr</b>', to_tsvector('simple', 'çelik3tr</b>')
+= (çelik3tr</b>,'çelik3tr':1)
+: 25,3614
+SELECT 'çelikE512)é@;', to_tsvector('simple', 'çelikE512)é@;')
+= (çelikE512)é@;,'çelike512':1 'é':2)
+: 25,3614
+SELECT 'çelike%http://;PN@a', to_tsvector('simple', 'çelike%http://;PN@a')
+= (çelike%http://;PN@a,'a':3 'pn':2 'çelike':1)
+: 25,3614
+SELECT 'çelik²?²>&amp;&/', to_tsvector('simple', 'çelik²?²>&amp;&/')
+= (çelik²?²>&amp;&/,'çelik':1)
+: 25,3614
+SELECT 'é 3', to_tsvector('simple', 'é 3')
+= (é 3,'3':2 'é':1)
+: 25,3614
+SELECT 'é(x1~100', to_tsvector('simple', 'é(x1~100')
+= (é(x1~100,'x1':2 '~100':3 'é':1)
+: 25,3614
+SELECT 'é/)e-<b>b100', to_tsvector('simple', 'é/)e-<b>b100')
+= (é/)e-<b>b100,'b100':3 'e':2 'é':1)
+: 25,3614
+SELECT 'é5<b>&amp;', to_tsvector('simple', 'é5<b>&amp;')
+= (é5<b>&amp;,'é5':1)
+: 25,3614
+SELECT 'éE5_:a2026', to_tsvector('simple', 'éE5_:a2026')
+= (éE5_:a2026,'a2026':2 'ée5':1)
+: 25,3614
+SELECT 'éhttp://e-PNa!</b>', to_tsvector('simple', 'éhttp://e-PNa!</b>')
+= (éhttp://e-PNa!</b>,'/e-pna':2 'éhttp':1)
+: 25,3614
+SELECT 'éİ²ab2026%²<', to_tsvector('simple', 'éİ²ab2026%²<')
+= (éİ²ab2026%²<,'ab2026':2 'éi':1)
+: 25,3614
+SELECT 'ø%.www<', to_tsvector('simple', 'ø%.www<')
+= (ø%.www<,'www':2 'ø':1)
+: 25,3614
+SELECT 'ø,²/', to_tsvector('simple', 'ø,²/')
+= (ø,²/,'ø':1)
+: 25,3614
+SELECT 'ø12,comhttp://;', to_tsvector('simple', 'ø12,comhttp://;')
+= (ø12,comhttp://;,'ø12':1)
+: 25,3614
+SELECT 'ø</b>ée', to_tsvector('simple', 'ø</b>ée')
+= (ø</b>ée,'ée':2 'ø':1)
+: 25,3614
+SELECT 'øIE5a!!</b>', to_tsvector('simple', 'øIE5a!!</b>')
+= (øIE5a!!</b>,'øie5a':1)
+: 25,3614
+SELECT 'ødn?>-', to_tsvector('simple', 'ødn?>-')
+= (ødn?>-,'ødn':1)
+: 25,3614
+SELECT 'øçelik+', to_tsvector('simple', 'øçelik+')
+= (øçelik+,'øçelik':1)
+: 25,3614
+SELECT 'İ#', to_tsvector('simple', 'İ#')
+= (İ#,'i':1)
+: 25,3614
+SELECT 'İ)a', to_tsvector('simple', 'İ)a')
+= (İ)a,'a':2 'i':1)
+: 25,3614
+SELECT 'İ.-a&dn%I', to_tsvector('simple', 'İ.-a&dn%I')
+= (İ.-a&dn%I,'a':2 'dn':3 'i':1,4)
+: 25,3614
+SELECT 'İ:aİ!ş<', to_tsvector('simple', 'İ:aİ!ş<')
+= (İ:aİ!ş<,'ai':2 'i':1 'ş':3)
+: 25,3614
+SELECT 'İE5', to_tsvector('simple', 'İE5')
+= (İE5,'ie5':1)
+: 25,3614
+SELECT 'İtrçelik2026</b>', to_tsvector('simple', 'İtrçelik2026</b>')
+= (İtrçelik2026</b>,'itrçelik2026':1)
+: 25,3614
+SELECT 'İİ+', to_tsvector('simple', 'İİ+')
+= (İİ+,'ii':1)
+: 25,3614
+SELECT 'ı&;''-', to_tsvector('simple', 'ı&;''-')
+= (ı&;'-,'ı':1)
+: 25,3614
+SELECT 'ı-3/a', to_tsvector('simple', 'ı-3/a')
+= (ı-3/a,'-3':2 '/a':3 'ı':1)
+: 25,3614
+SELECT 'ı1005*100123/', to_tsvector('simple', 'ı1005*100123/')
+= (ı1005*100123/,'100123':2 'ı1005':1)
+: 25,3614
+SELECT 'ı<'' &', to_tsvector('simple', 'ı<'' &')
+= (ı<' &,'ı':1)
+: 25,3614
+SELECT 'ıPN', to_tsvector('simple', 'ıPN')
+= (ıPN,'ıpn':1)
+: 25,3614
+SELECT 'ıtr<<b>a5', to_tsvector('simple', 'ıtr<<b>a5')
+= (ıtr<<b>a5,'a5':2 'ıtr':1)
+: 25,3614
+SELECT 'ış+', to_tsvector('simple', 'ış+')
+= (ış+,'ış':1)
+: 25,3614
+SELECT 'ş*2026~-a', to_tsvector('simple', 'ş*2026~-a')
+= (ş*2026~-a,'2026':2 'a':3 'ş':1)
+: 25,3614
+SELECT 'ş/@)+', to_tsvector('simple', 'ş/@)+')
+= (ş/@)+,'ş':1)
+: 25,3614
+SELECT 'ş<', to_tsvector('simple', 'ş<')
+= (ş<,'ş':1)
+: 25,3614
+SELECT 'şPN?-ı<', to_tsvector('simple', 'şPN?-ı<')
+= (şPN?-ı<,'ı':2 'şpn':1)
+: 25,3614
+SELECT 'ştr+', to_tsvector('simple', 'ştr+')
+= (ştr+,'ştr':1)
+: 25,3614
+SELECT 'şø.www ', to_tsvector('simple', 'şø.www ')
+= (şø.www ,'www':2 'şø':1)
+: 25,3614

@@ -649,12 +649,16 @@ impl JsonIndex {
         if self.predicate.is_none() && self.expressions.is_empty() {
             return Ok(());
         }
+        if matches!(self.kind, JsonIndexKind::Gin) {
+            return self.gin_tokens(schema, row_bytes).map(|_| ());
+        }
         self.extract_keys_for_row(schema, &[0; 8], row_bytes, &mut Vec::new()).map(|_| ())
     }
 
     pub(crate) fn columns(&self) -> Vec<usize> {
         match &self.kind {
             JsonIndexKind::CompositeBTree { col_indices } => col_indices.clone(),
+            _ if !self.expressions.is_empty() => vec![EXPRESSION],
             _ => vec![self.json_col_idx],
         }
     }
@@ -739,13 +743,43 @@ impl JsonIndex {
         }
     }
 
-    /// The keys of a document or, if the column is a `tsvector`, the lexemes of it.
-    fn gin_tokens(&self, schema: &TableSchema, value: &[u8]) -> Result<Vec<Vec<u8>>> {
-        if schema.columns[self.json_col_idx].data_type != DataType::Text {
-            return Ok(extract_gin_doc_tokens(DjbRef::new(value)?));
+    /// The keys of the document in a row or, of a `tsvector`, the lexemes. Each is there once, in order.
+    fn gin_tokens(&self, schema: &TableSchema, row_bytes: &[u8]) -> Result<Vec<Vec<u8>>> {
+        if !self.row_matches_predicate(schema, row_bytes)? {
+            return Ok(vec![]);
         }
-        let text = std::str::from_utf8(value).map_err(|_| DovetailError::sql("XX001", "a tsvector is not valid text"))?;
-        Ok(TsVector::parse(text)?.0.iter().map(|l| lexeme_token(&l.text).to_vec()).collect())
+        let view = RowView::new(row_bytes, schema)?;
+        let lexemes = |text: &str| Ok::<_, DovetailError>(TsVector::parse(text)?.0.iter().map(|l| lexeme_token(&l.text).to_vec()).collect());
+        let mut tokens: Vec<Vec<u8>> = if let Some(e) = self.expressions.first() {
+            match e.value(&view.decode_all())? {
+                Value::Text(text) => lexemes(&text)?,
+                _ => vec![],
+            }
+        } else {
+            match view.get_bytes(self.json_col_idx) {
+                Some(value) if schema.columns[self.json_col_idx].data_type == DataType::Text => {
+                    lexemes(std::str::from_utf8(value).map_err(|_| DovetailError::sql("XX001", "a tsvector is not valid text"))?)?
+                }
+                Some(value) => extract_gin_doc_tokens(DjbRef::new(value)?),
+                None => vec![],
+            }
+        };
+        tokens.sort_unstable();
+        tokens.dedup();
+        Ok(tokens)
+    }
+
+    /// If two versions of a row have the same values where a GIN index looks.
+    fn has_same_source(&self, schema: &TableSchema, old: &[u8], new: &[u8]) -> Result<bool> {
+        if self.predicate.is_some() {
+            return Ok(false);
+        }
+        let (old, new) = (RowView::new(old, schema)?, RowView::new(new, schema)?);
+        let is_same = |c: &usize| old.get_value(*c) == new.get_value(*c);
+        Ok(match self.expressions.first() {
+            Some(e) => e.columns.iter().all(is_same),
+            None => is_same(&self.json_col_idx),
+        })
     }
 
     /// Returns whether a key has a NULL in it that makes it different from all others.
@@ -816,22 +850,15 @@ impl JsonIndex {
             keys.iter().for_each(|key| entries.add(key));
             return Ok(());
         }
-        if !self.row_matches_predicate(schema, row_bytes)? {
+        if matches!(self.kind, JsonIndexKind::Gin) {
+            let tokens = self.gin_tokens(schema, row_bytes)?;
+            tokens.iter().for_each(|token| entries.add(&(&token[..], decode_i64_key(pk_be))));
             return Ok(());
         }
-        let view = RowView::new(row_bytes, schema)?;
-        if view.is_null(self.json_col_idx) {
-            return Ok(());
-        }
-        if matches!(self.kind, JsonIndexKind::Fts) {
-            if let Some(text) = view.get_str(self.json_col_idx) {
+        if self.row_matches_predicate(schema, row_bytes)? {
+            if let Some(text) = RowView::new(row_bytes, schema)?.get_str(self.json_col_idx) {
                 crate::fts::add_expected_entries(pk_be, text, entries);
             }
-        } else if let Some(djb) = view.get_bytes(self.json_col_idx) {
-            let mut tokens = self.gin_tokens(schema, djb)?;
-            tokens.sort_unstable();
-            tokens.dedup();
-            tokens.iter().for_each(|token| entries.add(&(&token[..], decode_i64_key(pk_be))));
         }
         Ok(())
     }
@@ -1019,6 +1046,9 @@ impl JsonIndex {
             }
             return Ok(());
         }
+        if matches!(self.kind, JsonIndexKind::Gin) && self.has_same_source(schema, old_row_bytes, new_row_bytes)? {
+            return Ok(());
+        }
         self.unindex_row(schema, pk_be, old_row_bytes, lsn)?;
         self.index_row(schema, pk_be, new_row_bytes, lsn)
     }
@@ -1053,16 +1083,7 @@ impl JsonIndex {
             return Ok(());
         }
         if matches!(self.kind, JsonIndexKind::Gin) {
-            if !self.row_matches_predicate(schema, row_bytes)? {
-                return Ok(());
-            }
-            let view = RowView::new(row_bytes, schema)?;
-            let Some(djb_bytes) = view.get_bytes(self.json_col_idx) else {
-                return Ok(());
-            };
-            let mut tokens = self.gin_tokens(schema, djb_bytes)?;
-            tokens.sort_unstable();
-            tokens.dedup();
+            let tokens = self.gin_tokens(schema, row_bytes)?;
             let ord = pk_to_ordered_u64(decode_i64_key(pk_be));
             let bucket_hi = ord >> 9;
             let off = (ord & 0x1FF) as u16;
@@ -1125,16 +1146,7 @@ impl JsonIndex {
             return Ok(());
         }
         if matches!(self.kind, JsonIndexKind::Gin) {
-            if !self.row_matches_predicate(schema, old_row_bytes)? {
-                return Ok(());
-            }
-            let view = RowView::new(old_row_bytes, schema)?;
-            let Some(djb_bytes) = view.get_bytes(self.json_col_idx) else {
-                return Ok(());
-            };
-            let mut tokens = self.gin_tokens(schema, djb_bytes)?;
-            tokens.sort_unstable();
-            tokens.dedup();
+            let tokens = self.gin_tokens(schema, old_row_bytes)?;
             let ord = pk_to_ordered_u64(decode_i64_key(pk_be));
             let bucket_hi = ord >> 9;
             let off = (ord & 0x1FF) as u16;
@@ -1249,49 +1261,17 @@ impl JsonIndex {
                     Default::default(),
                 );
                 for (pk_be, old_b, new_b) in deltas {
-                    let old_djb = if let Some(ref b) = old_b {
-                        if self.row_matches_predicate(schema, b)? {
-                            RowView::new(b, schema)?.get_bytes(self.json_col_idx)
-                        } else {
-                            None
+                    if let (Some(old), Some(new)) = (old_b, new_b) {
+                        if self.has_same_source(schema, old, new)? {
+                            continue;
                         }
-                    } else {
-                        None
-                    };
-                    let new_djb = if let Some(ref b) = new_b {
-                        if self.row_matches_predicate(schema, b)? {
-                            RowView::new(b, schema)?.get_bytes(self.json_col_idx)
-                        } else {
-                            None
-                        }
-                    } else {
-                        None
-                    };
-                    if old_djb == new_djb {
-                        continue;
                     }
                     let ord = pk_to_ordered_u64(decode_i64_key(pk_be));
                     let bucket_hi = ord >> 9;
                     let off = (ord & 0x1FF) as u16;
 
-                    let mut old_toks = match old_djb {
-                        Some(bytes) => {
-                            let mut t = self.gin_tokens(schema, bytes)?;
-                            t.sort_unstable();
-                            t.dedup();
-                            t
-                        }
-                        None => Vec::new(),
-                    };
-                    let mut new_toks = match new_djb {
-                        Some(bytes) => {
-                            let mut t = self.gin_tokens(schema, bytes)?;
-                            t.sort_unstable();
-                            t.dedup();
-                            t
-                        }
-                        None => Vec::new(),
-                    };
+                    let tokens = |row: &Option<Vec<u8>>| row.as_ref().map_or_else(|| Ok(vec![]), |b| self.gin_tokens(schema, b));
+                    let (mut old_toks, mut new_toks) = (tokens(old_b)?, tokens(new_b)?);
                     // Two-pointer diff: skip tokens unchanged between old and new JSONB docs!
                     let (mut i, mut j) = (0usize, 0usize);
                     while i < old_toks.len() && j < new_toks.len() {
@@ -1427,15 +1407,8 @@ impl JsonIndex {
             let mut by_token: std::collections::HashMap<Vec<u8>, Vec<u64>> =
                 std::collections::HashMap::new();
             for (pk_be, row_bytes) in rows {
-                if !self.row_matches_predicate(schema, row_bytes)? {
-                    continue;
-                }
-                let view = RowView::new(row_bytes, schema)?;
-                let Some(djb_bytes) = view.get_bytes(self.json_col_idx) else {
-                    continue;
-                };
                 let ord = pk_to_ordered_u64(decode_i64_key(pk_be));
-                for tok in self.gin_tokens(schema, djb_bytes)? {
+                for tok in self.gin_tokens(schema, row_bytes)? {
                     by_token.entry(tok).or_default().push(ord);
                 }
             }
@@ -1630,31 +1603,18 @@ impl JsonIndex {
             JsonIndexKind::Gin => {
                 let mut by_token: std::collections::HashMap<Vec<u8>, Vec<u64>> =
                     std::collections::HashMap::new();
-                let col_idx = self.json_col_idx;
                 let mut err_opt: Option<DovetailError> = None;
                 table_tree.scan_range(None, None, |k, bytes| {
                     if k.len() == 8 {
                         if let Ok(view) = RowView::new(bytes, schema) {
                             if is_visible(view.xmin(), view.xmax()) {
-                                match self.row_matches_predicate(schema, bytes) {
-                                    Ok(true) => {
-                                        if let Some(djb_bytes) = view.get_bytes(col_idx) {
-                                            let tokens = match self.gin_tokens(schema, djb_bytes) {
-                                                Ok(tokens) => tokens,
-                                                Err(e) => {
-                                                    err_opt = Some(e);
-                                                    return false;
-                                                }
-                                            };
-                                            let mut pk_be = [0u8; 8];
-                                            pk_be.copy_from_slice(k);
-                                            let ord = pk_to_ordered_u64(decode_i64_key(&pk_be));
-                                            for tok in tokens {
-                                                by_token.entry(tok).or_default().push(ord);
-                                            }
+                                match self.gin_tokens(schema, bytes) {
+                                    Ok(tokens) => {
+                                        let ord = pk_to_ordered_u64(decode_i64_key(k));
+                                        for tok in tokens {
+                                            by_token.entry(tok).or_default().push(ord);
                                         }
                                     }
-                                    Ok(false) => {}
                                     Err(e) => {
                                         err_opt = Some(e);
                                         return false;
@@ -1778,12 +1738,8 @@ impl JsonIndex {
         };
         match self.kind {
             JsonIndexKind::Gin => {
-                if self.row_matches_predicate(schema, row_bytes)? {
-                    if let Some(djb) = RowView::new(row_bytes, schema)?.get_bytes(self.json_col_idx) {
-                        let tokens = self.gin_tokens(schema, djb)?;
-                        out.extend(tokens.iter().map(|t| with_pk([&[GIN_BUCKET_TAG], t, &[0]])));
-                    }
-                }
+                let tokens = self.gin_tokens(schema, row_bytes)?;
+                out.extend(tokens.iter().map(|t| with_pk([&[GIN_BUCKET_TAG], t, &[0]])));
             }
             JsonIndexKind::Fts => {
                 if self.row_matches_predicate(schema, row_bytes)? {

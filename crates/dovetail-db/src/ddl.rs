@@ -1950,7 +1950,8 @@ impl<'d> Ddl<'d> {
                 if !include.is_empty() {
                     return error("0A000", format!("access method \"{method}\" does not support included columns"));
                 }
-                if columns.len() > 1 || !expressions.is_empty() || path.is_some() || create.predicate.is_some() {
+                let is_search = create.method == IndexMethod::Gin && *ty == SqlType::TsVector;
+                if columns.len() > 1 || !expressions.is_empty() && !is_search || path.is_some() || create.predicate.is_some() {
                     return Err(DovetailError::unsupported(format!("a {method} index on more than one whole column")));
                 }
                 match (create.method, ty.base()) {

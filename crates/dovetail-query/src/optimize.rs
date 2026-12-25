@@ -684,11 +684,14 @@ fn access(scan: &Scan, conditions: &[Expr], is_known: &dyn Fn(&Expr) -> bool) ->
                 }
             }
             IndexKind::Gin => {
+                let column = match def.columns[0].checked_sub(EXPRESSION) {
+                    Some(i) => expressions[i].clone(),
+                    None => Expr::Column(scan.offset + def.columns[0]),
+                };
                 for condition in conditions {
                     let Expr::Call(call) = condition else { continue };
                     let [document, value] = &call.args[..] else { continue };
-                    let column = Expr::Column(scan.offset + def.columns[0]);
-                    if scan.table.columns[def.columns[0]].ty == SqlType::TsVector {
+                    if *scan.table.type_of(def.columns[0]) == SqlType::TsVector {
                         let query = if *document == column { value } else { document };
                         let is_search = matches!(call.function.0.name, "@@" | "ts_match_vq" | "ts_match_qv");
                         if is_search && (*document == column || *value == column) && is_value(query) {
@@ -696,7 +699,7 @@ fn access(scan: &Scan, conditions: &[Expr], is_known: &dyn Fn(&Expr) -> bool) ->
                         }
                         continue;
                     }
-                    if *document != Expr::Column(scan.offset + def.columns[0]) || !is_value(value) {
+                    if *document != column || !is_value(value) {
                         continue;
                     }
                     let keys = value.clone();

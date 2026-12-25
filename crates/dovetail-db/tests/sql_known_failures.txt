@@ -1,5 +1,4 @@
 calls_aggregates result SELECT g, var_pop(x ORDER BY i) FROM (VALUES (0, 0, 0.5::double precision), (1, 1, 0::double precision), (2, 0, (-1.25)::double precision), (3, 1, NULL::double precision), (4, 0, 2.5::double precision), (5, 1, 0.5::double precision), (6, 0, 0::double precision)) v(i, g, x) GROUP BY g ORDER BY g
-calls_fulltext result CREATE TABLE ft3(id int, body text) ;; CREATE INDEX ft3_i ON ft3 USING gin (to_tsvector('english', body)) ;; INSERT INTO ft3 VALUES (1,'fat cats'),(2,'dogs') ;; SELECT id FROM ft3 WHERE to_tsvector('english', body) @@ to_tsquery('english', 'cat')
 calls_functions code SELECT daterange('0044-03-15 BC'::date, '2024-02-29'::date, 'Hello World'::text)
 calls_functions code SELECT daterange('0044-03-15 BC'::date, 'infinity'::date, 'a,b,,c'::text)
 calls_functions code SELECT daterange('1999-12-31'::date, '2024-02-29'::date, 'Hello World'::text)

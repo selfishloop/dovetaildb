@@ -86,15 +86,21 @@ only under a name that no program uses for the main file. A program without the 
 
 `tsvector`, `tsquery` and their functions work as in PostgreSQL 18, with the configurations `english` (the default),
 `turkish` and `simple`. Values are kept as the text that PostgreSQL shows. Checked against PostgreSQL: the words of
-896 statements in `calls_fulltext.txt`, 36,170 English words and 96,413 Turkish words (mostly made of stems and random
+896 statements in `calls_fulltext.txt`, 12,000 texts of random letters and signs, 36,170 English words and 96,413 Turkish words (mostly made of stems and random
 endings).
 
 - `text @@ text` means `to_tsvector(text) @@ plainto_tsquery(text)`. Before, it used rules of our own, which are still
   there as `fts_match`, `fts_rank` and `bm25` with an index `USING fts`. `@@` does not use that index.
-- An index `USING gin` on a `tsvector` column holds its words. For a text, make a generated column:
-  `v tsvector GENERATED ALWAYS AS (to_tsvector('turkish', body)) STORED`.
+- An index `USING gin` holds the words of a `tsvector` column or of an expression such as
+  `to_tsvector('turkish', body)`. As in PostgreSQL, the expression must name the configuration, and only conditions
+  with the same expression use the index. A generated column
+  (`v tsvector GENERATED ALWAYS AS (to_tsvector('turkish', body)) STORED`) needs more space, but the words are not made
+  again for the rows that are found. An index on the expression makes them again for each of these rows, so a search
+  that finds a large part of the table is much slower than in PostgreSQL (44,154 of 100,000 rows: 1.6 s and 15 ms).
+- `ts_headline` takes a text, with the options of PostgreSQL. Of 4,805 random calls one gave another part of the text,
+  for a query with `!(a <3> b) <-> c`. The forms for `json` and `jsonb` are not there.
 - As in PostgreSQL, `I` becomes `i` and not `ı`, so `IŞIK` is not found with `ışık`.
-- Not there, with a clear error: other languages, an index on `to_tsvector(...)` itself, `ts_headline`, `ts_rewrite`,
+- Not there, with a clear error: other languages, `ts_rewrite`, `ts_stat`,
   `ts_debug`, `ts_parse`, `ts_lexize`, the binary format of the two types, `ORDER BY` a `tsvector`.
 
 ## Enumeration types

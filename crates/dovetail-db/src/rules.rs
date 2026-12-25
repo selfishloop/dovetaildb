@@ -10,6 +10,7 @@ use dovetail_query::analyze::write::ColumnRule;
 use dovetail_query::analyze::Analyzer;
 use dovetail_query::cast::{value_text, Names};
 use dovetail_query::eval::{eval_owned, Database, Emit, Env, ScanRequest, Scope};
+use dovetail_query::fulltext::Config;
 use dovetail_query::plan::{Expr, Index, IndexKind, Relation, Row, Table, TableColumn, EXPRESSION};
 use dovetail_sql::parse_expr_sql;
 
@@ -46,8 +47,12 @@ impl Names for Nothing {
         oid.to_string()
     }
 
-    fn oid_of(&self, _: &SqlType, _: &str) -> Result<i64> {
-        unavailable()
+    fn oid_of(&self, ty: &SqlType, name: &str) -> Result<i64> {
+        match ty {
+            // They are always the same.
+            SqlType::RegConfig => Ok(Config::named(name)?.oid()),
+            _ => unavailable(),
+        }
     }
 }
 
@@ -107,6 +112,8 @@ pub(crate) struct KeyExpression {
     pub sql: String,
     pub ast: dovetail_sql::Expr,
     pub ty: SqlType,
+    /// Those of the table that it uses.
+    pub columns: Vec<usize>,
     value: Expr,
     nothing: Arc<Nothing>,
 }
@@ -119,7 +126,12 @@ impl KeyExpression {
         if !typed.expr.is_pure() {
             return not_immutable("expression");
         }
-        Ok(KeyExpression { sql, ast, ty: typed.ty, value: typed.expr, nothing })
+        let mut used = vec![];
+        typed.expr.any(&mut |e, _| {
+            used.extend(if let Expr::Column(c) = e { Some(*c) } else { None });
+            false
+        });
+        Ok(KeyExpression { sql, ast, ty: typed.ty, columns: used, value: typed.expr, nothing })
     }
 
     /// Files of this version may only get those that depend on nothing else.

@@ -1,16 +1,19 @@
 //! PostgreSQL's full-text search: `tsvector`, `tsquery`, how well they match, and the
 //! configurations `english`, `turkish` and `simple`. Values are kept as the text that PostgreSQL shows for them.
 
-use std::collections::HashSet;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 
 use dovetail_common::{DovetailError, Result};
 
+mod headline;
 mod rank;
 mod split;
 mod stem;
 mod turkish;
 
+pub use headline::headline;
 pub use rank::{rank, rank_cover};
 pub use split::{split, Kind, Piece};
 
@@ -23,6 +26,15 @@ pub enum Config {
     English,
     Turkish,
     Simple,
+}
+
+/// So many words are known with their stems, and only short ones.
+const MAX_KNOWN: usize = 2048;
+const MAX_KNOWN_LENGTH: usize = 32;
+
+thread_local! {
+    /// The stems of the last words, in English and in Turkish. Texts have the same words again and again.
+    static STEMS: RefCell<[HashMap<String, String>; 2]> = RefCell::default();
 }
 
 static ENGLISH_STOPS: LazyLock<HashSet<&str>> = LazyLock::new(|| stem::STOP_WORDS.split_ascii_whitespace().collect());
@@ -78,11 +90,28 @@ impl Config {
         // One letter stays one: `İ` becomes `i`, without the dot that Unicode puts after it.
         let lower: String = word.chars().filter_map(|c| c.to_lowercase().next()).collect();
         let (stops, stem): (&HashSet<&str>, fn(&str) -> String) = match (self, kind) {
-            (Config::English, Kind::Word) => (&ENGLISH_STOPS, stem::stem),
-            (Config::Turkish, Kind::Word) => (&TURKISH_STOPS, turkish::stem),
+            (Config::English, Kind::Word | Kind::HyphenWord) => (&ENGLISH_STOPS, stem::stem),
+            (Config::Turkish, Kind::Word | Kind::HyphenWord) => (&TURKISH_STOPS, turkish::stem),
             _ => return Some(lower),
         };
-        if stops.contains(&lower[..]) { None } else { Some(stem(&lower)) }
+        if stops.contains(&lower[..]) {
+            return None;
+        }
+        if lower.len() > MAX_KNOWN_LENGTH {
+            return Some(stem(&lower));
+        }
+        Some(STEMS.with_borrow_mut(|known| {
+            let known = &mut known[(self == Config::Turkish) as usize];
+            if let Some(stem) = known.get(&lower) {
+                return stem.clone();
+            }
+            if known.len() == MAX_KNOWN {
+                known.clear();
+            }
+            let stem = stem(&lower);
+            known.insert(lower, stem.clone());
+            stem
+        }))
     }
 }
 
