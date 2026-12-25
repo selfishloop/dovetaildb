@@ -562,7 +562,7 @@ impl<'a> Context<'a> {
     }
 
     /// How a name must be written so that this session finds it.
-    fn visible_name(&self, name: &str) -> String {
+    pub fn visible_name(&self, name: &str) -> String {
         let (schema, short) = split_name(name);
         let is_visible = is_temporary(name) || self.resolve(short, &|n| self.catalog.has_relation(n)).as_deref() == Some(name);
         if is_visible { quote_name(short) } else { format!("{}.{}", quote_name(schema), quote_name(short)) }
@@ -658,7 +658,10 @@ impl Names for Context<'_> {
                     let shown = if is_visible { crate::catalog::quote_name(short) } else { crate::catalog::written(name) };
                     if ty.item().is_some() { shown + "[]" } else { shown }
                 }),
-                None => system::type_name(oid).map(str::to_owned),
+                None => match system::relation_of_type(self, oid) {
+                    Some((name, is_array)) => Some(self.visible_name(&name) + if is_array { "[]" } else { "" }),
+                    None => system::type_name(oid).map(str::to_owned),
+                },
             },
             SqlType::RegNamespace => system::schema_name(self, oid).map(|name| quote_name(&name)),
             SqlType::RegProc => system::function_name(oid).map(str::to_owned),

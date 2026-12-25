@@ -324,7 +324,14 @@ pub(crate) fn index(table: &TableEntry, on: &str, name: &str, index: Option<&Jso
     let (unique, method, what, predicate) = match index {
         None => (true, "btree", names(table, table.primary_key().map_or(&[], |(_, columns)| columns)), None),
         Some(index) => {
-            let columns = index.columns().into_iter().map(|c| index_column(table, index, c, pretty)).collect::<Vec<_>>().join(", ");
+            let order = |i: usize| match index.orders.get(i) {
+                Some(1) => " DESC NULLS LAST",
+                Some(2) => " NULLS FIRST",
+                Some(3) => " DESC",
+                _ => "",
+            };
+            let columns = index.columns().into_iter().enumerate().map(|(i, c)| index_column(table, index, c, pretty) + order(i));
+            let columns = columns.collect::<Vec<_>>().join(", ");
             let (method, what) = match &index.kind {
                 JsonIndexKind::ScalarBTree | JsonIndexKind::CompositeBTree { .. } | JsonIndexKind::PathExpression { .. } => ("btree", columns),
                 JsonIndexKind::Gin => ("gin", columns),

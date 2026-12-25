@@ -64,6 +64,8 @@ const KEY_INDEX: i64 = 2047;
 const CONSTRAINTS: i64 = 2048;
 const DEFAULTS: i64 = 4096;
 const NOT_NULLS: i64 = 6144;
+/// Tables and views have a type for their rows and one for arrays of them, which only the catalogs know.
+const ROW_TYPES: i64 = PARTS * 2 + PARTS / 2;
 const DEFAULT_COLLATION: i64 = 100;
 
 // The numbers of some system tables.
@@ -75,6 +77,21 @@ const PG_CONSTRAINT: i64 = 2606;
 
 fn part(table: &TableEntry, number: i64) -> i64 {
     PARTS + (table.id as i64 * PARTS_OF_TABLE) % PARTS + number
+}
+
+fn row_type(relation: i64) -> i64 {
+    ROW_TYPES + (relation - FIRST_OID) * 2 % (PARTS / 2)
+}
+
+/// The table or view to which a row type belongs, and if it is the type of the arrays.
+pub(crate) fn relation_of_type(cx: &Context, oid: i64) -> Option<(String, bool)> {
+    if !(ROW_TYPES..ROW_TYPES + PARTS / 2).contains(&oid) {
+        return None;
+    }
+    let id = (oid - ROW_TYPES) / 2;
+    let table = cx.catalog.tables.values().find(|t| t.id as i64 == id).map(|t| t.name());
+    let name = table.or_else(|| cx.catalog.views.iter().find(|(_, v)| v.id as i64 == id).map(|(name, _)| &name[..]))?;
+    Some((name.to_owned(), oid % 2 == 1))
 }
 
 struct SystemTable {
@@ -482,14 +499,14 @@ fn type_details(ty: &SqlType) -> Vec<(&'static str, Value)> {
 /// The name of a type in `pg_type`.
 fn internal_name(ty: &SqlType) -> String {
     if let Some(own) = ty.enumeration() {
-        return if ty.item().is_some() { array_name(own) } else { own.short_name().to_owned() };
+        return if ty.item().is_some() { array_name(own.short_name()) } else { own.short_name().to_owned() };
     }
     type_name(ty.oid() as i64).unwrap_or_default().to_owned()
 }
 
-/// The name of the array type of an enumeration.
-fn array_name(ty: &EnumType) -> String {
-    let mut name = format!("_{}", ty.short_name());
+/// The name of the type of arrays of a type.
+fn array_name(item: &str) -> String {
+    let mut name = format!("_{item}");
     while name.len() > 63 {
         name.pop();
     }
@@ -580,6 +597,7 @@ fn pg_catalog(cx: &Context, name: &str, out: &mut Rows) -> Result<()> {
                         let checks = t.constraints.iter().filter(|c| matches!(c.kind, ConstraintKind::Check(_))).count();
                         row.extend([
                             ("relkind", text("r")),
+                            ("reltype", int(row_type(item.oid))),
                             ("relam", int(2)),
                             ("relnatts", int(t.columns.len() as i64)),
                             ("reltuples", Value::Float64(live_rows(t) as f64)),
@@ -600,7 +618,7 @@ fn pg_catalog(cx: &Context, name: &str, out: &mut Rows) -> Result<()> {
                         ]);
                     }
                     Object::View(v) => {
-                        row.extend([("relkind", text("v")), ("relnatts", int(v.columns.len() as i64)), ("relhasrules", yes.clone())]);
+                        row.extend([("relkind", text("v")), ("reltype", int(row_type(item.oid))), ("relnatts", int(v.columns.len() as i64)), ("relhasrules", yes.clone())]);
                     }
                     Object::Sequence(_) => row.extend([("relkind", text("S")), ("relnatts", int(3)), ("reltuples", Value::Float64(1.0))]),
                     Object::System(s) => {
@@ -615,6 +633,37 @@ fn pg_catalog(cx: &Context, name: &str, out: &mut Rows) -> Result<()> {
             let rows = |oid: &str| out.rows.iter().find(|r| r[0] == Value::Int64(oid.parse().unwrap_or(0))).cloned();
             let (Some(scalar), Some(array)) = (rows("23"), rows("1007")) else { return Ok(()) };
             let function = |name: &str| int(functions(name).first().copied().unwrap_or(0));
+            let mut own = vec![];
+            for item in objects(cx).into_iter().filter(|item| matches!(item.object, Object::Table(_) | Object::View(_))) {
+                let (schema, _, name) = schema_of(cx, &item.name);
+                let oid = row_type(item.oid);
+                let array = array_name(split_name(&item.name).1);
+                let one = vec![
+                    ("oid", int(oid)),
+                    ("typname", name),
+                    ("typnamespace", int(schema)),
+                    ("typlen", int(-1)),
+                    ("typbyval", Value::Bool(false)),
+                    ("typtype", text("c")),
+                    ("typcategory", text("C")),
+                    ("typrelid", int(item.oid)),
+                    ("typarray", int(oid + 1)),
+                    ("typinput", function("record_in")),
+                    ("typoutput", function("record_out")),
+                    ("typreceive", function("record_recv")),
+                    ("typsend", function("record_send")),
+                    ("typalign", text("d")),
+                    ("typstorage", text("x")),
+                ];
+                let list = vec![
+                    ("oid", int(oid + 1)),
+                    ("typname", text(array)),
+                    ("typnamespace", int(schema)),
+                    ("typelem", int(oid)),
+                    ("typalign", text("d")),
+                ];
+                own.push((one, list));
+            }
             for ty in cx.catalog.types.iter() {
                 let schema = int(schema_of(cx, &ty.name).0);
                 let (oid, array_oid) = (int(ty.oid as i64), int(ty.array_oid as i64));
@@ -630,7 +679,10 @@ fn pg_catalog(cx: &Context, name: &str, out: &mut Rows) -> Result<()> {
                     ("typreceive", function("enum_recv")),
                     ("typsend", function("enum_send")),
                 ];
-                let list = vec![("oid", array_oid), ("typname", text(array_name(ty))), ("typnamespace", schema), ("typelem", oid)];
+                let list = vec![("oid", array_oid), ("typname", text(array_name(ty.short_name()))), ("typnamespace", schema), ("typelem", oid)];
+                own.push((one, list));
+            }
+            for (one, list) in own {
                 for (template, values) in [(&scalar, one), (&array, list)] {
                     let mut row = template.clone();
                     for (name, value) in values {
@@ -752,7 +804,7 @@ fn pg_catalog(cx: &Context, name: &str, out: &mut Rows) -> Result<()> {
                         }
                     };
                     let expressions: Vec<String> = columns.iter().filter_map(shown).collect();
-                    let nulls = t.constraints.iter().any(|c| c.name == short && matches!(c.kind, ConstraintKind::Unique { nulls_not_distinct: true, .. }));
+                    let nulls = index.is_some_and(|i| i.nulls_not_distinct);
                     let is_unique = index.is_none_or(|i| i.unique);
                     let predicate = index.and_then(|i| i.predicate.as_ref());
                     out.add(&[
@@ -770,7 +822,7 @@ fn pg_catalog(cx: &Context, name: &str, out: &mut Rows) -> Result<()> {
                         ("indkey", numbers(columns.iter().map(|c| if is_expression(*c) { 0 } else { *c as i64 + 1 }).chain(include.iter().map(|c| *c as i64 + 1)), 0)),
                         ("indcollation", numbers(columns.iter().map(|c| collation(type_of(*c))), 0)),
                         ("indclass", numbers(columns.iter().map(|c| operator_class(type_of(*c), kind)), 0)),
-                        ("indoption", numbers(columns.iter().map(|_| 0), 0)),
+                        ("indoption", numbers((0..columns.len()).map(|i| index.and_then(|index| index.orders.get(i)).map_or(0, |order| *order as i64)), 0)),
                         ("indexprs", if expressions.is_empty() { Value::Null } else { text(expressions.join(", ")) }),
                         ("indpred", predicate.map_or(Value::Null, |p| text(definitions::expression(&p.sql, t)))),
                     ]);
@@ -1664,6 +1716,10 @@ fn answer(cx: &Context, name: &str, args: &[Value]) -> Result<Value> {
             let own = cx.catalog.types.with_oid(int(0) as i32);
             let name = own.as_ref().and_then(SqlType::enumeration).map_or("", |t| &t.name[..]);
             Ok(Value::Bool(cx.resolve(split_name(name).1, &|n| cx.catalog.types.contains(n)).as_deref() == Some(name)))
+        }
+        "pg_type_is_visible" if relation_of_type(cx, int(0)).is_some() => {
+            let name = relation_of_type(cx, int(0)).map_or(String::new(), |found| found.0);
+            Ok(Value::Bool(cx.visible_name(&name) == crate::catalog::quote_name(split_name(&name).1)))
         }
         "pg_type_is_visible" => Ok(SqlType::from_oid(int(0) as i32, -1).map_or(Value::Null, |_| Value::Bool(true))),
         "pg_function_is_visible" => Ok(function_name(int(0)).map_or(Value::Null, |_| Value::Bool(true))),

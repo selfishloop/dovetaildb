@@ -158,15 +158,15 @@ fn format_type(a: &Args) -> Result<Value> {
         return Ok(Value::Null);
     }
     let typmod = if a.is_null(1) { -1 } else { a.int(1)? as i32 };
-    let oid = a.int(0)? as i32;
+    let oid = a.int(0)?;
     match oid {
         0 => return text("-"),
         27 => return text("tid"),
         29 => return text("cid"),
         _ => {}
     }
-    text(SqlType::from_oid(oid, typmod).map_or_else(
-        || Some(a.env.db.name_of(&SqlType::RegType, oid as i64)).filter(|name| *name != oid.to_string()).unwrap_or("???".into()),
+    text(SqlType::from_oid(oid as i32, typmod).map_or_else(
+        || Some(a.env.db.name_of(&SqlType::RegType, oid)).filter(|name| *name != oid.to_string()).unwrap_or("???".into()),
         |t| t.to_string(),
     ))
 }

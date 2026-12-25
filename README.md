@@ -16,7 +16,7 @@
 [![PG Wire v3](https://img.shields.io/badge/PostgreSQL_Wire-v3.0_Experimental-0099E5?style=for-the-badge&logo=postgresql&logoColor=white)](crates/dovetail-pgwire)
 [![Encryption](https://img.shields.io/badge/AEAD-ChaCha20--Poly1305-F7941D?style=for-the-badge)](#data-integrity--power-loss-durability)
 
-**A modern, zero-external-dependency embedded RDBMS written in Rust** — engineered from scratch with a 16 KB Hinted B+Tree (`KEY8`/`KEY17` prefix-compressed leaves & Compact Row v3), Group-Commit Physiological WAL, MVCC with PostgreSQL's isolation levels, Scan-Resistant S3-FIFO Buffer Pool, K-Way External Merge-Sort Spill, Native Binary JSONB (`DJB`) + Bucketed GIN, Okapi BM25 Full-Text Search, Persistent Doublewrite Buffer (`.dtdwb`), ChaCha20-Poly1305 AEAD encryption, native C-ABI, and an experimental PostgreSQL Wire Protocol v3.0 adapter.
+**A modern, zero-external-dependency embedded RDBMS written in Rust** — engineered from scratch with a 16 KB Hinted B+Tree (`KEY8`/`KEY17` prefix-compressed leaves & compact rows), Group-Commit Physiological WAL, MVCC with PostgreSQL's isolation levels, Scan-Resistant S3-FIFO Buffer Pool, K-Way External Merge-Sort Spill, Native Binary JSONB (`DJB`) + Bucketed GIN, Okapi BM25 Full-Text Search, Persistent Doublewrite Buffer (`.dtdwb`), ChaCha20-Poly1305 AEAD encryption, native C-ABI, and an experimental PostgreSQL Wire Protocol v3.0 adapter.
 
 [Benchmarks](#-benchmarks-vs-sqlite-wal-v020-beta1) · [Architecture](#-architecture) · [Power-Loss Durability](#-data-integrity--power-loss-durability) · [Quickstart](#-quickstart) · [Full 32-Scenario Report (Linux & Windows)](docs/BENCHMARKS.md)
 

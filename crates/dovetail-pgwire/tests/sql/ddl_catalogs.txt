@@ -1,0 +1,61 @@
+# What tools such as Prisma ask the catalogs about tables, and compare with what they have asked for
+setup CREATE TABLE a(id INT PRIMARY KEY, n INT, s TEXT[], v VARCHAR(5)[], t TIMESTAMPTZ)
+setup CREATE VIEW w AS SELECT id FROM a
+setup CREATE SEQUENCE q
+setup CREATE INDEX a_1 ON a (n, t DESC)
+setup CREATE INDEX a_2 ON a (n DESC NULLS LAST, t NULLS FIRST, (n + 1) DESC, id ASC NULLS LAST) INCLUDE (s)
+setup CREATE UNIQUE INDEX a_3 ON a (n DESC) NULLS NOT DISTINCT
+setup CREATE UNIQUE INDEX a_4 ON a (lower(s[1]) DESC) WHERE n > 3
+setup CREATE TABLE b(LIKE a INCLUDING INDEXES)
+SELECT indexname, indexdef FROM pg_indexes WHERE tablename IN ('a', 'b') ORDER BY 1
+= (a_1,CREATE INDEX a_1 ON public.a USING btree (n, t DESC)|a_2,CREATE INDEX a_2 ON public.a USING btree (n DESC NULLS LAST, t NULLS FIRST, ((n + 1)) DESC, id) INCLUDE (s)|a_3,CREATE UNIQUE INDEX a_3 ON public.a USING btree (n DESC) NULLS NOT DISTINCT|a_4,CREATE UNIQUE INDEX a_4 ON public.a USING btree (lower(s[1]) DESC) WHERE (n > 3)|a_pkey,CREATE UNIQUE INDEX a_pkey ON public.a USING btree (id)|b_lower_idx,CREATE UNIQUE INDEX b_lower_idx ON public.b USING btree (lower(s[1]) DESC) WHERE (n > 3)|b_n_idx,CREATE UNIQUE INDEX b_n_idx ON public.b USING btree (n DESC) NULLS NOT DISTINCT|b_n_t_expr_id_s_idx,CREATE INDEX b_n_t_expr_id_s_idx ON public.b USING btree (n DESC NULLS LAST, t NULLS FIRST, ((n + 1)) DESC, id) INCLUDE (s)|b_n_t_idx,CREATE INDEX b_n_t_idx ON public.b USING btree (n, t DESC)|b_pkey,CREATE UNIQUE INDEX b_pkey ON public.b USING btree (id))
+: 19,25
+SELECT c.relname, i.indoption, i.indnullsnotdistinct FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid JOIN pg_class t ON t.oid = i.indrelid WHERE t.relname IN ('a', 'b') ORDER BY 1
+= (a_1,0 3,f|a_2,1 2 3 0,f|a_3,3,t|a_4,3,f|a_pkey,0,f|b_lower_idx,3,f|b_n_idx,3,t|b_n_t_expr_id_s_idx,1 2 3 0,f|b_n_t_idx,0 3,f|b_pkey,0,f)
+: 19,22,16
+SELECT pg_get_indexdef('a_2'::regclass, n, false) FROM generate_series(1, 5) n
+= (((n + 1))|id|n|s|t)
+: 25
+INSERT INTO a SELECT i, i % 3, NULL, NULL, '2024-01-01Z'::timestamptz + i * interval '1 day' FROM generate_series(1, 9) i ON CONFLICT DO NOTHING
+= INSERT 0 3
+SELECT id FROM a ORDER BY n DESC, t LIMIT 2
+= (2|1)
+: 23
+CREATE INDEX ON a USING gin (s DESC)
+= !0A000
+CREATE INDEX ON a USING gin (s NULLS LAST)
+= !0A000
+SELECT c.relname, c.reltype > 0, t.typname, t.typtype, t.typcategory, t.typrelid = c.oid, t.typlen, t.typbyval, t.typalign, t.typstorage, t.typinput, t.typsend, t.typsubscript FROM pg_class c LEFT JOIN pg_type t ON t.oid = c.reltype WHERE c.relname IN ('a', 'a_1', 'w', 'q') ORDER BY 1
+= (a,t,a,c,C,t,-1,f,d,x,record_in,record_send,-|a_1,f,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL|q,f,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL|w,t,w,c,C,t,-1,f,d,x,record_in,record_send,-)
+: 19,16,19,18,18,16,21,16,18,18,24,24,24
+SELECT r.typname, r.typtype, r.typcategory, r.typlen, r.typalign, r.typrelid, r.typinput, r.typsubscript, format_type(t.oid, -1), format_type(r.oid, -1), t.oid::regtype, r.oid::regtype, pg_type_is_visible(t.oid) FROM pg_class c JOIN pg_type t ON t.oid = c.reltype JOIN pg_type r ON r.oid = t.typarray AND r.typelem = t.oid WHERE c.relname IN ('a', 'w') ORDER BY 1
+= (_a,b,A,-1,d,0,array_in,array_subscript_handler,a,a[],a,a[],t|_w,b,A,-1,d,0,array_in,array_subscript_handler,w,w[],w,w[],t)
+: 19,18,18,21,18,26,24,24,25,25,2206,2206,16
+SELECT relkind, count(*) FILTER (WHERE reltype > 0) = count(*), count(*) FILTER (WHERE reltype > 0) = 0 FROM pg_class WHERE relnamespace <> 'pg_catalog'::regnamespace AND relnamespace::regnamespace::text NOT LIKE 'pg_t%' AND relnamespace::regnamespace::text <> 'information_schema' GROUP BY 1 ORDER BY 1
+= (S,f,t|i,f,t|r,t,f|v,t,f)
+: 18,16,16
+UPDATE a SET s = s || '{x,y}' WHERE id = 1 RETURNING s
+= ({x,y})
+: 1009
+SELECT ARRAY['a'] || '{b,c}', '{a}' || ARRAY['b']::varchar[], ARRAY[1] || '{2}', ARRAY['a'] || NULL
+= ({a,b,c},{a,b},{1,2},{a})
+: 1009,1015,1007,1009
+SELECT ARRAY['a'] || 'b'
+= !22P02
+SELECT ARRAY[ARRAY[1, 2]] || '{3,4}'
+= ({{1,2},{3,4}})
+: 1007
+CREATE TABLE z_first(id INT PRIMARY KEY)
+= CREATE TABLE
+CREATE TABLE y_child(p INT REFERENCES z_first ON DELETE RESTRICT)
+= CREATE TABLE
+CREATE TABLE x_child(p INT REFERENCES z_first ON DELETE RESTRICT)
+= CREATE TABLE
+INSERT INTO z_first VALUES (1)
+= INSERT 0 1
+INSERT INTO y_child VALUES (1)
+= INSERT 0 1
+INSERT INTO x_child VALUES (1)
+= INSERT 0 1
+DELETE FROM z_first
+= !23001

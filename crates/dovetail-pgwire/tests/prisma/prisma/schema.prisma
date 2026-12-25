@@ -1,0 +1,116 @@
+// A small purchasing system with everything that such programs usually need.
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum OrderStatus {
+  DRAFT
+  WAITING
+  APPROVED
+  REJECTED
+}
+
+model User {
+  id        String    @id @default(uuid()) @db.Uuid
+  email     String    @unique @db.VarChar(254)
+  name      String    @db.VarChar(120)
+  isActive  Boolean   @default(true)
+  version   Int       @default(1)
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  lastLogin DateTime? @db.Timestamptz(3)
+  roles     Role[]
+  sessions  Session[]
+  requested Order[]   @relation("requester")
+  approved  Order[]   @relation("approver")
+  managerId String?   @db.Uuid
+  manager   User?     @relation("manager", fields: [managerId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  team      User[]    @relation("manager")
+}
+
+model Role {
+  code  String @id @db.VarChar(40)
+  title String
+  users User[]
+}
+
+model Session {
+  id        String   @id @default(cuid())
+  tokenHash String   @unique @db.Char(64)
+  userId    String   @db.Uuid
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  expiresAt DateTime
+
+  @@index([userId, expiresAt])
+}
+
+model Supplier {
+  id       Int      @id @default(autoincrement())
+  taxNo    String   @unique
+  name     String
+  tags     String[]
+  details  Json?
+  rating   Float?
+  logo     Bytes?
+  prices   Price[]
+  orders   Order[]
+
+  @@index([name])
+}
+
+model Product {
+  id          BigInt      @id @default(autoincrement())
+  code        String      @unique @map("product_code") @db.VarChar(64)
+  description String
+  stock       Decimal     @default(0) @db.Decimal(14, 3)
+  prices      Price[]
+  items       OrderItem[]
+
+  @@map("products")
+}
+
+model Price {
+  supplierId Int
+  productId  BigInt
+  validFrom  DateTime @db.Date
+  amount     Decimal  @db.Decimal(18, 6)
+  currency   String   @default("TRY") @db.Char(3)
+  supplier   Supplier @relation(fields: [supplierId], references: [id], onDelete: Cascade)
+  product    Product  @relation(fields: [productId], references: [id], onDelete: Restrict)
+
+  @@id([supplierId, productId, validFrom])
+}
+
+model Order {
+  id          Int         @id @default(autoincrement())
+  number      String      @unique
+  status      OrderStatus @default(DRAFT)
+  requesterId String      @db.Uuid
+  requester   User        @relation("requester", fields: [requesterId], references: [id], onDelete: NoAction)
+  approverId  String?     @db.Uuid
+  approver    User?       @relation("approver", fields: [approverId], references: [id], onDelete: SetNull)
+  supplierId  Int?
+  supplier    Supplier?   @relation(fields: [supplierId], references: [id])
+  note        String?     @db.Text
+  version     Int         @default(1)
+  createdAt   DateTime    @default(now())
+  items       OrderItem[]
+
+  @@index([status, createdAt(sort: Desc)])
+}
+
+model OrderItem {
+  orderId   Int
+  line      Int     @db.SmallInt
+  productId BigInt
+  quantity  Decimal @db.Decimal(14, 3)
+  price     Decimal @db.Decimal(18, 6)
+  order     Order   @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  product   Product @relation(fields: [productId], references: [id])
+
+  @@id([orderId, line])
+}

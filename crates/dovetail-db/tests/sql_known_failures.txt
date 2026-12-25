@@ -316,7 +316,6 @@ calls_special code SELECT extract(nothing FROM date '2024-01-01')
 calls_special code SELECT json_exists(jsonb '{"a": [1, 2]}', '$.a[*] ? (@ > 1)'), json_exists(jsonb '{"a": 1}', '$.b'), json_exists(jsonb '{"a": 1}', 'strict $.b' ERROR ON ERROR)
 calls_special code SELECT json_object('a': 1, 'a': 2 WITH UNIQUE KEYS)
 calls_special result SELECT '{"a": 1}' IS JSON, 'x' IS JSON, '[1]' IS JSON ARRAY, '{}' IS JSON OBJECT, '5' IS JSON SCALAR, '{"a": 1, "a": 2}' IS JSON WITH UNIQUE KEYS, NULL IS JSON
-calls_special result SELECT (date '2024-01-01', date '2024-02-01') OVERLAPS (date '2024-01-15', interval '1 day'), (time '10:00', time '11:00') OVERLAPS (time '11:00', time '12:00'), (date '2024-01-01', NULL) OVERLAPS (date '2023-01-01', date '2025-01-01')
 calls_special result SELECT * FROM json_table(jsonb '[{"a": 1, "b": "x"}, {"a": 2}]', '$[*]' COLUMNS (n FOR ORDINALITY, a int PATH '$.a', b text PATH '$.b')) j
 calls_special result SELECT conname, pg_get_constraintdef(oid) FROM pg_constraint WHERE conrelid IN ('t'::regclass, 'c'::regclass) ORDER BY conname
 calls_special result SELECT inet_client_port() > 0, inet_server_port() > 0, inet_client_addr() IS NOT NULL, inet_server_addr() IS NOT NULL
@@ -357,7 +356,6 @@ ddl_enum result EXECUTE i('z')
 ddl_enum result SELECT jsonb_populate_record(NULL::p, '{"id": 7, "m": "ok", "ms": ["sad"]}')
 ddl_enum type SELECT p FROM p ORDER BY id
 ddl_expr_index code CREATE INDEX u_sub ON u ((SELECT 1))
-ddl_expr_index result SELECT indexname, indexdef FROM pg_indexes WHERE tablename = 'u' ORDER BY indexname COLLATE "C"
 ddl_final result CREATE TABLE w(id CHAR(36) NOT NULL PRIMARY KEY, y DOUBLE NOT NULL)
 ddl_index_view_tx code CREATE INDEX i7c ON i1 USING gist (a)
 ddl_index_view_tx code INSERT INTO r14 VALUES(3,repeat('x',5000)||'y')

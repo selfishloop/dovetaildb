@@ -586,6 +586,7 @@ impl Database {
             unique: false,
             method,
             target,
+            orders: vec![],
             include: vec![],
             predicate: None,
             nulls_not_distinct: false,

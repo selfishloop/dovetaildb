@@ -90,12 +90,13 @@ struct IndexPlan {
     /// What the numbers in `columns` from `EXPRESSION` on stand for.
     expressions: Vec<String>,
     include: Vec<usize>,
+    orders: Vec<u8>,
 }
 
 impl IndexPlan {
     fn unique(name: String, columns: &[usize], nulls_not_distinct: bool) -> IndexPlan {
         let kind = btree_kind(columns, nulls_not_distinct);
-        IndexPlan { name, columns: columns.to_vec(), kind, unique: true, nulls_not_distinct, predicate: None, expressions: vec![], include: vec![] }
+        IndexPlan { name, columns: columns.to_vec(), kind, unique: true, nulls_not_distinct, predicate: None, expressions: vec![], include: vec![], orders: vec![] }
     }
 
     fn of(index: &JsonIndex) -> IndexPlan {
@@ -108,6 +109,7 @@ impl IndexPlan {
             predicate: index.predicate.as_ref().map(|p| p.sql.clone()),
             expressions: index.expressions.iter().map(|e| e.sql.clone()).collect(),
             include: index.include.clone(),
+            orders: index.orders.clone(),
         }
     }
 }
@@ -549,6 +551,7 @@ impl<'d> Ddl<'d> {
             expressions.iter().try_for_each(|e| Self::check_key_type(&e.ty))?;
             index.expressions = Arc::new(expressions);
             index.include = plan.include;
+            index.orders = plan.orders;
             let lsn = self.db.wal.current_lsn();
             // Nobody else has open changes; rows that are deleted have an `xmax`.
             match index.backfill_streaming(&entry.tree, &entry.schema, |_, xmax| xmax == 0, false, lsn) {
@@ -797,6 +800,7 @@ impl<'d> Ddl<'d> {
                     method,
                     nulls_not_distinct: index.nulls_not_distinct,
                     target,
+                    orders: index.orders.clone(),
                     include: names(&index.include),
                     predicate: index.predicate.as_ref().map(|p| stored(&p.sql)).transpose()?,
                 });
@@ -1957,7 +1961,7 @@ impl<'d> Ddl<'d> {
         }
         let expressions = expressions.into_iter().map(|e| e.sql).collect();
         let (unique, nulls_not_distinct) = (create.unique, create.unique && create.nulls_not_distinct);
-        let plan = IndexPlan { name, columns, kind, unique, nulls_not_distinct, predicate, expressions, include };
+        let plan = IndexPlan { name, columns, kind, unique, nulls_not_distinct, predicate, expressions, include, orders: create.orders.clone() };
         self.build_indexes(&entry, vec![plan]).map(|_| ())
     }
 

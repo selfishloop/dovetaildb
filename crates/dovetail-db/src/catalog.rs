@@ -418,6 +418,8 @@ impl Catalog {
                 }
             }
         }
+        // PostgreSQL follows them in the order in which they were made.
+        found.sort_by_key(|(table, constraint)| (table.id, *constraint));
         found
     }
 
@@ -1270,6 +1272,7 @@ pub(crate) fn load(
             index.expressions = Arc::new(compiled.collect::<Result<_>>()?);
         }
         index.include = meta.include;
+        index.orders = meta.orders;
         let index = Arc::new(index);
         if is_old {
             loaded.rebuild.push((meta.table_id, index.name.clone()));

@@ -113,6 +113,11 @@ Different from PostgreSQL:
 * `DROP TYPE .. CASCADE` is refused if it would take the last column of a table.
 * No temporary types, and no row type of a table as the type of a column.
 
+## Order of index columns
+
+`DESC` and `NULLS FIRST` in `CREATE INDEX` are kept and shown in the definition, but the entries of an index are
+always ascending with NULL last. It can be read in both directions.
+
 ## Indexes on expressions
 
 `CREATE INDEX .. ON t (lower(mail))`, several keys, `UNIQUE`, `WHERE`, `INCLUDE (..)` and

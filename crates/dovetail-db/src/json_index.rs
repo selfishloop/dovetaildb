@@ -50,6 +50,8 @@ pub struct JsonIndex {
     pub(crate) expressions: Arc<Vec<KeyExpression>>,
     /// The columns of `INCLUDE`. They are only part of the definition.
     pub include: Vec<usize>,
+    /// Like [`CreateIndexStmt::orders`](dovetail_sql::CreateIndexStmt), also only part of the definition.
+    pub orders: Vec<u8>,
     /// True for `CREATE UNIQUE INDEX` (enforces uniqueness on insert/update/backfill).
     pub unique: bool,
     /// In a unique index, NULL is equal to NULL. Such an index is always of the composite kind.
@@ -400,6 +402,7 @@ pub const INDEX_CATALOG_PREFIX: [u8; 2] = [0xFE, 0x01];
 const INDEX_PREDICATE_MAGIC: u8 = 0xD0;
 const INDEX_UNIQUE_MAGIC: u8 = 0xD1;
 const INDEX_EXPRESSIONS_MAGIC: u8 = 0xD2;
+const INDEX_ORDERS_MAGIC: u8 = 0xD3;
 /// The longest text of an expression that fits into the catalog.
 pub(crate) const MAX_EXPRESSION: usize = u16::MAX as usize;
 
@@ -424,6 +427,7 @@ pub struct PersistedIndexMeta {
     pub nulls_not_distinct: bool,
     pub expressions: Vec<String>,
     pub include: Vec<usize>,
+    pub orders: Vec<u8>,
 }
 
 /// Path indexes with this tag hold every value as text, like `->>` returns it.
@@ -493,6 +497,11 @@ pub fn encode_index_catalog_entry(table_id: TableId, idx: &JsonIndex) -> Vec<u8>
         out.extend_from_slice(&(idx.include.len() as u16).to_le_bytes());
         idx.include.iter().for_each(|c| out.extend_from_slice(&(*c as u16).to_le_bytes()));
     }
+    if !idx.orders.is_empty() {
+        out.push(INDEX_ORDERS_MAGIC);
+        out.push(idx.orders.len() as u8);
+        out.extend_from_slice(&idx.orders);
+    }
     out
 }
 
@@ -554,6 +563,14 @@ pub fn decode_index_catalog_entry(buf: &[u8]) -> Result<PersistedIndexMeta> {
         for _ in 0..number(take(2)?) {
             include.push(number(take(2)?));
         }
+        tail = buf.len() - rest.len();
+    }
+
+    let mut orders = Vec::new();
+    if buf.get(tail) == Some(&INDEX_ORDERS_MAGIC) {
+        let len = buf.get(tail + 1).map_or(0, |len| *len as usize);
+        let found = buf.get(tail + 2..tail + 2 + len).ok_or_else(|| DovetailError::Corruption("Truncated index orders".into()))?;
+        orders = found.to_vec();
     }
 
     Ok(PersistedIndexMeta {
@@ -568,6 +585,7 @@ pub fn decode_index_catalog_entry(buf: &[u8]) -> Result<PersistedIndexMeta> {
         nulls_not_distinct,
         expressions,
         include,
+        orders,
     })
 }
 
@@ -581,6 +599,7 @@ impl JsonIndex {
             predicate: None,
             expressions: Arc::default(),
             include: Vec::new(),
+            orders: Vec::new(),
             unique,
             nulls_not_distinct: false,
             old_keys: Arc::default(),
@@ -598,6 +617,7 @@ impl JsonIndex {
             predicate: self.predicate.clone(),
             expressions: self.expressions.clone(),
             include: self.include.clone(),
+            orders: self.orders.clone(),
             unique: self.unique,
             nulls_not_distinct: self.nulls_not_distinct,
             old_keys: self.old_keys.clone(),

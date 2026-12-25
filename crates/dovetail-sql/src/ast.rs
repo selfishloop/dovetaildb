@@ -366,6 +366,9 @@ pub struct CreateIndexStmt {
     pub method: IndexMethod,
     pub nulls_not_distinct: bool,
     pub target: IndexTarget,
+    /// The order of every key column like in `pg_index.indoption`: 1 for DESC, 2 for NULLS FIRST.
+    /// Empty if all have the usual one.
+    pub orders: Vec<u8>,
     /// The columns of `INCLUDE`, which are not part of the key.
     pub include: Vec<String>,
     pub predicate: Option<StoredExpr>,
@@ -1044,11 +1047,11 @@ impl Statement {
             CreateTable(_) => "CREATE TABLE",
             CreateSchema { .. } => "CREATE SCHEMA",
             DropSchema { .. } => "DROP SCHEMA",
+            CreateDatabase { .. } => "CREATE DATABASE",
+            DropDatabase { .. } => "DROP DATABASE",
             CreateType { .. } => "CREATE TYPE",
             AlterType { .. } => "ALTER TYPE",
             DropType { .. } => "DROP TYPE",
-            CreateDatabase { .. } => "CREATE DATABASE",
-            DropDatabase { .. } => "DROP DATABASE",
             CreateSequence { .. } => "CREATE SEQUENCE",
             AlterSequence { .. } | Rename { kind: RelationKind::Sequence, .. } => "ALTER SEQUENCE",
             DropSequence { .. } => "DROP SEQUENCE",

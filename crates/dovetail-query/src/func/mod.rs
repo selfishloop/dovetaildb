@@ -457,9 +457,10 @@ fn choose(mut candidates: Vec<&'static Function>, given: &[SqlType]) -> Vec<&'st
         }
     }
     if candidates.len() > 1 && !known.is_empty() && known.iter().all(|&i| given[i] == given[known[0]]) {
-        let ty = &given[known[0]];
-        let matching = |f: &&&'static Function| (0..given.len()).all(|i| sig_type(f, i).as_ref() == Some(ty));
-        if let Some(found) = candidates.iter().find(matching) {
+        // The unknown ones may have the type of the others too, if only one function takes that.
+        let same = vec![given[known[0]].clone(); given.len()];
+        let mut matching = candidates.iter().filter(|f| f.accepts(&same));
+        if let (Some(found), None) = (matching.next(), matching.next()) {
             return vec![found];
         }
     }
@@ -508,6 +509,8 @@ mod tests {
             ("||", vec![list(Int4), Int4], Ok(list(Int4))),
             ("||", vec![list(Int4), Numeric(None)], Ok(list(Numeric(None)))),
             ("||", vec![list(Int4), list(Int4)], Ok(list(Int4))),
+            ("||", vec![list(Int4), Unknown], Ok(list(Int4))),
+            ("||", vec![Unknown, list(Text)], Ok(list(Text))),
             ("||", vec![Jsonb, Unknown], Ok(Jsonb)),
             ("->", vec![Jsonb, Unknown], Ok(Jsonb)),
             ("->", vec![Unknown, Unknown], Err("42725")),

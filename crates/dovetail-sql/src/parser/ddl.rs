@@ -914,6 +914,8 @@ impl Parser {
                 other => return Err(DovetailError::unsupported(format!("the index method {other}"))),
             },
         };
+        let own_name = if method == IndexMethod::Gin { "gin" } else { "fts" };
+        let mut orders = vec![];
         self.expect_token(Token::LParen)?;
         let items = self.comma_list(|p| {
             let expr = p.parse_stored_expr()?;
@@ -921,11 +923,23 @@ impl Parser {
             if matches!(p.peek(), Token::Ident(s) if s.to_ascii_lowercase().ends_with("_ops")) {
                 p.advance();
             }
-            // Indexes can be read in both directions.
-            let _ = p.consume_kw("ASC") || p.consume_kw("DESC");
-            let _ = p.consume_kws(&["NULLS", "FIRST"]) || p.consume_kws(&["NULLS", "LAST"]);
+            // Indexes can be read in both directions, so this is only part of the definition.
+            let no_order = |what: &str| DovetailError::sql("0A000", format!("access method \"{own_name}\" does not support {what} options"));
+            let desc = p.consume_kw("DESC");
+            if (desc || p.consume_kw("ASC")) && method != IndexMethod::BTree {
+                return Err(no_order("ASC/DESC"));
+            }
+            let first = p.consume_kws(&["NULLS", "FIRST"]);
+            let last = !first && p.consume_kws(&["NULLS", "LAST"]);
+            if (first || last) && method != IndexMethod::BTree {
+                return Err(no_order("NULLS FIRST/LAST"));
+            }
+            orders.push(desc as u8 + 2 * (first || desc && !last) as u8);
             Ok(expr)
         })?;
+        if orders.iter().all(|order| *order == 0) {
+            orders.clear();
+        }
         self.expect_token(Token::RParen)?;
         let include = if self.consume_kw("INCLUDE") {
             self.expect_token(Token::LParen)?;
@@ -961,7 +975,7 @@ impl Parser {
             true => Some(self.parse_stored_expr()?),
             false => None,
         };
-        Ok(Statement::CreateIndex(CreateIndexStmt { name, if_not_exists, table_name, unique, method, nulls_not_distinct, target, include, predicate }))
+        Ok(Statement::CreateIndex(CreateIndexStmt { name, if_not_exists, table_name, unique, method, nulls_not_distinct, target, orders, include, predicate }))
     }
 }
 

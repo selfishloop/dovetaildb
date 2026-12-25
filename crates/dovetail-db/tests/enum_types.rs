@@ -117,7 +117,7 @@ fn changes_last_after_a_crash_and_a_new_start() {
     assert_eq!(column(&db, "SELECT count(*) FROM pg_enum"), [Value::Int64(0)]);
     drop(db);
     let db = dir.open("a.dtdb");
-    assert_eq!(column(&db, "SELECT count(*) FROM pg_type WHERE oid >= 16384"), [Value::Int64(0)]);
+    assert_eq!(column(&db, "SELECT count(*) FROM pg_type WHERE oid >= 16384 AND typrelid = 0 AND typelem NOT IN (SELECT reltype FROM pg_class)"), [Value::Int64(0)]);
     assert_eq!(column(&db, "SELECT count(*) FROM o"), [Value::Int64(6)]);
 }
 
