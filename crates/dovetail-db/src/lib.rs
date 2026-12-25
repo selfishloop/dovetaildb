@@ -8,6 +8,7 @@ mod cursor;
 mod ddl;
 mod deferred;
 mod definitions;
+mod direct;
 pub mod fts;
 mod fx;
 pub mod json_index;

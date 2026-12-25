@@ -11,7 +11,7 @@ use dovetail_common::{check_query_canceled, DovetailError, Result, SqlType, Valu
 use dovetail_query::analyze::Analyzer;
 use dovetail_query::array::Array;
 use dovetail_query::eval::{eval_owned, Scope};
-use dovetail_query::cast::{parse, Names};
+use dovetail_query::cast::{parse, Names, Plain};
 use dovetail_query::eval::{Database as _, Env};
 use dovetail_query::exec::run;
 use dovetail_query::plan::{Plan, Row, Table};
@@ -23,6 +23,7 @@ use dovetail_txn::Snapshot;
 use crate::catalog::{Catalog, TableEntry};
 pub use crate::cursor::SqlRowCursor;
 use crate::deferred::ConstraintId;
+use crate::direct::{forget_large, Direct};
 use crate::repeat::Repeats;
 use crate::session::{are_current, split_name, Context, PlanSettings, Session};
 use crate::sql_cursor::NamedCursor;
@@ -197,6 +198,8 @@ pub(crate) struct Ready {
     used: Vec<(u64, Arc<TableEntry>)>,
     /// The tables whose rows the query locks.
     pub locked: Vec<Arc<Table>>,
+    /// If it only reads a row by its key.
+    direct: Option<Direct>,
 }
 
 /// A statement, or several, that can run many times.
@@ -363,7 +366,9 @@ pub(crate) fn make_plan(cx: &Context, stmt: &Statement, declared: Vec<SqlType>) 
         });
     }
     let is_write = !locked.is_empty() || only_query(&work).is_none();
-    Ok(Ready { work, is_write, declared, params, version: cx.catalog.version, settings, session, used: cx.used.take(), locked })
+    let used = cx.used.take();
+    let direct = if is_write { None } else { Direct::new(&work, &params, &used) };
+    Ok(Ready { work, is_write, declared, params, version: cx.catalog.version, settings, session, used, locked, direct })
 }
 
 /// The plan of a statement: the last one if it is still good.
@@ -419,6 +424,8 @@ pub(crate) struct Client {
     /// When the transaction began.
     now: i64,
     repeats: Repeats,
+    /// The last row of [`Client::read_direct`], whose memory is used again.
+    row: Vec<Value>,
     /// If the transaction has run a query or changed something, which fixes its isolation.
     has_run: bool,
     /// Savepoints with the settings that had been changed before.
@@ -484,6 +491,7 @@ impl Client {
             tx: None,
             now: 0,
             repeats: Repeats::default(),
+            row: vec![],
             has_run: false,
             savepoints: vec![],
             is_implicit: false,
@@ -754,6 +762,9 @@ impl Client {
         let _op = db.ops.enter();
         match &prepared.stmt {
             Statement::Select(_) => {
+                if self.read_direct(db, prepared, args, sink)? {
+                    return Ok(0);
+                }
                 let is_write = self.reading(db, |cx| {
                     let ready = plan_for(cx, prepared, args)?;
                     if ready.is_write {
@@ -853,6 +864,45 @@ impl Client {
             };
             args.iter().zip(types).enumerate().map(one).collect()
         })
+    }
+
+    /// Reads a row by its key if the statement does nothing else. Returns false if it must run as usual.
+    fn read_direct(&mut self, db: &Database, prepared: &PreparedStatement, args: Args, sink: &mut dyn Sink) -> Result<bool> {
+        let ready = match &*prepared.ready.lock().unwrap() {
+            Some(ready) if ready.direct.is_some() => ready.clone(),
+            _ => return Ok(false),
+        };
+        let (Some(direct), Some(params)) = (&ready.direct, args.ready_values(&ready)) else { return Ok(false) };
+        if ready.session != 0 && ready.session != self.session.id
+            || self.session.flags().is_serializable
+            || !self.session.has_plan_settings(&ready.settings)
+        {
+            return Ok(false);
+        }
+        check_query_canceled()?;
+        self.renew(db);
+        let snapshot = {
+            let catalog = db.catalog.read().unwrap();
+            if catalog.version != ready.version || !direct.is_current() {
+                return Ok(false);
+            }
+            match &self.tx {
+                Some(tx) if tx.catalog.is_some() || !Arc::ptr_eq(&tx.begun_with, &catalog) => return Ok(false),
+                Some(tx) => tx.snapshot,
+                None => db.txn_mgr.read_only_snapshot(),
+            }
+        };
+        if !direct.read(db, &snapshot, params, &mut self.row)? {
+            return Ok(false);
+        }
+        let columns = columns(&ready.work);
+        sink.start(columns)?;
+        Giver::new(db, sink, columns).give(&mut self.row, &Plain(db.json_dict()))?;
+        forget_large(&mut self.row);
+        if self.tx.is_none() {
+            self.end_statement(db, true);
+        }
+        Ok(true)
     }
 
     fn change_rows(&mut self, db: &Database, prepared: &PreparedStatement, args: Args, sink: &mut dyn Sink) -> Result<u64> {
