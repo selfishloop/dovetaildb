@@ -4,7 +4,7 @@
 //! Foreign keys are checked at the end of a statement, and what they and AFTER triggers change is done by
 //! the same functions as the statement itself. All of it waits in one queue, as in PostgreSQL.
 
-use std::cell::OnceCell;
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -26,7 +26,7 @@ use crate::catalog::{Constraint, ConstraintKind, ForeignKey, TableEntry, Trigger
 use crate::deferred::{Check, ConstraintId};
 use crate::read::{int, set, Walk};
 use crate::rules::{index_key_text, key_text, storage_of, violation, Rules};
-use crate::session::{split_name, Context};
+use crate::session::{are_current, split_name, Context, PlanSettings};
 use crate::Database;
 use crate::tx::{conflict, Key, Put, Rewrite, Tx};
 
@@ -95,6 +95,14 @@ struct Body {
     statement: Statement,
     params: Vec<(bool, usize)>,
     types: Vec<SqlType>,
+    planned: RefCell<Option<Rc<Planned>>>,
+}
+
+/// The plan of a statement in a trigger and what it was made for.
+struct Planned {
+    work: Work,
+    used: Vec<(u64, Arc<TableEntry>)>,
+    settings: Arc<PlanSettings>,
 }
 
 impl Body {
@@ -105,12 +113,27 @@ impl Body {
         };
         self.params.iter().map(value).collect()
     }
+
+    /// The plan: the last one if it is still good. The catalog stays the same for the whole statement.
+    fn plan(&self, cx: &Context) -> Result<Rc<Planned>> {
+        if let Some(planned) = &*self.planned.borrow() {
+            if cx.session.has_plan_settings(&planned.settings) && are_current(&planned.used) {
+                return Ok(planned.clone());
+            }
+        }
+        let before = cx.used.borrow().len();
+        let (work, _) = plan(cx, &self.statement, self.types.clone())?;
+        let used = cx.used.borrow()[before..].to_vec();
+        let planned = Rc::new(Planned { work, used, settings: cx.session.plan_settings() });
+        *self.planned.borrow_mut() = Some(planned.clone());
+        Ok(planned)
+    }
 }
 
 /// A trigger that is ready to run.
 struct Compiled {
     /// A query that gives a row if the condition is true.
-    condition: Option<(Body, OnceCell<Work>)>,
+    condition: Option<Body>,
     bodies: Vec<Body>,
 }
 
@@ -123,13 +146,12 @@ fn compile(entry: &TableEntry, trigger: &Trigger) -> Result<Compiled> {
     }
     let condition = trigger.condition.as_ref().map(|sql| compile_all(entry, trigger, &[format!("SELECT 1 WHERE ({sql})")]));
     let condition = condition.transpose()?.and_then(|mut one| one.pop());
-    for (is_new, _) in condition.iter().flat_map(|c| &c.params) {
+    for (is_new, _) in condition.iter().flat_map(|c: &Body| &c.params) {
         let (without, event, row) = if *is_new { (TriggerEvent::Delete, "DELETE", "NEW") } else { (TriggerEvent::Insert, "INSERT", "OLD") };
         if trigger.events.contains(&without) {
             return Err(DovetailError::sql("42P17", format!("{event} trigger's WHEN condition cannot reference {row} values")));
         }
     }
-    let condition = condition.map(|body| (body, OnceCell::new()));
     Ok(Compiled { condition, bodies: compile_all(entry, trigger, &trigger.bodies)? })
 }
 
@@ -173,7 +195,7 @@ fn compile_all(entry: &TableEntry, trigger: &Trigger, statements: &[String]) -> 
             return Err(DovetailError::unsupported("a trigger with other statements than SELECT, INSERT, UPDATE, DELETE and MERGE"));
         }
         let types = params.iter().map(|(_, column)| entry.columns[*column].ty.clone()).collect();
-        bodies.push(Body { statement, params, types });
+        bodies.push(Body { statement, params, types, planned: RefCell::default() });
     }
     Ok(bodies)
 }
@@ -183,8 +205,8 @@ pub(crate) fn check_trigger(entry: &TableEntry, trigger: &Trigger) -> Result<()>
     compile(entry, trigger).map(|_| ())
 }
 
-fn plan_condition(cx: &Context, condition: &Body) -> Result<Work> {
-    plan(cx, &condition.statement, condition.types.clone()).map(|(work, _)| work).map_err(|e| {
+fn plan_condition(cx: &Context, condition: &Body) -> Result<Rc<Planned>> {
+    condition.plan(cx).map_err(|e| {
         let message = e.to_string();
         match message.find("argument of WHERE must") {
             Some(at) if e.sqlstate() == "42804" => DovetailError::sql("42804", message[at..].replacen("WHERE", "WHEN", 1)),
@@ -196,7 +218,7 @@ fn plan_condition(cx: &Context, condition: &Body) -> Result<Work> {
 /// Checks the names and types in the condition of a new trigger.
 pub(crate) fn check_condition(cx: &Context, entry: &TableEntry, trigger: &Trigger) -> Result<()> {
     match compile(entry, trigger)?.condition {
-        Some((condition, _)) => plan_condition(cx, &condition).map(|_| ()),
+        Some(condition) => plan_condition(cx, &condition).map(|_| ()),
         None => Ok(()),
     }
 }
@@ -204,7 +226,7 @@ pub(crate) fn check_condition(cx: &Context, entry: &TableEntry, trigger: &Trigge
 /// If a trigger names a column in front of its body.
 pub(crate) fn is_in_definition(entry: &TableEntry, trigger: &Trigger, column: usize) -> bool {
     trigger.columns.contains(&entry.schema.columns[column].name)
-        || compile(entry, trigger).is_ok_and(|t| t.condition.is_some_and(|(c, _)| c.params.iter().any(|(_, at)| *at == column)))
+        || compile(entry, trigger).is_ok_and(|t| t.condition.is_some_and(|c| c.params.iter().any(|(_, at)| *at == column)))
 }
 
 /// If a subquery in one of the expressions reads the table.
@@ -372,14 +394,20 @@ pub(crate) fn rewrite(db: &Database, tx: &mut Tx, entry: &Arc<TableEntry>, plan:
     Ok(is_changed.map(u64::from))
 }
 
+/// What a statement and the triggers that it runs have prepared.
+#[derive(Default)]
+struct Known {
+    compiled: RefCell<HashMap<u32, Rc<Compiled>>>,
+    /// How to find rows by the values of some columns, by the definition of the table.
+    lookups: RefCell<HashMap<(u64, Vec<usize>, Vec<SqlType>), Rc<Plan>>>,
+}
+
 pub(crate) struct Writer<'w> {
     cx: &'w Context<'w>,
     tx: &'w mut Tx,
     queue: VecDeque<Event>,
     depth: usize,
-    compiled: HashMap<u32, Rc<Compiled>>,
-    /// How to find rows by the values of some columns, by the definition of the table.
-    lookups: HashMap<(u64, Vec<usize>, Vec<SqlType>), Rc<Plan>>,
+    known: Rc<Known>,
     /// The rows that the parts of a statement have changed, if it has several.
     changed: Option<HashSet<(u32, Key)>>,
 }
@@ -387,7 +415,7 @@ pub(crate) struct Writer<'w> {
 impl<'w> Writer<'w> {
     /// After an error the caller must undo everything since the start of the statement.
     pub fn run(cx: &'w Context<'w>, tx: &'w mut Tx, work: &Work, params: &[Value]) -> Result<Written> {
-        Writer::new(cx, tx, 0).statement(work, params)
+        Writer::new(cx, tx).statement(work, params)
     }
 
     /// Runs an INSERT for each of many sets of parameters as one statement. Returns the number of rows.
@@ -398,7 +426,7 @@ impl<'w> Writer<'w> {
         next: &mut dyn FnMut() -> Result<Option<Vec<Value>>>,
     ) -> Result<u64> {
         let Main::Change(Change::Insert(insert)) = &work.main else { return Err(DovetailError::sql("XX000", "not an INSERT")) };
-        let mut writer = Writer::new(cx, tx, 0);
+        let mut writer = Writer::new(cx, tx);
         let mut affected = 0;
         while let Some(params) = next()? {
             affected += writer.insert(insert, &Env::new(cx, &params))?.affected;
@@ -409,7 +437,7 @@ impl<'w> Writer<'w> {
 
     /// Does the checks that have waited, all of them or those of some constraints.
     pub fn run_waiting(cx: &'w Context<'w>, tx: &'w mut Tx, only: Option<&[ConstraintId]>) -> Result<()> {
-        let mut writer = Writer::new(cx, tx, 0);
+        let mut writer = Writer::new(cx, tx);
         writer.tx.deferred.start();
         let mut from = 0;
         while let Some((at, waiting)) = writer.tx.deferred.next(from) {
@@ -438,8 +466,13 @@ impl<'w> Writer<'w> {
         flags.deferrable && self.tx.deferred.waits(child.id, &constraint.name, flags.deferred)
     }
 
-    fn new(cx: &'w Context<'w>, tx: &'w mut Tx, depth: usize) -> Self {
-        Writer { cx, tx, queue: VecDeque::new(), depth, compiled: HashMap::new(), lookups: HashMap::new(), changed: None }
+    fn new(cx: &'w Context<'w>, tx: &'w mut Tx) -> Self {
+        Writer { cx, tx, queue: VecDeque::new(), depth: 0, known: Rc::default(), changed: None }
+    }
+
+    /// For a statement in a trigger.
+    fn inner(&mut self) -> Writer<'_> {
+        Writer { cx: self.cx, tx: self.tx, queue: VecDeque::new(), depth: self.depth + 1, known: self.known.clone(), changed: None }
     }
 
     fn statement(&mut self, work: &Work, params: &[Value]) -> Result<Written> {
@@ -1175,11 +1208,11 @@ impl<'w> Writer<'w> {
     }
 
     fn compiled(&mut self, entry: &TableEntry, trigger: &Trigger) -> Result<Rc<Compiled>> {
-        if let Some(compiled) = self.compiled.get(&trigger.id) {
+        if let Some(compiled) = self.known.compiled.borrow().get(&trigger.id) {
             return Ok(compiled.clone());
         }
         let compiled = Rc::new(compile(entry, trigger)?);
-        self.compiled.insert(trigger.id, compiled.clone());
+        self.known.compiled.borrow_mut().insert(trigger.id, compiled.clone());
         Ok(compiled)
     }
 
@@ -1213,15 +1246,9 @@ impl<'w> Writer<'w> {
             return Ok(true);
         }
         let compiled = self.compiled(entry, trigger)?;
-        let Some((condition, work)) = &compiled.condition else { return Ok(true) };
-        let work = match work.get() {
-            Some(work) => work,
-            None => {
-                let new = plan_condition(self.cx, condition)?;
-                work.get_or_init(|| new)
-            }
-        };
-        let found = Writer::new(self.cx, self.tx, self.depth + 1).statement(work, &condition.params(old, new))?;
+        let Some(condition) = &compiled.condition else { return Ok(true) };
+        let planned = plan_condition(self.cx, condition)?;
+        let found = self.inner().statement(&planned.work, &condition.params(old, new))?;
         Ok(!found.rows.is_empty())
     }
 
@@ -1238,8 +1265,8 @@ impl<'w> Writer<'w> {
                 return Err(DovetailError::sql("54001", format!("triggers call each other more than {MAX_DEPTH} times")));
             }
             for body in &self.compiled(entry, trigger)?.bodies {
-                let (work, _) = plan(self.cx, &body.statement, body.types.clone())?;
-                Writer::new(self.cx, self.tx, self.depth + 1).statement(&work, &body.params(old, new))?;
+                let planned = body.plan(self.cx)?;
+                self.inner().statement(&planned.work, &body.params(old, new))?;
             }
         }
         Ok(())
@@ -1333,8 +1360,9 @@ impl<'w> Writer<'w> {
         let snapshot = Snapshot { txn_id: self.tx.id(), read_ts: db.txn_mgr.current_commit_ts() };
         let latest = Context::new(db, self.cx.session, self.cx.catalog.clone(), snapshot, self.cx.now);
         let id = (entry.definition, columns.to_vec(), types);
-        let plan = match self.lookups.get(&id) {
-            Some(plan) => plan.clone(),
+        let known = self.known.lookups.borrow().get(&id).cloned();
+        let plan = match known {
+            Some(plan) => plan,
             None => {
                 let equal = columns.iter().enumerate().map(|(i, c)| Ast::BinaryOp {
                     left: Box::new(Ast::Column { table: None, name: entry.schema.columns[*c].name.clone(), at: At::NOWHERE }),
@@ -1355,7 +1383,7 @@ impl<'w> Writer<'w> {
                     return Err(DovetailError::sql("XX000", "the plan of a foreign key is not a DELETE"));
                 };
                 let plan = Rc::new(delete.plan);
-                self.lookups.insert(id, plan.clone());
+                self.known.lookups.borrow_mut().insert(id, plan.clone());
                 plan
             }
         };

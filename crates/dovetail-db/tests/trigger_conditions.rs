@@ -212,3 +212,40 @@ fn definitions_are_checked_and_stay() {
         c.execute_sql("CHECKPOINT").unwrap();
     }
 }
+
+#[test]
+fn every_row_sees_what_the_ones_before_have_done() {
+    let dir = dir("kept");
+    let mut c = open(&dir);
+    run(&mut c, &TABLES);
+    run(&mut c, &[
+        "CREATE SCHEMA s2",
+        "CREATE TABLE seen (n INT)",
+        "CREATE TABLE s2.seen (n INT)",
+        "CREATE TABLE p (id INT PRIMARY KEY, uses INT DEFAULT 0)",
+        "CREATE TABLE k (id INT PRIMARY KEY, p INT REFERENCES p ON DELETE CASCADE)",
+        // The plans of the inner triggers stay as well, but not what they have found.
+        "CREATE TRIGGER t1 AFTER INSERT ON t WHEN ((SELECT count(*) FROM log) < 6) BEGIN
+            INSERT INTO log (m) VALUES (NEW.id || ':' || (SELECT count(*) FROM log));
+            INSERT INTO p (id) VALUES (NEW.a) ON CONFLICT (id) DO NOTHING;
+            INSERT INTO k VALUES (NEW.id, NEW.a);
+         END",
+        "CREATE TRIGGER k1 AFTER INSERT ON k BEGIN
+            UPDATE p SET uses = uses + 1 WHERE id = NEW.p;
+            INSERT INTO log (m) SELECT 'p' || id || '=' || uses FROM p WHERE id = NEW.p;
+         END",
+    ]);
+    run(&mut c, &["INSERT INTO t (id, a) VALUES (1, 7), (2, 8), (3, 7), (4, 7)"]);
+    assert_eq!(log(&mut c), "1:0 p7=1 2:2 p8=1 3:4 p7=2 4:6 p7=3");
+    // A body may change where names are looked up.
+    run(&mut c, &[
+        "CREATE TRIGGER t2 AFTER DELETE ON t BEGIN
+            INSERT INTO seen VALUES (OLD.id);
+            SELECT set_config('search_path', CASE WHEN OLD.id = 2 THEN 's2' ELSE 'public' END, false);
+         END",
+        "DELETE FROM t",
+        "SET search_path = public",
+    ]);
+    let rows = c.execute_sql("SELECT (SELECT string_agg(n::text, ',' ORDER BY n) FROM public.seen), (SELECT string_agg(n::text, ',' ORDER BY n) FROM s2.seen)").unwrap().rows;
+    assert_eq!(rows[0], [Value::Text("1,2,4".into()), Value::Text("3".into())]);
+}
