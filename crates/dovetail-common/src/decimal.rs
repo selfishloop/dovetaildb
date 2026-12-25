@@ -466,6 +466,11 @@ impl Decimal {
         Some(out)
     }
 
+    /// If the form with 16 bytes holds digits, not NaN or infinity.
+    pub fn is_number_16(bytes: &[u8; 16]) -> bool {
+        bytes[0] != SPECIAL
+    }
+
     pub fn from_bytes_16(bytes: &[u8; 16]) -> Self {
         if bytes[0] == SPECIAL {
             return match bytes[1] {

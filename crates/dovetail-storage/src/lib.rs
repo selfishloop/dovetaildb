@@ -4,6 +4,7 @@ pub mod lockfile;
 pub mod overflow;
 pub mod page;
 pub mod pager;
+mod narrow;
 pub mod row;
 
 pub use btree::{key_hint, BTree, BTreeScanCursor, LeafHint};
@@ -14,5 +15,5 @@ pub use page::{Page, PageType, PAGE_HEADER_SIZE, PAGE_SIZE};
 pub use pager::{MetaHeader, Pager, PagerIoStats};
 pub use row::{
     decode_i64_key, encode_i64_key, encode_row, rewrite_row_mvcc, row_xmin_xmax,
-    tombstone_row_bytes, try_patch_fixed_i64_in_place, RowView,
+    tombstone_row_bytes, RowView,
 };

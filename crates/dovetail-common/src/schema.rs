@@ -39,6 +39,19 @@ pub struct ColumnLayout {
     pub storage: ColumnStorage,
 }
 
+/// Where a narrow row has a column.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NarrowPlace {
+    /// At this offset of the area whose size is the same in every row.
+    Fixed(usize),
+    /// An integer or a float: the number of those before it.
+    Number(usize),
+    /// The number of NUMERIC columns before it.
+    Decimal(usize),
+    /// The number of columns of variable length before it.
+    Varlen(usize),
+}
+
 /// Compact Row v2 precomputed schema layout enabling O(1) column access with zero alignment padding.
 #[derive(Debug, Clone)]
 pub struct TableSchema {
@@ -71,6 +84,17 @@ pub struct TableSchema {
     pub compact_body_min_len: usize,
     /// Minimum body size for large (>64 KiB) rows under `ROW_FLAG_COMPACT_I32`.
     pub compact_body_min_len_large: usize,
+    /// Where narrow rows have the columns.
+    pub narrow: Vec<NarrowPlace>,
+    /// The size of the fixed area of narrow rows.
+    pub narrow_fixed_len: usize,
+    /// In narrow rows, where the sizes of the NUMERICs and the numbers begin, seen from the sizes of the numbers.
+    pub narrow_decimal_sizes_at: usize,
+    pub narrow_numbers_at: usize,
+    /// How many integers and floats there are,
+    pub number_count: usize,
+    /// and how many NUMERIC columns.
+    pub decimal_count: usize,
 }
 
 impl TableSchema {
@@ -197,6 +221,23 @@ impl TableSchema {
         let compact_body_min_len = compact_fixed_area_len + varlen_count * 4;
         let compact_body_min_len_large = compact_fixed_area_len + varlen_count * 8;
 
+        let (mut narrow_fixed_len, mut number_count, mut decimal_count, mut varlens) = (0, 0, 0, 0);
+        let next = |counter: &mut usize, step: usize| {
+            *counter += step;
+            *counter - step
+        };
+        let narrow = columns.iter().map(|c| match c.data_type {
+            DataType::Int64 | DataType::Float64 => NarrowPlace::Number(next(&mut number_count, 1)),
+            DataType::Decimal => NarrowPlace::Decimal(next(&mut decimal_count, 1)),
+            other => match other.fixed_size() {
+                Some(size) => NarrowPlace::Fixed(next(&mut narrow_fixed_len, size)),
+                None => NarrowPlace::Varlen(next(&mut varlens, 1)),
+            },
+        });
+        let narrow = narrow.collect();
+        let narrow_decimal_sizes_at = number_count.div_ceil(4);
+        let narrow_numbers_at = narrow_decimal_sizes_at + decimal_count.div_ceil(4) + narrow_fixed_len;
+
         let layouts = columns
             .iter()
             .enumerate()
@@ -226,6 +267,12 @@ impl TableSchema {
             compact_offsets,
             compact_body_min_len,
             compact_body_min_len_large,
+            narrow,
+            narrow_fixed_len,
+            narrow_decimal_sizes_at,
+            narrow_numbers_at,
+            number_count,
+            decimal_count,
         })
     }
 

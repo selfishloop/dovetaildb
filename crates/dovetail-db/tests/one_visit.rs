@@ -174,3 +174,44 @@ fn rows_of_others_are_treated_as_before() {
     drop((a, b, db));
     remove(&path);
 }
+
+/// A deleted row does not name its creator if everybody has seen it. Those who have not must still find
+/// what was there before, or nothing.
+#[test]
+fn deleted_rows_stay_hidden_from_those_who_never_saw_them() {
+    let path = new_file("hidden");
+    let db = open(&path);
+    let mut writer = Connection::new(db.clone());
+    let mut other = Connection::new(db.clone());
+    for (table, index) in [("plain", ""), ("indexed", "CREATE INDEX indexed_v ON indexed(v)")] {
+        writer.execute_sql(&format!("CREATE TABLE {table} (id INTEGER PRIMARY KEY, v bigint)")).unwrap();
+        writer.execute_sql(&format!("INSERT INTO {table} SELECT g, 0 FROM generate_series(1, 300) g")).unwrap();
+        if !index.is_empty() {
+            writer.execute_sql(index).unwrap();
+        }
+        for delete in ["id = 1", "id = 301", "id IN (1, 301, 302)", "id > 0", "v = 1"] {
+            let all = format!("SELECT * FROM {table} ORDER BY id");
+            other.execute_sql("BEGIN ISOLATION LEVEL REPEATABLE READ").unwrap();
+            let before = rows(&mut other, &all);
+            writer.execute_sql(&format!("UPDATE {table} SET v = 1")).unwrap();
+            writer.execute_sql(&format!("INSERT INTO {table} VALUES (301, 1), (302, 1)")).unwrap();
+            for end in ["ROLLBACK", "COMMIT"] {
+                writer.execute_sql("BEGIN").unwrap();
+                writer.execute_sql(&format!("DELETE FROM {table} WHERE {delete}")).unwrap();
+                for _ in 0..2 {
+                    assert!(rows(&mut other, &all) == before, "{table}, {delete}, {end}");
+                    assert_eq!(rows(&mut other, &format!("SELECT v FROM {table} WHERE id = 1")).len(), 1);
+                    assert!(rows(&mut other, &format!("SELECT v FROM {table} WHERE id = 301")).is_empty(), "{table}, {delete}, {end}");
+                    if writer.in_transaction() {
+                        writer.execute_sql(end).unwrap();
+                    }
+                }
+            }
+            other.execute_sql("COMMIT").unwrap();
+            writer.execute_sql(&format!("DELETE FROM {table}")).unwrap();
+            writer.execute_sql(&format!("INSERT INTO {table} SELECT g, 0 FROM generate_series(1, 300) g")).unwrap();
+        }
+    }
+    drop((writer, other, db));
+    remove(&path);
+}

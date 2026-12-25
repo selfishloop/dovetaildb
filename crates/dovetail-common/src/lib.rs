@@ -24,7 +24,7 @@ pub use datetime::Interval;
 pub use decimal::{format_uuid, parse_uuid_str, Decimal};
 pub use error::{check_query_canceled, DovetailError, QueryCancelGuard, Result, Violation};
 pub use german_string::{GermanHeader, GERMAN_HEADER_SIZE, GERMAN_INLINE_MAX};
-pub use schema::{ColumnDef, ColumnLayout, ColumnStorage, TableSchema};
+pub use schema::{ColumnDef, ColumnLayout, ColumnStorage, NarrowPlace, TableSchema};
 pub use sql_type::SqlType;
 pub use sync::sync_file_data;
 pub use types::{

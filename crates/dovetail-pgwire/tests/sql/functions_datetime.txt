@@ -431,3 +431,23 @@ SELECT DATE '2026-05-07' + TIME '10:00'
 # timestamp + integer is an error
 SELECT '2026-01-31 10:00:00'::timestamp + 1
 = !42883
+
+# age() with one argument counts from the start of today
+SELECT age('2024-02-29 13:14:15.678901+00'::timestamptz) = age(current_date::timestamptz, '2024-02-29 13:14:15.678901+00'::timestamptz), age('2024-02-29 13:14:15.678901+00'::timestamptz) > interval '2 years'
+= (t,t)
+: 16,16
+SELECT age('2000-01-01 00:00+03'::timestamptz) = age(current_date::timestamptz, '2000-01-01 00:00+03'::timestamptz), age('2000-01-01 00:00+03'::timestamptz) > interval '2 years'
+= (t,t)
+: 16,16
+SELECT age('1969-12-31 23:59:59+00'::timestamptz) = age(current_date::timestamptz, '1969-12-31 23:59:59+00'::timestamptz), age('1969-12-31 23:59:59+00'::timestamptz) > interval '2 years'
+= (t,t)
+: 16,16
+SELECT age('2024-02-29 13:14:15.678901'::timestamp) = age(current_date::timestamp, '2024-02-29 13:14:15.678901'::timestamp), age('2024-02-29 13:14:15.678901'::timestamp) > interval '2 years'
+= (t,t)
+: 16,16
+SELECT age('2000-01-01'::timestamp) = age(current_date::timestamp, '2000-01-01'::timestamp), age('2000-01-01'::timestamp) > interval '2 years'
+= (t,t)
+: 16,16
+SELECT age('1969-12-31 23:59:59'::timestamp) = age(current_date::timestamp, '1969-12-31 23:59:59'::timestamp), age('1969-12-31 23:59:59'::timestamp) > interval '2 years'
+= (t,t)
+: 16,16

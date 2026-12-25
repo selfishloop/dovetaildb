@@ -1,6 +1,8 @@
 use dovetail_common::{
-    decimal, ColumnStorage, DataType, Decimal, DovetailError, Interval, Result, TableSchema, TxnId, Value, ValueRef,
+    decimal, ColumnStorage, DataType, Decimal, DovetailError, Interval, NarrowPlace, Result, TableSchema, TxnId, Value, ValueRef,
 };
+
+use crate::narrow::{self, Parts};
 
 /// Compact Row v3 header flags (stored at byte 0 of every row):
 /// - Bit 0 (`0x01`): `LARGE_VARLEN` — varlen slots are 8B `[rel_off: u32, len: u32]` (rows > 64 KiB) instead of 4B `[u16, u16]`
@@ -9,7 +11,9 @@ use dovetail_common::{
 /// - Bit 3 (`0x08`): `HAS_NULLS` — null bitmap (`schema.null_bitmap_len` bytes) precedes `body_base`
 /// - Bit 4 (`0x10`): `COMPACT_I32` — all `Int64` columns fit in `i32` and use 4B fixed offsets (`schema.compact_offsets`)
 /// - Bit 5 (`0x20`): `IMPLICIT_VARLEN` — single-varlen schema omits the 4B `[rel_off, len]` slot (bytes live at `body_base + eff_fixed_area_len..`)
-/// - Bit 6 (`0x40`): `FROZEN` — MVCC-frozen row (`xmin = 0, xmax = 0`, 1-byte MVCC header!)
+/// - Bit 6 (`0x40`): `FROZEN` — everybody sees that the row was created: `xmin` is 0 and has no bytes
+/// - Bit 7 (`0x80`): `NARROW` — the body is that of the module `narrow`, where bit 0 means that the ends of
+///   columns have 2 bytes and bits 4 and 5 are not used
 pub const ROW_FLAG_LARGE_VARLEN: u8 = 0x01;
 pub const ROW_FLAG_HAS_XMAX: u8 = 0x02;
 pub const ROW_FLAG_WIDE_TXN: u8 = 0x04;
@@ -17,9 +21,10 @@ pub const ROW_FLAG_HAS_NULLS: u8 = 0x08;
 pub const ROW_FLAG_COMPACT_I32: u8 = 0x10;
 pub const ROW_FLAG_IMPLICIT_VARLEN: u8 = 0x20;
 pub const ROW_FLAG_FROZEN: u8 = 0x40;
+pub const ROW_FLAG_NARROW: u8 = 0x80;
 
 const ROW_BODY_PRESERVE_MASK: u8 =
-    ROW_FLAG_LARGE_VARLEN | ROW_FLAG_HAS_NULLS | ROW_FLAG_COMPACT_I32 | ROW_FLAG_IMPLICIT_VARLEN;
+    ROW_FLAG_LARGE_VARLEN | ROW_FLAG_HAS_NULLS | ROW_FLAG_COMPACT_I32 | ROW_FLAG_IMPLICIT_VARLEN | ROW_FLAG_NARROW;
 
 /// Order-preserving 8-byte big-endian key encoding for signed `i64`.
 /// Flipping the sign bit ensures raw lexicographical byte order == numeric `i64` order.
@@ -34,11 +39,15 @@ pub fn decode_i64_key(bytes: &[u8]) -> i64 {
     (raw ^ (1u64 << 63)) as i64
 }
 
-/// Returns byte length of `[flags + optional xmin + optional xmax]` header (1, 5, 9, or 17 bytes).
+/// Returns byte length of `[flags + optional xmin + optional xmax]` header.
 #[inline]
 pub const fn row_mvcc_header_len(flags: u8) -> usize {
     if (flags & ROW_FLAG_FROZEN) != 0 {
-        1
+        match flags & (ROW_FLAG_HAS_XMAX | ROW_FLAG_WIDE_TXN) {
+            0 => 1,
+            ROW_FLAG_HAS_XMAX => 5,
+            _ => 9,
+        }
     } else if (flags & ROW_FLAG_WIDE_TXN) != 0 {
         if (flags & ROW_FLAG_HAS_XMAX) != 0 {
             17
@@ -60,7 +69,11 @@ pub fn row_xmin_xmax(data: &[u8]) -> Option<(TxnId, TxnId)> {
     }
     let flags = data[0];
     if (flags & ROW_FLAG_FROZEN) != 0 {
-        return Some((0, 0));
+        return match row_mvcc_header_len(flags) {
+            1 => Some((0, 0)),
+            5 => Some((0, u32::from_le_bytes(data.get(1..5)?.try_into().unwrap()) as u64)),
+            _ => Some((0, u64::from_le_bytes(data.get(1..9)?.try_into().unwrap()))),
+        };
     }
     if data.len() < 5 {
         return None;
@@ -107,8 +120,12 @@ pub fn rewrite_row_mvcc(src: &[u8], new_xmin: TxnId, new_xmax: TxnId, out: &mut 
 
     let wide = new_xmin > u32::MAX as u64 || new_xmax > u32::MAX as u64;
     let has_xmax = new_xmax != 0;
+    let has_xmin = new_xmin != 0;
     if has_xmax {
         new_flags |= ROW_FLAG_HAS_XMAX;
+    }
+    if !has_xmin {
+        new_flags |= ROW_FLAG_FROZEN;
     }
     if wide {
         new_flags |= ROW_FLAG_WIDE_TXN;
@@ -119,12 +136,16 @@ pub fn rewrite_row_mvcc(src: &[u8], new_xmin: TxnId, new_xmax: TxnId, out: &mut 
     out.reserve(new_hdr_len + tail.len());
     out.push(new_flags);
     if wide {
-        out.extend_from_slice(&new_xmin.to_le_bytes());
+        if has_xmin {
+            out.extend_from_slice(&new_xmin.to_le_bytes());
+        }
         if has_xmax {
             out.extend_from_slice(&new_xmax.to_le_bytes());
         }
     } else {
-        out.extend_from_slice(&(new_xmin as u32).to_le_bytes());
+        if has_xmin {
+            out.extend_from_slice(&(new_xmin as u32).to_le_bytes());
+        }
         if has_xmax {
             out.extend_from_slice(&(new_xmax as u32).to_le_bytes());
         }
@@ -141,88 +162,35 @@ pub fn tombstone_row_bytes(src: &[u8], delete_txn_id: TxnId) -> Vec<u8> {
     out
 }
 
-/// Zero-allocation in-place fixed `Int64` column patcher for Compact Row v3.
-/// Supports both standard 8B `Int64` rows and 4B `ROW_FLAG_COMPACT_I32` rows (automatically
-/// falling back to full encode if a new value exceeds `i32` range or header width must grow).
-#[inline]
-pub fn try_patch_fixed_i64_in_place(
-    row: &mut [u8],
-    schema: &TableSchema,
-    new_xmin: TxnId,
-    patches: &[(usize, usize, Option<i64>)], // (col_idx, rel_fixed_offset, new_val)
-) -> bool {
-    if row.len() < 5 {
-        return false;
-    }
-    let flags = row[0];
-    // Cannot remove xmax or expand FROZEN 1B header in-place without changing byte length
-    if (flags & (ROW_FLAG_HAS_XMAX | ROW_FLAG_FROZEN)) != 0 {
-        return false;
-    }
-    let wide = (flags & ROW_FLAG_WIDE_TXN) != 0;
-    if !wide && new_xmin > u32::MAX as u64 {
-        return false;
-    }
-    let compact_i32 = (flags & ROW_FLAG_COMPACT_I32) != 0;
-    if compact_i32 {
-        for &(_, _, val_opt) in patches {
-            if let Some(v) = val_opt {
-                if v < i32::MIN as i64 || v > i32::MAX as i64 {
-                    return false; // Upgrade row to 8B Int64 via fallback path
-                }
-            }
+/// Encodes a row into `out`: narrow if possible, else in the wide form.
+pub fn encode_row(schema: &TableSchema, xmin: TxnId, xmax: TxnId, values: &[Value], out: &mut Vec<u8>) -> Result<()> {
+    if xmax == 0 && values.len() == schema.columns.len() {
+        out.clear();
+        // Enough for most rows, so that the buffer does not have to grow.
+        out.reserve(48 + 16 * values.len());
+        if xmin == 0 {
+            out.push(ROW_FLAG_FROZEN);
+        } else if let Ok(xmin) = u32::try_from(xmin) {
+            out.push(0);
+            out.extend_from_slice(&xmin.to_le_bytes());
+        } else {
+            out.push(ROW_FLAG_WIDE_TXN);
+            out.extend_from_slice(&xmin.to_le_bytes());
+        }
+        if narrow::encode(schema, values, out)? {
+            return Ok(());
         }
     }
-    let has_nulls = (flags & ROW_FLAG_HAS_NULLS) != 0;
-    if !has_nulls && patches.iter().any(|(_, _, v)| v.is_none()) {
-        return false; // Would need to insert a null bitmap
-    }
-    let null_off = if wide { 9 } else { 5 };
-    let body_base = null_off + if has_nulls { schema.null_bitmap_len } else { 0 };
-    let eff_fixed = if compact_i32 {
-        schema.compact_fixed_area_len
-    } else {
-        schema.fixed_area_len
-    };
-    if row.len() < body_base + eff_fixed {
-        return false;
-    }
-
-    if wide {
-        row[1..9].copy_from_slice(&new_xmin.to_le_bytes());
-    } else {
-        row[1..5].copy_from_slice(&(new_xmin as u32).to_le_bytes());
-    }
-    for &(ci, rel_off, val_opt) in patches {
-        match val_opt {
-            Some(v) => {
-                if has_nulls {
-                    let byte_idx = null_off + (ci >> 3);
-                    row[byte_idx] &= !(1u8 << (ci & 7));
-                }
-                if compact_i32 {
-                    let off = body_base + schema.compact_offsets[ci];
-                    row[off..off + 4].copy_from_slice(&(v as i32).to_le_bytes());
-                } else {
-                    let off = body_base + rel_off;
-                    row[off..off + 8].copy_from_slice(&v.to_le_bytes());
-                }
-            }
-            None => {
-                let byte_idx = null_off + (ci >> 3);
-                row[byte_idx] |= 1u8 << (ci & 7);
-            }
-        }
-    }
-    true
+    encode_wide(schema, xmin, xmax, values, out)
 }
 
-/// Encodes a row into `out` using DovetailDB Compact Row v3:
+/// The form of rows in files of earlier versions, and still of rows with more than 64 KiB or very long
+/// numbers. DovetailDB Compact Row v3:
 /// - `0`: `flags` (1B: `LARGE_VARLEN | HAS_XMAX | WIDE_TXN | HAS_NULLS | COMPACT_I32 | IMPLICIT_VARLEN | FROZEN`)
 /// - `1..hdr_len`: optional `xmin` (0B frozen, 4B or 8B) + optional `xmax` (0B when 0, else 4B or 8B)
 /// - optional `null_bitmap` (0B when no NULLs!)
 /// - `body_base..`: tightly packed fixed columns (4B `i32` when `COMPACT_I32`!) + optional varlen slots (0B when single-varlen `IMPLICIT_VARLEN`!) + varlen payload arena
-pub fn encode_row(
+pub(crate) fn encode_wide(
     schema: &TableSchema,
     xmin: TxnId,
     xmax: TxnId,
@@ -569,143 +537,96 @@ fn write_varlen(
     }
 }
 
-/// Zero-copy row accessor providing O(1) column reads directly from Compact Row v3 bytes.
+/// Reads the columns of an encoded row where they are.
 #[derive(Clone, Copy)]
 pub struct RowView<'a> {
     data: &'a [u8],
     schema: &'a TableSchema,
     xmin: TxnId,
     xmax: TxnId,
-    null_off: usize,
-    body_base: usize,
-    eff_fixed_len: usize,
-    has_nulls: bool,
-    large_varlen: bool,
-    compact_i32: bool,
-    implicit_varlen: bool,
+    flags: u8,
+    /// Where the bitmap of NULLs begins, if there is one, and what follows it.
+    null_off: u32,
+    body_base: u32,
+    /// The size of the fixed area of rows that are not narrow.
+    eff_fixed_len: u32,
+    /// Only for narrow rows.
+    parts: Parts,
+}
+
+#[cold]
+fn too_small(len: usize) -> DovetailError {
+    DovetailError::Corruption(format!("Row buffer too small: {len}"))
 }
 
 impl<'a> RowView<'a> {
-    #[inline]
+    #[inline(always)]
     pub fn new(data: &'a [u8], schema: &'a TableSchema) -> Result<Self> {
-        if data.is_empty() {
-            return Err(DovetailError::Corruption("Row buffer is empty".into()));
+        // Nearly all rows: narrow, not deleted and without NULLs.
+        if data.len() >= 5 && data[0] & !ROW_FLAG_LARGE_VARLEN == ROW_FLAG_NARROW {
+            let xmin = u32::from_le_bytes([data[1], data[2], data[3], data[4]]) as u64;
+            let parts = Parts::new(data, schema, 5)?;
+            return Ok(Self { data, schema, xmin, xmax: 0, flags: data[0], null_off: 5, body_base: 5, eff_fixed_len: 0, parts });
         }
-        let flags = data[0];
-        let compact_i32 = (flags & ROW_FLAG_COMPACT_I32) != 0;
-        let implicit_varlen = (flags & ROW_FLAG_IMPLICIT_VARLEN) != 0;
-        let frozen = (flags & ROW_FLAG_FROZEN) != 0;
-        let eff_fixed_len = if compact_i32 {
-            schema.compact_fixed_area_len
-        } else {
-            schema.fixed_area_len
-        };
-
-        // Fast path: live or frozen row with no NULLs, no xmax, no wide txn, no large varlen!
-        if (flags & (ROW_FLAG_LARGE_VARLEN | ROW_FLAG_HAS_XMAX | ROW_FLAG_WIDE_TXN | ROW_FLAG_HAS_NULLS)) == 0 {
-            let mvcc_len = if frozen { 1 } else { 5 };
-            let body_min = if implicit_varlen {
-                eff_fixed_len
-            } else if compact_i32 {
-                schema.compact_body_min_len
-            } else {
-                schema.body_min_len
-            };
-            if data.len() < mvcc_len + body_min {
-                return Err(DovetailError::Corruption(format!(
-                    "Row buffer too small: {} < {}",
-                    data.len(),
-                    mvcc_len + body_min
-                )));
-            }
-            let xmin = if frozen {
-                0
-            } else {
-                u32::from_le_bytes(data[1..5].try_into().unwrap()) as u64
-            };
-            return Ok(Self {
-                data,
-                schema,
-                xmin,
-                xmax: 0,
-                null_off: mvcc_len,
-                body_base: mvcc_len,
-                eff_fixed_len,
-                has_nulls: false,
-                large_varlen: false,
-                compact_i32,
-                implicit_varlen,
-            });
-        }
-
         Self::with_more(data, schema)
     }
 
-    /// Rows with NULLs, with an `xmax` or with long headers.
+    #[inline(never)]
     fn with_more(data: &'a [u8], schema: &'a TableSchema) -> Result<Self> {
-        let flags = data[0];
-        let compact_i32 = (flags & ROW_FLAG_COMPACT_I32) != 0;
-        let implicit_varlen = (flags & ROW_FLAG_IMPLICIT_VARLEN) != 0;
-        let frozen = (flags & ROW_FLAG_FROZEN) != 0;
-        let eff_fixed_len = if compact_i32 { schema.compact_fixed_area_len } else { schema.fixed_area_len };
-        let wide = !frozen && (flags & ROW_FLAG_WIDE_TXN) != 0;
-        let has_xmax = !frozen && (flags & ROW_FLAG_HAS_XMAX) != 0;
-        let has_nulls = (flags & ROW_FLAG_HAS_NULLS) != 0;
-        let large_varlen = !implicit_varlen && (flags & ROW_FLAG_LARGE_VARLEN) != 0;
-        let mvcc_len = row_mvcc_header_len(flags);
-        let body_base = mvcc_len + if has_nulls { schema.null_bitmap_len } else { 0 };
-        let body_min = if implicit_varlen {
-            eff_fixed_len
-        } else if large_varlen {
-            if compact_i32 {
-                schema.compact_body_min_len_large
-            } else {
-                schema.body_min_len_large
-            }
-        } else if compact_i32 {
-            schema.compact_body_min_len
-        } else {
-            schema.body_min_len
+        let (Some(&flags), Some((xmin, xmax))) = (data.first(), row_xmin_xmax(data)) else {
+            return Err(too_small(data.len()));
         };
-        if data.len() < body_base + body_min {
-            return Err(DovetailError::Corruption(format!(
-                "Row buffer too small: {} < {}",
-                data.len(),
-                body_base + body_min
-            )));
-        }
-        let (xmin, xmax) = if frozen {
-            (0, 0)
-        } else if !wide {
-            let x1 = u32::from_le_bytes(data[1..5].try_into().unwrap()) as u64;
-            let x2 = if has_xmax {
-                u32::from_le_bytes(data[5..9].try_into().unwrap()) as u64
-            } else {
-                0
-            };
-            (x1, x2)
-        } else {
-            let x1 = u64::from_le_bytes(data[1..9].try_into().unwrap());
-            let x2 = if has_xmax {
-                u64::from_le_bytes(data[9..17].try_into().unwrap())
-            } else {
-                0
-            };
-            (x1, x2)
-        };
-        Ok(Self {
+        let null_off = row_mvcc_header_len(flags);
+        let body_base = null_off + if (flags & ROW_FLAG_HAS_NULLS) != 0 { schema.null_bitmap_len } else { 0 };
+        let mut view = Self {
             data,
             schema,
             xmin,
             xmax,
-            null_off: mvcc_len,
-            body_base,
-            eff_fixed_len,
-            has_nulls,
-            large_varlen,
-            compact_i32,
-            implicit_varlen,
-        })
+            flags,
+            null_off: null_off as u32,
+            body_base: body_base as u32,
+            eff_fixed_len: 0,
+            parts: Parts::default(),
+        };
+        if view.is_narrow() {
+            view.parts = Parts::new(data, schema, body_base)?;
+            return Ok(view);
+        }
+        let (fixed_len, body_min, body_min_large) = if view.compact_i32() {
+            (schema.compact_fixed_area_len, schema.compact_body_min_len, schema.compact_body_min_len_large)
+        } else {
+            (schema.fixed_area_len, schema.body_min_len, schema.body_min_len_large)
+        };
+        view.eff_fixed_len = fixed_len as u32;
+        let body_min = match () {
+            _ if view.implicit_varlen() => fixed_len,
+            _ if view.large_varlen() => body_min_large,
+            _ => body_min,
+        };
+        if data.len() < body_base + body_min { Err(too_small(data.len())) } else { Ok(view) }
+    }
+
+    #[inline]
+    fn is_narrow(&self) -> bool {
+        (self.flags & ROW_FLAG_NARROW) != 0
+    }
+
+    fn compact_i32(&self) -> bool {
+        (self.flags & ROW_FLAG_COMPACT_I32) != 0
+    }
+
+    fn implicit_varlen(&self) -> bool {
+        (self.flags & ROW_FLAG_IMPLICIT_VARLEN) != 0
+    }
+
+    fn large_varlen(&self) -> bool {
+        (self.flags & ROW_FLAG_LARGE_VARLEN) != 0
+    }
+
+    #[inline]
+    fn body_base(&self) -> usize {
+        self.body_base as usize
     }
 
     #[inline]
@@ -720,17 +641,20 @@ impl<'a> RowView<'a> {
 
     #[inline]
     pub fn is_null(&self, col_idx: usize) -> bool {
-        if !self.has_nulls {
+        if (self.flags & ROW_FLAG_HAS_NULLS) == 0 {
             return false;
         }
-        let byte_idx = self.null_off + (col_idx >> 3);
+        let byte_idx = self.null_off as usize + (col_idx >> 3);
         (self.data[byte_idx] & (1u8 << (col_idx & 7))) != 0
     }
 
     #[inline]
     fn fixed_offset(&self, col_idx: usize, std_offset: usize) -> usize {
-        self.body_base
-            + if self.compact_i32 {
+        if let (true, NarrowPlace::Fixed(offset)) = (self.is_narrow(), self.schema.narrow[col_idx]) {
+            return self.parts.fixed(self.schema) + offset;
+        }
+        self.body_base()
+            + if self.compact_i32() {
                 self.schema.compact_offsets[col_idx]
             } else {
                 std_offset
@@ -742,10 +666,13 @@ impl<'a> RowView<'a> {
         if self.is_null(col_idx) {
             return None;
         }
+        if let (true, NarrowPlace::Number(n)) = (self.is_narrow(), self.schema.narrow[col_idx]) {
+            return (self.schema.layouts[col_idx].data_type == DataType::Int64).then(|| self.parts.int(self.data, self.body_base(), n));
+        }
         let layout = self.schema.layouts[col_idx];
         if let ColumnStorage::Fixed { offset, .. } = layout.storage {
-            if self.compact_i32 && layout.data_type == DataType::Int64 {
-                let off = self.body_base + self.schema.compact_offsets[col_idx];
+            if self.compact_i32() && layout.data_type == DataType::Int64 {
+                let off = self.body_base() + self.schema.compact_offsets[col_idx];
                 return Some(i32::from_le_bytes(
                     self.data[off..off + 4].try_into().unwrap(),
                 ) as i64);
@@ -763,6 +690,9 @@ impl<'a> RowView<'a> {
     pub fn get_f64(&self, col_idx: usize) -> Option<f64> {
         if self.is_null(col_idx) {
             return None;
+        }
+        if let (true, NarrowPlace::Number(n)) = (self.is_narrow(), self.schema.narrow[col_idx]) {
+            return (self.schema.layouts[col_idx].data_type == DataType::Float64).then(|| self.parts.float(self.data, self.body_base(), n));
         }
         if let ColumnStorage::Fixed { offset, .. } = self.schema.layouts[col_idx].storage {
             let off = self.fixed_offset(col_idx, offset);
@@ -789,25 +719,28 @@ impl<'a> RowView<'a> {
 
     #[inline]
     fn resolve_varlen(&self, col_idx: usize, header_offset: usize, varlen_idx: usize) -> &'a [u8] {
-        if self.implicit_varlen {
-            return &self.data[self.body_base + self.eff_fixed_len..];
+        if self.is_narrow() {
+            return self.parts.varlen(self.data, varlen_idx, self.schema.varlen_count);
         }
-        if !self.large_varlen {
-            let rel_hdr = if self.compact_i32 {
+        if self.implicit_varlen() {
+            return &self.data[self.body_base() + self.eff_fixed_len as usize..];
+        }
+        if !self.large_varlen() {
+            let rel_hdr = if self.compact_i32() {
                 self.schema.compact_offsets[col_idx]
             } else {
                 header_offset
             };
-            let slot = self.body_base + rel_hdr;
+            let slot = self.body_base() + rel_hdr;
             let rel = u16::from_le_bytes(self.data[slot..slot + 2].try_into().unwrap()) as usize;
             let len = u16::from_le_bytes(self.data[slot + 2..slot + 4].try_into().unwrap()) as usize;
-            let start = self.body_base + rel;
+            let start = self.body_base() + rel;
             &self.data[start..start + len]
         } else {
-            let slot = self.body_base + self.eff_fixed_len + varlen_idx * 8;
+            let slot = self.body_base() + self.eff_fixed_len as usize + varlen_idx * 8;
             let rel = u32::from_le_bytes(self.data[slot..slot + 4].try_into().unwrap()) as usize;
             let len = u32::from_le_bytes(self.data[slot + 4..slot + 8].try_into().unwrap()) as usize;
-            let start = self.body_base + rel;
+            let start = self.body_base() + rel;
             &self.data[start..start + len]
         }
     }
@@ -850,24 +783,43 @@ impl<'a> RowView<'a> {
         }
     }
 
-    #[inline]
+    #[inline(always)]
     pub fn get_value(&self, col_idx: usize) -> ValueRef<'a> {
         if self.is_null(col_idx) {
             return ValueRef::Null;
         }
+        if self.is_narrow() {
+            match self.schema.narrow[col_idx] {
+                NarrowPlace::Number(n) if self.schema.layouts[col_idx].data_type == DataType::Int64 => {
+                    return ValueRef::Int64(self.parts.int(self.data, self.body_base(), n));
+                }
+                NarrowPlace::Number(n) => return ValueRef::Float64(self.parts.float(self.data, self.body_base(), n)),
+                NarrowPlace::Decimal(n) => {
+                    let sizes_at = self.body_base() + self.schema.narrow_decimal_sizes_at;
+                    return ValueRef::Decimal(self.parts.decimal(self.data, sizes_at, n));
+                }
+                _ => {}
+            }
+        }
+        self.get_other(col_idx)
+    }
+
+    /// The value of a column that is not NULL, and not a number in a narrow row.
+    #[inline(never)]
+    fn get_other(&self, col_idx: usize) -> ValueRef<'a> {
         let layout = self.schema.layouts[col_idx];
         match (layout.data_type, layout.storage) {
             (DataType::Bool, ColumnStorage::Fixed { offset, .. }) => {
                 ValueRef::Bool(self.data[self.fixed_offset(col_idx, offset)] != 0)
             }
             (DataType::Int64, ColumnStorage::Fixed { offset, .. }) => {
-                if self.compact_i32 {
-                    let off = self.body_base + self.schema.compact_offsets[col_idx];
+                if self.compact_i32() {
+                    let off = self.body_base() + self.schema.compact_offsets[col_idx];
                     ValueRef::Int64(i32::from_le_bytes(
                         self.data[off..off + 4].try_into().unwrap(),
                     ) as i64)
                 } else {
-                    let off = self.body_base + offset;
+                    let off = self.body_base() + offset;
                     ValueRef::Int64(i64::from_le_bytes(
                         self.data[off..off + 8].try_into().unwrap(),
                     ))
@@ -912,7 +864,7 @@ impl<'a> RowView<'a> {
                     return ValueRef::Decimal(Decimal::from_bytes_16(slot));
                 }
                 let number = |at: usize| u32::from_le_bytes(slot[at..at + 4].try_into().unwrap()) as usize;
-                let start = self.body_base + number(4);
+                let start = self.body_base() + number(4);
                 // Only a broken page can hold something that is not a number.
                 ValueRef::Decimal(Decimal::from_bytes(&self.data[start..start + number(8)]).unwrap_or(Decimal::NAN))
             }
@@ -1074,7 +1026,7 @@ mod tests {
     }
 
     #[test]
-    fn compact_row_v3_i32_implicit_varlen_frozen_and_patch() {
+    fn compact_row_v3_i32_implicit_varlen_and_frozen() {
         let schema = TableSchema::new(
             2,
             "items",
@@ -1090,7 +1042,7 @@ mod tests {
 
         // 1. Live compact row: 5B MVCC + 3*4B compact i32 + 0B implicit varlen slot + 5B payload = 22B!
         let mut buf = Vec::new();
-        encode_row(
+        encode_wide(
             &schema,
             7,
             0,
@@ -1113,25 +1065,14 @@ mod tests {
         assert_eq!(v.get_i64(2), Some(-999));
         assert_eq!(v.get_str(3), Some("hello"));
 
-        // 2. In-place patch works on compact i32 rows when new value fits in i32,
-        //    and declines gracefully when value exceeds i32!
-        assert!(try_patch_fixed_i64_in_place(&mut buf, &schema, 9, &[(2, 16, Some(777))]));
-        assert_eq!(RowView::new(&buf, &schema).unwrap().get_i64(2), Some(777));
-        assert!(!try_patch_fixed_i64_in_place(
-            &mut buf,
-            &schema,
-            10,
-            &[(2, 16, Some(5_000_000_000))]
-        ));
-
-        // 3. Frozen rewrite shrinks 22B -> 18B (1B MVCC header!) and tombstoning expands back cleanly
+        // 2. Frozen rewrite shrinks 22B -> 18B (1B MVCC header!) and tombstoning expands back cleanly
         let mut frozen = Vec::new();
         rewrite_row_mvcc(&buf, 0, 0, &mut frozen);
         assert_eq!(frozen.len(), 18);
         assert_eq!(row_xmin_xmax(&frozen), Some((0, 0)));
         let fv = RowView::new(&frozen, &schema).unwrap();
         assert_eq!(fv.xmin(), 0);
-        assert_eq!(fv.get_i64(2), Some(777));
+        assert_eq!(fv.get_i64(2), Some(-999));
         assert_eq!(fv.get_str(3), Some("hello"));
 
         let tomb = tombstone_row_bytes(&frozen, 55);
@@ -1140,8 +1081,8 @@ mod tests {
         assert_eq!(tv.xmax(), 55);
         assert_eq!(tv.get_str(3), Some("hello"));
 
-        // 4. Huge i64 (> i32::MAX) + NULL single varlen column roundtrip cleanly
-        encode_row(
+        // 3. Huge i64 (> i32::MAX) + NULL single varlen column roundtrip cleanly
+        encode_wide(
             &schema,
             11,
             0,

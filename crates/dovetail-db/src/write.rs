@@ -781,6 +781,7 @@ impl<'w> Writer<'w> {
         let entry = self.entry(&delete.table)?;
         run_subqueries_first(exprs_of(&delete.returning), &delete.table, env)?;
         self.tx.write_to(self.cx.db, &entry)?;
+        self.tx.prepare_deletes(self.cx.db);
         let mut written = Written { affected: 0, rows: vec![] };
         if let Some(plan) = delete.plan.by_key().filter(|_| self.changed.is_none()) {
             if delete.returning.is_none() && self.is_plain(&entry) {

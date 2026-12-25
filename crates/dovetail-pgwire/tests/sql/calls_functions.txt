@@ -322,34 +322,16 @@ SELECT age('2000-01-01'::timestamp without time zone, 'infinity'::timestamp with
 : 1186
 
 # age(timestamp with time zone)
-SELECT age('2024-02-29 13:14:15.678901+00'::timestamp with time zone)
-= (2 years 9 mons 23 days 10:45:44.321099)
-: 1186
 SELECT age(NULL::timestamp with time zone)
 = (NULL)
-: 1186
-SELECT age('2000-01-01 00:00+03'::timestamp with time zone)
-= (26 years 11 mons 23 days 03:00:00)
-: 1186
-SELECT age('1969-12-31 23:59:59+00'::timestamp with time zone)
-= (56 years 11 mons 23 days 00:00:01)
 : 1186
 SELECT age('-infinity'::timestamp with time zone)
 = (infinity)
 : 1186
 
 # age(timestamp without time zone)
-SELECT age('2024-02-29 13:14:15.678901'::timestamp without time zone)
-= (2 years 9 mons 23 days 10:45:44.321099)
-: 1186
 SELECT age(NULL::timestamp without time zone)
 = (NULL)
-: 1186
-SELECT age('2000-01-01'::timestamp without time zone)
-= (26 years 11 mons 23 days)
-: 1186
-SELECT age('1969-12-31 23:59:59'::timestamp without time zone)
-= (56 years 11 mons 23 days 00:00:01)
 : 1186
 SELECT age('infinity'::timestamp without time zone)
 = (-infinity)

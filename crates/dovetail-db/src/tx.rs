@@ -8,9 +8,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use dovetail_common::{DovetailError, Lsn, Result, TableId, TxnId, Value};
-use dovetail_storage::{decode_i64_key, encode_i64_key, encode_row, rewrite_row_mvcc, row_xmin_xmax, tombstone_row_bytes, BTree, LeafHint};
+use dovetail_storage::{decode_i64_key, encode_i64_key, encode_row, rewrite_row_mvcc, row_xmin_xmax, BTree, LeafHint};
 use dovetail_txn::lock_manager::{lock_block, note_blocker, take_blocker, Blocker, LockedBlock};
-use dovetail_txn::Snapshot;
+use dovetail_txn::{Snapshot, Timestamp, VisibilityGuard};
 use dovetail_sql::RowLock;
 use dovetail_wal::WalRecord;
 
@@ -175,6 +175,8 @@ pub(crate) struct Tx {
     changing: Vec<Arc<TableState>>,
     has_schema_lock: bool,
     has_written: bool,
+    /// Every snapshot, also of the future, sees what was committed before this time. 0 if not asked yet.
+    seen_by_all: Timestamp,
     row: Vec<u8>,
     /// Rows that must stay because rows of this transaction refer to them.
     shares: Vec<(TableId, Key)>,
@@ -320,6 +322,7 @@ impl Tx {
             changing: vec![],
             has_schema_lock: false,
             has_written: false,
+            seen_by_all: 0,
             row: vec![],
             shares: vec![],
             exclusive: vec![],
@@ -637,6 +640,19 @@ impl Tx {
         Ok(())
     }
 
+    /// To be called before rows are deleted, and before any page or the states of transactions are locked.
+    pub fn prepare_deletes(&mut self, db: &Database) {
+        if self.seen_by_all == 0 {
+            self.seen_by_all = db.txn_mgr.oldest_needed_ts();
+        }
+    }
+
+    /// The creator that a deleted row must name: none if everybody sees the row as created. Then the row
+    /// does not get longer when it is deleted, and stays on its page.
+    fn creator_of_deleted(&self, vis: &VisibilityGuard, xmin: TxnId) -> TxnId {
+        if vis.commit_ts_of(xmin).is_some_and(|ts| ts < self.seen_by_all) { 0 } else { xmin }
+    }
+
     /// Deletes a row. Returns whether there was one that the transaction sees.
     pub fn delete(&mut self, db: &Database, entry: &Arc<TableEntry>, key: Key) -> Result<bool> {
         self.write_to(db, entry)?;
@@ -651,6 +667,7 @@ impl Tx {
     fn delete_locked(&mut self, db: &Database, entry: &TableEntry, key: Key) -> Result<bool> {
         let table = entry.table_id();
         let snapshot = self.snapshot;
+        self.prepare_deletes(db);
         self.lock(db, table, key)?;
         let Some(old) = entry.tree.get_with(&key, |row| Arc::<[u8]>::from(row))? else { return Ok(false) };
         let (xmin, xmax) = row_xmin_xmax(&old).unwrap_or_default();
@@ -677,7 +694,10 @@ impl Tx {
         }
         // First, so that an error in the next step undoes the version.
         self.undo.push(Undo::Restore { table, key, row: old.clone(), in_version_store });
-        entry.tree.insert(&key, &tombstone_row_bytes(&old, snapshot.txn_id), lsn, true)?;
+        let creator = self.creator_of_deleted(&db.txn_mgr.visibility_guard(), xmin);
+        let mut deleted = vec![];
+        rewrite_row_mvcc(&old, creator, snapshot.txn_id, &mut deleted);
+        entry.tree.insert(&key, &deleted, lsn, true)?;
         self.change_indexes(entry, key, Some(&old), None, lsn)?;
         self.add(table, -1);
         self.log(entry, key, None)?;
@@ -693,6 +713,9 @@ impl Tx {
             return Ok(0);
         }
         self.write_to(db, entry)?;
+        if new.is_none() {
+            self.prepare_deletes(db);
+        }
         let table = entry.table_id();
         let snap = self.snapshot;
         let vis = db.txn_mgr.visibility_guard();
@@ -705,6 +728,8 @@ impl Tx {
         let (mut locked_to, mut block, mut ahead) = (0, 0, 0u64);
         // The last versions without a conflict, and whether they are visible. Neighbours often have the same.
         let mut checked = None;
+        // The last creator, and what it is replaced by in deleted rows.
+        let mut named = None;
         let tx = &mut *self;
         let result = entry.tree.update_many(keys, db.wal.current_lsn(), |i, old, out| {
             let key = keys[i];
@@ -748,7 +773,14 @@ impl Tx {
                     out.extend_from_slice(&bytes[start..ends[i]]);
                 }
                 None => match (old, versions) {
-                    (Some(old), Some((xmin, _))) if visible => rewrite_row_mvcc(old, xmin, snap.txn_id, out),
+                    (Some(old), Some((xmin, _))) if visible => {
+                        let creator = match named {
+                            Some((last, creator)) if last == xmin => creator,
+                            _ => tx.creator_of_deleted(&vis, xmin),
+                        };
+                        named = Some((xmin, creator));
+                        rewrite_row_mvcc(old, creator, snap.txn_id, out)
+                    }
                     _ => {
                         if newly_locked {
                             db.lock_mgr.unlock_one_8(table, key, snap.txn_id);
@@ -839,7 +871,7 @@ impl Tx {
                     return Ok(false);
                 }
                 Rewrite::Delete => {
-                    rewrite_row_mvcc(old, xmin, snap.txn_id, out);
+                    rewrite_row_mvcc(old, tx.creator_of_deleted(&vis, xmin), snap.txn_id, out);
                     true
                 }
                 Rewrite::Update => false,
