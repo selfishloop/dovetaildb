@@ -638,8 +638,16 @@ impl<'w> Writer<'w> {
         let mut values = vec![];
         let mut rows = Encoded::default();
         let mut affected = 0;
-        while walk.next(self.cx.db, entry, &snapshot, |key, view| {
-            first.iter().for_each(|c| set(&mut row[*c], view.get_value(*c)));
+        // A condition for the key alone needs nothing from inside of the row.
+        let is_key = |c: &usize| Some(*c) == entry.key;
+        let needs_view = !first.iter().all(is_key);
+        while walk.next(self.cx.db, entry, &snapshot, |key, bytes| {
+            if needs_view {
+                let view = RowView::new(bytes, &entry.schema)?;
+                first.iter().for_each(|c| set(&mut row[*c], view.get_value(*c)));
+            } else {
+                first.iter().for_each(|c| row[*c] = Value::Int64(key));
+            }
             row[count] = Value::Int64(key);
             if let Some(filter) = &scan.filter {
                 if filter.test(&Scope::new(&row, None), env)? != Some(true) {
@@ -647,6 +655,7 @@ impl<'w> Writer<'w> {
                 }
             }
             if let Some((columns, rules)) = update {
+                let view = RowView::new(bytes, &entry.schema)?;
                 used.iter().for_each(|c| set(&mut row[*c], view.get_value(*c)));
                 for e in exprs {
                     values.push(eval_owned(e, &Scope::new(&row, None), env)?);

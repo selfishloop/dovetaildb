@@ -190,7 +190,7 @@ impl Run {
     fn takes(&self, key: &[u8; 8], len: usize) -> bool {
         self.keys.len() < Self::MAX_VERSIONS
             && self.rows.len() + len <= Self::MAX_BYTES
-            && self.keys.last().is_none_or(|last| last < key)
+            && self.keys.last().is_none_or(|last| u64::from_be_bytes(*last) < u64::from_be_bytes(*key))
     }
 
     fn position(&self, table_id: TableId, key: &[u8; 8]) -> Option<usize> {
@@ -383,14 +383,17 @@ impl VersionStore {
                 if runs.len() >= MAX_RUNS || row.len() > Run::MAX_BYTES {
                     return false;
                 }
+                // If one is full, the next one will probably get as many versions.
+                let full = runs.last().filter(|run| run.xmax == xmax && run.table_id == table_id);
+                let (count, bytes) = full.map_or((0, 0), |run| (run.keys.len(), run.rows.len()));
                 runs.push(Run {
                     id: self.next_run_id.fetch_add(1, Ordering::Relaxed),
                     table_id,
                     xmax,
-                    keys: Vec::new(),
-                    xmins: Vec::new(),
-                    ends: Vec::new(),
-                    rows: Vec::new(),
+                    keys: Vec::with_capacity(count),
+                    xmins: Vec::with_capacity(count),
+                    ends: Vec::with_capacity(count),
+                    rows: Vec::with_capacity(bytes),
                     left: 0,
                     end: 0,
                 });

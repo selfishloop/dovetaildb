@@ -11,7 +11,7 @@ use dovetail_query::cast::Names;
 use dovetail_query::eval::{Database as QueryDatabase, Emit, ScanRequest};
 use dovetail_query::fulltext::TsQuery;
 use dovetail_query::plan::{Access, Limit, Relation, Row};
-use dovetail_storage::{BTreeScanCursor, decode_i64_key, encode_i64_key, RowView};
+use dovetail_storage::{BTreeScanCursor, decode_i64_key, encode_i64_key, row_xmin_xmax, RowView};
 use dovetail_txn::Snapshot;
 
 use crate::catalog::TableEntry;
@@ -330,7 +330,7 @@ impl Walk {
         db: &Database,
         entry: &TableEntry,
         snapshot: &Snapshot,
-        mut visit: impl FnMut(i64, &RowView) -> Result<bool>,
+        mut visit: impl FnMut(i64, &[u8]) -> Result<bool>,
     ) -> Result<bool> {
         if self.cursor.done {
             return Ok(false);
@@ -343,26 +343,28 @@ impl Walk {
             let mut visible = None;
             entry.tree.scan_next_chunk(&mut self.cursor, self.leaves, |key, bytes| {
                 let key = decode_i64_key(key);
-                result = RowView::new(bytes, &entry.schema).and_then(|view| {
-                    if view.xmax() == 0 && visible == Some(view.xmin()) {
-                        return visit(key, &view);
+                result = match row_xmin_xmax(bytes) {
+                    Some((xmin, 0)) if visible == Some(xmin) => visit(key, bytes),
+                    Some((xmin, xmax)) if vis.is_visible(xmin, xmax, snapshot) => {
+                        visible = Some(xmin);
+                        visit(key, bytes)
                     }
-                    if vis.is_visible(view.xmin(), view.xmax(), snapshot) {
-                        visible = Some(view.xmin());
-                        return visit(key, &view);
+                    Some((xmin, _)) => {
+                        if vis.may_have_older_version(xmin, snapshot) {
+                            older.push(key);
+                        }
+                        Ok(true)
                     }
-                    if vis.may_have_older_version(view.xmin(), snapshot) {
-                        older.push(key);
-                    }
-                    Ok(true)
-                });
+                    // Tells what is wrong.
+                    None => RowView::new(bytes, &entry.schema).map(|_| true),
+                };
                 matches!(result, Ok(true))
             })?;
         }
         result?;
         for key in older {
             if let Some(old) = db.find_older_version(entry, &encode_i64_key(key), snapshot)? {
-                visit(key, &RowView::new(&old, &entry.schema)?)?;
+                visit(key, &old)?;
             }
         }
         self.leaves = (self.leaves * 2).min(MAX_LEAVES);

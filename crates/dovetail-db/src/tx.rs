@@ -721,7 +721,7 @@ impl Tx {
         let vis = db.txn_mgr.visibility_guard();
         let conflicts =
             |xmin, xmax| vis.has_write_conflict(xmin, &snap) || (xmax != 0 && vis.has_write_conflict(xmax, &snap));
-        let mut in_run = keys.len() >= MIN_RUN && keys.is_sorted();
+        let mut in_run = keys.len() >= MIN_RUN && keys.is_sorted_by_key(|key| u64::from_be_bytes(*key));
         let mut changed = 0;
         let mut recorded = None;
         // Locks are taken for all following keys of a block. `ahead` are the new ones of keys not reached yet.
