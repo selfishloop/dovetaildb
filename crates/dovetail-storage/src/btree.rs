@@ -870,6 +870,11 @@ fn leaf_split_and_insert(
     if is_key8_leaf(left) && count > 0 && key.len() == 8 && key[0..4] == leaf_key8_prefix(left) {
         return leaf_split_key8(left, right, key, stored_value, kind, upsert);
     }
+    if is_key17_leaf(left) && key.len() == 17 && stored_value.is_empty() && kind == LeafValKind::Inline && key[..5] == leaf_key17_prefix(left) {
+        if let Err(position) = leaf_search(left, key) {
+            return Ok((leaf_split_key17(left, right, key, position), None));
+        }
+    }
     leaf_split_general(left, right, key, stored_value, kind, upsert)
 }
 
@@ -1064,6 +1069,39 @@ fn leaf_split_key8(
         _ => None,
     };
     Ok((leaf_entry_key(right, 0).as_slice().to_vec(), replaced_ovf_pid))
+}
+
+/// Splits a `LEAF_FLAG_KEY17_PREFIX` leaf and adds a new key with the same prefix at `position`. Same
+/// result as the general split. An index that was just built has only full leaves, so many of the first
+/// inserts split one while all others wait for the tree. Returns the first key of `right`.
+fn leaf_split_key17(left: &mut Page, right: &mut Page, key: &[u8], position: usize) -> Vec<u8> {
+    let total = left.slot_count() as usize + 1;
+    let place = |i: usize| i * LEAF_KEY17_ENTRY_SIZE;
+    let mut all = [0u8; PAGE_SIZE + LEAF_KEY17_ENTRY_SIZE];
+    let old = &left.data[LEAF_KEY17_DATA_START..][..place(total - 1)];
+    all[..place(position)].copy_from_slice(&old[..place(position)]);
+    all[place(position)..place(position + 1)].copy_from_slice(&key[5..]);
+    all[place(position + 1)..place(total)].copy_from_slice(&old[place(position)..]);
+
+    let split = (total.div_ceil(2) - 1).clamp(1, total - 1);
+    let (left_id, right_id, lsn) = (left.page_id(), right.page_id(), left.lsn());
+    let (before, after) = (left.prev_page_id(), left.next_page_id());
+    let fill = |page: &mut Page, page_id: PageId, prev: PageId, next: PageId, range: std::ops::Range<usize>| {
+        page.init(page_id, PageType::BTreeLeaf);
+        page.set_lsn(lsn);
+        page.set_prev_page_id(prev);
+        page.set_next_page_id(next);
+        page.set_flags(LEAF_FLAG_KEY17_PREFIX);
+        page.data[LEAF_KEY17_PREFIX_OFFSET..LEAF_KEY17_DATA_START].copy_from_slice(&key[..5]);
+        let end = LEAF_KEY17_DATA_START + place(range.len());
+        page.data[LEAF_KEY17_DATA_START..end].copy_from_slice(&all[place(range.start)..place(range.end)]);
+        page.set_slot_count(range.len() as u16);
+        page.set_free_space_start(end as u16);
+        page.set_free_space_end(PAGE_SIZE as u16);
+    };
+    fill(left, left_id, before, right_id, 0..split);
+    fill(right, right_id, left_id, after, split..total);
+    leaf_entry_key(right, 0).as_slice().to_vec()
 }
 
 // ---------- Internal Page Helpers ----------
@@ -3530,6 +3568,53 @@ mod tests {
             freed += expected.1.is_some() as u32;
         }
         assert!(replaced > 50 && inserted > 50 && freed > 5, "{replaced} {inserted} {freed}");
+    }
+
+    #[test]
+    fn split_of_17_byte_keys_equals_the_general_split() {
+        let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+        let mut random = |below: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % below
+        };
+        for round in 0..200 {
+            let mut left = Page::new();
+            left.init(5, PageType::BTreeLeaf);
+            left.set_prev_page_id(4);
+            left.set_next_page_id(6);
+            left.set_lsn(77);
+            let mut next = || {
+                // In some rounds the new key comes first or last.
+                let value = match (round % 4, left.slot_count()) {
+                    (1, 1300..) => 0,
+                    (2, 1300..) => 9_999,
+                    _ => 1 + random(9_000),
+                };
+                let mut key = [3u8; 17];
+                key[1..9].copy_from_slice(&value.to_be_bytes());
+                key[9..].copy_from_slice(&random(1 << 40).to_be_bytes());
+                (leaf_try_insert(&mut left, &key, &[], LeafValKind::Inline, true).unwrap().0, key)
+            };
+            let key = loop {
+                if let (false, key) = next() {
+                    break key;
+                }
+            };
+            assert!(is_key17_leaf(&left));
+            let (mut general, mut right, mut general_right) = (left.clone(), Page::new(), Page::new());
+            right.init(9, PageType::BTreeLeaf);
+            general_right.init(9, PageType::BTreeLeaf);
+            let position = leaf_search(&left, &key).unwrap_err();
+            let same = leaf_split_key17(&mut left, &mut right, &key, position);
+            let expected = leaf_split_general(&mut general, &mut general_right, &key, &[], LeafValKind::Inline, true).unwrap();
+            assert_eq!((same, None), expected);
+            for (page, expected) in [(&left, &general), (&right, &general_right)] {
+                let used = LEAF_KEY17_DATA_START + page.slot_count() as usize * LEAF_KEY17_ENTRY_SIZE;
+                assert!(page.data[..used] == expected.data[..used], "round {round}");
+            }
+        }
     }
 
     #[test]

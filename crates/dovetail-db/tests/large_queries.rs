@@ -107,6 +107,8 @@ fn groups() {
     check(&mut f.c, false, "SELECT k, array_agg(id) FROM (SELECT * FROM a ORDER BY id DESC) s GROUP BY k");
     check(&mut f.c, false, "SELECT k, few, sum(id), grouping(k, few) FROM a GROUP BY GROUPING SETS ((k), (few), (k, few), ())");
     check(&mut f.c, false, "SELECT id, count(*) FROM a GROUP BY id");
+    // Only some of the threads have more groups than fit.
+    check(&mut f.c, false, "SELECT CASE WHEN id < 45000 OR id % 2 = 0 THEN id % 3 ELSE id END, count(*), sum(few) FROM a GROUP BY 1");
     check(&mut f.c, false, "SELECT DISTINCT t, few FROM a");
     check(&mut f.c, false, "SELECT k FROM a UNION SELECT k FROM b");
 }
