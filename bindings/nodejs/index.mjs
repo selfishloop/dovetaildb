@@ -54,8 +54,16 @@ export class Database {
     return native.exec(this._handle, sql);
   }
 
+  /**
+   * Integers beyond Number.MAX_SAFE_INTEGER are given as BigInt, NUMERIC as text, and TIMESTAMP and
+   * TIMESTAMPTZ as seconds since 1970 with their fraction.
+   */
   query(sql, params = []) {
     const encodedParams = params.map((p) => {
+      if (p instanceof Date) return p.toISOString();
+      if (ArrayBuffer.isView(p) && !Buffer.isBuffer(p)) return Buffer.from(p.buffer, p.byteOffset, p.byteLength);
+      // As text it can still become a NUMERIC.
+      if (typeof p === "bigint" && BigInt.asIntN(64, p) !== p) return p.toString();
       if (
         p !== null &&
         p !== undefined &&

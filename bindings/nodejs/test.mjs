@@ -80,6 +80,22 @@ assert.equal(Buffer.compare(blobRes.rows[0][0], sampleBuf), 0);
 assert.equal(blobRes.rows[0][1].env, "prod");
 console.log("  [Node.js] JSONB GIN + LATERAL + 16KB Buffer BLOB + Txn rollback/commit verified!");
 
+// Values that a JavaScript number cannot hold, and parameters of other types
+const one = (sql, params) => db.query(sql, params).rows[0];
+assert.deepEqual(one("SELECT 9007199254740991::bigint, 9007199254740993::bigint, (-9223372036854775808)::bigint"), [
+  9007199254740991, 9007199254740993n, -9223372036854775808n,
+]);
+assert.deepEqual(one("SELECT $1::bigint, $2::numeric, $3::bigint", [9007199254740993n, 2n ** 70n, 5n]), [
+  9007199254740993n, "1180591620717411303424", 5,
+]);
+assert.deepEqual(one("SELECT $1::float8, $2::float8", [2 ** 63, -(2 ** 63)]), [2 ** 63, -(2 ** 63)]);
+const now = new Date("2024-02-29T13:14:15.123Z");
+assert.deepEqual(one("SELECT $1::timestamptz, TIMESTAMP '1969-12-31 23:59:59.75', 'infinity'::timestamp", [now]), [
+  now.getTime() / 1000, -0.25, Infinity,
+]);
+assert.deepEqual(one("SELECT $1::bytea", [new Uint8Array([1, 0, 255])]), [Buffer.from([1, 0, 255])]);
+console.log("  [Node.js] BigInt, Date and typed array values verified!");
+
 db.close();
 
 // 2. ChaCha20-Poly1305 encrypted DB via native Node-API

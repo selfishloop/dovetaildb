@@ -617,6 +617,12 @@ pub unsafe extern "C" fn dt_column_double(stmt: *mut DtStmt, col_idx: c_int) -> 
         Some(Value::Float64(f)) => *f,
         Some(Value::Decimal(d)) => d.to_f64(),
         Some(Value::Int64(n)) => *n as f64,
+        // Seconds with their fraction, exact to the microsecond for some centuries around today.
+        Some(Value::Timestamp(n)) | Some(Value::TimestampTz(n)) => match *n {
+            i64::MAX => f64::INFINITY,
+            i64::MIN => f64::NEG_INFINITY,
+            n => n as f64 / 1e6,
+        },
         _ => 0.0,
     }
 }
@@ -737,6 +743,17 @@ mod tests {
             let s1 = CStr::from_ptr(dt_column_text(stmt, 1, &mut len1)).to_str().unwrap();
             assert_eq!(s1, "2026-06-15 12:34:56+00");
             assert_eq!(len1, s1.len());
+            assert_eq!(dt_finalize(stmt), DT_OK);
+
+            // The fraction is in the text and in the double, not in the whole seconds.
+            let sel = CString::new("SELECT TIMESTAMP '2026-06-15 12:34:56.123456', TIMESTAMP '1969-12-31 23:59:59.75', '-infinity'::timestamptz").unwrap();
+            assert_eq!(dt_prepare(db, sel.as_ptr(), &mut stmt), DT_OK);
+            assert_eq!(dt_step(stmt), DT_ROW);
+            assert_eq!(dt_column_int64(stmt, 0), 1_781_526_896);
+            assert_eq!(dt_column_double(stmt, 0), 1_781_526_896.123456);
+            assert_eq!(CStr::from_ptr(dt_column_text(stmt, 0, ptr::null_mut())).to_str().unwrap(), "2026-06-15 12:34:56.123456");
+            assert_eq!((dt_column_int64(stmt, 1), dt_column_double(stmt, 1)), (-1, -0.25));
+            assert_eq!(dt_column_double(stmt, 2), f64::NEG_INFINITY);
             assert_eq!(dt_finalize(stmt), DT_OK);
             assert_eq!(dt_close(db), DT_OK);
         }

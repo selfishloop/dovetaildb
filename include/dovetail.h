@@ -70,11 +70,10 @@ int dt_finalize(dt_stmt* stmt);
  * TIMESTAMP / TIMESTAMPTZ C-ABI Contract:
  *   - dt_column_type()  returns DT_TYPE_INT64.
  *   - dt_column_int64() returns whole Unix epoch seconds (int64_t, UTC for TIMESTAMPTZ).
- *                       Note: engine storage is currently 1-second resolution; fractional
- *                       seconds in SQL literals are validated on parse and truncated to
- *                       whole seconds (no sub-second precision).
- *   - dt_column_text()  returns ISO-8601 UTF-8 text ("YYYY-MM-DD HH:MM:SS" for TIMESTAMP,
- *                       "YYYY-MM-DD HH:MM:SS+00" for TIMESTAMPTZ).
+ *   - dt_column_double() returns the seconds with their fraction (microseconds), and infinity
+ *                       for 'infinity' and '-infinity'.
+ *   - dt_column_text()  returns ISO-8601 UTF-8 text ("YYYY-MM-DD HH:MM:SS[.ffffff]" for TIMESTAMP,
+ *                       "YYYY-MM-DD HH:MM:SS[.ffffff]+00" for TIMESTAMPTZ).
  */
 int dt_column_count(dt_stmt* stmt);
 const char* dt_column_name(dt_stmt* stmt, int col_idx);

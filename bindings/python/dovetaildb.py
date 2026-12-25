@@ -223,7 +223,7 @@ class Statement:
                 rc = self._lib.dt_bind_null(self._handle, idx)
             elif isinstance(val, bool):
                 rc = self._lib.dt_bind_bool(self._handle, idx, 1 if val else 0)
-            elif isinstance(val, int):
+            elif isinstance(val, int) and -(1 << 63) <= val < 1 << 63:
                 rc = self._lib.dt_bind_int64(self._handle, idx, val)
             elif isinstance(val, float):
                 rc = self._lib.dt_bind_double(self._handle, idx, val)
@@ -248,7 +248,10 @@ class Statement:
         if ctype == DT_TYPE_BOOL:
             return self._lib.dt_column_int64(self._handle, col_idx) != 0
         if ctype == DT_TYPE_INT64:
-            return int(self._lib.dt_column_int64(self._handle, col_idx))
+            number = int(self._lib.dt_column_int64(self._handle, col_idx))
+            # Times are seconds; only as a double do they have their fraction.
+            exact = float(self._lib.dt_column_double(self._handle, col_idx))
+            return number if exact == float(number) else exact
         if ctype == DT_TYPE_DOUBLE:
             return float(self._lib.dt_column_double(self._handle, col_idx))
         if ctype == DT_TYPE_BLOB:

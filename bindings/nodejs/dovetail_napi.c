@@ -9,6 +9,7 @@
  *          /Fe:bindings\nodejs\dovetail_node.node target\debug\dovetail_ffi.dll.lib
  */
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -79,6 +80,8 @@ static napi_status (*p_is_array)(napi_env, napi_value, int*);
 static napi_status (*p_is_buffer)(napi_env, napi_value, int*);
 static napi_status (*p_get_buffer_info)(napi_env, napi_value, void**, size_t*);
 static napi_status (*p_create_buffer_copy)(napi_env, size_t, const void*, void**, napi_value*);
+static napi_status (*p_create_bigint_int64)(napi_env, int64_t, napi_value*);
+static napi_status (*p_get_value_bigint_int64)(napi_env, napi_value, int64_t*, bool*);
 
 static void* resolve_napi(const char* name) {
 #ifdef _WIN32
@@ -116,6 +119,8 @@ static int init_napi_symbols(void) {
     LOAD_SYM(p_is_buffer, "napi_is_buffer");
     LOAD_SYM(p_get_buffer_info, "napi_get_buffer_info");
     LOAD_SYM(p_create_buffer_copy, "napi_create_buffer_copy");
+    LOAD_SYM(p_create_bigint_int64, "napi_create_bigint_int64");
+    LOAD_SYM(p_get_value_bigint_int64, "napi_get_value_bigint_int64");
 #undef LOAD_SYM
     return 1;
 }
@@ -334,12 +339,22 @@ static napi_value fn_query(napi_env env, napi_callback_info info) {
                 } else if (pt == napi_number) {
                     double d = 0.0;
                     p_get_value_double(env, pv, &d);
-                    int64_t as_i64 = (int64_t)d;
-                    if ((double)as_i64 == d) {
-                        brc = dt_bind_int64(stmt, idx, as_i64);
+                    /* Larger numbers do not fit in an int64_t. */
+                    if (d >= -9223372036854775808.0 && d < 9223372036854775808.0 && (double)(int64_t)d == d) {
+                        brc = dt_bind_int64(stmt, idx, (int64_t)d);
                     } else {
                         brc = dt_bind_double(stmt, idx, d);
                     }
+                } else if (pt == napi_bigint) {
+                    int64_t n = 0;
+                    bool is_exact = false;
+                    p_get_value_bigint_int64(env, pv, &n, &is_exact);
+                    if (!is_exact) {
+                        dt_finalize(stmt);
+                        p_throw_error(env, NULL, "BigInt parameter is out of range for bigint");
+                        return NULL;
+                    }
+                    brc = dt_bind_int64(stmt, idx, n);
                 } else if (pt == napi_string) {
                     size_t slen = 0;
                     char* s = js_to_utf8(env, pv, &slen);
@@ -403,7 +418,18 @@ static napi_value fn_query(napi_env env, napi_callback_info info) {
                     if (ctype == DT_TYPE_BOOL) {
                         p_get_boolean(env, dt_column_int64(stmt, c) != 0, &jval);
                     } else if (ctype == DT_TYPE_INT64) {
-                        p_create_int64(env, dt_column_int64(stmt, c), &jval);
+                        /* A number holds integers up to 2^53 exactly, so larger ones become a BigInt.
+                         * Times are seconds; only as a double do they have their fraction. */
+                        const int64_t MAX_SAFE = 9007199254740991;
+                        int64_t n = dt_column_int64(stmt, c);
+                        double d = dt_column_double(stmt, c);
+                        if (d != (double)n) {
+                            p_create_double(env, d, &jval);
+                        } else if (n > MAX_SAFE || n < -MAX_SAFE) {
+                            p_create_bigint_int64(env, n, &jval);
+                        } else {
+                            p_create_int64(env, n, &jval);
+                        }
                     } else if (ctype == DT_TYPE_DOUBLE) {
                         p_create_double(env, dt_column_double(stmt, c), &jval);
                     } else if (ctype == DT_TYPE_BLOB) {

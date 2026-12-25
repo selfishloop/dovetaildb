@@ -27,6 +27,10 @@ def main() -> None:
     # 1. Core SQL, SERIAL/DEFAULT/UNIQUE, JSONB GIN, LATERAL, CTEs, BLOBs, Transactions
     with dovetaildb.open(db_path) as db:
         print(f"[Python] Connected to DovetailDB v{db.version()}")
+        large = db.query("SELECT $1::bigint, $2::numeric, $3::bigint", [2**63 - 1, 2**70, -(2**63)])
+        assert large.rows == [(2**63 - 1, str(2**70), -(2**63))], large.rows
+        times = db.query("SELECT TIMESTAMP '2026-06-15 12:34:56.123456', TIMESTAMP '1969-12-31 23:59:59.75'")
+        assert times.rows == [(1781526896.123456, -0.25)], times.rows
         db.exec(
             """
             CREATE TABLE projects (
