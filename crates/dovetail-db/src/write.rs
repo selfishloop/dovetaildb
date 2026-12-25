@@ -271,6 +271,24 @@ pub(crate) fn rewrite(db: &Database, tx: &mut Tx, entry: &Arc<TableEntry>, plan:
             return Ok(Rewrite::Delete);
         }
         let view = RowView::new(old, &entry.schema)?;
+        if let Some((columns, _)) = update.filter(|(_, rules)| rules.allow_numbers()) {
+            // Only the values that are used, and only the bytes that change.
+            let mut row = vec![Value::Null; entry.schema.columns.len() + 1];
+            plan.filter.iter().chain(&plan.exprs[1..]).for_each(|e| {
+                e.columns(&mut |c| row[c] = if c < entry.schema.columns.len() { view.get_value(c).to_owned() } else { Value::Int64(number) })
+            });
+            let scope = Scope::new(&row, None);
+            if let Some(filter) = plan.filter {
+                if filter.test(&scope, env)? != Some(true) {
+                    return Ok(Rewrite::Nothing);
+                }
+            }
+            let values = plan.exprs[1..].iter().map(|e| eval_owned(e, &scope, env)).collect::<Result<Vec<_>>>()?;
+            out.clear();
+            if view.push_changed(id, columns.iter().copied().zip(&values), out) {
+                return Ok(Rewrite::Update);
+            }
+        }
         let mut row = Row::with_capacity(entry.schema.columns.len() + 1);
         row.extend((0..entry.schema.columns.len()).map(|i| view.get_value(i).to_owned()));
         row.push(Value::Int64(number));
@@ -609,9 +627,12 @@ impl<'w> Writer<'w> {
         }
         let access = scan.access.map(&mut |e| eval_owned(e, &Scope::new(&[], None), env))?;
         let Some(mut walk) = Walk::new(&access) else { return Ok(Some(0)) };
-        let (first, rest) = scan.columns.split_at(scan.filter_columns);
+        let (first, _) = scan.columns.split_at(scan.filter_columns);
         let all: Vec<usize> = (0..count).filter(|c| !first.contains(c)).collect();
-        let rest = if update.is_some() { &all[..] } else { rest };
+        // The other columns are only needed if the row must be made anew.
+        let mut is_used = vec![false; count + 1];
+        exprs.iter().for_each(|e| e.columns(&mut |c| is_used[c] = true));
+        let (used, unused): (Vec<usize>, Vec<usize>) = all.into_iter().partition(|c| is_used[*c]);
         let (id, snapshot) = (self.tx.id(), self.tx.snapshot);
         let mut row = vec![Value::Null; count + 1];
         let mut values = vec![];
@@ -626,10 +647,17 @@ impl<'w> Writer<'w> {
                 }
             }
             if let Some((columns, rules)) = update {
-                rest.iter().for_each(|c| set(&mut row[*c], view.get_value(*c)));
+                used.iter().for_each(|c| set(&mut row[*c], view.get_value(*c)));
                 for e in exprs {
                     values.push(eval_owned(e, &Scope::new(&row, None), env)?);
                 }
+                if rules.allow_numbers() && view.push_changed(id, columns.iter().copied().zip(&values), &mut rows.bytes) {
+                    values.clear();
+                    rows.ends.push(rows.bytes.len());
+                    rows.keys.push(encode_i64_key(key));
+                    return Ok(rows.bytes.len() < MAX_BYTES);
+                }
+                unused.iter().for_each(|c| set(&mut row[*c], view.get_value(*c)));
                 columns.iter().zip(values.drain(..)).for_each(|(c, v)| row[*c] = v);
                 rules.generate(&mut row, env)?;
                 rules.check(entry, &row, env)?;

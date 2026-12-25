@@ -210,6 +210,11 @@ impl Rules {
         Ok(())
     }
 
+    /// If a row stays right when some of its columns get values that are not NULL.
+    pub fn allow_numbers(&self) -> bool {
+        self.checks.is_empty() && self.generated.is_empty()
+    }
+
     /// NOT NULL and CHECK.
     pub fn check(&self, entry: &TableEntry, row: &Row, env: &Env) -> Result<()> {
         let table = split_name(entry.name()).1;

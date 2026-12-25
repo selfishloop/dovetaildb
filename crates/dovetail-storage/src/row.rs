@@ -607,6 +607,33 @@ impl<'a> RowView<'a> {
         if data.len() < body_base + body_min { Err(too_small(data.len())) } else { Ok(view) }
     }
 
+    /// Adds this row as a new version by `xmin` to `out`, with other values in some columns. Returns false
+    /// and adds nothing if that is not simple: only numbers that keep their size can be replaced.
+    pub fn push_changed<'v>(&self, xmin: TxnId, changes: impl Iterator<Item = (usize, &'v Value)>, out: &mut Vec<u8>) -> bool {
+        let Ok(xmin) = u32::try_from(xmin) else { return false };
+        if !self.is_narrow() || xmin == 0 {
+            return false;
+        }
+        let start = out.len();
+        out.push(self.flags & (ROW_FLAG_NARROW | ROW_FLAG_HAS_NULLS | ROW_FLAG_LARGE_VARLEN));
+        out.extend_from_slice(&xmin.to_le_bytes());
+        out.extend_from_slice(&self.data[self.null_off as usize..]);
+        let sizes_at = 5 + self.body_base() - self.null_off as usize;
+        for (column, value) in changes {
+            let is_done = match (self.schema.narrow[column], value, self.schema.layouts[column].data_type) {
+                (NarrowPlace::Number(n), Value::Int64(_), DataType::Int64) | (NarrowPlace::Number(n), Value::Float64(_), DataType::Float64) => {
+                    !self.is_null(column) && narrow::replace_number(&mut out[start..], self.schema, sizes_at, n, value)
+                }
+                _ => false,
+            };
+            if !is_done {
+                out.truncate(start);
+                return false;
+            }
+        }
+        true
+    }
+
     #[inline]
     fn is_narrow(&self) -> bool {
         (self.flags & ROW_FLAG_NARROW) != 0
@@ -949,7 +976,7 @@ impl<'a> RowView<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dovetail_common::ColumnDef;
+    use dovetail_common::{ColumnDef, Decimal};
 
     #[test]
     fn i64_key_preserves_signed_order() {
@@ -961,6 +988,66 @@ mod tests {
         for (&orig, enc) in vals.iter().zip(&encoded) {
             assert_eq!(decode_i64_key(enc), orig);
         }
+    }
+
+    #[test]
+    fn a_changed_row_has_the_bytes_of_a_new_one() {
+        let types = [DataType::Int64, DataType::Float64, DataType::Text, DataType::Int64, DataType::Bool, DataType::Decimal, DataType::Int64];
+        let types = types.into_iter().chain([DataType::Float64, DataType::Int64, DataType::Text]);
+        let columns: Vec<_> = types.enumerate().map(|(i, ty)| ColumnDef::new(format!("c{i}"), ty, i > 0)).collect();
+        let schema = TableSchema::new(1, "t", columns, 0).unwrap();
+        let ints = [0, -1, 0x7FFF, 0x8000, -0x8001, 0x7F_FFFF, 0x80_0000, i32::MAX as i64, 1 << 31, i64::MIN];
+        let floats = [0.0, -0.0, 1.0, 40_000.0, 0.5, 0.1, 1e300, f64::NAN, f64::INFINITY, 9e6];
+        let mut seed = 7u32;
+        let mut pick = |n: usize| {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            (seed >> 16) as usize % n
+        };
+        let (mut done, mut left) = (0, 0);
+        for _ in 0..20_000 {
+            let mut value = |i: usize| match i {
+                _ if i > 0 && pick(12) == 0 => Value::Null,
+                0 | 3 | 6 | 8 => {
+                    let most = [3, 10][pick(2)];
+                    Value::Int64(ints[pick(most)])
+                }
+                1 | 7 => {
+                    let most = [3, 10][pick(2)];
+                    Value::Float64(floats[pick(most)])
+                }
+                4 => Value::Bool(pick(2) == 1),
+                5 => Value::Decimal(Decimal::parse_str(["0", "1.5", "-70000.25", "123456789012.5"][pick(4)]).unwrap()),
+                _ => Value::Text("x".repeat([0, 3, 40, 300][pick(4)])),
+            };
+            let mut row: Vec<Value> = (0..10).map(&mut value).collect();
+            let columns = [[3, 7], [6, 1], [8, 0], [1, 2]][pick(4)];
+            // Mostly of the right type, and often small like the old ones.
+            let new = columns.map(|c| {
+                let most = [3, 10][pick(2)];
+                let (is_float, n) = (matches!(c, 1 | 7) != (pick(20) == 0), pick(most));
+                (c, if pick(20) == 0 { Value::Null } else if is_float { Value::Float64(floats[n]) } else { Value::Int64(ints[n]) })
+            });
+            let xmin = [0, 5, 1 << 33][pick(3)];
+            let xmax = [0, 0, 9][pick(3)];
+            let (mut old, mut out, mut expected) = (vec![], vec![7, 7, 7], vec![]);
+            encode_row(&schema, xmin, 0, &row, &mut old).unwrap();
+            if xmax != 0 {
+                let mut deleted = vec![];
+                rewrite_row_mvcc(&old, xmin, xmax, &mut deleted);
+                old = deleted;
+            }
+            let view = RowView::new(&old, &schema).unwrap();
+            if view.push_changed(77, new.iter().map(|(c, v)| (*c, v)), &mut out) {
+                new.into_iter().for_each(|(c, v)| row[c] = v);
+                encode_row(&schema, 77, 0, &row, &mut expected).unwrap();
+                assert_eq!(out[3..], expected, "{row:?}");
+                done += 1;
+            } else {
+                assert_eq!(out, [7, 7, 7]);
+                left += 1;
+            }
+        }
+        assert!(done > 1000 && left > 1000, "{done} {left}");
     }
 
     #[test]

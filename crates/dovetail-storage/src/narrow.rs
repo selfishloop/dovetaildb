@@ -234,6 +234,31 @@ pub(crate) fn encode(schema: &TableSchema, values: &[Value], out: &mut Vec<u8>) 
     Ok(true)
 }
 
+/// Writes `value` over the number `n` of a row. Returns false if it needs another size.
+pub(crate) fn replace_number(row: &mut [u8], schema: &TableSchema, sizes_at: usize, n: usize, value: &Value) -> bool {
+    let (code, raw) = match value {
+        Value::Int64(v) => (code_of_int(*v), v.to_le_bytes()),
+        Value::Float64(v) => match code_of_float(*v) {
+            3 => (3, v.to_le_bytes()),
+            2 => (2, ((*v as f32).to_bits() as u64).to_le_bytes()),
+            code => (code, (*v as i64).to_le_bytes()),
+        },
+        _ => return false,
+    };
+    if size_code(&row[sizes_at..], n) != code {
+        return false;
+    }
+    let at = sizes_at + schema.narrow_numbers_at + sum(&NUMBER_SUMS, NUMBER[0], &row[sizes_at..], n);
+    let to = &mut row[at..at + NUMBER[code]];
+    match code {
+        0 => to.copy_from_slice(&raw[..2]),
+        1 => to.copy_from_slice(&raw[..3]),
+        2 => to.copy_from_slice(&raw[..4]),
+        _ => to.copy_from_slice(&raw),
+    }
+    true
+}
+
 /// Where the numbers and what follows them begin in a narrow row.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Parts {

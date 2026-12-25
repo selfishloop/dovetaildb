@@ -127,6 +127,50 @@ fn same_effect_as_single_changes() {
 }
 
 #[test]
+fn numbers_are_replaced_in_place() {
+    let dir = new_dir("numbers");
+    let db = open(&dir);
+    let mut c = Connection::new(db.clone());
+    for t in TABLES {
+        c.execute_sql(&format!("CREATE TABLE {t} (id BIGINT PRIMARY KEY, body TEXT, v BIGINT, f DOUBLE PRECISION, i INT, n NUMERIC, u BIGINT NOT NULL)")).unwrap();
+        c.execute_sql(&format!(
+            "INSERT INTO {t} SELECT g, CASE g % 5 WHEN 0 THEN NULL ELSE repeat('ab', (g % 40)::int) END, CASE g % 11 WHEN 0 THEN NULL ELSE g::bigint * g * g END, g / 4.0, g, g * 1.5, g
+             FROM generate_series(1, {ROWS}) g"
+        ))
+        .unwrap();
+    }
+    c.execute_sql("CREATE INDEX indexed_v ON indexed (v)").unwrap();
+    for end in ["ROLLBACK", "COMMIT"] {
+        c.execute_sql("BEGIN").unwrap();
+        for sql in [
+            "UPDATE {t} SET v = v + 1",
+            "UPDATE {t} SET v = u, u = v WHERE v IS NOT NULL",
+            "UPDATE {t} SET f = f * 3, i = -i WHERE id % 3 = 1",
+            "UPDATE {t} SET v = v * 1000 WHERE length(body) > 20",
+            "UPDATE {t} SET f = NULL, v = 5 WHERE id BETWEEN 100 AND 200",
+            "UPDATE {t} SET f = 7, n = n + 1 WHERE id < 150",
+            "UPDATE {t} SET v = 6 WHERE id = 170",
+            "UPDATE {t} SET v = v + i WHERE id = 171 AND u > 0",
+        ] {
+            both(&mut c, sql).unwrap();
+        }
+        c.execute_sql("SAVEPOINT s").unwrap();
+        for sql in ["UPDATE {t} SET u = v", "UPDATE {t} SET i = i * 1000000", "UPDATE {t} SET u = NULL WHERE id = 9"] {
+            both(&mut c, sql).unwrap_err();
+            c.execute_sql("ROLLBACK TO s").unwrap();
+        }
+        c.execute_sql(end).unwrap();
+        assert_eq!(rows(&mut c, TABLES[0]), rows(&mut c, TABLES[1]));
+    }
+    let last = rows(&mut c, "plain");
+    drop((c, db));
+    let db = open(&dir);
+    assert_eq!(rows(&mut Connection::new(db.clone()), "plain"), last);
+    drop(db);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn conflicts_undo_the_whole_statement() {
     let dir = new_dir("conflict");
     let db = open(&dir);
