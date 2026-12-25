@@ -1582,6 +1582,10 @@ impl<'d> Ddl<'d> {
         if self.views_using(entry.name()).iter().any(|u| u.notes.columns.values().any(|c| *c == (entry.oid(), at))) {
             return error("0A000", "cannot alter type of a column used by a view or rule");
         }
+        let mut triggers = self.catalog.triggers.values().filter(|t| t.table == entry.id);
+        if triggers.any(|t| crate::write::is_in_definition(entry, t, at)) {
+            return error("0A000", "cannot alter type of a column used in a trigger definition");
+        }
         let uses = |sql: &str| parse_expr_sql(sql).is_ok_and(|e| e.uses_column(&name));
         if entry.columns.iter().any(|c| c.generated.as_deref().is_some_and(uses)) {
             return error("0A000", "cannot alter type of a column used by a generated column");
@@ -1707,7 +1711,8 @@ impl<'d> Ddl<'d> {
         let own: Vec<_> = self.catalog.triggers.iter().filter(|(_, t)| t.table == entry.id).map(|(k, t)| (k.clone(), t.clone())).collect();
         for (key, trigger) in own {
             let mut changed = (*trigger).clone();
-            for body in &mut changed.bodies {
+            changed.columns.iter_mut().filter(|c| *c == old).for_each(|c| *c = new.to_owned());
+            for body in changed.bodies.iter_mut().chain(&mut changed.condition) {
                 let mut tokens = tokenize(body)?;
                 for i in 2..tokens.len() {
                     let is_row = matches!(&tokens[i - 2], Token::Ident(r) if r.eq_ignore_ascii_case("new") || r.eq_ignore_ascii_case("old"));
@@ -1716,7 +1721,7 @@ impl<'d> Ddl<'d> {
                         tokens[i] = name_token(new);
                     }
                 }
-                *body = tokens_to_sql(&tokens);
+                *body = tokens_to_sql(&tokens).trim().to_owned();
             }
             self.catalog.triggers.insert(key, Arc::new(changed));
         }
@@ -2862,10 +2867,16 @@ impl<'d> Ddl<'d> {
             id: self.db.new_id(),
             table: entry.id,
             timing: create.timing,
-            event: create.event,
+            events: create.events.clone(),
+            columns: create.columns.clone(),
+            condition: create.condition.clone(),
             bodies: create.body_sqls.clone(),
         };
+        if let Some(twice) = trigger.columns.iter().enumerate().find(|(i, c)| trigger.columns[..*i].contains(c)) {
+            return error("42701", format!("column \"{}\" specified more than once", twice.1));
+        }
         crate::write::check_trigger(&entry, &trigger)?;
+        crate::write::check_condition(&self.cx(), &entry, &trigger)?;
         // Statements that are running must not miss it.
         self.change(&entry, |_| {})?;
         self.catalog.triggers.insert(key, Arc::new(trigger));

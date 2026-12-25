@@ -231,8 +231,13 @@ pub struct CreateTriggerStmt {
     pub name: String,
     pub if_not_exists: bool,
     pub timing: TriggerTiming,
-    pub event: TriggerEvent,
+    /// Each at most once.
+    pub events: Vec<TriggerEvent>,
+    /// `UPDATE OF` these. Empty for all.
+    pub columns: Vec<String>,
     pub table_name: String,
+    /// The condition of WHEN
+    pub condition: Option<String>,
     pub body_sqls: Vec<String>,
 }
 

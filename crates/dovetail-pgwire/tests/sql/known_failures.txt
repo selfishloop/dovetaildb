@@ -375,8 +375,6 @@ ddl_objects code CREATE ROLE r1
 ddl_objects code CREATE RULE r AS ON INSERT TO te DO NOTHING
 ddl_objects code CREATE STATISTICS st ON id FROM te
 ddl_objects code CREATE TABLE z32(id INT PRIMARY KEY, x TEXT NOT NULL NULL)
-ddl_objects code CREATE TRIGGER t4 AFTER UPDATE OF x ON tr BEGIN INSERT INTO lg(m) VALUES('u'); END
-ddl_objects code CREATE TRIGGER t6 AFTER INSERT ON tr WHEN (NEW.x>5) BEGIN INSERT INTO lg(m) VALUES('u'); END
 ddl_objects code CREATE TYPE pt AS (a INT, b INT)
 ddl_objects code CREATE USER u1 WITH PASSWORD 'testonly'
 ddl_objects code CREATE VIEW z10 AS SELECT nocol FROM z1
@@ -395,6 +393,8 @@ ddl_objects result CREATE TABLE td(id INT PRIMARY KEY) ;; CREATE TRIGGER tdt AFT
 ddl_objects result CREATE TABLE tr(id INT PRIMARY KEY, x INT) ;; CREATE TABLE lg(id SERIAL PRIMARY KEY, m TEXT) ;; CREATE TRIGGER t1 AFTER INSERT ON tr FOR EACH ROW BEGIN INSERT INTO lg(m) VALUES('ins'); END
 ddl_objects result CREATE TRIGGER t2 BEFORE UPDATE ON tr FOR EACH ROW EXECUTE FUNCTION f1()
 ddl_objects result CREATE TRIGGER t3 AFTER INSERT OR UPDATE ON tr FOR EACH ROW EXECUTE PROCEDURE f1()
+ddl_objects result CREATE TRIGGER t4 AFTER UPDATE OF x ON tr BEGIN INSERT INTO lg(m) VALUES('u'); END
+ddl_objects result CREATE TRIGGER t6 AFTER INSERT ON tr WHEN (NEW.x>5) BEGIN INSERT INTO lg(m) VALUES('u'); END
 ddl_objects result DO $$ BEGIN PERFORM 1; END $$
 ddl_objects result DROP FUNCTION IF EXISTS add1(INT)
 ddl_objects result DROP TRIGGER t1 ON tr

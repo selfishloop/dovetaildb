@@ -684,16 +684,29 @@ impl Parser {
             self.expect_kw("AFTER")?;
             TriggerTiming::After
         };
-        let event = if self.consume_kw("INSERT") {
-            TriggerEvent::Insert
-        } else if self.consume_kw("UPDATE") {
-            TriggerEvent::Update
-        } else {
-            self.expect_kw("DELETE")?;
-            TriggerEvent::Delete
-        };
-        if self.peek_kw("OF") || self.peek_kw("OR") {
-            return Err(DovetailError::unsupported("a trigger for some columns or several events"));
+        let (mut events, mut columns) = (vec![], vec![]);
+        loop {
+            let event = if self.consume_kw("INSERT") {
+                TriggerEvent::Insert
+            } else if self.consume_kw("UPDATE") {
+                TriggerEvent::Update
+            } else {
+                self.expect_kw("DELETE")?;
+                TriggerEvent::Delete
+            };
+            if events.contains(&event) {
+                return Err(DovetailError::sql("42601", "duplicate trigger events specified"));
+            }
+            events.push(event);
+            if event == TriggerEvent::Update && self.consume_kw("OF") {
+                columns.push(self.expect_ident()?);
+                while self.consume_token(&Token::Comma) {
+                    columns.push(self.expect_ident()?);
+                }
+            }
+            if !self.consume_kw("OR") {
+                break;
+            }
         }
         self.expect_kw("ON")?;
         let table_name = self.parse_qualified_name()?;
@@ -701,8 +714,11 @@ impl Parser {
             self.consume_kw("EACH");
             self.expect_kw("ROW")?;
         }
-        if self.peek_kw("WHEN") {
-            return Err(DovetailError::unsupported("WHEN in a trigger"));
+        let mut condition = None;
+        if self.consume_kw("WHEN") {
+            let start = self.position();
+            self.parse_expr()?;
+            condition = Some(tokens_to_sql(&self.tokens[start..self.position()]).trim().to_owned());
         }
         if self.peek_kw("EXECUTE") {
             return Err(DovetailError::unsupported("a trigger that calls a function"));
@@ -730,7 +746,7 @@ impl Parser {
             case_depth += self.peek_kw("CASE") as i32 - self.peek_kw("END") as i32;
             self.advance();
         }
-        Ok(Statement::CreateTrigger(CreateTriggerStmt { name, if_not_exists, timing, event, table_name, body_sqls }))
+        Ok(Statement::CreateTrigger(CreateTriggerStmt { name, if_not_exists, timing, events, columns, table_name, condition, body_sqls }))
     }
 
     pub(super) fn parse_alter(&mut self) -> Result<Statement> {

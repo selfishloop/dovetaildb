@@ -4,6 +4,7 @@
 //! Foreign keys are checked at the end of a statement, and what they and AFTER triggers change is done by
 //! the same functions as the statement itself. All of it waits in one queue, as in PostgreSQL.
 
+use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -86,7 +87,7 @@ enum Event {
     Needs { child: Arc<TableEntry>, constraint: usize, keys: Vec<Key>, values: Vec<Value> },
     /// The row that others may refer to is gone or has other values.
     Lost { child: Arc<TableEntry>, constraint: usize, parent: Arc<TableEntry>, old: Vec<Value>, new: Option<Vec<Value>> },
-    After { table: Arc<TableEntry>, event: TriggerEvent, old: Option<Rc<Row>>, new: Option<Rc<Row>> },
+    After { table: Arc<TableEntry>, triggers: Vec<Arc<Trigger>>, old: Option<Rc<Row>>, new: Option<Rc<Row>> },
 }
 
 /// A statement in a trigger, with the columns of NEW (`true`) and OLD that are its parameters.
@@ -96,9 +97,45 @@ struct Body {
     types: Vec<SqlType>,
 }
 
-fn compile(entry: &TableEntry, trigger: &Trigger) -> Result<Vec<Body>> {
+impl Body {
+    fn params(&self, old: Option<&Row>, new: Option<&Row>) -> Vec<Value> {
+        let value = |(is_new, column): &(bool, usize)| {
+            let row = if *is_new { new } else { old };
+            row.map_or(Value::Null, |row| row[*column].clone())
+        };
+        self.params.iter().map(value).collect()
+    }
+}
+
+/// A trigger that is ready to run.
+struct Compiled {
+    /// A query that gives a row if the condition is true.
+    condition: Option<(Body, OnceCell<Work>)>,
+    bodies: Vec<Body>,
+}
+
+fn compile(entry: &TableEntry, trigger: &Trigger) -> Result<Compiled> {
+    for column in &trigger.columns {
+        if entry.schema.column_index(column).is_none() {
+            let table = split_name(entry.name()).1;
+            return Err(DovetailError::sql("42703", format!("column \"{column}\" of relation \"{table}\" does not exist")));
+        }
+    }
+    let condition = trigger.condition.as_ref().map(|sql| compile_all(entry, trigger, &[format!("SELECT 1 WHERE ({sql})")]));
+    let condition = condition.transpose()?.and_then(|mut one| one.pop());
+    for (is_new, _) in condition.iter().flat_map(|c| &c.params) {
+        let (without, event, row) = if *is_new { (TriggerEvent::Delete, "DELETE", "NEW") } else { (TriggerEvent::Insert, "INSERT", "OLD") };
+        if trigger.events.contains(&without) {
+            return Err(DovetailError::sql("42P17", format!("{event} trigger's WHEN condition cannot reference {row} values")));
+        }
+    }
+    let condition = condition.map(|body| (body, OnceCell::new()));
+    Ok(Compiled { condition, bodies: compile_all(entry, trigger, &trigger.bodies)? })
+}
+
+fn compile_all(entry: &TableEntry, trigger: &Trigger, statements: &[String]) -> Result<Vec<Body>> {
     let mut bodies = vec![];
-    for sql in &trigger.bodies {
+    for sql in statements {
         let mut tokens = tokenize(sql)?;
         let mut params: Vec<(bool, usize)> = vec![];
         let mut i = 0;
@@ -115,7 +152,8 @@ fn compile(entry: &TableEntry, trigger: &Trigger) -> Result<Vec<Body>> {
                 }
             };
             let row = if is_new { "new" } else { "old" };
-            if trigger.event == if is_new { TriggerEvent::Delete } else { TriggerEvent::Insert } {
+            // With several events all its columns are NULL for those that do not have it.
+            if trigger.events == [if is_new { TriggerEvent::Delete } else { TriggerEvent::Insert }] {
                 let event = if is_new { "DELETE" } else { "INSERT" };
                 return Err(DovetailError::sql("42P01", format!("there is no row \"{row}\" in a trigger for {event}")));
             }
@@ -143,6 +181,30 @@ fn compile(entry: &TableEntry, trigger: &Trigger) -> Result<Vec<Body>> {
 /// Checks the statements of a new trigger as far as that is possible without a row.
 pub(crate) fn check_trigger(entry: &TableEntry, trigger: &Trigger) -> Result<()> {
     compile(entry, trigger).map(|_| ())
+}
+
+fn plan_condition(cx: &Context, condition: &Body) -> Result<Work> {
+    plan(cx, &condition.statement, condition.types.clone()).map(|(work, _)| work).map_err(|e| {
+        let message = e.to_string();
+        match message.find("argument of WHERE must") {
+            Some(at) if e.sqlstate() == "42804" => DovetailError::sql("42804", message[at..].replacen("WHERE", "WHEN", 1)),
+            _ => e,
+        }
+    })
+}
+
+/// Checks the names and types in the condition of a new trigger.
+pub(crate) fn check_condition(cx: &Context, entry: &TableEntry, trigger: &Trigger) -> Result<()> {
+    match compile(entry, trigger)?.condition {
+        Some((condition, _)) => plan_condition(cx, &condition).map(|_| ()),
+        None => Ok(()),
+    }
+}
+
+/// If a trigger names a column in front of its body.
+pub(crate) fn is_in_definition(entry: &TableEntry, trigger: &Trigger, column: usize) -> bool {
+    trigger.columns.contains(&entry.schema.columns[column].name)
+        || compile(entry, trigger).is_ok_and(|t| t.condition.is_some_and(|(c, _)| c.params.iter().any(|(_, at)| *at == column)))
 }
 
 /// If a subquery in one of the expressions reads the table.
@@ -315,7 +377,7 @@ pub(crate) struct Writer<'w> {
     tx: &'w mut Tx,
     queue: VecDeque<Event>,
     depth: usize,
-    bodies: HashMap<u32, Rc<Vec<Body>>>,
+    compiled: HashMap<u32, Rc<Compiled>>,
     /// How to find rows by the values of some columns, by the definition of the table.
     lookups: HashMap<(u64, Vec<usize>, Vec<SqlType>), Rc<Plan>>,
     /// The rows that the parts of a statement have changed, if it has several.
@@ -377,7 +439,7 @@ impl<'w> Writer<'w> {
     }
 
     fn new(cx: &'w Context<'w>, tx: &'w mut Tx, depth: usize) -> Self {
-        Writer { cx, tx, queue: VecDeque::new(), depth, bodies: HashMap::new(), lookups: HashMap::new(), changed: None }
+        Writer { cx, tx, queue: VecDeque::new(), depth, compiled: HashMap::new(), lookups: HashMap::new(), changed: None }
     }
 
     fn statement(&mut self, work: &Work, params: &[Value]) -> Result<Written> {
@@ -530,7 +592,7 @@ impl<'w> Writer<'w> {
         written: &mut Written,
     ) -> Result<()> {
         let db = self.cx.db;
-        self.fire(entry, TriggerTiming::Before, TriggerEvent::Insert, None, Some(&row))?;
+        self.before(entry, TriggerEvent::Insert, None, Some(&row), None)?;
         rules.generate(&mut row, env)?;
         rules.check(entry, &row, env)?;
         let key = loop {
@@ -567,7 +629,7 @@ impl<'w> Writer<'w> {
             for (column, value) in update.columns.iter().zip(&update.values) {
                 new[*column] = eval_owned(value, &scope, env)?;
             }
-            let Some((key, new)) = self.update_row(entry, rules, other, &old, new, env)? else { return Ok(()) };
+            let Some((key, new)) = self.update_row(entry, rules, other, &old, new, &update.columns, env)? else { return Ok(()) };
             touched.insert(key);
             self.note(entry, other);
             self.note(entry, key);
@@ -584,7 +646,7 @@ impl<'w> Writer<'w> {
             self.give(&insert.returning, &row, &nothing, &[], env, written)?;
         }
         self.refers(entry, key, None, &row);
-        self.after(entry, TriggerEvent::Insert, None, Some(&row));
+        self.after(entry, TriggerEvent::Insert, None, Some(&row), None)?;
         Ok(())
     }
 
@@ -736,7 +798,7 @@ impl<'w> Writer<'w> {
             let Some((key, old, values)) = self.target_row(&entry, &plan, env)? else { return Ok(written) };
             let mut new = old.clone();
             update.columns.iter().zip(values).for_each(|(c, v)| new[*c] = v);
-            let Some((_, new)) = self.update_row(&entry, &rules, key, &old, new, env)? else { return Ok(written) };
+            let Some((_, new)) = self.update_row(&entry, &rules, key, &old, new, &update.columns, env)? else { return Ok(written) };
             written.affected = 1;
             self.give(&update.returning, &new, &old, &[], env, &mut written)?;
             return Ok(written);
@@ -767,7 +829,7 @@ impl<'w> Writer<'w> {
                     if rows.keys.len() == CHUNK {
                         written.affected += rows.write(self.tx, self.cx.db, &entry)?;
                     }
-                } else if let Some((_, new)) = self.update_row(&entry, &rules, key, &old, new, env)? {
+                } else if let Some((_, new)) = self.update_row(&entry, &rules, key, &old, new, &update.columns, env)? {
                     written.affected += 1;
                     self.give(&update.returning, &new, &old, &[], env, &mut written)?;
                 }
@@ -804,7 +866,7 @@ impl<'w> Writer<'w> {
             // A trigger or a foreign key may have deleted it since.
             let Some(old) = self.read(&entry, key)? else { continue };
             let new = changed(&old, &row);
-            let Some((new_key, new)) = self.update_row(&entry, &rules, key, &old, new, env)? else { continue };
+            let Some((new_key, new)) = self.update_row(&entry, &rules, key, &old, new, &update.columns, env)? else { continue };
             self.note(&entry, key);
             self.note(&entry, new_key);
             written.affected += 1;
@@ -949,8 +1011,9 @@ impl<'w> Writer<'w> {
                 Step::Update(key, values) => {
                     let Some(old) = self.read(&entry, key)? else { continue };
                     let mut new = old.clone();
-                    columns.into_iter().flatten().zip(values).for_each(|(c, v)| new[*c] = v);
-                    let Some((new_key, new)) = self.update_row(&entry, &rules, key, &old, new, env)? else { continue };
+                    let columns = columns.map_or(&[][..], |c| c);
+                    columns.iter().zip(values).for_each(|(c, v)| new[*c] = v);
+                    let Some((new_key, new)) = self.update_row(&entry, &rules, key, &old, new, columns, env)? else { continue };
                     self.note(&entry, key);
                     self.note(&entry, new_key);
                     ("UPDATE", old, new)
@@ -968,7 +1031,7 @@ impl<'w> Writer<'w> {
 
     /// Inserts a row that must not have a conflict with others.
     fn insert_row(&mut self, entry: &Arc<TableEntry>, rules: &Rules, mut row: Row, env: &Env) -> Result<Row> {
-        self.fire(entry, TriggerTiming::Before, TriggerEvent::Insert, None, Some(&row))?;
+        self.before(entry, TriggerEvent::Insert, None, Some(&row), None)?;
         rules.generate(&mut row, env)?;
         rules.check(entry, &row, env)?;
         let key = loop {
@@ -982,7 +1045,7 @@ impl<'w> Writer<'w> {
         };
         self.note(entry, key);
         self.refers(entry, key, None, &row);
-        self.after(entry, TriggerEvent::Insert, None, Some(&row));
+        self.after(entry, TriggerEvent::Insert, None, Some(&row), None)?;
         Ok(row)
     }
 
@@ -1059,9 +1122,11 @@ impl<'w> Writer<'w> {
     }
 
     /// Replaces a row and returns the new one with its key, or nothing if a trigger has deleted the old one.
-    fn update_row(&mut self, entry: &Arc<TableEntry>, rules: &Rules, key: Key, old: &Row, mut new: Row, env: &Env) -> Result<Option<(Key, Row)>> {
+    /// `set` are the columns that the statement names.
+    #[allow(clippy::too_many_arguments)]
+    fn update_row(&mut self, entry: &Arc<TableEntry>, rules: &Rules, key: Key, old: &Row, mut new: Row, set: &[usize], env: &Env) -> Result<Option<(Key, Row)>> {
         let db = self.cx.db;
-        if self.fire(entry, TriggerTiming::Before, TriggerEvent::Update, Some(old), Some(&new))? && self.read(entry, key)?.as_ref() != Some(old) {
+        if self.before(entry, TriggerEvent::Update, Some(old), Some(&new), Some((set, rules)))? && self.read(entry, key)?.as_ref() != Some(old) {
             let message = "tuple to be updated was already modified by an operation triggered by the current command";
             return Err(DovetailError::sql("27000", message));
         }
@@ -1076,7 +1141,7 @@ impl<'w> Writer<'w> {
         }
         self.refers(entry, new_key, Some(old), &new);
         self.lose(entry, key, old, Some(&new))?;
-        self.after(entry, TriggerEvent::Update, Some(old), Some(&new));
+        self.after(entry, TriggerEvent::Update, Some(old), Some(&new), Some((set, rules)))?;
         Ok(Some((new_key, new)))
     }
 
@@ -1088,12 +1153,12 @@ impl<'w> Writer<'w> {
             return Ok(self.tx.delete(self.cx.db, entry, key)?.then(Row::new));
         }
         let Some(old) = self.read(entry, key)? else { return Ok(None) };
-        self.fire(entry, TriggerTiming::Before, TriggerEvent::Delete, Some(&old), None)?;
+        self.before(entry, TriggerEvent::Delete, Some(&old), None, None)?;
         if !self.tx.delete(self.cx.db, entry, key)? {
             return Ok(None);
         }
         self.lose(entry, key, &old, None)?;
-        self.after(entry, TriggerEvent::Delete, Some(&old), None);
+        self.after(entry, TriggerEvent::Delete, Some(&old), None, None)?;
         Ok(Some(old))
     }
 
@@ -1106,42 +1171,88 @@ impl<'w> Writer<'w> {
             return vec![];
         }
         let all = self.cx.catalog.triggers.range((entry.id, String::new())..).take_while(|((table, _), _)| *table == entry.id);
-        all.map(|(_, t)| t).filter(|t| t.timing == timing && t.event == event).cloned().collect()
+        all.map(|(_, t)| t).filter(|t| t.timing == timing && t.events.contains(&event)).cloned().collect()
     }
 
-    /// Runs the triggers for a row and returns if there were any.
-    fn fire(&mut self, entry: &Arc<TableEntry>, timing: TriggerTiming, event: TriggerEvent, old: Option<&Row>, new: Option<&Row>) -> Result<bool> {
-        let triggers = self.triggers(entry, timing, event);
-        for trigger in &triggers {
-            if self.depth >= MAX_DEPTH {
-                return Err(DovetailError::sql("54001", format!("triggers call each other more than {MAX_DEPTH} times")));
-            }
-            let bodies = match self.bodies.get(&trigger.id) {
-                Some(bodies) => bodies.clone(),
-                None => {
-                    let bodies = Rc::new(compile(entry, trigger)?);
-                    self.bodies.insert(trigger.id, bodies.clone());
-                    bodies
-                }
-            };
-            for body in &*bodies {
-                let value = |(is_new, column): &(bool, usize)| {
-                    let row = if *is_new { new } else { old };
-                    row.map_or(Value::Null, |row| row[*column].clone())
-                };
-                let params: Vec<Value> = body.params.iter().map(value).collect();
-                let (work, _) = plan(self.cx, &body.statement, body.types.clone())?;
-                Writer::new(self.cx, self.tx, self.depth + 1).statement(&work, &params)?;
-            }
+    fn compiled(&mut self, entry: &TableEntry, trigger: &Trigger) -> Result<Rc<Compiled>> {
+        if let Some(compiled) = self.compiled.get(&trigger.id) {
+            return Ok(compiled.clone());
         }
+        let compiled = Rc::new(compile(entry, trigger)?);
+        self.compiled.insert(trigger.id, compiled.clone());
+        Ok(compiled)
+    }
+
+    /// The triggers that have to run for a row. `set` has the columns that an UPDATE sets.
+    fn chosen(
+        &mut self,
+        entry: &TableEntry,
+        timing: TriggerTiming,
+        event: TriggerEvent,
+        old: Option<&Row>,
+        new: Option<&Row>,
+        set: Option<(&[usize], &Rules)>,
+    ) -> Result<Vec<Arc<Trigger>>> {
+        let mut chosen = self.triggers(entry, timing, event);
+        if let Some((set, rules)) = set {
+            // A generated column changes with those that it is made of.
+            let depends = |e: &Expr| e.any(&mut |e, _| matches!(e, Expr::Column(c) if set.contains(c)));
+            let is_set = |c: usize| set.contains(&c) || rules.generated.iter().any(|(at, e)| *at == c && depends(e));
+            chosen.retain(|t| t.columns.is_empty() || t.columns.iter().any(|c| entry.schema.column_index(c).is_some_and(is_set)));
+        }
+        let mut i = 0;
+        while i < chosen.len() {
+            if self.is_true_for(entry, &chosen[i].clone(), old, new)? { i += 1 } else { drop(chosen.remove(i)) }
+        }
+        Ok(chosen)
+    }
+
+    /// If the condition of a trigger is true for a row.
+    fn is_true_for(&mut self, entry: &TableEntry, trigger: &Trigger, old: Option<&Row>, new: Option<&Row>) -> Result<bool> {
+        if trigger.condition.is_none() {
+            return Ok(true);
+        }
+        let compiled = self.compiled(entry, trigger)?;
+        let Some((condition, work)) = &compiled.condition else { return Ok(true) };
+        let work = match work.get() {
+            Some(work) => work,
+            None => {
+                let new = plan_condition(self.cx, condition)?;
+                work.get_or_init(|| new)
+            }
+        };
+        let found = Writer::new(self.cx, self.tx, self.depth + 1).statement(work, &condition.params(old, new))?;
+        Ok(!found.rows.is_empty())
+    }
+
+    /// Runs the BEFORE triggers for a row and returns if there were any.
+    fn before(&mut self, entry: &Arc<TableEntry>, event: TriggerEvent, old: Option<&Row>, new: Option<&Row>, set: Option<(&[usize], &Rules)>) -> Result<bool> {
+        let triggers = self.chosen(entry, TriggerTiming::Before, event, old, new, set)?;
+        self.fire(entry, &triggers, old, new)?;
         Ok(!triggers.is_empty())
     }
 
-    fn after(&mut self, entry: &Arc<TableEntry>, event: TriggerEvent, old: Option<&Row>, new: Option<&Row>) {
-        if !self.triggers(entry, TriggerTiming::After, event).is_empty() {
-            let copy = |row: Option<&Row>| row.map(|r| Rc::new(r.clone()));
-            self.queue.push_back(Event::After { table: entry.clone(), event, old: copy(old), new: copy(new) });
+    fn fire(&mut self, entry: &Arc<TableEntry>, triggers: &[Arc<Trigger>], old: Option<&Row>, new: Option<&Row>) -> Result<()> {
+        for trigger in triggers {
+            if self.depth >= MAX_DEPTH {
+                return Err(DovetailError::sql("54001", format!("triggers call each other more than {MAX_DEPTH} times")));
+            }
+            for body in &self.compiled(entry, trigger)?.bodies {
+                let (work, _) = plan(self.cx, &body.statement, body.types.clone())?;
+                Writer::new(self.cx, self.tx, self.depth + 1).statement(&work, &body.params(old, new))?;
+            }
         }
+        Ok(())
+    }
+
+    /// Notes the AFTER triggers for a row, which run at the end of the statement.
+    fn after(&mut self, entry: &Arc<TableEntry>, event: TriggerEvent, old: Option<&Row>, new: Option<&Row>, set: Option<(&[usize], &Rules)>) -> Result<()> {
+        let triggers = self.chosen(entry, TriggerTiming::After, event, old, new, set)?;
+        if !triggers.is_empty() {
+            let copy = |row: Option<&Row>| row.map(|r| Rc::new(r.clone()));
+            self.queue.push_back(Event::After { table: entry.clone(), triggers, old: copy(old), new: copy(new) });
+        }
+        Ok(())
     }
 
     // -----------------------------------------------------------------------------------------
@@ -1205,8 +1316,8 @@ impl<'w> Writer<'w> {
                         self.follow(&child, constraint, &parent, &old, new)?;
                     }
                 }
-                Event::After { table, event, old, new } => {
-                    self.fire(&table, TriggerTiming::After, event, old.as_deref(), new.as_deref())?;
+                Event::After { table, triggers, old, new } => {
+                    self.fire(&table, &triggers, old.as_deref(), new.as_deref())?;
                 }
             }
         }
@@ -1345,7 +1456,7 @@ impl<'w> Writer<'w> {
                     _ => Value::Null,
                 };
             }
-            self.update_row(child, &rules, key, &before, after, &env)?;
+            self.update_row(child, &rules, key, &before, after, &foreign.columns, &env)?;
         }
         Ok(())
     }

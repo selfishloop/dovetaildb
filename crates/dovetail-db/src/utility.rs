@@ -375,7 +375,7 @@ fn show(cx: &Context, kind: &ShowKind) -> Result<Vec<Vec<Value>>> {
             let table = |id| catalog.table_with_id(id).map_or("", |t| t.name()).to_owned();
             let word = |w: String| text(w.to_ascii_uppercase());
             let row = |t: &std::sync::Arc<crate::catalog::Trigger>| {
-                vec![text(&t.name), text(table(t.table)), word(format!("{:?}", t.timing)), word(format!("{:?}", t.event))]
+                vec![text(&t.name), text(table(t.table)), word(format!("{:?}", t.timing)), word(t.events.iter().map(|e| format!("{e:?}")).collect::<Vec<_>>().join(" OR "))]
             };
             triggers.into_iter().map(row).collect()
         }

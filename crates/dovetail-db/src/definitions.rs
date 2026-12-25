@@ -5,7 +5,7 @@ use dovetail_common::sql_type::PINNED_TYPE;
 use dovetail_common::SqlType;
 use dovetail_query::analyze::symbol;
 use dovetail_query::cast::Names;
-use dovetail_sql::{parse_expr_sql, BinaryOp, Expr, ForeignKeyAction, Literal, UnaryOp};
+use dovetail_sql::{parse_expr_sql, BinaryOp, Expr, ForeignKeyAction, Literal, TriggerEvent, UnaryOp};
 
 use crate::catalog::{quote, quote_name, Catalog, Constraint, ConstraintKind, Sequence, TableEntry, Trigger};
 use crate::json_index::{JsonIndex, JsonIndexKind};
@@ -357,9 +357,17 @@ pub(crate) fn index(table: &TableEntry, on: &str, name: &str, index: Option<&Jso
 
 pub(crate) fn trigger(table: &TableEntry, trigger: &Trigger) -> String {
     let timing = format!("{:?}", trigger.timing).to_ascii_uppercase();
-    let event = format!("{:?}", trigger.event).to_ascii_uppercase();
+    let columns: Vec<_> = trigger.columns.iter().map(|c| quote_name(c)).collect();
+    // In the order of PostgreSQL.
+    let events = [TriggerEvent::Insert, TriggerEvent::Delete, TriggerEvent::Update].into_iter().filter(|e| trigger.events.contains(e));
+    let events: Vec<_> = events.map(|event| match event {
+        TriggerEvent::Update if !columns.is_empty() => format!("UPDATE OF {}", columns.join(", ")),
+        _ => format!("{event:?}").to_ascii_uppercase(),
+    }).collect();
+    let event = events.join(" OR ");
+    let condition = trigger.condition.as_ref().map_or(String::new(), |c| format!("WHEN {c} "));
     let (name, table) = (quote_name(&trigger.name), full(table.name()));
-    format!("CREATE TRIGGER {name} {timing} {event} ON {table} FOR EACH ROW BEGIN {}; END", trigger.bodies.join("; "))
+    format!("CREATE TRIGGER {name} {timing} {event} ON {table} FOR EACH ROW {condition}BEGIN {}; END", trigger.bodies.join("; "))
 }
 
 /// The function call that a column with this sequence has as its default.

@@ -995,11 +995,12 @@ fn pg_catalog(cx: &Context, name: &str, out: &mut Rows) -> Result<()> {
         "pg_trigger" => {
             for t in user_tables(cx) {
                 for trigger in triggers_of(cx, t) {
-                    let event = match trigger.event {
+                    let bit = |event: &TriggerEvent| match event {
                         TriggerEvent::Insert => 4,
                         TriggerEvent::Delete => 8,
                         TriggerEvent::Update => 16,
                     };
+                    let event: i64 = trigger.events.iter().map(bit).sum();
                     let before = if trigger.timing == TriggerTiming::Before { 2 } else { 0 };
                     out.add(&[
                         ("oid", int(FIRST_OID + trigger.id as i64)),
@@ -1007,6 +1008,7 @@ fn pg_catalog(cx: &Context, name: &str, out: &mut Rows) -> Result<()> {
                         ("tgname", text(&trigger.name)),
                         ("tgtype", int(1 + event + before)),
                         ("tgenabled", text("O")),
+                        ("tgqual", trigger.condition.as_ref().map_or(Value::Null, text)),
                     ]);
                 }
             }
@@ -1511,18 +1513,34 @@ fn information_schema(cx: &Context, name: &str, out: &mut Rows) {
         }
         "triggers" => {
             for t in user_tables(cx) {
-                for trigger in triggers_of(cx, t) {
+                for (trigger, event) in triggers_of(cx, t).flat_map(|t| t.events.iter().map(move |e| (t, e))) {
                     let [(_, catalog), (_, schema), (_, table)] = place("table", t.name());
                     add(out, &[place("trigger", &named(t, &trigger.name))], vec![
-                        ("event_manipulation", text(format!("{:?}", trigger.event).to_ascii_uppercase())),
+                        ("event_manipulation", text(format!("{event:?}").to_ascii_uppercase())),
                         ("event_object_catalog", catalog),
                         ("event_object_schema", schema),
                         ("event_object_table", table),
                         ("action_order", int(1)),
+                        ("action_condition", trigger.condition.as_ref().map_or(Value::Null, text)),
                         ("action_statement", text(format!("BEGIN {}; END", trigger.bodies.join("; ")))),
                         ("action_orientation", text("ROW")),
                         ("action_timing", text(format!("{:?}", trigger.timing).to_ascii_uppercase())),
                     ]);
+                }
+            }
+        }
+        "triggered_update_columns" => {
+            for t in user_tables(cx) {
+                for trigger in triggers_of(cx, t) {
+                    for column in &trigger.columns {
+                        let [(_, catalog), (_, schema), (_, table)] = place("table", t.name());
+                        add(out, &[place("trigger", &named(t, &trigger.name))], vec![
+                            ("event_object_catalog", catalog),
+                            ("event_object_schema", schema),
+                            ("event_object_table", table),
+                            ("event_object_column", text(column)),
+                        ]);
+                    }
                 }
             }
         }

@@ -326,7 +326,7 @@ mod tests {
             panic!("Expected CREATE TRIGGER");
         };
         assert_eq!(ts.timing, TriggerTiming::After);
-        assert_eq!(ts.event, TriggerEvent::Insert);
+        assert_eq!(ts.events, [TriggerEvent::Insert]);
         assert_eq!(ts.body_sqls.len(), 1);
         assert!(matches!(
             parse_sql("DROP TRIGGER IF EXISTS trg_audit").unwrap(),

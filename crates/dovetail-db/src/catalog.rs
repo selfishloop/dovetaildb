@@ -266,7 +266,11 @@ pub(crate) struct Trigger {
     pub id: u32,
     pub table: u32,
     pub timing: TriggerTiming,
-    pub event: TriggerEvent,
+    pub events: Vec<TriggerEvent>,
+    /// Only if an UPDATE sets one of these, unless there are none.
+    pub columns: Vec<String>,
+    /// Only for rows for which this is true.
+    pub condition: Option<String>,
     pub bodies: Vec<String>,
 }
 
@@ -906,13 +910,19 @@ fn encode_trigger(trigger: &Trigger) -> Vec<u8> {
     out.u32(trigger.table);
     out.text(&trigger.name);
     out.u8(matches!(trigger.timing, TriggerTiming::After) as u8);
-    out.u8(match trigger.event {
-        TriggerEvent::Insert => 0,
-        TriggerEvent::Update => 1,
-        TriggerEvent::Delete => 2,
+    // One event is its number, several are 8 and a bit for each.
+    out.u8(match trigger.events[..] {
+        [event] => event as u8,
+        _ => trigger.events.iter().fold(8, |bits, e| bits | 1 << *e as u8),
     });
     out.u32(trigger.bodies.len() as u32);
     trigger.bodies.iter().for_each(|b| out.text(b));
+    // Versions without these stop reading here, and have written nothing behind it.
+    if !trigger.columns.is_empty() || trigger.condition.is_some() {
+        out.u32(trigger.columns.len() as u32);
+        trigger.columns.iter().for_each(|c| out.text(c));
+        out.optional(&trigger.condition);
+    }
     out.0
 }
 
@@ -1211,13 +1221,19 @@ pub(crate) fn load(
                 let mut input = In(&value[1..]);
                 let (id, table, name) = (input.u32()?, input.u32()?, input.text()?);
                 let timing = if input.u8()? != 0 { TriggerTiming::After } else { TriggerTiming::Before };
-                let event = match input.u8()? {
-                    0 => TriggerEvent::Insert,
-                    1 => TriggerEvent::Update,
-                    _ => TriggerEvent::Delete,
-                };
+                let stored = input.u8()?;
+                let mut events = vec![TriggerEvent::Insert, TriggerEvent::Update, TriggerEvent::Delete];
+                events.retain(|e| if stored & 8 != 0 { stored & 1 << *e as u8 != 0 } else { stored == *e as u8 });
+                if events.is_empty() {
+                    return Err(corrupt("trigger"));
+                }
                 let bodies = (0..input.u32()?).map(|_| input.text()).collect::<Result<_>>()?;
-                let trigger = Trigger { name: name.clone(), id, table, timing, event, bodies };
+                let (mut columns, mut condition) = (vec![], None);
+                if !input.0.is_empty() {
+                    columns = (0..input.u32()?).map(|_| input.text()).collect::<Result<_>>()?;
+                    condition = input.optional()?;
+                }
+                let trigger = Trigger { name: name.clone(), id, table, timing, events, columns, condition, bodies };
                 catalog.triggers.insert((table, name), Arc::new(trigger));
             }
             Some(p) if *p == SEQUENCE_PREFIX => {
@@ -1355,7 +1371,7 @@ pub(crate) fn load(
     for sql in old_triggers {
         let Ok(Statement::CreateTrigger(t)) = dovetail_sql::parse_sql(&sql) else { return Err(corrupt("trigger")) };
         let Some(table) = catalog.tables.get(&t.table_name).map(|t| t.id) else { continue };
-        let trigger = Trigger { name: t.name.clone(), id: new_id(), table, timing: t.timing, event: t.event, bodies: t.body_sqls };
+        let trigger = Trigger { name: t.name.clone(), id: new_id(), table, timing: t.timing, events: t.events, columns: t.columns, condition: t.condition, bodies: t.body_sqls };
         catalog.triggers.insert((table, t.name), Arc::new(trigger));
     }
     catalog.changed();
