@@ -217,14 +217,14 @@ pub fn current_pid() -> u32 {
 }
 
 pub fn cleanup_db(base: &Path) {
-    for suffix in ["", ".dtwal", ".dtdwb", ".dtspill", ".lock"] {
+    for suffix in ["", ".dtwal", ".dtdwb", ".dtspill", ".dtspill2", ".lock"] {
         let _ = std::fs::remove_file(format!("{}{}", base.display(), suffix));
     }
 }
 
 pub fn total_db_disk_bytes(base: &Path) -> u64 {
     let mut total = 0u64;
-    for suffix in ["", ".dtwal", ".dtdwb", ".dtspill", ".lock"] {
+    for suffix in ["", ".dtwal", ".dtdwb", ".dtspill", ".dtspill2", ".lock"] {
         let p = PathBuf::from(format!("{}{}", base.display(), suffix));
         if let Ok(m) = std::fs::metadata(&p) {
             total += m.len();

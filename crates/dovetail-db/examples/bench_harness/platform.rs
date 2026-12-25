@@ -124,7 +124,7 @@ pub fn current_process_memory() -> (usize, usize, usize) {
 
 pub fn total_db_disk_bytes(base: &Path) -> u64 {
     let mut total = 0u64;
-    for suffix in ["", ".dtwal", ".dtdwb", ".dtspill", ".lock", "-wal", "-shm", "-journal"] {
+    for suffix in ["", ".dtwal", ".dtdwb", ".dtspill", ".dtspill2", ".lock", "-wal", "-shm", "-journal"] {
         let p = PathBuf::from(format!("{}{}", base.display(), suffix));
         if let Ok(m) = std::fs::metadata(&p) {
             total += m.len();
@@ -134,7 +134,7 @@ pub fn total_db_disk_bytes(base: &Path) -> u64 {
 }
 
 pub fn cleanup_db(base: &Path) {
-    for suffix in ["", ".dtwal", ".dtdwb", ".dtspill", ".lock", "-wal", "-shm", "-journal"] {
+    for suffix in ["", ".dtwal", ".dtdwb", ".dtspill", ".dtspill2", ".lock", "-wal", "-shm", "-journal"] {
         let _ = std::fs::remove_file(format!("{}{}", base.display(), suffix));
     }
 }

@@ -193,7 +193,7 @@ fn recover_interrupted_vacuum(db_path: &Path, wal_path: &Path) -> Result<()> {
     }
 
     let _ = std::fs::remove_file(&ready_path);
-    for s in ["", ".dtwal", ".dtdwb", ".lock", ".dtspill"] {
+    for s in ["", ".dtwal", ".dtdwb", ".lock", ".dtspill", ".dtspill2"] {
         let _ = std::fs::remove_file(format!("{}{}", stage_path.display(), s));
     }
     Ok(())

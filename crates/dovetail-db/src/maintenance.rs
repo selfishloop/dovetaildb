@@ -229,7 +229,7 @@ impl Database {
         let tmp_path = vacuum_stage_path_for(self.pager.path());
         let ready_path = vacuum_ready_path_for(self.pager.path());
         let _ = std::fs::remove_file(&ready_path);
-        for s in ["", ".dtwal", ".dtdwb", ".lock", ".dtspill"] {
+        for s in ["", ".dtwal", ".dtdwb", ".lock", ".dtspill", ".dtspill2"] {
             let _ = std::fs::remove_file(format!("{}{}", tmp_path.display(), s));
         }
 
@@ -237,7 +237,7 @@ impl Database {
             Ok((_, file)) => file,
             Err(e) => {
                 let _ = std::fs::remove_file(&ready_path);
-                for s in ["", ".dtwal", ".dtdwb", ".lock", ".dtspill"] {
+                for s in ["", ".dtwal", ".dtdwb", ".lock", ".dtspill", ".dtspill2"] {
                     let _ = std::fs::remove_file(format!("{}{}", tmp_path.display(), s));
                 }
                 return Err(e);
@@ -273,7 +273,7 @@ impl Database {
 
         // Remove ready marker FIRST so a crash during cleanup never triggers a stale replay.
         let _ = std::fs::remove_file(&ready_path);
-        for s in ["", ".dtwal", ".dtdwb", ".lock", ".dtspill"] {
+        for s in ["", ".dtwal", ".dtdwb", ".lock", ".dtspill", ".dtspill2"] {
             let _ = std::fs::remove_file(format!("{}{}", tmp_path.display(), s));
         }
 

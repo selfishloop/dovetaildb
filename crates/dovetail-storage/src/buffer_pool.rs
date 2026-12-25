@@ -167,17 +167,39 @@ impl BufferFrame {
 ///
 /// Preserves strict NO-STEAL on `.dtdb` (zero uncommitted bytes ever reach `.dtdb` before COMMIT)
 /// while keeping RAM strictly bounded and eliminating `BufferPoolFull` errors on large transactions!
+///
+/// Every flush begins a new file and leaves nothing in the one before. So that one is deleted, mostly
+/// before the system has written it to the disk. A file that stays is written there again and again, all
+/// at once, and commits wait behind it.
 struct UncommittedSpillStore {
-    path: PathBuf,
-    file: Option<File>,
+    paths: [PathBuf; 2],
+    files: [Option<SpillFile>; 2],
+    /// Which of the files takes new pages.
+    current: usize,
     slots: HashMap<PageId, SpillSlot>,
+    next_gen: u64,
+}
+
+struct SpillFile {
+    // Closed before it is deleted.
+    file: File,
+    _path: DeletedPath,
+    used: usize,
     free_slots: Vec<u64>,
     next_slot: u64,
-    next_gen: u64,
+}
+
+struct DeletedPath(PathBuf);
+
+impl Drop for DeletedPath {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
 }
 
 #[derive(Clone, Copy)]
 struct SpillSlot {
+    file: usize,
     slot: u64,
     epoch: u64,
     /// Unique per spill, so a flush can tell whether the copy it wrote is still the current one.
@@ -195,101 +217,91 @@ enum FlushedCopy {
 
 impl UncommittedSpillStore {
     fn new(db_path: &Path) -> Self {
-        let mut s = db_path.as_os_str().to_os_string();
-        s.push(".dtspill");
-        let path = PathBuf::from(s);
-        // Crash recovery: discard any orphaned spill file from a crashed process.
-        let _ = std::fs::remove_file(&path);
-        Self {
-            path,
-            file: None,
-            slots: HashMap::new(),
-            free_slots: Vec::new(),
-            next_slot: 0,
-            next_gen: 0,
+        let paths = [".dtspill", ".dtspill2"].map(|end| {
+            let mut s = db_path.as_os_str().to_os_string();
+            s.push(end);
+            PathBuf::from(s)
+        });
+        // Crash recovery: discard any orphaned spill files from a crashed process.
+        for path in &paths {
+            let _ = std::fs::remove_file(path);
         }
+        Self { paths, files: [None, None], current: 0, slots: HashMap::new(), next_gen: 0 }
     }
 
-    fn ensure_file(&mut self) -> Result<&mut File> {
-        if self.file.is_none() {
-            let f = OpenOptions::new()
-                .read(true)
-                .write(true)
-                .create(true)
-                .truncate(true)
-                .open(&self.path)?;
-            self.file = Some(f);
+    /// From now on pages go to another file, unless both are in use.
+    fn begin_file(&mut self) {
+        let other = 1 - self.current;
+        if self.files[other].is_none() {
+            self.current = other;
         }
-        Ok(self.file.as_mut().unwrap())
     }
 
     fn spill_page(&mut self, pid: PageId, epoch: u64, page: &Page) -> Result<()> {
-        let slot = if let Some(existing) = self.slots.get(&pid) {
-            existing.slot
-        } else if let Some(reused) = self.free_slots.pop() {
-            reused
-        } else {
-            let s = self.next_slot;
-            self.next_slot += 1;
-            s
-        };
-        let offset = slot * (PAGE_SIZE as u64);
-        let f = self.ensure_file()?;
-        spill_write_all_at(f, &page.data, offset)?;
+        let to = &mut self.files[self.current];
+        if to.is_none() {
+            let path = &self.paths[self.current];
+            let file = OpenOptions::new().read(true).write(true).create(true).truncate(true).open(path)?;
+            *to = Some(SpillFile { file, _path: DeletedPath(path.clone()), used: 0, free_slots: Vec::new(), next_slot: 0 });
+        }
+        let to = to.as_mut().expect("just opened");
+        let slot = to.free_slots.pop().unwrap_or_else(|| {
+            to.next_slot += 1;
+            to.next_slot - 1
+        });
+        if let Err(e) = spill_write_all_at(&to.file, &page.data, slot * (PAGE_SIZE as u64)) {
+            to.free_slots.push(slot);
+            return Err(e.into());
+        }
+        to.used += 1;
         let gen = self.next_gen;
         self.next_gen += 1;
-        self.slots.insert(pid, SpillSlot { slot, epoch, gen });
+        if let Some(old) = self.slots.insert(pid, SpillSlot { file: self.current, slot, epoch, gen }) {
+            self.release(old);
+        }
         Ok(())
+    }
+
+    fn read(&self, at: SpillSlot, page: &mut Page) -> Result<()> {
+        let from = self.files[at.file].as_ref().expect("a file with pages is open");
+        Ok(spill_read_exact_at(&from.file, &mut page.data, at.slot * (PAGE_SIZE as u64))?)
     }
 
     /// Reads a spilled page without removing it, so it stays the current version until flushed.
     fn peek_page(&self, pid: PageId, page: &mut Page) -> Result<Option<SpillSlot>> {
-        let Some(entry) = self.slots.get(&pid).copied() else {
+        let Some(at) = self.slots.get(&pid).copied() else {
             return Ok(None);
         };
-        if let Some(ref f) = self.file {
-            spill_read_exact_at(f, &mut page.data, entry.slot * (PAGE_SIZE as u64))?;
-        }
-        Ok(Some(entry))
+        self.read(at, page)?;
+        Ok(Some(at))
     }
 
     /// Reads and removes a spilled page from `.dtspill` if present, returning `Some(spill_epoch)`.
     fn take_page(&mut self, pid: PageId, page: &mut Page) -> Result<Option<u64>> {
-        let Some(SpillSlot { slot, epoch, .. }) = self.slots.remove(&pid) else {
-            return Ok(None);
-        };
-        let offset = slot * (PAGE_SIZE as u64);
-        if let Some(ref f) = self.file {
-            spill_read_exact_at(f, &mut page.data, offset)?;
-        }
-        self.free_slots.push(slot);
-        if self.slots.is_empty() {
-            self.reset_file();
-        }
-        Ok(Some(epoch))
+        let at = self.peek_page(pid, page)?;
+        self.remove_if_present(pid);
+        Ok(at.map(|at| at.epoch))
     }
 
-    fn remove_if_present(&mut self, pid: PageId) {
-        if let Some(SpillSlot { slot, .. }) = self.slots.remove(&pid) {
-            self.free_slots.push(slot);
-            if self.slots.is_empty() {
-                self.reset_file();
-            }
-        }
+    /// Returns the file if it is not needed anymore. Deleting a large one takes a while.
+    fn remove_if_present(&mut self, pid: PageId) -> Option<SpillFile> {
+        let at = self.slots.remove(&pid)?;
+        self.release(at)
     }
 
-    fn reset_file(&mut self) {
-        self.file = None;
+    fn release(&mut self, at: SpillSlot) -> Option<SpillFile> {
+        let file = self.files[at.file].as_mut().expect("a file with pages is open");
+        file.used -= 1;
+        if file.used == 0 {
+            return self.files[at.file].take();
+        }
+        file.free_slots.push(at.slot);
+        None
+    }
+
+    fn reset(&mut self) {
         self.slots.clear();
-        self.free_slots.clear();
-        self.next_slot = 0;
-        let _ = std::fs::remove_file(&self.path);
-    }
-}
-
-impl Drop for UncommittedSpillStore {
-    fn drop(&mut self) {
-        self.reset_file();
+        self.files = [None, None];
     }
 }
 
@@ -1169,6 +1181,7 @@ impl BufferPool {
         let turn = self.flush_turn.take();
         let mut meta = self.pager.meta_snapshot();
         change_meta(&mut meta);
+        self.evictor.lock().unwrap().spill.begin_file();
         let pids = self.dirty_pages(self.current_uncommitted_epoch());
         // Nothing in the file refers to pages behind those of the last flush, so a crash may leave
         // them torn. They need no copy, but have to be there before the meta header that knows them.
@@ -1344,9 +1357,11 @@ impl BufferPool {
                 }
             }
             FlushedCopy::Spill { gen } => {
+                // Deleted after the lock is given back.
+                let _unused;
                 let mut evictor = self.evictor.lock().unwrap();
                 if evictor.spill.slots.get(&pid).is_some_and(|s| s.gen == gen) {
-                    evictor.spill.remove_if_present(pid);
+                    _unused = evictor.spill.remove_if_present(pid);
                 }
             }
         }
@@ -1368,7 +1383,7 @@ impl BufferPool {
         evictor.ghost_order.clear();
         evictor.ghost_set.clear();
         evictor.free_frames.clear();
-        evictor.spill.reset_file();
+        evictor.spill.reset();
         for (fid, frame) in self.frames.iter().enumerate().rev() {
             frame.page_id.store(INVALID_PAGE_ID, Ordering::Release);
             frame.dirty.store(false, Ordering::Release);
@@ -1533,6 +1548,47 @@ mod tests {
             assert!(pool.dirty_pages(None).is_empty());
             assert!(pids.iter().step_by(2).all(|&pid| on_disk(pid).unwrap() == 2));
             assert_eq!(on_disk(later).unwrap(), 3);
+        }
+        drop(pool);
+        let _ = std::fs::remove_file(&dir);
+    }
+
+    /// Otherwise the system writes it to the disk every now and then, all at once.
+    #[test]
+    fn a_flush_leaves_nothing_in_the_spill_file_before_it() {
+        let dir = std::env::temp_dir().join(format!("dovetail_test_spill_files_{}.dtdb", std::process::id()));
+        let _ = std::fs::remove_file(&dir);
+        let pool = Arc::new(BufferPool::new(Arc::new(Pager::open(&dir).unwrap()), 4));
+        let set = |pid: PageId, to: u8| pool.fetch_page_write(pid).unwrap().data[PAGE_SIZE - 1] = to;
+        let in_use = || pool.evictor.lock().unwrap().spill.files.each_ref().map(|f| f.is_some());
+        let exist = || pool.evictor.lock().unwrap().spill.paths.each_ref().map(|p| p.exists());
+        let pids: Vec<PageId> = (0..30).map(|_| pool.new_page(PageType::BTreeLeaf).unwrap().0).collect();
+        for round in 1..=6u8 {
+            pids.iter().for_each(|&pid| set(pid, round));
+            let before = pool.evictor.lock().unwrap().spill.current;
+            assert!(in_use()[before]);
+            let flush = pool.begin_flush(|_| ()).unwrap();
+            // Some change again and some are only read, so both move meanwhile.
+            pids.iter().step_by(3).for_each(|&pid| set(pid, 100 + round));
+            pids.iter().skip(1).step_by(3).for_each(|&pid| drop(pool.fetch_page_read(pid).unwrap()));
+            assert_eq!(in_use(), [true, true]);
+            flush.finish().unwrap();
+            assert!(!in_use()[before] && !exist()[before] && in_use() == exist());
+            for (i, &pid) in pids.iter().enumerate() {
+                let expected = if i % 3 == 0 { 100 + round } else { round };
+                assert_eq!(pool.fetch_page_read(pid).unwrap().data[PAGE_SIZE - 1], expected);
+            }
+        }
+        // A flush that is given up leaves both, and the next one gets along with that.
+        pids.iter().for_each(|&pid| set(pid, 50));
+        for _ in 0..3 {
+            drop(pool.begin_flush(|_| ()).unwrap());
+            pids.iter().step_by(2).for_each(|&pid| set(pid, 51));
+        }
+        pool.flush_all().unwrap();
+        assert_eq!((in_use(), exist()), ([false; 2], [false; 2]));
+        for (i, &pid) in pids.iter().enumerate() {
+            assert_eq!(pool.fetch_page_read(pid).unwrap().data[PAGE_SIZE - 1], if i % 2 == 0 { 51 } else { 50 });
         }
         drop(pool);
         let _ = std::fs::remove_file(&dir);

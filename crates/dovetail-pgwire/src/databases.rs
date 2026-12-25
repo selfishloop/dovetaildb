@@ -154,7 +154,7 @@ impl Databases {
 /// Removes the files of a database that is closed. The database itself is last, so that what is left
 /// after a crash can still be dropped.
 fn remove_files(path: &std::path::Path) -> std::io::Result<()> {
-    for end in [".dtwal", ".dtdwb", ".dtspill", ".lock", ""] {
+    for end in [".dtwal", ".dtdwb", ".dtspill", ".dtspill2", ".lock", ""] {
         let mut file = path.as_os_str().to_owned();
         file.push(end);
         match std::fs::remove_file(&file) {
