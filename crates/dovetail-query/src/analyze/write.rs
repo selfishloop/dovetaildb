@@ -356,7 +356,8 @@ impl Analyzer<'_> {
         if typed.expr.has_subquery() {
             return error("0A000", format!("cannot use subquery in {what}"));
         }
-        if !self.params.borrow().is_empty() {
+        // The statement that the value is for may have parameters of its own.
+        if typed.expr.any(&mut |e, _| matches!(e, Expr::Param(_))) {
             return error("42P02", format!("there is no parameter in {what}"));
         }
         Ok(typed)
