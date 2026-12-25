@@ -1,5 +1,5 @@
-//! Large tables are read by several threads. The answers, and the order of rows without ORDER BY,
-//! must be the same as with one.
+//! Large tables are read by several threads. The answers must be the same as with one, and so must the
+//! order of rows without ORDER BY as long as the groups fit in memory.
 
 use dovetail_common::Value;
 use dovetail_db::{Connection, Database, DatabaseOptions};
@@ -33,9 +33,15 @@ const QUERIES: [&str; 20] = [
 ];
 
 fn check(c: &mut Connection, when: &str) {
-    for query in QUERIES {
-        let many = c.execute_sql(&query.replace("{}", "true")).unwrap().rows;
-        let one = c.execute_sql(&query.replace("{}", "random() < 2")).unwrap().rows;
+    for (query, memory) in QUERIES.iter().flat_map(|q| [(q, "1GB"), (q, "16MB"), (q, "256kB")]) {
+        c.execute_sql(&format!("SET work_mem = '{memory}'")).unwrap();
+        let mut many = c.execute_sql(&query.replace("{}", "true")).unwrap().rows;
+        let mut one = c.execute_sql(&query.replace("{}", "random() < 2")).unwrap().rows;
+        if memory != "1GB" && !query.contains("} ORDER BY") {
+            many.sort_by_cached_key(|r| format!("{r:?}"));
+            one.sort_by_cached_key(|r| format!("{r:?}"));
+        }
+        let when = format!("{when}, {memory}");
         assert!(many == one, "{when}: {query}: {} and {} rows", many.len(), one.len());
         assert!(!many.is_empty(), "{when}: {query}");
     }

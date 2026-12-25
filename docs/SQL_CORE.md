@@ -57,6 +57,23 @@ changes and a later one reads is copied first (`Env::freeze`), so its rows must 
 one part has changed is left alone by the others, as in PostgreSQL. `MERGE` decides for all rows what to do
 before it writes the first one.
 
+## Memory
+
+Every step of a query may keep about `work_mem` (16 MB unless `SET`) in memory, all its threads together.
+What is larger goes to temporary files that have no name and vanish with the process:
+
+* `sort.rs`: sorted runs, which are merged. Rows that are equal stay in their order.
+* `join.rs`: a hash table may take twice as much. Then both sides are divided by their keys into 32 parts.
+  The first part stays in memory, so that rows come before everything was read.
+* `group.rs`: the rows of groups that come when the memory is full are divided in the same way.
+* `window.rs`: rows come sorted. Only the partition is kept, or the equal rows for `row_number`, `rank`,
+  `dense_rank` and running sums.
+* Cursors, also those of `DECLARE`, keep 1 MB of their rows in memory.
+
+Still in memory as a whole: the keys of `DISTINCT` and `UNION`, the values of `count(DISTINCT ..)`, CTEs that are
+read twice, one large partition of other window functions, the side of a correlated subquery that is
+looked up, and results that `execute_sql` returns. The files are not encrypted, even if the database is.
+
 ## Full-text search
 
 `tsvector`, `tsquery` and their functions work as in PostgreSQL 18, with the configurations `english` (the default),

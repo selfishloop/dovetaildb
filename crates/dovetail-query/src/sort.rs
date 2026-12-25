@@ -1,0 +1,280 @@
+//! Sorting of more rows than fit in memory.
+
+use std::cmp::Ordering;
+
+use dovetail_common::{check_query_canceled, memory, Result, Value};
+
+use crate::eval::{eval_owned, Emit, Env, Scope};
+use crate::exec::compare_by;
+use crate::plan::*;
+use crate::store::{size_of_row, Place, RowStore};
+use crate::value::{sort_hints, sorted_positions};
+
+/// More files than this are merged into one.
+const MOST_FILES: usize = 64;
+
+/// Which rows come first.
+pub(crate) struct Order<'p> {
+    keys: &'p [SortKey],
+    /// Where the values of the keys are in a row. Those that are not columns stand behind the columns.
+    places: Vec<usize>,
+    /// The number of columns.
+    width: usize,
+}
+
+impl<'p> Order<'p> {
+    pub fn new(keys: &'p [SortKey], width: usize) -> Order<'p> {
+        let mut next = width;
+        let place = |key: &SortKey| match key.expr {
+            Expr::Column(i) => i,
+            _ => {
+                next += 1;
+                next - 1
+            }
+        };
+        let places = keys.iter().map(place).collect();
+        Order { keys, places, width }
+    }
+
+    /// Adds the keys that are not columns.
+    fn extend(&self, row: &mut Row, parent: Option<&Scope>, env: &Env) -> Result<()> {
+        for key in self.keys.iter().filter(|k| !matches!(k.expr, Expr::Column(_))) {
+            let value = eval_owned(&key.expr, &Scope::new(&row[..self.width], parent), env)?;
+            row.push(value);
+        }
+        Ok(())
+    }
+
+    /// The values of the keys of a row.
+    pub fn values<'r>(&'r self, row: &'r Row) -> impl Iterator<Item = &'r Value> + 'r {
+        self.places.iter().map(|&at| &row[at])
+    }
+
+    /// Compares two rows by some of the keys.
+    pub fn compare_part(&self, part: std::ops::Range<usize>, a: &Row, b: &Row) -> Ordering {
+        let mut orders = self.keys[part.clone()].iter().zip(&self.places[part]).map(|(key, &at)| compare_by(key, &a[at], &b[at]));
+        orders.find(|o| o.is_ne()).unwrap_or(Ordering::Equal)
+    }
+
+    fn compare(&self, a: &Row, b: &Row) -> Ordering {
+        let mut orders = self.keys.iter().zip(&self.places).map(|(key, &at)| compare_by(key, &a[at], &b[at]));
+        orders.find(|o| o.is_ne()).unwrap_or(Ordering::Equal)
+    }
+
+    /// Equal rows stay in their order.
+    fn sort(&self, rows: &mut Vec<Row>) {
+        if rows.len() <= 100 || self.keys.is_empty() {
+            return rows.sort_by(|a, b| self.compare(a, b));
+        }
+        let (key, at) = (&self.keys[0], self.places[0]);
+        let hints = sort_hints(rows.iter().map(|r| &r[at]), key.descending, key.nulls_first);
+        let sorted = sorted_positions(hints, |a, b| self.compare(&rows[a], &rows[b]));
+        *rows = sorted.into_iter().map(|i| std::mem::take(&mut rows[i])).collect();
+    }
+}
+
+/// Collects rows and sorts them, all or the first `keep` of them.
+pub(crate) struct Sorter {
+    rows: Vec<Row>,
+    /// About the memory that they take.
+    size: usize,
+    /// Rows that came earlier, each file sorted.
+    files: Vec<RowStore>,
+    keep: usize,
+    /// With a limit, rows are cut off whenever there are twice as many as needed. Once this has
+    /// happened, the last of the rest tells which new rows cannot be among the first.
+    is_cut: bool,
+}
+
+impl Sorter {
+    pub fn new(keep: Option<usize>) -> Sorter {
+        Sorter { rows: vec![], size: 0, files: vec![], keep: keep.unwrap_or(usize::MAX), is_cut: false }
+    }
+
+    pub fn push(&mut self, order: &Order, row: &mut Row, parent: Option<&Scope>, env: &Env) -> Result<()> {
+        order.extend(row, parent, env)?;
+        if self.keep != usize::MAX {
+            if self.is_cut && order.compare(row, &self.rows[self.keep - 1]).is_ge() {
+                return Ok(());
+            }
+            if self.rows.len() >= self.keep.saturating_mul(2).max(64) {
+                order.sort(&mut self.rows);
+                self.rows.truncate(self.keep);
+                self.size = self.rows.iter().map(size_of_row).sum();
+                self.is_cut = self.rows.len() == self.keep;
+            }
+        }
+        self.size += size_of_row(row);
+        self.rows.push(std::mem::take(row));
+        if self.size > env.memory {
+            self.write(order)?;
+        }
+        Ok(())
+    }
+
+    /// Moves the rows to a file.
+    #[cold]
+    fn write(&mut self, order: &Order) -> Result<()> {
+        check_query_canceled()?;
+        order.sort(&mut self.rows);
+        self.rows.truncate(self.keep);
+        let mut file = RowStore::new(0);
+        for row in self.rows.drain(..) {
+            file.push(row.iter())?;
+        }
+        file.rest()?;
+        memory::taken(self.size);
+        (self.size, self.is_cut) = (0, false);
+        self.files.push(file);
+        if self.files.len() >= MOST_FILES {
+            let mut merged = RowStore::new(0);
+            let files = std::mem::take(&mut self.files);
+            Sorted { parts: files.into_iter().map(Part::File).collect(), left: self.keep }.each(order, &mut |row| {
+                merged.push(row.iter())?;
+                Ok(true)
+            })?;
+            merged.rest()?;
+            self.files.push(merged);
+        }
+        Ok(())
+    }
+
+    pub fn finish(mut self, order: &Order) -> Sorted {
+        order.sort(&mut self.rows);
+        self.rows.truncate(self.keep);
+        memory::taken(self.size);
+        let rows = (!self.rows.is_empty()).then(|| Part::Rows(self.rows));
+        Sorted { parts: self.files.into_iter().map(Part::File).chain(rows).collect(), left: self.keep }
+    }
+}
+
+enum Part {
+    File(RowStore),
+    Rows(Vec<Row>),
+}
+
+/// Parts that are sorted, in the order in which their rows came.
+pub(crate) struct Sorted {
+    parts: Vec<Part>,
+    /// How many rows are wanted.
+    left: usize,
+}
+
+enum Reader {
+    File(RowStore, Place),
+    Rows(std::vec::IntoIter<Row>),
+}
+
+impl Reader {
+    fn next(&mut self) -> Result<Option<Row>> {
+        match self {
+            Reader::File(store, place) => store.next(place),
+            Reader::Rows(rows) => Ok(rows.next()),
+        }
+    }
+}
+
+impl Sorted {
+    /// Rows of `later` that are equal to own ones come after them.
+    pub fn append(&mut self, later: Sorted) {
+        self.parts.extend(later.parts);
+    }
+
+    /// Gives all rows with their keys in order. The result is false if `emit` wants no more.
+    pub fn each(self, order: &Order, emit: Emit) -> Result<bool> {
+        let mut left = self.left;
+        if left == 0 {
+            return Ok(true);
+        }
+        let mut readers = vec![];
+        let mut heads: Vec<Row> = vec![];
+        for part in self.parts {
+            let mut reader = match part {
+                Part::File(store) => Reader::File(store, Place::default()),
+                Part::Rows(rows) => Reader::Rows(rows.into_iter()),
+            };
+            if let Some(row) = reader.next()? {
+                readers.push(reader);
+                heads.push(row);
+            }
+        }
+        // A heap of the parts by their first rows.
+        let mut heap: Vec<usize> = (0..readers.len()).collect();
+        let is_before = |heads: &[Row], a: usize, b: usize| order.compare(&heads[a], &heads[b]).then(a.cmp(&b)).is_lt();
+        let sink = |heap: &mut [usize], heads: &[Row], mut at: usize| loop {
+            let mut child = 2 * at + 1;
+            if child + 1 < heap.len() && is_before(heads, heap[child + 1], heap[child]) {
+                child += 1;
+            }
+            if child >= heap.len() || !is_before(heads, heap[child], heap[at]) {
+                return;
+            }
+            heap.swap(at, child);
+            at = child;
+        };
+        for at in (0..heap.len() / 2).rev() {
+            sink(&mut heap, &heads, at);
+        }
+        while let Some(&first) = heap.first() {
+            let next = readers[first].next()?;
+            let is_end = next.is_none();
+            let mut row = std::mem::replace(&mut heads[first], next.unwrap_or_default());
+            if is_end {
+                heap.swap_remove(0);
+            }
+            sink(&mut heap, &heads, 0);
+            if !emit(&mut row)? {
+                return Ok(false);
+            }
+            left -= 1;
+            if left == 0 {
+                break;
+            }
+        }
+        Ok(true)
+    }
+}
+
+/// Runs `input` and gives its rows in order, all or the first `keep` of them.
+pub(crate) fn run_sort(input: &Plan, keys: &[SortKey], keep: Option<usize>, parent: Option<&Scope>, env: &Env, sink: Emit) -> Result<bool> {
+    if keep == Some(0) {
+        return Ok(true);
+    }
+    let (sorted, width) = sorted(input, keys, 0, keep, parent, env)?;
+    sorted.each(&Order::new(keys, width), &mut |row| {
+        row.truncate(width);
+        crate::exec::hand_on(sink, row)
+    })
+}
+
+/// The rows of `input` in order, each with `room` NULLs behind its columns, and the number of columns
+/// with these.
+pub(crate) fn sorted(input: &Plan, keys: &[SortKey], room: usize, keep: Option<usize>, parent: Option<&Scope>, env: &Env) -> Result<(Sorted, usize)> {
+    // The width of the rows is known with the first of them.
+    let sort_part = |env: &Env| -> Result<(Sorted, usize)> {
+        let (mut order, mut sorter) = (Order::new(keys, 0), Sorter::new(keep));
+        crate::exec::run(input, parent, env, true, &mut |row| {
+            row.resize(row.len() + room, Value::Null);
+            if order.width != row.len() {
+                order = Order::new(keys, row.len());
+            }
+            sorter.push(&order, row, parent, env)?;
+            Ok(true)
+        })?;
+        check_query_canceled()?;
+        Ok((sorter.finish(&order), order.width))
+    };
+    Ok(match crate::parallel::in_parts(input, parent, env, sort_part)? {
+        // Equal rows stay in the order of the parts.
+        Some(parts) => {
+            let mut all = Sorted { parts: vec![], left: keep.unwrap_or(usize::MAX) };
+            let mut width = 0;
+            for (part, w) in parts {
+                all.append(part);
+                width = width.max(w);
+            }
+            (all, width)
+        }
+        None => sort_part(env)?,
+    })
+}

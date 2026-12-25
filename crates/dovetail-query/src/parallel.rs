@@ -2,15 +2,17 @@
 //!
 //! This happens only below a step that keeps all rows or a summary of them, and only if everything on
 //! the way needs nothing from the database. The parts of the table follow each other, and so do their
-//! results, so that nobody can tell from the order of rows how many threads there were.
+//! results, so that nobody can tell from the order of rows how many threads there were, unless there are
+//! so many groups that they go to files.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::sync_channel;
 use std::sync::OnceLock;
 
 use dovetail_common::{QueryCancelGuard, Result, Value};
 
 use crate::eval::{eval_owned, Env, Scope};
-use crate::exec::build;
+use crate::join::{build, right_side};
 use crate::plan::*;
 
 /// Smaller tables are read before other threads have started.
@@ -93,10 +95,15 @@ pub fn in_parts<T: Send>(input: &Plan, parent: Option<&Scope>, env: &Env, work: 
     // All threads use the same hash tables.
     for (join, width) in joins {
         // The rows of a query inside FROM stand one level further in, but a table that is kept uses no outer rows of it.
-        build(&join.right, join.keys.iter().map(|k| &k.1), &join.right_slots, join.id, width, parent, env)?;
+        // If it does not fit in memory, one thread goes on with what has been read.
+        if !build(&right_side(join), width, parent, env)?.is_whole() {
+            return Ok(None);
+        }
     }
     let (params, times, tables) = (env.params, env.times(), env.tables.borrow().clone());
     let canceled = QueryCancelGuard::current();
+    // Together they may take as much as one thread.
+    let memory = env.memory / parts.len();
     let first = parts.remove(0);
     let results = std::thread::scope(|scope| {
         let threads: Vec<_> = parts
@@ -105,12 +112,12 @@ pub fn in_parts<T: Send>(input: &Plan, parent: Option<&Scope>, env: &Env, work: 
                 let (work, tables, canceled) = (&work, tables.clone(), canceled.clone());
                 let run = move || {
                     let _canceled = canceled.map(QueryCancelGuard::enter);
-                    work(&Env::for_part(&*part, params, times, tables))
+                    work(&Env::for_part(&*part, params, memory, times, tables))
                 };
                 std::thread::Builder::new().name("dovetail-scan".into()).spawn_scoped(scope, run)
             })
             .collect();
-        let mut results = vec![work(&Env::for_part(&*first, params, times, tables.clone()))];
+        let mut results = vec![work(&Env::for_part(&*first, params, memory, times, tables.clone()))];
         for thread in threads {
             results.push(match thread.map(|t| t.join()) {
                 Ok(Ok(result)) => result,
@@ -121,6 +128,68 @@ pub fn in_parts<T: Send>(input: &Plan, parent: Option<&Scope>, env: &Env, work: 
         results
     });
     results.into_iter().collect::<Result<Vec<T>>>().map(Some)
+}
+
+/// Calls `work` for all numbers below `count` in several threads, if there are idle processors. This
+/// thread calls `take` with what they give, in any order. `input` must be a plan for which `in_parts`
+/// has just had a result. The result is false if `take` wants no more.
+pub fn in_threads<T: Send>(
+    input: &Plan,
+    parent: Option<&Scope>,
+    env: &Env,
+    count: usize,
+    work: &(impl Fn(&Env, usize, &mut dyn FnMut(T) -> Result<bool>) -> Result<bool> + Sync),
+    take: &mut dyn FnMut(T) -> Result<bool>,
+) -> Result<bool> {
+    let helpers = Helpers::get();
+    let mut parts = vec![];
+    if let (Some(scan), true) = (driving(input, &mut vec![]), helpers.0 > 0) {
+        // Nothing is read from the table, but every thread needs a view of the database.
+        let access = scan.access.map(&mut |e| eval_owned(e, &Scope::new(&[], parent), env))?;
+        parts = env.db.split(&scan.table, &access, helpers.0 + 1)?;
+    }
+    if parts.is_empty() {
+        for number in 0..count {
+            if !work(env, number, take)? {
+                return Ok(false);
+            }
+        }
+        return Ok(true);
+    }
+    let memory = env.memory / parts.len();
+    let (params, times) = (env.params, env.times());
+    let canceled = QueryCancelGuard::current();
+    let next = AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        let (sender, results) = sync_channel::<Result<T>>(1);
+        for part in parts {
+            let (sender, canceled, next) = (sender.clone(), canceled.clone(), &next);
+            let run = move || {
+                let _canceled = canceled.map(QueryCancelGuard::enter);
+                let env = Env::for_part(&*part, params, memory, times, Default::default());
+                loop {
+                    let number = next.fetch_add(1, Ordering::Relaxed);
+                    if number >= count {
+                        return;
+                    }
+                    // Nobody listens any more after an error or if there are enough rows.
+                    match work(&env, number, &mut |result| Ok(sender.send(Ok(result)).is_ok())) {
+                        Ok(true) => {}
+                        Ok(false) => return,
+                        Err(e) => return drop(sender.send(Err(e))),
+                    }
+                }
+            };
+            std::thread::Builder::new().name("dovetail-group".into()).spawn_scoped(scope, run)?;
+        }
+        drop(sender);
+        for result in results {
+            if !take(result?)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    })
 }
 
 /// The values that a plan may take to other threads.

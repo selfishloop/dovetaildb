@@ -1,7 +1,6 @@
 //! Memory for the rows of a transaction, which moves to a file when there are many.
 
-use std::sync::atomic::{AtomicU64, Ordering};
-
+use dovetail_common::spill::temporary_file;
 use dovetail_common::Result;
 
 /// The rows that a transaction has written, kept until they go to the WAL at commit. Up to this
@@ -9,35 +8,6 @@ use dovetail_common::Result;
 const WAL_ARENA_SPILL_THRESHOLD: usize = 2 * 1024 * 1024;
 /// How much is collected before it is appended to the temporary file.
 const WAL_ARENA_SPILL_CHUNK: usize = 256 * 1024;
-static TXN_WAL_SPILL_SEQ: AtomicU64 = AtomicU64::new(1);
-
-/// Creates the file for the rows of a large transaction. It has no name that could be left behind:
-/// the system removes it when the handle is closed, also after a crash. It is opened only once,
-/// because opening a file is slow on Windows, above all one that was just written.
-fn create_spill_file() -> Result<std::fs::File> {
-    let path = std::env::temp_dir().join(format!(
-        "dovetail_txnwal_{}_{}.tmp",
-        std::process::id(),
-        TXN_WAL_SPILL_SEQ.fetch_add(1, Ordering::Relaxed)
-    ));
-    let mut options = std::fs::OpenOptions::new();
-    options.create(true).truncate(true).read(true).write(true);
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        const FILE_ATTRIBUTE_TEMPORARY: u32 = 0x100;
-        const FILE_FLAG_DELETE_ON_CLOSE: u32 = 0x0400_0000;
-        const FILE_SHARE_READ_DELETE: u32 = 0x1 | 0x4;
-        options
-            .attributes(FILE_ATTRIBUTE_TEMPORARY)
-            .custom_flags(FILE_FLAG_DELETE_ON_CLOSE)
-            .share_mode(FILE_SHARE_READ_DELETE);
-    }
-    let file = options.open(&path)?;
-    #[cfg(not(windows))]
-    std::fs::remove_file(&path)?;
-    Ok(file)
-}
 
 #[derive(Default)]
 pub(crate) struct Arena {
@@ -72,7 +42,7 @@ impl Arena {
     fn spill(&mut self) -> Result<()> {
         use std::io::{Seek, SeekFrom, Write};
         if self.file.is_none() {
-            self.file = Some(create_spill_file()?);
+            self.file = Some(temporary_file()?);
         }
         let file = self.file.as_mut().unwrap();
         file.seek(SeekFrom::Start(self.in_file))?;

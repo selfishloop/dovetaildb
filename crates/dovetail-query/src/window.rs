@@ -1,16 +1,17 @@
-//! Window functions.
+//! Window functions. The rows come sorted, from memory or from files.
 
 use std::cmp::Ordering;
 use std::ops::Range;
 
-use dovetail_common::{check_query_canceled, DovetailError, Result, Value};
+use dovetail_common::{check_query_canceled, memory, DovetailError, Result, Value};
 use dovetail_sql::{FrameExclude, FrameUnits};
 
-use crate::eval::{eval_owned, Env, Scope};
-use crate::exec::compare_by;
+use crate::eval::{eval_owned, Emit, Env, Scope};
+use crate::exec::{compare_by, hand_on};
 use crate::func::aggregate::{Call, State, WindowFunction};
 use crate::plan::*;
-use crate::value::{compare_nullable, sort_hints, sorted_positions};
+use crate::sort::{sorted, Order, Sorted, Sorter};
+use crate::store::size_of_row;
 
 /// The rows of one partition, as positions in the sorted rows.
 struct Partition<'a> {
@@ -30,57 +31,228 @@ struct Partition<'a> {
     limits: [&'a [Value]; 2],
 }
 
-/// The values of the order keys of the sorted rows.
+/// The values of the order keys of the rows, one row after the other.
 #[derive(Clone, Copy)]
 struct Orders<'a> {
-    /// Those for the partition and the order of one row after the other, before they were sorted.
     keys: &'a [Value],
-    partition: usize,
     width: usize,
-    sorted: &'a [usize],
 }
 
 impl<'a> Orders<'a> {
     fn get(&self, i: usize) -> &'a [Value] {
-        let start = self.sorted[i] * self.width;
-        &self.keys[start + self.partition..start + self.width]
+        &self.keys[i * self.width..(i + 1) * self.width]
     }
 }
 
-/// Sorts the rows for each window and adds a column for every call.
-pub(crate) fn run_window(rows: &mut Vec<Row>, windows: &[Window], calls: &[WindowCall], parent: Option<&Scope>, env: &Env) -> Result<()> {
-    let width = rows.first().map_or(0, Vec::len);
-    rows.iter_mut().for_each(|r| r.resize(width + calls.len(), Value::Null));
-    for (number, window) in windows.iter().enumerate() {
+/// So many rows are looked at together if their partitions are smaller.
+const CHUNK: usize = 1024;
+
+/// Sorts the rows for one window after the other, adds a column for every call, and gives them in the
+/// order of the last one.
+pub(crate) fn run_window(input: &Plan, windows: &[Window], calls: &[WindowCall], parent: Option<&Scope>, env: &Env, sink: Emit) -> Result<bool> {
+    let keys_of = |window: &Window| -> Vec<SortKey> {
+        let partition = window.partition.iter().map(|e| SortKey { expr: e.clone(), descending: false, nulls_first: false });
+        partition.chain(window.order.iter().cloned()).collect()
+    };
+    let Some((first, others)) = windows.split_first() else { return Err(DovetailError::sql("XX000", "a window is missing")) };
+    let mut keys = keys_of(first);
+    let (mut rows, width) = sorted(input, &keys, calls.len(), None, parent, env)?;
+    let columns = width.saturating_sub(calls.len());
+    for (number, window) in others.iter().enumerate() {
+        let next_keys = keys_of(window);
+        let (order, mut sorter) = (Order::new(&next_keys, width), Sorter::new(None));
+        let part = Part { window: &windows[number], number, calls, order: &Order::new(&keys, width), columns, parent, env };
+        part.run(rows, &mut |row| {
+            sorter.push(&order, row, parent, env)?;
+            Ok(true)
+        })?;
+        rows = sorter.finish(&order);
+        keys = next_keys;
+    }
+    let number = windows.len() - 1;
+    Part { window: &windows[number], number, calls, order: &Order::new(&keys, width), columns, parent, env }.run(rows, sink)
+}
+
+/// One window of a query.
+struct Part<'a> {
+    window: &'a Window,
+    number: usize,
+    /// The calls for all windows.
+    calls: &'a [WindowCall],
+    order: &'a Order<'a>,
+    /// How many columns stand in front of the results.
+    columns: usize,
+    parent: Option<&'a Scope<'a>>,
+    env: &'a Env<'a>,
+}
+
+/// What a call has found so far in a partition whose rows come one by one.
+enum Running<'a> {
+    Function(WindowFunction),
+    Aggregate(State, Call<'a>),
+}
+
+impl<'a> Part<'a> {
+    /// The calls for this window with the slots of their results.
+    fn mine(&self) -> impl Iterator<Item = (usize, &'a WindowCall)> + 'a {
+        let (number, columns) = (self.number, self.columns);
+        self.calls.iter().enumerate().filter(move |(_, c)| c.window == number).map(move |(i, c)| (columns + i, c))
+    }
+
+    fn run(&self, rows: Sorted, sink: Emit) -> Result<bool> {
+        let frame = &self.window.frame;
+        let is_growing =
+            matches!((&frame.start, &frame.end), (Bound::UnboundedPreceding, Bound::CurrentRow)) && frame.exclude == FrameExclude::Nothing;
+        let is_running = self.mine().all(|(_, call)| match call.kind {
+            WindowKind::Function(function) => matches!(function, WindowFunction::RowNumber | WindowFunction::Rank | WindowFunction::DenseRank),
+            WindowKind::Aggregate(_) => is_growing,
+        });
+        if is_running { self.run_rows(rows, sink) } else { self.run_partitions(rows, sink) }
+    }
+
+    fn give(&self, rows: &mut Vec<Row>, sink: Emit) -> Result<bool> {
+        for mut row in rows.drain(..) {
+            row.truncate(self.columns + self.calls.len());
+            if !hand_on(sink, &mut row)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Keeps only the rows that are equal by the order.
+    fn run_rows(&self, rows: Sorted, sink: Emit) -> Result<bool> {
+        let partition = 0..self.window.partition.len();
+        let all = 0..partition.end + self.window.order.len();
+        let start = || -> Vec<(usize, &WindowCall, Running)> {
+            let running = |call: &'a WindowCall| match call.kind {
+                WindowKind::Function(function) => Running::Function(function),
+                WindowKind::Aggregate(kind) => Running::Aggregate(State::new(kind), Call { kind, args: &call.types, ret: &call.ret, names: self.env }),
+            };
+            self.mine().map(|(slot, call)| (slot, call, running(call))).collect()
+        };
+        let mut calls = start();
+        let (mut peers, mut count, mut groups): (Vec<Row>, i64, i64) = (vec![], 0, 0);
+        let by_rows = self.window.frame.units == FrameUnits::Rows;
+        // Only functions that need all equal rows have to wait for them.
+        let waits = !by_rows && calls.iter().any(|(_, _, r)| matches!(r, Running::Aggregate(..)));
+        let mut rank = 1;
+        let mut last: Option<Row> = None;
+        let finish = |peers: &mut Vec<Row>, calls: &mut Vec<(usize, &WindowCall, Running)>| -> Result<()> {
+            for (slot, _, running) in calls.iter() {
+                let Running::Aggregate(state, definition) = running else { continue };
+                let value = state.result(definition)?;
+                peers.iter_mut().for_each(|row| row[*slot] = value.clone());
+            }
+            Ok(())
+        };
+        let mut is_open = true;
+        rows.each(self.order, &mut |row| {
+            check_query_canceled()?;
+            let before = if waits { peers.last() } else { last.as_ref() };
+            let (is_new, is_first) = match before {
+                None => (true, true),
+                Some(before) => {
+                    let is_first = self.order.compare_part(partition.clone(), before, row).is_ne();
+                    (is_first || self.order.compare_part(all.clone(), before, row).is_ne(), is_first)
+                }
+            };
+            if is_new && waits && !peers.is_empty() {
+                finish(&mut peers, &mut calls)?;
+                is_open = self.give(&mut peers, sink)?;
+                if !is_open {
+                    return Ok(false);
+                }
+            }
+            if is_first {
+                calls = start();
+                (count, groups) = (0, 0);
+            }
+            count += 1;
+            if is_new {
+                groups += 1;
+                rank = count;
+            }
+            for (slot, call, running) in &mut calls {
+                match running {
+                    Running::Function(WindowFunction::RowNumber) => row[*slot] = Value::Int64(count),
+                    Running::Function(WindowFunction::Rank) => row[*slot] = Value::Int64(rank),
+                    Running::Function(_) => row[*slot] = Value::Int64(groups),
+                    Running::Aggregate(state, definition) => {
+                        let scope = Scope::new(row, self.parent);
+                        let is_included = match &call.filter {
+                            Some(filter) => filter.test(&scope, self.env)? == Some(true),
+                            None => true,
+                        };
+                        if is_included {
+                            let args = call.args.iter().map(|e| eval_owned(e, &scope, self.env)).collect::<Result<Row>>()?;
+                            state.add(definition, &args)?;
+                        }
+                        if by_rows {
+                            row[*slot] = state.result(definition)?;
+                        }
+                    }
+                }
+            }
+            if waits {
+                peers.push(std::mem::take(row));
+                return Ok(true);
+            }
+            if is_new {
+                last = Some(row.clone());
+            }
+            row.truncate(self.columns + self.calls.len());
+            is_open = hand_on(sink, row)?;
+            Ok(is_open)
+        })?;
+        if is_open && !peers.is_empty() {
+            finish(&mut peers, &mut calls)?;
+            is_open = self.give(&mut peers, sink)?;
+        }
+        Ok(is_open)
+    }
+
+    /// Keeps the rows of a partition, or of several small ones.
+    fn run_partitions(&self, rows: Sorted, sink: Emit) -> Result<bool> {
+        let partition = 0..self.window.partition.len();
+        let mut kept: Vec<Row> = vec![];
+        let mut is_open = true;
+        rows.each(self.order, &mut |row| {
+            let is_full = kept.len() >= CHUNK && self.order.compare_part(partition.clone(), &kept[kept.len() - 1], row).is_ne();
+            if is_full {
+                self.look_at(&mut kept)?;
+                is_open = self.give(&mut kept, sink)?;
+            }
+            kept.push(std::mem::take(row));
+            Ok(is_open)
+        })?;
+        if !is_open {
+            return Ok(false);
+        }
+        self.look_at(&mut kept)?;
+        memory::taken(kept.iter().map(size_of_row).sum());
+        self.give(&mut kept, sink)
+    }
+
+    /// Finds the results for the rows of whole partitions.
+    fn look_at(&self, rows: &mut [Row]) -> Result<()> {
+        let Part { window, order, parent, env, .. } = *self;
         let eval_all = |rows: &[Row], exprs: &mut dyn Iterator<Item = &Expr>| -> Result<Vec<Row>> {
             let exprs: Vec<&Expr> = exprs.collect();
             rows.iter().map(|row| exprs.iter().map(|e| eval_owned(e, &Scope::new(row, parent), env)).collect()).collect()
         };
         let partition = window.partition.len();
-        let width_of_keys = partition + window.order.len();
-        let mut keys = Vec::with_capacity(rows.len() * width_of_keys);
+        let mut keys = Vec::with_capacity(rows.len() * window.order.len());
         for row in rows.iter() {
-            for e in window.partition.iter().chain(window.order.iter().map(|k| &k.expr)) {
-                keys.push(eval_owned(e, &Scope::new(row, parent), env)?);
-            }
+            keys.extend(order.values(row).skip(partition).cloned());
         }
-        let keys_of = |i: usize| keys[i * width_of_keys..(i + 1) * width_of_keys].split_at(partition);
-        let compare_partitions = |a: usize, b: usize| compare_rows(keys_of(a).0, keys_of(b).0);
+        let orders = Orders { keys: &keys, width: window.order.len() };
         let compare_orders = |a: &[Value], b: &[Value]| {
             let mut orders = window.order.iter().zip(a.iter().zip(b)).map(|(k, (a, b))| compare_by(k, a, b));
             orders.find(|o| o.is_ne()).unwrap_or(Ordering::Equal)
         };
-        let sorted: Vec<usize> = if width_of_keys == 0 {
-            (0..rows.len()).collect()
-        } else {
-            let (descending, nulls_first) = if partition > 0 { (false, false) } else { (window.order[0].descending, window.order[0].nulls_first) };
-            let hints = sort_hints((0..rows.len()).map(|i| &keys[i * width_of_keys]), descending, nulls_first);
-            sorted_positions(hints, |a, b| compare_partitions(a, b).then_with(|| compare_orders(keys_of(a).1, keys_of(b).1)))
-        };
-        let starts: Vec<usize> =
-            (0..rows.len()).filter(|&i| i == 0 || compare_partitions(sorted[i - 1], sorted[i]).is_ne()).chain([rows.len()]).collect();
-        *rows = sorted.iter().map(|i| std::mem::take(&mut rows[*i])).collect();
-        let orders = Orders { keys: &keys, partition, width: width_of_keys, sorted: &sorted };
+        let is_start = |i: usize| i == 0 || order.compare_part(0..partition, &rows[i - 1], &rows[i]).is_ne();
+        let starts: Vec<usize> = (0..rows.len()).filter(|i| is_start(*i)).chain([rows.len()]).collect();
 
         let mut offsets = [None, None];
         if let Some(first) = rows.first() {
@@ -94,9 +266,8 @@ pub(crate) fn run_window(rows: &mut Vec<Row>, windows: &[Window], calls: &[Windo
             let Some(limit) = limit else { continue };
             *values = rows.iter().map(|row| eval_owned(limit, &Scope::new(row, parent), env)).collect::<Result<_>>()?;
         }
-        let mine = || calls.iter().enumerate().filter(|(_, c)| c.window == number);
         let mut args = vec![];
-        for (_, call) in mine() {
+        for (_, call) in self.mine() {
             let mut included = vec![true; if call.filter.is_some() { rows.len() } else { 0 }];
             if let Some(filter) = &call.filter {
                 for (included, row) in included.iter_mut().zip(rows.iter()) {
@@ -123,7 +294,7 @@ pub(crate) fn run_window(rows: &mut Vec<Row>, windows: &[Window], calls: &[Windo
             group_starts.push(range.end);
             let partition =
                 Partition { rows: range, window, orders, peers, groups, group_starts, offsets, limits: [&limits[0], &limits[1]] };
-            for ((column, call), (args, included)) in mine().zip(&args) {
+            for ((slot, call), (args, included)) in self.mine().zip(&args) {
                 let results = match call.kind {
                     WindowKind::Function(function) => partition.function(function, args)?,
                     WindowKind::Aggregate(kind) => {
@@ -132,16 +303,12 @@ pub(crate) fn run_window(rows: &mut Vec<Row>, windows: &[Window], calls: &[Windo
                     }
                 };
                 for (row, value) in rows[partition.rows.clone()].iter_mut().zip(results) {
-                    row[width + column] = value;
+                    row[slot] = value;
                 }
             }
         }
+        Ok(())
     }
-    Ok(())
-}
-
-fn compare_rows(a: &[Value], b: &[Value]) -> Ordering {
-    a.iter().zip(b).map(|(a, b)| compare_nullable(a, b)).find(|o| o.is_ne()).unwrap_or(Ordering::Equal)
 }
 
 fn check_offset(value: Value, units: FrameUnits) -> Result<Option<i64>> {

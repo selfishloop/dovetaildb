@@ -11,12 +11,14 @@ use dovetail_common::{DovetailError, Result, SqlType, Value, ValueRef};
 use dovetail_query::eval::Env;
 use dovetail_query::exec::run;
 use dovetail_query::plan::{Plan, Row, Source};
+use dovetail_query::store::{Place, RowStore};
 use dovetail_sql::Statement;
 use dovetail_txn::Snapshot;
 
 use crate::catalog::Catalog;
 use crate::connection::{plan_for, Args, Client, Labels, PreparedStatement, QueryResult, Ready};
 use crate::session::{Context, Session};
+use crate::sql_cursor::Kept;
 use crate::write::only_query;
 use crate::Database;
 
@@ -33,6 +35,8 @@ pub struct SqlRowCursor {
     types: Vec<SqlType>,
     rows_affected: u64,
     rows: std::vec::IntoIter<Row>,
+    /// Where the next rows come from if there is no worker.
+    kept: Option<(RowStore, Place)>,
     worker: Option<Worker>,
 }
 
@@ -137,14 +141,30 @@ impl SqlRowCursor {
             types: result.types,
             rows_affected: result.rows_affected,
             rows: result.rows.into_iter(),
+            kept: None,
             worker: None,
         }
+    }
+
+    fn of_kept(kept: Kept, rows_affected: u64) -> Self {
+        let (columns, types) = kept.columns.into_iter().unzip();
+        SqlRowCursor { columns, types, rows_affected, rows: vec![].into_iter(), kept: Some((kept.rows, Place::default())), worker: None }
+    }
+
+    /// Runs the statement to its end.
+    fn all(db: &Arc<Database>, client: &mut Client, prepared: &PreparedStatement, args: Args) -> Result<Self> {
+        if !prepared.is_single() {
+            return client.all(db, prepared, args).map(Self::of);
+        }
+        let mut kept = Kept::new();
+        let rows_affected = client.statement(db, prepared, args, &mut kept)?;
+        Ok(Self::of_kept(kept, rows_affected))
     }
 
     pub(crate) fn open(db: &Arc<Database>, client: &mut Client, prepared: &PreparedStatement, args: Args) -> Result<Self> {
         let is_query = matches!(&prepared.stmt, Statement::Select(s) if s.locks.is_empty());
         if client.tx.is_some() || !prepared.is_single() || !is_query {
-            return client.all(db, prepared, args).map(Self::of);
+            return Self::all(db, client, prepared, args);
         }
         let op = db.ops.enter();
         let (catalog, snapshot) = db.begin_view();
@@ -154,33 +174,33 @@ impl SqlRowCursor {
         let ready = plan_for(&cx, prepared, args)?;
         if ready.is_write {
             drop((cx, view, op));
-            return client.all(db, prepared, args).map(Self::of);
+            return Self::all(db, client, prepared, args);
         }
         let params = args.bind(&ready, &cx)?.into_owned();
         let Some(query) = only_query(&ready.work) else { return Err(DovetailError::StalePlan) };
         let can_restart = is_streaming(&query.plan) && !query.plan.is_volatile();
 
-        let mut rows = vec![];
+        let mut kept = Kept::new();
+        kept.columns = query.columns.clone();
         let labels = Labels::of(&query.columns);
         let is_complete = run(&query.plan, None, &Env::new(&cx, &params), true, &mut |row| {
-            if can_restart && rows.len() == MAX_KEPT {
+            if can_restart && kept.rows.len() == MAX_KEPT {
                 return Ok(false);
             }
             labels.show(row)?;
-            rows.push(std::mem::take(row));
+            kept.rows.push(row.iter())?;
             Ok(true)
         });
         drop(cx);
         client.end_statement(db, is_complete.is_ok());
         is_complete?;
-        let (columns, types) = query.columns.iter().cloned().unzip();
-        let mut cursor = SqlRowCursor { columns, types, rows_affected: 0, rows: vec![].into_iter(), worker: None };
-        if !can_restart || rows.len() < MAX_KEPT {
-            cursor.rows = rows.into_iter();
+        let is_large = kept.rows.len() >= MAX_KEPT;
+        let mut cursor = Self::of_kept(kept, 0);
+        if !can_restart || !is_large {
             return Ok(cursor);
         }
 
-        drop(rows);
+        cursor.kept = None;
         let job = Job { view, session: client.session.copy(), catalog, ready: ready.clone(), params, now };
         let (sender, batches) = sync_channel(WAITING);
         let canceled = Arc::new(AtomicBool::new(false));
@@ -215,6 +235,18 @@ impl SqlRowCursor {
     /// Gets the next rows if there are none left. Returns false at the end.
     fn fill(&mut self) -> Result<bool> {
         while self.rows.as_slice().is_empty() {
+            if let Some((store, place)) = &mut self.kept {
+                let mut rows = Vec::with_capacity(BATCH.min(store.len()));
+                while let Some(row) = (rows.len() < BATCH).then(|| store.next(place)).transpose()?.flatten() {
+                    rows.push(row);
+                }
+                if rows.is_empty() {
+                    self.kept = None;
+                    return Ok(false);
+                }
+                self.rows = rows.into_iter();
+                return Ok(true);
+            }
             let Some(batches) = self.worker.as_ref().and_then(|w| w.batches.as_ref()) else { return Ok(false) };
             match batches.recv() {
                 Ok(Ok(rows)) => self.rows = rows.into_iter(),

@@ -53,7 +53,7 @@ const SETTINGS: &[(&str, &str)] = &[
     ("timezone", "UTC"),
     ("transaction_isolation", "read committed"),
     ("transaction_read_only", "off"),
-    ("work_mem", "4MB"),
+    ("work_mem", "16MB"),
 ];
 
 fn unknown_setting(name: &str) -> DovetailError {
@@ -88,6 +88,16 @@ fn checked_setting(name: &str, value: &str) -> Result<String> {
             let millis = parse_duration(value).ok_or_else(invalid)?;
             Ok(if millis == 0 { "0".into() } else if millis % 1000 == 0 { format!("{}s", millis / 1000) } else { format!("{millis}ms") })
         }
+        "work_mem" => {
+            let kilobytes = parse_size(value).ok_or_else(invalid)?;
+            if !(64..=i32::MAX as usize).contains(&kilobytes) {
+                let message = format!("{kilobytes} kB is outside the valid range for parameter \"work_mem\" (64 kB .. 2147483647 kB)");
+                return Err(DovetailError::sql("22023", message));
+            }
+            let units = [("GB", 1 << 20), ("MB", 1 << 10), ("kB", 1)];
+            let (unit, size) = units.into_iter().find(|(_, size)| kilobytes % size == 0).unwrap_or(("kB", 1));
+            Ok(format!("{}{unit}", kilobytes / size))
+        }
         "default_transaction_isolation" | "transaction_isolation" => match &value.to_ascii_lowercase()[..] {
             level @ ("read uncommitted" | "read committed" | "repeatable read" | "serializable") => Ok(level.to_owned()),
             _ => Err(invalid()),
@@ -98,6 +108,21 @@ fn checked_setting(name: &str, value: &str) -> Result<String> {
         },
         _ => Ok(value.to_owned()),
     }
+}
+
+/// Kilobytes of `64kB`, `16MB`, `1GB` or a plain number.
+fn parse_size(text: &str) -> Option<usize> {
+    let text = text.trim();
+    let end = text.find(|c: char| !c.is_ascii_digit()).unwrap_or(text.len());
+    let number: usize = text[..end].parse().ok()?;
+    let unit = match text[end..].trim() {
+        "" | "kB" => 1,
+        "MB" => 1 << 10,
+        "GB" => 1 << 20,
+        "TB" => 1 << 30,
+        _ => return None,
+    };
+    number.checked_mul(unit)
 }
 
 /// Milliseconds of `5s`, `100ms`, `1min` or a plain number.
@@ -127,6 +152,8 @@ pub(crate) struct Flags {
     pub are_new_read_only: bool,
     pub has_statement_timeout: bool,
     pub has_lock_timeout: bool,
+    /// `work_mem` in bytes.
+    pub work_memory: usize,
 }
 
 /// The settings that plans depend on.
@@ -197,6 +224,7 @@ impl Session {
             are_new_read_only: self.is_set_to("default_transaction_read_only", "on"),
             has_statement_timeout: self.duration("statement_timeout").is_some(),
             has_lock_timeout: self.duration("lock_timeout").is_some(),
+            work_memory: self.setting("work_mem").and_then(|text| parse_size(&text)).map_or(16 << 20, |kilobytes| kilobytes << 10),
         };
         self.flags.set(Some(flags));
         flags
@@ -737,6 +765,10 @@ impl QueryDatabase for Context<'_> {
             _ if self.find_table(name).is_some() => DovetailError::unsupported("the row type of a table here"),
             _ => DovetailError::sql("42704", format!("type \"{name}\" does not exist")),
         })
+    }
+
+    fn work_memory(&self) -> usize {
+        self.session.flags().work_memory
     }
 
     fn transaction_time(&self) -> i64 {

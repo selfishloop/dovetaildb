@@ -9,6 +9,7 @@ pub mod german_string;
 pub mod memory;
 pub mod schema;
 pub mod sql_type;
+pub mod spill;
 pub mod stack;
 pub mod sync;
 pub mod timezone;

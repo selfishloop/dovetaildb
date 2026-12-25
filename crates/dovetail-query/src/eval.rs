@@ -18,7 +18,8 @@ use dovetail_json::JsonKeyDict;
 use crate::analyze::write::TargetTable;
 use crate::array::Array;
 use crate::cast::{cast, value_text, Names};
-use crate::exec::{self, HashTable};
+use crate::exec;
+use crate::join::HashTable;
 use crate::func::{array as arrays, Args, Kind};
 use crate::plan::{Access, Call, Expr, LockedTable, Order, Relation, Row, Subquery, SubqueryKind, Table};
 use crate::text::push_record_field;
@@ -75,6 +76,10 @@ pub trait Database: Names {
             ty => ty.clone(),
         })
     }
+    /// How many bytes one step of a statement may keep in memory. More goes to a file.
+    fn work_memory(&self) -> usize {
+        16 << 20
+    }
     /// When the transaction started.
     fn transaction_time(&self) -> i64;
     /// A table that a statement in a WITH clause changes.
@@ -96,6 +101,8 @@ thread_local! {
 pub struct Env<'a> {
     pub db: &'a dyn Database,
     pub params: &'a [Value],
+    /// See [`Database::work_memory`].
+    pub(crate) memory: usize,
     now: i64,
     /// When the statement has begun, if anybody has asked.
     started: OnceCell<i64>,
@@ -168,6 +175,7 @@ impl<'a> Env<'a> {
         Env {
             db,
             params,
+            memory: db.work_memory(),
             now: db.transaction_time(),
             started: OnceCell::new(),
             subqueries: RefCell::default(),
@@ -184,8 +192,8 @@ impl<'a> Env<'a> {
     }
 
     /// The same statement in another thread, where all it reads from the database is a part of a table.
-    pub(crate) fn for_part<'p>(db: &'p dyn Database, params: &'p [Value], times: (i64, i64), tables: HashMap<usize, Arc<HashTable>>) -> Env<'p> {
-        Env { now: times.0, started: times.1.into(), tables: RefCell::new(tables), ..Env::without_clock(db, params) }
+    pub(crate) fn for_part<'p>(db: &'p dyn Database, params: &'p [Value], memory: usize, times: (i64, i64), tables: HashMap<usize, Arc<HashTable>>) -> Env<'p> {
+        Env { memory, now: times.0, started: times.1.into(), tables: RefCell::new(tables), ..Env::without_clock(db, params) }
     }
 
     pub(crate) fn times(&self) -> (i64, i64) {

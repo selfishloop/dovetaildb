@@ -1,0 +1,344 @@
+//! Joins by the values of keys. What does not fit in memory is divided by the keys into files, one
+//! pair for the rows of both sides that can belong together.
+
+use std::sync::Arc;
+
+use dovetail_common::{check_query_canceled, memory, DovetailError, Result, Value};
+
+use crate::eval::{Env, Emit, Scope};
+use crate::exec::{accepts, hand_on, join_key, run_source};
+use crate::plan::*;
+use crate::store::{push_row, Place, RowStore, Values};
+use crate::value::{hash_key, KeyTable};
+
+const NO_ROW: u32 = u32::MAX;
+/// How many parts there are if the rows do not fit in memory. The first one stays there.
+const PARTS: usize = 32;
+
+/// Rows of one side of a join.
+#[derive(Default)]
+pub struct HashTable {
+    /// The values for the slots of this side, one row after the other.
+    bytes: Vec<u8>,
+    /// Where each row ends.
+    ends: Vec<usize>,
+    keys: KeyTable,
+    /// For each key its first and its last row.
+    of_key: Vec<(u32, u32)>,
+    /// For each row the next one with the same key.
+    next: Vec<u32>,
+    /// All parts but the first, if the rows did not fit in memory.
+    rest: Vec<RowStore>,
+}
+
+impl HashTable {
+    fn add<'v>(&mut self, key: Option<&[u8]>, values: impl Iterator<Item = &'v Value>) -> Result<()> {
+        push_row(values, &mut self.bytes);
+        self.added(key)
+    }
+
+    /// Notes the row whose bytes have just been added.
+    fn added(&mut self, key: Option<&[u8]>) -> Result<()> {
+        let number = u32::try_from(self.ends.len()).ok().filter(|n| *n != NO_ROW);
+        let number = number.ok_or_else(|| DovetailError::sql("53200", "too many rows in a join"))?;
+        self.ends.push(self.bytes.len());
+        self.next.push(NO_ROW);
+        let Some(key) = key else { return Ok(()) };
+        let (place, is_new) = self.keys.add(key);
+        if is_new {
+            self.of_key.push((number, number));
+        } else {
+            let last = std::mem::replace(&mut self.of_key[place].1, number);
+            self.next[last as usize] = number;
+        }
+        Ok(())
+    }
+
+    /// The numbers of the rows with a key, in the order in which they were added.
+    pub fn with_key(&self, key: &[u8]) -> impl Iterator<Item = usize> + '_ {
+        let mut at = self.keys.get(key).map_or(NO_ROW, |place| self.of_key[place].0);
+        std::iter::from_fn(move || {
+            let found = (at != NO_ROW).then_some(at as usize)?;
+            at = self.next[found];
+            Some(found)
+        })
+    }
+
+    fn len(&self) -> usize {
+        self.ends.len()
+    }
+
+    /// Writes the values of a row into their slots.
+    #[inline]
+    pub fn read(&self, number: usize, slots: &[usize], row: &mut Row) -> Result<()> {
+        let start = if number == 0 { 0 } else { self.ends[number - 1] };
+        read_into(&self.bytes[start..self.ends[number]], slots, row)
+    }
+
+    /// About the memory that it takes.
+    fn size(&self) -> usize {
+        self.bytes.len() + self.ends.len() * 12 + self.of_key.len() * 8 + self.keys.size()
+    }
+
+    /// Whether all rows are in memory.
+    pub fn is_whole(&self) -> bool {
+        self.rest.is_empty()
+    }
+}
+
+impl Drop for HashTable {
+    fn drop(&mut self) {
+        // The table of keys tells its own part.
+        memory::taken(self.size() - self.keys.size());
+    }
+}
+
+#[inline]
+fn read_into(bytes: &[u8], slots: &[usize], row: &mut Row) -> Result<()> {
+    let mut values = Values(bytes);
+    for slot in slots {
+        row[*slot] = values.value()?;
+    }
+    Ok(())
+}
+
+/// The part of a key. The table of keys uses other bits of the hash first.
+fn part_of(key: &[u8]) -> usize {
+    (hash_key(key) >> 27) as usize % PARTS
+}
+
+/// How a side of a join is read.
+pub(crate) struct Side<'e> {
+    pub source: &'e Source,
+    pub keys: Vec<&'e Expr>,
+    pub slots: &'e [usize],
+    /// The number under which the rows are kept for the next time.
+    pub id: Option<usize>,
+    /// If rows are needed that match nothing, also those with NULL as a key.
+    pub keeps_all: bool,
+    /// Whether the rows may be divided if there are too many.
+    pub may_divide: bool,
+}
+
+/// Reads one side of a join, or takes the rows that are already known.
+pub(crate) fn build(side: &Side, width: usize, parent: Option<&Scope>, env: &Env) -> Result<Arc<HashTable>> {
+    if let Some(table) = side.id.and_then(|id| env.tables.borrow().get(&id).cloned()) {
+        return Ok(table);
+    }
+    let mut table = HashTable::default();
+    let mut key = vec![];
+    // Hash tables may be larger than other things, because dividing takes both sides twice.
+    let most = if side.may_divide && !side.keys.is_empty() { env.memory * 2 } else { usize::MAX };
+    run_source(side.source, &mut vec![Value::Null; width], parent, env, &mut |row| {
+        let has_key = !side.keys.is_empty() && join_key(side.keys.iter().copied(), &Scope::new(row, parent), env, &mut key)?;
+        if !has_key && !side.keys.is_empty() && !side.keeps_all {
+            return Ok(true);
+        }
+        let part = if has_key && !table.rest.is_empty() { part_of(&key) } else { 0 };
+        let values = side.slots.iter().map(|s| &row[*s]);
+        if part > 0 {
+            table.rest[part - 1].push(values)?;
+            return Ok(true);
+        }
+        table.add(has_key.then_some(&key[..]), values)?;
+        if table.rest.is_empty() && table.size() > most {
+            table = divide(&table)?;
+        }
+        Ok(true)
+    })?;
+    table.rest.iter_mut().try_for_each(RowStore::rest)?;
+    let table = Arc::new(table);
+    if let Some(id) = side.id {
+        env.tables.borrow_mut().insert(id, table.clone());
+    }
+    Ok(table)
+}
+
+/// Moves the rows of all parts but the first to files.
+#[cold]
+fn divide(table: &HashTable) -> Result<HashTable> {
+    let mut key_of_row: Vec<Option<u32>> = vec![None; table.len()];
+    for (place, (first, _)) in table.of_key.iter().enumerate() {
+        let mut at = *first;
+        while at != NO_ROW {
+            key_of_row[at as usize] = Some(place as u32);
+            at = table.next[at as usize];
+        }
+    }
+    let mut divided = HashTable::default();
+    divided.rest = (1..PARTS).map(|_| RowStore::new(0)).collect();
+    let mut start = 0;
+    for (end, key) in table.ends.iter().zip(key_of_row) {
+        let bytes = &table.bytes[start..*end];
+        start = *end;
+        let key = key.map(|place| table.keys.key(place as usize));
+        match key.map_or(0, part_of) {
+            0 => {
+                divided.bytes.extend_from_slice(bytes);
+                divided.added(key)?;
+            }
+            part => divided.rest[part - 1].push_bytes(bytes)?,
+        }
+    }
+    Ok(divided)
+}
+
+struct Joiner<'a, 'p> {
+    join: &'a Join,
+    parent: Option<&'a Scope<'p>>,
+    env: &'a Env<'a>,
+    keeps_left: bool,
+    keeps_right: bool,
+}
+
+impl Joiner<'_, '_> {
+    /// Joins one row of the left side with those of the table that have its key.
+    fn probe(&self, row: &mut Row, key: Option<&[u8]>, table: &HashTable, used: &mut [bool], sink: Emit) -> Result<bool> {
+        let mut matched = false;
+        let mut try_row = |row: &mut Row, i: usize| {
+            table.read(i, &self.join.right_slots, row)?;
+            if !accepts(&self.join.on, row, self.parent, self.env)? {
+                return Ok(true);
+            }
+            matched = true;
+            if self.keeps_right {
+                used[i] = true;
+            }
+            hand_on(sink, row)
+        };
+        if self.join.keys.is_empty() {
+            for i in 0..table.len() {
+                if !try_row(row, i)? {
+                    return Ok(false);
+                }
+            }
+        } else if let Some(key) = key {
+            for i in table.with_key(key) {
+                if !try_row(row, i)? {
+                    return Ok(false);
+                }
+            }
+        }
+        if self.keeps_left && !matched {
+            clear(row, &self.join.right_slots);
+            return hand_on(sink, row);
+        }
+        Ok(true)
+    }
+
+    /// Gives the rows of the table that have matched nothing.
+    fn unmatched(&self, row: &mut Row, table: &HashTable, used: &[bool], sink: Emit) -> Result<bool> {
+        if !self.keeps_right {
+            return Ok(true);
+        }
+        clear(row, &self.join.left_slots);
+        for (i, _) in used.iter().enumerate().filter(|(_, used)| !**used) {
+            table.read(i, &self.join.right_slots, row)?;
+            if !hand_on(sink, row)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    fn key_of(&self, row: &Row, is_right: bool, key: &mut Vec<u8>) -> Result<bool> {
+        let exprs = self.join.keys.iter().map(|k| if is_right { &k.1 } else { &k.0 });
+        join_key(exprs, &Scope::new(row, self.parent), self.env, key)
+    }
+}
+
+fn clear(row: &mut Row, slots: &[usize]) {
+    slots.iter().for_each(|s| row[*s] = Value::Null);
+}
+
+pub(crate) fn right_side(join: &Join) -> Side<'_> {
+    Side {
+        source: &join.right,
+        keys: join.keys.iter().map(|k| &k.1).collect(),
+        slots: &join.right_slots,
+        id: join.id,
+        keeps_all: matches!(join.kind, JoinKind::Right | JoinKind::Full),
+        // The keys of rows in files are found once more.
+        may_divide: !join.keys.iter().any(|(left, right)| left.is_volatile() || right.is_volatile()),
+    }
+}
+
+pub(crate) fn run_join(join: &Join, row: &mut Row, parent: Option<&Scope>, env: &Env, sink: Emit) -> Result<bool> {
+    let keeps_left = matches!(join.kind, JoinKind::Left | JoinKind::Full);
+    let keeps_right = matches!(join.kind, JoinKind::Right | JoinKind::Full);
+    if join.dependent {
+        return run_source(&join.left, row, parent, env, &mut |row| {
+            check_query_canceled()?;
+            let mut matched = false;
+            let more = run_source(&join.right, row, parent, env, &mut |row| {
+                if !accepts(&join.on, row, parent, env)? {
+                    return Ok(true);
+                }
+                matched = true;
+                hand_on(sink, row)
+            })?;
+            if more && keeps_left && !matched {
+                clear(row, &join.right_slots);
+                return hand_on(sink, row);
+            }
+            Ok(more)
+        });
+    }
+    let joiner = Joiner { join, parent, env, keeps_left, keeps_right };
+    let table = build(&right_side(join), row.len(), parent, env)?;
+    if table.len() == 0 && table.is_whole() && !keeps_left {
+        return Ok(true);
+    }
+    let used_of = |table: &HashTable| vec![false; if keeps_right { table.len() } else { 0 }];
+    let mut used = used_of(&table);
+    let mut key = vec![];
+    // The left rows that belong to the parts in files.
+    let mut waiting: Vec<RowStore> = table.rest.iter().map(|_| RowStore::new(0)).collect();
+    let more = run_source(&join.left, row, parent, env, &mut |row| {
+        check_query_canceled()?;
+        let has_key = !join.keys.is_empty() && joiner.key_of(row, false, &mut key)?;
+        if has_key && !waiting.is_empty() {
+            let part = part_of(&key);
+            if part > 0 {
+                if keeps_left || !table.rest[part - 1].is_empty() {
+                    waiting[part - 1].push(join.left_slots.iter().map(|s| &row[*s]))?;
+                }
+                return Ok(true);
+            }
+        }
+        joiner.probe(row, has_key.then_some(&key[..]), &table, &mut used, sink)
+    })?;
+    if !more || !joiner.unmatched(row, &table, &used, sink)? {
+        return Ok(false);
+    }
+    drop(used);
+    waiting.iter_mut().try_for_each(RowStore::rest)?;
+    for (right, left) in table.rest.iter().zip(waiting) {
+        if left.is_empty() && !keeps_right {
+            continue;
+        }
+        let (mut part, mut place) = (HashTable::default(), Place::default());
+        while let Some(bytes) = right.next_bytes(&mut place)? {
+            check_query_canceled()?;
+            read_into(bytes, &join.right_slots, row)?;
+            // Only rows with a key are in files.
+            joiner.key_of(row, true, &mut key)?;
+            part.bytes.extend_from_slice(bytes);
+            part.added(Some(&key))?;
+        }
+        let mut used = used_of(&part);
+        let mut place = Place::default();
+        while let Some(bytes) = left.next_bytes(&mut place)? {
+            check_query_canceled()?;
+            read_into(bytes, &join.left_slots, row)?;
+            joiner.key_of(row, false, &mut key)?;
+            if !joiner.probe(row, Some(&key), &part, &mut used, sink)? {
+                return Ok(false);
+            }
+        }
+        if !joiner.unmatched(row, &part, &used, sink)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}

@@ -44,9 +44,21 @@ fn setting_title(name: &str) -> String {
 
 impl Client {
     pub(crate) fn give(&mut self, db: &Database, sink: &mut dyn Sink, columns: &[(String, SqlType)], rows: Vec<Vec<Value>>) -> Result<u64> {
+        let mut rows = rows.into_iter();
+        self.give_each(db, sink, columns, &mut || Ok(rows.next()))
+    }
+
+    /// Gives the rows that `next` returns, until there is none.
+    pub(crate) fn give_each(
+        &mut self,
+        db: &Database,
+        sink: &mut dyn Sink,
+        columns: &[(String, SqlType)],
+        next: &mut dyn FnMut() -> Result<Option<Vec<Value>>>,
+    ) -> Result<u64> {
         self.reading(db, |cx| {
             sink.start(columns)?;
-            for mut row in rows {
+            while let Some(mut row) = next()? {
                 if !sink.row(&mut row, cx)? {
                     break;
                 }

@@ -348,6 +348,11 @@ impl KeyTable {
         self.ends.is_empty()
     }
 
+    /// About the memory that it takes.
+    pub fn size(&self) -> usize {
+        self.bytes.len() + (self.slots.len() + self.ends.len()) * 8
+    }
+
     #[inline]
     pub fn key(&self, number: usize) -> &[u8] {
         let start = if number == 0 { 0 } else { self.ends[number - 1] };
@@ -422,7 +427,7 @@ impl KeyTable {
 /// Hashes short keys much faster than the standard library, with a secret of this process, so that
 /// nobody can choose values that all end in the same place.
 #[inline]
-fn hash_key(key: &[u8]) -> u32 {
+pub(crate) fn hash_key(key: &[u8]) -> u32 {
     static SECRET: std::sync::OnceLock<[u64; 2]> = std::sync::OnceLock::new();
     let [mut state, secret] = *SECRET.get_or_init(|| {
         use std::hash::{BuildHasher, RandomState};
