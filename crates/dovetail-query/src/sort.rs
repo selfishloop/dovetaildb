@@ -91,6 +91,12 @@ impl Sorter {
         Sorter { rows: vec![], size: 0, files: vec![], keep: keep.unwrap_or(usize::MAX), is_cut: false }
     }
 
+    /// If a row with this value of the first key cannot be among the first rows.
+    #[inline]
+    fn is_late(&self, order: &Order, first: &Value) -> bool {
+        self.is_cut && compare_by(&order.keys[0], first, &self.rows[self.keep - 1][order.places[0]]).is_gt()
+    }
+
     pub fn push(&mut self, order: &Order, row: &mut Row, parent: Option<&Scope>, env: &Env) -> Result<()> {
         order.extend(row, parent, env)?;
         if self.keep != usize::MAX {
@@ -247,12 +253,38 @@ pub(crate) fn run_sort(input: &Plan, keys: &[SortKey], keep: Option<usize>, pare
     })
 }
 
+/// What a plan reads if it only picks columns, these columns, and the one of them with the first key.
+/// So a row that comes too late in the order need not be copied.
+fn chosen_columns<'p>(plan: &'p Plan, keys: &[SortKey]) -> Option<(&'p Plan, Vec<usize>, usize)> {
+    let (Plan::Project { input, exprs }, Expr::Column(first)) = (plan, &keys.first()?.expr) else { return None };
+    let column = |e: &Expr| if let Expr::Column(at) = e { Some(*at) } else { None };
+    let columns = exprs.iter().map(column).collect::<Option<Vec<usize>>>()?;
+    let first = *columns.get(*first)?;
+    Some((input, columns, first))
+}
+
 /// The rows of `input` in order, each with `room` NULLs behind its columns, and the number of columns
 /// with these.
 pub(crate) fn sorted(input: &Plan, keys: &[SortKey], room: usize, keep: Option<usize>, parent: Option<&Scope>, env: &Env) -> Result<(Sorted, usize)> {
     // The width of the rows is known with the first of them.
     let sort_part = |env: &Env| -> Result<(Sorted, usize)> {
         let (mut order, mut sorter) = (Order::new(keys, 0), Sorter::new(keep));
+        if let Some((input, columns, first)) = chosen_columns(input, keys).filter(|_| keep.is_some()) {
+            order = Order::new(keys, columns.len() + room);
+            let mut out = Row::new();
+            crate::exec::run(input, parent, env, false, &mut |row| {
+                if sorter.is_late(&order, &row[first]) {
+                    return Ok(true);
+                }
+                out.clear();
+                out.extend(columns.iter().map(|&at| row[at].clone()));
+                out.resize(columns.len() + room, Value::Null);
+                sorter.push(&order, &mut out, parent, env)?;
+                Ok(true)
+            })?;
+            check_query_canceled()?;
+            return Ok((sorter.finish(&order), order.width));
+        }
         crate::exec::run(input, parent, env, true, &mut |row| {
             row.resize(row.len() + room, Value::Null);
             if order.width != row.len() {

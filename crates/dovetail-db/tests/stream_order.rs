@@ -142,3 +142,18 @@ fn rows_read_in_key_order_are_the_same_as_sorted_ones() {
     drop((reader, writer, db));
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn the_first_rows_are_those_of_the_whole_order() {
+    let (dir, db) = setup("first", 0);
+    db.execute_sql("UPDATE t SET v = NULL WHERE id % 11 = 5").unwrap();
+    for order in ["v, id", "v DESC, id DESC", "v NULLS FIRST, s", "v DESC NULLS LAST, s DESC", "v", "s, v", "v % 3, id"] {
+        let all = db.execute_sql(&format!("SELECT s, v, id FROM t ORDER BY {order}")).unwrap().rows;
+        for (limit, offset) in [(1, 0), (10, 0), (40, 7), (500, 390), (3990, 5)] {
+            let sql = format!("SELECT s, v, id FROM t ORDER BY {order} LIMIT {limit} OFFSET {offset}");
+            assert!(db.execute_sql(&sql).unwrap().rows[..] == all[offset..offset + limit], "{sql}");
+        }
+    }
+    drop(db);
+    let _ = std::fs::remove_dir_all(dir);
+}

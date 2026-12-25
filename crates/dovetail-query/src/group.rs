@@ -53,7 +53,7 @@ impl Groups {
         let (mut keys, mut calls, mut kept) = (self.keys.into_iter(), self.calls.into_iter(), self.kept.into_iter());
         for (i, set) in self.sets.into_iter().enumerate() {
             let key = self.numbers.key(i);
-            let part = &mut parts[part_of(key, 0)];
+            let part = &mut parts[part_of(hash_key(key), 0)];
             part.numbers.add(key);
             part.keys.extend(keys.by_ref().take(plan.keys.len()));
             part.sets.push(set);
@@ -115,13 +115,18 @@ pub(crate) fn run_aggregate(plan: &AggregatePlan, parent: Option<&Scope>, env: &
         })?;
         grouper.finish()
     };
-    let parts = if can_merge { in_parts(&plan.input, parent, env, |env| read(env, true))? } else { None };
+    // Every thread divides its groups, as that takes long for many of them. Few groups stay together.
+    let read_part = |env: &Env| {
+        let (groups, files) = read(env, true)?;
+        Ok(if files.is_empty() { (vec![groups], files) } else { (groups.divide(plan), files) })
+    };
+    let parts = if can_merge { in_parts(&plan.input, parent, env, read_part)? } else { None };
     let Some(parts) = parts else {
         let (groups, files) = read(env, false)?;
         return Ok(emit_groups(plan, groups, env, sink)? && run_files(plan, files, 1, parent, env, &mut |groups| emit_groups(plan, groups, env, sink))?);
     };
     if parts.iter().all(|(_, files)| files.is_empty()) {
-        let mut parts = parts.into_iter().map(|p| p.0);
+        let mut parts = parts.into_iter().flat_map(|p| p.0);
         let mut groups = parts.next().ok_or_else(|| DovetailError::sql("XX000", "internal error: no parts"))?;
         let definitions = definitions(plan, env);
         for part in parts {
@@ -133,8 +138,11 @@ pub(crate) fn run_aggregate(plan: &AggregatePlan, parent: Option<&Scope>, env: &
     // What belongs together lies in the same place of every part.
     type Piece = (Vec<Groups>, Vec<RowStore>);
     let mut pieces: Vec<Piece> = (0..PARTS).map(|_| Piece::default()).collect();
-    for (groups, files) in parts {
-        groups.divide(plan).into_iter().zip(&mut pieces).for_each(|(own, piece)| piece.0.push(own));
+    for (mut groups, files) in parts {
+        if files.is_empty() {
+            groups = groups.into_iter().flat_map(|all| all.divide(plan)).collect();
+        }
+        groups.into_iter().zip(&mut pieces).for_each(|(own, piece)| piece.0.push(own));
         files.into_iter().zip(&mut pieces).for_each(|(file, piece)| piece.1.push(file));
     }
     let pieces: Vec<Mutex<Piece>> = pieces.into_iter().map(Mutex::new).collect();
@@ -221,8 +229,8 @@ const PARTS: usize = 32;
 const BITS: u32 = 5;
 const MOST_LEVELS: u32 = 5;
 
-fn part_of(key: &[u8], level: u32) -> usize {
-    (hash_key(key) >> (32 - BITS * (level + 1))) as usize % PARTS
+fn part_of(hash: u32, level: u32) -> usize {
+    (hash >> (32 - BITS * (level + 1))) as usize % PARTS
 }
 
 /// Finds the groups of rows.
@@ -285,9 +293,10 @@ impl<'a> Grouper<'a> {
     #[inline]
     fn group(&mut self, row: &Row, set: usize, keys: impl FnOnce() -> Row) -> Result<Option<usize>> {
         if self.size > self.most {
-            return match self.groups.numbers.get(&self.key) {
+            let hash = hash_key(&self.key);
+            return match self.groups.numbers.get_hashed(hash, &self.key) {
                 Some(number) => Ok(Some(number)),
-                None => self.write(row, set).map(|()| None),
+                None => self.write(row, set, hash).map(|()| None),
             };
         }
         let (number, is_new) = self.groups.numbers.add(&self.key);
@@ -299,12 +308,11 @@ impl<'a> Grouper<'a> {
         Ok(Some(number))
     }
 
-    #[cold]
-    fn write(&mut self, row: &Row, set: usize) -> Result<()> {
+    fn write(&mut self, row: &Row, set: usize, hash: u32) -> Result<()> {
         if self.files.is_empty() {
             self.files = (0..PARTS).map(|_| RowStore::new(0)).collect();
         }
-        let part = part_of(&self.key, self.level);
+        let part = part_of(hash, self.level);
         self.files[part].push(row.iter().chain([&Value::Int64(set as i64)]))
     }
 

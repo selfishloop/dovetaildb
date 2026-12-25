@@ -380,7 +380,13 @@ impl KeyTable {
     }
 
     pub fn get(&self, key: &[u8]) -> Option<usize> {
-        if self.slots.is_empty() { None } else { self.find(hash_key(key), key).ok() }
+        self.get_hashed(hash_key(key), key)
+    }
+
+    /// Like `get` for a key whose hash is known.
+    #[inline]
+    pub(crate) fn get_hashed(&self, hash: u32, key: &[u8]) -> Option<usize> {
+        if self.slots.is_empty() { None } else { self.find(hash, key).ok() }
     }
 
     /// The number of a key, and if it is new.
