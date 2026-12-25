@@ -335,17 +335,26 @@ pub(crate) fn run_scan(scan: &Scan, row: &mut Row, parent: Option<&Scope>, env: 
     let frozen = env.frozen.borrow().get(&scan.table.oid).cloned();
     if let Some(rows) = frozen {
         let count = scan.table.columns.len();
-        // The filter does not check a single key.
-        let key = match &access {
-            Access::Keys(keys) if keys.len() == 1 => keys.first(),
-            _ => None,
+        // The filter does not check a single key or a range of them.
+        let is_found = |key: &Value| match &access {
+            Access::Keys(keys) if keys.len() == 1 => keys[0] == *key,
+            Access::KeyRange { low, high } => {
+                let holds = |limit: &Limit<Value>, order: Ordering| match limit {
+                    Some((value, inclusive)) => {
+                        compare_nullable(key, value) == order && !matches!(value, Value::Null) || *inclusive && key == value
+                    }
+                    None => true,
+                };
+                holds(low, Ordering::Greater) && holds(high, Ordering::Less)
+            }
+            _ => true,
         };
         // They are in the order of their keys.
         let is_back = scan.order.is_some_and(|order| order.descending);
         for i in 0..rows.len() {
             check_query_canceled()?;
             let found = &rows[if is_back { rows.len() - 1 - i } else { i }];
-            if key.is_some_and(|key| *key != found[count]) {
+            if !is_found(&found[count]) {
                 continue;
             }
             for c in request.columns {

@@ -886,14 +886,23 @@ fn prune_source(source: &mut Source, slots: &Slots, uses: &HashMap<usize, usize>
         Source::Filter { source, .. } => prune_source(source, slots, uses, once),
         Source::Scan(scan) => {
             let key = scan.table.key.map(|k| k + scan.offset);
-            // The row with a key needs no check of its key. Before this step the access path may still change.
-            if let (Access::Keys(found), true) = (&scan.access, scan.filter.is_some()) {
-                let is_checked = |c: &Expr| match (c, &found[..], key) {
-                    (Expr::Compare { op: CompareOp::Eq, left, right }, [value], Some(key)) => {
-                        let is_key = |e: &Expr| matches!(e, Expr::Column(i) if *i == key);
-                        is_key(left) && **right == *value || is_key(right) && **left == *value
+            // The rows with a key or in a range of keys need no check of it. Before this step the access path may still change.
+            if let (Access::Keys(_) | Access::KeyRange { .. }, true) = (&scan.access, scan.filter.is_some()) {
+                let is_checked = |c: &Expr| {
+                    let (Expr::Compare { op, left, right }, Some(key)) = (c, key) else { return false };
+                    let is_key = |e: &Expr| matches!(e, Expr::Column(i) if *i == key);
+                    let (op, value) = match () {
+                        _ if is_key(left) => (*op, &**right),
+                        _ if is_key(right) => (op.flipped(), &**left),
+                        _ => return false,
+                    };
+                    let is_limit = |limit: &Limit<Expr>, inclusive| limit.as_ref().is_some_and(|l| l.0 == *value && l.1 == inclusive);
+                    match (&scan.access, op) {
+                        (Access::Keys(found), CompareOp::Eq) => matches!(&found[..], [one] if one == value),
+                        (Access::KeyRange { low, .. }, CompareOp::Gt | CompareOp::Ge) => is_limit(low, op == CompareOp::Ge),
+                        (Access::KeyRange { high, .. }, CompareOp::Lt | CompareOp::Le) => is_limit(high, op == CompareOp::Le),
+                        _ => false,
                     }
-                    _ => false,
                 };
                 let mut conditions = vec![];
                 scan.filter.take().into_iter().for_each(|filter| filter.split(&mut conditions));

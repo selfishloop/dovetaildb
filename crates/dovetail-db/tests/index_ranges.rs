@@ -56,3 +56,76 @@ fn ranges_do_not_skip_or_add_rows() {
         let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
     }
 }
+
+/// The rows in a range of the primary key are not checked again. The same condition on `coalesce(id, 0)` reads all.
+#[test]
+fn ranges_of_the_key_are_exact() {
+    use dovetail_db::Connection;
+    let dir = std::env::temp_dir().join(format!("dovetail_key_ranges_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let db = std::sync::Arc::new(Database::open(dir.join("db"), DatabaseOptions::default()).unwrap());
+    let (mut c, mut other) = (Connection::new(db.clone()), Connection::new(db));
+    c.execute_sql("CREATE TABLE t (id BIGINT PRIMARY KEY, v BIGINT)").unwrap();
+    c.execute_sql("INSERT INTO t SELECT i, i % 10 FROM generate_series(-300, 300) i").unwrap();
+    c.execute_sql("INSERT INTO t VALUES (-9223372036854775808, 1), (-9223372036854775807, 2), (9223372036854775806, 3), (9223372036854775807, 4)").unwrap();
+    let limits = ["-9223372036854775808", "-9223372036854775807", "-1", "0", "7", "9223372036854775806", "9223372036854775807", "NULL::bigint"];
+    // Another transaction has changed rows that this snapshot still sees as they were.
+    c.execute_sql("BEGIN ISOLATION LEVEL REPEATABLE READ").unwrap();
+    c.execute_sql("SELECT count(*) FROM t").unwrap();
+    other.execute_sql("DELETE FROM t WHERE id BETWEEN 3 AND 9").unwrap();
+    other.execute_sql("UPDATE t SET v = 100 WHERE id BETWEEN -5 AND 1").unwrap();
+    for round in 0..2 {
+        let mut same = |condition: String| {
+            let mut of = |id: &str| c.execute_sql(&format!("SELECT id, v FROM t WHERE {} ORDER BY id", condition.replace('#', id))).unwrap().rows;
+            assert_eq!(of("id"), of("coalesce(id, 0)"), "round {round}: {condition}");
+        };
+        for a in limits {
+            for op in ["<", "<=", ">", ">="] {
+                same(format!("# {op} {a}"));
+                same(format!("{a} {op} # AND v <> 3"));
+                for b in limits {
+                    for second in ["<", "<=", ">", ">=", "="] {
+                        same(format!("# {op} {a} AND # {second} {b}"));
+                    }
+                }
+            }
+        }
+        same("# BETWEEN -5 AND 12 AND # > -3 AND # < 11 AND v + 0 < 9".into());
+        if round == 0 {
+            c.execute_sql("COMMIT").unwrap();
+        }
+    }
+    // Statements that read the table which they change, and rows that they no longer see.
+    c.execute_sql("CREATE TABLE u AS SELECT * FROM t WHERE id BETWEEN -300 AND 300").unwrap();
+    c.execute_sql("CREATE TABLE w (id BIGINT PRIMARY KEY, v BIGINT)").unwrap();
+    c.execute_sql("INSERT INTO w SELECT * FROM u").unwrap();
+    for sql in [
+        "UPDATE $ SET v = (SELECT sum(x.v) FROM $ x WHERE x.id >= $.id - 2 AND x.id < $.id + 3)",
+        "UPDATE $ SET v = v + (SELECT count(*) FROM $ x WHERE x.id > $.id) WHERE id > 100 AND id <= 150",
+        "DELETE FROM $ WHERE id > 200 AND id < 250 AND v > (SELECT avg(x.v) FROM $ x WHERE x.id BETWEEN 190 AND 260)",
+        "INSERT INTO $ SELECT id + 1000, (SELECT max(y.v) FROM $ y WHERE y.id < x.id) FROM $ x WHERE id > 250 AND id <= 300",
+    ] {
+        let changed = ["u", "w"].map(|t| c.execute_sql(&sql.replace('$', t)).unwrap().rows_affected);
+        assert_eq!(changed[0], changed[1], "{sql}");
+        let [a, b] = ["u", "w"].map(|t| c.execute_sql(&format!("SELECT id, v FROM {t} ORDER BY id")).unwrap().rows);
+        assert_eq!(a, b, "{sql}");
+    }
+    // A query sees the table as it was before a statement of its WITH clause.
+    for range in ["# > -4 AND # <= 4", "# >= -4 AND # < 4", "# < -297", "# > 1299", "# > NULL", "# <= NULL::bigint AND # > 0"] {
+        let of = |t: &str, id: &str| {
+            let range = range.replace('#', id);
+            format!("WITH gone AS (DELETE FROM {t} WHERE id = 2 RETURNING id) SELECT id, v, (SELECT count(*) FROM gone) FROM {t} WHERE {range} ORDER BY id")
+        };
+        c.execute_sql("BEGIN").unwrap();
+        let found = c.execute_sql(&of("w", "id")).unwrap().rows;
+        c.execute_sql("ROLLBACK").unwrap();
+        c.execute_sql("BEGIN").unwrap();
+        let right = c.execute_sql(&of("w", "coalesce(id, 0)")).unwrap().rows;
+        c.execute_sql("ROLLBACK").unwrap();
+        assert_eq!(found, right, "{range}");
+        assert_eq!(found.is_empty(), range.contains("NULL"), "{range}");
+    }
+    drop((c, other));
+    let _ = std::fs::remove_dir_all(&dir);
+}
