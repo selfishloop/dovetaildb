@@ -10,7 +10,7 @@ use dovetail_query::array::Array;
 use dovetail_query::cast::Names;
 use dovetail_query::eval::{Database as QueryDatabase, Emit, ScanRequest};
 use dovetail_query::fulltext::TsQuery;
-use dovetail_query::plan::{Access, Limit, Relation, Row};
+use dovetail_query::plan::{Access, Limit, Relation, Row, Table};
 use dovetail_query::totals::{Condition, Totals, TotalsRequest};
 use dovetail_storage::{BTreeScanCursor, decode_i64_key, encode_i64_key, row_xmin_xmax, RowView};
 use dovetail_txn::Snapshot;
@@ -258,6 +258,45 @@ impl Reader<'_> {
             Ok(found)
         })
     }
+}
+
+/// The values of an index on `char(n)` columns have blanks up to that length, but those that are looked for
+/// have none. The rows that this finds may include some that do not match. `None` if nothing changes.
+fn with_blanks(table: &Table, access: &Access<Value>) -> Result<Option<Access<Value>>> {
+    let (Access::Index { index, .. } | Access::IndexKeys { index, .. } | Access::IndexArray { index, .. }) = access else { return Ok(None) };
+    let columns = &table.indexes[*index].columns;
+    let length = |at: usize| match columns.get(at).map(|c| table.type_of(*c)) {
+        Some(SqlType::Char(n)) => *n,
+        _ => None,
+    };
+    if (0..columns.len()).all(|at| length(at).is_none()) {
+        return Ok(None);
+    }
+    let pad = |value: &Value, at: usize| match (value, length(at)) {
+        (Value::Text(s), Some(n)) => Value::Text(format!("{s:<0$}", n as usize)),
+        _ => value.clone(),
+    };
+    Ok(Some(match access {
+        Access::Index { index, equal, low, high } => {
+            let next = equal.len();
+            let is_char = length(next).is_some();
+            // Blanks make a text larger, so the low end needs none. The high end does, up to the first
+            // character that is smaller than a blank.
+            let low = low.as_ref().map(|(value, inclusive)| (value.clone(), *inclusive || is_char));
+            let high = high.as_ref().map(|(value, inclusive)| match value {
+                Value::Text(s) if is_char => (pad(&Value::Text(s.split(|c| c < ' ').next().unwrap_or_default().to_owned()), next), true),
+                value => (value.clone(), *inclusive),
+            });
+            let equal = equal.iter().enumerate().map(|(at, value)| pad(value, at)).collect();
+            Access::Index { index: *index, equal, low, high }
+        }
+        Access::IndexKeys { index, values } => Access::IndexKeys { index: *index, values: values.iter().map(|v| pad(v, 0)).collect() },
+        Access::IndexArray { index, array } => {
+            let values = items_of(array, &SqlType::Text)?.iter().map(|v| pad(v, 0)).collect();
+            Access::IndexKeys { index: *index, values }
+        }
+        _ => return Ok(None),
+    }))
 }
 
 fn items_of(array: &Value, item: &SqlType) -> Result<Vec<Value>> {
@@ -550,7 +589,8 @@ impl Database {
     ) -> Result<()> {
         let mut reader = Reader { db: self, entry, snapshot, request, found: vec![], values: vec![], is_done: false };
         let type_of = |column: usize| request.table.type_of(column);
-        let keys = match request.access {
+        let padded = with_blanks(request.table, request.access)?;
+        let keys = match padded.as_ref().unwrap_or(request.access) {
             Access::All => return reader.scan(None, None, row, filter, emit),
             // Comparisons with NULL are never true.
             Access::Index { equal, low, high, .. }

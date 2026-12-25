@@ -1,0 +1,2376 @@
+# PostgreSQL 18 gives the expected results; see ../sql_conformance.rs
+setup CREATE TABLE c(id INT PRIMARY KEY, k CHAR(4) UNIQUE, v VARCHAR(4) UNIQUE, a CHAR(3), n INT)
+setup CREATE INDEX c_an ON c(a, n)
+setup CREATE INDEX c_na ON c(n, a)
+setup INSERT INTO c VALUES(1,'a','a','x',1),(2,E'a\t','a ','x',2),(3,E'a\x01','b','xy',1),(4,'ab','ab','xyz',1),(5,'abcd','abcd','',1),(6,'','','x',NULL),(7,'ş','ş',NULL,1),(8,NULL,NULL,'x',1),(9,'a!',E'a\t',E'x\t',1),(10,'b','c','y',2)
+setup CREATE TABLE p(k CHAR(6) PRIMARY KEY, m INT)
+setup INSERT INTO p VALUES('a',1),('ab',2),('abcdef',3)
+setup CREATE TABLE r(id INT PRIMARY KEY, k CHAR(4) REFERENCES p ON UPDATE CASCADE ON DELETE SET NULL)
+setup INSERT INTO r VALUES(1,'a'),(2,'ab'),(3,NULL)
+setup CREATE TABLE t(id INT PRIMARY KEY, x TEXT)
+setup INSERT INTO t VALUES(1,'a'),(2,'a '),(3,E'a\t'),(4,'abcd'),(5,'abcde'),(6,''),(7,NULL)
+
+# blanks at the end of a char(n), with an index
+SELECT id FROM c WHERE k = 'a' ORDER BY id
+= (1)
+: 23
+SELECT id FROM c WHERE k = 'a'::text ORDER BY id
+= (1)
+: 23
+SELECT id FROM c WHERE k = 'a'::char(2) ORDER BY id
+= (1)
+: 23
+SELECT id FROM c WHERE k = 'a'::varchar(6) ORDER BY id
+= (1)
+: 23
+SELECT id FROM c WHERE k = 'a'::bpchar ORDER BY id
+= (1)
+: 23
+SELECT id FROM c WHERE 'a'::text = k ORDER BY id
+= (1)
+: 23
+SELECT id FROM c WHERE k = 'a ' ORDER BY id
+= (1)
+: 23
+SELECT id FROM c WHERE k = 'a '::text ORDER BY id
+= ()
+: 23
+SELECT id FROM c WHERE k = 'a '::char(2) ORDER BY id
+= (1)
+: 23
+SELECT id FROM c WHERE k = 'a '::varchar(6) ORDER BY id
+= (1)
+: 23
+SELECT id FROM c WHERE k = 'a '::bpchar ORDER BY id
+= (1)
+: 23
+SELECT id FROM c WHERE 'a '::text = k ORDER BY id
+= ()
+: 23
+SELECT id FROM c WHERE k = E'a\t' ORDER BY id
+= (2)
+: 23
+SELECT id FROM c WHERE k = E'a\t'::text ORDER BY id
+= (2)
+: 23
+SELECT id FROM c WHERE k = E'a\t'::char(2) ORDER BY id
+= (2)
+: 23
+SELECT id FROM c WHERE k = E'a\t'::varchar(6) ORDER BY id
+= (2)
+: 23
+SELECT id FROM c WHERE k = E'a\t'::bpchar ORDER BY id
+= (2)
+: 23
+SELECT id FROM c WHERE E'a\t'::text = k ORDER BY id
+= (2)
+: 23
+SELECT id FROM c WHERE k = E'a\x01' ORDER BY id
+= (3)
+: 23
+SELECT id FROM c WHERE k = E'a\x01'::text ORDER BY id
+= (3)
+: 23
+SELECT id FROM c WHERE k = E'a\x01'::char(2) ORDER BY id
+= (3)
+: 23
+SELECT id FROM c WHERE k = E'a\x01'::varchar(6) ORDER BY id
+= (3)
+: 23
+SELECT id FROM c WHERE k = E'a\x01'::bpchar ORDER BY id
+= (3)
+: 23
+SELECT id FROM c WHERE E'a\x01'::text = k ORDER BY id
+= (3)
+: 23
+SELECT id FROM c WHERE k = 'abcd' ORDER BY id
+= (5)
+: 23
+SELECT id FROM c WHERE k = 'abcd'::text ORDER BY id
+= (5)
+: 23
+SELECT id FROM c WHERE k = 'abcd'::char(2) ORDER BY id
+= (4)
+: 23
+SELECT id FROM c WHERE k = 'abcd'::varchar(6) ORDER BY id
+= (5)
+: 23
+SELECT id FROM c WHERE k = 'abcd'::bpchar ORDER BY id
+= (5)
+: 23
+SELECT id FROM c WHERE 'abcd'::text = k ORDER BY id
+= (5)
+: 23
+SELECT id FROM c WHERE k = 'abcde' ORDER BY id
+= ()
+: 23
+SELECT id FROM c WHERE k = 'abcde'::text ORDER BY id
+= ()
+: 23
+SELECT id FROM c WHERE k = 'abcde'::char(2) ORDER BY id
+= (4)
+: 23
+SELECT id FROM c WHERE k = 'abcde'::varchar(6) ORDER BY id
+= ()
+: 23
+SELECT id FROM c WHERE k = 'abcde'::bpchar ORDER BY id
+= ()
+: 23
+SELECT id FROM c WHERE 'abcde'::text = k ORDER BY id
+= ()
+: 23
+SELECT id FROM c WHERE k = 'abcd  ' ORDER BY id
+= (5)
+: 23
+SELECT id FROM c WHERE k = 'abcd  '::text ORDER BY id
+= ()
+: 23
+SELECT id FROM c WHERE k = 'abcd  '::char(2) ORDER BY id
+= (4)
+: 23
+SELECT id FROM c WHERE k = 'abcd  '::varchar(6) ORDER BY id
+= (5)
+: 23
+SELECT id FROM c WHERE k = 'abcd  '::bpchar ORDER BY id
+= (5)
+: 23
+SELECT id FROM c WHERE 'abcd  '::text = k ORDER BY id
+= ()
+: 23
+SELECT id FROM c WHERE k = '' ORDER BY id
+= (6)
+: 23
+SELECT id FROM c WHERE k = ''::text ORDER BY id
+= (6)
+: 23
+SELECT id FROM c WHERE k = ''::char(2) ORDER BY id
+= (6)
+: 23
+SELECT id FROM c WHERE k = ''::varchar(6) ORDER BY id
+= (6)
+: 23
+SELECT id FROM c WHERE k = ''::bpchar ORDER BY id
+= (6)
+: 23
+SELECT id FROM c WHERE ''::text = k ORDER BY id
+= (6)
+: 23
+SELECT id FROM c WHERE k = ' ' ORDER BY id
+= (6)
+: 23
+SELECT id FROM c WHERE k = ' '::text ORDER BY id
+= ()
+: 23
+SELECT id FROM c WHERE k = ' '::char(2) ORDER BY id
+= (6)
+: 23
+SELECT id FROM c WHERE k = ' '::varchar(6) ORDER BY id
+= (6)
+: 23
+SELECT id FROM c WHERE k = ' '::bpchar ORDER BY id
+= (6)
+: 23
+SELECT id FROM c WHERE ' '::text = k ORDER BY id
+= ()
+: 23
+SELECT id FROM c WHERE k = 'ş' ORDER BY id
+= (7)
+: 23
+SELECT id FROM c WHERE k = 'ş'::text ORDER BY id
+= (7)
+: 23
+SELECT id FROM c WHERE k = 'ş'::char(2) ORDER BY id
+= (7)
+: 23
+SELECT id FROM c WHERE k = 'ş'::varchar(6) ORDER BY id
+= (7)
+: 23
+SELECT id FROM c WHERE k = 'ş'::bpchar ORDER BY id
+= (7)
+: 23
+SELECT id FROM c WHERE 'ş'::text = k ORDER BY id
+= (7)
+: 23
+SELECT id FROM c WHERE k = NULL ORDER BY id
+= ()
+: 23
+SELECT id FROM c WHERE k = NULL::text ORDER BY id
+= ()
+: 23
+SELECT id FROM c WHERE k = NULL::char(2) ORDER BY id
+= ()
+: 23
+SELECT id FROM c WHERE k = NULL::varchar(6) ORDER BY id
+= ()
+: 23
+SELECT id FROM c WHERE k = NULL::bpchar ORDER BY id
+= ()
+: 23
+SELECT id FROM c WHERE NULL::text = k ORDER BY id
+= ()
+: 23
+SELECT id FROM c WHERE k <> 'a' ORDER BY id
+= (2|3|4|5|6|7|9|10)
+: 23
+SELECT id FROM c WHERE k <> 'a'::text ORDER BY id
+= (2|3|4|5|6|7|9|10)
+: 23
+SELECT id FROM c WHERE k <> 'a'::char(2) ORDER BY id
+= (2|3|4|5|6|7|9|10)
+: 23
+SELECT id FROM c WHERE k <> 'a'::varchar(6) ORDER BY id
+= (2|3|4|5|6|7|9|10)
+: 23
+SELECT id FROM c WHERE k <> 'a'::bpchar ORDER BY id
+= (2|3|4|5|6|7|9|10)
+: 23
+SELECT id FROM c WHERE 'a'::text <> k ORDER BY id
+= (2|3|4|5|6|7|9|10)
+: 23
+SELECT id FROM c WHERE k <> 'a ' ORDER BY id
+= (2|3|4|5|6|7|9|10)
+: 23
+SELECT id FROM c WHERE k <> 'a '::text ORDER BY id
+= (1|2|3|4|5|6|7|9|10)
+: 23
+SELECT id FROM c WHERE k <> 'a '::char(2) ORDER BY id
+= (2|3|4|5|6|7|9|10)
+: 23
+SELECT id FROM c WHERE k <> 'a '::varchar(6) ORDER BY id
+= (2|3|4|5|6|7|9|10)
+: 23
+SELECT id FROM c WHERE k <> 'a '::bpchar ORDER BY id
+= (2|3|4|5|6|7|9|10)
+: 23
+SELECT id FROM c WHERE 'a '::text <> k ORDER BY id
+= (1|2|3|4|5|6|7|9|10)
+: 23
+SELECT id FROM c WHERE k <> E'a\t' ORDER BY id
+= (1|3|4|5|6|7|9|10)
+: 23
+SELECT id FROM c WHERE k <> E'a\t'::text ORDER BY id
+= (1|3|4|5|6|7|9|10)
+: 23
+SELECT id FROM c WHERE k <> E'a\t'::char(2) ORDER BY id
+= (1|3|4|5|6|7|9|10)
+: 23
+SELECT id FROM c WHERE k <> E'a\t'::varchar(6) ORDER BY id
+= (1|3|4|5|6|7|9|10)
+: 23
+SELECT id FROM c WHERE k <> E'a\t'::bpchar ORDER BY id
+= (1|3|4|5|6|7|9|10)
+: 23
+SELECT id FROM c WHERE E'a\t'::text <> k ORDER BY id
+= (1|3|4|5|6|7|9|10)
+: 23
+SELECT id FROM c WHERE k <> E'a\x01' ORDER BY id
+= (1|2|4|5|6|7|9|10)
+: 23
+SELECT id FROM c WHERE k <> E'a\x01'::text ORDER BY id
+= (1|2|4|5|6|7|9|10)
+: 23
+SELECT id FROM c WHERE k <> E'a\x01'::char(2) ORDER BY id
+= (1|2|4|5|6|7|9|10)
+: 23
+SELECT id FROM c WHERE k <> E'a\x01'::varchar(6) ORDER BY id
+= (1|2|4|5|6|7|9|10)
+: 23
+SELECT id FROM c WHERE k <> E'a\x01'::bpchar ORDER BY id
+= (1|2|4|5|6|7|9|10)
+: 23
+SELECT id FROM c WHERE E'a\x01'::text <> k ORDER BY id
+= (1|2|4|5|6|7|9|10)
+: 23
+SELECT id FROM c WHERE k <> 'abcd' ORDER BY id
+= (1|2|3|4|6|7|9|10)
+: 23
+SELECT id FROM c WHERE k <> 'abcd'::text ORDER BY id
+= (1|2|3|4|6|7|9|10)
+: 23
+SELECT id FROM c WHERE k <> 'abcd'::char(2) ORDER BY id
+= (1|2|3|5|6|7|9|10)
+: 23
+SELECT id FROM c WHERE k <> 'abcd'::varchar(6) ORDER BY id
+= (1|2|3|4|6|7|9|10)
+: 23
+SELECT id FROM c WHERE k <> 'abcd'::bpchar ORDER BY id
+= (1|2|3|4|6|7|9|10)
+: 23
+SELECT id FROM c WHERE 'abcd'::text <> k ORDER BY id
+= (1|2|3|4|6|7|9|10)
+: 23
+SELECT id FROM c WHERE k <> 'abcde' ORDER BY id
+= (1|2|3|4|5|6|7|9|10)
+: 23
+SELECT id FROM c WHERE k <> 'abcde'::text ORDER BY id
+= (1|2|3|4|5|6|7|9|10)
+: 23
+SELECT id FROM c WHERE k <> 'abcde'::char(2) ORDER BY id
+= (1|2|3|5|6|7|9|10)
+: 23
+SELECT id FROM c WHERE k <> 'abcde'::varchar(6) ORDER BY id
+= (1|2|3|4|5|6|7|9|10)
+: 23
+SELECT id FROM c WHERE k <> 'abcde'::bpchar ORDER BY id
+= (1|2|3|4|5|6|7|9|10)
+: 23
+SELECT id FROM c WHERE 'abcde'::text <> k ORDER BY id
+= (1|2|3|4|5|6|7|9|10)
+: 23
+SELECT id FROM c WHERE k <> 'abcd  ' ORDER BY id
+= (1|2|3|4|6|7|9|10)
+: 23
+SELECT id FROM c WHERE k <> 'abcd  '::text ORDER BY id
+= (1|2|3|4|5|6|7|9|10)
+: 23
+SELECT id FROM c WHERE k <> 'abcd  '::char(2) ORDER BY id
+= (1|2|3|5|6|7|9|10)
+: 23
+SELECT id FROM c WHERE k <> 'abcd  '::varchar(6) ORDER BY id
+= (1|2|3|4|6|7|9|10)
+: 23
+SELECT id FROM c WHERE k <> 'abcd  '::bpchar ORDER BY id
+= (1|2|3|4|6|7|9|10)
+: 23
+SELECT id FROM c WHERE 'abcd  '::text <> k ORDER BY id
+= (1|2|3|4|5|6|7|9|10)
+: 23
+SELECT id FROM c WHERE k <> '' ORDER BY id
+= (1|2|3|4|5|7|9|10)
+: 23
+SELECT id FROM c WHERE k <> ''::text ORDER BY id
+= (1|2|3|4|5|7|9|10)
+: 23
+SELECT id FROM c WHERE k <> ''::char(2) ORDER BY id
+= (1|2|3|4|5|7|9|10)
+: 23
+SELECT id FROM c WHERE k <> ''::varchar(6) ORDER BY id
+= (1|2|3|4|5|7|9|10)
+: 23
+SELECT id FROM c WHERE k <> ''::bpchar ORDER BY id
+= (1|2|3|4|5|7|9|10)
+: 23
+SELECT id FROM c WHERE ''::text <> k ORDER BY id
+= (1|2|3|4|5|7|9|10)
+: 23
+SELECT id FROM c WHERE k <> ' ' ORDER BY id
+= (1|2|3|4|5|7|9|10)
+: 23
+SELECT id FROM c WHERE k <> ' '::text ORDER BY id
+= (1|2|3|4|5|6|7|9|10)
+: 23
+SELECT id FROM c WHERE k <> ' '::char(2) ORDER BY id
+= (1|2|3|4|5|7|9|10)
+: 23
+SELECT id FROM c WHERE k <> ' '::varchar(6) ORDER BY id
+= (1|2|3|4|5|7|9|10)
+: 23
+SELECT id FROM c WHERE k <> ' '::bpchar ORDER BY id
+= (1|2|3|4|5|7|9|10)
+: 23
+SELECT id FROM c WHERE ' '::text <> k ORDER BY id
+= (1|2|3|4|5|6|7|9|10)
+: 23
+SELECT id FROM c WHERE k <> 'ş' ORDER BY id
+= (1|2|3|4|5|6|9|10)
+: 23
+SELECT id FROM c WHERE k <> 'ş'::text ORDER BY id
+= (1|2|3|4|5|6|9|10)
+: 23
+SELECT id FROM c WHERE k <> 'ş'::char(2) ORDER BY id
+= (1|2|3|4|5|6|9|10)
+: 23
+SELECT id FROM c WHERE k <> 'ş'::varchar(6) ORDER BY id
+= (1|2|3|4|5|6|9|10)
+: 23
+SELECT id FROM c WHERE k <> 'ş'::bpchar ORDER BY id
+= (1|2|3|4|5|6|9|10)
+: 23
+SELECT id FROM c WHERE 'ş'::text <> k ORDER BY id
+= (1|2|3|4|5|6|9|10)
+: 23
+SELECT id FROM c WHERE k <> NULL ORDER BY id
+= ()
+: 23
+SELECT id FROM c WHERE k <> NULL::text ORDER BY id
+= ()
+: 23
+SELECT id FROM c WHERE k <> NULL::char(2) ORDER BY id
+= ()
+: 23
+SELECT id FROM c WHERE k <> NULL::varchar(6) ORDER BY id
+= ()
+: 23
+SELECT id FROM c WHERE k <> NULL::bpchar ORDER BY id
+= ()
+: 23
+SELECT id FROM c WHERE NULL::text <> k ORDER BY id
+= ()
+: 23
+SELECT id FROM c WHERE k < 'a' ORDER BY id
+= (6)
+: 23
+SELECT id FROM c WHERE k < 'a'::text ORDER BY id
+= (6)
+: 23
+SELECT id FROM c WHERE k < 'a'::char(2) ORDER BY id
+= (6)
+: 23
+SELECT id FROM c WHERE k < 'a'::varchar(6) ORDER BY id
+= (6)
+: 23
+SELECT id FROM c WHERE k < 'a'::bpchar ORDER BY id
+= (6)
+: 23
+SELECT id FROM c WHERE 'a'::text < k ORDER BY id
+= (2|3|4|5|7|9|10)
+: 23
+SELECT id FROM c WHERE k < 'a ' ORDER BY id
+= (6)
+: 23
+SELECT id FROM c WHERE k < 'a '::text ORDER BY id
+= (1|2|3|6)
+: 23
+SELECT id FROM c WHERE k < 'a '::char(2) ORDER BY id
+= (6)
+: 23
+SELECT id FROM c WHERE k < 'a '::varchar(6) ORDER BY id
+= (6)
+: 23
+SELECT id FROM c WHERE k < 'a '::bpchar ORDER BY id
+= (6)
+: 23
+SELECT id FROM c WHERE 'a '::text < k ORDER BY id
+= (4|5|7|9|10)
+: 23
+SELECT id FROM c WHERE k < E'a\t' ORDER BY id
+= (1|3|6)
+: 23
+SELECT id FROM c WHERE k < E'a\t'::text ORDER BY id
+= (1|3|6)
+: 23
+SELECT id FROM c WHERE k < E'a\t'::char(2) ORDER BY id
+= (1|3|6)
+: 23
+SELECT id FROM c WHERE k < E'a\t'::varchar(6) ORDER BY id
+= (1|3|6)
+: 23
+SELECT id FROM c WHERE k < E'a\t'::bpchar ORDER BY id
+= (1|3|6)
+: 23
+SELECT id FROM c WHERE E'a\t'::text < k ORDER BY id
+= (4|5|7|9|10)
+: 23
+SELECT id FROM c WHERE k < E'a\x01' ORDER BY id
+= (1|6)
+: 23
+SELECT id FROM c WHERE k < E'a\x01'::text ORDER BY id
+= (1|6)
+: 23
+SELECT id FROM c WHERE k < E'a\x01'::char(2) ORDER BY id
+= (1|6)
+: 23
+SELECT id FROM c WHERE k < E'a\x01'::varchar(6) ORDER BY id
+= (1|6)
+: 23
+SELECT id FROM c WHERE k < E'a\x01'::bpchar ORDER BY id
+= (1|6)
+: 23
+SELECT id FROM c WHERE E'a\x01'::text < k ORDER BY id
+= (2|4|5|7|9|10)
+: 23
+SELECT id FROM c WHERE k < 'abcd' ORDER BY id
+= (1|2|3|4|6|9)
+: 23
+SELECT id FROM c WHERE k < 'abcd'::text ORDER BY id
+= (1|2|3|4|6|9)
+: 23
+SELECT id FROM c WHERE k < 'abcd'::char(2) ORDER BY id
+= (1|2|3|6|9)
+: 23
+SELECT id FROM c WHERE k < 'abcd'::varchar(6) ORDER BY id
+= (1|2|3|4|6|9)
+: 23
+SELECT id FROM c WHERE k < 'abcd'::bpchar ORDER BY id
+= (1|2|3|4|6|9)
+: 23
+SELECT id FROM c WHERE 'abcd'::text < k ORDER BY id
+= (7|10)
+: 23
+SELECT id FROM c WHERE k < 'abcde' ORDER BY id
+= (1|2|3|4|5|6|9)
+: 23
+SELECT id FROM c WHERE k < 'abcde'::text ORDER BY id
+= (1|2|3|4|5|6|9)
+: 23
+SELECT id FROM c WHERE k < 'abcde'::char(2) ORDER BY id
+= (1|2|3|6|9)
+: 23
+SELECT id FROM c WHERE k < 'abcde'::varchar(6) ORDER BY id
+= (1|2|3|4|5|6|9)
+: 23
+SELECT id FROM c WHERE k < 'abcde'::bpchar ORDER BY id
+= (1|2|3|4|5|6|9)
+: 23
+SELECT id FROM c WHERE 'abcde'::text < k ORDER BY id
+= (7|10)
+: 23
+SELECT id FROM c WHERE k < 'abcd  ' ORDER BY id
+= (1|2|3|4|6|9)
+: 23
+SELECT id FROM c WHERE k < 'abcd  '::text ORDER BY id
+= (1|2|3|4|5|6|9)
+: 23
+SELECT id FROM c WHERE k < 'abcd  '::char(2) ORDER BY id
+= (1|2|3|6|9)
+: 23
+SELECT id FROM c WHERE k < 'abcd  '::varchar(6) ORDER BY id
+= (1|2|3|4|6|9)
+: 23
+SELECT id FROM c WHERE k < 'abcd  '::bpchar ORDER BY id
+= (1|2|3|4|6|9)
+: 23
+SELECT id FROM c WHERE 'abcd  '::text < k ORDER BY id
+= (7|10)
+: 23
+SELECT id FROM c WHERE k < '' ORDER BY id
+= ()
+: 23
+SELECT id FROM c WHERE k < ''::text ORDER BY id
+= ()
+: 23
+SELECT id FROM c WHERE k < ''::char(2) ORDER BY id
+= ()
+: 23
+SELECT id FROM c WHERE k < ''::varchar(6) ORDER BY id
+= ()
+: 23
+SELECT id FROM c WHERE k < ''::bpchar ORDER BY id
+= ()
+: 23
+SELECT id FROM c WHERE ''::text < k ORDER BY id
+= (1|2|3|4|5|7|9|10)
+: 23
+SELECT id FROM c WHERE k < ' ' ORDER BY id
+= ()
+: 23
+SELECT id FROM c WHERE k < ' '::text ORDER BY id
+= (6)
+: 23
+SELECT id FROM c WHERE k < ' '::char(2) ORDER BY id
+= ()
+: 23
+SELECT id FROM c WHERE k < ' '::varchar(6) ORDER BY id
+= ()
+: 23
+SELECT id FROM c WHERE k < ' '::bpchar ORDER BY id
+= ()
+: 23
+SELECT id FROM c WHERE ' '::text < k ORDER BY id
+= (1|2|3|4|5|7|9|10)
+: 23
+SELECT id FROM c WHERE k < 'ş' ORDER BY id
+= (1|2|3|4|5|6|9|10)
+: 23
+SELECT id FROM c WHERE k < 'ş'::text ORDER BY id
+= (1|2|3|4|5|6|9|10)
+: 23
+SELECT id FROM c WHERE k < 'ş'::char(2) ORDER BY id
+= (1|2|3|4|5|6|9|10)
+: 23
+SELECT id FROM c WHERE k < 'ş'::varchar(6) ORDER BY id
+= (1|2|3|4|5|6|9|10)
+: 23
+SELECT id FROM c WHERE k < 'ş'::bpchar ORDER BY id
+= (1|2|3|4|5|6|9|10)
+: 23
+SELECT id FROM c WHERE 'ş'::text < k ORDER BY id
+= ()
+: 23
+SELECT id FROM c WHERE k < NULL ORDER BY id
+= ()
+: 23
+SELECT id FROM c WHERE k < NULL::text ORDER BY id
+= ()
+: 23
+SELECT id FROM c WHERE k < NULL::char(2) ORDER BY id
+= ()
+: 23
+SELECT id FROM c WHERE k < NULL::varchar(6) ORDER BY id
+= ()
+: 23
+SELECT id FROM c WHERE k < NULL::bpchar ORDER BY id
+= ()
+: 23
+SELECT id FROM c WHERE NULL::text < k ORDER BY id
+= ()
+: 23
+SELECT id FROM c WHERE k <= 'a' ORDER BY id
+= (1|6)
+: 23
+SELECT id FROM c WHERE k <= 'a'::text ORDER BY id
+= (1|6)
+: 23
+SELECT id FROM c WHERE k <= 'a'::char(2) ORDER BY id
+= (1|6)
+: 23
+SELECT id FROM c WHERE k <= 'a'::varchar(6) ORDER BY id
+= (1|6)
+: 23
+SELECT id FROM c WHERE k <= 'a'::bpchar ORDER BY id
+= (1|6)
+: 23
+SELECT id FROM c WHERE 'a'::text <= k ORDER BY id
+= (1|2|3|4|5|7|9|10)
+: 23
+SELECT id FROM c WHERE k <= 'a ' ORDER BY id
+= (1|6)
+: 23
+SELECT id FROM c WHERE k <= 'a '::text ORDER BY id
+= (1|2|3|6)
+: 23
+SELECT id FROM c WHERE k <= 'a '::char(2) ORDER BY id
+= (1|6)
+: 23
+SELECT id FROM c WHERE k <= 'a '::varchar(6) ORDER BY id
+= (1|6)
+: 23
+SELECT id FROM c WHERE k <= 'a '::bpchar ORDER BY id
+= (1|6)
+: 23
+SELECT id FROM c WHERE 'a '::text <= k ORDER BY id
+= (4|5|7|9|10)
+: 23
+SELECT id FROM c WHERE k <= E'a\t' ORDER BY id
+= (1|2|3|6)
+: 23
+SELECT id FROM c WHERE k <= E'a\t'::text ORDER BY id
+= (1|2|3|6)
+: 23
+SELECT id FROM c WHERE k <= E'a\t'::char(2) ORDER BY id
+= (1|2|3|6)
+: 23
+SELECT id FROM c WHERE k <= E'a\t'::varchar(6) ORDER BY id
+= (1|2|3|6)
+: 23
+SELECT id FROM c WHERE k <= E'a\t'::bpchar ORDER BY id
+= (1|2|3|6)
+: 23
+SELECT id FROM c WHERE E'a\t'::text <= k ORDER BY id
+= (2|4|5|7|9|10)
+: 23
+SELECT id FROM c WHERE k <= E'a\x01' ORDER BY id
+= (1|3|6)
+: 23
+SELECT id FROM c WHERE k <= E'a\x01'::text ORDER BY id
+= (1|3|6)
+: 23
+SELECT id FROM c WHERE k <= E'a\x01'::char(2) ORDER BY id
+= (1|3|6)
+: 23
+SELECT id FROM c WHERE k <= E'a\x01'::varchar(6) ORDER BY id
+= (1|3|6)
+: 23
+SELECT id FROM c WHERE k <= E'a\x01'::bpchar ORDER BY id
+= (1|3|6)
+: 23
+SELECT id FROM c WHERE E'a\x01'::text <= k ORDER BY id
+= (2|3|4|5|7|9|10)
+: 23
+SELECT id FROM c WHERE k <= 'abcd' ORDER BY id
+= (1|2|3|4|5|6|9)
+: 23
+SELECT id FROM c WHERE k <= 'abcd'::text ORDER BY id
+= (1|2|3|4|5|6|9)
+: 23
+SELECT id FROM c WHERE k <= 'abcd'::char(2) ORDER BY id
+= (1|2|3|4|6|9)
+: 23
+SELECT id FROM c WHERE k <= 'abcd'::varchar(6) ORDER BY id
+= (1|2|3|4|5|6|9)
+: 23
+SELECT id FROM c WHERE k <= 'abcd'::bpchar ORDER BY id
+= (1|2|3|4|5|6|9)
+: 23
+SELECT id FROM c WHERE 'abcd'::text <= k ORDER BY id
+= (5|7|10)
+: 23
+SELECT id FROM c WHERE k <= 'abcde' ORDER BY id
+= (1|2|3|4|5|6|9)
+: 23
+SELECT id FROM c WHERE k <= 'abcde'::text ORDER BY id
+= (1|2|3|4|5|6|9)
+: 23
+SELECT id FROM c WHERE k <= 'abcde'::char(2) ORDER BY id
+= (1|2|3|4|6|9)
+: 23
+SELECT id FROM c WHERE k <= 'abcde'::varchar(6) ORDER BY id
+= (1|2|3|4|5|6|9)
+: 23
+SELECT id FROM c WHERE k <= 'abcde'::bpchar ORDER BY id
+= (1|2|3|4|5|6|9)
+: 23
+SELECT id FROM c WHERE 'abcde'::text <= k ORDER BY id
+= (7|10)
+: 23
+SELECT id FROM c WHERE k <= 'abcd  ' ORDER BY id
+= (1|2|3|4|5|6|9)
+: 23
+SELECT id FROM c WHERE k <= 'abcd  '::text ORDER BY id
+= (1|2|3|4|5|6|9)
+: 23
+SELECT id FROM c WHERE k <= 'abcd  '::char(2) ORDER BY id
+= (1|2|3|4|6|9)
+: 23
+SELECT id FROM c WHERE k <= 'abcd  '::varchar(6) ORDER BY id
+= (1|2|3|4|5|6|9)
+: 23
+SELECT id FROM c WHERE k <= 'abcd  '::bpchar ORDER BY id
+= (1|2|3|4|5|6|9)
+: 23
+SELECT id FROM c WHERE 'abcd  '::text <= k ORDER BY id
+= (7|10)
+: 23
+SELECT id FROM c WHERE k <= '' ORDER BY id
+= (6)
+: 23
+SELECT id FROM c WHERE k <= ''::text ORDER BY id
+= (6)
+: 23
+SELECT id FROM c WHERE k <= ''::char(2) ORDER BY id
+= (6)
+: 23
+SELECT id FROM c WHERE k <= ''::varchar(6) ORDER BY id
+= (6)
+: 23
+SELECT id FROM c WHERE k <= ''::bpchar ORDER BY id
+= (6)
+: 23
+SELECT id FROM c WHERE ''::text <= k ORDER BY id
+= (1|2|3|4|5|6|7|9|10)
+: 23
+SELECT id FROM c WHERE k <= ' ' ORDER BY id
+= (6)
+: 23
+SELECT id FROM c WHERE k <= ' '::text ORDER BY id
+= (6)
+: 23
+SELECT id FROM c WHERE k <= ' '::char(2) ORDER BY id
+= (6)
+: 23
+SELECT id FROM c WHERE k <= ' '::varchar(6) ORDER BY id
+= (6)
+: 23
+SELECT id FROM c WHERE k <= ' '::bpchar ORDER BY id
+= (6)
+: 23
+SELECT id FROM c WHERE ' '::text <= k ORDER BY id
+= (1|2|3|4|5|7|9|10)
+: 23
+SELECT id FROM c WHERE k <= 'ş' ORDER BY id
+= (1|2|3|4|5|6|7|9|10)
+: 23
+SELECT id FROM c WHERE k <= 'ş'::text ORDER BY id
+= (1|2|3|4|5|6|7|9|10)
+: 23
+SELECT id FROM c WHERE k <= 'ş'::char(2) ORDER BY id
+= (1|2|3|4|5|6|7|9|10)
+: 23
+SELECT id FROM c WHERE k <= 'ş'::varchar(6) ORDER BY id
+= (1|2|3|4|5|6|7|9|10)
+: 23
+SELECT id FROM c WHERE k <= 'ş'::bpchar ORDER BY id
+= (1|2|3|4|5|6|7|9|10)
+: 23
+SELECT id FROM c WHERE 'ş'::text <= k ORDER BY id
+= (7)
+: 23
+SELECT id FROM c WHERE k <= NULL ORDER BY id
+= ()
+: 23
+SELECT id FROM c WHERE k <= NULL::text ORDER BY id
+= ()
+: 23
+SELECT id FROM c WHERE k <= NULL::char(2) ORDER BY id
+= ()
+: 23
+SELECT id FROM c WHERE k <= NULL::varchar(6) ORDER BY id
+= ()
+: 23
+SELECT id FROM c WHERE k <= NULL::bpchar ORDER BY id
+= ()
+: 23
+SELECT id FROM c WHERE NULL::text <= k ORDER BY id
+= ()
+: 23
+SELECT id FROM c WHERE k > 'a' ORDER BY id
+= (2|3|4|5|7|9|10)
+: 23
+SELECT id FROM c WHERE k > 'a'::text ORDER BY id
+= (2|3|4|5|7|9|10)
+: 23
+SELECT id FROM c WHERE k > 'a'::char(2) ORDER BY id
+= (2|3|4|5|7|9|10)
+: 23
+SELECT id FROM c WHERE k > 'a'::varchar(6) ORDER BY id
+= (2|3|4|5|7|9|10)
+: 23
+SELECT id FROM c WHERE k > 'a'::bpchar ORDER BY id
+= (2|3|4|5|7|9|10)
+: 23
+SELECT id FROM c WHERE 'a'::text > k ORDER BY id
+= (6)
+: 23
+SELECT id FROM c WHERE k > 'a ' ORDER BY id
+= (2|3|4|5|7|9|10)
+: 23
+SELECT id FROM c WHERE k > 'a '::text ORDER BY id
+= (4|5|7|9|10)
+: 23
+SELECT id FROM c WHERE k > 'a '::char(2) ORDER BY id
+= (2|3|4|5|7|9|10)
+: 23
+SELECT id FROM c WHERE k > 'a '::varchar(6) ORDER BY id
+= (2|3|4|5|7|9|10)
+: 23
+SELECT id FROM c WHERE k > 'a '::bpchar ORDER BY id
+= (2|3|4|5|7|9|10)
+: 23
+SELECT id FROM c WHERE 'a '::text > k ORDER BY id
+= (1|2|3|6)
+: 23
+SELECT id FROM c WHERE k > E'a\t' ORDER BY id
+= (4|5|7|9|10)
+: 23
+SELECT id FROM c WHERE k > E'a\t'::text ORDER BY id
+= (4|5|7|9|10)
+: 23
+SELECT id FROM c WHERE k > E'a\t'::char(2) ORDER BY id
+= (4|5|7|9|10)
+: 23
+SELECT id FROM c WHERE k > E'a\t'::varchar(6) ORDER BY id
+= (4|5|7|9|10)
+: 23
+SELECT id FROM c WHERE k > E'a\t'::bpchar ORDER BY id
+= (4|5|7|9|10)
+: 23
+SELECT id FROM c WHERE E'a\t'::text > k ORDER BY id
+= (1|3|6)
+: 23
+SELECT id FROM c WHERE k > E'a\x01' ORDER BY id
+= (2|4|5|7|9|10)
+: 23
+SELECT id FROM c WHERE k > E'a\x01'::text ORDER BY id
+= (2|4|5|7|9|10)
+: 23
+SELECT id FROM c WHERE k > E'a\x01'::char(2) ORDER BY id
+= (2|4|5|7|9|10)
+: 23
+SELECT id FROM c WHERE k > E'a\x01'::varchar(6) ORDER BY id
+= (2|4|5|7|9|10)
+: 23
+SELECT id FROM c WHERE k > E'a\x01'::bpchar ORDER BY id
+= (2|4|5|7|9|10)
+: 23
+SELECT id FROM c WHERE E'a\x01'::text > k ORDER BY id
+= (1|6)
+: 23
+SELECT id FROM c WHERE k > 'abcd' ORDER BY id
+= (7|10)
+: 23
+SELECT id FROM c WHERE k > 'abcd'::text ORDER BY id
+= (7|10)
+: 23
+SELECT id FROM c WHERE k > 'abcd'::char(2) ORDER BY id
+= (5|7|10)
+: 23
+SELECT id FROM c WHERE k > 'abcd'::varchar(6) ORDER BY id
+= (7|10)
+: 23
+SELECT id FROM c WHERE k > 'abcd'::bpchar ORDER BY id
+= (7|10)
+: 23
+SELECT id FROM c WHERE 'abcd'::text > k ORDER BY id
+= (1|2|3|4|6|9)
+: 23
+SELECT id FROM c WHERE k > 'abcde' ORDER BY id
+= (7|10)
+: 23
+SELECT id FROM c WHERE k > 'abcde'::text ORDER BY id
+= (7|10)
+: 23
+SELECT id FROM c WHERE k > 'abcde'::char(2) ORDER BY id
+= (5|7|10)
+: 23
+SELECT id FROM c WHERE k > 'abcde'::varchar(6) ORDER BY id
+= (7|10)
+: 23
+SELECT id FROM c WHERE k > 'abcde'::bpchar ORDER BY id
+= (7|10)
+: 23
+SELECT id FROM c WHERE 'abcde'::text > k ORDER BY id
+= (1|2|3|4|5|6|9)
+: 23
+SELECT id FROM c WHERE k > 'abcd  ' ORDER BY id
+= (7|10)
+: 23
+SELECT id FROM c WHERE k > 'abcd  '::text ORDER BY id
+= (7|10)
+: 23
+SELECT id FROM c WHERE k > 'abcd  '::char(2) ORDER BY id
+= (5|7|10)
+: 23
+SELECT id FROM c WHERE k > 'abcd  '::varchar(6) ORDER BY id
+= (7|10)
+: 23
+SELECT id FROM c WHERE k > 'abcd  '::bpchar ORDER BY id
+= (7|10)
+: 23
+SELECT id FROM c WHERE 'abcd  '::text > k ORDER BY id
+= (1|2|3|4|5|6|9)
+: 23
+SELECT id FROM c WHERE k > '' ORDER BY id
+= (1|2|3|4|5|7|9|10)
+: 23
+SELECT id FROM c WHERE k > ''::text ORDER BY id
+= (1|2|3|4|5|7|9|10)
+: 23
+SELECT id FROM c WHERE k > ''::char(2) ORDER BY id
+= (1|2|3|4|5|7|9|10)
+: 23
+SELECT id FROM c WHERE k > ''::varchar(6) ORDER BY id
+= (1|2|3|4|5|7|9|10)
+: 23
+SELECT id FROM c WHERE k > ''::bpchar ORDER BY id
+= (1|2|3|4|5|7|9|10)
+: 23
+SELECT id FROM c WHERE ''::text > k ORDER BY id
+= ()
+: 23
+SELECT id FROM c WHERE k > ' ' ORDER BY id
+= (1|2|3|4|5|7|9|10)
+: 23
+SELECT id FROM c WHERE k > ' '::text ORDER BY id
+= (1|2|3|4|5|7|9|10)
+: 23
+SELECT id FROM c WHERE k > ' '::char(2) ORDER BY id
+= (1|2|3|4|5|7|9|10)
+: 23
+SELECT id FROM c WHERE k > ' '::varchar(6) ORDER BY id
+= (1|2|3|4|5|7|9|10)
+: 23
+SELECT id FROM c WHERE k > ' '::bpchar ORDER BY id
+= (1|2|3|4|5|7|9|10)
+: 23
+SELECT id FROM c WHERE ' '::text > k ORDER BY id
+= (6)
+: 23
+SELECT id FROM c WHERE k > 'ş' ORDER BY id
+= ()
+: 23
+SELECT id FROM c WHERE k > 'ş'::text ORDER BY id
+= ()
+: 23
+SELECT id FROM c WHERE k > 'ş'::char(2) ORDER BY id
+= ()
+: 23
+SELECT id FROM c WHERE k > 'ş'::varchar(6) ORDER BY id
+= ()
+: 23
+SELECT id FROM c WHERE k > 'ş'::bpchar ORDER BY id
+= ()
+: 23
+SELECT id FROM c WHERE 'ş'::text > k ORDER BY id
+= (1|2|3|4|5|6|9|10)
+: 23
+SELECT id FROM c WHERE k > NULL ORDER BY id
+= ()
+: 23
+SELECT id FROM c WHERE k > NULL::text ORDER BY id
+= ()
+: 23
+SELECT id FROM c WHERE k > NULL::char(2) ORDER BY id
+= ()
+: 23
+SELECT id FROM c WHERE k > NULL::varchar(6) ORDER BY id
+= ()
+: 23
+SELECT id FROM c WHERE k > NULL::bpchar ORDER BY id
+= ()
+: 23
+SELECT id FROM c WHERE NULL::text > k ORDER BY id
+= ()
+: 23
+SELECT id FROM c WHERE k >= 'a' ORDER BY id
+= (1|2|3|4|5|7|9|10)
+: 23
+SELECT id FROM c WHERE k >= 'a'::text ORDER BY id
+= (1|2|3|4|5|7|9|10)
+: 23
+SELECT id FROM c WHERE k >= 'a'::char(2) ORDER BY id
+= (1|2|3|4|5|7|9|10)
+: 23
+SELECT id FROM c WHERE k >= 'a'::varchar(6) ORDER BY id
+= (1|2|3|4|5|7|9|10)
+: 23
+SELECT id FROM c WHERE k >= 'a'::bpchar ORDER BY id
+= (1|2|3|4|5|7|9|10)
+: 23
+SELECT id FROM c WHERE 'a'::text >= k ORDER BY id
+= (1|6)
+: 23
+SELECT id FROM c WHERE k >= 'a ' ORDER BY id
+= (1|2|3|4|5|7|9|10)
+: 23
+SELECT id FROM c WHERE k >= 'a '::text ORDER BY id
+= (4|5|7|9|10)
+: 23
+SELECT id FROM c WHERE k >= 'a '::char(2) ORDER BY id
+= (1|2|3|4|5|7|9|10)
+: 23
+SELECT id FROM c WHERE k >= 'a '::varchar(6) ORDER BY id
+= (1|2|3|4|5|7|9|10)
+: 23
+SELECT id FROM c WHERE k >= 'a '::bpchar ORDER BY id
+= (1|2|3|4|5|7|9|10)
+: 23
+SELECT id FROM c WHERE 'a '::text >= k ORDER BY id
+= (1|2|3|6)
+: 23
+SELECT id FROM c WHERE k >= E'a\t' ORDER BY id
+= (2|4|5|7|9|10)
+: 23
+SELECT id FROM c WHERE k >= E'a\t'::text ORDER BY id
+= (2|4|5|7|9|10)
+: 23
+SELECT id FROM c WHERE k >= E'a\t'::char(2) ORDER BY id
+= (2|4|5|7|9|10)
+: 23
+SELECT id FROM c WHERE k >= E'a\t'::varchar(6) ORDER BY id
+= (2|4|5|7|9|10)
+: 23
+SELECT id FROM c WHERE k >= E'a\t'::bpchar ORDER BY id
+= (2|4|5|7|9|10)
+: 23
+SELECT id FROM c WHERE E'a\t'::text >= k ORDER BY id
+= (1|2|3|6)
+: 23
+SELECT id FROM c WHERE k >= E'a\x01' ORDER BY id
+= (2|3|4|5|7|9|10)
+: 23
+SELECT id FROM c WHERE k >= E'a\x01'::text ORDER BY id
+= (2|3|4|5|7|9|10)
+: 23
+SELECT id FROM c WHERE k >= E'a\x01'::char(2) ORDER BY id
+= (2|3|4|5|7|9|10)
+: 23
+SELECT id FROM c WHERE k >= E'a\x01'::varchar(6) ORDER BY id
+= (2|3|4|5|7|9|10)
+: 23
+SELECT id FROM c WHERE k >= E'a\x01'::bpchar ORDER BY id
+= (2|3|4|5|7|9|10)
+: 23
+SELECT id FROM c WHERE E'a\x01'::text >= k ORDER BY id
+= (1|3|6)
+: 23
+SELECT id FROM c WHERE k >= 'abcd' ORDER BY id
+= (5|7|10)
+: 23
+SELECT id FROM c WHERE k >= 'abcd'::text ORDER BY id
+= (5|7|10)
+: 23
+SELECT id FROM c WHERE k >= 'abcd'::char(2) ORDER BY id
+= (4|5|7|10)
+: 23
+SELECT id FROM c WHERE k >= 'abcd'::varchar(6) ORDER BY id
+= (5|7|10)
+: 23
+SELECT id FROM c WHERE k >= 'abcd'::bpchar ORDER BY id
+= (5|7|10)
+: 23
+SELECT id FROM c WHERE 'abcd'::text >= k ORDER BY id
+= (1|2|3|4|5|6|9)
+: 23
+SELECT id FROM c WHERE k >= 'abcde' ORDER BY id
+= (7|10)
+: 23
+SELECT id FROM c WHERE k >= 'abcde'::text ORDER BY id
+= (7|10)
+: 23
+SELECT id FROM c WHERE k >= 'abcde'::char(2) ORDER BY id
+= (4|5|7|10)
+: 23
+SELECT id FROM c WHERE k >= 'abcde'::varchar(6) ORDER BY id
+= (7|10)
+: 23
+SELECT id FROM c WHERE k >= 'abcde'::bpchar ORDER BY id
+= (7|10)
+: 23
+SELECT id FROM c WHERE 'abcde'::text >= k ORDER BY id
+= (1|2|3|4|5|6|9)
+: 23
+SELECT id FROM c WHERE k >= 'abcd  ' ORDER BY id
+= (5|7|10)
+: 23
+SELECT id FROM c WHERE k >= 'abcd  '::text ORDER BY id
+= (7|10)
+: 23
+SELECT id FROM c WHERE k >= 'abcd  '::char(2) ORDER BY id
+= (4|5|7|10)
+: 23
+SELECT id FROM c WHERE k >= 'abcd  '::varchar(6) ORDER BY id
+= (5|7|10)
+: 23
+SELECT id FROM c WHERE k >= 'abcd  '::bpchar ORDER BY id
+= (5|7|10)
+: 23
+SELECT id FROM c WHERE 'abcd  '::text >= k ORDER BY id
+= (1|2|3|4|5|6|9)
+: 23
+SELECT id FROM c WHERE k >= '' ORDER BY id
+= (1|2|3|4|5|6|7|9|10)
+: 23
+SELECT id FROM c WHERE k >= ''::text ORDER BY id
+= (1|2|3|4|5|6|7|9|10)
+: 23
+SELECT id FROM c WHERE k >= ''::char(2) ORDER BY id
+= (1|2|3|4|5|6|7|9|10)
+: 23
+SELECT id FROM c WHERE k >= ''::varchar(6) ORDER BY id
+= (1|2|3|4|5|6|7|9|10)
+: 23
+SELECT id FROM c WHERE k >= ''::bpchar ORDER BY id
+= (1|2|3|4|5|6|7|9|10)
+: 23
+SELECT id FROM c WHERE ''::text >= k ORDER BY id
+= (6)
+: 23
+SELECT id FROM c WHERE k >= ' ' ORDER BY id
+= (1|2|3|4|5|6|7|9|10)
+: 23
+SELECT id FROM c WHERE k >= ' '::text ORDER BY id
+= (1|2|3|4|5|7|9|10)
+: 23
+SELECT id FROM c WHERE k >= ' '::char(2) ORDER BY id
+= (1|2|3|4|5|6|7|9|10)
+: 23
+SELECT id FROM c WHERE k >= ' '::varchar(6) ORDER BY id
+= (1|2|3|4|5|6|7|9|10)
+: 23
+SELECT id FROM c WHERE k >= ' '::bpchar ORDER BY id
+= (1|2|3|4|5|6|7|9|10)
+: 23
+SELECT id FROM c WHERE ' '::text >= k ORDER BY id
+= (6)
+: 23
+SELECT id FROM c WHERE k >= 'ş' ORDER BY id
+= (7)
+: 23
+SELECT id FROM c WHERE k >= 'ş'::text ORDER BY id
+= (7)
+: 23
+SELECT id FROM c WHERE k >= 'ş'::char(2) ORDER BY id
+= (7)
+: 23
+SELECT id FROM c WHERE k >= 'ş'::varchar(6) ORDER BY id
+= (7)
+: 23
+SELECT id FROM c WHERE k >= 'ş'::bpchar ORDER BY id
+= (7)
+: 23
+SELECT id FROM c WHERE 'ş'::text >= k ORDER BY id
+= (1|2|3|4|5|6|7|9|10)
+: 23
+SELECT id FROM c WHERE k >= NULL ORDER BY id
+= ()
+: 23
+SELECT id FROM c WHERE k >= NULL::text ORDER BY id
+= ()
+: 23
+SELECT id FROM c WHERE k >= NULL::char(2) ORDER BY id
+= ()
+: 23
+SELECT id FROM c WHERE k >= NULL::varchar(6) ORDER BY id
+= ()
+: 23
+SELECT id FROM c WHERE k >= NULL::bpchar ORDER BY id
+= ()
+: 23
+SELECT id FROM c WHERE NULL::text >= k ORDER BY id
+= ()
+: 23
+SELECT id FROM c WHERE v = 'a'::char(4) ORDER BY id
+= (1|2)
+: 23
+SELECT id FROM c WHERE k IS NOT DISTINCT FROM 'a' ORDER BY id
+= (1)
+: 23
+SELECT id FROM c WHERE a = 'x' AND n = 1 AND k > 'a' ORDER BY id
+= ()
+: 23
+SELECT id FROM c WHERE n = 1 AND a > 'a' ORDER BY id
+= (1|3|4|8|9)
+: 23
+SELECT id FROM c WHERE n = 1 AND a <= 'a'::text ORDER BY id
+= (5)
+: 23
+SELECT id FROM c WHERE a >= 'a' AND a < 'xz' ORDER BY id
+= (1|2|3|4|6|8|9)
+: 23
+SELECT count(*) FROM p WHERE k = 'a'
+= (1)
+: 20
+UPDATE c SET n = 9 WHERE k = 'a' ;; SELECT id FROM c WHERE n = 9
+= UPDATE 1 ;; (1)
+: 23
+DELETE FROM c WHERE a = 'a' ;; SELECT count(*) FROM c
+= DELETE 0 ;; (10)
+: 20
+SELECT id FROM c WHERE v = 'a '::char(4) ORDER BY id
+= (1|2)
+: 23
+SELECT id FROM c WHERE k IS NOT DISTINCT FROM 'a ' ORDER BY id
+= (1)
+: 23
+SELECT id FROM c WHERE a = 'x' AND n = 1 AND k > 'a ' ORDER BY id
+= ()
+: 23
+SELECT id FROM c WHERE n = 1 AND a > 'a ' ORDER BY id
+= (3|4|8|9)
+: 23
+SELECT id FROM c WHERE n = 1 AND a <= 'a '::text ORDER BY id
+= (5)
+: 23
+SELECT id FROM c WHERE a >= 'a ' AND a < 'xz' ORDER BY id
+= (1|2|3|4|6|8|9)
+: 23
+SELECT count(*) FROM p WHERE k = 'a '
+= (1)
+: 20
+UPDATE c SET n = 9 WHERE k = 'a ' ;; SELECT id FROM c WHERE n = 9
+= UPDATE 1 ;; (1)
+: 23
+DELETE FROM c WHERE a = 'a ' ;; SELECT count(*) FROM c
+= DELETE 0 ;; (10)
+: 20
+SELECT id FROM c WHERE v = E'a\t'::char(4) ORDER BY id
+= (9)
+: 23
+SELECT id FROM c WHERE k IS NOT DISTINCT FROM E'a\t' ORDER BY id
+= (2)
+: 23
+SELECT id FROM c WHERE a = 'x' AND n = 1 AND k > E'a\t' ORDER BY id
+= ()
+: 23
+SELECT id FROM c WHERE n = 1 AND a > E'a\t' ORDER BY id
+= (3|4|8|9)
+: 23
+SELECT id FROM c WHERE n = 1 AND a <= E'a\t'::text ORDER BY id
+= (5)
+: 23
+SELECT id FROM c WHERE a >= E'a\t' AND a < 'xz' ORDER BY id
+= (1|2|3|4|6|8|9)
+: 23
+SELECT count(*) FROM p WHERE k = E'a\t'
+= (0)
+: 20
+UPDATE c SET n = 9 WHERE k = E'a\t' ;; SELECT id FROM c WHERE n = 9
+= UPDATE 1 ;; (1|2)
+: 23
+DELETE FROM c WHERE a = E'a\t' ;; SELECT count(*) FROM c
+= DELETE 0 ;; (10)
+: 20
+SELECT id FROM c WHERE v = E'a\x01'::char(4) ORDER BY id
+= ()
+: 23
+SELECT id FROM c WHERE k IS NOT DISTINCT FROM E'a\x01' ORDER BY id
+= (3)
+: 23
+SELECT id FROM c WHERE a = 'x' AND n = 1 AND k > E'a\x01' ORDER BY id
+= ()
+: 23
+SELECT id FROM c WHERE n = 1 AND a > E'a\x01' ORDER BY id
+= (3|4|8|9)
+: 23
+SELECT id FROM c WHERE n = 1 AND a <= E'a\x01'::text ORDER BY id
+= (5)
+: 23
+SELECT id FROM c WHERE a >= E'a\x01' AND a < 'xz' ORDER BY id
+= (1|2|3|4|6|8|9)
+: 23
+SELECT count(*) FROM p WHERE k = E'a\x01'
+= (0)
+: 20
+UPDATE c SET n = 9 WHERE k = E'a\x01' ;; SELECT id FROM c WHERE n = 9
+= UPDATE 1 ;; (1|2|3)
+: 23
+DELETE FROM c WHERE a = E'a\x01' ;; SELECT count(*) FROM c
+= DELETE 0 ;; (10)
+: 20
+SELECT id FROM c WHERE v = 'abcd'::char(4) ORDER BY id
+= (5)
+: 23
+SELECT id FROM c WHERE k IS NOT DISTINCT FROM 'abcd' ORDER BY id
+= (5)
+: 23
+SELECT id FROM c WHERE a = 'x' AND n = 1 AND k > 'abcd' ORDER BY id
+= ()
+: 23
+SELECT id FROM c WHERE n = 1 AND a > 'abcd' ORDER BY id
+= (4|8|9)
+: 23
+SELECT id FROM c WHERE n = 1 AND a <= 'abcd'::text ORDER BY id
+= (5)
+: 23
+SELECT id FROM c WHERE a >= 'abcd' AND a < 'xz' ORDER BY id
+= (1|2|3|4|6|8|9)
+: 23
+SELECT count(*) FROM p WHERE k = 'abcd'
+= (0)
+: 20
+UPDATE c SET n = 9 WHERE k = 'abcd' ;; SELECT id FROM c WHERE n = 9
+= UPDATE 1 ;; (1|2|3|5)
+: 23
+DELETE FROM c WHERE a = 'abcd' ;; SELECT count(*) FROM c
+= DELETE 0 ;; (10)
+: 20
+SELECT id FROM c WHERE v = 'abcde'::char(4) ORDER BY id
+= (5)
+: 23
+SELECT id FROM c WHERE k IS NOT DISTINCT FROM 'abcde' ORDER BY id
+= ()
+: 23
+SELECT id FROM c WHERE a = 'x' AND n = 1 AND k > 'abcde' ORDER BY id
+= ()
+: 23
+SELECT id FROM c WHERE n = 1 AND a > 'abcde' ORDER BY id
+= (4|8|9)
+: 23
+SELECT id FROM c WHERE n = 1 AND a <= 'abcde'::text ORDER BY id
+= ()
+: 23
+SELECT id FROM c WHERE a >= 'abcde' AND a < 'xz' ORDER BY id
+= (1|2|3|4|6|8|9)
+: 23
+SELECT count(*) FROM p WHERE k = 'abcde'
+= (0)
+: 20
+UPDATE c SET n = 9 WHERE k = 'abcde' ;; SELECT id FROM c WHERE n = 9
+= UPDATE 0 ;; (1|2|3|5)
+: 23
+DELETE FROM c WHERE a = 'abcde' ;; SELECT count(*) FROM c
+= DELETE 0 ;; (10)
+: 20
+SELECT id FROM c WHERE v = 'abcd  '::char(4) ORDER BY id
+= (5)
+: 23
+SELECT id FROM c WHERE k IS NOT DISTINCT FROM 'abcd  ' ORDER BY id
+= (5)
+: 23
+SELECT id FROM c WHERE a = 'x' AND n = 1 AND k > 'abcd  ' ORDER BY id
+= ()
+: 23
+SELECT id FROM c WHERE n = 1 AND a > 'abcd  ' ORDER BY id
+= (4|8|9)
+: 23
+SELECT id FROM c WHERE n = 1 AND a <= 'abcd  '::text ORDER BY id
+= ()
+: 23
+SELECT id FROM c WHERE a >= 'abcd  ' AND a < 'xz' ORDER BY id
+= (1|2|3|4|6|8|9)
+: 23
+SELECT count(*) FROM p WHERE k = 'abcd  '
+= (0)
+: 20
+UPDATE c SET n = 9 WHERE k = 'abcd  ' ;; SELECT id FROM c WHERE n = 9
+= UPDATE 1 ;; (1|2|3|5)
+: 23
+DELETE FROM c WHERE a = 'abcd  ' ;; SELECT count(*) FROM c
+= DELETE 0 ;; (10)
+: 20
+SELECT id FROM c WHERE v = ''::char(4) ORDER BY id
+= (6)
+: 23
+SELECT id FROM c WHERE k IS NOT DISTINCT FROM '' ORDER BY id
+= (6)
+: 23
+SELECT id FROM c WHERE a = 'x' AND n = 1 AND k > '' ORDER BY id
+= ()
+: 23
+SELECT id FROM c WHERE n = 1 AND a > '' ORDER BY id
+= (4|8|9)
+: 23
+SELECT id FROM c WHERE n = 1 AND a <= ''::text ORDER BY id
+= ()
+: 23
+SELECT id FROM c WHERE a >= '' AND a < 'xz' ORDER BY id
+= (1|2|3|4|5|6|8|9)
+: 23
+SELECT count(*) FROM p WHERE k = ''
+= (0)
+: 20
+UPDATE c SET n = 9 WHERE k = '' ;; SELECT id FROM c WHERE n = 9
+= UPDATE 1 ;; (1|2|3|5|6)
+: 23
+DELETE FROM c WHERE a = '' ;; SELECT count(*) FROM c
+= DELETE 1 ;; (9)
+: 20
+SELECT id FROM c WHERE v = ' '::char(4) ORDER BY id
+= (6)
+: 23
+SELECT id FROM c WHERE k IS NOT DISTINCT FROM ' ' ORDER BY id
+= (6)
+: 23
+SELECT id FROM c WHERE a = 'x' AND n = 1 AND k > ' ' ORDER BY id
+= ()
+: 23
+SELECT id FROM c WHERE n = 1 AND a > ' ' ORDER BY id
+= (4|8|9)
+: 23
+SELECT id FROM c WHERE n = 1 AND a <= ' '::text ORDER BY id
+= ()
+: 23
+SELECT id FROM c WHERE a >= ' ' AND a < 'xz' ORDER BY id
+= (1|2|3|4|6|8|9)
+: 23
+SELECT count(*) FROM p WHERE k = ' '
+= (0)
+: 20
+UPDATE c SET n = 9 WHERE k = ' ' ;; SELECT id FROM c WHERE n = 9
+= UPDATE 1 ;; (1|2|3|6)
+: 23
+DELETE FROM c WHERE a = ' ' ;; SELECT count(*) FROM c
+= DELETE 0 ;; (9)
+: 20
+SELECT id FROM c WHERE v = 'ş'::char(4) ORDER BY id
+= (7)
+: 23
+SELECT id FROM c WHERE k IS NOT DISTINCT FROM 'ş' ORDER BY id
+= (7)
+: 23
+SELECT id FROM c WHERE a = 'x' AND n = 1 AND k > 'ş' ORDER BY id
+= ()
+: 23
+SELECT id FROM c WHERE n = 1 AND a > 'ş' ORDER BY id
+= ()
+: 23
+SELECT id FROM c WHERE n = 1 AND a <= 'ş'::text ORDER BY id
+= (4|8|9)
+: 23
+SELECT id FROM c WHERE a >= 'ş' AND a < 'xz' ORDER BY id
+= ()
+: 23
+SELECT count(*) FROM p WHERE k = 'ş'
+= (0)
+: 20
+UPDATE c SET n = 9 WHERE k = 'ş' ;; SELECT id FROM c WHERE n = 9
+= UPDATE 1 ;; (1|2|3|6|7)
+: 23
+DELETE FROM c WHERE a = 'ş' ;; SELECT count(*) FROM c
+= DELETE 0 ;; (9)
+: 20
+SELECT id FROM c WHERE v = NULL::char(4) ORDER BY id
+= ()
+: 23
+SELECT id FROM c WHERE k IS NOT DISTINCT FROM NULL ORDER BY id
+= (8)
+: 23
+SELECT id FROM c WHERE a = 'x' AND n = 1 AND k > NULL ORDER BY id
+= ()
+: 23
+SELECT id FROM c WHERE n = 1 AND a > NULL ORDER BY id
+= ()
+: 23
+SELECT id FROM c WHERE n = 1 AND a <= NULL::text ORDER BY id
+= ()
+: 23
+SELECT id FROM c WHERE a >= NULL AND a < 'xz' ORDER BY id
+= ()
+: 23
+SELECT count(*) FROM p WHERE k = NULL
+= (0)
+: 20
+UPDATE c SET n = 9 WHERE k = NULL ;; SELECT id FROM c WHERE n = 9
+= UPDATE 0 ;; (1|2|3|6|7)
+: 23
+DELETE FROM c WHERE a = NULL ;; SELECT count(*) FROM c
+= DELETE 0 ;; (9)
+: 20
+
+# lists and arrays
+SELECT id FROM c WHERE k IN ('a','ab') ORDER BY id
+= (1|4)
+: 23
+SELECT id FROM c WHERE k NOT IN ('a','ab') ORDER BY id
+= (2|3|6|7|9|10)
+: 23
+SELECT id FROM c WHERE a IN ('a','ab', 'x', 'xy ') ORDER BY id
+= (1|2|3|6|8)
+: 23
+SELECT id FROM c WHERE 'a' IN (k, 'a') ORDER BY id
+= (1|2|3|4|6|7|8|9|10)
+: 23
+SELECT id FROM c WHERE k IN ('a ','abcde') ORDER BY id
+= (1)
+: 23
+SELECT id FROM c WHERE k NOT IN ('a ','abcde') ORDER BY id
+= (2|3|4|6|7|9|10)
+: 23
+SELECT id FROM c WHERE a IN ('a ','abcde', 'x', 'xy ') ORDER BY id
+= (1|2|3|6|8)
+: 23
+SELECT id FROM c WHERE 'a' IN (k, 'a ') ORDER BY id
+= (1)
+: 23
+SELECT id FROM c WHERE k IN ('a'::text,'ab '::text) ORDER BY id
+= (1|4)
+: 23
+SELECT id FROM c WHERE k NOT IN ('a'::text,'ab '::text) ORDER BY id
+= (2|3|6|7|9|10)
+: 23
+SELECT id FROM c WHERE a IN ('a'::text,'ab '::text, 'x', 'xy ') ORDER BY id
+= (1|2|3|6|8)
+: 23
+SELECT id FROM c WHERE 'a' IN (k, 'a'::text) ORDER BY id
+= (1|2|3|4|6|7|8|9|10)
+: 23
+SELECT id FROM c WHERE k IN ('a ', 'ab '::text, NULL) ORDER BY id
+= (1|4)
+: 23
+SELECT id FROM c WHERE k NOT IN ('a ', 'ab '::text, NULL) ORDER BY id
+= ()
+: 23
+SELECT id FROM c WHERE a IN ('a ', 'ab '::text, NULL, 'x', 'xy ') ORDER BY id
+= (1|2|3|6|8)
+: 23
+SELECT id FROM c WHERE 'a' IN (k, 'a ') ORDER BY id
+= (1)
+: 23
+SELECT id FROM c WHERE k IN ('a','b','c','d','e','f','g','h','ş','i') ORDER BY id
+= (1|7|10)
+: 23
+SELECT id FROM c WHERE k NOT IN ('a','b','c','d','e','f','g','h','ş','i') ORDER BY id
+= (2|3|4|6|9)
+: 23
+SELECT id FROM c WHERE a IN ('a','b','c','d','e','f','g','h','ş','i', 'x', 'xy ') ORDER BY id
+= (1|2|3|6|8)
+: 23
+SELECT id FROM c WHERE 'a' IN (k, 'a') ORDER BY id
+= (1|2|3|4|6|7|8|9|10)
+: 23
+SELECT id FROM c WHERE k IN ('a ','b ',E'a\t','d','e','f','g','h ','i','abcd ') ORDER BY id
+= (1|2|10)
+: 23
+SELECT id FROM c WHERE k NOT IN ('a ','b ',E'a\t','d','e','f','g','h ','i','abcd ') ORDER BY id
+= (3|4|6|7|9)
+: 23
+SELECT id FROM c WHERE a IN ('a ','b ',E'a\t','d','e','f','g','h ','i','abcd ', 'x', 'xy ') ORDER BY id
+= (1|2|3|6|8)
+: 23
+SELECT id FROM c WHERE 'a' IN (k, 'a ') ORDER BY id
+= (1)
+: 23
+SELECT id FROM c WHERE k IN ('a'::char(2),'b'::varchar(3)) ORDER BY id
+= (1|10)
+: 23
+SELECT id FROM c WHERE k NOT IN ('a'::char(2),'b'::varchar(3)) ORDER BY id
+= (2|3|4|6|7|9)
+: 23
+SELECT id FROM c WHERE a IN ('a'::char(2),'b'::varchar(3), 'x', 'xy ') ORDER BY id
+= (1|2|3|6|8)
+: 23
+SELECT id FROM c WHERE 'a' IN (k, 'a'::char(2)) ORDER BY id
+= (1|2|3|4|6|7|8|9|10)
+: 23
+SELECT id FROM c WHERE k IN ('a', upper('b'), lower('AB')) ORDER BY id
+= (1|4)
+: 23
+SELECT id FROM c WHERE k NOT IN ('a', upper('b'), lower('AB')) ORDER BY id
+= (2|3|6|7|9|10)
+: 23
+SELECT id FROM c WHERE a IN ('a', upper('b'), lower('AB'), 'x', 'xy ') ORDER BY id
+= (1|2|3|6|8)
+: 23
+SELECT id FROM c WHERE 'a' IN (k, 'a') ORDER BY id
+= (1|2|3|4|6|7|8|9|10)
+: 23
+SELECT id FROM c WHERE k = ANY('{a,ab}') ORDER BY id
+= (1|4)
+: 23
+SELECT id FROM c WHERE k <> ALL('{a,ab}') ORDER BY id
+= (2|3|6|7|9|10)
+: 23
+SELECT id FROM c WHERE k < ANY('{a,ab}') ORDER BY id
+= (1|2|3|6|9)
+: 23
+SELECT id FROM c WHERE v = ANY('{a,ab}') ORDER BY id
+= (1|4)
+: 23
+SELECT id FROM c WHERE a = ANY('{a,ab}') AND n = 1 ORDER BY id
+= ()
+: 23
+SELECT id FROM c WHERE k = ANY('{"a ",ab,NULL}') ORDER BY id
+= (1|4)
+: 23
+SELECT id FROM c WHERE k <> ALL('{"a ",ab,NULL}') ORDER BY id
+= ()
+: 23
+SELECT id FROM c WHERE k < ANY('{"a ",ab,NULL}') ORDER BY id
+= (1|2|3|6|9)
+: 23
+SELECT id FROM c WHERE v = ANY('{"a ",ab,NULL}') ORDER BY id
+= (2|4)
+: 23
+SELECT id FROM c WHERE a = ANY('{"a ",ab,NULL}') AND n = 1 ORDER BY id
+= ()
+: 23
+SELECT id FROM c WHERE k = ANY(ARRAY['a ','ab']) ORDER BY id
+= (4)
+: 23
+SELECT id FROM c WHERE k <> ALL(ARRAY['a ','ab']) ORDER BY id
+= (1|2|3|6|7|9|10)
+: 23
+SELECT id FROM c WHERE k < ANY(ARRAY['a ','ab']) ORDER BY id
+= (1|2|3|6|9)
+: 23
+SELECT id FROM c WHERE v = ANY(ARRAY['a ','ab']) ORDER BY id
+= (2|4)
+: 23
+SELECT id FROM c WHERE a = ANY(ARRAY['a ','ab']) AND n = 1 ORDER BY id
+= ()
+: 23
+SELECT id FROM c WHERE k = ANY(ARRAY['a ','ab']::text[]) ORDER BY id
+= (4)
+: 23
+SELECT id FROM c WHERE k <> ALL(ARRAY['a ','ab']::text[]) ORDER BY id
+= (1|2|3|6|7|9|10)
+: 23
+SELECT id FROM c WHERE k < ANY(ARRAY['a ','ab']::text[]) ORDER BY id
+= (1|2|3|6|9)
+: 23
+SELECT id FROM c WHERE v = ANY(ARRAY['a ','ab']::text[]) ORDER BY id
+= (2|4)
+: 23
+SELECT id FROM c WHERE a = ANY(ARRAY['a ','ab']::text[]) AND n = 1 ORDER BY id
+= ()
+: 23
+SELECT id FROM c WHERE k = ANY(ARRAY['a','ab']::char(3)[]) ORDER BY id
+= (1|4)
+: 23
+SELECT id FROM c WHERE k <> ALL(ARRAY['a','ab']::char(3)[]) ORDER BY id
+= (2|3|6|7|9|10)
+: 23
+SELECT id FROM c WHERE k < ANY(ARRAY['a','ab']::char(3)[]) ORDER BY id
+= (1|2|3|6|9)
+: 23
+SELECT id FROM c WHERE v = ANY(ARRAY['a','ab']::char(3)[]) ORDER BY id
+= (1|2|4)
+: 23
+SELECT id FROM c WHERE a = ANY(ARRAY['a','ab']::char(3)[]) AND n = 1 ORDER BY id
+= ()
+: 23
+SELECT id FROM c WHERE k = ANY(ARRAY['a ','b']::varchar(3)[]) ORDER BY id
+= (1|10)
+: 23
+SELECT id FROM c WHERE k <> ALL(ARRAY['a ','b']::varchar(3)[]) ORDER BY id
+= (2|3|4|6|7|9)
+: 23
+SELECT id FROM c WHERE k < ANY(ARRAY['a ','b']::varchar(3)[]) ORDER BY id
+= (1|2|3|4|6|9)
+: 23
+SELECT id FROM c WHERE v = ANY(ARRAY['a ','b']::varchar(3)[]) ORDER BY id
+= (2|3)
+: 23
+SELECT id FROM c WHERE a = ANY(ARRAY['a ','b']::varchar(3)[]) AND n = 1 ORDER BY id
+= ()
+: 23
+SELECT id FROM c WHERE k = ANY('{}') ORDER BY id
+= ()
+: 23
+SELECT id FROM c WHERE k <> ALL('{}') ORDER BY id
+= (1|2|3|4|6|7|8|9|10)
+: 23
+SELECT id FROM c WHERE k < ANY('{}') ORDER BY id
+= ()
+: 23
+SELECT id FROM c WHERE v = ANY('{}') ORDER BY id
+= ()
+: 23
+SELECT id FROM c WHERE a = ANY('{}') AND n = 1 ORDER BY id
+= ()
+: 23
+SELECT id FROM c WHERE k = ANY(NULL::text[]) ORDER BY id
+= ()
+: 23
+SELECT id FROM c WHERE k <> ALL(NULL::text[]) ORDER BY id
+= ()
+: 23
+SELECT id FROM c WHERE k < ANY(NULL::text[]) ORDER BY id
+= ()
+: 23
+SELECT id FROM c WHERE v = ANY(NULL::text[]) ORDER BY id
+= ()
+: 23
+SELECT id FROM c WHERE a = ANY(NULL::text[]) AND n = 1 ORDER BY id
+= ()
+: 23
+SELECT id FROM c WHERE k = ANY(ARRAY['a','b']::bpchar[]) ORDER BY id
+= (1|10)
+: 23
+SELECT id FROM c WHERE k <> ALL(ARRAY['a','b']::bpchar[]) ORDER BY id
+= (2|3|4|6|7|9)
+: 23
+SELECT id FROM c WHERE k < ANY(ARRAY['a','b']::bpchar[]) ORDER BY id
+= (1|2|3|4|6|9)
+: 23
+SELECT id FROM c WHERE v = ANY(ARRAY['a','b']::bpchar[]) ORDER BY id
+= (1|2|3)
+: 23
+SELECT id FROM c WHERE a = ANY(ARRAY['a','b']::bpchar[]) AND n = 1 ORDER BY id
+= ()
+: 23
+SELECT id FROM c WHERE 'a' = ANY(ARRAY[k]) ORDER BY id
+= (1)
+: 23
+SELECT id FROM c WHERE 'a ' = ANY(ARRAY[k]) ORDER BY id
+= (1)
+: 23
+SELECT id FROM c WHERE 'a '::text = ANY(ARRAY[k]) ORDER BY id
+= ()
+: 23
+SELECT id FROM c WHERE k = 5 ORDER BY id
+= !42883
+SELECT id FROM c WHERE k IN (5, 6) ORDER BY id
+= !42883
+SELECT id FROM c WHERE k IN ('a', 5) ORDER BY id
+= !42883
+
+# joins and foreign keys
+SELECT c.id, p.m FROM c JOIN p ON c.k = p.k ORDER BY 1, 2
+= (1,1|4,2)
+: 23,23
+SELECT p.m, c.id FROM p JOIN c ON c.k = p.k WHERE p.m < 3 ORDER BY 1, 2
+= (1,1|2,4)
+: 23,23
+SELECT c.id, p.m FROM c LEFT JOIN p ON c.k = p.k ORDER BY 1, 2
+= (1,1|2,NULL|3,NULL|4,2|6,NULL|7,NULL|8,NULL|9,NULL|10,NULL)
+: 23,23
+SELECT p.m, c.id FROM p LEFT JOIN c ON c.k = p.k WHERE p.m < 3 ORDER BY 1, 2
+= (1,1|2,4)
+: 23,23
+SELECT c.id, t.id FROM c JOIN t ON c.k = t.x ORDER BY 1, 2
+= (1,1|2,3|6,6)
+: 23,23
+SELECT t.id, c.id FROM t JOIN c ON c.k = t.x WHERE t.id < 3 ORDER BY 1, 2
+= (1,1)
+: 23,23
+SELECT c.id, t.id FROM c LEFT JOIN t ON c.k = t.x ORDER BY 1, 2
+= (1,1|2,3|3,NULL|4,NULL|6,6|7,NULL|8,NULL|9,NULL|10,NULL)
+: 23,23
+SELECT t.id, c.id FROM t LEFT JOIN c ON c.k = t.x WHERE t.id < 3 ORDER BY 1, 2
+= (1,1|2,NULL)
+: 23,23
+SELECT c.id, t.id FROM c JOIN t ON t.x = c.k ORDER BY 1, 2
+= (1,1|2,3|6,6)
+: 23,23
+SELECT t.id, c.id FROM t JOIN c ON t.x = c.k WHERE t.id < 3 ORDER BY 1, 2
+= (1,1)
+: 23,23
+SELECT c.id, t.id FROM c LEFT JOIN t ON t.x = c.k ORDER BY 1, 2
+= (1,1|2,3|3,NULL|4,NULL|6,6|7,NULL|8,NULL|9,NULL|10,NULL)
+: 23,23
+SELECT t.id, c.id FROM t LEFT JOIN c ON t.x = c.k WHERE t.id < 3 ORDER BY 1, 2
+= (1,1|2,NULL)
+: 23,23
+SELECT c.id, p.m FROM c JOIN p ON c.v = p.k ORDER BY 1, 2
+= (1,1|2,1|4,2)
+: 23,23
+SELECT p.m, c.id FROM p JOIN c ON c.v = p.k WHERE p.m < 3 ORDER BY 1, 2
+= (1,1|1,2|2,4)
+: 23,23
+SELECT c.id, p.m FROM c LEFT JOIN p ON c.v = p.k ORDER BY 1, 2
+= (1,1|2,1|3,NULL|4,2|6,NULL|7,NULL|8,NULL|9,NULL|10,NULL)
+: 23,23
+SELECT p.m, c.id FROM p LEFT JOIN c ON c.v = p.k WHERE p.m < 3 ORDER BY 1, 2
+= (1,1|1,2|2,4)
+: 23,23
+SELECT c.id, p.m FROM c JOIN p ON c.k < p.k ORDER BY 1, 2
+= (1,2|1,3|2,2|2,3|3,2|3,3|4,3|6,1|6,2|6,3|9,2|9,3)
+: 23,23
+SELECT p.m, c.id FROM p JOIN c ON c.k < p.k WHERE p.m < 3 ORDER BY 1, 2
+= (1,6|2,1|2,2|2,3|2,6|2,9)
+: 23,23
+SELECT c.id, p.m FROM c LEFT JOIN p ON c.k < p.k ORDER BY 1, 2
+= (1,2|1,3|2,2|2,3|3,2|3,3|4,3|6,1|6,2|6,3|7,NULL|8,NULL|9,2|9,3|10,NULL)
+: 23,23
+SELECT p.m, c.id FROM p LEFT JOIN c ON c.k < p.k WHERE p.m < 3 ORDER BY 1, 2
+= (1,6|2,1|2,2|2,3|2,6|2,9)
+: 23,23
+SELECT c.id, t.id FROM c JOIN t ON c.a = t.x ORDER BY 1, 2
+= ()
+: 23,23
+SELECT t.id, c.id FROM t JOIN c ON c.a = t.x WHERE t.id < 3 ORDER BY 1, 2
+= ()
+: 23,23
+SELECT c.id, t.id FROM c LEFT JOIN t ON c.a = t.x ORDER BY 1, 2
+= (1,NULL|2,NULL|3,NULL|4,NULL|6,NULL|7,NULL|8,NULL|9,NULL|10,NULL)
+: 23,23
+SELECT t.id, c.id FROM t LEFT JOIN c ON c.a = t.x WHERE t.id < 3 ORDER BY 1, 2
+= (1,NULL|2,NULL)
+: 23,23
+SELECT c.id, r.id FROM c JOIN r ON c.k = r.k ORDER BY 1, 2
+= (1,1|4,2)
+: 23,23
+SELECT r.id, c.id FROM r JOIN c ON c.k = r.k WHERE r.id < 3 ORDER BY 1, 2
+= (1,1|2,4)
+: 23,23
+SELECT c.id, r.id FROM c LEFT JOIN r ON c.k = r.k ORDER BY 1, 2
+= (1,1|2,NULL|3,NULL|4,2|6,NULL|7,NULL|8,NULL|9,NULL|10,NULL)
+: 23,23
+SELECT r.id, c.id FROM r LEFT JOIN c ON c.k = r.k WHERE r.id < 3 ORDER BY 1, 2
+= (1,1|2,4)
+: 23,23
+SELECT id FROM c WHERE k IN (SELECT k FROM p) ORDER BY id
+= (1|4)
+: 23
+SELECT id FROM t WHERE x IN (SELECT k FROM c) ORDER BY id
+= (1|3|6)
+: 23
+SELECT id FROM t WHERE EXISTS (SELECT 1 FROM c WHERE c.k = t.x) ORDER BY id
+= (1|3|6)
+: 23
+SELECT id, (SELECT c.id FROM c WHERE c.k = t.x) FROM t ORDER BY id
+= !42702
+INSERT INTO c(id, k) VALUES(20, 'a ')
+= !23505
+INSERT INTO c(id, k) VALUES(20, 'a!  ') ON CONFLICT (k) DO UPDATE SET n = 77 ;; SELECT id FROM c WHERE n = 77
+= INSERT 0 1 ;; (9)
+: 23
+INSERT INTO r VALUES(4, 'ab ') ;; SELECT k FROM r WHERE id = 4
+= INSERT 0 1 ;; (ab  )
+: 1042
+INSERT INTO r VALUES(4, 'zz')
+= !23505
+UPDATE p SET k = 'q' WHERE k = 'a' ;; SELECT id, k FROM r ORDER BY id
+= UPDATE 1 ;; (1,q   |2,ab  |3,NULL|4,ab  )
+: 23,1042
+DELETE FROM p WHERE k = 'ab' ;; SELECT id, k FROM r ORDER BY id
+= DELETE 1 ;; (1,q   |2,NULL|3,NULL|4,NULL)
+: 23,1042
+UPDATE p SET k = 'abcde' WHERE k = 'a'
+= UPDATE 0
+PREPARE q1 AS SELECT id FROM c WHERE k = $1 ;; EXECUTE q1('a ') ;; EXECUTE q1(NULL) ;; DEALLOCATE q1
+= PREPARE ;; (1) ;; () ;; DEALLOCATE
+: 23
+PREPARE q2(text) AS SELECT id FROM c WHERE k = $1 ;; EXECUTE q2('a ') ;; EXECUTE q2('a') ;; DEALLOCATE q2
+= PREPARE ;; () ;; (1) ;; DEALLOCATE
+: 23
+PREPARE q3 AS SELECT id FROM c WHERE k BETWEEN $1 AND $2 ORDER BY id ;; EXECUTE q3('a', 'ab') ;; EXECUTE q3('', E'a\t') ;; DEALLOCATE q3
+= PREPARE ;; (1|2|3|4|9) ;; (1|2|3|6) ;; DEALLOCATE
+: 23
+ALTER TABLE c ALTER k TYPE CHAR(6) ;; SELECT id FROM c WHERE k = 'ab' ;; SELECT id FROM c WHERE k = 'abcd  '
+= ALTER TABLE ;; (4) ;; ()
+: 23
+SELECT min(k), max(k) FROM c WHERE k > 'a'
+= (a    ,ş     )
+: 1042,1042
+MERGE INTO c USING t ON c.k = t.x WHEN MATCHED THEN UPDATE SET n = 50 + t.id ;; SELECT id, n FROM c WHERE n > 50 ORDER BY id
+= MERGE 3 ;; (1,51|2,53|6,56|9,77)
+: 23,23
+
+# the type that values have in common
+SELECT coalesce('a '::char(3), 'a '::char(3)), pg_typeof(coalesce('a '::char(3), 'a '::char(3))), pg_typeof(CASE WHEN true THEN 'a '::char(3) ELSE 'a '::char(3) END), greatest('a '::char(3), 'a '::char(3)), pg_typeof(greatest('a '::char(3), 'a '::char(3)))
+= (a  ,character,character,a  ,character)
+: 1042,2206,2206,1042,2206
+SELECT 'a '::char(3) = 'a '::char(3), 'a '::char(3) || '|' = 'a '::char(3) || '|', nullif('a '::char(3), 'a '::char(3)), 'a '::char(3) IN ('a '::char(3), 'a '::char(3)), 'a '::char(3) IS DISTINCT FROM 'a '::char(3), ('a '::char(3), 1) = ('a '::char(3), 1), CASE 'a '::char(3) WHEN 'a '::char(3) THEN 1 ELSE 0 END, 'a '::char(3) BETWEEN 'a '::char(3) AND 'a '::char(3)
+= (t,t,NULL,t,f,t,1,t)
+: 16,16,1042,16,16,16,23,16
+SELECT x, length(x), pg_typeof(x) FROM (SELECT 'a '::char(3) AS x UNION SELECT 'a '::char(3)) q ORDER BY 1, 2
+= (a  ,1,character)
+: 1042,23,2206
+SELECT array_length(ARRAY['a '::char(3), 'a '::char(3)], 1), pg_typeof(ARRAY['a '::char(3), 'a '::char(3)]), 'a '::char(3) IN (SELECT 'a '::char(3)), 'a '::char(3) = ANY(ARRAY['a '::char(3)]), 'a '::char(3) = ALL(SELECT 'a '::char(3))
+= (2,character[],t,t,t)
+: 23,2206,16,16,16
+SELECT coalesce('a '::char(3), 'a '::varchar(4)), pg_typeof(coalesce('a '::char(3), 'a '::varchar(4))), pg_typeof(CASE WHEN true THEN 'a '::char(3) ELSE 'a '::varchar(4) END), greatest('a '::char(3), 'a '::varchar(4)), pg_typeof(greatest('a '::char(3), 'a '::varchar(4)))
+= (a  ,character,character varying,a  ,character)
+: 1042,2206,2206,1042,2206
+SELECT 'a '::char(3) = 'a '::varchar(4), 'a '::char(3) || '|' = 'a '::varchar(4) || '|', nullif('a '::char(3), 'a '::varchar(4)), 'a '::char(3) IN ('a '::varchar(4), 'a '::varchar(4)), 'a '::char(3) IS DISTINCT FROM 'a '::varchar(4), ('a '::char(3), 1) = ('a '::varchar(4), 1), CASE 'a '::char(3) WHEN 'a '::varchar(4) THEN 1 ELSE 0 END, 'a '::char(3) BETWEEN 'a '::varchar(4) AND 'a '::varchar(4)
+= (t,f,NULL,t,f,t,1,t)
+: 16,16,1042,16,16,16,23,16
+SELECT x, length(x), pg_typeof(x) FROM (SELECT 'a '::char(3) AS x UNION SELECT 'a '::varchar(4)) q ORDER BY 1, 2
+= (a  ,1,character)
+: 1042,23,2206
+SELECT array_length(ARRAY['a '::char(3), 'a '::varchar(4)], 1), pg_typeof(ARRAY['a '::char(3), 'a '::varchar(4)]), 'a '::char(3) IN (SELECT 'a '::varchar(4)), 'a '::char(3) = ANY(ARRAY['a '::varchar(4)]), 'a '::char(3) = ALL(SELECT 'a '::varchar(4))
+= (2,character[],t,t,t)
+: 23,2206,16,16,16
+SELECT coalesce('a '::char(3), 'a '::text), pg_typeof(coalesce('a '::char(3), 'a '::text)), pg_typeof(CASE WHEN true THEN 'a '::char(3) ELSE 'a '::text END), greatest('a '::char(3), 'a '::text), pg_typeof(greatest('a '::char(3), 'a '::text))
+= (a  ,character,text,a  ,character)
+: 1042,2206,2206,1042,2206
+SELECT 'a '::char(3) = 'a '::text, 'a '::char(3) || '|' = 'a '::text || '|', nullif('a '::char(3), 'a '::text), 'a '::char(3) IN ('a '::text, 'a '::text), 'a '::char(3) IS DISTINCT FROM 'a '::text, ('a '::char(3), 1) = ('a '::text, 1), CASE 'a '::char(3) WHEN 'a '::text THEN 1 ELSE 0 END, 'a '::char(3) BETWEEN 'a '::text AND 'a '::text
+= (f,f,a,t,t,f,0,f)
+: 16,16,25,16,16,16,23,16
+SELECT x, length(x), pg_typeof(x) FROM (SELECT 'a '::char(3) AS x UNION SELECT 'a '::text) q ORDER BY 1, 2
+= (a  ,1,character)
+: 1042,23,2206
+SELECT array_length(ARRAY['a '::char(3), 'a '::text], 1), pg_typeof(ARRAY['a '::char(3), 'a '::text]), 'a '::char(3) IN (SELECT 'a '::text), 'a '::char(3) = ANY(ARRAY['a '::text]), 'a '::char(3) = ALL(SELECT 'a '::text)
+= (2,character[],f,f,f)
+: 23,2206,16,16,16
+SELECT coalesce('a '::char(3), 'a '::name), pg_typeof(coalesce('a '::char(3), 'a '::name)), pg_typeof(CASE WHEN true THEN 'a '::char(3) ELSE 'a '::name END), greatest('a '::char(3), 'a '::name), pg_typeof(greatest('a '::char(3), 'a '::name))
+= (a,name,name,a ,name)
+: 19,2206,2206,19,2206
+SELECT 'a '::char(3) = 'a '::name, 'a '::char(3) || '|' = 'a '::name || '|', nullif('a '::char(3), 'a '::name), 'a '::char(3) IN ('a '::name, 'a '::name), 'a '::char(3) IS DISTINCT FROM 'a '::name, ('a '::char(3), 1) = ('a '::name, 1), CASE 'a '::char(3) WHEN 'a '::name THEN 1 ELSE 0 END, 'a '::char(3) BETWEEN 'a '::name AND 'a '::name
+= (f,f,a,f,t,f,0,f)
+: 16,16,25,16,16,16,23,16
+SELECT x, length(x), pg_typeof(x) FROM (SELECT 'a '::char(3) AS x UNION SELECT 'a '::name) q ORDER BY 1, 2
+= (a,1,name|a ,2,name)
+: 19,23,2206
+SELECT array_length(ARRAY['a '::char(3), 'a '::name], 1), pg_typeof(ARRAY['a '::char(3), 'a '::name]), 'a '::char(3) IN (SELECT 'a '::name), 'a '::char(3) = ANY(ARRAY['a '::name]), 'a '::char(3) = ALL(SELECT 'a '::name)
+= (2,name[],f,f,f)
+: 23,2206,16,16,16
+SELECT coalesce('a '::char(3), 'a '), pg_typeof(coalesce('a '::char(3), 'a ')), pg_typeof(CASE WHEN true THEN 'a '::char(3) ELSE 'a ' END), greatest('a '::char(3), 'a '), pg_typeof(greatest('a '::char(3), 'a '))
+= (a  ,character,character,a  ,character)
+: 1042,2206,2206,1042,2206
+SELECT 'a '::char(3) = 'a ', 'a '::char(3) || '|' = 'a ' || '|', nullif('a '::char(3), 'a '), 'a '::char(3) IN ('a ', 'a '), 'a '::char(3) IS DISTINCT FROM 'a ', ('a '::char(3), 1) = ('a ', 1), CASE 'a '::char(3) WHEN 'a ' THEN 1 ELSE 0 END, 'a '::char(3) BETWEEN 'a ' AND 'a '
+= (t,f,NULL,t,f,t,1,t)
+: 16,16,1042,16,16,16,23,16
+SELECT x, length(x), pg_typeof(x) FROM (SELECT 'a '::char(3) AS x UNION SELECT 'a ') q ORDER BY 1, 2
+= (a  ,1,character)
+: 1042,23,2206
+SELECT array_length(ARRAY['a '::char(3), 'a '], 1), pg_typeof(ARRAY['a '::char(3), 'a ']), 'a '::char(3) IN (SELECT 'a '), 'a '::char(3) = ANY(ARRAY['a ']), 'a '::char(3) = ALL(SELECT 'a ')
+= (2,character[],f,f,f)
+: 23,2206,16,16,16
+SELECT coalesce('a '::char(3), 'a '::bpchar), pg_typeof(coalesce('a '::char(3), 'a '::bpchar)), pg_typeof(CASE WHEN true THEN 'a '::char(3) ELSE 'a '::bpchar END), greatest('a '::char(3), 'a '::bpchar), pg_typeof(greatest('a '::char(3), 'a '::bpchar))
+= (a  ,character,character,a  ,character)
+: 1042,2206,2206,1042,2206
+SELECT 'a '::char(3) = 'a '::bpchar, 'a '::char(3) || '|' = 'a '::bpchar || '|', nullif('a '::char(3), 'a '::bpchar), 'a '::char(3) IN ('a '::bpchar, 'a '::bpchar), 'a '::char(3) IS DISTINCT FROM 'a '::bpchar, ('a '::char(3), 1) = ('a '::bpchar, 1), CASE 'a '::char(3) WHEN 'a '::bpchar THEN 1 ELSE 0 END, 'a '::char(3) BETWEEN 'a '::bpchar AND 'a '::bpchar
+= (t,t,NULL,t,f,t,1,t)
+: 16,16,1042,16,16,16,23,16
+SELECT x, length(x), pg_typeof(x) FROM (SELECT 'a '::char(3) AS x UNION SELECT 'a '::bpchar) q ORDER BY 1, 2
+= (a  ,1,character)
+: 1042,23,2206
+SELECT array_length(ARRAY['a '::char(3), 'a '::bpchar], 1), pg_typeof(ARRAY['a '::char(3), 'a '::bpchar]), 'a '::char(3) IN (SELECT 'a '::bpchar), 'a '::char(3) = ANY(ARRAY['a '::bpchar]), 'a '::char(3) = ALL(SELECT 'a '::bpchar)
+= (2,character[],t,t,t)
+: 23,2206,16,16,16
+SELECT coalesce('a '::varchar(4), 'a '::char(3)), pg_typeof(coalesce('a '::varchar(4), 'a '::char(3))), pg_typeof(CASE WHEN true THEN 'a '::varchar(4) ELSE 'a '::char(3) END), greatest('a '::varchar(4), 'a '::char(3)), pg_typeof(greatest('a '::varchar(4), 'a '::char(3)))
+= (a ,character varying,character,a ,character varying)
+: 1043,2206,2206,1043,2206
+SELECT 'a '::varchar(4) = 'a '::char(3), 'a '::varchar(4) || '|' = 'a '::char(3) || '|', nullif('a '::varchar(4), 'a '::char(3)), 'a '::varchar(4) IN ('a '::char(3), 'a '::char(3)), 'a '::varchar(4) IS DISTINCT FROM 'a '::char(3), ('a '::varchar(4), 1) = ('a '::char(3), 1), CASE 'a '::varchar(4) WHEN 'a '::char(3) THEN 1 ELSE 0 END, 'a '::varchar(4) BETWEEN 'a '::char(3) AND 'a '::char(3)
+= (t,f,NULL,f,f,t,1,t)
+: 16,16,1042,16,16,16,23,16
+SELECT x, length(x), pg_typeof(x) FROM (SELECT 'a '::varchar(4) AS x UNION SELECT 'a '::char(3)) q ORDER BY 1, 2
+= (a,1,character varying|a ,2,character varying)
+: 1043,23,2206
+SELECT array_length(ARRAY['a '::varchar(4), 'a '::char(3)], 1), pg_typeof(ARRAY['a '::varchar(4), 'a '::char(3)]), 'a '::varchar(4) IN (SELECT 'a '::char(3)), 'a '::varchar(4) = ANY(ARRAY['a '::char(3)]), 'a '::varchar(4) = ALL(SELECT 'a '::char(3))
+= (2,character varying[],t,t,t)
+: 23,2206,16,16,16
+SELECT coalesce('a '::varchar(4), 'a '::varchar(4)), pg_typeof(coalesce('a '::varchar(4), 'a '::varchar(4))), pg_typeof(CASE WHEN true THEN 'a '::varchar(4) ELSE 'a '::varchar(4) END), greatest('a '::varchar(4), 'a '::varchar(4)), pg_typeof(greatest('a '::varchar(4), 'a '::varchar(4)))
+= (a ,character varying,character varying,a ,character varying)
+: 1043,2206,2206,1043,2206
+SELECT 'a '::varchar(4) = 'a '::varchar(4), 'a '::varchar(4) || '|' = 'a '::varchar(4) || '|', nullif('a '::varchar(4), 'a '::varchar(4)), 'a '::varchar(4) IN ('a '::varchar(4), 'a '::varchar(4)), 'a '::varchar(4) IS DISTINCT FROM 'a '::varchar(4), ('a '::varchar(4), 1) = ('a '::varchar(4), 1), CASE 'a '::varchar(4) WHEN 'a '::varchar(4) THEN 1 ELSE 0 END, 'a '::varchar(4) BETWEEN 'a '::varchar(4) AND 'a '::varchar(4)
+= (t,t,NULL,t,f,t,1,t)
+: 16,16,25,16,16,16,23,16
+SELECT x, length(x), pg_typeof(x) FROM (SELECT 'a '::varchar(4) AS x UNION SELECT 'a '::varchar(4)) q ORDER BY 1, 2
+= (a ,2,character varying)
+: 1043,23,2206
+SELECT array_length(ARRAY['a '::varchar(4), 'a '::varchar(4)], 1), pg_typeof(ARRAY['a '::varchar(4), 'a '::varchar(4)]), 'a '::varchar(4) IN (SELECT 'a '::varchar(4)), 'a '::varchar(4) = ANY(ARRAY['a '::varchar(4)]), 'a '::varchar(4) = ALL(SELECT 'a '::varchar(4))
+= (2,character varying[],t,t,t)
+: 23,2206,16,16,16
+SELECT coalesce('a '::varchar(4), 'a '::text), pg_typeof(coalesce('a '::varchar(4), 'a '::text)), pg_typeof(CASE WHEN true THEN 'a '::varchar(4) ELSE 'a '::text END), greatest('a '::varchar(4), 'a '::text), pg_typeof(greatest('a '::varchar(4), 'a '::text))
+= (a ,character varying,text,a ,character varying)
+: 1043,2206,2206,1043,2206
+SELECT 'a '::varchar(4) = 'a '::text, 'a '::varchar(4) || '|' = 'a '::text || '|', nullif('a '::varchar(4), 'a '::text), 'a '::varchar(4) IN ('a '::text, 'a '::text), 'a '::varchar(4) IS DISTINCT FROM 'a '::text, ('a '::varchar(4), 1) = ('a '::text, 1), CASE 'a '::varchar(4) WHEN 'a '::text THEN 1 ELSE 0 END, 'a '::varchar(4) BETWEEN 'a '::text AND 'a '::text
+= (t,t,NULL,t,f,t,1,t)
+: 16,16,25,16,16,16,23,16
+SELECT x, length(x), pg_typeof(x) FROM (SELECT 'a '::varchar(4) AS x UNION SELECT 'a '::text) q ORDER BY 1, 2
+= (a ,2,character varying)
+: 1043,23,2206
+SELECT array_length(ARRAY['a '::varchar(4), 'a '::text], 1), pg_typeof(ARRAY['a '::varchar(4), 'a '::text]), 'a '::varchar(4) IN (SELECT 'a '::text), 'a '::varchar(4) = ANY(ARRAY['a '::text]), 'a '::varchar(4) = ALL(SELECT 'a '::text)
+= (2,character varying[],t,t,t)
+: 23,2206,16,16,16
+SELECT coalesce('a '::varchar(4), 'a '::name), pg_typeof(coalesce('a '::varchar(4), 'a '::name)), pg_typeof(CASE WHEN true THEN 'a '::varchar(4) ELSE 'a '::name END), greatest('a '::varchar(4), 'a '::name), pg_typeof(greatest('a '::varchar(4), 'a '::name))
+= (a ,name,name,a ,name)
+: 19,2206,2206,19,2206
+SELECT 'a '::varchar(4) = 'a '::name, 'a '::varchar(4) || '|' = 'a '::name || '|', nullif('a '::varchar(4), 'a '::name), 'a '::varchar(4) IN ('a '::name, 'a '::name), 'a '::varchar(4) IS DISTINCT FROM 'a '::name, ('a '::varchar(4), 1) = ('a '::name, 1), CASE 'a '::varchar(4) WHEN 'a '::name THEN 1 ELSE 0 END, 'a '::varchar(4) BETWEEN 'a '::name AND 'a '::name
+= (t,t,NULL,t,f,t,1,t)
+: 16,16,25,16,16,16,23,16
+SELECT x, length(x), pg_typeof(x) FROM (SELECT 'a '::varchar(4) AS x UNION SELECT 'a '::name) q ORDER BY 1, 2
+= (a ,2,name)
+: 19,23,2206
+SELECT array_length(ARRAY['a '::varchar(4), 'a '::name], 1), pg_typeof(ARRAY['a '::varchar(4), 'a '::name]), 'a '::varchar(4) IN (SELECT 'a '::name), 'a '::varchar(4) = ANY(ARRAY['a '::name]), 'a '::varchar(4) = ALL(SELECT 'a '::name)
+= (2,name[],t,t,t)
+: 23,2206,16,16,16
+SELECT coalesce('a '::varchar(4), 'a '), pg_typeof(coalesce('a '::varchar(4), 'a ')), pg_typeof(CASE WHEN true THEN 'a '::varchar(4) ELSE 'a ' END), greatest('a '::varchar(4), 'a '), pg_typeof(greatest('a '::varchar(4), 'a '))
+= (a ,character varying,character varying,a ,character varying)
+: 1043,2206,2206,1043,2206
+SELECT 'a '::varchar(4) = 'a ', 'a '::varchar(4) || '|' = 'a ' || '|', nullif('a '::varchar(4), 'a '), 'a '::varchar(4) IN ('a ', 'a '), 'a '::varchar(4) IS DISTINCT FROM 'a ', ('a '::varchar(4), 1) = ('a ', 1), CASE 'a '::varchar(4) WHEN 'a ' THEN 1 ELSE 0 END, 'a '::varchar(4) BETWEEN 'a ' AND 'a '
+= (t,t,NULL,t,f,t,1,t)
+: 16,16,25,16,16,16,23,16
+SELECT x, length(x), pg_typeof(x) FROM (SELECT 'a '::varchar(4) AS x UNION SELECT 'a ') q ORDER BY 1, 2
+= (a ,2,character varying)
+: 1043,23,2206
+SELECT array_length(ARRAY['a '::varchar(4), 'a '], 1), pg_typeof(ARRAY['a '::varchar(4), 'a ']), 'a '::varchar(4) IN (SELECT 'a '), 'a '::varchar(4) = ANY(ARRAY['a ']), 'a '::varchar(4) = ALL(SELECT 'a ')
+= (2,character varying[],t,t,t)
+: 23,2206,16,16,16
+SELECT coalesce('a '::varchar(4), 'a '::bpchar), pg_typeof(coalesce('a '::varchar(4), 'a '::bpchar)), pg_typeof(CASE WHEN true THEN 'a '::varchar(4) ELSE 'a '::bpchar END), greatest('a '::varchar(4), 'a '::bpchar), pg_typeof(greatest('a '::varchar(4), 'a '::bpchar))
+= (a ,character varying,character,a ,character varying)
+: 1043,2206,2206,1043,2206
+SELECT 'a '::varchar(4) = 'a '::bpchar, 'a '::varchar(4) || '|' = 'a '::bpchar || '|', nullif('a '::varchar(4), 'a '::bpchar), 'a '::varchar(4) IN ('a '::bpchar, 'a '::bpchar), 'a '::varchar(4) IS DISTINCT FROM 'a '::bpchar, ('a '::varchar(4), 1) = ('a '::bpchar, 1), CASE 'a '::varchar(4) WHEN 'a '::bpchar THEN 1 ELSE 0 END, 'a '::varchar(4) BETWEEN 'a '::bpchar AND 'a '::bpchar
+= (t,f,NULL,f,f,t,1,t)
+: 16,16,1042,16,16,16,23,16
+SELECT x, length(x), pg_typeof(x) FROM (SELECT 'a '::varchar(4) AS x UNION SELECT 'a '::bpchar) q ORDER BY 1, 2
+= (a,1,character varying|a ,2,character varying)
+: 1043,23,2206
+SELECT array_length(ARRAY['a '::varchar(4), 'a '::bpchar], 1), pg_typeof(ARRAY['a '::varchar(4), 'a '::bpchar]), 'a '::varchar(4) IN (SELECT 'a '::bpchar), 'a '::varchar(4) = ANY(ARRAY['a '::bpchar]), 'a '::varchar(4) = ALL(SELECT 'a '::bpchar)
+= (2,character varying[],t,t,t)
+: 23,2206,16,16,16
+SELECT coalesce('a '::text, 'a '::char(3)), pg_typeof(coalesce('a '::text, 'a '::char(3))), pg_typeof(CASE WHEN true THEN 'a '::text ELSE 'a '::char(3) END), greatest('a '::text, 'a '::char(3)), pg_typeof(greatest('a '::text, 'a '::char(3)))
+= (a ,text,character,a ,text)
+: 25,2206,2206,25,2206
+SELECT 'a '::text = 'a '::char(3), 'a '::text || '|' = 'a '::char(3) || '|', nullif('a '::text, 'a '::char(3)), 'a '::text IN ('a '::char(3), 'a '::char(3)), 'a '::text IS DISTINCT FROM 'a '::char(3), ('a '::text, 1) = ('a '::char(3), 1), CASE 'a '::text WHEN 'a '::char(3) THEN 1 ELSE 0 END, 'a '::text BETWEEN 'a '::char(3) AND 'a '::char(3)
+= (f,f,a ,f,t,f,0,f)
+: 16,16,25,16,16,16,23,16
+SELECT x, length(x), pg_typeof(x) FROM (SELECT 'a '::text AS x UNION SELECT 'a '::char(3)) q ORDER BY 1, 2
+= (a,1,text|a ,2,text)
+: 25,23,2206
+SELECT array_length(ARRAY['a '::text, 'a '::char(3)], 1), pg_typeof(ARRAY['a '::text, 'a '::char(3)]), 'a '::text IN (SELECT 'a '::char(3)), 'a '::text = ANY(ARRAY['a '::char(3)]), 'a '::text = ALL(SELECT 'a '::char(3))
+= (2,text[],f,f,f)
+: 23,2206,16,16,16
+SELECT coalesce('a '::text, 'a '::varchar(4)), pg_typeof(coalesce('a '::text, 'a '::varchar(4))), pg_typeof(CASE WHEN true THEN 'a '::text ELSE 'a '::varchar(4) END), greatest('a '::text, 'a '::varchar(4)), pg_typeof(greatest('a '::text, 'a '::varchar(4)))
+= (a ,text,character varying,a ,text)
+: 25,2206,2206,25,2206
+SELECT 'a '::text = 'a '::varchar(4), 'a '::text || '|' = 'a '::varchar(4) || '|', nullif('a '::text, 'a '::varchar(4)), 'a '::text IN ('a '::varchar(4), 'a '::varchar(4)), 'a '::text IS DISTINCT FROM 'a '::varchar(4), ('a '::text, 1) = ('a '::varchar(4), 1), CASE 'a '::text WHEN 'a '::varchar(4) THEN 1 ELSE 0 END, 'a '::text BETWEEN 'a '::varchar(4) AND 'a '::varchar(4)
+= (t,t,NULL,t,f,t,1,t)
+: 16,16,25,16,16,16,23,16
+SELECT x, length(x), pg_typeof(x) FROM (SELECT 'a '::text AS x UNION SELECT 'a '::varchar(4)) q ORDER BY 1, 2
+= (a ,2,text)
+: 25,23,2206
+SELECT array_length(ARRAY['a '::text, 'a '::varchar(4)], 1), pg_typeof(ARRAY['a '::text, 'a '::varchar(4)]), 'a '::text IN (SELECT 'a '::varchar(4)), 'a '::text = ANY(ARRAY['a '::varchar(4)]), 'a '::text = ALL(SELECT 'a '::varchar(4))
+= (2,text[],t,t,t)
+: 23,2206,16,16,16
+SELECT coalesce('a '::text, 'a '::text), pg_typeof(coalesce('a '::text, 'a '::text)), pg_typeof(CASE WHEN true THEN 'a '::text ELSE 'a '::text END), greatest('a '::text, 'a '::text), pg_typeof(greatest('a '::text, 'a '::text))
+= (a ,text,text,a ,text)
+: 25,2206,2206,25,2206
+SELECT 'a '::text = 'a '::text, 'a '::text || '|' = 'a '::text || '|', nullif('a '::text, 'a '::text), 'a '::text IN ('a '::text, 'a '::text), 'a '::text IS DISTINCT FROM 'a '::text, ('a '::text, 1) = ('a '::text, 1), CASE 'a '::text WHEN 'a '::text THEN 1 ELSE 0 END, 'a '::text BETWEEN 'a '::text AND 'a '::text
+= (t,t,NULL,t,f,t,1,t)
+: 16,16,25,16,16,16,23,16
+SELECT x, length(x), pg_typeof(x) FROM (SELECT 'a '::text AS x UNION SELECT 'a '::text) q ORDER BY 1, 2
+= (a ,2,text)
+: 25,23,2206
+SELECT array_length(ARRAY['a '::text, 'a '::text], 1), pg_typeof(ARRAY['a '::text, 'a '::text]), 'a '::text IN (SELECT 'a '::text), 'a '::text = ANY(ARRAY['a '::text]), 'a '::text = ALL(SELECT 'a '::text)
+= (2,text[],t,t,t)
+: 23,2206,16,16,16
+SELECT coalesce('a '::text, 'a '::name), pg_typeof(coalesce('a '::text, 'a '::name)), pg_typeof(CASE WHEN true THEN 'a '::text ELSE 'a '::name END), greatest('a '::text, 'a '::name), pg_typeof(greatest('a '::text, 'a '::name))
+= (a ,text,name,a ,text)
+: 25,2206,2206,25,2206
+SELECT 'a '::text = 'a '::name, 'a '::text || '|' = 'a '::name || '|', nullif('a '::text, 'a '::name), 'a '::text IN ('a '::name, 'a '::name), 'a '::text IS DISTINCT FROM 'a '::name, ('a '::text, 1) = ('a '::name, 1), CASE 'a '::text WHEN 'a '::name THEN 1 ELSE 0 END, 'a '::text BETWEEN 'a '::name AND 'a '::name
+= (t,t,NULL,t,f,t,1,t)
+: 16,16,25,16,16,16,23,16
+SELECT x, length(x), pg_typeof(x) FROM (SELECT 'a '::text AS x UNION SELECT 'a '::name) q ORDER BY 1, 2
+= (a ,2,text)
+: 25,23,2206
+SELECT array_length(ARRAY['a '::text, 'a '::name], 1), pg_typeof(ARRAY['a '::text, 'a '::name]), 'a '::text IN (SELECT 'a '::name), 'a '::text = ANY(ARRAY['a '::name]), 'a '::text = ALL(SELECT 'a '::name)
+= (2,text[],t,t,t)
+: 23,2206,16,16,16
+SELECT coalesce('a '::text, 'a '), pg_typeof(coalesce('a '::text, 'a ')), pg_typeof(CASE WHEN true THEN 'a '::text ELSE 'a ' END), greatest('a '::text, 'a '), pg_typeof(greatest('a '::text, 'a '))
+= (a ,text,text,a ,text)
+: 25,2206,2206,25,2206
+SELECT 'a '::text = 'a ', 'a '::text || '|' = 'a ' || '|', nullif('a '::text, 'a '), 'a '::text IN ('a ', 'a '), 'a '::text IS DISTINCT FROM 'a ', ('a '::text, 1) = ('a ', 1), CASE 'a '::text WHEN 'a ' THEN 1 ELSE 0 END, 'a '::text BETWEEN 'a ' AND 'a '
+= (t,t,NULL,t,f,t,1,t)
+: 16,16,25,16,16,16,23,16
+SELECT x, length(x), pg_typeof(x) FROM (SELECT 'a '::text AS x UNION SELECT 'a ') q ORDER BY 1, 2
+= (a ,2,text)
+: 25,23,2206
+SELECT array_length(ARRAY['a '::text, 'a '], 1), pg_typeof(ARRAY['a '::text, 'a ']), 'a '::text IN (SELECT 'a '), 'a '::text = ANY(ARRAY['a ']), 'a '::text = ALL(SELECT 'a ')
+= (2,text[],t,t,t)
+: 23,2206,16,16,16
+SELECT coalesce('a '::text, 'a '::bpchar), pg_typeof(coalesce('a '::text, 'a '::bpchar)), pg_typeof(CASE WHEN true THEN 'a '::text ELSE 'a '::bpchar END), greatest('a '::text, 'a '::bpchar), pg_typeof(greatest('a '::text, 'a '::bpchar))
+= (a ,text,character,a ,text)
+: 25,2206,2206,25,2206
+SELECT 'a '::text = 'a '::bpchar, 'a '::text || '|' = 'a '::bpchar || '|', nullif('a '::text, 'a '::bpchar), 'a '::text IN ('a '::bpchar, 'a '::bpchar), 'a '::text IS DISTINCT FROM 'a '::bpchar, ('a '::text, 1) = ('a '::bpchar, 1), CASE 'a '::text WHEN 'a '::bpchar THEN 1 ELSE 0 END, 'a '::text BETWEEN 'a '::bpchar AND 'a '::bpchar
+= (f,f,a ,f,t,f,0,f)
+: 16,16,25,16,16,16,23,16
+SELECT x, length(x), pg_typeof(x) FROM (SELECT 'a '::text AS x UNION SELECT 'a '::bpchar) q ORDER BY 1, 2
+= (a,1,text|a ,2,text)
+: 25,23,2206
+SELECT array_length(ARRAY['a '::text, 'a '::bpchar], 1), pg_typeof(ARRAY['a '::text, 'a '::bpchar]), 'a '::text IN (SELECT 'a '::bpchar), 'a '::text = ANY(ARRAY['a '::bpchar]), 'a '::text = ALL(SELECT 'a '::bpchar)
+= (2,text[],f,f,f)
+: 23,2206,16,16,16
+SELECT coalesce('a '::name, 'a '::char(3)), pg_typeof(coalesce('a '::name, 'a '::char(3))), pg_typeof(CASE WHEN true THEN 'a '::name ELSE 'a '::char(3) END), greatest('a '::name, 'a '::char(3)), pg_typeof(greatest('a '::name, 'a '::char(3)))
+= (a ,name,name,a ,name)
+: 19,2206,2206,19,2206
+SELECT 'a '::name = 'a '::char(3), 'a '::name || '|' = 'a '::char(3) || '|', nullif('a '::name, 'a '::char(3)), 'a '::name IN ('a '::char(3), 'a '::char(3)), 'a '::name IS DISTINCT FROM 'a '::char(3), ('a '::name, 1) = ('a '::char(3), 1), CASE 'a '::name WHEN 'a '::char(3) THEN 1 ELSE 0 END, 'a '::name BETWEEN 'a '::char(3) AND 'a '::char(3)
+= (f,f,a ,f,t,f,0,f)
+: 16,16,19,16,16,16,23,16
+SELECT x, length(x), pg_typeof(x) FROM (SELECT 'a '::name AS x UNION SELECT 'a '::char(3)) q ORDER BY 1, 2
+= (a,1,name|a ,2,name)
+: 19,23,2206
+SELECT array_length(ARRAY['a '::name, 'a '::char(3)], 1), pg_typeof(ARRAY['a '::name, 'a '::char(3)]), 'a '::name IN (SELECT 'a '::char(3)), 'a '::name = ANY(ARRAY['a '::char(3)]), 'a '::name = ALL(SELECT 'a '::char(3))
+= (2,name[],f,f,f)
+: 23,2206,16,16,16
+SELECT coalesce('a '::name, 'a '::varchar(4)), pg_typeof(coalesce('a '::name, 'a '::varchar(4))), pg_typeof(CASE WHEN true THEN 'a '::name ELSE 'a '::varchar(4) END), greatest('a '::name, 'a '::varchar(4)), pg_typeof(greatest('a '::name, 'a '::varchar(4)))
+= (a ,name,name,a ,name)
+: 19,2206,2206,19,2206
+SELECT 'a '::name = 'a '::varchar(4), 'a '::name || '|' = 'a '::varchar(4) || '|', nullif('a '::name, 'a '::varchar(4)), 'a '::name IN ('a '::varchar(4), 'a '::varchar(4)), 'a '::name IS DISTINCT FROM 'a '::varchar(4), ('a '::name, 1) = ('a '::varchar(4), 1), CASE 'a '::name WHEN 'a '::varchar(4) THEN 1 ELSE 0 END, 'a '::name BETWEEN 'a '::varchar(4) AND 'a '::varchar(4)
+= (t,t,NULL,t,f,t,1,t)
+: 16,16,19,16,16,16,23,16
+SELECT x, length(x), pg_typeof(x) FROM (SELECT 'a '::name AS x UNION SELECT 'a '::varchar(4)) q ORDER BY 1, 2
+= (a ,2,name)
+: 19,23,2206
+SELECT array_length(ARRAY['a '::name, 'a '::varchar(4)], 1), pg_typeof(ARRAY['a '::name, 'a '::varchar(4)]), 'a '::name IN (SELECT 'a '::varchar(4)), 'a '::name = ANY(ARRAY['a '::varchar(4)]), 'a '::name = ALL(SELECT 'a '::varchar(4))
+= (2,name[],t,t,t)
+: 23,2206,16,16,16
+SELECT coalesce('a '::name, 'a '::text), pg_typeof(coalesce('a '::name, 'a '::text)), pg_typeof(CASE WHEN true THEN 'a '::name ELSE 'a '::text END), greatest('a '::name, 'a '::text), pg_typeof(greatest('a '::name, 'a '::text))
+= (a ,name,text,a ,name)
+: 19,2206,2206,19,2206
+SELECT 'a '::name = 'a '::text, 'a '::name || '|' = 'a '::text || '|', nullif('a '::name, 'a '::text), 'a '::name IN ('a '::text, 'a '::text), 'a '::name IS DISTINCT FROM 'a '::text, ('a '::name, 1) = ('a '::text, 1), CASE 'a '::name WHEN 'a '::text THEN 1 ELSE 0 END, 'a '::name BETWEEN 'a '::text AND 'a '::text
+= (t,t,NULL,t,f,t,1,t)
+: 16,16,19,16,16,16,23,16
+SELECT x, length(x), pg_typeof(x) FROM (SELECT 'a '::name AS x UNION SELECT 'a '::text) q ORDER BY 1, 2
+= (a ,2,name)
+: 19,23,2206
+SELECT array_length(ARRAY['a '::name, 'a '::text], 1), pg_typeof(ARRAY['a '::name, 'a '::text]), 'a '::name IN (SELECT 'a '::text), 'a '::name = ANY(ARRAY['a '::text]), 'a '::name = ALL(SELECT 'a '::text)
+= (2,name[],t,t,t)
+: 23,2206,16,16,16
+SELECT coalesce('a '::name, 'a '::name), pg_typeof(coalesce('a '::name, 'a '::name)), pg_typeof(CASE WHEN true THEN 'a '::name ELSE 'a '::name END), greatest('a '::name, 'a '::name), pg_typeof(greatest('a '::name, 'a '::name))
+= (a ,name,name,a ,name)
+: 19,2206,2206,19,2206
+SELECT 'a '::name = 'a '::name, 'a '::name || '|' = 'a '::name || '|', nullif('a '::name, 'a '::name), 'a '::name IN ('a '::name, 'a '::name), 'a '::name IS DISTINCT FROM 'a '::name, ('a '::name, 1) = ('a '::name, 1), CASE 'a '::name WHEN 'a '::name THEN 1 ELSE 0 END, 'a '::name BETWEEN 'a '::name AND 'a '::name
+= (t,t,NULL,t,f,t,1,t)
+: 16,16,19,16,16,16,23,16
+SELECT x, length(x), pg_typeof(x) FROM (SELECT 'a '::name AS x UNION SELECT 'a '::name) q ORDER BY 1, 2
+= (a ,2,name)
+: 19,23,2206
+SELECT array_length(ARRAY['a '::name, 'a '::name], 1), pg_typeof(ARRAY['a '::name, 'a '::name]), 'a '::name IN (SELECT 'a '::name), 'a '::name = ANY(ARRAY['a '::name]), 'a '::name = ALL(SELECT 'a '::name)
+= (2,name[],t,t,t)
+: 23,2206,16,16,16
+SELECT coalesce('a '::name, 'a '), pg_typeof(coalesce('a '::name, 'a ')), pg_typeof(CASE WHEN true THEN 'a '::name ELSE 'a ' END), greatest('a '::name, 'a '), pg_typeof(greatest('a '::name, 'a '))
+= (a ,name,name,a ,name)
+: 19,2206,2206,19,2206
+SELECT 'a '::name = 'a ', 'a '::name || '|' = 'a ' || '|', nullif('a '::name, 'a '), 'a '::name IN ('a ', 'a '), 'a '::name IS DISTINCT FROM 'a ', ('a '::name, 1) = ('a ', 1), CASE 'a '::name WHEN 'a ' THEN 1 ELSE 0 END, 'a '::name BETWEEN 'a ' AND 'a '
+= (t,t,NULL,t,f,t,1,t)
+: 16,16,19,16,16,16,23,16
+SELECT x, length(x), pg_typeof(x) FROM (SELECT 'a '::name AS x UNION SELECT 'a ') q ORDER BY 1, 2
+= (a ,2,name)
+: 19,23,2206
+SELECT array_length(ARRAY['a '::name, 'a '], 1), pg_typeof(ARRAY['a '::name, 'a ']), 'a '::name IN (SELECT 'a '), 'a '::name = ANY(ARRAY['a ']), 'a '::name = ALL(SELECT 'a ')
+= (2,name[],t,t,t)
+: 23,2206,16,16,16
+SELECT coalesce('a '::name, 'a '::bpchar), pg_typeof(coalesce('a '::name, 'a '::bpchar)), pg_typeof(CASE WHEN true THEN 'a '::name ELSE 'a '::bpchar END), greatest('a '::name, 'a '::bpchar), pg_typeof(greatest('a '::name, 'a '::bpchar))
+= (a ,name,name,a ,name)
+: 19,2206,2206,19,2206
+SELECT 'a '::name = 'a '::bpchar, 'a '::name || '|' = 'a '::bpchar || '|', nullif('a '::name, 'a '::bpchar), 'a '::name IN ('a '::bpchar, 'a '::bpchar), 'a '::name IS DISTINCT FROM 'a '::bpchar, ('a '::name, 1) = ('a '::bpchar, 1), CASE 'a '::name WHEN 'a '::bpchar THEN 1 ELSE 0 END, 'a '::name BETWEEN 'a '::bpchar AND 'a '::bpchar
+= (f,f,a ,f,t,f,0,f)
+: 16,16,19,16,16,16,23,16
+SELECT x, length(x), pg_typeof(x) FROM (SELECT 'a '::name AS x UNION SELECT 'a '::bpchar) q ORDER BY 1, 2
+= (a,1,name|a ,2,name)
+: 19,23,2206
+SELECT array_length(ARRAY['a '::name, 'a '::bpchar], 1), pg_typeof(ARRAY['a '::name, 'a '::bpchar]), 'a '::name IN (SELECT 'a '::bpchar), 'a '::name = ANY(ARRAY['a '::bpchar]), 'a '::name = ALL(SELECT 'a '::bpchar)
+= (2,name[],f,f,f)
+: 23,2206,16,16,16
+SELECT coalesce('a ', 'a '::char(3)), pg_typeof(coalesce('a ', 'a '::char(3))), pg_typeof(CASE WHEN true THEN 'a ' ELSE 'a '::char(3) END), greatest('a ', 'a '::char(3)), pg_typeof(greatest('a ', 'a '::char(3)))
+= (a ,character,character,a ,character)
+: 1042,2206,2206,1042,2206
+SELECT 'a ' = 'a '::char(3), 'a ' || '|' = 'a '::char(3) || '|', nullif('a ', 'a '::char(3)), 'a ' IN ('a '::char(3), 'a '::char(3)), 'a ' IS DISTINCT FROM 'a '::char(3), ('a ', 1) = ('a '::char(3), 1), CASE 'a ' WHEN 'a '::char(3) THEN 1 ELSE 0 END, 'a ' BETWEEN 'a '::char(3) AND 'a '::char(3)
+= (t,f,NULL,t,f,t,0,t)
+: 16,16,1042,16,16,16,23,16
+SELECT x, length(x), pg_typeof(x) FROM (SELECT 'a ' AS x UNION SELECT 'a '::char(3)) q ORDER BY 1, 2
+= (a ,1,character)
+: 1042,23,2206
+SELECT array_length(ARRAY['a ', 'a '::char(3)], 1), pg_typeof(ARRAY['a ', 'a '::char(3)]), 'a ' IN (SELECT 'a '::char(3)), 'a ' = ANY(ARRAY['a '::char(3)]), 'a ' = ALL(SELECT 'a '::char(3))
+= (2,character[],t,t,t)
+: 23,2206,16,16,16
+SELECT coalesce('a ', 'a '::varchar(4)), pg_typeof(coalesce('a ', 'a '::varchar(4))), pg_typeof(CASE WHEN true THEN 'a ' ELSE 'a '::varchar(4) END), greatest('a ', 'a '::varchar(4)), pg_typeof(greatest('a ', 'a '::varchar(4)))
+= (a ,character varying,character varying,a ,character varying)
+: 1043,2206,2206,1043,2206
+SELECT 'a ' = 'a '::varchar(4), 'a ' || '|' = 'a '::varchar(4) || '|', nullif('a ', 'a '::varchar(4)), 'a ' IN ('a '::varchar(4), 'a '::varchar(4)), 'a ' IS DISTINCT FROM 'a '::varchar(4), ('a ', 1) = ('a '::varchar(4), 1), CASE 'a ' WHEN 'a '::varchar(4) THEN 1 ELSE 0 END, 'a ' BETWEEN 'a '::varchar(4) AND 'a '::varchar(4)
+= (t,t,NULL,t,f,t,1,t)
+: 16,16,25,16,16,16,23,16
+SELECT x, length(x), pg_typeof(x) FROM (SELECT 'a ' AS x UNION SELECT 'a '::varchar(4)) q ORDER BY 1, 2
+= (a ,2,character varying)
+: 1043,23,2206
+SELECT array_length(ARRAY['a ', 'a '::varchar(4)], 1), pg_typeof(ARRAY['a ', 'a '::varchar(4)]), 'a ' IN (SELECT 'a '::varchar(4)), 'a ' = ANY(ARRAY['a '::varchar(4)]), 'a ' = ALL(SELECT 'a '::varchar(4))
+= (2,character varying[],t,t,t)
+: 23,2206,16,16,16
+SELECT coalesce('a ', 'a '::text), pg_typeof(coalesce('a ', 'a '::text)), pg_typeof(CASE WHEN true THEN 'a ' ELSE 'a '::text END), greatest('a ', 'a '::text), pg_typeof(greatest('a ', 'a '::text))
+= (a ,text,text,a ,text)
+: 25,2206,2206,25,2206
+SELECT 'a ' = 'a '::text, 'a ' || '|' = 'a '::text || '|', nullif('a ', 'a '::text), 'a ' IN ('a '::text, 'a '::text), 'a ' IS DISTINCT FROM 'a '::text, ('a ', 1) = ('a '::text, 1), CASE 'a ' WHEN 'a '::text THEN 1 ELSE 0 END, 'a ' BETWEEN 'a '::text AND 'a '::text
+= (t,t,NULL,t,f,t,1,t)
+: 16,16,25,16,16,16,23,16
+SELECT x, length(x), pg_typeof(x) FROM (SELECT 'a ' AS x UNION SELECT 'a '::text) q ORDER BY 1, 2
+= (a ,2,text)
+: 25,23,2206
+SELECT array_length(ARRAY['a ', 'a '::text], 1), pg_typeof(ARRAY['a ', 'a '::text]), 'a ' IN (SELECT 'a '::text), 'a ' = ANY(ARRAY['a '::text]), 'a ' = ALL(SELECT 'a '::text)
+= (2,text[],t,t,t)
+: 23,2206,16,16,16
+SELECT coalesce('a ', 'a '::name), pg_typeof(coalesce('a ', 'a '::name)), pg_typeof(CASE WHEN true THEN 'a ' ELSE 'a '::name END), greatest('a ', 'a '::name), pg_typeof(greatest('a ', 'a '::name))
+= (a ,name,name,a ,name)
+: 19,2206,2206,19,2206
+SELECT 'a ' = 'a '::name, 'a ' || '|' = 'a '::name || '|', nullif('a ', 'a '::name), 'a ' IN ('a '::name, 'a '::name), 'a ' IS DISTINCT FROM 'a '::name, ('a ', 1) = ('a '::name, 1), CASE 'a ' WHEN 'a '::name THEN 1 ELSE 0 END, 'a ' BETWEEN 'a '::name AND 'a '::name
+= (t,t,NULL,t,f,t,1,t)
+: 16,16,19,16,16,16,23,16
+SELECT x, length(x), pg_typeof(x) FROM (SELECT 'a ' AS x UNION SELECT 'a '::name) q ORDER BY 1, 2
+= (a ,2,name)
+: 19,23,2206
+SELECT array_length(ARRAY['a ', 'a '::name], 1), pg_typeof(ARRAY['a ', 'a '::name]), 'a ' IN (SELECT 'a '::name), 'a ' = ANY(ARRAY['a '::name]), 'a ' = ALL(SELECT 'a '::name)
+= (2,name[],t,t,t)
+: 23,2206,16,16,16
+SELECT coalesce('a ', 'a '), pg_typeof(coalesce('a ', 'a ')), pg_typeof(CASE WHEN true THEN 'a ' ELSE 'a ' END), greatest('a ', 'a '), pg_typeof(greatest('a ', 'a '))
+= (a ,text,text,a ,text)
+: 25,2206,2206,25,2206
+SELECT 'a ' = 'a ', 'a ' || '|' = 'a ' || '|', nullif('a ', 'a '), 'a ' IN ('a ', 'a '), 'a ' IS DISTINCT FROM 'a ', ('a ', 1) = ('a ', 1), CASE 'a ' WHEN 'a ' THEN 1 ELSE 0 END, 'a ' BETWEEN 'a ' AND 'a '
+= (t,t,NULL,t,f,t,1,t)
+: 16,16,25,16,16,16,23,16
+SELECT x, length(x), pg_typeof(x) FROM (SELECT 'a ' AS x UNION SELECT 'a ') q ORDER BY 1, 2
+= (a ,2,text)
+: 25,23,2206
+SELECT array_length(ARRAY['a ', 'a '], 1), pg_typeof(ARRAY['a ', 'a ']), 'a ' IN (SELECT 'a '), 'a ' = ANY(ARRAY['a ']), 'a ' = ALL(SELECT 'a ')
+= (2,text[],t,t,t)
+: 23,2206,16,16,16
+SELECT coalesce('a ', 'a '::bpchar), pg_typeof(coalesce('a ', 'a '::bpchar)), pg_typeof(CASE WHEN true THEN 'a ' ELSE 'a '::bpchar END), greatest('a ', 'a '::bpchar), pg_typeof(greatest('a ', 'a '::bpchar))
+= (a ,character,character,a ,character)
+: 1042,2206,2206,1042,2206
+SELECT 'a ' = 'a '::bpchar, 'a ' || '|' = 'a '::bpchar || '|', nullif('a ', 'a '::bpchar), 'a ' IN ('a '::bpchar, 'a '::bpchar), 'a ' IS DISTINCT FROM 'a '::bpchar, ('a ', 1) = ('a '::bpchar, 1), CASE 'a ' WHEN 'a '::bpchar THEN 1 ELSE 0 END, 'a ' BETWEEN 'a '::bpchar AND 'a '::bpchar
+= (t,f,NULL,t,f,t,0,t)
+: 16,16,1042,16,16,16,23,16
+SELECT x, length(x), pg_typeof(x) FROM (SELECT 'a ' AS x UNION SELECT 'a '::bpchar) q ORDER BY 1, 2
+= (a ,1,character)
+: 1042,23,2206
+SELECT array_length(ARRAY['a ', 'a '::bpchar], 1), pg_typeof(ARRAY['a ', 'a '::bpchar]), 'a ' IN (SELECT 'a '::bpchar), 'a ' = ANY(ARRAY['a '::bpchar]), 'a ' = ALL(SELECT 'a '::bpchar)
+= (2,character[],t,t,t)
+: 23,2206,16,16,16
+SELECT coalesce('a '::bpchar, 'a '::char(3)), pg_typeof(coalesce('a '::bpchar, 'a '::char(3))), pg_typeof(CASE WHEN true THEN 'a '::bpchar ELSE 'a '::char(3) END), greatest('a '::bpchar, 'a '::char(3)), pg_typeof(greatest('a '::bpchar, 'a '::char(3)))
+= (a ,character,character,a ,character)
+: 1042,2206,2206,1042,2206
+SELECT 'a '::bpchar = 'a '::char(3), 'a '::bpchar || '|' = 'a '::char(3) || '|', nullif('a '::bpchar, 'a '::char(3)), 'a '::bpchar IN ('a '::char(3), 'a '::char(3)), 'a '::bpchar IS DISTINCT FROM 'a '::char(3), ('a '::bpchar, 1) = ('a '::char(3), 1), CASE 'a '::bpchar WHEN 'a '::char(3) THEN 1 ELSE 0 END, 'a '::bpchar BETWEEN 'a '::char(3) AND 'a '::char(3)
+= (t,t,NULL,t,f,t,1,t)
+: 16,16,1042,16,16,16,23,16
+SELECT x, length(x), pg_typeof(x) FROM (SELECT 'a '::bpchar AS x UNION SELECT 'a '::char(3)) q ORDER BY 1, 2
+= (a ,1,character)
+: 1042,23,2206
+SELECT array_length(ARRAY['a '::bpchar, 'a '::char(3)], 1), pg_typeof(ARRAY['a '::bpchar, 'a '::char(3)]), 'a '::bpchar IN (SELECT 'a '::char(3)), 'a '::bpchar = ANY(ARRAY['a '::char(3)]), 'a '::bpchar = ALL(SELECT 'a '::char(3))
+= (2,character[],t,t,t)
+: 23,2206,16,16,16
+SELECT coalesce('a '::bpchar, 'a '::varchar(4)), pg_typeof(coalesce('a '::bpchar, 'a '::varchar(4))), pg_typeof(CASE WHEN true THEN 'a '::bpchar ELSE 'a '::varchar(4) END), greatest('a '::bpchar, 'a '::varchar(4)), pg_typeof(greatest('a '::bpchar, 'a '::varchar(4)))
+= (a ,character,character varying,a ,character)
+: 1042,2206,2206,1042,2206
+SELECT 'a '::bpchar = 'a '::varchar(4), 'a '::bpchar || '|' = 'a '::varchar(4) || '|', nullif('a '::bpchar, 'a '::varchar(4)), 'a '::bpchar IN ('a '::varchar(4), 'a '::varchar(4)), 'a '::bpchar IS DISTINCT FROM 'a '::varchar(4), ('a '::bpchar, 1) = ('a '::varchar(4), 1), CASE 'a '::bpchar WHEN 'a '::varchar(4) THEN 1 ELSE 0 END, 'a '::bpchar BETWEEN 'a '::varchar(4) AND 'a '::varchar(4)
+= (t,f,NULL,t,f,t,1,t)
+: 16,16,1042,16,16,16,23,16
+SELECT x, length(x), pg_typeof(x) FROM (SELECT 'a '::bpchar AS x UNION SELECT 'a '::varchar(4)) q ORDER BY 1, 2
+= (a ,1,character)
+: 1042,23,2206
+SELECT array_length(ARRAY['a '::bpchar, 'a '::varchar(4)], 1), pg_typeof(ARRAY['a '::bpchar, 'a '::varchar(4)]), 'a '::bpchar IN (SELECT 'a '::varchar(4)), 'a '::bpchar = ANY(ARRAY['a '::varchar(4)]), 'a '::bpchar = ALL(SELECT 'a '::varchar(4))
+= (2,character[],t,t,t)
+: 23,2206,16,16,16
+SELECT coalesce('a '::bpchar, 'a '::text), pg_typeof(coalesce('a '::bpchar, 'a '::text)), pg_typeof(CASE WHEN true THEN 'a '::bpchar ELSE 'a '::text END), greatest('a '::bpchar, 'a '::text), pg_typeof(greatest('a '::bpchar, 'a '::text))
+= (a ,character,text,a ,character)
+: 1042,2206,2206,1042,2206
+SELECT 'a '::bpchar = 'a '::text, 'a '::bpchar || '|' = 'a '::text || '|', nullif('a '::bpchar, 'a '::text), 'a '::bpchar IN ('a '::text, 'a '::text), 'a '::bpchar IS DISTINCT FROM 'a '::text, ('a '::bpchar, 1) = ('a '::text, 1), CASE 'a '::bpchar WHEN 'a '::text THEN 1 ELSE 0 END, 'a '::bpchar BETWEEN 'a '::text AND 'a '::text
+= (f,f,a,t,t,f,0,f)
+: 16,16,25,16,16,16,23,16
+SELECT x, length(x), pg_typeof(x) FROM (SELECT 'a '::bpchar AS x UNION SELECT 'a '::text) q ORDER BY 1, 2
+= (a ,1,character)
+: 1042,23,2206
+SELECT array_length(ARRAY['a '::bpchar, 'a '::text], 1), pg_typeof(ARRAY['a '::bpchar, 'a '::text]), 'a '::bpchar IN (SELECT 'a '::text), 'a '::bpchar = ANY(ARRAY['a '::text]), 'a '::bpchar = ALL(SELECT 'a '::text)
+= (2,character[],f,f,f)
+: 23,2206,16,16,16
+SELECT coalesce('a '::bpchar, 'a '::name), pg_typeof(coalesce('a '::bpchar, 'a '::name)), pg_typeof(CASE WHEN true THEN 'a '::bpchar ELSE 'a '::name END), greatest('a '::bpchar, 'a '::name), pg_typeof(greatest('a '::bpchar, 'a '::name))
+= (a,name,name,a ,name)
+: 19,2206,2206,19,2206
+SELECT 'a '::bpchar = 'a '::name, 'a '::bpchar || '|' = 'a '::name || '|', nullif('a '::bpchar, 'a '::name), 'a '::bpchar IN ('a '::name, 'a '::name), 'a '::bpchar IS DISTINCT FROM 'a '::name, ('a '::bpchar, 1) = ('a '::name, 1), CASE 'a '::bpchar WHEN 'a '::name THEN 1 ELSE 0 END, 'a '::bpchar BETWEEN 'a '::name AND 'a '::name
+= (f,f,a,f,t,f,0,f)
+: 16,16,25,16,16,16,23,16
+SELECT x, length(x), pg_typeof(x) FROM (SELECT 'a '::bpchar AS x UNION SELECT 'a '::name) q ORDER BY 1, 2
+= (a,1,name|a ,2,name)
+: 19,23,2206
+SELECT array_length(ARRAY['a '::bpchar, 'a '::name], 1), pg_typeof(ARRAY['a '::bpchar, 'a '::name]), 'a '::bpchar IN (SELECT 'a '::name), 'a '::bpchar = ANY(ARRAY['a '::name]), 'a '::bpchar = ALL(SELECT 'a '::name)
+= (2,name[],f,f,f)
+: 23,2206,16,16,16
+SELECT coalesce('a '::bpchar, 'a '), pg_typeof(coalesce('a '::bpchar, 'a ')), pg_typeof(CASE WHEN true THEN 'a '::bpchar ELSE 'a ' END), greatest('a '::bpchar, 'a '), pg_typeof(greatest('a '::bpchar, 'a '))
+= (a ,character,character,a ,character)
+: 1042,2206,2206,1042,2206
+SELECT 'a '::bpchar = 'a ', 'a '::bpchar || '|' = 'a ' || '|', nullif('a '::bpchar, 'a '), 'a '::bpchar IN ('a ', 'a '), 'a '::bpchar IS DISTINCT FROM 'a ', ('a '::bpchar, 1) = ('a ', 1), CASE 'a '::bpchar WHEN 'a ' THEN 1 ELSE 0 END, 'a '::bpchar BETWEEN 'a ' AND 'a '
+= (t,f,NULL,t,f,t,1,t)
+: 16,16,1042,16,16,16,23,16
+SELECT x, length(x), pg_typeof(x) FROM (SELECT 'a '::bpchar AS x UNION SELECT 'a ') q ORDER BY 1, 2
+= (a ,1,character)
+: 1042,23,2206
+SELECT array_length(ARRAY['a '::bpchar, 'a '], 1), pg_typeof(ARRAY['a '::bpchar, 'a ']), 'a '::bpchar IN (SELECT 'a '), 'a '::bpchar = ANY(ARRAY['a ']), 'a '::bpchar = ALL(SELECT 'a ')
+= (2,character[],f,f,f)
+: 23,2206,16,16,16
+SELECT coalesce('a '::bpchar, 'a '::bpchar), pg_typeof(coalesce('a '::bpchar, 'a '::bpchar)), pg_typeof(CASE WHEN true THEN 'a '::bpchar ELSE 'a '::bpchar END), greatest('a '::bpchar, 'a '::bpchar), pg_typeof(greatest('a '::bpchar, 'a '::bpchar))
+= (a ,character,character,a ,character)
+: 1042,2206,2206,1042,2206
+SELECT 'a '::bpchar = 'a '::bpchar, 'a '::bpchar || '|' = 'a '::bpchar || '|', nullif('a '::bpchar, 'a '::bpchar), 'a '::bpchar IN ('a '::bpchar, 'a '::bpchar), 'a '::bpchar IS DISTINCT FROM 'a '::bpchar, ('a '::bpchar, 1) = ('a '::bpchar, 1), CASE 'a '::bpchar WHEN 'a '::bpchar THEN 1 ELSE 0 END, 'a '::bpchar BETWEEN 'a '::bpchar AND 'a '::bpchar
+= (t,t,NULL,t,f,t,1,t)
+: 16,16,1042,16,16,16,23,16
+SELECT x, length(x), pg_typeof(x) FROM (SELECT 'a '::bpchar AS x UNION SELECT 'a '::bpchar) q ORDER BY 1, 2
+= (a ,1,character)
+: 1042,23,2206
+SELECT array_length(ARRAY['a '::bpchar, 'a '::bpchar], 1), pg_typeof(ARRAY['a '::bpchar, 'a '::bpchar]), 'a '::bpchar IN (SELECT 'a '::bpchar), 'a '::bpchar = ANY(ARRAY['a '::bpchar]), 'a '::bpchar = ALL(SELECT 'a '::bpchar)
+= (2,character[],t,t,t)
+: 23,2206,16,16,16
+
+# order and groups
+SELECT id FROM c ORDER BY k, id
+= (6|1|3|2|9|4|10|7|8)
+: 23
+SELECT id FROM c ORDER BY k DESC, id
+= (8|7|10|4|9|2|3|1|6)
+: 23
+SELECT id FROM c ORDER BY a, id
+= (1|2|6|8|9|3|4|10|7)
+: 23
+SELECT min(k), max(k), min(a), max(a) FROM c
+= (      ,ş     ,x  ,y  )
+: 1042,1042,1042,1042
+SELECT DISTINCT x::bpchar = 'a' FROM t ORDER BY 1
+= (f|t|NULL)
+: 16
+SELECT count(*) FROM (SELECT DISTINCT x::bpchar FROM t) q
+= (6)
+: 20
+SELECT count(*) FROM t GROUP BY x::bpchar ORDER BY 1
+= (1|1|1|1|1|2)
+: 20
+SELECT count(DISTINCT x::bpchar) FROM t
+= (5)
+: 20
+SELECT count(*) FROM (SELECT x::bpchar FROM t INTERSECT SELECT x::bpchar FROM t) q
+= (6)
+: 20
+SELECT count(*) FROM (SELECT x::bpchar FROM t UNION SELECT k FROM p) q
+= (8)
+: 20
+SELECT id, rank() OVER (ORDER BY x::bpchar), count(*) OVER (PARTITION BY x::bpchar) FROM t ORDER BY id
+= (1,2,2|2,2,2|3,4,1|4,5,1|5,6,1|6,1,1|7,7,1)
+: 23,20,20
+CREATE TABLE b1(x bpchar PRIMARY KEY) ;; INSERT INTO b1 VALUES('a') ;; INSERT INTO b1 VALUES('a ')
+= CREATE TABLE ;; INSERT 0 1 ;; !23505
+CREATE TABLE b1(x bpchar UNIQUE, n int) ;; INSERT INTO b1 VALUES('a ', 1) ;; INSERT INTO b1 VALUES('a', 2) ON CONFLICT (x) DO UPDATE SET n = 5 ;; SELECT x, n FROM b1 WHERE x = 'a  '
+= !42P07
+SELECT id FROM c WHERE v IN (SELECT k FROM p) ORDER BY id
+= ()
+: 23
+SELECT m FROM p WHERE k IN (SELECT v FROM c) ORDER BY m
+= ()
+: 23
+SELECT m FROM p WHERE k NOT IN (SELECT v FROM c WHERE v IS NOT NULL) ORDER BY m
+= (1|3)
+: 23
+SELECT c.id, m FROM c JOIN p USING (k) ORDER BY 1
+= ()
+: 23,23
+SELECT c.id, t.id FROM c JOIN t ON c.v::char(5) = t.x::varchar ORDER BY 1, 2
+= (1,1|1,2|2,1|2,2|6,6|9,3)
+: 23,23
+SELECT string_agg(k, ',' ORDER BY k) FROM c
+= (,a,a,a	,a!,ab,b,ş)
+: 25
+SELECT array_agg(k ORDER BY k) FROM c
+= ({"      ","a     ","a    ","a	    ","a!    ","ab    ","b     ","ş     ",NULL})
+: 1014
+SELECT md5(k), length(k), octet_length(k) FROM c ORDER BY id
+= (0cc175b9c0f1b6a831c399e269772661,1,6|2828991b1b60e7d1b12940d5c8aab5d2,2,6|b51857520f95b6bde870958d212a72d7,2,6|187ef4436122d1cc2f40dc2b92f0eba0,2,6|d41d8cd98f00b204e9800998ecf8427e,0,6|f77d0141628dbee6c01939f685637c85,1,7|NULL,NULL,NULL|a46da3640231e41e1782925a91e46103,2,6|92eb5ffee6ae2fec3ad71c777531578f,1,6)
+: 25,23,23

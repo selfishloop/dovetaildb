@@ -590,7 +590,12 @@ fn parse_dimension(
 /// The type that all of `types` can become, as for the branches of a CASE or the columns of a UNION.
 pub fn common_type<'a>(types: impl IntoIterator<Item = &'a SqlType>, what: &str) -> Result<SqlType> {
     let mut common: Option<SqlType> = None;
-    for ty in types.into_iter().filter(|t| **t != SqlType::Unknown) {
+    let mut has_literal = false;
+    for ty in types {
+        if *ty == SqlType::Unknown {
+            has_literal = true;
+            continue;
+        }
         common = Some(match common {
             None => ty.clone(),
             Some(c) if c == *ty => c,
@@ -602,8 +607,8 @@ pub fn common_type<'a>(types: impl IntoIterator<Item = &'a SqlType>, what: &str)
                 let forward = cast_kind(&c, ty) == Some(CastKind::Implicit);
                 let backward = cast_kind(ty, &c) == Some(CastKind::Implicit);
                 match (forward, backward) {
-                    // Of the texts, `text` is the preferred type.
-                    (true, true) if c.is_string() => SqlType::Text,
+                    // Every text can become any other one, so the first type stays, but `name` only becomes `text`.
+                    (true, true) if c.is_string() => if *ty == SqlType::Name && c != SqlType::Text { SqlType::Name } else { c.base() },
                     (true, _) => ty.base(),
                     (_, true) => c.base(),
                     _ => return Err(DovetailError::sql("42804", format!("{what} types {c} and {ty} cannot be matched"))),
@@ -611,7 +616,8 @@ pub fn common_type<'a>(types: impl IntoIterator<Item = &'a SqlType>, what: &str)
             }
         });
     }
-    Ok(common.unwrap_or(SqlType::Text))
+    // Lengths and precisions stay only if all values have them.
+    Ok(common.map_or(SqlType::Text, |c| if has_literal { c.base() } else { c }))
 }
 
 /// Types of one category can be mixed, those of others need a cast.
@@ -720,6 +726,9 @@ pub(crate) mod tests {
         let common = |a, b| common_type([&a, &b], "UNION").ok();
         assert_eq!(common(Int4, Numeric(Some((5, 2)))), Some(Numeric(None)));
         assert_eq!(common(Unknown, Int4), Some(Int4));
+        assert_eq!(common(Unknown, Numeric(Some((5, 2)))), Some(Numeric(None)));
+        assert_eq!(common(Text, Varchar(Some(3))), Some(Text));
+        assert_eq!(common(Varchar(Some(3)), Text), Some(Varchar(None)));
         assert_eq!(common(Unknown, Unknown), Some(Text));
         assert_eq!(common(Varchar(Some(3)), Varchar(Some(5))), Some(Varchar(None)));
         assert_eq!(common(Date, Timestamp(None)), Some(Timestamp(None)));

@@ -577,10 +577,13 @@ impl Analyzer<'_> {
                 let is_known = ty.is_integer() || matches!(ty, SqlType::Xid | SqlType::Unknown);
                 return if is_known && matches!(symbol, "=" | "<>") { Ok(SqlType::Int8) } else { Err(missing()) };
             }
+            // Blanks at the end do not count on both sides, see [`Self::comparand`].
+            (SqlType::Char(_), SqlType::Char(_) | SqlType::Varchar(_) | SqlType::Unknown) | (SqlType::Varchar(_) | SqlType::Unknown, SqlType::Char(_)) => {
+                return Ok(SqlType::Char(None));
+            }
             _ => {}
         }
         let common = common_type([left, right], symbol).map_err(|_| missing())?.base();
-        // Blanks at the end of a `char(n)` do not count.
         Ok(match common {
             SqlType::Json | SqlType::JsonPath | SqlType::Void | SqlType::NodeTree | SqlType::AclItem => return Err(missing()),
             // PostgreSQL has an order for these, which nobody needs.
@@ -593,19 +596,27 @@ impl Analyzer<'_> {
         })
     }
 
+    /// Converts a value, or an array of them, to what [`Self::comparable`] gives. A `char(n)` is compared as a
+    /// text without the blanks at its end.
+    fn comparand(&self, value: Typed, ty: &SqlType) -> Result<Expr> {
+        let (blank, text) = match ty {
+            SqlType::Char(_) => (SqlType::Char(None), SqlType::Text),
+            SqlType::Array(item) if matches!(**item, SqlType::Char(_)) => {
+                (SqlType::Array(Box::new(SqlType::Char(None))), SqlType::Array(Box::new(SqlType::Text)))
+            }
+            ty => return self.convert(value, ty, false),
+        };
+        let is_char = match &value.ty {
+            SqlType::Array(item) => matches!(**item, SqlType::Char(_)),
+            ty => matches!(ty, SqlType::Char(_)),
+        };
+        let value = if is_char { value } else { Typed::new(self.convert(value, &blank, false)?, blank) };
+        self.convert(value, &text, false)
+    }
+
     fn comparable_pair(&self, left: Typed, right: Typed, symbol: &str) -> Result<(Expr, Expr)> {
         let ty = self.comparable(&left.ty, &right.ty, symbol)?;
-        let is_char = |t: &SqlType| matches!(t, SqlType::Char(_));
-        let trimmed = is_char(&left.ty) || is_char(&right.ty);
-        let convert = |value: Typed| {
-            // A literal next to a `char(n)` is one, too.
-            if value.ty == SqlType::Unknown && trimmed {
-                let literal = self.convert(value, &SqlType::Char(None), false)?;
-                return self.convert(Typed::new(literal, SqlType::Char(None)), &SqlType::Text, false);
-            }
-            self.convert(value, &ty, false)
-        };
-        Ok((convert(left)?, convert(right)?))
+        Ok((self.comparand(left, &ty)?, self.comparand(right, &ty)?))
     }
 
     pub(crate) fn compare(&self, op: CompareOp, left: Typed, right: Typed) -> Result<Typed> {
@@ -662,8 +673,6 @@ impl Analyzer<'_> {
     }
 
     fn in_list(&self, expr: &Ast, list: &[Ast], ctx: &mut Ctx) -> Result<Expr> {
-        /// Shorter lists are searched one by one.
-        const SET: usize = 9;
         if let Ast::Row(left) = expr {
             let mut parts = vec![];
             for item in list {
@@ -678,18 +687,36 @@ impl Analyzer<'_> {
         if let [item] = &items[..] {
             return Ok(self.compare(CompareOp::Eq, value, item.clone())?.expr);
         }
+        if matches!(value.ty, SqlType::Char(_)) || items.iter().any(|i| matches!(i.ty, SqlType::Char(_))) {
+            // Values without columns make an array, whose type also depends on the left side. All others are
+            // compared one by one.
+            let (mut single, mut fixed): (Vec<_>, Vec<_>) = items.into_iter().partition(|i| i.expr.any(&mut |e, _| matches!(e, Expr::Column(_) | Expr::Outer { .. })));
+            let is_text = fixed.iter().all(|i| i.ty.is_string() || i.ty == SqlType::Unknown);
+            if fixed.len() < 2 || !is_text {
+                single.append(&mut fixed);
+            }
+            let mut parts = single.into_iter().map(|i| Ok(self.compare(CompareOp::Eq, value.clone(), i)?.expr)).collect::<Result<Vec<_>>>()?;
+            if !fixed.is_empty() {
+                let item = common_type(std::iter::once(&value.ty).chain(fixed.iter().map(|i| &i.ty)), "IN")?;
+                let ty = self.comparable(&value.ty, &item, "=")?;
+                let items = fixed.into_iter().map(|i| self.comparand(Typed::new(self.convert(i, &item, false)?, item.clone()), &ty)).collect::<Result<_>>()?;
+                parts.push(self.in_items(self.comparand(value, &ty)?, items));
+            }
+            return Ok(connect(parts, false));
+        }
         let mut ty = value.ty.clone();
         for item in &items {
             ty = self.comparable(&ty, &item.ty, "=")?;
         }
-        if matches!(value.ty, SqlType::Char(_)) || items.iter().any(|i| matches!(i.ty, SqlType::Char(_))) {
-            let parts = items.into_iter().map(|i| Ok(self.compare(CompareOp::Eq, value.clone(), i)?.expr));
-            return Ok(connect(parts.collect::<Result<_>>()?, false));
-        }
-        let expr = Box::new(self.convert(value, &ty, false)?);
         let items = items.into_iter().map(|i| self.convert(i, &ty, false)).collect::<Result<Vec<_>>>()?;
+        Ok(self.in_items(self.convert(value, &ty, false)?, items))
+    }
+
+    fn in_items(&self, expr: Expr, items: Vec<Expr>) -> Expr {
+        /// Shorter lists are searched one by one.
+        const SET: usize = 9;
         let id = (items.len() >= SET && items.iter().all(Expr::is_fixed)).then(|| self.id());
-        Ok(self.fold(Expr::InList { expr, items, id }, id.is_none()))
+        self.fold(Expr::InList { expr: Box::new(expr), items, id }, id.is_none())
     }
 
     /// Uses a value several times, but evaluates it only once if that matters.
@@ -731,10 +758,11 @@ impl Analyzer<'_> {
         };
         let array_type = SqlType::Array(Box::new(item.clone()));
         let array = Typed::new(self.convert(array, &array_type, false)?, array_type);
-        if matches!((op, all), (BinaryOp::Eq, false) | (BinaryOp::Ne, true)) && !matches!(left.ty, SqlType::Char(_)) && !matches!(item, SqlType::Char(_)) {
+        if matches!((op, all), (BinaryOp::Eq, false) | (BinaryOp::Ne, true)) {
             let ty = self.comparable(&left.ty, &item, "=")?;
-            let expr = Box::new(self.convert(left, &ty, false)?);
-            let array = Box::new(self.convert(array, &SqlType::Array(Box::new(ty.clone())), false)?);
+            let expr = Box::new(self.comparand(left, &ty)?);
+            let array = Box::new(self.comparand(array, &SqlType::Array(Box::new(ty.clone())))?);
+            let ty = if matches!(ty, SqlType::Char(_)) { SqlType::Text } else { ty };
             let id = array.is_fixed().then(|| self.id());
             let found = Expr::InArray { expr, array, item: ty, id };
             return Ok(Typed::new(if all { not(found) } else { found }, SqlType::Bool));
@@ -784,9 +812,18 @@ impl Analyzer<'_> {
         }
         let mut values = vec![];
         for (i, value) in left.into_iter().enumerate() {
-            let ty = self.comparable(&value.ty, &query.columns[i].1, "=")?;
-            values.push(self.convert(value, &ty, false)?);
-            self.set_output(&mut query, i, &ty)?;
+            // A literal in a query of its own is a `text`.
+            let is_literal = query.columns[i].1 == SqlType::Unknown && matches!(value.ty, SqlType::Char(_));
+            let ty = self.comparable(&value.ty, if is_literal { &SqlType::Text } else { &query.columns[i].1 }, "=")?;
+            values.push(self.comparand(value, &ty)?);
+            if matches!(ty, SqlType::Char(_)) {
+                if !matches!(query.columns[i].1, SqlType::Char(_)) {
+                    self.set_output(&mut query, i, &ty)?;
+                }
+                self.set_output(&mut query, i, &SqlType::Text)?;
+            } else {
+                self.set_output(&mut query, i, &ty)?;
+            }
         }
         Ok(self.subquery(SubqueryKind::In(values), query))
     }
@@ -815,7 +852,10 @@ impl Analyzer<'_> {
         if ctx.found.sets.len() > sets {
             return error("0A000", "set-returning functions are not allowed in CASE");
         }
-        let (values, ty) = self.unified(values, "CASE")?;
+        // The type of ELSE comes first.
+        values.rotate_right(1);
+        let (mut values, ty) = self.unified(values, "CASE")?;
+        values.rotate_left(1);
         let build = |conditions: Vec<Expr>, mut values: Vec<Expr>| {
             let otherwise = Box::new(values.pop().unwrap());
             let mut whens: Vec<(Expr, Expr)> = conditions.into_iter().zip(values).filter(|(when, _)| *when != truth(false)).collect();
@@ -833,7 +873,13 @@ impl Analyzer<'_> {
                 Typed::new(build(conditions, values), ty)
             }
             Some(operand) => self.once(operand, |this, operand, by| {
-                let equal = |c: Typed| Ok(this.compare(CompareOp::Eq, operand.clone(), Typed::new(c.expr.shifted(by), c.ty))?.expr);
+                let equal = |c: Typed| {
+                    let mut operand = operand.clone();
+                    if operand.ty == SqlType::Unknown && matches!(c.ty, SqlType::Char(_)) {
+                        operand = Typed::new(this.convert(operand, &SqlType::Text, false)?, SqlType::Text);
+                    }
+                    Ok(this.compare(CompareOp::Eq, operand, Typed::new(c.expr.shifted(by), c.ty))?.expr)
+                };
                 let conditions = conditions.into_iter().map(equal).collect::<Result<_>>()?;
                 Ok(Typed::new(build(conditions, values.into_iter().map(|v| v.shifted(by)).collect()), ty))
             })?,
@@ -955,8 +1001,17 @@ impl Analyzer<'_> {
             "nullif" if call.args.len() == 2 => {
                 let mut values = plain(self, ctx)?;
                 let (second, mut first) = (values.pop().unwrap(), values.pop().unwrap());
-                if first.ty == SqlType::Unknown {
-                    first = Typed::new(self.convert(first, &SqlType::Text, false)?, SqlType::Text);
+                // The result has the type in which the first one is compared.
+                let ty = match (&first.ty, &second.ty) {
+                    (SqlType::Char(_), SqlType::Char(_) | SqlType::Varchar(_) | SqlType::Unknown) => first.ty.clone(),
+                    (SqlType::Varchar(_) | SqlType::Unknown, SqlType::Char(_)) => SqlType::Char(None),
+                    (SqlType::Name, _) | (SqlType::Unknown, SqlType::Name) => SqlType::Name,
+                    (SqlType::Unknown, _) => SqlType::Text,
+                    (first, _) if first.is_string() => SqlType::Text,
+                    (first, _) => first.clone(),
+                };
+                if first.ty != ty {
+                    first = Typed::new(self.convert(first, &ty, false)?, ty);
                 }
                 return self.once(first, |this, first, by| {
                     let equal = this.compare(CompareOp::Eq, first.clone(), Typed::new(second.expr.shifted(by), second.ty))?;
@@ -1042,6 +1097,10 @@ impl Analyzer<'_> {
             check_sortable(&typed.ty)?;
             order.push((typed, item));
         }
+        // This one counts the blanks at the end of a `char(n)`, too.
+        if let ("octet_length", [Typed { ty: ty @ SqlType::Char(_), .. }]) = (name, &mut args[..]) {
+            *ty = SqlType::Text;
+        }
         let given: Vec<SqlType> = args.iter().map(|a| a.ty.clone()).collect();
         let resolved = match func::resolve(name, &given) {
             Ok(resolved) => resolved,
@@ -1088,14 +1147,21 @@ impl Analyzer<'_> {
                         false => error("42809", format!("WITHIN GROUP is required for ordered-set aggregate {name}")),
                     };
                 }
-                let args = self.converted(args, &resolved.args)?;
+                let mut args = self.converted(args, &resolved.args)?;
+                if call.distinct && kind == Aggregate::Count {
+                    args = args.into_iter().zip(&resolved.args).map(|(a, ty)| self.sortable(Typed::new(a, ty.clone()))).collect::<Result<_>>()?;
+                }
                 self.check_level(&args, name, ctx)?;
                 let mut keys: Vec<SortKey> = vec![];
                 if kind.is_ordered_set() {
                     let item = order[0].1;
                     keys.push(sort_key(args[args.len() - 1].clone(), item));
                 } else if kind.uses_order() {
-                    keys = order.into_iter().map(|(typed, item)| Ok(sort_key(self.settled(typed)?, item))).collect::<Result<_>>()?;
+                    keys = order.into_iter().map(|(typed, item)| {
+                        // With DISTINCT these must be among the arguments.
+                        let key = if call.distinct { self.settled(typed)? } else { self.sortable(typed)? };
+                        Ok(sort_key(key, item))
+                    }).collect::<Result<_>>()?;
                     if call.distinct {
                         if keys.iter().any(|k| !args.contains(&k.expr)) {
                             return error("42P10", "in an aggregate with DISTINCT, ORDER BY expressions must appear in argument list");
@@ -1179,6 +1245,23 @@ impl Analyzer<'_> {
         }
     }
 
+    /// A value whose order and equality are those of its type: without the blanks at the end of a `char(n)`.
+    pub(super) fn sortable(&self, typed: Typed) -> Result<Expr> {
+        match typed.ty {
+            SqlType::Char(_) => self.convert(typed, &SqlType::Text, false),
+            _ => self.settled(typed),
+        }
+    }
+
+    /// A value that is the same for all that are equal. Which of them a group shows is not defined, so this
+    /// takes the one without blanks at the end. With a fixed length all have the same number.
+    pub(super) fn groupable(&self, expr: Expr, ty: &SqlType) -> Result<Expr> {
+        match ty {
+            SqlType::Char(None) => self.convert(Typed::new(expr, SqlType::Char(None)), &SqlType::Text, false),
+            _ => Ok(expr),
+        }
+    }
+
     fn window(&self, spec: &WindowSpec, ctx: &mut Ctx) -> Result<Window> {
         // Windows of the WINDOW clause can build on each other.
         let mut spec = spec.clone();
@@ -1214,7 +1297,7 @@ impl Analyzer<'_> {
         for e in &spec.partition_by {
             let typed = self.expr(e, ctx)?;
             check_groupable(&typed.ty)?;
-            partition.push(self.settled(typed)?);
+            partition.push(self.sortable(typed)?);
         }
         let mut order = vec![];
         let mut order_type = SqlType::Unknown;
@@ -1224,7 +1307,7 @@ impl Analyzer<'_> {
             if i == 0 {
                 order_type = typed.ty.clone();
             }
-            order.push(sort_key(self.settled(typed)?, item));
+            order.push(sort_key(self.sortable(typed)?, item));
         }
         let mut limits = [None, None];
         let frame = match &spec.frame {

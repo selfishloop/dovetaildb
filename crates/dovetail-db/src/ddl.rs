@@ -916,6 +916,8 @@ impl<'d> Ddl<'d> {
         let item = if let SqlType::Array(item) = ty { item } else { ty };
         match item {
             SqlType::Json => error("42704", format!("data type {ty} has no default operator class for access method \"btree\"")),
+            // Equal values may have another number of blanks at the end, so they would be different keys.
+            SqlType::Char(None) => Err(DovetailError::unsupported("an index on a column of type character without a length")),
             SqlType::Record | SqlType::Row(_) | SqlType::Void => error("42P16", format!("an index cannot have pseudo-type {ty}")),
             _ => Ok(()),
         }

@@ -436,6 +436,21 @@ functions_system result SELECT length(uuid_generate_v4()::text)
 functions_system result SELECT pg_cancel_backend(1)
 functions_system result SELECT pg_notify('ch', 'x')
 functions_system result SHOW server_version
+queries_char code CREATE TABLE b1(x bpchar UNIQUE, n int) ;; INSERT INTO b1 VALUES('a ', 1) ;; INSERT INTO b1 VALUES('a', 2) ON CONFLICT (x) DO UPDATE SET n = 5 ;; SELECT x, n FROM b1 WHERE x = 'a  '
+queries_char result CREATE TABLE b1(x bpchar PRIMARY KEY) ;; INSERT INTO b1 VALUES('a') ;; INSERT INTO b1 VALUES('a ')
+queries_char result SELECT coalesce('a ', 'a '::char(3)), pg_typeof(coalesce('a ', 'a '::char(3))), pg_typeof(CASE WHEN true THEN 'a ' ELSE 'a '::char(3) END), greatest('a ', 'a '::char(3)), pg_typeof(greatest('a ', 'a '::char(3)))
+queries_char result SELECT coalesce('a '::bpchar, 'a '::char(3)), pg_typeof(coalesce('a '::bpchar, 'a '::char(3))), pg_typeof(CASE WHEN true THEN 'a '::bpchar ELSE 'a '::char(3) END), greatest('a '::bpchar, 'a '::char(3)), pg_typeof(greatest('a '::bpchar, 'a '::char(3)))
+queries_char result SELECT x, length(x), pg_typeof(x) FROM (SELECT 'a ' AS x UNION SELECT 'a '::bpchar) q ORDER BY 1, 2
+queries_char result SELECT x, length(x), pg_typeof(x) FROM (SELECT 'a ' AS x UNION SELECT 'a '::char(3)) q ORDER BY 1, 2
+queries_char result SELECT x, length(x), pg_typeof(x) FROM (SELECT 'a '::bpchar AS x UNION SELECT 'a ') q ORDER BY 1, 2
+queries_char result SELECT x, length(x), pg_typeof(x) FROM (SELECT 'a '::bpchar AS x UNION SELECT 'a '::bpchar) q ORDER BY 1, 2
+queries_char result SELECT x, length(x), pg_typeof(x) FROM (SELECT 'a '::bpchar AS x UNION SELECT 'a '::char(3)) q ORDER BY 1, 2
+queries_char result SELECT x, length(x), pg_typeof(x) FROM (SELECT 'a '::bpchar AS x UNION SELECT 'a '::text) q ORDER BY 1, 2
+queries_char result SELECT x, length(x), pg_typeof(x) FROM (SELECT 'a '::bpchar AS x UNION SELECT 'a '::varchar(4)) q ORDER BY 1, 2
+queries_char result SELECT x, length(x), pg_typeof(x) FROM (SELECT 'a '::char(3) AS x UNION SELECT 'a ') q ORDER BY 1, 2
+queries_char result SELECT x, length(x), pg_typeof(x) FROM (SELECT 'a '::char(3) AS x UNION SELECT 'a '::bpchar) q ORDER BY 1, 2
+queries_char result SELECT x, length(x), pg_typeof(x) FROM (SELECT 'a '::char(3) AS x UNION SELECT 'a '::text) q ORDER BY 1, 2
+queries_char result SELECT x, length(x), pg_typeof(x) FROM (SELECT 'a '::char(3) AS x UNION SELECT 'a '::varchar(4)) q ORDER BY 1, 2
 queries_dml result INSERT OR IGNORE INTO d VALUES(1,'z') ;; SELECT name FROM d WHERE id=1
 queries_dml result INSERT OR REPLACE INTO d VALUES(1,'z') ;; SELECT name FROM d WHERE id=1
 queries_dml result UPDATE d SET id=id+1 WHERE id=3 ;; SELECT id FROM d ORDER BY id

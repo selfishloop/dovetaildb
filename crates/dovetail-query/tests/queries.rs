@@ -341,5 +341,6 @@ fn queries_match_postgresql() {
     }
     // What is left needs more than this database has. Lower the number when it gets smaller.
     // Statements that are skipped change the data for the cases after them.
-    assert!(wrong <= 109, "{wrong} cases do not match PostgreSQL, 109 did not before");
+    // 25 of them are in `queries_char`, where 10 need unique keys, foreign keys or `ALTER TABLE`.
+    assert!(wrong <= 126, "{wrong} cases do not match PostgreSQL, 126 did not before");
 }

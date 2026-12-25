@@ -9,32 +9,39 @@ use crate::plan::*;
 
 pub(super) struct Grouping {
     keys: Vec<Expr>,
+    /// Those that are values of type `char` without a length.
+    blanks: Vec<Expr>,
     sets: Vec<Vec<bool>>,
 }
 
 impl Analyzer<'_> {
     /// Finds the keys of GROUP BY. `outputs` are the columns of the select list.
-    pub(super) fn grouping(&self, stmt: &SelectStmt, outputs: &[(&str, &Expr)], frame: &Frame, ctes: &Ctes) -> Result<Grouping> {
+    pub(super) fn grouping(&self, stmt: &SelectStmt, outputs: &[(&str, &Expr, &SqlType)], frame: &Frame, ctes: &Ctes) -> Result<Grouping> {
         let mut keys: Vec<Expr> = vec![];
+        let mut blanks: Vec<Expr> = vec![];
         let mut add = |e: &Ast| -> Result<usize> {
             let mut ctx = Ctx::new(frame, ctes, Place::Clause("GROUP BY"));
             let is_column = |name: &str| frame.visible.iter().any(|c| c.name == name);
-            let key = match e {
-                Ast::Literal(Literal::Int(n)) => outputs[self.position(*n, outputs.len(), "GROUP BY")?].1.clone(),
+            let (key, ty) = match e {
+                Ast::Literal(Literal::Int(n)) => {
+                    let (_, key, ty) = outputs[self.position(*n, outputs.len(), "GROUP BY")?];
+                    (key.clone(), ty.clone())
+                }
                 Ast::Literal(Literal::String(_) | Literal::Number(_)) => return error("42601", "non-integer constant in GROUP BY"),
                 // A column of a table comes before one of the result.
                 Ast::Column { table: None, name, .. } if !is_column(name) && outputs.iter().any(|o| o.0 == name) => {
                     let mut same = outputs.iter().filter(|o| o.0 == name);
-                    let first = same.next().unwrap().1;
+                    let (_, first, ty) = *same.next().unwrap();
                     if same.any(|o| o.1 != first) {
                         return error("42702", format!("GROUP BY \"{name}\" is ambiguous"));
                     }
-                    first.clone()
+                    (first.clone(), ty.clone())
                 }
                 _ => {
                     let Typed { expr, ty } = self.expr(e, &mut ctx)?;
                     check_groupable(&ty)?;
-                    if ty == SqlType::Unknown { self.convert(Typed::new(expr, ty), &SqlType::Text, false)? } else { expr }
+                    let settled = if ty == SqlType::Unknown { SqlType::Text } else { ty.clone() };
+                    (if ty == SqlType::Unknown { self.convert(Typed::new(expr, ty), &SqlType::Text, false)? } else { expr }, settled)
                 }
             };
             let mut wrong = None;
@@ -49,6 +56,9 @@ impl Analyzer<'_> {
             });
             if let Some((code, message)) = wrong {
                 return error(code, message);
+            }
+            if ty == SqlType::Char(None) {
+                blanks.push(key.clone());
             }
             Ok(keys.iter().position(|k| *k == key).unwrap_or_else(|| {
                 keys.push(key);
@@ -65,7 +75,7 @@ impl Analyzer<'_> {
             None => sets.push(stmt.group_by.iter().map(&mut add).collect::<Result<_>>()?),
         }
         let sets = sets.iter().map(|set| (0..keys.len()).map(|k| set.contains(&k)).collect()).collect();
-        Ok(Grouping { keys, sets })
+        Ok(Grouping { keys, blanks, sets })
     }
 
     /// Adds the step that groups, and makes all expressions of the steps after it use its results.
@@ -115,7 +125,7 @@ impl Analyzer<'_> {
             }
         }
 
-        let Grouping { keys, sets } = grouping;
+        let Grouping { keys, blanks, sets } = grouping;
         let (key_count, call_count) = (keys.len(), found.aggregates.len());
         let mut masks = vec![];
         for args in &found.groupings {
@@ -146,6 +156,8 @@ impl Analyzer<'_> {
             }
         }
         let calls = std::mem::take(&mut found.aggregates);
+        let same = |k: Expr| if blanks.contains(&k) { self.groupable(k, &SqlType::Char(None)) } else { Ok(k) };
+        let keys = keys.into_iter().map(same).collect::<Result<_>>()?;
         let mut plan = Plan::Aggregate(Box::new(AggregatePlan { input, keys, sets, calls }));
         if let Some(condition) = having {
             plan = Plan::Filter { input: Box::new(plan), condition };

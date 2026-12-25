@@ -324,9 +324,13 @@ impl State {
         match call.kind {
             Aggregate::Sum | Aggregate::Avg => self.add_number(call, &args[0])?,
             Aggregate::Min | Aggregate::Max => {
+                let order = |best: &Value| match (&args[0], best, call.args.first()) {
+                    (Value::Text(a), Value::Text(b), Some(SqlType::Char(_))) => a.trim_end_matches(' ').cmp(b.trim_end_matches(' ')),
+                    (a, b, _) => compare(a, b),
+                };
                 let better = match self {
-                    State::One(best) if call.kind == Aggregate::Min => compare(&args[0], best).is_lt(),
-                    State::One(best) => compare(&args[0], best).is_gt(),
+                    State::One(best) if call.kind == Aggregate::Min => order(best).is_lt(),
+                    State::One(best) => order(best).is_gt(),
                     _ => true,
                 };
                 if better {

@@ -286,7 +286,7 @@ impl<'a> Analyzer<'a> {
                 return error("42703", format!("column \"{name}\" does not exist"));
             };
             check_sortable(&query.columns[at].1)?;
-            keys.push(sort_key(Expr::Column(at), item));
+            keys.push(sort_key(self.sortable(Typed::new(Expr::Column(at), query.columns[at].1.clone()))?, item));
         }
         self.limited(query, keys, vec![], stmt, &bare, &ctes)
     }
@@ -378,6 +378,13 @@ impl<'a> Analyzer<'a> {
             }
             self.set_output(&mut left, i, &ty)?;
             self.set_output(&mut right, i, &ty)?;
+            // Rows are equal if they are without the blanks at the end, whose number may be another one.
+            if !all && ty == SqlType::Char(None) {
+                for side in [&mut left, &mut right] {
+                    self.set_output(side, i, &SqlType::Text)?;
+                    self.set_output(side, i, &ty)?;
+                }
+            }
         }
         let plan = Plan::SetOperation { kind, all, left: Box::new(left.plan), right: Box::new(right.plan) };
         Ok(Query { plan, columns: left.columns })
@@ -937,6 +944,13 @@ impl<'a> Analyzer<'a> {
                 order.push(SortKey { expr: Expr::Column(*at), descending: false, nulls_first: false });
             }
         }
+        let sortable = |at: usize| self.sortable(Typed::new(Expr::Column(at), items[at].1.ty.clone()));
+        for key in &mut order {
+            if let Expr::Column(at) = key.expr {
+                key.expr = sortable(at)?;
+            }
+        }
+        let distinct_on = distinct_on.into_iter().map(sortable).collect::<Result<Vec<_>>>()?;
 
         let having = match &stmt.having {
             Some(having) => {
@@ -971,7 +985,7 @@ impl<'a> Analyzer<'a> {
         let mut plan = self.optimized(source, conditions, width);
         let mut slots = width;
         if !stmt.group_by.is_empty() || stmt.grouping_sets.is_some() || having.is_some() || !found.aggregates.is_empty() || !found.groupings.is_empty() {
-            let outputs: Vec<(&str, &Expr)> = columns.iter().map(|c| c.0.as_str()).zip(&exprs).collect();
+            let outputs: Vec<(&str, &Expr, &SqlType)> = columns.iter().zip(&exprs).map(|((name, ty), e)| (name.as_str(), e, ty)).collect();
             let grouping = self.grouping(stmt, &outputs, &frame, ctes)?;
             (plan, slots) = self.grouped(plan, grouping, &mut exprs, having, &mut found, &frame)?;
         }
@@ -1002,17 +1016,23 @@ impl<'a> Analyzer<'a> {
         // Values that are not needed for the order are computed only for the rows that are left.
         let is_costly = |e: &Expr| e.is_volatile() || e.has_subquery();
         let sort_first = !order.is_empty() && !stmt.distinct && distinct_on.is_empty() && stmt.limit.is_some() && exprs.iter().any(is_costly);
-        if !locks.is_empty() || sort_first && !order.iter().any(|k| matches!(k.expr, Expr::Column(i) if is_costly(&exprs[i]))) {
+        if !locks.is_empty() || sort_first && !order.iter().any(|k| k.expr.any(&mut |e, _| matches!(e, Expr::Column(i) if is_costly(&exprs[*i])))) {
             for key in &mut order {
-                if let Expr::Column(i) = key.expr {
-                    key.expr = exprs[i].clone();
-                }
+                key.expr.replace(&mut |e, depth| match e {
+                    Expr::Column(i) if depth == 0 => Some(exprs[*i].clone()),
+                    _ => None,
+                });
             }
             exprs.truncate(count);
             let sorted = self.limited(Query { plan, columns }, order, locks, stmt, &bare, ctes)?;
             return Ok(Query { plan: Plan::Project { input: Box::new(sorted.plan), exprs }, columns: sorted.columns });
         }
         let hidden = exprs.len() > count;
+        if stmt.distinct {
+            for (e, (_, ty)) in exprs.iter_mut().zip(&columns) {
+                *e = self.groupable(std::mem::replace(e, Expr::Const(Value::Null)), ty)?;
+            }
+        }
         plan = Plan::Project { input: Box::new(plan), exprs };
         if stmt.distinct {
             columns.iter().try_for_each(|c| check_groupable(&c.1))?;
@@ -1020,7 +1040,7 @@ impl<'a> Analyzer<'a> {
         }
         if !distinct_on.is_empty() {
             plan = Plan::Sort { input: Box::new(plan), keys: std::mem::take(&mut order), limit: vec![] };
-            plan = Plan::DistinctOn { input: Box::new(plan), keys: distinct_on.into_iter().map(Expr::Column).collect() };
+            plan = Plan::DistinctOn { input: Box::new(plan), keys: distinct_on };
         }
         let mut query = self.limited(Query { plan, columns }, order, vec![], stmt, &bare, ctes)?;
         if hidden {
