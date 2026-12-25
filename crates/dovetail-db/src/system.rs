@@ -1644,7 +1644,7 @@ fn answer(cx: &Context, name: &str, args: &[Value]) -> Result<Value> {
         }
         "pg_backend_pid" => Ok(Value::Int64(cx.session.id as i64)),
         "pg_postmaster_start_time" => Ok(Value::TimestampTz(cx.db.opened_at)),
-        "txid_current" => Ok(Value::Int64(cx.snapshot.txn_id as i64)),
+        "txid_current" => Ok(Value::Int64(cx.txn_id() as i64)),
         "pg_cancel_backend" | "pg_terminate_backend" => Err(DovetailError::unsupported("canceling another session with SQL")),
         "pg_notify" => Err(DovetailError::unsupported("NOTIFY")),
         "pg_database_size" => Ok(Value::Int64(cx.db.pager.meta_snapshot().page_count as i64 * dovetail_storage::PAGE_SIZE as i64)),

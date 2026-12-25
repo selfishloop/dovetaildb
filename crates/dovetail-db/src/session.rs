@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use dovetail_common::timezone::Zone;
 use dovetail_common::unicode::Encoding;
-use dovetail_common::{DovetailError, Result, SqlType, TableId, Value};
+use dovetail_common::{DovetailError, Result, SqlType, TableId, TxnId, Value};
 use dovetail_json::JsonKeyDict;
 use dovetail_query::analyze::write::TargetTable;
 use dovetail_query::cast::Names;
@@ -450,12 +450,21 @@ pub(crate) struct Context<'a> {
     /// The locks of the query.
     held: RefCell<Held>,
     zone: OnceCell<Zone>,
+    /// The number for `txid_current()` if the statement only reads, as its snapshot has none.
+    txn_id: OnceCell<TxnId>,
 }
 
 impl<'a> Context<'a> {
     pub fn new(db: &'a Database, session: &'a Session, catalog: Arc<Catalog>, snapshot: Snapshot, now: i64) -> Self {
         let reads = session.flags().is_serializable.then(RefCell::default);
-        Context { db, session, catalog, snapshot, now, used: RefCell::default(), reads, held: RefCell::default(), zone: OnceCell::new() }
+        Context { db, session, catalog, snapshot, now, used: RefCell::default(), reads, held: RefCell::default(), zone: OnceCell::new(), txn_id: OnceCell::new() }
+    }
+
+    pub fn txn_id(&self) -> TxnId {
+        match self.snapshot.txn_id {
+            0 => *self.txn_id.get_or_init(|| self.db.txn_mgr.reserve_txn_id()),
+            id => id,
+        }
     }
 
     /// A type with the labels that it has now.

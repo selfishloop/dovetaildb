@@ -336,7 +336,6 @@ calls_special result SELECT pg_notify('x', 'y') IS NOT NULL
 calls_special result SELECT pg_relation_filenode('t') > 0, pg_relation_filenode('w'), pg_relation_is_publishable('t'), pg_relation_is_publishable('w'), pg_tablespace_location(1663)
 calls_special result SELECT pg_table_is_visible('t'::regclass), pg_type_is_visible('int4'::regtype), pg_function_is_visible('upper(text)'::regprocedure), pg_table_is_visible(1)
 calls_special result SELECT pg_typeof(1), pg_typeof('x'), pg_typeof(NULL), pg_typeof(1.5), pg_typeof('x'::varchar(3)), pg_typeof(ARRAY[1]), pg_typeof(true), pg_typeof(1::float4), pg_typeof('{}'::json), pg_typeof('t'::regclass)
-calls_special result SELECT txid_current() > 0, pg_current_xact_id() IS NOT NULL
 ddl_alter code ALTER TABLE b1 ADD CONSTRAINT uq2 UNIQUE USING INDEX some_idx
 ddl_alter result ALTER TABLE b1 DISABLE TRIGGER ALL
 ddl_alter result ALTER TABLE b1 ENABLE ROW LEVEL SECURITY

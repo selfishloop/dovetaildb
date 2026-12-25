@@ -169,3 +169,17 @@ fn to_char_uses_the_format() {
     let number = db.execute_sql("SELECT to_char(1234, 'FM9999.00')").unwrap();
     assert_eq!(number.rows[0][0], Value::Text("1234.00".into()));
 }
+
+#[test]
+fn every_transaction_has_its_own_number() {
+    let db = db("txid");
+    let mut conn = Connection::new(db.1.clone());
+    let numbers = |conn: &mut Connection| -> Vec<Value> { conn.execute_sql("SELECT txid_current(), txid_current()").unwrap().rows[0].to_vec() };
+    let (a, b) = (numbers(&mut conn), numbers(&mut conn));
+    assert!(matches!(a[0], Value::Int64(n) if n > 0), "{a:?}");
+    assert!(a[0] == a[1] && b[0] == b[1] && a[0] != b[0], "{a:?} {b:?}");
+    conn.execute_sql("BEGIN").unwrap();
+    let (c, d) = (numbers(&mut conn), numbers(&mut conn));
+    conn.execute_sql("COMMIT").unwrap();
+    assert!(c == d && c[0] != b[0], "{c:?} {d:?}");
+}
