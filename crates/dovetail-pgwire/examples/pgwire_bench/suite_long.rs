@@ -393,7 +393,7 @@ impl Client {
         let (modulus, filter) = if self.pick(2) == 0 {
             (200, format!(r#"doc @> '{{"k":"k{k}"}}'"#))
         } else {
-            (500, format!("txt @@ 'word{k}'"))
+            (500, format!("fts_match(txt, 'word{k}')"))
         };
         // An own document with this key must be found.
         let own = (0..DOCS).find(|&n| self.docs[n] != GONE && (self.key(n) + self.docs[n] as i64) % modulus == k);
@@ -536,7 +536,8 @@ fn long_snapshots(s: Arc<Shared>, hold: Duration) {
             s.sleep(Duration::from_millis(500));
             continue;
         }
-        c.try_run("BEGIN");
+        // At the default level every statement sees what has been committed before it.
+        c.try_run("BEGIN ISOLATION LEVEL REPEATABLE READ");
         let first = c.ints(sql);
         for _ in 0..5 {
             if !s.sleep(hold / 5) {
