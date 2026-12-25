@@ -972,18 +972,25 @@ fn pg_catalog(cx: &Context, name: &str, out: &mut Rows) -> Result<()> {
                 ]);
             }
         }
-        "pg_database" => out.add(&[
-            ("oid", int(DATABASE)),
-            ("datname", text(&cx.session.database)),
-            ("datdba", int(OWNER)),
-            ("encoding", int(6)),
-            ("datlocprovider", text("c")),
-            ("datallowconn", yes),
-            ("datconnlimit", int(-1)),
-            ("dattablespace", int(1663)),
-            ("datcollate", text("C")),
-            ("datctype", text("C")),
-        ]),
+        "pg_database" => {
+            let own = &cx.session.database;
+            let mut names = cx.session.others.as_ref().map_or(vec![], |others| others());
+            names.retain(|name| name != own);
+            for (number, name) in std::iter::once(own).chain(&names).enumerate() {
+                out.add(&[
+                    ("oid", int(DATABASE + number as i64)),
+                    ("datname", text(name)),
+                    ("datdba", int(OWNER)),
+                    ("encoding", int(6)),
+                    ("datlocprovider", text("c")),
+                    ("datallowconn", yes.clone()),
+                    ("datconnlimit", int(-1)),
+                    ("dattablespace", int(1663)),
+                    ("datcollate", text("C")),
+                    ("datctype", text("C")),
+                ]);
+            }
+        }
         "pg_authid" | "pg_roles" => {
             for (oid, role) in std::iter::once((OWNER, &cx.session.user[..])).chain(ROLES) {
                 let all = Value::Bool(oid == OWNER);

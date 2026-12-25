@@ -370,7 +370,7 @@ ddl_index_view_tx result REFRESH MATERIALIZED VIEW mv
 ddl_index_view_tx result REINDEX TABLE i1
 ddl_index_view_tx result UPDATE w1 SET b='q' WHERE id=1 ;; SELECT b FROM i1 WHERE id=1
 ddl_objects code CREATE COLLATION c1 FROM "C"
-ddl_objects code CREATE DATABASE db2
+ddl_objects result CREATE DATABASE db2
 ddl_objects code CREATE DOMAIN posint AS INT CHECK(VALUE>0)
 ddl_objects code CREATE POLICY p1 ON te USING (true)
 ddl_objects code CREATE ROLE r1

@@ -1,5 +1,6 @@
 //! A server for clients of PostgreSQL.
 
+mod databases;
 pub mod session;
 pub mod value;
 pub mod wire;
@@ -14,6 +15,8 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use dovetail_db::Database;
+
+pub use databases::Databases;
 
 /// For every session its secret key and the flag that cancels its statement.
 pub type CancelRegistry = Arc<Mutex<HashMap<i32, (i32, Arc<AtomicBool>)>>>;
@@ -63,7 +66,7 @@ pub struct PgWireServer {
     listener: TcpListener,
     #[cfg(unix)]
     unix_listener: Option<(std::os::unix::net::UnixListener, PathBuf)>,
-    db: Arc<Database>,
+    databases: Arc<Databases>,
     config: Arc<PgServerConfig>,
     shutdown: Arc<AtomicBool>,
     next_conn_id: Arc<AtomicI32>,
@@ -155,7 +158,7 @@ impl PgWireServer {
             listener,
             #[cfg(unix)]
             unix_listener,
-            db,
+            databases: Arc::new(Databases::new(db)),
             config: Arc::new(config),
             shutdown: Arc::new(AtomicBool::new(false)),
             next_conn_id: Arc::new(AtomicI32::new(1000)),
@@ -178,7 +181,7 @@ impl PgWireServer {
         let unix_join = if let Some((ref ul, _)) = self.unix_listener {
             let ul_clone = ul.try_clone()?;
             let _ = ul_clone.set_nonblocking(false);
-            let db = self.db.clone();
+            let databases = self.databases.clone();
             let cfg = self.config.clone();
             let shutdown = self.shutdown.clone();
             let next_cid = self.next_conn_id.clone();
@@ -197,7 +200,7 @@ impl PgWireServer {
                                     if shutdown.load(Ordering::Acquire) {
                                         break;
                                     }
-                                    let db = db.clone();
+                                    let databases = databases.clone();
                                     let cfg = cfg.clone();
                                     let cid = next_cid.fetch_add(1, Ordering::AcqRel);
                                     let active = active.clone();
@@ -207,7 +210,7 @@ impl PgWireServer {
                                         .stack_size(2 * 1024 * 1024)
                                         .spawn(move || {
                                             session::handle_unix_client(
-                                                stream, db, cfg, active, cancels,
+                                                stream, databases, cfg, active, cancels,
                                             );
                                         });
                                 }
@@ -238,7 +241,7 @@ impl PgWireServer {
                     if self.shutdown.load(Ordering::Acquire) {
                         break;
                     }
-                    let db = self.db.clone();
+                    let databases = self.databases.clone();
                     let cfg = self.config.clone();
                     let cid = self.next_conn_id.fetch_add(1, Ordering::AcqRel);
                     let active = self.active_conns.clone();
@@ -247,7 +250,7 @@ impl PgWireServer {
                         .name(format!("pgwire-{}", cid))
                         .stack_size(2 * 1024 * 1024);
                     let _ = builder.spawn(move || {
-                        session::handle_client(stream, db, cfg, active, cancels);
+                        session::handle_client(stream, databases, cfg, active, cancels);
                     });
                 }
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => {

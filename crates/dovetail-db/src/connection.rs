@@ -950,6 +950,29 @@ impl Connection {
         conn
     }
 
+    /// What `current_database()` gives.
+    pub fn database_name(&self) -> &str {
+        &self.client.session.database
+    }
+
+    /// Fails if a transaction is open, also one that nobody has opened with `BEGIN`.
+    pub fn check_no_transaction(&self, statement: &str) -> Result<()> {
+        match self.client.tx {
+            Some(_) => Err(DovetailError::sql("25001", format!("{statement} cannot run inside a transaction block"))),
+            None => Ok(()),
+        }
+    }
+
+    /// Adds a message for [`Connection::take_notices`].
+    pub fn notice(&self, code: &'static str, message: impl Into<String>) {
+        self.client.session.notice(code, message);
+    }
+
+    /// Tells which databases the server has, for `pg_database`.
+    pub fn set_databases(&mut self, names: Arc<dyn Fn() -> Vec<String> + Send + Sync>) {
+        self.client.session.others = Some(names);
+    }
+
     /// What `pg_backend_pid()` gives.
     pub fn id(&self) -> u32 {
         self.client.session.id

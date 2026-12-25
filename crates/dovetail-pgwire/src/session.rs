@@ -11,13 +11,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use dovetail_common::{DovetailError, QueryCancelGuard, Result, SqlType, Value};
-use dovetail_db::{Args, Connection, Database, Notice, PreparedStatement, Sink, SqlRowCursor};
+use dovetail_db::{Args, Connection, Notice, PreparedStatement, Sink, SqlRowCursor};
 use dovetail_query::cast::Names;
 use dovetail_sql::{parse_sql_batch, CopyDirection, CopyStmt, Expr, Statement, TransactionModes};
 
 use crate::value;
 use crate::wire::{self, put, StartupPacket};
-use crate::{CancelRegistry, PgServerConfig};
+use crate::{CancelRegistry, Databases, PgServerConfig};
 
 /// The output is sent when it is longer than this, or when the client waits for it.
 const FULL: usize = 60 << 10;
@@ -250,19 +250,19 @@ where
 }
 
 /// Serves a client until it goes away.
-pub fn handle_client(stream: TcpStream, db: Arc<Database>, config: Arc<PgServerConfig>, active: Arc<AtomicUsize>, cancels: CancelRegistry) {
+pub fn handle_client(stream: TcpStream, databases: Arc<Databases>, config: Arc<PgServerConfig>, active: Arc<AtomicUsize>, cancels: CancelRegistry) {
     let _ = stream.set_nodelay(true);
     let Ok(input) = stream.try_clone() else { return };
     // On Windows a time limit holds only for the handle on which it is set, not for clones.
     let timer = Arc::new(input);
     let input = Shared(timer.clone());
-    handle_client_io(BufReader::new(input), stream, &move |limit| drop(timer.set_read_timeout(limit)), db, config, active, cancels);
+    handle_client_io(BufReader::new(input), stream, &move |limit| drop(timer.set_read_timeout(limit)), databases, config, active, cancels);
 }
 
 #[cfg(unix)]
 pub fn handle_unix_client(
     stream: std::os::unix::net::UnixStream,
-    db: Arc<Database>,
+    databases: Arc<Databases>,
     config: Arc<PgServerConfig>,
     active: Arc<AtomicUsize>,
     cancels: CancelRegistry,
@@ -271,7 +271,7 @@ pub fn handle_unix_client(
     // On Windows a time limit holds only for the handle on which it is set, not for clones.
     let timer = Arc::new(input);
     let input = Shared(timer.clone());
-    handle_client_io(BufReader::new(input), stream, &move |limit| drop(timer.set_read_timeout(limit)), db, config, active, cancels);
+    handle_client_io(BufReader::new(input), stream, &move |limit| drop(timer.set_read_timeout(limit)), databases, config, active, cancels);
 }
 
 /// Serves a client on any kind of stream. `set_limit` sets how long reading may take.
@@ -279,7 +279,7 @@ pub fn handle_client_io<R: Read, W: Write>(
     mut input: BufReader<R>,
     to: W,
     set_limit: &dyn Fn(Option<Duration>),
-    db: Arc<Database>,
+    databases: Arc<Databases>,
     config: Arc<PgServerConfig>,
     active: Arc<AtomicUsize>,
     cancels: CancelRegistry,
@@ -309,7 +309,7 @@ pub fn handle_client_io<R: Read, W: Write>(
     let is_full = active.fetch_add(1, Ordering::AcqRel) >= config.max_connections;
     let login = match is_full {
         true => error("53300", "sorry, too many clients already"),
-        false => log_in(&mut input, &mut out, &db, &config, minor, params),
+        false => log_in(&mut input, &mut out, &databases, &config, minor, params),
     };
     let (conn, user) = match login {
         Ok(login) => login,
@@ -334,6 +334,7 @@ pub fn handle_client_io<R: Read, W: Write>(
         portals: HashMap::new(),
         parsed: HashMap::new(),
         conn,
+        databases,
         input,
         out,
         aborted: None,
@@ -356,7 +357,7 @@ pub fn handle_client_io<R: Read, W: Write>(
 fn log_in<R: Read, W: Write>(
     input: &mut BufReader<R>,
     out: &mut Output<W>,
-    db: &Arc<Database>,
+    databases: &Arc<Databases>,
     config: &PgServerConfig,
     minor: u32,
     params: Vec<(String, String)>,
@@ -384,7 +385,9 @@ fn log_in<R: Read, W: Write>(
         return error("28000", format!("role \"{user}\" does not exist"));
     }
     let database = find("database").unwrap_or_else(|| user.clone());
-    let mut conn = Connection::for_client(db.clone(), &user, &database);
+    let mut conn = Connection::for_client(databases.find(&database)?, &user, &database);
+    let all = databases.clone();
+    conn.set_databases(Arc::new(move || all.names()));
     conn.start_as("server_version", &config.server_version);
     if config.read_only {
         conn.start_as("default_transaction_read_only", "on");
@@ -459,6 +462,7 @@ struct Session<R, W> {
     portals: HashMap<String, Portal>,
     parsed: HashMap<String, Rc<Parsed>>,
     conn: Connection,
+    databases: Arc<Databases>,
     input: BufReader<R>,
     out: Output<W>,
     /// After an error in a transaction: what the transaction was like. Only its end is accepted.
@@ -661,6 +665,18 @@ impl<R: Read, W: Write> Session<R, W> {
             Statement::Deallocate(Some(name)) => {
                 if self.parsed.remove(name).is_none() {
                     return error("26000", format!("prepared statement \"{name}\" does not exist"));
+                }
+                stmt.command_tag(0)
+            }
+            Statement::CreateDatabase { name } => {
+                self.conn.check_no_transaction("CREATE DATABASE")?;
+                self.databases.create(name)?;
+                stmt.command_tag(0)
+            }
+            Statement::DropDatabase { name, if_exists } => {
+                self.conn.check_no_transaction("DROP DATABASE")?;
+                if !self.databases.remove(name, *if_exists, self.conn.database_name())? {
+                    self.conn.notice("00000", format!("database \"{name}\" does not exist, skipping"));
                 }
                 stmt.command_tag(0)
             }
@@ -1019,6 +1035,7 @@ impl<R: Read, W: Write> Session<R, W> {
         let is_alone = match stmt {
             Statement::Begin(_) | Statement::Commit { .. } | Statement::Rollback { .. } => true,
             Statement::Vacuum(_) | Statement::VacuumInto(_) | Statement::DiscardAll => true,
+            Statement::CreateDatabase { .. } | Statement::DropDatabase { .. } => true,
             _ => ends_here(self.input.buffer()),
         };
         if is_alone || self.aborted.is_some() { Ok(()) } else { self.conn.begin_implicit() }

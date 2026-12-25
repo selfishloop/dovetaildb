@@ -23,6 +23,9 @@ impl Parser {
         if self.consume_kw("TABLE") {
             return self.parse_create_table(temporary);
         }
+        if !or_replace && !temporary && self.consume_kw("DATABASE") {
+            return self.parse_create_database();
+        }
         if self.consume_kw("VIEW") {
             if temporary {
                 return Err(DovetailError::unsupported("a temporary view"));
@@ -143,8 +146,47 @@ impl Parser {
         Ok(Statement::AlterType { name, op })
     }
 
+    /// Options that ask for what every database is like anyway are accepted.
+    fn parse_create_database(&mut self) -> Result<Statement> {
+        let name = self.expect_ident()?;
+        self.consume_kw("WITH");
+        while !matches!(self.peek(), Token::Eof | Token::Semicolon) {
+            let option = self.parse_label()?.to_ascii_uppercase();
+            self.consume_token(&Token::Op("="));
+            let value = match self.peek().clone() {
+                Token::String(value) => {
+                    self.advance();
+                    value
+                }
+                _ => self.parse_label()?,
+            };
+            let is_usual = match option.as_str() {
+                "OWNER" => true,
+                "ENCODING" => ["UTF8", "UTF-8", "DEFAULT"].contains(&&value.to_ascii_uppercase()[..]),
+                "TEMPLATE" => ["TEMPLATE0", "TEMPLATE1", "DEFAULT"].contains(&&value.to_ascii_uppercase()[..]),
+                "LOCALE" | "LC_COLLATE" | "LC_CTYPE" => ["C", "POSIX"].contains(&&value.to_ascii_uppercase()[..]),
+                _ => false,
+            };
+            if !is_usual {
+                return Err(DovetailError::unsupported(format!("CREATE DATABASE .. {option} {value}")));
+            }
+        }
+        Ok(Statement::CreateDatabase { name })
+    }
+
     pub(super) fn parse_drop(&mut self) -> Result<Statement> {
         let what = self.parse_label()?.to_ascii_uppercase();
+        if what == "DATABASE" {
+            let if_exists = self.parse_if_exists();
+            let name = self.expect_ident()?;
+            if self.consume_kw("WITH") || self.peek() == &Token::LParen {
+                // It waits for others in any case.
+                self.expect_token(Token::LParen)?;
+                self.expect_kw("FORCE")?;
+                self.expect_token(Token::RParen)?;
+            }
+            return Ok(Statement::DropDatabase { name, if_exists });
+        }
         if !matches!(what.as_str(), "TABLE" | "VIEW" | "INDEX" | "TRIGGER" | "SEQUENCE" | "SCHEMA" | "EXTENSION" | "TYPE") {
             return Err(DovetailError::unsupported(format!("DROP {what}")));
         }

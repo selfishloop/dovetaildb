@@ -235,6 +235,9 @@ impl Client {
             Statement::DescribeTable(name) => self.reading(db, |cx| describe(cx, name))?,
             Statement::Pragma { name, arg } => self.pragma(db, name, arg.as_deref())?,
             Statement::Copy(copy) => return self.copy(db, copy),
+            Statement::CreateDatabase { .. } | Statement::DropDatabase { .. } => {
+                return Err(DovetailError::unsupported("CREATE and DROP DATABASE without the server (every file is a database)"))
+            }
             _ => return Err(DovetailError::unsupported("this statement")),
         };
         self.give(db, sink, &columns, rows)

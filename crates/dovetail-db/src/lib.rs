@@ -198,6 +198,8 @@ fn recover_interrupted_vacuum(db_path: &Path, wal_path: &Path) -> Result<()> {
 }
 /// An open database. All connections share it.
 pub struct Database {
+    path: PathBuf,
+    options: DatabaseOptions,
     _file_lock: Option<FileLock>,
     read_only: bool,
     encryption_key: Option<[u8; 32]>,
@@ -311,6 +313,8 @@ impl Database {
         let Recovery { dict, catalog, dropped, is_old, .. } = recovery;
         let next_id = catalog.next_id().max(meta.next_table_id);
         let db = Self {
+            path: db_path.to_owned(),
+            options: opts.clone(),
             _file_lock: file_lock,
             read_only: opts.read_only,
             encryption_key: opts.encryption_key,
@@ -354,6 +358,15 @@ impl Database {
             db.checkpoint()?;
         }
         Ok(db)
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// How the database was opened, also with which key.
+    pub fn options(&self) -> &DatabaseOptions {
+        &self.options
     }
 
     pub fn is_read_only(&self) -> bool {

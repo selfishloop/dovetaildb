@@ -167,6 +167,8 @@ pub(crate) struct Session {
     pub id: u32,
     pub user: String,
     pub database: String,
+    /// The names of the other databases of a server.
+    pub others: Option<Arc<dyn Fn() -> Vec<String> + Send + Sync>>,
     settings: RefCell<BTreeMap<String, String>>,
     /// Codes and texts of messages for the client that are not errors.
     pub notices: RefCell<Vec<(&'static str, String)>>,
@@ -256,6 +258,7 @@ impl Session {
             id,
             user: "postgres".into(),
             database: "dovetail".into(),
+            others: None,
             first: RefCell::new(settings.clone()),
             settings: RefCell::new(settings),
             settings_version: Cell::new(0),
@@ -275,6 +278,7 @@ impl Session {
             id: self.id,
             user: self.user.clone(),
             database: self.database.clone(),
+            others: self.others.clone(),
             settings: self.settings.clone(),
             settings_version: Cell::new(0),
             flags: Cell::new(None),

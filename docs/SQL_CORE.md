@@ -74,6 +74,14 @@ Still in memory as a whole: the keys of `DISTINCT` and `UNION`, the values of `c
 read twice, one large partition of other window functions, the side of a correlated subquery that is
 looked up, and results that `execute_sql` returns. The files are not encrypted, even if the database is.
 
+## Databases of a server
+
+A file is one database, and the server gives it to every client, whatever name it asks for. `CREATE DATABASE x`
+makes another file in the folder `<file>.databases`, and clients that ask for `x` get that one. It is there for tools
+that need a database for a while, such as `prisma migrate dev` and test runners. A name that clients have used for
+the main file is taken as long as the server runs. After a new start it is not known any more, so create a database
+only under a name that no program uses for the main file. A program without the server opens more files instead.
+
 ## Full-text search
 
 `tsvector`, `tsquery` and their functions work as in PostgreSQL 18, with the configurations `english` (the default),

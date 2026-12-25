@@ -86,6 +86,9 @@ pub enum Statement {
     DropExtension { names: Vec<String>, if_exists: bool },
     CreateSchema { name: String, if_not_exists: bool },
     DropSchema { names: Vec<String>, if_exists: bool, cascade: bool },
+    /// These two are for servers, which can have several databases.
+    CreateDatabase { name: String },
+    DropDatabase { name: String, if_exists: bool },
     /// `CREATE TYPE name AS ENUM (label, ..)`
     CreateType { name: String, labels: Vec<String> },
     AlterType { name: String, op: AlterTypeOp },
@@ -1044,6 +1047,8 @@ impl Statement {
             CreateType { .. } => "CREATE TYPE",
             AlterType { .. } => "ALTER TYPE",
             DropType { .. } => "DROP TYPE",
+            CreateDatabase { .. } => "CREATE DATABASE",
+            DropDatabase { .. } => "DROP DATABASE",
             CreateSequence { .. } => "CREATE SEQUENCE",
             AlterSequence { .. } | Rename { kind: RelationKind::Sequence, .. } => "ALTER SEQUENCE",
             DropSequence { .. } => "DROP SEQUENCE",
