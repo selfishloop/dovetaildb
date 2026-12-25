@@ -76,6 +76,7 @@ fn spill_read_exact_at(file: &File, mut buf: &mut [u8], mut offset: u64) -> std:
     Ok(())
 }
 
+use dovetail_common::spill::Cipher;
 use dovetail_common::sync::{Turn, TurnGuard};
 use dovetail_common::{DovetailError, PageId, Result, INVALID_PAGE_ID};
 
@@ -178,6 +179,8 @@ struct UncommittedSpillStore {
     current: usize,
     slots: HashMap<PageId, SpillSlot>,
     next_gen: u64,
+    /// If the pages of the database are encrypted.
+    cipher: Option<Cipher>,
 }
 
 struct SpillFile {
@@ -216,7 +219,7 @@ enum FlushedCopy {
 }
 
 impl UncommittedSpillStore {
-    fn new(db_path: &Path) -> Self {
+    fn new(db_path: &Path, is_encrypted: bool) -> Self {
         let paths = [".dtspill", ".dtspill2"].map(|end| {
             let mut s = db_path.as_os_str().to_os_string();
             s.push(end);
@@ -226,7 +229,7 @@ impl UncommittedSpillStore {
         for path in &paths {
             let _ = std::fs::remove_file(path);
         }
-        Self { paths, files: [None, None], current: 0, slots: HashMap::new(), next_gen: 0 }
+        Self { paths, files: [None, None], current: 0, slots: HashMap::new(), next_gen: 0, cipher: is_encrypted.then(Cipher::new) }
     }
 
     /// From now on pages go to another file, unless both are in use.
@@ -249,13 +252,22 @@ impl UncommittedSpillStore {
             to.next_slot += 1;
             to.next_slot - 1
         });
-        if let Err(e) = spill_write_all_at(&to.file, &page.data, slot * (PAGE_SIZE as u64)) {
+        // Also if the page cannot be written, no other one gets this number.
+        let gen = self.next_gen;
+        self.next_gen += 1;
+        let written = match &self.cipher {
+            Some(cipher) => {
+                let mut data = page.data.to_vec();
+                cipher.apply(gen, 0, &mut data);
+                spill_write_all_at(&to.file, &data, slot * (PAGE_SIZE as u64))
+            }
+            None => spill_write_all_at(&to.file, &page.data, slot * (PAGE_SIZE as u64)),
+        };
+        if let Err(e) = written {
             to.free_slots.push(slot);
             return Err(e.into());
         }
         to.used += 1;
-        let gen = self.next_gen;
-        self.next_gen += 1;
         if let Some(old) = self.slots.insert(pid, SpillSlot { file: self.current, slot, epoch, gen }) {
             self.release(old);
         }
@@ -264,7 +276,11 @@ impl UncommittedSpillStore {
 
     fn read(&self, at: SpillSlot, page: &mut Page) -> Result<()> {
         let from = self.files[at.file].as_ref().expect("a file with pages is open");
-        Ok(spill_read_exact_at(&from.file, &mut page.data, at.slot * (PAGE_SIZE as u64))?)
+        spill_read_exact_at(&from.file, &mut page.data, at.slot * (PAGE_SIZE as u64))?;
+        if let Some(cipher) = &self.cipher {
+            cipher.apply(at.gen, 0, &mut page.data[..]);
+        }
+        Ok(())
     }
 
     /// Reads a spilled page without removing it, so it stays the current version until flushed.
@@ -322,7 +338,7 @@ struct S3FifoState {
 }
 
 impl S3FifoState {
-    fn new(capacity: usize, db_path: &Path) -> Self {
+    fn new(capacity: usize, db_path: &Path, is_encrypted: bool) -> Self {
         let small_target = (capacity / 10).max(1);
         let ghost_capacity = capacity.max(16);
         let mut free_frames = Vec::with_capacity(capacity);
@@ -337,7 +353,7 @@ impl S3FifoState {
             ghost_set: HashSet::with_capacity(ghost_capacity),
             small_target,
             ghost_capacity,
-            spill: UncommittedSpillStore::new(db_path),
+            spill: UncommittedSpillStore::new(db_path, is_encrypted),
         }
     }
 
@@ -729,13 +745,14 @@ impl BufferPool {
             page_table.push(PageTableShard::default());
         }
         let spill_base = pager.path().to_path_buf();
+        let is_encrypted = pager.is_encrypted();
         let fresh_from = AtomicU32::new(pager.meta_snapshot().page_count);
         Self {
             pager,
             frames,
             page_table,
             frame_hints: (0..2 * capacity.next_power_of_two()).map(|_| AtomicU32::new(0)).collect(),
-            evictor: Mutex::new(S3FifoState::new(capacity, &spill_base)),
+            evictor: Mutex::new(S3FifoState::new(capacity, &spill_base, is_encrypted)),
             pending_frees: Mutex::new(Vec::new()),
             flush_turn: Arc::default(),
             snapshot: FlushSnapshot::default(),

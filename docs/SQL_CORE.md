@@ -72,7 +72,9 @@ What is larger goes to temporary files that have no name and vanish with the pro
 
 Still in memory as a whole: the keys of `DISTINCT` and `UNION`, the values of `count(DISTINCT ..)`, CTEs that are
 read twice, one large partition of other window functions, the side of a correlated subquery that is
-looked up, and results that `execute_sql` returns. The files are not encrypted, even if the database is.
+looked up, and results that `execute_sql` returns. If the process has opened an
+encrypted database, the files are encrypted (ChaCha20) with keys that are only in memory. They are not checked
+for changes that somebody makes while the statement runs.
 
 ## Databases of a server
 

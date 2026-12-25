@@ -1,6 +1,6 @@
 //! Memory for the rows of a transaction, which moves to a file when there are many.
 
-use dovetail_common::spill::temporary_file;
+use dovetail_common::spill::TemporaryFile;
 use dovetail_common::Result;
 
 /// The rows that a transaction has written, kept until they go to the WAL at commit. Up to this
@@ -14,7 +14,7 @@ pub(crate) struct Arena {
     /// Everything, or what comes after the first `in_file` bytes.
     pub ram: Vec<u8>,
     in_file: u64,
-    file: Option<std::fs::File>,
+    file: Option<TemporaryFile>,
 }
 
 impl Arena {
@@ -40,13 +40,11 @@ impl Arena {
     /// Moves everything to the file. After an error nothing has changed.
     #[cold]
     fn spill(&mut self) -> Result<()> {
-        use std::io::{Seek, SeekFrom, Write};
-        if self.file.is_none() {
-            self.file = Some(temporary_file()?);
-        }
-        let file = self.file.as_mut().unwrap();
-        file.seek(SeekFrom::Start(self.in_file))?;
-        file.write_all(&self.ram)?;
+        let file = match &mut self.file {
+            Some(file) => file,
+            none => none.insert(TemporaryFile::new()?),
+        };
+        file.write_at(&self.ram, self.in_file)?;
         self.in_file += self.ram.len() as u64;
         if self.ram.capacity() > 2 * WAL_ARENA_SPILL_CHUNK {
             self.ram = Vec::new();
@@ -60,15 +58,11 @@ impl Arena {
         self.in_file = self.in_file.min(new_len);
     }
 
-    /// The file, positioned at its start, if the rows do not fit in memory.
-    pub fn spilled(&mut self) -> Result<Option<&std::fs::File>> {
-        use std::io::{Seek, SeekFrom};
-        if self.file.is_none() {
-            return Ok(None);
+    /// The rows from the first one, if they do not fit in memory.
+    pub fn spilled(&mut self) -> Result<Option<impl std::io::Read + '_>> {
+        if self.file.is_some() {
+            self.spill()?;
         }
-        self.spill()?;
-        let file = self.file.as_mut().unwrap();
-        file.seek(SeekFrom::Start(0))?;
-        Ok(Some(file))
+        Ok(self.file.as_ref().map(TemporaryFile::reader))
     }
 }

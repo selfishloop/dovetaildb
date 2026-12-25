@@ -271,6 +271,10 @@ impl Database {
             recover_interrupted_vacuum(db_path, &wal_path)?;
         }
         let pager = Arc::new(Pager::open_with_options(db_path, opts.encryption_key, opts.read_only)?);
+        // The key is right.
+        if let Some(key) = &opts.encryption_key {
+            dovetail_common::spill::encrypt_with(key);
+        }
         let pool = Arc::new(BufferPool::new(pager.clone(), opts.buffer_pool_pages));
         let meta = pager.meta_snapshot();
         let catalog_tree = if meta.catalog_root_page == INVALID_PAGE_ID {

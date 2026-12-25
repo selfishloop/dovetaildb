@@ -1,8 +1,6 @@
 //! Rows that a statement keeps, in few bytes, and in a temporary file when there are many.
 
-use std::fs::File;
-
-use dovetail_common::spill::{read_at, temporary_file, write_at};
+use dovetail_common::spill::TemporaryFile;
 use dovetail_common::{Decimal, DovetailError, Interval, Result, Value};
 
 use crate::plan::Row;
@@ -155,7 +153,7 @@ pub struct RowStore {
     /// What comes after the first `in_file` bytes.
     tail: Vec<u8>,
     in_file: u64,
-    file: Option<File>,
+    file: Option<TemporaryFile>,
     /// Where every row starts whose number can be divided by `MARK`.
     marks: Vec<u64>,
     len: usize,
@@ -222,9 +220,9 @@ impl RowStore {
     fn write(&mut self) -> Result<()> {
         let file = match &mut self.file {
             Some(file) => file,
-            none => none.insert(temporary_file()?),
+            none => none.insert(TemporaryFile::new()?),
         };
-        write_at(file, &self.tail, self.in_file)?;
+        file.write_at(&self.tail, self.in_file)?;
         self.in_file += self.tail.len() as u64;
         if self.tail.capacity() > 4 * CHUNK {
             self.tail = Vec::new();
@@ -287,7 +285,7 @@ impl RowStore {
             let file = self.file.as_ref().ok_or_else(damaged)?;
             let wanted = (count.max(CHUNK) as u64).min(self.in_file - place.at) as usize;
             place.part.resize(wanted, 0);
-            let read = read_at(file, &mut place.part, place.at)?;
+            let read = file.read_at(&mut place.part, place.at)?;
             place.part.truncate(read);
             place.from = place.at;
         }
