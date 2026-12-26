@@ -54,6 +54,29 @@ try {
 }
 assert.equal(threw, true);
 
+// After an error nothing of the transaction is kept, also if the program goes on.
+const count = () => db.query("SELECT count(*) FROM events").rows[0][0];
+const before = count();
+db.begin();
+db.query("INSERT INTO events (code) VALUES ($1)", ["lost_1"]);
+assert.throws(() => db.query("INSERT INTO events (code) VALUES ($1)", ["ev_01"]));
+assert.throws(() => db.query("INSERT INTO events (code) VALUES ($1)", ["lost_2"]), /aborted/);
+assert.throws(() => db.commit(), /rolled back/);
+assert.equal(count(), before);
+assert.throws(
+  () =>
+    db.transaction(() => {
+      db.query("INSERT INTO events (code) VALUES ($1)", ["lost_3"]);
+      try {
+        db.exec("SELECT * FROM missing");
+      } catch {
+        // The program overlooks it.
+      }
+    }),
+  /rolled back/
+);
+assert.equal(count(), before);
+
 // Commit test
 db.transaction(() => {
   db.query("INSERT INTO events (code, meta) VALUES ($1, $2)", [

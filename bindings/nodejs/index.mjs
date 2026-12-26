@@ -103,7 +103,10 @@ export class Database {
     native.rollback(this._handle);
   }
 
-  /** Runs `fn(db)` inside an ACID Snapshot-Isolation transaction, committing on return or rolling back on throw. */
+  /**
+   * Runs `fn(db)` in a transaction, commits when it returns and rolls back when it throws. After an error
+   * in a transaction only its rollback is accepted, and a commit throws.
+   */
   transaction(fn) {
     this.begin();
     try {

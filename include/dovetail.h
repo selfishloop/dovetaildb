@@ -45,7 +45,11 @@ int dt_checkpoint(dt_db* db);
 /* Last error message (UTF-8 NUL-terminated, valid until next call on `db`) */
 const char* dt_last_error(dt_db* db);
 
-/* Explicit MVCC Snapshot-Isolation transactions on `db` session */
+/* Transactions on the `db` session. They are READ COMMITTED like in PostgreSQL; for one snapshot run
+ * "BEGIN ISOLATION LEVEL REPEATABLE READ" with dt_exec().
+ *
+ * After an error in a transaction only dt_rollback(), "ROLLBACK" or "ROLLBACK TO SAVEPOINT" are accepted.
+ * dt_commit() then rolls back too and returns DT_ERR. */
 int dt_begin(dt_db* db);
 int dt_commit(dt_db* db);
 int dt_rollback(dt_db* db);

@@ -61,6 +61,31 @@ def main() -> None:
         except ValueError:
             pass
 
+        # After an error nothing of the transaction is kept, also if the program goes on
+        def fails(action, text=""):
+            try:
+                action()
+            except dovetaildb.DovetailError as e:
+                assert text in str(e), e
+                return
+            raise AssertionError("no error")
+
+        insert = "INSERT INTO projects (slug) VALUES ($1)"
+        db.begin()
+        db.query(insert, ["lost_1"])
+        fails(lambda: db.query(insert, ["dovetail"]))
+        fails(lambda: db.query(insert, ["lost_2"]), "aborted")
+        fails(db.commit, "rolled back")
+        assert db.query("SELECT count(*) FROM projects")[0][0] == 1
+
+        def overlooks():
+            with db.transaction():
+                db.query(insert, ["lost_3"])
+                fails(lambda: db.exec("SELECT * FROM missing"))
+
+        fails(overlooks, "rolled back")
+        assert db.query("SELECT count(*) FROM projects")[0][0] == 1
+
         # Transaction commit persists
         with db.transaction():
             db.query(

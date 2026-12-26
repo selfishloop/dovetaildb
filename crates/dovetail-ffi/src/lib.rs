@@ -2,9 +2,10 @@ use std::ffi::{c_char, c_int, CStr, CString};
 use std::ptr;
 use std::sync::{Arc, Mutex};
 
-use dovetail_common::{parse_hex_key_32, Value};
-use dovetail_db::{Connection, Database, DatabaseOptions, PreparedStatement, SqlRowCursor};
+use dovetail_common::{parse_hex_key_32, DovetailError, Result, Value};
+use dovetail_db::{Connection, Database, DatabaseOptions, PreparedStatement, QueryResult, SqlRowCursor};
 use dovetail_query::cast::value_text;
+use dovetail_sql::Statement;
 use dovetail_wal::SyncMode;
 
 pub const DT_OK: c_int = 0;
@@ -23,10 +24,59 @@ pub const DT_TYPE_JSONB: c_int = 6;
 static VERSION_CSTR: &[u8] = concat!(env!("CARGO_PKG_VERSION"), "\0").as_bytes();
 static EMPTY_CSTR: &[u8] = b"\0";
 
+/// A connection whose open transaction accepts only its end after an error, as in PostgreSQL. Otherwise a
+/// program that overlooks an error would commit a part of its changes.
+struct Conn {
+    conn: Connection,
+    is_aborted: bool,
+}
+
+impl Conn {
+    /// Runs `f`, whose first statement is `stmt`.
+    fn run<R>(&mut self, stmt: &Statement, f: impl FnOnce(&mut Connection) -> Result<R>) -> Result<R> {
+        let result = match self.check(stmt) {
+            Ok(()) => f(&mut self.conn),
+            Err(e) => Err(e),
+        };
+        self.is_aborted = result.is_err() && self.conn.in_transaction();
+        result
+    }
+
+    fn check(&mut self, stmt: &Statement) -> Result<()> {
+        match stmt {
+            _ if !self.is_aborted => Ok(()),
+            Statement::Rollback { .. } | Statement::RollbackToSavepoint(_) => Ok(()),
+            Statement::Commit { .. } => self.commit(),
+            _ => Err(DovetailError::sql(
+                "25P02",
+                "current transaction is aborted, commands ignored until end of transaction block",
+            )),
+        }
+    }
+
+    fn commit(&mut self) -> Result<()> {
+        if !std::mem::take(&mut self.is_aborted) {
+            return self.conn.commit();
+        }
+        self.conn.rollback()?;
+        Err(DovetailError::sql("25P02", "the transaction was rolled back because a statement in it has failed"))
+    }
+
+    fn rollback(&mut self) -> Result<()> {
+        self.is_aborted = false;
+        self.conn.rollback()
+    }
+
+    /// After an error outside of [`Conn::run`].
+    fn fail(&mut self) {
+        self.is_aborted = self.conn.in_transaction();
+    }
+}
+
 /// Opaque C handle representing an open DovetailDB session (`Connection` + `Database`).
 pub struct DtDb {
     db: Arc<Database>,
-    conn: Mutex<Connection>,
+    conn: Mutex<Conn>,
     last_error: Mutex<CString>,
 }
 
@@ -73,7 +123,7 @@ impl DtStmt {
                     let ty = self.cursor.as_ref()?.types().get(col_idx)?;
                     // SAFETY: A statement must not be used after its database is closed.
                     let mut conn = unsafe { &*self.owner }.conn.lock().unwrap();
-                    conn.with_names(|names| Ok(value_text(value, ty, names))).ok()?
+                    conn.conn.with_names(|names| Ok(value_text(value, ty, names))).ok()?
                 }
             };
             let opt = CString::new(text.replace('\0', " ")).ok();
@@ -122,7 +172,7 @@ pub unsafe extern "C" fn dt_open_encrypted(
             let conn = Connection::new(db_arc.clone());
             let handle = Box::new(DtDb {
                 db: db_arc,
-                conn: Mutex::new(conn),
+                conn: Mutex::new(Conn { conn, is_aborted: false }),
                 last_error: Mutex::new(CString::new("").unwrap()),
             });
             *out_db = Box::into_raw(handle);
@@ -163,7 +213,7 @@ pub unsafe extern "C" fn dt_open_with_options(
             let conn = Connection::new(db_arc.clone());
             let handle = Box::new(DtDb {
                 db: db_arc,
-                conn: Mutex::new(conn),
+                conn: Mutex::new(Conn { conn, is_aborted: false }),
                 last_error: Mutex::new(CString::new("").unwrap()),
             });
             *out_db = Box::into_raw(handle);
@@ -208,7 +258,7 @@ pub unsafe extern "C" fn dt_begin(db: *mut DtDb) -> c_int {
         return DT_ERR;
     }
     let handle = &*db;
-    match handle.conn.lock().unwrap().begin() {
+    match handle.conn.lock().unwrap().conn.begin() {
         Ok(()) => {
             handle.clear_error();
             DT_OK
@@ -280,7 +330,16 @@ pub unsafe extern "C" fn dt_exec(
         handle.set_error("Invalid UTF-8 SQL string");
         return DT_ERR;
     };
-    match handle.conn.lock().unwrap().execute_sql(sql_str) {
+    let mut conn = handle.conn.lock().unwrap();
+    let result = match PreparedStatement::parse(sql_str) {
+        Ok(Some(prepared)) => conn.run(&prepared.stmt, |conn| conn.execute_prepared(&prepared, &[])),
+        Ok(None) => Ok(QueryResult::empty(0)),
+        Err(e) => {
+            conn.fail();
+            Err(e)
+        }
+    };
+    match result {
         Ok(res) => {
             handle.clear_error();
             if !out_rows_affected.is_null() {
@@ -326,6 +385,7 @@ pub unsafe extern "C" fn dt_prepare(
             DT_OK
         }
         Err(e) => {
+            handle.conn.lock().unwrap().fail();
             handle.set_error(e.to_string());
             DT_ERR
         }
@@ -457,7 +517,11 @@ pub unsafe extern "C" fn dt_step(stmt: *mut DtStmt) -> c_int {
     }
     let s = &mut *stmt;
     if s.cursor.is_none() {
-        let cur_res = (*s.owner).conn.lock().unwrap().open_prepared_cursor(&s.prepared, &s.params);
+        let cur_res = (*s.owner)
+            .conn
+            .lock()
+            .unwrap()
+            .run(&s.prepared.stmt, |conn| conn.open_prepared_cursor(&s.prepared, &s.params));
         match cur_res {
             Ok(cur) => {
                 if s.col_names_c.len() != cur.columns().len() {
@@ -496,6 +560,7 @@ pub unsafe extern "C" fn dt_step(stmt: *mut DtStmt) -> c_int {
         Err(e) => {
             s.current_row = None;
             s.row_text_cache.clear();
+            (*s.owner).conn.lock().unwrap().fail();
             (*s.owner).set_error(e.to_string());
             DT_ERR
         }
@@ -755,6 +820,93 @@ mod tests {
             assert_eq!((dt_column_int64(stmt, 1), dt_column_double(stmt, 1)), (-1, -0.25));
             assert_eq!(dt_column_double(stmt, 2), f64::NEG_INFINITY);
             assert_eq!(dt_finalize(stmt), DT_OK);
+            assert_eq!(dt_close(db), DT_OK);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Runs the statement in both ways and gives the code and the message.
+    unsafe fn both(db: *mut DtDb, sql: &str, is_prepared: bool) -> (c_int, String) {
+        let sql = CString::new(sql).unwrap();
+        let mut code;
+        if is_prepared {
+            let mut stmt: *mut DtStmt = ptr::null_mut();
+            code = dt_prepare(db, sql.as_ptr(), &mut stmt);
+            while code == DT_OK || code == DT_ROW {
+                code = dt_step(stmt);
+            }
+            if code == DT_DONE {
+                code = DT_OK;
+            }
+            dt_finalize(stmt);
+        } else {
+            code = dt_exec(db, sql.as_ptr(), ptr::null_mut());
+        }
+        (code, CStr::from_ptr(dt_last_error(db)).to_str().unwrap().to_owned())
+    }
+
+    #[test]
+    fn a_transaction_with_an_error_is_not_committed() {
+        let dir = std::env::temp_dir().join(format!("dovetail_ffi_abort_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = CString::new(dir.join("a.dtdb").to_str().unwrap()).unwrap();
+        unsafe {
+            let mut db: *mut DtDb = ptr::null_mut();
+            assert_eq!(dt_open(path.as_ptr(), &mut db), DT_OK);
+            for is_prepared in [false, true] {
+                let ok = |sql: &str| assert_eq!(both(db, sql, is_prepared), (DT_OK, String::new()), "{sql}");
+                let fails = |sql: &str, text: &str| {
+                    let (code, message) = both(db, sql, is_prepared);
+                    assert!(code == DT_ERR && message.contains(text), "{sql}: {code} {message}");
+                };
+                // Division by zero unless the table has exactly these rows
+                let has = |ids: &str| ok(&format!("SELECT 1 / (coalesce(string_agg(id::text, ',' ORDER BY id), '') = '{ids}')::int FROM t"));
+                ok("DROP TABLE IF EXISTS t");
+                ok("CREATE TABLE t (id INT PRIMARY KEY)");
+                ok("INSERT INTO t VALUES (1)");
+                // An error of a statement, of a missing table, and of the syntax
+                for bad in ["INSERT INTO t VALUES (1)", "SELECT * FROM missing", "SELEC 1"] {
+                    assert_eq!(dt_begin(db), DT_OK);
+                    ok("INSERT INTO t VALUES (2)");
+                    fails(bad, "");
+                    fails("INSERT INTO t VALUES (3)", "aborted");
+                    fails("SELECT 1", "aborted");
+                    assert_eq!(dt_commit(db), DT_ERR);
+                    assert!(CStr::from_ptr(dt_last_error(db)).to_str().unwrap().contains("rolled back"));
+                    has("1");
+                    assert_eq!(dt_begin(db), DT_OK);
+                    ok("INSERT INTO t VALUES (2)");
+                    fails(bad, "");
+                    assert_eq!(dt_rollback(db), DT_OK);
+                    has("1");
+                }
+                // The same with SQL
+                ok("BEGIN");
+                ok("INSERT INTO t VALUES (2)");
+                fails("INSERT INTO t VALUES (1)", "");
+                fails("COMMIT", "rolled back");
+                ok("BEGIN");
+                fails("INSERT INTO t VALUES (1)", "");
+                ok("ROLLBACK");
+                has("1");
+                // Back to a savepoint
+                ok("BEGIN");
+                ok("INSERT INTO t VALUES (2)");
+                ok("SAVEPOINT a");
+                ok("INSERT INTO t VALUES (3)");
+                fails("INSERT INTO t VALUES (1)", "");
+                fails("ROLLBACK TO SAVEPOINT b", "");
+                fails("SELECT 1", "aborted");
+                ok("ROLLBACK TO SAVEPOINT a");
+                ok("INSERT INTO t VALUES (4)");
+                ok("COMMIT");
+                has("1,2,4");
+                // Without a transaction an error has no effect on what follows.
+                fails("INSERT INTO t VALUES (1)", "");
+                ok("INSERT INTO t VALUES (5)");
+                has("1,2,4,5");
+            }
             assert_eq!(dt_close(db), DT_OK);
         }
         let _ = std::fs::remove_dir_all(&dir);

@@ -11,4 +11,5 @@ dovetail-common = { path = "../dovetail-common" }
 dovetail-json = { path = "../dovetail-json" }
 dovetail-db = { path = "../dovetail-db" }
 dovetail-query = { path = "../dovetail-query" }
+dovetail-sql = { path = "../dovetail-sql" }
 dovetail-wal = { path = "../dovetail-wal" }
