@@ -18,8 +18,8 @@ fn print_usage() {
     println!("  --password <PASS>         Optional cleartext password (default: trust local)");
     println!("  --encryption-key <HEX64>  Optional 64-hex-char ChaCha20-Poly1305 AEAD key");
     println!("  --max-connections <N>     Maximum concurrent client sessions (default: 1024)");
-    println!("  --cache-size <SIZE>       Memory for pages of the database, e.g. 256MB or 1GB (default: 64MB)");
-    println!("  --checkpoint-size <SIZE>  Size of the log at which changes are brought to the database file (default: 32MB).");
+    println!("  --cache-size <SIZE>       Memory for pages of each database, e.g. 256MB or 1GB (default: 128MB)");
+    println!("  --checkpoint-size <SIZE>  Size of the log at which changes are brought to the database file (default: 64MB).");
     println!("                            More means fewer writes, but a larger log and a longer start after a crash");
     println!("  --read-only               Open database in shared read-only mode");
     println!("  --log-queries             Log incoming SQL queries and errors to stderr");
@@ -228,6 +228,17 @@ fn spawn_memory_trimmer() {
 const PAGE_BYTES: u64 = 16 << 10;
 const MIN_CACHE_BYTES: u64 = 4 << 20;
 const MIN_CHECKPOINT_BYTES: u64 = 1 << 20;
+/// More than a program that has the database inside gets: a server has many clients, and more memory.
+const DEFAULT_CACHE_BYTES: u64 = 128 << 20;
+const DEFAULT_CHECKPOINT_BYTES: u64 = 64 << 20;
+
+fn default_options() -> DatabaseOptions {
+    DatabaseOptions {
+        buffer_pool_pages: (DEFAULT_CACHE_BYTES / PAGE_BYTES) as usize,
+        wal_checkpoint_threshold_bytes: DEFAULT_CHECKPOINT_BYTES,
+        ..DatabaseOptions::default()
+    }
+}
 
 /// Reads a size like `256MB` or `1GB`. As in PostgreSQL, 1 MB is 1024 * 1024 bytes. The unit is required.
 fn parse_size(text: &str, least: u64) -> Result<u64, String> {
@@ -277,7 +288,7 @@ fn main() {
 
     let mut db_path: Option<String> = None;
     let mut cfg = PgServerConfig::default();
-    let mut db_opts = DatabaseOptions::default();
+    let mut db_opts = default_options();
 
     let mut i = 0usize;
     while i < args.len() {
@@ -449,6 +460,13 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::{decide_glibc_allocator_tuning, AllocatorTuningDecision};
+
+    #[test]
+    fn the_server_has_larger_defaults_than_the_library() {
+        let (server, library) = (super::default_options(), dovetail_db::DatabaseOptions::default());
+        assert_eq!((server.buffer_pool_pages, server.wal_checkpoint_threshold_bytes), (8192, 64 << 20));
+        assert_eq!((library.buffer_pool_pages, library.wal_checkpoint_threshold_bytes), (4096, 32 << 20));
+    }
 
     #[test]
     fn sizes_have_a_unit_and_limits() {
