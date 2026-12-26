@@ -9,87 +9,59 @@
 <br/>
 
 [![CI](https://img.shields.io/github/actions/workflow/status/selfishloop/dovetaildb/ci.yml?branch=main&style=for-the-badge&logo=githubactions&logoColor=white&label=CI)](https://github.com/selfishloop/dovetaildb/actions/workflows/ci.yml)
-[![Release: v0.2.0-beta.2](https://img.shields.io/badge/Release-v0.2.0--beta.2-F7941D?style=for-the-badge)](https://github.com/selfishloop/dovetaildb/releases)
+[![Release: v0.2.0-beta.3](https://img.shields.io/badge/Release-v0.2.0--beta.3-F7941D?style=for-the-badge)](https://github.com/selfishloop/dovetaildb/releases)
 [![Language: Rust](https://img.shields.io/badge/Rust-Zero_Dependencies-0A2240?style=for-the-badge&logo=rust&logoColor=white)](Cargo.toml)
-[![Tests: 137/137 Passing](https://img.shields.io/badge/Tests-137%2F137_Passing-10B981?style=for-the-badge)](#build-test--benchmarks)
+[![Tests: 334 Passing](https://img.shields.io/badge/Tests-334_Passing-10B981?style=for-the-badge)](#-build-test--benchmarks)
 [![C-ABI](https://img.shields.io/badge/C--ABI-dovetail.h%20%7C%20Python%20%7C%20Node.js-0066CC?style=for-the-badge)](include/dovetail.h)
 [![PG Wire v3](https://img.shields.io/badge/PostgreSQL_Wire-v3.0_Experimental-0099E5?style=for-the-badge&logo=postgresql&logoColor=white)](crates/dovetail-pgwire)
-[![Encryption](https://img.shields.io/badge/AEAD-ChaCha20--Poly1305-F7941D?style=for-the-badge)](#data-integrity--power-loss-durability)
+[![Encryption](https://img.shields.io/badge/AEAD-ChaCha20--Poly1305-F7941D?style=for-the-badge)](#-data-integrity--power-loss-durability)
 
 **A modern, zero-external-dependency embedded RDBMS written in Rust** — engineered from scratch with a 16 KB Hinted B+Tree (`KEY8`/`KEY17` prefix-compressed leaves & compact rows), Group-Commit Physiological WAL, MVCC with PostgreSQL's isolation levels, Scan-Resistant S3-FIFO Buffer Pool, K-Way External Merge-Sort Spill, Native Binary JSONB (`DJB`) + Bucketed GIN, Okapi BM25 Full-Text Search, Persistent Doublewrite Buffer (`.dtdwb`), ChaCha20-Poly1305 AEAD encryption, native C-ABI, and an experimental PostgreSQL Wire Protocol v3.0 adapter.
 
-[Benchmarks](#-benchmarks-vs-sqlite-wal-v020-beta1) · [Architecture](#-architecture) · [Power-Loss Durability](#-data-integrity--power-loss-durability) · [Quickstart](#-quickstart) · [Full 32-Scenario Report (Linux & Windows)](docs/BENCHMARKS.md)
+[Benchmarks](#-v020-beta3-at-a-glance) · [Architecture](#-architecture) · [Power-Loss Durability](#-data-integrity--power-loss-durability) · [Quickstart](#-quickstart) · [All measurements (Linux & Windows)](docs/validation/BETA3_COMPARISON.md)
 
 </div>
 
-> **Note (`v0.2.0-beta.2` Pre-release):** This release fixes data loss, wrong query results and crash recovery bugs that `v0.2.0-beta.1` has. Please upgrade, and read this first:
+> **Note (`v0.2.0-beta.3` pre-release):** This version has a new SQL engine and fixes ways to lose data that `v0.2.0-beta.2` has. Read this before you upgrade:
 >
-> - Back up the database before you upgrade. `beta.1` cannot always open a file that `beta.2` has written, because indexes on JSON paths have a new format.
-> - Indexes that `beta.1` damaged are mostly not repaired by the upgrade. Run `PRAGMA integrity_check`, which now compares the contents of indexes with their tables, then drop and recreate the indexes it reports.
-> - Index reads next to concurrent writers, and those writes, are about half as fast as in an earlier build that could return wrong rows. This is a target for the next beta.
-> - Open limits and all fixes: [KNOWN_LIMITATIONS.md](docs/validation/KNOWN_LIMITATIONS.md). No long soak test has been run yet.
->
-> **Since `v0.2.0-beta.1`:** That release introduced Compact Row v3 (`COMPACT_I32`, `IMPLICIT_VARLEN`, `FROZEN` 1B MVCC headers), `LEAF_FLAG_KEY8_PREFIX` / `LEAF_FLAG_KEY17_PREFIX` B+Tree leaves, and `BatchOps` WAL encoding. On-disk database files created with `v0.1.x` are **not** compatible and must be recreated or migrated.
+> - Back up the database. Files of `beta.1` and `beta.2` are upgraded when they are opened, and older versions cannot open them afterwards. Files of `v0.1.x` cannot be used.
+> - Run `PRAGMA integrity_check`. It now also finds duplicates in unique indexes, which older versions could store.
+> - The default isolation level is `READ COMMITTED`, as in PostgreSQL. After an error, a transaction can only be rolled back.
+> - All changes: [release notes](docs/releases/v0.2.0-beta.3.md). Open limits: [KNOWN_LIMITATIONS.md](docs/validation/KNOWN_LIMITATIONS.md).
 
 ---
 
-## ⚡ `v0.2.0-beta.2` at a glance
+## ⚡ `v0.2.0-beta.3` at a glance
 
-Median results on 4 vCPU cloud machines. All scenarios, both systems and the raw data: [BETA2_COMPARISON.md](docs/validation/BETA2_COMPARISON.md).
+Medians on cloud machines with 4 vCPUs and 1M rows. Linux and Windows ran on different machines, so compare only within a system. The better figure is bold.
 
-| Workload (Linux, per second) | DovetailDB | Compared with | |
-| :--- | ---: | ---: | ---: |
-| 32 connections, reads | **154,937** | PostgreSQL 18: 92,780 | **1.67×** |
-| 32 connections, 70% reads and 30% writes | **73,610** | PostgreSQL 18: 61,631 | **1.19×** (Windows: 0.51×) |
-| Join of 3 tables, 50K rows | **146** | PostgreSQL 18: 57 | **2.54×** |
-| 32 connections, durable writes | 25,018 | PostgreSQL 18: **35,989** | 0.70× |
-| Embedded, writes next to index reads | **99,298** | SQLite: 37,024 | **2.7×** |
-| Embedded, index reads next to writes | 54,402 | SQLite: **164,785** | 0.33× |
-| Embedded, writes next to full table scans | 1,386 | SQLite: **58,099** | 0.02× |
+**Server, against PostgreSQL 18**
 
-Against SQLite, DovetailDB is at least as fast in 24 of 32 benchmark scenarios on Linux and 25 of 32 on Windows.
+| Work | Linux: DovetailDB | PostgreSQL | Windows: DovetailDB | PostgreSQL |
+| :--- | ---: | ---: | ---: | ---: |
+| Reads by key, 32 connections, per second | **166,533** | 62,840 | **111,150** | 71,493 |
+| Updates, 32 connections, per second | **46,126** | 28,244 | **13,410** | 10,314 |
+| Transactions, 32 connections, per second | **27,601** | 12,915 | 9,366 | **10,182** |
+| Join of 3 tables | **165 ms** | 212 ms | **185 ms** | 309 ms |
+| `EXISTS` | 16.4 ms | **6.8 ms** | 19.6 ms | **11.7 ms** |
+| Peak RAM | **89 MiB** | 197 MiB | **76 MiB** | 249 MiB |
+| Disk | **36 MiB** | 106 MiB | **36 MiB** | 106 MiB |
 
----
+**Embedded, against SQLite (WAL)**
 
-## ⚡ Benchmarks vs SQLite (WAL) — `v0.2.0-beta.1`
+| Work | Linux: DovetailDB | SQLite | Windows: DovetailDB | SQLite |
+| :--- | ---: | ---: | ---: | ---: |
+| Reads by key, per second | **1,680,875** | 479,778 | **1,446,803** | 327,980 |
+| Durable writes, 8 connections, per second | **24,169** | 3,330 | **4,834** | 334 |
+| Join of 3 tables | **167 ms** | 628 ms | **186 ms** | 775 ms |
+| Load | 951 ms | **914 ms** | **1,454 ms** | 1,570 ms |
+| Triggers with foreign keys | 188 ms | **73 ms** | 270 ms | **136 ms** |
+| Peak RAM | 97 MB | **84 MB** | 90 MB | **85 MB** |
+| Disk | 38 MB | **32 MB** | 38 MB | **32 MB** |
 
-All measurements come from our reproducible 32-scenario isolated-process benchmark harness ([`bench_harness`](crates/dovetail-db/examples/bench_harness/main.rs)) with alternating A/B runs, equal total SQLite cache budgets (`cache=equal-total`), verified exact query result equivalence, and automatic post-stress `PRAGMA integrity_check`. **Linux x64 and Windows x64 results are measured and reported separately** (OS page cache warm/unflushed; isolated process per run).
+In our 32 embedded scenarios, DovetailDB is at least as fast as SQLite (within 2 %) in 26 on Linux and 27 on Windows.
 
-### Linux x64 Highlights (`Ubuntu 24.04`, GCP `n2-standard-4`, 4 vCPU, `ext4` `pd-ssd`, SQLite `3.45.1`, 3-Round Median — **27/31 wins/ties**)
-
-| Category | Benchmark | DovetailDB | SQLite 3.45.1 (WAL) | Speedup | Peak RAM (DT vs SQ) | Disk (DT vs SQ) |
-| :--- | :--- | ---: | ---: | ---: | ---: | ---: |
-| **Core OLTP** | 10K Prepared SQL PK Reads | **4.8 ms** | 20.3 ms | **4.26×** | 7.2 vs 5.0 MiB | 1.1 vs 0.2 MiB |
-| **Core OLTP** | 10K PK Reads (`C-ABI .so` vs `.so`) | **6.3 ms** | 20.2 ms | **3.23×** | 8.1 vs 5.0 MiB | 1.1 vs 0.2 MiB |
-| **Group Commit** | Durable Commit 8W × 50 (`WAL+FULL`) | **47.9 ms** *(p99: 1.89 ms)* | 789.1 ms *(p99: 331.1 ms)* | **16.47×** | 5.7 vs 6.3 MiB | 0.3 vs 0.0 MiB |
-| **Group Commit** | Durable Commit 8W (`SQ AppMutex`) | **45.0 ms** *(p99: 1.79 ms)* | 450.2 ms *(p99: 159.0 ms)* | **10.00×** | 5.5 vs 6.3 MiB | 0.3 vs 0.0 MiB |
-| **Mixed OLTP** | YCSB Mixed 8R+4W (`WAL+FULL`) | **41.6 ms** *(w_p99: 1.77 ms)* | 390.3 ms *(w_p99: 80.1 ms)* | **9.38×** | 9.1 vs 7.8 MiB | 1.3 vs 1.1 MiB |
-| **Steady-State** | Auto-Checkpoint Open-Loop (`16M`) | **ol_p99: 1.43 ms** *(max: 2.4)* | ol_p99: 12.21 ms *(max: 13.2)* | **8.5× p99** | 21.1 vs 15.3 MiB | **10.8 vs 10.8 MiB** |
-| **1M Scale** | 1M SQL `INSERT` (`4096/txn`) + ckpt | **999.6 ms** | 1,456.0 ms | **1.46×** | 85.6 vs 71.4 MiB | 87.8 vs 72.2 MiB |
-| **1M Scale** | 1M SQL `SELECT *` (`5 col, 16M pool`) | **134.8 ms** | 272.2 ms | **2.02×** | **21.3 vs 21.3 MiB** | 87.8 vs 72.1 MiB |
-| **1M Scale** | 1M SQL `COUNT+SUM` & `GROUP BY` | **200.2 ms** | 591.0 ms | **2.95×** | **69.9 vs 116.8 MiB** | 87.8 vs 72.1 MiB |
-| **Spill & Sort** | 300K×50K `JOIN+GB+Sort` (`16M pool`) | **177.8 ms** | 741.5 ms | **4.17×** | **30.6 vs 44.4 MiB** | 19.3 vs 15.8 MiB |
-| **Spill & Txn** | 50 MiB Single Txn `RB+CMT` (`16M pool`) | **324.8 ms** | 792.7 ms | **2.44×** | 22.1 vs 21.5 MiB | **8.4 vs 59.1 MiB** |
-| **Cache & Random** | 250K Shuffled PK (`16M`) + Zipf | **840.2 ms** | 2,575.5 ms | **3.07×** | 29.2 vs 23.5 MiB | 22.9 vs 15.6 MiB |
-| **Cache & Random** | S3-FIFO 128M Scan vs 8M Hot (`16M`) | **79.0 ms** *(100% hit)* | 231.6 ms | **2.93×** | 76.3 vs 71.4 MiB | **140.6 vs 172.3 MiB** |
-| **JSONB & FTS** | 50K FTS Index Build + Top-20 BM25 | **134.3 ms** *(top20: 0.59 ms)* | 193.4 ms *(top20: 9.19 ms)* | **1.44×** | 41.6 vs 29.6 MiB | 13.6 vs 10.4 MiB |
-| **JSONB & FTS** | GIN+FTS `15K→5K Upd→5K Del+VAC` | **247.7 ms** | 516.5 ms | **2.09×** | 18.5 vs 10.1 MiB | 2.2 vs 2.0 MiB |
-| **Maintenance** | Churn `100K→Upd/Del→VACUUM` | **212.8 ms** *(vac: 40.1 ms)* | 233.8 ms *(vac: 47.0 ms)* | **1.10×** | 34.2 vs 15.7 MiB | 5.6 vs 5.1 MiB |
-
-### Windows x64 Highlights (`16 threads`, SQLite `3.49.1` — **28/31 wins/ties**)
-
-| Benchmark | DovetailDB | SQLite 3.49.1 (WAL) | Speedup | Peak RAM (DT vs SQ) | Disk (DT vs SQ) |
-| :--- | ---: | ---: | ---: | ---: | ---: |
-| 10K Prepared SQL PK Reads / C-ABI `.dll` | **4.6 ms / 6.1 ms** | 29.5 ms / 29.8 ms | **6.37× / 4.84×** | 8.1 vs 5.5 MiB | 1.1 vs 0.2 MiB |
-| Durable Commit 8W (`FULL`) / `SQ AppMutex` | **36.9 ms / 36.6 ms** | 282.5 ms / 162.9 ms | **7.65× / 4.45×** | 7.5 vs 9.1 MiB | 0.3 vs 0.0 MiB |
-| 1M SQL `INSERT` / `SELECT * (16M)` | **491.8 ms / 109.5 ms** | 1,125.9 ms / 219.9 ms | **2.29× / 2.01×** | **23.0 vs 25.4 MiB** | 87.8 vs 72.1 MiB |
-| 300K×50K `JOIN+GB+Sort` (`16M pool`) | **136.7 ms** | 517.3 ms | **3.78×** | **30.1 vs 39.3 MiB** | 19.3 vs 15.8 MiB |
-| 50K FTS Build + Top-20 / GIN+FTS Churn | **79.3 ms / 224.0 ms** | 142.6 ms / 348.5 ms | **1.80× / 1.56×** | 44.3 / 20.3 MiB | 13.6 / 2.2 MiB |
-| 250K Shuffled PK (`16M`) / 2× Secondary Idx | **689.1 ms / 127.9 ms** | 1,581.6 ms / 234.3 ms | **2.30× / 1.83×** | 31.7 / 19.3 MiB | 22.9 / 6.7 MiB |
-
-> **Honest Trade-offs:** SQLite remains faster on uncheckpointed crash WAL open (`100K WAL Replay`: 21.7 vs 4.9 ms on Linux, because DovetailDB replays logical row ops while SQLite builds a `-shm` header index), slightly ahead on `Long Snapshot + 20K Hot Upd` (21.8 vs 17.8 ms on Linux due to `.dtdwb` doublewrite `fsync`), and allows multi-process direct file writers via `-shm` (DovetailDB uses single-writer exclusive `.lock` + unlimited concurrent `read_only` readers, with `dovetail-pgwire` for multi-process access).
->
-> 📄 See all **32/32 Linux x64 and Windows x64 tables**, IQR spreads, `compile_options`, and WA/SA/RA telemetry in **[docs/BENCHMARKS.md](docs/BENCHMARKS.md)**.
+All scenarios, the slower ones too, with settings and raw data: [BETA3_COMPARISON.md](docs/validation/BETA3_COMPARISON.md). [BENCHMARKS.md](docs/BENCHMARKS.md) is the report of `v0.2.0-beta.1`.
 
 ---
 
@@ -102,8 +74,11 @@ All measurements come from our reproducible 32-scenario isolated-process benchma
 | Concurrent multi-writer MVCC + Group Commit WAL | ✅ *(64-shard locks)* | ❌ *(single writer)* | ✅ |
 | PostgreSQL JSONB operators (`->`, `->>`, `@>`, `<@`, `?`, `?\|`, `?&`, `#>>`, `\|\|`, `-`) | ✅ | ⚠️ *(partial)* | ✅ |
 | GIN Inverted JSONB Index + JSON Path Expression Index | ✅ | ⚠️ *(expr only)* | ✅ |
-| Built-in Full-Text Search with Okapi BM25 + Turkish/Unicode normalization | ✅ | ✅ *(FTS5)* | ✅ *(tsvector)* |
-| Native `DECIMAL(p,s)` (120-bit), `UUID`, `DATE`, `TIME`, `ARRAY` + `UNNEST` | ✅ | ❌ *(dynamic affinity)* | ✅ |
+| Full-text search with BM25 ranking | ✅ | ✅ *(FTS5)* | ❌ *(extension)* |
+| Full-text search with `tsvector`, English and Turkish | ✅ | ❌ | ✅ |
+| Native `NUMERIC`, `INTERVAL`, enumerations, `UUID`, `DATE`, `TIME`, `ARRAY` + `UNNEST` | ✅ | ❌ *(dynamic affinity)* | ✅ |
+| `MERGE`, `SELECT ... FOR UPDATE`, `READ COMMITTED` to `SERIALIZABLE` | ✅ | ❌ | ✅ |
+| Stored functions, roles, row-level security | ❌ | ❌ | ✅ |
 | Double-buffered A/B Meta Page + InnoDB-style Doublewrite Buffer (`.dtdwb`) | ✅ | ⚠️ *(journal/WAL)* | ✅ *(FPW)* |
 | Built-in **ChaCha20-Poly1305 AEAD** encryption at rest (pages + WAL) | ✅ *(free, built-in)* | 💰 *(paid SEE)* | ⚠️ *(ext/FS)* |
 | `PRAGMA integrity_check` / `VACUUM INTO` online hot backup | ✅ | ✅ | ⚠️ *(pg_basebackup)* |
@@ -125,15 +100,15 @@ flowchart TB
         CLI["Interactive SQL REPL<br/>(dovetail-cli)"]
     end
 
-    subgraph Query["Query & Transaction Engine (dovetail-sql · dovetail-db · dovetail-txn)"]
-        SQL["Zero-Dep SQL Parser & Planner<br/>CTEs · Windows · UPSERT · Triggers · Views"]
-        JOIN["Bloom-Filtered Hash Join<br/>Index Nested Loop · Pipelined Star-Join"]
+    subgraph Query["Query & Transaction Engine (dovetail-sql · dovetail-query · dovetail-db · dovetail-txn)"]
+        SQL["Zero-Dep SQL Parser, Typed Analyzer & Executor<br/>CTEs · Windows · UPSERT · Triggers · Views"]
+        JOIN["Hash Joins · Index Lookups<br/>Parallel Scans · Temporary Files for Large Queries"]
         MVCC["MVCC: Read Committed · Repeatable Read · Serializable<br/>64-Shard RowLockManager · VersionStore GC"]
-        JSONFTS["Native Binary JSON (DJB + GIN)<br/>& Positional BM25 FTS Engine"]
+        JSONFTS["Native Binary JSON (DJB + GIN)<br/>& Full-Text Search (tsvector · BM25)"]
     end
 
     subgraph Storage["Crash-Safe Storage & WAL (dovetail-storage · dovetail-wal)"]
-        BTREE["16 KB Hinted B+Tree<br/>4B Prefix Hints · LZ Overflow · German Strings"]
+        BTREE["16 KB Hinted B+Tree<br/>4B Prefix Hints · LZ Overflow · Narrow Rows"]
         POOL["Scan-Resistant S3-FIFO Buffer Pool<br/>NO-STEAL Uncommitted Page Guard"]
         WAL["Pre-Allocated Physiological WAL<br/>Leader-Follower Group Commit · ARIES-lite"]
         PAGER["Positional Pager + AEAD (ChaCha20-Poly1305)<br/>A/B Meta Page (Page 0) · Doublewrite Buffer (.dtdwb)"]
@@ -150,11 +125,11 @@ flowchart TB
 ```
 
 ### Why It's Fast
-- **4-Byte Big-Endian Key Prefix Hints:** Slotted 16 KB B+Tree pages store inline key hints inside the directory, eliminating >95% of tuple payload cache misses during binary search.
-- **Schema-Aware Row Layout & Umbra-Style German Strings:** `O(1)` fixed-offset column access without scanning preceding columns; strings `≤ 12B` live inline with zero pointer chases.
-- **Leader-Follower Group Commit WAL:** Concurrent durable commits merge into a single sequential write + `fsync` (e.g., 800 durable transactions merged into ~211 `fsync` calls, delivering **5.5×–5.8×** higher concurrent commit throughput than SQLite WAL).
-- **Key-Interned Binary JSON (`DJB`) + GIN:** Object keys are interned once into a durable dictionary (`KeyId`), enabling integer binary search on nested paths and compact storage (**16.8% smaller than SQLite JSONB**).
-- **Bloom-Filtered Hash Join:** Selective build-side Bloom filters prune non-matching probe rows before hash table probing, giving **4.7×–6.5×** faster multi-table SQL JOINs.
+- **4-Byte Big-Endian Key Prefix Hints:** Slotted 16 KB B+Tree pages store key hints inside the directory, so a binary search rarely has to look at the rows.
+- **Narrow Rows:** Every number takes only as many bytes as it needs, which saves 28 % of the disk space of the earlier format in our 1M row test.
+- **Leader-Follower Group Commit WAL:** Commits that arrive at the same time share one write and one sync. With 8 connections this gives about 7 times as many durable writes as SQLite on Linux.
+- **Checkpoints in the Background:** Commits do not wait until changed pages are written. The longest commit in a test with random updates of 500,000 rows fell from 900 to 47 ms.
+- **Short Ways for Simple Statements:** A query for one row by its key reads it directly, and large tables are scanned with several threads. A short way is only taken if the plan proves that the answer is the same.
 
 ---
 
@@ -238,6 +213,8 @@ Then connect with standard PostgreSQL tools & drivers:
 psql "host=127.0.0.1 port=5432 dbname=dovetail user=postgres"
 ```
 
+Nine drivers were compared with PostgreSQL 18, among them Npgsql (C#), pgx (Go), JDBC, `pg` and psycopg: [results](docs/validation/BETA3_COMPARISON.md#correctness). There is no TLS, and a password is sent as plain text, so keep the server on the local machine or behind a tunnel.
+
 ### 3. Python (`bindings/python/dovetaildb.py` — Zero Dependencies)
 
 ```python
@@ -279,16 +256,16 @@ dt_close(db);
 
 | Crate / Directory | Responsibility |
 | :--- | :--- |
-| [`crates/dovetail-common`](crates/dovetail-common) | Core types (`Value`, `Decimal`, `Date`, `Time`, `Uuid`), `TableSchema` O(1) layout, `GermanHeader`, hardware SSE4.2 CRC32C, RFC 8439 ChaCha20-Poly1305 AEAD, fast LZ block codec |
+| [`crates/dovetail-common`](crates/dovetail-common) | Core types (`Value`, `Decimal`, `Date`, `Time`, `Uuid`), `TableSchema` O(1) layout, hardware SSE4.2 CRC32C, RFC 8439 ChaCha20-Poly1305 AEAD, fast LZ block codec |
 | [`crates/dovetail-storage`](crates/dovetail-storage) | 16 KB positional-I/O `Pager` (A/B Meta Page, `.dtdwb` Doublewrite Buffer, AEAD), OS `FileLock`, NO-STEAL S3-FIFO `BufferPool`, LZ `Overflow`, `RowView`, Hinted `BTree` + integrity verifier |
 | [`crates/dovetail-wal`](crates/dovetail-wal) | Pre-allocated physiological WAL (with optional AEAD), Leader-Follower Group Commit, ARIES-lite recovery |
 | [`crates/dovetail-txn`](crates/dovetail-txn) | MVCC snapshots, 64-shard `RowLockManager`, HyPer-style `VersionStore` & watermark GC |
 | [`crates/dovetail-json`](crates/dovetail-json) | Compact `DJB` v2 binary JSON codec, `JsonKeyDict`, full PostgreSQL JSONB operators & GIN tokenizer |
 | [`crates/dovetail-sql`](crates/dovetail-sql) | Zero-dependency SQL lexer, AST, statement splitter, and recursive-descent parser |
 | [`crates/dovetail-query`](crates/dovetail-query) | Typed analyzer, optimizer, executor and SQL functions ([design](docs/SQL_CORE.md)) |
-| [`crates/dovetail-db`](crates/dovetail-db) | Embedded `Database`, `Connection`, `Transaction`, SQL planner/executor, Bloom Hash Join, Secondary/GIN/FTS indexes, `VACUUM INTO`, crash-fuzz & security test suite |
+| [`crates/dovetail-db`](crates/dovetail-db) | Embedded `Database`, `Connection`, `Transaction`, Secondary/GIN/FTS indexes, `VACUUM INTO`, crash-fuzz & security test suite |
 | [`crates/dovetail-ffi`](crates/dovetail-ffi) | Native C-ABI shared/static library + [`include/dovetail.h`](include/dovetail.h) |
-| [`crates/dovetail-pgwire`](crates/dovetail-pgwire) | Zero-dependency PostgreSQL Wire Protocol v3.0 TCP server (`Simple` + `Extended` queries, `pg_catalog`, `md5`/cleartext auth) |
+| [`crates/dovetail-pgwire`](crates/dovetail-pgwire) | Zero-dependency PostgreSQL Wire Protocol v3.0 TCP server (`Simple` + `Extended` queries, `pg_catalog`, cleartext password) |
 | [`cli/dovetail-cli`](cli/dovetail-cli) | Interactive SQL REPL CLI |
 | [`bindings/python`](bindings/python) | Zero-dependency `ctypes` Python binding + test suite |
 | [`bindings/nodejs`](bindings/nodejs) | Zero-dependency native Node-API v8 addon + ESM wrapper + test suite |
@@ -298,7 +275,7 @@ dt_close(db);
 ## 🧪 Build, Test & Benchmarks
 
 ```powershell
-# Run full workspace unit, integration, differential SQLite fuzzer, crash-fuzz & AEAD tests (137/137)
+# Run full workspace unit, integration, differential SQLite fuzzer, crash-fuzz & AEAD tests
 cargo test --workspace
 
 # Build optimized release binaries (dovetail_ffi, dovetail-cli, dovetail-pgwire)

@@ -13,8 +13,8 @@
 > **UPDATE 2026-12-22 — §4B and §4C repeated on `10c5937`** ([raw data](cloud/hardening_10c5937/linux_4v_recheck/)):
 > - **`ENOSPC` (8 MiB tmpfs): 3/3 PASS.**
 > - **GCP VM hard reset, now with a `CHECKPOINT` every 10 inserts: 2,177/2,177 acknowledged commits recovered, 0 lost, integrity `ok`** (457 + 741 + 979). Two harness errors, no engine errors: attempt 1 lost its unsynced verifier script in the reset (its 673/673 commits were intact); in round 3 the SSH call returned an error after printing its result, so that round was verified with a separate query on the same database.
-> - **`mid_group_commit_kill` is intermittent:** before `99c723d`, WAL recovery could misplace rows (`KNOWN_LIMITATIONS.md` §0), so its PASS below is not conclusive.
-> - These tests use one writer and small data, so they do not cover the eviction bug (fixed in `dfbee13`) in `KNOWN_LIMITATIONS.md` §0.
+> - **`mid_group_commit_kill` is intermittent:** before `99c723d`, WAL recovery could misplace rows (`KNOWN_LIMITATIONS.md`, History), so its PASS below is not conclusive.
+> - These tests use one writer and small data, so they do not cover the eviction bug (fixed in `dfbee13`) in `KNOWN_LIMITATIONS.md`, History.
 
 ---
 

@@ -1,37 +1,108 @@
-# DovetailDB — Known Limitations & Technical Risks
+# DovetailDB — Known Limitations
 
-- **Engine Version:** `v0.2.0-beta.1` (Hardened Commit: `10c5937`)
-- **Last Updated:** `2026-12-22`
-- **Purpose:** Transparently document current architectural boundaries, unsupported semantics, testing caveats, and open risks ranked by severity.
+- **Version:** `v0.2.0-beta.3`, engine code of `66a8f24`
+- **Last updated:** 2026-12-26
 
----
+Machines: Linux on Google `n2-standard-4`, Windows on Azure `Standard_D4s_v5`, 4 vCPUs each. All measurements are in [BETA3_COMPARISON.md](BETA3_COMPARISON.md).
 
-## 0. Correctness Bugs Found 2026-12-22
+## 1. SQL
+
+- **Not supported:** stored functions and PL/pgSQL, roles and `GRANT`, row-level security, range types, writing through views, materialized views, `LISTEN`/`NOTIFY`, `DEFERRABLE` primary keys and unique constraints. They give an error.
+- **Differences from PostgreSQL 18:** 466 statements of our suite give another answer, about 300 of them because of range types and the `to_reg...` functions. The list is [known_failures.txt](../../crates/dovetail-pgwire/tests/sql/known_failures.txt). [SQL_CORE.md](../SQL_CORE.md) explains the intended differences.
+- **Full-text search** knows English, Turkish and `simple`. `@@` does not use an index `USING FTS`.
+
+## 2. Transactions
+
+- `SERIALIZABLE` looks at whole tables, so it gives up with `40001` more often than PostgreSQL.
+- `FOR SHARE` locks a row for one transaction only.
+- A statement waits at most 5 seconds for a lock unless `lock_timeout` or the option `lock_wait` says otherwise.
+- The Rust `Connection` API lets a transaction go on after an error. The server and the bindings for C, Python and Node.js refuse that.
+
+## 3. Memory
+
+Large sorts, joins and groups go to temporary files. These must still fit in memory:
+
+- the keys of `DISTINCT` and `UNION`, and the values of `count(DISTINCT ...)`
+- CTEs that are read twice, and tables that one part of a `WITH` statement changes and a later part reads
+- one large partition of window functions other than `row_number`, `rank`, `dense_rank` and running sums
+- results that `execute_sql` returns as a whole; cursors do not have this limit
+
+## 4. Checkpoints and pauses
+
+- **The log grows while a write transaction stays open.** A checkpoint needs a moment without uncommitted changes. New write transactions wait up to 100 ms for one, and then it is tried again 5 seconds later at the earliest. If there is no such moment, `checkpoint()` still returns `Ok`.
+- **Single writes can take seconds under heavy mixed load on Windows.** In a test of 10 minutes the longest insert took 2.05 s and the longest write of a large text 2.60 s. On Linux it was 163 ms and 62 ms.
+
+## 5. Processes and network
+
+- Only one process can open a file for writing. Several processes can share a file that all of them open with `read_only`. Use the server if several processes write.
+- The server has no TLS, and a password is sent as plain text. Do not make it reachable from the internet.
+- The server gives the main database to clients under any name, and forgets these names when it restarts. So use `CREATE DATABASE` only with a name that no program uses for the main database.
+
+## 6. Values in the bindings
+
+- In C, `dt_column_int64()` gives whole seconds for a timestamp. `dt_column_double()` includes the fraction, down to microseconds.
+- Node.js gives integers beyond 2^53 as `BigInt`, and `NUMERIC` as text.
+
+## 7. Where others are faster or smaller
+
+| Work | System | DovetailDB | Other |
+|---|---|---:|---:|
+| Triggers with foreign keys, embedded | Linux | 188.4 ms | SQLite 72.5 ms |
+| Triggers with foreign keys, embedded | Windows | 270.2 ms | SQLite 136.2 ms |
+| Reopening with 100K rows in the log | Linux | 7.4 ms | SQLite 4.3 ms |
+| Reopening with 100K rows in the log | Windows | 23.4 ms | SQLite 15.0 ms |
+| `LIMIT 10`, 20,000 times, embedded | Linux | 83.3 ms | SQLite 63.8 ms |
+| `LIMIT 10`, 20,000 times, embedded | Windows | 110.9 ms | SQLite 93.2 ms |
+| Size of the file, 1M rows | both | 38.2 MB | SQLite 32.0 MB |
+| `EXISTS`, server | Linux | 16.4 ms | PostgreSQL 6.8 ms |
+| `EXISTS`, server | Windows | 19.6 ms | PostgreSQL 11.7 ms |
+| `LIKE`, server | Linux | 65.2 ms | PostgreSQL 46.8 ms |
+| Window function, server | Linux | 65.0 ms | PostgreSQL 53.6 ms |
+| Transactions, 32 connections, server | Windows | 9,366/s | PostgreSQL 10,182/s with its default sync |
+
+RAM is higher than that of SQLite in most small scenarios. Reading 1M whole rows takes 1.8 to 2.0 times as long as with `beta.2`. The complete list is in [BETA3_COMPARISON.md](BETA3_COMPARISON.md).
+
+## 8. What was not tested
+
+| Test | State |
+|---|---|
+| 8 hours of mixed load, Linux and Windows | RUNNING since 2026-12-26. TODO: result |
+| 24 and 48 hours of mixed load | NOT RUN |
+| Machines with 16 or 32 vCPUs | NOT RUN |
+| Speed on macOS | NOT RUN |
+| psycopg and libpq on Windows | NOT RUN |
+| Full disk on Windows | NOT RUN |
+| Full disk on Linux, and hard resets of a virtual machine | PASS with `10c5937`, NOT RUN with the engine of `beta.3` |
+| Disks that lose data although they have confirmed a sync | NOT RUN |
+
+## History: bugs found between 2026-12-22 and 2026-12-23
+
+These entries are about `v0.2.0-beta.1`, `v0.2.0-beta.2` and builds between them. All of the bugs are fixed in `v0.2.0-beta.3`. Speeds and "local commit" describe the state at that time.
 
 **Linux cloud validation of `f245187` (GCP `n2-standard-4`, 2026-12-22): PASS.** It contains every fix listed below. Workspace tests 137/137, tests built with failpoints 107/107, durability 9/9, crash failpoints 9/9, 6,000 random `ALTER TABLE` scenarios, 0 wrong reads in 18 concurrent cases, 0 of 1,057 crash images bad. Raw data: [alter_table/linux_4v/](cloud/hardening_10c5937/alter_table/linux_4v/). Windows cloud: PASS on Azure `Standard_D4s_v5`: workspace tests 137/137, durability 9/9, crash failpoints 9/9, 2,000 random `ALTER TABLE` scenarios. The concurrent read checks and crash images ran on Linux only. Raw data: [beta2_f245187/](cloud/beta2_f245187/).
 
 **Cost of the fixes, `10c5937` → `f245187` (same machine, medians of 5 rounds):** index reads next to writers 95.7k → 52.0k per second (−46%), the writes next to them 267k → 136k (−49%), writes next to full table scans 2,615 → 1,377 (−47%). Inside transactions, index reads next to writers −34%, writes −10%. Point reads and single-threaded writes changed by −6% to +1%. `10c5937` could return wrong rows in such workloads. The last four fixes changed nothing measurable against `e68fac2`.
 
-**FIXED in `dfbee13` (local commit, 2026-12-22):** 0/60 bad repro iterations, 103/103 workspace tests, 9/9 failpoint and 9/9 durability scenarios on local Windows. Linux cloud: PASS (see the start of §0). **P0 — lost updates under buffer-pool eviction (affects `10c5937` and earlier).** When the working set exceeds the buffer pool and 2+ writers run concurrently, a page can be evicted and its frame reused between the evictor's `pin_count == 0` check and the page-table unmap. A late pinner then works on the wrong page. Acknowledged autocommit `UPDATE`s are silently lost (`integrity_check` still reports `ok`); one repro run also returned `Corruption("Unexpected EOF reading page ...")`. Present since `c4d0dec` (v0.1.0). Local Windows repro: `10c5937` lost updates in 44/60 iterations (86 updates), a scratch copy with the proposed fix in 0/60. Not seen with 1 writer or with data that fits the pool. Evidence: [eviction_race/](cloud/hardening_10c5937/eviction_race/) (`repro.rs`, `results.txt`, `proposed_fix.patch`).
+**FIXED in `dfbee13` (local commit, 2026-12-22):** 0/60 bad repro iterations, 103/103 workspace tests, 9/9 failpoint and 9/9 durability scenarios on local Windows. Linux cloud: PASS (see the start of this history). **P0 — lost updates under buffer-pool eviction (affects `10c5937` and earlier).** When the working set exceeds the buffer pool and 2+ writers run concurrently, a page can be evicted and its frame reused between the evictor's `pin_count == 0` check and the page-table unmap. A late pinner then works on the wrong page. Acknowledged autocommit `UPDATE`s are silently lost (`integrity_check` still reports `ok`); one repro run also returned `Corruption("Unexpected EOF reading page ...")`. Present since `c4d0dec` (v0.1.0). Local Windows repro: `10c5937` lost updates in 44/60 iterations (86 updates), a scratch copy with the proposed fix in 0/60. Not seen with 1 writer or with data that fits the pool. Evidence: [eviction_race/](cloud/hardening_10c5937/eviction_race/) (`repro.rs`, `results.txt`, `proposed_fix.patch`).
 
-**FIXED in `3ae77a6` (local commit, 2026-12-22) — stale reads and skipped pages during checkpoints.** With a small pool, readers active during a checkpoint could reload an outdated page, or move a dirty page so that the checkpoint skipped it before the WAL was reset. Local Windows repro: `dfbee13` 30/30 bad iterations (240 stale reads), fixed 0/30. Evidence: [checkpoint_race/](cloud/hardening_10c5937/checkpoint_race/). Linux cloud: PASS (see the start of §0).
+**FIXED in `3ae77a6` (local commit, 2026-12-22) — stale reads and skipped pages during checkpoints.** With a small pool, readers active during a checkpoint could reload an outdated page, or move a dirty page so that the checkpoint skipped it before the WAL was reset. Local Windows repro: `dfbee13` 30/30 bad iterations (240 stale reads), fixed 0/30. Evidence: [checkpoint_race/](cloud/hardening_10c5937/checkpoint_race/). Linux cloud: PASS (see the start of this history).
 
-**FIXED in `99c723d` (local commit, 2026-12-22) — WAL recovery could misplace rows.** `BTree::insert_batch` remembered the right leaf after a split even when the key went to the left leaf, so the next key could be stored in the wrong leaf and become unreachable by point lookup. A crash after interleaved concurrent inserts could therefore hide acknowledged rows. Also present in `10c5937`. Local Windows, 100 real process kills, each crash image recovered by both versions: `3ae77a6` 9/100 bad (9 acknowledged rows unreachable by id), `99c723d` 0/100. Simulated crashes: 55/300 vs 0/300. Evidence: [recovery_btree/](cloud/hardening_10c5937/recovery_btree/). Linux cloud: PASS (see the start of §0).
+**FIXED in `99c723d` (local commit, 2026-12-22) — WAL recovery could misplace rows.** `BTree::insert_batch` remembered the right leaf after a split even when the key went to the left leaf, so the next key could be stored in the wrong leaf and become unreachable by point lookup. A crash after interleaved concurrent inserts could therefore hide acknowledged rows. Also present in `10c5937`. Local Windows, 100 real process kills, each crash image recovered by both versions: `3ae77a6` 9/100 bad (9 acknowledged rows unreachable by id), `99c723d` 0/100. Simulated crashes: 55/300 vs 0/300. Evidence: [recovery_btree/](cloud/hardening_10c5937/recovery_btree/). Linux cloud: PASS (see the start of this history).
 
 - `mid_group_commit_kill` catches this bug only intermittently, so earlier PASS results on older commits are not conclusive.
 - The fix does not repair databases already recovered by an older version. `verify_integrity` reports the misplaced rows (`key violates parent lower bound`).
 
-**FIXED in `ce79d1d` (local commit, 2026-12-22) — transactions starting during a checkpoint.** An explicit transaction could write while a checkpoint was flushing. After a crash, rolled-back values could reappear and acknowledged commits could be missing. Local Windows, side by side: `99c723d` 79/868 crash images bad (80 rolled-back values, 12 lost commits), `ce79d1d` 0/866. Evidence: [txn_checkpoint_race/](cloud/hardening_10c5937/txn_checkpoint_race/). Linux cloud: PASS (see the start of §0).
+**FIXED in `ce79d1d` (local commit, 2026-12-22) — transactions starting during a checkpoint.** An explicit transaction could write while a checkpoint was flushing. After a crash, rolled-back values could reappear and acknowledged commits could be missing. Local Windows, side by side: `99c723d` 79/868 crash images bad (80 rolled-back values, 12 lost commits), `ce79d1d` 0/866. Evidence: [txn_checkpoint_race/](cloud/hardening_10c5937/txn_checkpoint_race/). Linux cloud: PASS (see the start of this history).
 
-**FIXED in `e5e306b` (local commit, 2026-12-22) — `VACUUM` lost concurrent writes.** Rows committed by another connection while `VACUUM` ran were missing afterwards, without any error. Local Windows: `ce79d1d` 40/40 runs bad, fixed 0/100. With a transaction open, `VACUUM` also freed pages that the checkpoint on disk still referenced, so a crash could corrupt a table; fixed in the same commit. **All statements now wait while a full `VACUUM` runs.** Evidence: [ddl_vacuum_open/](cloud/hardening_10c5937/ddl_vacuum_open/). Linux cloud: PASS (see the start of §0).
+**FIXED in `e5e306b` (local commit, 2026-12-22) — `VACUUM` lost concurrent writes.** Rows committed by another connection while `VACUUM` ran were missing afterwards, without any error. Local Windows: `ce79d1d` 40/40 runs bad, fixed 0/100. With a transaction open, `VACUUM` also freed pages that the checkpoint on disk still referenced, so a crash could corrupt a table; fixed in the same commit. **All statements now wait while a full `VACUUM` runs.** Evidence: [ddl_vacuum_open/](cloud/hardening_10c5937/ddl_vacuum_open/). Linux cloud: PASS (see the start of this history).
 
-**FIXED in `daaa21b` (local commit, 2026-12-22) — crash after DDL while a write transaction is open.** The database could not be opened after such a crash (`Unexpected EOF reading page`). Local Windows: `ce79d1d` 40/40 runs bad, fixed 0/100. Regression tests also cover indexes, views, `DROP`, new JSON keys and DDL inside its own transaction; triggers use the same code path but have no crash test. Evidence: [ddl_vacuum_open/](cloud/hardening_10c5937/ddl_vacuum_open/). Linux cloud: PASS (see the start of §0).
+**FIXED in `daaa21b` (local commit, 2026-12-22) — crash after DDL while a write transaction is open.** The database could not be opened after such a crash (`Unexpected EOF reading page`). Local Windows: `ce79d1d` 40/40 runs bad, fixed 0/100. Regression tests also cover indexes, views, `DROP`, new JSON keys and DDL inside its own transaction; triggers use the same code path but have no crash test. Evidence: [ddl_vacuum_open/](cloud/hardening_10c5937/ddl_vacuum_open/). Linux cloud: PASS (see the start of this history).
 
 - `ALTER TABLE` and `TRUNCATE` now return an error while any transaction has uncommitted writes, including the caller's own. Before, they appeared to succeed without being durable.
 - An index created since the last checkpoint is rebuilt from its table during crash recovery, so that recovery takes longer on large tables. Rebuild time: `NOT RUN`.
 - A database that crashed before that checkpoint should not be opened with an older engine version, which does not know the rebuild marker.
 
-**FIXED in `addb4cd` (local commit, 2026-12-22) — `CREATE INDEX` missed rows being changed.** Rows changed by an open transaction, or written by other connections during the build, were missing from the index, so queries using it silently returned incomplete results. Local Windows, writes during the build: 15/15 indexes incomplete before, 0/15 fixed (B-tree and full-text each). Regression tests compare every index type with a freshly built one. Indexes that are already incomplete are not repaired: drop and recreate them. **All statements now wait while `CREATE INDEX` runs.** Evidence: [index_open_txn/](cloud/hardening_10c5937/index_open_txn/). Linux cloud: PASS (see the start of §0).
+**FIXED in `addb4cd` (local commit, 2026-12-22) — `CREATE INDEX` missed rows being changed.** Rows changed by an open transaction, or written by other connections during the build, were missing from the index, so queries using it silently returned incomplete results. Local Windows, writes during the build: 15/15 indexes incomplete before, 0/15 fixed (B-tree and full-text each). Regression tests compare every index type with a freshly built one. Indexes that are already incomplete are not repaired: drop and recreate them. **All statements now wait while `CREATE INDEX` runs.** Evidence: [index_open_txn/](cloud/hardening_10c5937/index_open_txn/). Linux cloud: PASS (see the start of this history).
 
 **IMPROVED in `480f99c`, `011fc20`, `788610c`, `e5eafef` (local commits, 2026-12-23) — index reads.** Every row found through an index was looked up from the root of the tree, simple queries paid for the setup of complex ones, and reads next to writers locked all shards of the version store. Linux cloud (4 vCPU), `WHERE g = constant` with 10 matching rows, reads per second, medians of 5:
 
@@ -58,9 +129,9 @@ Still slower than SQLite: next to writers if the index has all columns (0.42× t
 - `ROLLBACK TO SAVEPOINT` can fail if a unique index was created on the table after the savepoint. The whole transaction can still be rolled back.
 - Cost, short local measurement (Windows, 1 connection, median of 5): in tables with a `UNIQUE` column, inserts are 13-15% slower, deletes 15% and updates of the unique column 21%. Updates of other columns are about 20% faster with any B-tree index.
 
-**FIXED in `9924d5e` (local commit, 2026-12-22) — concurrent writers lost GIN and full-text index entries.** Two writers changing different rows could overwrite each other's shared index list. The rows stayed missing from index queries permanently, and `integrity_check` still reported `ok`. Local Windows, 4 writers and 400 rows: 10/10 runs lost rows before, for GIN and full-text; 0/10 after. The bug also exists in `ce79d1d`; earlier commits were not tested. Indexes that already lost entries are not repaired: drop and recreate them. Evidence: [index_concurrent_writes/](cloud/hardening_10c5937/index_concurrent_writes/). Linux cloud: PASS (see the start of §0).
+**FIXED in `9924d5e` (local commit, 2026-12-22) — concurrent writers lost GIN and full-text index entries.** Two writers changing different rows could overwrite each other's shared index list. The rows stayed missing from index queries permanently, and `integrity_check` still reported `ok`. Local Windows, 4 writers and 400 rows: 10/10 runs lost rows before, for GIN and full-text; 0/10 after. The bug also exists in `ce79d1d`; earlier commits were not tested. Indexes that already lost entries are not repaired: drop and recreate them. Evidence: [index_concurrent_writes/](cloud/hardening_10c5937/index_concurrent_writes/). Linux cloud: PASS (see the start of this history).
 
-**FIXED in `72a4893` (local commit, 2026-12-22) — index lookups missed older row versions.** A reader that had to see the previous value of a row (change not committed yet, or committed after the reader's transaction started) did not find the row through an index, and foreign key checks could miss child rows. All five index types now return the same rows as an unindexed query. Under concurrent writes, readers inside a transaction had 0 wrong results in every index case. Workspace tests 121/121, failpoints 9/9, durability 9/9 on local Windows. Evidence: [index_snapshot_reads/](cloud/hardening_10c5937/index_snapshot_reads/). Linux cloud: PASS (see the start of §0).
+**FIXED in `72a4893` (local commit, 2026-12-22) — index lookups missed older row versions.** A reader that had to see the previous value of a row (change not committed yet, or committed after the reader's transaction started) did not find the row through an index, and foreign key checks could miss child rows. All five index types now return the same rows as an unindexed query. Under concurrent writes, readers inside a transaction had 0 wrong results in every index case. Workspace tests 121/121, failpoints 9/9, durability 9/9 on local Windows. Evidence: [index_snapshot_reads/](cloud/hardening_10c5937/index_snapshot_reads/). Linux cloud: PASS (see the start of this history).
 
 **FIXED in `30a02ca` (local commit, 2026-12-22) — P0: `ALTER TABLE` broke indexes, constraints and open transactions.** After `DROP COLUMN`, indexes on later columns pointed to the wrong column and queries silently missed rows. `RENAME COLUMN` left the old name in partial indexes, `CHECK` constraints and foreign keys, so later writes failed. `ADD COLUMN ... NOT NULL` without a default was accepted on a table with rows. Transactions that were already open could not read changed rows. All of this existed in `ac63aea` and probably in every earlier version (`NOT RUN`). Tables already damaged by `DROP COLUMN` are not repaired: drop and recreate their indexes; `integrity_check` now reports them. Evidence: [alter_table/](cloud/hardening_10c5937/alter_table/). Linux cloud: PASS (summary above).
 
@@ -77,89 +148,10 @@ Still slower than SQLite: next to writers if the index has all columns (0.42× t
 - All statements wait while the full check runs. Its duration on large databases is `NOT RUN`. `quick_check` does not compare index contents.
 - GIN and full-text indexes are skipped, without a message, while a transaction has uncommitted writes. The ranking statistics of full-text indexes are not checked. Temporary tables are not checked.
 
-**FIXED in `e68fac2` (local commit, 2026-12-22) — index queries were slow when old row versions piled up.** B-tree / GIN / full-text queries per second on local Windows (medians of 4 runs): 100 old versions 18.0k / 9.0k / 7.7k → 73.9k / 50.7k / 62.8k; 10,000 old versions 212 / 105 / 90 → 58.9k / 41.3k / 41.4k. Writes and queries without old versions show no clear change; index reads with 4 threads measured 7% lower, within the variation seen between runs. Remaining cost: the first query on an index after many changes reads all new old versions once (B-tree / GIN / full-text: 5 / 10 / 24 ms for 10,000, 72 / 199 / 393 ms for 100,000), and other queries on that index wait for it. The keys use extra memory until the old versions are gone; `version_store_bytes` does not include them and their size was not measured (`NOT RUN`). Workspace tests 128/128, failpoints 9/9, durability 9/9. Evidence: [index_old_versions/](cloud/hardening_10c5937/index_old_versions/). Linux cloud: PASS (see the start of §0).
+**FIXED in `e68fac2` (local commit, 2026-12-22) — index queries were slow when old row versions piled up.** B-tree / GIN / full-text queries per second on local Windows (medians of 4 runs): 100 old versions 18.0k / 9.0k / 7.7k → 73.9k / 50.7k / 62.8k; 10,000 old versions 212 / 105 / 90 → 58.9k / 41.3k / 41.4k. Writes and queries without old versions show no clear change; index reads with 4 threads measured 7% lower, within the variation seen between runs. Remaining cost: the first query on an index after many changes reads all new old versions once (B-tree / GIN / full-text: 5 / 10 / 24 ms for 10,000, 72 / 199 / 393 ms for 100,000), and other queries on that index wait for it. The keys use extra memory until the old versions are gone; `version_store_bytes` does not include them and their size was not measured (`NOT RUN`). Workspace tests 128/128, failpoints 9/9, durability 9/9. Evidence: [index_old_versions/](cloud/hardening_10c5937/index_old_versions/). Linux cloud: PASS (see the start of this history).
 
-**FIXED in `72eeefc` (local commit, 2026-12-22) — queries without an index returned wrong rows during concurrent rollbacks.** Before, 1,081 of 35,879 reads outside a transaction and 150 of 21,076 inside one were wrong; now 0 of 23,926 and 0 of 15,447. Star joins, JSON scans and foreign key checks without an index did not look for older row versions at all; fixed too. Evidence: [scan_snapshot_reads/](cloud/hardening_10c5937/scan_snapshot_reads/). Linux cloud: PASS (see the start of §0).
+**FIXED in `72eeefc` (local commit, 2026-12-22) — queries without an index returned wrong rows during concurrent rollbacks.** Before, 1,081 of 35,879 reads outside a transaction and 150 of 21,076 inside one were wrong; now 0 of 23,926 and 0 of 15,447. Star joins, JSON scans and foreign key checks without an index did not look for older row versions at all; fixed too. Evidence: [scan_snapshot_reads/](cloud/hardening_10c5937/scan_snapshot_reads/). Linux cloud: PASS (see the start of this history).
 
-**FIXED in `ac63aea` (local commit, 2026-12-22) — reads outside a transaction could rarely miss a row during concurrent writes.** Before, up to 33 of 39,900 reads were wrong; now 0 in all 18 cases. Workspace tests 125/125, failpoints 9/9, durability 9/9 on local Windows. Median cost (6 runs in alternating order): index queries 4–9% slower, single-threaded updates 4%, table scans no clear loss. Evidence: [scan_snapshot_reads/](cloud/hardening_10c5937/scan_snapshot_reads/). Linux cloud: PASS (see the start of §0).
+**FIXED in `ac63aea` (local commit, 2026-12-22) — reads outside a transaction could rarely miss a row during concurrent writes.** Before, up to 33 of 39,900 reads were wrong; now 0 in all 18 cases. Workspace tests 125/125, failpoints 9/9, durability 9/9 on local Windows. Median cost (6 runs in alternating order): index queries 4–9% slower, single-threaded updates 4%, table scans no clear loss. Evidence: [scan_snapshot_reads/](cloud/hardening_10c5937/scan_snapshot_reads/). Linux cloud: PASS (see the start of this history).
 
 **Known cost of `ac63aea` — deletes next to reads leave markers until `VACUUM`.** A delete outside a transaction that runs at the same time as a read now marks the row as deleted instead of removing it. This already happened while a transaction was open. Workloads with many deletes and constant reads need `VACUUM` to get the space back. Size and speed effect: `NOT RUN`.
-
----
-
-## 1. Transaction Isolation Semantics (Snapshot Isolation, NOT Serializable)
-
-- **What DovetailDB Provides:** Multi-Version Concurrency Control (MVCC) **Snapshot Isolation** with per-row exclusive write locks and **First-Committer-Wins** conflict detection (SQLSTATE `40001`). This matches PostgreSQL's `REPEATABLE READ` isolation level.
-- **What DovetailDB Does NOT Provide:** **Serializable Snapshot Isolation (SSI)** / predicate locking.
-- **Verified Behavior:** Our explicit write-skew probe (`snapshot_isolation_write_skew_probe` in §3) confirms that two concurrent transactions reading overlapping sets and updating disjoint rows (`id=1` vs `id=2`) can both commit (`write_skew_observed: true`). Applications requiring true `SERIALIZABLE` invariants across disjoint rows must use application-level coordination or serialize via a shared row lock (`UPDATE` on a guard row).
-
----
-
-## 2. `TIMESTAMP` / `TIMESTAMPTZ` Sub-Second Precision
-
-- **Storage Representation:** `DataType::Timestamp` and `DataType::TimestampTz` are stored internally as whole Unix epoch **seconds** (`i64`).
-- **Behavior:** Fractional seconds supplied in SQL literals or binary PG Wire parameters (e.g., `'2026-06-15 14:30:45.123456'`) are parsed without error and **truncated to whole-second precision** (`2026-06-15 14:30:45`). Invalid dates/times (e.g. `'2026-02-30'`, `'not-a-timestamp'`) return explicit errors (`22007` / `InvalidArgument`) rather than silently coercing to epoch `0`.
-- **C-ABI Contract (`include/dovetail.h`):** `dt_column_type()` returns `DT_TYPE_INT64`; `dt_column_int64()` returns Unix epoch seconds (`i64`); `dt_column_text()` returns formatted ISO-8601 (`YYYY-MM-DD HH:MM:SS` / `YYYY-MM-DD HH:MM:SS+00`).
-- **Implication:** Workloads requiring microsecond/nanosecond timestamp uniqueness or ordering should store epoch microseconds in `BIGINT` until microsecond native timestamps are introduced in a future disk-format revision.
-
----
-
-## 3. Crash Testing Caveats (Process Kill / VM Reset vs Physical Power Loss)
-
-- **Tested & Verified:**
-  - Real OS abrupt process kills (`SIGKILL` on Linux, `TerminateProcess` on Windows) across pre-commit, post-commit, mid-checkpoint, and mid-group-commit windows.
-  - 9 deterministic storage/WAL/B+Tree/DWB/VACUUM/recovery failpoints (`--features failpoints`).
-  - 3 consecutive real **GCP Compute Engine VM Hard Resets** (`gcloud compute instances reset`) with externally-persisted commit acknowledgements (`1,407 / 1,407` commits recovered, `0` lost).
-  - Isolated `tmpfs` `ENOSPC` disk-full injection & recovery on Linux.
-- **What Is NOT Simulated:** Physical server power loss with **volatile NVMe/SSD controller write-cache loss** (drives that lie about `fsync`/`FlushFileBuffers` FUA barriers) or silent storage-controller firmware corruption. DovetailDB relies on OS `fsync`/`FlushFileBuffers` durability guarantees plus CRC32C page checksums and `.dtdwb` doublewrite torn-page protection.
-
----
-
-## 4. Single-Process Embedded RW Lock Model
-
-- **Embedded Mode:** DovetailDB acquires an exclusive OS advisory/mandatory file lock (`<db>.lock`) for read-write handles. A second independent read-write OS process opening the same `.dtdb` file is cleanly rejected (`DatabaseLocked`). Multiple concurrent read-only processes (`read_only: true`) are supported safely.
-- **Multi-Process Concurrent Writers:** Supported via the standalone **`dovetail-pgwire` server** (TCP loopback or Linux Unix Domain Socket `--unix-socket`), which multiplexes hundreds of external client processes over a single shared engine instance.
-
----
-
-## 5. Checkpoint Latency Under Heavy Dirty Buffers
-
-- **Trade-Off Made for 100% Crash Consistency (Commit `85d2663`):** Because DovetailDB uses a logical row-level WAL (`PutRow`/`DeleteRow`) rather than physical page-level ARIES redo/undo logging, `.dtdb` on disk must transition atomically between structurally consistent B+Tree snapshots.
-- **Impact:** Removing fuzzy Phase-1 pre-flushes and spilling evicted dirty pages to `.dtspill` eliminated two real P0 crash-corruption bugs (stale `page_count` on mid-checkpoint kill and zero-hole child pages on small-pool dirty eviction), at the cost of holding `checkpoint_gate.write()` for the duration of a dirty checkpoint flush (typically `~17–40 ms` for 100K-row dirty batches on Linux, `~100–600 ms` for 37–60 MiB dirty flushes). Clean checkpoints remain O(1) zero-fsync (`~0.02 ms`).
-- **Measured cost vs `53cefed` (Linux 4v, 4 alternating rounds, median worst writer stall):** 100K rows `7–12 ms → 15–29 ms`; 1M rows `12–121 ms → 32–242 ms`; 10M rows with 1% spread dirty rows `184 ms → 3,151 ms` (max `3,174 ms`). Earlier Phase A runs saw up to `~4.9 s`. Raw data: [linux_4v_recheck/dckpt/](cloud/hardening_10c5937/linux_4v_recheck/dckpt/).
-- **Checkpoint starvation:** checkpoints are skipped (and `checkpoint()` still returns `Ok`) while any explicit write transaction is open. With 4 overlapping explicit writers the WAL grew `~7 MiB/s` past a 1 MiB threshold and was only recycled once writers stopped. `53cefed` behaves the same way.
-
----
-
-## 6. High-Cardinality `GROUP BY` Spill-to-Disk
-
-- The executor currently performs in-memory hash aggregation (`FxHashMap`) without external disk spill for `GROUP BY`. Memory usage scales linearly with distinct group count (`~128–210 B/group` depending on key type); bounded memory limits are tracked in [GROUP_BY_SCALING.md](file:///D:/Vibeprojects/dovetaildb/docs/validation/GROUP_BY_SCALING.md).
-
----
-
-## 7. Known Performance Gaps vs Reference Engines (Honest Accounting)
-
-| Area | DovetailDB | Reference Engine | Root Cause |
-|---|---:|---:|---|
-| **Uncompressed Disk Size** | `~1.3×–2.5×` | SQLite 3.49.1 (`1.0×`) | `16 KiB` pages + fixed 16B MVCC header (`xmin`/`xmax`) vs SQLite `4 KiB` pages + varints |
-| **Writes next to full table scans (Linux 4v)** | `1,386/s` | SQLite 3.45.1 (`58,099/s`, `0.02×`) | `v0.2.0-beta.2` only. Fixed in `1847f1b`: `187,004/s`, see §0 |
-| **Index reads inside the application (Linux 4v)** | `203K/s`, next to writers `54K/s` | SQLite 3.45.1 (`338K/s` and `165K/s`) | `v0.2.0-beta.2` only. Improved up to `e5eafef`: `577K/s`, next to writers `105K/s`, see §0 |
-| **32c Durable Write** | `25,018 TPS` Linux, `4,830 TPS` Windows | PostgreSQL 18 (`35,989`, `0.70×`; `8,892`, `0.54×`) | Single WAL group-commit leader vs PG multi-slot WAL insertion |
-| **Mixed 70/30, 32 connections (Windows)** | `15,693/s` | PostgreSQL 18 (`30,712/s`, `0.51×`; Linux `1.19×`) | Not investigated |
-| **Replay of 100K rows from the WAL** | `18.2 ms` Linux, `30.3 ms` Windows | SQLite (`3.4 ms`, `14.6 ms`) | Not investigated |
-| **Update/Delete churn + `VACUUM`** | `310.2 ms` Linux, `558.2 ms` Windows | SQLite (`185.8 ms`, `351.0 ms`) | Not investigated |
-| **100K Result Streaming (Linux 4v)** | `2.46M rows/s` | PostgreSQL 18 (`2.90M rows/s`, `0.85×`) | Row encoding & TCP socket copy overhead (`0.98×` on Windows) |
-| **Server memory (Linux 4v)** | `104–116 MiB` PSS | PostgreSQL 18 (`73–215 MiB`) | More than PG in 11 of 15 scenarios |
-| **50K JSONB load + filter (Windows)** | `65.3 ms` | SQLite (`49.5 ms`, `0.76×`; Linux `1.09×`) | Not investigated |
-
-Range scans and 3-table joins, which were slower than PostgreSQL at `1558138`, are now 1.1× and 2.5× as fast as PostgreSQL on Linux. The insert of 1M rows takes 28% longer than at `1558138` on Linux and 10% longer on Windows (not investigated). All results: [BETA2_COMPARISON.md](BETA2_COMPARISON.md).
-
----
-
-## 8. Items Not Yet Executed (Held for User Approval or Cloud Quota)
-
-1. **§10 8-Hour Parallel Overnight Soak (Linux + Windows):** `NOT RUN` — awaiting explicit user approval.
-2. **§10 24-Hour & 48-Hour Endurance Soaks:** `NOT RUN` — held pending separate approval.
-3. **§9 Expanded 4v/8v CPU & Allocator Scaling on `10c5937`:** `NOT RUN` — awaiting explicit user approval (prior `1558138` 4v/8v baseline exists).
-4. **16 vCPU / 32 vCPU Linux & 8/16/32 vCPU Windows:** `ENVIRONMENT BLOCKED (trial quota)` — free-trial vCPU limits.
-5. **Windows Isolated `ENOSPC` Disk-Full Test:** `NOT RUN` on Windows (tested & verified PASS on Linux isolated 8 MiB `tmpfs`; Windows lacked an isolated virtual loopback volume without modifying host disk configuration).
