@@ -298,7 +298,7 @@ fn write_all_at(file: &File, mut buf: &[u8], mut offset: u64) -> Result<()> {
 ///
 /// Windows runs the calls on one opened file one after the other, also through `try_clone`. A read would
 /// wait until the disk has everything that is being synced. So the file is opened again there.
-fn independent_handle(file: &File, path: &Path) -> std::io::Result<File> {
+pub(crate) fn independent_handle(file: &File, path: &Path) -> std::io::Result<File> {
     if cfg!(windows) {
         OpenOptions::new().read(true).write(true).open(path)
     } else {

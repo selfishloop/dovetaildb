@@ -4,7 +4,7 @@ use std::hash::{BuildHasherDefault, Hasher};
 use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::{Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 #[cfg(unix)]
 fn spill_write_all_at(file: &File, mut buf: &[u8], mut offset: u64) -> std::io::Result<()> {
@@ -81,7 +81,7 @@ use dovetail_common::sync::{Turn, TurnGuard};
 use dovetail_common::{DovetailError, PageId, Result, INVALID_PAGE_ID};
 
 use crate::page::{Page, PageType, PAGE_SIZE};
-use crate::pager::{DoublewriteStream, MetaHeader, Pager};
+use crate::pager::{independent_handle, DoublewriteStream, MetaHeader, Pager};
 
 const PAGE_TABLE_SHARDS: usize = 64;
 
@@ -113,6 +113,15 @@ fn shard_index(page_id: PageId) -> usize {
     ((page_id.wrapping_mul(0x9E37_79B9)) as usize) & (PAGE_TABLE_SHARDS - 1)
 }
 
+/// The most evictors, and how many frames each has at least if there are several.
+const MAX_EVICTORS: usize = 16;
+const MIN_EVICTOR_FRAMES: usize = 512;
+
+/// The frames of one of `evictors`.
+fn evictor_frames(frames: usize, evictors: usize, i: usize) -> std::ops::Range<usize> {
+    frames * i / evictors..frames * (i + 1) / evictors
+}
+
 const QUEUE_NONE: u8 = 0;
 const QUEUE_SMALL: u8 = 1;
 const QUEUE_MAIN: u8 = 2;
@@ -134,6 +143,7 @@ struct BufferFrame {
     /// Requests for a page in this frame that were served from memory.
     hits: AtomicU64,
     /// Lazily heap-allocated 16KB page buffer (avoids reserving 64 MiB upfront for small databases).
+    /// Latched for writing while the page is read from the file. `None` afterwards if that failed.
     page: RwLock<Option<Box<Page>>>,
 }
 
@@ -172,21 +182,34 @@ impl BufferFrame {
 /// Every flush begins a new file and leaves nothing in the one before. So that one is deleted, mostly
 /// before the system has written it to the disk. A file that stays is written there again and again, all
 /// at once, and commits wait behind it.
+///
+/// What is known about a page only changes while the evictor of that page is locked. The files are read and
+/// written without the lock of the store.
 struct UncommittedSpillStore {
+    state: Mutex<SpillState>,
+    /// If the pages of the database are encrypted.
+    cipher: Option<Cipher>,
+    /// How often each file is opened, see `SpillFile`.
+    handles: usize,
+}
+
+struct SpillState {
     paths: [PathBuf; 2],
     files: [Option<SpillFile>; 2],
     /// Which of the files takes new pages.
     current: usize,
     slots: HashMap<PageId, SpillSlot>,
     next_gen: u64,
-    /// If the pages of the database are encrypted.
-    cipher: Option<Cipher>,
 }
 
 struct SpillFile {
-    // Closed before it is deleted.
-    file: File,
+    // Closed before it is deleted: whoever uses it has a slot in it, and lets go of the file before the slot.
+    //
+    // Windows runs the calls on one opened file one after the other. There it is opened once for every
+    // evictor, so that they do not wait for each other here.
+    file: Arc<Vec<File>>,
     _path: DeletedPath,
+    /// Slots that are taken, also by pages that are still being written.
     used: usize,
     free_slots: Vec<u64>,
     next_slot: u64,
@@ -219,7 +242,7 @@ enum FlushedCopy {
 }
 
 impl UncommittedSpillStore {
-    fn new(db_path: &Path, is_encrypted: bool) -> Self {
+    fn new(db_path: &Path, is_encrypted: bool, evictors: usize) -> Self {
         let paths = [".dtspill", ".dtspill2"].map(|end| {
             let mut s = db_path.as_os_str().to_os_string();
             s.push(end);
@@ -229,82 +252,118 @@ impl UncommittedSpillStore {
         for path in &paths {
             let _ = std::fs::remove_file(path);
         }
-        Self { paths, files: [None, None], current: 0, slots: HashMap::new(), next_gen: 0, cipher: is_encrypted.then(Cipher::new) }
+        let state = SpillState { paths, files: [None, None], current: 0, slots: HashMap::new(), next_gen: 0 };
+        Self { state: Mutex::new(state), cipher: is_encrypted.then(Cipher::new), handles: if cfg!(windows) { evictors } else { 1 } }
     }
 
     /// From now on pages go to another file, unless both are in use.
-    fn begin_file(&mut self) {
-        let other = 1 - self.current;
-        if self.files[other].is_none() {
-            self.current = other;
+    fn begin_file(&self) {
+        let mut state = self.state.lock().unwrap();
+        let other = 1 - state.current;
+        if state.files[other].is_none() {
+            state.current = other;
         }
     }
 
-    fn spill_page(&mut self, pid: PageId, epoch: u64, page: &Page) -> Result<()> {
+    fn spill_page(&self, pid: PageId, epoch: u64, page: &Page) -> Result<()> {
+        let (file, at) = self.state.lock().unwrap().take_slot(epoch, self.handles)?;
+        let file_of_page = &file[shard_index(pid) % file.len()];
+        let offset = at.slot * (PAGE_SIZE as u64);
+        let written = match &self.cipher {
+            Some(cipher) => {
+                let mut data = page.data.to_vec();
+                cipher.apply(at.gen, 0, &mut data);
+                spill_write_all_at(file_of_page, &data, offset)
+            }
+            None => spill_write_all_at(file_of_page, &page.data, offset),
+        };
+        drop(file);
+        // Deleted after the lock is given back.
+        let _unused;
+        let mut state = self.state.lock().unwrap();
+        if let Err(e) = written {
+            _unused = state.release(at);
+            return Err(e.into());
+        }
+        let old = state.slots.insert(pid, at);
+        _unused = old.and_then(|old| state.release(old));
+        Ok(())
+    }
+
+    /// Reads a spilled page without removing it, so it stays the current version until flushed.
+    fn peek_page(&self, pid: PageId, page: &mut Page) -> Result<Option<SpillSlot>> {
+        let (file, at) = {
+            let state = self.state.lock().unwrap();
+            let Some(at) = state.slots.get(&pid).copied() else {
+                return Ok(None);
+            };
+            (state.files[at.file].as_ref().expect("a file with pages is open").file.clone(), at)
+        };
+        spill_read_exact_at(&file[shard_index(pid) % file.len()], &mut page.data, at.slot * (PAGE_SIZE as u64))?;
+        if let Some(cipher) = &self.cipher {
+            cipher.apply(at.gen, 0, &mut page.data[..]);
+        }
+        Ok(Some(at))
+    }
+
+    /// Reads and removes a spilled page from `.dtspill` if present, returning `Some(spill_epoch)`.
+    fn take_page(&self, pid: PageId, page: &mut Page) -> Result<Option<u64>> {
+        let at = self.peek_page(pid, page)?;
+        if at.is_some() {
+            self.remove_if_present(pid);
+        }
+        Ok(at.map(|at| at.epoch))
+    }
+
+    /// Returns the file if it is not needed anymore. Deleting a large one takes a while.
+    fn remove_if_present(&self, pid: PageId) -> Option<SpillFile> {
+        let mut state = self.state.lock().unwrap();
+        let at = state.slots.remove(&pid)?;
+        state.release(at)
+    }
+
+    fn get(&self, pid: PageId) -> Option<SpillSlot> {
+        self.state.lock().unwrap().slots.get(&pid).copied()
+    }
+
+    fn page_count(&self) -> usize {
+        self.state.lock().unwrap().slots.len()
+    }
+
+    fn reset(&self) {
+        let mut state = self.state.lock().unwrap();
+        state.slots.clear();
+        state.files = [None, None];
+    }
+}
+
+impl SpillState {
+    /// Takes a place in the current file, and a number that no other page gets, also if this one cannot be
+    /// written.
+    fn take_slot(&mut self, epoch: u64, handles: usize) -> Result<(Arc<Vec<File>>, SpillSlot)> {
         let to = &mut self.files[self.current];
         if to.is_none() {
             let path = &self.paths[self.current];
             let file = OpenOptions::new().read(true).write(true).create(true).truncate(true).open(path)?;
-            *to = Some(SpillFile { file, _path: DeletedPath(path.clone()), used: 0, free_slots: Vec::new(), next_slot: 0 });
+            let _path = DeletedPath(path.clone());
+            let mut files = vec![file];
+            while files.len() < handles {
+                files.push(independent_handle(&files[0], path)?);
+            }
+            *to = Some(SpillFile { file: Arc::new(files), _path, used: 0, free_slots: Vec::new(), next_slot: 0 });
         }
         let to = to.as_mut().expect("just opened");
         let slot = to.free_slots.pop().unwrap_or_else(|| {
             to.next_slot += 1;
             to.next_slot - 1
         });
-        // Also if the page cannot be written, no other one gets this number.
+        to.used += 1;
         let gen = self.next_gen;
         self.next_gen += 1;
-        let written = match &self.cipher {
-            Some(cipher) => {
-                let mut data = page.data.to_vec();
-                cipher.apply(gen, 0, &mut data);
-                spill_write_all_at(&to.file, &data, slot * (PAGE_SIZE as u64))
-            }
-            None => spill_write_all_at(&to.file, &page.data, slot * (PAGE_SIZE as u64)),
-        };
-        if let Err(e) = written {
-            to.free_slots.push(slot);
-            return Err(e.into());
-        }
-        to.used += 1;
-        if let Some(old) = self.slots.insert(pid, SpillSlot { file: self.current, slot, epoch, gen }) {
-            self.release(old);
-        }
-        Ok(())
+        Ok((to.file.clone(), SpillSlot { file: self.current, slot, epoch, gen }))
     }
 
-    fn read(&self, at: SpillSlot, page: &mut Page) -> Result<()> {
-        let from = self.files[at.file].as_ref().expect("a file with pages is open");
-        spill_read_exact_at(&from.file, &mut page.data, at.slot * (PAGE_SIZE as u64))?;
-        if let Some(cipher) = &self.cipher {
-            cipher.apply(at.gen, 0, &mut page.data[..]);
-        }
-        Ok(())
-    }
-
-    /// Reads a spilled page without removing it, so it stays the current version until flushed.
-    fn peek_page(&self, pid: PageId, page: &mut Page) -> Result<Option<SpillSlot>> {
-        let Some(at) = self.slots.get(&pid).copied() else {
-            return Ok(None);
-        };
-        self.read(at, page)?;
-        Ok(Some(at))
-    }
-
-    /// Reads and removes a spilled page from `.dtspill` if present, returning `Some(spill_epoch)`.
-    fn take_page(&mut self, pid: PageId, page: &mut Page) -> Result<Option<u64>> {
-        let at = self.peek_page(pid, page)?;
-        self.remove_if_present(pid);
-        Ok(at.map(|at| at.epoch))
-    }
-
-    /// Returns the file if it is not needed anymore. Deleting a large one takes a while.
-    fn remove_if_present(&mut self, pid: PageId) -> Option<SpillFile> {
-        let at = self.slots.remove(&pid)?;
-        self.release(at)
-    }
-
+    /// Returns the file if it is not needed anymore.
     fn release(&mut self, at: SpillSlot) -> Option<SpillFile> {
         let file = self.files[at.file].as_mut().expect("a file with pages is open");
         file.used -= 1;
@@ -314,11 +373,6 @@ impl UncommittedSpillStore {
         file.free_slots.push(at.slot);
         None
     }
-
-    fn reset(&mut self) {
-        self.slots.clear();
-        self.files = [None, None];
-    }
 }
 
 /// Scan-resistant S3-FIFO Eviction State (SOSP '23).
@@ -326,6 +380,9 @@ impl UncommittedSpillStore {
 /// - `small` (10% of frames): newly admitted pages enter here. One-hit scan pages are evicted
 ///   directly from `small` into `ghost` without polluting `main`.
 /// - `main` (90% of frames): hot pages promoted from `small` (freq > 0) or re-admitted from `ghost`.
+///
+/// There are several, each for some of the pages and with frames of its own, because every page that is not in
+/// memory needs one of them for a moment.
 struct S3FifoState {
     free_frames: Vec<usize>,
     small: VecDeque<usize>,
@@ -334,15 +391,15 @@ struct S3FifoState {
     ghost_set: HashSet<PageId>,
     small_target: usize,
     ghost_capacity: usize,
-    spill: UncommittedSpillStore,
 }
 
 impl S3FifoState {
-    fn new(capacity: usize, db_path: &Path, is_encrypted: bool) -> Self {
+    fn new(frames: std::ops::Range<usize>) -> Self {
+        let capacity = frames.len();
         let small_target = (capacity / 10).max(1);
         let ghost_capacity = capacity.max(16);
         let mut free_frames = Vec::with_capacity(capacity);
-        for id in (0..capacity).rev() {
+        for id in frames.rev() {
             free_frames.push(id);
         }
         Self {
@@ -353,7 +410,6 @@ impl S3FifoState {
             ghost_set: HashSet::with_capacity(ghost_capacity),
             small_target,
             ghost_capacity,
-            spill: UncommittedSpillStore::new(db_path, is_encrypted),
         }
     }
 
@@ -460,7 +516,7 @@ impl S3FifoState {
         /// changed more pages than there are frames, there may be no other pages to find.
         const MAX_UNCOMMITTED: usize = 64;
         let mut uncommitted = 0;
-        let max_probes = (frames.len() * 4).max(16);
+        let max_probes = ((self.small.len() + self.main.len()) * 4).max(16);
         let mut small_skips = 0usize;
         let mut main_skips = 0usize;
         for _ in 0..max_probes {
@@ -641,7 +697,10 @@ pub struct BufferPool {
     /// The frame each page was last found in, by hash of the page id. Entries may be wrong, so the frame
     /// must be checked. Spares readers the locks of the page table.
     frame_hints: Vec<AtomicU32>,
-    evictor: Mutex<S3FifoState>,
+    /// By hash of the page id, see `evictor`. Whoever locks several does it in their order.
+    evictors: Vec<Mutex<S3FifoState>>,
+    /// Locked after an evictor.
+    spill: UncommittedSpillStore,
     pending_frees: Mutex<Vec<PageId>>,
     /// Serialises flushes so an older copy of a page can never overwrite a newer one on disk.
     flush_turn: Arc<Turn>,
@@ -746,13 +805,15 @@ impl BufferPool {
         }
         let spill_base = pager.path().to_path_buf();
         let is_encrypted = pager.is_encrypted();
+        let evictors = (capacity / MIN_EVICTOR_FRAMES).clamp(1, MAX_EVICTORS);
         let fresh_from = AtomicU32::new(pager.meta_snapshot().page_count);
         Self {
             pager,
             frames,
             page_table,
             frame_hints: (0..2 * capacity.next_power_of_two()).map(|_| AtomicU32::new(0)).collect(),
-            evictor: Mutex::new(S3FifoState::new(capacity, &spill_base, is_encrypted)),
+            evictors: (0..evictors).map(|i| Mutex::new(S3FifoState::new(evictor_frames(capacity, evictors, i)))).collect(),
+            spill: UncommittedSpillStore::new(&spill_base, is_encrypted, evictors),
             pending_frees: Mutex::new(Vec::new()),
             flush_turn: Arc::default(),
             snapshot: FlushSnapshot::default(),
@@ -761,6 +822,12 @@ impl BufferPool {
             committed_epoch: AtomicU64::new(1),
             misses: AtomicU64::new(0),
         }
+    }
+
+    /// Locks what decides where a page is. While it is locked, the page neither gets nor loses a frame, and
+    /// does not go to the spill file or come back.
+    fn evictor(&self, page_id: PageId) -> MutexGuard<'_, S3FifoState> {
+        self.evictors[shard_index(page_id) % self.evictors.len()].lock().unwrap()
     }
 
     /// Configures whether dirty-page evictions perform full doublewrite + fsync (`true` for `SyncMode::Full`)
@@ -835,14 +902,14 @@ impl BufferPool {
         let shard = shard_index(page_id);
         let is_dirty = {
             // Without the lock, the page could be spilled between the two checks.
-            let evictor = self.evictor.lock().unwrap();
+            let _evictor = self.evictor(page_id);
             let map = self.page_table[shard].read().unwrap();
             if let Some(&fid) = map.get(&page_id) {
                 let frame = &self.frames[fid];
                 frame.page_id.load(Ordering::Acquire) == page_id
                     && frame.dirty.load(Ordering::Acquire)
             } else {
-                evictor.spill.slots.contains_key(&page_id)
+                self.spill.get(page_id).is_some()
             }
         };
         if is_dirty {
@@ -862,7 +929,7 @@ impl BufferPool {
         // The preferred frame may be in use by someone who waits for the evictor, and it can be the only
         // one that needs no spilling: then selecting it again never succeeds, but any other frame will do.
         let mut preferred_is_busy = false;
-        for _ in 0..self.frames.len().saturating_mul(4).max(16) {
+        for _ in 0..(self.frames.len() / self.evictors.len()).saturating_mul(4).max(16) {
             let uncommitted_ep = self.current_uncommitted_epoch();
             let preferred = if preferred_is_busy {
                 evictor.free_frames.pop()
@@ -907,7 +974,7 @@ impl BufferPool {
                 // Spill BEFORE unmapping so a failed spill leaves the only current copy reachable.
                 let old_ep = frame.uncommitted_epoch.load(Ordering::Acquire);
                 if let Some(page) = page_guard.as_deref() {
-                    if let Err(e) = evictor.spill.spill_page(old_pid, old_ep, page) {
+                    if let Err(e) = self.spill.spill_page(old_pid, old_ep, page) {
                         drop(page_guard);
                         drop(old_map);
                         evictor.requeue(fid, &self.frames);
@@ -951,7 +1018,7 @@ impl BufferPool {
 
         // Slow path: coordinate eviction and disk load.
         self.misses.fetch_add(1, Ordering::Relaxed);
-        let mut evictor = self.evictor.lock().unwrap();
+        let mut evictor = self.evictor(page_id);
 
         // Double-check under evictor lock so two threads don't load the same page twice.
         {
@@ -966,47 +1033,51 @@ impl BufferPool {
 
         let fid = self.claim_victim_frame(&mut evictor)?;
         let frame = &self.frames[fid];
-
-        // Load requested page from private spill store (if spilled) or `.dtdb` on disk.
-        let restored_spill_epoch = {
-            let mut page_guard = frame.page.write().unwrap();
-            let page = page_guard.get_or_insert_with(|| Box::new(Page::new()));
-            match evictor.spill.take_page(page_id, page) {
-                Ok(Some(ep)) => Some(ep),
-                Ok(None) => {
-                    if let Err(e) = self.pager.read_page(page_id, page) {
-                        frame.page_id.store(INVALID_PAGE_ID, Ordering::Release);
-                        frame.pin_count.fetch_sub(1, Ordering::Release);
-                        evictor.free_frames.push(fid);
-                        return Err(e);
-                    }
-                    None
-                }
-                Err(e) => {
-                    frame.page_id.store(INVALID_PAGE_ID, Ordering::Release);
-                    frame.pin_count.fetch_sub(1, Ordering::Release);
-                    evictor.free_frames.push(fid);
-                    return Err(e);
-                }
+        let mut page_guard = frame.page.write().unwrap();
+        let page = page_guard.get_or_insert_with(|| Box::new(Page::new()));
+        let restored_spill_epoch = match self.spill.take_page(page_id, page) {
+            Ok(epoch) => epoch,
+            Err(e) => {
+                frame.pin_count.fetch_sub(1, Ordering::Release);
+                evictor.free_frames.push(fid);
+                return Err(e);
             }
         };
-
-        frame.page_id.store(page_id, Ordering::Release);
         if let Some(ep) = restored_spill_epoch {
             frame.dirty.store(true, Ordering::Release);
             frame.uncommitted_epoch.store(ep, Ordering::Release);
         } else {
             frame.dirty.store(false, Ordering::Release);
         }
+        frame.page_id.store(page_id, Ordering::Release);
         frame.version.fetch_add(1, Ordering::Release);
         evictor.admit(fid, page_id, &self.frames);
+        self.page_table[shard].write().unwrap().insert(page_id, fid);
+        drop(evictor);
 
-        {
-            let mut map = self.page_table[shard].write().unwrap();
-            map.insert(page_id, fid);
+        // The file is read without the lock, so that others get their pages meanwhile. Whoever wants this
+        // one finds the frame and waits for its latch.
+        if restored_spill_epoch.is_none() {
+            if let Err(e) = self.pager.read_page(page_id, page) {
+                *page_guard = None;
+                let mut map = self.page_table[shard].write().unwrap();
+                if map.get(&page_id) == Some(&fid) {
+                    map.remove(&page_id);
+                }
+                frame.page_id.store(INVALID_PAGE_ID, Ordering::Release);
+                frame.pin_count.fetch_sub(1, Ordering::Release);
+                return Err(e);
+            }
         }
-
         Ok(fid)
+    }
+
+    /// Lets go of a frame if its page could not be read. The next attempt gets the error itself.
+    fn is_loaded(frame: &BufferFrame, page: &Option<Box<Page>>) -> bool {
+        if page.is_none() {
+            frame.pin_count.fetch_sub(1, Ordering::Release);
+        }
+        page.is_some()
     }
 
     #[inline]
@@ -1020,23 +1091,22 @@ impl BufferPool {
         if page_id != INVALID_PAGE_ID && frame.page_id.load(Ordering::Acquire) == page_id {
             let guard = frame.page.read().unwrap();
             // The latch alone keeps the page in its frame: eviction needs it for writing.
-            if frame.page_id.load(Ordering::Acquire) == page_id {
+            if frame.page_id.load(Ordering::Acquire) == page_id && guard.is_some() {
                 frame.record_hit();
                 return Ok(PageReadGuard { frame, pinned: false, guard });
             }
         }
-        let fid = self.pin_page(page_id)?;
-        let frame = &self.frames[fid];
-        let guard = frame.page.read().unwrap();
-        Ok(PageReadGuard { frame, pinned: true, guard })
+        loop {
+            let frame = &self.frames[self.pin_page(page_id)?];
+            let guard = frame.page.read().unwrap();
+            if Self::is_loaded(frame, &guard) {
+                return Ok(PageReadGuard { frame, pinned: true, guard });
+            }
+        }
     }
 
     pub fn fetch_page_write(&self, page_id: PageId) -> Result<PageWriteGuard<'_>> {
-        let fid = self.pin_page(page_id)?;
-        let frame = &self.frames[fid];
-        let guard = frame.page.write().unwrap();
-        self.before_change(frame, &guard);
-        Ok(PageWriteGuard { frame, guard })
+        Ok(self.fetch_page_write_with_fid(page_id)?.1)
     }
 
     /// Direct O(1) frame-index write latch when caller caches `(page_id, frame_id)`.
@@ -1058,7 +1128,7 @@ impl BufferPool {
             return None;
         }
         let guard = frame.page.write().unwrap();
-        if frame.page_id.load(Ordering::Acquire) != expected_page_id {
+        if frame.page_id.load(Ordering::Acquire) != expected_page_id || guard.is_none() {
             drop(guard);
             frame.pin_count.fetch_sub(1, Ordering::Release);
             return None;
@@ -1069,11 +1139,15 @@ impl BufferPool {
 
     /// Fetches a page with exclusive write latch and also returns its `frame_id` for O(1) hint caching.
     pub fn fetch_page_write_with_fid(&self, page_id: PageId) -> Result<(usize, PageWriteGuard<'_>)> {
-        let fid = self.pin_page(page_id)?;
-        let frame = &self.frames[fid];
-        let guard = frame.page.write().unwrap();
-        self.before_change(frame, &guard);
-        Ok((fid, PageWriteGuard { frame, guard }))
+        loop {
+            let fid = self.pin_page(page_id)?;
+            let frame = &self.frames[fid];
+            let guard = frame.page.write().unwrap();
+            if Self::is_loaded(frame, &guard) {
+                self.before_change(frame, &guard);
+                return Ok((fid, PageWriteGuard { frame, guard }));
+            }
+        }
     }
 
     /// Allocates a brand new page directly in the buffer pool WITHOUT any disk read!
@@ -1082,7 +1156,7 @@ impl BufferPool {
         let shard = shard_index(page_id);
 
         let fid = {
-            let mut evictor = self.evictor.lock().unwrap();
+            let mut evictor = self.evictor(page_id);
             let fid = self.claim_victim_frame(&mut evictor)?;
             let frame = &self.frames[fid];
 
@@ -1147,7 +1221,10 @@ impl BufferPool {
                 frame.page_id.store(INVALID_PAGE_ID, Ordering::Release);
             }
         }
-        self.evictor.lock().unwrap().spill.remove_if_present(page_id);
+        // Deleted after the lock is given back.
+        let _unused;
+        let _evictor = self.evictor(page_id);
+        _unused = self.spill.remove_if_present(page_id);
     }
 
     /// Returns true if any resident frame is dirty or any spilled dirty pages are pending in `.dtspill`.
@@ -1159,7 +1236,7 @@ impl BufferPool {
                 return true;
             }
         }
-        !self.evictor.lock().unwrap().spill.slots.is_empty()
+        self.spill.page_count() > 0
     }
 
     /// Counts currently dirty resident frames plus spilled dirty pages in `.dtspill`.
@@ -1172,7 +1249,7 @@ impl BufferPool {
                     && f.dirty.load(Ordering::Acquire)
             })
             .count();
-        resident + self.evictor.lock().unwrap().spill.slots.len()
+        resident + self.spill.page_count()
     }
 
     /// Returns true if deferred page frees are awaiting reclamation at checkpoint.
@@ -1198,7 +1275,7 @@ impl BufferPool {
         let turn = self.flush_turn.take();
         let mut meta = self.pager.meta_snapshot();
         change_meta(&mut meta);
-        self.evictor.lock().unwrap().spill.begin_file();
+        self.spill.begin_file();
         let pids = self.dirty_pages(self.current_uncommitted_epoch());
         // Nothing in the file refers to pages behind those of the last flush, so a crash may leave
         // them torn. They need no copy, but have to be there before the meta header that knows them.
@@ -1280,12 +1357,13 @@ impl BufferPool {
     /// written, and pages stay dirty until the write has succeeded. That way a moved page is never
     /// skipped, nobody reloads an outdated version from `.dtdb`, and a failed flush loses nothing.
     fn dirty_pages(&self, uncommitted: Option<u64>) -> Vec<PageId> {
-        // Pages only move while the evictor lock is held.
-        let evictor = self.evictor.lock().unwrap();
+        // Pages only move while their evictor is locked.
+        let _evictors: Vec<_> = self.evictors.iter().map(|evictor| evictor.lock().unwrap()).collect();
+        let spill = self.spill.state.lock().unwrap();
         let is_committed = |epoch: u64| uncommitted != Some(epoch);
         let resident = self.frames.iter().filter(|f| f.dirty.load(Ordering::Acquire) && is_committed(f.uncommitted_epoch.load(Ordering::Acquire)));
         let resident = resident.map(|f| f.page_id.load(Ordering::Acquire)).filter(|&pid| pid != INVALID_PAGE_ID);
-        let spilled = evictor.spill.slots.iter().filter(|(_, slot)| is_committed(slot.epoch)).map(|(&pid, _)| pid);
+        let spilled = spill.slots.iter().filter(|(_, slot)| is_committed(slot.epoch)).map(|(&pid, _)| pid);
         let mut pids: Vec<PageId> = resident.chain(spilled).collect();
         pids.sort_unstable();
         pids
@@ -1351,11 +1429,11 @@ impl BufferPool {
                 out.data.copy_from_slice(&page.data);
                 return Ok(Some(FlushedCopy::Frame { fid, version: page.version() }));
             }
-            let evictor = self.evictor.lock().unwrap();
+            let _evictor = self.evictor(pid);
             if self.page_table[shard_index(pid)].read().unwrap().contains_key(&pid) {
                 continue; // Reloaded into a frame in the meantime.
             }
-            return Ok(match evictor.spill.peek_page(pid, out)? {
+            return Ok(match self.spill.peek_page(pid, out)? {
                 Some(s) if is_wanted() => Some(FlushedCopy::Spill { gen: s.gen }),
                 _ => None,
             });
@@ -1376,9 +1454,9 @@ impl BufferPool {
             FlushedCopy::Spill { gen } => {
                 // Deleted after the lock is given back.
                 let _unused;
-                let mut evictor = self.evictor.lock().unwrap();
-                if evictor.spill.slots.get(&pid).is_some_and(|s| s.gen == gen) {
-                    _unused = evictor.spill.remove_if_present(pid);
+                let _evictor = self.evictor(pid);
+                if self.spill.get(pid).is_some_and(|s| s.gen == gen) {
+                    _unused = self.spill.remove_if_present(pid);
                 }
             }
         }
@@ -1391,23 +1469,20 @@ impl BufferPool {
     /// Invalidates all cached frames in the buffer pool (caller must hold exclusive checkpoint/vacuum gate
     /// and guarantee no pages are pinned). Used after `Pager::replace_with_compacted_file`.
     pub fn invalidate_all_clean(&self) {
-        let mut evictor = self.evictor.lock().unwrap();
+        let mut evictors: Vec<_> = self.evictors.iter().map(|evictor| evictor.lock().unwrap()).collect();
         for shard in &self.page_table {
             shard.write().unwrap().clear();
         }
-        evictor.small.clear();
-        evictor.main.clear();
-        evictor.ghost_order.clear();
-        evictor.ghost_set.clear();
-        evictor.free_frames.clear();
-        evictor.spill.reset();
-        for (fid, frame) in self.frames.iter().enumerate().rev() {
+        self.spill.reset();
+        for (i, evictor) in evictors.iter_mut().enumerate() {
+            **evictor = S3FifoState::new(evictor_frames(self.frames.len(), self.evictors.len(), i));
+        }
+        for frame in &self.frames {
             frame.page_id.store(INVALID_PAGE_ID, Ordering::Release);
             frame.dirty.store(false, Ordering::Release);
             frame.freq.store(0, Ordering::Relaxed);
             frame.queue.store(QUEUE_NONE, Ordering::Relaxed);
             frame.version.fetch_add(1, Ordering::Release);
-            evictor.free_frames.push(fid);
         }
         self.pending_frees.lock().unwrap().clear();
     }
@@ -1515,6 +1590,110 @@ mod tests {
         let _ = std::fs::remove_file(&dir);
     }
 
+    fn pool_with_pages_in_the_file(tag: &str, frames: usize, pages: usize) -> (PathBuf, Arc<BufferPool>, Vec<PageId>) {
+        let path = std::env::temp_dir().join(format!("dovetail_test_{tag}_{}.dtdb", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let pool = Arc::new(BufferPool::new(Arc::new(Pager::open(&path).unwrap()), frames));
+        let pids: Vec<PageId> = (0..pages).map(|_| pool.new_page(PageType::BTreeLeaf).unwrap().0).collect();
+        pool.flush_all().unwrap();
+        pool.invalidate_all_clean();
+        (path, pool, pids)
+    }
+
+    /// While a page is read from the file, others must get theirs, and those who want the same one wait.
+    #[test]
+    fn a_page_that_is_being_read_does_not_keep_others_waiting() {
+        let (path, pool, pids) = pool_with_pages_in_the_file("slow_read", 8, 8);
+        let (slow, others) = pids.split_first().unwrap();
+        // Stands for the thread that reads: it has the latch, but not the evictor.
+        pool.fetch_page_read(*slow).unwrap();
+        let fid = pool.page_table[shard_index(*slow)].read().unwrap()[slow];
+        let frame = &pool.frames[fid];
+        frame.pin_count.fetch_add(1, Ordering::AcqRel);
+        let latch = frame.page.write().unwrap();
+        std::thread::scope(|sc| {
+            let same = sc.spawn(|| pool.fetch_page_read(*slow).unwrap().page_id());
+            let (done, finished) = std::sync::mpsc::channel();
+            let pool = &pool;
+            sc.spawn(move || {
+                others.iter().for_each(|&pid| assert_eq!(pool.fetch_page_read(pid).unwrap().page_id(), pid));
+                done.send(()).unwrap();
+            });
+            let all = finished.recv_timeout(std::time::Duration::from_secs(20));
+            assert!(!same.is_finished());
+            drop(latch);
+            all.expect("the others wait");
+            assert_eq!(same.join().unwrap(), *slow);
+        });
+        frame.pin_count.fetch_sub(1, Ordering::Release);
+        drop(pool);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// Everybody who wants a page that cannot be read gets the error, and the frames stay usable.
+    #[test]
+    fn a_page_that_cannot_be_read_is_an_error_for_everybody() {
+        let (path, pool, pids) = pool_with_pages_in_the_file("bad_read", 16, 40);
+        let bad = pids[3];
+        let mut torn = vec![0x5A; PAGE_SIZE];
+        torn[..4].copy_from_slice(&bad.to_le_bytes());
+        pool.pager.write_prepared_direct(&[(bad, pool.pager.page_disk_offset(bad), torn)]).unwrap();
+        std::thread::scope(|sc| {
+            for thread in 0..8 {
+                let (pool, pids) = (&pool, &pids);
+                sc.spawn(move || {
+                    for round in 0..500 {
+                        let pid = pids[(thread + round) % pids.len()];
+                        let is_ok = if round % 2 == 0 { pool.fetch_page_read(pid).is_ok() } else { pool.fetch_page_write(pid).is_ok() };
+                        assert_eq!(is_ok, pid != bad);
+                        assert!(pool.fetch_page_read(bad).is_err());
+                    }
+                });
+            }
+        });
+        assert!(pool.frames.iter().all(|frame| frame.pin_count.load(Ordering::Acquire) == 0));
+        drop(pool);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// With several evictors, each page has to stay with its own.
+    #[test]
+    fn pages_survive_with_several_evictors() {
+        let frames = 2 * MIN_EVICTOR_FRAMES;
+        let (path, pool, pids) = pool_with_pages_in_the_file("evictors", frames, 3 * MIN_EVICTOR_FRAMES);
+        assert_eq!(pool.evictors.len(), 2);
+        std::thread::scope(|sc| {
+            for thread in 0..4usize {
+                let (pool, pids) = (&pool, &pids);
+                sc.spawn(move || {
+                    for round in 0..3 {
+                        for i in 0..pids.len() {
+                            let at = (i * 7 + thread * 311) % pids.len();
+                            let mut page = pool.fetch_page_write(pids[at]).unwrap();
+                            assert_eq!(page.page_id(), pids[at]);
+                            page.data[1000 + thread] += 1;
+                        }
+                        if thread == 0 && round == 1 {
+                            pool.flush_all().unwrap();
+                        }
+                    }
+                });
+            }
+        });
+        for (i, evictor) in pool.evictors.iter().enumerate() {
+            let evictor = evictor.lock().unwrap();
+            let own = evictor_frames(frames, 2, i);
+            assert!(evictor.free_frames.iter().chain(&evictor.small).chain(&evictor.main).all(|fid| own.contains(fid)));
+        }
+        pool.flush_all().unwrap();
+        pool.invalidate_all_clean();
+        for &pid in &pids {
+            assert_eq!(pool.fetch_page_read(pid).unwrap().data[1000..1004], [3; 4]);
+        }
+        drop(pool);
+        let _ = std::fs::remove_file(&path);
+    }
+
     /// The file does not have the pages yet, or only an old version.
     #[test]
     fn spilled_pages_are_not_checked_on_disk() {
@@ -1522,7 +1701,7 @@ mod tests {
         let _ = std::fs::remove_file(&dir);
         let pool = Arc::new(BufferPool::new(Arc::new(Pager::open(&dir).unwrap()), 4));
         let pids: Vec<PageId> = (0..12).map(|_| pool.new_page(PageType::BTreeLeaf).unwrap().0).collect();
-        assert!(!pool.evictor.lock().unwrap().spill.slots.is_empty());
+        assert!(!pool.spill.state.lock().unwrap().slots.is_empty());
         for &pid in &pids {
             pool.verify_page_on_disk_if_clean(pid).unwrap();
         }
@@ -1577,12 +1756,12 @@ mod tests {
         let _ = std::fs::remove_file(&dir);
         let pool = Arc::new(BufferPool::new(Arc::new(Pager::open(&dir).unwrap()), 4));
         let set = |pid: PageId, to: u8| pool.fetch_page_write(pid).unwrap().data[PAGE_SIZE - 1] = to;
-        let in_use = || pool.evictor.lock().unwrap().spill.files.each_ref().map(|f| f.is_some());
-        let exist = || pool.evictor.lock().unwrap().spill.paths.each_ref().map(|p| p.exists());
+        let in_use = || pool.spill.state.lock().unwrap().files.each_ref().map(|f| f.is_some());
+        let exist = || pool.spill.state.lock().unwrap().paths.each_ref().map(|p| p.exists());
         let pids: Vec<PageId> = (0..30).map(|_| pool.new_page(PageType::BTreeLeaf).unwrap().0).collect();
         for round in 1..=6u8 {
             pids.iter().for_each(|&pid| set(pid, round));
-            let before = pool.evictor.lock().unwrap().spill.current;
+            let before = pool.spill.state.lock().unwrap().current;
             assert!(in_use()[before]);
             let flush = pool.begin_flush(|_| ()).unwrap();
             // Some change again and some are only read, so both move meanwhile.
@@ -1689,7 +1868,7 @@ mod tests {
     fn flush_does_not_skip_pages_reloaded_by_readers() {
         with_stalled_flush("skip", |pool, pids| {
             let spilled: Vec<PageId> =
-                pool.evictor.lock().unwrap().spill.slots.keys().copied().collect();
+                pool.spill.state.lock().unwrap().slots.keys().copied().collect();
             assert!(!spilled.is_empty() && spilled.iter().all(|p| pids.contains(p)));
             for pid in spilled {
                 drop(pool.fetch_page_read(pid).unwrap());
@@ -1856,7 +2035,7 @@ mod tests {
             let fid = pool.frames.iter().position(|f| std::ptr::eq(f, page.frame)).unwrap();
             {
                 // Makes it the next victim.
-                let mut evictor = pool.evictor.lock().unwrap();
+                let mut evictor = pool.evictors[0].lock().unwrap();
                 evictor.small.retain(|&f| f != fid);
                 evictor.main.retain(|&f| f != fid);
                 evictor.free_frames.push(fid);
