@@ -652,10 +652,15 @@ impl Client {
 
     /// Calls `f` with the database as a query sees it now, which must not write.
     pub fn reading<R>(&mut self, db: &Database, f: impl FnOnce(&Context) -> Result<R>) -> Result<R> {
-        self.renew(db);
         if let Some(tx) = &mut self.tx {
             tx.flush_deltas(db)?;
         }
+        self.reading_rows(db, f)
+    }
+
+    /// Like [`Client::reading`], but `f` must not look for anything in a GIN or full-text index.
+    fn reading_rows<R>(&mut self, db: &Database, f: impl FnOnce(&Context) -> Result<R>) -> Result<R> {
+        self.renew(db);
         if let Some((catalog, snapshot)) = self.view(db) {
             let cx = Context::new(db, &self.session, catalog, snapshot, self.now);
             let result = f(&cx);
@@ -937,7 +942,7 @@ impl Client {
         let columns = columns(&ready.work);
         if !columns.is_empty() {
             // Names of tables in the rows are those after the statement.
-            self.reading(db, |cx| {
+            self.reading_rows(db, |cx| {
                 sink.start(columns)?;
                 let mut giver = Giver::new(db, sink, columns);
                 for mut row in written.rows {

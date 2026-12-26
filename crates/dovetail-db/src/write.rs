@@ -10,7 +10,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
 use dovetail_common::stack;
-use dovetail_common::{DovetailError, Result, SqlType, Value};
+use dovetail_common::{DovetailError, Result, SqlType, TableId, Value};
 use dovetail_query::analyze::write::{Arbiter, Change, Delete, Insert, Main, Merge, MergeStep, OnConflict, Returning, Update, Work};
 use dovetail_query::analyze::{Analyzer, Query};
 use dovetail_query::eval::{eval_owned, Env, Scope};
@@ -255,6 +255,25 @@ fn plan_reads(plan: &Plan, table: &Table) -> bool {
     found
 }
 
+/// If a statement may look for something in a GIN or full-text index that waits for changes.
+fn may_use_lists(tx: &Tx, work: &Work) -> bool {
+    let mut found = false;
+    let mut look = |plan: &Plan| read_tables(plan, &mut |table| found = found || !table.handle.is::<TableId>() || tx.has_deltas(storage_of(table)));
+    if let Main::Select(query) = &work.main {
+        look(&query.plan);
+    }
+    for change in changes(work) {
+        let plan = change.plan();
+        match plan.by_key() {
+            // The row itself is found in the table.
+            Some(by_key) => std::iter::once(by_key.key).chain(by_key.filter).chain(by_key.exprs).for_each(|e| e.each_subquery(&mut |q| look(&q.plan))),
+            None => look(plan),
+        }
+        change.exprs().iter().for_each(|e| e.each_subquery(&mut |q| look(&q.plan)));
+    }
+    found
+}
+
 /// Calls `f` for the tables that a plan and the subqueries in it read.
 fn read_tables(plan: &Plan, f: &mut dyn FnMut(&Arc<Table>)) {
     use dovetail_query::plan::Source;
@@ -492,7 +511,10 @@ impl<'w> Writer<'w> {
 
     fn statement(&mut self, work: &Work, params: &[Value]) -> Result<Written> {
         // Queries may use indexes that are not up to date yet.
-        self.tx.flush_deltas(self.cx.db)?;
+        match self.tx.has_any_deltas() && may_use_lists(self.tx, work) {
+            true => self.tx.flush_deltas(self.cx.db)?,
+            false => self.tx.flush_many_deltas(self.cx.db)?,
+        }
         let env = Env::without_clock(self.cx, params);
         let is_single = work.first.is_empty() && work.last.is_empty();
         let by_key = match &work.main {
@@ -1384,7 +1406,7 @@ impl<'w> Writer<'w> {
     /// transaction. `types` are those of the values.
     fn find(&mut self, entry: &Arc<TableEntry>, columns: &[usize], values: &[Value], types: Vec<SqlType>) -> Result<Vec<Key>> {
         let db = self.cx.db;
-        self.tx.flush_deltas(db)?;
+        // Only GIN and full-text indexes may be behind, and those do not find equal values.
         // Older versions of rows are kept for the snapshot of the transaction, which is older than this one.
         let snapshot = Snapshot { txn_id: self.tx.id(), read_ts: db.txn_mgr.current_commit_ts() };
         let latest = Context::new(db, self.cx.session, self.cx.catalog.clone(), snapshot, self.cx.now);

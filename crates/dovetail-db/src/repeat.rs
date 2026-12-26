@@ -105,7 +105,8 @@ impl Known {
     fn run(&mut self, db: &Database, tx: &mut Tx, params: &[Value]) -> Result<Option<u64>> {
         let Known { ready, entry, rules, nothing, row, .. } = self;
         let Some((change, _)) = simple(ready) else { return Ok(None) };
-        tx.flush_deltas(db)?;
+        // These statements look for nothing in an index.
+        tx.flush_many_deltas(db)?;
         let env = Env::without_clock(&*nothing, params);
         let rows = match change {
             Simple::Update(update) => {

@@ -170,6 +170,8 @@ pub(crate) struct Tx {
     arena: Arena,
     savepoints: Vec<(String, Mark)>,
     deltas: Vec<Delta>,
+    /// About the bytes of all rows that were added to them since they were empty.
+    delta_bytes: usize,
     /// Changes before this place in the undo log are in all indexes.
     indexed_to: usize,
     changing: Vec<Arc<TableState>>,
@@ -318,6 +320,7 @@ impl Tx {
             arena: Arena::default(),
             savepoints: vec![],
             deltas: vec![],
+            delta_bytes: 0,
             indexed_to: 0,
             changing: vec![],
             has_schema_lock: false,
@@ -635,6 +638,7 @@ impl Tx {
         }
         if has_lists {
             let (old, new) = (old.map(<[u8]>::to_vec), new.map(<[u8]>::to_vec));
+            self.delta_bytes += old.iter().chain(&new).map(Vec::len).sum::<usize>();
             self.deltas.push(Delta { table: entry.table_id(), key, old, new, undo: self.undo.len() - 1 });
         }
         Ok(())
@@ -915,8 +919,24 @@ impl Tx {
         Ok(())
     }
 
+    pub fn has_any_deltas(&self) -> bool {
+        !self.deltas.is_empty()
+    }
+
+    /// If words of rows in this table wait for [`Tx::flush_deltas`].
+    pub fn has_deltas(&self, table: TableId) -> bool {
+        self.deltas.iter().any(|d| d.table == table)
+    }
+
+    /// Before a statement that uses none of the lists. Many changes at once are written much faster, but
+    /// they must not take too much memory.
+    pub fn flush_many_deltas(&mut self, db: &Database) -> Result<()> {
+        if self.deltas.len() < 4096 && self.delta_bytes < 4 << 20 { Ok(()) } else { self.flush_deltas(db) }
+    }
+
     /// Brings GIN and full-text indexes up to date. Must come before the transaction reads them.
     pub fn flush_deltas(&mut self, db: &Database) -> Result<()> {
+        self.delta_bytes = 0;
         if self.deltas.is_empty() {
             return Ok(());
         }
