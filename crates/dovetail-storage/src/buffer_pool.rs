@@ -580,7 +580,7 @@ impl PendingFlush {
         }
         for (i, part) in rest.chunks(CHUNK_PAGES).enumerate() {
             if i > 0 {
-                let file = snapshot.stream.lock().unwrap().as_ref().expect("until the end").file()?;
+                let file = snapshot.stream.lock().unwrap().as_ref().expect("until the end").file();
                 file.sync_data()?;
             }
             pool.save_pages(pool.copy_pages(part, &mut flushed)?)?;

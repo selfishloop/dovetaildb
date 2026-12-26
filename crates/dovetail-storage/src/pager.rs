@@ -41,6 +41,8 @@ const DWB_PERSIST_MAX_BYTES: u64 = 256 * 1024;
 #[derive(Default)]
 struct DwbState {
     file: Option<File>,
+    /// To sync the file while others write to it.
+    for_sync: Option<Arc<File>>,
     file_len: u64,
     /// True while a synced `.dtdwb` batch is actively being applied to `.dtdb`.
     /// Prevents `Pager::drop` from removing `.dtdwb` if a simulated crash hook aborted mid-flush!
@@ -292,6 +294,18 @@ fn write_all_at(file: &File, mut buf: &[u8], mut offset: u64) -> Result<()> {
     Ok(())
 }
 
+/// Another handle to an open file that others can use while this one is synced.
+///
+/// Windows runs the calls on one opened file one after the other, also through `try_clone`. A read would
+/// wait until the disk has everything that is being synced. So the file is opened again there.
+fn independent_handle(file: &File, path: &Path) -> std::io::Result<File> {
+    if cfg!(windows) {
+        OpenOptions::new().read(true).write(true).open(path)
+    } else {
+        file.try_clone()
+    }
+}
+
 /// Lightweight cumulative I/O counters for Write/Read Amplification and sync telemetry.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct PagerIoStats {
@@ -308,6 +322,8 @@ pub struct Pager {
     path: PathBuf,
     read_only: bool,
     file: File,
+    /// For reading pages, so that they do not wait for a sync of `file`. Only needed on Windows.
+    page_reads: Option<File>,
     meta: Mutex<MetaHeader>,
     dwb_lock: Mutex<DwbState>,
     encryption_key: Option<[u8; 32]>,
@@ -411,6 +427,8 @@ impl Pager {
             decoded
         };
 
+        let page_reads = if cfg!(windows) && !read_only { Some(independent_handle(&file, &path)?) } else { None };
+
         // Jump nonce counter forward across restarts to guarantee strict uniqueness even after uncheckpointed crashes.
         let initial_nonce = meta.nonce_counter.saturating_add(1_000_000);
 
@@ -418,9 +436,11 @@ impl Pager {
             path,
             read_only,
             file,
+            page_reads,
             meta: Mutex::new(meta),
             dwb_lock: Mutex::new(DwbState {
                 file: None,
+                for_sync: None,
                 file_len: 0,
                 active_flush: false,
             }),
@@ -600,6 +620,7 @@ impl Pager {
                 .create(true)
                 .open(&dwb_path)?;
             state.file_len = f.metadata().map(|m| m.len()).unwrap_or(0);
+            state.for_sync = Some(Arc::new(independent_handle(&f, &dwb_path)?));
             state.file = Some(f);
         }
         Ok(())
@@ -706,9 +727,10 @@ impl Pager {
             ));
         }
         let offset = self.page_disk_offset(page_id);
+        let file = self.page_reads.as_ref().unwrap_or(&self.file);
         if let Some(ref key) = self.encryption_key {
             let mut disk = vec![0u8; ENCRYPTED_PAGE_DISK_SIZE];
-            read_exact_at(&self.file, &mut disk, offset)?;
+            read_exact_at(file, &mut disk, offset)?;
             self.bytes_read
                 .fetch_add(ENCRYPTED_PAGE_DISK_SIZE as u64, Ordering::Relaxed);
             let nonce: [u8; 12] = disk[0..12].try_into().unwrap();
@@ -726,7 +748,7 @@ impl Pager {
             chacha20_poly1305_decrypt_in_place(key, &nonce, &nonce, ct, &tag)?;
             out.data.copy_from_slice(ct);
         } else {
-            read_exact_at(&self.file, &mut out.data, offset)?;
+            read_exact_at(file, &mut out.data, offset)?;
             self.bytes_read
                 .fetch_add(PAGE_SIZE as u64, Ordering::Relaxed);
         }
@@ -966,6 +988,7 @@ impl Drop for Pager {
         let mut dwb = self.dwb_lock.lock().unwrap();
         let active_flush = dwb.active_flush;
         // Close handle before removing on Windows; leave intact if a crash hook aborted mid-flush!
+        dwb.for_sync = None;
         let had_file = dwb.file.take().is_some();
         drop(dwb);
         if had_file && !active_flush {
@@ -1026,8 +1049,8 @@ pub struct DoublewriteStream {
 
 impl DoublewriteStream {
     /// Another handle to `.dtdwb`, to sync it while others write.
-    pub fn file(&self) -> Result<File> {
-        Ok(self.state.file.as_ref().expect("opened at the start").try_clone()?)
+    pub fn file(&self) -> Arc<File> {
+        self.state.for_sync.clone().expect("opened at the start")
     }
 
     pub fn push_chunk(&mut self, frames: &[(PageId, u64, Vec<u8>)]) -> Result<()> {
@@ -1138,5 +1161,33 @@ impl Drop for DoublewriteStream {
             Pager::invalidate_dwb_file(&mut self.state, self.written_len);
         }
         *self.pager.dwb_lock.lock().unwrap_or_else(|e| e.into_inner()) = std::mem::take(&mut self.state);
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    /// Calls on one opened file run one after the other on Windows, so those that must not wait for a sync
+    /// need their own. There, a read moves the position of the opened file it uses.
+    #[test]
+    fn reads_and_syncs_use_different_opened_files() {
+        let path = std::env::temp_dir().join(format!("dovetail_handles_{}.dtdb", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let pager = Arc::new(Pager::open(&path).unwrap());
+        let id = pager.allocate_page().unwrap();
+        pager.write_page(id, &mut Page::new()).unwrap();
+        (&pager.file).seek(SeekFrom::Start(0)).unwrap();
+        pager.read_page(id, &mut Page::new()).unwrap();
+        assert_eq!((&pager.file).stream_position().unwrap(), 0);
+
+        let mut stream = pager.begin_doublewrite_stream().unwrap();
+        let end = stream.state.file.as_mut().unwrap().stream_position().unwrap();
+        (&*stream.file()).seek(SeekFrom::Start(end + 100)).unwrap();
+        assert_eq!(stream.state.file.as_mut().unwrap().stream_position().unwrap(), end);
+        drop(stream);
+        drop(pager);
+        assert!(!Pager::doublewrite_path_for(&path).exists());
+        std::fs::remove_file(&path).unwrap();
     }
 }
