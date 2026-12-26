@@ -1,0 +1,30 @@
+build rc 0
+   Compiling dovetail-ffi v0.2.0-beta.2 (C:\DovetailBench\w55\new\crates\dovetail-ffi)
+    Finished `release` profile [optimized] target(s) in 1m 43s
+dovetail_ffi.dll 6076928 12/26/2026 06:22:58
+1 core_pk_read_10k_cabi rc 0
+[core  ] 10K PK Reads (C-ABI vs C-ABI)   | DT     11.6ms  SQ     22.2ms ( 1.92x) | Peak    6.4 vs    4.2 MiB | Disk   1.0 vs   0.2 MiB | DT:C-ABI sum=50231778 tb=60000
+1 core_pk_read_10k rc 0
+[core  ] 10K Prepared SQL PK Reads       | DT      8.6ms  SQ     22.2ms ( 2.60x) | Peak    6.1 vs    4.2 MiB | Disk   1.0 vs   0.2 MiB | DT:sum=50231778 tb=60000
+[core  ] 10K PK Reads (C-ABI vs C-ABI)   | DT     11.5ms  SQ     22.1ms ( 1.92x) | Peak    6.5 vs    4.3 MiB | Disk   1.0 vs   0.2 MiB | DT:C-ABI sum=50231778 tb=60000
+2 core_pk_read_10k_cabi rc 0
+[core  ] 10K PK Reads (C-ABI vs C-ABI)   | DT     11.4ms  SQ     22.0ms ( 1.93x) | Peak    6.4 vs    4.3 MiB | Disk   1.0 vs   0.2 MiB | DT:C-ABI sum=50231778 tb=60000
+2 core_pk_read_10k rc 0
+[core  ] 10K Prepared SQL PK Reads       | DT      8.4ms  SQ     22.1ms ( 2.62x) | Peak    6.1 vs    4.2 MiB | Disk   1.0 vs   0.2 MiB | DT:sum=50231778 tb=60000
+[core  ] 10K PK Reads (C-ABI vs C-ABI)   | DT     11.5ms  SQ     22.1ms ( 1.93x) | Peak    6.5 vs    4.3 MiB | Disk   1.0 vs   0.2 MiB | DT:C-ABI sum=50231778 tb=60000
+3 core_pk_read_10k_cabi rc 0
+[core  ] 10K PK Reads (C-ABI vs C-ABI)   | DT     11.6ms  SQ     22.1ms ( 1.91x) | Peak    6.5 vs    4.2 MiB | Disk   1.0 vs   0.2 MiB | DT:C-ABI sum=50231778 tb=60000
+3 core_pk_read_10k rc 0
+[core  ] 10K Prepared SQL PK Reads       | DT      8.4ms  SQ     22.1ms ( 2.62x) | Peak    6.1 vs    4.3 MiB | Disk   1.0 vs   0.2 MiB | DT:sum=50231778 tb=60000
+[core  ] 10K PK Reads (C-ABI vs C-ABI)   | DT     11.5ms  SQ     22.1ms ( 1.93x) | Peak    6.5 vs    4.3 MiB | Disk   1.0 vs   0.2 MiB | DT:C-ABI sum=50231778 tb=60000
+4 core_pk_read_10k_cabi rc 0
+[core  ] 10K PK Reads (C-ABI vs C-ABI)   | DT     11.5ms  SQ     22.0ms ( 1.91x) | Peak    6.5 vs    4.2 MiB | Disk   1.0 vs   0.2 MiB | DT:C-ABI sum=50231778 tb=60000
+4 core_pk_read_10k rc 0
+[core  ] 10K Prepared SQL PK Reads       | DT      8.6ms  SQ     22.2ms ( 2.59x) | Peak    6.1 vs    4.3 MiB | Disk   1.0 vs   0.2 MiB | DT:sum=50231778 tb=60000
+[core  ] 10K PK Reads (C-ABI vs C-ABI)   | DT     11.6ms  SQ     22.0ms ( 1.90x) | Peak    6.5 vs    4.3 MiB | Disk   1.0 vs   0.2 MiB | DT:C-ABI sum=50231778 tb=60000
+5 core_pk_read_10k_cabi rc 0
+[core  ] 10K PK Reads (C-ABI vs C-ABI)   | DT     11.5ms  SQ     22.2ms ( 1.93x) | Peak    6.4 vs    4.2 MiB | Disk   1.0 vs   0.2 MiB | DT:C-ABI sum=50231778 tb=60000
+5 core_pk_read_10k rc 0
+[core  ] 10K Prepared SQL PK Reads       | DT      8.3ms  SQ     22.1ms ( 2.66x) | Peak    6.1 vs    4.2 MiB | Disk   1.0 vs   0.2 MiB | DT:sum=50231778 tb=60000
+[core  ] 10K PK Reads (C-ABI vs C-ABI)   | DT     11.5ms  SQ     22.0ms ( 1.91x) | Peak    6.5 vs    4.3 MiB | Disk   1.0 vs   0.2 MiB | DT:C-ABI sum=50231778 tb=60000
+

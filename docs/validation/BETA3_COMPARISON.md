@@ -22,7 +22,9 @@ Measured on 2026-12-26 with commit `66a8f24`. All figures are medians. A **bold*
 
 A purchasing application (NestJS, Prisma) ran 444 steps on DovetailDB and on PostgreSQL 18, 3 rounds each on Linux. The answers have the same content; rows whose order the application does not define change places, also between two runs on PostgreSQL. Time of all steps, median: 5.21 s against 6.17 s. RAM of our server at most 24 MiB.
 
-NOT RUN: 8 h soak; key reads over the C interface on Windows (the library was missing from the build command of the round).
+NOT RUN: 8 h soak.
+
+Key reads over the C interface on Windows were measured later the same day with the same code on the same machine (10 runs of 3 rounds, 11.4-11.6 ms), because the library was missing from the build command of the round.
 
 ## Known gaps
 
@@ -80,7 +82,7 @@ NOT RUN: 8 h soak; key reads over the C interface on Windows (the library was mi
 | Scenario | Linux: beta 3 | SQLite | beta 2 | Windows: beta 3 | SQLite | RAM peak MiB, Linux (ours / SQLite) | Disk MiB, Linux (ours / SQLite) |
 |---|---:|---:|---:|---:|---:|---:|---:|
 | 10K Prepared SQL PK Reads | 5.8 | 14.6 | **4.2** | 8.3 | 21.9 | 9.4 / 5.3 | 1.0 / 0.2 |
-| 10K PK Reads (C-ABI vs C-ABI) | 7.3 | 14.6 | **5.8** | NOT RUN | - | 10.5 / 5.2 | 1.0 / 0.2 |
+| 10K PK Reads (C-ABI vs C-ABI) | 7.3 | 14.6 | **5.8** | 11.5 | 22.1 | 10.5 / 5.2 | 1.0 / 0.2 |
 | 10K SQL INSERT (1 Txn, FULL) | 6.4 | 6.3 | **5.6** | 10.6 | 14.4 | 10.4 / 6.1 | 1.0 / 0.4 |
 | Durable Commit 1W x 400 (FULL) | 114.6 | 330.0 | 120.6 | 620.8 | 1,325 | 8.4 / 5.5 | 0.1 / 0.0 |
 | Durable Commit 8W x 50 (FULL) | 20.6 | 574.5 | 34.3 | 105.7 | 1,618 | 8.6 / 6.7 | 0.1 / 0.0 |
