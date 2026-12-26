@@ -167,6 +167,10 @@ impl SqlRowCursor {
             return Self::all(db, client, prepared, args);
         }
         let op = db.ops.enter();
+        let mut found = QueryResult::default();
+        if client.read_direct(db, prepared, args, &mut found)? {
+            return Ok(Self::of(found));
+        }
         let (catalog, snapshot) = db.begin_view();
         let view = Registered { db: db.clone(), snapshot };
         let now = now_micros();

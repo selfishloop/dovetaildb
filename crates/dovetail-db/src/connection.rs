@@ -867,7 +867,7 @@ impl Client {
     }
 
     /// Reads a row by its key if the statement does nothing else. Returns false if it must run as usual.
-    fn read_direct(&mut self, db: &Database, prepared: &PreparedStatement, args: Args, sink: &mut dyn Sink) -> Result<bool> {
+    pub fn read_direct(&mut self, db: &Database, prepared: &PreparedStatement, args: Args, sink: &mut dyn Sink) -> Result<bool> {
         let ready = match &*prepared.ready.lock().unwrap() {
             Some(ready) if ready.direct.is_some() => ready.clone(),
             _ => return Ok(false),

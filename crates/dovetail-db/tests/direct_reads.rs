@@ -25,6 +25,9 @@ fn both(c: &mut Connection, direct: &PreparedStatement, id: Value) -> Vec<Vec<Va
     let a = c.execute_prepared(direct, &[id.clone()]).unwrap();
     let b = c.execute_sql_params(&format!("SELECT {COLUMNS} FROM a WHERE id = $1 AND (n IS NULL OR n = n)"), &[id.clone()]).unwrap();
     assert_eq!((&a.columns, &a.types, &a.rows), (&b.columns, &b.types, &b.rows), "{id:?}");
+    let mut cursor = c.open_prepared_cursor(direct, &[id.clone()]).unwrap();
+    assert_eq!((cursor.columns(), cursor.types()), (&a.columns[..], &a.types[..]));
+    assert_eq!(cursor.next_chunk(0).unwrap(), a.rows, "{id:?}");
     a.rows
 }
 
