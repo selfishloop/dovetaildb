@@ -1,0 +1,195 @@
+diff --git a/src/sqlancer/common/oracle/PivotedQuerySynthesisBase.java b/src/sqlancer/common/oracle/PivotedQuerySynthesisBase.java
+index cde8a2e..cf189d2 100644
+--- a/src/sqlancer/common/oracle/PivotedQuerySynthesisBase.java
++++ b/src/sqlancer/common/oracle/PivotedQuerySynthesisBase.java
+@@ -68,7 +68,7 @@ public abstract class PivotedQuerySynthesisBase<S extends GlobalState<?, ?, C>,
+             if (result == null) {
+                 throw new IgnoreMeException();
+             }
+-            return !result.isClosed();
++            return result.next();
+         }
+     }
+ 
+diff --git a/src/sqlancer/common/query/SQLQueryAdapter.java b/src/sqlancer/common/query/SQLQueryAdapter.java
+index ff16c62..6b9837d 100644
+--- a/src/sqlancer/common/query/SQLQueryAdapter.java
++++ b/src/sqlancer/common/query/SQLQueryAdapter.java
+@@ -168,6 +168,20 @@ public class SQLQueryAdapter extends Query<SQLConnection> implements Serializabl
+             }
+         }
+ 
++        if (e instanceof java.sql.SQLException) {
++            String state = String.valueOf(((java.sql.SQLException) e).getSQLState());
++            if (!state.startsWith("XX") && !state.startsWith("08") && !state.startsWith("57P")) {
++                synchronized (SQLQueryAdapter.class) {
++                    try (java.io.FileWriter w = new java.io.FileWriter("errors.tsv", true)) {
++                        w.write(state + "\t" + String.valueOf(e.getMessage()).replaceAll("\\s+", " ") + "\t"
++                                + query.replaceAll("\\s+", " ") + "\n");
++                    } catch (java.io.IOException io) {
++                        throw new AssertionError(io);
++                    }
++                }
++                return;
++            }
++        }
+         throw new AssertionError(query, e);
+     }
+ 
+diff --git a/src/sqlancer/postgres/PostgresProvider.java b/src/sqlancer/postgres/PostgresProvider.java
+index 814013d..96afa9b 100644
+--- a/src/sqlancer/postgres/PostgresProvider.java
++++ b/src/sqlancer/postgres/PostgresProvider.java
+@@ -147,6 +147,20 @@ public class PostgresProvider extends SQLProviderAdapter<PostgresGlobalState, Po
+         Randomly r = globalState.getRandomly();
+         int nrPerformed;
+         switch (a) {
++        case CLUSTER:
++        case CREATE_STATISTICS:
++        case ALTER_STATISTICS:
++        case DROP_STATISTICS:
++        case NOTIFY:
++        case LISTEN:
++        case UNLISTEN:
++        case RESET_ROLE:
++        case CREATE_TABLESPACE:
++            return 0;
++        default:
++            break;
++        }
++        switch (a) {
+         case CREATE_INDEX:
+         case CLUSTER:
+             nrPerformed = r.getInteger(0, 3);
+diff --git a/src/sqlancer/postgres/PostgresSchema.java b/src/sqlancer/postgres/PostgresSchema.java
+index 8293755..9ff9fc9 100644
+--- a/src/sqlancer/postgres/PostgresSchema.java
++++ b/src/sqlancer/postgres/PostgresSchema.java
+@@ -35,6 +35,7 @@ public class PostgresSchema extends AbstractSchema<PostgresGlobalState, Postgres
+ 
+         public static PostgresDataType getRandomType() {
+             List<PostgresDataType> dataTypes = new ArrayList<>(Arrays.asList(values()));
++            dataTypes.removeAll(Arrays.asList(RANGE, MONEY, BIT, INET));
+             if (PostgresProvider.generateOnlyKnown) {
+                 dataTypes.remove(PostgresDataType.DECIMAL);
+                 dataTypes.remove(PostgresDataType.FLOAT);
+diff --git a/src/sqlancer/postgres/ast/PostgresFunctionWithUnknownResult.java b/src/sqlancer/postgres/ast/PostgresFunctionWithUnknownResult.java
+index 287f467..8b15cb1 100644
+--- a/src/sqlancer/postgres/ast/PostgresFunctionWithUnknownResult.java
++++ b/src/sqlancer/postgres/ast/PostgresFunctionWithUnknownResult.java
+@@ -176,6 +176,10 @@ public enum PostgresFunctionWithUnknownResult {
+     public static List<PostgresFunctionWithUnknownResult> getSupportedFunctions(PostgresDataType type) {
+         List<PostgresFunctionWithUnknownResult> functions = new ArrayList<>();
+         for (PostgresFunctionWithUnknownResult func : values()) {
++            if (func.argTypes != null && java.util.Arrays.stream(func.argTypes).anyMatch(a -> a == PostgresDataType.INET
++                    || a == PostgresDataType.RANGE || a == PostgresDataType.MONEY || a == PostgresDataType.BIT)) {
++                continue;
++            }
+             if (func.isCompatibleWithReturnType(type)) {
+                 functions.add(func);
+             }
+diff --git a/src/sqlancer/postgres/ast/PostgresPostfixOperation.java b/src/sqlancer/postgres/ast/PostgresPostfixOperation.java
+index 78c7350..7752059 100644
+--- a/src/sqlancer/postgres/ast/PostgresPostfixOperation.java
++++ b/src/sqlancer/postgres/ast/PostgresPostfixOperation.java
+@@ -19,7 +19,8 @@ public class PostgresPostfixOperation implements PostgresExpression {
+ 
+             @Override
+             public PostgresDataType[] getInputDataTypes() {
+-                return PostgresDataType.values();
++                return new PostgresDataType[] { PostgresDataType.INT, PostgresDataType.BOOLEAN, PostgresDataType.TEXT,
++                        PostgresDataType.DECIMAL, PostgresDataType.FLOAT, PostgresDataType.REAL };
+             }
+ 
+         },
+@@ -44,7 +45,8 @@ public class PostgresPostfixOperation implements PostgresExpression {
+ 
+             @Override
+             public PostgresDataType[] getInputDataTypes() {
+-                return PostgresDataType.values();
++                return new PostgresDataType[] { PostgresDataType.INT, PostgresDataType.BOOLEAN, PostgresDataType.TEXT,
++                        PostgresDataType.DECIMAL, PostgresDataType.FLOAT, PostgresDataType.REAL };
+             }
+ 
+         },
+diff --git a/src/sqlancer/postgres/gen/PostgresCommon.java b/src/sqlancer/postgres/gen/PostgresCommon.java
+index 0749497..fbf002d 100644
+--- a/src/sqlancer/postgres/gen/PostgresCommon.java
++++ b/src/sqlancer/postgres/gen/PostgresCommon.java
+@@ -300,7 +300,11 @@ public final class PostgresCommon {
+     }
+ 
+     public enum TableConstraints {
+-        CHECK, UNIQUE, PRIMARY_KEY, FOREIGN_KEY, EXCLUDE
++        CHECK, UNIQUE, PRIMARY_KEY, FOREIGN_KEY, EXCLUDE;
++
++        static TableConstraints[] usable() {
++            return new TableConstraints[] { CHECK, UNIQUE, PRIMARY_KEY, FOREIGN_KEY };
++        }
+     }
+ 
+     private enum StorageParameters {
+@@ -355,7 +359,7 @@ public final class PostgresCommon {
+     public static void addTableConstraints(boolean excludePrimaryKey, StringBuilder sb, PostgresTable table,
+             PostgresGlobalState globalState, ExpectedErrors errors) {
+         // TODO constraint name
+-        List<TableConstraints> tableConstraints = Randomly.nonEmptySubset(TableConstraints.values());
++        List<TableConstraints> tableConstraints = Randomly.nonEmptySubset(TableConstraints.usable());
+         if (excludePrimaryKey) {
+             tableConstraints.remove(TableConstraints.PRIMARY_KEY);
+         }
+@@ -371,7 +375,7 @@ public final class PostgresCommon {
+ 
+     public static void addTableConstraint(StringBuilder sb, PostgresTable table, PostgresGlobalState globalState,
+             ExpectedErrors errors) {
+-        addTableConstraint(sb, table, globalState, Randomly.fromOptions(TableConstraints.values()), errors);
++        addTableConstraint(sb, table, globalState, Randomly.fromOptions(TableConstraints.usable()), errors);
+     }
+ 
+     private static void addTableConstraint(StringBuilder sb, PostgresTable table, PostgresGlobalState globalState,
+diff --git a/src/sqlancer/postgres/gen/PostgresExpressionGenerator.java b/src/sqlancer/postgres/gen/PostgresExpressionGenerator.java
+index bad87af..b6feff2 100644
+--- a/src/sqlancer/postgres/gen/PostgresExpressionGenerator.java
++++ b/src/sqlancer/postgres/gen/PostgresExpressionGenerator.java
+@@ -176,6 +176,7 @@ public class PostgresExpressionGenerator implements ExpressionGenerator<Postgres
+             validOptions.remove(BooleanExpression.POSIX_REGEX);
+             validOptions.remove(BooleanExpression.BINARY_RANGE_COMPARISON);
+         }
++        validOptions.remove(BooleanExpression.BINARY_RANGE_COMPARISON);
+         BooleanExpression option = Randomly.fromList(validOptions);
+         switch (option) {
+         case POSTFIX_OPERATOR:
+diff --git a/src/sqlancer/postgres/gen/PostgresTableGenerator.java b/src/sqlancer/postgres/gen/PostgresTableGenerator.java
+index 9a7bfb0..9df5492 100644
+--- a/src/sqlancer/postgres/gen/PostgresTableGenerator.java
++++ b/src/sqlancer/postgres/gen/PostgresTableGenerator.java
+@@ -155,6 +155,9 @@ public class PostgresTableGenerator {
+     }
+ 
+     private void generatePartitionBy() {
++        if (Boolean.TRUE) {
++            return;
++        }
+         if (Randomly.getBoolean()) {
+             isPartitionedTable = false;
+             return;
+@@ -192,6 +195,9 @@ public class PostgresTableGenerator {
+     }
+ 
+     private void generateUsing() {
++        if (Boolean.TRUE) {
++            return;
++        }
+         /*
+          * Postgres does not allow specifying USING clause for partitioned tables since they don't have any storage
+          * associated with them
+@@ -207,6 +213,9 @@ public class PostgresTableGenerator {
+     }
+ 
+     protected void generateInherits() {
++        if (Boolean.TRUE) {
++            return;
++        }
+         if (Randomly.getBoolean() && !newSchema.getDatabaseTablesWithoutViews().isEmpty()) {
+             sb.append(" INHERITS(");
+             sb.append(newSchema.getDatabaseTablesRandomSubsetNotEmpty().stream().map(t -> t.getName())

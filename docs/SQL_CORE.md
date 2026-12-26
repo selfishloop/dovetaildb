@@ -151,6 +151,11 @@ afterwards. Times that beta.1 stored for `TIMESTAMPTZ` without regard to the tim
 | `dovetail-pgwire/tests/sql/*.txt` | answers of PostgreSQL 18 to the same statements, through the wire and embedded |
 | `dovetail-pgwire/tests/protocol/*.txt` | the messages of PostgreSQL 18, and what common drivers send |
 | `dovetail-db/tests` | crashes, recovery, locks, snapshots, indexes next to writers, deep statements |
+| `dovetail-pgwire/tests/sqlancer/run.sh` | random databases and queries of [SQLancer](https://github.com/sqlancer/sqlancer), checked for wrong answers |
 
 Statements whose answer differs are listed in `known_failures.txt` and `sql_known_failures.txt`. A test fails if
 another one differs, and also if one of these no longer does. An expected answer is never changed to pass a test.
+
+SQLancer is not part of `cargo test` and not of the repository: the script fetches a fixed version of it and applies a
+patch that leaves out what DovetailDB does not have (`MONEY`, `INET`, `BIT` and range types, inheritance, and so on).
+Run it for a minute per check after changes to the query engine, and for ten minutes per check before a release.
