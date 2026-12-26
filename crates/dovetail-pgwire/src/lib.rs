@@ -869,8 +869,19 @@ mod tests {
         }
 
         // First valid connection occupies the 1 allowed slot
-        let mut c1 = TcpStream::connect(addr).unwrap();
-        send_startup(&mut c1, "admin", "dovetail");
+        // (the rejected connection gives it back a moment after its last message)
+        let started = std::time::Instant::now();
+        let mut c1 = loop {
+            let mut c1 = TcpStream::connect(addr).unwrap();
+            send_startup(&mut c1, "admin", "dovetail");
+            let (tag, body) = read_frontend_message(&mut c1).unwrap().unwrap();
+            if tag != b'E' {
+                break c1;
+            }
+            assert!(String::from_utf8_lossy(&body).contains("53300"));
+            assert!(started.elapsed().as_secs() < 30, "the slot is still taken");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
         let (_, ready) = read_until_ready(&mut c1);
         assert_eq!(ready, b'I');
 
