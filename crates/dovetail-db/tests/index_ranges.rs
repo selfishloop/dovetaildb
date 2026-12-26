@@ -129,3 +129,26 @@ fn ranges_of_the_key_are_exact() {
     drop((c, other));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A scan pauses after some thousand rows, also when the range ends on the page where it is.
+#[test]
+fn ranges_of_every_length_are_complete() {
+    let path = std::env::temp_dir().join(format!("dovetail_range_lengths_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&path);
+    std::fs::create_dir_all(&path).unwrap();
+    let db = std::sync::Arc::new(dovetail_db::Database::open(path.join("db"), Default::default()).unwrap());
+    let mut c = dovetail_db::Connection::new(db.clone());
+    c.execute_sql("CREATE TABLE t (id INT PRIMARY KEY, n INT)").unwrap();
+    c.execute_sql("INSERT INTO t SELECT i, i FROM generate_series(1, 30000) i").unwrap();
+    for order in ["", " ORDER BY id DESC"] {
+        let query = c.prepare(&format!("SELECT id, n FROM t WHERE id >= $1 AND id < $2{order}")).unwrap();
+        for from in [1, 2, 10_001] {
+            for len in (1..40).chain((40..12_000).step_by(131)) {
+                let rows = c.execute_prepared(&query, &[dovetail_common::Value::Int64(from), dovetail_common::Value::Int64(from + len)]).unwrap().rows;
+                assert_eq!(rows.len() as i64, len, "from {from}{order}");
+            }
+        }
+    }
+    drop((c, db));
+    let _ = std::fs::remove_dir_all(&path);
+}

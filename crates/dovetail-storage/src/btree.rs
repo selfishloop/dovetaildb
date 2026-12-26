@@ -2948,7 +2948,8 @@ impl BTree {
                     break;
                 }
             }
-            if end_idx < count {
+            // Whoever stops in the last page of the range still wants the rest of it.
+            if end_idx < count && !stopped_early {
                 cursor.done = true;
                 return Ok(());
             }
@@ -3468,6 +3469,35 @@ mod tests {
         assert_eq!(read(None, 7), expected);
         assert_eq!(read(Some(12_345), 100), expected[20_000 - 12_345..]);
         assert_eq!(read(Some(0), 100), Vec::<i64>::new());
+        drop(tree);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_scan_that_stops_goes_on_with_the_next_key() {
+        let path = std::env::temp_dir().join(format!("dovetail_btree_stops_{}.dtdb", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let pool = Arc::new(BufferPool::new(Arc::new(Pager::open(&path).unwrap()), 256));
+        let tree = BTree::create(pool).unwrap();
+        let keys: Vec<_> = (0..20_000i64).map(encode_i64_key).collect();
+        tree.insert_batch(keys.iter().map(|k| (&k[..], &b"some value"[..])), 1, true).unwrap();
+        for (from, to) in [(0, 20_000), (0, 1), (5, 40), (3, 5_000), (12_345, 19_999), (19_000, 30_000), (7, 7)] {
+            for stop in [1, 2, 7, 100, 4096] {
+                let (start, end) = (encode_i64_key(from), encode_i64_key(to));
+                let mut cursor = BTreeScanCursor::with_range(Some(&start), Some(&end));
+                let mut found = Vec::new();
+                while !cursor.done {
+                    let mut n = 0;
+                    tree.scan_next_chunk(&mut cursor, 16, |k, _| {
+                        found.push(decode_i64_key(k));
+                        n += 1;
+                        n < stop
+                    })
+                    .unwrap();
+                }
+                assert!(found == (from..to.min(20_000)).collect::<Vec<_>>(), "{from}..{to}, {stop} at once: {}", found.len());
+            }
+        }
         drop(tree);
         let _ = std::fs::remove_file(&path);
     }
