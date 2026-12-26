@@ -467,10 +467,8 @@ fn commit_durable_dt(db_path: &Path, writers: usize, txns_per_writer: usize) -> 
         .unwrap();
     let exp_id_sum = total * (total + 1) / 2;
     let exp_w_sum: i64 = (0..writers as i64).map(|w| w * txns_per_writer as i64).sum();
-    assert_eq!(
-        verify.rows[0],
-        vec![Value::Int64(total), Value::Int64(exp_id_sum), Value::Int64(exp_w_sum)]
-    );
+    let sums: Vec<i64> = verify.rows[0].iter().map(crate::platform::whole).collect();
+    assert_eq!(sums, [total, exp_id_sum, exp_w_sum]);
     drop(db2);
     cleanup_db(db_path);
 
@@ -687,10 +685,7 @@ fn join_3table_dt(db_path: &Path) -> WorkerResult {
     let total_qty: i64 = res
         .rows
         .iter()
-        .map(|r| match r[3] {
-            Value::Int64(v) => v,
-            _ => 0,
-        })
+        .map(|r| crate::platform::whole(&r[3]))
         .sum();
     assert_eq!(res.rows.len(), 50);
     assert_eq!(total_cnt, 30_000);
@@ -922,7 +917,7 @@ fn fts_50k_dt(db_path: &Path) -> WorkerResult {
     let tq = Instant::now();
     let res = conn
         .execute_sql(
-            "SELECT id, fts_rank(body, 'istanbul benchmark') AS s FROM articles WHERE body @@ 'istanbul benchmark' ORDER BY fts_rank(body, 'istanbul benchmark') DESC LIMIT 20",
+            "SELECT id, fts_rank(body, 'istanbul benchmark') AS s FROM articles WHERE fts_match(body, 'istanbul benchmark') ORDER BY fts_rank(body, 'istanbul benchmark') DESC LIMIT 20",
         )
         .unwrap();
     let aux_ms = tq.elapsed().as_secs_f64() * 1000.0;

@@ -123,9 +123,7 @@ fn large_join_groupby_dt(db_path: &Path) -> WorkerResult {
         if let Value::Int64(c) = r[2] {
             sum_cnt += c;
         }
-        if let Value::Int64(t) = r[3] {
-            sum_tot += t;
-        }
+        sum_tot += crate::platform::whole(&r[3]);
     }
     assert_eq!(sum_cnt, P25_ORDERS);
 
@@ -394,7 +392,7 @@ fn s3fifo_scan_resistance_dt(db_path: &Path) -> WorkerResult {
         .unwrap();
     let phase_c_ms = tc.elapsed().as_secs_f64() * 1000.0;
     assert_eq!(rc.rows[0][0], Value::Int64(P26_COLD_ROWS));
-    assert_eq!(rc.rows[0][1], Value::Int64(P26_COLD_ROWS * (P26_COLD_ROWS + 1) / 2));
+    assert_eq!(crate::platform::whole(&rc.rows[0][1]), P26_COLD_ROWS * (P26_COLD_ROWS + 1) / 2);
 
     // Phase D: Post-Scan Hot A (Scan Resistance test! S3-FIFO retains Hot A in Main!)
     let st_d0 = db.io_stats().2;
@@ -1076,7 +1074,7 @@ fn gin_fts_churn_dt(db_path: &Path) -> WorkerResult {
     let fts_res = conn
         .execute_sql(
             "SELECT id, fts_rank(body, 'istanbul benchmark') AS s FROM docs \
-             WHERE body @@ 'istanbul benchmark' \
+             WHERE fts_match(body, 'istanbul benchmark') \
              ORDER BY fts_rank(body, 'istanbul benchmark') DESC, id ASC LIMIT 20",
         )
         .unwrap();

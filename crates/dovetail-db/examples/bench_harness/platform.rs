@@ -1,5 +1,14 @@
 use std::path::{Path, PathBuf};
 
+/// `sum` of BIGINT is NUMERIC, as in PostgreSQL. SQLite gives the same number as an integer.
+pub fn whole(value: &dovetail_common::Value) -> i64 {
+    match value {
+        dovetail_common::Value::Int64(n) => *n,
+        dovetail_common::Value::Decimal(d) => d.to_i64().expect("a sum in the range of BIGINT"),
+        other => panic!("not a number: {other:?}"),
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct WorkerResult {
     pub elapsed_ms: f64,

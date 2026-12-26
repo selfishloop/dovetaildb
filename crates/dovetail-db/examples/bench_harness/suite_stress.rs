@@ -630,7 +630,7 @@ fn long_snapshot_gc_dt(db_path: &Path) -> WorkerResult {
     // Open long-lived snapshot reader
     reader.begin().unwrap();
     let init_sum = reader.execute_sql("SELECT SUM(val) FROM hot").unwrap().rows[0][0].clone();
-    assert_eq!(init_sum, Value::Int64(500_500));
+    assert_eq!(crate::platform::whole(&init_sum), 500_500);
 
     let upd = db.prepare("UPDATE hot SET val = $1 WHERE id = $2").unwrap();
     let t0 = Instant::now();
@@ -647,7 +647,7 @@ fn long_snapshot_gc_dt(db_path: &Path) -> WorkerResult {
 
     // Verify long-lived snapshot STILL sees exact original sum!
     let snap_sum = reader.execute_sql("SELECT SUM(val) FROM hot").unwrap().rows[0][0].clone();
-    assert_eq!(snap_sum, Value::Int64(500_500));
+    assert_eq!(crate::platform::whole(&snap_sum), 500_500);
     reader.commit().unwrap();
 
     // Trigger post-snapshot GC & verify fresh sum

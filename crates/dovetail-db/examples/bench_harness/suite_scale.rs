@@ -273,7 +273,7 @@ pub fn run(scenario: &str, engine: &str, db_path: &Path) -> WorkerResult {
                 .execute_sql("SELECT COUNT(*), SUM(score) FROM items WHERE score >= 0")
                 .unwrap();
             let agg_ms = t0.elapsed().as_secs_f64() * 1000.0;
-            assert_eq!(r1.rows[0], vec![Value::Int64(ROW_COUNT), Value::Int64(exp_score)]);
+            assert_eq!(r1.rows[0].iter().map(crate::platform::whole).collect::<Vec<_>>(), [ROW_COUNT, exp_score]);
 
             let t1 = Instant::now();
             let r2 = db

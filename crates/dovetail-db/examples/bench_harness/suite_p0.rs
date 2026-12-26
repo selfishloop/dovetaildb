@@ -281,7 +281,7 @@ fn fault_injection_dt(db_path: &Path) -> WorkerResult {
         .execute_sql("SELECT COUNT(*), SUM(val) FROM safe")
         .unwrap();
     assert_eq!(r.rows[0][0], Value::Int64(500));
-    assert_eq!(r.rows[0][1], Value::Int64(500 * 501 / 2 * 7));
+    assert_eq!(crate::platform::whole(&r.rows[0][1]), 500 * 501 / 2 * 7);
     assert_eq!(db_torn.verify_integrity(false), vec!["ok".to_string()]);
     let torn_rec_ms = t1.elapsed().as_secs_f64() * 1000.0;
 
@@ -563,8 +563,8 @@ fn contended_oltp_dt(db_path: &Path) -> WorkerResult {
         .unwrap();
     assert_eq!(chk.rows[0][0], Value::Int64(CONTENDED_ACCOUNTS));
     assert_eq!(
-        chk.rows[0][1],
-        Value::Int64(TOTAL_MONEY),
+        crate::platform::whole(&chk.rows[0][1]),
+        TOTAL_MONEY,
         "MONEY CONSERVATION VIOLATED in DovetailDB contended OLTP!"
     );
     assert_eq!(db2.verify_integrity(false), vec!["ok".to_string()]);
@@ -820,7 +820,7 @@ fn huge_txn_rollback_dt(db_path: &Path) -> WorkerResult {
         .execute_sql("SELECT COUNT(*), SUM(val) FROM bigtx")
         .unwrap();
     assert_eq!(chk_rb.rows[0][0], Value::Int64(HUGE_BASE_ROWS));
-    assert_eq!(chk_rb.rows[0][1], Value::Int64(base_sum));
+    assert_eq!(crate::platform::whole(&chk_rb.rows[0][1]), base_sum);
     assert_eq!(db.verify_integrity(false), vec!["ok".to_string()]);
 
     // Phase B: Single ~50 MiB Transaction -> COMMIT + Checkpoint!
@@ -849,7 +849,7 @@ fn huge_txn_rollback_dt(db_path: &Path) -> WorkerResult {
         .execute_sql("SELECT COUNT(*), SUM(val) FROM bigtx")
         .unwrap();
     assert_eq!(chk_cmt.rows[0][0], Value::Int64(HUGE_BASE_ROWS + HUGE_TXN_ROWS));
-    assert_eq!(chk_cmt.rows[0][1], Value::Int64(base_sum + cmt_sum));
+    assert_eq!(crate::platform::whole(&chk_cmt.rows[0][1]), base_sum + cmt_sum);
     assert_eq!(db2.verify_integrity(false), vec!["ok".to_string()]);
     drop(db2);
     cleanup_db(db_path);
