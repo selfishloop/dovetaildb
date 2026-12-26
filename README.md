@@ -215,6 +215,8 @@ psql "host=127.0.0.1 port=5432 dbname=dovetail user=postgres"
 
 Nine drivers were compared with PostgreSQL 18, among them Npgsql (C#), pgx (Go), JDBC, `pg` and psycopg: [results](docs/validation/BETA3_COMPARISON.md#correctness). There is no TLS, and a password is sent as plain text, so keep the server on the local machine or behind a tunnel.
 
+`--cache-size 256MB` gives the server more memory for pages (default 64MB). With `--checkpoint-size 256MB` it writes changes to the database file less often (default 32MB), but the log becomes larger and a start after a crash takes longer.
+
 ### 3. Python (`bindings/python/dovetaildb.py` — Zero Dependencies)
 
 ```python

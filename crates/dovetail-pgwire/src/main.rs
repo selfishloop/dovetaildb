@@ -18,6 +18,9 @@ fn print_usage() {
     println!("  --password <PASS>         Optional cleartext password (default: trust local)");
     println!("  --encryption-key <HEX64>  Optional 64-hex-char ChaCha20-Poly1305 AEAD key");
     println!("  --max-connections <N>     Maximum concurrent client sessions (default: 1024)");
+    println!("  --cache-size <SIZE>       Memory for pages of the database, e.g. 256MB or 1GB (default: 64MB)");
+    println!("  --checkpoint-size <SIZE>  Size of the log at which changes are brought to the database file (default: 32MB).");
+    println!("                            More means fewer writes, but a larger log and a longer start after a crash");
     println!("  --read-only               Open database in shared read-only mode");
     println!("  --log-queries             Log incoming SQL queries and errors to stderr");
     println!("  --no-allocator-tuning     Disable automatic Linux/glibc M_ARENA_MAX tuning and memory trimming (or set DOVETAIL_DISABLE_ALLOCATOR_TUNING=1)");
@@ -222,6 +225,38 @@ fn spawn_memory_trimmer() {
     let _ = TrimPolicy { lowest: 0, skip: 0 };
 }
 
+const PAGE_BYTES: u64 = 16 << 10;
+const MIN_CACHE_BYTES: u64 = 4 << 20;
+const MIN_CHECKPOINT_BYTES: u64 = 1 << 20;
+
+/// Reads a size like `256MB` or `1GB`. As in PostgreSQL, 1 MB is 1024 * 1024 bytes. The unit is required.
+fn parse_size(text: &str, least: u64) -> Result<u64, String> {
+    const MOST: u64 = 1 << 40;
+    let digits = text.len() - text.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+    let (number, unit) = text.split_at(digits);
+    let shift = match unit.trim().to_ascii_uppercase().as_str() {
+        "MB" => 20,
+        "GB" => 30,
+        _ => return Err(format!("'{text}' is not a size like 256MB or 1GB")),
+    };
+    let number: u64 = number.parse().map_err(|_| format!("'{text}' is not a size like 256MB or 1GB"))?;
+    match number.checked_mul(1 << shift) {
+        Some(bytes) if (least..=MOST).contains(&bytes) => Ok(bytes),
+        _ => Err(format!("'{text}' is not between {}MB and 1024GB", least >> 20)),
+    }
+}
+
+fn size_option(name: &str, value: Option<&String>, least: u64) -> u64 {
+    let Some(value) = value else {
+        eprintln!("Error: {name} requires a value");
+        std::process::exit(1);
+    };
+    parse_size(value, least).unwrap_or_else(|e| {
+        eprintln!("Error: invalid {name}: {e}");
+        std::process::exit(1);
+    })
+}
+
 fn main() {
     // Apply guarded glibc arena tuning BEFORE opening the database, allocating the buffer pool,
     // or spawning any worker threads!
@@ -322,6 +357,15 @@ fn main() {
                     std::process::exit(1);
                 }
             }
+            "--cache-size" => {
+                i += 1;
+                let bytes = size_option("--cache-size", args.get(i), MIN_CACHE_BYTES);
+                db_opts.buffer_pool_pages = (bytes / PAGE_BYTES) as usize;
+            }
+            "--checkpoint-size" => {
+                i += 1;
+                db_opts.wal_checkpoint_threshold_bytes = size_option("--checkpoint-size", args.get(i), MIN_CHECKPOINT_BYTES);
+            }
             "--read-only" => {
                 db_opts.read_only = true;
                 cfg.read_only = true;
@@ -405,6 +449,18 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::{decide_glibc_allocator_tuning, AllocatorTuningDecision};
+
+    #[test]
+    fn sizes_have_a_unit_and_limits() {
+        use super::{parse_size, MIN_CACHE_BYTES, MIN_CHECKPOINT_BYTES};
+        assert_eq!(parse_size("256MB", MIN_CACHE_BYTES), Ok(256 << 20));
+        assert_eq!(parse_size("1 gb", MIN_CACHE_BYTES), Ok(1 << 30));
+        assert_eq!(parse_size("4MB", MIN_CACHE_BYTES), Ok(4 << 20));
+        assert_eq!(parse_size("1MB", MIN_CHECKPOINT_BYTES), Ok(1 << 20));
+        for wrong in ["", "256", "MB", "-1MB", "1.5GB", "256KB", "3MB", "0MB", "1025GB", "99999999999999999999GB", "18446744073709551615GB", "64MBé"] {
+            assert!(parse_size(wrong, MIN_CACHE_BYTES).is_err(), "{wrong}");
+        }
+    }
 
     #[test]
     fn memory_is_trimmed_after_growth_and_not_again_while_that_frees_nothing() {
