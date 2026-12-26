@@ -1,0 +1,34 @@
+=== DovetailDB PG Wire Harness | OS=windows-x86_64 | profile=soak | server=C:\DovetailBench\w55\tb\release\dovetail-pgwire.exe ===
+seeded in 6.4 s
+    50 s phase 1: 34381 ops/s, read p99 499 us, write p99 7182 us, RSS 19 MiB, disk 75 MiB, versions 66, problems 0
+   101 s phase 1: 33453 ops/s, read p99 509 us, write p99 7357 us, RSS 19 MiB, disk 61 MiB, versions 64, problems 0
+   151 s phase 2: 32960 ops/s, read p99 459 us, write p99 6382 us, RSS 22 MiB, disk 79 MiB, versions 1007, problems 0
+   202 s phase 2: 18333 ops/s, read p99 1139 us, write p99 117271 us, RSS 95 MiB, disk 336 MiB, versions 78, problems 0
+   252 s phase 2: 8001 ops/s, read p99 102682 us, write p99 205370 us, RSS 94 MiB, disk 255 MiB, versions 72, problems 0
+   303 s phase 2: 11251 ops/s, read p99 1420 us, write p99 144927 us, RSS 103 MiB, disk 442 MiB, versions 2598, problems 0
+   354 s phase 2: 9355 ops/s, read p99 3049 us, write p99 166354 us, RSS 95 MiB, disk 274 MiB, versions 70, problems 0
+   405 s phase 2: 12413 ops/s, read p99 2285 us, write p99 99126 us, RSS 97 MiB, disk 472 MiB, versions 509, problems 0
+   456 s phase 3: 4595 ops/s, read p99 177688 us, write p99 282463 us, RSS 91 MiB, disk 299 MiB, versions 116, problems 0
+   507 s phase 3: 6452 ops/s, read p99 83417 us, write p99 216781 us, RSS 102 MiB, disk 427 MiB, versions 6509, problems 0
+   558 s phase 3: 8676 ops/s, read p99 14424 us, write p99 245157 us, RSS 102 MiB, disk 393 MiB, versions 3396, problems 0
+   608 s phase 3: 5999 ops/s, read p99 498828 us, write p99 463927 us, RSS 101 MiB, disk 262 MiB, versions 13375, problems 0
+     account read:    5180536,      296 us on average,    551.0 ms at most
+        item read:    1327497,      959 us on average,    912.6 ms at most
+   account update:    1958494,     4301 us on average,    520.8 ms at most
+           insert:     165686,    13884 us on average,   2051.7 ms at most
+           update:     165645,     7793 us on average,    888.9 ms at most
+           delete:      82336,    13234 us on average,    915.6 ms at most
+           upsert:      82871,     8089 us on average,    655.8 ms at most
+      transaction:      66720,    12826 us on average,    884.2 ms at most
+   document write:      65951,    19694 us on average,    921.6 ms at most
+ large text write:      16551,    94300 us on average,   2595.6 ms at most
+  large text read:      33034,    44226 us on average,   1792.7 ms at most
+  document search:      49565,     3547 us on average,    629.8 ms at most
+       index read:      49801,    15474 us on average,   2989.4 ms at most
+            range:      39602,     2883 us on average,    654.6 ms at most
+             join:       9976,     1971 us on average,    552.8 ms at most
+server killed, comparing all rows
+[#60 Endurance, three phases, 600 s] PASS    | 608418.4 ms | 15276 ops/s                      | p50=    0.0us p99=     0.0us | srvRSS= 91.5/110.6MiB thr=35  hnd=212  | 9294265 ops, 0 problems, 802 conflicts repeated, 51105 transfers, 22601 rollbacks, 64 cancelled, 20 long snapshots, 327 reconnects | reopen 82 ms, 100000 accounts, 1363227 items, 44561 documents, 1919 large texts compared, integrity_check 0.8 s | RSS start 4, end 89, after checkpoint 92 MiB, versions left 0, FDs 77 -> 212 | first problems: []
+=== DONE: 1/1 PASS (0 FAIL) ===
+Wrote Markdown report: C:\DovetailBench\w55\res\reh.md
+Wrote JSON report: C:\DovetailBench\w55\res\reh.json

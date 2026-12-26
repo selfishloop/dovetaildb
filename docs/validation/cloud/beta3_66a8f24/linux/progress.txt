@@ -1,0 +1,27 @@
+00:53:44 start
+00:57:16 build rc 0
+00:58:10 embedded new 1 rc 0
+00:59:14 embedded b2 1 rc 0
+01:00:08 embedded new 2 rc 0
+01:01:12 embedded b2 2 rc 0
+01:02:04 embedded new 3 rc 0
+01:03:08 embedded b2 3 rc 0
+01:04:10 harness new rc 0
+01:05:15 harness b2 rc 0
+01:06:14 wire new 1
+01:07:16 wire b2 1
+01:08:23 wire pg 1
+01:09:31 wire pg 2
+01:10:34 wire b2 2
+01:11:33 wire new 2
+01:12:32 wire new 3
+01:13:35 wire b2 3
+01:14:41 wire pg 3
+01:16:32 scenarios new 1 rc 0
+01:18:18 scenarios b2 1 rc 0
+01:20:04 scenarios b2 2 rc 0
+01:21:50 scenarios new 2 rc 0
+01:23:35 scenarios new 3 rc 0
+01:25:21 scenarios b2 3 rc 0
+01:36:12 rehearsal rc 0
+01:36:12 DONE
