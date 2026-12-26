@@ -249,3 +249,72 @@ fn every_row_sees_what_the_ones_before_have_done() {
     let rows = c.execute_sql("SELECT (SELECT string_agg(n::text, ',' ORDER BY n) FROM public.seen), (SELECT string_agg(n::text, ',' ORDER BY n) FROM s2.seen)").unwrap().rows;
     assert_eq!(rows[0], [Value::Text("1,2,4".into()), Value::Text("3".into())]);
 }
+
+/// A session keeps the statements of its triggers. What they mean may change meanwhile.
+#[test]
+fn later_statements_use_the_tables_that_are_there() {
+    let dir = dir("later");
+    let mut c = open(&dir);
+    let mut other = Connection::new(c.database().clone());
+    run(&mut c, &[
+        "CREATE TABLE t (id INT PRIMARY KEY, a INT)",
+        "CREATE TABLE log (n BIGSERIAL PRIMARY KEY, m TEXT)",
+        "CREATE TRIGGER t_log AFTER INSERT ON t FOR EACH ROW WHEN (NEW.a > 0) BEGIN INSERT INTO log (m) VALUES ('a' || NEW.a); END",
+        "INSERT INTO t VALUES (1, 1)",
+        "INSERT INTO t VALUES (2, 2), (3, 0)",
+    ]);
+    assert_eq!(log(&mut c), "a1 a2");
+    // The columns get other places.
+    run(&mut other, &["ALTER TABLE t ADD COLUMN b INT DEFAULT 7", "ALTER TABLE t DROP COLUMN id", "ALTER TABLE log ADD COLUMN x INT DEFAULT 5"]);
+    run(&mut c, &["INSERT INTO t (a) VALUES (3)"]);
+    assert_eq!(c.execute_sql("SELECT x FROM log").unwrap().rows, [[Value::Int64(5)]]);
+    assert_eq!(log(&mut c), "a3");
+    // Another table with the same name.
+    run(&mut other, &["DROP TABLE log", "CREATE TABLE log (m TEXT, n BIGSERIAL PRIMARY KEY)"]);
+    run(&mut c, &["INSERT INTO t (a) VALUES (4)"]);
+    assert_eq!(log(&mut c), "a4");
+    run(&mut other, &["DROP TABLE log"]);
+    assert_eq!(code(&mut c, "INSERT INTO t (a) VALUES (5)"), "42P01");
+    run(&mut other, &["CREATE TABLE log (m TEXT, n BIGSERIAL PRIMARY KEY)"]);
+    // One that only a transaction has seen.
+    run(&mut c, &["BEGIN", "DROP TABLE log", "CREATE TABLE log (n BIGSERIAL PRIMARY KEY, y INT, m TEXT)", "INSERT INTO t (a) VALUES (6)", "ROLLBACK"]);
+    run(&mut c, &["INSERT INTO t (a) VALUES (7)"]);
+    assert_eq!(log(&mut c), "a7");
+    // A temporary table and another schema hide it, as they do in a statement.
+    run(&mut c, &["CREATE TEMP TABLE log (n BIGSERIAL PRIMARY KEY, m TEXT)", "INSERT INTO t (a) VALUES (8)"]);
+    assert_eq!(log(&mut c), "a8");
+    run(&mut other, &["INSERT INTO t (a) VALUES (9)"]);
+    assert_eq!(log(&mut other), "a9");
+    run(&mut c, &["DROP TABLE pg_temp.log", "CREATE SCHEMA s", "CREATE TABLE s.log (n BIGSERIAL PRIMARY KEY, m TEXT)"]);
+    run(&mut c, &["INSERT INTO t (a) VALUES (10)", "SET search_path = s, public", "INSERT INTO t (a) VALUES (11)"]);
+    assert_eq!(log(&mut c), "a11");
+    assert_eq!(log(&mut other), "a10");
+    // Another trigger with the same name.
+    run(&mut other, &[
+        "DROP TRIGGER t_log ON t",
+        "CREATE TRIGGER t_log AFTER INSERT ON t FOR EACH ROW BEGIN INSERT INTO log (m) VALUES ('b' || NEW.a); END",
+    ]);
+    run(&mut c, &["INSERT INTO t (a) VALUES (0)"]);
+    assert_eq!(log(&mut c), "b0");
+}
+
+/// A serializable transaction has also read what its triggers read.
+#[test]
+fn serializable_transactions_know_what_triggers_read() {
+    let dir = dir("serializable");
+    let mut c = open(&dir);
+    let mut other = Connection::new(c.database().clone());
+    run(&mut c, &[
+        "CREATE TABLE t (id INT PRIMARY KEY)",
+        "CREATE TABLE source (n INT)",
+        "CREATE TABLE copies (n INT)",
+        "INSERT INTO source VALUES (1)",
+        "CREATE TRIGGER t_copy AFTER INSERT ON t FOR EACH ROW BEGIN INSERT INTO copies SELECT n FROM source; END",
+    ]);
+    // The second time the statement of the trigger is known already.
+    for i in 1..=2 {
+        run(&mut c, &["BEGIN ISOLATION LEVEL SERIALIZABLE", &format!("INSERT INTO t VALUES ({i})")]);
+        run(&mut other, &["BEGIN ISOLATION LEVEL SERIALIZABLE", "UPDATE source SET n = n + 1", "COMMIT"]);
+        assert_eq!(code(&mut c, "COMMIT"), "40001", "{i}");
+    }
+}

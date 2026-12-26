@@ -25,6 +25,7 @@ use crate::catalog::{quote_name, Catalog, Change, Position, Sequence, TableEntry
 use crate::read::Part;
 use crate::rules::{plan_table, storage_of, Rules};
 use crate::tx::{Held, Tx};
+use crate::write::CompiledTriggers;
 use crate::{system, Database};
 
 /// Settings that every session starts with.
@@ -186,6 +187,7 @@ pub(crate) struct Session {
     last_sequence: Cell<Option<u32>>,
     /// If the transaction may have advisory locks.
     pub has_locked: Cell<bool>,
+    pub triggers: RefCell<CompiledTriggers>,
 }
 
 impl Session {
@@ -270,6 +272,7 @@ impl Session {
             current: RefCell::default(),
             last_sequence: Cell::new(None),
             has_locked: Cell::new(false),
+            triggers: RefCell::default(),
         }
     }
 
@@ -290,6 +293,7 @@ impl Session {
             current: self.current.clone(),
             last_sequence: self.last_sequence.clone(),
             has_locked: Cell::new(false),
+            triggers: RefCell::default(),
         }
     }
 

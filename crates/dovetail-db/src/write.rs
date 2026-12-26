@@ -7,7 +7,7 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use dovetail_common::stack;
 use dovetail_common::{DovetailError, Result, SqlType, Value};
@@ -95,7 +95,7 @@ struct Body {
     statement: Statement,
     params: Vec<(bool, usize)>,
     types: Vec<SqlType>,
-    planned: RefCell<Option<Rc<Planned>>>,
+    planned: Mutex<Option<Arc<Planned>>>,
 }
 
 /// The plan of a statement in a trigger and what it was made for.
@@ -115,8 +115,8 @@ impl Body {
     }
 
     /// The plan: the last one if it is still good. The catalog stays the same for the whole statement.
-    fn plan(&self, cx: &Context) -> Result<Rc<Planned>> {
-        if let Some(planned) = &*self.planned.borrow() {
+    fn plan(&self, cx: &Context) -> Result<Arc<Planned>> {
+        if let Some(planned) = &*self.planned.lock().unwrap() {
             if cx.session.has_plan_settings(&planned.settings) && are_current(&planned.used) {
                 return Ok(planned.clone());
             }
@@ -124,18 +124,33 @@ impl Body {
         let before = cx.used.borrow().len();
         let (work, _) = plan(cx, &self.statement, self.types.clone())?;
         let used = cx.used.borrow()[before..].to_vec();
-        let planned = Rc::new(Planned { work, used, settings: cx.session.plan_settings() });
-        *self.planned.borrow_mut() = Some(planned.clone());
+        let planned = Arc::new(Planned { work, used, settings: cx.session.plan_settings() });
+        *self.planned.lock().unwrap() = Some(planned.clone());
         Ok(planned)
+    }
+
+    /// Begins to use what an earlier statement has left.
+    fn adopt(&self, cx: &Context) {
+        let mut planned = self.planned.lock().unwrap();
+        let is_same = |entry: &TableEntry| cx.catalog.by_id.get(&entry.table_id()).is_some_and(|e| e.definition == entry.definition);
+        if !planned.as_ref().is_some_and(|p| p.used.iter().all(|(_, entry)| is_same(entry))) {
+            *planned = None;
+        } else if let (Some(planned), Some(reads)) = (&*planned, &cx.reads) {
+            reads.borrow_mut().extend(planned.used.iter().map(|(_, entry)| entry.clone()));
+        }
     }
 }
 
 /// A trigger that is ready to run.
-struct Compiled {
+pub(crate) struct Compiled {
     /// A query that gives a row if the condition is true.
     condition: Option<Body>,
     bodies: Vec<Body>,
 }
+
+/// What the last statements of a session have compiled, by the number of the trigger, with the version of the
+/// catalog and the definition of the table.
+pub(crate) type CompiledTriggers = HashMap<u32, (u64, u64, Arc<Compiled>)>;
 
 fn compile(entry: &TableEntry, trigger: &Trigger) -> Result<Compiled> {
     for column in &trigger.columns {
@@ -195,7 +210,7 @@ fn compile_all(entry: &TableEntry, trigger: &Trigger, statements: &[String]) -> 
             return Err(DovetailError::unsupported("a trigger with other statements than SELECT, INSERT, UPDATE, DELETE and MERGE"));
         }
         let types = params.iter().map(|(_, column)| entry.columns[*column].ty.clone()).collect();
-        bodies.push(Body { statement, params, types, planned: RefCell::default() });
+        bodies.push(Body { statement, params, types, planned: Mutex::default() });
     }
     Ok(bodies)
 }
@@ -205,7 +220,7 @@ pub(crate) fn check_trigger(entry: &TableEntry, trigger: &Trigger) -> Result<()>
     compile(entry, trigger).map(|_| ())
 }
 
-fn plan_condition(cx: &Context, condition: &Body) -> Result<Rc<Planned>> {
+fn plan_condition(cx: &Context, condition: &Body) -> Result<Arc<Planned>> {
     condition.plan(cx).map_err(|e| {
         let message = e.to_string();
         match message.find("argument of WHERE must") {
@@ -397,7 +412,7 @@ pub(crate) fn rewrite(db: &Database, tx: &mut Tx, entry: &Arc<TableEntry>, plan:
 /// What a statement and the triggers that it runs have prepared.
 #[derive(Default)]
 struct Known {
-    compiled: RefCell<HashMap<u32, Rc<Compiled>>>,
+    compiled: RefCell<HashMap<u32, Arc<Compiled>>>,
     /// How to find rows by the values of some columns, by the definition of the table.
     lookups: RefCell<HashMap<(u64, Vec<usize>, Vec<SqlType>), Rc<Plan>>>,
 }
@@ -1207,11 +1222,25 @@ impl<'w> Writer<'w> {
         all.map(|(_, t)| t).filter(|t| t.timing == timing && t.events.contains(&event)).cloned().collect()
     }
 
-    fn compiled(&mut self, entry: &TableEntry, trigger: &Trigger) -> Result<Rc<Compiled>> {
+    fn compiled(&mut self, entry: &TableEntry, trigger: &Trigger) -> Result<Arc<Compiled>> {
         if let Some(compiled) = self.known.compiled.borrow().get(&trigger.id) {
             return Ok(compiled.clone());
         }
-        let compiled = Rc::new(compile(entry, trigger)?);
+        let (version, definition) = (self.cx.catalog.version, entry.definition);
+        let earlier = self.cx.session.triggers.borrow().get(&trigger.id).filter(|t| (t.0, t.1) == (version, definition)).map(|t| t.2.clone());
+        let compiled = match earlier {
+            Some(compiled) => {
+                compiled.condition.iter().chain(&compiled.bodies).for_each(|body| body.adopt(self.cx));
+                compiled
+            }
+            None => {
+                let compiled = Arc::new(compile(entry, trigger)?);
+                let mut triggers = self.cx.session.triggers.borrow_mut();
+                triggers.retain(|_, t| t.0 == version);
+                triggers.insert(trigger.id, (version, definition, compiled.clone()));
+                compiled
+            }
+        };
         self.known.compiled.borrow_mut().insert(trigger.id, compiled.clone());
         Ok(compiled)
     }
