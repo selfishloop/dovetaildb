@@ -22,6 +22,18 @@ Measured on 2026-12-26 with commit `66a8f24`. All figures are medians. A **bold*
 
 A purchasing application (NestJS, Prisma) ran 444 steps on DovetailDB and on PostgreSQL 18, 3 rounds each on Linux. The answers have the same content; rows whose order the application does not define change places, also between two runs on PostgreSQL. Time of all steps, median: 5.21 s against 6.17 s. RAM of our server at most 24 MiB.
 
+Nine PostgreSQL drivers, 23 checks each, against PostgreSQL 18 and DovetailDB:
+
+| Driver | Linux | Windows |
+|---|---|---|
+| Npgsql 9.0.5 (C#), pgx 5.7.4 (Go), node-postgres 8.23.1, JDBC 42.7, sqlx 0.8, PDO (PHP) | same as PostgreSQL | same as PostgreSQL |
+| tokio-postgres 0.7 | same as PostgreSQL | FAIL in the check of the query cancel, the other 22 pass |
+| psycopg 3.3.10 (Python), libpq | same as PostgreSQL | NOT RUN (psycopg is not installed there) |
+
+The failed check cancels a query after 80 ms, which takes 86 ms on that machine, so it can end first. 80 of 80 cancels sent directly to the server worked there, the slowest after 1.1 ms. sqlx and PDO cannot cancel, so they have 22 checks.
+
+The bindings for C, Python and Node.js pass on both systems. They were tested with the fix that came after `66a8f24`: a transaction with an error can no longer be committed.
+
 NOT RUN: 8 h soak.
 
 Key reads over the C interface on Windows were measured later the same day with the same code on the same machine (10 runs of 3 rounds, 11.4-11.6 ms), because the library was missing from the build command of the round.

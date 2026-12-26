@@ -241,24 +241,24 @@ psql "host=127.0.0.1 port=5432 dbname=dovetail user=postgres"
 ### 3. Python (`bindings/python/dovetaildb.py` — Zero Dependencies)
 
 ```python
-from bindings.python.dovetaildb import Database
+from bindings.python import dovetaildb
 
-with Database("app.dtdb") as db:
-    db.execute("CREATE TABLE users (id BIGINT PRIMARY KEY, doc JSONB)")
-    db.execute("INSERT INTO users VALUES (1, '{\"city\":\"Istanbul\",\"vip\":true}')")
+with dovetaildb.open("app.dtdb") as db:
+    db.exec("CREATE TABLE users (id BIGINT PRIMARY KEY, doc JSONB)")
+    db.exec("INSERT INTO users VALUES (1, '{\"city\":\"Istanbul\",\"vip\":true}')")
     rows = db.query("SELECT id, doc ->> 'city' FROM users WHERE doc @> '{\"vip\":true}'")
-    print(rows)  # [(1, 'Istanbul')]
+    print(rows.rows)  # [(1, 'Istanbul')]
 ```
 
 ### 4. Node.js (`bindings/nodejs` — Native N-API v8)
 
 ```js
-import { Database } from "./bindings/nodejs/index.mjs";
+import { open } from "./bindings/nodejs/index.mjs";
 
-const db = Database.open("app.dtdb");
-db.execute("CREATE TABLE notes (id BIGINT PRIMARY KEY, body TEXT)");
-db.execute("INSERT INTO notes VALUES (1, 'Zero-dependency Rust RDBMS')");
-console.log(db.query("SELECT * FROM notes"));
+const db = open("app.dtdb");
+db.exec("CREATE TABLE notes (id BIGINT PRIMARY KEY, body TEXT)");
+db.exec("INSERT INTO notes VALUES (1, 'Zero-dependency Rust RDBMS')");
+console.log(db.query("SELECT * FROM notes").objects());
 db.close();
 ```
 

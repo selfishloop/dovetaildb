@@ -1,0 +1,67 @@
+## drivers
+  -> psycopg3 (ERROR): 0 PASS / 0 N/A / 0 FAIL (rc=1)
+  -> node_pg (8.23.1): 23 PASS / 0 N/A / 0 FAIL (rc=0)
+  -> go_pgx (v5.7.4): 23 PASS / 0 N/A / 0 FAIL (rc=0)
+  -> dotnet_npgsql (9.0.5.0): 23 PASS / 0 N/A / 0 FAIL (rc=0)
+  -> tokio_postgres (0.7): 23 PASS / 0 N/A / 0 FAIL (rc=0)
+  -> sqlx (0.8): 22 PASS / 1 N/A / 0 FAIL (rc=0)
+  -> libpq (ERROR): 0 PASS / 0 N/A / 0 FAIL (rc=1)
+  -> java_jdbc (42.7): 23 PASS / 0 N/A / 0 FAIL (rc=0)
+  -> php_pdo_pgsql (PHP 8.6.1 / pdo_pgsql): 22 PASS / 1 N/A / 0 FAIL (rc=0)
+  -> psycopg3 (ERROR): 0 PASS / 0 N/A / 0 FAIL (rc=1)
+  -> node_pg (8.23.1): 23 PASS / 0 N/A / 0 FAIL (rc=0)
+  -> go_pgx (v5.7.4): 23 PASS / 0 N/A / 0 FAIL (rc=0)
+  -> dotnet_npgsql (9.0.5.0): 23 PASS / 0 N/A / 0 FAIL (rc=0)
+  -> tokio_postgres (0.7): 22 PASS / 0 N/A / 1 FAIL (rc=0)
+  -> sqlx (0.8): 22 PASS / 1 N/A / 0 FAIL (rc=0)
+  -> libpq (ERROR): 0 PASS / 0 N/A / 0 FAIL (rc=1)
+  -> java_jdbc (42.7): 23 PASS / 0 N/A / 0 FAIL (rc=0)
+  -> php_pdo_pgsql (PHP 8.6.1 / pdo_pgsql): 22 PASS / 1 N/A / 0 FAIL (rc=0)
+dovetail_libpq.json Traceback (most recent call last):
+  File "C:\DovetailBench\drivers_47\test_libpq.py", line 8, in <module>
+    from psycopg import pq
+ModuleNotFoundError: No module named 'psycopg'
+
+dovetail_php_pdo_pgsql.json Query cancellation NOT APPLICABLE PHP PDO_PGSQL does not expose async PQcancel API
+dovetail_psycopg3.json Traceback (most recent call last):
+  File "C:\DovetailBench\drivers_47\test_psycopg3.py", line 2, in <module>
+    import psycopg
+ModuleNotFoundError: No module named 'psycopg'
+
+dovetail_sqlx.json 21_query_cancellation NOT APPLICABLE sqlx PgPool does not expose PG CancelRequest token API
+dovetail_tokio_postgres.json 21_query_cancellation FAIL query completed before cancel
+pg18_libpq.json Traceback (most recent call last):
+  File "C:\DovetailBench\drivers_47\test_libpq.py", line 8, in <module>
+    from psycopg import pq
+ModuleNotFoundError: No module named 'psycopg'
+
+pg18_php_pdo_pgsql.json Query cancellation NOT APPLICABLE PHP PDO_PGSQL does not expose async PQcancel API
+pg18_psycopg3.json Traceback (most recent call last):
+  File "C:\DovetailBench\drivers_47\test_psycopg3.py", line 2, in <module>
+    import psycopg
+ModuleNotFoundError: No module named 'psycopg'
+
+pg18_sqlx.json 21_query_cancellation NOT APPLICABLE sqlx PgPool does not expose PG CancelRequest token API
+## ffi
+    Finished `release` profile [optimized] target(s) in 20.42s
+test tests::ffi_timestamp_contract_unix_seconds_and_iso_text ... ok
+test tests::a_transaction_with_an_error_is_not_committed ... ok
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+C:\DovetailBench\w55>call "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat"  1>nul 
+dovetail_napi.c
+   Creating library bindings\nodejs\dovetail_node.lib and object bindings\nodejs\dovetail_node.exp
+c_smoke_test.c
+node exit 0
+  [Node.js] BigInt, Date and typed array values verified!
+  [Node.js] ChaCha20-Poly1305 encrypted DB verified!
+Node.js native N-API binding test PASSED!
+python exit 0
+  [Python] Multi-process OS file lock verified (second process rejected)!
+  [Python] ChaCha20-Poly1305 encrypted DB verified!
+Python C-ABI binding test PASSED!
+c exit 0
+C-ABI native integration test PASSED!
+v26.15.1
+Python 3.12.10
+
