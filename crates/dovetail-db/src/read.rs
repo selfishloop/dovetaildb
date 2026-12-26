@@ -23,8 +23,11 @@ use crate::Database;
 
 /// Pages that a scan reads at once, after it has started with a single one.
 const MAX_LEAVES: usize = 16;
-/// Rows that a scan keeps before it gives them out.
+/// Rows that a scan keeps before it gives them out. A query with a LIMIT often needs only the first ones.
 const MAX_ROWS: usize = 4096;
+const FIRST_ROWS: usize = 16;
+/// About as many bytes as these rows may have together.
+const MAX_BYTES: usize = 1 << 20;
 /// Rows that are looked up at once.
 const LOOKUP_ROWS: usize = 256;
 
@@ -43,8 +46,8 @@ pub(crate) fn set(slot: &mut Value, value: ValueRef) {
 }
 
 enum Found {
-    /// Its values are the next ones in [`Reader::values`].
-    Row(i64),
+    /// Its bytes are the next ones in [`Reader::bytes`], up to this place.
+    Row(i64, usize),
     /// The snapshot may see an older version of the row, which must be looked up.
     Older(i64),
 }
@@ -55,7 +58,9 @@ struct Reader<'r> {
     snapshot: &'r Snapshot,
     request: &'r ScanRequest<'r>,
     found: Vec<Found>,
-    values: Vec<Value>,
+    bytes: Vec<u8>,
+    /// How many rows are kept at once.
+    room: usize,
     /// No more rows are wanted.
     is_done: bool,
     /// All rows that an index has found match, except for these, which others have changed.
@@ -71,7 +76,7 @@ impl Reader<'_> {
 
     /// Keeps a row, if the filter accepts it or cannot run yet, or gives it out at once.
     #[inline]
-    fn keep(&mut self, key: i64, view: &RowView, row: &mut Row, filter: Filter, emit: Emit) -> Result<()> {
+    fn keep(&mut self, key: i64, view: &RowView, bytes: &[u8], row: &mut Row, filter: Filter, emit: Emit) -> Result<()> {
         let (first, rest) = self.request.columns.split_at(self.request.filter_columns);
         // A version that is not in the tree is always checked.
         self.request.is_sure.set(self.unsure.as_ref().is_some_and(|unsure| !unsure.contains(&key)));
@@ -92,26 +97,26 @@ impl Reader<'_> {
             if self.request.has_filter && !filter(row)? {
                 return Ok(());
             }
-            let offset = self.request.offset;
-            self.values.extend(first.iter().map(|c| std::mem::replace(&mut row[offset + c], Value::Null)));
-            self.values.extend(rest.iter().map(|c| view.get_value(*c).to_owned()));
-        } else {
-            self.values.extend(self.request.columns.iter().map(|c| view.get_value(*c).to_owned()));
         }
-        self.found.push(Found::Row(key));
+        self.bytes.extend_from_slice(bytes);
+        self.found.push(Found::Row(key, self.bytes.len()));
         Ok(())
+    }
+
+    fn is_full(&self) -> bool {
+        self.found.len() >= self.room || self.bytes.len() >= MAX_BYTES
     }
 
     /// Gives out the rows that were kept. Returns false if no more are wanted.
     fn give_out(&mut self, row: &mut Row, filter: Filter, emit: Emit) -> Result<bool> {
-        let (found, values) = (std::mem::take(&mut self.found), std::mem::take(&mut self.values));
-        let mut values = values.into_iter();
-        for item in found {
+        self.room = (self.room * 4).min(MAX_ROWS);
+        let (mut found, mut bytes) = (std::mem::take(&mut self.found), std::mem::take(&mut self.bytes));
+        let mut start = 0;
+        for item in found.drain(..) {
             let (key, is_checked) = match item {
-                Found::Row(key) => {
-                    for (c, value) in self.request.columns.iter().zip(&mut values) {
-                        row[self.request.offset + c] = value;
-                    }
+                Found::Row(key, end) => {
+                    self.load(&RowView::new(&bytes[start..end], &self.entry.schema)?, self.request.columns, row);
+                    start = end;
                     (key, self.request.filter_is_pure)
                 }
                 Found::Older(key) => {
@@ -131,6 +136,9 @@ impl Reader<'_> {
                 return Ok(false);
             }
         }
+        // Their memory is used again.
+        bytes.clear();
+        (self.found, self.bytes) = (found, if bytes.capacity() > 2 * MAX_BYTES { vec![] } else { bytes });
         Ok(true)
     }
 
@@ -153,18 +161,18 @@ impl Reader<'_> {
                     let key = decode_i64_key(key);
                     result = RowView::new(bytes, &entry.schema).and_then(|view| {
                         if view.xmax() == 0 && visible == Some(view.xmin()) {
-                            return self.keep(key, &view, row, filter, emit);
+                            return self.keep(key, &view, bytes, row, filter, emit);
                         }
                         if vis.is_visible(view.xmin(), view.xmax(), self.snapshot) {
                             visible = Some(view.xmin());
-                            return self.keep(key, &view, row, filter, emit);
+                            return self.keep(key, &view, bytes, row, filter, emit);
                         }
                         if vis.may_have_older_version(view.xmin(), self.snapshot) {
                             self.found.push(Found::Older(key));
                         }
                         Ok(())
                     });
-                    result.is_ok() && !self.is_done && self.found.len() < MAX_ROWS
+                    result.is_ok() && !self.is_done && !self.is_full()
                 })?;
             }
             result?;
@@ -194,14 +202,14 @@ impl Reader<'_> {
                     let key = decode_i64_key(key);
                     result = RowView::new(bytes, &entry.schema).and_then(|view| {
                         if vis.is_visible(view.xmin(), view.xmax(), self.snapshot) {
-                            return self.keep(key, &view, row, filter, emit);
+                            return self.keep(key, &view, bytes, row, filter, emit);
                         }
                         if vis.may_have_older_version(view.xmin(), self.snapshot) {
                             self.found.push(Found::Older(key));
                         }
                         Ok(())
                     });
-                    result.is_ok() && !self.is_done && self.found.len() < MAX_ROWS
+                    result.is_ok() && !self.is_done && !self.is_full()
                 })?;
             }
             result?;
@@ -218,20 +226,23 @@ impl Reader<'_> {
         // Neighbours are often on the same page.
         keys.sort_unstable();
         keys.dedup();
-        for keys in keys.chunks(LOOKUP_ROWS) {
+        let mut keys = &keys[..];
+        while !keys.is_empty() {
+            let (now, later) = keys.split_at(keys.len().min(self.room.min(LOOKUP_ROWS)));
+            keys = later;
             check_query_canceled()?;
             let mut result = Ok(());
             {
                 let vis = db.txn_mgr.visibility_guard();
-                entry.tree.get_many(keys.iter().map(|key| encode_i64_key(*key)), |i, bytes| {
-                    let key = keys[i];
+                entry.tree.get_many(now.iter().map(|key| encode_i64_key(*key)), |i, bytes| {
+                    let key = now[i];
                     let Some(bytes) = bytes else {
                         self.found.push(Found::Older(key));
                         return true;
                     };
                     result = RowView::new(bytes, &entry.schema).and_then(|view| {
                         if vis.is_visible(view.xmin(), view.xmax(), self.snapshot) {
-                            return self.keep(key, &view, row, filter, emit);
+                            return self.keep(key, &view, bytes, row, filter, emit);
                         }
                         if vis.may_have_older_version(view.xmin(), self.snapshot) {
                             self.found.push(Found::Older(key));
@@ -462,7 +473,7 @@ impl QueryDatabase for Part<'_> {
     }
 
     fn scan(&self, request: &ScanRequest, row: &mut Row, filter: Filter, emit: Emit) -> Result<()> {
-        let mut reader = Reader { db: self.db, entry: self.entry, snapshot: self.snapshot, request, found: vec![], values: vec![], is_done: false, unsure: None };
+        let mut reader = Reader { db: self.db, entry: self.entry, snapshot: self.snapshot, request, found: vec![], bytes: vec![], room: FIRST_ROWS, is_done: false, unsure: None };
         reader.scan(self.start.as_deref(), self.end.as_deref(), row, filter, emit)
     }
 
@@ -595,7 +606,7 @@ impl Database {
         filter: Filter,
         emit: Emit,
     ) -> Result<()> {
-        let mut reader = Reader { db: self, entry, snapshot, request, found: vec![], values: vec![], is_done: false, unsure: None };
+        let mut reader = Reader { db: self, entry, snapshot, request, found: vec![], bytes: vec![], room: FIRST_ROWS, is_done: false, unsure: None };
         let type_of = |column: usize| request.table.type_of(column);
         let padded = with_blanks(request.table, request.access)?;
         let keys = match padded.as_ref().unwrap_or(request.access) {

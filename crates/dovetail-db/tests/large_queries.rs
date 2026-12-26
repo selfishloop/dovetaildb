@@ -212,3 +212,47 @@ fn the_setting() {
         assert_eq!(show(value).unwrap_err().sqlstate(), "22023", "{value}");
     }
 }
+
+/// Rows are kept as bytes before they are given out, in groups that grow, and columns are taken out of them.
+#[test]
+fn rows_of_all_sizes_come_out_whole() {
+    let path = std::env::temp_dir().join(format!("dovetail_row_sizes_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&path);
+    std::fs::create_dir_all(&path).unwrap();
+    let db = std::sync::Arc::new(dovetail_db::Database::open(path.join("db"), Default::default()).unwrap());
+    let mut c = dovetail_db::Connection::new(db.clone());
+    c.execute_sql("CREATE TABLE t (id INT PRIMARY KEY, a TEXT, n INT, b TEXT, d NUMERIC)").unwrap();
+    // Every value can be told from the key: some are NULL, some empty and some larger than a page.
+    let (a, b) = ("CASE i % 5 WHEN 0 THEN NULL WHEN 1 THEN '' ELSE 'a' || i END", "CASE WHEN i % 97 = 0 THEN repeat(md5(i::text), 1500) WHEN i % 3 = 0 THEN NULL ELSE 'b' || i END");
+    c.execute_sql(&format!("INSERT INTO t SELECT i, {a}, CASE WHEN i % 7 > 0 THEN i END, {b}, i / 8.0 FROM generate_series(1, 6000) i")).unwrap();
+    c.execute_sql("CREATE INDEX t_n ON t (n)").unwrap();
+    let mut other = dovetail_db::Connection::new(db.clone());
+    other.execute_sql("BEGIN ISOLATION LEVEL REPEATABLE READ").unwrap();
+    other.execute_sql("SELECT count(*) FROM t").unwrap();
+    // The other one must see the older versions between the others.
+    c.execute_sql("UPDATE t SET a = 'new', b = 'new' WHERE id % 11 = 0").unwrap();
+    c.execute_sql("DELETE FROM t WHERE id % 13 = 0").unwrap();
+    let right = |from: &str| format!("SELECT i, {a}, CASE WHEN i % 7 > 0 THEN i END, {b}, i / 8.0 FROM generate_series(1, 6000) i {from}");
+    for (columns, order) in [("id, a, n, b, d", ""), ("d, b, a, id, n", ""), ("id, a, n, b, d", " DESC")] {
+        for (limit, rows) in [("", 6000), (" LIMIT 1", 1), (" LIMIT 16", 16), (" LIMIT 17", 17), (" LIMIT 700", 700)] {
+            let of = |list: &str| list.replace("id", "i");
+            let from = format!("ORDER BY i{order}{limit}");
+            let expected = other.execute_sql(&format!("SELECT {} FROM ({}) s(i, a, n, b, d) ORDER BY i{order}", of(columns), right(&from))).unwrap().rows;
+            let sql = format!("SELECT {columns} FROM t ORDER BY id{order}{limit}");
+            assert_eq!(expected.len(), rows);
+            assert!(other.execute_sql(&sql).unwrap().rows == expected, "{sql}");
+            let query = other.prepare(&sql).unwrap();
+            let mut cursor = other.open_prepared_cursor(&query, &[]).unwrap();
+            for row in &expected {
+                assert!(cursor.next_row().unwrap().as_ref() == Some(row), "cursor: {sql}");
+            }
+            assert!(cursor.next_row().unwrap().is_none());
+        }
+    }
+    // The same column twice, and rows that an index finds.
+    let twice = other.execute_sql("SELECT a, id, a FROM t WHERE n BETWEEN 100 AND 900 ORDER BY id").unwrap().rows;
+    let expected = other.execute_sql(&format!("SELECT a, i, a FROM ({}) s(i, a, n, b, d) WHERE n BETWEEN 100 AND 900 ORDER BY i", right(""))).unwrap().rows;
+    assert!(twice.len() > 600 && twice == expected);
+    drop((c, other, db));
+    let _ = std::fs::remove_dir_all(&path);
+}

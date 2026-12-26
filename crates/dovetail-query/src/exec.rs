@@ -69,6 +69,20 @@ pub fn run(plan: &Plan, parent: Option<&Scope>, env: &Env, takes: bool, sink: Em
                 _ => Ok(true),
             }
         }),
+        Plan::Project { input, exprs } if gives_columns_of_a_scan(input, exprs) => {
+            // Every row that a scan gives has all columns again, so these can be taken. The memory of the
+            // values goes back and forth.
+            let mut out = vec![Value::Null; exprs.len()];
+            run(input, parent, env, false, &mut |row| {
+                out.resize(exprs.len(), Value::Null);
+                for (value, e) in out.iter_mut().zip(exprs) {
+                    if let Expr::Column(c) = e {
+                        std::mem::swap(value, &mut row[*c]);
+                    }
+                }
+                hand_on(sink, &mut out)
+            })
+        }
         Plan::Project { input, exprs } => {
             let mut out = Vec::with_capacity(exprs.len());
             run(input, parent, env, false, &mut |row| {
@@ -590,6 +604,17 @@ fn begins_with_join(plan: &Plan) -> bool {
             _ => return false,
         }
     }
+}
+
+/// If `exprs` are columns of the rows that a scan gives, each of them once.
+fn gives_columns_of_a_scan(input: &Plan, exprs: &[Expr]) -> bool {
+    let is_scan = matches!(input, Plan::Source { source, .. } if matches!(**source, Source::Scan(_)));
+    let is_new = |(i, e): (usize, &Expr)| match e {
+        Expr::Column(c) => !exprs[..i].iter().any(|e| matches!(e, Expr::Column(other) if other == c)),
+        _ => false,
+    };
+    // With very many columns looking for the same ones takes longer than it saves.
+    is_scan && exprs.len() <= 64 && exprs.iter().enumerate().all(is_new)
 }
 
 pub(crate) fn is_join(source: &Source) -> bool {
