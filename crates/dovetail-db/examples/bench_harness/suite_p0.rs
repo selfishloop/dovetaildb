@@ -499,7 +499,8 @@ fn contended_oltp_dt(db_path: &Path) -> WorkerResult {
                 let mut consec = 0u32;
                 loop {
                     let res = (|| -> dovetail_common::Result<()> {
-                        conn.begin()?;
+                        // READ COMMITTED, the default, would let a change between the reads and the updates get lost.
+                        conn.execute_sql("BEGIN ISOLATION LEVEL REPEATABLE READ")?;
                         let r1 = conn.execute_prepared(&sel_c, &[Value::Int64(id1)])?;
                         let r2 = conn.execute_prepared(&sel_c, &[Value::Int64(id2)])?;
                         let b1 = match r1.rows[0][0] {

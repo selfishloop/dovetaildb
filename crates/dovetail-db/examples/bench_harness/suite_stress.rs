@@ -628,7 +628,7 @@ fn long_snapshot_gc_dt(db_path: &Path) -> WorkerResult {
     writer.commit().unwrap();
 
     // Open long-lived snapshot reader
-    reader.begin().unwrap();
+    reader.execute_sql("BEGIN ISOLATION LEVEL REPEATABLE READ").unwrap();
     let init_sum = reader.execute_sql("SELECT SUM(val) FROM hot").unwrap().rows[0][0].clone();
     assert_eq!(crate::platform::whole(&init_sum), 500_500);
 
