@@ -30,7 +30,7 @@ Large sorts, joins and groups go to temporary files. These must still fit in mem
 ## 4. Checkpoints and pauses
 
 - **The log grows while a write transaction stays open.** A checkpoint needs a moment without uncommitted changes. New write transactions wait up to 100 ms for one, and then it is tried again 5 seconds later at the earliest. If there is no such moment, `checkpoint()` still returns `Ok`.
-- **Single writes can take a second under heavy mixed load on Windows.** In a test of one hour the longest took 1.16 s. On Linux it was 0.70 s.
+- **Writes on Windows get slower during hours of heavy mixed load.** In a test of 8 hours the slowest 1 % took 283 ms in the third and fourth hour and 963 ms in the last two. The longest single write took 4.3 s, and 2 statements ended with a lock timeout (SQLSTATE 55P03, after 5 s). On Linux the longest write took 2.4 s and no statement failed.
 
 ## 5. Processes and network
 
@@ -64,11 +64,11 @@ Under one hour of mixed load on Linux, reads through an index took 9.4 ms on ave
 
 RAM is higher than that of SQLite in most small scenarios. Reading 1M whole rows takes 1.9 to 2.1 times as long as with `beta.2`. The complete list is in [BETA3_COMPARISON.md](BETA3_COMPARISON.md).
 
-## 8. What was not tested
+## 8. What was not tested or failed
 
 | Test | State |
 |---|---|
-| 8 hours of mixed load, Linux and Windows | RUNNING since 2026-12-27. TODO: result |
+| 8 hours of mixed load without a failed statement on Windows | FAIL: 2 lock timeouts, see [BETA3_COMPARISON.md](BETA3_COMPARISON.md#mixed-load). Linux: PASS |
 | 24 and 48 hours of mixed load | NOT RUN |
 | Machines with 16 or 32 vCPUs | NOT RUN |
 | Speed on macOS | NOT RUN |

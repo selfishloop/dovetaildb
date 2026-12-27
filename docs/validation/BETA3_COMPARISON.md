@@ -37,7 +37,7 @@ The failed check cancels a query after 80 ms, which takes 86 ms on that machine,
 
 The bindings for C, Python and Node.js pass on both systems. They were tested with the fix that came after `66a8f24`: a transaction with an error can no longer be committed.
 
-8 hours of mixed load: RUNNING since 2026-12-27. TODO: result.
+8 hours of mixed load: PASS on Linux, **FAIL on Windows** with 2 lock timeouts and no wrong or lost data, see [Mixed load](#mixed-load).
 
 ## Known gaps
 
@@ -82,6 +82,29 @@ DovetailDB had 8.1 million rows at the end and PostgreSQL 5.4 million, because i
 | Longest checkpoint | 635 s | 65 s |
 | Peak RAM | 198 MB | 239 MB |
 | Peak disk | 3,269 MB | 1,220 MB |
+
+**8 hours, PG Wire, `b09d560`, Linux (Google) and Windows (Azure), 2026-12-27.** The same work: 2 hours of part 1, 4 of part 2, 2 of part 3. Speeds and the slowest 1 % are medians of short samples taken every 5 minutes.
+
+| | Linux | Windows |
+|---|---:|---:|
+| Result | PASS | **FAIL** |
+| Problems | 0 | 2 lock timeouts |
+| Operations | 879.7 million | 328.5 million |
+| Part 1, short work, per second | 58,925 | 29,158 |
+| Part 2, first two hours, per second | 22,664 | 5,331 |
+| Part 2, last two hours, per second | 20,892 | 3,163 |
+| Part 3, with long transactions, per second | 17,306 | 2,579 |
+| Part 1, short work, slowest 1 % of writes | 3 ms | 7 ms |
+| Part 2, first two hours, slowest 1 % of writes | 12 ms | 283 ms |
+| Part 2, last two hours, slowest 1 % of writes | 12 ms | 893 ms |
+| Part 3, with long transactions, slowest 1 % of writes | 16 ms | 963 ms |
+| Longest single write | 2.4 s | 4.3 s |
+| Peak RAM | 956 MB | 330 MB |
+| Rows compared after the server was killed | all the same | all the same |
+
+On Windows two transfers ended with SQLSTATE 55P03 after 27,838 and 28,458 seconds, because they had waited 5 seconds for a row lock. The slowdown on Windows is not solved: checkpoints came every 30 to 60 seconds in the first 40 minutes of part 2 and every 270 to 470 seconds in the last half hour.
+
+Two earlier runs of 8 hours: `66a8f24` passed on Linux and failed on Windows with 1 lock timeout. `de9f7bb` passed on Linux with 828 million operations and a peak RAM of 780 MB; on Windows it was stopped after 6 hours and 11 minutes with 12 lock timeouts, and its rows were not compared.
 
 ## Embedded, against SQLite and beta 2 (1M rows)
 
