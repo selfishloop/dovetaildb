@@ -13,6 +13,10 @@ use dovetail_common::{Result, SqlType, Value};
 use dovetail_db::{Args, Connection, Database, DatabaseOptions, Sink};
 use dovetail_query::cast::{value_text, Names};
 
+#[path = "../../dovetail-pgwire/tests/last_digit/mod.rs"]
+mod last_digit;
+use last_digit::differs_in_last_digit;
+
 #[derive(Default)]
 struct Lines {
     columns: Option<Vec<SqlType>>,
@@ -101,6 +105,7 @@ fn run_file(path: &Path, outcome: &Mutex<Outcome>) {
         let types = lines.get(i + 2).and_then(|l| l.strip_prefix(": ")).unwrap_or("");
         total += 1;
         let kind = match () {
+            _ if got_types == types && differs_in_last_digit(&format!("{name} result {case}"), &got, want) => 3,
             _ if without_code(&got) != without_code(want) => 0,
             _ if got != want => 1,
             _ if got_types != types => 2,
@@ -134,11 +139,7 @@ fn results_match_postgresql() {
     files.retain(|p| p.extension().is_some_and(|e| e == "txt") && !p.ends_with("known_failures.txt") && p.to_string_lossy().contains(&only));
     files.sort();
     let known_path = dir.join("tests/sql_known_failures.txt");
-    let mut known: BTreeSet<String> = std::fs::read_to_string(&known_path).unwrap_or_default().lines().map(str::to_owned).collect();
-    if cfg!(windows) {
-        // The last digit of some functions is another one in the mathematical library of Windows.
-        known.extend(include_str!("../../dovetail-pgwire/tests/sql_windows_failures.txt").lines().map(str::to_owned));
-    }
+    let known: BTreeSet<String> = std::fs::read_to_string(&known_path).unwrap_or_default().lines().map(str::to_owned).collect();
 
     let (outcome, next) = (Mutex::new(Outcome::default()), AtomicUsize::new(0));
     std::thread::scope(|scope| {

@@ -16,6 +16,8 @@
 //! What does not match yet is listed in `known_failures.txt`. The test fails when something else
 //! stops matching, and also when a listed case matches, so that the list only gets shorter.
 //!
+//! Outside Linux, the last digits of some functions may differ, see `last_digit`.
+//!
 //! - `DOVETAIL_SQL_UPDATE=1` rewrites that list.
 //! - `DOVETAIL_SQL_REPORT=<file>` writes the differences to a file.
 //! - `DOVETAIL_SQL_ONLY=<text>` runs only the files with that text in their name.
@@ -29,6 +31,9 @@ use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
+
+mod last_digit;
+use last_digit::differs_in_last_digit;
 
 type Io<T> = std::io::Result<T>;
 
@@ -288,12 +293,8 @@ fn results_match_postgresql() {
         return record(&std::env::var("DOVETAIL_PG_REF_ADDR").expect("DOVETAIL_PG_REF_ADDR"));
     }
     let known_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/sql/known_failures.txt");
-    let mut known: BTreeSet<String> =
+    let known: BTreeSet<String> =
         std::fs::read_to_string(&known_path).unwrap_or_default().lines().map(str::to_owned).collect();
-    if cfg!(windows) {
-        // The last digit of some functions is another one in the mathematical library of Windows.
-        known.extend(include_str!("sql_windows_failures.txt").lines().map(str::to_owned));
-    }
     let (mut failed, mut ran) = (BTreeSet::new(), BTreeSet::new());
     let (mut report, mut summary) = (String::new(), String::new());
     for path in files() {
@@ -318,7 +319,9 @@ fn results_match_postgresql() {
             let Some(want) = lines.get(i + 1).and_then(|l| l.strip_prefix("= ")) else { continue };
             let types = lines.get(i + 2).and_then(|l| l.strip_prefix(": ")).unwrap_or("");
             total += 1;
-            let kind = if without_code(&got.result) != without_code(want) {
+            let kind = if got.types == types && differs_in_last_digit(&format!("{name} result {case}"), &got.result, want) {
+                usize::MAX
+            } else if without_code(&got.result) != without_code(want) {
                 0
             } else if got.result != want {
                 1
