@@ -1,6 +1,6 @@
 # Beta 3 compared with SQLite, PostgreSQL 18 and beta 2
 
-Measured on 2026-12-27 with commit `a2ee05a`, whose engine is the same as in `v0.2.0-beta.3`. All figures are medians. A **bold** figure of another database is more than 2 % better than ours. Raw data and scripts: [cloud/beta3_a2ee05a/](cloud/beta3_a2ee05a/). The purchasing application, the drivers and the bindings were tested a day earlier with `66a8f24`: [cloud/beta3_66a8f24/](cloud/beta3_66a8f24/).
+Measured on 2026-12-27 with commit `a2ee05a`. `v0.2.0-beta.3` has two later changes for writes on Windows (`5b54860`, `b09d560`); what was measured with or after them says so. All figures are medians. A **bold** figure of another database is more than 2 % better than ours. Raw data and scripts: [cloud/beta3_a2ee05a/](cloud/beta3_a2ee05a/). The purchasing application, the drivers and the bindings were tested a day earlier with `66a8f24`: [cloud/beta3_66a8f24/](cloud/beta3_66a8f24/).
 
 The server ran with its defaults, a cache of 128 MB and checkpoints at 64 MB; embedded, these are 64 MB and 32 MB.
 
@@ -14,8 +14,8 @@ The server ran with its defaults, a cache of 128 MB and checkpoints at 64 MB; em
 
 | Check | Linux | Windows |
 |---|---|---|
-| Workspace tests | 340 passed, 0 failed | 340 passed, 0 failed |
-| Tests with injected failures (Linux: `ca5df73`) | 236 passed, 0 failed | 236 passed, 0 failed |
+| Workspace tests (`b09d560`) | 342 passed, 0 failed | 342 passed, 0 failed |
+| Tests with injected failures (`b09d560`) | 238 passed, 0 failed | 238 passed, 0 failed |
 | SQLancer, 6 checks of 10 minutes | 2.3 million statements, no wrong answer, no crash | NOT RUN |
 | Rehearsal, 10 minutes of mixed work | PASS, 37,559 ops/s, 0 problems, RAM peak 211.6 MiB | 3 runs, all PASS, 18,141 / 24,034 / 25,043 ops/s, 0 problems, RAM peak 190.5-206.2 MiB |
 | Longest insert in the rehearsal | 124 ms | 1.03 s |
@@ -46,7 +46,42 @@ The bindings for C, Python and Node.js pass on both systems. They were tested wi
 - `EXISTS` takes 2.3 times as long as PostgreSQL on Linux; `LIKE`, window functions, a simple filter and a join of two tables are also behind there.
 - The file is 19 % larger than that of SQLite in the 1M row test, and RAM is higher in most small scenarios.
 - Reopening with 100K rows in the log, `LIMIT 10` repeated 20,000 times, and the encrypted database are slower than SQLite (its database is not encrypted here).
-- Some writes on Windows wait for up to a second under the mixed load of the rehearsal. The slowest of its three runs came right after other measurements; the cause was not found. The sizes of cache and checkpoints are not it: in alternating runs, 128 and 64 MB reached 24,034 and 25,043 ops/s, and 64 and 32 MB 23,425 and 23,230.
+- Some writes on Windows wait for up to a second under the mixed load of the rehearsal. The slowest of its three runs came right after other measurements; the causes were found later, see [Mixed load](#mixed-load). The sizes of cache and checkpoints are not it: in alternating runs, 128 and 64 MB reached 24,034 and 25,043 ops/s, and 64 and 32 MB 23,425 and 23,230.
+
+## Mixed load
+
+32 connections do short reads and updates for 15 minutes, then all kinds of work for 30, then the same next to long transactions for 15. All rows are checked at the end.
+
+**Against PostgreSQL 18.7, Linux, PG Wire, 1 hour each.** DovetailDB ran with `5b54860`, PostgreSQL with its defaults except for 250 connections. Both had 0 problems. For PostgreSQL only the number and sum of the rows were compared at the end.
+
+| | DovetailDB | PostgreSQL |
+|---|---:|---:|
+| Operations in the hour | **122.4 million** | 78.2 million |
+| Part 1, short work, per second | **59,256** | 39,700 |
+| Part 2, all kinds of work, per second | **26,826** | 16,392 |
+| Part 3, with long transactions, per second | **22,367** | 13,791 |
+| Read of an account, average / longest | **0.34** / 159 ms | 0.84 / **153 ms** |
+| Insert, average / longest | **2.98** / 699 ms | 4.54 / **473 ms** |
+| Update, average / longest | **2.88** / 619 ms | 4.48 / **473 ms** |
+| Document search, average / longest | **2.65** / 293 ms | 12.17 / **182 ms** |
+| Document write, average / longest | 5.55 / **421 ms** | **4.60** / 715 ms |
+| Read through an index, average / longest | 9.43 / 192 ms | **4.39** / **157 ms** |
+| Peak RAM | **321 MB** | 474 MB |
+| Peak disk | 2,645 MB | **1,822 MB** |
+
+DovetailDB had 8.1 million rows at the end and PostgreSQL 5.4 million, because it did more work in the same time.
+
+**Windows, PG Wire, 1 hour each, before and after the two changes.** Pages of a checkpoint were written one after the other, and pages that did not fit in memory were written to a temporary file again each time they were only read.
+
+| | Before | `b09d560` |
+|---|---:|---:|
+| Part 2, per second | 6,800 | 10,067 |
+| Part 3, per second | 3,343 | 6,473 |
+| Slowest 1 % of writes, part 2 / part 3 | 277 / 805 ms | 70 / 306 ms |
+| Longest single write | not evaluated | 1.16 s |
+| Longest checkpoint | 635 s | 65 s |
+| Peak RAM | 198 MB | 239 MB |
+| Peak disk | 3,269 MB | 1,220 MB |
 
 ## Embedded, against SQLite and beta 2 (1M rows)
 

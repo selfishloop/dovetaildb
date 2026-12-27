@@ -1,7 +1,7 @@
 # DovetailDB — Known Limitations
 
-- **Version:** `v0.2.0-beta.3`, engine code of `ca5df73`
-- **Last updated:** 2026-12-26
+- **Version:** `v0.2.0-beta.3`, engine code of `b09d560`
+- **Last updated:** 2026-12-27
 
 Machines: Linux on Google `n2-standard-4`, Windows on Azure `Standard_D4s_v5`, 4 vCPUs each. All measurements are in [BETA3_COMPARISON.md](BETA3_COMPARISON.md).
 
@@ -30,7 +30,7 @@ Large sorts, joins and groups go to temporary files. These must still fit in mem
 ## 4. Checkpoints and pauses
 
 - **The log grows while a write transaction stays open.** A checkpoint needs a moment without uncommitted changes. New write transactions wait up to 100 ms for one, and then it is tried again 5 seconds later at the earliest. If there is no such moment, `checkpoint()` still returns `Ok`.
-- **Single writes can take seconds under heavy mixed load on Windows.** In a test of 10 minutes the longest insert took 2.05 s and the longest write of a large text 2.60 s. On Linux it was 163 ms and 62 ms.
+- **Single writes can take a second under heavy mixed load on Windows.** In a test of one hour the longest took 1.16 s. On Linux it was 0.70 s.
 
 ## 5. Processes and network
 
@@ -59,6 +59,8 @@ Large sorts, joins and groups go to temporary files. These must still fit in mem
 | `LIKE`, server | Linux | 67.1 ms | PostgreSQL 47.9 ms |
 | Window function, server | Linux | 65.8 ms | PostgreSQL 54.6 ms |
 | Transactions, 32 connections, server | Windows | 9,040/s | PostgreSQL 9,306/s with its default sync |
+
+Under one hour of mixed load on Linux, reads through an index took 9.4 ms on average against 4.4 ms on PostgreSQL, writes of documents 5.5 against 4.6 ms, and the disk use rose to 2,645 against 1,822 MB.
 
 RAM is higher than that of SQLite in most small scenarios. Reading 1M whole rows takes 1.9 to 2.1 times as long as with `beta.2`. The complete list is in [BETA3_COMPARISON.md](BETA3_COMPARISON.md).
 
