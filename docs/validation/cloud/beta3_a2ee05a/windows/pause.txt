@@ -1,0 +1,4 @@
+writers 1 commits/s 505 p50 1.54 p99 4.26 p99.9 79.7 max 396.2 ms, over 100 ms: 29, checkpoints Some("Int64(2)")
+writers 8 commits/s 3719 p50 1.78 p99 7.74 p99.9 34.4 max 97.9 ms, over 100 ms: 0, checkpoints Some("Int64(3)")
+writers 1 commits/s 484 p50 1.63 p99 4.41 p99.9 48.8 max 509.9 ms, over 100 ms: 25, checkpoints Some("Int64(2)")
+writers 8 commits/s 3615 p50 1.83 p99 8.07 p99.9 36.0 max 101.3 ms, over 100 ms: 8, checkpoints Some("Int64(3)")

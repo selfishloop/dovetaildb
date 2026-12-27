@@ -1,6 +1,6 @@
 # DovetailDB — Known Limitations
 
-- **Version:** `v0.2.0-beta.3`, engine code of `66a8f24`
+- **Version:** `v0.2.0-beta.3`, engine code of `ca5df73`
 - **Last updated:** 2026-12-26
 
 Machines: Linux on Google `n2-standard-4`, Windows on Azure `Standard_D4s_v5`, 4 vCPUs each. All measurements are in [BETA3_COMPARISON.md](BETA3_COMPARISON.md).
@@ -47,26 +47,26 @@ Large sorts, joins and groups go to temporary files. These must still fit in mem
 
 | Work | System | DovetailDB | Other |
 |---|---|---:|---:|
-| Triggers with foreign keys, embedded | Linux | 188.4 ms | SQLite 72.5 ms |
-| Triggers with foreign keys, embedded | Windows | 270.2 ms | SQLite 136.2 ms |
-| Reopening with 100K rows in the log | Linux | 7.4 ms | SQLite 4.3 ms |
-| Reopening with 100K rows in the log | Windows | 23.4 ms | SQLite 15.0 ms |
-| `LIMIT 10`, 20,000 times, embedded | Linux | 83.3 ms | SQLite 63.8 ms |
-| `LIMIT 10`, 20,000 times, embedded | Windows | 110.9 ms | SQLite 93.2 ms |
+| Triggers with foreign keys, embedded | Linux | 190.8 ms | SQLite 74.6 ms |
+| Triggers with foreign keys, embedded | Windows | 258.1 ms | SQLite 103.0 ms |
+| Reopening with 100K rows in the log | Linux | 8.2 ms | SQLite 4.7 ms |
+| Reopening with 100K rows in the log | Windows | 22.3 ms | SQLite 14.2 ms |
+| `LIMIT 10`, 20,000 times, embedded | Linux | 90.4 ms | SQLite 68.4 ms |
+| `LIMIT 10`, 20,000 times, embedded | Windows | 112.2 ms | SQLite 90.4 ms |
 | Size of the file, 1M rows | both | 38.2 MB | SQLite 32.0 MB |
-| `EXISTS`, server | Linux | 16.4 ms | PostgreSQL 6.8 ms |
-| `EXISTS`, server | Windows | 19.6 ms | PostgreSQL 11.7 ms |
-| `LIKE`, server | Linux | 65.2 ms | PostgreSQL 46.8 ms |
-| Window function, server | Linux | 65.0 ms | PostgreSQL 53.6 ms |
-| Transactions, 32 connections, server | Windows | 9,366/s | PostgreSQL 10,182/s with its default sync |
+| `EXISTS`, server | Linux | 16.9 ms | PostgreSQL 7.3 ms |
+| `EXISTS`, server | Windows | 19.4 ms | PostgreSQL 11.6 ms |
+| `LIKE`, server | Linux | 67.1 ms | PostgreSQL 47.9 ms |
+| Window function, server | Linux | 65.8 ms | PostgreSQL 54.6 ms |
+| Transactions, 32 connections, server | Windows | 9,040/s | PostgreSQL 9,306/s with its default sync |
 
-RAM is higher than that of SQLite in most small scenarios. Reading 1M whole rows takes 1.8 to 2.0 times as long as with `beta.2`. The complete list is in [BETA3_COMPARISON.md](BETA3_COMPARISON.md).
+RAM is higher than that of SQLite in most small scenarios. Reading 1M whole rows takes 1.9 to 2.1 times as long as with `beta.2`. The complete list is in [BETA3_COMPARISON.md](BETA3_COMPARISON.md).
 
 ## 8. What was not tested
 
 | Test | State |
 |---|---|
-| 8 hours of mixed load, Linux and Windows | RUNNING since 2026-12-26. TODO: result |
+| 8 hours of mixed load, Linux and Windows | RUNNING since 2026-12-27. TODO: result |
 | 24 and 48 hours of mixed load | NOT RUN |
 | Machines with 16 or 32 vCPUs | NOT RUN |
 | Speed on macOS | NOT RUN |

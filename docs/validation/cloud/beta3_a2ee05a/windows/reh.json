@@ -1,0 +1,7 @@
+{
+  "os": "windows-x86_64",
+  "profile": "soak",
+  "results": [
+    {"id": 60, "name": "Endurance, three phases, 600 s", "category": "reliability", "status": "PASS", "elapsed_ms": 608608.245, "primary_metric": "18141 ops/s", "p50_us": 0.000, "p95_us": 0.000, "p99_us": 0.000, "server_rss_mib": 182.641, "server_peak_rss_mib": 190.492, "server_cpu_ms": 932828.125, "server_threads": 35, "server_handles": 214, "details": "11041065 ops, 0 problems, 428 conflicts repeated, 29082 transfers, 40574 rollbacks, 63 cancelled, 22 long snapshots, 328 reconnects | reopen 82 ms, 100000 accounts, 1669416 items, 43869 documents, 1920 large texts compared, integrity_check 1.1 s | RSS start 5, end 183, after checkpoint 183 MiB, versions left 0, FDs 78 -> 214 | first problems: []"}
+  ]
+}

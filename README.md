@@ -11,7 +11,7 @@
 [![CI](https://img.shields.io/github/actions/workflow/status/selfishloop/dovetaildb/ci.yml?branch=main&style=for-the-badge&logo=githubactions&logoColor=white&label=CI)](https://github.com/selfishloop/dovetaildb/actions/workflows/ci.yml)
 [![Release: v0.2.0-beta.3](https://img.shields.io/badge/Release-v0.2.0--beta.3-F7941D?style=for-the-badge)](https://github.com/selfishloop/dovetaildb/releases)
 [![Language: Rust](https://img.shields.io/badge/Rust-Zero_Dependencies-0A2240?style=for-the-badge&logo=rust&logoColor=white)](Cargo.toml)
-[![Tests: 334 Passing](https://img.shields.io/badge/Tests-334_Passing-10B981?style=for-the-badge)](#-build-test--benchmarks)
+[![Tests: 340 Passing](https://img.shields.io/badge/Tests-340_Passing-10B981?style=for-the-badge)](#-build-test--benchmarks)
 [![C-ABI](https://img.shields.io/badge/C--ABI-dovetail.h%20%7C%20Python%20%7C%20Node.js-0066CC?style=for-the-badge)](include/dovetail.h)
 [![PG Wire v3](https://img.shields.io/badge/PostgreSQL_Wire-v3.0_Experimental-0099E5?style=for-the-badge&logo=postgresql&logoColor=white)](crates/dovetail-pgwire)
 [![Encryption](https://img.shields.io/badge/AEAD-ChaCha20--Poly1305-F7941D?style=for-the-badge)](#-data-integrity--power-loss-durability)
@@ -39,27 +39,27 @@ Medians on cloud machines with 4 vCPUs and 1M rows. Linux and Windows ran on dif
 
 | Work | Linux: DovetailDB | PostgreSQL | Windows: DovetailDB | PostgreSQL |
 | :--- | ---: | ---: | ---: | ---: |
-| Reads by key, 32 connections, per second | **166,533** | 62,840 | **111,150** | 71,493 |
-| Updates, 32 connections, per second | **46,126** | 28,244 | **13,410** | 10,314 |
-| Transactions, 32 connections, per second | **27,601** | 12,915 | 9,366 | **10,182** |
-| Join of 3 tables | **165 ms** | 212 ms | **185 ms** | 309 ms |
-| `EXISTS` | 16.4 ms | **6.8 ms** | 19.6 ms | **11.7 ms** |
-| Peak RAM | **89 MiB** | 197 MiB | **76 MiB** | 249 MiB |
+| Reads by key, 32 connections, per second | **159,847** | 56,858 | **113,109** | 72,259 |
+| Updates, 32 connections, per second | **42,987** | 27,548 | **12,176** | 9,608 |
+| Transactions, 32 connections, per second | **26,299** | 12,616 | 9,040 | **9,306** |
+| Join of 3 tables | **180 ms** | 230 ms | **198 ms** | 300 ms |
+| `EXISTS` | 16.9 ms | **7.3 ms** | 19.4 ms | **11.6 ms** |
+| Peak RAM | **91 MiB** | 197 MiB | **78 MiB** | 249 MiB |
 | Disk | **36 MiB** | 106 MiB | **36 MiB** | 106 MiB |
 
 **Embedded, against SQLite (WAL)**
 
 | Work | Linux: DovetailDB | SQLite | Windows: DovetailDB | SQLite |
 | :--- | ---: | ---: | ---: | ---: |
-| Reads by key, per second | **1,680,875** | 479,778 | **1,446,803** | 327,980 |
-| Durable writes, 8 connections, per second | **24,169** | 3,330 | **4,834** | 334 |
-| Join of 3 tables | **167 ms** | 628 ms | **186 ms** | 775 ms |
-| Load | 951 ms | **914 ms** | **1,454 ms** | 1,570 ms |
-| Triggers with foreign keys | 188 ms | **73 ms** | 270 ms | **136 ms** |
-| Peak RAM | 97 MB | **84 MB** | 90 MB | **85 MB** |
+| Reads by key, per second | **1,534,076** | 479,803 | **1,475,140** | 334,716 |
+| Durable writes, 8 connections, per second | **21,057** | 2,872 | **4,029** | 303 |
+| Join of 3 tables | **187 ms** | 810 ms | **182 ms** | 658 ms |
+| Load | 941 ms | **912 ms** | **1,330 ms** | 1,460 ms |
+| Triggers with foreign keys | 191 ms | **75 ms** | 258 ms | **103 ms** |
+| Peak RAM | 98 MB | **84 MB** | 89 MB | **85 MB** |
 | Disk | 38 MB | **32 MB** | 38 MB | **32 MB** |
 
-In our 32 embedded scenarios, DovetailDB is at least as fast as SQLite (within 2 %) in 26 on Linux and 27 on Windows.
+In our 32 embedded scenarios, DovetailDB is at least as fast as SQLite (within 2 %) in 25 on Linux and 26 on Windows.
 
 All scenarios, the slower ones too, with settings and raw data: [BETA3_COMPARISON.md](docs/validation/BETA3_COMPARISON.md). [BENCHMARKS.md](docs/BENCHMARKS.md) is the report of `v0.2.0-beta.1`.
 

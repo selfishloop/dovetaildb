@@ -1,0 +1,115 @@
+   Compiling dovetail-common v0.2.0-beta.2 (C:\DovetailBench\w61\new\crates\dovetail-common)
+   Compiling dovetail-json v0.2.0-beta.2 (C:\DovetailBench\w61\new\crates\dovetail-json)
+   Compiling dovetail-sql v0.2.0-beta.2 (C:\DovetailBench\w61\new\crates\dovetail-sql)
+   Compiling dovetail-wal v0.2.0-beta.2 (C:\DovetailBench\w61\new\crates\dovetail-wal)
+   Compiling dovetail-query v0.2.0-beta.2 (C:\DovetailBench\w61\new\crates\dovetail-query)
+   Compiling dovetail-txn v0.2.0-beta.2 (C:\DovetailBench\w61\new\crates\dovetail-txn)
+warning: use of deprecated method `std::sync::atomic::Atomic::<usize>::fetch_update`: renamed to `try_update` for consistency
+  --> crates\dovetail-query\src\parallel.rs:32:25
+   |
+32 |         let _ = HELPERS.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
+   |                         ^^^^^^^^^^^^
+   |
+   = note: `#[warn(deprecated)]` on by default
+help: replace the use of the deprecated method
+   |
+32 -         let _ = HELPERS.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
+32 +         let _ = HELPERS.try_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
+   |
+
+   Compiling dovetail-storage v0.2.0-beta.2 (C:\DovetailBench\w61\new\crates\dovetail-storage)
+warning: function `size_of_rows` is never used
+  --> crates\dovetail-query\src\exec.rs:23:4
+   |
+23 | fn size_of_rows(rows: &[Row]) -> usize {
+   |    ^^^^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `emit_all` is never used
+   --> crates\dovetail-query\src\exec.rs:252:4
+    |
+252 | fn emit_all(rows: Vec<Row>, sink: Emit) -> Result<bool> {
+    |    ^^^^^^^^
+
+   Compiling dovetail-db v0.2.0-beta.2 (C:\DovetailBench\w61\new\crates\dovetail-db)
+warning: unused import: `AtomicU64`
+  --> crates\dovetail-db\src\lib.rs:34:48
+   |
+34 | use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+   |                                                ^^^^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: constant `FIRST_TEMPORARY` is never used
+  --> crates\dovetail-db\src\catalog.rs:36:18
+   |
+36 | pub(crate) const FIRST_TEMPORARY: TableId = 1 << 30;
+   |                  ^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `sequence_name` is never used
+   --> crates\dovetail-db\src\definitions.rs:380:15
+    |
+380 | pub(crate) fn sequence_name(sequence: &Sequence) -> String {
+    |               ^^^^^^^^^^^^^
+
+warning: field `0` is never read
+   --> crates\dovetail-db\src\system.rs:199:14
+    |
+199 |     Sequence(&'c Sequence),
+    |     -------- ^^^^^^^^^^^^
+    |     |
+    |     field in this variant
+    |
+help: consider changing the field to be of unit type to suppress this warning while preserving the field numbering, or remove the field
+    |
+199 -     Sequence(&'c Sequence),
+199 +     Sequence(()),
+    |
+
+warning: method `has_written` is never used
+   --> crates\dovetail-db\src\tx.rs:349:12
+    |
+306 | impl Tx {
+    | ------- method in this implementation
+...
+349 |     pub fn has_written(&self) -> bool {
+    |            ^^^^^^^^^^^
+
+warning: function `key_number` is never used
+    --> crates\dovetail-db\src\write.rs:1552:15
+     |
+1552 | pub(crate) fn key_number(key: &Key) -> i64 {
+     |               ^^^^^^^^^^
+
+warning: `dovetail-query` (lib) generated 3 warnings (run `cargo fix --lib -p dovetail-query` to apply 1 suggestion)
+   Compiling dovetail-pgwire v0.2.0-beta.2 (C:\DovetailBench\w61\new\crates\dovetail-pgwire)
+warning: `dovetail-query` (lib) generated 3 warnings (3 duplicates)
+warning: `dovetail-db` (lib test) generated 6 warnings (6 duplicates)
+warning: `dovetail-db` (lib) generated 6 warnings (run `cargo fix --lib -p dovetail-db` to apply 1 suggestion)
+   Compiling dovetail-ffi v0.2.0-beta.2 (C:\DovetailBench\w61\new\crates\dovetail-ffi)
+warning: `dovetail-db` (lib) generated 6 warnings (6 duplicates)
+   Compiling dovetail-cli v0.2.0-beta.2 (C:\DovetailBench\w61\new\cli\dovetail-cli)
+warning: `dovetail-query` (lib test) generated 3 warnings (3 duplicates)
+warning: unused import: `DovetailError`
+  --> crates\dovetail-db\tests\concurrent_write_atomicity.rs:17:23
+   |
+17 | use dovetail_common::{DovetailError, Value};
+   |                       ^^^^^^^^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+error: linking with `link.exe` failed: exit code: 1120
+  |
+  = note: "C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\bin\\HostX64\\x64\\link.exe" "/NOLOGO" "C:\\DovetailBench\\w43\\tq\\release\\examples\\rustcxfceVQ\\symbols.o" "<17 object files omitted>" "C:\\DovetailBench\\w43\\tq\\release\\deps/{libdovetail_db-d15ef54520fb77aa,libdovetail_wal-969d8765f946a39b,libdovetail_txn-15f6f975a2dabd77,libdovetail_storage-dcc76a8197e7b7c3,libdovetail_query-56b9e2f46894cfc8,libdovetail_json-609d03c9e19f0770,libdovetail_sql-f71488f5f0f8f120,libdovetail_common-ee2b777e9622b01f}.rlib" "<sysroot>\\lib\\rustlib\\x86_64-pc-windows-msvc\\lib/{libstd-*,libpanic_unwind-*,libcfg_if-*,libwindows_link-*,librustc_demangle-*,libstd_detect-*,libhashbrown-*,librustc_std_workspace_alloc-*,libunwind-*,librustc_std_workspace_core-*,liballoc-*,libcore-*,libcompiler_builtins-*}.rlib" "kernel32.lib" "kernel32.lib" "ntdll.lib" "kernel32.lib" "kernel32.lib" "kernel32.lib" "ntdll.lib" "userenv.lib" "ws2_32.lib" "dbghelp.lib" "/defaultlib:msvcrt" "/NXCOMPAT" "/OUT:C:\\DovetailBench\\w43\\tq\\release\\examples\\tmp_bulk.exe" "/OPT:REF,ICF" "/DEBUG" "/PDBALTPATH:%_PDB%" "/NATVIS:<sysroot>\\lib\\rustlib\\etc\\intrinsic.natvis" "/NATVIS:<sysroot>\\lib\\rustlib\\etc\\liballoc.natvis" "/NATVIS:<sysroot>\\lib\\rustlib\\etc\\libcore.natvis" "/NATVIS:<sysroot>\\lib\\rustlib\\etc\\libstd.natvis"
+  = note: some arguments are omitted. use `--verbose` to show all linker arguments
+  = note: tmp_bulk.tmp_bulk.e771c3f13aa4b2cc-cgu.00.rcgu.o : error LNK2019: unresolved external symbol malloc_stats referenced in function _RNvCsjRYkyudqxPI_8tmp_bulk4main
+          tmp_bulk.tmp_bulk.e771c3f13aa4b2cc-cgu.00.rcgu.o : error LNK2019: unresolved external symbol malloc_trim referenced in function _RNvCsjRYkyudqxPI_8tmp_bulk4main
+          C:\DovetailBench\w43\tq\release\examples\tmp_bulk.exe : fatal error LNK1120: 2 unresolved externals
+          
+
+error: could not compile `dovetail-db` (example "tmp_bulk") due to 1 previous error
+warning: build failed, waiting for other jobs to finish...
+warning: `dovetail-db` (test "concurrent_write_atomicity") generated 1 warning (run `cargo fix --test "concurrent_write_atomicity" -p dovetail-db` to apply 1 suggestion)

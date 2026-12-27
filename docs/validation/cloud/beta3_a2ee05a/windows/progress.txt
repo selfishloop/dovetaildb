@@ -1,0 +1,19 @@
+23:27:55 start
+23:31:09 workspace rc 101
+23:32:32 failpoint tests rc 101
+23:36:28 build rc 0
+23:37:53 ffi rc 0
+23:37:53 sqlite C:\Python312\DLLs\sqlite3.dll
+23:39:15 compare rc 0
+23:40:38 compare rc 0
+23:42:00 compare rc 0
+23:44:06 harness rc 0
+23:45:09 pause 1 rc 0
+23:46:13 pause 8 rc 0
+23:47:16 pause 1 rc 0
+23:48:20 pause 8 rc 0
+00:00:04 rehearsal rc 0
+00:03:10 round 1
+00:06:12 round 2
+00:09:13 round 3
+00:09:13 DONE

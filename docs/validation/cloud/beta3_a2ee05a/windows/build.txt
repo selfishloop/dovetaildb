@@ -1,0 +1,192 @@
+   Compiling dovetail-common v0.2.0-beta.2 (C:\DovetailBench\w61\new\crates\dovetail-common)
+   Compiling dovetail-sql v0.2.0-beta.2 (C:\DovetailBench\w61\new\crates\dovetail-sql)
+   Compiling dovetail-json v0.2.0-beta.2 (C:\DovetailBench\w61\new\crates\dovetail-json)
+   Compiling dovetail-wal v0.2.0-beta.2 (C:\DovetailBench\w61\new\crates\dovetail-wal)
+   Compiling dovetail-txn v0.2.0-beta.2 (C:\DovetailBench\w61\new\crates\dovetail-txn)
+   Compiling dovetail-query v0.2.0-beta.2 (C:\DovetailBench\w61\new\crates\dovetail-query)
+   Compiling dovetail-storage v0.2.0-beta.2 (C:\DovetailBench\w61\new\crates\dovetail-storage)
+warning: use of deprecated method `std::sync::atomic::Atomic::<usize>::fetch_update`: renamed to `try_update` for consistency
+  --> crates\dovetail-query\src\parallel.rs:32:25
+   |
+32 |         let _ = HELPERS.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
+   |                         ^^^^^^^^^^^^
+   |
+   = note: `#[warn(deprecated)]` on by default
+help: replace the use of the deprecated method
+   |
+32 -         let _ = HELPERS.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
+32 +         let _ = HELPERS.try_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
+   |
+
+warning: function `size_of_rows` is never used
+  --> crates\dovetail-query\src\exec.rs:23:4
+   |
+23 | fn size_of_rows(rows: &[Row]) -> usize {
+   |    ^^^^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `emit_all` is never used
+   --> crates\dovetail-query\src\exec.rs:252:4
+    |
+252 | fn emit_all(rows: Vec<Row>, sink: Emit) -> Result<bool> {
+    |    ^^^^^^^^
+
+   Compiling dovetail-db v0.2.0-beta.2 (C:\DovetailBench\w61\new\crates\dovetail-db)
+warning: unused import: `AtomicU64`
+  --> crates\dovetail-db\src\lib.rs:34:48
+   |
+34 | use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+   |                                                ^^^^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: constant `FIRST_TEMPORARY` is never used
+  --> crates\dovetail-db\src\catalog.rs:36:18
+   |
+36 | pub(crate) const FIRST_TEMPORARY: TableId = 1 << 30;
+   |                  ^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `sequence_name` is never used
+   --> crates\dovetail-db\src\definitions.rs:380:15
+    |
+380 | pub(crate) fn sequence_name(sequence: &Sequence) -> String {
+    |               ^^^^^^^^^^^^^
+
+warning: field `0` is never read
+   --> crates\dovetail-db\src\system.rs:199:14
+    |
+199 |     Sequence(&'c Sequence),
+    |     -------- ^^^^^^^^^^^^
+    |     |
+    |     field in this variant
+    |
+help: consider changing the field to be of unit type to suppress this warning while preserving the field numbering, or remove the field
+    |
+199 -     Sequence(&'c Sequence),
+199 +     Sequence(()),
+    |
+
+warning: method `has_written` is never used
+   --> crates\dovetail-db\src\tx.rs:349:12
+    |
+306 | impl Tx {
+    | ------- method in this implementation
+...
+349 |     pub fn has_written(&self) -> bool {
+    |            ^^^^^^^^^^^
+
+warning: function `key_number` is never used
+    --> crates\dovetail-db\src\write.rs:1552:15
+     |
+1552 | pub(crate) fn key_number(key: &Key) -> i64 {
+     |               ^^^^^^^^^^
+
+   Compiling dovetail-pgwire v0.2.0-beta.2 (C:\DovetailBench\w61\new\crates\dovetail-pgwire)
+warning: `dovetail-query` (lib) generated 3 warnings (run `cargo fix --lib -p dovetail-query` to apply 1 suggestion)
+warning: `dovetail-db` (lib) generated 6 warnings (run `cargo fix --lib -p dovetail-db` to apply 1 suggestion)
+warning: calls to `std::mem::drop` with a value that implements `Copy` does nothing
+   --> crates\dovetail-db\examples\compare_sqlite\main.rs:199:49
+    |
+199 |             self.statements.iter().for_each(|s| drop((self.api.finalize)(*s)));
+    |                                                 ^^^^^-----------------------^
+    |                                                      |
+    |                                                      argument has type `i32`
+    |
+    = note: use `let _ = ...` to ignore the expression or result
+    = note: `#[warn(dropping_copy_types)]` on by default
+
+warning: `dovetail-db` (example "compare_sqlite") generated 1 warning
+    Finished `release` profile [optimized] target(s) in 3m 56s
+   Compiling dovetail-common v0.2.0-beta.2 (C:\DovetailBench\w61\new\crates\dovetail-common)
+   Compiling dovetail-json v0.2.0-beta.2 (C:\DovetailBench\w61\new\crates\dovetail-json)
+   Compiling dovetail-sql v0.2.0-beta.2 (C:\DovetailBench\w61\new\crates\dovetail-sql)
+   Compiling dovetail-wal v0.2.0-beta.2 (C:\DovetailBench\w61\new\crates\dovetail-wal)
+   Compiling dovetail-txn v0.2.0-beta.2 (C:\DovetailBench\w61\new\crates\dovetail-txn)
+   Compiling dovetail-query v0.2.0-beta.2 (C:\DovetailBench\w61\new\crates\dovetail-query)
+   Compiling dovetail-storage v0.2.0-beta.2 (C:\DovetailBench\w61\new\crates\dovetail-storage)
+warning: use of deprecated method `std::sync::atomic::Atomic::<usize>::fetch_update`: renamed to `try_update` for consistency
+  --> crates\dovetail-query\src\parallel.rs:32:25
+   |
+32 |         let _ = HELPERS.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
+   |                         ^^^^^^^^^^^^
+   |
+   = note: `#[warn(deprecated)]` on by default
+help: replace the use of the deprecated method
+   |
+32 -         let _ = HELPERS.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
+32 +         let _ = HELPERS.try_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
+   |
+
+warning: function `size_of_rows` is never used
+  --> crates\dovetail-query\src\exec.rs:23:4
+   |
+23 | fn size_of_rows(rows: &[Row]) -> usize {
+   |    ^^^^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `emit_all` is never used
+   --> crates\dovetail-query\src\exec.rs:252:4
+    |
+252 | fn emit_all(rows: Vec<Row>, sink: Emit) -> Result<bool> {
+    |    ^^^^^^^^
+
+   Compiling dovetail-db v0.2.0-beta.2 (C:\DovetailBench\w61\new\crates\dovetail-db)
+warning: unused import: `AtomicU64`
+  --> crates\dovetail-db\src\lib.rs:34:48
+   |
+34 | use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+   |                                                ^^^^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: constant `FIRST_TEMPORARY` is never used
+  --> crates\dovetail-db\src\catalog.rs:36:18
+   |
+36 | pub(crate) const FIRST_TEMPORARY: TableId = 1 << 30;
+   |                  ^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `sequence_name` is never used
+   --> crates\dovetail-db\src\definitions.rs:380:15
+    |
+380 | pub(crate) fn sequence_name(sequence: &Sequence) -> String {
+    |               ^^^^^^^^^^^^^
+
+warning: field `0` is never read
+   --> crates\dovetail-db\src\system.rs:199:14
+    |
+199 |     Sequence(&'c Sequence),
+    |     -------- ^^^^^^^^^^^^
+    |     |
+    |     field in this variant
+    |
+help: consider changing the field to be of unit type to suppress this warning while preserving the field numbering, or remove the field
+    |
+199 -     Sequence(&'c Sequence),
+199 +     Sequence(()),
+    |
+
+warning: method `has_written` is never used
+   --> crates\dovetail-db\src\tx.rs:349:12
+    |
+306 | impl Tx {
+    | ------- method in this implementation
+...
+349 |     pub fn has_written(&self) -> bool {
+    |            ^^^^^^^^^^^
+
+warning: function `key_number` is never used
+    --> crates\dovetail-db\src\write.rs:1552:15
+     |
+1552 | pub(crate) fn key_number(key: &Key) -> i64 {
+     |               ^^^^^^^^^^
+
+warning: `dovetail-query` (lib) generated 3 warnings (run `cargo fix --lib -p dovetail-query` to apply 1 suggestion)
+warning: `dovetail-db` (lib) generated 6 warnings (run `cargo fix --lib -p dovetail-db` to apply 1 suggestion)
+   Compiling dovetail-ffi v0.2.0-beta.2 (C:\DovetailBench\w61\new\crates\dovetail-ffi)
+    Finished `release` profile [optimized] target(s) in 1m 24s

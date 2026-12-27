@@ -1,0 +1,7 @@
+DovetailDB PostgreSQL Wire Protocol v3.0 Server ready!
+  Database : /opt/dovetail-bench/final61.boQ1/d/srv.v2O5/x.dtdb
+  Listen   : 127.0.0.1:15999
+  Auth     : cleartext password (user='postgres')
+  Allocator: glibc mallopt(M_ARENA_MAX=2) [vCPUs=4]
+  Connect  : psql -h 127.0.0.1 -p 15999 -U postgres -d dovetail
+  Tools    : DBeaver / DataGrip / TablePlus / pgAdmin / psycopg / node-postgres

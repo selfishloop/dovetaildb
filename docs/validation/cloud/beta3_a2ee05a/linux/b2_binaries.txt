@@ -1,0 +1,3 @@
+/opt/dovetail-bench/val_f245187/new/target/release/dovetail-pgwire
+/opt/dovetail-bench/val_f245187/new/target/release/examples/bench_harness
+/opt/dovetail-bench/val_f245187/new/target/release/examples/pg18_and_scaling_bench

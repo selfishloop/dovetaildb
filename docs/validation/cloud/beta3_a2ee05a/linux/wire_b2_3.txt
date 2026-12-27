@@ -1,0 +1,28 @@
+b2 load_ms 5213
+b2 count_sum 37.731 2e8093e5
+b2 filter 139.452 a1943e76
+b2 group 59.705 1ab085ab
+b2 group_many 147.619 63a98316
+b2 topk 43.317 5e1b7a4e
+b2 order_pk_limit 0.175 f42d2d61
+b2 order_pk_desc 145.486 f37aa714
+b2 join2 57.627 d859dc16
+b2 join3 1772.399 c6f64d30
+b2 distinct 234.044 63a98316
+b2 window 61.225 31d30eea
+b2 like 251.746 e9f3adb3
+b2 exists 77.840 1b28e946
+b2 read_all 49.045 8ca9536c
+b2 one_c1 46992 
+b2 one_c32 180915 
+b2 pk_c1 42253 
+b2 pk_c32 136396 
+b2 range_c1  pgbench: error: client 0 script 0 aborted in command 1 query 0: ERROR:  Type mismatch: expected NUMBER, DECIMAL, DATE, o
+b2 range_c32  pgbench: error: client 18 script 0 aborted in command 1 query 0: ERROR:  Type mismatch: expected NUMBER, DECIMAL, DATE, 
+b2 upd_c1 2480 
+b2 upd_c32 23099 number of failed transactions: 27 (0.023%)
+b2 tx_c1 2311 
+b2 tx_c32 20294 number of failed transactions: 24 (0.023%)
+b2 sum_w 100000|t
+b2 rss_mb 84 peak_mb 1293
+b2 disk_mb 44 log_mb 0

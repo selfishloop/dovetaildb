@@ -1,0 +1,44 @@
+# Transaction aborted: Write-write lock conflict on table 4 (held by txn 18886, requested by txn 18890)
+# Transaction aborted: Write-write lock conflict on table 4 (held by txn 29914, requested by txn 29922)
+# Transaction aborted: Write-write lock conflict on table 4 (held by txn 38704, requested by txn 38712)
+| job | unit | DovetailDB | SQLite | answers |
+|---|---|---:|---:|---|
+| load | ms | 1765.2 | 915.5 |  |
+| create_index | ms | 23.2 | 30.0 |  |
+| count_sum | ms | 36.4 | 48.5 | same |
+| filter | ms | 139.0 | 41.6 | same |
+| group | ms | 58.8 | 672.5 | same |
+| group_many | ms | 105.7 | 441.6 | same |
+| topk | ms | 43.6 | 78.9 | same |
+| order_pk_limit | ms | 0.0 | 0.0 | same |
+| order_pk_desc | ms | 145.9 | 0.0 | same |
+| join2 | ms | 56.0 | 57.7 | same |
+| join3 | ms | 1372.8 | 833.9 | same |
+| distinct | ms | 236.9 | 151.2 | same |
+| window | ms | 47.2 | 93.9 | same |
+| like | ms | 245.1 | 72.3 | same |
+| exists | ms | 74.5 | 26.9 | same |
+| read_all | ms | 145.2 | 81.1 | same |
+| read_by_id | /s | 1347951.2 | 481845.7 | same |
+| read_by_index | /s | 101159.4 | 160325.7 | same |
+| read_range | /s | 37369.0 | 55659.8 | same |
+| insert | /s | 3355.4 | 2735.1 | same |
+| update | /s | 3159.1 | 2698.6 | same |
+| delete | /s | 3186.6 | 2842.4 | same |
+| insert_in_txn | /s | 1692990.8 | 1840085.4 | same |
+| update_in_txn | /s | 441655.6 | 1284839.4 | same |
+| delete_in_txn | /s | 425216.5 | 2001756.2 | same |
+| update_all | ms | 202.9 | 25.1 |  |
+| delete_half | ms | 120.3 | 11.3 |  |
+| table_after_writes | - | 0.0 | 0.0 | same |
+| 4_read_by_id | /s | 2350327.3 | 1228416.3 |  |
+| 4_scan | /s | 457.0 | 408.7 |  |
+| 8_write | /s | 11033.3 | 2851.0 |  |
+| 2_read_by_id_next_to_2_write | /s | 1644085.3 | 675903.7 |  |
+| 2_write_next_to_2_read_by_id | /s | 3508.0 | 2635.0 |  |
+| 2_scan_next_to_2_write | /s | 490.0 | 354.7 |  |
+| 2_write_next_to_2_scan | /s | 257.0 | 2483.0 |  |
+| ram_end | MB | 434.9 | 74.1 |  |
+| ram_peak | MB | 1323.9 | 83.3 |  |
+| disk | MB | 60.6 | 32.0 |  |
+SQLite 3.45.1

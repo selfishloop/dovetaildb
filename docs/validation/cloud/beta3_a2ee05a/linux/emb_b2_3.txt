@@ -1,0 +1,46 @@
+# Transaction aborted: Write-write lock conflict on table 4 (held by txn 8797, requested by txn 8803)
+# Transaction aborted: Write-write lock conflict on table 4 (held by txn 21521, requested by txn 21524)
+# Transaction aborted: Write-write lock conflict on table 4 (held by txn 24922, requested by txn 24930)
+# Transaction aborted: Write-write lock conflict on table 4 (held by txn 26350, requested by txn 26358)
+# Transaction aborted: Write-write lock conflict on table 4 (held by txn 26500, requested by txn 26501)
+| job | unit | DovetailDB | SQLite | answers |
+|---|---|---:|---:|---|
+| load | ms | 1771.6 | 918.7 |  |
+| create_index | ms | 22.6 | 30.0 |  |
+| count_sum | ms | 36.7 | 49.4 | same |
+| filter | ms | 138.5 | 40.6 | same |
+| group | ms | 58.9 | 656.2 | same |
+| group_many | ms | 99.0 | 436.4 | same |
+| topk | ms | 43.5 | 79.5 | same |
+| order_pk_limit | ms | 0.0 | 0.0 | same |
+| order_pk_desc | ms | 148.8 | 0.0 | same |
+| join2 | ms | 56.0 | 57.0 | same |
+| join3 | ms | 1336.0 | 818.3 | same |
+| distinct | ms | 237.7 | 152.6 | same |
+| window | ms | 48.9 | 95.0 | same |
+| like | ms | 255.0 | 73.1 | same |
+| exists | ms | 72.9 | 26.8 | same |
+| read_all | ms | 145.9 | 80.2 | same |
+| read_by_id | /s | 1423018.3 | 471571.2 | same |
+| read_by_index | /s | 103298.7 | 162089.2 | same |
+| read_range | /s | 37388.6 | 56306.4 | same |
+| insert | /s | 3313.5 | 3112.8 | same |
+| update | /s | 3041.4 | 3047.5 | same |
+| delete | /s | 3111.4 | 2957.8 | same |
+| insert_in_txn | /s | 1662195.7 | 1863892.8 | same |
+| update_in_txn | /s | 456045.1 | 1302192.6 | same |
+| delete_in_txn | /s | 425170.1 | 2003961.4 | same |
+| update_all | ms | 211.0 | 25.4 |  |
+| delete_half | ms | 121.7 | 11.6 |  |
+| table_after_writes | - | 0.0 | 0.0 | same |
+| 4_read_by_id | /s | 2294338.0 | 1237415.7 |  |
+| 4_scan | /s | 455.3 | 409.7 |  |
+| 8_write | /s | 10973.0 | 2653.7 |  |
+| 2_read_by_id_next_to_2_write | /s | 1657150.7 | 660910.7 |  |
+| 2_write_next_to_2_read_by_id | /s | 3432.0 | 2513.0 |  |
+| 2_scan_next_to_2_write | /s | 496.7 | 346.7 |  |
+| 2_write_next_to_2_scan | /s | 258.7 | 2555.7 |  |
+| ram_end | MB | 434.9 | 73.7 |  |
+| ram_peak | MB | 1324.0 | 82.4 |  |
+| disk | MB | 60.6 | 32.0 |  |
+SQLite 3.45.1

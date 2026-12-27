@@ -1,0 +1,41 @@
+| job | unit | DovetailDB | SQLite | answers |
+|---|---|---:|---:|---|
+| load | ms | 1330.2 | 1454.4 |  |
+| create_index | ms | 50.1 | 61.4 |  |
+| count_sum | ms | 12.1 | 38.1 | same |
+| filter | ms | 29.7 | 31.1 | same |
+| group | ms | 47.1 | 577.8 | same |
+| group_many | ms | 173.2 | 285.9 | same |
+| topk | ms | 25.3 | 63.9 | same |
+| order_pk_limit | ms | 0.0 | 0.0 | same |
+| order_pk_desc | ms | 0.0 | 0.0 | same |
+| join2 | ms | 49.7 | 47.8 | same |
+| join3 | ms | 172.7 | 664.5 | same |
+| distinct | ms | 101.3 | 145.4 | same |
+| window | ms | 62.5 | 99.1 | same |
+| like | ms | 53.1 | 61.2 | same |
+| exists | ms | 19.2 | 23.7 | same |
+| read_all | ms | 46.6 | 98.1 | same |
+| read_by_id | /s | 1475139.5 | 334716.2 | same |
+| read_by_index | /s | 157198.0 | 139071.5 | same |
+| read_range | /s | 63945.1 | 52149.5 | same |
+| insert | /s | 623.3 | 287.4 | same |
+| update | /s | 619.6 | 275.5 | same |
+| delete | /s | 645.7 | 285.4 | same |
+| insert_in_txn | /s | 1855470.0 | 1558926.6 | same |
+| update_in_txn | /s | 1045656.5 | 1083008.2 | same |
+| delete_in_txn | /s | 1578574.3 | 1733129.3 | same |
+| update_all | ms | 52.2 | 110.4 |  |
+| delete_half | ms | 20.1 | 78.6 |  |
+| table_after_writes | - | 0.0 | 0.0 | same |
+| 4_read_by_id | /s | 2872970.0 | 1744154.3 |  |
+| 4_scan | /s | 947.3 | 601.0 |  |
+| 8_write | /s | 4029.3 | 302.7 |  |
+| 2_read_by_id_next_to_2_write | /s | 1920275.3 | 529229.7 |  |
+| 2_write_next_to_2_read_by_id | /s | 1127.7 | 209.7 |  |
+| 2_scan_next_to_2_write | /s | 809.0 | 284.7 |  |
+| 2_write_next_to_2_scan | /s | 956.0 | 312.0 |  |
+| ram_end | MB | 9.8 | 5.5 |  |
+| ram_peak | MB | 89.2 | 84.8 |  |
+| disk | MB | 38.2 | 32.0 |  |
+SQLite 3.49.1

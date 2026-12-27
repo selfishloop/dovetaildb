@@ -1,0 +1,36 @@
+free GB 72
+== def1 00:13:50
+     account read:    6465445,      309 us on average,    706.5 ms at most
+   account update:    2033310,     4714 us on average,    791.7 ms at most
+           insert:     469252,     5283 us on average,    527.7 ms at most
+ large text write:      46572,     6552 us on average,    400.7 ms at most
+       index read:     141017,      962 us on average,    254.8 ms at most
+[#60 Endurance, three phases, 600 s] PASS    | 607942.1 ms | 24034 ops/s                      | p50=    0.0us p99=     0.0us | srvRSS=196.3/206.2MiB thr=34  hnd=229  | 14611010 ops, 0 proble
+== old1 00:25:52
+     account read:    6553189,      260 us on average,    993.7 ms at most
+   account update:    2140024,     4258 us on average,   1003.3 ms at most
+           insert:     424137,     5588 us on average,   1073.6 ms at most
+ large text write:      42077,     7848 us on average,    478.3 ms at most
+       index read:     127625,     9640 us on average,   1432.2 ms at most
+[#60 Endurance, three phases, 600 s] PASS    | 606978.6 ms | 23425 ops/s                      | p50=    0.0us p99=     0.0us | srvRSS=115.8/131.1MiB thr=35  hnd=222  | 14218574 ops, 0 proble
+== old2 00:37:40
+     account read:    6522978,      256 us on average,    534.5 ms at most
+   account update:    2134189,     4331 us on average,    586.8 ms at most
+           insert:     419339,     5712 us on average,   1000.6 ms at most
+ large text write:      41680,     7935 us on average,    425.5 ms at most
+       index read:     126289,     8865 us on average,   1150.6 ms at most
+[#60 Endurance, three phases, 600 s] PASS    | 608040.8 ms | 23230 ops/s                      | p50=    0.0us p99=     0.0us | srvRSS=118.6/126.1MiB thr=35  hnd=223  | 14124819 ops, 0 proble
+== def2 00:49:31
+     account read:    6781141,      315 us on average,    987.5 ms at most
+   account update:    2143498,     4412 us on average,   1010.0 ms at most
+           insert:     484299,     5087 us on average,    733.2 ms at most
+ large text write:      48164,     6431 us on average,    552.2 ms at most
+       index read:     145585,      956 us on average,    485.4 ms at most
+[#60 Endurance, three phases, 600 s] PASS    | 608200.1 ms | 25043 ops/s                      | p50=    0.0us p99=     0.0us | srvRSS=189.5/205.2MiB thr=34  hnd=223  | 15230905 ops, 0 proble
+c64k32_1 | tps2nd 20122 | read p50 0.17 p99 1.2 p99.9 3 max 130 ms | write p50 4.05 p99 22.8 p99.9 48 max 417 ms | RAM 89 disk 2477 | 19871 23241 17433 18055 22190
+c128k64_1 | tps2nd 22425 | read p50 0.18 p99 1.2 p99.9 4 max 129 ms | write p50 3.27 p99 16.8 p99.9 43 max 152 ms | RAM 157 disk 2411 | 22044 24370 24632 24604 20246
+c128k32_1 | tps2nd 21826 | read p50 0.17 p99 1.2 p99.9 4 max 125 ms | write p50 3.39 p99 19.0 p99.9 49 max 190 ms | RAM 156 disk 2351 | 22334 24715 19678 22001 21651
+c64k32_2 | tps2nd 21696 | read p50 0.18 p99 1.4 p99.9 4 max 128 ms | write p50 3.55 p99 22.0 p99.9 46 max 130 ms | RAM 89 disk 2478 | 21602 24157 18491 20883 22508
+c128k64_2 | tps2nd 21472 | read p50 0.18 p99 1.2 p99.9 4 max 234 ms | write p50 3.29 p99 25.1 p99.9 52 max 291 ms | RAM 157 disk 2408 | 22260 24654 24538 24737 18208
+c128k32_2 | tps2nd 21643 | read p50 0.17 p99 1.3 p99.9 4 max 127 ms | write p50 3.53 p99 19.3 p99.9 46 max 140 ms | RAM 157 disk 2352 | 21843 25325 19202 21736 21550
+
