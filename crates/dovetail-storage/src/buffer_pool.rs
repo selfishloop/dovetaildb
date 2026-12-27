@@ -132,6 +132,9 @@ struct BufferFrame {
     page_id: AtomicU32,
     pin_count: AtomicU32,
     dirty: AtomicBool,
+    /// The spill file has the page as it is here, so it can leave memory without being written there again.
+    /// Changed with the latch of the page.
+    in_spill: AtomicBool,
     /// S3-FIFO capped 2-bit access frequency (0..=3).
     freq: AtomicU8,
     queue: AtomicU8,
@@ -153,6 +156,7 @@ impl BufferFrame {
             page_id: AtomicU32::new(INVALID_PAGE_ID),
             pin_count: AtomicU32::new(0),
             dirty: AtomicBool::new(false),
+            in_spill: AtomicBool::new(false),
             freq: AtomicU8::new(0),
             queue: AtomicU8::new(QUEUE_NONE),
             version: AtomicU64::new(0),
@@ -183,8 +187,11 @@ impl BufferFrame {
 /// before the system has written it to the disk. A file that stays is written there again and again, all
 /// at once, and commits wait behind it.
 ///
-/// What is known about a page only changes while the evictor of that page is locked. The files are read and
-/// written without the lock of the store.
+/// A page stays there when it comes back to memory, until it is changed. So pages that are only read are not
+/// written again and again, which matters most on Windows: it brings the file to the disk all the time.
+///
+/// What is known about a page only changes while the evictor of that page is locked, or its latch is held if it
+/// is in memory. The files are read and written without the lock of the store.
 struct UncommittedSpillStore {
     state: Mutex<SpillState>,
     /// If the pages of the database are encrypted.
@@ -290,7 +297,7 @@ impl UncommittedSpillStore {
         Ok(())
     }
 
-    /// Reads a spilled page without removing it, so it stays the current version until flushed.
+    /// Reads a spilled page. It stays there, as the current version until it is changed or flushed.
     fn peek_page(&self, pid: PageId, page: &mut Page) -> Result<Option<SpillSlot>> {
         let (file, at) = {
             let state = self.state.lock().unwrap();
@@ -304,15 +311,6 @@ impl UncommittedSpillStore {
             cipher.apply(at.gen, 0, &mut page.data[..]);
         }
         Ok(Some(at))
-    }
-
-    /// Reads and removes a spilled page from `.dtspill` if present, returning `Some(spill_epoch)`.
-    fn take_page(&self, pid: PageId, page: &mut Page) -> Result<Option<u64>> {
-        let at = self.peek_page(pid, page)?;
-        if at.is_some() {
-            self.remove_if_present(pid);
-        }
-        Ok(at.map(|at| at.epoch))
     }
 
     /// Returns the file if it is not needed anymore. Deleting a large one takes a while.
@@ -969,7 +967,7 @@ impl BufferPool {
                 preferred_is_busy = true;
                 continue;
             };
-            if frame.dirty.load(Ordering::Acquire) {
+            if frame.dirty.load(Ordering::Acquire) && !frame.in_spill.load(Ordering::Acquire) {
                 // Never write evicted dirty pages to `.dtdb` before an atomic checkpoint: spill them.
                 // Spill BEFORE unmapping so a failed spill leaves the only current copy reachable.
                 let old_ep = frame.uncommitted_epoch.load(Ordering::Acquire);
@@ -981,8 +979,9 @@ impl BufferPool {
                         return Err(e);
                     }
                 }
-                frame.dirty.store(false, Ordering::Release);
             }
+            frame.dirty.store(false, Ordering::Release);
+            frame.in_spill.store(false, Ordering::Release);
             old_map.remove(&old_pid);
             frame.page_id.store(INVALID_PAGE_ID, Ordering::Release);
             frame.pin_count.fetch_add(1, Ordering::AcqRel);
@@ -1035,8 +1034,8 @@ impl BufferPool {
         let frame = &self.frames[fid];
         let mut page_guard = frame.page.write().unwrap();
         let page = page_guard.get_or_insert_with(|| Box::new(Page::new()));
-        let restored_spill_epoch = match self.spill.take_page(page_id, page) {
-            Ok(epoch) => epoch,
+        let restored_spill_epoch = match self.spill.peek_page(page_id, page) {
+            Ok(at) => at.map(|at| at.epoch),
             Err(e) => {
                 frame.pin_count.fetch_sub(1, Ordering::Release);
                 evictor.free_frames.push(fid);
@@ -1049,6 +1048,7 @@ impl BufferPool {
         } else {
             frame.dirty.store(false, Ordering::Release);
         }
+        frame.in_spill.store(restored_spill_epoch.is_some(), Ordering::Release);
         frame.page_id.store(page_id, Ordering::Release);
         frame.version.fetch_add(1, Ordering::Release);
         evictor.admit(fid, page_id, &self.frames);
@@ -1218,6 +1218,7 @@ impl BufferPool {
             let frame = &self.frames[fid];
             if frame.page_id.load(Ordering::Acquire) == page_id {
                 frame.dirty.store(false, Ordering::Release);
+                frame.in_spill.store(false, Ordering::Release);
                 frame.page_id.store(INVALID_PAGE_ID, Ordering::Release);
             }
         }
@@ -1247,6 +1248,7 @@ impl BufferPool {
             .filter(|f| {
                 f.page_id.load(Ordering::Acquire) != INVALID_PAGE_ID
                     && f.dirty.load(Ordering::Acquire)
+                    && !f.in_spill.load(Ordering::Acquire)
             })
             .count();
         resident + self.spill.page_count()
@@ -1329,7 +1331,18 @@ impl BufferPool {
         if self.snapshot.is_active.load(Ordering::Acquire) {
             self.save_for_flush(frame.page_id.load(Ordering::Acquire), page);
         }
+        if frame.in_spill.load(Ordering::Acquire) {
+            self.leave_spill(frame);
+        }
         self.mark_uncommitted_if_active(frame);
+    }
+
+    /// Forgets the copy in the spill file. Has to be called with the latch of the page.
+    #[cold]
+    fn leave_spill(&self, frame: &BufferFrame) {
+        if frame.in_spill.swap(false, Ordering::AcqRel) {
+            self.spill.remove_if_present(frame.page_id.load(Ordering::Acquire));
+        }
     }
 
     #[cold]
@@ -1366,6 +1379,8 @@ impl BufferPool {
         let spilled = spill.slots.iter().filter(|(_, slot)| is_committed(slot.epoch)).map(|(&pid, _)| pid);
         let mut pids: Vec<PageId> = resident.chain(spilled).collect();
         pids.sort_unstable();
+        // Those in memory that the spill file has as well.
+        pids.dedup();
         pids
     }
 
@@ -1427,6 +1442,12 @@ impl BufferPool {
                     return Ok(None);
                 }
                 out.data.copy_from_slice(&page.data);
+                // Then it can leave memory and come back meanwhile, and still is the same.
+                if frame.in_spill.load(Ordering::Acquire) {
+                    if let Some(at) = self.spill.get(pid) {
+                        return Ok(Some(FlushedCopy::Spill { gen: at.gen }));
+                    }
+                }
                 return Ok(Some(FlushedCopy::Frame { fid, version: page.version() }));
             }
             let _evictor = self.evictor(pid);
@@ -1452,10 +1473,22 @@ impl BufferPool {
                 }
             }
             FlushedCopy::Spill { gen } => {
+                // It may have come back to memory. Nobody can change it there while it is latched.
+                if let Some((fid, _page)) = self.pin_resident(pid) {
+                    let frame = &self.frames[fid];
+                    let is_same = || self.spill.get(pid).is_some_and(|s| s.gen == gen);
+                    if frame.page_id.load(Ordering::Acquire) == pid && frame.in_spill.load(Ordering::Acquire) && is_same() {
+                        frame.dirty.store(false, Ordering::Release);
+                        self.leave_spill(frame);
+                    }
+                    return;
+                }
                 // Deleted after the lock is given back.
                 let _unused;
                 let _evictor = self.evictor(pid);
-                if self.spill.get(pid).is_some_and(|s| s.gen == gen) {
+                // In memory again just now: then it stays dirty, and its copy is needed.
+                let is_resident = self.page_table[shard_index(pid)].read().unwrap().contains_key(&pid);
+                if !is_resident && self.spill.get(pid).is_some_and(|s| s.gen == gen) {
                     _unused = self.spill.remove_if_present(pid);
                 }
             }
@@ -1480,6 +1513,7 @@ impl BufferPool {
         for frame in &self.frames {
             frame.page_id.store(INVALID_PAGE_ID, Ordering::Release);
             frame.dirty.store(false, Ordering::Release);
+            frame.in_spill.store(false, Ordering::Release);
             frame.freq.store(0, Ordering::Relaxed);
             frame.queue.store(QUEUE_NONE, Ordering::Relaxed);
             frame.version.fetch_add(1, Ordering::Release);
@@ -1785,6 +1819,52 @@ mod tests {
         assert_eq!((in_use(), exist()), ([false; 2], [false; 2]));
         for (i, &pid) in pids.iter().enumerate() {
             assert_eq!(pool.fetch_page_read(pid).unwrap().data[PAGE_SIZE - 1], if i % 2 == 0 { 51 } else { 50 });
+        }
+        drop(pool);
+        let _ = std::fs::remove_file(&dir);
+    }
+
+    /// A page that is only read stays where it is in the spill file, and a changed one gets a new place.
+    #[test]
+    fn spilled_pages_are_written_again_only_after_a_change() {
+        let dir = std::env::temp_dir().join(format!("dovetail_test_spill_once_{}.dtdb", std::process::id()));
+        let _ = std::fs::remove_file(&dir);
+        let pool = Arc::new(BufferPool::new(Arc::new(Pager::open(&dir).unwrap()), 4));
+        let pids: Vec<PageId> = (0..30).map(|_| pool.new_page(PageType::BTreeLeaf).unwrap().0).collect();
+        let value = |pid: PageId| pool.fetch_page_read(pid).unwrap().data[PAGE_SIZE - 1];
+        let set = |pid: PageId, to: u8| pool.fetch_page_write(pid).unwrap().data[PAGE_SIZE - 1] = to;
+        let written = || pool.spill.state.lock().unwrap().next_gen;
+        pids.iter().for_each(|&pid| set(pid, 1));
+        // Those that are still in memory go there as well, for the first time.
+        pids.iter().for_each(|&pid| assert_eq!(value(pid), 1));
+        let before = written();
+        for _ in 0..5 {
+            pids.iter().for_each(|&pid| assert_eq!(value(pid), 1));
+        }
+        assert!(written() - before <= 4, "{} pages were written", written() - before);
+        assert_eq!((pool.dirty_pages(None), pool.dirty_page_count()), (pids.clone(), pids.len()));
+
+        // One that is changed after it was read, during a flush and without one.
+        for round in 2..6u8 {
+            let flush = (round % 2 == 0).then(|| pool.begin_flush(|_| ()).unwrap());
+            for (i, &pid) in pids.iter().enumerate() {
+                value(pid);
+                if i % 3 == 0 {
+                    set(pid, round);
+                }
+            }
+            flush.into_iter().for_each(|flush| flush.finish().unwrap());
+            for (i, &pid) in pids.iter().enumerate() {
+                assert_eq!(value(pid), if i % 3 == 0 { round } else { 1 });
+            }
+        }
+        pool.flush_all().unwrap();
+        assert_eq!((pool.dirty_page_count(), pool.spill.page_count()), (0, 0));
+        assert!(pool.frames.iter().all(|f| !f.in_spill.load(Ordering::Acquire)));
+        for (i, &pid) in pids.iter().enumerate() {
+            let mut page = Page::new();
+            pool.pager.read_page(pid, &mut page).unwrap();
+            assert_eq!(page.data[PAGE_SIZE - 1], if i % 3 == 0 { 5 } else { 1 });
         }
         drop(pool);
         let _ = std::fs::remove_file(&dir);
