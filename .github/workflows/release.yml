@@ -28,7 +28,8 @@ jobs:
           - os: windows-latest
             target_name: x86_64-windows
             archive_ext: zip
-          - os: ubuntu-latest
+          # As in ci.yml. The programs also run on older systems this way.
+          - os: ubuntu-24.04
             target_name: x86_64-linux
             archive_ext: tar.gz
           - os: macos-latest
@@ -46,7 +47,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
 
       - name: Run workspace tests before packaging
-        run: cargo test --workspace
+        run: cargo test --workspace --no-fail-fast
 
       - name: Build release workspace
         run: cargo build --release --workspace
