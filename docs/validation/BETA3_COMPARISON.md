@@ -104,6 +104,19 @@ DovetailDB had 8.1 million rows at the end and PostgreSQL 5.4 million, because i
 
 On Windows two transfers ended with SQLSTATE 55P03 after 27,838 and 28,458 seconds, because they had waited 5 seconds for a row lock. The slowdown on Windows is not solved: checkpoints came every 30 to 60 seconds in the first 40 minutes of part 2 and every 270 to 470 seconds in the last half hour.
 
+The disk of the Windows machine slows down under this load. It is an Azure disk with 1,100 guaranteed operations per second. The same test program, 8 threads writing 16 KB each, reached about 580 writes per second right after a load of 36 minutes was stopped, and 3,500 after 5 minutes of rest. Commits wait behind the writes of the checkpoint then. Why the disk falls below 1,100 is not known.
+
+**1 hour on Linux with the disk limited to 1,100 operations and 125 MB per second, PG Wire, 2026-12-28.** The same work and machine as in the first table, one run each.
+
+| | DovetailDB `b09d560` | PostgreSQL 18.7 |
+|---|---:|---:|
+| Result | PASS | PASS |
+| Operations | **54.3 million** | 26.5 million |
+| Update of an account, average / longest | **6.5** / **2,209 ms** | 12.2 / 7,647 ms |
+| Insert, average / longest | **10.0** / **2,204 ms** | 25.4 / 7,648 ms |
+| Read of an account, average / longest | **0.30** / **183 ms** | 0.65 / 3,497 ms |
+| Read through an index, average / longest | 3.29 / **75 ms** | **2.64** / 1,001 ms |
+
 Two earlier runs of 8 hours: `66a8f24` passed on Linux and failed on Windows with 1 lock timeout. `de9f7bb` passed on Linux with 828 million operations and a peak RAM of 780 MB; on Windows it was stopped after 6 hours and 11 minutes with 12 lock timeouts, and its rows were not compared.
 
 ## Embedded, against SQLite and beta 2 (1M rows)

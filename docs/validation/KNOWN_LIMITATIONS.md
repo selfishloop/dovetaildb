@@ -32,7 +32,7 @@ Large sorts, joins and groups go to temporary files. These must still fit in mem
 ## 4. Checkpoints and pauses
 
 - **The log grows while a write transaction stays open.** A checkpoint needs a moment without uncommitted changes. New write transactions wait up to 100 ms for one, and then it is tried again 5 seconds later at the earliest. If there is no such moment, `checkpoint()` still returns `Ok`.
-- **Writes on Windows get slower during hours of heavy mixed load.** In a test of 8 hours the slowest 1 % took 283 ms in the third and fourth hour and 963 ms in the last two. The longest single write took 4.3 s, and 2 statements ended with a lock timeout (SQLSTATE 55P03, after 5 s). On Linux the longest write took 2.4 s and no statement failed.
+- **Writes on Windows get slower during hours of heavy mixed load.** In a test of 8 hours the slowest 1 % took 283 ms in the third and fourth hour and 963 ms in the last two. The longest single write took 4.3 s, and 2 statements ended with a lock timeout (SQLSTATE 55P03, after 5 s). On Linux, on a faster disk, the longest write took 2.4 s and no statement failed. The disk slows down under this load: right after the load was stopped it did about 600 writes of 16 KB per second, and after 5 minutes of rest 3,500. Commits then wait behind the writes of a checkpoint. A slow disk has a similar effect on Linux, see [BETA3_COMPARISON.md](BETA3_COMPARISON.md#mixed-load).
 
 ## 5. Processes and network
 
