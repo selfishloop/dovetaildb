@@ -1,0 +1,2809 @@
+# to_char of real, double precision and numeric, also with values that are no finite numbers
+# PostgreSQL 18 gives the expected results; see ../sql_conformance.rs
+
+SELECT to_char('Infinity'::real, 'L99D9')
+= (  ##.)
+: 25
+SELECT to_char('Infinity'::real, 'S0999')
+= (+####)
+: 25
+SELECT to_char('Infinity'::real, '999')
+= ( ###)
+: 25
+SELECT to_char('Infinity'::real, '9999D99')
+= ( ####.)
+: 25
+SELECT to_char('Infinity'::real, 'FM9999D99')
+= (####.)
+: 25
+SELECT to_char('Infinity'::real, 'S999999999D99')
+= ( +Infinity)
+: 25
+SELECT to_char('Infinity'::real, '999999999999')
+= (     Infinity)
+: 25
+SELECT to_char('Infinity'::real, '000000000000D00')
+= ( 0000Infinity)
+: 25
+SELECT to_char('Infinity'::real, 'FM000000000D99')
+= (0Infinity)
+: 25
+SELECT to_char('Infinity'::real, '999,999,999D9')
+= (  In,fin,ity)
+: 25
+SELECT to_char('Infinity'::real, '99D99S')
+= (##.+)
+: 25
+SELECT to_char('Infinity'::real, '999999999MI')
+= ( Infinity )
+: 25
+SELECT to_char('Infinity'::real, 'PL999999999')
+= (+  Infinity)
+: 25
+SELECT to_char('Infinity'::real, 'SG9999999999')
+= (+  Infinity)
+: 25
+SELECT to_char('Infinity'::real, '999999999PR')
+= (  Infinity )
+: 25
+SELECT to_char('Infinity'::real, '9999th')
+= ( ####)
+: 25
+SELECT to_char('Infinity'::real, '99V99')
+= ( ####)
+: 25
+SELECT to_char('Infinity'::real, '999999999V9')
+= (   Infinity)
+: 25
+SELECT to_char('Infinity'::real, '9D99EEEE')
+= ( #.######)
+: 25
+SELECT to_char('Infinity'::real, 'FM9D9EEEE')
+= !42601
+SELECT to_char('Infinity'::real, 'RN')
+= (###############)
+: 25
+SELECT to_char('Infinity'::real, 'D99')
+= ( .)
+: 25
+SELECT to_char('Infinity'::real, '9999999999999999999D999999999999999999999')
+= (            Infinity)
+: 25
+SELECT to_char('Infinity'::real, '"x"999999999"y"D9')
+= (x  Infinityy)
+: 25
+SELECT to_char('-Infinity'::real, 'L99D9')
+= ( -##.)
+: 25
+SELECT to_char('-Infinity'::real, 'S0999')
+= (-####)
+: 25
+SELECT to_char('-Infinity'::real, '999')
+= (-###)
+: 25
+SELECT to_char('-Infinity'::real, '9999D99')
+= (-####.)
+: 25
+SELECT to_char('-Infinity'::real, 'FM9999D99')
+= (-####.)
+: 25
+SELECT to_char('-Infinity'::real, 'S999999999D99')
+= ( -Infinity)
+: 25
+SELECT to_char('-Infinity'::real, '999999999999')
+= (    -Infinity)
+: 25
+SELECT to_char('-Infinity'::real, '000000000000D00')
+= (-0000Infinity)
+: 25
+SELECT to_char('-Infinity'::real, 'FM000000000D99')
+= (-0Infinity)
+: 25
+SELECT to_char('-Infinity'::real, '999,999,999D9')
+= ( -In,fin,ity)
+: 25
+SELECT to_char('-Infinity'::real, '99D99S')
+= (##.-)
+: 25
+SELECT to_char('-Infinity'::real, '999999999MI')
+= ( Infinity-)
+: 25
+SELECT to_char('-Infinity'::real, 'PL999999999')
+= (  -Infinity)
+: 25
+SELECT to_char('-Infinity'::real, 'SG9999999999')
+= (-  Infinity)
+: 25
+SELECT to_char('-Infinity'::real, '999999999PR')
+= ( <Infinity>)
+: 25
+SELECT to_char('-Infinity'::real, '9999th')
+= (-####)
+: 25
+SELECT to_char('-Infinity'::real, '99V99')
+= (-####)
+: 25
+SELECT to_char('-Infinity'::real, '999999999V9')
+= (  -Infinity)
+: 25
+SELECT to_char('-Infinity'::real, '9D99EEEE')
+= ( #.######)
+: 25
+SELECT to_char('-Infinity'::real, 'FM9D9EEEE')
+= !42601
+SELECT to_char('-Infinity'::real, 'RN')
+= (###############)
+: 25
+SELECT to_char('-Infinity'::real, 'D99')
+= (-.)
+: 25
+SELECT to_char('-Infinity'::real, '9999999999999999999D999999999999999999999')
+= (           -Infinity)
+: 25
+SELECT to_char('-Infinity'::real, '"x"999999999"y"D9')
+= (x -Infinityy)
+: 25
+SELECT to_char('NaN'::real, 'L99D9')
+= (  ##.#)
+: 25
+SELECT to_char('NaN'::real, 'S0999')
+= (+0NaN)
+: 25
+SELECT to_char('NaN'::real, '999')
+= ( NaN)
+: 25
+SELECT to_char('NaN'::real, '9999D99')
+= (  NaN)
+: 25
+SELECT to_char('NaN'::real, 'FM9999D99')
+= (NaN)
+: 25
+SELECT to_char('NaN'::real, 'S999999999D99')
+= (      +NaN)
+: 25
+SELECT to_char('NaN'::real, '999999999999')
+= (          NaN)
+: 25
+SELECT to_char('NaN'::real, '000000000000D00')
+= ( 000000000NaN)
+: 25
+SELECT to_char('NaN'::real, 'FM000000000D99')
+= (000000NaN)
+: 25
+SELECT to_char('NaN'::real, '999,999,999D9')
+= (         NaN)
+: 25
+SELECT to_char('NaN'::real, '99D99S')
+= (##.##+)
+: 25
+SELECT to_char('NaN'::real, '999999999MI')
+= (      NaN )
+: 25
+SELECT to_char('NaN'::real, 'PL999999999')
+= (+       NaN)
+: 25
+SELECT to_char('NaN'::real, 'SG9999999999')
+= (+       NaN)
+: 25
+SELECT to_char('NaN'::real, '999999999PR')
+= (       NaN )
+: 25
+SELECT to_char('NaN'::real, '9999th')
+= !22P02
+SELECT to_char('NaN'::real, '99V99')
+= (  NaN)
+: 25
+SELECT to_char('NaN'::real, '999999999V9')
+= (        NaN)
+: 25
+SELECT to_char('NaN'::real, '9D99EEEE')
+= ( #.######)
+: 25
+SELECT to_char('NaN'::real, 'FM9D9EEEE')
+= !42601
+SELECT to_char('NaN'::real, 'RN')
+= (###############)
+: 25
+SELECT to_char('NaN'::real, 'D99')
+= ( .##)
+: 25
+SELECT to_char('NaN'::real, '9999999999999999999D999999999999999999999')
+= (                 NaN)
+: 25
+SELECT to_char('NaN'::real, '"x"999999999"y"D9')
+= (x       NaNy)
+: 25
+SELECT to_char('0'::real, 'L99D9')
+= (    .0)
+: 25
+SELECT to_char('0'::real, 'S0999')
+= (+0000)
+: 25
+SELECT to_char('0'::real, '999')
+= (   0)
+: 25
+SELECT to_char('0'::real, '9999D99')
+= (     .00)
+: 25
+SELECT to_char('0'::real, 'FM9999D99')
+= (0.)
+: 25
+SELECT to_char('0'::real, 'S999999999D99')
+= (         +.00)
+: 25
+SELECT to_char('0'::real, '999999999999')
+= (            0)
+: 25
+SELECT to_char('0'::real, '000000000000D00')
+= ( 000000000000.00)
+: 25
+SELECT to_char('0'::real, 'FM000000000D99')
+= (000000000.)
+: 25
+SELECT to_char('0'::real, '999,999,999D9')
+= (            .0)
+: 25
+SELECT to_char('0'::real, '99D99S')
+= (  .00+)
+: 25
+SELECT to_char('0'::real, '999999999MI')
+= (        0 )
+: 25
+SELECT to_char('0'::real, 'PL999999999')
+= (+         0)
+: 25
+SELECT to_char('0'::real, 'SG9999999999')
+= (+         0)
+: 25
+SELECT to_char('0'::real, '999999999PR')
+= (         0 )
+: 25
+SELECT to_char('0'::real, '9999th')
+= (    0th)
+: 25
+SELECT to_char('0'::real, '99V99')
+= (    0)
+: 25
+SELECT to_char('0'::real, '999999999V9')
+= (          0)
+: 25
+SELECT to_char('0'::real, '9D99EEEE')
+= ( 0.00e+00)
+: 25
+SELECT to_char('0'::real, 'FM9D9EEEE')
+= !42601
+SELECT to_char('0'::real, 'RN')
+= (###############)
+: 25
+SELECT to_char('0'::real, 'D99')
+= ( .##)
+: 25
+SELECT to_char('0'::real, '9999999999999999999D999999999999999999999')
+= (                    .00000)
+: 25
+SELECT to_char('0'::real, '"x"999999999"y"D9')
+= (x         y .0)
+: 25
+SELECT to_char('1.5'::real, 'L99D9')
+= (   1.5)
+: 25
+SELECT to_char('1.5'::real, 'S0999')
+= (+0002)
+: 25
+SELECT to_char('1.5'::real, '999')
+= (   2)
+: 25
+SELECT to_char('1.5'::real, '9999D99')
+= (    1.50)
+: 25
+SELECT to_char('1.5'::real, 'FM9999D99')
+= (1.5)
+: 25
+SELECT to_char('1.5'::real, 'S999999999D99')
+= (        +1.50)
+: 25
+SELECT to_char('1.5'::real, '999999999999')
+= (            2)
+: 25
+SELECT to_char('1.5'::real, '000000000000D00')
+= ( 000000000001.50)
+: 25
+SELECT to_char('1.5'::real, 'FM000000000D99')
+= (000000001.5)
+: 25
+SELECT to_char('1.5'::real, '999,999,999D9')
+= (           1.5)
+: 25
+SELECT to_char('1.5'::real, '99D99S')
+= ( 1.50+)
+: 25
+SELECT to_char('1.5'::real, '999999999MI')
+= (        2 )
+: 25
+SELECT to_char('1.5'::real, 'PL999999999')
+= (+         2)
+: 25
+SELECT to_char('1.5'::real, 'SG9999999999')
+= (+         2)
+: 25
+SELECT to_char('1.5'::real, '999999999PR')
+= (         2 )
+: 25
+SELECT to_char('1.5'::real, '9999th')
+= (    2nd)
+: 25
+SELECT to_char('1.5'::real, '99V99')
+= (  150)
+: 25
+SELECT to_char('1.5'::real, '999999999V9')
+= (         15)
+: 25
+SELECT to_char('1.5'::real, '9D99EEEE')
+= ( 1.50e+00)
+: 25
+SELECT to_char('1.5'::real, 'FM9D9EEEE')
+= !42601
+SELECT to_char('1.5'::real, 'RN')
+= (             II)
+: 25
+SELECT to_char('1.5'::real, 'D99')
+= ( .##)
+: 25
+SELECT to_char('1.5'::real, '9999999999999999999D999999999999999999999')
+= (                   1.50000)
+: 25
+SELECT to_char('1.5'::real, '"x"999999999"y"D9')
+= (x         1y.5)
+: 25
+SELECT to_char('-1.5'::real, 'L99D9')
+= (  -1.5)
+: 25
+SELECT to_char('-1.5'::real, 'S0999')
+= (-0002)
+: 25
+SELECT to_char('-1.5'::real, '999')
+= (  -2)
+: 25
+SELECT to_char('-1.5'::real, '9999D99')
+= (   -1.50)
+: 25
+SELECT to_char('-1.5'::real, 'FM9999D99')
+= (-1.5)
+: 25
+SELECT to_char('-1.5'::real, 'S999999999D99')
+= (        -1.50)
+: 25
+SELECT to_char('-1.5'::real, '999999999999')
+= (           -2)
+: 25
+SELECT to_char('-1.5'::real, '000000000000D00')
+= (-000000000001.50)
+: 25
+SELECT to_char('-1.5'::real, 'FM000000000D99')
+= (-000000001.5)
+: 25
+SELECT to_char('-1.5'::real, '999,999,999D9')
+= (          -1.5)
+: 25
+SELECT to_char('-1.5'::real, '99D99S')
+= ( 1.50-)
+: 25
+SELECT to_char('-1.5'::real, '999999999MI')
+= (        2-)
+: 25
+SELECT to_char('-1.5'::real, 'PL999999999')
+= (         -2)
+: 25
+SELECT to_char('-1.5'::real, 'SG9999999999')
+= (-         2)
+: 25
+SELECT to_char('-1.5'::real, '999999999PR')
+= (        <2>)
+: 25
+SELECT to_char('-1.5'::real, '9999th')
+= (   -2)
+: 25
+SELECT to_char('-1.5'::real, '99V99')
+= ( -150)
+: 25
+SELECT to_char('-1.5'::real, '999999999V9')
+= (        -15)
+: 25
+SELECT to_char('-1.5'::real, '9D99EEEE')
+= (-1.50e+00)
+: 25
+SELECT to_char('-1.5'::real, 'FM9D9EEEE')
+= !42601
+SELECT to_char('-1.5'::real, 'RN')
+= (###############)
+: 25
+SELECT to_char('-1.5'::real, 'D99')
+= (-.##)
+: 25
+SELECT to_char('-1.5'::real, '9999999999999999999D999999999999999999999')
+= (                  -1.50000)
+: 25
+SELECT to_char('-1.5'::real, '"x"999999999"y"D9')
+= (x        -1y.5)
+: 25
+SELECT to_char('123456.789'::real, 'L99D9')
+= (  ##.)
+: 25
+SELECT to_char('123456.789'::real, 'S0999')
+= (+####)
+: 25
+SELECT to_char('123456.789'::real, '999')
+= ( ###)
+: 25
+SELECT to_char('123456.789'::real, '9999D99')
+= ( ####.)
+: 25
+SELECT to_char('123456.789'::real, 'FM9999D99')
+= (####.)
+: 25
+SELECT to_char('123456.789'::real, 'S999999999D99')
+= (   +123457)
+: 25
+SELECT to_char('123456.789'::real, '999999999999')
+= (       123457)
+: 25
+SELECT to_char('123456.789'::real, '000000000000D00')
+= ( 000000123457)
+: 25
+SELECT to_char('123456.789'::real, 'FM000000000D99')
+= (000123457)
+: 25
+SELECT to_char('123456.789'::real, '999,999,999D9')
+= (     123,457)
+: 25
+SELECT to_char('123456.789'::real, '99D99S')
+= (##.+)
+: 25
+SELECT to_char('123456.789'::real, '999999999MI')
+= (   123457 )
+: 25
+SELECT to_char('123456.789'::real, 'PL999999999')
+= (+    123457)
+: 25
+SELECT to_char('123456.789'::real, 'SG9999999999')
+= (+    123457)
+: 25
+SELECT to_char('123456.789'::real, '999999999PR')
+= (    123457 )
+: 25
+SELECT to_char('123456.789'::real, '9999th')
+= ( ####)
+: 25
+SELECT to_char('123456.789'::real, '99V99')
+= ( ####)
+: 25
+SELECT to_char('123456.789'::real, '999999999V9')
+= (    1234568)
+: 25
+SELECT to_char('123456.789'::real, '9D99EEEE')
+= ( 1.23e+05)
+: 25
+SELECT to_char('123456.789'::real, 'FM9D9EEEE')
+= !42601
+SELECT to_char('123456.789'::real, 'RN')
+= (###############)
+: 25
+SELECT to_char('123456.789'::real, 'D99')
+= ( .)
+: 25
+SELECT to_char('123456.789'::real, '9999999999999999999D999999999999999999999')
+= (              123457)
+: 25
+SELECT to_char('123456.789'::real, '"x"999999999"y"D9')
+= (x    123457y)
+: 25
+SELECT to_char('-1234567.891'::real, 'L99D9')
+= ( -##.)
+: 25
+SELECT to_char('-1234567.891'::real, 'S0999')
+= (-####)
+: 25
+SELECT to_char('-1234567.891'::real, '999')
+= (-###)
+: 25
+SELECT to_char('-1234567.891'::real, '9999D99')
+= (-####.)
+: 25
+SELECT to_char('-1234567.891'::real, 'FM9999D99')
+= (-####.)
+: 25
+SELECT to_char('-1234567.891'::real, 'S999999999D99')
+= (  -1234568)
+: 25
+SELECT to_char('-1234567.891'::real, '999999999999')
+= (     -1234568)
+: 25
+SELECT to_char('-1234567.891'::real, '000000000000D00')
+= (-000001234568)
+: 25
+SELECT to_char('-1234567.891'::real, 'FM000000000D99')
+= (-001234568)
+: 25
+SELECT to_char('-1234567.891'::real, '999,999,999D9')
+= (  -1,234,568)
+: 25
+SELECT to_char('-1234567.891'::real, '99D99S')
+= (##.-)
+: 25
+SELECT to_char('-1234567.891'::real, '999999999MI')
+= (  1234568-)
+: 25
+SELECT to_char('-1234567.891'::real, 'PL999999999')
+= (   -1234568)
+: 25
+SELECT to_char('-1234567.891'::real, 'SG9999999999')
+= (-   1234568)
+: 25
+SELECT to_char('-1234567.891'::real, '999999999PR')
+= (  <1234568>)
+: 25
+SELECT to_char('-1234567.891'::real, '9999th')
+= (-####)
+: 25
+SELECT to_char('-1234567.891'::real, '99V99')
+= (-####)
+: 25
+SELECT to_char('-1234567.891'::real, '999999999V9')
+= (  -12345679)
+: 25
+SELECT to_char('-1234567.891'::real, '9D99EEEE')
+= (-1.23e+06)
+: 25
+SELECT to_char('-1234567.891'::real, 'FM9D9EEEE')
+= !42601
+SELECT to_char('-1234567.891'::real, 'RN')
+= (###############)
+: 25
+SELECT to_char('-1234567.891'::real, 'D99')
+= (-.)
+: 25
+SELECT to_char('-1234567.891'::real, '9999999999999999999D999999999999999999999')
+= (            -1234568)
+: 25
+SELECT to_char('-1234567.891'::real, '"x"999999999"y"D9')
+= (x  -1234568y)
+: 25
+SELECT to_char('0.000123456789'::real, 'L99D9')
+= (    .0)
+: 25
+SELECT to_char('0.000123456789'::real, 'S0999')
+= (+0000)
+: 25
+SELECT to_char('0.000123456789'::real, '999')
+= (   0)
+: 25
+SELECT to_char('0.000123456789'::real, '9999D99')
+= (     .00)
+: 25
+SELECT to_char('0.000123456789'::real, 'FM9999D99')
+= (0.)
+: 25
+SELECT to_char('0.000123456789'::real, 'S999999999D99')
+= (         +.00)
+: 25
+SELECT to_char('0.000123456789'::real, '999999999999')
+= (            0)
+: 25
+SELECT to_char('0.000123456789'::real, '000000000000D00')
+= ( 000000000000.00)
+: 25
+SELECT to_char('0.000123456789'::real, 'FM000000000D99')
+= (000000000.)
+: 25
+SELECT to_char('0.000123456789'::real, '999,999,999D9')
+= (            .0)
+: 25
+SELECT to_char('0.000123456789'::real, '99D99S')
+= (  .00+)
+: 25
+SELECT to_char('0.000123456789'::real, '999999999MI')
+= (        0 )
+: 25
+SELECT to_char('0.000123456789'::real, 'PL999999999')
+= (+         0)
+: 25
+SELECT to_char('0.000123456789'::real, 'SG9999999999')
+= (+         0)
+: 25
+SELECT to_char('0.000123456789'::real, '999999999PR')
+= (         0 )
+: 25
+SELECT to_char('0.000123456789'::real, '9999th')
+= (    0th)
+: 25
+SELECT to_char('0.000123456789'::real, '99V99')
+= (    0)
+: 25
+SELECT to_char('0.000123456789'::real, '999999999V9')
+= (          0)
+: 25
+SELECT to_char('0.000123456789'::real, '9D99EEEE')
+= ( 1.23e-04)
+: 25
+SELECT to_char('0.000123456789'::real, 'FM9D9EEEE')
+= !42601
+SELECT to_char('0.000123456789'::real, 'RN')
+= (###############)
+: 25
+SELECT to_char('0.000123456789'::real, 'D99')
+= ( .##)
+: 25
+SELECT to_char('0.000123456789'::real, '9999999999999999999D999999999999999999999')
+= (                    .00012)
+: 25
+SELECT to_char('0.000123456789'::real, '"x"999999999"y"D9')
+= (x         y .0)
+: 25
+SELECT to_char('999.96'::real, 'L99D9')
+= (  ##.#)
+: 25
+SELECT to_char('999.96'::real, 'S0999')
+= (+1000)
+: 25
+SELECT to_char('999.96'::real, '999')
+= ( ###)
+: 25
+SELECT to_char('999.96'::real, '9999D99')
+= (  999.96)
+: 25
+SELECT to_char('999.96'::real, 'FM9999D99')
+= (999.96)
+: 25
+SELECT to_char('999.96'::real, 'S999999999D99')
+= (      +999.96)
+: 25
+SELECT to_char('999.96'::real, '999999999999')
+= (         1000)
+: 25
+SELECT to_char('999.96'::real, '000000000000D00')
+= ( 000000000999.96)
+: 25
+SELECT to_char('999.96'::real, 'FM000000000D99')
+= (000000999.96)
+: 25
+SELECT to_char('999.96'::real, '999,999,999D9')
+= (       1,000.0)
+: 25
+SELECT to_char('999.96'::real, '99D99S')
+= (##.##+)
+: 25
+SELECT to_char('999.96'::real, '999999999MI')
+= (     1000 )
+: 25
+SELECT to_char('999.96'::real, 'PL999999999')
+= (+      1000)
+: 25
+SELECT to_char('999.96'::real, 'SG9999999999')
+= (+      1000)
+: 25
+SELECT to_char('999.96'::real, '999999999PR')
+= (      1000 )
+: 25
+SELECT to_char('999.96'::real, '9999th')
+= ( 1000th)
+: 25
+SELECT to_char('999.96'::real, '99V99')
+= ( ####)
+: 25
+SELECT to_char('999.96'::real, '999999999V9')
+= (      10000)
+: 25
+SELECT to_char('999.96'::real, '9D99EEEE')
+= ( 1.00e+03)
+: 25
+SELECT to_char('999.96'::real, 'FM9D9EEEE')
+= !42601
+SELECT to_char('999.96'::real, 'RN')
+= (              M)
+: 25
+SELECT to_char('999.96'::real, 'D99')
+= ( .##)
+: 25
+SELECT to_char('999.96'::real, '9999999999999999999D999999999999999999999')
+= (                 999.96)
+: 25
+SELECT to_char('999.96'::real, '"x"999999999"y"D9')
+= (x      1000y.0)
+: 25
+SELECT to_char('12345678901234567'::real, 'L99D9')
+= (  ##.)
+: 25
+SELECT to_char('12345678901234567'::real, 'S0999')
+= (+####)
+: 25
+SELECT to_char('12345678901234567'::real, '999')
+= ( ###)
+: 25
+SELECT to_char('12345678901234567'::real, '9999D99')
+= ( ####.)
+: 25
+SELECT to_char('12345678901234567'::real, 'FM9999D99')
+= (####.)
+: 25
+SELECT to_char('12345678901234567'::real, 'S999999999D99')
+= (+#########.)
+: 25
+SELECT to_char('12345678901234567'::real, '999999999999')
+= ( ############)
+: 25
+SELECT to_char('12345678901234567'::real, '000000000000D00')
+= ( ############.)
+: 25
+SELECT to_char('12345678901234567'::real, 'FM000000000D99')
+= (#########.)
+: 25
+SELECT to_char('12345678901234567'::real, '999,999,999D9')
+= ( ###,###,###.)
+: 25
+SELECT to_char('12345678901234567'::real, '99D99S')
+= (##.+)
+: 25
+SELECT to_char('12345678901234567'::real, '999999999MI')
+= (######### )
+: 25
+SELECT to_char('12345678901234567'::real, 'PL999999999')
+= (+ #########)
+: 25
+SELECT to_char('12345678901234567'::real, 'SG9999999999')
+= (+##########)
+: 25
+SELECT to_char('12345678901234567'::real, '999999999PR')
+= ( ######### )
+: 25
+SELECT to_char('12345678901234567'::real, '9999th')
+= ( ####)
+: 25
+SELECT to_char('12345678901234567'::real, '99V99')
+= ( ####)
+: 25
+SELECT to_char('12345678901234567'::real, '999999999V9')
+= ( ##########)
+: 25
+SELECT to_char('12345678901234567'::real, '9D99EEEE')
+= ( 1.23e+16)
+: 25
+SELECT to_char('12345678901234567'::real, 'FM9D9EEEE')
+= !42601
+SELECT to_char('12345678901234567'::real, 'RN')
+= (###############)
+: 25
+SELECT to_char('12345678901234567'::real, 'D99')
+= ( .)
+: 25
+SELECT to_char('12345678901234567'::real, '9999999999999999999D999999999999999999999')
+= (   12345678407663616)
+: 25
+SELECT to_char('12345678901234567'::real, '"x"999999999"y"D9')
+= (x #########y.)
+: 25
+SELECT to_char('Infinity'::double precision, 'L99D9')
+= (  ##.#)
+: 25
+SELECT to_char('Infinity'::double precision, 'S0999')
+= (+####)
+: 25
+SELECT to_char('Infinity'::double precision, '999')
+= ( ###)
+: 25
+SELECT to_char('Infinity'::double precision, '9999D99')
+= ( ####.##)
+: 25
+SELECT to_char('Infinity'::double precision, 'FM9999D99')
+= (####.##)
+: 25
+SELECT to_char('Infinity'::double precision, 'S999999999D99')
+= ( +Infinity)
+: 25
+SELECT to_char('Infinity'::double precision, '999999999999')
+= (     Infinity)
+: 25
+SELECT to_char('Infinity'::double precision, '000000000000D00')
+= ( 0000Infinity)
+: 25
+SELECT to_char('Infinity'::double precision, 'FM000000000D99')
+= (0Infinity)
+: 25
+SELECT to_char('Infinity'::double precision, '999,999,999D9')
+= (  In,fin,ity)
+: 25
+SELECT to_char('Infinity'::double precision, '99D99S')
+= (##.##+)
+: 25
+SELECT to_char('Infinity'::double precision, '999999999MI')
+= ( Infinity )
+: 25
+SELECT to_char('Infinity'::double precision, 'PL999999999')
+= (+  Infinity)
+: 25
+SELECT to_char('Infinity'::double precision, 'SG9999999999')
+= (+  Infinity)
+: 25
+SELECT to_char('Infinity'::double precision, '999999999PR')
+= (  Infinity )
+: 25
+SELECT to_char('Infinity'::double precision, '9999th')
+= ( ####)
+: 25
+SELECT to_char('Infinity'::double precision, '99V99')
+= ( ####)
+: 25
+SELECT to_char('Infinity'::double precision, '999999999V9')
+= (   Infinity)
+: 25
+SELECT to_char('Infinity'::double precision, '9D99EEEE')
+= ( #.######)
+: 25
+SELECT to_char('Infinity'::double precision, 'FM9D9EEEE')
+= !42601
+SELECT to_char('Infinity'::double precision, 'RN')
+= (###############)
+: 25
+SELECT to_char('Infinity'::double precision, 'D99')
+= ( .##)
+: 25
+SELECT to_char('Infinity'::double precision, '9999999999999999999D999999999999999999999')
+= (            Infinity)
+: 25
+SELECT to_char('Infinity'::double precision, '"x"999999999"y"D9')
+= (x  Infinityy)
+: 25
+SELECT to_char('-Infinity'::double precision, 'L99D9')
+= ( -##.#)
+: 25
+SELECT to_char('-Infinity'::double precision, 'S0999')
+= (-####)
+: 25
+SELECT to_char('-Infinity'::double precision, '999')
+= (-###)
+: 25
+SELECT to_char('-Infinity'::double precision, '9999D99')
+= (-####.##)
+: 25
+SELECT to_char('-Infinity'::double precision, 'FM9999D99')
+= (-####.##)
+: 25
+SELECT to_char('-Infinity'::double precision, 'S999999999D99')
+= ( -Infinity)
+: 25
+SELECT to_char('-Infinity'::double precision, '999999999999')
+= (    -Infinity)
+: 25
+SELECT to_char('-Infinity'::double precision, '000000000000D00')
+= (-0000Infinity)
+: 25
+SELECT to_char('-Infinity'::double precision, 'FM000000000D99')
+= (-0Infinity)
+: 25
+SELECT to_char('-Infinity'::double precision, '999,999,999D9')
+= ( -In,fin,ity)
+: 25
+SELECT to_char('-Infinity'::double precision, '99D99S')
+= (##.##-)
+: 25
+SELECT to_char('-Infinity'::double precision, '999999999MI')
+= ( Infinity-)
+: 25
+SELECT to_char('-Infinity'::double precision, 'PL999999999')
+= (  -Infinity)
+: 25
+SELECT to_char('-Infinity'::double precision, 'SG9999999999')
+= (-  Infinity)
+: 25
+SELECT to_char('-Infinity'::double precision, '999999999PR')
+= ( <Infinity>)
+: 25
+SELECT to_char('-Infinity'::double precision, '9999th')
+= (-####)
+: 25
+SELECT to_char('-Infinity'::double precision, '99V99')
+= (-####)
+: 25
+SELECT to_char('-Infinity'::double precision, '999999999V9')
+= (  -Infinity)
+: 25
+SELECT to_char('-Infinity'::double precision, '9D99EEEE')
+= ( #.######)
+: 25
+SELECT to_char('-Infinity'::double precision, 'FM9D9EEEE')
+= !42601
+SELECT to_char('-Infinity'::double precision, 'RN')
+= (###############)
+: 25
+SELECT to_char('-Infinity'::double precision, 'D99')
+= (-.##)
+: 25
+SELECT to_char('-Infinity'::double precision, '9999999999999999999D999999999999999999999')
+= (           -Infinity)
+: 25
+SELECT to_char('-Infinity'::double precision, '"x"999999999"y"D9')
+= (x -Infinityy)
+: 25
+SELECT to_char('NaN'::double precision, 'L99D9')
+= (  ##.#)
+: 25
+SELECT to_char('NaN'::double precision, 'S0999')
+= (+0NaN)
+: 25
+SELECT to_char('NaN'::double precision, '999')
+= ( NaN)
+: 25
+SELECT to_char('NaN'::double precision, '9999D99')
+= (  NaN)
+: 25
+SELECT to_char('NaN'::double precision, 'FM9999D99')
+= (NaN)
+: 25
+SELECT to_char('NaN'::double precision, 'S999999999D99')
+= (      +NaN)
+: 25
+SELECT to_char('NaN'::double precision, '999999999999')
+= (          NaN)
+: 25
+SELECT to_char('NaN'::double precision, '000000000000D00')
+= ( 000000000NaN)
+: 25
+SELECT to_char('NaN'::double precision, 'FM000000000D99')
+= (000000NaN)
+: 25
+SELECT to_char('NaN'::double precision, '999,999,999D9')
+= (         NaN)
+: 25
+SELECT to_char('NaN'::double precision, '99D99S')
+= (##.##+)
+: 25
+SELECT to_char('NaN'::double precision, '999999999MI')
+= (      NaN )
+: 25
+SELECT to_char('NaN'::double precision, 'PL999999999')
+= (+       NaN)
+: 25
+SELECT to_char('NaN'::double precision, 'SG9999999999')
+= (+       NaN)
+: 25
+SELECT to_char('NaN'::double precision, '999999999PR')
+= (       NaN )
+: 25
+SELECT to_char('NaN'::double precision, '9999th')
+= !22P02
+SELECT to_char('NaN'::double precision, '99V99')
+= (  NaN)
+: 25
+SELECT to_char('NaN'::double precision, '999999999V9')
+= (        NaN)
+: 25
+SELECT to_char('NaN'::double precision, '9D99EEEE')
+= ( #.######)
+: 25
+SELECT to_char('NaN'::double precision, 'FM9D9EEEE')
+= !42601
+SELECT to_char('NaN'::double precision, 'RN')
+= (###############)
+: 25
+SELECT to_char('NaN'::double precision, 'D99')
+= ( .##)
+: 25
+SELECT to_char('NaN'::double precision, '9999999999999999999D999999999999999999999')
+= (                 NaN)
+: 25
+SELECT to_char('NaN'::double precision, '"x"999999999"y"D9')
+= (x       NaNy)
+: 25
+SELECT to_char('0'::double precision, 'L99D9')
+= (    .0)
+: 25
+SELECT to_char('0'::double precision, 'S0999')
+= (+0000)
+: 25
+SELECT to_char('0'::double precision, '999')
+= (   0)
+: 25
+SELECT to_char('0'::double precision, '9999D99')
+= (     .00)
+: 25
+SELECT to_char('0'::double precision, 'FM9999D99')
+= (0.)
+: 25
+SELECT to_char('0'::double precision, 'S999999999D99')
+= (         +.00)
+: 25
+SELECT to_char('0'::double precision, '999999999999')
+= (            0)
+: 25
+SELECT to_char('0'::double precision, '000000000000D00')
+= ( 000000000000.00)
+: 25
+SELECT to_char('0'::double precision, 'FM000000000D99')
+= (000000000.)
+: 25
+SELECT to_char('0'::double precision, '999,999,999D9')
+= (            .0)
+: 25
+SELECT to_char('0'::double precision, '99D99S')
+= (  .00+)
+: 25
+SELECT to_char('0'::double precision, '999999999MI')
+= (        0 )
+: 25
+SELECT to_char('0'::double precision, 'PL999999999')
+= (+         0)
+: 25
+SELECT to_char('0'::double precision, 'SG9999999999')
+= (+         0)
+: 25
+SELECT to_char('0'::double precision, '999999999PR')
+= (         0 )
+: 25
+SELECT to_char('0'::double precision, '9999th')
+= (    0th)
+: 25
+SELECT to_char('0'::double precision, '99V99')
+= (    0)
+: 25
+SELECT to_char('0'::double precision, '999999999V9')
+= (          0)
+: 25
+SELECT to_char('0'::double precision, '9D99EEEE')
+= ( 0.00e+00)
+: 25
+SELECT to_char('0'::double precision, 'FM9D9EEEE')
+= !42601
+SELECT to_char('0'::double precision, 'RN')
+= (###############)
+: 25
+SELECT to_char('0'::double precision, 'D99')
+= ( .##)
+: 25
+SELECT to_char('0'::double precision, '9999999999999999999D999999999999999999999')
+= (                    .00000000000000)
+: 25
+SELECT to_char('0'::double precision, '"x"999999999"y"D9')
+= (x         y .0)
+: 25
+SELECT to_char('1.5'::double precision, 'L99D9')
+= (   1.5)
+: 25
+SELECT to_char('1.5'::double precision, 'S0999')
+= (+0002)
+: 25
+SELECT to_char('1.5'::double precision, '999')
+= (   2)
+: 25
+SELECT to_char('1.5'::double precision, '9999D99')
+= (    1.50)
+: 25
+SELECT to_char('1.5'::double precision, 'FM9999D99')
+= (1.5)
+: 25
+SELECT to_char('1.5'::double precision, 'S999999999D99')
+= (        +1.50)
+: 25
+SELECT to_char('1.5'::double precision, '999999999999')
+= (            2)
+: 25
+SELECT to_char('1.5'::double precision, '000000000000D00')
+= ( 000000000001.50)
+: 25
+SELECT to_char('1.5'::double precision, 'FM000000000D99')
+= (000000001.5)
+: 25
+SELECT to_char('1.5'::double precision, '999,999,999D9')
+= (           1.5)
+: 25
+SELECT to_char('1.5'::double precision, '99D99S')
+= ( 1.50+)
+: 25
+SELECT to_char('1.5'::double precision, '999999999MI')
+= (        2 )
+: 25
+SELECT to_char('1.5'::double precision, 'PL999999999')
+= (+         2)
+: 25
+SELECT to_char('1.5'::double precision, 'SG9999999999')
+= (+         2)
+: 25
+SELECT to_char('1.5'::double precision, '999999999PR')
+= (         2 )
+: 25
+SELECT to_char('1.5'::double precision, '9999th')
+= (    2nd)
+: 25
+SELECT to_char('1.5'::double precision, '99V99')
+= (  150)
+: 25
+SELECT to_char('1.5'::double precision, '999999999V9')
+= (         15)
+: 25
+SELECT to_char('1.5'::double precision, '9D99EEEE')
+= ( 1.50e+00)
+: 25
+SELECT to_char('1.5'::double precision, 'FM9D9EEEE')
+= !42601
+SELECT to_char('1.5'::double precision, 'RN')
+= (             II)
+: 25
+SELECT to_char('1.5'::double precision, 'D99')
+= ( .##)
+: 25
+SELECT to_char('1.5'::double precision, '9999999999999999999D999999999999999999999')
+= (                   1.50000000000000)
+: 25
+SELECT to_char('1.5'::double precision, '"x"999999999"y"D9')
+= (x         1y.5)
+: 25
+SELECT to_char('-1.5'::double precision, 'L99D9')
+= (  -1.5)
+: 25
+SELECT to_char('-1.5'::double precision, 'S0999')
+= (-0002)
+: 25
+SELECT to_char('-1.5'::double precision, '999')
+= (  -2)
+: 25
+SELECT to_char('-1.5'::double precision, '9999D99')
+= (   -1.50)
+: 25
+SELECT to_char('-1.5'::double precision, 'FM9999D99')
+= (-1.5)
+: 25
+SELECT to_char('-1.5'::double precision, 'S999999999D99')
+= (        -1.50)
+: 25
+SELECT to_char('-1.5'::double precision, '999999999999')
+= (           -2)
+: 25
+SELECT to_char('-1.5'::double precision, '000000000000D00')
+= (-000000000001.50)
+: 25
+SELECT to_char('-1.5'::double precision, 'FM000000000D99')
+= (-000000001.5)
+: 25
+SELECT to_char('-1.5'::double precision, '999,999,999D9')
+= (          -1.5)
+: 25
+SELECT to_char('-1.5'::double precision, '99D99S')
+= ( 1.50-)
+: 25
+SELECT to_char('-1.5'::double precision, '999999999MI')
+= (        2-)
+: 25
+SELECT to_char('-1.5'::double precision, 'PL999999999')
+= (         -2)
+: 25
+SELECT to_char('-1.5'::double precision, 'SG9999999999')
+= (-         2)
+: 25
+SELECT to_char('-1.5'::double precision, '999999999PR')
+= (        <2>)
+: 25
+SELECT to_char('-1.5'::double precision, '9999th')
+= (   -2)
+: 25
+SELECT to_char('-1.5'::double precision, '99V99')
+= ( -150)
+: 25
+SELECT to_char('-1.5'::double precision, '999999999V9')
+= (        -15)
+: 25
+SELECT to_char('-1.5'::double precision, '9D99EEEE')
+= (-1.50e+00)
+: 25
+SELECT to_char('-1.5'::double precision, 'FM9D9EEEE')
+= !42601
+SELECT to_char('-1.5'::double precision, 'RN')
+= (###############)
+: 25
+SELECT to_char('-1.5'::double precision, 'D99')
+= (-.##)
+: 25
+SELECT to_char('-1.5'::double precision, '9999999999999999999D999999999999999999999')
+= (                  -1.50000000000000)
+: 25
+SELECT to_char('-1.5'::double precision, '"x"999999999"y"D9')
+= (x        -1y.5)
+: 25
+SELECT to_char('123456.789'::double precision, 'L99D9')
+= (  ##.#)
+: 25
+SELECT to_char('123456.789'::double precision, 'S0999')
+= (+####)
+: 25
+SELECT to_char('123456.789'::double precision, '999')
+= ( ###)
+: 25
+SELECT to_char('123456.789'::double precision, '9999D99')
+= ( ####.##)
+: 25
+SELECT to_char('123456.789'::double precision, 'FM9999D99')
+= (####.##)
+: 25
+SELECT to_char('123456.789'::double precision, 'S999999999D99')
+= (   +123456.79)
+: 25
+SELECT to_char('123456.789'::double precision, '999999999999')
+= (       123457)
+: 25
+SELECT to_char('123456.789'::double precision, '000000000000D00')
+= ( 000000123456.79)
+: 25
+SELECT to_char('123456.789'::double precision, 'FM000000000D99')
+= (000123456.79)
+: 25
+SELECT to_char('123456.789'::double precision, '999,999,999D9')
+= (     123,456.8)
+: 25
+SELECT to_char('123456.789'::double precision, '99D99S')
+= (##.##+)
+: 25
+SELECT to_char('123456.789'::double precision, '999999999MI')
+= (   123457 )
+: 25
+SELECT to_char('123456.789'::double precision, 'PL999999999')
+= (+    123457)
+: 25
+SELECT to_char('123456.789'::double precision, 'SG9999999999')
+= (+    123457)
+: 25
+SELECT to_char('123456.789'::double precision, '999999999PR')
+= (    123457 )
+: 25
+SELECT to_char('123456.789'::double precision, '9999th')
+= ( ####)
+: 25
+SELECT to_char('123456.789'::double precision, '99V99')
+= ( ####)
+: 25
+SELECT to_char('123456.789'::double precision, '999999999V9')
+= (    1234568)
+: 25
+SELECT to_char('123456.789'::double precision, '9D99EEEE')
+= ( 1.23e+05)
+: 25
+SELECT to_char('123456.789'::double precision, 'FM9D9EEEE')
+= !42601
+SELECT to_char('123456.789'::double precision, 'RN')
+= (###############)
+: 25
+SELECT to_char('123456.789'::double precision, 'D99')
+= ( .##)
+: 25
+SELECT to_char('123456.789'::double precision, '9999999999999999999D999999999999999999999')
+= (              123456.789000000)
+: 25
+SELECT to_char('123456.789'::double precision, '"x"999999999"y"D9')
+= (x    123456y.8)
+: 25
+SELECT to_char('-1234567.891'::double precision, 'L99D9')
+= ( -##.#)
+: 25
+SELECT to_char('-1234567.891'::double precision, 'S0999')
+= (-####)
+: 25
+SELECT to_char('-1234567.891'::double precision, '999')
+= (-###)
+: 25
+SELECT to_char('-1234567.891'::double precision, '9999D99')
+= (-####.##)
+: 25
+SELECT to_char('-1234567.891'::double precision, 'FM9999D99')
+= (-####.##)
+: 25
+SELECT to_char('-1234567.891'::double precision, 'S999999999D99')
+= (  -1234567.89)
+: 25
+SELECT to_char('-1234567.891'::double precision, '999999999999')
+= (     -1234568)
+: 25
+SELECT to_char('-1234567.891'::double precision, '000000000000D00')
+= (-000001234567.89)
+: 25
+SELECT to_char('-1234567.891'::double precision, 'FM000000000D99')
+= (-001234567.89)
+: 25
+SELECT to_char('-1234567.891'::double precision, '999,999,999D9')
+= (  -1,234,567.9)
+: 25
+SELECT to_char('-1234567.891'::double precision, '99D99S')
+= (##.##-)
+: 25
+SELECT to_char('-1234567.891'::double precision, '999999999MI')
+= (  1234568-)
+: 25
+SELECT to_char('-1234567.891'::double precision, 'PL999999999')
+= (   -1234568)
+: 25
+SELECT to_char('-1234567.891'::double precision, 'SG9999999999')
+= (-   1234568)
+: 25
+SELECT to_char('-1234567.891'::double precision, '999999999PR')
+= (  <1234568>)
+: 25
+SELECT to_char('-1234567.891'::double precision, '9999th')
+= (-####)
+: 25
+SELECT to_char('-1234567.891'::double precision, '99V99')
+= (-####)
+: 25
+SELECT to_char('-1234567.891'::double precision, '999999999V9')
+= (  -12345679)
+: 25
+SELECT to_char('-1234567.891'::double precision, '9D99EEEE')
+= (-1.23e+06)
+: 25
+SELECT to_char('-1234567.891'::double precision, 'FM9D9EEEE')
+= !42601
+SELECT to_char('-1234567.891'::double precision, 'RN')
+= (###############)
+: 25
+SELECT to_char('-1234567.891'::double precision, 'D99')
+= (-.##)
+: 25
+SELECT to_char('-1234567.891'::double precision, '9999999999999999999D999999999999999999999')
+= (            -1234567.89100000)
+: 25
+SELECT to_char('-1234567.891'::double precision, '"x"999999999"y"D9')
+= (x  -1234567y.9)
+: 25
+SELECT to_char('0.000123456789'::double precision, 'L99D9')
+= (    .0)
+: 25
+SELECT to_char('0.000123456789'::double precision, 'S0999')
+= (+0000)
+: 25
+SELECT to_char('0.000123456789'::double precision, '999')
+= (   0)
+: 25
+SELECT to_char('0.000123456789'::double precision, '9999D99')
+= (     .00)
+: 25
+SELECT to_char('0.000123456789'::double precision, 'FM9999D99')
+= (0.)
+: 25
+SELECT to_char('0.000123456789'::double precision, 'S999999999D99')
+= (         +.00)
+: 25
+SELECT to_char('0.000123456789'::double precision, '999999999999')
+= (            0)
+: 25
+SELECT to_char('0.000123456789'::double precision, '000000000000D00')
+= ( 000000000000.00)
+: 25
+SELECT to_char('0.000123456789'::double precision, 'FM000000000D99')
+= (000000000.)
+: 25
+SELECT to_char('0.000123456789'::double precision, '999,999,999D9')
+= (            .0)
+: 25
+SELECT to_char('0.000123456789'::double precision, '99D99S')
+= (  .00+)
+: 25
+SELECT to_char('0.000123456789'::double precision, '999999999MI')
+= (        0 )
+: 25
+SELECT to_char('0.000123456789'::double precision, 'PL999999999')
+= (+         0)
+: 25
+SELECT to_char('0.000123456789'::double precision, 'SG9999999999')
+= (+         0)
+: 25
+SELECT to_char('0.000123456789'::double precision, '999999999PR')
+= (         0 )
+: 25
+SELECT to_char('0.000123456789'::double precision, '9999th')
+= (    0th)
+: 25
+SELECT to_char('0.000123456789'::double precision, '99V99')
+= (    0)
+: 25
+SELECT to_char('0.000123456789'::double precision, '999999999V9')
+= (          0)
+: 25
+SELECT to_char('0.000123456789'::double precision, '9D99EEEE')
+= ( 1.23e-04)
+: 25
+SELECT to_char('0.000123456789'::double precision, 'FM9D9EEEE')
+= !42601
+SELECT to_char('0.000123456789'::double precision, 'RN')
+= (###############)
+: 25
+SELECT to_char('0.000123456789'::double precision, 'D99')
+= ( .##)
+: 25
+SELECT to_char('0.000123456789'::double precision, '9999999999999999999D999999999999999999999')
+= (                    .00012345678900)
+: 25
+SELECT to_char('0.000123456789'::double precision, '"x"999999999"y"D9')
+= (x         y .0)
+: 25
+SELECT to_char('999.96'::double precision, 'L99D9')
+= (  ##.#)
+: 25
+SELECT to_char('999.96'::double precision, 'S0999')
+= (+1000)
+: 25
+SELECT to_char('999.96'::double precision, '999')
+= ( ###)
+: 25
+SELECT to_char('999.96'::double precision, '9999D99')
+= (  999.96)
+: 25
+SELECT to_char('999.96'::double precision, 'FM9999D99')
+= (999.96)
+: 25
+SELECT to_char('999.96'::double precision, 'S999999999D99')
+= (      +999.96)
+: 25
+SELECT to_char('999.96'::double precision, '999999999999')
+= (         1000)
+: 25
+SELECT to_char('999.96'::double precision, '000000000000D00')
+= ( 000000000999.96)
+: 25
+SELECT to_char('999.96'::double precision, 'FM000000000D99')
+= (000000999.96)
+: 25
+SELECT to_char('999.96'::double precision, '999,999,999D9')
+= (       1,000.0)
+: 25
+SELECT to_char('999.96'::double precision, '99D99S')
+= (##.##+)
+: 25
+SELECT to_char('999.96'::double precision, '999999999MI')
+= (     1000 )
+: 25
+SELECT to_char('999.96'::double precision, 'PL999999999')
+= (+      1000)
+: 25
+SELECT to_char('999.96'::double precision, 'SG9999999999')
+= (+      1000)
+: 25
+SELECT to_char('999.96'::double precision, '999999999PR')
+= (      1000 )
+: 25
+SELECT to_char('999.96'::double precision, '9999th')
+= ( 1000th)
+: 25
+SELECT to_char('999.96'::double precision, '99V99')
+= ( ####)
+: 25
+SELECT to_char('999.96'::double precision, '999999999V9')
+= (      10000)
+: 25
+SELECT to_char('999.96'::double precision, '9D99EEEE')
+= ( 1.00e+03)
+: 25
+SELECT to_char('999.96'::double precision, 'FM9D9EEEE')
+= !42601
+SELECT to_char('999.96'::double precision, 'RN')
+= (              M)
+: 25
+SELECT to_char('999.96'::double precision, 'D99')
+= ( .##)
+: 25
+SELECT to_char('999.96'::double precision, '9999999999999999999D999999999999999999999')
+= (                 999.96000000000)
+: 25
+SELECT to_char('999.96'::double precision, '"x"999999999"y"D9')
+= (x      1000y.0)
+: 25
+SELECT to_char('12345678901234567'::double precision, 'L99D9')
+= (  ##.)
+: 25
+SELECT to_char('12345678901234567'::double precision, 'S0999')
+= (+####)
+: 25
+SELECT to_char('12345678901234567'::double precision, '999')
+= ( ###)
+: 25
+SELECT to_char('12345678901234567'::double precision, '9999D99')
+= ( ####.)
+: 25
+SELECT to_char('12345678901234567'::double precision, 'FM9999D99')
+= (####.)
+: 25
+SELECT to_char('12345678901234567'::double precision, 'S999999999D99')
+= (+#########.)
+: 25
+SELECT to_char('12345678901234567'::double precision, '999999999999')
+= ( ############)
+: 25
+SELECT to_char('12345678901234567'::double precision, '000000000000D00')
+= ( ############.)
+: 25
+SELECT to_char('12345678901234567'::double precision, 'FM000000000D99')
+= (#########.)
+: 25
+SELECT to_char('12345678901234567'::double precision, '999,999,999D9')
+= ( ###,###,###.)
+: 25
+SELECT to_char('12345678901234567'::double precision, '99D99S')
+= (##.+)
+: 25
+SELECT to_char('12345678901234567'::double precision, '999999999MI')
+= (######### )
+: 25
+SELECT to_char('12345678901234567'::double precision, 'PL999999999')
+= (+ #########)
+: 25
+SELECT to_char('12345678901234567'::double precision, 'SG9999999999')
+= (+##########)
+: 25
+SELECT to_char('12345678901234567'::double precision, '999999999PR')
+= ( ######### )
+: 25
+SELECT to_char('12345678901234567'::double precision, '9999th')
+= ( ####)
+: 25
+SELECT to_char('12345678901234567'::double precision, '99V99')
+= ( ####)
+: 25
+SELECT to_char('12345678901234567'::double precision, '999999999V9')
+= ( ##########)
+: 25
+SELECT to_char('12345678901234567'::double precision, '9D99EEEE')
+= ( 1.23e+16)
+: 25
+SELECT to_char('12345678901234567'::double precision, 'FM9D9EEEE')
+= !42601
+SELECT to_char('12345678901234567'::double precision, 'RN')
+= (###############)
+: 25
+SELECT to_char('12345678901234567'::double precision, 'D99')
+= ( .)
+: 25
+SELECT to_char('12345678901234567'::double precision, '9999999999999999999D999999999999999999999')
+= (   12345678901234568)
+: 25
+SELECT to_char('12345678901234567'::double precision, '"x"999999999"y"D9')
+= (x #########y.)
+: 25
+SELECT to_char('Infinity'::numeric, 'L99D9')
+= (  ##.#)
+: 25
+SELECT to_char('Infinity'::numeric, 'S0999')
+= (+####)
+: 25
+SELECT to_char('Infinity'::numeric, '999')
+= ( ###)
+: 25
+SELECT to_char('Infinity'::numeric, '9999D99')
+= ( ####.##)
+: 25
+SELECT to_char('Infinity'::numeric, 'FM9999D99')
+= (####.##)
+: 25
+SELECT to_char('Infinity'::numeric, 'S999999999D99')
+= ( +Infinity)
+: 25
+SELECT to_char('Infinity'::numeric, '999999999999')
+= (     Infinity)
+: 25
+SELECT to_char('Infinity'::numeric, '000000000000D00')
+= ( 0000Infinity)
+: 25
+SELECT to_char('Infinity'::numeric, 'FM000000000D99')
+= (0Infinity)
+: 25
+SELECT to_char('Infinity'::numeric, '999,999,999D9')
+= (  In,fin,ity)
+: 25
+SELECT to_char('Infinity'::numeric, '99D99S')
+= (##.##+)
+: 25
+SELECT to_char('Infinity'::numeric, '999999999MI')
+= ( Infinity )
+: 25
+SELECT to_char('Infinity'::numeric, 'PL999999999')
+= (+  Infinity)
+: 25
+SELECT to_char('Infinity'::numeric, 'SG9999999999')
+= (+  Infinity)
+: 25
+SELECT to_char('Infinity'::numeric, '999999999PR')
+= (  Infinity )
+: 25
+SELECT to_char('Infinity'::numeric, '9999th')
+= ( ####)
+: 25
+SELECT to_char('Infinity'::numeric, '99V99')
+= ( ####)
+: 25
+SELECT to_char('Infinity'::numeric, '999999999V9')
+= (   Infinity)
+: 25
+SELECT to_char('Infinity'::numeric, '9D99EEEE')
+= ( #.######)
+: 25
+SELECT to_char('Infinity'::numeric, 'FM9D9EEEE')
+= !42601
+SELECT to_char('Infinity'::numeric, 'RN')
+= (###############)
+: 25
+SELECT to_char('Infinity'::numeric, 'D99')
+= ( .##)
+: 25
+SELECT to_char('Infinity'::numeric, '9999999999999999999D999999999999999999999')
+= (            Infinity)
+: 25
+SELECT to_char('Infinity'::numeric, '"x"999999999"y"D9')
+= (x  Infinityy)
+: 25
+SELECT to_char('-Infinity'::numeric, 'L99D9')
+= ( -##.#)
+: 25
+SELECT to_char('-Infinity'::numeric, 'S0999')
+= (-####)
+: 25
+SELECT to_char('-Infinity'::numeric, '999')
+= (-###)
+: 25
+SELECT to_char('-Infinity'::numeric, '9999D99')
+= (-####.##)
+: 25
+SELECT to_char('-Infinity'::numeric, 'FM9999D99')
+= (-####.##)
+: 25
+SELECT to_char('-Infinity'::numeric, 'S999999999D99')
+= ( -Infinity)
+: 25
+SELECT to_char('-Infinity'::numeric, '999999999999')
+= (    -Infinity)
+: 25
+SELECT to_char('-Infinity'::numeric, '000000000000D00')
+= (-0000Infinity)
+: 25
+SELECT to_char('-Infinity'::numeric, 'FM000000000D99')
+= (-0Infinity)
+: 25
+SELECT to_char('-Infinity'::numeric, '999,999,999D9')
+= ( -In,fin,ity)
+: 25
+SELECT to_char('-Infinity'::numeric, '99D99S')
+= (##.##-)
+: 25
+SELECT to_char('-Infinity'::numeric, '999999999MI')
+= ( Infinity-)
+: 25
+SELECT to_char('-Infinity'::numeric, 'PL999999999')
+= (  -Infinity)
+: 25
+SELECT to_char('-Infinity'::numeric, 'SG9999999999')
+= (-  Infinity)
+: 25
+SELECT to_char('-Infinity'::numeric, '999999999PR')
+= ( <Infinity>)
+: 25
+SELECT to_char('-Infinity'::numeric, '9999th')
+= (-####)
+: 25
+SELECT to_char('-Infinity'::numeric, '99V99')
+= (-####)
+: 25
+SELECT to_char('-Infinity'::numeric, '999999999V9')
+= (  -Infinity)
+: 25
+SELECT to_char('-Infinity'::numeric, '9D99EEEE')
+= ( #.######)
+: 25
+SELECT to_char('-Infinity'::numeric, 'FM9D9EEEE')
+= !42601
+SELECT to_char('-Infinity'::numeric, 'RN')
+= (###############)
+: 25
+SELECT to_char('-Infinity'::numeric, 'D99')
+= (-.##)
+: 25
+SELECT to_char('-Infinity'::numeric, '9999999999999999999D999999999999999999999')
+= (           -Infinity)
+: 25
+SELECT to_char('-Infinity'::numeric, '"x"999999999"y"D9')
+= (x -Infinityy)
+: 25
+SELECT to_char('NaN'::numeric, 'L99D9')
+= (  ##.#)
+: 25
+SELECT to_char('NaN'::numeric, 'S0999')
+= (+0NaN)
+: 25
+SELECT to_char('NaN'::numeric, '999')
+= ( NaN)
+: 25
+SELECT to_char('NaN'::numeric, '9999D99')
+= (  NaN)
+: 25
+SELECT to_char('NaN'::numeric, 'FM9999D99')
+= (NaN)
+: 25
+SELECT to_char('NaN'::numeric, 'S999999999D99')
+= (      +NaN)
+: 25
+SELECT to_char('NaN'::numeric, '999999999999')
+= (          NaN)
+: 25
+SELECT to_char('NaN'::numeric, '000000000000D00')
+= ( 000000000NaN)
+: 25
+SELECT to_char('NaN'::numeric, 'FM000000000D99')
+= (000000NaN)
+: 25
+SELECT to_char('NaN'::numeric, '999,999,999D9')
+= (         NaN)
+: 25
+SELECT to_char('NaN'::numeric, '99D99S')
+= (##.##+)
+: 25
+SELECT to_char('NaN'::numeric, '999999999MI')
+= (      NaN )
+: 25
+SELECT to_char('NaN'::numeric, 'PL999999999')
+= (+       NaN)
+: 25
+SELECT to_char('NaN'::numeric, 'SG9999999999')
+= (+       NaN)
+: 25
+SELECT to_char('NaN'::numeric, '999999999PR')
+= (       NaN )
+: 25
+SELECT to_char('NaN'::numeric, '9999th')
+= !22P02
+SELECT to_char('NaN'::numeric, '99V99')
+= (  NaN)
+: 25
+SELECT to_char('NaN'::numeric, '999999999V9')
+= (        NaN)
+: 25
+SELECT to_char('NaN'::numeric, '9D99EEEE')
+= ( #.######)
+: 25
+SELECT to_char('NaN'::numeric, 'FM9D9EEEE')
+= !42601
+SELECT to_char('NaN'::numeric, 'RN')
+= (###############)
+: 25
+SELECT to_char('NaN'::numeric, 'D99')
+= ( .##)
+: 25
+SELECT to_char('NaN'::numeric, '9999999999999999999D999999999999999999999')
+= (                 NaN)
+: 25
+SELECT to_char('NaN'::numeric, '"x"999999999"y"D9')
+= (x       NaNy)
+: 25
+SELECT to_char('0'::numeric, 'L99D9')
+= (    .0)
+: 25
+SELECT to_char('0'::numeric, 'S0999')
+= (+0000)
+: 25
+SELECT to_char('0'::numeric, '999')
+= (   0)
+: 25
+SELECT to_char('0'::numeric, '9999D99')
+= (     .00)
+: 25
+SELECT to_char('0'::numeric, 'FM9999D99')
+= (0.)
+: 25
+SELECT to_char('0'::numeric, 'S999999999D99')
+= (         +.00)
+: 25
+SELECT to_char('0'::numeric, '999999999999')
+= (            0)
+: 25
+SELECT to_char('0'::numeric, '000000000000D00')
+= ( 000000000000.00)
+: 25
+SELECT to_char('0'::numeric, 'FM000000000D99')
+= (000000000.)
+: 25
+SELECT to_char('0'::numeric, '999,999,999D9')
+= (            .0)
+: 25
+SELECT to_char('0'::numeric, '99D99S')
+= (  .00+)
+: 25
+SELECT to_char('0'::numeric, '999999999MI')
+= (        0 )
+: 25
+SELECT to_char('0'::numeric, 'PL999999999')
+= (+         0)
+: 25
+SELECT to_char('0'::numeric, 'SG9999999999')
+= (+         0)
+: 25
+SELECT to_char('0'::numeric, '999999999PR')
+= (         0 )
+: 25
+SELECT to_char('0'::numeric, '9999th')
+= (    0th)
+: 25
+SELECT to_char('0'::numeric, '99V99')
+= (    0)
+: 25
+SELECT to_char('0'::numeric, '999999999V9')
+= (          0)
+: 25
+SELECT to_char('0'::numeric, '9D99EEEE')
+= ( 0.00e+00)
+: 25
+SELECT to_char('0'::numeric, 'FM9D9EEEE')
+= !42601
+SELECT to_char('0'::numeric, 'RN')
+= (###############)
+: 25
+SELECT to_char('0'::numeric, 'D99')
+= ( .##)
+: 25
+SELECT to_char('0'::numeric, '9999999999999999999D999999999999999999999')
+= (                    .000000000000000000000)
+: 25
+SELECT to_char('0'::numeric, '"x"999999999"y"D9')
+= (x         y .0)
+: 25
+SELECT to_char('1.5'::numeric, 'L99D9')
+= (   1.5)
+: 25
+SELECT to_char('1.5'::numeric, 'S0999')
+= (+0002)
+: 25
+SELECT to_char('1.5'::numeric, '999')
+= (   2)
+: 25
+SELECT to_char('1.5'::numeric, '9999D99')
+= (    1.50)
+: 25
+SELECT to_char('1.5'::numeric, 'FM9999D99')
+= (1.5)
+: 25
+SELECT to_char('1.5'::numeric, 'S999999999D99')
+= (        +1.50)
+: 25
+SELECT to_char('1.5'::numeric, '999999999999')
+= (            2)
+: 25
+SELECT to_char('1.5'::numeric, '000000000000D00')
+= ( 000000000001.50)
+: 25
+SELECT to_char('1.5'::numeric, 'FM000000000D99')
+= (000000001.5)
+: 25
+SELECT to_char('1.5'::numeric, '999,999,999D9')
+= (           1.5)
+: 25
+SELECT to_char('1.5'::numeric, '99D99S')
+= ( 1.50+)
+: 25
+SELECT to_char('1.5'::numeric, '999999999MI')
+= (        2 )
+: 25
+SELECT to_char('1.5'::numeric, 'PL999999999')
+= (+         2)
+: 25
+SELECT to_char('1.5'::numeric, 'SG9999999999')
+= (+         2)
+: 25
+SELECT to_char('1.5'::numeric, '999999999PR')
+= (         2 )
+: 25
+SELECT to_char('1.5'::numeric, '9999th')
+= (    2nd)
+: 25
+SELECT to_char('1.5'::numeric, '99V99')
+= (  150)
+: 25
+SELECT to_char('1.5'::numeric, '999999999V9')
+= (         15)
+: 25
+SELECT to_char('1.5'::numeric, '9D99EEEE')
+= ( 1.50e+00)
+: 25
+SELECT to_char('1.5'::numeric, 'FM9D9EEEE')
+= !42601
+SELECT to_char('1.5'::numeric, 'RN')
+= (             II)
+: 25
+SELECT to_char('1.5'::numeric, 'D99')
+= ( .##)
+: 25
+SELECT to_char('1.5'::numeric, '9999999999999999999D999999999999999999999')
+= (                   1.500000000000000000000)
+: 25
+SELECT to_char('1.5'::numeric, '"x"999999999"y"D9')
+= (x         1y.5)
+: 25
+SELECT to_char('-1.5'::numeric, 'L99D9')
+= (  -1.5)
+: 25
+SELECT to_char('-1.5'::numeric, 'S0999')
+= (-0002)
+: 25
+SELECT to_char('-1.5'::numeric, '999')
+= (  -2)
+: 25
+SELECT to_char('-1.5'::numeric, '9999D99')
+= (   -1.50)
+: 25
+SELECT to_char('-1.5'::numeric, 'FM9999D99')
+= (-1.5)
+: 25
+SELECT to_char('-1.5'::numeric, 'S999999999D99')
+= (        -1.50)
+: 25
+SELECT to_char('-1.5'::numeric, '999999999999')
+= (           -2)
+: 25
+SELECT to_char('-1.5'::numeric, '000000000000D00')
+= (-000000000001.50)
+: 25
+SELECT to_char('-1.5'::numeric, 'FM000000000D99')
+= (-000000001.5)
+: 25
+SELECT to_char('-1.5'::numeric, '999,999,999D9')
+= (          -1.5)
+: 25
+SELECT to_char('-1.5'::numeric, '99D99S')
+= ( 1.50-)
+: 25
+SELECT to_char('-1.5'::numeric, '999999999MI')
+= (        2-)
+: 25
+SELECT to_char('-1.5'::numeric, 'PL999999999')
+= (         -2)
+: 25
+SELECT to_char('-1.5'::numeric, 'SG9999999999')
+= (-         2)
+: 25
+SELECT to_char('-1.5'::numeric, '999999999PR')
+= (        <2>)
+: 25
+SELECT to_char('-1.5'::numeric, '9999th')
+= (   -2)
+: 25
+SELECT to_char('-1.5'::numeric, '99V99')
+= ( -150)
+: 25
+SELECT to_char('-1.5'::numeric, '999999999V9')
+= (        -15)
+: 25
+SELECT to_char('-1.5'::numeric, '9D99EEEE')
+= (-1.50e+00)
+: 25
+SELECT to_char('-1.5'::numeric, 'FM9D9EEEE')
+= !42601
+SELECT to_char('-1.5'::numeric, 'RN')
+= (###############)
+: 25
+SELECT to_char('-1.5'::numeric, 'D99')
+= (-.##)
+: 25
+SELECT to_char('-1.5'::numeric, '9999999999999999999D999999999999999999999')
+= (                  -1.500000000000000000000)
+: 25
+SELECT to_char('-1.5'::numeric, '"x"999999999"y"D9')
+= (x        -1y.5)
+: 25
+SELECT to_char('123456.789'::numeric, 'L99D9')
+= (  ##.#)
+: 25
+SELECT to_char('123456.789'::numeric, 'S0999')
+= (+####)
+: 25
+SELECT to_char('123456.789'::numeric, '999')
+= ( ###)
+: 25
+SELECT to_char('123456.789'::numeric, '9999D99')
+= ( ####.##)
+: 25
+SELECT to_char('123456.789'::numeric, 'FM9999D99')
+= (####.##)
+: 25
+SELECT to_char('123456.789'::numeric, 'S999999999D99')
+= (   +123456.79)
+: 25
+SELECT to_char('123456.789'::numeric, '999999999999')
+= (       123457)
+: 25
+SELECT to_char('123456.789'::numeric, '000000000000D00')
+= ( 000000123456.79)
+: 25
+SELECT to_char('123456.789'::numeric, 'FM000000000D99')
+= (000123456.79)
+: 25
+SELECT to_char('123456.789'::numeric, '999,999,999D9')
+= (     123,456.8)
+: 25
+SELECT to_char('123456.789'::numeric, '99D99S')
+= (##.##+)
+: 25
+SELECT to_char('123456.789'::numeric, '999999999MI')
+= (   123457 )
+: 25
+SELECT to_char('123456.789'::numeric, 'PL999999999')
+= (+    123457)
+: 25
+SELECT to_char('123456.789'::numeric, 'SG9999999999')
+= (+    123457)
+: 25
+SELECT to_char('123456.789'::numeric, '999999999PR')
+= (    123457 )
+: 25
+SELECT to_char('123456.789'::numeric, '9999th')
+= ( ####)
+: 25
+SELECT to_char('123456.789'::numeric, '99V99')
+= ( ####)
+: 25
+SELECT to_char('123456.789'::numeric, '999999999V9')
+= (    1234568)
+: 25
+SELECT to_char('123456.789'::numeric, '9D99EEEE')
+= ( 1.23e+05)
+: 25
+SELECT to_char('123456.789'::numeric, 'FM9D9EEEE')
+= !42601
+SELECT to_char('123456.789'::numeric, 'RN')
+= (###############)
+: 25
+SELECT to_char('123456.789'::numeric, 'D99')
+= ( .##)
+: 25
+SELECT to_char('123456.789'::numeric, '9999999999999999999D999999999999999999999')
+= (              123456.789000000000000000000)
+: 25
+SELECT to_char('123456.789'::numeric, '"x"999999999"y"D9')
+= (x    123456y.8)
+: 25
+SELECT to_char('-1234567.891'::numeric, 'L99D9')
+= ( -##.#)
+: 25
+SELECT to_char('-1234567.891'::numeric, 'S0999')
+= (-####)
+: 25
+SELECT to_char('-1234567.891'::numeric, '999')
+= (-###)
+: 25
+SELECT to_char('-1234567.891'::numeric, '9999D99')
+= (-####.##)
+: 25
+SELECT to_char('-1234567.891'::numeric, 'FM9999D99')
+= (-####.##)
+: 25
+SELECT to_char('-1234567.891'::numeric, 'S999999999D99')
+= (  -1234567.89)
+: 25
+SELECT to_char('-1234567.891'::numeric, '999999999999')
+= (     -1234568)
+: 25
+SELECT to_char('-1234567.891'::numeric, '000000000000D00')
+= (-000001234567.89)
+: 25
+SELECT to_char('-1234567.891'::numeric, 'FM000000000D99')
+= (-001234567.89)
+: 25
+SELECT to_char('-1234567.891'::numeric, '999,999,999D9')
+= (  -1,234,567.9)
+: 25
+SELECT to_char('-1234567.891'::numeric, '99D99S')
+= (##.##-)
+: 25
+SELECT to_char('-1234567.891'::numeric, '999999999MI')
+= (  1234568-)
+: 25
+SELECT to_char('-1234567.891'::numeric, 'PL999999999')
+= (   -1234568)
+: 25
+SELECT to_char('-1234567.891'::numeric, 'SG9999999999')
+= (-   1234568)
+: 25
+SELECT to_char('-1234567.891'::numeric, '999999999PR')
+= (  <1234568>)
+: 25
+SELECT to_char('-1234567.891'::numeric, '9999th')
+= (-####)
+: 25
+SELECT to_char('-1234567.891'::numeric, '99V99')
+= (-####)
+: 25
+SELECT to_char('-1234567.891'::numeric, '999999999V9')
+= (  -12345679)
+: 25
+SELECT to_char('-1234567.891'::numeric, '9D99EEEE')
+= (-1.23e+06)
+: 25
+SELECT to_char('-1234567.891'::numeric, 'FM9D9EEEE')
+= !42601
+SELECT to_char('-1234567.891'::numeric, 'RN')
+= (###############)
+: 25
+SELECT to_char('-1234567.891'::numeric, 'D99')
+= (-.##)
+: 25
+SELECT to_char('-1234567.891'::numeric, '9999999999999999999D999999999999999999999')
+= (            -1234567.891000000000000000000)
+: 25
+SELECT to_char('-1234567.891'::numeric, '"x"999999999"y"D9')
+= (x  -1234567y.9)
+: 25
+SELECT to_char('0.000123456789'::numeric, 'L99D9')
+= (    .0)
+: 25
+SELECT to_char('0.000123456789'::numeric, 'S0999')
+= (+0000)
+: 25
+SELECT to_char('0.000123456789'::numeric, '999')
+= (   0)
+: 25
+SELECT to_char('0.000123456789'::numeric, '9999D99')
+= (     .00)
+: 25
+SELECT to_char('0.000123456789'::numeric, 'FM9999D99')
+= (0.)
+: 25
+SELECT to_char('0.000123456789'::numeric, 'S999999999D99')
+= (         +.00)
+: 25
+SELECT to_char('0.000123456789'::numeric, '999999999999')
+= (            0)
+: 25
+SELECT to_char('0.000123456789'::numeric, '000000000000D00')
+= ( 000000000000.00)
+: 25
+SELECT to_char('0.000123456789'::numeric, 'FM000000000D99')
+= (000000000.)
+: 25
+SELECT to_char('0.000123456789'::numeric, '999,999,999D9')
+= (            .0)
+: 25
+SELECT to_char('0.000123456789'::numeric, '99D99S')
+= (  .00+)
+: 25
+SELECT to_char('0.000123456789'::numeric, '999999999MI')
+= (        0 )
+: 25
+SELECT to_char('0.000123456789'::numeric, 'PL999999999')
+= (+         0)
+: 25
+SELECT to_char('0.000123456789'::numeric, 'SG9999999999')
+= (+         0)
+: 25
+SELECT to_char('0.000123456789'::numeric, '999999999PR')
+= (         0 )
+: 25
+SELECT to_char('0.000123456789'::numeric, '9999th')
+= (    0th)
+: 25
+SELECT to_char('0.000123456789'::numeric, '99V99')
+= (    0)
+: 25
+SELECT to_char('0.000123456789'::numeric, '999999999V9')
+= (          0)
+: 25
+SELECT to_char('0.000123456789'::numeric, '9D99EEEE')
+= ( 1.23e-04)
+: 25
+SELECT to_char('0.000123456789'::numeric, 'FM9D9EEEE')
+= !42601
+SELECT to_char('0.000123456789'::numeric, 'RN')
+= (###############)
+: 25
+SELECT to_char('0.000123456789'::numeric, 'D99')
+= ( .##)
+: 25
+SELECT to_char('0.000123456789'::numeric, '9999999999999999999D999999999999999999999')
+= (                    .000123456789000000000)
+: 25
+SELECT to_char('0.000123456789'::numeric, '"x"999999999"y"D9')
+= (x         y .0)
+: 25
+SELECT to_char('999.96'::numeric, 'L99D9')
+= (  ##.#)
+: 25
+SELECT to_char('999.96'::numeric, 'S0999')
+= (+1000)
+: 25
+SELECT to_char('999.96'::numeric, '999')
+= ( ###)
+: 25
+SELECT to_char('999.96'::numeric, '9999D99')
+= (  999.96)
+: 25
+SELECT to_char('999.96'::numeric, 'FM9999D99')
+= (999.96)
+: 25
+SELECT to_char('999.96'::numeric, 'S999999999D99')
+= (      +999.96)
+: 25
+SELECT to_char('999.96'::numeric, '999999999999')
+= (         1000)
+: 25
+SELECT to_char('999.96'::numeric, '000000000000D00')
+= ( 000000000999.96)
+: 25
+SELECT to_char('999.96'::numeric, 'FM000000000D99')
+= (000000999.96)
+: 25
+SELECT to_char('999.96'::numeric, '999,999,999D9')
+= (       1,000.0)
+: 25
+SELECT to_char('999.96'::numeric, '99D99S')
+= (##.##+)
+: 25
+SELECT to_char('999.96'::numeric, '999999999MI')
+= (     1000 )
+: 25
+SELECT to_char('999.96'::numeric, 'PL999999999')
+= (+      1000)
+: 25
+SELECT to_char('999.96'::numeric, 'SG9999999999')
+= (+      1000)
+: 25
+SELECT to_char('999.96'::numeric, '999999999PR')
+= (      1000 )
+: 25
+SELECT to_char('999.96'::numeric, '9999th')
+= ( 1000th)
+: 25
+SELECT to_char('999.96'::numeric, '99V99')
+= ( ####)
+: 25
+SELECT to_char('999.96'::numeric, '999999999V9')
+= (      10000)
+: 25
+SELECT to_char('999.96'::numeric, '9D99EEEE')
+= ( 10.00e+02)
+: 25
+SELECT to_char('999.96'::numeric, 'FM9D9EEEE')
+= !42601
+SELECT to_char('999.96'::numeric, 'RN')
+= (              M)
+: 25
+SELECT to_char('999.96'::numeric, 'D99')
+= ( .##)
+: 25
+SELECT to_char('999.96'::numeric, '9999999999999999999D999999999999999999999')
+= (                 999.960000000000000000000)
+: 25
+SELECT to_char('999.96'::numeric, '"x"999999999"y"D9')
+= (x      1000y.0)
+: 25
+SELECT to_char('12345678901234567'::numeric, 'L99D9')
+= (  ##.#)
+: 25
+SELECT to_char('12345678901234567'::numeric, 'S0999')
+= (+####)
+: 25
+SELECT to_char('12345678901234567'::numeric, '999')
+= ( ###)
+: 25
+SELECT to_char('12345678901234567'::numeric, '9999D99')
+= ( ####.##)
+: 25
+SELECT to_char('12345678901234567'::numeric, 'FM9999D99')
+= (####.##)
+: 25
+SELECT to_char('12345678901234567'::numeric, 'S999999999D99')
+= (+#########.##)
+: 25
+SELECT to_char('12345678901234567'::numeric, '999999999999')
+= ( ############)
+: 25
+SELECT to_char('12345678901234567'::numeric, '000000000000D00')
+= ( ############.##)
+: 25
+SELECT to_char('12345678901234567'::numeric, 'FM000000000D99')
+= (#########.##)
+: 25
+SELECT to_char('12345678901234567'::numeric, '999,999,999D9')
+= ( ###,###,###.#)
+: 25
+SELECT to_char('12345678901234567'::numeric, '99D99S')
+= (##.##+)
+: 25
+SELECT to_char('12345678901234567'::numeric, '999999999MI')
+= (######### )
+: 25
+SELECT to_char('12345678901234567'::numeric, 'PL999999999')
+= (+ #########)
+: 25
+SELECT to_char('12345678901234567'::numeric, 'SG9999999999')
+= (+##########)
+: 25
+SELECT to_char('12345678901234567'::numeric, '999999999PR')
+= ( ######### )
+: 25
+SELECT to_char('12345678901234567'::numeric, '9999th')
+= ( ####)
+: 25
+SELECT to_char('12345678901234567'::numeric, '99V99')
+= ( ####)
+: 25
+SELECT to_char('12345678901234567'::numeric, '999999999V9')
+= ( ##########)
+: 25
+SELECT to_char('12345678901234567'::numeric, '9D99EEEE')
+= ( 1.23e+16)
+: 25
+SELECT to_char('12345678901234567'::numeric, 'FM9D9EEEE')
+= !42601
+SELECT to_char('12345678901234567'::numeric, 'RN')
+= (###############)
+: 25
+SELECT to_char('12345678901234567'::numeric, 'D99')
+= ( .##)
+: 25
+SELECT to_char('12345678901234567'::numeric, '9999999999999999999D999999999999999999999')
+= (   12345678901234567.000000000000000000000)
+: 25
+SELECT to_char('12345678901234567'::numeric, '"x"999999999"y"D9')
+= (x #########y.#)
+: 25
+
+# numbers that are rounded to 0, and rounding up
+SELECT to_char('-0.1'::real, '999')
+= (  -0)
+: 25
+SELECT to_char('-0.1'::real, '9.9')
+= ( -.1)
+: 25
+SELECT to_char('-0.1'::real, 'FM999')
+= (-0)
+: 25
+SELECT to_char('-0.1'::real, 'S99')
+= ( -0)
+: 25
+SELECT to_char('-0.1'::real, '99MI')
+= ( 0-)
+: 25
+SELECT to_char('-0.1'::real, '99PR')
+= ( <0>)
+: 25
+SELECT to_char('-0.1'::real, '.99')
+= (-.##)
+: 25
+SELECT to_char('-0.1'::real, '9EEEE')
+= (-1e-01)
+: 25
+SELECT to_char('-0.1'::real, '0D9')
+= (-0.1)
+: 25
+SELECT to_char('-0.04'::real, '999')
+= (  -0)
+: 25
+SELECT to_char('-0.04'::real, '9.9')
+= ( -.0)
+: 25
+SELECT to_char('-0.04'::real, 'FM999')
+= (-0)
+: 25
+SELECT to_char('-0.04'::real, 'S99')
+= ( -0)
+: 25
+SELECT to_char('-0.04'::real, '99MI')
+= ( 0-)
+: 25
+SELECT to_char('-0.04'::real, '99PR')
+= ( <0>)
+: 25
+SELECT to_char('-0.04'::real, '.99')
+= (-.##)
+: 25
+SELECT to_char('-0.04'::real, '9EEEE')
+= (-4e-02)
+: 25
+SELECT to_char('-0.04'::real, '0D9')
+= (-0.0)
+: 25
+SELECT to_char('0.5'::real, '999')
+= (   0)
+: 25
+SELECT to_char('0.5'::real, '9.9')
+= (  .5)
+: 25
+SELECT to_char('0.5'::real, 'FM999')
+= (0)
+: 25
+SELECT to_char('0.5'::real, 'S99')
+= ( +0)
+: 25
+SELECT to_char('0.5'::real, '99MI')
+= ( 0 )
+: 25
+SELECT to_char('0.5'::real, '99PR')
+= (  0 )
+: 25
+SELECT to_char('0.5'::real, '.99')
+= ( .##)
+: 25
+SELECT to_char('0.5'::real, '9EEEE')
+= ( 5e-01)
+: 25
+SELECT to_char('0.5'::real, '0D9')
+= ( 0.5)
+: 25
+SELECT to_char('-0'::real, '999')
+= (  -0)
+: 25
+SELECT to_char('-0'::real, '9.9')
+= ( -.0)
+: 25
+SELECT to_char('-0'::real, 'FM999')
+= (-0)
+: 25
+SELECT to_char('-0'::real, 'S99')
+= ( -0)
+: 25
+SELECT to_char('-0'::real, '99MI')
+= ( 0-)
+: 25
+SELECT to_char('-0'::real, '99PR')
+= ( <0>)
+: 25
+SELECT to_char('-0'::real, '.99')
+= (-.##)
+: 25
+SELECT to_char('-0'::real, '9EEEE')
+= (-0e+00)
+: 25
+SELECT to_char('-0'::real, '0D9')
+= (-0.0)
+: 25
+SELECT to_char('-0.1'::double precision, '999')
+= (  -0)
+: 25
+SELECT to_char('-0.1'::double precision, '9.9')
+= ( -.1)
+: 25
+SELECT to_char('-0.1'::double precision, 'FM999')
+= (-0)
+: 25
+SELECT to_char('-0.1'::double precision, 'S99')
+= ( -0)
+: 25
+SELECT to_char('-0.1'::double precision, '99MI')
+= ( 0-)
+: 25
+SELECT to_char('-0.1'::double precision, '99PR')
+= ( <0>)
+: 25
+SELECT to_char('-0.1'::double precision, '.99')
+= (-.##)
+: 25
+SELECT to_char('-0.1'::double precision, '9EEEE')
+= (-1e-01)
+: 25
+SELECT to_char('-0.1'::double precision, '0D9')
+= (-0.1)
+: 25
+SELECT to_char('-0.04'::double precision, '999')
+= (  -0)
+: 25
+SELECT to_char('-0.04'::double precision, '9.9')
+= ( -.0)
+: 25
+SELECT to_char('-0.04'::double precision, 'FM999')
+= (-0)
+: 25
+SELECT to_char('-0.04'::double precision, 'S99')
+= ( -0)
+: 25
+SELECT to_char('-0.04'::double precision, '99MI')
+= ( 0-)
+: 25
+SELECT to_char('-0.04'::double precision, '99PR')
+= ( <0>)
+: 25
+SELECT to_char('-0.04'::double precision, '.99')
+= (-.##)
+: 25
+SELECT to_char('-0.04'::double precision, '9EEEE')
+= (-4e-02)
+: 25
+SELECT to_char('-0.04'::double precision, '0D9')
+= (-0.0)
+: 25
+SELECT to_char('0.5'::double precision, '999')
+= (   0)
+: 25
+SELECT to_char('0.5'::double precision, '9.9')
+= (  .5)
+: 25
+SELECT to_char('0.5'::double precision, 'FM999')
+= (0)
+: 25
+SELECT to_char('0.5'::double precision, 'S99')
+= ( +0)
+: 25
+SELECT to_char('0.5'::double precision, '99MI')
+= ( 0 )
+: 25
+SELECT to_char('0.5'::double precision, '99PR')
+= (  0 )
+: 25
+SELECT to_char('0.5'::double precision, '.99')
+= ( .##)
+: 25
+SELECT to_char('0.5'::double precision, '9EEEE')
+= ( 5e-01)
+: 25
+SELECT to_char('0.5'::double precision, '0D9')
+= ( 0.5)
+: 25
+SELECT to_char('-0'::double precision, '999')
+= (  -0)
+: 25
+SELECT to_char('-0'::double precision, '9.9')
+= ( -.0)
+: 25
+SELECT to_char('-0'::double precision, 'FM999')
+= (-0)
+: 25
+SELECT to_char('-0'::double precision, 'S99')
+= ( -0)
+: 25
+SELECT to_char('-0'::double precision, '99MI')
+= ( 0-)
+: 25
+SELECT to_char('-0'::double precision, '99PR')
+= ( <0>)
+: 25
+SELECT to_char('-0'::double precision, '.99')
+= (-.##)
+: 25
+SELECT to_char('-0'::double precision, '9EEEE')
+= (-0e+00)
+: 25
+SELECT to_char('-0'::double precision, '0D9')
+= (-0.0)
+: 25
+SELECT to_char('-0.1'::numeric, '999')
+= (   0)
+: 25
+SELECT to_char('-0.1'::numeric, '9.9')
+= ( -.1)
+: 25
+SELECT to_char('-0.1'::numeric, 'FM999')
+= (0)
+: 25
+SELECT to_char('-0.1'::numeric, 'S99')
+= ( +0)
+: 25
+SELECT to_char('-0.1'::numeric, '99MI')
+= ( 0 )
+: 25
+SELECT to_char('-0.1'::numeric, '99PR')
+= (  0 )
+: 25
+SELECT to_char('-0.1'::numeric, '.99')
+= (-.##)
+: 25
+SELECT to_char('-0.1'::numeric, '9EEEE')
+= (-1e-01)
+: 25
+SELECT to_char('-0.1'::numeric, '0D9')
+= (-0.1)
+: 25
+SELECT to_char('-0.04'::numeric, '999')
+= (   0)
+: 25
+SELECT to_char('-0.04'::numeric, '9.9')
+= (  .0)
+: 25
+SELECT to_char('-0.04'::numeric, 'FM999')
+= (0)
+: 25
+SELECT to_char('-0.04'::numeric, 'S99')
+= ( +0)
+: 25
+SELECT to_char('-0.04'::numeric, '99MI')
+= ( 0 )
+: 25
+SELECT to_char('-0.04'::numeric, '99PR')
+= (  0 )
+: 25
+SELECT to_char('-0.04'::numeric, '.99')
+= (-.##)
+: 25
+SELECT to_char('-0.04'::numeric, '9EEEE')
+= (-4e-02)
+: 25
+SELECT to_char('-0.04'::numeric, '0D9')
+= ( 0.0)
+: 25
+SELECT to_char('0.5'::numeric, '999')
+= (   1)
+: 25
+SELECT to_char('0.5'::numeric, '9.9')
+= (  .5)
+: 25
+SELECT to_char('0.5'::numeric, 'FM999')
+= (1)
+: 25
+SELECT to_char('0.5'::numeric, 'S99')
+= ( +1)
+: 25
+SELECT to_char('0.5'::numeric, '99MI')
+= ( 1 )
+: 25
+SELECT to_char('0.5'::numeric, '99PR')
+= (  1 )
+: 25
+SELECT to_char('0.5'::numeric, '.99')
+= ( .##)
+: 25
+SELECT to_char('0.5'::numeric, '9EEEE')
+= ( 5e-01)
+: 25
+SELECT to_char('0.5'::numeric, '0D9')
+= ( 0.5)
+: 25
+SELECT to_char('-0'::numeric, '999')
+= (   0)
+: 25
+SELECT to_char('-0'::numeric, '9.9')
+= (  .0)
+: 25
+SELECT to_char('-0'::numeric, 'FM999')
+= (0)
+: 25
+SELECT to_char('-0'::numeric, 'S99')
+= ( +0)
+: 25
+SELECT to_char('-0'::numeric, '99MI')
+= ( 0 )
+: 25
+SELECT to_char('-0'::numeric, '99PR')
+= (  0 )
+: 25
+SELECT to_char('-0'::numeric, '.99')
+= ( .##)
+: 25
+SELECT to_char('-0'::numeric, '9EEEE')
+= ( 0e+00)
+: 25
+SELECT to_char('-0'::numeric, '0D9')
+= ( 0.0)
+: 25
+SELECT to_char('1.25'::numeric, '9.9EEEE'), to_char('-1.25'::numeric, '9.9EEEE'), to_char('1.25'::float8, '9.9EEEE')
+= ( 1.3e+00,-1.3e+00, 1.2e+00)
+: 25,25,25
+SELECT to_char('1.25'::numeric, '9.99EEEE'), to_char('-1.25'::numeric, '9.99EEEE'), to_char('1.25'::float8, '9.99EEEE')
+= ( 1.25e+00,-1.25e+00, 1.25e+00)
+: 25,25,25
+SELECT to_char('1.25'::numeric, '9EEEE'), to_char('-1.25'::numeric, '9EEEE'), to_char('1.25'::float8, '9EEEE')
+= ( 1e+00,-1e+00, 1e+00)
+: 25,25,25
+SELECT to_char('0.0995'::numeric, '9.9EEEE'), to_char('-0.0995'::numeric, '9.9EEEE'), to_char('0.0995'::float8, '9.9EEEE')
+= ( 10.0e-02,-10.0e-02, 1.0e-01)
+: 25,25,25
+SELECT to_char('0.0995'::numeric, '9.99EEEE'), to_char('-0.0995'::numeric, '9.99EEEE'), to_char('0.0995'::float8, '9.99EEEE')
+= ( 9.95e-02,-9.95e-02, 9.95e-02)
+: 25,25,25
+SELECT to_char('0.0995'::numeric, '9EEEE'), to_char('-0.0995'::numeric, '9EEEE'), to_char('0.0995'::float8, '9EEEE')
+= ( 10e-02,-10e-02, 1e-01)
+: 25,25,25
+SELECT to_char('9.95'::numeric, '9.9EEEE'), to_char('-9.95'::numeric, '9.9EEEE'), to_char('9.95'::float8, '9.9EEEE')
+= ( 10.0e+00,-10.0e+00, 9.9e+00)
+: 25,25,25
+SELECT to_char('9.95'::numeric, '9.99EEEE'), to_char('-9.95'::numeric, '9.99EEEE'), to_char('9.95'::float8, '9.99EEEE')
+= ( 9.95e+00,-9.95e+00, 9.95e+00)
+: 25,25,25
+SELECT to_char('9.95'::numeric, '9EEEE'), to_char('-9.95'::numeric, '9EEEE'), to_char('9.95'::float8, '9EEEE')
+= ( 10e+00,-10e+00, 1e+01)
+: 25,25,25
+SELECT to_char('99999.5'::numeric, '9.9EEEE'), to_char('-99999.5'::numeric, '9.9EEEE'), to_char('99999.5'::float8, '9.9EEEE')
+= ( 10.0e+04,-10.0e+04, 1.0e+05)
+: 25,25,25
+SELECT to_char('99999.5'::numeric, '9.99EEEE'), to_char('-99999.5'::numeric, '9.99EEEE'), to_char('99999.5'::float8, '9.99EEEE')
+= ( 10.00e+04,-10.00e+04, 1.00e+05)
+: 25,25,25
+SELECT to_char('99999.5'::numeric, '9EEEE'), to_char('-99999.5'::numeric, '9EEEE'), to_char('99999.5'::float8, '9EEEE')
+= ( 10e+04,-10e+04, 1e+05)
+: 25,25,25
+SELECT to_char('0.00099999'::numeric, '9.9EEEE'), to_char('-0.00099999'::numeric, '9.9EEEE'), to_char('0.00099999'::float8, '9.9EEEE')
+= ( 10.0e-04,-10.0e-04, 1.0e-03)
+: 25,25,25
+SELECT to_char('0.00099999'::numeric, '9.99EEEE'), to_char('-0.00099999'::numeric, '9.99EEEE'), to_char('0.00099999'::float8, '9.99EEEE')
+= ( 10.00e-04,-10.00e-04, 1.00e-03)
+: 25,25,25
+SELECT to_char('0.00099999'::numeric, '9EEEE'), to_char('-0.00099999'::numeric, '9EEEE'), to_char('0.00099999'::float8, '9EEEE')
+= ( 10e-04,-10e-04, 1e-03)
+: 25,25,25
+SELECT to_char('123456789012345678901234567890.55'::numeric, '9.9EEEE'), to_char('-123456789012345678901234567890.55'::numeric, '9.9EEEE'), to_char('123456789012345678901234567890.55'::float8, '9.9EEEE')
+= ( 1.2e+29,-1.2e+29, 1.2e+29)
+: 25,25,25
+SELECT to_char('123456789012345678901234567890.55'::numeric, '9.99EEEE'), to_char('-123456789012345678901234567890.55'::numeric, '9.99EEEE'), to_char('123456789012345678901234567890.55'::float8, '9.99EEEE')
+= ( 1.23e+29,-1.23e+29, 1.23e+29)
+: 25,25,25
+SELECT to_char('123456789012345678901234567890.55'::numeric, '9EEEE'), to_char('-123456789012345678901234567890.55'::numeric, '9EEEE'), to_char('123456789012345678901234567890.55'::float8, '9EEEE')
+= ( 1e+29,-1e+29, 1e+29)
+: 25,25,25
+SELECT to_char(12.5, '9.9EEEEMI')
+= !42601
+SELECT to_char(12.5, '9.9EEEE9')
+= !42601
+SELECT to_char(12.5, 'S9.9EEEE')
+= !42601
+SELECT to_char(12.5, '9.9EEEEPR')
+= !42601
+SELECT to_char(12.5, '9V9EEEE')
+= !42601
+SELECT to_char(12.5, 'B9.9EEEE')
+= !42601
+SELECT to_char(12.5, 'PL9.9EEEE')
+= !42601
+SELECT to_char(12.5, '9.9EEEEFM')
+= !42601
+SELECT to_char('Infinity'::float8, '99999999999th')
+= !22P02
+SELECT to_char('Infinity'::float8, '9999th')
+= ( ####)
+: 25
+SELECT to_char('Infinity'::float8, 'FM99999999999TH')
+= !22P02
+SELECT to_char('NaN'::float8, '99999999999th')
+= !22P02
+SELECT to_char('NaN'::float8, '9999th')
+= !22P02
+SELECT to_char('NaN'::float8, 'FM99999999999TH')
+= !22P02
+SELECT to_char(0, 'D9')
+= ( .#)
+: 25
+SELECT to_char(0, '9')
+= ( 0)
+: 25
+SELECT to_char(0, 'th')
+= !22P02
+SELECT to_char(0, '.9')
+= ( .#)
+: 25
+SELECT to_char(0, '9D')
+= ( 0)
+: 25
+SELECT to_char(5, 'D9')
+= ( .#)
+: 25
+SELECT to_char(5, '9')
+= ( 5)
+: 25
+SELECT to_char(5, 'th')
+= !22P02
+SELECT to_char(5, '.9')
+= ( .#)
+: 25
+SELECT to_char(5, '9D')
+= ( 5)
+: 25
+SELECT to_char(-5, 'D9')
+= (-.#)
+: 25
+SELECT to_char(-5, '9')
+= (-5)
+: 25
+SELECT to_char(-5, 'th')
+= ()
+: 25
+SELECT to_char(-5, '.9')
+= (-.#)
+: 25
+SELECT to_char(-5, '9D')
+= (-5)
+: 25
+SELECT to_char(12, 'D9')
+= ( .#)
+: 25
+SELECT to_char(12, '9')
+= ( #)
+: 25
+SELECT to_char(12, 'th')
+= !22P02
+SELECT to_char(12, '.9')
+= ( .#)
+: 25
+SELECT to_char(12, '9D')
+= ( #.)
+: 25

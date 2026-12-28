@@ -660,7 +660,14 @@ impl<'d> Ddl<'d> {
     // -----------------------------------------------------------------------------------------
 
     fn create_table(&mut self, create: &CreateTableStmt) -> Result<u64> {
-        let name = self.new_name(&create.name, create.temporary)?;
+        let name = match (self.new_name(&create.name, create.temporary), &create.as_query) {
+            // Errors in the query come first.
+            (Err(e), Some(select)) => {
+                Analyzer::new(&self.cx(), vec![]).select(select)?;
+                return Err(e);
+            }
+            (name, _) => name?,
+        };
         if self.is_taken(&name, create.if_not_exists)? {
             return Ok(0);
         }
@@ -2277,15 +2284,6 @@ impl<'d> Ddl<'d> {
     }
 
     fn create_view(&mut self, name: &str, or_replace: bool, columns: &[String], sql: &str, check: Option<CheckOption>) -> Result<()> {
-        let name = self.new_name(name, false)?;
-        let old = self.catalog.views.get(&name).cloned();
-        if old.is_none() || !or_replace {
-            if or_replace && self.catalog.has_relation(&name) {
-                return error("42809", format!("\"{}\" is not a view", short(&name)));
-            }
-            self.is_taken(&name, false)?;
-            self.check_type_name(&name)?;
-        }
         let analyze = |select: &SelectStmt| {
             let cx = self.cx();
             let analyzer = Analyzer::new(&cx, vec![]);
@@ -2298,6 +2296,15 @@ impl<'d> Ddl<'d> {
         let mut found = analyze(&parse_view(sql)?)?;
         if columns.len() > found.len() {
             return error("42601", "CREATE VIEW specifies more column names than columns");
+        }
+        let name = self.new_name(name, false)?;
+        let old = self.catalog.views.get(&name).cloned();
+        if old.is_none() || !or_replace {
+            if or_replace && self.catalog.has_relation(&name) {
+                return error("42809", format!("\"{}\" is not a view", short(&name)));
+            }
+            self.is_taken(&name, false)?;
+            self.check_type_name(&name)?;
         }
         found.iter_mut().zip(columns).for_each(|(c, name)| c.0.clone_from(name));
         for (i, (column, _)) in found.iter().enumerate() {

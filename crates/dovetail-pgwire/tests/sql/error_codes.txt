@@ -1,0 +1,153 @@
+# Small differences in error codes
+# PostgreSQL 18 gives the expected results; see ../sql_conformance.rs
+setup CREATE TYPE mood AS ENUM ('sad', 'ok', 'happy')
+setup CREATE TABLE u(id INT PRIMARY KEY, a INT, b TEXT)
+
+# extract takes a name or a string, but not a keyword
+SELECT extract(nothing FROM date '2024-01-01')
+= !42601
+SELECT extract("nothing" FROM date '2024-01-01')
+= !22023
+SELECT extract('nothing' FROM date '2024-01-01')
+= !22023
+SELECT extract(nosuch FROM date '2024-01-01')
+= !22023
+SELECT extract(select FROM date '2024-01-01')
+= !42601
+SELECT extract(table FROM date '2024-01-01')
+= !42601
+SELECT extract(zone FROM date '2024-01-01')
+= !42601
+SELECT extract(time FROM date '2024-01-01')
+= !42601
+SELECT extract(interval FROM date '2024-01-01')
+= !42601
+SELECT extract(date FROM date '2024-01-01')
+= !22023
+SELECT extract(index FROM date '2024-01-01')
+= !42601
+SELECT extract(year FROM date '2024-01-01'), extract(MONTH FROM date '2024-01-01'), extract(day FROM date '2024-01-01'), extract(hour FROM timestamp '2024-01-01 05:06:07'), extract(minute FROM timestamp '2024-01-01 05:06:07'), extract(second FROM timestamp '2024-01-01 05:06:07')
+= (2024,1,1,5,6,7.000000)
+: 1700,1700,1700,1700,1700,1700
+SELECT extract(epoch FROM date '2024-01-01'), extract(doy FROM date '2024-01-01'), extract(isodow FROM date '2024-01-01'), extract(isoyear FROM date '2024-01-01'), extract(week FROM date '2024-01-01'), extract(quarter FROM date '2024-01-01'), extract(century FROM date '2024-01-01'), extract(decade FROM date '2024-01-01'), extract(millennium FROM date '2024-01-01'), extract(julian FROM date '2024-01-01')
+= (1704067200,1,1,2024,1,1,21,202,3,2460311)
+: 1700,1700,1700,1700,1700,1700,1700,1700,1700,1700
+SELECT extract(timezone FROM timestamptz '2024-01-01 00:00+00'), extract(microseconds FROM time '01:02:03'), extract(milliseconds FROM time '01:02:03'), extract("year" FROM date '2024-01-01'), extract('year' FROM date '2024-01-01')
+= (0,3000000,3000.000,2024,2024)
+: 1700,1700,1700,1700,1700
+SELECT extract(years FROM date '2024-01-01'), extract(mons FROM date '2024-01-01')
+= (2024,1)
+: 1700,1700
+SELECT extract(1 FROM date '2024-01-01')
+= !42601
+
+# functions of an enum type with a value of no type
+SELECT enum_first('ok')
+= !42883
+SELECT enum_last('ok')
+= !42883
+SELECT enum_range('ok')
+= !42883
+SELECT enum_range('ok', 'happy')
+= !42883
+SELECT enum_range(NULL, 'happy')
+= !42883
+SELECT enum_first(NULL)
+= !42883
+SELECT enum_first(1)
+= !42883
+SELECT enum_first('ok'::text)
+= !42883
+SELECT enum_first('ok'::mood), enum_range('ok'::mood, 'happy'), enum_range(NULL, 'ok'::mood)
+= (sad,{ok,happy},{sad,ok})
+: own,own,own
+SELECT array_length(NULL, 1)
+= !42804
+SELECT array_length('{1}', 1)
+= !42804
+SELECT array_ndims('{1}')
+= !42804
+SELECT cardinality('{1}')
+= !42804
+SELECT unnest('{1}')
+= !42725
+SELECT array_append(NULL, 'x')
+= ({x})
+: 1009
+SELECT array_append(NULL, NULL)
+= ({NULL})
+: 1009
+SELECT array_cat('{1}', '{2}')
+= ({1,2})
+: 1009
+SELECT array_to_string('{1}', ',')
+= !42804
+
+# subqueries in an index
+CREATE INDEX u1 ON u ((SELECT 1))
+= !42601
+CREATE INDEX u1 ON u ((VALUES (1)))
+= !42601
+CREATE INDEX u1 ON u ((WITH x AS (SELECT 1) SELECT 1))
+= !42601
+CREATE INDEX u1 ON u ((TABLE u))
+= !42601
+CREATE INDEX u1 ON u (((SELECT 1)))
+= !0A000
+CREATE INDEX u1 ON u ((a + (SELECT 1)))
+= !0A000
+CREATE INDEX u1 ON u ((abs((SELECT 1))))
+= !0A000
+CREATE INDEX u1 ON u ((EXISTS (SELECT 1)))
+= !0A000
+CREATE INDEX u1 ON u ((1 + a)) WHERE (SELECT true)
+= !0A000
+CREATE INDEX u1 ON u (a) WHERE a IN (SELECT 1)
+= !0A000
+CREATE INDEX u1 ON u (SELECT 1)
+= !42601
+CREATE INDEX u1 ON u (a + 1)
+= !42601
+CREATE INDEX u1 ON u (())
+= !42601
+CREATE INDEX u1 ON u ()
+= !42601
+
+# a view where no schema is there for it
+CREATE VIEW v0 AS SELECT nocol FROM u
+= !42703
+CREATE VIEW nosuch.v AS SELECT nocol FROM u
+= !42703
+CREATE VIEW nosuch.v AS SELECT id FROM u
+= !3F000
+CREATE TABLE nosuch.t AS SELECT nocol FROM u
+= !42703
+CREATE TABLE nosuch.t AS SELECT id FROM u
+= !3F000
+CREATE MATERIALIZED VIEW nosuch.t AS SELECT nocol FROM u
+= !42703
+CREATE MATERIALIZED VIEW nosuch.t AS SELECT id FROM u
+= !3F000
+SET search_path TO nowhere
+= SET
+CREATE VIEW v1 AS SELECT id FROM u
+= !42P01
+CREATE VIEW v1 AS SELECT nocol FROM public.u
+= !42703
+CREATE VIEW v1 AS SELECT id FROM public.u
+= !3F000
+CREATE TABLE t1 AS SELECT id FROM u
+= !42P01
+CREATE TABLE t1 AS SELECT nocol FROM public.u
+= !42703
+CREATE TABLE t1 AS SELECT id FROM public.u
+= !3F000
+CREATE MATERIALIZED VIEW t1 AS SELECT id FROM u
+= !42P01
+CREATE MATERIALIZED VIEW t1 AS SELECT id FROM public.u
+= !3F000
+CREATE VIEW public.v2 AS SELECT id FROM public.u ;; SELECT count(*) FROM public.v2
+= CREATE VIEW ;; (0)
+: 20
+SET search_path TO public
+= SET

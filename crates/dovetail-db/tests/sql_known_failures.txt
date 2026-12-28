@@ -252,8 +252,6 @@ calls_functions result SELECT numrange(1::numeric, 12.345::numeric)
 calls_functions result SELECT numrange(1::numeric, 1::numeric)
 calls_functions result SELECT numrange(2.5::numeric, 12.345::numeric)
 calls_functions result SELECT numrange(NULL::numeric, 12.345::numeric)
-calls_functions result SELECT to_char('Infinity'::real, 'L99D9'::text)
-calls_functions result SELECT to_char('NaN'::real, 'S0999'::text)
 calls_functions result SELECT to_regcollation('  İstanbul ığüşöç '::text)
 calls_functions result SELECT to_regcollation('%_\'::text)
 calls_functions result SELECT to_regcollation(''::text)
@@ -311,7 +309,6 @@ calls_functions result SELECT tstzrange('2024-02-29 13:14:15.678901+00'::timesta
 calls_functions result SELECT tstzrange(NULL::timestamp with time zone, '2024-02-29 13:14:15.678901+00'::timestamp with time zone)
 calls_operators result SELECT ||/ (-1.25)::double precision
 calls_operators result SELECT ||/ 2.5::double precision
-calls_special code SELECT extract(nothing FROM date '2024-01-01')
 calls_special result SELECT conname, pg_get_constraintdef(oid) FROM pg_constraint WHERE conrelid IN ('t'::regclass, 'c'::regclass) ORDER BY conname
 calls_special result SELECT inet_client_port() > 0, inet_server_port() > 0, inet_client_addr() IS NOT NULL, inet_server_addr() IS NOT NULL
 calls_special result SELECT localtimestamp = now()::timestamp, localtime = now()::time, pg_typeof(current_time), pg_typeof(localtime), pg_typeof(localtimestamp), pg_typeof(now())
@@ -333,13 +330,11 @@ ddl_create result CREATE TABLE a18(id INT, d DATE) PARTITION BY RANGE (d)
 ddl_create result CREATE TABLE a19p(id INT PRIMARY KEY) ;; CREATE TABLE a19(x INT) INHERITS (a19p)
 ddl_create result CREATE TABLE a28(id INTEGER PRIMARY KEY AUTOINCREMENT, x INT) ;; INSERT INTO a28(x) VALUES(1) ;; SELECT id FROM a28
 ddl_enum code CREATE FUNCTION f() RETURNS mood AS 'x' LANGUAGE nothing
-ddl_enum code SELECT enum_first('ok')
 ddl_enum result DROP TYPE pq CASCADE
 ddl_enum result EXECUTE i('a')
 ddl_enum result EXECUTE i('z')
 ddl_enum result SELECT jsonb_populate_record(NULL::p, '{"id": 7, "m": "ok", "ms": ["sad"]}')
 ddl_enum type SELECT p FROM p ORDER BY id
-ddl_expr_index code CREATE INDEX u_sub ON u ((SELECT 1))
 ddl_final result CREATE TABLE w(id CHAR(36) NOT NULL PRIMARY KEY, y DOUBLE NOT NULL)
 ddl_index_view_tx code CREATE INDEX i7c ON i1 USING gist (a)
 ddl_index_view_tx result CREATE TABLE r6(id INT PRIMARY KEY, a INT[]) ;; CREATE INDEX rg6 ON r6 USING gin (a) ;; INSERT INTO r6 VALUES(1,'{1,2}') ;; SELECT id FROM r6 WHERE a @> '{1}'
@@ -358,7 +353,6 @@ ddl_objects code CREATE STATISTICS st ON id FROM te
 ddl_objects code CREATE TABLE z32(id INT PRIMARY KEY, x TEXT NOT NULL NULL)
 ddl_objects code CREATE TYPE pt AS (a INT, b INT)
 ddl_objects code CREATE USER u1 WITH PASSWORD 'testonly'
-ddl_objects code CREATE VIEW z10 AS SELECT nocol FROM z1
 ddl_objects code DROP TRIGGER t1
 ddl_objects code GRANT SELECT ON te TO public
 ddl_objects code REVOKE ALL ON te FROM public
@@ -399,6 +393,7 @@ ddl_types2 result CREATE TABLE ti2(id INT PRIMARY KEY, t TIMETZ) ;; INSERT INTO 
 ddl_types2 result CREATE TABLE ti3(id INT PRIMARY KEY, t TIME WITH TIME ZONE) ;; INSERT INTO ti3 VALUES(1,'12:00:00') ;; SELECT t FROM ti3
 ddl_views code CREATE VIEW cown AS SELECT * FROM u AS o WHERE n >= (SELECT max(n) FROM u AS i WHERE i.g = o.g) WITH CHECK OPTION ;; INSERT INTO cown VALUES(70, 5, 'top') ;; INSERT INTO cown VALUES(71, 1, 'a')
 ddl_views result PREPARE ins(int, int) AS INSERT INTO pv VALUES($1, $2) ;; EXECUTE ins(6, 6) ;; EXECUTE ins(7, 0) ;; EXECUTE ins(7, 7) ;; SELECT id FROM p ORDER BY id
+error_codes result CREATE INDEX u1 ON u (a + 1)
 explain_sql result EXPLAIN (COSTS OFF) SELECT * FROM e WHERE n = 1 AND s IS NOT NULL
 explain_sql result EXPLAIN (COSTS OFF) SELECT * FROM e WHERE n > 1 OR NOT (n < 5)
 functions_cond_cast result SELECT '10.0.0.1'::inet

@@ -1,6 +1,7 @@
 use dovetail_common::{DovetailError, Result, SqlType};
 
 use super::{is_reserved, Parser};
+use crate::keywords::is_keyword;
 use crate::ast::*;
 use crate::lexer::Token;
 
@@ -586,7 +587,11 @@ impl Parser {
                 _ => Expr::Row(self.parse_expr_list()?),
             },
             "EXTRACT" => {
+                const UNITS: [&str; 6] = ["year", "month", "day", "hour", "minute", "second"];
                 let field = match self.advance() {
+                    Token::Ident(s) if !UNITS.iter().any(|u| s.eq_ignore_ascii_case(u)) && is_keyword(&s) => {
+                        return Err(self.unexpected_before());
+                    }
                     Token::Ident(s) | Token::Quoted(s) | Token::String(s) => s.to_ascii_lowercase(),
                     _ => return Err(self.unexpected_before()),
                 };

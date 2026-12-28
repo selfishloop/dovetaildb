@@ -32,6 +32,7 @@ struct NumFormat {
     angle: bool,
     roman: Option<bool>,
     exponent: bool,
+    blank: bool,
 }
 
 fn format_error(message: &str) -> DovetailError {
@@ -69,7 +70,9 @@ fn parse_number_format(format: &str) -> Result<NumFormat> {
                     Some("FM") => out.fill = true,
                     Some("PR") => out.angle = true,
                     Some("RN") => out.roman = Some(c == 'R'),
-                    Some("EEEE") => out.exponent = true,
+                    Some("EEEE") if !out.blank => out.exponent = true,
+                    Some("EEEE") => return Err(format_error("\"EEEE\" is incompatible with other formats")),
+                    Some("B") => out.blank = true,
                     _ => {}
                 }
                 match found {
@@ -87,7 +90,14 @@ fn parse_number_format(format: &str) -> Result<NumFormat> {
             }
         };
         rest = &rest[length..];
+        if out.exponent && !matches!(part, Num::Text(_)) {
+            return Err(format_error("\"EEEE\" must be the last pattern used"));
+        }
         out.parts.push(part);
+    }
+    let is_sign = |p: &Num| matches!(p, Num::Sign | Num::Minus | Num::Plus | Num::PlusMinus | Num::Shift);
+    if out.exponent && (out.fill || out.angle || out.roman.is_some() || out.parts.iter().any(is_sign)) {
+        return Err(format_error("\"EEEE\" is incompatible with other formats"));
     }
     Ok(out)
 }
@@ -124,59 +134,78 @@ fn roman(mut n: i64) -> Option<String> {
 #[derive(Clone)]
 pub enum Number {
     Decimal(Decimal),
-    Float(f64),
+    /// With the number of digits that mean something in its type.
+    Float(f64, usize),
+}
+
+/// The digits of a number without a sign.
+struct Digits {
+    /// Without zeros at the start, or `Infinity` or `NaN`.
+    whole: String,
+    /// As many as the format has, or fewer if a float has no more.
+    fraction: String,
+    /// The length of the whole part as PostgreSQL counts it, where 0 has one digit.
+    length: usize,
+    /// How many digits the fraction may have.
+    after: usize,
+    is_finite: bool,
 }
 
 impl Number {
     fn is_negative(&self) -> bool {
         match self {
             Number::Decimal(d) => d.is_negative(),
-            Number::Float(n) => *n < 0.0,
+            Number::Float(n, _) => n.is_sign_negative() && !n.is_nan(),
         }
     }
 
-    /// The digits before and after the point without a sign, or `None` if it is not a number.
-    fn digits(self, shift: usize, after: usize) -> Result<Option<(String, String)>> {
+    fn is_finite(&self) -> bool {
+        match self {
+            Number::Decimal(d) => d.is_finite(),
+            Number::Float(n, _) => n.is_finite(),
+        }
+    }
+
+    fn digits(self, shift: usize, after: usize) -> Result<Digits> {
+        let is_finite = self.is_finite();
+        let mut after = after;
         let text = match self {
-            Number::Decimal(d) if !d.is_finite() => return Ok(None),
+            Number::Decimal(d) if !is_finite => d.abs().to_string(),
             Number::Decimal(d) => {
                 let factor = 10i128.checked_pow(shift as u32).ok_or_else(|| format_error("invalid format"))?;
                 let d = d.abs().checked_mul(&Decimal::new(factor, 0))?;
                 let digits = after as i32;
-                let mut text = if d.scale() > digits { d.rescale(digits)?.to_string() } else { d.to_string() };
-                if !text.contains('.') {
-                    text.push('.');
-                }
-                text
+                if d.scale() > digits { d.rescale(digits)?.to_string() } else { d.to_string() }
             }
-            Number::Float(n) if !n.is_finite() => return Ok(None),
-            // A float has 15 digits that mean something.
-            Number::Float(n) => {
+            Number::Float(n, most) => {
                 let n = n.abs() * 10f64.powi(shift as i32);
-                let whole = if n >= 1.0 { n.log10() as usize + 1 } else { 0 };
-                format!("{n:.*}.", after.min(15usize.saturating_sub(whole)))
+                let name = if n.is_nan() { "NaN" } else { "Infinity" };
+                let length = if is_finite { format!("{n:.0}").len() } else { name.len() };
+                after = after.min(most.saturating_sub(length));
+                if is_finite { format!("{n:.after$}") } else { name.into() }
             }
         };
         let (whole, fraction) = text.split_once('.').unwrap_or((&text, ""));
-        let mut fraction = fraction.trim_end_matches('.').to_owned();
-        while fraction.len() < after {
+        let mut fraction = fraction.to_owned();
+        while is_finite && fraction.len() < after {
             fraction.push('0');
         }
-        Ok(Some((whole.trim_start_matches('0').to_owned(), fraction)))
+        let whole = whole.trim_start_matches('0').to_owned();
+        Ok(Digits { length: whole.len().max(1), whole, fraction, after, is_finite })
     }
 }
 
 pub fn number_to_char(number: Number, format: &str) -> Result<String> {
     let format = parse_number_format(format)?;
-    let negative = number.is_negative();
+    let mut negative = number.is_negative();
     if let Some(upper) = format.roman {
-        let n = number.digits(0, 0)?.and_then(|(whole, _)| whole.parse().ok()).filter(|_| !negative);
+        let n = number.digits(0, 0)?.whole.parse().ok().filter(|_| !negative);
         let text = n.and_then(roman).unwrap_or_else(|| "#".repeat(15));
         let text = if upper { text } else { text.to_lowercase() };
         return Ok(if format.fill { text } else { format!("{text:>15}") });
     }
     if format.exponent {
-        return Ok(scientific(number, &format, negative));
+        return scientific(number, &format, negative);
     }
     // Digits before the point, after the point and after `V`.
     let mut counts = [0usize; 3];
@@ -197,13 +226,18 @@ pub fn number_to_char(number: Number, format: &str) -> Result<String> {
     }
     let before = counts[0] + counts[2];
     let after = counts[1];
-    let (whole, fraction) = match number.digits(counts[2], after)? {
-        Some(digits) if digits.0.len() <= before => digits,
-        _ => ("#".repeat(before), "#".repeat(after)),
+    let is_decimal = matches!(number, Number::Decimal(_));
+    let digits = number.digits(counts[2], after)?;
+    // A decimal that is rounded to 0 has no sign, but a float keeps it.
+    negative &= !is_decimal || !digits.whole.is_empty() || digits.fraction.contains(|c| c != '0');
+    let overflow = digits.length > before;
+    let is_finite = digits.is_finite;
+    let (whole, fraction) = match overflow {
+        true => ("#".repeat(before), "#".repeat(digits.after)),
+        false => (digits.whole, digits.fraction),
     };
-    let overflow = whole.starts_with('#') || fraction.starts_with('#');
     // With `FM` zeros at the end are left out, unless the format has a 0 there or behind.
-    let mut shown_after = after;
+    let mut shown_after = fraction.len();
     if format.fill {
         let mut seen = 0;
         let mut last_zero = 0;
@@ -271,7 +305,7 @@ pub fn number_to_char(number: Number, format: &str) -> Result<String> {
                 if std::mem::take(&mut sign_pending) {
                     out.push_str(sign_text);
                 }
-                if after > 0 || !format.fill {
+                if !fraction.is_empty() || overflow {
                     out.push('.');
                 }
             }
@@ -289,7 +323,11 @@ pub fn number_to_char(number: Number, format: &str) -> Result<String> {
                 }
             }
             Num::Ordinal { upper } => {
-                if !negative && after == 0 && !overflow {
+                if !negative && after == 0 && (!overflow || before == 0) {
+                    if !is_finite || before == 0 {
+                        let shown = if whole.is_empty() { "." } else { &whole };
+                        return Err(DovetailError::sql("22P02", format!("\"{shown}\" is not a number")));
+                    }
                     out.push_str(ordinal(if whole.is_empty() { "0" } else { &whole }, *upper));
                 }
             }
@@ -309,19 +347,48 @@ pub fn number_to_char(number: Number, format: &str) -> Result<String> {
     Ok(out)
 }
 
-fn scientific(number: Number, format: &NumFormat, negative: bool) -> String {
+/// The digits of a decimal, `after` of them behind the point, and the power of ten for them. The power is that
+/// of the first digit before rounding, so 9.99 becomes 10.0 here, as in PostgreSQL.
+fn decimal_power(d: &Decimal, after: usize) -> Result<(String, i32)> {
+    let text = d.to_string();
+    let (whole, fraction) = text.split_once('.').unwrap_or((&text, ""));
+    let all = format!("{whole}{fraction}");
+    let Some(first) = all.find(|c| c != '0') else { return Ok((format!("{:.after$}", 0.0), 0)) };
+    let mut kept: Vec<u8> = all.bytes().skip(first).chain(std::iter::repeat(b'0')).take(after + 2).collect();
+    if kept.pop() >= Some(b'5') {
+        let nines = kept.iter().rev().take_while(|c| **c == b'9').count();
+        let at = kept.len() - nines;
+        kept[at..].fill(b'0');
+        match at.checked_sub(1) {
+            Some(i) => kept[i] += 1,
+            None => kept.insert(0, b'1'),
+        }
+    }
+    let mut digits: String = kept.into_iter().map(char::from).collect();
+    if after > 0 {
+        digits.insert(digits.len() - after, '.');
+    }
+    Ok((digits, whole.len() as i32 - 1 - first as i32))
+}
+
+fn scientific(number: Number, format: &NumFormat, negative: bool) -> Result<String> {
     let point = format.parts.iter().position(|p| *p == Num::Point).unwrap_or(format.parts.len());
     let after = format.parts[point..].iter().filter(|p| matches!(p, Num::Digit { .. })).count();
-    let n = match number {
-        Number::Decimal(d) => d.abs().to_f64(),
-        Number::Float(n) => n.abs(),
+    if !number.is_finite() {
+        let before = format.parts[..point].iter().filter(|p| matches!(p, Num::Digit { .. })).count();
+        return Ok(format!(" {}.{}", "#".repeat(before), "#".repeat(after + 4)));
+    }
+    let (digits, exponent) = match number {
+        Number::Decimal(d) => decimal_power(&d.abs(), after)?,
+        Number::Float(n, _) => {
+            let text = format!("{:.after$e}", n.abs());
+            let (digits, exponent) = text.split_once('e').unwrap_or((&text, "0"));
+            (digits.to_owned(), exponent.parse().unwrap_or(0))
+        }
     };
-    let text = format!("{n:.after$e}");
-    let (digits, exponent) = text.split_once('e').unwrap_or((&text, "0"));
-    let exponent: i32 = exponent.parse().unwrap_or(0);
-    let plus = if format.parts.contains(&Num::Sign) { "+" } else if format.fill { "" } else { " " };
+    let plus = " ";
     let exponent_sign = if exponent < 0 { '-' } else { '+' };
-    format!("{}{digits}e{exponent_sign}{:02}", if negative { "-" } else { plus }, exponent.abs())
+    Ok(format!("{}{digits}e{exponent_sign}{:02}", if negative { "-" } else { plus }, exponent.abs()))
 }
 
 /// Every digit and the point of the format take one character of the text, whatever it is. This is how
@@ -885,8 +952,8 @@ mod tests {
             let number = Number::Decimal(Decimal::parse_str(n).unwrap());
             assert_eq!(number_to_char(number, format).unwrap(), expected, "{n} as {format}");
         }
-        assert_eq!(number_to_char(Number::Float(1e10), "999").unwrap(), " ###");
-        assert_eq!(number_to_char(Number::Float(12.5), "99.9").unwrap(), " 12.5");
+        assert_eq!(number_to_char(Number::Float(1e10, 15), "999").unwrap(), " ###");
+        assert_eq!(number_to_char(Number::Float(12.5, 15), "99.9").unwrap(), " 12.5");
         for (text, format, expected) in [
             ("12,454.8-", "99G999D9S", "-12454.8"),
             ("-12.5", "99.9", "-12.5"),

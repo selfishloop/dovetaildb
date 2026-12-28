@@ -1056,6 +1056,15 @@ impl Parser {
         let mut orders = vec![];
         self.expect_token(Token::LParen)?;
         let items = self.comma_list(|p| {
+            // The parentheses around an expression are not those of a subquery, which needs its own.
+            if p.peek() == &Token::LParen {
+                if let Token::Ident(word) = p.peek_at(1) {
+                    if ["SELECT", "VALUES", "WITH", "TABLE"].iter().any(|w| word.eq_ignore_ascii_case(w)) {
+                        p.advance();
+                        return Err(p.unexpected());
+                    }
+                }
+            }
             let expr = p.parse_stored_expr()?;
             // Operator classes such as `text_pattern_ops` choose how to compare, which is one way here.
             if matches!(p.peek(), Token::Ident(s) if s.to_ascii_lowercase().ends_with("_ops")) {

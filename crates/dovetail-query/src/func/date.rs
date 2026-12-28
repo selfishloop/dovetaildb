@@ -643,7 +643,8 @@ pub const FUNCTIONS: &[Def] = &[
         text(number_to_char(Number::Decimal(Decimal::from_i64(a.int(0)?)), a.text(1)?)?)
     }),
     ("to_char", "numeric,text", "text", |a| text(number_to_char(Number::Decimal(a.decimal(0)?.clone()), a.text(1)?)?)),
-    ("to_char", "float4,text;float8,text", "text", |a| text(number_to_char(Number::Float(a.float(0)?), a.text(1)?)?)),
+    ("to_char", "float4,text", "text", |a| text(number_to_char(Number::Float(a.float(0)?, 6), a.text(1)?)?)),
+    ("to_char", "float8,text", "text", |a| text(number_to_char(Number::Float(a.float(0)?, 15), a.text(1)?)?)),
     ("to_number", "text,text", "numeric", |a| Ok(Value::Decimal(to_number(a.text(0)?, a.text(1)?)?))),
     ("!pg_sleep", "float8", "void", |a| {
         a.env.sleep(a.float(0)?)?;

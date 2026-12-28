@@ -387,9 +387,15 @@ impl Function {
         };
         let element = if element == SqlType::Unknown { SqlType::Text } else { element.base() };
         let no_element = elements.is_empty() || elements.iter().all(|t| **t == SqlType::Unknown);
-        if no_element && (self.args.contains(&Sig::ArrayOf) || self.args.contains(&Sig::Enum)) {
+        if no_element && self.args.contains(&Sig::Enum) {
+            return Err(missing(self.name, given));
+        }
+        // These take values of types that can become one, which is text for values without a type.
+        const COMPATIBLE: [&str; 7] =
+            ["array_append", "array_cat", "array_position", "array_positions", "array_prepend", "array_remove", "array_replace"];
+        if no_element && self.args.contains(&Sig::ArrayOf) && !COMPATIBLE.contains(&self.name) {
             let message = "could not determine polymorphic type because input has type unknown";
-            return Err(DovetailError::sql("42P18", message));
+            return Err(DovetailError::sql("42804", message));
         }
         let to_type = |sig: &Sig, given: Option<&SqlType>| match sig {
             Sig::Type(t) => t.clone(),
