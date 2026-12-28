@@ -27,6 +27,8 @@ Large sorts, joins and groups go to temporary files. These must still fit in mem
 - one large partition of window functions other than `row_number`, `rank`, `dense_rank` and running sums
 - results that `execute_sql` returns as a whole; cursors do not have this limit
 
+**Old row versions stay in memory while a transaction that may still need them is open.** There is no limit. In the 8 hour test, transactions that stayed open for 5 minutes next to about 17,000 operations per second kept up to 1.27 million old versions, and the server used up to 956 MB instead of about 200. The memory is given back after such a transaction ends.
+
 ## 4. Checkpoints and pauses
 
 - **The log grows while a write transaction stays open.** A checkpoint needs a moment without uncommitted changes. New write transactions wait up to 100 ms for one, and then it is tried again 5 seconds later at the earliest. If there is no such moment, `checkpoint()` still returns `Ok`.
