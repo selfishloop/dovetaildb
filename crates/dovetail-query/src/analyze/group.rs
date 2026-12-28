@@ -1,10 +1,13 @@
 //! GROUP BY and what a query can use after it.
 
+use std::collections::HashMap;
+
 use dovetail_common::stack;
 use dovetail_common::{Result, SqlType, Value};
 use dovetail_sql::{Expr as Ast, Literal, SelectStmt};
 
 use super::{check_groupable, error, Analyzer, Ctes, Ctx, Found, Frame, Place, Typed};
+use crate::func::aggregate::Aggregate;
 use crate::plan::*;
 
 pub(super) struct Grouping {
@@ -126,6 +129,17 @@ impl Analyzer<'_> {
         }
 
         let Grouping { keys, blanks, sets } = grouping;
+        // A group shows the first of its values that are equal but for the blanks at the end. With several
+        // sets, a key is not part of all of them, and then the value without blanks must do.
+        let mut shown = HashMap::new();
+        for key in blanks.iter().filter(|k| sets.len() == 1 && !k.is_volatile()) {
+            if let Some(at) = keys.iter().position(|k| k == key) {
+                shown.insert(at, keys.len() + found.aggregates.len());
+                let (args, ty) = (vec![key.clone()], SqlType::Char(None));
+                let kind = Aggregate::AnyValue;
+                found.aggregates.push(AggregateCall { kind, args, types: vec![ty.clone()], ret: ty, distinct: false, order: vec![], filter: None });
+            }
+        }
         let (key_count, call_count) = (keys.len(), found.aggregates.len());
         let mut masks = vec![];
         for args in &found.groupings {
@@ -140,7 +154,7 @@ impl Analyzer<'_> {
             let mut misplaced = false;
             e.replace(&mut |e, depth| {
                 if let Some(at) = position(&keys, e, depth) {
-                    return Some(Expr::at(depth, at));
+                    return Some(Expr::at(depth, shown.get(&at).copied().unwrap_or(at)));
                 }
                 match e {
                     Expr::AggregateRef(i) => Some(Expr::at(depth, key_count + i)),

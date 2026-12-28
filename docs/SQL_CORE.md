@@ -195,6 +195,13 @@ Not as in PostgreSQL:
   work. For counts, and for one row by its key, nobody knows how many the filter left out, and that line is missing.
 - `EXPLAIN` of `EXECUTE`, `DECLARE` and `CREATE TABLE AS` is not supported.
 
+## Blanks at the end of char(n)
+
+As in PostgreSQL, blanks at the end of a `char(n)` or `bpchar` do not count when values are compared, grouped or looked
+up, and `bpchar` without a length can have primary keys, unique constraints and indexes. Of several equal values,
+`DISTINCT`, `GROUP BY`, `UNION` and `greatest` show the first one with the blanks that it has. With several grouping sets
+the value is shown without them. Arrays of `bpchar` cannot have an index.
+
 ## LISTEN and NOTIFY
 
 A connection that has said `LISTEN channel` gets every message that others send with `NOTIFY channel, 'text'` or

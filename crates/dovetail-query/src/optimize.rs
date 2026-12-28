@@ -127,7 +127,7 @@ pub(crate) fn estimate_plan(plan: &Plan) -> f64 {
         | Plan::ProjectSet { input, .. }
         | Plan::Window { input, .. }
         | Plan::Sort { input, .. }
-        | Plan::Distinct(input)
+        | Plan::Distinct(input, _)
         | Plan::DistinctOn { input, .. }
         | Plan::Limit { input, .. }
         | Plan::Lock { input, .. }
@@ -169,7 +169,7 @@ fn can_move(condition: &Expr) -> bool {
 /// A value for an index, with the type that the column has in storage.
 fn may_be_range(ty: &SqlType) -> bool {
     use SqlType::*;
-    matches!(ty, Int2 | Int4 | Int8 | Oid | Date | Time(_) | Timestamp(_) | TimestampTz(_) | Text | Varchar(_) | Char(Some(_)) | Name | Float4 | Float8)
+    matches!(ty, Int2 | Int4 | Int8 | Oid | Date | Time(_) | Timestamp(_) | TimestampTz(_) | Text | Varchar(_) | Char(_) | Name | Float4 | Float8)
 }
 
 /// The time for one lookup in an index is enough to read about so many rows one after the other.
@@ -581,7 +581,7 @@ fn access(scan: &Scan, conditions: &[Expr], is_known: &dyn Fn(&Expr) -> bool) ->
         Expr::Column(i) => own(i),
         // A `char(n)` is compared without the blanks at its end. The database adds them to the values that
         // it looks for.
-        Expr::Cast { expr, from: SqlType::Char(Some(_)), to: SqlType::Text, .. } if matches!(**expr, Expr::Column(_)) => {
+        Expr::Cast { expr, from: SqlType::Char(_), to: SqlType::Text, .. } if matches!(**expr, Expr::Column(_)) => {
             if let Expr::Column(i) = &**expr { own(i) } else { None }
         }
         e => expressions.iter().position(|own| own == e).map(|i| EXPRESSION + i),
@@ -838,7 +838,7 @@ fn prune(plan: &mut Plan, wanted: Option<&Slots>, uses: &HashMap<usize, usize>, 
             add(&mut keys.iter());
             prune(input, own.as_ref(), uses, once);
         }
-        Plan::Truncate { input, .. } | Plan::Distinct(input) => prune(input, None, uses, once),
+        Plan::Truncate { input, .. } | Plan::Distinct(input, _) => prune(input, None, uses, once),
         Plan::SetOperation { left, right, .. } => {
             prune(left, None, uses, once);
             prune(right, None, uses, once);
@@ -996,7 +996,7 @@ fn read_in_place(plan: &mut Plan) {
         Plan::Source { source, .. } => read_source_in_place(source),
         Plan::Filter { input, condition } if condition.is_pure() => read_in_place(input),
         Plan::Project { input, exprs } if exprs.iter().all(Expr::is_pure) => read_in_place(input),
-        Plan::Distinct(input) | Plan::Truncate { input, .. } => read_in_place(input),
+        Plan::Distinct(input, _) | Plan::Truncate { input, .. } => read_in_place(input),
         _ => {}
     }
 }

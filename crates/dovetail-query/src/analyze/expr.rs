@@ -1009,7 +1009,7 @@ impl Analyzer<'_> {
                     });
                 }
                 check_sortable(&ty)?;
-                return Ok(Typed::new(self.fold(Expr::Extreme { items, greatest: name == "greatest" }, true), ty));
+                return Ok(Typed::new(self.fold(Expr::Extreme { items, greatest: name == "greatest", blanks: matches!(ty, SqlType::Char(_)) }, true), ty));
             }
             "nullif" if call.args.len() == 2 => {
                 let mut values = plain(self, ctx)?;
@@ -1194,6 +1194,11 @@ impl Analyzer<'_> {
                                 keys.push(SortKey { expr: arg.clone(), descending: false, nulls_first: false });
                             }
                         }
+                        for key in &mut keys {
+                            if let Some(i) = args.iter().position(|a| *a == key.expr) {
+                                key.expr = self.sortable(Typed::new(key.expr.clone(), resolved.args[i].clone()))?;
+                            }
+                        }
                     }
                 }
                 if call.distinct {
@@ -1276,8 +1281,8 @@ impl Analyzer<'_> {
         }
     }
 
-    /// A value that is the same for all that are equal. Which of them a group shows is not defined, so this
-    /// takes the one without blanks at the end. With a fixed length all have the same number.
+    /// A value that is the same for all that are equal. This is the one
+    /// without blanks at the end. With a fixed length all have the same number.
     pub(super) fn groupable(&self, expr: Expr, ty: &SqlType) -> Result<Expr> {
         match ty {
             SqlType::Char(None) => self.convert(Typed::new(expr, SqlType::Char(None)), &SqlType::Text, false),

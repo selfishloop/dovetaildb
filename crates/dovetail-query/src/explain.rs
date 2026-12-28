@@ -314,7 +314,7 @@ impl Explain<'_> {
                 }
                 (own.with("Outer", below), slots)
             }
-            Plan::Distinct(input) => {
+            Plan::Distinct(input, _) => {
                 let (below, slots) = self.plan(input);
                 let mut own = node("Aggregate", 0);
                 own.details = vec![("Strategy", "Hashed".into())];
@@ -333,7 +333,7 @@ impl Explain<'_> {
                 let (below, slots) = self.plan(input);
                 (node("LockRows", 0).with("Outer", below), slots)
             }
-            Plan::SetOperation { kind: SetKind::Union, all, left, right } => {
+            Plan::SetOperation { kind: SetKind::Union, all, left, right, .. } => {
                 let ((left, slots), (right, _)) = (self.plan(left), self.plan(right));
                 let mut own = if *all { node("Append", 0) } else { node("Aggregate", 0) };
                 if !*all {
@@ -342,7 +342,7 @@ impl Explain<'_> {
                 }
                 (own.with("Member", left).with("Member", right), slots)
             }
-            Plan::SetOperation { kind, all, left, right } => {
+            Plan::SetOperation { kind, all, left, right, .. } => {
                 let ((left, slots), (right, _)) = (self.plan(left), self.plan(right));
                 let mut own = node("SetOp", 0);
                 let command = format!("{kind:?}{}", if *all { " All" } else { "" });
@@ -762,7 +762,7 @@ impl Explain<'_> {
                 format!("CASE {} ELSE {} END", whens.join(" "), self.show(otherwise, slots))
             }
             Expr::Coalesce(items) => format!("COALESCE({})", join(self, items, ", ")),
-            Expr::Extreme { items, greatest } => format!("{}({})", if *greatest { "GREATEST" } else { "LEAST" }, join(self, items, ", ")),
+            Expr::Extreme { items, greatest, .. } => format!("{}({})", if *greatest { "GREATEST" } else { "LEAST" }, join(self, items, ", ")),
             Expr::Array { items, .. } => format!("ARRAY[{}]", join(self, items, ", ")),
             Expr::Record { items, .. } => format!("ROW({})", join(self, items, ", ")),
             Expr::Subscript { array, indexes, .. } => {

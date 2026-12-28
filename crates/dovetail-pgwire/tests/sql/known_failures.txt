@@ -324,6 +324,7 @@ calls_special result SELECT pg_get_viewdef('w'::regclass, true)
 calls_special result SELECT pg_relation_filenode('t') > 0, pg_relation_filenode('w'), pg_relation_is_publishable('t'), pg_relation_is_publishable('w'), pg_tablespace_location(1663)
 calls_special result SELECT pg_table_is_visible('t'::regclass), pg_type_is_visible('int4'::regtype), pg_function_is_visible('upper(text)'::regprocedure), pg_table_is_visible(1)
 calls_special result SELECT pg_typeof(1), pg_typeof('x'), pg_typeof(NULL), pg_typeof(1.5), pg_typeof('x'::varchar(3)), pg_typeof(ARRAY[1]), pg_typeof(true), pg_typeof(1::float4), pg_typeof('{}'::json), pg_typeof('t'::regclass)
+char_keys result SELECT x, count(*), grouping(x) FROM ck_g GROUP BY ROLLUP (x) ORDER BY grouping(x), x
 ddl_alter code ALTER TABLE b1 ADD CONSTRAINT uq2 UNIQUE USING INDEX some_idx
 ddl_alter result ALTER TABLE b1 DISABLE TRIGGER ALL
 ddl_alter result ALTER TABLE b1 ENABLE ROW LEVEL SECURITY
@@ -413,21 +414,6 @@ functions_system result SELECT pg_cancel_backend(1)
 functions_system result SHOW server_version
 json_sql result SELECT json_serialize('{"a": 1}'), json_serialize('{"a": 1}' RETURNING bytea), json_serialize('{ "a":1 }'::jsonb), json_serialize(NULL)
 json_sql result SELECT json_value(jsonb '{}', '$.a' DEFAULT 1 / 0 ON ERROR)
-queries_char code CREATE TABLE b1(x bpchar UNIQUE, n int) ;; INSERT INTO b1 VALUES('a ', 1) ;; INSERT INTO b1 VALUES('a', 2) ON CONFLICT (x) DO UPDATE SET n = 5 ;; SELECT x, n FROM b1 WHERE x = 'a  '
-queries_char result CREATE TABLE b1(x bpchar PRIMARY KEY) ;; INSERT INTO b1 VALUES('a') ;; INSERT INTO b1 VALUES('a ')
-queries_char result SELECT coalesce('a ', 'a '::char(3)), pg_typeof(coalesce('a ', 'a '::char(3))), pg_typeof(CASE WHEN true THEN 'a ' ELSE 'a '::char(3) END), greatest('a ', 'a '::char(3)), pg_typeof(greatest('a ', 'a '::char(3)))
-queries_char result SELECT coalesce('a '::bpchar, 'a '::char(3)), pg_typeof(coalesce('a '::bpchar, 'a '::char(3))), pg_typeof(CASE WHEN true THEN 'a '::bpchar ELSE 'a '::char(3) END), greatest('a '::bpchar, 'a '::char(3)), pg_typeof(greatest('a '::bpchar, 'a '::char(3)))
-queries_char result SELECT x, length(x), pg_typeof(x) FROM (SELECT 'a ' AS x UNION SELECT 'a '::bpchar) q ORDER BY 1, 2
-queries_char result SELECT x, length(x), pg_typeof(x) FROM (SELECT 'a ' AS x UNION SELECT 'a '::char(3)) q ORDER BY 1, 2
-queries_char result SELECT x, length(x), pg_typeof(x) FROM (SELECT 'a '::bpchar AS x UNION SELECT 'a ') q ORDER BY 1, 2
-queries_char result SELECT x, length(x), pg_typeof(x) FROM (SELECT 'a '::bpchar AS x UNION SELECT 'a '::bpchar) q ORDER BY 1, 2
-queries_char result SELECT x, length(x), pg_typeof(x) FROM (SELECT 'a '::bpchar AS x UNION SELECT 'a '::char(3)) q ORDER BY 1, 2
-queries_char result SELECT x, length(x), pg_typeof(x) FROM (SELECT 'a '::bpchar AS x UNION SELECT 'a '::text) q ORDER BY 1, 2
-queries_char result SELECT x, length(x), pg_typeof(x) FROM (SELECT 'a '::bpchar AS x UNION SELECT 'a '::varchar(4)) q ORDER BY 1, 2
-queries_char result SELECT x, length(x), pg_typeof(x) FROM (SELECT 'a '::char(3) AS x UNION SELECT 'a ') q ORDER BY 1, 2
-queries_char result SELECT x, length(x), pg_typeof(x) FROM (SELECT 'a '::char(3) AS x UNION SELECT 'a '::bpchar) q ORDER BY 1, 2
-queries_char result SELECT x, length(x), pg_typeof(x) FROM (SELECT 'a '::char(3) AS x UNION SELECT 'a '::text) q ORDER BY 1, 2
-queries_char result SELECT x, length(x), pg_typeof(x) FROM (SELECT 'a '::char(3) AS x UNION SELECT 'a '::varchar(4)) q ORDER BY 1, 2
 queries_dml result INSERT OR IGNORE INTO d VALUES(1,'z') ;; SELECT name FROM d WHERE id=1
 queries_dml result INSERT OR REPLACE INTO d VALUES(1,'z') ;; SELECT name FROM d WHERE id=1
 queries_dml result UPDATE d SET id=id+1 WHERE id=3 ;; SELECT id FROM d ORDER BY id

@@ -132,9 +132,9 @@ fn run_step(plan: &Plan, parent: Option<&Scope>, env: &Env, takes: bool, sink: E
             }
             run_sort(input, keys, keep.filter(|_| !limit.is_empty()), parent, env, sink)
         }
-        Plan::Distinct(input) => {
+        Plan::Distinct(input, blanks) => {
             let (mut seen, mut key) = (KeyTable::default(), vec![]);
-            run(input, parent, env, takes, &mut |row| if seen.insert(key_in(row, &mut key)) { hand_on(sink, row) } else { Ok(true) })
+            run(input, parent, env, takes, &mut |row| if seen.insert(key_without(row, blanks, &mut key)) { hand_on(sink, row) } else { Ok(true) })
         }
         Plan::DistinctOn { input, keys } => {
             let mut last: Option<Vec<u8>> = None;
@@ -211,7 +211,7 @@ fn run_step(plan: &Plan, parent: Option<&Scope>, env: &Env, takes: bool, sink: E
                 hand_on(sink, &mut out)
             })
         }
-        Plan::SetOperation { kind, all, left, right } => run_set_operation(*kind, *all, left, right, parent, env, takes, sink),
+        Plan::SetOperation { kind, all, blanks, left, right } => run_set_operation(*kind, *all, blanks, left, right, parent, env, takes, sink),
         Plan::Cte { id, plan, cached } => {
             if !cached {
                 return run(plan, parent, env, takes, sink);
@@ -227,14 +227,14 @@ fn run_step(plan: &Plan, parent: Option<&Scope>, env: &Env, takes: bool, sink: E
             };
             emit_copies(&rows, sink)
         }
-        Plan::Recursive { id, base, step, distinct } => {
+        Plan::Recursive { id, base, step, distinct, blanks } => {
             let (mut seen, mut key) = (KeyTable::default(), vec![]);
             let mut part: &Plan = base;
             loop {
                 check_query_canceled()?;
                 let mut found = vec![];
                 let more = run(part, parent, env, true, &mut |row| {
-                    if *distinct && !seen.insert(key_in(row, &mut key)) {
+                    if *distinct && !seen.insert(key_without(row, blanks, &mut key)) {
                         return Ok(true);
                     }
                     found.push(row.clone());
@@ -304,6 +304,21 @@ fn count(e: &Expr, scope: &Scope, env: &Env, what: &str) -> Result<Option<usize>
 pub(crate) fn key_in<'k>(row: &[Value], key: &'k mut Vec<u8>) -> &'k [u8] {
     key.clear();
     row.iter().for_each(|v| push_key(v, key));
+    key
+}
+
+/// Like `key_in`, but blanks at the end do not count in some of the columns.
+pub(crate) fn key_without<'k>(row: &[Value], blanks: &[usize], key: &'k mut Vec<u8>) -> &'k [u8] {
+    if blanks.is_empty() {
+        return key_in(row, key);
+    }
+    key.clear();
+    for (i, value) in row.iter().enumerate() {
+        match value {
+            Value::Text(s) if s.ends_with(' ') && blanks.contains(&i) => push_key(&Value::Text(s.trim_end_matches(' ').to_owned()), key),
+            value => push_key(value, key),
+        }
+    }
     key
 }
 
@@ -600,6 +615,7 @@ pub(crate) fn compare_by(key: &SortKey, a: &Value, b: &Value) -> Ordering {
 fn run_set_operation(
     kind: SetKind,
     all: bool,
+    blanks: &[usize],
     left: &Plan,
     right: &Plan,
     parent: Option<&Scope>,
@@ -610,7 +626,7 @@ fn run_set_operation(
     if kind == SetKind::Union {
         let (mut seen, mut key) = (KeyTable::default(), vec![]);
         for part in [left, right] {
-            if !run(part, parent, env, takes, &mut |row| if all || seen.insert(key_in(row, &mut key)) { hand_on(sink, row) } else { Ok(true) })? {
+            if !run(part, parent, env, takes, &mut |row| if all || seen.insert(key_without(row, blanks, &mut key)) { hand_on(sink, row) } else { Ok(true) })? {
                 return Ok(false);
             }
         }
@@ -618,14 +634,14 @@ fn run_set_operation(
     }
     let (mut keys, mut counts, mut key): (_, Vec<usize>, _) = (KeyTable::default(), vec![], vec![]);
     run(right, parent, env, false, &mut |row| {
-        match keys.add(key_in(row, &mut key)) {
+        match keys.add(key_without(row, blanks, &mut key)) {
             (_, true) => counts.push(1),
             (number, false) => counts[number] += 1,
         }
         Ok(true)
     })?;
     run(left, parent, env, takes, &mut |row| {
-        let key = key_in(row, &mut key);
+        let key = key_without(row, blanks, &mut key);
         let wanted = match (kind, all, keys.get(key).map(|number| &mut counts[number])) {
             (SetKind::Intersect, _, None | Some(0)) => false,
             (SetKind::Intersect, all, Some(n)) => {

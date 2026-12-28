@@ -1,0 +1,183 @@
+# PostgreSQL 18 gives the expected results; see ../sql_conformance.rs
+
+# SETUP
+CREATE TABLE ck_g(id int, x bpchar, c char(3), v varchar)
+= CREATE TABLE
+INSERT INTO ck_g VALUES (1,'a  ','a','a'),(2,'a','a','a '),(3,'a ','b','b'),(4,'b','b','b '),(5,'b  ','c','c'),(6,NULL,NULL,NULL)
+= INSERT 0 6
+# GROUPS
+SELECT octet_length(x), count(*), min(id) FROM ck_g GROUP BY x ORDER BY x
+= (3,3,1|1,2,4|NULL,1,6)
+: 23,20,23
+SELECT x || '|', octet_length(x), count(*) FROM ck_g GROUP BY x HAVING x > 'a' ORDER BY x
+= (b|,1,2)
+: 25,23,20
+SELECT upper(x), octet_length(x), sum(count(*)) OVER (ORDER BY x) FROM ck_g GROUP BY x ORDER BY x
+= (A,3,3|B,1,5|NULL,NULL,6)
+: 25,23,1700
+SELECT x = 'a', count(*) FROM ck_g GROUP BY x, x = 'a' ORDER BY 2, 1
+= (NULL,1|f,2|t,3)
+: 16,20
+SELECT x, id > 3, octet_length(x), count(*) FROM ck_g GROUP BY x, id > 3 ORDER BY 1, 2
+= (a  ,f,3,3|b,t,1,2|NULL,t,NULL,1)
+: 1042,16,23,20
+SELECT x, count(*), grouping(x) FROM ck_g GROUP BY ROLLUP (x) ORDER BY grouping(x), x
+= (a  ,3,0|b,2,0|NULL,1,0|NULL,6,1)
+: 1042,20,23
+SELECT octet_length(x) FROM (SELECT DISTINCT x FROM ck_g) q ORDER BY x
+= (3|1|NULL)
+: 23
+SELECT DISTINCT x FROM ck_g ORDER BY x
+= (a  |b|NULL)
+: 1042
+SELECT octet_length(x), id FROM (SELECT DISTINCT ON (x) x, id FROM ck_g ORDER BY x, id DESC) q ORDER BY x
+= (2,3|3,5|NULL,6)
+: 23,23
+SELECT array_agg(DISTINCT x) FROM ck_g
+= ({"a  ",b,NULL})
+: 1014
+SELECT array_agg(DISTINCT x ORDER BY x DESC) FROM ck_g
+= ({NULL,b,"a  "})
+: 1014
+SELECT array_agg(DISTINCT c) FROM ck_g
+= ({"a  ","b  ","c  ",NULL})
+: 1014
+SELECT string_agg(DISTINCT x, ',') FROM ck_g
+= (a,b)
+: 25
+SELECT count(DISTINCT x), count(DISTINCT c), count(DISTINCT v) FROM ck_g
+= (2,3,5)
+: 20,20,20
+SELECT octet_length(min(x)), octet_length(max(x)) FROM ck_g
+= (3,1)
+: 23,23
+# GREATEST
+SELECT octet_length(greatest('a '::bpchar,'a'::bpchar)), octet_length(greatest('a'::bpchar,'a '::bpchar)), octet_length(least('a'::bpchar,'a '::bpchar,'a  '::bpchar))
+= (2,1,1)
+: 23,23,23
+SELECT greatest('a'::bpchar, E'a\t'::bpchar) = E'a\t'::bpchar, octet_length(greatest('a'::char(3), 'a'::char(5))), octet_length(least('a'::char(5), 'a'::char(3)))
+= (t,3,5)
+: 16,23,23
+SELECT greatest(1.0, 1.00), greatest(1.00, 1.0), least(1.0, 1.00), least(1.00, 1.0)
+= (1.0,1.00,1.0,1.00)
+: 1700,1700,1700,1700
+# SETS
+SELECT count(*), count(x) FROM (SELECT x FROM ck_g UNION SELECT c FROM ck_g) q
+= (4,3)
+: 20,20
+SELECT octet_length(x) FROM (SELECT x FROM ck_g UNION ALL SELECT c FROM ck_g) q ORDER BY 1
+= (1|1|2|3|3|3|3|3|3|3|NULL|NULL)
+: 23
+SELECT count(*) FROM (SELECT x FROM ck_g INTERSECT SELECT 'a'::bpchar) q
+= (1)
+: 20
+SELECT octet_length(x) FROM (SELECT x FROM ck_g EXCEPT SELECT 'a'::bpchar) q ORDER BY 1
+= (1|NULL)
+: 23
+SELECT 'a  '::bpchar EXCEPT SELECT 'a'::bpchar
+= ()
+: 1042
+SELECT 'a  '::bpchar EXCEPT ALL SELECT 'a'::bpchar
+= ()
+: 1042
+SELECT count(*) FROM (SELECT 'a  '::bpchar INTERSECT ALL SELECT 'a'::bpchar) q
+= (1)
+: 20
+SELECT count(*) FROM (SELECT x FROM ck_g EXCEPT ALL SELECT 'a'::bpchar) q
+= (5)
+: 20
+WITH RECURSIVE r(x, n) AS (SELECT 'a '::bpchar, 1 UNION SELECT 'a'::bpchar, 1 FROM r) SELECT octet_length(x), n FROM r
+= (2,1)
+: 23,23
+# INDEXES
+CREATE TABLE ck_b(x bpchar PRIMARY KEY, n int)
+= CREATE TABLE
+INSERT INTO ck_b VALUES ('a ',1),('b',2),('c   ',3),(E'a\t',4),('',5)
+= INSERT 0 5
+INSERT INTO ck_b VALUES ('a',9)
+= !23505
+INSERT INTO ck_b VALUES ('   ',9)
+= !23505
+INSERT INTO ck_b VALUES (NULL,9)
+= !23502
+SELECT n, octet_length(x) FROM ck_b ORDER BY n
+= (1,2|2,1|3,4|4,2|5,0)
+: 23,23
+SELECT n FROM ck_b WHERE x = 'a'
+= (1)
+: 23
+SELECT n FROM ck_b WHERE x = 'a    '
+= (1)
+: 23
+SELECT n FROM ck_b WHERE x = 'a '::text
+= ()
+: 23
+SELECT n FROM ck_b WHERE x = 'c'::char(3)
+= (3)
+: 23
+SELECT n FROM ck_b WHERE x = ''
+= (5)
+: 23
+SELECT n FROM ck_b WHERE x > 'a   ' ORDER BY n
+= (2|3|4)
+: 23
+SELECT n FROM ck_b WHERE x >= 'b   ' AND x < 'c     ' ORDER BY n
+= (2)
+: 23
+SELECT n FROM ck_b WHERE x IN ('c','b  ') ORDER BY n
+= (2|3)
+: 23
+SELECT n FROM ck_b WHERE x = ANY(ARRAY['c  ','b']::bpchar[]) ORDER BY n
+= (2|3)
+: 23
+SELECT n FROM ck_b WHERE x LIKE 'c%'
+= (3)
+: 23
+SELECT g.id, b.n FROM ck_g g JOIN ck_b b ON b.x = g.x ORDER BY g.id
+= (1,1|2,1|3,1|4,2|5,2)
+: 23,23
+SELECT g.id, b.n FROM ck_g g JOIN ck_b b ON b.x = g.c ORDER BY g.id
+= (1,1|2,1|3,2|4,2|5,3)
+: 23,23
+UPDATE ck_b SET x = 'a' WHERE x = 'a ' ;; SELECT octet_length(x), n FROM ck_b WHERE x = 'a'
+= UPDATE 1 ;; (1,1)
+: 23,23
+UPDATE ck_b SET x = 'b   ' WHERE x = 'a'
+= !23505
+INSERT INTO ck_b VALUES ('b     ', 7) ON CONFLICT (x) DO UPDATE SET n = excluded.n RETURNING octet_length(x), n
+= (1,7)
+: 23,23
+INSERT INTO ck_b VALUES ('b     ', 8) ON CONFLICT DO NOTHING ;; SELECT count(*) FROM ck_b
+= INSERT 0 0 ;; (5)
+: 20
+DELETE FROM ck_b WHERE x = 'c' ;; INSERT INTO ck_b VALUES ('c', 3) ;; SELECT octet_length(x) FROM ck_b WHERE x = 'c '
+= DELETE 1 ;; INSERT 0 1 ;; (1)
+: 23
+CREATE UNIQUE INDEX ON ck_b (n, x) ;; SELECT n FROM ck_b WHERE n = 3 AND x = 'c  '
+= CREATE INDEX ;; (3)
+: 23
+CREATE INDEX ON ck_b ((x::bpchar)) ;; CREATE UNIQUE INDEX ON ck_b ((x || ''))
+= CREATE INDEX ;; CREATE INDEX
+CREATE TABLE ck_f(id int, x char(4) REFERENCES ck_b ON UPDATE CASCADE ON DELETE CASCADE)
+= CREATE TABLE
+INSERT INTO ck_f VALUES (1, 'a'), (2, 'b'), (3, 'c')
+= INSERT 0 3
+INSERT INTO ck_f VALUES (4, 'zz')
+= !23503
+UPDATE ck_b SET x = 'd ' WHERE x = 'b' ;; SELECT id, octet_length(x), x FROM ck_f ORDER BY id
+= UPDATE 1 ;; (1,4,a   |2,4,d   |3,4,c   )
+: 23,23,1042
+DELETE FROM ck_b WHERE x = 'd' ;; SELECT id FROM ck_f ORDER BY id
+= DELETE 1 ;; (1|3)
+: 23
+CREATE UNIQUE INDEX ON ck_g(x)
+= !23505
+CREATE TABLE ck_t(x text UNIQUE) ;; INSERT INTO ck_t VALUES ('q'), ('q ')
+= CREATE TABLE ;; INSERT 0 2
+ALTER TABLE ck_t ALTER x TYPE bpchar
+= !23505
+DELETE FROM ck_t WHERE x = 'q ' ;; ALTER TABLE ck_t ALTER x TYPE bpchar ;; INSERT INTO ck_t VALUES ('q  ')
+= DELETE 1 ;; ALTER TABLE ;; !23505
+ALTER TABLE ck_t ALTER x TYPE char(3) ;; SELECT octet_length(x) FROM ck_t WHERE x = 'q' ;; INSERT INTO ck_t VALUES ('q  ')
+= ALTER TABLE ;; (3) ;; !23505
+: 23

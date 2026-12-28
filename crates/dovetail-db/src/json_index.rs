@@ -3,7 +3,7 @@ use std::ops::Bound;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard};
 
-use dovetail_common::{DataType, DovetailError, PageId, Result, TableId, TableSchema, Value, ValueRef};
+use dovetail_common::{DataType, DovetailError, PageId, Result, TableId, TableSchema, SqlType, Value, ValueRef};
 use dovetail_json::{
     compile_json_path, extract_gin_contains_query_tokens, extract_gin_doc_tokens,
     gin_key_exists_token, op_contains, CompiledPathStep, DjbRef, DjbTag, JsonKeyDict,
@@ -11,6 +11,7 @@ use dovetail_json::{
 use dovetail_query::plan::EXPRESSION;
 use dovetail_query::value::push_key;
 
+use crate::catalog::Column;
 use crate::fts::FtsNode;
 use dovetail_query::fulltext::{TsQuery, TsVector};
 use crate::fx::FxHashMap;
@@ -56,6 +57,9 @@ pub struct JsonIndex {
     pub unique: bool,
     /// In a unique index, NULL is equal to NULL. Such an index is always of the composite kind.
     pub nulls_not_distinct: bool,
+    /// The places in the key that have a text of type `bpchar`. Blanks at its end do not count, so the key
+    /// has none. (Those of a `char(n)` always have the same length.)
+    trimmed: Vec<usize>,
     /// Shared by all definitions of an index with the same tree.
     pub(crate) old_keys: Arc<OldKeys>,
     pub(crate) key_changes: Arc<KeyChanges>,
@@ -602,6 +606,7 @@ impl JsonIndex {
             orders: Vec::new(),
             unique,
             nulls_not_distinct: false,
+            trimmed: Vec::new(),
             old_keys: Arc::default(),
             key_changes: Arc::default(),
         }
@@ -620,6 +625,7 @@ impl JsonIndex {
             orders: self.orders.clone(),
             unique: self.unique,
             nulls_not_distinct: self.nulls_not_distinct,
+            trimmed: self.trimmed.clone(),
             old_keys: self.old_keys.clone(),
             key_changes: self.key_changes.clone(),
         }
@@ -628,6 +634,26 @@ impl JsonIndex {
     /// The same definition with a new tree.
     pub(crate) fn rebuilt(&self, tree: Arc<BTree>) -> Self {
         Self { tree, old_keys: Arc::default(), key_changes: Arc::default(), ..self.renamed(&self.name) }
+    }
+
+    /// Must be called for a new index, once it has its expressions.
+    pub(crate) fn set_types(&mut self, columns: &[Column]) {
+        if !matches!(self.kind, JsonIndexKind::ScalarBTree | JsonIndexKind::CompositeBTree { .. }) {
+            return;
+        }
+        let is_trimmed = |c: usize| {
+            let ty = self.expression(c).map(|e| &e.ty).or_else(|| columns.get(c).map(|c| &c.ty));
+            ty == Some(&SqlType::Char(None))
+        };
+        self.trimmed = self.columns().into_iter().enumerate().filter(|(_, c)| is_trimmed(*c)).map(|(at, _)| at).collect();
+    }
+
+    /// Adds the value that is at this place in the key.
+    fn push_value(&self, at: usize, value: ValueRef<'_>, key: &mut Vec<u8>) {
+        match value {
+            ValueRef::Text(s) if self.trimmed.contains(&at) => push_index_value(ValueRef::Text(s.trim_end_matches(' ')), key),
+            value => push_index_value(value, key),
+        }
     }
 
     /// What `c`, one of the columns, stands for if it is not a column of the table.
@@ -677,7 +703,7 @@ impl JsonIndex {
         if matches!(self.kind, JsonIndexKind::CompositeBTree { .. }) {
             key.push(0x05);
         }
-        values.iter().for_each(|v| push_index_value(as_ref(v), &mut key));
+        values.iter().enumerate().for_each(|(at, v)| self.push_value(at, as_ref(v), &mut key));
         key
     }
 
@@ -687,7 +713,7 @@ impl JsonIndex {
         let prefix = self.key_prefix(equal);
         let with = |value: &Value| {
             let mut key = prefix.clone();
-            push_index_value(as_ref(value), &mut key);
+            self.push_value(equal.len(), as_ref(value), &mut key);
             key
         };
         let after = |key: Vec<u8>| prefix_upper_bound(&key);
@@ -799,7 +825,7 @@ impl JsonIndex {
             JsonIndexKind::ScalarBTree => {
                 if !view.is_null(self.json_col_idx) {
                     let mut key = Vec::with_capacity(24);
-                    push_index_value(view.get_value(self.json_col_idx), &mut key);
+                    self.push_value(0, view.get_value(self.json_col_idx), &mut key);
                     key.extend_from_slice(pk_be);
                     out.push(key);
                 }
@@ -823,11 +849,11 @@ impl JsonIndex {
                 let mut key = Vec::with_capacity(32);
                 key.push(0x05);
                 let row = if self.expressions.is_empty() { vec![] } else { view.decode_all() };
-                for &c in col_indices {
+                for (at, &c) in col_indices.iter().enumerate() {
                     let computed = self.expression(c).map(|e| e.value(&row)).transpose()?;
                     let value = computed.as_ref().map_or_else(|| view.get_value(c), as_ref);
                     has_null |= matches!(value, ValueRef::Null);
-                    push_index_value(value, &mut key);
+                    self.push_value(at, value, &mut key);
                 }
                 key.extend_from_slice(pk_be);
                 out.push(key);

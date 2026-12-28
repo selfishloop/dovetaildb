@@ -1349,6 +1349,7 @@ pub(crate) fn load(
         }
         index.include = meta.include;
         index.orders = meta.orders;
+        index.set_types(&table.entry.columns);
         let index = Arc::new(index);
         if is_old {
             loaded.rebuild.push((meta.table_id, index.name.clone()));

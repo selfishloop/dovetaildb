@@ -242,7 +242,7 @@ impl<'a> Analyzer<'a> {
         match plan {
             Plan::Project { exprs, .. } => set(&mut exprs[i])?,
             Plan::Values(rows) => rows.iter_mut().try_for_each(|row| set(&mut row[i]))?,
-            Plan::Limit { input, .. } | Plan::Sort { input, .. } | Plan::Distinct(input) | Plan::Truncate { input, .. } => {
+            Plan::Limit { input, .. } | Plan::Sort { input, .. } | Plan::Distinct(input, _) | Plan::Truncate { input, .. } => {
                 return self.set_unknown(input, i, to);
             }
             _ => return Ok(false),
@@ -373,6 +373,7 @@ impl<'a> Analyzer<'a> {
         if left.columns.len() != right.columns.len() {
             return error("42601", format!("each {name} query must have the same number of columns"));
         }
+        let mut blanks = vec![];
         for i in 0..left.columns.len() {
             let ty = common_type([&left.columns[i].1, &right.columns[i].1], name)?;
             if !all {
@@ -380,15 +381,11 @@ impl<'a> Analyzer<'a> {
             }
             self.set_output(&mut left, i, &ty)?;
             self.set_output(&mut right, i, &ty)?;
-            // Rows are equal if they are without the blanks at the end, whose number may be another one.
-            if !all && ty == SqlType::Char(None) {
-                for side in [&mut left, &mut right] {
-                    self.set_output(side, i, &SqlType::Text)?;
-                    self.set_output(side, i, &ty)?;
-                }
+            if ty == SqlType::Char(None) {
+                blanks.push(i);
             }
         }
-        let plan = Plan::SetOperation { kind, all, left: Box::new(left.plan), right: Box::new(right.plan) };
+        let plan = Plan::SetOperation { kind, all, blanks, left: Box::new(left.plan), right: Box::new(right.plan) };
         Ok(Query { plan, columns: left.columns })
     }
 
@@ -549,7 +546,8 @@ impl<'a> Analyzer<'a> {
                         }
                         self.set_output(&mut step, i, &want)?;
                     }
-                    let plan = Plan::Recursive { id, base: Box::new(base.plan), step: Box::new(step.plan), distinct: !last.all };
+                    let blanks = blanks_in(&base.columns);
+                    let plan = Plan::Recursive { blanks, id, base: Box::new(base.plan), step: Box::new(step.plan), distinct: !last.all };
                     query = Some(Query { plan, columns: base.columns });
                 }
             }
@@ -1048,15 +1046,10 @@ impl<'a> Analyzer<'a> {
             return Ok(Query { plan: Plan::Project { input: Box::new(sorted.plan), exprs }, columns: sorted.columns });
         }
         let hidden = exprs.len() > count;
-        if stmt.distinct {
-            for (e, (_, ty)) in exprs.iter_mut().zip(&columns) {
-                *e = self.groupable(std::mem::replace(e, Expr::Const(Value::Null)), ty)?;
-            }
-        }
         plan = Plan::Project { input: Box::new(plan), exprs };
         if stmt.distinct {
             columns.iter().try_for_each(|c| check_groupable(&c.1))?;
-            plan = Plan::Distinct(Box::new(plan));
+            plan = Plan::Distinct(Box::new(plan), blanks_in(&columns));
         }
         if !distinct_on.is_empty() {
             plan = Plan::Sort { input: Box::new(plan), keys: std::mem::take(&mut order), limit: vec![] };
@@ -1068,6 +1061,12 @@ impl<'a> Analyzer<'a> {
         }
         Ok(query)
     }
+}
+
+/// The columns whose values can be equal with another number of blanks at the end. With a fixed length all
+/// have the same number.
+fn blanks_in(columns: &[(String, SqlType)]) -> Vec<usize> {
+    (0..columns.len()).filter(|i| columns[*i].1 == SqlType::Char(None)).collect()
 }
 
 fn sort_key(expr: Expr, item: &dovetail_sql::OrderByExpr) -> SortKey {

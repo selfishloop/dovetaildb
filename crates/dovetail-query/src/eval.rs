@@ -1,6 +1,7 @@
 //! What a running statement knows, and the evaluation of expressions.
 
 use std::borrow::Cow;
+use std::cmp::Ordering;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
 use std::hash::{BuildHasher, Hasher, RandomState};
@@ -530,11 +531,17 @@ impl Expr {
                 }
                 Cow::Owned(Value::Null)
             }
-            Expr::Extreme { items, greatest } => {
+            Expr::Extreme { items, greatest, blanks } => {
+                    let order = |a: &Value, b: &Value| match (a, b) {
+                        (Value::Text(a), Value::Text(b)) if *blanks => a.trim_end_matches(' ').cmp(b.trim_end_matches(' ')),
+                        _ => compare(a, b),
+                    };
                 let mut best: Cow<Value> = Cow::Owned(Value::Null);
                 for item in items {
                     let value = item.eval(scope, env)?;
-                    if !matches!(*value, Value::Null) && (*best == Value::Null || compare(&value, &best).is_gt() == *greatest) {
+                    // The first one of equal values stays.
+                    let wanted = if *greatest { Ordering::Greater } else { Ordering::Less };
+                    if !matches!(*value, Value::Null) && (*best == Value::Null || order(&value, &best) == wanted) {
                         best = value;
                     }
                 }

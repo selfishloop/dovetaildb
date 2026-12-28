@@ -5,10 +5,10 @@ use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::sync::{Mutex, MutexGuard};
 
-use dovetail_common::{check_query_canceled, memory, DovetailError, Result, Value};
+use dovetail_common::{check_query_canceled, memory, DovetailError, Result, SqlType, Value};
 
 use crate::eval::{eval_owned, row_key, Emit, Env, Scope};
-use crate::exec::{compare_by, hand_on, key_in, run};
+use crate::exec::{compare_by, hand_on, key_without, run};
 use crate::func::aggregate::{Call, State};
 use crate::parallel::{in_parts, in_threads};
 use crate::plan::*;
@@ -421,8 +421,12 @@ impl<'a> Grouper<'a> {
             for (at, ((call, definition), args)) in (number * plan.calls.len()..).zip(plan.calls.iter().zip(&self.definitions).zip(&args)) {
                 let Some(args) = args else { continue };
                 if let Some(Some(kept)) = groups.kept.get_mut(at) {
-                    if call.distinct && !kept.seen.insert(key_in(&args[..call.args.len()], key)) {
-                        continue;
+                    if call.distinct {
+                        let is_char = |i: &usize| matches!(call.types.get(*i), Some(SqlType::Char(_)));
+                        let blanks: Vec<usize> = (0..call.args.len()).filter(is_char).collect();
+                        if !kept.seen.insert(key_without(&args[..call.args.len()], &blanks, key)) {
+                            continue;
+                        }
                     }
                     if is_part || !call.order.is_empty() {
                         kept.values.extend(args.iter().cloned());

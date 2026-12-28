@@ -223,7 +223,8 @@ pub enum Expr {
     Case { whens: Vec<(Expr, Expr)>, otherwise: Box<Expr> },
     Coalesce(Vec<Expr>),
     /// `GREATEST` or `LEAST`
-    Extreme { items: Vec<Expr>, greatest: bool },
+    /// With `blanks`, those at the end of a text do not count.
+    Extreme { items: Vec<Expr>, greatest: bool, blanks: bool },
     /// `nested` if the items are arrays themselves.
     Array { items: Vec<Expr>, item: SqlType, nested: bool },
     /// A row as text: `(1,"a b")`
@@ -266,7 +267,7 @@ impl Clone for Expr {
             Expr::Let { value, body } => Expr::Let { value: value.clone(), body: body.clone() },
             Expr::Case { whens, otherwise } => Expr::Case { whens: whens.clone(), otherwise: otherwise.clone() },
             Expr::Coalesce(a) => Expr::Coalesce(a.clone()),
-            Expr::Extreme { items, greatest } => Expr::Extreme { items: items.clone(), greatest: greatest.clone() },
+            Expr::Extreme { items, greatest, blanks } => Expr::Extreme { blanks: blanks.clone(), items: items.clone(), greatest: greatest.clone() },
             Expr::Array { items, item, nested } => Expr::Array { items: items.clone(), item: item.clone(), nested: nested.clone() },
             Expr::Record { items, types } => Expr::Record { items: items.clone(), types: types.clone() },
             Expr::Subscript { array, item, indexes } => Expr::Subscript { array: array.clone(), item: item.clone(), indexes: indexes.clone() },
@@ -1082,7 +1083,8 @@ pub enum Plan {
     Window { input: Box<Plan>, windows: Vec<Window>, calls: Vec<WindowCall> },
     /// If only the first rows are needed, `limit` says how many.
     Sort { input: Box<Plan>, keys: Vec<SortKey>, limit: Vec<Expr> },
-    Distinct(Box<Plan>),
+    /// The first of equal rows. The numbers are those of the columns in which blanks at the end do not count.
+    Distinct(Box<Plan>, Vec<usize>),
     /// The first row for each value of the keys; the input is sorted by them.
     DistinctOn { input: Box<Plan>, keys: Vec<Expr> },
     /// With `ties`, also the rows that are equal to the last one by these keys.
@@ -1091,10 +1093,11 @@ pub enum Plan {
     Lock { input: Box<Plan>, tables: Vec<LockedTable> },
     /// Only the first columns.
     Truncate { input: Box<Plan>, width: usize },
-    SetOperation { kind: SetKind, all: bool, left: Box<Plan>, right: Box<Plan> },
+    /// `blanks` as in `Distinct`
+    SetOperation { kind: SetKind, all: bool, blanks: Vec<usize>, left: Box<Plan>, right: Box<Plan> },
     /// A query of a WITH clause, which runs once if `cached`.
     Cte { id: usize, plan: Arc<Plan>, cached: bool },
-    Recursive { id: usize, base: Box<Plan>, step: Box<Plan>, distinct: bool },
+    Recursive { id: usize, base: Box<Plan>, step: Box<Plan>, distinct: bool, blanks: Vec<usize> },
     /// The rows that the last step of a recursion has found.
     Working { id: usize },
     /// What RETURNING of a statement in the WITH clause gave.
@@ -1166,14 +1169,14 @@ impl Clone for Plan {
             Plan::Aggregate(a) => Plan::Aggregate(a.clone()),
             Plan::Window { input, windows, calls } => Plan::Window { input: input.clone(), windows: windows.clone(), calls: calls.clone() },
             Plan::Sort { input, keys, limit } => Plan::Sort { input: input.clone(), keys: keys.clone(), limit: limit.clone() },
-            Plan::Distinct(a) => Plan::Distinct(a.clone()),
+            Plan::Distinct(a, blanks) => Plan::Distinct(a.clone(), blanks.clone()),
             Plan::DistinctOn { input, keys } => Plan::DistinctOn { input: input.clone(), keys: keys.clone() },
             Plan::Limit { input, limit, offset, ties } => Plan::Limit { input: input.clone(), limit: limit.clone(), offset: offset.clone(), ties: ties.clone() },
             Plan::Truncate { input, width } => Plan::Truncate { input: input.clone(), width: width.clone() },
             Plan::Lock { input, tables } => Plan::Lock { input: input.clone(), tables: tables.clone() },
-            Plan::SetOperation { kind, all, left, right } => Plan::SetOperation { kind: kind.clone(), all: all.clone(), left: left.clone(), right: right.clone() },
+            Plan::SetOperation { kind, all, blanks, left, right } => Plan::SetOperation { blanks: blanks.clone(), kind: kind.clone(), all: all.clone(), left: left.clone(), right: right.clone() },
             Plan::Cte { id, plan, cached } => Plan::Cte { id: id.clone(), plan: plan.clone(), cached: cached.clone() },
-            Plan::Recursive { id, base, step, distinct } => Plan::Recursive { id: id.clone(), base: base.clone(), step: step.clone(), distinct: distinct.clone() },
+            Plan::Recursive { id, base, step, distinct, blanks } => Plan::Recursive { blanks: blanks.clone(), id: id.clone(), base: base.clone(), step: step.clone(), distinct: distinct.clone() },
             Plan::Working { id } => Plan::Working { id: *id },
             Plan::Changed { id } => Plan::Changed { id: *id },
         }
@@ -1233,7 +1236,7 @@ impl Plan {
                 limit.iter().chain(offset).for_each(|e| f(e, 0));
                 sort_keys(ties, f);
             }
-            Plan::Distinct(input) | Plan::Truncate { input, .. } | Plan::Lock { input, .. } => input.exprs(f),
+            Plan::Distinct(input, _) | Plan::Truncate { input, .. } | Plan::Lock { input, .. } => input.exprs(f),
             Plan::SetOperation { left, right, .. } | Plan::Recursive { base: left, step: right, .. } => {
                 left.exprs(f);
                 right.exprs(f);
@@ -1297,7 +1300,7 @@ impl Plan {
                 limit.iter_mut().chain(offset).for_each(|e| f(e, 0));
                 sort_keys(ties, f);
             }
-            Plan::Distinct(input) | Plan::Truncate { input, .. } | Plan::Lock { input, .. } => input.exprs_mut(f),
+            Plan::Distinct(input, _) | Plan::Truncate { input, .. } | Plan::Lock { input, .. } => input.exprs_mut(f),
             Plan::SetOperation { left, right, .. } | Plan::Recursive { base: left, step: right, .. } => {
                 left.exprs_mut(f);
                 right.exprs_mut(f);
@@ -1335,7 +1338,7 @@ impl Plan {
             | Plan::Limit { input, .. }
             | Plan::Truncate { input, .. }
             | Plan::Lock { input, .. }
-            | Plan::Distinct(input) => f(input),
+            | Plan::Distinct(input, _) => f(input),
             Plan::Aggregate(a) => f(&mut a.input),
             Plan::SetOperation { left, right, .. } | Plan::Recursive { base: left, step: right, .. } => {
                 f(left);
@@ -1445,7 +1448,7 @@ impl Plan {
             | Plan::Limit { input, .. }
             | Plan::Truncate { input, .. }
             | Plan::Lock { input, .. }
-            | Plan::Distinct(input) => input.any_outside_subqueries(f),
+            | Plan::Distinct(input, _) => input.any_outside_subqueries(f),
             Plan::Aggregate(a) => a.input.any_outside_subqueries(f),
             Plan::SetOperation { left, right, .. } | Plan::Recursive { base: left, step: right, .. } => {
                 left.any_outside_subqueries(f) || right.any_outside_subqueries(f)
