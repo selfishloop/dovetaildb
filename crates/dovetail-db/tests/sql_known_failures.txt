@@ -362,11 +362,8 @@ ddl_index_view_tx result CREATE MATERIALIZED VIEW mv AS SELECT 1 AS a
 ddl_index_view_tx result CREATE RECURSIVE VIEW rv(n) AS SELECT 1
 ddl_index_view_tx result CREATE TABLE r14(id INT PRIMARY KEY, a TEXT UNIQUE) ;; INSERT INTO r14 VALUES(1,repeat('x',5000)) ;; INSERT INTO r14 VALUES(2,repeat('x',5000)||'y') ;; SELECT count(*) FROM r14
 ddl_index_view_tx result CREATE TABLE r6(id INT PRIMARY KEY, a INT[]) ;; CREATE INDEX rg6 ON r6 USING gin (a) ;; INSERT INTO r6 VALUES(1,'{1,2}') ;; SELECT id FROM r6 WHERE a @> '{1}'
-ddl_index_view_tx result CREATE VIEW w8 AS SELECT id FROM i1 WITH CHECK OPTION
-ddl_index_view_tx result INSERT INTO w1 VALUES(77,'new') ;; SELECT count(*) FROM i1 WHERE id=77
 ddl_index_view_tx result REFRESH MATERIALIZED VIEW mv
 ddl_index_view_tx result REINDEX TABLE i1
-ddl_index_view_tx result UPDATE w1 SET b='q' WHERE id=1 ;; SELECT b FROM i1 WHERE id=1
 ddl_more result -- a comment only
 ddl_more result BEGIN ;; TRUNCATE o9 ;; ROLLBACK ;; SELECT count(*) FROM o9
 ddl_more result CREATE TABLE o8(id INT PRIMARY KEY); CREATE TABLE o9(id INT PRIMARY KEY); INSERT INTO o9 VALUES(1); SELECT count(*) FROM o9
@@ -419,6 +416,8 @@ ddl_types2 result CREATE TABLE o7(id INT PRIMARY KEY, x INT4RANGE)
 ddl_types2 result CREATE TABLE t4(id INT PRIMARY KEY, v CITEXT)
 ddl_types2 result CREATE TABLE ti2(id INT PRIMARY KEY, t TIMETZ) ;; INSERT INTO ti2 VALUES(1,'12:00:00+03') ;; SELECT t FROM ti2
 ddl_types2 result CREATE TABLE ti3(id INT PRIMARY KEY, t TIME WITH TIME ZONE) ;; INSERT INTO ti3 VALUES(1,'12:00:00') ;; SELECT t FROM ti3
+ddl_views code CREATE VIEW cown AS SELECT * FROM u AS o WHERE n >= (SELECT max(n) FROM u AS i WHERE i.g = o.g) WITH CHECK OPTION ;; INSERT INTO cown VALUES(70, 5, 'top') ;; INSERT INTO cown VALUES(71, 1, 'a')
+ddl_views result PREPARE ins(int, int) AS INSERT INTO pv VALUES($1, $2) ;; EXECUTE ins(6, 6) ;; EXECUTE ins(7, 0) ;; EXECUTE ins(7, 7) ;; SELECT id FROM p ORDER BY id
 functions_cond_cast result SELECT '10.0.0.1'::inet
 functions_cond_cast result SELECT '101'::bit(3)
 functions_cond_cast result SELECT '[1,5)'::int4range @> 3
@@ -454,7 +453,6 @@ queries_dml result INSERT OR REPLACE INTO d VALUES(1,'z') ;; SELECT name FROM d 
 queries_dml result UPDATE d SET id=id+1 WHERE id=3 ;; SELECT id FROM d ORDER BY id
 queries_dml result UPDATE d SET id=id+10 ;; SELECT id FROM d ORDER BY id
 queries_joins result SELECT count(*) FROM d TABLESAMPLE SYSTEM (100)
-queries_merge result BEGIN ;; WITH x AS (DELETE FROM v WHERE id=1 RETURNING id) SELECT * FROM x ;; ROLLBACK
 queries_misc result SELECT * FROM "dovetail"."public"."d"
 queries_more_k result SELECT d.name,sum(e.sal) FROM e JOIN d ON e.d=d.id GROUP BY d.name ORDER BY sum(e.id)
 queries_subq_c result SELECT (SELECT sum(x.sal) FROM e y WHERE y.id=1) FROM e x WHERE x.id=2

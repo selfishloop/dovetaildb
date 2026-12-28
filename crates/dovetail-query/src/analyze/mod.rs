@@ -8,18 +8,19 @@ use std::sync::Arc;
 
 use dovetail_common::stack;
 use dovetail_common::{DovetailError, Result, SqlType, Value};
-use dovetail_sql::{At, Expr as Ast, JoinClause, JoinType, Literal, LockWait, SelectItem, SelectStmt, SetOpKind, Statement, TableAlias, TableFactor};
+use dovetail_sql::{At, Expr as Ast, JoinClause, JoinType, Literal, LockWait, MergeAction, SelectItem, SelectStmt, SetOpKind, Statement, TableAlias, TableFactor};
 
 use crate::cast::{cast_kind, common_type, CastKind};
 use crate::eval::{Database, Env};
 use crate::func::{self, Kind};
 use crate::plan::*;
-use write::{Change, Main, Target, Work};
+use write::{Change, Main, Work};
 
 mod expr;
 pub use expr::{output_name, symbol};
 mod group;
 mod lock;
+pub mod view;
 pub mod write;
 
 pub(crate) use expr::{Ctx, Found, Place};
@@ -450,15 +451,30 @@ impl<'a> Analyzer<'a> {
     }
 
     fn change(&self, stmt: &Statement, ctes: &Ctes) -> Result<Change> {
-        let name = match stmt {
-            Statement::Insert(s) => &s.table_name,
-            Statement::Update(s) => &s.table_name,
-            Statement::Delete(s) => &s.table_name,
-            Statement::Merge(s) => &s.table_name,
+        let (name, what) = match stmt {
+            Statement::Insert(s) => (&s.table_name, "insert into"),
+            Statement::Update(s) => (&s.table_name, "update"),
+            Statement::Delete(s) => (&s.table_name, "delete from"),
+            Statement::Merge(s) => (&s.table_name, "merge into"),
             _ => return Err(DovetailError::unsupported("this statement here")),
         };
-        let found = self.db.target(name)?;
-        let target = Target { table: &found.table, rules: &found.rules, primary_key: found.primary_key.as_deref() };
+        let (found, view) = self.written(name, what)?;
+        let target = found.with(view.as_ref());
+        if let Some(view) = &view {
+            match stmt {
+                Statement::Insert(_) | Statement::Update(_) => view.check_updatable(what)?,
+                Statement::Merge(s) => {
+                    for clause in &s.clauses {
+                        match clause.action {
+                            MergeAction::Insert { .. } => view.check_updatable("insert into")?,
+                            MergeAction::Update(_) => view.check_updatable("update")?,
+                            _ => {}
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
         Ok(match stmt {
             Statement::Insert(s) => Change::Insert(self.insert(s, target, ctes)?),
             Statement::Update(s) => Change::Update(self.update(s, target, ctes)?),
@@ -698,7 +714,7 @@ impl<'a> Analyzer<'a> {
                         let (offset, columns) = Self::slots(&all, width);
                         named(Source::Scan(Box::new(Scan::new(table.clone(), offset))), short, columns, Some((table, offset)))
                     }
-                    Some(Relation::View { columns, query }) => {
+                    Some(Relation::View { columns, query, .. }) => {
                         let is_open = self.views.borrow().iter().any(|open| *open == name.to_string());
                         if is_open {
                             return error("42P17", format!("infinite recursion detected in rules for relation \"{name}\""));

@@ -87,7 +87,7 @@ impl Analyzer<'_> {
             TableFactor::Functions { .. } => refused("function")?,
             TableFactor::Table { name, .. } if ctes.iter().any(|c| c.name == *name) => refused("WITH query")?,
             TableFactor::Table { name, alias, .. } => {
-                let Some(Relation::View { columns, query }) = self.db.relation(name)? else { return Ok(()) };
+                let Some(Relation::View { columns, query, .. }) = self.db.relation(name)? else { return Ok(()) };
                 if !ctes.is_empty() {
                     // Its names must not stand for those of the WITH clause.
                     return Err(DovetailError::unsupported(format!("{} for a view next to a WITH clause", first.lock.sql())));

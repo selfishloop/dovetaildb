@@ -42,10 +42,16 @@ impl Parser {
                 return Err(DovetailError::sql("0A000", "views must not contain SELECT INTO"));
             }
             let sql = self.text_since(start);
-            if self.peek_kw("WITH") {
-                return Err(DovetailError::unsupported("WITH CHECK OPTION"));
+            let mut check = None;
+            if self.consume_kw("WITH") {
+                check = Some(if self.consume_kw("LOCAL") { CheckOption::Local } else { CheckOption::Cascaded });
+                if check == Some(CheckOption::Cascaded) {
+                    self.consume_kw("CASCADED");
+                }
+                self.expect_kw("CHECK")?;
+                self.expect_kw("OPTION")?;
             }
-            return Ok(Statement::CreateView { name, or_replace, columns, query, sql });
+            return Ok(Statement::CreateView { name, or_replace, columns, query, sql, check });
         }
         if self.consume_kw("TRIGGER") {
             return self.parse_create_trigger();

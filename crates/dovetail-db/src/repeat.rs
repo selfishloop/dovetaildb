@@ -66,6 +66,7 @@ fn simple(ready: &Ready) -> Option<(Simple<'_>, &Arc<Table>)> {
     }
     let Main::Change(change) = &work.main else { return None };
     Some(match change {
+        change if !change.checks().is_empty() => return None,
         Change::Insert(Insert { table, plan: Plan::Values(rows), or_replace: false, on_conflict: None, returning: None, .. }) => {
             (Simple::Insert(rows), table)
         }

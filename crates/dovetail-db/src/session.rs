@@ -730,7 +730,7 @@ impl QueryDatabase for Context<'_> {
                 return Ok(Some(Relation::Table(self.plan_table(entry))));
             }
             if let Some(view) = self.catalog.views.get(&found) {
-                return Ok(Some(Relation::View { columns: view.columns.clone(), query: view.query.clone() }));
+                return Ok(Some(Relation::View { columns: view.columns.clone(), query: view.query.clone(), check: view.check }));
             }
         }
         system::relation(self, name)

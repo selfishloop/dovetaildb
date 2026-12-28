@@ -57,7 +57,7 @@ impl Database for Memory {
     fn relation(&self, name: &str) -> Result<Option<Relation>> {
         let name = name.strip_prefix("public.").unwrap_or(name);
         if let Some((columns, query)) = self.views.borrow().get(name) {
-            return Ok(Some(Relation::View { columns: columns.clone(), query: query.clone() }));
+            return Ok(Some(Relation::View { columns: columns.clone(), query: query.clone(), check: None }));
         }
         Ok(self.tables.borrow().get(name).map(|t| Relation::Table(t.table.clone())))
     }

@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use dovetail_common::sql_type::{EnumType, PINNED_TYPE};
 use dovetail_common::{ColumnDef, DataType, Decimal, DovetailError, PageId, Result, SqlType, TableId, TableSchema, Value, INVALID_PAGE_ID};
 use dovetail_query::plan::Table;
-use dovetail_sql::{ConstraintFlags, ForeignKeyAction, SelectStmt, Statement, TriggerEvent, TriggerTiming};
+use dovetail_sql::{CheckOption, ConstraintFlags, ForeignKeyAction, SelectStmt, Statement, TriggerEvent, TriggerTiming};
 use dovetail_storage::BTree;
 
 use crate::fx::FxHashMap;
@@ -190,6 +190,7 @@ pub(crate) struct View {
     pub query: Arc<SelectStmt>,
     /// The text of the query.
     pub sql: String,
+    pub check: Option<CheckOption>,
 }
 
 #[derive(Debug, Clone)]
@@ -885,6 +886,12 @@ fn encode_view(view: &View) -> Vec<u8> {
     out.u32(view.columns.len() as u32);
     view.columns.iter().for_each(|c| out.text(c));
     out.text(&view.sql);
+    // Views without it end here, so that older versions can read them.
+    match view.check {
+        Some(CheckOption::Local) => out.u8(1),
+        Some(CheckOption::Cascaded) => out.u8(2),
+        None => {}
+    }
     out.0
 }
 
@@ -1210,8 +1217,14 @@ pub(crate) fn load(
                 let id = input.u32()?;
                 let columns = (0..input.u32()?).map(|_| input.text()).collect::<Result<_>>()?;
                 let sql = input.text()?;
+                let check = match input.0.first() {
+                    None => None,
+                    Some(1) => Some(CheckOption::Local),
+                    Some(2) => Some(CheckOption::Cascaded),
+                    Some(_) => return Err(corrupt("view")),
+                };
                 let Statement::Select(query) = dovetail_sql::parse_sql(&sql)? else { return Err(corrupt("view")) };
-                catalog.views.insert(name(2)?, Arc::new(View { name: name(2)?, id, columns, query: Arc::new(query), sql }));
+                catalog.views.insert(name(2)?, Arc::new(View { name: name(2)?, id, columns, query: Arc::new(query), sql, check }));
             }
             Some(p) if *p == TRIGGER_PREFIX => {
                 if value.first() != Some(&TRIGGER_MARK) {
@@ -1365,7 +1378,7 @@ pub(crate) fn load(
         let Ok(Statement::CreateView { columns, query, sql, .. }) = dovetail_sql::parse_sql(&sql) else {
             return Err(corrupt("view"));
         };
-        let view = View { name: name.clone(), id: new_id(), columns, query: Arc::new(*query), sql };
+        let view = View { name: name.clone(), id: new_id(), columns, query: Arc::new(*query), sql, check: None };
         catalog.views.insert(name, Arc::new(view));
     }
     for sql in old_triggers {

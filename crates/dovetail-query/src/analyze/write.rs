@@ -9,6 +9,7 @@ use dovetail_sql::{Assignment, At, DeleteStmt, Expr as Ast, InsertSource, Insert
 use dovetail_sql::{JoinClause, MergeAction, MergeStmt, MergeWhen, TableAlias, TableFactor};
 
 use super::expr::{Ctx, Place};
+use super::view::{completed, View, ViewCheck};
 use super::{error, Analyzer, Column, Ctes, Frame, Query, Rel, Typed};
 use crate::cast::{cast_kind, CastKind};
 use crate::optimize::json_path;
@@ -31,6 +32,8 @@ pub struct Target<'t> {
     pub rules: &'t [ColumnRule],
     /// The name of the primary key, which has no index if it is the key of the rows in storage.
     pub primary_key: Option<&'t str>,
+    /// If the statement names a view on the table.
+    pub(crate) view: Option<&'t View>,
 }
 
 /// Expressions over the new row, the old row and then the columns of the other tables. The row that
@@ -60,6 +63,8 @@ pub struct OnConflict {
 /// Expressions over the row in the table and then the one that was to be inserted.
 #[derive(Debug, Clone)]
 pub struct ConflictUpdate {
+    /// What the row that is there must meet to be seen through the view, before anything else.
+    pub visible: Vec<ViewCheck>,
     pub columns: Vec<usize>,
     pub values: Vec<Expr>,
     pub filter: Option<Expr>,
@@ -73,6 +78,7 @@ pub struct Insert {
     pub or_replace: bool,
     pub on_conflict: Option<OnConflict>,
     pub returning: Option<Returning>,
+    pub checks: Vec<ViewCheck>,
     /// If the plan reads the table, once this is known.
     pub reads_target: std::sync::OnceLock<bool>,
 }
@@ -86,6 +92,7 @@ pub struct Update {
     /// If all columns of the old row follow, because the plan [`Plan::is_in_key_order`].
     pub has_old: bool,
     pub returning: Option<Returning>,
+    pub checks: Vec<ViewCheck>,
 }
 
 #[derive(Debug, Clone)]
@@ -124,6 +131,7 @@ pub struct Merge {
     /// Expressions over the row of the target that counts, the old row, that of the source, the new row
     /// and the name of the action.
     pub returning: Option<Returning>,
+    pub checks: Vec<ViewCheck>,
 }
 
 /// A statement that changes rows.
@@ -164,13 +172,24 @@ impl Change {
         }
     }
 
+    /// What the new rows must meet because of the views that they are written through.
+    pub fn checks(&self) -> &[ViewCheck] {
+        match self {
+            Change::Insert(c) => &c.checks,
+            Change::Update(c) => &c.checks,
+            Change::Delete(_) => &[],
+            Change::Merge(c) => &c.checks,
+        }
+    }
+
     /// The expressions outside of the plan.
     pub fn exprs(&self) -> Vec<&Expr> {
         let mut all: Vec<&Expr> = self.returning().iter().flat_map(|r| &r.exprs).collect();
+        all.extend(self.checks().iter().map(|c| &c.condition));
         match self {
             Change::Insert(c) => {
                 let update = c.on_conflict.as_ref().and_then(|c| c.update.as_ref());
-                all.extend(update.iter().flat_map(|u| u.values.iter().chain(&u.filter)));
+                all.extend(update.iter().flat_map(|u| u.visible.iter().map(|c| &c.condition).chain(&u.values).chain(&u.filter)));
             }
             Change::Merge(c) => {
                 for case in &c.cases {
@@ -212,7 +231,7 @@ pub struct TargetTable {
 pub(super) const MERGE_ACTION: &str = "merge_action()";
 
 /// Completes expressions that stand outside of a plan.
-fn finished(exprs: Vec<Expr>) -> Vec<Expr> {
+pub(super) fn finished(exprs: Vec<Expr>) -> Vec<Expr> {
     let mut plan = Plan::Values(vec![exprs]);
     crate::optimize::finish(&mut plan);
     match plan {
@@ -221,30 +240,24 @@ fn finished(exprs: Vec<Expr>) -> Vec<Expr> {
     }
 }
 
-fn rel_of(table: &Arc<Table>, name: &str, offset: usize) -> Rel {
+pub(super) fn rel_of(table: &Arc<Table>, name: &str, offset: usize) -> Rel {
     let column = |(i, c): (usize, &crate::plan::TableColumn)| Column { name: c.name.clone(), value: Typed::new(Expr::Column(offset + i), c.ty.clone()) };
     Rel { name: name.to_owned(), columns: table.columns.iter().enumerate().map(column).collect(), table: Some((table.clone(), offset)), is_value: false }
 }
 
-fn frame_of(rels: Vec<Rel>) -> Frame<'static> {
+pub(super) fn frame_of(rels: Vec<Rel>) -> Frame<'static> {
     let visible = rels.iter().flat_map(|r| r.columns.iter().cloned()).collect();
     Frame { rels, visible, ..Frame::default() }
 }
 
-fn short_name(name: &str) -> &str {
+pub(super) fn short_name(name: &str) -> &str {
     name.rsplit('.').next().unwrap_or(name)
-}
-
-fn find_column(table: &Table, name: &str) -> Result<usize> {
-    match table.columns.iter().position(|c| c.name == *name) {
-        Some(i) => Ok(i),
-        None => error("42703", format!("column \"{name}\" of relation \"{}\" does not exist", table.name)),
-    }
 }
 
 /// The columns that an INSERT gives values for.
 struct InsertInto<'t> {
     target: Target<'t>,
+    /// Those of the table. Without names they are known when the values have been counted.
     columns: Vec<usize>,
     has_names: bool,
     overriding: bool,
@@ -252,28 +265,39 @@ struct InsertInto<'t> {
 
 impl<'t> InsertInto<'t> {
     fn new(target: Target<'t>, names: Option<&[String]>, overriding: bool) -> Result<InsertInto<'t>> {
-        let table = target.table;
-        let columns = match names {
-            Some(names) => {
-                let columns = names.iter().map(|n| find_column(table, n)).collect::<Result<Vec<_>>>()?;
-                if let Some(i) = (1..columns.len()).find(|i| columns[..*i].contains(&columns[*i])) {
-                    return error("42701", format!("column \"{}\" specified more than once", names[i]));
-                }
-                columns
+        let mut into = InsertInto { target, columns: vec![], has_names: names.is_some(), overriding };
+        if let Some(names) = names {
+            into.columns = names.iter().map(|n| target.column(n)).collect::<Result<_>>()?;
+            if let Some(i) = (1..names.len()).find(|i| names[..*i].contains(&names[*i])) {
+                return error("42701", format!("column \"{}\" specified more than once", names[i]));
             }
-            None => (0..table.columns.len()).collect(),
-        };
-        Ok(InsertInto { target, columns, has_names: names.is_some(), overriding })
+            into.check_different()?;
+        }
+        Ok(into)
     }
 
-    fn check_count(&self, count: usize) -> Result<()> {
-        if count > self.columns.len() {
+    /// Decides which columns get this many values.
+    fn count(&mut self, count: usize) -> Result<()> {
+        let all = if self.has_names { self.columns.len() } else { self.target.width() };
+        if count > all {
             return error("42601", "INSERT has more expressions than target columns");
         }
-        if self.has_names && count < self.columns.len() {
+        if self.has_names && count < all {
             return error("42601", "INSERT has more target columns than expressions");
         }
+        if !self.has_names {
+            self.columns = (0..count).map(|i| self.target.base(i)).collect::<Result<_>>()?;
+            self.check_different()?;
+        }
         Ok(())
+    }
+
+    /// A view can have a column of the table several times.
+    fn check_different(&self) -> Result<()> {
+        match (1..self.columns.len()).find(|i| self.target.view.is_some() && self.columns[..*i].contains(&self.columns[*i])) {
+            Some(i) => error("42601", format!("multiple assignments to same column \"{}\"", self.target.table.columns[self.columns[i]].name)),
+            None => Ok(()),
+        }
     }
 
     /// If the column may have a value other than DEFAULT.
@@ -377,7 +401,7 @@ impl Analyzer<'_> {
 
     pub(super) fn insert(&self, stmt: &InsertStmt, target: Target, ctes: &Ctes) -> Result<Insert> {
         let table = target.table;
-        let into = InsertInto::new(target, stmt.columns.as_deref(), stmt.overriding)?;
+        let mut into = InsertInto::new(target, stmt.columns.as_deref(), stmt.overriding)?;
         let ctes = self.with(&stmt.ctes, None, ctes)?;
         let bare = Frame::below(None);
         let mut plan = match &stmt.source {
@@ -385,6 +409,7 @@ impl Analyzer<'_> {
                 Plan::Values(vec![self.with_defaults(target, vec![None; table.columns.len()])?])
             }
             InsertSource::Values(rows) => {
+                into.count(rows[0].len())?;
                 let mut all = Vec::with_capacity(rows.len());
                 for row in rows {
                     if row.len() != rows[0].len() {
@@ -396,9 +421,9 @@ impl Analyzer<'_> {
             }
             InsertSource::Query(select) => {
                 let mut query = self.query(select, None, &ctes)?;
-                into.check_count(query.columns.len())?;
+                into.count(query.columns.len())?;
                 let mut values: Vec<Option<Expr>> = vec![None; table.columns.len()];
-                for (i, column) in into.columns.iter().take(query.columns.len()).enumerate() {
+                for (i, column) in into.columns.iter().enumerate() {
                     into.check(*column)?;
                     let to = &table.columns[*column];
                     if query.columns[i].1 == SqlType::Unknown {
@@ -413,13 +438,13 @@ impl Analyzer<'_> {
         crate::optimize::finish(&mut plan);
         let name = stmt.alias.as_deref().unwrap_or(short_name(&stmt.table_name));
         let on_conflict = stmt.on_conflict.as_ref().map(|c| self.on_conflict(c, target, name, &ctes)).transpose()?;
-        let returning = self.returning(stmt.returning.as_deref(), table, name, Frame::default(), 0, false, &ctes)?;
-        Ok(Insert { table: table.clone(), plan, or_replace: stmt.or_replace, on_conflict, returning, reads_target: Default::default() })
+        let returning = self.returning(stmt.returning.as_deref(), target, name, Frame::default(), 0, false, &ctes)?;
+        let checks = completed(target.checks());
+        Ok(Insert { table: table.clone(), plan, or_replace: stmt.or_replace, on_conflict, returning, checks, reads_target: Default::default() })
     }
 
     /// Values for all columns from one row of VALUES.
     fn new_row(&self, into: &InsertInto, row: &[Ast], ctx: &mut Ctx) -> Result<Vec<Expr>> {
-        into.check_count(row.len())?;
         let table = into.target.table;
         let mut values: Vec<Option<Expr>> = vec![None; table.columns.len()];
         for (e, column) in row.iter().zip(&into.columns) {
@@ -459,6 +484,9 @@ impl Analyzer<'_> {
         let table = target.table;
         let key_is_storage = table.key.is_some_and(|k| table.primary_key == [k]);
         let arbiters = if let Some(constraint) = &clause.target_constraint {
+            if target.view.is_some() {
+                return error("42704", format!("constraint \"{constraint}\" for table \"{name}\" does not exist"));
+            }
             if key_is_storage && target.primary_key == Some(constraint) {
                 Some(vec![Arbiter::Key])
             } else {
@@ -470,20 +498,28 @@ impl Analyzer<'_> {
         } else if clause.target_columns.is_empty() && clause.target_expressions.is_empty() {
             None
         } else {
-            let mut wanted = clause.target_columns.iter().map(|n| find_column(table, n)).collect::<Result<Vec<_>>>()?;
-            let mut paths = vec![];
+            let own = frame_of(vec![target.rel(name, 0)]);
+            let (mut wanted, mut paths) = (vec![], vec![]);
+            for name in &clause.target_columns {
+                match target.expression(name) {
+                    Some(e) => paths.push(e),
+                    None => wanted.push(target.column(name)?),
+                }
+            }
             for e in &clause.target_expressions {
-                let typed = self.over_table(table, e, "ON CONFLICT")?;
+                paths.push(self.stored(&own, e, "ON CONFLICT")?.expr);
+            }
+            for path in &paths {
                 // One that no index has is a number that none has either.
-                let at = table.expressions.iter().position(|(own, _)| *own == typed.expr).unwrap_or(table.expressions.len());
+                let at = table.expressions.iter().position(|(own, _)| own == path).unwrap_or(table.expressions.len());
                 wanted.push(EXPRESSION + at);
-                paths.push(typed.expr);
             }
             wanted.sort_unstable();
             wanted.dedup();
             let mut given = vec![];
             if let Some(condition) = &clause.target_where {
-                self.check(table, condition, "ON CONFLICT")?.split(&mut given);
+                let typed = self.stored(&own, condition, "ON CONFLICT")?;
+                self.truth(typed, "ON CONFLICT")?.split(&mut given);
             }
             let mut found = vec![];
             if key_is_storage && wanted == table.primary_key {
@@ -515,7 +551,7 @@ impl Analyzer<'_> {
             return error("42601", "ON CONFLICT DO UPDATE requires inference specification or constraint name");
         }
         let width = table.columns.len();
-        let frame = frame_of(vec![rel_of(table, name, 0), rel_of(table, "excluded", width)]);
+        let frame = frame_of(vec![target.rel(name, 0), target.rel("excluded", width)]);
         let (columns, mut values) = self.assignments(assignments, target, &frame, ctes)?;
         if let Some(condition) = where_clause {
             let mut ctx = Ctx::new(&frame, ctes, Place::Clause("WHERE"));
@@ -523,7 +559,7 @@ impl Analyzer<'_> {
         }
         let mut values = finished(values);
         let filter = if where_clause.is_some() { values.pop() } else { None };
-        Ok(OnConflict { arbiters, update: Some(ConflictUpdate { columns, values, filter }) })
+        Ok(OnConflict { arbiters, update: Some(ConflictUpdate { visible: completed(target.visible()), columns, values, filter }) })
     }
 
     // -----------------------------------------------------------------------------------------
@@ -559,18 +595,23 @@ impl Analyzer<'_> {
                 _ => return error("0A000", "source for a multiple-column UPDATE item must be a sub-SELECT or ROW() expression"),
             }
             for (name, value) in assignment.columns.iter().zip(&parts) {
-                let column = find_column(table, name)?;
+                let column = target.column(name)?;
                 if columns.contains(&column) {
                     return error("42601", format!("multiple assignments to same column \"{name}\""));
                 }
                 columns.push(column);
                 let rule = &target.rules[column];
-                if *value == Ast::Default {
+                if *value == Ast::Default && target.view.is_none() {
                     values.push(self.default_of(target, column)?);
                     continue;
                 }
                 if rule.generated || rule.identity_always {
                     return error("428C9", format!("column \"{name}\" can only be updated to DEFAULT"));
+                }
+                if *value == Ast::Default {
+                    // The columns of a view have no defaults of their own.
+                    values.push(Expr::Const(Value::Null));
+                    continue;
                 }
                 let mut ctx = Ctx::new(frame, ctes, Place::Clause("UPDATE"));
                 values.push(self.value_for(value, table, column, &mut ctx)?);
@@ -591,13 +632,14 @@ impl Analyzer<'_> {
     }
 
     /// The table in slots from 0, the key of its rows and then the other tables.
-    fn joined_target(&self, table: &Arc<Table>, name: &str, from: Option<&TableFactor>, joins: &[JoinClause], ctes: &Ctes) -> Result<(Source, Frame<'static>, Frame<'static>, usize)> {
+    fn joined_target(&self, target: Target, name: &str, from: Option<&TableFactor>, joins: &[JoinClause], ctes: &Ctes) -> Result<(Source, Frame<'static>, Frame<'static>, usize)> {
+        let table = target.table;
         let count = table.columns.len();
         let mut width = count + 1;
         let mut scan = Scan::new(table.clone(), 0);
         scan.key_slot = Some(count);
         let mut source = Source::Scan(Box::new(scan));
-        let own = frame_of(vec![rel_of(table, name, 0)]);
+        let own = frame_of(vec![target.rel(name, 0)]);
         let mut others = Frame::default();
         if let Some(from) = from {
             let (right, frame) = self.joined(from, joins, Frame::default(), ctes, &mut width)?;
@@ -628,9 +670,10 @@ impl Analyzer<'_> {
         let table = target.table;
         let ctes = self.with(&stmt.ctes, None, ctes)?;
         let name = stmt.alias.as_deref().unwrap_or(short_name(&stmt.table_name));
-        let (source, frame, others, width) = self.joined_target(table, name, stmt.from.as_ref(), &stmt.joins, &ctes)?;
+        let (source, frame, others, width) = self.joined_target(target, name, stmt.from.as_ref(), &stmt.joins, &ctes)?;
         let (columns, values) = self.assignments(&stmt.assignments, target, &frame, &ctes)?;
-        let conditions = self.conditions(stmt.where_clause.as_ref(), &frame, &ctes)?;
+        let mut conditions = target.filters();
+        conditions.extend(self.conditions(stmt.where_clause.as_ref(), &frame, &ctes)?);
         let count = table.columns.len();
         let mut exprs = vec![Expr::Column(count)];
         exprs.extend(values);
@@ -643,16 +686,17 @@ impl Analyzer<'_> {
             exprs.extend((0..if has_old { count } else { 0 }).map(Expr::Column));
         }
         crate::optimize::finish(&mut plan);
-        let returning = self.returning(stmt.returning.as_deref(), table, name, others, count + 1, false, &ctes)?;
-        Ok(Update { table: table.clone(), plan, columns, has_old, returning })
+        let returning = self.returning(stmt.returning.as_deref(), target, name, others, count + 1, false, &ctes)?;
+        Ok(Update { table: table.clone(), plan, columns, has_old, returning, checks: completed(target.checks()) })
     }
 
     pub(super) fn delete(&self, stmt: &DeleteStmt, target: Target, ctes: &Ctes) -> Result<Delete> {
         let table = target.table;
         let ctes = self.with(&stmt.ctes, None, ctes)?;
         let name = stmt.alias.as_deref().unwrap_or(short_name(&stmt.table_name));
-        let (source, frame, others, width) = self.joined_target(table, name, stmt.using.as_ref(), &stmt.joins, &ctes)?;
-        let conditions = self.conditions(stmt.where_clause.as_ref(), &frame, &ctes)?;
+        let (source, frame, others, width) = self.joined_target(target, name, stmt.using.as_ref(), &stmt.joins, &ctes)?;
+        let mut conditions = target.filters();
+        conditions.extend(self.conditions(stmt.where_clause.as_ref(), &frame, &ctes)?);
         let count = table.columns.len();
         let mut exprs = vec![Expr::Column(count)];
         if stmt.returning.is_some() {
@@ -660,7 +704,7 @@ impl Analyzer<'_> {
         }
         let mut plan = Plan::Project { input: Box::new(self.optimized(source, conditions, width)), exprs };
         crate::optimize::finish(&mut plan);
-        let returning = self.returning(stmt.returning.as_deref(), table, name, others, count + 1, true, &ctes)?;
+        let returning = self.returning(stmt.returning.as_deref(), target, name, others, count + 1, true, &ctes)?;
         Ok(Delete { table: table.clone(), plan, returning })
     }
 
@@ -675,16 +719,16 @@ impl Analyzer<'_> {
 
     /// `others` has its columns in slots from `first`; behind the new and the old row they start at
     /// twice the number of columns.
-    fn returning(&self, items: Option<&[SelectItem]>, table: &Arc<Table>, name: &str, mut others: Frame<'static>, first: usize, deleted: bool, ctes: &Ctes) -> Result<Option<Returning>> {
+    fn returning(&self, items: Option<&[SelectItem]>, target: Target, name: &str, mut others: Frame<'static>, first: usize, deleted: bool, ctes: &Ctes) -> Result<Option<Returning>> {
         let Some(items) = items else { return Ok(None) };
-        let count = table.columns.len();
+        let count = target.table.columns.len();
         move_columns(&mut others, |i| i - first + 2 * count);
-        let mut frame = frame_of(vec![rel_of(table, name, if deleted { count } else { 0 })]);
+        let mut frame = frame_of(vec![target.rel(name, if deleted { count } else { 0 })]);
         frame.rels.extend(others.rels);
         frame.visible.extend(others.visible);
         for (other, offset) in [("new", 0), ("old", count)] {
             if frame.rels.iter().all(|r| r.name != other) {
-                frame.rels.push(rel_of(table, other, offset));
+                frame.rels.push(target.rel(other, offset));
             }
         }
         self.returned(items, &frame, ctes).map(Some)
@@ -718,7 +762,15 @@ impl Analyzer<'_> {
         let count = table.columns.len();
         let mut scan = Scan::new(table.clone(), 0);
         scan.key_slot = Some(count);
-        let own = frame_of(vec![rel_of(table, name, 0)]);
+        let mut scan = Source::Scan(Box::new(scan));
+        let filters = target.filters();
+        if !filters.is_empty() {
+            // What is not in the view is not there for the join either.
+            let exprs = (0..=count).map(Expr::Column).collect();
+            let plan = Plan::Project { input: Box::new(self.optimized(scan, filters, count + 1)), exprs };
+            scan = Source::Query { plan: Box::new(plan), offset: 0, width: count + 1, filter: None, lateral: false };
+        }
+        let own = frame_of(vec![target.rel(name, 0)]);
         // The source gets a column that tells if there is a row.
         let mut width = 0;
         let (source, mut others) = self.joined(&stmt.source, &[], Frame::default(), &ctes, &mut width)?;
@@ -743,7 +795,7 @@ impl Analyzer<'_> {
                 (false, true) => JoinKind::Right,
                 (true, true) => JoinKind::Full,
             },
-            left: Source::Scan(Box::new(scan)),
+            left: scan,
             right: Source::Query { plan: Box::new(plan), offset: count + 1, width: width + 1, filter: None, lateral: false },
             keys: vec![],
             on: Some(on),
@@ -775,7 +827,8 @@ impl Analyzer<'_> {
                     MergeStep::Update(columns, finished(values))
                 }
                 MergeAction::Insert { columns, overriding, values } => {
-                    let into = InsertInto::new(target, columns.as_deref(), *overriding)?;
+                    let mut into = InsertInto::new(target, columns.as_deref(), *overriding)?;
+                    values.iter().try_for_each(|row| into.count(row.len()))?;
                     let mut ctx = Ctx::new(frame, &ctes, Place::Clause("VALUES"));
                     MergeStep::Insert(finished(match values {
                         Some(row) => self.new_row(&into, row, &mut ctx)?,
@@ -789,12 +842,12 @@ impl Analyzer<'_> {
             Some(items) => {
                 let mut frame = others.clone();
                 move_columns(&mut frame, |i| i - (count + 1) + 2 * count);
-                let own = rel_of(table, name, 0);
+                let own = target.rel(name, 0);
                 frame.visible.extend(own.columns.iter().cloned());
                 frame.rels.push(own);
                 for (other, offset) in [("new", 2 * count + width), ("old", count)] {
                     if frame.rels.iter().all(|r| r.name != other) {
-                        frame.rels.push(rel_of(table, other, offset));
+                        frame.rels.push(target.rel(other, offset));
                     }
                 }
                 let action = Column { name: "action".into(), value: Typed::new(Expr::Column(3 * count + width), SqlType::Text) };
@@ -803,6 +856,6 @@ impl Analyzer<'_> {
             }
             None => None,
         };
-        Ok(Merge { table: table.clone(), plan, cases, returning })
+        Ok(Merge { table: table.clone(), plan, cases, returning, checks: completed(target.checks()) })
     }
 }

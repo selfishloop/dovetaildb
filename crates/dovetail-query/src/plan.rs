@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use dovetail_common::stack;
 use dovetail_common::{SqlType, Value};
-use dovetail_sql::{FrameExclude, FrameUnits, LockWait, RowLock, SelectStmt};
+use dovetail_sql::{CheckOption, FrameExclude, FrameUnits, LockWait, RowLock, SelectStmt};
 
 use crate::func::aggregate::{Aggregate, WindowFunction};
 use crate::func::{Function, Kind, Volatility};
@@ -85,7 +85,7 @@ impl std::fmt::Debug for Table {
 
 pub enum Relation {
     Table(Arc<Table>),
-    View { columns: Vec<String>, query: Arc<SelectStmt> },
+    View { columns: Vec<String>, query: Arc<SelectStmt>, check: Option<CheckOption> },
 }
 
 /// An end of a range, and if the end itself is part of it.

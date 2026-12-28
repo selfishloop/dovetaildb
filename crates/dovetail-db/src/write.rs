@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex};
 use dovetail_common::stack;
 use dovetail_common::{DovetailError, Result, SqlType, TableId, Value};
 use dovetail_query::analyze::write::{Arbiter, Change, Delete, Insert, Main, Merge, MergeStep, OnConflict, Returning, Update, Work};
+use dovetail_query::analyze::view::ViewCheck;
 use dovetail_query::analyze::{Analyzer, Query};
 use dovetail_query::eval::{eval_owned, Env, Scope};
 use dovetail_query::exec::{collect, run};
@@ -328,6 +329,20 @@ fn exprs_of(returning: &Option<Returning>) -> impl Iterator<Item = &Expr> {
     returning.iter().flat_map(|r| &r.exprs)
 }
 
+fn conditions(checks: &[ViewCheck]) -> impl Iterator<Item = &Expr> {
+    checks.iter().map(|c| &c.condition)
+}
+
+/// Checks a row that was written through views. As in PostgreSQL, this comes behind all constraints.
+fn check_views(checks: &[ViewCheck], row: &Row, env: &Env) -> Result<()> {
+    for check in checks {
+        if check.condition.test(&Scope::new(row, None), env)? != Some(true) {
+            return Err(DovetailError::sql("44000", format!("new row violates check option for view \"{}\"", check.view)));
+        }
+    }
+    Ok(())
+}
+
 fn pick(row: &[Value], columns: &[usize]) -> Vec<Value> {
     columns.iter().map(|c| row[*c].clone()).collect()
 }
@@ -630,8 +645,8 @@ impl<'w> Writer<'w> {
         let rules = self.cx.rules(&entry)?;
         self.tx.write_to(self.cx.db, &entry)?;
         let update = insert.on_conflict.as_ref().and_then(|c| c.update.as_ref());
-        let of_update = update.iter().flat_map(|u| u.values.iter().chain(&u.filter));
-        run_subqueries_first(exprs_of(&insert.returning).chain(of_update), &insert.table, env)?;
+        let of_update = update.iter().flat_map(|u| conditions(&u.visible).chain(&u.values).chain(&u.filter));
+        run_subqueries_first(exprs_of(&insert.returning).chain(of_update).chain(conditions(&insert.checks)), &insert.table, env)?;
         let mut written = Written { affected: 0, rows: vec![] };
         // Rows that this statement has inserted or updated.
         let mut touched = HashSet::new();
@@ -687,6 +702,11 @@ impl<'w> Writer<'w> {
             }
             self.tx.lock_row(db, entry, other)?;
             let Some(old) = self.read(entry, other)? else { return Err(conflict()) };
+            for own in &update.visible {
+                if own.condition.test(&Scope::new(&old, None), env)? != Some(true) {
+                    return Err(DovetailError::sql("55000", format!("conflicting row is not visible through view \"{}\"", own.view)));
+                }
+            }
             let mut both = old.clone();
             both.extend(row);
             let scope = Scope::new(&both, None);
@@ -701,6 +721,7 @@ impl<'w> Writer<'w> {
             }
             let Some((key, new)) = self.update_row(entry, rules, other, &old, new, &update.columns, env)? else { return Ok(()) };
             touched.insert(key);
+            check_views(&insert.checks, &new, env)?;
             self.note(entry, other);
             self.note(entry, key);
             written.affected += 1;
@@ -709,6 +730,7 @@ impl<'w> Writer<'w> {
         if insert.on_conflict.as_ref().is_some_and(|c| c.update.is_some()) {
             touched.insert(key);
         }
+        check_views(&insert.checks, &row, env)?;
         self.note(entry, key);
         written.affected += 1;
         if insert.returning.is_some() {
@@ -854,11 +876,13 @@ impl<'w> Writer<'w> {
     fn update(&mut self, update: &Update, env: &Env) -> Result<Written> {
         let entry = self.entry(&update.table)?;
         let rules = self.cx.rules(&entry)?;
-        run_subqueries_first(exprs_of(&update.returning), &update.table, env)?;
+        run_subqueries_first(exprs_of(&update.returning).chain(conditions(&update.checks)), &update.table, env)?;
         self.tx.write_to(self.cx.db, &entry)?;
         let mut written = Written { affected: 0, rows: vec![] };
+        // Rows that views check are written one by one.
+        let is_plain = update.returning.is_none() && update.checks.is_empty() && self.is_plain(&entry);
         if let Some(plan) = update.plan.by_key().filter(|_| self.changed.is_none()) {
-            if update.returning.is_none() && self.is_plain(&entry) {
+            if is_plain {
                 if let Some(affected) = rewrite(self.cx.db, self.tx, &entry, &plan, Some((&update.columns, &rules)), env)? {
                     written.affected = affected;
                     return Ok(written);
@@ -869,6 +893,7 @@ impl<'w> Writer<'w> {
             let mut new = old.clone();
             update.columns.iter().zip(values).for_each(|(c, v)| new[*c] = v);
             let Some((_, new)) = self.update_row(&entry, &rules, key, &old, new, &update.columns, env)? else { return Ok(written) };
+            check_views(&update.checks, &new, env)?;
             written.affected = 1;
             self.give(&update.returning, &new, &old, &[], env, &mut written)?;
             return Ok(written);
@@ -877,7 +902,6 @@ impl<'w> Writer<'w> {
         let keeps_key = !entry.key.is_some_and(|k| update.columns.contains(&k));
         if update.has_old && keeps_key && self.changed.is_none() && self.is_alone(&entry) {
             // Rows are written while others are still being read.
-            let is_plain = update.returning.is_none() && self.is_plain(&entry);
             if is_plain {
                 if let Some(affected) = self.rewrite_all(&entry, &update.plan, Some((&update.columns, &rules)), env)? {
                     written.affected = affected;
@@ -900,6 +924,7 @@ impl<'w> Writer<'w> {
                         written.affected += rows.write(self.tx, self.cx.db, &entry)?;
                     }
                 } else if let Some((_, new)) = self.update_row(&entry, &rules, key, &old, new, &update.columns, env)? {
+                    check_views(&update.checks, &new, env)?;
                     written.affected += 1;
                     self.give(&update.returning, &new, &old, &[], env, &mut written)?;
                 }
@@ -914,7 +939,7 @@ impl<'w> Writer<'w> {
             update.columns.iter().zip(&row[1..]).for_each(|(c, v)| new[*c] = v.clone());
             new
         };
-        if rows.len() > 1 && update.returning.is_none() && self.changed.is_none() && self.is_plain(&entry) && keeps_key {
+        if rows.len() > 1 && is_plain && self.changed.is_none() && keeps_key {
             for chunk in rows.chunks(CHUNK) {
                 let mut rows = Encoded::default();
                 for (key, row) in chunk {
@@ -937,6 +962,7 @@ impl<'w> Writer<'w> {
             let Some(old) = self.read(&entry, key)? else { continue };
             let new = changed(&old, &row);
             let Some((new_key, new)) = self.update_row(&entry, &rules, key, &old, new, &update.columns, env)? else { continue };
+            check_views(&update.checks, &new, env)?;
             self.note(&entry, key);
             self.note(&entry, new_key);
             written.affected += 1;
@@ -1029,7 +1055,7 @@ impl<'w> Writer<'w> {
         }
         let entry = self.entry(&merge.table)?;
         let rules = self.cx.rules(&entry)?;
-        run_subqueries_first(merge.returning.iter().flat_map(|r| &r.exprs), &merge.table, env)?;
+        run_subqueries_first(exprs_of(&merge.returning).chain(conditions(&merge.checks)), &merge.table, env)?;
         self.tx.write_to(self.cx.db, &entry)?;
         let count = merge.table.columns.len();
         // What to do is decided for all rows before the first one is written.
@@ -1089,6 +1115,9 @@ impl<'w> Writer<'w> {
                     ("UPDATE", old, new)
                 }
             };
+            if action != "DELETE" {
+                check_views(&merge.checks, &new, env)?;
+            }
             written.affected += 1;
             if merge.returning.is_some() {
                 let current = if action == "DELETE" { &old } else { &new };

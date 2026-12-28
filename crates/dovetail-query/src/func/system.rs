@@ -322,8 +322,8 @@ pub const FUNCTIONS: &[Def] = &[
     ("~pg_client_encoding", "", "name", |_| text("UTF8")),
     ("~pg_relation_filenode", "regclass", "oid", |a| Ok(a.value(0).clone())),
     ("~pg_relation_is_publishable", "regclass", "bool", |_| Ok(Value::Bool(true))),
-    ("~pg_relation_is_updatable", "regclass,bool", "int4", |_| Ok(Value::Int64(28))),
-    ("~pg_column_is_updatable", "regclass,int2,bool", "bool", |_| Ok(Value::Bool(true))),
+    ("~pg_relation_is_updatable", "regclass,bool", "int4", ask!("pg_relation_is_updatable")),
+    ("~pg_column_is_updatable", "regclass,int2,bool", "bool", ask!("pg_column_is_updatable")),
     ("~pg_stat_get_numscans", "oid", "int8", |_| Ok(Value::Int64(0))),
     ("~pg_tablespace_location", "oid", "text", |_| text("")),
     ("~pg_index_column_has_property", "regclass,int4,text", "bool", |a| {

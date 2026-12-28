@@ -16,7 +16,7 @@ use dovetail_query::cast::{self, Names};
 use dovetail_query::eval::Database as _;
 use dovetail_query::fulltext::Config;
 use dovetail_query::plan::{Relation, Row, Table, TableColumn, EXPRESSION};
-use dovetail_sql::{ConstraintFlags, ForeignKeyAction, TriggerEvent, TriggerTiming};
+use dovetail_sql::{CheckOption, ConstraintFlags, ForeignKeyAction, TriggerEvent, TriggerTiming};
 
 use crate::catalog::{Constraint, ConstraintKind, Sequence, TableEntry, Trigger, View, FIRST_OID};
 use crate::definitions;
@@ -222,6 +222,22 @@ fn indexes_of(table: &Arc<TableEntry>) -> Vec<Item<'_>> {
 /// Temporary tables of other sessions are not shown.
 fn is_shown(cx: &Context, name: &str) -> bool {
     !crate::session::is_temporary(name) || split_name(name).0 == cx.session.temporary_schema()
+}
+
+/// Which columns of a view can be written to. `None` if rows cannot be deleted through it either.
+fn updatable_columns(cx: &Context, view: &View) -> Option<Vec<bool>> {
+    Analyzer::new(cx, vec![]).view_columns(&view.name).ok()
+}
+
+/// Which columns of a relation can be written to, as [`updatable_columns`]. `None` for other relations.
+fn updatable_in(cx: &Context, oid: i64) -> Option<Vec<bool>> {
+    let object = objects(cx).into_iter().find(|item| item.oid == oid)?.object;
+    match object {
+        Object::Table(t) => Some(vec![true; t.columns.len()]),
+        Object::View(v) => updatable_columns(cx, v),
+        Object::System(s) if s.kind == "r" => Some(vec![true; s.table.columns.len()]),
+        _ => None,
+    }
 }
 
 fn user_objects<'c>(cx: &'c Context) -> Vec<Item<'c>> {
@@ -619,6 +635,10 @@ fn pg_catalog(cx: &Context, name: &str, out: &mut Rows) -> Result<()> {
                     }
                     Object::View(v) => {
                         row.extend([("relkind", text("v")), ("reltype", int(row_type(item.oid))), ("relnatts", int(v.columns.len() as i64)), ("relhasrules", yes.clone())]);
+                        if let Some(check) = v.check {
+                            let option = if check == CheckOption::Local { "check_option=local" } else { "check_option=cascaded" };
+                            row.push(("reloptions", Array::from_items(vec![text(option)]).into_value()));
+                        }
                     }
                     Object::Sequence(_) => row.extend([("relkind", text("S")), ("relnatts", int(3)), ("reltuples", Value::Float64(1.0))]),
                     Object::System(s) => {
@@ -1293,7 +1313,7 @@ fn information_schema(cx: &Context, name: &str, out: &mut Rows) {
                 let (kind, writable) = match item.object {
                     Object::Table(t) if t.temporary => ("LOCAL TEMPORARY", true),
                     Object::Table(_) => ("BASE TABLE", true),
-                    Object::View(_) => ("VIEW", false),
+                    Object::View(v) => ("VIEW", updatable_columns(cx, v).is_some_and(|c| c.contains(&true))),
                     Object::System(s) if s.kind == "r" => ("BASE TABLE", true),
                     Object::System(_) => ("VIEW", false),
                     _ => continue,
@@ -1307,11 +1327,17 @@ fn information_schema(cx: &Context, name: &str, out: &mut Rows) {
         }
         "views" => {
             for v in cx.catalog.views.values().filter(|v| is_shown(cx, &v.name)) {
+                let is_updatable = updatable_columns(cx, v).is_some_and(|c| c.contains(&true));
+                let check = match v.check {
+                    Some(CheckOption::Local) => "LOCAL",
+                    Some(CheckOption::Cascaded) => "CASCADED",
+                    None => "NONE",
+                };
                 add(out, &[place("table", &v.name)], vec![
                     ("view_definition", text(view_text(v))),
-                    ("check_option", text("NONE")),
-                    ("is_updatable", yes_no(false)),
-                    ("is_insertable_into", yes_no(false)),
+                    ("check_option", text(check)),
+                    ("is_updatable", yes_no(is_updatable)),
+                    ("is_insertable_into", yes_no(is_updatable)),
                     ("is_trigger_updatable", yes_no(false)),
                     ("is_trigger_deletable", yes_no(false)),
                     ("is_trigger_insertable_into", yes_no(false)),
@@ -1372,7 +1398,10 @@ fn information_schema(cx: &Context, name: &str, out: &mut Rows) {
                         }
                     }
                     Object::View(v) => {
-                        view_columns(cx, v).iter().enumerate().for_each(|(i, (name, ty))| column(i, name, ty, true, vec![]));
+                        let updatable = updatable_columns(cx, v).unwrap_or_default();
+                        for (i, (name, ty)) in view_columns(cx, v).iter().enumerate() {
+                            column(i, name, ty, true, vec![("is_updatable", yes_no(updatable.get(i) == Some(&true)))]);
+                        }
                     }
                     Object::System(s) => {
                         s.table.columns.iter().enumerate().for_each(|(i, c)| column(i, &c.name, &c.ty, c.nullable, vec![]));
@@ -1699,6 +1728,15 @@ fn answer(cx: &Context, name: &str, args: &[Value]) -> Result<Value> {
             };
             let view = cx.catalog.views.values().find(|v| FIRST_OID + v.id as i64 == oid);
             or_null(view.map(|v| view_text(v)))
+        }
+        "pg_relation_is_updatable" => {
+            // The bits are those of UPDATE, INSERT and DELETE.
+            let events = updatable_in(cx, int(0)).map_or(0, |c| if c.contains(&true) { 4 + 8 + 16 } else { 16 });
+            Ok(Value::Int64(events))
+        }
+        "pg_column_is_updatable" => {
+            let columns = updatable_in(cx, int(0)).unwrap_or_default();
+            Ok(Value::Bool(int(1).checked_sub(1).is_some_and(|i| columns.get(i as usize) == Some(&true))))
         }
         "pg_get_triggerdef" => {
             let trigger = cx.catalog.triggers.values().find(|t| FIRST_OID + t.id as i64 == int(0));

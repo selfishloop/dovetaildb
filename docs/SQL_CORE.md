@@ -57,6 +57,17 @@ changes and a later one reads is copied first (`Env::freeze`), so its rows must 
 one part has changed is left alone by the others, as in PostgreSQL. `MERGE` decides for all rows what to do
 before it writes the first one.
 
+## Writing through views
+
+`analyze/view.rs` turns a statement on a view into one on the table below it. The columns of the view become
+expressions over a row of the table, and its conditions choose the rows, so the rest of the work is that of a
+table. Which views can be written to is decided as in PostgreSQL. `WITH CHECK OPTION` gives `ViewCheck`s that are
+tested after the row has been written; statements that have some do not take the shortcuts for plain rows.
+
+Different from PostgreSQL:
+
+* A condition with a subquery on the table that is written to, for each row, is refused with `0A000`.
+
 ## Memory
 
 Every step of a query may keep about `work_mem` (16 MB unless `SET`) in memory, all its threads together.

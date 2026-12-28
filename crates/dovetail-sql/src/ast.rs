@@ -105,7 +105,7 @@ pub enum Statement {
     TruncateTable { names: Vec<String>, restart_identity: bool, cascade: bool },
     CreateIndex(CreateIndexStmt),
     DropIndex { names: Vec<String>, if_exists: bool },
-    CreateView { name: String, or_replace: bool, columns: Vec<String>, query: Box<SelectStmt>, sql: String },
+    CreateView { name: String, or_replace: bool, columns: Vec<String>, query: Box<SelectStmt>, sql: String, check: Option<CheckOption> },
     DropView { names: Vec<String>, if_exists: bool, cascade: bool },
     CreateTrigger(CreateTriggerStmt),
     DropTrigger { name: String, table: Option<String>, if_exists: bool },
@@ -426,6 +426,15 @@ pub struct OnConflictClause {
     pub target_where: Option<Expr>,
     pub target_constraint: Option<String>,
     pub action: OnConflictAction,
+}
+
+/// Which conditions the rows written through a view must meet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CheckOption {
+    /// That of the view itself.
+    Local,
+    /// Those of the views below it as well.
+    Cascaded,
 }
 
 #[derive(Debug, Clone, PartialEq)]

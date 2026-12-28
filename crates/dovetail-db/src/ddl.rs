@@ -18,7 +18,7 @@ use dovetail_query::exec::{collect, run};
 use dovetail_query::plan::{Access, Expr, Row, EXPRESSION};
 use dovetail_sql::lexer::{tokenize, tokens_to_sql, Token};
 use dovetail_sql::{
-    parse_expr_sql, parse_sql, pin_types, rename_column_in_expr, replace_literals, AlterTableOp, AlterTypeOp, CommentTarget, ConstraintFlags, ConstraintKind as AstKind, CreateIndexStmt,
+    parse_expr_sql, parse_sql, pin_types, rename_column_in_expr, replace_literals, AlterTableOp, AlterTypeOp, CheckOption, CommentTarget, ConstraintFlags, ConstraintKind as AstKind, CreateIndexStmt,
     CreateTableStmt, CreateTriggerStmt, Expr as Ast, IndexItem, IndexMethod, IndexTarget, RelationKind, SelectStmt, SequenceOptions,
     SqlColumnDef, Statement, StoredExpr, TableConstraint,
 };
@@ -268,7 +268,7 @@ impl<'d> Ddl<'d> {
                     self.drop_index(name, *if_exists)?;
                 }
             }
-            Statement::CreateView { name, or_replace, columns, sql, .. } => self.create_view(name, *or_replace, columns, sql)?,
+            Statement::CreateView { name, or_replace, columns, sql, check, .. } => self.create_view(name, *or_replace, columns, sql, *check)?,
             Statement::DropView { names, if_exists, cascade } => {
                 for name in names {
                     match self.cx().resolve(name, &|n| self.catalog.views.contains_key(n)) {
@@ -1825,7 +1825,10 @@ impl<'d> Ddl<'d> {
     fn truncate(&mut self, names: &[String], restart_identity: bool, cascade: bool) -> Result<()> {
         let mut entries: Vec<Arc<TableEntry>> = vec![];
         for name in names {
-            let entry = self.cx().table(name)?.clone();
+            let entry = match self.cx().table(name) {
+                Err(e) if e.sqlstate() == "55000" => return error("42809", format!("\"{}\" is not a table", split_name(name).1)),
+                found => found?.clone(),
+            };
             if !entries.iter().any(|e| e.id == entry.id) {
                 entries.push(entry);
             }
@@ -2073,7 +2076,7 @@ impl<'d> Ddl<'d> {
 
     fn set_view_sql(&mut self, view: &View, sql: String) -> Result<()> {
         let query = Arc::new(parse_view(&sql)?);
-        let new = View { name: view.name.clone(), id: view.id, columns: view.columns.clone(), query, sql };
+        let new = View { name: view.name.clone(), id: view.id, columns: view.columns.clone(), query, sql, check: view.check };
         self.catalog.views.insert(view.name.clone(), Arc::new(new));
         Ok(())
     }
@@ -2110,7 +2113,7 @@ impl<'d> Ddl<'d> {
         Ok(())
     }
 
-    fn create_view(&mut self, name: &str, or_replace: bool, columns: &[String], sql: &str) -> Result<()> {
+    fn create_view(&mut self, name: &str, or_replace: bool, columns: &[String], sql: &str, check: Option<CheckOption>) -> Result<()> {
         let name = self.new_name(name, false)?;
         let old = self.catalog.views.get(&name).cloned();
         if old.is_none() || !or_replace {
@@ -2159,15 +2162,21 @@ impl<'d> Ddl<'d> {
         let sql = self.pinned(sql)?;
         let id = old.map_or_else(|| self.db.new_id(), |v| v.id);
         let columns = found.into_iter().map(|c| c.0).collect();
-        let view = View { name: name.clone(), id, columns, query: Arc::new(parse_view(&sql)?), sql };
-        self.catalog.views.insert(name, Arc::new(view));
+        let view = View { name: name.clone(), id, columns, query: Arc::new(parse_view(&sql)?), sql, check };
+        self.catalog.views.insert(name.clone(), Arc::new(view));
+        if check.is_some() {
+            let cx = self.cx();
+            if !Analyzer::new(&cx, vec![]).view_columns(&name).is_ok_and(|c| c.contains(&true)) {
+                return error("0A000", "WITH CHECK OPTION is supported only on automatically updatable views");
+            }
+        }
         Ok(())
     }
 
     /// Whether a query uses a view, also through others.
     fn view_depends_on(&self, sql: &str, name: &str) -> Result<bool> {
         let query = Arc::new(parse_view(sql)?);
-        let first = View { name: String::new(), id: 0, columns: vec![], query, sql: String::new() };
+        let first = View { name: String::new(), id: 0, columns: vec![], query, sql: String::new(), check: None };
         let mut open = vec![Arc::new(first)];
         let mut seen = HashSet::new();
         while let Some(view) = open.pop() {
@@ -2423,7 +2432,7 @@ impl<'d> Ddl<'d> {
                 let views = self.views_using(&found);
                 if let Some(view) = self.catalog.views.remove(&found) {
                     let columns = view.columns.clone();
-                    let view = View { name: new.clone(), id: view.id, columns, query: view.query.clone(), sql: view.sql.clone() };
+                    let view = View { name: new.clone(), id: view.id, columns, query: view.query.clone(), sql: view.sql.clone(), check: view.check };
                     self.catalog.views.insert(new.clone(), Arc::new(view));
                 }
                 self.rename_in_views(views, &found, &new)
