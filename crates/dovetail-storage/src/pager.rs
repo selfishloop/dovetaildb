@@ -17,6 +17,8 @@ const FORMAT_VERSION_V1: u32 = 1;
 const FORMAT_VERSION_V3: u32 = 3; // Compact Row v2 + LEAF_FLAG_KEY8_PREFIX + BatchOps WAL
 /// Narrow rows. Everything that version 3 has can still be read. See [`MetaHeader::is_old`].
 const FORMAT_VERSION_V4: u32 = 4;
+/// Indexes may keep long values as their start and a hash.
+const FORMAT_VERSION_V5: u32 = 5;
 /// Page 0 (16KB) is divided into two independent 8KB A/B meta slots so a power failure
 /// mid-write to the active slot leaves the previous valid meta generation intact.
 pub const META_SLOT_SIZE: usize = PAGE_SIZE / 2;
@@ -86,7 +88,7 @@ impl MetaHeader {
     fn encode_slot(&self, key: Option<&[u8; 32]>) -> [u8; META_SLOT_SIZE] {
         let mut slot = [0u8; META_SLOT_SIZE];
         slot[4..12].copy_from_slice(MAGIC);
-        slot[12..16].copy_from_slice(&FORMAT_VERSION_V4.to_le_bytes());
+        slot[12..16].copy_from_slice(&FORMAT_VERSION_V5.to_le_bytes());
         slot[16..20].copy_from_slice(&(PAGE_SIZE as u32).to_le_bytes());
         slot[20..24].copy_from_slice(&self.page_count.to_le_bytes());
         slot[24..28].copy_from_slice(&self.free_list_head.to_le_bytes());
@@ -147,7 +149,7 @@ impl MetaHeader {
             return None;
         }
         let version = u32::from_le_bytes(slot[12..16].try_into().ok()?);
-        if version != FORMAT_VERSION_V3 && version != FORMAT_VERSION_V4 {
+        if !(FORMAT_VERSION_V3..=FORMAT_VERSION_V5).contains(&version) {
             return None;
         }
         let page_size = u32::from_le_bytes(slot[16..20].try_into().ok()?) as usize;
@@ -243,7 +245,7 @@ impl MetaHeader {
         };
         match (version(&page.data[..META_SLOT_SIZE]), version(&page.data[META_SLOT_SIZE..])) {
             (None, None) => true,
-            (a, b) => a.or(b) != Some(FORMAT_VERSION_V4) || b.or(a) != Some(FORMAT_VERSION_V4),
+            (a, b) => a.or(b) != Some(FORMAT_VERSION_V5) || b.or(a) != Some(FORMAT_VERSION_V5),
         }
     }
 }

@@ -516,6 +516,7 @@ impl Parser {
             "COMMENT" => self.parse_comment()?,
             "REFRESH" => self.parse_refresh()?,
             "DROP" => self.parse_drop()?,
+            "REINDEX" => self.parse_reindex()?,
             "TRUNCATE" => {
                 self.consume_kw("TABLE");
                 self.consume_kw("ONLY");
@@ -530,7 +531,7 @@ impl Parser {
             _ => {
                 const KNOWN: &[&str] = &[
                     "CALL", "CLUSTER", "DO", "GRANT", "IMPORT", "LOAD",
-                    "REASSIGN", "REFRESH", "REINDEX", "REVOKE", "SECURITY",
+                    "REASSIGN", "REFRESH", "REVOKE", "SECURITY",
                 ];
                 self.rewind(self.pos - 1);
                 return Err(match KNOWN.contains(&word.as_str()) {

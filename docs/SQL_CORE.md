@@ -145,6 +145,19 @@ Different from PostgreSQL:
 `DESC` and `NULLS FIRST` in `CREATE INDEX` are kept and shown in the definition, but the entries of an index are
 always ascending with NULL last. It can be read in both directions.
 
+## Long values and REINDEX
+
+Values of any length can be in a B-tree index and in `UNIQUE`, where PostgreSQL has a limit of about 2,700 bytes after
+compression. An index keeps the start of a long value (1,000 bytes, less with several columns) and a SHA-256 hash of all
+of it. Rows that it finds are always compared with the full value.
+
+Indexes from files of earlier versions still refuse rows with keys of more than 2,048 bytes (`54000`) until they are
+built again. `REINDEX TABLE t` does that for all indexes of a table and `REINDEX INDEX i` for one. Writers of the table
+wait until the transaction ends, also with `CONCURRENTLY`. `REINDEX SCHEMA`, `DATABASE` and `SYSTEM` are not supported.
+
+`USING hash` is accepted with the restrictions of PostgreSQL and makes an ordinary B-tree index, which is also what
+`pg_indexes` shows.
+
 ## Indexes on expressions
 
 `CREATE INDEX .. ON t (lower(mail))`, several keys, `UNIQUE`, `WHERE`, `INCLUDE (..)` and
@@ -232,7 +245,7 @@ that does not take them; then `NOTIFY` fails with `54000` until it does. Every d
 
 ## Files of older versions
 
-Files of 0.2.0-beta.1 and 0.2.0-beta.2 are opened and upgraded, also after a crash. Older versions cannot open them
+Files of 0.2.0-beta.1 to 0.2.0-beta.3 are opened and upgraded, also after a crash. Older versions cannot open them
 afterwards. Times that beta.1 stored for `TIMESTAMPTZ` without regard to the time zone stay as they are.
 
 ## How it is tested

@@ -993,6 +993,29 @@ impl Parser {
         Ok(false)
     }
 
+    /// After `REINDEX`
+    pub(super) fn parse_reindex(&mut self) -> Result<Statement> {
+        if self.consume_token(&Token::LParen) {
+            self.comma_list(|p| match p.consume_kw("VERBOSE") || p.consume_kw("CONCURRENTLY") {
+                true => Ok(()),
+                false => Err(p.unexpected()),
+            })?;
+            self.expect_token(Token::RParen)?;
+        }
+        for kind in ["SCHEMA", "DATABASE", "SYSTEM"] {
+            if self.peek_kw(kind) {
+                return Err(DovetailError::unsupported(format!("REINDEX {kind}")));
+            }
+        }
+        let is_index = self.consume_kw("INDEX");
+        if !is_index {
+            self.expect_kw("TABLE")?;
+        }
+        // Others wait either way.
+        self.consume_kw("CONCURRENTLY");
+        Ok(Statement::Reindex { is_index, name: self.parse_qualified_name()? })
+    }
+
     fn parse_create_index(&mut self, unique: bool) -> Result<Statement> {
         self.consume_kw("CONCURRENTLY");
         let if_not_exists = self.parse_if_not_exists();
@@ -1008,11 +1031,16 @@ impl Parser {
             true => match self.expect_ident()?.to_ascii_uppercase().as_str() {
                 "GIN" => IndexMethod::Gin,
                 "BTREE" => IndexMethod::BTree,
+                "HASH" => IndexMethod::Hash,
                 "FTS" | "FTS5" => IndexMethod::Fts,
                 other => return Err(DovetailError::unsupported(format!("the index method {other}"))),
             },
         };
-        let own_name = if method == IndexMethod::Gin { "gin" } else { "fts" };
+        let own_name = match method {
+            IndexMethod::Gin => "gin",
+            IndexMethod::Hash => "hash",
+            _ => "fts",
+        };
         let mut orders = vec![];
         self.expect_token(Token::LParen)?;
         let items = self.comma_list(|p| {

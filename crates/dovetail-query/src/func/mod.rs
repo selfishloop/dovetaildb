@@ -16,7 +16,7 @@ pub mod aggregate;
 pub mod array;
 mod date;
 mod fulltext;
-mod hash;
+pub mod hash;
 pub mod json;
 pub mod jsonpath;
 mod keywords;

@@ -1,0 +1,141 @@
+# PostgreSQL 18 gives the expected results; see ../sql_conformance.rs
+
+# Long values in indexes
+CREATE TABLE lo_a(id int PRIMARY KEY, a text UNIQUE) ;; INSERT INTO lo_a VALUES (1, repeat('x', 5000)), (2, repeat('x', 5000) || 'y'), (3, repeat('x', 100000)), (4, 'x'), (5, NULL), (6, repeat('w', 3000)), (7, repeat('x', 5000) || 'a')
+= CREATE TABLE ;; INSERT 0 7
+INSERT INTO lo_a VALUES (8, repeat('x', 5000) || 'y')
+= !23505
+INSERT INTO lo_a VALUES (8, repeat('x', 5000) || 'y') ON CONFLICT (a) DO UPDATE SET id = 20 RETURNING id
+= (20)
+: 23
+INSERT INTO lo_a VALUES (8, repeat('x', 5000)) ON CONFLICT DO NOTHING
+= INSERT 0 0
+SELECT id FROM lo_a WHERE a = repeat('x', 5000)
+= (1)
+: 23
+SELECT id FROM lo_a WHERE a = repeat('x', 5000) || 'z'
+= ()
+: 23
+SELECT id FROM lo_a WHERE a > repeat('x', 5000) ORDER BY id
+= (3|7|20)
+: 23
+SELECT id FROM lo_a WHERE a >= repeat('x', 5000) AND a < repeat('x', 5000) || 'y' ORDER BY id
+= (1|3|7)
+: 23
+SELECT id FROM lo_a WHERE a <= repeat('x', 5000) || 'a' ORDER BY id
+= (1|4|6|7)
+: 23
+SELECT id FROM lo_a WHERE a < repeat('x', 5000) ORDER BY id
+= (4|6)
+: 23
+SELECT id FROM lo_a WHERE a BETWEEN repeat('w', 2999) AND repeat('w', 3001) ORDER BY id
+= (6)
+: 23
+SELECT id FROM lo_a WHERE a LIKE repeat('x', 5000) || '%' ORDER BY id
+= (1|3|7|20)
+: 23
+SELECT id FROM lo_a WHERE a IN (repeat('x', 5000), repeat('w', 3000), 'x') ORDER BY id
+= (1|4|6)
+: 23
+SELECT id, length(a) FROM lo_a ORDER BY a DESC NULLS LAST LIMIT 3
+= (20,5001|3,100000|7,5001)
+: 23,23
+SELECT length(max(a)), length(min(a)) FROM lo_a
+= (5001,3000)
+: 23,23
+UPDATE lo_a SET a = repeat('x', 5000) WHERE id = 6
+= !23505
+UPDATE lo_a SET a = a || 'b' WHERE id = 1 ;; SELECT id FROM lo_a WHERE a = repeat('x', 5000) ;; SELECT id FROM lo_a WHERE a = repeat('x', 5000) || 'b'
+= UPDATE 1 ;; () ;; (1)
+: 23
+DELETE FROM lo_a WHERE a = repeat('x', 100000) ;; INSERT INTO lo_a VALUES (30, repeat('x', 100000)) ;; SELECT count(*) FROM lo_a
+= DELETE 1 ;; INSERT 0 1 ;; (7)
+: 20
+CREATE TABLE lo_f(id int PRIMARY KEY, a text REFERENCES lo_a(a)) ;; INSERT INTO lo_f VALUES (1, repeat('x', 100000)) ;; INSERT INTO lo_f VALUES (2, repeat('x', 100001))
+= CREATE TABLE ;; INSERT 0 1 ;; !23503
+DELETE FROM lo_a WHERE id = 30
+= !23503
+CREATE TABLE lo_b(a text, n int, b text, PRIMARY KEY (a, n, b)) ;; INSERT INTO lo_b VALUES (repeat('p', 4000), 1, repeat('q', 4000)), (repeat('p', 4000), 2, repeat('q', 4000)), (repeat('p', 4000), 1, repeat('q', 4001)) ;; INSERT INTO lo_b VALUES (repeat('p', 4000), 2, repeat('q', 4000))
+= CREATE TABLE ;; INSERT 0 3 ;; !23505
+SELECT n, length(b) FROM lo_b WHERE a = repeat('p', 4000) AND n = 1 AND b > repeat('q', 4000)
+= (1,4001)
+: 23,23
+SELECT n, length(b) FROM lo_b WHERE a = repeat('p', 4000) AND n >= 1 ORDER BY n, b
+= (1,4000|1,4001|2,4000)
+: 23,23
+CREATE TABLE lo_c(id int, a text) ;; INSERT INTO lo_c VALUES (1, repeat('m', 9000)), (2, repeat('m', 9000)) ;; CREATE UNIQUE INDEX lo_ci ON lo_c(a)
+= CREATE TABLE ;; INSERT 0 2 ;; !23505
+CREATE INDEX lo_cu ON lo_c(upper(a)) ;; SELECT id FROM lo_c WHERE upper(a) = repeat('M', 9000) ORDER BY id
+= CREATE INDEX ;; (1|2)
+: 23
+CREATE TABLE lo_j(id int, d jsonb) ;; CREATE INDEX lo_ji ON lo_j((d->>'k')) ;; INSERT INTO lo_j VALUES (1, jsonb_build_object('k', repeat('m', 9000))), (2, jsonb_build_object('k', repeat('m', 9001))) ;; SELECT id FROM lo_j WHERE d->>'k' = repeat('m', 9001)
+= CREATE TABLE ;; CREATE INDEX ;; INSERT 0 2 ;; (2)
+: 23
+CREATE TABLE lo_y(a bytea UNIQUE) ;; INSERT INTO lo_y VALUES (repeat('m', 9000)::bytea) ;; INSERT INTO lo_y VALUES (repeat('m', 9000)::bytea)
+= CREATE TABLE ;; INSERT 0 1 ;; !23505
+
+# REINDEX
+CREATE TABLE ri(id int PRIMARY KEY, a text UNIQUE, b int) ;; CREATE INDEX ri_b ON ri(b) WHERE b > 1 ;; INSERT INTO ri VALUES (1, 'a', 1), (2, 'b', 2), (3, 'c', 3) ;; CREATE VIEW ri_v AS SELECT id FROM ri ;; CREATE MATERIALIZED VIEW ri_m AS SELECT id FROM ri ;; CREATE SEQUENCE ri_s
+= CREATE TABLE ;; CREATE INDEX ;; INSERT 0 3 ;; CREATE VIEW ;; SELECT 3 ;; CREATE SEQUENCE
+REINDEX TABLE ri
+= REINDEX
+REINDEX INDEX ri_b
+= REINDEX
+REINDEX INDEX ri_pkey
+= REINDEX
+REINDEX TABLE public.ri
+= REINDEX
+REINDEX TABLE ri_m
+= REINDEX
+REINDEX (VERBOSE) INDEX ri_a_key
+= REINDEX
+REINDEX TABLE CONCURRENTLY ri
+= REINDEX
+REINDEX INDEX ri
+= !42809
+REINDEX TABLE ri_b
+= !42809
+REINDEX TABLE ri_v
+= !42809
+REINDEX TABLE ri_s
+= !42809
+REINDEX INDEX ri_v
+= !42809
+REINDEX TABLE ri_none
+= !42P01
+REINDEX INDEX ri_none
+= !42P01
+REINDEX TABLE nos.ri
+= !3F000
+REINDEX ri
+= !42601
+REINDEX TABLE
+= !42601
+REINDEX (nonsense) TABLE ri
+= !42601
+SELECT id FROM ri WHERE b = 3 ;; SELECT id FROM ri WHERE a = 'b' ;; INSERT INTO ri VALUES (4, 'c', 1)
+= (3) ;; (2) ;; !23505
+: 23
+SELECT indexname, indexdef FROM pg_indexes WHERE tablename = 'ri' ORDER BY 1
+= (ri_a_key,CREATE UNIQUE INDEX ri_a_key ON public.ri USING btree (a)|ri_b,CREATE INDEX ri_b ON public.ri USING btree (b) WHERE (b > 1)|ri_pkey,CREATE UNIQUE INDEX ri_pkey ON public.ri USING btree (id))
+: 19,25
+BEGIN ;; UPDATE ri SET a = 'z' WHERE id = 1 ;; REINDEX TABLE ri ;; SELECT id FROM ri WHERE a = 'z' ;; ROLLBACK ;; SELECT id FROM ri WHERE a = 'z' ;; SELECT id FROM ri WHERE a = 'a'
+= BEGIN ;; UPDATE 1 ;; REINDEX ;; (1) ;; ROLLBACK ;; () ;; (1)
+: 23
+
+# USING hash
+CREATE INDEX ri_h ON ri USING hash (a) ;; SELECT id FROM ri WHERE a = 'b'
+= CREATE INDEX ;; (2)
+: 23
+CREATE UNIQUE INDEX ri_h2 ON ri USING hash (a)
+= !0A000
+CREATE INDEX ri_h2 ON ri USING hash (a, b)
+= !0A000
+CREATE INDEX ri_h2 ON ri USING hash (a) INCLUDE (b)
+= !0A000
+CREATE INDEX ri_h2 ON ri USING hash (a DESC)
+= !0A000
+CREATE INDEX ri_h2 ON ri USING hash (a NULLS FIRST)
+= !0A000
+CREATE INDEX ri_h2 ON ri USING hash (lower(a)) WHERE b > 1
+= CREATE INDEX

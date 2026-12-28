@@ -107,6 +107,8 @@ pub enum Statement {
     DropMaterialized { names: Vec<String>, if_exists: bool, cascade: bool },
     /// `REFRESH MATERIALIZED VIEW`
     Refresh { name: String, concurrently: bool, with_data: bool },
+    /// `REINDEX INDEX` or `REINDEX TABLE`
+    Reindex { is_index: bool, name: String },
     TruncateTable { names: Vec<String>, restart_identity: bool, cascade: bool },
     CreateIndex(CreateIndexStmt),
     DropIndex { names: Vec<String>, if_exists: bool },
@@ -367,6 +369,8 @@ pub struct SqlColumnDef {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IndexMethod {
     BTree,
+    /// Made like the ones above, which can do all that these can.
+    Hash,
     Gin,
     Fts,
 }
@@ -1157,6 +1161,7 @@ impl Statement {
             AlterMaterialized { .. } => "ALTER MATERIALIZED VIEW",
             DropMaterialized { .. } => "DROP MATERIALIZED VIEW",
             Refresh { .. } => "REFRESH MATERIALIZED VIEW",
+            Reindex { .. } => "REINDEX",
             TruncateTable { .. } => "TRUNCATE TABLE",
             CreateIndex(_) => "CREATE INDEX",
             DropIndex { .. } => "DROP INDEX",

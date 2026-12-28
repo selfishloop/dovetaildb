@@ -8,6 +8,7 @@ use dovetail_json::{
     compile_json_path, extract_gin_contains_query_tokens, extract_gin_doc_tokens,
     gin_key_exists_token, op_contains, CompiledPathStep, DjbRef, DjbTag, JsonKeyDict,
 };
+use dovetail_query::func::hash::sha256;
 use dovetail_query::plan::EXPRESSION;
 use dovetail_query::value::push_key;
 
@@ -60,6 +61,8 @@ pub struct JsonIndex {
     /// The places in the key that have a text of type `bpchar`. Blanks at its end do not count, so the key
     /// has none. (Those of a `char(n)` always have the same length.)
     trimmed: Vec<usize>,
+    /// Encoded values that are longer are kept as their start and a hash. `None` if there is no limit.
+    longest: Option<usize>,
     /// Shared by all definitions of an index with the same tree.
     pub(crate) old_keys: Arc<OldKeys>,
     pub(crate) key_changes: Arc<KeyChanges>,
@@ -181,17 +184,6 @@ pub fn encode_f64_key(v: f64) -> [u8; 8] {
         bits ^ (1u64 << 63)
     };
     ordered.to_be_bytes()
-}
-
-/// Encodes a B+Tree key for a text/expression entry: `[ 0x02 | val_bytes | 0x00 | pk_be(8) ]`.
-pub fn encode_expr_str_key(val: &str, pk_be: &[u8; 8]) -> Vec<u8> {
-    let b = val.as_bytes();
-    let mut k = Vec::with_capacity(1 + b.len() + 1 + 8);
-    k.push(0x02);
-    k.extend_from_slice(b);
-    k.push(0x00);
-    k.extend_from_slice(pk_be);
-    k
 }
 
 /// Encodes a B+Tree key for an i64/timestamp entry: `[ 0x01 | i64_be(8) | pk_be(8) ]`.
@@ -407,6 +399,10 @@ const INDEX_PREDICATE_MAGIC: u8 = 0xD0;
 const INDEX_UNIQUE_MAGIC: u8 = 0xD1;
 const INDEX_EXPRESSIONS_MAGIC: u8 = 0xD2;
 const INDEX_ORDERS_MAGIC: u8 = 0xD3;
+const INDEX_SHORTENED_MAGIC: u8 = 0xD4;
+/// The longest key that a tree takes.
+const MAX_KEY: usize = 2048;
+const HASH_LEN: usize = 32;
 /// The longest text of an expression that fits into the catalog.
 pub(crate) const MAX_EXPRESSION: usize = u16::MAX as usize;
 
@@ -432,6 +428,7 @@ pub struct PersistedIndexMeta {
     pub expressions: Vec<String>,
     pub include: Vec<usize>,
     pub orders: Vec<u8>,
+    pub is_shortened: bool,
 }
 
 /// Path indexes with this tag hold every value as text, like `->>` returns it.
@@ -506,6 +503,9 @@ pub fn encode_index_catalog_entry(table_id: TableId, idx: &JsonIndex) -> Vec<u8>
         out.push(idx.orders.len() as u8);
         out.extend_from_slice(&idx.orders);
     }
+    if idx.longest.is_some() {
+        out.push(INDEX_SHORTENED_MAGIC);
+    }
     out
 }
 
@@ -575,7 +575,9 @@ pub fn decode_index_catalog_entry(buf: &[u8]) -> Result<PersistedIndexMeta> {
         let len = buf.get(tail + 1).map_or(0, |len| *len as usize);
         let found = buf.get(tail + 2..tail + 2 + len).ok_or_else(|| DovetailError::Corruption("Truncated index orders".into()))?;
         orders = found.to_vec();
+        tail += 2 + len;
     }
+    let is_shortened = buf.get(tail) == Some(&INDEX_SHORTENED_MAGIC);
 
     Ok(PersistedIndexMeta {
         kind_tag,
@@ -590,6 +592,7 @@ pub fn decode_index_catalog_entry(buf: &[u8]) -> Result<PersistedIndexMeta> {
         expressions,
         include,
         orders,
+        is_shortened,
     })
 }
 
@@ -607,6 +610,7 @@ impl JsonIndex {
             unique,
             nulls_not_distinct: false,
             trimmed: Vec::new(),
+            longest: None,
             old_keys: Arc::default(),
             key_changes: Arc::default(),
         }
@@ -626,6 +630,7 @@ impl JsonIndex {
             unique: self.unique,
             nulls_not_distinct: self.nulls_not_distinct,
             trimmed: self.trimmed.clone(),
+            longest: self.longest,
             old_keys: self.old_keys.clone(),
             key_changes: self.key_changes.clone(),
         }
@@ -648,12 +653,28 @@ impl JsonIndex {
         self.trimmed = self.columns().into_iter().enumerate().filter(|(_, c)| is_trimmed(*c)).map(|(at, _)| at).collect();
     }
 
-    /// Adds the value that is at this place in the key.
-    fn push_value(&self, at: usize, value: ValueRef<'_>, key: &mut Vec<u8>) {
+    /// Long values are kept as their start and a hash from now on, so that every row fits. Indexes of older
+    /// files do not have this until they are built again. Must be called before the index has any keys.
+    pub(crate) fn shorten_values(&mut self) {
+        // The first byte of the key, and the key of the row.
+        let room = (MAX_KEY - 1 - 8) / self.columns().len();
+        self.longest = Some((room - HASH_LEN).min(1000));
+    }
+
+    /// Adds the value that is at this place in the key. If it is too long for that, returns how much of the
+    /// key is still in the order of the values; the rest is a hash.
+    fn push_value(&self, at: usize, value: ValueRef<'_>, key: &mut Vec<u8>) -> Option<usize> {
+        let start = key.len();
         match value {
             ValueRef::Text(s) if self.trimmed.contains(&at) => push_index_value(ValueRef::Text(s.trim_end_matches(' ')), key),
             value => push_index_value(value, key),
         }
+        // All values with the same start are shortened if one is, since no value is the start of another.
+        let end = self.longest.map(|longest| start + longest).filter(|end| key.len() > *end)?;
+        let hash = sha256(&key[start..]);
+        key.truncate(end);
+        key.extend_from_slice(&hash);
+        Some(end)
     }
 
     /// What `c`, one of the columns, stands for if it is not a column of the table.
@@ -703,37 +724,44 @@ impl JsonIndex {
         if matches!(self.kind, JsonIndexKind::CompositeBTree { .. }) {
             key.push(0x05);
         }
-        values.iter().enumerate().for_each(|(at, v)| self.push_value(at, as_ref(v), &mut key));
+        for (at, v) in values.iter().enumerate() {
+            self.push_value(at, as_ref(v), &mut key);
+        }
         key
     }
 
     /// The keys, start included and end excluded, of rows whose first columns have the values `equal`
-    /// and whose next one is in a range. NULL is in no range.
+    /// and whose next one is in a range. NULL is in no range. There may be more rows if an end is a long value.
     pub(crate) fn key_range(&self, equal: &[Value], low: Option<(&Value, bool)>, high: Option<(&Value, bool)>) -> (Vec<u8>, Option<Vec<u8>>) {
         let prefix = self.key_prefix(equal);
         let with = |value: &Value| {
             let mut key = prefix.clone();
-            self.push_value(equal.len(), as_ref(value), &mut key);
-            key
+            let ordered = self.push_value(equal.len(), as_ref(value), &mut key);
+            key.truncate(ordered.unwrap_or(key.len()));
+            (key, ordered.is_some())
         };
         let after = |key: Vec<u8>| prefix_upper_bound(&key);
         let start = match low {
-            Some((value, true)) => with(value),
-            Some((value, false)) => after(with(value)).unwrap_or_else(|| vec![0xFF; 9]),
+            Some((value, inclusive)) => match with(value) {
+                (key, is_short) if inclusive || is_short => key,
+                (key, _) => after(key).unwrap_or_else(|| vec![0xFF; 9]),
+            },
             // Behind NULL.
             None if high.is_some() => [&prefix[..], &[0x01]].concat(),
             None => prefix.clone(),
         };
         let end = match high {
-            Some((value, true)) => after(with(value)),
-            Some((value, false)) => Some(with(value)),
+            Some((value, inclusive)) => match with(value) {
+                (key, is_short) if inclusive || is_short => after(key),
+                (key, _) => Some(key),
+            },
             None => after(prefix),
         };
         (start, end)
     }
 
     /// Extracts all B+Tree index key(s) produced by `row_bytes` for this index.
-    /// True if `lookup_expr_str(target)` on an up-to-date index would return this row.
+    /// True if the value at the path in this row is `target`.
     pub(crate) fn row_matches_expr_str(
         &self,
         schema: &TableSchema,
@@ -743,7 +771,9 @@ impl JsonIndex {
         let pk_be = [0u8; 8];
         let mut keys = Vec::new();
         self.extract_keys_for_row(schema, &pk_be, row_bytes, &mut keys)?;
-        Ok(keys.contains(&encode_expr_str_key(target, &pk_be)))
+        let mut key = self.key_prefix(&[Value::Text(target.to_owned())]);
+        key.extend_from_slice(&pk_be);
+        Ok(keys.contains(&key))
     }
 
     /// True if `lookup_gin_key_exists(key)` on an up-to-date index would return this row.
@@ -836,7 +866,10 @@ impl JsonIndex {
                 };
                 let doc = DjbRef::new(djb_bytes)?;
                 if let Some(text) = json_path_text(doc, compiled_path) {
-                    out.push(encode_expr_str_key(&text, pk_be));
+                    let mut key = Vec::with_capacity(text.len() + 10);
+                    self.push_value(0, ValueRef::Text(&text), &mut key);
+                    key.extend_from_slice(pk_be);
+                    out.push(key);
                 }
             }
             JsonIndexKind::Gin => {
@@ -1891,12 +1924,6 @@ impl IndexKeys<'_> {
     /// The rows whose keys start with `prefix`.
     pub(crate) fn rows_with(self, prefix: &[u8]) -> Result<Vec<i64>> {
         self.rows_between(prefix, prefix_upper_bound(prefix).as_deref())
-    }
-
-    pub(crate) fn lookup_expr_str(self, target: &str) -> Result<Vec<i64>> {
-        let mut prefix = Vec::with_capacity(target.len() + 2);
-        push_index_value(ValueRef::Text(target), &mut prefix);
-        self.rows_with(&prefix)
     }
 
     /// The rows that a query on a `tsvector` may find, sorted. `None` if that can be any row.

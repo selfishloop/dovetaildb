@@ -169,7 +169,7 @@ pub(crate) fn changes_schema(stmt: &Statement) -> bool {
         stmt,
         CreateSchema { .. } | DropSchema { .. } | CreateSequence { .. } | AlterSequence { .. } | DropSequence { .. } | Rename { .. }
             | Comment { .. } | CreateTable(_) | DropTable { .. } | AlterTable { .. } | TruncateTable { .. } | CreateIndex(_)
-            | DropIndex { .. } | CreateView { .. } | DropView { .. } | CreateTrigger(_) | DropTrigger { .. }
+            | DropIndex { .. } | Reindex { .. } | CreateView { .. } | DropView { .. } | CreateTrigger(_) | DropTrigger { .. }
             | AlterMaterialized { .. } | DropMaterialized { .. } | Refresh { .. }
             | CreateExtension { .. } | DropExtension { .. } | CreateType { .. } | AlterType { .. } | DropType { .. }
     )
@@ -284,6 +284,7 @@ impl<'d> Ddl<'d> {
             }
             Statement::TruncateTable { names, restart_identity, cascade } => self.truncate(names, *restart_identity, *cascade)?,
             Statement::CreateIndex(create) => self.create_index(create)?,
+            Statement::Reindex { is_index, name } => self.reindex(*is_index, name)?,
             Statement::DropIndex { names, if_exists } => {
                 for name in names {
                     self.drop_index(name, *if_exists)?;
@@ -562,30 +563,62 @@ impl<'d> Ddl<'d> {
             return Ok(entry.clone());
         }
         self.tx.lock_table(self.db, entry)?;
-        let mut built = vec![];
-        for plan in plans {
-            let first = plan.columns.iter().copied().find(|c| *c < EXPRESSION).unwrap_or(0);
-            let mut index = JsonIndex::new(plan.name, first, plan.kind, self.new_tree()?, plan.unique);
-            index.nulls_not_distinct = plan.nulls_not_distinct;
-            if let Some(sql) = plan.predicate {
-                index.predicate = Some(Predicate::new(sql, &entry.schema, &entry.columns, &self.db.json_dict, &self.catalog.types)?);
-            }
-            let compile = |sql| KeyExpression::new(sql, &entry.schema, &entry.columns, &self.db.json_dict, &self.catalog.types);
-            let expressions: Vec<_> = plan.expressions.into_iter().map(compile).collect::<Result<_>>()?;
-            expressions.iter().try_for_each(|e| Self::check_key_type(&e.ty))?;
-            index.expressions = Arc::new(expressions);
-            index.include = plan.include;
-            index.orders = plan.orders;
-            index.set_types(&entry.columns);
-            let lsn = self.db.wal.current_lsn();
-            // Nobody else has open changes; rows that are deleted have an `xmax`.
-            match index.backfill_streaming(&entry.tree, &entry.schema, |_, xmax| xmax == 0, false, lsn) {
-                Err(DovetailError::DuplicateKey) => return Err(self.duplicates(entry, &index)),
-                result => result?,
-            }
-            built.push(Arc::new(index));
-        }
+        let built = plans.into_iter().map(|plan| self.build_index(entry, plan)).collect::<Result<Vec<_>>>()?;
         self.change(entry, |t| t.indexes.extend(built))
+    }
+
+    /// The table must be locked.
+    fn build_index(&mut self, entry: &Arc<TableEntry>, plan: IndexPlan) -> Result<Arc<JsonIndex>> {
+        let first = plan.columns.iter().copied().find(|c| *c < EXPRESSION).unwrap_or(0);
+        let mut index = JsonIndex::new(plan.name, first, plan.kind, self.new_tree()?, plan.unique);
+        index.nulls_not_distinct = plan.nulls_not_distinct;
+        if let Some(sql) = plan.predicate {
+            index.predicate = Some(Predicate::new(sql, &entry.schema, &entry.columns, &self.db.json_dict, &self.catalog.types)?);
+        }
+        let compile = |sql| KeyExpression::new(sql, &entry.schema, &entry.columns, &self.db.json_dict, &self.catalog.types);
+        let expressions: Vec<_> = plan.expressions.into_iter().map(compile).collect::<Result<_>>()?;
+        expressions.iter().try_for_each(|e| Self::check_key_type(&e.ty))?;
+        index.expressions = Arc::new(expressions);
+        index.include = plan.include;
+        index.orders = plan.orders;
+        index.set_types(&entry.columns);
+        index.shorten_values();
+        let lsn = self.db.wal.current_lsn();
+        // Nobody else has open changes; rows that are deleted have an `xmax`.
+        match index.backfill_streaming(&entry.tree, &entry.schema, |_, xmax| xmax == 0, false, lsn) {
+            Err(DovetailError::DuplicateKey) => return Err(self.duplicates(entry, &index)),
+            result => result?,
+        }
+        Ok(Arc::new(index))
+    }
+
+    /// `REINDEX TABLE` and `REINDEX INDEX`
+    fn reindex(&mut self, is_index: bool, name: &str) -> Result<()> {
+        let relation = self.cx().resolve(name, &|n| self.catalog.has_relation(n));
+        let missing = || match relation {
+            Some(_) if is_index => error("42809", format!("\"{}\" is not an index", short(name))),
+            Some(_) => error("42809", format!("\"{}\" is not a table or materialized view", short(name))),
+            None => match split_name(name).0 {
+                schema if name.contains('.') && system::schema_oid(&self.cx(), schema).is_none() => {
+                    error("3F000", format!("schema \"{schema}\" does not exist"))
+                }
+                _ => self.cx().stored(name).map(|_| ()),
+            },
+        };
+        let (entry, index) = if is_index {
+            let Some(index) = self.cx().resolve(name, &|n| self.catalog.table_with_index(n).is_some()) else { return missing() };
+            (self.catalog.table_with_index(&index).cloned(), Some(index))
+        } else {
+            (self.cx().find_table(name).cloned(), None)
+        };
+        let Some(entry) = entry else { return missing() };
+        self.tx.lock_table(self.db, &entry)?;
+        let mut indexes = entry.indexes.clone();
+        // The key of the rows in storage is in no list. There is nothing to build for it.
+        for own in indexes.iter_mut().filter(|i| index.as_ref().is_none_or(|name| i.name == *name)) {
+            *own = self.build_index(&entry, IndexPlan::of(own))?;
+        }
+        self.change(&entry, |t| t.indexes = indexes).map(|_| ())
     }
 
     fn duplicates(&self, entry: &Arc<TableEntry>, index: &JsonIndex) -> DovetailError {
@@ -2034,8 +2067,20 @@ impl<'d> Ddl<'d> {
         }
         let ty = columns[0].checked_sub(EXPRESSION).map_or_else(|| &entry.columns[columns[0]].ty, |i| &expressions[i].ty);
         let no_class = |method: &str| error("42704", format!("data type {ty} has no default operator class for access method \"{method}\""));
+        if create.method == IndexMethod::Hash {
+            let no = |what: &str| error("0A000", format!("access method \"hash\" does not support {what}"));
+            if create.unique {
+                return no("unique indexes");
+            }
+            if !include.is_empty() {
+                return no("included columns");
+            }
+            if columns.len() > 1 {
+                return no("multicolumn indexes");
+            }
+        }
         let kind = match create.method {
-            IndexMethod::BTree => match path {
+            IndexMethod::BTree | IndexMethod::Hash => match path {
                 Some(path) if matches!(ty, SqlType::Jsonb) => JsonIndexKind::PathExpression {
                     compiled_path: compile_or_intern_json_path(path, &self.db.json_dict),
                     path_str: path.clone(),

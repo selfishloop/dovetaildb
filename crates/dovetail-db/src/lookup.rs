@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use dovetail_common::{DovetailError, Result, TableId};
+use dovetail_common::{DovetailError, Result, TableId, Value};
 use dovetail_json::{compile_json_path, op_contains, parse_json_to_djb, DjbRef};
 use dovetail_storage::{decode_i64_key, encode_i64_key, RowView};
 
@@ -112,7 +112,7 @@ impl Database {
             &entry,
             &idx,
             |row| idx.row_matches_expr_str(&entry.schema, row, target),
-            |keys| keys.lookup_expr_str(target),
+            |keys| keys.rows_with(&idx.key_prefix(&[Value::Text(target.to_owned())])),
         )
     }
 

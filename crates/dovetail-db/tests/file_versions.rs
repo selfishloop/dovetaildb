@@ -34,11 +34,11 @@ fn an_opened_file_is_not_for_earlier_versions_anymore() {
         c.execute_sql("CREATE TABLE t(id INTEGER PRIMARY KEY, v bigint)").unwrap();
         c.execute_sql("INSERT INTO t SELECT g, g FROM generate_series(1, 1000) g").unwrap();
     }
-    assert_eq!(versions(&path), [4, 4]);
-    for old in [&[0, 1][..], &[0], &[1]] {
-        old.iter().for_each(|slot| set_version(&path, *slot, 3));
+    assert_eq!(versions(&path), [5, 5]);
+    for (old, version) in [(&[0, 1][..], 3), (&[0], 3), (&[1], 3), (&[0, 1], 4), (&[1], 4)] {
+        old.iter().for_each(|slot| set_version(&path, *slot, version));
         let db = open();
-        assert_eq!(versions(&path), [4, 4], "{old:?}");
+        assert_eq!(versions(&path), [5, 5], "{old:?}");
         let sum = Connection::new(db).execute_sql("SELECT sum(v)::bigint FROM t").unwrap().rows[0][0].clone();
         assert_eq!(sum, Value::Int64(500_500));
     }
