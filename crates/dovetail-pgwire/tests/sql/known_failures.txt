@@ -312,19 +312,8 @@ calls_functions result SELECT tstzrange(NULL::timestamp with time zone, '2024-02
 calls_operators result SELECT ||/ (-1.25)::double precision
 calls_operators result SELECT ||/ 2.5::double precision
 calls_special code SELECT extract(nothing FROM date '2024-01-01')
-calls_special code SELECT json_exists(jsonb '{"a": [1, 2]}', '$.a[*] ? (@ > 1)'), json_exists(jsonb '{"a": 1}', '$.b'), json_exists(jsonb '{"a": 1}', 'strict $.b' ERROR ON ERROR)
-calls_special code SELECT json_object('a': 1, 'a': 2 WITH UNIQUE KEYS)
-calls_special result SELECT '{"a": 1}' IS JSON, 'x' IS JSON, '[1]' IS JSON ARRAY, '{}' IS JSON OBJECT, '5' IS JSON SCALAR, '{"a": 1, "a": 2}' IS JSON WITH UNIQUE KEYS, NULL IS JSON
-calls_special result SELECT * FROM json_table(jsonb '[{"a": 1, "b": "x"}, {"a": 2}]', '$[*]' COLUMNS (n FOR ORDINALITY, a int PATH '$.a', b text PATH '$.b')) j
 calls_special result SELECT conname, pg_get_constraintdef(oid) FROM pg_constraint WHERE conrelid IN ('t'::regclass, 'c'::regclass) ORDER BY conname
 calls_special result SELECT inet_client_port() > 0, inet_server_port() > 0, inet_client_addr() IS NOT NULL, inet_server_addr() IS NOT NULL
-calls_special result SELECT json_array(1, 'a', NULL), json_array(1, NULL NULL ON NULL), json_array(), json_array(SELECT i FROM generate_series(1, 3) i ORDER BY i), json_array(1 RETURNING jsonb)
-calls_special result SELECT json_arrayagg(n ORDER BY n DESC), json_arrayagg(v RETURNING jsonb) FROM t WHERE id = 1
-calls_special result SELECT json_object('a': 1, 'b': NULL), json_object('a': 1, 'b': NULL ABSENT ON NULL), json_object('a' VALUE 1 RETURNING jsonb), json_object('{a,1,b,2}'), json_object('{a,b}', '{1,2}'), jsonb_object('{a,1}')
-calls_special result SELECT json_objectagg(n: v) FROM t
-calls_special result SELECT json_query(jsonb '{"a": [1, 2]}', '$.a'), json_query(jsonb '{"a": [1, 2]}', '$.a[*]' WITH WRAPPER), json_query(jsonb '{"a": "x"}', '$.a' OMIT QUOTES), json_query(jsonb '{}', '$.a')
-calls_special result SELECT json_scalar(5), json_scalar('x'), json_scalar(NULL), json_serialize('{"a": 1}'), json('{"a": 1}')
-calls_special result SELECT json_value(jsonb '{"a": "x"}', '$.a'), json_value(jsonb '{"a": 5}', '$.a' RETURNING int), json_value(jsonb '{"a": [1]}', '$.a'), json_value(jsonb '{}', '$.a' DEFAULT 'none' ON EMPTY)
 calls_special result SELECT localtimestamp = now()::timestamp, localtime = now()::time, pg_typeof(current_time), pg_typeof(localtime), pg_typeof(localtimestamp), pg_typeof(now())
 calls_special result SELECT obj_description('t'::regclass), obj_description('t'::regclass, 'pg_class'), col_description('t'::regclass, 2), col_description('t'::regclass, 1), shobj_description(1, 'pg_database')
 calls_special result SELECT pg_blocking_pids(pg_backend_pid()), pg_cancel_backend(-1), pg_terminate_backend(-1)
@@ -423,6 +412,8 @@ functions_system result SELECT length(uuid_generate_v4()::text)
 functions_system result SELECT pg_cancel_backend(1)
 functions_system result SELECT pg_notify('ch', 'x')
 functions_system result SHOW server_version
+json_sql result SELECT json_serialize('{"a": 1}'), json_serialize('{"a": 1}' RETURNING bytea), json_serialize('{ "a":1 }'::jsonb), json_serialize(NULL)
+json_sql result SELECT json_value(jsonb '{}', '$.a' DEFAULT 1 / 0 ON ERROR)
 queries_char code CREATE TABLE b1(x bpchar UNIQUE, n int) ;; INSERT INTO b1 VALUES('a ', 1) ;; INSERT INTO b1 VALUES('a', 2) ON CONFLICT (x) DO UPDATE SET n = 5 ;; SELECT x, n FROM b1 WHERE x = 'a  '
 queries_char result CREATE TABLE b1(x bpchar PRIMARY KEY) ;; INSERT INTO b1 VALUES('a') ;; INSERT INTO b1 VALUES('a ')
 queries_char result SELECT coalesce('a ', 'a '::char(3)), pg_typeof(coalesce('a ', 'a '::char(3))), pg_typeof(CASE WHEN true THEN 'a ' ELSE 'a '::char(3) END), greatest('a ', 'a '::char(3)), pg_typeof(greatest('a ', 'a '::char(3)))

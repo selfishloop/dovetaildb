@@ -79,11 +79,11 @@ fn binary(left: Expr, op: BinaryOp, right: Expr) -> Expr {
     Expr::BinaryOp { left: Box::new(left), op, right: Box::new(right) }
 }
 
-fn text(s: impl Into<String>) -> Expr {
+pub(super) fn text(s: impl Into<String>) -> Expr {
     Expr::Literal(Literal::String(s.into()))
 }
 
-fn cast(expr: Expr, ty: SqlType) -> Expr {
+pub(super) fn cast(expr: Expr, ty: SqlType) -> Expr {
     Expr::Cast { expr: Box::new(expr), ty }
 }
 
@@ -657,10 +657,14 @@ impl Parser {
                 }
                 Expr::call(name, args)
             }
-            _ => {
-                self.rewind(start);
-                return Ok(None);
-            }
+            "JSON_ARRAYAGG" | "JSON_OBJECTAGG" => return self.parse_json_aggregate(word == "JSON_OBJECTAGG").map(Some),
+            _ => match self.parse_json_call(word)? {
+                Some(expr) => expr,
+                None => {
+                    self.rewind(start);
+                    return Ok(None);
+                }
+            },
         };
         self.expect_token(Token::RParen)?;
         Ok(Some(expr))
@@ -756,6 +760,12 @@ impl Parser {
             }
         }
         self.expect_token(Token::RParen)?;
+        self.parse_call_end(&mut call)?;
+        Ok(Expr::Function(Box::new(call)))
+    }
+
+    /// `WITHIN GROUP`, `FILTER` and `OVER` after a call.
+    pub(super) fn parse_call_end(&mut self, call: &mut FunctionCall) -> Result<()> {
         if self.peek_kw("WITHIN") && self.peek_kw_at(1, "GROUP") {
             self.advance();
             self.advance();
@@ -782,7 +792,7 @@ impl Parser {
                 _ => WindowSpec { base: Some(self.expect_ident()?), ..WindowSpec::default() },
             });
         }
-        Ok(Expr::Function(Box::new(call)))
+        Ok(())
     }
 
     pub(super) fn parse_window_spec(&mut self) -> Result<WindowSpec> {

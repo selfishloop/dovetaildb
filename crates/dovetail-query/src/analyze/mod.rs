@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use dovetail_common::stack;
 use dovetail_common::{DovetailError, Result, SqlType, Value};
-use dovetail_sql::{At, Expr as Ast, JoinClause, JoinType, Literal, LockWait, MergeAction, SelectItem, SelectStmt, SetOpKind, Statement, TableAlias, TableFactor};
+use dovetail_sql::{At, Expr as Ast, JoinClause, JoinType, Literal, LockWait, MergeAction, SelectItem, SelectStmt, SetOpKind, Statement, TableAlias, TableFactor, ONE_COLUMN};
 
 use crate::cast::{cast_kind, common_type, CastKind};
 use crate::eval::{Database, Env};
@@ -19,6 +19,7 @@ use write::{Change, Main, Work};
 mod expr;
 pub use expr::{output_name, symbol};
 mod group;
+mod json;
 mod lock;
 pub mod view;
 pub mod write;
@@ -737,6 +738,9 @@ impl<'a> Analyzer<'a> {
                 let parent = if *lateral { around } else { &bare };
                 let mut query = self.query(query, Some(parent), ctes)?;
                 self.settle(&mut query)?;
+                if alias.name.as_deref() == Some(ONE_COLUMN) && query.columns.len() != 1 {
+                    return error("42601", "subquery must return only one column");
+                }
                 of_query(query, alias.name.as_deref().unwrap_or(""), width)
             }
             TableFactor::Functions { calls, ordinality, column_types, .. } => {

@@ -231,6 +231,7 @@ pub enum Expr {
     Subscript { array: Box<Expr>, item: SqlType, indexes: Vec<Expr> },
     Slice { array: Box<Expr>, item: SqlType, bounds: Vec<(Option<Expr>, Option<Expr>)> },
     Subquery(Box<Subquery>),
+    JsonSearch(Box<JsonSearch>),
     /// For the number of the grouping set in a column, one of the values.
     Grouping { column: usize, values: Vec<i64> },
     // Places for results of later steps, only during the analysis.
@@ -271,11 +272,43 @@ impl Clone for Expr {
             Expr::Subscript { array, item, indexes } => Expr::Subscript { array: array.clone(), item: item.clone(), indexes: indexes.clone() },
             Expr::Slice { array, item, bounds } => Expr::Slice { array: array.clone(), item: item.clone(), bounds: bounds.clone() },
             Expr::Subquery(a) => Expr::Subquery(a.clone()),
+            Expr::JsonSearch(a) => Expr::JsonSearch(a.clone()),
             Expr::Grouping { column, values } => Expr::Grouping { column: column.clone(), values: values.clone() },
             Expr::AggregateRef(a) => Expr::AggregateRef(a.clone()),
             Expr::WindowRef(a) => Expr::WindowRef(a.clone()),
             Expr::SetRef(a) => Expr::SetRef(a.clone()),
         }
+    }
+}
+
+/// `JSON_EXISTS`, `JSON_VALUE` or `JSON_QUERY`
+#[derive(Debug, Clone, PartialEq)]
+pub struct JsonSearch {
+    pub kind: SearchKind,
+    /// The document, the path, and an object with the variables or NULL.
+    pub args: [Expr; 3],
+    pub ty: SqlType,
+    /// What it gives if nothing is found or something goes wrong; `None` is an error.
+    pub on_empty: Option<Expr>,
+    pub on_error: Option<Expr>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum SearchKind {
+    Exists,
+    /// One value that is no array or object.
+    Value,
+    Query { wraps_many: bool, wraps_one: bool, omit_quotes: bool },
+}
+
+impl JsonSearch {
+    /// If the result can change with the time zone of the session.
+    fn needs_session(&self) -> bool {
+        let is_known = match &self.args[1] {
+            Expr::Const(Value::Text(path)) => !path.contains("_tz") && !(path.contains("datetime") && path.contains('?')),
+            _ => false,
+        };
+        !is_known || matches!(self.ty, SqlType::TimestampTz(_)) || self.ty.is_oid()
     }
 }
 
@@ -392,6 +425,7 @@ impl Expr {
                 }
                 q.plan.exprs(&mut |e, depth| f(e, depth + 1));
             }
+            Expr::JsonSearch(search) => search.args.iter().chain(&search.on_empty).chain(&search.on_error).for_each(|e| f(e, 0)),
         }
     }
 
@@ -455,6 +489,7 @@ impl Expr {
                 }
                 q.plan.exprs_mut(&mut |e, depth| f(e, depth + 1));
             }
+            Expr::JsonSearch(search) => search.args.iter_mut().chain(&mut search.on_empty).chain(&mut search.on_error).for_each(|e| f(e, 0)),
         }
     }
 
@@ -530,6 +565,7 @@ impl Expr {
             Expr::Subquery(_) => true,
             Expr::Call(call) => call.function.0.volatility != Volatility::Immutable,
             Expr::Cast { from, to, .. } => from.is_oid() || to.is_oid(),
+            Expr::JsonSearch(search) => search.needs_session(),
             _ => false,
         })
     }

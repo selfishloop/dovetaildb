@@ -1,0 +1,503 @@
+# PostgreSQL 18 gives the expected results; see ../sql_conformance.rs
+
+# CONSTRUCTORS
+CREATE TABLE j(id INT PRIMARY KEY, n INT, v NUMERIC(8, 2), s TEXT, d DATE, js JSON, jb JSONB) ;; INSERT INTO j VALUES(1, 10, 1.50, 'a"b', '2024-02-29', '{"a": 1}', '{"a": [1, 2, 3], "b": {"c": "x"}}'), (2, 20, NULL, 'two', NULL, '[1, 2]', '{"a": [], "b": null}'), (3, NULL, 3.25, NULL, '1999-12-31', NULL, NULL)
+= CREATE TABLE ;; INSERT 0 3
+SELECT json_object('id': id, 'n': n, 's': s, 'd': d) FROM j ORDER BY id
+= ({"id" : 1, "n" : 10, "s" : "a\\"b", "d" : "2024-02-29"}|{"id" : 2, "n" : 20, "s" : "two", "d" : null}|{"id" : 3, "n" : null, "s" : null, "d" : "1999-12-31"})
+: 114
+SELECT json_object('id' VALUE id, KEY 'n' VALUE n ABSENT ON NULL) FROM j ORDER BY id
+= !42704
+SELECT json_object('a': js, 'b': jb) FROM j ORDER BY id
+= ({"a": {"a": 1}, "b": {"a": [1, 2, 3], "b": {"c": "x"}}}|{"a": [1, 2], "b": {"a": [], "b": null}}|{"a": null, "b": null})
+: 3802
+SELECT json_object()
+= ({})
+: 114
+SELECT json_object(RETURNING jsonb)
+= ({})
+: 3802
+SELECT json_object('a': '[1]' FORMAT JSON, 'b': '[1]')
+= ({"a" : [1], "b" : "[1]"})
+: 114
+SELECT json_object('a': '[1' FORMAT JSON)
+= !22P02
+SELECT json_object('a': 1, 'a': 2)
+= ({"a" : 1, "a" : 2})
+: 114
+SELECT json_object('a': 1, 'a': 2 RETURNING jsonb)
+= ({"a": 2})
+: 3802
+SELECT json_object('a': 1, 'a': 2 WITH UNIQUE)
+= !22030
+SELECT json_object('a': 1, 'a': 2 WITH UNIQUE KEYS RETURNING jsonb)
+= !22030
+SELECT json_object('a': NULL, 'a': 2 ABSENT ON NULL WITH UNIQUE KEYS)
+= !22030
+SELECT json_object('a': 1, 'b': 2 WITHOUT UNIQUE KEYS)
+= ({"a" : 1, "b" : 2})
+: 114
+SELECT json_object(NULL: 1)
+= !22004
+SELECT json_object(1: 1, 2.5: 2, true: 3)
+= ({"1" : 1, "2.5" : 2, "true" : 3})
+: 114
+SELECT json_object(s: n) FROM j WHERE id = 1
+= ({"a\\"b" : 10})
+: 114
+SELECT json_object('a': 1 RETURNING text), json_object('a': 1 RETURNING varchar(100)), json_object('a': 1 RETURNING bytea)
+= ({"a" : 1},{"a" : 1},\\x7b226122203a20317d)
+: 25,1043,17
+SELECT json_object('a': 1 RETURNING int)
+= !42846
+SELECT json_object('a': 1 RETURNING varchar(3))
+= !22001
+SELECT json_object('a': 1 RETURNING json FORMAT JSON)
+= ({"a" : 1})
+: 114
+SELECT json_object('a': ARRAY[1, 2], 'b': ROW(1, 'x'), 'c': true, 'd': 1.50::numeric, 'e': 'x'::text, 'f': timestamp '2024-01-02 03:04:05')
+= ({"a" : [1,2], "b" : {"f1":1,"f2":"x"}, "c" : true, "d" : 1.50, "e" : "x", "f" : "2024-01-02T03:04:05"})
+: 114
+SELECT json_object('{a,1,b,2}'), json_object('{a,b}', '{1,2}'), json_object(ARRAY['a', 'b'])
+= ({"a" : "1", "b" : "2"},{"a" : "1", "b" : "2"},{"a" : "b"})
+: 114,114,114
+SELECT json_array(1, 'a', NULL, true, 2.50), json_array(1, NULL NULL ON NULL), json_array(1, NULL ABSENT ON NULL), json_array(), json_array(RETURNING jsonb)
+= ([1, "a", true, 2.50],[1, null],[1],[],[])
+: 114,114,114,114,3802
+SELECT json_array(1, 'a' RETURNING jsonb), json_array('[1]' FORMAT JSON, '[1]'), json_array(1 RETURNING text)
+= ([1, "a"],[[1], "[1]"],[1])
+: 3802,114,25
+SELECT json_array(js, jb, d) FROM j ORDER BY id
+= ([{"a": 1}, {"a": [1, 2, 3], "b": {"c": "x"}}, "2024-02-29"]|[[1, 2], {"a": [], "b": null}]|["1999-12-31"])
+: 3802
+SELECT json_array(SELECT n FROM j ORDER BY id), json_array(SELECT n FROM j ORDER BY id RETURNING jsonb)
+= ([10, 20],[10, 20])
+: 114,3802
+SELECT json_array(SELECT n FROM j WHERE false)
+= (NULL)
+: 114
+SELECT json_array(SELECT id, n FROM j)
+= !42601
+SELECT json_array(VALUES (1), (2))
+= ([1, 2])
+: 114
+SELECT json_array(SELECT s FROM j AS i WHERE i.id = j.id) FROM j ORDER BY id
+= (["a\\"b"]|["two"]|[])
+: 114
+SELECT json_arrayagg(n ORDER BY id), json_arrayagg(n ORDER BY id NULL ON NULL), json_arrayagg(n ORDER BY id DESC), json_arrayagg(n ORDER BY id DESC NULL ON NULL RETURNING jsonb) FROM j
+= ([10, 20],[10, 20, null],[20, 10],[null, 20, 10])
+: 114,114,114,3802
+SELECT json_arrayagg(n) FILTER (WHERE id < 2), json_arrayagg(n) FROM j WHERE id < 0
+= (NULL,NULL)
+: 114,114
+SELECT json_arrayagg(DISTINCT n) FROM j
+= !42601
+SELECT json_arrayagg(s RETURNING text) FROM j
+= (["a\\"b", "two"])
+: 25
+SELECT id % 2, json_arrayagg(id ORDER BY id) FROM j GROUP BY id % 2 ORDER BY 1
+= (0,[2]|1,[1, 3])
+: 23,114
+SELECT id, json_arrayagg(id) OVER (ORDER BY id) FROM j ORDER BY id
+= (1,[1]|2,[1, 2]|3,[1, 2, 3])
+: 23,114
+SELECT json_objectagg(id: n), json_objectagg(id VALUE n ABSENT ON NULL), json_objectagg(KEY id VALUE n RETURNING jsonb) FROM j
+= !42601
+SELECT json_objectagg('k': n WITH UNIQUE KEYS) FROM j
+= !22030
+SELECT json_objectagg(id: n WITH UNIQUE KEYS) FROM j
+= ({ "1" : 10, "2" : 20, "3" : null })
+: 114
+SELECT json_objectagg(id: n ABSENT ON NULL WITH UNIQUE KEYS RETURNING jsonb) FROM j
+= ({"1": 10, "2": 20})
+: 3802
+SELECT json_objectagg(s: n) FROM j
+= !22004
+SELECT json_objectagg(id: n) FILTER (WHERE id < 3) FROM j
+= ({ "1" : 10, "2" : 20 })
+: 114
+SELECT json_scalar(5), json_scalar('x'), json_scalar(NULL), json_scalar(true), json_scalar(1.50), json_scalar(date '2024-02-29'), json_scalar('{}'::jsonb)
+= (5,"x",NULL,true,1.50,"2024-02-29",{})
+: 114,114,114,114,114,114,114
+SELECT json_scalar(ARRAY[1, 2])
+= ([1,2])
+: 114
+SELECT json_serialize('{"a": 1}'), json_serialize('{"a": 1}' RETURNING bytea), json_serialize('{ "a":1 }'::jsonb), json_serialize(NULL)
+= ({"a": 1},\\x7b2261223a20317d,,NULL)
+: 25,17,25,25
+SELECT json_serialize('{')
+= !22P02
+SELECT pg_typeof(json_serialize('1')), pg_typeof(json('1')), pg_typeof(json_scalar(1)), pg_typeof(json_object('a': 1)), pg_typeof(json_array(1))
+= (text,json,json,json,json)
+: 2206,2206,2206,2206,2206
+SELECT json('{"a": 1}'), json('{"a": 1, "a": 2}'), json(NULL), json(' [1] '::text), json('[1]'::jsonb)
+= ({"a": 1},{"a": 1, "a": 2},NULL, [1] ,[1])
+: 114,114,114,114,114
+SELECT json('{"a": 1, "a": 2}' WITH UNIQUE KEYS)
+= !22030
+SELECT json('{"a": 1' )
+= !22P02
+SELECT json(5)
+= !42846
+# IS JSON
+SELECT '{"a": 1}' IS JSON, 'x' IS JSON, '[1]' IS JSON ARRAY, '{}' IS JSON OBJECT, '5' IS JSON SCALAR, '{"a": 1, "a": 2}' IS JSON WITH UNIQUE KEYS, NULL IS JSON
+= (t,f,t,t,t,f,NULL)
+: 16,16,16,16,16,16,16
+SELECT '{"a": 1, "b": {"a": 1}}' IS JSON WITH UNIQUE KEYS, '[{"a": 1}, {"a": 1}]' IS JSON WITH UNIQUE, '{"b": {"a": 1, "a": 1}}' IS JSON OBJECT WITH UNIQUE KEYS, '{"a": 1, "\u0061": 2}' IS JSON WITH UNIQUE KEYS
+= (t,t,f,f)
+: 16,16,16,16
+SELECT '{"a": 1, "a": 2}'::json IS JSON WITH UNIQUE KEYS, '{"a": 1, "a": 2}'::jsonb IS JSON WITH UNIQUE KEYS, '{"a": 1, "a": 2}' IS NOT JSON WITH UNIQUE KEYS, '{' IS NOT JSON WITH UNIQUE KEYS
+= (f,t,t,t)
+: 16,16,16,16
+SELECT id, s IS JSON, js IS JSON OBJECT, jb IS NOT JSON ARRAY FROM j ORDER BY id
+= (1,f,t,t|2,f,f,t|3,NULL,NULL,NULL)
+: 23,16,16,16
+SELECT 5 IS JSON
+= !42804
+# JSON_EXISTS
+SELECT json_exists(jsonb '{"a": [1, 2]}', '$.a[*] ? (@ > 1)'), json_exists(jsonb '{"a": 1}', '$.b'), json_exists(jsonb '{"a": 1}', 'strict $.b')
+= (t,f,f)
+: 16,16,16
+SELECT json_exists(jsonb '{"a": 1}', 'strict $.b' ERROR ON ERROR)
+= !2203A
+SELECT json_exists(jsonb '{"a": 1}', 'strict $.b' TRUE ON ERROR), json_exists(jsonb '{"a": 1}', 'strict $.b' UNKNOWN ON ERROR), json_exists(jsonb '{"a": 1}', 'strict $.b' FALSE ON ERROR)
+= (t,NULL,f)
+: 16,16,16
+SELECT json_exists(NULL::jsonb, '$'), json_exists(jsonb '1', NULL)
+= (NULL,NULL)
+: 16,16
+SELECT json_exists('{"a": 1}', '$.a'), json_exists('{"a": 1}'::json, '$.a')
+= (t,t)
+: 16,16
+SELECT json_exists('{"a": 1', '$.a')
+= !22P02
+SELECT json_exists('{"a": 1' FORMAT JSON, '$.a' TRUE ON ERROR)
+= !22P02
+SELECT json_exists(jsonb '1', '$[')
+= !42601
+SELECT json_exists(jsonb '{"a": 5}', '$.a ? (@ > $x)' PASSING 3 AS x), json_exists(jsonb '{"a": 5}', '$.a ? (@ > $x && @ < $"Y z")' PASSING 3 AS x, 5 AS "Y z")
+= (t,f)
+: 16,16
+SELECT json_exists(jsonb '{"a": 5}', '$.a ? (@ > $y)' PASSING 3 AS x)
+= !42704
+SELECT id FROM j WHERE json_exists(jb, '$.a[*] ? (@ == $n)' PASSING id AS n) ORDER BY id
+= (1)
+: 23
+SELECT json_exists(jsonb '1', '$' NULL ON ERROR)
+= !42601
+SELECT json_exists(jsonb '1', '$' TRUE ON EMPTY)
+= !42601
+# JSON_VALUE
+SELECT json_value(jsonb '{"a": "x"}', '$.a'), json_value(jsonb '{"a": 5}', '$.a' RETURNING int), json_value(jsonb '{"a": [1]}', '$.a'), json_value(jsonb '{}', '$.a' DEFAULT 'none' ON EMPTY)
+= (x,5,NULL,none)
+: 25,23,25,25
+SELECT json_value(jsonb '{"a": [1]}', '$.a' ERROR ON ERROR)
+= !2203F
+SELECT json_value(jsonb '[1, 2]', '$[*]' ERROR ON ERROR)
+= !22034
+SELECT json_value(jsonb '[1, 2]', '$[*]'), json_value(jsonb '[1, 2]', '$[*]' DEFAULT 'many' ON ERROR)
+= (NULL,many)
+: 25,25
+SELECT json_value(jsonb '{}', '$.a' ERROR ON EMPTY)
+= !22035
+SELECT json_value(jsonb '{}', '$.a' ERROR ON ERROR)
+= (NULL)
+: 25
+SELECT json_value(jsonb '{}', 'strict $.a' DEFAULT 'e' ON EMPTY DEFAULT 'r' ON ERROR), json_value(jsonb '{}', 'lax $.a' DEFAULT 'e' ON EMPTY DEFAULT 'r' ON ERROR)
+= (r,e)
+: 25,25
+SELECT json_value(jsonb '{"a": "x"}', '$.a' RETURNING int), json_value(jsonb '{"a": "x"}', '$.a' RETURNING int DEFAULT -1 ON ERROR)
+= (NULL,-1)
+: 23,23
+SELECT json_value(jsonb '{"a": "x"}', '$.a' RETURNING int ERROR ON ERROR)
+= !22P02
+SELECT json_value(jsonb '{"a": null}', '$.a'), json_value(jsonb '{"a": null}', '$.a' DEFAULT 'e' ON EMPTY DEFAULT 'r' ON ERROR), json_value(jsonb 'null', '$' ERROR ON ERROR)
+= (NULL,NULL,NULL)
+: 25,25,25
+SELECT json_value(jsonb '{"a": "2024-02-29"}', '$.a' RETURNING date), json_value(jsonb '{"a": "2024-02-29 10:11:12"}', '$.a' RETURNING timestamp), json_value(jsonb '"12:13"', '$' RETURNING time), json_value(jsonb '"1 day"', '$' RETURNING interval)
+= (2024-02-29,2024-02-29 10:11:12,12:13:00,1 day)
+: 1082,1114,1083,1186
+SELECT json_value(jsonb '1.75', '$' RETURNING int), json_value(jsonb '1.75', '$' RETURNING numeric), json_value(jsonb '1.75', '$' RETURNING numeric(3, 1)), json_value(jsonb '1.75', '$' RETURNING float8), json_value(jsonb '1.75', '$' RETURNING text)
+= (NULL,1.75,1.8,1.75,1.75)
+: 23,1700,1700,701,25
+SELECT json_value(jsonb 'true', '$'), json_value(jsonb 'true', '$' RETURNING bool), json_value(jsonb '"t"', '$' RETURNING bool), json_value(jsonb '1', '$' RETURNING bool), json_value(jsonb 'true', '$' RETURNING int)
+= (t,t,t,t,NULL)
+: 25,16,16,16,23
+SELECT json_value(jsonb '"abcdef"', '$' RETURNING varchar(3)), json_value(jsonb '"abcdef"', '$' RETURNING char(3)), json_value(jsonb '"ab"', '$' RETURNING char(4))
+= (NULL,NULL,ab  )
+: 1043,1042,1042
+SELECT json_value(jsonb '"abcdef"', '$' RETURNING varchar(3) ERROR ON ERROR)
+= !22001
+SELECT json_value(jsonb '"[1]"', '$' RETURNING jsonb), json_value(jsonb '"x"', '$' RETURNING json), json_value(jsonb '5', '$' RETURNING jsonb)
+= ("[1]","x",5)
+: 3802,114,3802
+SELECT json_value(jsonb '"5"', '$' RETURNING int), json_value(jsonb '"0b0b0b0b-0b0b-0b0b-0b0b-0b0b0b0b0b0b"', '$' RETURNING uuid), json_value(jsonb '"\\x4142"', '$' RETURNING bytea)
+= (5,0b0b0b0b-0b0b-0b0b-0b0b-0b0b0b0b0b0b,\\x4142)
+: 23,2950,17
+SELECT json_value(jsonb '{"a": [1, 2, 3]}', '$.a[$i]' PASSING 1 AS i RETURNING int), json_value(jsonb '{"a": [1, 2, 3]}', '$.a.size()'), json_value(jsonb '"x"', '$.type()')
+= (2,3,string)
+: 23,25,25
+SELECT json_value(jsonb '"2024-02-29"', '$.datetime()'), json_value(jsonb '"2024-02-29"', '$.datetime()' RETURNING date), json_value(jsonb '"2024-02-29"', '$ ? (@.datetime() > $d.datetime())' PASSING '2024-01-01' AS d)
+= (2024-02-29,2024-02-29,2024-02-29)
+: 25,1082,25
+SELECT json_value(NULL::jsonb, '$' DEFAULT 'x' ON EMPTY DEFAULT 'y' ON ERROR), json_value(jsonb '1', NULL)
+= (NULL,NULL)
+: 25,25
+SELECT json_value('{"a": 1', '$.a')
+= !22P02
+SELECT json_value('{"a": 1' FORMAT JSON, '$.a' DEFAULT 'bad' ON ERROR)
+= !22P02
+SELECT json_value(jsonb '{}', '$.a' RETURNING int DEFAULT 'x' ON EMPTY)
+= !22P02
+SELECT json_value(jsonb '{}', '$.a' RETURNING int DEFAULT 1 + 2 ON EMPTY), json_value(jsonb '{}', '$.a' RETURNING int DEFAULT '7' ON EMPTY)
+= (3,7)
+: 23,23
+SELECT json_value(jsonb '{}', '$.a' DEFAULT 1 / 0 ON ERROR)
+= !22012
+SELECT json_value(jb, '$.a' DEFAULT s ON ERROR) FROM j
+= !42804
+SELECT json_value(jb, '$.a' DEFAULT (SELECT 'x') ON ERROR) FROM j
+= !42804
+SELECT json_value(jsonb '{}', '$.a' EMPTY ARRAY ON EMPTY)
+= !42601
+SELECT json_value(jsonb '1', '$' WITH WRAPPER)
+= !42601
+SELECT json_value(jsonb '1', '$' RETURNING int[])
+= (NULL)
+: 1007
+SELECT id, json_value(jb, '$.a[0]' RETURNING int) + 1, json_value(jb, '$.b.c') FROM j ORDER BY id
+= (1,2,x|2,NULL,NULL|3,NULL,NULL)
+: 23,23,25
+SELECT sum(json_value(jb, '$.a[1]' RETURNING int)) FROM j
+= (2)
+: 20
+SELECT json_value(jb, '$.b.c') FROM j GROUP BY json_value(jb, '$.b.c') ORDER BY 1
+= (x|NULL)
+: 25
+SELECT json_value('{"a": 1}', '$.' || 'a'), json_value(jsonb '{"a": 1}', ('$.' || k)::jsonpath) FROM (VALUES ('a'), ('b')) AS t(k)
+= (1,1|1,NULL)
+: 25,25
+# JSON_QUERY
+SELECT json_query(jsonb '{"a": [1, 2]}', '$.a'), json_query(jsonb '{"a": [1, 2]}', '$.a[*]' WITH WRAPPER), json_query(jsonb '{"a": "x"}', '$.a' OMIT QUOTES), json_query(jsonb '{}', '$.a')
+= ([1, 2],[1, 2],NULL,NULL)
+: 3802,3802,3802,3802
+SELECT json_query(jsonb '[1, [2]]', '$[*]'), json_query(jsonb '[1, [2]]', '$[0]' WITH WRAPPER), json_query(jsonb '[1, [2]]', '$[1]' WITH UNCONDITIONAL ARRAY WRAPPER), json_query(jsonb '[1, [2]]', '$[1]' WITH CONDITIONAL WRAPPER), json_query(jsonb '[1, [2]]', '$[0]' WITH CONDITIONAL WRAPPER), json_query(jsonb '[1, [2]]', '$[*]' WITH CONDITIONAL ARRAY WRAPPER)
+= (NULL,[1],[[2]],[2],1,[1, [2]])
+: 3802,3802,3802,3802,3802,3802
+SELECT json_query(jsonb '[1, 2]', '$[*]' WITHOUT WRAPPER ERROR ON ERROR)
+= !22034
+SELECT json_query(jsonb '"x"', '$' KEEP QUOTES), json_query(jsonb '"x"', '$' OMIT QUOTES ON SCALAR STRING), json_query(jsonb '"x"', '$'), json_query(jsonb '"5"', '$' OMIT QUOTES)
+= ("x",NULL,"x",5)
+: 3802,3802,3802,3802
+SELECT json_query(jsonb '"x"', '$' WITH WRAPPER OMIT QUOTES)
+= !42601
+SELECT json_query(jsonb '{}', '$.a' EMPTY ON EMPTY), json_query(jsonb '{}', '$.a' EMPTY ARRAY ON EMPTY), json_query(jsonb '{}', '$.a' EMPTY OBJECT ON EMPTY), json_query(jsonb '{}', '$.a' NULL ON EMPTY), json_query(jsonb '{}', '$.a' DEFAULT '[7]' ON EMPTY)
+= ([],[],{},NULL,[7])
+: 3802,3802,3802,3802,3802
+SELECT json_query(jsonb '{}', 'strict $.a' EMPTY OBJECT ON ERROR), json_query(jsonb '{}', 'strict $.a' DEFAULT '"e"' ON ERROR)
+= ({},"e")
+: 3802,3802
+SELECT json_query(jsonb '{}', '$.a' ERROR ON EMPTY)
+= !22035
+SELECT json_query(jsonb '{"a": "x"}', '$.a' RETURNING text), json_query(jsonb '{"a": "x"}', '$.a' RETURNING text OMIT QUOTES), json_query(jsonb '{"a": [1, "b"]}', '$.a' RETURNING text), json_query(jsonb '{"a": [1, 2]}', '$.a' RETURNING json)
+= ("x",x,[1, "b"],[1, 2])
+: 25,25,25,114
+SELECT json_query(jsonb '[1, 2, null]', '$' RETURNING int[]), json_query(jsonb '["a", "b"]', '$' RETURNING text[])
+= ({1,2,NULL},{a,b})
+: 1007,1009
+SELECT json_query(jsonb '[1, "x"]', '$' RETURNING int[])
+= (NULL)
+: 1007
+SELECT json_query(jsonb '5', '$' RETURNING int), json_query(jsonb '"5"', '$' RETURNING int OMIT QUOTES)
+= (5,5)
+: 23,23
+SELECT json_query(jsonb '{"a": 1}', '$' RETURNING varchar(4)), json_query(jsonb '{"a": 1}', '$' RETURNING bytea)
+= (NULL,\\x7b2261223a20317d)
+: 1043,17
+SELECT pg_typeof(json_query(jsonb '1', '$')), pg_typeof(json_value(jsonb '1', '$')), pg_typeof(json_exists(jsonb '1', '$'))
+= (jsonb,text,boolean)
+: 2206,2206,2206
+SELECT json_query(jsonb 'null', '$'), json_query(NULL::jsonb, '$')
+= (null,NULL)
+: 3802,3802
+SELECT id, json_query(jb, '$.a[*] ? (@ > $m)' PASSING 1 AS m WITH WRAPPER) FROM j ORDER BY id
+= (1,[2, 3]|2,NULL|3,NULL)
+: 23,3802
+# JSON_TABLE
+SELECT * FROM json_table(jsonb '[{"a": 1, "b": "x"}, {"a": 2}]', '$[*]' COLUMNS (n FOR ORDINALITY, a int PATH '$.a', b text PATH '$.b')) j
+= (1,1,x|2,2,NULL)
+: 23,23,25
+SELECT * FROM json_table(jsonb '[{"a": 1, "b c": "x"}, {"a": 2}]', '$[*]' COLUMNS (a int, "b c" text))
+= (1,x|2,NULL)
+: 23,25
+SELECT * FROM json_table(jsonb '[{"a": 1}, {"a": "x"}, {}]', '$[*]' COLUMNS (a int PATH '$.a' DEFAULT -1 ON EMPTY DEFAULT -2 ON ERROR))
+= (-1|-2|1)
+: 23
+SELECT * FROM json_table(jsonb '[{"a": 1}, {"a": "x"}]', '$[*]' COLUMNS (a int PATH '$.a' ERROR ON ERROR))
+= !22P02
+SELECT * FROM json_table(jsonb '[{"a": 1}, {"a": "x"}]', '$[*]' COLUMNS (a int PATH '$.a') ERROR ON ERROR)
+= (1|NULL)
+: 23
+SELECT * FROM json_table(jsonb '[{"a": [1, 2]}, {"b": 1}]', '$[*]' COLUMNS (a jsonb PATH '$.a', w jsonb PATH '$.a[*]' WITH WRAPPER, e bool EXISTS PATH '$.a', e2 int EXISTS PATH '$.b', t text FORMAT JSON PATH '$.a', o text PATH '$.a[0]'))
+= (NULL,NULL,f,1,NULL,NULL|[1, 2],[1, 2],t,0,[1, 2],1)
+: 3802,3802,16,23,25,25
+SELECT * FROM json_table(jsonb '{"k": 1}', '$.x[*]' COLUMNS (a int PATH '$'))
+= ()
+: 23
+SELECT * FROM json_table(jsonb '{"k": 1}', 'strict $.x[*]' COLUMNS (a int PATH '$'))
+= ()
+: 23
+SELECT * FROM json_table(jsonb '{"k": 1}', 'strict $.x[*]' COLUMNS (a int PATH '$') ERROR ON ERROR)
+= !2203A
+SELECT * FROM json_table(NULL::jsonb, '$' COLUMNS (a int PATH '$'))
+= ()
+: 23
+SELECT * FROM json_table(jsonb '[{"o": 1, "items": [{"p": "a"}, {"p": "b"}]}, {"o": 2, "items": []}, {"o": 3}]', '$[*]' COLUMNS (n FOR ORDINALITY, o int PATH '$.o', NESTED PATH '$.items[*]' COLUMNS (m FOR ORDINALITY, p text PATH '$.p')))
+= (1,1,1,a|1,1,2,b|2,2,NULL,NULL|3,3,NULL,NULL)
+: 23,23,23,25
+SELECT * FROM json_table(jsonb '[{"o": 1, "x": [1, 2], "y": ["a", "b", "c"]}]', '$[*]' COLUMNS (o int PATH '$.o', NESTED '$.x[*]' COLUMNS (x int PATH '$'), NESTED PATH '$.y[*]' COLUMNS (y text PATH '$')))
+= (1,1,NULL|1,2,NULL|1,NULL,a|1,NULL,b|1,NULL,c)
+: 23,23,25
+SELECT * FROM json_table(jsonb '[{"a": [{"b": [1, 2]}, {"b": []}]}]', '$[*]' AS root COLUMNS (NESTED PATH '$.a[*]' AS a COLUMNS (i FOR ORDINALITY, NESTED PATH '$.b[*]' AS b COLUMNS (b int PATH '$'))))
+= !42712
+SELECT j.id, t.* FROM j, json_table(j.jb, '$.a[*]' COLUMNS (n FOR ORDINALITY, x int PATH '$')) AS t ORDER BY id, n
+= (1,1,1|1,2,2|1,3,3)
+: 23,23,23
+SELECT j.id, t.x FROM j LEFT JOIN json_table(j.jb, '$.a[*]' COLUMNS (x int PATH '$')) AS t ON true ORDER BY id, x
+= (1,1|1,2|1,3|2,NULL|3,NULL)
+: 23,23
+SELECT j.id, t.x FROM j JOIN LATERAL json_table(j.jb, '$.a[*]' COLUMNS (x int PATH '$')) AS t ON t.x >= 2 ORDER BY id, x
+= (1,2|1,3)
+: 23,23
+SELECT * FROM json_table(jsonb '[1, 2, 3]', '$[*] ? (@ > $min)' PASSING 1 AS min COLUMNS (x int PATH '$', y bool EXISTS PATH '$ ? (@ == $min + 1)'))
+= (2,t|3,f)
+: 23,16
+SELECT x, y FROM json_table(jsonb '[[1, 2], [3, 4]]', '$[*]' COLUMNS (a int PATH '$[0]', b int PATH '$[1]')) AS t(x, y)
+= (1,2|3,4)
+: 23,23
+SELECT sum(q * p) FROM json_table('[{"q": 2, "p": 1.5}, {"q": 1, "p": 4}]', '$[*]' COLUMNS (q int, p numeric))
+= (7.0)
+: 1700
+SELECT * FROM json_table(jsonb '1', '$' COLUMNS (a int PATH '$', a int PATH '$'))
+= !42712
+SELECT * FROM json_table(jsonb '1', '$' AS p COLUMNS (p int PATH '$'))
+= !42712
+SELECT * FROM json_table(jsonb '1', '$' COLUMNS (a FOR ORDINALITY, b FOR ORDINALITY))
+= !42601
+SELECT * FROM json_table(jsonb '[1]', '$[*]' COLUMNS ())
+= !42601
+SELECT * FROM json_table(jsonb '["abc"]', '$[*]' COLUMNS (a varchar(2) PATH '$', b char(5) PATH '$', c date PATH '$', d text PATH '$' KEEP QUOTES, e jsonb PATH '$' OMIT QUOTES))
+= (NULL,abc  ,NULL,"abc",NULL)
+: 1043,1042,1082,25,3802
+SELECT * FROM json_table(jsonb '[1]', '$[*]' COLUMNS (a int PATH '$') EMPTY ON ERROR)
+= (1)
+: 23
+SELECT * FROM json_table(jsonb '[1]', '$[*]' COLUMNS (a int PATH '$') NULL ON ERROR)
+= !42601
+SELECT count(*) FROM json_table((SELECT jsonb_agg(i) FROM generate_series(1, 5000) AS i), '$[*]' COLUMNS (i int PATH '$')) WHERE i % 7 = 0
+= (714)
+: 20
+WITH d AS (SELECT jsonb '{"r": [1, 2]}' AS doc) SELECT t.r FROM d, json_table(d.doc, '$.r[*]' COLUMNS (r int PATH '$')) AS t ORDER BY 1
+= (1|2)
+: 23
+CREATE VIEW jv AS SELECT j.id, t.x, json_value(j.jb, '$.b.c' DEFAULT 'no' ON EMPTY) AS c, json_object('id': j.id RETURNING jsonb) AS o FROM j, json_table(j.jb, '$.a[*]' COLUMNS (x int PATH '$')) AS t ;; SELECT * FROM jv ORDER BY x ;; ALTER TABLE j RENAME COLUMN jb TO doc ;; SELECT * FROM jv ORDER BY x
+= CREATE VIEW ;; (1,1,x,{"id": 1}|1,2,x,{"id": 1}|1,3,x,{"id": 1}) ;; ALTER TABLE ;; (1,1,x,{"id": 1}|1,2,x,{"id": 1}|1,3,x,{"id": 1})
+: 23,23,25,3802
+INSERT INTO j(id, n) SELECT id, n FROM json_table(jsonb '[{"id": 7, "n": 70}, {"id": 8}]', '$[*]' COLUMNS (id int, n int)) ;; SELECT id, n FROM j WHERE id > 6 ORDER BY id
+= INSERT 0 2 ;; (7,70|8,NULL)
+: 23,23
+CREATE TABLE jc(a jsonb CHECK (a IS JSON OBJECT), b text CHECK (b IS JSON), c int GENERATED ALWAYS AS (json_value(a, '$.n' RETURNING int)) STORED) ;; INSERT INTO jc(a, b) VALUES('{"n": 5}', '[]') ;; SELECT * FROM jc ;; INSERT INTO jc(a, b) VALUES('[]', '[]')
+= CREATE TABLE ;; INSERT 0 1 ;; ({"n": 5},[],5) ;; !23514
+: 3802,25,23
+CREATE INDEX ji ON jc((json_value(a, '$.n' RETURNING int))) ;; SELECT c FROM jc WHERE json_value(a, '$.n' RETURNING int) = 5
+= CREATE INDEX ;; (5)
+: 23
+SELECT json_value(1), json_query(1)
+= !42601
+SELECT value, path, passing, wrapper, "columns" FROM (VALUES (1, 2, 3, 4, 5)) AS t(value, path, passing, wrapper, columns)
+= (1,2,3,4,5)
+: 23,23,23,23,23
+# CORNERS
+SELECT json_query(jsonb 'null', '$' RETURNING text) IS NULL, json_query(jsonb 'null', '$' RETURNING int) IS NULL, json_query(jsonb 'null', '$' RETURNING text OMIT QUOTES) IS NULL
+= (f,t,f)
+: 16,16,16
+SELECT json_arrayagg(a), pg_typeof(json_arrayagg(a)), pg_typeof(json_objectagg(c: a)) FROM jc
+= ([{"n": 5}],jsonb,jsonb)
+: 3802,2206,2206
+SELECT json_value(jsonb '{}', '$.a' RETURNING varchar(2) DEFAULT 'abcd' ON EMPTY)
+= !22001
+SELECT json_value(jsonb '{}', '$.a' RETURNING int DEFAULT 1.7 ON EMPTY), json_value(jsonb '{}', '$.a' RETURNING int DEFAULT true ON EMPTY)
+= (2,1)
+: 23,23
+SELECT json_query(jsonb '{}', '$.a' RETURNING int EMPTY ARRAY ON EMPTY)
+= !42804
+SELECT json_query(jsonb '{}', '$.a' DEFAULT 5 ON EMPTY)
+= !42846
+SELECT json_value(5, '$')
+= !42846
+SELECT json_value(jsonb '1', 5)
+= !42804
+SELECT json_exists(jsonb '1', '$ ? ($x == null)' PASSING NULL::int AS x), json_exists(jsonb '1', '$ ? ($x.a == 1)' PASSING jsonb '{"a": 1}' AS x), json_exists(jsonb '1', '$ ? ($x == "a")' PASSING 'a' AS x)
+= (t,t,t)
+: 16,16,16
+SELECT * FROM json_table(jsonb '1', '$' COLUMNS (a int EXISTS, b text EXISTS PATH '$.x', c jsonb EXISTS PATH '$'))
+= (0,false,true)
+: 23,25,3802
+SELECT j.id, t.x FROM j, json_table(j.doc, '$.a[*]' COLUMNS (x int PATH '$')) AS t ORDER BY x FOR UPDATE
+= (1,1|1,2|1,3)
+: 23,23
+SELECT j.id, t.x FROM j, json_table(j.doc, '$.a[*]' COLUMNS (x int PATH '$', NESTED '$.y' COLUMNS (y int PATH '$'), NESTED '$.z' COLUMNS (z int PATH '$'))) AS t ORDER BY x FOR UPDATE OF j
+= (1,1|1,2|1,3)
+: 23,23
+SELECT j.id FROM j, json_table(j.doc, '$.a[*]' COLUMNS (x int PATH '$')) AS t FOR UPDATE OF t
+= !0A000
+SELECT json_table.x FROM json_table(jsonb '1', '$' COLUMNS (x text PATH '$'))
+= (1)
+: 25
+SELECT json_serialize('1' RETURNING int)
+= !42804
+SELECT json_value(jsonb '[1]', '$[*]' RETURNING int ERROR ON EMPTY NULL ON ERROR)
+= (1)
+: 23
+SELECT json_value(jsonb '[]', '$[*]' ERROR ON EMPTY NULL ON ERROR)
+= !22035
+SELECT json_value(jsonb '[]', '$[*]' NULL ON ERROR ERROR ON EMPTY)
+= !42601
+SELECT json_query(jsonb '{"a": "{1,2}"}', '$.a' RETURNING int[] OMIT QUOTES)
+= ({1,2})
+: 1007
+SELECT * FROM json_table(jsonb '[1, 2]', '$[*]' COLUMNS (a int PATH '$')) WITH ORDINALITY
+= !42601
+SELECT * FROM json_table(jsonb '[{"a": [1]}, {"a": 5}]', 'strict $[*]' COLUMNS (NESTED PATH 'strict $.a[*]' COLUMNS (x int PATH '$')) ERROR ON ERROR)
+= !22039
+SELECT * FROM json_table(jsonb '[{"a": [1]}, {"a": 5}]', 'strict $[*]' COLUMNS (NESTED PATH 'strict $.a[*]' COLUMNS (x int PATH '$')))
+= (1|NULL)
+: 23
+SELECT * FROM json_table(jsonb '1', '$' COLUMNS (a int PATH '$' EMPTY ARRAY ON EMPTY))
+= !42601
+SELECT * FROM json_table(jsonb '1', '$' || '' COLUMNS (a int PATH '$'))
+= !0A000
+SELECT * FROM json_table(jsonb '[{"a": [{"b": [1, 2]}, {"b": []}]}]', '$[*]' AS root COLUMNS (NESTED PATH '$.a[*]' AS pa COLUMNS (i FOR ORDINALITY, NESTED PATH '$.b[*]' AS pb COLUMNS (b int PATH '$'))))
+= (1,1|1,2|2,NULL)
+: 23,23
+SELECT json_value(jsonb '{"d": "2024-01-02"}', '$.d ? (@.datetime() < $x.datetime())' PASSING '2025-01-01' AS x)
+= (2024-01-02)
+: 25
+SELECT t.id, u.x FROM (VALUES (1), (2)) AS t(id) JOIN json_table(jsonb '[1, 2, 3]', '$[*]' COLUMNS (x int PATH '$')) AS u ON u.x = t.id ORDER BY 1
+= (1,1|2,2)
+: 23,23
+SELECT x, count(*) FROM json_table(jsonb '[1, 2, 1]', '$[*]' COLUMNS (x int PATH '$')) GROUP BY x HAVING count(*) > 1
+= (1,2)
+: 23,20
+UPDATE j SET n = t.n FROM json_table(jsonb '[{"id": 7, "n": 71}]', '$[*]' COLUMNS (id int, n int)) AS t WHERE t.id = j.id ;; SELECT n FROM j WHERE id = 7
+= UPDATE 1 ;; (71)
+: 23
+PREPARE jp(jsonb, int) AS SELECT x FROM json_table($1, '$[*] ? (@ > $m)' PASSING $2 AS m COLUMNS (x int PATH '$')) ;; EXECUTE jp('[1, 2, 3]', 1) ;; EXECUTE jp('[1, 2, 3]', 2)
+= PREPARE ;; (2|3) ;; (3)
+: 23
+SELECT json_object('a': json_object('b': json_array(1, json_object('c': 2))))
+= ({"a" : {"b" : [1, {"c" : 2}]}})
+: 114
+SELECT nested, "for" FROM json_table(jsonb '{"nested": 1, "for": 2}', '$' COLUMNS (nested int, "for" int))
+= (1,2)
+: 23,23

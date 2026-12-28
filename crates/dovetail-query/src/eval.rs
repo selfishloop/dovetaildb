@@ -404,6 +404,30 @@ impl Call {
     }
 }
 
+impl crate::plan::JsonSearch {
+    fn eval<'v>(&'v self, scope: &Scope<'v>, env: &'v Env<'v>) -> Result<Cow<'v, Value>> {
+        let [document, path, variables] = &self.args;
+        let (document, path) = (document.eval(scope, env)?, path.eval(scope, env)?);
+        let (Value::Jsonb(document), Value::Text(path)) = (&*document, &*path) else { return Ok(Cow::Owned(Value::Null)) };
+        let variables = variables.eval(scope, env)?;
+        let variables = if let Value::Jsonb(all) = &*variables { Some(&all[..]) } else { None };
+        // An error in the path itself is always one.
+        let path = crate::func::jsonpath::cached(path)?;
+        let instead = match crate::func::json::search(self.kind, document, &path, variables, &self.ty, env) {
+            Ok(Some(value)) => return Ok(Cow::Owned(value)),
+            Ok(None) => match &self.on_empty {
+                Some(instead) => instead,
+                None => return Err(DovetailError::sql("22035", "no SQL/JSON item found for specified path")),
+            },
+            Err(e) => match &self.on_error {
+                Some(instead) if crate::func::jsonpath::can_be_silenced(&e) => instead,
+                _ => return Err(e),
+            },
+        };
+        instead.eval(scope, env)
+    }
+}
+
 impl Expr {
     #[inline]
     pub fn eval<'v>(&'v self, scope: &Scope<'v>, env: &'v Env<'v>) -> Result<Cow<'v, Value>> {
@@ -482,6 +506,7 @@ impl Expr {
                 }
                 otherwise.eval(scope, env)?
             }
+            Expr::JsonSearch(search) => search.eval(scope, env)?,
             Expr::Coalesce(items) => {
                 for item in items {
                     let value = item.eval(scope, env)?;

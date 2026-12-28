@@ -1,0 +1,83 @@
+//! `JSON_TABLE`, `JSON_VALUE` and the like in what a database keeps, and statements that go very deep.
+
+use dovetail_common::Value;
+use dovetail_db::{Database, DatabaseOptions};
+use std::path::{Path, PathBuf};
+
+fn folder(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("dovetail_json_syntax_{name}_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn open(path: &Path) -> Database {
+    Database::open(path, DatabaseOptions::default()).unwrap()
+}
+
+fn number(db: &Database, sql: &str) -> i64 {
+    match db.execute_sql(sql).unwrap_or_else(|e| panic!("{sql}: {e}")).rows.remove(0).remove(0) {
+        Value::Int64(n) => n,
+        other => panic!("{sql}: {other:?}"),
+    }
+}
+
+fn code(db: &Database, sql: &str) -> String {
+    db.execute_sql(sql).map_or_else(|e| e.sqlstate().to_string(), |_| "ok".into())
+}
+
+#[test]
+fn views_checks_and_indexes_keep_it_after_a_new_start() {
+    let dir = folder("start");
+    let path = dir.join("db");
+    {
+        let db = open(&path);
+        for sql in [
+            "CREATE TABLE orders(id INT PRIMARY KEY, doc JSONB CHECK (doc IS JSON OBJECT WITH UNIQUE KEYS),
+             total INT GENERATED ALWAYS AS (json_value(doc, '$.total' RETURNING int)) STORED)",
+            "INSERT INTO orders(id, doc) SELECT i, json_object('total': i * 2, 'items': json_array(i, i + 1) RETURNING jsonb)
+             FROM generate_series(1, 2000) AS i",
+            "CREATE INDEX by_total ON orders((json_value(doc, '$.total' RETURNING int)))",
+            "CREATE VIEW items AS SELECT o.id, i.n, i.item FROM orders AS o,
+             json_table(o.doc, '$.items[*]' COLUMNS (n FOR ORDINALITY, item int PATH '$')) AS i",
+        ] {
+            assert_eq!(code(&db, sql), "ok", "{sql}");
+        }
+    }
+    let db = open(&path);
+    assert_eq!(number(&db, "SELECT count(*) FROM items"), 4000);
+    assert_eq!(number(&db, "SELECT item FROM items WHERE id = 1500 AND n = 2"), 1501);
+    assert_eq!(number(&db, "SELECT id FROM orders WHERE json_value(doc, '$.total' RETURNING int) = 300"), 150);
+    assert_eq!(number(&db, "SELECT total FROM orders WHERE id = 150"), 300);
+    assert_eq!(code(&db, "INSERT INTO orders(id, doc) VALUES(0, '[]')"), "23514");
+    assert_eq!(code(&db, "ALTER TABLE orders RENAME COLUMN doc TO document"), "ok");
+    assert_eq!(number(&db, "SELECT count(*) FROM items"), 4000);
+    drop(db);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Either an answer or an error, but not the end of the process, and not after minutes.
+#[test]
+fn deep_statements_end() {
+    let dir = folder("deep");
+    let db = open(&dir.join("db"));
+    for depth in [30, 200, 5000, 100_000] {
+        let nested = |open: &str, middle: &str, close: &str| format!("SELECT {}{middle}{}", open.repeat(depth), close.repeat(depth));
+        for sql in [
+            nested("json_object('a': ", "1", ")"),
+            nested("json_object(", "'{a,1}'", ")"),
+            nested("json_array(", "1", ")"),
+            nested("json_array(SELECT ", "1", ")"),
+            nested("json_scalar(", "1", ")"),
+            nested("json_query(", "'1'", ", '$')"),
+            format!("SELECT 1 FROM json_table('1', '$' COLUMNS ({}x int PATH '$'{}))", "NESTED '$' COLUMNS (".repeat(depth), ")".repeat(depth)),
+        ] {
+            let found = code(&db, &sql);
+            assert!(["ok", "42883", "42804", "54001", "0A000"].contains(&&found[..]), "{depth} {}: {found}", &sql[..40]);
+        }
+    }
+    let deep = format!("SELECT '{}{}' IS JSON WITH UNIQUE KEYS", "[".repeat(5000), "]".repeat(5000));
+    assert_eq!(code(&db, &deep), "ok");
+    drop(db);
+    let _ = std::fs::remove_dir_all(dir);
+}

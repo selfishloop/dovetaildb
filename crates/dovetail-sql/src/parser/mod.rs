@@ -1,6 +1,7 @@
 mod ddl;
 pub use ddl::is_path_key;
 mod expr;
+mod json;
 mod parameters;
 mod query;
 

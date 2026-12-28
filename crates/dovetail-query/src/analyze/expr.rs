@@ -3,7 +3,7 @@
 use dovetail_common::stack;
 use dovetail_common::{DovetailError, Result, SqlType, Value};
 use dovetail_sql::{
-    At, BinaryOp, Expr as Ast, FrameExclude, FrameUnits, FunctionCall, Literal, SelectStmt, UnaryOp, WindowFrameBound, WindowSpec,
+    At, BinaryOp, Expr as Ast, FrameExclude, FrameUnits, FunctionCall, JsonKind, Literal, SelectStmt, UnaryOp, WindowFrameBound, WindowSpec,
 };
 
 use super::write::MERGE_ACTION;
@@ -64,6 +64,7 @@ fn name_of(e: &Ast) -> Option<(&str, bool)> {
         Ast::Column { name, .. } | Ast::Field { name, .. } => name,
         Ast::Function(call) => match call.name.as_str() {
             "strpos" => "position",
+            "__is_json" => return None,
             name => name,
         },
         Ast::Cast { expr, ty } => return name_of(expr).filter(|n| n.1).or_else(|| Some((type_name(ty), false))),
@@ -71,6 +72,17 @@ fn name_of(e: &Ast) -> Option<(&str, bool)> {
             return else_expr.as_deref().and_then(name_of).filter(|n| n.1).or(Some(("case", false)));
         }
         Ast::Array(_) | Ast::ArraySubquery(_) => "array",
+        Ast::Json(json) => match &json.kind {
+            JsonKind::Object { .. } => "json_object",
+            JsonKind::Array { .. } => "json_array",
+            JsonKind::Aggregate(name) => name,
+            JsonKind::Scalar => "json_scalar",
+            JsonKind::Serialize => "json_serialize",
+            JsonKind::Parse { .. } | JsonKind::Document => "json",
+            JsonKind::Exists { .. } => "json_exists",
+            JsonKind::Value { .. } => "json_value",
+            JsonKind::Query { .. } => "json_query",
+        },
         Ast::Row(_) => "row",
         Ast::Exists(_) => "exists",
         Ast::ScalarSubquery(q) => match q.projection.first() {
@@ -226,7 +238,7 @@ fn connect(items: Vec<Expr>, all: bool) -> Expr {
 
 fn is_json_builder(name: &str) -> bool {
     matches!(
-        name,
+        name.trim_end_matches("_strict").trim_end_matches("_unique"),
         "to_json" | "to_jsonb" | "row_to_json" | "json_agg" | "jsonb_agg" | "json_build_object" | "jsonb_build_object"
             | "json_build_array" | "jsonb_build_array" | "json_object_agg" | "jsonb_object_agg"
     )
@@ -339,6 +351,7 @@ impl Analyzer<'_> {
                 Typed::new(self.cast(value, ty, CastKind::Explicit)?, ty.clone())
             }
             Ast::Function(call) => self.function(call, ctx)?,
+            Ast::Json(json) => self.json(json, ctx)?,
             Ast::Case { operand, when_then, else_expr } => self.case(operand.as_deref(), when_then, else_expr.as_deref(), ctx)?,
             Ast::Array(items) => self.array(items, None, ctx)?,
             Ast::Row(items) => {
@@ -486,7 +499,7 @@ impl Analyzer<'_> {
     }
 
     /// The JSON text of a row that is an argument of a function such as `to_json`.
-    fn json_row(&self, e: &Ast, ctx: &mut Ctx) -> Result<Option<Typed>> {
+    pub(super) fn json_row(&self, e: &Ast, ctx: &mut Ctx) -> Result<Option<Typed>> {
         let fields: Vec<(String, Typed)> = match e {
             Ast::Row(items) => {
                 let named = items.iter().enumerate().map(|(i, e)| Ok((format!("f{}", i + 1), self.expr(e, ctx)?)));
@@ -1018,6 +1031,16 @@ impl Analyzer<'_> {
                     let whens = vec![(equal.expr, Expr::Const(Value::Null))];
                     Ok(Typed::new(this.fold(Expr::Case { whens, otherwise: Box::new(first.expr) }, true), first.ty))
                 });
+            }
+            "__is_json" => {
+                let mut values = plain(self, ctx)?;
+                let ty = &values[0].ty;
+                if *ty == SqlType::Bytea {
+                    values[0] = self.utf8(values[0].clone())?;
+                } else if !ty.is_string() && !matches!(ty, SqlType::Json | SqlType::Jsonb | SqlType::Unknown) {
+                    return error("42804", format!("cannot use type {ty} in IS JSON predicate"));
+                }
+                return self.call(name, values);
             }
             "merge_action" if call.args.is_empty() => {
                 return self.column(Some(MERGE_ACTION), "action", At::NOWHERE, ctx).or_else(|_| {

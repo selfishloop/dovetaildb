@@ -382,7 +382,7 @@ impl Parser {
     }
 
     /// `[AS] name [(column, ..)]`, and types for the columns of a function.
-    fn parse_table_alias(&mut self, types: Option<&mut Vec<SqlType>>) -> Result<TableAlias> {
+    pub(super) fn parse_table_alias(&mut self, types: Option<&mut Vec<SqlType>>) -> Result<TableAlias> {
         if let (Some(types), true) = (types, self.peek_kw("AS") || matches!(self.peek(), Token::Ident(_) | Token::Quoted(_))) {
             // `AS alias(column type, ..)` or `AS (column type, ..)`
             let start = self.position();
@@ -429,6 +429,9 @@ impl Parser {
             let joins = self.parse_joins(false)?;
             self.expect_token(Token::RParen)?;
             return Ok(TableFactor::Nested { from, joins, alias: self.parse_table_alias(None)? });
+        }
+        if self.peek_kw("JSON_TABLE") && self.peek_at(1) == &Token::LParen {
+            return self.parse_json_table();
         }
         let calls = if self.consume_kws(&["ROWS", "FROM"]) {
             self.expect_token(Token::LParen)?;

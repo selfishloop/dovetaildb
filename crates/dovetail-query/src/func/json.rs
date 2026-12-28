@@ -1,5 +1,7 @@
 //! Functions of `json`, which keeps its text as it was written, and of `jsonb`.
 
+use std::collections::HashSet;
+
 use dovetail_common::datetime::{format_date, format_timestamp_json};
 use dovetail_common::{DovetailError, Result, SqlType, Value};
 use dovetail_json::{
@@ -10,6 +12,8 @@ use dovetail_json::{
 use super::{jsonpath, Args, Def, SetDef};
 use crate::array::Array;
 use crate::cast::{parse, value_text, Names};
+use crate::eval::Env;
+use crate::plan::SearchKind;
 
 fn text(s: impl Into<String>) -> Result<Value> {
     Ok(Value::Text(s.into()))
@@ -562,6 +566,135 @@ fn path_rows(a: &Args, use_zone: bool, emit: &mut dyn FnMut(Vec<Value>) -> Resul
     Ok(())
 }
 
+/// The first key that an object somewhere in a valid JSON text has twice.
+fn repeated_key(s: &str) -> Result<Option<String>> {
+    let bytes = s.as_bytes();
+    // The keys of the objects around, and nothing for an array.
+    let mut around: Vec<Option<HashSet<String>>> = vec![];
+    let (mut i, mut is_key) = (0, false);
+    while i < bytes.len() {
+        match bytes[i] {
+            b'{' => {
+                around.push(Some(HashSet::new()));
+                is_key = true;
+            }
+            b'[' => {
+                around.push(None);
+                is_key = false;
+            }
+            b'}' | b']' => _ = around.pop(),
+            b',' => is_key = matches!(around.last(), Some(Some(_))),
+            b':' => is_key = false,
+            b'"' => {
+                let end = value_end(bytes, i);
+                if let (true, Some(Some(keys))) = (is_key, around.last_mut()) {
+                    let key = raw_string(&s[i..end])?;
+                    if keys.contains(&key) {
+                        return Ok(Some(key));
+                    }
+                    keys.insert(key);
+                }
+                i = end;
+                continue;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    Ok(None)
+}
+
+/// The keys of `JSON_OBJECT` and where their values are.
+fn constructed_fields(a: &Args) -> Result<Vec<(String, usize)>> {
+    let (strict, unique) = (a.bool(0)?, a.bool(1)?);
+    let (mut fields, mut known) = (vec![], HashSet::new());
+    for i in (2..a.len()).step_by(2) {
+        if a.is_null(i) {
+            return Err(DovetailError::sql("22004", "null value not allowed for object key"));
+        }
+        let key = key_text(a.value(i), &a.types[i], a.env)?;
+        if unique && !known.insert(key.clone()) {
+            return Err(DovetailError::sql("22030", format!("duplicate JSON object key value: \"{key}\"")));
+        }
+        if !strict || !a.is_null(i + 1) {
+            fields.push((key, i + 1));
+        }
+    }
+    Ok(fields)
+}
+
+fn constructed_items(a: &Args) -> Result<Vec<usize>> {
+    let strict = a.bool(0)?;
+    Ok((1..a.len()).filter(|i| !strict || !a.is_null(*i)).collect())
+}
+
+/// What `JSON_QUERY` and the columns of `JSON_TABLE` make of a value.
+fn returned(doc: Doc<'_>, omit_quotes: bool, ty: &SqlType, names: &dyn Names) -> Result<Value> {
+    if omit_quotes && doc.kind() == "string" {
+        return match doc.text()? {
+            Value::Text(s) => parse(&s, ty, false, names),
+            other => Ok(other),
+        };
+    }
+    match ty {
+        SqlType::Bytea => Ok(Value::Blob(doc.json_text().into_bytes())),
+        ty if ty.is_string() => parse(&doc.json_text(), ty, false, names),
+        SqlType::Json | SqlType::Jsonb if doc.kind() == "null" => parse("null", ty, false, names),
+        SqlType::Array(_) if !matches!(doc.kind(), "array" | "null") => {
+            Err(DovetailError::sql("22P02", "expected JSON array"))
+        }
+        SqlType::Int4 if doc.kind() == "boolean" => Ok(Value::Int64((doc.json_text() == "true") as i64)),
+        _ => doc.convert(ty, names),
+    }
+}
+
+/// A JSON text in another type.
+pub fn made(json: &str, ty: &SqlType, names: &dyn Names) -> Result<Value> {
+    returned(Doc::Raw(json), false, ty, names)
+}
+
+/// The value that `JSON_EXISTS`, `JSON_VALUE` or `JSON_QUERY` finds. `None` if there is none.
+pub fn search(
+    kind: SearchKind, document: &[u8], path: &jsonpath::Path, variables: Option<&[u8]>, ty: &SqlType, env: &Env,
+) -> Result<Option<Value>> {
+    let clock = jsonpath::SessionClock { zone: env.zone(), now: env.now(), use_zone: true };
+    let found = path.query(DjbRef::new(document)?, variables.map(DjbRef::new).transpose()?, env.dict(), clock)?;
+    let (wraps_many, wraps_one, omit_quotes) = match kind {
+        SearchKind::Exists => {
+            return Ok(Some(match ty {
+                SqlType::Bool => Value::Bool(!found.is_empty()),
+                _ => made(if found.is_empty() { "false" } else { "true" }, ty, env)?,
+            }));
+        }
+        SearchKind::Value => (false, false, false),
+        SearchKind::Query { wraps_many, wraps_one, omit_quotes } => (wraps_many, wraps_one, omit_quotes),
+    };
+    let array;
+    let one = match &found[..] {
+        [] => return Ok(None),
+        [one] if !wraps_one => one,
+        all if wraps_many => {
+            array = build_array(all.iter().map(Vec::as_slice));
+            &array
+        }
+        _ => return Err(DovetailError::sql("22034", "JSON path expression must return single item")),
+    };
+    let doc = Doc::Binary(DjbRef::new(one)?, env.dict());
+    if kind != SearchKind::Value {
+        return returned(doc, omit_quotes, ty, env).map(Some);
+    }
+    Ok(Some(match (doc.kind(), ty) {
+        ("array" | "object", _) => return Err(DovetailError::sql("2203F", "JSON path expression must return single scalar item")),
+        ("null", _) => Value::Null,
+        (_, SqlType::Json | SqlType::Jsonb) => doc.convert(ty, env)?,
+        ("boolean", _) => parse(&doc.json_text()[..1], ty, false, env)?,
+        _ => match doc.text()? {
+            Value::Text(s) => parse(&s, ty, false, env)?,
+            other => other,
+        },
+    }))
+}
+
 const BOTH: &str = "json;jsonb";
 const PATH_ARGS: &str = "jsonb,jsonpath;jsonb,jsonpath,jsonb;jsonb,jsonpath,jsonb,bool";
 
@@ -598,9 +731,6 @@ pub const FUNCTIONS: &[Def] = &[
         Ok(Value::Jsonb(json::jsonb_insert(a.json(0)?, &strs(&path), a.json(2)?, after, a.env.dict())?))
     }),
     ("__is_json", "text,text,bool;json,text,bool;jsonb,text,bool", "bool", |a| {
-        if a.bool(2)? {
-            return Err(DovetailError::unsupported("IS JSON WITH UNIQUE KEYS"));
-        }
         let parsed;
         let bytes = match a.value(0) {
             Value::Jsonb(bytes) => bytes,
@@ -612,6 +742,9 @@ pub const FUNCTIONS: &[Def] = &[
                 Err(_) => return Ok(Value::Bool(false)),
             },
         };
+        if a.bool(2)? && a.types[0] != SqlType::Jsonb && repeated_key(a.text(0)?)?.is_some() {
+            return Ok(Value::Bool(false));
+        }
         let kind = DjbRef::new(bytes)?.type_name();
         Ok(Value::Bool(match a.text(1)? {
             "value" => true,
@@ -667,16 +800,40 @@ pub const FUNCTIONS: &[Def] = &[
         }
         text(out + "]")
     }),
-    // `JSON_ARRAY(..)` leaves out NULL.
-    ("?~json_array", "variadic any", "json", |a| {
-        let mut out = String::from("[");
-        for (value, ty) in a.values.iter().map(|v| &**v).zip(a.types).filter(|(v, _)| **v != Value::Null) {
+    // The first arguments are flags: if NULL is left out, and if every key may occur only once.
+    ("?~__json_object", "bool,bool,variadic any", "json", |a| {
+        let mut out = String::from("{");
+        for (key, i) in constructed_fields(a)? {
             if out.len() > 1 {
                 out.push_str(", ");
             }
-            push_json(value, ty, a.env, &mut out);
+            push_json_string(&key, &mut out);
+            out.push_str(" : ");
+            push_json(a.value(i), &a.types[i], a.env, &mut out);
+        }
+        text(out + "}")
+    }),
+    ("?~__jsonb_object", "bool,bool,variadic any", "jsonb", |a| {
+        let fields = constructed_fields(a)?.into_iter().map(|(key, i)| Ok((key, to_jsonb(a.value(i), &a.types[i], a.env)?)));
+        Ok(Value::Jsonb(object(fields.collect::<Result<_>>()?, a.env.dict())))
+    }),
+    ("?~__json_array", "bool,variadic any", "json", |a| {
+        let mut out = String::from("[");
+        for i in constructed_items(a)? {
+            if out.len() > 1 {
+                out.push_str(", ");
+            }
+            push_json(a.value(i), &a.types[i], a.env, &mut out);
         }
         text(out + "]")
+    }),
+    ("?~__jsonb_array", "bool,variadic any", "jsonb", |a| {
+        let items = constructed_items(a)?.into_iter().map(|i| to_jsonb(a.value(i), &a.types[i], a.env)).collect::<Result<Vec<_>>>()?;
+        Ok(Value::Jsonb(build_array(items.iter().map(Vec::as_slice))))
+    }),
+    ("__json_unique", "json", "json", |a| match repeated_key(a.text(0)?)? {
+        Some(_) => Err(DovetailError::sql("22030", "duplicate JSON object key value")),
+        None => Ok(a.value(0).clone()),
     }),
     ("?~jsonb_build_array", "variadic any", "jsonb", |a| {
         let items = a.values.iter().map(|v| &**v).zip(a.types).map(|(v, ty)| to_jsonb(v, ty, a.env)).collect::<Result<Vec<_>>>()?;
@@ -712,19 +869,6 @@ pub const FUNCTIONS: &[Def] = &[
     ("~jsonb_path_query_array_tz", PATH_ARGS, "jsonb", |a| path_array(a, true)),
     ("jsonb_path_query_first", PATH_ARGS, "jsonb", |a| path_first(a, false)),
     ("~jsonb_path_query_first_tz", PATH_ARGS, "jsonb", |a| path_first(a, true)),
-    ("json_exists", "jsonb,jsonpath", "bool", |a| {
-        Ok(Value::Bool(query(a, true)?.is_some_and(|found| !found.is_empty())))
-    }),
-    ("json_value", "jsonb,jsonpath", "text", |a| match query(a, true)?.unwrap_or_default().as_slice() {
-        [one] if !matches!(DjbRef::new(one)?.tag(), DjbTag::Array | DjbTag::Object) => {
-            Doc::Binary(DjbRef::new(one)?, a.env.dict()).text()
-        }
-        _ => Ok(Value::Null),
-    }),
-    ("json_query", "jsonb,text", "jsonb", |a| match query(a, true)?.unwrap_or_default().as_slice() {
-        [one] => Ok(Value::Jsonb(one.clone())),
-        _ => Ok(Value::Null),
-    }),
 ];
 
 type Emit<'e> = &'e mut dyn FnMut(Vec<Value>) -> Result<bool>;
@@ -801,6 +945,21 @@ fn records(a: &Args, emit: Emit) -> Result<()> {
 }
 
 pub const SETS: &[SetDef] = &[
+    // What the path of a `JSON_TABLE` finds. The last argument tells if errors are to be seen.
+    ("__json_items", "jsonb,jsonpath,jsonb,bool", "item jsonb", |a, emit| {
+        let path = jsonpath::cached(a.text(1)?)?;
+        let clock = jsonpath::SessionClock { zone: a.env.zone(), now: a.env.now(), use_zone: true };
+        let found = match path.query(a.json(0)?, Some(a.json(2)?), a.env.dict(), clock) {
+            Err(e) if !a.bool(3)? && jsonpath::can_be_silenced(&e) => vec![],
+            found => found?,
+        };
+        for item in found {
+            if !emit(vec![Value::Jsonb(item)])? {
+                break;
+            }
+        }
+        Ok(())
+    }),
     ("json_array_elements", "json", "value json", |a, emit| elements(a, false, emit)),
     ("jsonb_array_elements", "jsonb", "value jsonb", |a, emit| elements(a, false, emit)),
     ("json_array_elements_text", "json", "value text", |a, emit| elements(a, true, emit)),

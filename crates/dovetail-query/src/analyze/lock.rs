@@ -79,6 +79,7 @@ impl Analyzer<'_> {
         };
         let inner = || own().map(|clause| LockClause { of: vec![], ..clause.clone() });
         match factor {
+            factor if factor.is_json_table() => refused("table function")?,
             TableFactor::Subquery { query, .. } => query.locks.extend(inner()),
             TableFactor::Nested { from, joins, .. } => {
                 self.hand_on(from, locks, ctes)?;

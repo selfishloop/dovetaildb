@@ -157,6 +157,20 @@ A statement may have 5000 levels, JSON 500; deeper ones get `54001`. Functions t
 the stack is left and go on in a new one (`dovetail_common::stack`). Builds without optimization need much more stack
 for each level, so their limits are 500 and 200.
 
+## JSON with words of its own
+
+The syntax of the SQL standard, as in PostgreSQL 18:
+
+| What | |
+|---|---|
+| `JSON_TABLE(doc, path COLUMNS (..))` | rows from a document, with `FOR ORDINALITY`, `EXISTS`, `NESTED PATH`, defaults and `PASSING` |
+| `JSON_VALUE`, `JSON_QUERY`, `JSON_EXISTS` | one value, a part, or a test, with `RETURNING`, `ON EMPTY` and `ON ERROR` |
+| `JSON_OBJECT`, `JSON_ARRAY`, `JSON_OBJECTAGG`, `JSON_ARRAYAGG` | with `NULL` or `ABSENT ON NULL`, `WITH UNIQUE KEYS` and `RETURNING` |
+| `JSON`, `JSON_SCALAR`, `JSON_SERIALIZE`, `IS JSON` | conversions and tests |
+
+Two answers differ on purpose: `json_serialize` of a `jsonb` gives its text, where PostgreSQL 18 gives an empty one, and
+a `DEFAULT` that cannot be calculated is an error only if it is needed.
+
 ## Files of older versions
 
 Files of 0.2.0-beta.1 and 0.2.0-beta.2 are opened and upgraded, also after a crash. Older versions cannot open them

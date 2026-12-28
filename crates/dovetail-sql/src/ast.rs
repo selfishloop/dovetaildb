@@ -883,6 +883,63 @@ pub struct FunctionCall {
     pub over: Option<WindowSpec>,
 }
 
+/// The name of a table that stands for a query which must have one column.
+pub const ONE_COLUMN: &str = "__one_column";
+
+/// `JSON_OBJECT`, `JSON_VALUE` and the like, which have words of their own between their arguments.
+#[derive(Debug, Clone, PartialEq)]
+pub struct JsonExpr {
+    pub kind: JsonKind,
+    pub args: Vec<Expr>,
+    pub returning: Option<SqlType>,
+}
+
+impl JsonExpr {
+    /// Instead of the names of variables, if the argument is an object that has all of them.
+    pub const ALL_VARIABLES: &'static str = "*";
+}
+
+/// The searches have a document, a path and the values of the variables `names` as arguments.
+#[derive(Debug, Clone, PartialEq)]
+pub enum JsonKind {
+    /// Keys and values take turns. With `strict` those that are NULL are left out.
+    Object { strict: bool, unique: bool },
+    Array { strict: bool },
+    /// The argument is a call of `json_agg` or one of its relatives. This is the name for the result.
+    Aggregate(&'static str),
+    Scalar,
+    Serialize,
+    /// `JSON(text)` and `text FORMAT JSON`
+    Parse { unique: bool },
+    /// Anything that can be searched, as `jsonb`.
+    Document,
+    Exists { names: Vec<String>, on_error: JsonChoice },
+    Value { names: Vec<String>, on_empty: JsonChoice, on_error: JsonChoice },
+    Query { names: Vec<String>, wrapper: JsonWrapper, omit_quotes: bool, on_empty: JsonChoice, on_error: JsonChoice },
+}
+
+/// What a search gives if it finds nothing or fails.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub enum JsonChoice {
+    #[default]
+    Null,
+    Error,
+    Bool(bool),
+    Array,
+    Object,
+    Default(Expr),
+}
+
+/// If `JSON_QUERY` puts an array around what it finds.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub enum JsonWrapper {
+    #[default]
+    Without,
+    /// Unless it is one value.
+    Conditional,
+    Always,
+}
+
 #[derive(Debug, PartialEq)]
 pub enum Expr {
     Literal(Literal),
@@ -914,6 +971,7 @@ pub enum Expr {
     /// `(row).field`
     Field { expr: Box<Expr>, name: String },
     Collate { expr: Box<Expr>, collation: String },
+    Json(Box<JsonExpr>),
     /// `DEFAULT` in place of a value
     Default,
 }
@@ -950,6 +1008,7 @@ impl Clone for Expr {
             Expr::Slice { expr, low, high } => Expr::Slice { expr: expr.clone(), low: low.clone(), high: high.clone() },
             Expr::Field { expr, name } => Expr::Field { expr: expr.clone(), name: name.clone() },
             Expr::Collate { expr, collation } => Expr::Collate { expr: expr.clone(), collation: collation.clone() },
+            Expr::Json(a) => Expr::Json(a.clone()),
             Expr::Default => Expr::Default,
         }
     }
@@ -1013,6 +1072,16 @@ impl Expr {
                 else_expr.iter().for_each(|e| f(e));
             }
             Expr::Array(items) | Expr::Row(items) => items.iter().for_each(f),
+            Expr::Json(json) => {
+                json.args.iter().for_each(&mut *f);
+                if let JsonKind::Value { on_empty, on_error, .. } | JsonKind::Query { on_empty, on_error, .. } = &json.kind {
+                    for choice in [on_empty, on_error] {
+                        if let JsonChoice::Default(e) = choice {
+                            f(e);
+                        }
+                    }
+                }
+            }
             Expr::Subscript { expr, index } => {
                 f(expr);
                 f(index);
