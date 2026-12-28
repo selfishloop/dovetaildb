@@ -22,6 +22,7 @@ use dovetail_storage::encode_i64_key;
 use dovetail_txn::lock_manager::{note_blocker, take_blocker};
 use dovetail_txn::Snapshot;
 
+use crate::notify::Requests;
 use crate::catalog::{quote_name, Catalog, Change, Position, Sequence, TableEntry};
 use crate::read::Part;
 use crate::rules::{plan_table, storage_of, Rules};
@@ -191,7 +192,14 @@ pub(crate) struct Session {
     pub triggers: RefCell<CompiledTriggers>,
     /// Where the running statement notes what it does, for `EXPLAIN ANALYZE`.
     pub profile: RefCell<Option<Arc<Profile>>>,
+    /// What the transaction wants of channels when it commits.
+    pub requests: RefCell<Requests>,
+    /// If the session listens to channels, or messages wait for it.
+    pub is_listening: Cell<bool>,
 }
+
+/// How many settings the transaction had changed, and what it had wanted of channels.
+pub(crate) type SessionMark = (usize, usize);
 
 impl Session {
     /// How long the settings let a statement wait for locks, or `None` if they say nothing.
@@ -277,6 +285,8 @@ impl Session {
             has_locked: Cell::new(false),
             triggers: RefCell::default(),
             profile: RefCell::default(),
+            requests: RefCell::default(),
+            is_listening: Cell::new(false),
         }
     }
 
@@ -299,6 +309,8 @@ impl Session {
             has_locked: Cell::new(false),
             triggers: RefCell::default(),
             profile: RefCell::default(),
+            requests: RefCell::default(),
+            is_listening: Cell::new(false),
         }
     }
 
@@ -389,11 +401,12 @@ impl Session {
     }
 
     /// A point that [`Session::undo_to`] can go back to.
-    pub fn mark(&self) -> usize {
-        self.changed.borrow().len()
+    pub fn mark(&self) -> SessionMark {
+        (self.changed.borrow().len(), self.requests.borrow().len())
     }
 
-    pub fn undo_to(&self, mark: usize) {
+    pub fn undo_to(&self, (mark, requests): SessionMark) {
+        self.requests.borrow_mut().truncate(requests);
         for (name, before, _) in self.changed.borrow_mut().drain(mark..).rev() {
             self.put_back(name, before);
         }

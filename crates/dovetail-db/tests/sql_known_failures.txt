@@ -321,7 +321,6 @@ calls_special result SELECT pg_column_size(1), pg_column_size(1::bigint), pg_col
 calls_special result SELECT pg_get_function_arguments('upper(text)'::regprocedure), pg_get_function_identity_arguments('upper(text)'::regprocedure), pg_get_function_result('upper(text)'::regprocedure)
 calls_special result SELECT pg_get_viewdef('w'::regclass)
 calls_special result SELECT pg_get_viewdef('w'::regclass, true)
-calls_special result SELECT pg_notify('x', 'y') IS NOT NULL
 calls_special result SELECT pg_relation_filenode('t') > 0, pg_relation_filenode('w'), pg_relation_is_publishable('t'), pg_relation_is_publishable('w'), pg_tablespace_location(1663)
 calls_special result SELECT pg_table_is_visible('t'::regclass), pg_type_is_visible('int4'::regtype), pg_function_is_visible('upper(text)'::regprocedure), pg_table_is_visible(1)
 calls_special result SELECT pg_typeof(1), pg_typeof('x'), pg_typeof(NULL), pg_typeof(1.5), pg_typeof('x'::varchar(3)), pg_typeof(ARRAY[1]), pg_typeof(true), pg_typeof(1::float4), pg_typeof('{}'::json), pg_typeof('t'::regclass)
@@ -413,7 +412,6 @@ functions_cond_cast result SELECT '101'::bit(3)
 functions_cond_cast result SELECT '[1,5)'::int4range @> 3
 functions_cond_cast result SELECT length(X'616263')
 functions_numeric result SELECT cbrt(27::float8)
-functions_system result LISTEN ch
 functions_system result SELECT char(65)
 functions_system result SELECT current_catalog
 functions_system result SELECT current_schema(), current_database()
@@ -421,7 +419,6 @@ functions_system result SELECT fts_match('the quick fox', 'fox')
 functions_system result SELECT fts_rank('the quick fox', 'fox') > 0
 functions_system result SELECT length(uuid_generate_v4()::text)
 functions_system result SELECT pg_cancel_backend(1)
-functions_system result SELECT pg_notify('ch', 'x')
 functions_system result SHOW server_version
 json_sql result SELECT json_serialize('{"a": 1}'), json_serialize('{"a": 1}' RETURNING bytea), json_serialize('{ "a":1 }'::jsonb), json_serialize(NULL)
 json_sql result SELECT json_value(jsonb '{}', '$.a' DEFAULT 1 / 0 ON ERROR)
@@ -462,8 +459,6 @@ queries_txn result EXPLAIN ANALYZE SELECT * FROM d WHERE id=1
 queries_txn result EXPLAIN DELETE FROM d ;; SELECT count(*) FROM d
 queries_txn result EXPLAIN SELECT * FROM d WHERE id=1
 queries_txn result EXPLAIN VERBOSE SELECT 1
-queries_txn result LISTEN ch
-queries_txn result NOTIFY ch
 queries_txn result PREPARE TRANSACTION 'x'
 queries_txn result SELECT 1; SELECT 2
 queries_txn result VACUUM

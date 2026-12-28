@@ -7,11 +7,12 @@ use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::thread::JoinHandle;
 use std::time::Duration;
 
 use dovetail_common::{DovetailError, QueryCancelGuard, Result, SqlType, Value};
-use dovetail_db::{Args, Connection, Notice, PreparedStatement, Sink, SqlRowCursor};
+use dovetail_db::{Args, Connection, Notice, Notification, PreparedStatement, Sink, SqlRowCursor};
 use dovetail_query::cast::Names;
 use dovetail_sql::{parse_sql_batch, CopyDirection, CopyStmt, Expr, Statement, TransactionModes};
 
@@ -44,14 +45,96 @@ fn violation(e: io::Error) -> DovetailError {
 /// What is sent to the client.
 struct Output<W> {
     buf: Vec<u8>,
-    to: W,
+    line: Arc<Mutex<Line<W>>>,
     /// The client is gone.
     is_broken: bool,
 }
 
+struct Line<W> {
+    to: W,
+    /// The client has its turn outside of a transaction. Only then may a [`Messenger`] write.
+    is_idle: bool,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+impl<W: Write> Line<W> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
+        self.to.write_all(bytes).and_then(|()| self.to.flush())
+    }
+}
+
+/// What a [`Messenger`] waits for.
+#[derive(Default)]
+struct Signal {
+    /// If there are messages, and if the connection ends.
+    state: Mutex<(bool, bool)>,
+    changed: Condvar,
+}
+
+impl Signal {
+    fn set(&self, f: impl FnOnce(&mut (bool, bool))) {
+        f(&mut lock(&self.state));
+        self.changed.notify_one();
+    }
+
+    /// Returns false at the end.
+    fn wait(&self) -> bool {
+        let mut state = lock(&self.state);
+        while !state.0 && !state.1 {
+            state = self.changed.wait(state).unwrap_or_else(|e| e.into_inner());
+        }
+        state.0 = false;
+        !state.1
+    }
+}
+
+/// A thread that sends messages of `NOTIFY` to a client that listens and has nothing else to do, while
+/// the thread of the connection waits for the client. Without `LISTEN` there is none.
+struct Messenger {
+    signal: Arc<Signal>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Messenger {
+    fn start<W: Write + Send + 'static>(conn: &mut Connection, line: Arc<Mutex<Line<W>>>) -> io::Result<Messenger> {
+        let signal = Arc::new(Signal::default());
+        let (inbox, own) = (conn.inbox(), signal.clone());
+        let work = move || {
+            while own.wait() {
+                let mut line = lock(&line);
+                // Else the connection itself sends them before the next turn of the client.
+                if line.is_idle {
+                    // If the client is gone, the other thread notices it.
+                    let _ = line.write(&messages(inbox.take()));
+                }
+            }
+        };
+        let thread = std::thread::Builder::new().name("dovetail-notify".into()).stack_size(256 << 10).spawn(work)?;
+        let wake = signal.clone();
+        conn.on_notification(Arc::new(move || wake.set(|state| state.0 = true)));
+        Ok(Messenger { signal, thread: Some(thread) })
+    }
+}
+
+impl Drop for Messenger {
+    fn drop(&mut self) {
+        self.signal.set(|state| state.1 = true);
+        self.thread.take().map(JoinHandle::join);
+    }
+}
+
+fn messages(all: Vec<Notification>) -> Vec<u8> {
+    let mut out = vec![];
+    all.iter().for_each(|message| wire::put_notification(&mut out, message));
+    out
+}
+
 impl<W: Write> Output<W> {
     fn send(&mut self) -> io::Result<()> {
-        let result = self.to.write_all(&self.buf).and_then(|()| self.to.flush());
+        let result = lock(&self.line).write(&self.buf);
         self.buf.clear();
         self.is_broken |= result.is_err();
         result
@@ -275,7 +358,7 @@ pub fn handle_unix_client(
 }
 
 /// Serves a client on any kind of stream. `set_limit` sets how long reading may take.
-pub fn handle_client_io<R: Read, W: Write>(
+pub fn handle_client_io<R: Read, W: Write + Send + 'static>(
     mut input: BufReader<R>,
     to: W,
     set_limit: &dyn Fn(Option<Duration>),
@@ -284,7 +367,8 @@ pub fn handle_client_io<R: Read, W: Write>(
     active: Arc<AtomicUsize>,
     cancels: CancelRegistry,
 ) {
-    let mut out = Output { buf: vec![], to, is_broken: false };
+    let line = Arc::new(Mutex::new(Line { to, is_idle: false }));
+    let mut out = Output { buf: vec![], line, is_broken: false };
     let (minor, params) = loop {
         match wire::read_startup_packet(&mut input) {
             Ok(Some(StartupPacket::SslRequest | StartupPacket::GssEncRequest)) => {
@@ -331,6 +415,8 @@ pub fn handle_client_io<R: Read, W: Write>(
     wire::put_parameter_status(&mut out.buf, "session_authorization", &user);
     wire::put_parameter_status(&mut out.buf, "in_hot_standby", "off");
     let mut session = Session {
+        messenger: None,
+        is_ready: false,
         portals: HashMap::new(),
         parsed: HashMap::new(),
         conn,
@@ -458,6 +544,10 @@ fn ends_here(mut waiting: &[u8]) -> bool {
 }
 
 struct Session<R, W> {
+    /// Before `conn`, whose messages it takes.
+    messenger: Option<Messenger>,
+    /// The client has got the message that it is its turn, and has said nothing since.
+    is_ready: bool,
     /// Before `conn`, so that open cursors are gone before it.
     portals: HashMap<String, Portal>,
     parsed: HashMap<String, Rc<Parsed>>,
@@ -480,7 +570,7 @@ struct Session<R, W> {
     log_queries: bool,
 }
 
-impl<R: Read, W: Write> Session<R, W> {
+impl<R: Read, W: Write + Send + 'static> Session<R, W> {
     fn serve(&mut self, set_limit: &dyn Fn(Option<Duration>)) {
         let mut body = vec![];
         while !self.out.is_broken {
@@ -489,7 +579,21 @@ impl<R: Read, W: Write> Session<R, W> {
             if limit.is_some() {
                 set_limit(limit);
             }
+            let may_get_messages = self.messenger.is_some() && self.is_ready && !is_open;
+            if may_get_messages {
+                let mut line = lock(&self.out.line);
+                line.is_idle = true;
+                // Some may have come since the last look, when the other thread was not allowed to send them.
+                let waiting = messages(self.conn.take_notifications());
+                if !waiting.is_empty() && line.write(&waiting).is_err() {
+                    return;
+                }
+            }
             let read = wire::read_frontend_message_into(&mut self.input, &mut body);
+            if may_get_messages {
+                lock(&self.out.line).is_idle = false;
+            }
+            self.is_ready = false;
             if limit.is_some() {
                 set_limit(None);
             }
@@ -630,9 +734,17 @@ impl<R: Read, W: Write> Session<R, W> {
             None if self.conn.in_transaction() => b'T',
             None => b'I',
         };
+        if state == b'I' && self.conn.is_listening() {
+            if self.messenger.is_none() {
+                // Without the thread, messages come with the next answer.
+                self.messenger = Messenger::start(&mut self.conn, self.out.line.clone()).ok();
+            }
+            self.out.buf.extend(messages(self.conn.take_notifications()));
+        }
         put(&mut self.out.buf, b'Z', &[state]);
         let _ = self.out.send();
         self.out.buf.shrink_to(KEPT);
+        self.is_ready = true;
     }
 
     // -----------------------------------------------------------------------------------------

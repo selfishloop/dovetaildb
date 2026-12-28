@@ -424,10 +424,19 @@ impl Parser {
             "FETCH" | "MOVE" => self.parse_fetch(word == "MOVE")?,
             "LOCK" => self.parse_lock()?,
             "UNLISTEN" => {
-                if !self.consume_token(&Token::Op("*")) {
-                    self.expect_ident()?;
-                }
-                Statement::Unlisten
+                Statement::Unlisten(if self.consume_token(&Token::Op("*")) { None } else { Some(self.expect_ident()?) })
+            }
+            "LISTEN" => Statement::Listen(self.expect_ident()?),
+            "NOTIFY" => {
+                let channel = self.expect_ident()?;
+                let payload = match self.consume_token(&Token::Comma) {
+                    true => match self.advance() {
+                        Token::String(payload) => Some(payload),
+                        _ => return Err(self.unexpected_before()),
+                    },
+                    false => None,
+                };
+                Statement::Notify { channel, payload }
             }
             "DESCRIBE" | "DESC" => Statement::DescribeTable(self.parse_qualified_name()?),
             "PRAGMA" => {
@@ -520,7 +529,7 @@ impl Parser {
             }
             _ => {
                 const KNOWN: &[&str] = &[
-                    "CALL", "CLUSTER", "DO", "GRANT", "IMPORT", "LISTEN", "LOAD", "NOTIFY",
+                    "CALL", "CLUSTER", "DO", "GRANT", "IMPORT", "LOAD",
                     "REASSIGN", "REFRESH", "REINDEX", "REVOKE", "SECURITY",
                 ];
                 self.rewind(self.pos - 1);

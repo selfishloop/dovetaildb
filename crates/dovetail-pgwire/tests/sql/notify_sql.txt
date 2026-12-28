@@ -1,0 +1,103 @@
+# PostgreSQL 18 gives the expected results; see ../sql_conformance.rs
+
+# CHANNELS
+LISTEN a
+= LISTEN
+SELECT pg_listening_channels()
+= (a)
+: 25
+SELECT * FROM pg_listening_channels()
+= (a)
+: 25
+LISTEN "A b" ;; LISTEN a ;; SELECT * FROM pg_listening_channels() ORDER BY 1
+= LISTEN ;; LISTEN ;; (A b|a)
+: 25
+BEGIN ;; UNLISTEN a ;; SELECT count(*) FROM pg_listening_channels() ;; COMMIT ;; SELECT * FROM pg_listening_channels()
+= BEGIN ;; UNLISTEN ;; (2) ;; COMMIT ;; (A b)
+: 25
+UNLISTEN * ;; SELECT count(*) FROM pg_listening_channels()
+= UNLISTEN ;; (0)
+: 20
+BEGIN ;; LISTEN a ;; SELECT count(*) FROM pg_listening_channels() ;; ROLLBACK ;; SELECT count(*) FROM pg_listening_channels()
+= BEGIN ;; LISTEN ;; (0) ;; ROLLBACK ;; (0)
+: 20
+BEGIN ;; LISTEN a ;; SAVEPOINT s ;; LISTEN b ;; ROLLBACK TO s ;; COMMIT ;; SELECT * FROM pg_listening_channels()
+= BEGIN ;; LISTEN ;; SAVEPOINT ;; LISTEN ;; ROLLBACK ;; COMMIT ;; (a)
+: 25
+UNLISTEN nobody_listens
+= UNLISTEN
+LISTEN name ;; LISTEN aaaaaaaaaabbbbbbbbbbccccccccccddddddddddeeeeeeeeeeffffffffffgggggggggg ;; SELECT * FROM pg_listening_channels() ORDER BY 1
+= LISTEN ;; LISTEN ;; (a|aaaaaaaaaabbbbbbbbbbccccccccccddddddddddeeeeeeeeeeffffffffffggg|name)
+: 25
+UNLISTEN aaaaaaaaaabbbbbbbbbbccccccccccddddddddddeeeeeeeeeeffffffffffgggggggggg ;; SELECT * FROM pg_listening_channels() ORDER BY 1
+= UNLISTEN ;; (a|name)
+: 25
+DISCARD ALL ;; SELECT count(*) FROM pg_listening_channels()
+= DISCARD ALL ;; (0)
+: 20
+# MESSAGES
+NOTIFY z
+= NOTIFY
+NOTIFY z, 'x'
+= NOTIFY
+NOTIFY z, ''
+= NOTIFY
+NOTIFY z, E'a\nb'
+= NOTIFY
+SELECT pg_notify('z', 'x')
+= ()
+: 2278
+SELECT pg_notify('z', NULL)
+= ()
+: 2278
+SELECT pg_notify('z', 'x') IS NOT NULL
+= (t)
+: 16
+SELECT pg_notify('', 'x')
+= !22023
+SELECT pg_notify(NULL, 'x')
+= !22023
+SELECT pg_notify(repeat('c', 63), 'x')
+= ()
+: 2278
+SELECT pg_notify(repeat('c', 64), 'x')
+= !22023
+SELECT pg_notify(repeat('ç', 32), 'x')
+= !22023
+SELECT pg_notify('z', repeat('p', 7999))
+= ()
+: 2278
+SELECT pg_notify('z', repeat('p', 8000))
+= !22023
+SELECT pg_notify('z', repeat('ş', 4000))
+= !22023
+SELECT pg_notification_queue_usage()
+= (0)
+: 701
+BEGIN READ ONLY ;; NOTIFY z ;; LISTEN z ;; UNLISTEN z ;; COMMIT
+= BEGIN ;; NOTIFY ;; LISTEN ;; UNLISTEN ;; COMMIT
+# ERRORS
+NOTIFY
+= !42601
+NOTIFY z, 5
+= !42601
+NOTIFY z, NULL
+= !42601
+NOTIFY z 'x'
+= !42601
+NOTIFY z.y
+= !42601
+NOTIFY 'z'
+= !42601
+LISTEN
+= !42601
+LISTEN z.y
+= !42601
+LISTEN *
+= !42601
+LISTEN select
+= !42601
+UNLISTEN
+= !42601
+BEGIN ;; SELECT 1 / 0 ;; NOTIFY z ;; ROLLBACK
+= BEGIN ;; !22012

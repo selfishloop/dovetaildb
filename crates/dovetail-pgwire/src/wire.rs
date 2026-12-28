@@ -3,6 +3,7 @@
 use std::io::{self, Read};
 
 use dovetail_common::{DovetailError, SqlType};
+use dovetail_db::Notification;
 
 pub const PG_PROTOCOL_V3: u32 = 3 << 16;
 pub const PG_SSL_REQUEST_CODE: u32 = 80877103;
@@ -205,6 +206,16 @@ pub fn put_problem(out: &mut Vec<u8>, tag: u8, severity: &str, error: &DovetailE
     }
     body.push(0);
     put(out, tag, &body);
+}
+
+/// A message of `NOTIFY`.
+pub fn put_notification(out: &mut Vec<u8>, message: &Notification) {
+    let mut body = (message.sender as i32).to_be_bytes().to_vec();
+    for text in [&message.channel, &message.payload] {
+        body.extend(text.bytes().filter(|b| *b != 0));
+        body.push(0);
+    }
+    put(out, b'A', &body);
 }
 
 /// Takes as long for every password of the same length.

@@ -1698,7 +1698,13 @@ fn answer(cx: &Context, name: &str, args: &[Value]) -> Result<Value> {
         "pg_postmaster_start_time" => Ok(Value::TimestampTz(cx.db.opened_at)),
         "txid_current" => Ok(Value::Int64(cx.txn_id() as i64)),
         "pg_cancel_backend" | "pg_terminate_backend" => Err(DovetailError::unsupported("canceling another session with SQL")),
-        "pg_notify" => Err(DovetailError::unsupported("NOTIFY")),
+        "pg_notify" => {
+            let part = |i: usize| if let Some(Value::Text(s)) = args.get(i) { &s[..] } else { "" };
+            cx.db.channels.add(&mut cx.session.requests.borrow_mut(), cx.session.id, part(0), part(1))?;
+            Ok(text(""))
+        }
+        "pg_listening_channels" => Ok(Array::from_items(cx.db.channels.of(cx.session.id).into_iter().map(Value::Text).collect()).into_value()),
+        "pg_notification_queue_usage" => Ok(Value::Float64(cx.db.channels.usage())),
         "pg_database_size" => Ok(Value::Int64(cx.db.pager.meta_snapshot().page_count as i64 * dovetail_storage::PAGE_SIZE as i64)),
         "pg_relation_size" | "pg_table_size" | "pg_indexes_size" | "pg_total_relation_size" => {
             let indexes = |t: &TableEntry| t.indexes.iter().try_fold(0, |sum, i| Ok::<_, DovetailError>(sum + size_of_tree(&i.tree)?));

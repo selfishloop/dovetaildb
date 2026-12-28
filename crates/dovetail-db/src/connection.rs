@@ -25,7 +25,8 @@ pub use crate::cursor::SqlRowCursor;
 use crate::deferred::ConstraintId;
 use crate::direct::{forget_large, Direct};
 use crate::repeat::Repeats;
-use crate::session::{are_current, split_name, Context, PlanSettings, Session};
+use crate::notify::{Notification, Wake};
+use crate::session::{are_current, split_name, Context, PlanSettings, Session, SessionMark};
 use crate::sql_cursor::NamedCursor;
 use crate::tx::{conflict, Tx};
 use crate::write::{columns, only_query, plan, plans, Writer};
@@ -429,7 +430,7 @@ pub(crate) struct Client {
     /// If the transaction has run a query or changed something, which fixes its isolation.
     has_run: bool,
     /// Savepoints with the settings that had been changed before.
-    savepoints: Vec<(String, usize)>,
+    savepoints: Vec<(String, SessionMark)>,
     /// If the transaction was opened for several statements at once, not by `BEGIN`.
     pub is_implicit: bool,
     pub cursors: BTreeMap<String, NamedCursor>,
@@ -519,6 +520,9 @@ impl Client {
             _ => Ok(()),
         };
         let commit = commit && is_ready.is_ok();
+        // Others may see what this transaction has done before they get its messages, but never the other way
+        // round, and all get the messages of several transactions in the order of the commits.
+        let _order = (commit && self.session.requests.borrow().has_messages()).then(|| db.channels.in_order());
         let result = match self.tx.take() {
             Some(tx) if commit => tx.commit(db),
             Some(tx) => {
@@ -567,6 +571,12 @@ impl Client {
     /// Ends what belongs to a transaction besides its changes.
     pub fn end_statement(&self, db: &Database, committed: bool) {
         self.session.end_transaction(committed);
+        if !self.session.requests.borrow().is_empty() {
+            let requests = self.session.requests.take();
+            if committed {
+                self.session.is_listening.set(db.channels.commit(self.session.id, requests));
+            }
+        }
         if self.session.has_locked.take() {
             db.advisory.release(self.session.id, true);
         }
@@ -663,7 +673,11 @@ impl Client {
         self.renew(db);
         if let Some((catalog, snapshot)) = self.view(db) {
             let cx = Context::new(db, &self.session, catalog, snapshot, self.now);
+            let mark = self.session.requests.borrow().len();
             let result = f(&cx);
+            if result.is_err() {
+                self.session.requests.borrow_mut().truncate(mark);
+            }
             self.tx.iter_mut().for_each(|tx| cx.end(tx));
             return result;
         }
@@ -999,6 +1013,7 @@ impl Client {
         // There is nobody to tell.
         let _ = self.finish(db, false);
         db.advisory.release(self.session.id, false);
+        db.channels.forget(self.session.id);
         let _ = ddl::drop_temporary(db, &self.session);
     }
 }
@@ -1007,14 +1022,14 @@ fn check_shared(stmt: &Statement) -> Result<()> {
     let needs_own = match stmt {
         Statement::Begin(_) | Statement::Commit { .. } | Statement::Rollback { .. } | Statement::Savepoint(_) => true,
         Statement::DeclareCursor { .. } | Statement::Fetch { .. } | Statement::LockTable { .. } => true,
-        Statement::Prepare { .. } | Statement::Execute { .. } => true,
+        Statement::Prepare { .. } | Statement::Execute { .. } | Statement::Listen(_) => true,
         Statement::RollbackToSavepoint(_) | Statement::ReleaseSavepoint(_) | Statement::Set { .. } | Statement::SetTransaction { .. } => true,
         Statement::CreateTable(create) => create.temporary,
         Statement::CreateSequence { temporary, .. } => *temporary,
         _ => false,
     };
     match needs_own {
-        true => Err(DovetailError::InvalidArgument("Transactions, settings and temporary tables require a Connection".into())),
+        true => Err(DovetailError::InvalidArgument("Transactions, settings, channels and temporary tables require a Connection".into())),
         false => Ok(()),
     }
 }
@@ -1065,6 +1080,27 @@ impl Connection {
     /// Tells which databases the server has, for `pg_database`.
     pub fn set_databases(&mut self, names: Arc<dyn Fn() -> Vec<String> + Send + Sync>) {
         self.client.session.others = Some(names);
+    }
+
+    /// The messages of `NOTIFY` that have come for the channels to which this connection listens.
+    pub fn take_notifications(&mut self) -> Vec<Notification> {
+        self.inbox().take()
+    }
+
+    /// Whether the connection listens to channels, or messages wait for it.
+    pub fn is_listening(&self) -> bool {
+        self.client.session.is_listening.get()
+    }
+
+    /// Calls `wake` in the thread of the sender when the first message comes after all have been taken.
+    /// It must only tell another thread, which can use [`Connection::inbox`].
+    pub fn on_notification(&mut self, wake: Wake) {
+        self.db.channels.set_wake(self.id(), wake);
+    }
+
+    /// Takes messages while another thread uses the connection.
+    pub fn inbox(&self) -> Inbox {
+        Inbox { db: self.db.clone(), session: self.id() }
     }
 
     /// What `pg_backend_pid()` gives.
@@ -1254,6 +1290,18 @@ impl Connection {
 
     pub(crate) fn parts(&mut self) -> (&Arc<Database>, &mut Client) {
         (&self.db, &mut self.client)
+    }
+}
+
+/// The messages for one connection.
+pub struct Inbox {
+    db: Arc<Database>,
+    session: u32,
+}
+
+impl Inbox {
+    pub fn take(&self) -> Vec<Notification> {
+        self.db.channels.take(self.session)
     }
 }
 

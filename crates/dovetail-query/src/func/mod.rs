@@ -309,7 +309,7 @@ fn registry() -> &'static Registry {
         for (name, args, ret, call) in scalars.into_iter().flatten() {
             add(&mut all, name, args, ret, |strict| Kind::Scalar { call: *call, strict });
         }
-        for (name, args, ret, call) in [pattern::SETS, number::SETS, date::SETS, json::SETS, array::SETS, string::SETS, keywords::SETS, fulltext::SETS].into_iter().flatten() {
+        for (name, args, ret, call) in [pattern::SETS, number::SETS, date::SETS, json::SETS, array::SETS, string::SETS, keywords::SETS, fulltext::SETS, system::SETS].into_iter().flatten() {
             let columns = |ret: &'static str| {
                 let columns = ret.split(',').filter(|c| !c.is_empty()).map(|c| c.trim().split_once(' ').expect("column"));
                 columns.map(|(name, ty)| (name, parse_sig(ty))).collect()

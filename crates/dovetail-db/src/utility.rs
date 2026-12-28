@@ -18,6 +18,7 @@ use crate::catalog::TableEntry;
 use crate::connection::no_statement;
 use crate::connection::{none_open, plan_for, Args, Client, Counter, PreparedStatement, QueryResult, Sink};
 use crate::json_index::JsonIndexKind;
+use crate::notify::Request;
 use crate::session::{no_relation, split_name, Context};
 use crate::{definitions, Database};
 
@@ -31,6 +32,12 @@ fn columns(names: &[(&str, SqlType)]) -> Vec<(String, SqlType)> {
 
 fn texts(names: &[&str]) -> Vec<(String, SqlType)> {
     names.iter().map(|name| (name.to_string(), SqlType::Text)).collect()
+}
+
+/// A name is cut off where PostgreSQL does it.
+fn channel_name(name: &str) -> String {
+    let end = (0..=name.len().min(63)).rev().find(|&i| name.is_char_boundary(i)).unwrap_or(0);
+    name[..end].to_owned()
 }
 
 /// How PostgreSQL writes the name of a setting.
@@ -174,11 +181,29 @@ impl Client {
                 self.cursors.clear();
                 self.prepared.clear();
                 db.advisory.release(self.session.id, false);
+                self.session.requests.borrow_mut().push(Request::Unlisten(None));
+                self.end_statement(db, true);
                 crate::ddl::drop_temporary(db, &self.session)?;
                 return Ok(0);
             }
-            // There are no channels.
-            Statement::Unlisten => return Ok(0),
+            Statement::Listen(_) | Statement::Unlisten(_) | Statement::Notify { .. } => {
+                match stmt {
+                    Statement::Listen(channel) => self.session.requests.borrow_mut().push(Request::Listen(channel_name(channel))),
+                    Statement::Unlisten(channel) => {
+                        let channel = channel.as_deref().map(channel_name);
+                        self.session.requests.borrow_mut().push(Request::Unlisten(channel));
+                    }
+                    Statement::Notify { channel, payload } => {
+                        let payload = payload.as_deref().unwrap_or_default();
+                        db.channels.add(&mut self.session.requests.borrow_mut(), self.session.id, &channel_name(channel), payload)?;
+                    }
+                    _ => {}
+                }
+                if self.tx.is_none() {
+                    self.end_statement(db, true);
+                }
+                return Ok(0);
+            }
             Statement::Deallocate(None) => {
                 self.prepared.clear();
                 return Ok(0);

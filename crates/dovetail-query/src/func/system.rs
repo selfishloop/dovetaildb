@@ -3,7 +3,7 @@
 use dovetail_common::datetime::MICROS_PER_SECOND;
 use dovetail_common::{Decimal, DovetailError, Result, SqlType, Value};
 
-use super::{hash, Args, Def};
+use super::{hash, Args, Def, SetDef};
 use crate::array::Array;
 
 fn text(s: impl Into<String>) -> Result<Value> {
@@ -190,6 +190,16 @@ macro_rules! ask {
     };
 }
 
+pub const SETS: &[SetDef] = &[("~pg_listening_channels", "", "pg_listening_channels text", |a, emit| {
+    let Value::Array(names) = a.env.system("pg_listening_channels", &[])? else { return Ok(()) };
+    for name in Array::read(&names, &SqlType::Text)?.items {
+        if !emit(vec![name])? {
+            break;
+        }
+    }
+    Ok(())
+})];
+
 pub const FUNCTIONS: &[Def] = &[
     ("!gen_random_uuid", "", "uuid", |a| Ok(Value::Uuid(random_uuid(a, 4)))),
     ("!uuidv4", "", "uuid", |a| Ok(Value::Uuid(random_uuid(a, 4)))),
@@ -262,7 +272,8 @@ pub const FUNCTIONS: &[Def] = &[
     ("~inet_server_port", "", "int4", |_| Ok(Value::Null)),
     ("!pg_cancel_backend", "int4", "bool", ask!("pg_cancel_backend")),
     ("!pg_terminate_backend", "int4;int4,int8", "bool", ask!("pg_terminate_backend")),
-    ("!pg_notify", "text,text", "void", ask!("pg_notify")),
+    ("!?pg_notify", "text,text", "void", ask!("pg_notify")),
+    ("!pg_notification_queue_usage", "", "float8", ask!("pg_notification_queue_usage")),
     ("~txid_current", "", "int8", ask!("txid_current")),
     ("~pg_current_xact_id", "", "int8", ask!("txid_current")),
     // Locks that the program defines

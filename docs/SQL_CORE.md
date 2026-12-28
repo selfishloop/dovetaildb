@@ -195,6 +195,22 @@ Not as in PostgreSQL:
   work. For counts, and for one row by its key, nobody knows how many the filter left out, and that line is missing.
 - `EXPLAIN` of `EXECUTE`, `DECLARE` and `CREATE TABLE AS` is not supported.
 
+## LISTEN and NOTIFY
+
+A connection that has said `LISTEN channel` gets every message that others send with `NOTIFY channel, 'text'` or
+`pg_notify(channel, text)`, also from triggers. As in PostgreSQL:
+
+- Messages go out when the transaction commits, never after a rollback, and equal ones of a transaction only once. All
+  listeners get them in the order of the commits.
+- A client of the server that waits outside of a transaction is told at once. In a transaction it is told at its end.
+- `LISTEN` and `UNLISTEN` begin to count with the commit.
+- A name has up to 63 bytes, a message up to 7999.
+
+Programs that embed the database use `Connection::take_notifications`, and `Connection::on_notification` to be woken up.
+
+Messages are only in memory: who does not listen when they are sent never gets them. Up to 64 MiB wait for a connection
+that does not take them; then `NOTIFY` fails with `54000` until it does. Every database has channels of its own.
+
 ## Files of older versions
 
 Files of 0.2.0-beta.1 and 0.2.0-beta.2 are opened and upgraded, also after a crash. Older versions cannot open them

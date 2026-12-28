@@ -146,7 +146,10 @@ pub enum Statement {
     Deallocate(Option<String>),
     /// `CLOSE` for one cursor or `ALL`
     CloseCursor(Option<String>),
-    Unlisten,
+    Listen(String),
+    /// `None` for all channels.
+    Unlisten(Option<String>),
+    Notify { channel: String, payload: Option<String> },
     DescribeTable(String),
     Pragma { name: String, arg: Option<String> },
     Copy(CopyStmt),
@@ -1179,7 +1182,9 @@ impl Statement {
             Deallocate(_) => "DEALLOCATE",
             CloseCursor(None) => "CLOSE CURSOR ALL",
             CloseCursor(_) => "CLOSE CURSOR",
-            Unlisten => "UNLISTEN",
+            Listen(_) => "LISTEN",
+            Unlisten(_) => "UNLISTEN",
+            Notify { .. } => "NOTIFY",
             DeclareCursor { .. } => "DECLARE CURSOR",
             Fetch { is_move, .. } => return format!("{} {count}", if *is_move { "MOVE" } else { "FETCH" }),
             LockTable { .. } => "LOCK TABLE",

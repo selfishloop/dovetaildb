@@ -14,6 +14,7 @@ mod fx;
 pub mod json_index;
 mod lookup;
 mod maintenance;
+mod notify;
 mod op_gate;
 mod read;
 mod recovery;
@@ -43,9 +44,10 @@ use dovetail_txn::{RowLockManager, TxnManager, VersionStore};
 use dovetail_wal::{replay_wal_batches_with_key, SyncMode, WalManager, DEFAULT_PREALLOC_BYTES};
 
 use catalog::{Catalog, TableEntry};
-pub use connection::{Args, Connection, Description, Notice, PreparedStatement, QueryResult, Sink, SqlRowCursor};
+pub use connection::{Args, Connection, Description, Inbox, Notice, PreparedStatement, QueryResult, Sink, SqlRowCursor};
 pub use json_index::{JsonIndex, JsonIndexKind, SecondaryIndex};
 use recovery::Recovery;
+pub use notify::{Notification, Wake};
 pub use txn::Transaction;
 
 #[derive(Debug, Clone)]
@@ -229,6 +231,7 @@ pub struct Database {
     /// Held by a serializable transaction while it checks what it has read, and commits.
     pub(crate) serializable: Mutex<()>,
     pub(crate) advisory: system::AdvisoryLocks,
+    pub(crate) channels: notify::Channels,
     /// For statements without a connection.
     pub(crate) idle_clients: Mutex<Vec<connection::Client>>,
     pub(crate) opened_at: i64,
@@ -341,6 +344,7 @@ impl Database {
             waits: Default::default(),
             serializable: Mutex::new(()),
             advisory: Default::default(),
+            channels: Default::default(),
             idle_clients: Mutex::default(),
             opened_at: dovetail_common::datetime::now_micros(),
             version_store: VersionStore::new(),
