@@ -63,6 +63,8 @@ pub struct JsonIndex {
     trimmed: Vec<usize>,
     /// Encoded values that are longer are kept as their start and a hash. `None` if there is no limit.
     longest: Option<usize>,
+    /// Of a `DEFERRABLE` constraint: other rows may have the same key until it is checked.
+    pub(crate) is_deferrable: bool,
     /// Shared by all definitions of an index with the same tree.
     pub(crate) old_keys: Arc<OldKeys>,
     pub(crate) key_changes: Arc<KeyChanges>,
@@ -429,6 +431,7 @@ pub struct PersistedIndexMeta {
     pub include: Vec<usize>,
     pub orders: Vec<u8>,
     pub is_shortened: bool,
+    pub is_deferrable: bool,
 }
 
 /// Path indexes with this tag hold every value as text, like `->>` returns it.
@@ -486,7 +489,7 @@ pub fn encode_index_catalog_entry(table_id: TableId, idx: &JsonIndex) -> Vec<u8>
     }
     if idx.unique {
         out.push(INDEX_UNIQUE_MAGIC);
-        out.push(1 + idx.nulls_not_distinct as u8);
+        out.push(1 + idx.nulls_not_distinct as u8 + 2 * idx.is_deferrable as u8);
     }
     if !idx.expressions.is_empty() || !idx.include.is_empty() {
         out.push(INDEX_EXPRESSIONS_MAGIC);
@@ -544,10 +547,11 @@ pub fn decode_index_catalog_entry(buf: &[u8]) -> Result<PersistedIndexMeta> {
             tail += 3 + pr_len;
         }
     }
-    let (mut unique, mut nulls_not_distinct) = (false, false);
+    let (mut unique, mut nulls_not_distinct, mut is_deferrable) = (false, false, false);
     if tail + 2 <= buf.len() && buf[tail] == INDEX_UNIQUE_MAGIC {
         unique = buf[tail + 1] != 0;
-        nulls_not_distinct = buf[tail + 1] == 2;
+        nulls_not_distinct = matches!(buf[tail + 1], 2 | 4);
+        is_deferrable = buf[tail + 1] > 2;
         tail += 2;
     }
     let (mut expressions, mut include) = (Vec::new(), Vec::new());
@@ -593,6 +597,7 @@ pub fn decode_index_catalog_entry(buf: &[u8]) -> Result<PersistedIndexMeta> {
         include,
         orders,
         is_shortened,
+        is_deferrable,
     })
 }
 
@@ -609,6 +614,7 @@ impl JsonIndex {
             orders: Vec::new(),
             unique,
             nulls_not_distinct: false,
+            is_deferrable: false,
             trimmed: Vec::new(),
             longest: None,
             old_keys: Arc::default(),
@@ -629,6 +635,7 @@ impl JsonIndex {
             orders: self.orders.clone(),
             unique: self.unique,
             nulls_not_distinct: self.nulls_not_distinct,
+            is_deferrable: self.is_deferrable,
             trimmed: self.trimmed.clone(),
             longest: self.longest,
             old_keys: self.old_keys.clone(),

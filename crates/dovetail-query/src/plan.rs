@@ -42,6 +42,8 @@ pub struct Index {
     /// Numbers of columns, or [`EXPRESSION`] and more for those of `Table::expressions`.
     pub columns: Vec<usize>,
     pub unique: bool,
+    /// Of a `DEFERRABLE` constraint. `unique` is false then, since there may be equal rows for a while.
+    pub is_deferrable: bool,
     /// The condition of a partial index, over the columns of the table.
     pub predicate: Option<dovetail_sql::Expr>,
     /// The parts of `predicate`, for a table whose columns are in slots from 0.

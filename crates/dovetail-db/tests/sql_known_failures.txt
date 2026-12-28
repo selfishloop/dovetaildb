@@ -325,10 +325,8 @@ calls_special result SELECT pg_table_is_visible('t'::regclass), pg_type_is_visib
 calls_special result SELECT pg_typeof(1), pg_typeof('x'), pg_typeof(NULL), pg_typeof(1.5), pg_typeof('x'::varchar(3)), pg_typeof(ARRAY[1]), pg_typeof(true), pg_typeof(1::float4), pg_typeof('{}'::json), pg_typeof('t'::regclass)
 char_keys result SELECT x, count(*), grouping(x) FROM ck_g GROUP BY ROLLUP (x) ORDER BY grouping(x), x
 ddl_alter code ALTER TABLE b1 ADD CONSTRAINT uq2 UNIQUE USING INDEX some_idx
-ddl_alter result ALTER TABLE b1 DISABLE TRIGGER ALL
 ddl_alter result ALTER TABLE b1 ENABLE ROW LEVEL SECURITY
 ddl_constraints code CREATE TABLE b6(a INT PRIMARY KEY, n TEXT, EXCLUDE USING gist (n WITH =))
-ddl_constraints result CREATE TABLE b7(a INT PRIMARY KEY, n TEXT UNIQUE DEFERRABLE INITIALLY DEFERRED)
 ddl_create result CREATE OR REPLACE TABLE a15h(id INT PRIMARY KEY)
 ddl_create result CREATE TABLE a15f() ;; SELECT count(*) FROM a15f
 ddl_create result CREATE TABLE a18(id INT, d DATE) PARTITION BY RANGE (d)

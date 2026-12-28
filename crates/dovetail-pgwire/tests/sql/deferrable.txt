@@ -1,0 +1,205 @@
+# PostgreSQL 18 gives the expected results; see ../sql_conformance.rs
+
+# Checked at the end of the statement
+CREATE TABLE df_a(id int PRIMARY KEY DEFERRABLE, n text UNIQUE DEFERRABLE, k int UNIQUE) ;; INSERT INTO df_a VALUES (1, 'a', 1), (2, 'b', 2), (3, 'c', 3)
+= CREATE TABLE ;; INSERT 0 3
+UPDATE df_a SET id = id + 1 ;; SELECT id FROM df_a ORDER BY id
+= UPDATE 3 ;; (2|3|4)
+: 23
+UPDATE df_a SET k = k + 1
+= !23505
+UPDATE df_a SET n = CASE n WHEN 'a' THEN 'b' WHEN 'b' THEN 'a' ELSE n END ;; SELECT id, n FROM df_a ORDER BY id
+= UPDATE 3 ;; (2,b|3,a|4,c)
+: 23,25
+INSERT INTO df_a VALUES (2, 'z', 9)
+= !23505
+INSERT INTO df_a VALUES (9, 'a', 9)
+= !23505
+INSERT INTO df_a VALUES (NULL, 'y', 10)
+= !23502
+INSERT INTO df_a VALUES (20, 'q', 20), (20, 'r', 21)
+= !23505
+UPDATE df_a SET id = 3 WHERE id = 2
+= !23505
+SELECT count(*) FROM df_a
+= (3)
+: 20
+INSERT INTO df_a VALUES (30, NULL, 30), (31, NULL, 31) ;; DELETE FROM df_a WHERE id >= 30
+= INSERT 0 2 ;; DELETE 2
+WITH d AS (DELETE FROM df_a WHERE id = 2 RETURNING *) INSERT INTO df_a SELECT * FROM d
+= INSERT 0 1
+SELECT id, n, k FROM df_a ORDER BY id
+= (2,b,1|3,a,2|4,c,3)
+: 23,25,23
+
+# Not without DEFERRABLE
+CREATE TABLE df_n(id int PRIMARY KEY, n int UNIQUE NOT DEFERRABLE) ;; INSERT INTO df_n VALUES (1, 1), (2, 2)
+= CREATE TABLE ;; INSERT 0 2
+UPDATE df_n SET n = n + 1
+= !23505
+SET CONSTRAINTS df_n_n_key DEFERRED
+= !42809
+CREATE TABLE df_n2(id int UNIQUE NOT DEFERRABLE INITIALLY DEFERRED)
+= !42601
+
+# Checked at the end of the transaction
+CREATE TABLE df_b(id int PRIMARY KEY DEFERRABLE INITIALLY DEFERRED, a int, b text, CONSTRAINT df_ab UNIQUE (a, b) DEFERRABLE INITIALLY IMMEDIATE) ;; INSERT INTO df_b VALUES (1, 1, 'x'), (2, 2, 'y')
+= CREATE TABLE ;; INSERT 0 2
+INSERT INTO df_b VALUES (1, 5, 'z')
+= !23505
+BEGIN ;; INSERT INTO df_b VALUES (1, 5, 'z') ;; SELECT id, a FROM df_b ORDER BY id, a ;; SELECT a FROM df_b WHERE id = 1 ORDER BY a ;; COMMIT
+= BEGIN ;; INSERT 0 1 ;; (1,1|1,5|2,2) ;; (1|5) ;; !23505
+: 23
+SELECT id, a FROM df_b ORDER BY id, a
+= (1,1|2,2)
+: 23,23
+BEGIN ;; INSERT INTO df_b VALUES (1, 5, 'z') ;; DELETE FROM df_b WHERE a = 1 ;; COMMIT ;; SELECT id, a FROM df_b ORDER BY id, a
+= BEGIN ;; INSERT 0 1 ;; DELETE 1 ;; COMMIT ;; (1,5|2,2)
+: 23,23
+BEGIN ;; INSERT INTO df_b VALUES (1, 6, 'z') ;; UPDATE df_b SET id = 7 WHERE a = 6 ;; COMMIT ;; SELECT id, a FROM df_b ORDER BY id, a
+= BEGIN ;; INSERT 0 1 ;; UPDATE 1 ;; COMMIT ;; (1,5|2,2|7,6)
+: 23,23
+BEGIN ;; INSERT INTO df_b VALUES (8, 2, 'y') ;; ROLLBACK
+= BEGIN ;; !23505
+BEGIN ;; SET CONSTRAINTS df_ab DEFERRED ;; INSERT INTO df_b VALUES (8, 2, 'y') ;; DELETE FROM df_b WHERE id = 2 ;; COMMIT ;; SELECT id, a FROM df_b ORDER BY id, a
+= BEGIN ;; SET CONSTRAINTS ;; INSERT 0 1 ;; DELETE 1 ;; COMMIT ;; (1,5|7,6|8,2)
+: 23,23
+BEGIN ;; SET CONSTRAINTS ALL DEFERRED ;; INSERT INTO df_b VALUES (9, 2, 'y') ;; SET CONSTRAINTS df_ab IMMEDIATE ;; ROLLBACK
+= BEGIN ;; SET CONSTRAINTS ;; INSERT 0 1 ;; !23505
+BEGIN ;; SET CONSTRAINTS ALL IMMEDIATE ;; INSERT INTO df_b VALUES (8, 9, 'y') ;; ROLLBACK
+= BEGIN ;; SET CONSTRAINTS ;; !23505
+BEGIN ;; INSERT INTO df_b VALUES (8, 9, 'y') ;; SET CONSTRAINTS ALL IMMEDIATE ;; ROLLBACK
+= BEGIN ;; INSERT 0 1 ;; !23505
+BEGIN ;; INSERT INTO df_b VALUES (8, 9, 'y') ;; SAVEPOINT s ;; DELETE FROM df_b WHERE id = 8 AND a = 2 ;; SET CONSTRAINTS ALL IMMEDIATE ;; ROLLBACK TO s ;; COMMIT
+= BEGIN ;; INSERT 0 1 ;; SAVEPOINT ;; DELETE 1 ;; SET CONSTRAINTS ;; ROLLBACK ;; !23505
+BEGIN ;; SAVEPOINT s ;; INSERT INTO df_b VALUES (8, 9, 'y') ;; ROLLBACK TO s ;; COMMIT
+= BEGIN ;; SAVEPOINT ;; INSERT 0 1 ;; ROLLBACK ;; COMMIT
+SELECT id, a, b FROM df_b ORDER BY id, a
+= (1,5,z|7,6,z|8,2,y)
+: 23,23,25
+BEGIN ;; INSERT INTO df_b VALUES (8, 9, 'y') ;; ALTER TABLE df_b ADD COLUMN c int ;; ROLLBACK
+= BEGIN ;; INSERT 0 1 ;; !55006
+BEGIN ;; INSERT INTO df_b VALUES (8, 9, 'y') ;; TRUNCATE df_b ;; ROLLBACK
+= BEGIN ;; INSERT 0 1 ;; !55006
+BEGIN ;; INSERT INTO df_b VALUES (8, 9, 'y') ;; DROP TABLE df_b ;; ROLLBACK
+= BEGIN ;; INSERT 0 1 ;; !55006
+SELECT x.id, count(*) FROM df_b x JOIN df_b y ON x.id = y.id GROUP BY x.id ORDER BY 1
+= (1,1|7,1|8,1)
+: 23,20
+BEGIN ;; INSERT INTO df_b VALUES (1, 9, 'y') ;; SELECT x.id, count(*) FROM df_b x JOIN df_b y ON x.id = y.id GROUP BY x.id ORDER BY 1 ;; SELECT DISTINCT id FROM df_b ORDER BY id ;; SELECT (SELECT count(*) FROM df_b WHERE id = 1) ;; ROLLBACK
+= BEGIN ;; INSERT 0 1 ;; (1,4|7,1|8,1) ;; (1|7|8) ;; (2) ;; ROLLBACK
+: 20
+
+# What needs keys that are unique at once
+INSERT INTO df_a VALUES (3, 'z', 40) ON CONFLICT (id) DO NOTHING
+= !55000
+INSERT INTO df_a VALUES (3, 'z', 40) ON CONFLICT ON CONSTRAINT df_a_pkey DO NOTHING
+= !55000
+INSERT INTO df_a VALUES (3, 'z', 40) ON CONFLICT DO NOTHING
+= !55000
+INSERT INTO df_a VALUES (3, 'z', 40) ON CONFLICT (n) DO UPDATE SET k = 0
+= !55000
+INSERT INTO df_a VALUES (40, 'z', 1) ON CONFLICT (k) DO UPDATE SET k = 50 RETURNING k
+= (50)
+: 23
+INSERT INTO df_a VALUES (3, 'zz', 41) ON CONFLICT (k) DO NOTHING
+= !23505
+CREATE TABLE df_c1(a int REFERENCES df_a)
+= !55000
+CREATE TABLE df_c2(a int REFERENCES df_a (id))
+= !55000
+CREATE TABLE df_c3(a text REFERENCES df_a (n))
+= !55000
+CREATE TABLE df_c4(a int REFERENCES df_a (k)) ;; DROP TABLE df_c4
+= CREATE TABLE ;; DROP TABLE
+SELECT id, n FROM df_a GROUP BY id
+= !42803
+SELECT id, n FROM df_n GROUP BY id ORDER BY id
+= (1,1|2,2)
+: 23,23
+
+# Definitions
+SELECT conname, contype, condeferrable, condeferred, pg_get_constraintdef(oid) FROM pg_constraint WHERE conrelid = 'df_b'::regclass AND contype IN ('p', 'u') ORDER BY 1
+= (df_ab,u,t,f,UNIQUE (a, b) DEFERRABLE|df_b_pkey,p,t,t,PRIMARY KEY (id) DEFERRABLE INITIALLY DEFERRED)
+: 19,18,16,16,25
+SELECT c.relname, i.indisunique, i.indisprimary, i.indimmediate FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid WHERE i.indrelid = 'df_a'::regclass ORDER BY 1
+= (df_a_k_key,t,f,t|df_a_n_key,t,f,f|df_a_pkey,t,t,f)
+: 19,16,16,16
+SELECT constraint_name, is_deferrable, initially_deferred FROM information_schema.table_constraints WHERE table_name = 'df_b' AND constraint_type IN ('PRIMARY KEY', 'UNIQUE') ORDER BY 1
+= (df_ab,YES,NO|df_b_pkey,YES,YES)
+: 19,1043,1043
+CREATE TABLE df_l(LIKE df_b INCLUDING ALL) ;; SELECT contype, condeferrable, condeferred FROM pg_constraint WHERE conrelid = 'df_l'::regclass AND contype IN ('p', 'u') ORDER BY 1
+= CREATE TABLE ;; (p,t,t|u,t,f)
+: 18,16,16
+
+# ALTER TABLE
+CREATE TABLE df_d(id int, a int) ;; INSERT INTO df_d VALUES (1, 1), (2, 2), (3, 2)
+= CREATE TABLE ;; INSERT 0 3
+ALTER TABLE df_d ADD UNIQUE (a) DEFERRABLE INITIALLY DEFERRED
+= !23505
+ALTER TABLE df_d ADD PRIMARY KEY (id) DEFERRABLE INITIALLY DEFERRED ;; UPDATE df_d SET id = id + 1 ;; SELECT id FROM df_d ORDER BY id
+= ALTER TABLE ;; UPDATE 3 ;; (2|3|4)
+: 23
+ALTER TABLE df_d ALTER CONSTRAINT df_d_pkey NOT DEFERRABLE
+= !42809
+ALTER TABLE df_d ALTER COLUMN id TYPE bigint ;; UPDATE df_d SET id = id + 1 ;; SELECT id FROM df_d ORDER BY id
+= ALTER TABLE ;; UPDATE 3 ;; (3|4|5)
+: 20
+ALTER TABLE df_d ADD COLUMN u int UNIQUE DEFERRABLE ;; UPDATE df_d SET u = id ;; UPDATE df_d SET u = u + 1 ;; UPDATE df_d SET u = 1
+= ALTER TABLE ;; UPDATE 3 ;; UPDATE 3 ;; !23505
+ALTER TABLE df_d DROP CONSTRAINT df_d_pkey ;; INSERT INTO df_d VALUES (3, 9), (3, 9)
+= ALTER TABLE ;; INSERT 0 2
+CREATE TABLE df_e(a int CHECK (a > 0) DEFERRABLE)
+= !42601
+CREATE TABLE df_e(a int, UNIQUE NULLS NOT DISTINCT (a) DEFERRABLE) ;; INSERT INTO df_e VALUES (NULL) ;; INSERT INTO df_e VALUES (NULL)
+= CREATE TABLE ;; INSERT 0 1 ;; !23505
+CREATE TABLE df_s(id serial PRIMARY KEY DEFERRABLE, a int) ;; INSERT INTO df_s(a) VALUES (1), (2) ;; SELECT * FROM df_s ORDER BY id
+= CREATE TABLE ;; INSERT 0 2 ;; (1,1|2,2)
+: 23,23
+
+# Many rows, and MERGE
+CREATE TABLE df_m(id int PRIMARY KEY DEFERRABLE, a int) ;; INSERT INTO df_m SELECT g, g FROM generate_series(1, 5000) g ;; UPDATE df_m SET id = id + 1 ;; SELECT min(id), max(id), count(DISTINCT id) FROM df_m
+= CREATE TABLE ;; INSERT 0 5000 ;; UPDATE 5000 ;; (2,5001,5000)
+: 23,23,20
+INSERT INTO df_m SELECT g, g FROM generate_series(5001, 9000) g
+= !23505
+INSERT INTO df_m SELECT g / 2, g FROM generate_series(20000, 26000) g
+= !23505
+UPDATE df_m SET id = 5003 - id ;; SELECT min(id), max(id), count(DISTINCT id) FROM df_m
+= UPDATE 5000 ;; (2,5001,5000)
+: 23,23,20
+MERGE INTO df_m t USING (VALUES (1), (2)) s(i) ON t.id = s.i WHEN MATCHED THEN UPDATE SET id = 3 - t.id ;; SELECT id, a FROM df_m WHERE id < 3 ORDER BY id
+= MERGE 1 ;; (1,5000)
+: 23,23
+MERGE INTO df_m t USING (VALUES (1), (2)) s(i) ON t.id = s.i WHEN MATCHED THEN UPDATE SET id = 7
+= !23505
+
+# Foreign keys switched off
+CREATE TABLE tr_p(id int PRIMARY KEY) ;; CREATE TABLE tr_c(id int PRIMARY KEY, p int REFERENCES tr_p ON DELETE CASCADE) ;; INSERT INTO tr_p VALUES (1), (2) ;; INSERT INTO tr_c VALUES (1, 1), (2, 2)
+= CREATE TABLE ;; CREATE TABLE ;; INSERT 0 2 ;; INSERT 0 2
+ALTER TABLE tr_c DISABLE TRIGGER USER ;; INSERT INTO tr_c VALUES (3, 9)
+= ALTER TABLE ;; !23503
+ALTER TABLE tr_c DISABLE TRIGGER ALL ;; INSERT INTO tr_c VALUES (3, 9) ;; DELETE FROM tr_p WHERE id = 1 ;; SELECT * FROM tr_c ORDER BY id
+= ALTER TABLE ;; INSERT 0 1 ;; DELETE 1 ;; (2,2|3,9)
+: 23,23
+ALTER TABLE tr_c ENABLE TRIGGER ALL ;; INSERT INTO tr_c VALUES (4, 9)
+= ALTER TABLE ;; !23503
+ALTER TABLE tr_p DISABLE TRIGGER ALL ;; DELETE FROM tr_p WHERE id = 2 ;; SELECT * FROM tr_c ORDER BY id
+= ALTER TABLE ;; DELETE 1 ;; (2,2|3,9)
+: 23,23
+ALTER TABLE tr_p ENABLE TRIGGER ALL ;; INSERT INTO tr_p VALUES (2) ;; DELETE FROM tr_p WHERE id = 2 ;; SELECT * FROM tr_c ORDER BY id
+= ALTER TABLE ;; INSERT 0 1 ;; DELETE 1 ;; (3,9)
+: 23,23
+SELECT convalidated FROM pg_constraint WHERE conname = 'tr_c_p_fkey'
+= (t)
+: 16
+ALTER TABLE tr_c DISABLE TRIGGER nothing
+= !42704
+ALTER TABLE tr_none DISABLE TRIGGER ALL
+= !42P01
+ALTER TABLE tr_c ENABLE TRIGGER nothing
+= !42704
+ALTER TABLE tr_c ENABLE ALWAYS TRIGGER ALL
+= !42601
+ALTER TABLE tr_c DISABLE TRIGGER
+= !42601

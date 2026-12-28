@@ -48,8 +48,8 @@ impl<'a> Transaction<'a> {
     /// Inserts a row or replaces the one with the same key.
     pub fn put_row_i64(&mut self, table_id: TableId, pk: i64, values: &[Value]) -> Result<()> {
         self.change(|db, tx| match tx.put(db, &db.get_table(table_id)?, encode_i64_key(pk), values, true)? {
-            Put::Done => Ok(()),
-            Put::Conflict { .. } => Err(DovetailError::DuplicateKey),
+            Put::Done(same) if same.is_empty() => Ok(()),
+            _ => Err(DovetailError::DuplicateKey),
         })
     }
 

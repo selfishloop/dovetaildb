@@ -20,7 +20,7 @@ use dovetail_query::exec::{collect, run};
 use dovetail_query::plan::{ByKey, Expr, Plan, Row, SubqueryKind, Table};
 use dovetail_query::profile::key as key_of;
 use dovetail_sql::lexer::{tokenize, tokens_to_sql, Token};
-use dovetail_sql::{parse_sql, At, BinaryOp, DeleteStmt, Expr as Ast, ForeignKeyAction, MergeWhen, Statement, TriggerEvent, TriggerTiming};
+use dovetail_sql::{parse_sql, At, BinaryOp, DeleteStmt, Expr as Ast, ForeignKeyAction, MergeWhen, Statement, TriggerEvent, TriggerFiring, TriggerTiming};
 use dovetail_storage::{decode_i64_key, encode_i64_key, encode_row, row_xmin_xmax, RowView};
 use dovetail_txn::lock_manager::{lock_block, note_blocker, Blocker};
 use dovetail_txn::Snapshot;
@@ -97,6 +97,8 @@ enum Event {
     Needs { child: Arc<TableEntry>, constraint: usize, keys: Vec<Key>, values: Vec<Value> },
     /// The row that others may refer to is gone or has other values.
     Lost { child: Arc<TableEntry>, constraint: usize, parent: Arc<TableEntry>, old: Vec<Value>, new: Option<Vec<Value>> },
+    /// Another row had the same unique key as this one.
+    Same { table: Arc<TableEntry>, index: usize, key: Key },
     After { table: Arc<TableEntry>, triggers: Vec<Arc<Trigger>>, old: Option<Rc<Row>>, new: Option<Rc<Row>> },
 }
 
@@ -511,6 +513,11 @@ impl<'w> Writer<'w> {
                 match check {
                     Check::Needs { keys, values } => writer.check_parent(&child, constraint, &keys, &values)?,
                     Check::Lost { old, new } => writer.follow(&child, constraint, &table, &old, new)?,
+                    Check::Same { key } => {
+                        if let Some(index) = child.indexes.iter().position(|i| split_name(&i.name).1 == name) {
+                            writer.check_same(&child, index, key)?;
+                        }
+                    }
                 }
             }
             writer.tx.deferred.done(at);
@@ -518,7 +525,7 @@ impl<'w> Writer<'w> {
         Ok(())
     }
 
-    /// If the check of a foreign key has to wait for the end of the transaction.
+    /// If the check of a constraint has to wait for the end of the transaction.
     fn waits(&self, child: &TableEntry, constraint: &Constraint) -> bool {
         let flags = constraint.flags;
         flags.deferrable && self.tx.deferred.waits(child.id, &constraint.name, flags.deferred)
@@ -698,10 +705,20 @@ impl<'w> Writer<'w> {
         self.before(entry, TriggerEvent::Insert, None, Some(&row), None)?;
         rules.generate(&mut row, env)?;
         rules.check(entry, &row, env)?;
+        if let Some(rule) = &insert.on_conflict {
+            let is_arbiter = |i: usize| rule.arbiters.as_ref().is_none_or(|all| all.contains(&Arbiter::Index(i)));
+            if entry.indexes.iter().enumerate().any(|(i, index)| index.is_deferrable && is_arbiter(i)) {
+                let message = "ON CONFLICT does not support deferrable unique constraints/exclusion constraints as arbiters";
+                return Err(DovetailError::sql("55000", message));
+            }
+        }
         let key = loop {
             let key = self.new_key(entry, &row)?;
             let (index, other) = match self.tx.put(db, entry, key, &row, false)? {
-                Put::Done => break key,
+                Put::Done(same) => {
+                    self.note_same(entry, same, key);
+                    break key;
+                }
                 // The counter of a table without a key column was behind.
                 Put::Conflict { index: None, .. } if entry.key.is_none() => continue,
                 Put::Conflict { index, row } => (index, row),
@@ -1165,7 +1182,10 @@ impl<'w> Writer<'w> {
         let key = loop {
             let key = self.new_key(entry, &row)?;
             match self.tx.put(self.cx.db, entry, key, &row, false)? {
-                Put::Done => break key,
+                Put::Done(same) => {
+                    self.note_same(entry, same, key);
+                    break key;
+                }
                 // The counter of a table without a key column was behind.
                 Put::Conflict { index: None, .. } if entry.key.is_none() => continue,
                 Put::Conflict { index, .. } => return Err(self.duplicate(entry, index, &row)),
@@ -1264,8 +1284,9 @@ impl<'w> Writer<'w> {
         if new_key != key && !self.tx.delete(db, entry, key)? {
             return Ok(None);
         }
-        if let Put::Conflict { index, .. } = self.tx.put(db, entry, new_key, &new, new_key == key)? {
-            return Err(self.duplicate(entry, index, &new));
+        match self.tx.put(db, entry, new_key, &new, new_key == key)? {
+            Put::Done(same) => self.note_same(entry, same, new_key),
+            Put::Conflict { index, .. } => return Err(self.duplicate(entry, index, &new)),
         }
         self.refers(entry, new_key, Some(old), &new);
         self.lose(entry, key, old, Some(&new))?;
@@ -1299,7 +1320,7 @@ impl<'w> Writer<'w> {
             return vec![];
         }
         let all = self.cx.catalog.triggers.range((entry.id, String::new())..).take_while(|((table, _), _)| *table == entry.id);
-        all.map(|(_, t)| t).filter(|t| t.timing == timing && t.events.contains(&event)).cloned().collect()
+        all.map(|(_, t)| t).filter(|t| t.timing == timing && t.events.contains(&event) && matches!(t.firing, TriggerFiring::Usual | TriggerFiring::Always)).cloned().collect()
     }
 
     fn compiled(&mut self, entry: &TableEntry, trigger: &Trigger) -> Result<Arc<Compiled>> {
@@ -1400,7 +1421,7 @@ impl<'w> Writer<'w> {
         for (i, constraint) in entry.constraints.iter().enumerate() {
             let ConstraintKind::ForeignKey(foreign) = &constraint.kind else { continue };
             let values = pick(new, &foreign.columns);
-            if has_null(&values) || old.is_some_and(|old| pick(old, &foreign.columns) == values) {
+            if constraint.flags.child_off || has_null(&values) || old.is_some_and(|old| pick(old, &foreign.columns) == values) {
                 continue;
             }
             // Many rows after each other often refer to the same one.
@@ -1420,7 +1441,7 @@ impl<'w> Writer<'w> {
             let foreign = foreign_key(&child, constraint)?;
             let values = pick(old, &foreign.ref_columns);
             let new = new.map(|new| pick(new, &foreign.ref_columns));
-            if has_null(&values) || new.as_ref() == Some(&values) {
+            if child.constraints[constraint].flags.parent_off || has_null(&values) || new.as_ref() == Some(&values) {
                 continue;
             }
             if self.tx.is_shared(self.cx.db, entry, key) {
@@ -1429,6 +1450,23 @@ impl<'w> Writer<'w> {
             self.queue.push_back(Event::Lost { child, constraint, parent: entry.clone(), old: values, new });
         }
         Ok(())
+    }
+
+    /// The row has the same keys in these indexes as others, which must have changed when it is checked.
+    fn note_same(&mut self, entry: &Arc<TableEntry>, indexes: Vec<usize>, key: Key) {
+        self.queue.extend(indexes.into_iter().map(|index| Event::Same { table: entry.clone(), index, key }));
+    }
+
+    /// Fails if another row still has the same unique key. The keys of both are locked since they were written.
+    fn check_same(&self, entry: &TableEntry, index: usize, key: Key) -> Result<()> {
+        let is_live = |row: &Vec<u8>| row_xmin_xmax(row).is_some_and(|(_, xmax)| xmax == 0);
+        let Some(row) = entry.tree.get(&key)?.filter(is_live) else { return Ok(()) };
+        let own = &entry.indexes[index];
+        let Some(value) = own.unique_key(&entry.schema, &row)? else { return Ok(()) };
+        match own.other_row_with(&value, &key)? {
+            Some(_) => Err(self.duplicate(entry, Some(index), &RowView::new(&row, &entry.schema)?.decode_all())),
+            None => Ok(()),
+        }
     }
 
     /// Everything that was put off until the end of the statement.
@@ -1450,6 +1488,15 @@ impl<'w> Writer<'w> {
                         self.tx.deferred.push((child.id, own.name.clone()), parent.id, Check::Lost { old, new });
                     } else {
                         self.follow(&child, constraint, &parent, &old, new)?;
+                    }
+                }
+                Event::Same { table, index, key } => {
+                    let name = split_name(&table.indexes[index].name).1;
+                    match table.constraints.iter().find(|c| c.name == name) {
+                        Some(own) if self.waits(&table, own) => {
+                            self.tx.deferred.push((table.id, name.to_owned()), table.id, Check::Same { key });
+                        }
+                        _ => self.check_same(&table, index, key)?,
                     }
                 }
                 Event::After { table, triggers, old, new } => {

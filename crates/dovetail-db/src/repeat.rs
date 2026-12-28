@@ -136,7 +136,7 @@ impl Known {
                 Some(_) => return Ok(None),
                 None => entry.state.next_key.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             };
-            if !matches!(tx.put(db, entry, encode_i64_key(number), row, false)?, Put::Done) {
+            if !matches!(tx.put(db, entry, encode_i64_key(number), row, false)?, Put::Done(same) if same.is_empty()) {
                 return Ok(None);
             }
         }

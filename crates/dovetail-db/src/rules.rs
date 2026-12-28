@@ -328,7 +328,8 @@ pub(crate) fn plan_table(entry: &TableEntry) -> Arc<Table> {
             JsonIndexKind::Fts => IndexKind::FullText,
         },
         columns: index.columns().into_iter().map(|c| number(index, c)).collect(),
-        unique: index.unique,
+        unique: index.unique && !index.is_deferrable,
+        is_deferrable: index.is_deferrable,
         predicate: index.predicate.as_ref().map(|p| p.ast.clone()),
         condition: index.predicate.as_ref().map(Predicate::parts).unwrap_or_default(),
     };
@@ -338,7 +339,7 @@ pub(crate) fn plan_table(entry: &TableEntry) -> Arc<Table> {
         oid: entry.oid(),
         columns: plan_columns(&entry.schema, &entry.columns),
         key: entry.key,
-        primary_key: entry.primary_key().map_or(vec![], |(_, columns)| columns.to_vec()),
+        primary_key: entry.primary_key().filter(|(own, _)| !own.flags.deferrable).map_or(vec![], |(_, columns)| columns.to_vec()),
         indexes,
         is_materialized: entry.materialized.is_some(),
         expressions,

@@ -490,7 +490,7 @@ impl Analyzer<'_> {
             if key_is_storage && target.primary_key == Some(constraint) {
                 Some(vec![Arbiter::Key])
             } else {
-                match table.indexes.iter().position(|i| i.unique && i.predicate.is_none() && i.name == *constraint) {
+                match table.indexes.iter().position(|i| (i.unique || i.is_deferrable) && i.predicate.is_none() && i.name == *constraint) {
                     Some(i) => Some(vec![Arbiter::Index(i)]),
                     None => return error("42704", format!("constraint \"{constraint}\" for table \"{}\" does not exist", table.name)),
                 }
@@ -535,7 +535,7 @@ impl Analyzer<'_> {
                     }
                     _ => columns == wanted,
                 };
-                if index.unique && is_same && covered {
+                if (index.unique || index.is_deferrable) && is_same && covered {
                     found.push(Arbiter::Index(i));
                 }
             }

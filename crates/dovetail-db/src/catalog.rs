@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use dovetail_common::sql_type::{EnumType, PINNED_TYPE};
 use dovetail_common::{ColumnDef, DataType, Decimal, DovetailError, PageId, Result, SqlType, TableId, TableSchema, Value, INVALID_PAGE_ID};
 use dovetail_query::plan::Table;
-use dovetail_sql::{CheckOption, ConstraintFlags, ForeignKeyAction, SelectStmt, Statement, TriggerEvent, TriggerTiming};
+use dovetail_sql::{CheckOption, ConstraintFlags, ForeignKeyAction, SelectStmt, Statement, TriggerEvent, TriggerFiring, TriggerTiming};
 use dovetail_storage::BTree;
 
 use crate::fx::FxHashMap;
@@ -292,6 +292,7 @@ pub(crate) struct Trigger {
     /// Only for rows for which this is true.
     pub condition: Option<String>,
     pub bodies: Vec<String>,
+    pub firing: TriggerFiring,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -880,7 +881,7 @@ fn encode_table(table: &TableEntry) -> Vec<u8> {
         let flags = constraint.flags;
         if flags != ConstraintFlags::default() {
             out.u8(5);
-            let all = [flags.deferrable, flags.deferred, flags.not_valid, flags.no_inherit];
+            let all = [flags.deferrable, flags.deferred, flags.not_valid, flags.no_inherit, flags.child_off, flags.parent_off];
             out.u8(all.iter().enumerate().map(|(i, on)| (*on as u8) << i).sum());
         }
         match &constraint.kind {
@@ -961,10 +962,14 @@ fn encode_trigger(trigger: &Trigger) -> Vec<u8> {
     out.u32(trigger.bodies.len() as u32);
     trigger.bodies.iter().for_each(|b| out.text(b));
     // Versions without these stop reading here, and have written nothing behind it.
-    if !trigger.columns.is_empty() || trigger.condition.is_some() {
+    let has_firing = trigger.firing != TriggerFiring::Usual;
+    if !trigger.columns.is_empty() || trigger.condition.is_some() || has_firing {
         out.u32(trigger.columns.len() as u32);
         trigger.columns.iter().for_each(|c| out.text(c));
         out.optional(&trigger.condition);
+        if has_firing {
+            out.u8(trigger.firing as u8);
+        }
     }
     out.0
 }
@@ -1028,7 +1033,7 @@ fn decode_table(bytes: &[u8], types: &Types) -> Result<StoredTable> {
         if code == 5 {
             let bits = input.u8()?;
             let is_on = |i: u8| bits >> i & 1 == 1;
-            flags = ConstraintFlags { deferrable: is_on(0), deferred: is_on(1), not_valid: is_on(2), no_inherit: is_on(3) };
+            flags = ConstraintFlags { deferrable: is_on(0), deferred: is_on(1), not_valid: is_on(2), no_inherit: is_on(3), child_off: is_on(4), parent_off: is_on(5) };
             code = input.u8()?;
         }
         let kind = match code {
@@ -1293,7 +1298,14 @@ pub(crate) fn load(
                     columns = (0..input.u32()?).map(|_| input.text()).collect::<Result<_>>()?;
                     condition = input.optional()?;
                 }
-                let trigger = Trigger { name: name.clone(), id, table, timing, events, columns, condition, bodies };
+                let firing = match input.0.first() {
+                    None => TriggerFiring::Usual,
+                    Some(b'A') => TriggerFiring::Always,
+                    Some(b'R') => TriggerFiring::Replica,
+                    Some(b'D') => TriggerFiring::Never,
+                    Some(_) => return Err(corrupt("trigger")),
+                };
+                let trigger = Trigger { name: name.clone(), id, table, timing, events, columns, condition, bodies, firing };
                 catalog.triggers.insert((table, name), Arc::new(trigger));
             }
             Some(p) if *p == SEQUENCE_PREFIX => {
@@ -1338,6 +1350,7 @@ pub(crate) fn load(
         };
         let mut index = JsonIndex::new(name, meta.col_idx, kind, tree(key, if is_old { INVALID_PAGE_ID } else { meta.root_page_id })?, unique);
         index.nulls_not_distinct = meta.nulls_not_distinct;
+        index.is_deferrable = meta.is_deferrable;
         if let Some(sql) = meta.predicate_sql {
             let table = &table.entry;
             index.predicate = Some(Predicate::new(sql, &table.schema, &table.columns, dict, &catalog.types)?);
@@ -1436,7 +1449,7 @@ pub(crate) fn load(
     for sql in old_triggers {
         let Ok(Statement::CreateTrigger(t)) = dovetail_sql::parse_sql(&sql) else { return Err(corrupt("trigger")) };
         let Some(table) = catalog.tables.get(&t.table_name).map(|t| t.id) else { continue };
-        let trigger = Trigger { name: t.name.clone(), id: new_id(), table, timing: t.timing, events: t.events, columns: t.columns, condition: t.condition, bodies: t.body_sqls };
+        let trigger = Trigger { name: t.name.clone(), id: new_id(), table, timing: t.timing, events: t.events, columns: t.columns, condition: t.condition, bodies: t.body_sqls, firing: TriggerFiring::Usual };
         catalog.triggers.insert((table, t.name), Arc::new(trigger));
     }
     catalog.changed();

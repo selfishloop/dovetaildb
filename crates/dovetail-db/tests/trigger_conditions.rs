@@ -318,3 +318,47 @@ fn serializable_transactions_know_what_triggers_read() {
         assert_eq!(code(&mut c, "COMMIT"), "40001", "{i}");
     }
 }
+
+#[test]
+fn triggers_can_be_switched_off_also_after_opening_again() {
+    let dir = dir("off");
+    let marks = |c: &mut Connection| match &c.execute_sql("SELECT coalesce(string_agg(m, ',' ORDER BY id), '') FROM log").unwrap().rows[0][0] {
+        Value::Text(t) => t.to_string(),
+        other => panic!("{other:?}"),
+    };
+    let firing = |c: &mut Connection| match &c.execute_sql("SELECT string_agg(tgenabled::text, '' ORDER BY tgname) FROM pg_trigger").unwrap().rows[0][0] {
+        Value::Text(t) => t.to_string(),
+        other => panic!("{other:?}"),
+    };
+    let mut c = open(&dir);
+    run(&mut c, &[
+        "CREATE TABLE log (id serial PRIMARY KEY, m text)",
+        "CREATE TABLE t (id int PRIMARY KEY)",
+        "CREATE TRIGGER ta AFTER INSERT ON t BEGIN INSERT INTO log (m) VALUES ('a' || NEW.id); END",
+        "CREATE TRIGGER tb BEFORE INSERT ON t WHEN (NEW.id > 0) BEGIN INSERT INTO log (m) VALUES ('b' || NEW.id); END",
+        "INSERT INTO t VALUES (1)",
+        "ALTER TABLE t DISABLE TRIGGER ta",
+        "INSERT INTO t VALUES (2)",
+        "ALTER TABLE t DISABLE TRIGGER USER",
+        "INSERT INTO t VALUES (3)",
+        "ALTER TABLE t ENABLE TRIGGER ta",
+    ]);
+    assert_eq!(firing(&mut c), "OD");
+    drop(c);
+
+    let mut c = open(&dir);
+    assert_eq!(firing(&mut c), "OD");
+    run(&mut c, &[
+        "INSERT INTO t VALUES (4)",
+        "ALTER TABLE t ENABLE REPLICA TRIGGER ta",
+        "ALTER TABLE t ENABLE ALWAYS TRIGGER tb",
+        "INSERT INTO t VALUES (5)",
+        "BEGIN",
+        "ALTER TABLE t DISABLE TRIGGER ALL",
+        "INSERT INTO t VALUES (6)",
+        "ROLLBACK",
+    ]);
+    assert_eq!(firing(&mut c), "RA");
+    run(&mut c, &["ALTER TABLE t ENABLE TRIGGER ALL", "INSERT INTO t VALUES (7)"]);
+    assert_eq!(marks(&mut c), "b1,a1,b2,a4,b5,b7,a7");
+}

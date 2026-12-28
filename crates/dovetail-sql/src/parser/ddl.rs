@@ -552,9 +552,6 @@ impl Parser {
             Some(ConstraintKind::Check(_)) if flags.deferrable => {
                 Err(DovetailError::sql("0A000", "CHECK constraints cannot be marked DEFERRABLE"))
             }
-            Some(ConstraintKind::PrimaryKey(_) | ConstraintKind::Unique { .. }) if flags.deferrable => {
-                Err(DovetailError::unsupported("a DEFERRABLE primary key or unique constraint"))
-            }
             Some(ConstraintKind::PrimaryKey(_) | ConstraintKind::Unique { .. }) if flags.not_valid => {
                 Err(DovetailError::sql("0A000", "PRIMARY KEY and UNIQUE constraints cannot be marked NOT VALID"))
             }
@@ -975,6 +972,21 @@ impl Parser {
             self.advance();
             self.skip_storage_parameters()?;
             return Ok(AlterTableOp::Nothing { column: None });
+        }
+        for (words, firing) in [
+            (&["DISABLE", "TRIGGER"][..], TriggerFiring::Never),
+            (&["ENABLE", "TRIGGER"], TriggerFiring::Usual),
+            (&["ENABLE", "ALWAYS", "TRIGGER"], TriggerFiring::Always),
+            (&["ENABLE", "REPLICA", "TRIGGER"], TriggerFiring::Replica),
+        ] {
+            if self.consume_kws(words) {
+                let which = match words.len() {
+                    2 if self.consume_kw("ALL") => TriggerChoice::All,
+                    2 if self.consume_kw("USER") => TriggerChoice::User,
+                    _ => TriggerChoice::Name(self.expect_ident()?),
+                };
+                return Ok(AlterTableOp::SetTrigger { which, firing });
+            }
         }
         let word = match self.peek() {
             Token::Ident(word) => word.to_uppercase(),

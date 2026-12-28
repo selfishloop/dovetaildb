@@ -91,7 +91,8 @@ impl Database {
     }
 
     /// Locks the unique keys that a row gives up and gets. If another row has one of the new ones, returns
-    /// the number of the index and the key of that row.
+    /// the number of the index and the key of that row. With `later`, indexes whose check can wait are
+    /// added there instead.
     pub(crate) fn lock_unique_keys(
         &self,
         entry: &TableEntry,
@@ -99,6 +100,7 @@ impl Database {
         old_row: Option<&[u8]>,
         new_row: Option<&[u8]>,
         txn_id: TxnId,
+        mut later: Option<&mut Vec<usize>>,
         mut locked: impl FnMut((TableId, Key), usize),
     ) -> Result<Option<(usize, Key)>> {
         // Deleted rows are in no index.
@@ -121,7 +123,10 @@ impl Database {
             }
             if let Some(new_key) = new_key {
                 if let Some(other) = index.other_row_with(&new_key, key)? {
-                    return Ok(Some((i, other)));
+                    match &mut later {
+                        Some(later) if index.is_deferrable => later.push(i),
+                        _ => return Ok(Some((i, other))),
+                    }
                 }
             }
         }
@@ -249,7 +254,7 @@ impl Database {
         encode_row(&entry.schema, txn_id, 0, values, &mut row_buf)?;
         if entry.has_unique_index() {
             let old = old_row.as_deref();
-            let taken = self.lock_unique_keys(&entry, &key, old, Some(&row_buf), txn_id, |lock, shard| {
+            let taken = self.lock_unique_keys(&entry, &key, old, Some(&row_buf), txn_id, None, |lock, shard| {
                 locks.add(lock, shard)
             })?;
             if taken.is_some() {
@@ -549,7 +554,7 @@ impl Database {
             } else {
                 if entry.has_unique_index() {
                     let old = old_row.as_deref();
-                    self.lock_unique_keys(&entry, &key, old, None, txn_id, |lock, shard| {
+                    self.lock_unique_keys(&entry, &key, old, None, txn_id, None, |lock, shard| {
                         locks.add(lock, shard)
                     })?;
                 }
@@ -611,7 +616,7 @@ impl Database {
         if entry.has_unique_index() {
             for key in &keys {
                 let old_row = entry.tree.get(key)?;
-                self.lock_unique_keys(&entry, key, old_row.as_deref(), None, txn_id, |lock, shard| {
+                self.lock_unique_keys(&entry, key, old_row.as_deref(), None, txn_id, None, |lock, shard| {
                     locks.add(lock, shard)
                 })?;
             }

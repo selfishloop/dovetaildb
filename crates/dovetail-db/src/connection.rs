@@ -557,8 +557,12 @@ impl Client {
 
     pub fn set_constraints(&mut self, db: &Database, names: Option<&[String]>, wait: bool) -> Result<()> {
         if self.tx.is_none() {
+            // It has no effect, but the names must be right.
+            self.start(db);
+            let result = self.set_constraints(db, names, wait);
+            self.finish(db, false)?;
             self.session.notice("25P01", "SET CONSTRAINTS can only be used in transaction blocks");
-            return Ok(());
+            return result;
         }
         self.writing(db, |session, tx, now| {
             let catalog = tx.catalog.clone().unwrap_or_else(|| db.catalog_since(&tx.begun_with));

@@ -20,7 +20,7 @@ use dovetail_sql::lexer::{tokenize, tokens_to_sql, Token};
 use dovetail_sql::{
     parse_expr_sql, parse_sql, pin_types, rename_column_in_expr, replace_literals, AlterTableOp, AlterTypeOp, CheckOption, CommentTarget, ConstraintFlags, ConstraintKind as AstKind, CreateIndexStmt,
     CreateTableStmt, CreateTriggerStmt, Expr as Ast, IndexItem, IndexMethod, IndexTarget, RelationKind, SelectStmt, SequenceOptions,
-    SqlColumnDef, Statement, StoredExpr, TableConstraint,
+    SqlColumnDef, Statement, StoredExpr, TableConstraint, TriggerChoice, TriggerFiring,
 };
 use dovetail_storage::{decode_i64_key, encode_i64_key, encode_row, BTree};
 use dovetail_txn::Snapshot;
@@ -87,6 +87,7 @@ struct IndexPlan {
     kind: JsonIndexKind,
     unique: bool,
     nulls_not_distinct: bool,
+    is_deferrable: bool,
     predicate: Option<String>,
     /// What the numbers in `columns` from `EXPRESSION` on stand for.
     expressions: Vec<String>,
@@ -95,9 +96,9 @@ struct IndexPlan {
 }
 
 impl IndexPlan {
-    fn unique(name: String, columns: &[usize], nulls_not_distinct: bool) -> IndexPlan {
+    fn unique(name: String, columns: &[usize], nulls_not_distinct: bool, is_deferrable: bool) -> IndexPlan {
         let kind = btree_kind(columns, nulls_not_distinct);
-        IndexPlan { name, columns: columns.to_vec(), kind, unique: true, nulls_not_distinct, predicate: None, expressions: vec![], include: vec![], orders: vec![] }
+        IndexPlan { name, columns: columns.to_vec(), kind, unique: true, nulls_not_distinct, is_deferrable, predicate: None, expressions: vec![], include: vec![], orders: vec![] }
     }
 
     fn of(index: &JsonIndex) -> IndexPlan {
@@ -107,6 +108,7 @@ impl IndexPlan {
             kind: index.kind.clone(),
             unique: index.unique,
             nulls_not_distinct: index.nulls_not_distinct,
+            is_deferrable: index.is_deferrable,
             predicate: index.predicate.as_ref().map(|p| p.sql.clone()),
             expressions: index.expressions.iter().map(|e| e.sql.clone()).collect(),
             include: index.include.clone(),
@@ -572,6 +574,7 @@ impl<'d> Ddl<'d> {
         let first = plan.columns.iter().copied().find(|c| *c < EXPRESSION).unwrap_or(0);
         let mut index = JsonIndex::new(plan.name, first, plan.kind, self.new_tree()?, plan.unique);
         index.nulls_not_distinct = plan.nulls_not_distinct;
+        index.is_deferrable = plan.is_deferrable;
         if let Some(sql) = plan.predicate {
             index.predicate = Some(Predicate::new(sql, &entry.schema, &entry.columns, &self.db.json_dict, &self.catalog.types)?);
         }
@@ -1070,14 +1073,15 @@ impl<'d> Ddl<'d> {
                 let mut defs = entry.schema.columns.clone();
                 let was_nullable = columns.iter().any(|c| std::mem::take(&mut defs[*c].nullable));
                 let key = match columns[..] {
-                    [c] if entry.columns[c].ty.is_integer() => Some(c),
+                    // The key in storage can never be there twice.
+                    [c] if entry.columns[c].ty.is_integer() && !flags.deferrable => Some(c),
                     _ => None,
                 };
                 if key == entry.key && !was_nullable {
                     self.tx.lock_table(self.db, entry)?;
                     let entry = self.catalog.replace_table(entry, new);
                     if key.is_none() {
-                        self.build_indexes(&entry, vec![IndexPlan::unique(full, &columns, false)])?;
+                        self.build_indexes(&entry, vec![IndexPlan::unique(full, &columns, false, flags.deferrable)])?;
                     }
                     return Ok(());
                 }
@@ -1087,7 +1091,7 @@ impl<'d> Ddl<'d> {
                     self.check_not_null(entry, &columns)?;
                     self.tx.lock_table(self.db, entry)?;
                     let entry = self.catalog.replace_table(entry, new);
-                    self.build_indexes(&entry, vec![IndexPlan::unique(full, &columns, false)])?;
+                    self.build_indexes(&entry, vec![IndexPlan::unique(full, &columns, false, flags.deferrable)])?;
                     return Ok(());
                 }
                 let indexes = entry.indexes.iter().map(|i| IndexPlan::of(i)).collect();
@@ -1107,13 +1111,13 @@ impl<'d> Ddl<'d> {
                     _ => false,
                 };
                 // In CREATE TABLE, a second index on the same columns is left out.
-                if constraint.name.is_none() && !self.catalog_has_committed(entry) && entry.constraints.iter().any(is_same) {
+                if constraint.name.is_none() && !self.catalog_has_committed(entry) && entry.constraints.iter().any(|c| c.flags == flags && is_same(c)) {
                     return Ok(());
                 }
                 let name = name(table, Some(&Self::joined(entry, &columns)), "key")?;
                 let full = full_name(schema, &name);
                 self.is_taken(&full, false)?;
-                let plan = IndexPlan::unique(full, &columns, *nulls_not_distinct);
+                let plan = IndexPlan::unique(full, &columns, *nulls_not_distinct, flags.deferrable);
                 let kind = ConstraintKind::Unique { columns, nulls_not_distinct: *nulls_not_distinct };
                 let entry = self.change(entry, |t| t.constraints.push(Constraint { name, kind, flags }))?;
                 self.build_indexes(&entry, vec![plan]).map(|_| ())
@@ -1158,6 +1162,9 @@ impl<'d> Ddl<'d> {
                 let ref_columns = match ref_columns.is_empty() {
                     false => numbers(&parent, ref_columns)?,
                     true => match parent.primary_key() {
+                        Some((own, _)) if own.flags.deferrable => {
+                            return error("55000", format!("cannot use a deferrable primary key for referenced table \"{other}\""));
+                        }
                         Some((_, key)) => key.to_vec(),
                         None => return error("42704", format!("there is no primary key for referenced table \"{other}\"")),
                     },
@@ -1166,6 +1173,9 @@ impl<'d> Ddl<'d> {
                     return error("42830", "number of referencing and referenced columns for foreign key disagree");
                 }
                 if !is_unique(&parent, &ref_columns) {
+                    if parent.indexes.iter().any(|i| i.is_deferrable && same_columns(&i.columns(), &ref_columns)) {
+                        return error("55000", format!("cannot use a deferrable unique constraint for referenced table \"{other}\""));
+                    }
                     return error("42830", format!("there is no unique constraint matching given keys for referenced table \"{other}\""));
                 }
                 for c in &columns {
@@ -1417,6 +1427,7 @@ impl<'d> Ddl<'d> {
                     (own.deferrable, own.deferred) = (flags.deferrable, flags.deferred);
                 }).map(|_| ())
             }
+            AlterTableOp::SetTrigger { which, firing } => self.set_trigger(&entry, which, *firing),
             AlterTableOp::DropConstraint { name, if_exists, cascade } => self.drop_constraint(&entry, name, *if_exists, *cascade),
             AlterTableOp::AddIdentity { column, always, options } => {
                 let at = Self::column_of(&entry, column)?;
@@ -1736,12 +1747,13 @@ impl<'d> Ddl<'d> {
         let is_key = matches!(entry.primary_key(), Some((_, [c])) if *c == at);
         let key_index = entry.primary_key().map(|(c, _)| full_name(split_name(entry.name()).0, &c.name));
         let mut indexes: Vec<IndexPlan> = entry.indexes.iter().map(|i| IndexPlan::of(i)).collect();
-        if is_key {
+        let is_deferrable = entry.primary_key().is_some_and(|(c, _)| c.flags.deferrable);
+        if is_key && !is_deferrable {
             // Only integers are keys in storage.
             new.key = ty.is_integer().then_some(at);
             indexes.retain(|i| Some(&i.name) != key_index.as_ref());
             if new.key.is_none() {
-                indexes.insert(0, IndexPlan::unique(key_index.unwrap_or_default(), &[at], false));
+                indexes.insert(0, IndexPlan::unique(key_index.unwrap_or_default(), &[at], false, false));
             }
         }
         for index in entry.indexes.iter().filter(|i| i.columns().contains(&at)) {
@@ -2119,7 +2131,7 @@ impl<'d> Ddl<'d> {
         }
         let expressions = expressions.into_iter().map(|e| e.sql).collect();
         let (unique, nulls_not_distinct) = (create.unique, create.unique && create.nulls_not_distinct);
-        let plan = IndexPlan { name, columns, kind, unique, nulls_not_distinct, predicate, expressions, include, orders: create.orders.clone() };
+        let plan = IndexPlan { name, columns, kind, unique, nulls_not_distinct, is_deferrable: false, predicate, expressions, include, orders: create.orders.clone() };
         self.build_indexes(&entry, vec![plan]).map(|_| ())
     }
 
@@ -3047,6 +3059,7 @@ impl<'d> Ddl<'d> {
             columns: create.columns.clone(),
             condition: create.condition.clone(),
             bodies: create.body_sqls.clone(),
+            firing: TriggerFiring::Usual,
         };
         if let Some(twice) = trigger.columns.iter().enumerate().find(|(i, c)| trigger.columns[..*i].contains(c)) {
             return error("42701", format!("column \"{}\" specified more than once", twice.1));
@@ -3056,6 +3069,33 @@ impl<'d> Ddl<'d> {
         // Statements that are running must not miss it.
         self.change(&entry, |_| {})?;
         self.catalog.triggers.insert(key, Arc::new(trigger));
+        Ok(())
+    }
+
+    fn set_trigger(&mut self, entry: &Arc<TableEntry>, which: &TriggerChoice, firing: TriggerFiring) -> Result<()> {
+        // Statements that are running go on with what they have.
+        self.change(entry, |_| {})?;
+        let is_meant = |name: &str| if let TriggerChoice::Name(own) = which { own == name } else { true };
+        let found: Vec<_> = self.catalog.triggers.values().filter(|t| t.table == entry.id && is_meant(&t.name)).cloned().collect();
+        if let (TriggerChoice::Name(name), []) = (which, &found[..]) {
+            return error("42704", format!("trigger \"{name}\" for table \"{}\" does not exist", short(entry.name())));
+        }
+        for trigger in found {
+            let new = Trigger { firing, ..(*trigger).clone() };
+            self.catalog.triggers.insert((entry.id, new.name.clone()), Arc::new(new));
+        }
+        if *which != TriggerChoice::All {
+            return Ok(());
+        }
+        // In PostgreSQL, foreign keys are triggers of both tables.
+        let is_off = firing == TriggerFiring::Never;
+        self.change(&self.table_with_id(entry.id)?, |t| {
+            let own = t.constraints.iter_mut().filter(|c| matches!(c.kind, ConstraintKind::ForeignKey(_)));
+            own.for_each(|c| c.flags.child_off = is_off);
+        })?;
+        for (child, at) in self.catalog.references_to(entry.id) {
+            self.change(&self.table_with_id(child.id)?, |t| t.constraints[at].flags.parent_off = is_off)?;
+        }
         Ok(())
     }
 
@@ -3113,8 +3153,8 @@ impl<'f> Filler<'f> {
             let Value::Int64(key) = row[column] else { return Err(contains_null(self.entry, column)) };
             // Two rows may have the same.
             return match tx.put(self.db, self.entry, encode_i64_key(key), row, false)? {
-                Put::Done => Ok(()),
-                Put::Conflict { .. } => Err(DovetailError::DuplicateKey),
+                Put::Done(same) if same.is_empty() => Ok(()),
+                _ => Err(DovetailError::DuplicateKey),
             };
         }
         self.row.clear();
@@ -3167,13 +3207,16 @@ fn with_type(entry: &TableEntry, at: usize, ty: &SqlType) -> Result<TableEntry> 
     Ok(entry)
 }
 
+/// The same columns in any order.
+fn same_columns(a: &[usize], b: &[usize]) -> bool {
+    a.len() == b.len() && a.iter().collect::<HashSet<_>>() == b.iter().collect::<HashSet<_>>()
+}
+
 /// Whether a foreign key can refer to these columns.
 fn is_unique(entry: &TableEntry, columns: &[usize]) -> bool {
-    let wanted: HashSet<usize> = columns.iter().copied().collect();
-    let is_same = |own: &[usize]| own.len() == columns.len() && own.iter().copied().collect::<HashSet<_>>() == wanted;
     let is_plain = |i: &JsonIndex| matches!(i.kind, JsonIndexKind::ScalarBTree | JsonIndexKind::CompositeBTree { .. });
-    entry.primary_key().is_some_and(|(_, own)| is_same(own))
-        || entry.indexes.iter().any(|i| i.unique && i.predicate.is_none() && is_plain(i) && is_same(&i.columns()))
+    entry.primary_key().is_some_and(|(c, own)| !c.flags.deferrable && same_columns(own, columns))
+        || entry.indexes.iter().any(|i| i.unique && !i.is_deferrable && i.predicate.is_none() && is_plain(i) && same_columns(&i.columns(), columns))
 }
 
 fn check_column_name(name: &str) -> Result<()> {

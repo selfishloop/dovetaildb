@@ -840,7 +840,7 @@ fn pg_catalog(cx: &Context, name: &str, out: &mut Rows) -> Result<()> {
                         ("indisunique", Value::Bool(is_unique)),
                         ("indnullsnotdistinct", Value::Bool(nulls)),
                         ("indisprimary", Value::Bool(t.primary_key().is_some_and(|(c, _)| c.name == short))),
-                        ("indimmediate", yes.clone()),
+                        ("indimmediate", Value::Bool(index.is_none_or(|i| !i.is_deferrable))),
                         ("indisvalid", yes.clone()),
                         ("indisready", yes.clone()),
                         ("indislive", yes.clone()),
@@ -1032,7 +1032,7 @@ fn pg_catalog(cx: &Context, name: &str, out: &mut Rows) -> Result<()> {
                         ("tgrelid", int(t.oid())),
                         ("tgname", text(&trigger.name)),
                         ("tgtype", int(1 + event + before)),
-                        ("tgenabled", text("O")),
+                        ("tgenabled", text((trigger.firing as u8 as char).to_string())),
                         ("tgqual", trigger.condition.as_ref().map_or(Value::Null, text)),
                     ]);
                 }

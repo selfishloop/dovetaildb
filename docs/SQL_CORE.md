@@ -158,6 +158,22 @@ wait until the transaction ends, also with `CONCURRENTLY`. `REINDEX SCHEMA`, `DA
 `USING hash` is accepted with the restrictions of PostgreSQL and makes an ordinary B-tree index, which is also what
 `pg_indexes` shows.
 
+## Constraints that wait, and triggers switched off
+
+`UNIQUE`, `PRIMARY KEY` and foreign keys can be `DEFERRABLE`. Such a unique key is checked at the end of the statement, so
+that `UPDATE t SET id = id + 1` works in any order of the rows. With `INITIALLY DEFERRED` or after `SET CONSTRAINTS ..
+DEFERRED` it is checked at the end of the transaction. As in PostgreSQL, `ON CONFLICT` cannot use such a key and foreign
+keys cannot refer to it (`55000`). Writing a unique key locks it until the end of the transaction, so another transaction
+that writes the same key waits.
+
+An integer primary key is normally the key of the rows in storage. A `DEFERRABLE` one is not, but has an index of its own.
+It needs more space and time than the usual one, so it should only be used where checking late is needed. The Rust
+functions that write rows without SQL, such as `insert_batch_i64`, check it at once.
+
+`ALTER TABLE t DISABLE TRIGGER name | USER | ALL` and `ENABLE [ALWAYS | REPLICA] TRIGGER`. `ALL` also means foreign keys:
+those of the table are not checked, and changes in it do nothing in tables that refer to it. Rows that were written in the
+meantime are not checked when it is switched on again. `ENABLE REPLICA` means never, since there is no replication.
+
 ## Indexes on expressions
 
 `CREATE INDEX .. ON t (lower(mail))`, several keys, `UNIQUE`, `WHERE`, `INCLUDE (..)` and

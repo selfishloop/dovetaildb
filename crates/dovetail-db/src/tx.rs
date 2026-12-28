@@ -31,7 +31,8 @@ const FILE_CHUNK: usize = 1024;
 /// What a write found in its way.
 #[derive(Debug, PartialEq)]
 pub(crate) enum Put {
-    Done,
+    /// With the numbers of the indexes of `DEFERRABLE` constraints in which another row has the same key.
+    Done(Vec<usize>),
     /// Another row has the same key: the number of the unique index, `None` for the key of the table,
     /// and the key of that row.
     Conflict { index: Option<usize>, row: Key },
@@ -503,7 +504,7 @@ impl Tx {
         let result = encode_row(&entry.schema, self.id(), 0, values, &mut row)
             .and_then(|_| self.put_encoded(db, entry, key, &row, overwrite));
         self.row = row;
-        if !matches!(result, Ok(Put::Done)) {
+        if !matches!(result, Ok(Put::Done(_))) {
             self.unlock_since(db, locks);
         }
         result
@@ -513,6 +514,7 @@ impl Tx {
         let table = entry.table_id();
         let snapshot = self.snapshot;
         self.lock(db, table, key)?;
+        let mut later = vec![];
         if entry.has_unique_index() {
             let old = entry.tree.get(&key)?;
             if !overwrite && old.as_deref().is_some_and(is_live) {
@@ -524,7 +526,7 @@ impl Tx {
                 }
             }
             let (locks, shards) = (&mut self.locks, &mut self.lock_shards);
-            let taken = db.lock_unique_keys(entry, &key, old.as_deref(), Some(row), snapshot.txn_id, |(table, key), shard| {
+            let taken = db.lock_unique_keys(entry, &key, old.as_deref(), Some(row), snapshot.txn_id, Some(&mut later), |(table, key), shard| {
                 locks.push(table, key);
                 *shards |= 1 << shard;
             })?;
@@ -578,7 +580,7 @@ impl Tx {
             self.add(table, 1);
         }
         self.log(entry, key, Some(row))?;
-        Ok(Put::Done)
+        Ok(Put::Done(later))
     }
 
     /// Adds an inserted row to the undo log.
@@ -686,7 +688,7 @@ impl Tx {
         }
         if entry.has_unique_index() {
             let (locks, shards) = (&mut self.locks, &mut self.lock_shards);
-            db.lock_unique_keys(entry, &key, Some(&old), None, snapshot.txn_id, |(table, key), shard| {
+            db.lock_unique_keys(entry, &key, Some(&old), None, snapshot.txn_id, None, |(table, key), shard| {
                 locks.push(table, key);
                 *shards |= 1 << shard;
             })?;

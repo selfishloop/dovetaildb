@@ -217,9 +217,31 @@ pub enum AlterTableOp {
     SetIdentity { column: String, always: Option<bool>, options: SequenceOptions },
     DropIdentity { column: String, if_exists: bool },
     SetSchema(String),
+    SetTrigger { which: TriggerChoice, firing: TriggerFiring },
     OwnerTo(String),
     /// Something that only changes how PostgreSQL stores or plans, for a column if one is given.
     Nothing { column: Option<String> },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum TriggerChoice {
+    Name(String),
+    /// Those that users have made.
+    User,
+    /// Also those of foreign keys.
+    All,
+}
+
+/// When a trigger runs, with the letters of `pg_trigger.tgenabled`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(u8)]
+pub enum TriggerFiring {
+    #[default]
+    Usual = b'O',
+    Always = b'A',
+    /// Only where changes of another server are applied, which is never.
+    Replica = b'R',
+    Never = b'D',
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -294,6 +316,10 @@ pub struct ConstraintFlags {
     pub not_valid: bool,
     /// `NO INHERIT`, which means nothing as long as no table can have children.
     pub no_inherit: bool,
+    /// `DISABLE TRIGGER ALL` for the table of a foreign key: its rows are not checked.
+    pub child_off: bool,
+    /// The same for the table that it refers to: changes there have no effect here.
+    pub parent_off: bool,
 }
 
 impl CreateTableStmt {

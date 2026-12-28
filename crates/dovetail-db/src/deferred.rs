@@ -1,4 +1,4 @@
-//! What waits for the end of a transaction: checks of `DEFERRABLE` foreign keys, and temporary tables that
+//! What waits for the end of a transaction: checks of `DEFERRABLE` constraints, and temporary tables that
 //! are dropped then.
 
 use dovetail_common::Value;
@@ -14,6 +14,8 @@ pub(crate) enum Check {
     Needs { keys: Vec<Key>, values: Vec<Value> },
     /// The row that others may refer to is gone or has other values.
     Lost { old: Vec<Value>, new: Option<Vec<Value>> },
+    /// Another row had the same unique key as this one.
+    Same { key: Key },
 }
 
 pub(crate) struct Waiting {
