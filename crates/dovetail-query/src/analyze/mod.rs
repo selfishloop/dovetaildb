@@ -139,6 +139,17 @@ impl<'f> Frame<'f> {
     }
 }
 
+/// `tableoid`, which every table has without being part of `*`. In an outer join, a row without partner has
+/// none, which a column that is never NULL shows. A table without such a column does not have it here.
+fn table_oid(rel: &Rel, name: &str) -> Option<Column> {
+    let (table, _) = rel.table.as_ref().filter(|_| name == "tableoid")?;
+    let sure = rel.columns.get(table.columns.iter().position(|c| !c.nullable)?)?;
+    let is_missing = Expr::IsNull { expr: Box::new(sure.value.expr.clone()), negated: false };
+    let whens = vec![(is_missing, Expr::Const(Value::Null))];
+    let expr = Expr::Case { whens, otherwise: Box::new(Expr::Const(Value::Int64(table.oid))) };
+    Some(Column { name: name.to_owned(), value: Typed::new(expr, SqlType::Oid) })
+}
+
 fn one_of<'c>(columns: impl Iterator<Item = &'c Column>, name: &str) -> Result<Option<&'c Column>> {
     let mut found = columns.filter(|c| c.name == name);
     let first = found.next();

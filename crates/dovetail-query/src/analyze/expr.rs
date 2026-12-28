@@ -7,7 +7,7 @@ use dovetail_sql::{
 };
 
 use super::write::MERGE_ACTION;
-use super::{check_groupable, check_sortable, error, one_of, sort_key, Analyzer, Ctes, Frame, Query, Typed};
+use super::{table_oid, check_groupable, check_sortable, error, one_of, sort_key, Analyzer, Ctes, Frame, Query, Typed};
 use crate::cast::{common_type, CastKind};
 use crate::func::aggregate::Aggregate;
 use crate::func::{self, Kind, Resolved, Volatility};
@@ -460,9 +460,25 @@ impl Analyzer<'_> {
         while let Some(frame) = next {
             if !frame.hidden {
                 let column = match table {
-                    None => one_of(frame.visible.iter(), name)?,
+                    None => match one_of(frame.visible.iter(), name)? {
+                        None => {
+                            // Not those of `old` and `new`, which must be named.
+                            let is_visible = |r: &&super::Rel| {
+                                name == "tableoid" && r.columns.iter().any(|c| frame.visible.iter().any(|v| v.value.expr == c.value.expr))
+                            };
+                            let mut own: Vec<super::Column> = vec![];
+                            for c in frame.rels.iter().filter(is_visible).filter_map(|r| table_oid(r, name)) {
+                                // `new` has the same columns as the table itself.
+                                if own.iter().all(|o| o.value.expr != c.value.expr) {
+                                    own.push(c);
+                                }
+                            }
+                            one_of(own.iter(), name)?.cloned()
+                        }
+                        found => found.cloned(),
+                    },
                     Some(table) => match frame.rels.iter().find(|r| r.name == table) {
-                        Some(rel) => match one_of(rel.columns.iter(), name)? {
+                        Some(rel) => match one_of(rel.columns.iter(), name)?.cloned().or_else(|| table_oid(rel, name)) {
                             None => return error("42703", format!("column {table}.{name} does not exist")),
                             found => found,
                         },

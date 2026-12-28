@@ -12,7 +12,7 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use dovetail_common::{DovetailError, QueryCancelGuard, Result, SqlType, Value};
-use dovetail_db::{Args, Connection, Notice, Notification, PreparedStatement, Sink, SqlRowCursor};
+use dovetail_db::{Activity, Args, Connection, Notice, Notification, PreparedStatement, Sink, SqlRowCursor};
 use dovetail_query::cast::Names;
 use dovetail_sql::{parse_sql_batch, CopyDirection, CopyStmt, Expr, Statement, TransactionModes};
 
@@ -411,6 +411,8 @@ pub fn handle_client_io<R: Read, W: Write + Send + 'static>(
     cancels.lock().unwrap().insert(pid, (secret, cancel.clone()));
     let _registered = CancelRegGuard { cancels: cancels.clone(), pid };
 
+    let activity = conn.show(cancel.clone());
+
     put(&mut out.buf, b'R', &[0; 4]);
     wire::put_parameter_status(&mut out.buf, "session_authorization", &user);
     wire::put_parameter_status(&mut out.buf, "in_hot_standby", "off");
@@ -426,6 +428,7 @@ pub fn handle_client_io<R: Read, W: Write + Send + 'static>(
         aborted: None,
         is_skipping: false,
         is_lost: false,
+        activity,
         cancel,
         cancels,
         active,
@@ -561,6 +564,7 @@ struct Session<R, W> {
     is_skipping: bool,
     /// Nobody knows what the client expects next.
     is_lost: bool,
+    activity: Arc<Activity>,
     cancel: Arc<AtomicBool>,
     cancels: CancelRegistry,
     active: Arc<AtomicUsize>,
@@ -734,6 +738,11 @@ impl<R: Read, W: Write + Send + 'static> Session<R, W> {
             None if self.conn.in_transaction() => b'T',
             None => b'I',
         };
+        self.activity.wait(match state {
+            b'E' => "idle in transaction (aborted)",
+            b'T' => "idle in transaction",
+            _ => "idle",
+        });
         if state == b'I' && self.conn.is_listening() {
             if self.messenger.is_none() {
                 // Without the thread, messages come with the next answer.
@@ -764,6 +773,7 @@ impl<R: Read, W: Write + Send + 'static> Session<R, W> {
             let args = Args::Typed { declared: &target.declared, types: &types, values: &values };
             return self.run(prepared, args, known, formats);
         }
+        self.activity.begin(&prepared.sql);
         self.cancel.store(false, Ordering::Relaxed);
         let _cancel = QueryCancelGuard::enter(self.cancel.clone());
         let tag = match stmt {
@@ -1121,6 +1131,7 @@ impl<R: Read, W: Write + Send + 'static> Session<R, W> {
                 portal.state = State::Done;
             }
             State::New => {
+                self.activity.begin(&prepared.sql);
                 self.cancel.store(false, Ordering::Relaxed);
                 let _cancel = QueryCancelGuard::enter(self.cancel.clone());
                 let cursor = self.conn.open_cursor_with(prepared, args)?;

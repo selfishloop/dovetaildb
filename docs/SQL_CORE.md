@@ -202,6 +202,18 @@ up, and `bpchar` without a length can have primary keys, unique constraints and 
 `DISTINCT`, `GROUP BY`, `UNION` and `greatest` show the first one with the blanks that it has. With several grouping sets
 the value is shown without them. Arrays of `bpchar` cannot have an index.
 
+## Tools
+
+The listing commands of `psql` (`\d` and its relatives) work with the server, and so do the queries with which DBeaver and
+pgAdmin show tables, columns, keys and indexes. System tables and functions are there because such programs ask for
+them, not to have all of PostgreSQL. `pg_get_viewdef` gives the text of a view as it was written.
+
+- `pg_stat_activity` shows the clients of the server with their current or last statement. `pg_cancel_backend` ends the
+  statement of a client. `pg_terminate_backend` is not supported.
+- `tableoid` works for tables that have a column which cannot be NULL. The other hidden columns (`ctid`, `xmin`) do not
+  exist.
+- `pg_dump` does not work.
+
 ## LISTEN and NOTIFY
 
 A connection that has said `LISTEN channel` gets every message that others send with `NOTIFY channel, 'text'` or

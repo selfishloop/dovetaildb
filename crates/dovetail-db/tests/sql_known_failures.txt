@@ -316,7 +316,6 @@ calls_special result SELECT conname, pg_get_constraintdef(oid) FROM pg_constrain
 calls_special result SELECT inet_client_port() > 0, inet_server_port() > 0, inet_client_addr() IS NOT NULL, inet_server_addr() IS NOT NULL
 calls_special result SELECT localtimestamp = now()::timestamp, localtime = now()::time, pg_typeof(current_time), pg_typeof(localtime), pg_typeof(localtimestamp), pg_typeof(now())
 calls_special result SELECT obj_description('t'::regclass), obj_description('t'::regclass, 'pg_class'), col_description('t'::regclass, 2), col_description('t'::regclass, 1), shobj_description(1, 'pg_database')
-calls_special result SELECT pg_blocking_pids(pg_backend_pid()), pg_cancel_backend(-1), pg_terminate_backend(-1)
 calls_special result SELECT pg_column_size(1), pg_column_size(1::bigint), pg_column_size('abc'::text), pg_column_size(NULL)
 calls_special result SELECT pg_get_function_arguments('upper(text)'::regprocedure), pg_get_function_identity_arguments('upper(text)'::regprocedure), pg_get_function_result('upper(text)'::regprocedure)
 calls_special result SELECT pg_get_viewdef('w'::regclass)
@@ -419,7 +418,6 @@ functions_system result SELECT current_schema(), current_database()
 functions_system result SELECT fts_match('the quick fox', 'fox')
 functions_system result SELECT fts_rank('the quick fox', 'fox') > 0
 functions_system result SELECT length(uuid_generate_v4()::text)
-functions_system result SELECT pg_cancel_backend(1)
 functions_system result SHOW server_version
 json_sql result SELECT json_serialize('{"a": 1}'), json_serialize('{"a": 1}' RETURNING bytea), json_serialize('{ "a":1 }'::jsonb), json_serialize(NULL)
 json_sql result SELECT json_value(jsonb '{}', '$.a' DEFAULT 1 / 0 ON ERROR)
@@ -448,3 +446,4 @@ queries_txn result EXPLAIN VERBOSE SELECT 1
 queries_txn result PREPARE TRANSACTION 'x'
 queries_txn result SELECT 1; SELECT 2
 queries_txn result VACUUM
+tools_sql result SELECT state, query, datname = current_database(), usename = current_user, backend_type, query_start <= clock_timestamp(), backend_start <= query_start FROM pg_stat_activity WHERE pid = pg_backend_pid()

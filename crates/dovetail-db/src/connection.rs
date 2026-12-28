@@ -2,7 +2,7 @@
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -25,6 +25,7 @@ pub use crate::cursor::SqlRowCursor;
 use crate::deferred::ConstraintId;
 use crate::direct::{forget_large, Direct};
 use crate::repeat::Repeats;
+use crate::activity::Activity;
 use crate::notify::{Notification, Wake};
 use crate::session::{are_current, split_name, Context, PlanSettings, Session, SessionMark};
 use crate::sql_cursor::NamedCursor;
@@ -1014,6 +1015,7 @@ impl Client {
         let _ = self.finish(db, false);
         db.advisory.release(self.session.id, false);
         db.channels.forget(self.session.id);
+        db.activities.remove(self.session.id);
         let _ = ddl::drop_temporary(db, &self.session);
     }
 }
@@ -1048,6 +1050,13 @@ impl Connection {
 
     pub fn database(&self) -> &Arc<Database> {
         &self.db
+    }
+
+    /// Makes the connection visible to others until it is closed. `cancel` ends its current statement.
+    pub fn show(&self, cancel: Arc<AtomicBool>) -> Arc<Activity> {
+        let session = &self.client.session;
+        let application = session.setting("application_name").unwrap_or_default().to_string();
+        self.db.activities.add(session.id, [session.user.clone(), session.database.clone(), application], cancel)
     }
 
     /// A connection for a user of a server.

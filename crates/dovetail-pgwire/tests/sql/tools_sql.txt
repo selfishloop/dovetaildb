@@ -1,0 +1,79 @@
+# PostgreSQL 18 gives the expected results; see ../sql_conformance.rs
+
+# What psql, DBeaver and pgAdmin ask
+CREATE TABLE tl_p(id int PRIMARY KEY, name varchar(20) NOT NULL DEFAULT 'x', price numeric(10,2) CHECK (price > 0))
+= CREATE TABLE
+CREATE TABLE tl_c(id int PRIMARY KEY, p int REFERENCES tl_p ON DELETE CASCADE)
+= CREATE TABLE
+CREATE TABLE tl_n(a int)
+= CREATE TABLE
+CREATE SEQUENCE tl_s START 5
+= CREATE SEQUENCE
+INSERT INTO tl_p VALUES (1, 'a', 5), (2, 'b', 6) ;; INSERT INTO tl_c VALUES (1, 1), (2, NULL)
+= INSERT 0 2 ;; INSERT 0 2
+SELECT tableoid::regclass, id FROM tl_p ORDER BY id
+= (tl_p,1|tl_p,2)
+: 2205,23
+SELECT p.tableoid = 'tl_p'::regclass, c.tableoid::regclass FROM tl_p p JOIN tl_c c ON c.p = p.id
+= (t,tl_c)
+: 16,2205
+SELECT c.id, p.tableoid::regclass FROM tl_c c LEFT JOIN tl_p p ON c.p = p.id ORDER BY c.id
+= (1,tl_p|2,NULL)
+: 23,2205
+SELECT tableoid::regclass, count(*) FROM tl_p GROUP BY tableoid
+= (tl_p,2)
+: 2205,20
+SELECT id FROM tl_p WHERE tableoid = 'tl_p'::regclass ORDER BY id
+= (1|2)
+: 23
+SELECT tableoid FROM tl_p p, tl_c c
+= !42702
+SELECT tableoid FROM (SELECT 1 AS a) q
+= !42703
+SELECT q.tableoid FROM (SELECT 1 AS a) q
+= !42703
+SELECT * FROM tl_p ORDER BY id
+= (1,a,5.00|2,b,6.00)
+: 23,1043,1700
+SELECT count(*) FROM tl_p a WHERE EXISTS (SELECT 1 FROM tl_c c WHERE c.p = a.id AND a.tableoid <> c.tableoid)
+= (1)
+: 20
+UPDATE tl_p SET name = tableoid::regclass::text WHERE id = 2 RETURNING name, tableoid::regclass
+= (tl_p,tl_p)
+: 1043,2205
+SELECT n.nspname, n.tableoid::regclass FROM pg_namespace n WHERE nspname = 'public'
+= (public,pg_namespace)
+: 19,2205
+SELECT DISTINCT tableoid::regclass FROM pg_class
+= (pg_class)
+: 2205
+SELECT x.tableoid, x.extname FROM pg_extension x WHERE extname = 'none'
+= ()
+: 26,19
+SELECT pg_get_statisticsobjdef_columns(1), pg_typeof(pg_get_statisticsobjdef_columns(1))
+= (NULL,text)
+: 25,2206
+SELECT oid, stxrelid::pg_catalog.regclass, pg_catalog.pg_get_statisticsobjdef_columns(oid) AS columns FROM pg_catalog.pg_statistic_ext WHERE stxrelid = 'tl_p'::regclass
+= ()
+: 26,2205,25
+SELECT getdatabaseencoding(), pg_typeof(getdatabaseencoding())
+= (UTF8,name)
+: 19,2206
+SELECT pg_tablespace_size('pg_default') > 0, pg_tablespace_size(1663) > 0
+= (t,t)
+: 16,16
+SELECT pg_sequence_last_value('tl_s') ;; SELECT nextval('tl_s') ;; SELECT pg_sequence_last_value('tl_s'), pg_typeof(pg_sequence_last_value('tl_s'))
+= (NULL) ;; (5) ;; (5,bigint)
+: 20,2206
+SELECT pg_operator_is_visible(NULL), pg_opclass_is_visible(NULL), pg_opfamily_is_visible(NULL), pg_collation_is_visible(NULL), pg_conversion_is_visible(NULL)
+= (NULL,NULL,NULL,NULL,NULL)
+: 16,16,16,16,16
+SELECT pg_ts_config_is_visible(NULL), pg_ts_dict_is_visible(NULL), pg_ts_parser_is_visible(NULL), pg_ts_template_is_visible(NULL), pg_statistics_obj_is_visible(NULL)
+= (NULL,NULL,NULL,NULL,NULL)
+: 16,16,16,16,16
+SELECT pg_cancel_backend(-1), pg_terminate_backend(-1)
+= (f,f)
+: 16,16
+SELECT state, query, datname = current_database(), usename = current_user, backend_type, query_start <= clock_timestamp(), backend_start <= query_start FROM pg_stat_activity WHERE pid = pg_backend_pid()
+= (active,SELECT state, query, datname = current_database(), usename = current_user, backend_type, query_start <= clock_timestamp(), backend_start <= query_start FROM pg_stat_activity WHERE pid = pg_backend_pid(),t,t,client backend,t,t)
+: 25,25,16,16,25,16,16

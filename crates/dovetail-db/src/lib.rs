@@ -14,6 +14,7 @@ mod fx;
 pub mod json_index;
 mod lookup;
 mod maintenance;
+mod activity;
 mod notify;
 mod op_gate;
 mod read;
@@ -47,6 +48,7 @@ use catalog::{Catalog, TableEntry};
 pub use connection::{Args, Connection, Description, Inbox, Notice, PreparedStatement, QueryResult, Sink, SqlRowCursor};
 pub use json_index::{JsonIndex, JsonIndexKind, SecondaryIndex};
 use recovery::Recovery;
+pub use activity::Activity;
 pub use notify::{Notification, Wake};
 pub use txn::Transaction;
 
@@ -232,6 +234,7 @@ pub struct Database {
     pub(crate) serializable: Mutex<()>,
     pub(crate) advisory: system::AdvisoryLocks,
     pub(crate) channels: notify::Channels,
+    pub(crate) activities: activity::Activities,
     /// For statements without a connection.
     pub(crate) idle_clients: Mutex<Vec<connection::Client>>,
     pub(crate) opened_at: i64,
@@ -345,6 +348,7 @@ impl Database {
             serializable: Mutex::new(()),
             advisory: Default::default(),
             channels: Default::default(),
+            activities: Default::default(),
             idle_clients: Mutex::default(),
             opened_at: dovetail_common::datetime::now_micros(),
             version_store: VersionStore::new(),

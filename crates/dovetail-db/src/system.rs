@@ -1186,7 +1186,27 @@ fn pg_catalog(cx: &Context, name: &str, out: &mut Rows) -> Result<()> {
                 ]);
             }
         }
-        "pg_stat_activity" => out.add(&[
+        "pg_stat_activity" => {
+            let all = cx.db.activities.all();
+            for (id, own) in &all {
+                let doing = own.doing();
+                out.add(&[
+                    ("datid", int(DATABASE)),
+                    ("datname", text(&own.database)),
+                    ("pid", int(*id as i64)),
+                    ("usesysid", int(OWNER)),
+                    ("usename", text(&own.user)),
+                    ("application_name", text(&own.application)),
+                    ("backend_start", Value::TimestampTz(own.start)),
+                    ("query_start", doing.query_start.map_or(Value::Null, Value::TimestampTz)),
+                    ("state_change", Value::TimestampTz(doing.state_change)),
+                    ("state", text(doing.state)),
+                    ("query", text(doing.query)),
+                    ("backend_type", text("client backend")),
+                ]);
+            }
+            if !all.iter().any(|(id, _)| *id == cx.session.id) {
+                out.add(&[
             ("datid", int(DATABASE)),
             ("datname", text(&cx.session.database)),
             ("pid", int(cx.session.id as i64)),
@@ -1196,7 +1216,9 @@ fn pg_catalog(cx: &Context, name: &str, out: &mut Rows) -> Result<()> {
             ("xact_start", Value::TimestampTz(cx.now)),
             ("state", text("active")),
             ("backend_type", text("client backend")),
-        ]),
+                ]);
+            }
+        }
         "pg_stat_user_tables" | "pg_stat_all_tables" => {
             for t in user_tables(cx) {
                 let (_, schema, short) = schema_of(cx, t.name());
@@ -1697,7 +1719,13 @@ fn answer(cx: &Context, name: &str, args: &[Value]) -> Result<Value> {
         "pg_backend_pid" => Ok(Value::Int64(cx.session.id as i64)),
         "pg_postmaster_start_time" => Ok(Value::TimestampTz(cx.db.opened_at)),
         "txid_current" => Ok(Value::Int64(cx.txn_id() as i64)),
-        "pg_cancel_backend" | "pg_terminate_backend" => Err(DovetailError::unsupported("canceling another session with SQL")),
+        "pg_cancel_backend" => Ok(Value::Bool(cx.db.activities.cancel(int(0)))),
+        "pg_terminate_backend" if cx.db.activities.has(int(0)) => Err(DovetailError::unsupported("ending another session with SQL")),
+        "pg_terminate_backend" => Ok(Value::Bool(false)),
+        "pg_sequence_last_value" => {
+            let sequence = cx.catalog.sequences.values().find(|s| s.oid() == int(0));
+            Ok(sequence.map(|s| *s.state.lock().unwrap()).filter(|at| at.is_called).map_or(Value::Null, |at| Value::Int64(at.last)))
+        }
         "pg_notify" => {
             let part = |i: usize| if let Some(Value::Text(s)) = args.get(i) { &s[..] } else { "" };
             cx.db.channels.add(&mut cx.session.requests.borrow_mut(), cx.session.id, part(0), part(1))?;

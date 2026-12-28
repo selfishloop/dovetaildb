@@ -316,7 +316,6 @@ calls_special result SELECT conname, pg_get_constraintdef(oid) FROM pg_constrain
 calls_special result SELECT inet_client_port() > 0, inet_server_port() > 0, inet_client_addr() IS NOT NULL, inet_server_addr() IS NOT NULL
 calls_special result SELECT localtimestamp = now()::timestamp, localtime = now()::time, pg_typeof(current_time), pg_typeof(localtime), pg_typeof(localtimestamp), pg_typeof(now())
 calls_special result SELECT obj_description('t'::regclass), obj_description('t'::regclass, 'pg_class'), col_description('t'::regclass, 2), col_description('t'::regclass, 1), shobj_description(1, 'pg_database')
-calls_special result SELECT pg_blocking_pids(pg_backend_pid()), pg_cancel_backend(-1), pg_terminate_backend(-1)
 calls_special result SELECT pg_column_size(1), pg_column_size(1::bigint), pg_column_size('abc'::text), pg_column_size(NULL)
 calls_special result SELECT pg_get_function_arguments('upper(text)'::regprocedure), pg_get_function_identity_arguments('upper(text)'::regprocedure), pg_get_function_result('upper(text)'::regprocedure)
 calls_special result SELECT pg_get_viewdef('w'::regclass)
