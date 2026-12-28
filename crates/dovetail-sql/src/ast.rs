@@ -131,8 +131,7 @@ pub enum Statement {
     Vacuum(Vec<String>),
     VacuumInto(Expr),
     Analyze { table_name: Option<String> },
-    Explain(Box<Statement>),
-    ExplainAnalyze(Box<Statement>),
+    Explain(Box<ExplainStmt>),
     Show(ShowKind),
     /// `value` is `None` for DEFAULT.
     Set { name: String, value: Option<String>, local: bool },
@@ -1171,7 +1170,7 @@ impl Statement {
             Checkpoint => "CHECKPOINT",
             Vacuum(_) | VacuumInto(_) => "VACUUM",
             Analyze { .. } => "ANALYZE",
-            Explain(_) | ExplainAnalyze(_) => "EXPLAIN",
+            Explain(_) => "EXPLAIN",
             Set { .. } | SetTransaction { .. } => "SET",
             Reset(_) => "RESET",
             Show(_) | ShowSetting(_) | DescribeTable(_) | Pragma { .. } => "SHOW",
@@ -1192,4 +1191,18 @@ impl Statement {
         };
         name.to_owned()
     }
+}
+
+/// `EXPLAIN` with its options.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExplainStmt {
+    pub statement: Statement,
+    /// Run it and show what the steps did.
+    pub analyze: bool,
+    pub verbose: bool,
+    pub costs: bool,
+    pub timing: bool,
+    /// Show how long it took to plan and to run it.
+    pub summary: bool,
+    pub json: bool,
 }

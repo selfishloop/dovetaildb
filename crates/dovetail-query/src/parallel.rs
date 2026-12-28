@@ -111,15 +111,15 @@ pub fn in_parts<T: Send>(input: &Plan, parent: Option<&Scope>, env: &Env, work: 
         let threads: Vec<_> = parts
             .into_iter()
             .map(|part| {
-                let (work, tables, canceled) = (&work, tables.clone(), canceled.clone());
+                let (work, tables, canceled, profile) = (&work, tables.clone(), canceled.clone(), env.profile.clone());
                 let run = move || {
                     let _canceled = canceled.map(QueryCancelGuard::enter);
-                    work(&Env::for_part(&*part, params, memory, times, tables))
+                    work(&Env::for_part(&*part, params, memory, times, tables, profile))
                 };
                 std::thread::Builder::new().name("dovetail-scan".into()).spawn_scoped(scope, run)
             })
             .collect();
-        let mut results = vec![work(&Env::for_part(&*first, params, memory, times, tables.clone()))];
+        let mut results = vec![work(&Env::for_part(&*first, params, memory, times, tables.clone(), env.profile.clone()))];
         for thread in threads {
             results.push(match thread.map(|t| t.join()) {
                 Ok(Ok(result)) => result,
@@ -165,10 +165,10 @@ pub fn in_threads<T: Send>(
     std::thread::scope(|scope| {
         let (sender, results) = sync_channel::<Result<T>>(1);
         for part in parts {
-            let (sender, canceled, next) = (sender.clone(), canceled.clone(), &next);
+            let (sender, canceled, next, profile) = (sender.clone(), canceled.clone(), &next, env.profile.clone());
             let run = move || {
                 let _canceled = canceled.map(QueryCancelGuard::enter);
-                let env = Env::for_part(&*part, params, memory, times, Default::default());
+                let env = Env::for_part(&*part, params, memory, times, Default::default(), profile);
                 loop {
                     let number = next.fetch_add(1, Ordering::Relaxed);
                     if number >= count {

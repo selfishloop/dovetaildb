@@ -1,11 +1,14 @@
 //! Counts, sums and extremes of integer columns of a whole table, for which the database needs not
 //! build rows. Only for queries without groups whose condition compares integer columns with values.
 
+use std::time::Instant;
+
 use dovetail_common::{Result, SqlType, Value};
 
 use crate::eval::{eval_owned, Env, Scope};
 use crate::func::aggregate::{Aggregate, State};
 use crate::plan::*;
+use crate::profile::key;
 
 /// What is known about the values of one column.
 #[derive(Debug, Clone)]
@@ -116,8 +119,12 @@ pub(crate) fn add_up(plan: &AggregatePlan, parent: Option<&Scope>, env: &Env) ->
     let conditions: Option<Vec<Condition>> = filters.iter().map(|e| condition(scan, e, env)).collect();
     let Some(conditions) = conditions else { return Ok(None) };
     let access = scan.access.map(&mut |e| eval_owned(e, &Scope::new(&[], parent), env))?;
+    let start = env.profile.as_ref().map(|_| Instant::now());
     let request = TotalsRequest { table: &scan.table, access: &access, conditions: &conditions };
     let Some(rows) = env.db.add_up(&request, &mut totals)? else { return Ok(None) };
+    if let (Some(profile), Some(start)) = (&env.profile, start) {
+        profile.ran_jointly(key(&**scan), rows as u64, scan.filter.is_none().then_some(0), start);
+    }
     let state = |(call, place): (&AggregateCall, Option<usize>)| {
         let Some(place) = place else { return State::Count(rows) };
         let total = &totals[place];

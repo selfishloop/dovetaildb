@@ -92,7 +92,7 @@ fn a_few_rows_do_not_read_the_other_table() {
     let found = plan("SELECT a.id, b.v FROM a LEFT JOIN b ON b.id = a.k ORDER BY a.id LIMIT 20");
     assert!(found.contains("rows instead"), "{found}");
     let found = plan("SELECT a.id, d.v FROM a JOIN d ON d.id = a.k ORDER BY a.id LIMIT 20");
-    assert!(found.contains("rows instead") && found.contains("Lookup on d") && !found.contains("Sort"), "{found}");
+    assert!(found.contains("rows instead") && found.contains("Index Scan using d_pkey on d") && !found.contains("Sort"), "{found}");
     // A volatile side gives other rows the second time.
     let found = plan("SELECT q.id, b.v FROM (SELECT id, k FROM a WHERE random() < 0.5 OFFSET 0) q LEFT JOIN b ON b.id = q.k");
     assert!(!found.contains("rows instead"), "{found}");

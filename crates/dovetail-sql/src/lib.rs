@@ -400,7 +400,7 @@ mod tests {
         // EXPLAIN ANALYZE, SHOW, DESCRIBE, PRAGMA, COPY, information_schema.tables
         assert!(matches!(
             parse_sql("EXPLAIN ANALYZE SELECT * FROM information_schema.tables").unwrap(),
-            Statement::ExplainAnalyze(_)
+            Statement::Explain(stmt) if stmt.analyze
         ));
         assert!(matches!(
             parse_sql("SHOW TABLES").unwrap(),

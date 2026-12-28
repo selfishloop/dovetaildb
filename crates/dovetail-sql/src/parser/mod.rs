@@ -392,18 +392,18 @@ impl Parser {
             "DELETE" => Statement::Delete(self.parse_delete(vec![])?),
             "MERGE" => Statement::Merge(Box::new(self.parse_merge(vec![])?)),
             "EXPLAIN" => {
-                let analyze = if self.peek() == &Token::LParen && matches!(self.peek_at(1), Token::Ident(w) if !is_reserved(w) || w.eq_ignore_ascii_case("ANALYZE")) {
-                    self.parse_explain_options()?
-                } else {
-                    let analyze = self.consume_kw("ANALYZE");
-                    self.consume_kw("VERBOSE");
-                    analyze
+                let mut options = match self.peek() == &Token::LParen
+                    && matches!(self.peek_at(1), Token::Ident(w) if !is_reserved(w) || w.eq_ignore_ascii_case("ANALYZE"))
+                {
+                    true => self.parse_explain_options()?,
+                    false => {
+                        let analyze = self.consume_kw("ANALYZE");
+                        let verbose = self.consume_kw("VERBOSE");
+                        ExplainStmt { statement: Statement::Checkpoint, analyze, verbose, costs: true, timing: analyze, summary: analyze, json: false }
+                    }
                 };
-                let inner = Box::new(self.nested(|p| p.parse_statement())?);
-                match analyze {
-                    true => Statement::ExplainAnalyze(inner),
-                    false => Statement::Explain(inner),
-                }
+                options.statement = self.nested(|p| p.parse_statement())?;
+                Statement::Explain(Box::new(options))
             }
             "SHOW" => self.parse_show()?,
             "SET" => self.parse_set()?,
@@ -680,35 +680,40 @@ impl Parser {
         self.consume_kw("TRANSACTION") || self.consume_kw("WORK")
     }
 
-    /// The options of EXPLAIN in parentheses. Returns if the statement shall run. The others have no
-    /// influence on plans in text form, which have no costs.
-    fn parse_explain_options(&mut self) -> Result<bool> {
-        let mut analyze = false;
+    /// The options of EXPLAIN in parentheses. The last one counts if there are several with the same name.
+    /// The statement is still to be read.
+    fn parse_explain_options(&mut self) -> Result<ExplainStmt> {
+        const SWITCHES: [&str; 10] = ["analyze", "verbose", "costs", "settings", "generic_plan", "buffers", "wal", "timing", "summary", "memory"];
+        let mut switches = [None; SWITCHES.len()];
+        let (mut json, mut serialize) = (false, false);
         self.expect_token(Token::LParen)?;
         loop {
             // `ANALYZE` is reserved.
             let name = if self.consume_kw("ANALYZE") { "analyze".into() } else { self.expect_ident()?.to_ascii_lowercase() };
             let value = match self.peek() {
-                Token::Comma | Token::RParen => "true".into(),
+                Token::Comma | Token::RParen => None,
                 _ => match self.advance() {
-                    Token::Ident(s) | Token::Quoted(s) | Token::String(s) | Token::Number(s) => s.to_ascii_lowercase(),
+                    Token::Ident(s) | Token::Quoted(s) | Token::String(s) | Token::Number(s) => Some(s.to_ascii_lowercase()),
                     _ => return Err(self.unexpected_before()),
                 },
             };
-            let is_on = matches!(&value[..], "true" | "on" | "1");
-            let is_bool = is_on || matches!(&value[..], "false" | "off" | "0");
-            match &name[..] {
-                "analyze" if is_bool => analyze = is_on,
-                "verbose" | "costs" | "settings" | "generic_plan" | "buffers" | "wal" | "timing" | "summary" | "memory" if is_bool => {}
-                "serialize" if matches!(&value[..], "none" | "text" | "binary") => {}
-                "format" if value == "text" => {}
-                "format" if matches!(&value[..], "xml" | "json" | "yaml") => {
-                    return Err(DovetailError::unsupported(&format!("EXPLAIN (FORMAT {value})")));
+            let value = value.as_deref();
+            match (&name[..], value) {
+                (name, value) if SWITCHES.contains(&name) => {
+                    let is_on = match value {
+                        None | Some("true" | "on" | "1") => true,
+                        Some("false" | "off" | "0") => false,
+                        _ => return Err(DovetailError::sql("42601", format!("{name} requires a Boolean value"))),
+                    };
+                    SWITCHES.iter().zip(&mut switches).filter(|(own, _)| **own == name).for_each(|(_, switch)| *switch = Some(is_on));
                 }
-                "analyze" | "verbose" | "costs" | "settings" | "generic_plan" | "buffers" | "wal" | "timing" | "summary" | "memory" => {
-                    return Err(DovetailError::sql("42601", format!("{name} requires a Boolean value")));
-                }
-                "serialize" | "format" => {
+                ("serialize", Some("none")) => serialize = false,
+                ("serialize", None | Some("text" | "binary")) => serialize = true,
+                ("format", Some("text")) => json = false,
+                ("format", Some("json")) => json = true,
+                ("format", Some(value @ ("xml" | "yaml"))) => return Err(DovetailError::unsupported(&format!("EXPLAIN (FORMAT {value})"))),
+                ("format", None) => return Err(DovetailError::sql("42601", "format requires a parameter")),
+                ("serialize" | "format", Some(value)) => {
                     return Err(DovetailError::sql("22023", format!("unrecognized value for EXPLAIN option \"{name}\": \"{value}\"")));
                 }
                 _ => return Err(DovetailError::sql("42601", format!("unrecognized EXPLAIN option \"{name}\""))),
@@ -718,7 +723,26 @@ impl Parser {
             }
         }
         self.expect_token(Token::RParen)?;
-        Ok(analyze)
+        let [analyze, verbose, costs, _, generic_plan, _, wal, timing, summary, _] = switches;
+        let is_on = |switch: Option<bool>| switch == Some(true);
+        let analyze = is_on(analyze);
+        for (name, needs) in [("WAL", is_on(wal)), ("TIMING", is_on(timing)), ("SERIALIZE", serialize)] {
+            if needs && !analyze {
+                return Err(DovetailError::sql("22023", format!("EXPLAIN option {name} requires ANALYZE")));
+            }
+        }
+        if analyze && is_on(generic_plan) {
+            return Err(DovetailError::sql("22023", "EXPLAIN options ANALYZE and GENERIC_PLAN cannot be used together"));
+        }
+        Ok(ExplainStmt {
+            statement: Statement::Checkpoint,
+            analyze,
+            verbose: is_on(verbose),
+            costs: costs.unwrap_or(true),
+            timing: timing.unwrap_or(analyze),
+            summary: summary.unwrap_or(analyze),
+            json,
+        })
     }
 
     fn parse_chain(&mut self) -> Result<bool> {

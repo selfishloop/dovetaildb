@@ -207,7 +207,7 @@ pub(crate) struct Ready {
 pub struct PreparedStatement {
     pub sql: String,
     pub stmt: Statement,
-    ready: Arc<Mutex<Option<Arc<Ready>>>>,
+    pub(crate) ready: Arc<Mutex<Option<Arc<Ready>>>>,
     more: Vec<PreparedStatement>,
 }
 
@@ -874,7 +874,7 @@ impl Client {
     /// Reads a row by its key if the statement does nothing else. Returns false if it must run as usual.
     pub fn read_direct(&mut self, db: &Database, prepared: &PreparedStatement, args: Args, sink: &mut dyn Sink) -> Result<bool> {
         let ready = match &*prepared.ready.lock().unwrap() {
-            Some(ready) if ready.direct.is_some() => ready.clone(),
+            Some(ready) if ready.direct.is_some() && self.session.profile.borrow().is_none() => ready.clone(),
             _ => return Ok(false),
         };
         let (Some(direct), Some(params)) = (&ready.direct, args.ready_values(&ready)) else { return Ok(false) };
@@ -964,9 +964,14 @@ impl Client {
                 let ready = plan_for(cx, prepared, Args::Typed { declared, types: &[], values: &[] })?;
                 Ok(Description { params: ready.params.clone(), columns: columns(&ready.work).to_vec() })
             }),
-            stmt @ (Statement::DeclareCursor { query, .. } | Statement::Explain(query) | Statement::ExplainAnalyze(query)) => {
+            stmt @ (Statement::DeclareCursor { .. } | Statement::Explain(_)) => {
                 let columns = self.utility_columns(stmt);
-                let query = PreparedStatement::new((**query).clone(), "");
+                let query = match stmt {
+                    Statement::DeclareCursor { query, .. } => (**query).clone(),
+                    Statement::Explain(explain) => explain.statement.clone(),
+                    _ => return Err(DovetailError::StalePlan),
+                };
+                let query = PreparedStatement::new(query, "");
                 Ok(Description { params: self.describe(db, &query, declared)?.params, columns })
             }
             stmt => Ok(Description { params: vec![], columns: self.utility_columns(stmt) }),

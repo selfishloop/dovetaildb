@@ -13,6 +13,7 @@ use crate::func::{Args, Kind};
 use crate::group::run_aggregate;
 use crate::join::{build, run_join, Side};
 use crate::plan::*;
+use crate::profile::key;
 use crate::sort::run_sort;
 use crate::text::push_record_field;
 use crate::cast::value_text;
@@ -40,6 +41,16 @@ pub fn run(plan: &Plan, parent: Option<&Scope>, env: &Env, takes: bool, sink: Em
     if stack::is_low() {
         return stack::grow(|| run(plan, parent, env, takes, sink));
     }
+    match &env.profile {
+        // Those are the same as their input.
+        Some(profile) if !matches!(plan, Plan::Source { .. } | Plan::Truncate { .. }) => {
+            profile.measured(key(plan), sink, |sink| run_step(plan, parent, env, takes, sink))
+        }
+        _ => run_step(plan, parent, env, takes, sink),
+    }
+}
+
+fn run_step(plan: &Plan, parent: Option<&Scope>, env: &Env, takes: bool, sink: Emit) -> Result<bool> {
     let nothing = Scope::new(&[], parent);
     match plan {
         Plan::Source { source, width } => {
@@ -331,6 +342,22 @@ pub(crate) fn accepts(filter: &Option<Expr>, row: &Row, parent: Option<&Scope>, 
 /// Writes the rows of a table into their slots of `row`. The filter only runs for those that `is_wanted`
 /// accepts, which may look at all columns if the filter is not pure, else only at those of the filter.
 pub(crate) fn run_scan(scan: &Scan, row: &mut Row, parent: Option<&Scope>, env: &Env, is_wanted: &dyn Fn(&Row) -> bool, sink: Emit) -> Result<bool> {
+    let Some(profile) = &env.profile else { return read_scan(scan, row, parent, env, is_wanted, &mut 0, sink) };
+    let mut removed = 0;
+    let result = profile.measured(key(scan), sink, |sink| read_scan(scan, row, parent, env, is_wanted, &mut removed, sink));
+    profile.removed(key(scan), removed);
+    result
+}
+
+fn read_scan(
+    scan: &Scan,
+    row: &mut Row,
+    parent: Option<&Scope>,
+    env: &Env,
+    is_wanted: &dyn Fn(&Row) -> bool,
+    removed: &mut u64,
+    sink: Emit,
+) -> Result<bool> {
     let access = scan.access.map(&mut |e| eval_owned(e, &Scope::new(row, parent), env))?;
     let is_sure = Cell::new(false);
     let request = ScanRequest {
@@ -375,7 +402,12 @@ pub(crate) fn run_scan(scan: &Scan, row: &mut Row, parent: Option<&Scope>, env: 
                 row[request.offset + c] = found[*c].clone();
             }
             request.key_slot.into_iter().for_each(|slot| row[slot] = found[count].clone());
-            if is_wanted(row) && accepts(&scan.filter, row, parent, env)? && !sink(row)? {
+            if !is_wanted(row) {
+                continue;
+            }
+            if !accepts(&scan.filter, row, parent, env)? {
+                *removed += 1;
+            } else if !sink(row)? {
                 return Ok(false);
             }
         }
@@ -387,12 +419,18 @@ pub(crate) fn run_scan(scan: &Scan, row: &mut Row, parent: Option<&Scope>, env: 
         Some(others) if is_sure.get() => {
             for e in others {
                 if e.test(&Scope::new(row, parent), env)? != Some(true) {
+                    *removed += 1;
                     return Ok(false);
                 }
             }
             Ok(true)
         }
-        _ => Ok(is_wanted(row) && accepts(&scan.filter, row, parent, env)?),
+        _ if !is_wanted(row) => Ok(false),
+        _ => {
+            let is_accepted = accepts(&scan.filter, row, parent, env)?;
+            *removed += !is_accepted as u64;
+            Ok(is_accepted)
+        }
     };
     env.db.scan(&request, row, &mut filter, &mut |row| {
         more = hand_on(sink, row)?;
@@ -406,6 +444,20 @@ pub(crate) fn run_source(source: &Source, row: &mut Row, parent: Option<&Scope>,
     if stack::is_low() {
         return stack::grow(|| run_source(source, row, parent, env, sink));
     }
+    match &env.profile {
+        // A scan does it itself.
+        Some(profile) if !matches!(source, Source::Scan(_)) => {
+            profile.measured(key(source), sink, |sink| read_source(source, row, parent, env, sink))
+        }
+        _ => read_source(source, row, parent, env, sink),
+    }
+}
+
+fn read_source(source: &Source, row: &mut Row, parent: Option<&Scope>, env: &Env, sink: Emit) -> Result<bool> {
+    let refused = || {
+        env.profile.iter().for_each(|profile| profile.removed(key(source), 1));
+        Ok(true)
+    };
     match source {
         Source::Nothing => sink(row),
         Source::Scan(scan) => run_scan(scan, row, parent, env, &|_| true, sink),
@@ -428,7 +480,7 @@ pub(crate) fn run_source(source: &Source, row: &mut Row, parent: Option<&Scope>,
                 if *ordinality {
                     row[at] = Value::Int64(number);
                 }
-                if accepts(filter, row, parent, env)? { hand_on(sink, row) } else { Ok(true) }
+                if accepts(filter, row, parent, env)? { hand_on(sink, row) } else { refused() }
             };
             if let [call] = &calls[..] {
                 let args = call.args(&Scope::new(row, parent), env)?;
@@ -474,7 +526,9 @@ pub(crate) fn run_source(source: &Source, row: &mut Row, parent: Option<&Scope>,
             };
             for i in table.with_key(&key) {
                 table.read(i, slots, row)?;
-                if accepts(filter, row, parent, env)? && !hand_on(sink, row)? {
+                if !accepts(filter, row, parent, env)? {
+                    refused()?;
+                } else if !hand_on(sink, row)? {
                     return Ok(false);
                 }
             }

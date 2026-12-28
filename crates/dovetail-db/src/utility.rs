@@ -3,13 +3,15 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::Ordering;
+use std::sync::Arc;
 use std::time::Instant;
 
-use dovetail_common::stack;
 use dovetail_common::{ColumnDef, DovetailError, Result, SqlType, TableId, Value};
-use dovetail_query::plan::{Access, IndexKind, JoinKind, Plan, Scan, Source};
+use dovetail_query::explain::{tree, Options};
+use dovetail_query::plan::Table;
+use dovetail_query::profile::Profile;
 use dovetail_sql::{
-    ConstraintKind, CreateIndexStmt, CreateTableStmt, IndexMethod, IndexTarget, ShowKind, SqlColumnDef, Statement, TableConstraint,
+    ConstraintKind, CreateIndexStmt, CreateTableStmt, ExplainStmt, IndexMethod, IndexTarget, ShowKind, SqlColumnDef, Statement, TableConstraint,
 };
 
 use crate::catalog::TableEntry;
@@ -17,7 +19,6 @@ use crate::connection::no_statement;
 use crate::connection::{none_open, plan_for, Args, Client, Counter, PreparedStatement, QueryResult, Sink};
 use crate::json_index::JsonIndexKind;
 use crate::session::{no_relation, split_name, Context};
-use dovetail_query::analyze::write::{Change, Main};
 use crate::{definitions, Database};
 
 fn text(s: impl Into<String>) -> Value {
@@ -92,7 +93,7 @@ impl Client {
             Statement::Execute { name, .. } => self.prepared.get(name).map_or(vec![], |s| s.columns.clone()),
             Statement::VacuumInto(_) => columns(&[("backup_path", Text), ("rows_backed_up", Int8)]),
             Statement::Analyze { .. } => columns(&[("table", Text), ("row_count", Int8)]),
-            Statement::Explain(_) | Statement::ExplainAnalyze(_) => texts(&["QUERY PLAN"]),
+            Statement::Explain(explain) => columns(&[("QUERY PLAN", if explain.json { SqlType::Json } else { Text })]),
             Statement::ShowSetting(name) if name == "all" => texts(&["name", "setting", "description"]),
             Statement::ShowSetting(name) => texts(&[&setting_title(name)]),
             Statement::Show(ShowKind::Tables) => texts(&["table_name"]),
@@ -221,16 +222,7 @@ impl Client {
                 let counts = self.analyze(db, table_name.as_deref())?;
                 counts.into_iter().map(|(name, rows)| vec![text(name), Value::Int64(rows as i64)]).collect()
             }
-            Statement::Explain(inner) => self.explain(db, inner, args)?,
-            Statement::ExplainAnalyze(inner) => {
-                let mut lines = self.explain(db, inner, args)?;
-                let (start, mut counter) = (Instant::now(), Counter::default());
-                let affected = self.statement(db, &PreparedStatement::new((**inner).clone(), ""), args, &mut counter)?;
-                let millis = start.elapsed().as_secs_f64() * 1000.0;
-                let rows = counter.0;
-                lines.push(vec![text(format!("Execution Time: {millis:.3} ms (actual_rows={rows}, rows_affected={affected})"))]);
-                lines
-            }
+            Statement::Explain(explain) => self.explain(db, explain, args)?,
             Statement::Show(kind) => self.reading(db, |cx| show(cx, kind))?,
             Statement::DescribeTable(name) => self.reading(db, |cx| describe(cx, name))?,
             Statement::Pragma { name, arg } => self.pragma(db, name, arg.as_deref())?,
@@ -291,23 +283,44 @@ impl Client {
         Ok(0)
     }
 
-    fn explain(&mut self, db: &Database, stmt: &Statement, args: Args) -> Result<Vec<Vec<Value>>> {
-        let prepared = PreparedStatement::new(stmt.clone(), "");
+    fn explain(&mut self, db: &Database, explain: &ExplainStmt, args: Args) -> Result<Vec<Vec<Value>>> {
+        let stmt = &explain.statement;
         if !matches!(stmt, Statement::Select(_) | Statement::Insert(_) | Statement::Update(_) | Statement::Delete(_) | Statement::Merge(_)) {
             return Err(DovetailError::unsupported("EXPLAIN for this statement"));
         }
+        let prepared = PreparedStatement::new(stmt.clone(), "");
+        let start = Instant::now();
+        let mut ready = self.reading(db, |cx| plan_for(cx, &prepared, args))?;
+        let mut times = vec![("Planning Time", start.elapsed())];
+        let mut profile = None;
+        if explain.analyze {
+            let own = Arc::new(Profile::new(explain.timing));
+            self.session.profile.replace(Some(own.clone()));
+            let start = Instant::now();
+            let result = self.statement(db, &prepared, args, &mut Counter::default());
+            times.push(("Execution Time", start.elapsed()));
+            self.session.profile.take();
+            result?;
+            profile = Some(own);
+            // It may have been planned again. The steps are known by their addresses.
+            if let Some(used) = &*prepared.ready.lock().unwrap() {
+                ready = used.clone();
+            }
+        }
+        times.retain(|_| explain.summary);
+        let times = times.into_iter().map(|(name, time)| (name, format!("{:.3}", time.as_secs_f64() * 1000.0)));
+        let options = Options { costs: explain.costs, verbose: explain.verbose };
         self.reading(db, |cx| {
-            let ready = plan_for(cx, &prepared, args)?;
-            let mut lines = Lines(vec![]);
-            match &ready.work.main {
-                Main::Change(change) => lines.change(change, 0),
-                Main::Select(query) => lines.plan(&query.plan, 0),
+            let key_name = |table: &Table| cx.entry_of(table).ok()?.primary_key().map(|(own, _)| own.name.clone());
+            let tree = tree(&ready.work, cx, &key_name, &options);
+            if explain.json {
+                let mut out = "[\n  {\n    \"Plan\": ".to_owned();
+                tree.json(&options, profile.as_deref(), 2, &mut out);
+                times.for_each(|(name, time)| out += &format!(",\n    \"{name}\": {time}"));
+                return Ok(vec![vec![text(out + "\n  }\n]")]]);
             }
-            for (_, change) in ready.work.first.iter().chain(&ready.work.last) {
-                lines.add(0, "CTE".into());
-                lines.change(change, 1);
-            }
-            Ok(lines.0.into_iter().map(|line| vec![text(line)]).collect())
+            let lines = tree.lines(&options, profile.as_deref()).into_iter();
+            Ok(lines.chain(times.map(|(name, time)| format!("{name}: {time} ms"))).map(|line| vec![text(line)]).collect())
         })
     }
 
@@ -420,120 +433,6 @@ fn describe(cx: &Context, name: &str) -> Result<Vec<Vec<Value>>> {
         ]
     };
     Ok(entry.schema.columns.iter().enumerate().map(row).collect())
-}
-
-/// The lines of EXPLAIN.
-struct Lines(Vec<String>);
-
-impl Lines {
-    fn add(&mut self, depth: usize, line: String) {
-        self.0.push(match depth {
-            0 => line,
-            depth => format!("{}->  {line}", "      ".repeat(depth - 1) + "  "),
-        });
-    }
-
-    fn change(&mut self, change: &Change, depth: usize) {
-        let what = match change {
-            Change::Insert(_) => "Insert",
-            Change::Update(_) => "Update",
-            Change::Delete(_) => "Delete",
-            Change::Merge(_) => "Merge",
-        };
-        self.add(depth, format!("{what} on {}", split_name(&change.table().name).1));
-        self.plan(change.plan(), depth + 1);
-    }
-
-    fn plan(&mut self, plan: &Plan, depth: usize) {
-        if stack::is_low() {
-            return stack::grow(|| self.plan(plan, depth));
-        }
-        let (name, inputs): (String, Vec<&Plan>) = match plan {
-            Plan::Source { source, .. } => return self.source(source, depth),
-            Plan::Project { input, .. } | Plan::Truncate { input, .. } => return self.plan(input, depth),
-            Plan::Values(rows) if rows.len() == 1 => ("Result".into(), vec![]),
-            Plan::Values(rows) => (format!("Values Scan  (rows={})", rows.len()), vec![]),
-            Plan::Filter { input, .. } => ("Filter".into(), vec![input]),
-            Plan::ProjectSet { input, .. } => ("ProjectSet".into(), vec![input]),
-            Plan::Aggregate(a) if a.keys.is_empty() => ("Aggregate".into(), vec![&a.input]),
-            Plan::Aggregate(a) => ("HashAggregate".into(), vec![&a.input]),
-            Plan::Window { input, .. } => ("WindowAgg".into(), vec![input]),
-            Plan::Sort { input, limit, .. } if !limit.is_empty() => ("Top-N Sort".into(), vec![input]),
-            Plan::Sort { input, .. } => ("Sort".into(), vec![input]),
-            Plan::Distinct(input) | Plan::DistinctOn { input, .. } => ("Unique".into(), vec![input]),
-            Plan::Limit { input, .. } => ("Limit".into(), vec![input]),
-            Plan::Lock { input, .. } => ("LockRows".into(), vec![input]),
-            Plan::SetOperation { kind, all, left, right } => (format!("{kind:?}{}", if *all { " All" } else { "" }), vec![left, right]),
-            Plan::Cte { plan, cached, .. } => (if *cached { "CTE Scan" } else { "Subquery Scan" }.into(), vec![plan]),
-            Plan::Recursive { base, step, .. } => ("Recursive Union".into(), vec![base, step]),
-            Plan::Working { .. } => ("WorkTable Scan".into(), vec![]),
-            Plan::Changed { .. } => ("CTE Scan".into(), vec![]),
-        };
-        self.add(depth, name);
-        for input in inputs {
-            self.plan(input, depth + 1);
-        }
-    }
-
-    fn source(&mut self, source: &Source, depth: usize) {
-        if stack::is_low() {
-            return stack::grow(|| self.source(source, depth));
-        }
-        match source {
-            Source::Nothing => self.add(depth, "Result".into()),
-            Source::Scan(scan) => self.add(depth, scan_line(scan)),
-            Source::Query { plan, .. } => {
-                self.add(depth, "Subquery Scan".into());
-                self.plan(plan, depth + 1);
-            }
-            Source::Functions { calls, .. } => {
-                let names: Vec<_> = calls.iter().map(|c| c.function.0.name).collect();
-                self.add(depth, format!("Function Scan on {}", names.join(", ")));
-            }
-            Source::Filter { source, .. } => {
-                self.add(depth, "Filter".into());
-                self.source(source, depth + 1);
-            }
-            Source::Lookup { source, .. } => {
-                self.add(depth, "Hash Lookup".into());
-                self.source(source, depth + 1);
-            }
-            Source::Join(join) => {
-                let how = if join.keys.is_empty() { "Nested Loop" } else { "Hash Join" };
-                let kind = if join.kind == JoinKind::Inner { String::new() } else { format!(" ({:?})", join.kind) };
-                self.add(depth, format!("{how}{kind}"));
-                self.source(&join.left, depth + 1);
-                self.source(&join.right, depth + 1);
-                if let Some(few) = &join.few {
-                    self.add(depth + 1, format!("For at most {} rows instead", few.most));
-                    self.source(&few.scan, depth + 2);
-                }
-            }
-        }
-    }
-}
-
-fn scan_line(scan: &Scan) -> String {
-    let table = split_name(&scan.table.name).1;
-    let index = |index: &usize| {
-        let index = &scan.table.indexes[*index];
-        let kind = match index.kind {
-            IndexKind::BTree => "",
-            IndexKind::JsonPath(_) => "JSON Path ",
-            IndexKind::Gin => "GIN ",
-            IndexKind::FullText => "Full-Text ",
-        };
-        format!("{kind}Index Scan using {} on {table}", index.name)
-    };
-    let how = match &scan.access {
-        Access::All => format!("Seq Scan on {table}"),
-        Access::Keys(_) | Access::KeyArray(_) => format!("Primary Key Lookup on {table}"),
-        Access::KeyRange { .. } => format!("Primary Key Range Scan on {table}"),
-        Access::Index { index: i, .. } | Access::IndexKeys { index: i, .. } | Access::IndexArray { index: i, .. } => index(i),
-        Access::Contains { index: i, .. } | Access::HasKeys { index: i, .. } | Access::Search { index: i, .. } => index(i),
-    };
-    let filter = if scan.filter.is_some() { "  (filtered)" } else { "" };
-    format!("{how}  (table rows={}){filter}", scan.table.rows)
 }
 
 /// Functions for tables and indexes without SQL.

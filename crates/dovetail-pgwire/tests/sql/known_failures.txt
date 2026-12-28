@@ -397,6 +397,8 @@ ddl_types2 result CREATE TABLE t4(id INT PRIMARY KEY, v CITEXT)
 ddl_types2 result CREATE TABLE ti2(id INT PRIMARY KEY, t TIMETZ) ;; INSERT INTO ti2 VALUES(1,'12:00:00+03') ;; SELECT t FROM ti2
 ddl_types2 result CREATE TABLE ti3(id INT PRIMARY KEY, t TIME WITH TIME ZONE) ;; INSERT INTO ti3 VALUES(1,'12:00:00') ;; SELECT t FROM ti3
 ddl_views code CREATE VIEW cown AS SELECT * FROM u AS o WHERE n >= (SELECT max(n) FROM u AS i WHERE i.g = o.g) WITH CHECK OPTION ;; INSERT INTO cown VALUES(70, 5, 'top') ;; INSERT INTO cown VALUES(71, 1, 'a')
+explain_sql result EXPLAIN (COSTS OFF) SELECT * FROM e WHERE n = 1 AND s IS NOT NULL
+explain_sql result EXPLAIN (COSTS OFF) SELECT * FROM e WHERE n > 1 OR NOT (n < 5)
 functions_cond_cast result SELECT '10.0.0.1'::inet
 functions_cond_cast result SELECT '101'::bit(3)
 functions_cond_cast result SELECT '[1,5)'::int4range @> 3

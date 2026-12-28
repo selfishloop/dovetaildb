@@ -8,6 +8,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use dovetail_common::stack;
 use dovetail_common::{DovetailError, Result, SqlType, TableId, Value};
@@ -17,6 +18,7 @@ use dovetail_query::analyze::{Analyzer, Query};
 use dovetail_query::eval::{eval_owned, Env, Scope};
 use dovetail_query::exec::{collect, run};
 use dovetail_query::plan::{ByKey, Expr, Plan, Row, SubqueryKind, Table};
+use dovetail_query::profile::key as key_of;
 use dovetail_sql::lexer::{tokenize, tokens_to_sql, Token};
 use dovetail_sql::{parse_sql, At, BinaryOp, DeleteStmt, Expr as Ast, ForeignKeyAction, MergeWhen, Statement, TriggerEvent, TriggerTiming};
 use dovetail_storage::{decode_i64_key, encode_i64_key, encode_row, row_xmin_xmax, RowView};
@@ -49,6 +51,13 @@ pub(crate) fn only_query(work: &Work) -> Option<&Query> {
     match &work.main {
         Main::Select(query) if work.first.is_empty() && work.last.is_empty() => Some(query),
         _ => None,
+    }
+}
+
+/// For `EXPLAIN ANALYZE`: the rows of a plan were found without running its steps one by one.
+fn note_joint(plan: &Plan, rows: u64, removed: Option<u64>, start: Option<Instant>, env: &Env) {
+    if let (Some(profile), Some(start)) = (&env.profile, start) {
+        profile.ran_jointly(key_of(plan), rows, removed, start);
     }
 }
 
@@ -611,6 +620,15 @@ impl<'w> Writer<'w> {
     }
 
     fn change(&mut self, change: &Change, env: &Env) -> Result<Written> {
+        let start = env.profile.as_ref().map(|_| Instant::now());
+        let written = self.run_change(change, env)?;
+        if let (Some(profile), Some(start)) = (&env.profile, start) {
+            profile.ran(key_of(change.table()), written.rows.len() as u64, start);
+        }
+        Ok(written)
+    }
+
+    fn run_change(&mut self, change: &Change, env: &Env) -> Result<Written> {
         match change {
             Change::Insert(insert) => self.insert(insert, env),
             Change::Update(update) => self.update(update, env),
@@ -768,6 +786,7 @@ impl<'w> Writer<'w> {
     /// [`rewrite`] for a plan that gives rows in the order of their keys. They are changed a few
     /// pages at a time, and their new form is made while the old one is on its page.
     fn rewrite_all(&mut self, entry: &Arc<TableEntry>, plan: &Plan, update: Option<(&[usize], &Rules)>, env: &Env) -> Result<Option<u64>> {
+        let start = env.profile.as_ref().map(|_| Instant::now());
         /// Bytes of new rows that are kept before they are written.
         const MAX_BYTES: usize = 1 << 20;
         let Some((scan, exprs)) = plan.in_key_order() else { return Ok(None) };
@@ -791,7 +810,7 @@ impl<'w> Writer<'w> {
         let mut row = vec![Value::Null; count + 1];
         let mut values = vec![];
         let mut rows = Encoded::default();
-        let mut affected = 0;
+        let (mut affected, mut removed) = (0, 0);
         // A condition for the key alone needs nothing from inside of the row.
         let is_key = |c: &usize| Some(*c) == entry.key;
         let needs_view = !first.iter().all(is_key);
@@ -805,6 +824,7 @@ impl<'w> Writer<'w> {
             row[count] = Value::Int64(key);
             if let Some(filter) = &scan.filter {
                 if filter.test(&Scope::new(&row, None), env)? != Some(true) {
+                    removed += 1;
                     return Ok(true);
                 }
             }
@@ -835,6 +855,7 @@ impl<'w> Writer<'w> {
             };
             rows.clear();
         }
+        note_joint(plan, affected, Some(removed), start, env);
         Ok(Some(affected))
     }
 
@@ -881,15 +902,19 @@ impl<'w> Writer<'w> {
         let mut written = Written { affected: 0, rows: vec![] };
         // Rows that views check are written one by one.
         let is_plain = update.returning.is_none() && update.checks.is_empty() && self.is_plain(&entry);
+        let (plan_of, start) = (&update.plan, env.profile.as_ref().map(|_| Instant::now()));
         if let Some(plan) = update.plan.by_key().filter(|_| self.changed.is_none()) {
             if is_plain {
                 if let Some(affected) = rewrite(self.cx.db, self.tx, &entry, &plan, Some((&update.columns, &rules)), env)? {
                     written.affected = affected;
+                    note_joint(plan_of, affected, None, start, env);
                     return Ok(written);
                 }
             }
             env.start_clock();
-            let Some((key, old, values)) = self.target_row(&entry, &plan, env)? else { return Ok(written) };
+            let found = self.target_row(&entry, &plan, env)?;
+            note_joint(plan_of, found.is_some() as u64, None, start, env);
+            let Some((key, old, values)) = found else { return Ok(written) };
             let mut new = old.clone();
             update.columns.iter().zip(values).for_each(|(c, v)| new[*c] = v);
             let Some((_, new)) = self.update_row(&entry, &rules, key, &old, new, &update.columns, env)? else { return Ok(written) };
@@ -978,15 +1003,19 @@ impl<'w> Writer<'w> {
         self.tx.write_to(self.cx.db, &entry)?;
         self.tx.prepare_deletes(self.cx.db);
         let mut written = Written { affected: 0, rows: vec![] };
+        let (plan_of, start) = (&delete.plan, env.profile.as_ref().map(|_| Instant::now()));
         if let Some(plan) = delete.plan.by_key().filter(|_| self.changed.is_none()) {
             if delete.returning.is_none() && self.is_plain(&entry) {
                 if let Some(affected) = rewrite(self.cx.db, self.tx, &entry, &plan, None, env)? {
                     written.affected = affected;
+                    note_joint(plan_of, affected, None, start, env);
                     return Ok(written);
                 }
             }
             env.start_clock();
-            let Some((key, ..)) = self.target_row(&entry, &plan, env)? else { return Ok(written) };
+            let found = self.target_row(&entry, &plan, env)?;
+            note_joint(plan_of, found.is_some() as u64, None, start, env);
+            let Some((key, ..)) = found else { return Ok(written) };
             let needs_old = delete.returning.is_some();
             if !needs_old && self.is_plain(&entry) {
                 written.affected = self.tx.write_many(self.cx.db, &entry, &[key], None)?;

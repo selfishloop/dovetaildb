@@ -171,6 +171,30 @@ The syntax of the SQL standard, as in PostgreSQL 18:
 Two answers differ on purpose: `json_serialize` of a `jsonb` gives its text, where PostgreSQL 18 gives an empty one, and
 a `DEFAULT` that cannot be calculated is an error only if it is needed.
 
+## EXPLAIN
+
+`EXPLAIN` shows the plan of a query, `INSERT`, `UPDATE`, `DELETE` or `MERGE` with the words of PostgreSQL. `EXPLAIN ANALYZE`
+also **runs the statement**, changes included, and adds what every step really did: rows, time, how often it ran, and
+how many rows its filter left out.
+
+| Option | |
+|---|---|
+| `ANALYZE` | run it and measure |
+| `FORMAT JSON` | one `json` value in place of lines; `XML` and `YAML` are an error |
+| `COSTS OFF`, `TIMING OFF`, `SUMMARY OFF` | leave out the expected rows, the times of the steps, the times of planning and running |
+| `VERBOSE` | schemas and output columns |
+| `BUFFERS`, `WAL`, `MEMORY`, `SETTINGS`, `SERIALIZE` | accepted, but show nothing |
+
+Not as in PostgreSQL:
+
+- There are no costs, only the number of rows that is expected. The plans are our own, so the steps can differ.
+- As there, rows and times are those of one loop. If several threads read a table, each of them counts as a loop.
+- Some joins and subqueries find their first rows with an index and build a hash table if there are too many
+  (`Index Alternative`). `ANALYZE` shows the ways that were taken.
+- If the storage counts, changes or deletes rows without giving them to the next step, the time of the scan contains that
+  work. For counts, and for one row by its key, nobody knows how many the filter left out, and that line is missing.
+- `EXPLAIN` of `EXECUTE`, `DECLARE` and `CREATE TABLE AS` is not supported.
+
 ## Files of older versions
 
 Files of 0.2.0-beta.1 and 0.2.0-beta.2 are opened and upgraded, also after a crash. Older versions cannot open them

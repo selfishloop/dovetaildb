@@ -66,7 +66,7 @@ fn needed(source: &Source) -> Slots {
 }
 
 /// About how many rows a source gives.
-fn estimate(source: &Source) -> f64 {
+pub(crate) fn estimate(source: &Source) -> f64 {
     if stack::is_low() {
         return stack::grow(|| estimate(source));
     }
@@ -112,7 +112,7 @@ fn estimate(source: &Source) -> f64 {
     }
 }
 
-fn estimate_plan(plan: &Plan) -> f64 {
+pub(crate) fn estimate_plan(plan: &Plan) -> f64 {
     if stack::is_low() {
         return stack::grow(|| estimate_plan(plan));
     }

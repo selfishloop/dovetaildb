@@ -22,6 +22,7 @@ use crate::exec;
 use crate::join::HashTable;
 use crate::func::{array as arrays, Args, Kind};
 use crate::plan::{Access, Call, Expr, LockedTable, Order, Relation, Row, Subquery, SubqueryKind, Table};
+use crate::profile::Profile;
 use crate::text::push_record_field;
 use crate::totals::{Totals, TotalsRequest};
 use crate::value::{compare, compare_nullable, push_key, KeyTable};
@@ -89,6 +90,10 @@ pub trait Database: Names {
     fn work_memory(&self) -> usize {
         16 << 20
     }
+    /// Where to note what the steps of plans do, if somebody wants to know.
+    fn profile(&self) -> Option<Arc<Profile>> {
+        None
+    }
     /// When the transaction started.
     fn transaction_time(&self) -> i64;
     /// A table that a statement in a WITH clause changes.
@@ -112,6 +117,7 @@ pub struct Env<'a> {
     pub params: &'a [Value],
     /// See [`Database::work_memory`].
     pub(crate) memory: usize,
+    pub profile: Option<Arc<Profile>>,
     now: i64,
     /// When the statement has begun, if anybody has asked.
     started: OnceCell<i64>,
@@ -187,6 +193,7 @@ impl<'a> Env<'a> {
             db,
             params,
             memory: db.work_memory(),
+            profile: db.profile(),
             now: db.transaction_time(),
             started: OnceCell::new(),
             subqueries: RefCell::default(),
@@ -204,8 +211,15 @@ impl<'a> Env<'a> {
     }
 
     /// The same statement in another thread, where all it reads from the database is a part of a table.
-    pub(crate) fn for_part<'p>(db: &'p dyn Database, params: &'p [Value], memory: usize, times: (i64, i64), tables: HashMap<usize, Arc<HashTable>>) -> Env<'p> {
-        Env { memory, now: times.0, started: times.1.into(), tables: RefCell::new(tables), ..Env::without_clock(db, params) }
+    pub(crate) fn for_part<'p>(
+        db: &'p dyn Database,
+        params: &'p [Value],
+        memory: usize,
+        times: (i64, i64),
+        tables: HashMap<usize, Arc<HashTable>>,
+        profile: Option<Arc<Profile>>,
+    ) -> Env<'p> {
+        Env { memory, profile, now: times.0, started: times.1.into(), tables: RefCell::new(tables), ..Env::without_clock(db, params) }
     }
 
     pub(crate) fn times(&self) -> (i64, i64) {

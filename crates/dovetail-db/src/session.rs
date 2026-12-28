@@ -14,6 +14,7 @@ use dovetail_query::analyze::write::TargetTable;
 use dovetail_query::cast::Names;
 use dovetail_query::fulltext::Config;
 use dovetail_query::eval::{Database as QueryDatabase, Emit, ScanRequest};
+use dovetail_query::profile::Profile;
 use dovetail_query::plan::{Access, LockedTable, Relation, Row, Table};
 use dovetail_query::totals::{Totals, TotalsRequest};
 use dovetail_sql::LockWait;
@@ -188,6 +189,8 @@ pub(crate) struct Session {
     /// If the transaction may have advisory locks.
     pub has_locked: Cell<bool>,
     pub triggers: RefCell<CompiledTriggers>,
+    /// Where the running statement notes what it does, for `EXPLAIN ANALYZE`.
+    pub profile: RefCell<Option<Arc<Profile>>>,
 }
 
 impl Session {
@@ -273,6 +276,7 @@ impl Session {
             last_sequence: Cell::new(None),
             has_locked: Cell::new(false),
             triggers: RefCell::default(),
+            profile: RefCell::default(),
         }
     }
 
@@ -294,6 +298,7 @@ impl Session {
             last_sequence: self.last_sequence.clone(),
             has_locked: Cell::new(false),
             triggers: RefCell::default(),
+            profile: RefCell::default(),
         }
     }
 
@@ -807,6 +812,10 @@ impl QueryDatabase for Context<'_> {
             _ if self.find_table(name).is_some() => DovetailError::unsupported("the row type of a table here"),
             _ => DovetailError::sql("42704", format!("type \"{name}\" does not exist")),
         })
+    }
+
+    fn profile(&self) -> Option<Arc<Profile>> {
+        self.session.profile.borrow().clone()
     }
 
     fn work_memory(&self) -> usize {
