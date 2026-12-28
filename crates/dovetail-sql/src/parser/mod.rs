@@ -504,6 +504,7 @@ impl Parser {
             "CREATE" => self.parse_create()?,
             "ALTER" => self.parse_alter()?,
             "COMMENT" => self.parse_comment()?,
+            "REFRESH" => self.parse_refresh()?,
             "DROP" => self.parse_drop()?,
             "TRUNCATE" => {
                 self.consume_kw("TABLE");

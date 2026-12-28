@@ -200,6 +200,7 @@ fn run(db: &Memory, sql: &str) -> Result<Option<(String, String)>> {
                     key: None,
                     expressions: vec![],
                     indexes: vec![],
+                    is_materialized: false,
                     rows: 10,
                     handle: Arc::new(Rows::default()),
                 }),

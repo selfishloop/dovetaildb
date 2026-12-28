@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 
 use dovetail_common::sql_type::{EnumType, LABEL_STEP, PINNED_TYPE};
 use dovetail_common::{ColumnDef, DovetailError, Result, SqlType, TableSchema, Value};
-use dovetail_query::analyze::{Analyzer, Notes};
+use dovetail_query::analyze::{Analyzer, Notes, Query};
 use dovetail_query::cast::{cast_kind, CastKind};
 use dovetail_query::eval::{eval_owned, Database as _, Env, ScanRequest, Scope};
 use dovetail_query::exec::{collect, run};
@@ -26,7 +26,7 @@ use dovetail_storage::{decode_i64_key, encode_i64_key, encode_row, BTree};
 use dovetail_txn::Snapshot;
 
 use crate::catalog::{
-    new_version, nextval, quote_name, shown_type, written, Catalog, Column, Constraint, ConstraintKind, ForeignKey, Position, Sequence, TableEntry,
+    new_version, nextval, quote_name, shown_type, written, Catalog, Column, Constraint, ConstraintKind, ForeignKey, Materialized, Position, Sequence, TableEntry,
     TableState, Trigger, View, FIRST_OID,
 };
 use crate::definitions::different_names;
@@ -170,6 +170,7 @@ pub(crate) fn changes_schema(stmt: &Statement) -> bool {
         CreateSchema { .. } | DropSchema { .. } | CreateSequence { .. } | AlterSequence { .. } | DropSequence { .. } | Rename { .. }
             | Comment { .. } | CreateTable(_) | DropTable { .. } | AlterTable { .. } | TruncateTable { .. } | CreateIndex(_)
             | DropIndex { .. } | CreateView { .. } | DropView { .. } | CreateTrigger(_) | DropTrigger { .. }
+            | AlterMaterialized { .. } | DropMaterialized { .. } | Refresh { .. }
             | CreateExtension { .. } | DropExtension { .. } | CreateType { .. } | AlterType { .. } | DropType { .. }
     )
 }
@@ -244,14 +245,34 @@ impl<'d> Ddl<'d> {
             Statement::Rename { kind, name, if_exists, new_name } => self.rename(*kind, name, *if_exists, new_name)?,
             Statement::Comment { target, text } => self.comment(target, text.as_deref())?,
             Statement::CreateTable(create) => return self.create_table(create),
-            Statement::DropTable { names, if_exists, cascade } => self.drop_tables(names, *if_exists, *cascade)?,
-            Statement::AlterTable { name, if_exists, ops } => {
+            Statement::DropTable { names, if_exists, cascade } => {
+                for name in names {
+                    self.check_materialized(name, false, "table")?;
+                }
+                self.drop_tables(names, *if_exists, *cascade)?;
+            }
+            Statement::DropMaterialized { names, if_exists, cascade } => {
+                let mut found = vec![];
+                for name in names {
+                    self.check_materialized(name, true, "materialized view")?;
+                    match self.cx().find_table(name) {
+                        Some(_) => found.push(name.clone()),
+                        None => self.missing(name, "materialized view", *if_exists)?,
+                    }
+                }
+                self.drop_tables(&found, false, *cascade)?;
+            }
+            Statement::Refresh { name, concurrently, with_data } => self.refresh(name, *concurrently, *with_data)?,
+            Statement::AlterTable { name, if_exists, ops } | Statement::AlterMaterialized { name, if_exists, ops } => {
+                if matches!(stmt, Statement::AlterMaterialized { .. }) {
+                    self.check_materialized(name, true, "materialized view")?;
+                }
                 let Some(mut entry) = self.cx().find_table(name).cloned() else {
                     if *if_exists && self.cx().resolve(name, &|n| self.catalog.has_relation(n)).is_none() {
                         self.skip(format_args!("relation \"{}\"", short(name)));
                         return Ok(0);
                     }
-                    return self.cx().table(name).map(|_| 0);
+                    return self.cx().stored(name).map(|_| 0);
                 };
                 self.tx.lock_table(self.db, &entry)?;
                 self.check_unused(&entry, "ALTER TABLE")?;
@@ -608,6 +629,19 @@ impl<'d> Ddl<'d> {
         }
         let (expanded, indexes) = if create.like.is_empty() { (None, vec![]) } else { self.expand_like(create).map(|(c, i)| (Some(c), i))? };
         let create = expanded.as_ref().unwrap_or(create);
+        let materialized = match &create.materialized {
+            Some(sql) => {
+                let cx = self.cx();
+                let analyzer = Analyzer::new(&cx, vec![]);
+                analyzer.select(&parse_view(sql)?)?;
+                if !analyzer.param_types().is_empty() {
+                    return error("0A000", "materialized views may not be defined using bound parameters");
+                }
+                let sql = self.pinned(sql)?;
+                Some(Materialized { query: Arc::new(parse_view(&sql)?), sql, populated: create.with_data })
+            }
+            None => None,
+        };
         let query = match &create.as_query {
             Some(select) => {
                 // The rows are those that the statement sees.
@@ -689,6 +723,7 @@ impl<'d> Ddl<'d> {
             indexes: vec![],
             key,
             temporary: is_temporary(&name),
+            materialized,
             state: Arc::new(state),
             plan: Default::default(),
             rules: Default::default(),
@@ -721,9 +756,14 @@ impl<'d> Ddl<'d> {
         self.cx().rules(&entry)?;
 
         let Some((cx, query)) = query.filter(|_| create.with_data) else { return Ok(0) };
-        let mut rows = Filler::new(self.db, &entry);
+        self.fill(&entry, &cx, &query)
+    }
+
+    /// Writes the rows of a query into an empty table. Returns how many.
+    fn fill(&mut self, entry: &Arc<TableEntry>, cx: &Context, query: &Query) -> Result<u64> {
+        let mut rows = Filler::new(self.db, entry);
         let (mut count, tx) = (0, &mut *self.tx);
-        run(&query.plan, None, &Env::new(&cx, &[]), false, &mut |row| {
+        run(&query.plan, None, &Env::new(cx, &[]), false, &mut |row| {
             count += 1;
             rows.push(tx, count, row)?;
             Ok(true)
@@ -733,12 +773,54 @@ impl<'d> Ddl<'d> {
         Ok(count as u64)
     }
 
+    /// `REFRESH MATERIALIZED VIEW`. Others read the old rows until it is committed, also without CONCURRENTLY.
+    fn refresh(&mut self, name: &str, concurrently: bool, with_data: bool) -> Result<()> {
+        let found = self.cx().find_table(name).cloned();
+        let Some((entry, own)) = found.and_then(|t| Some((t.clone(), t.materialized.clone()?))) else {
+            if self.cx().find_table(name).is_some() || system::relation(&self.cx(), name)?.is_some() {
+                return error("0A000", format!("\"{}\" is not a materialized view", short(name)));
+            }
+            if self.cx().resolve(name, &|n| self.catalog.has_relation(n)).is_some() {
+                return error("42809", format!("\"{}\" is not a table or materialized view", short(name)));
+            }
+            return no_relation(name);
+        };
+        if concurrently {
+            if !own.populated {
+                return error("0A000", "CONCURRENTLY cannot be used when the materialized view is not populated");
+            }
+            if !entry.indexes.iter().any(|i| i.unique && i.predicate.is_none() && i.expressions.is_empty()) {
+                return error("55000", format!("cannot refresh materialized view \"{}\" concurrently", entry.name()));
+            }
+        }
+        self.check_unused(&entry, "REFRESH MATERIALIZED VIEW")?;
+        // The rows are those that the statement sees.
+        let cx = Context::new(self.db, self.session, Arc::new(self.catalog.clone()), self.tx.snapshot, self.now);
+        let query = Analyzer::new(&cx, vec![]).select(&own.query)?;
+        let indexes = entry.indexes.iter().map(|i| IndexPlan::of(i)).collect();
+        let mut new = entry.copy();
+        new.materialized = Some(Materialized { populated: with_data, ..own });
+        let entry = self.rewrite(&entry, new, vec![], &[], None)?;
+        if with_data {
+            self.fill(&entry, &cx, &query)?;
+        }
+        self.build_indexes(&entry, indexes).map(|_| ())
+    }
+
+    /// An error if the name is that of a table and this must be a materialized view, or the other way round.
+    fn check_materialized(&self, name: &str, wanted: bool, kind: &str) -> Result<()> {
+        match self.cx().find_table(name) {
+            Some(entry) if entry.materialized.is_some() != wanted => error("42809", format!("\"{}\" is not a {kind}", short(name))),
+            _ => Ok(()),
+        }
+    }
+
     /// Puts the columns and more of other tables in the place of `LIKE`. Returns also the indexes to make.
     fn expand_like(&self, create: &CreateTableStmt) -> Result<(CreateTableStmt, Vec<CreateIndexStmt>)> {
         let (mut create, mut indexes) = (create.clone(), vec![]);
         // From the last one on, so that the places of the others stay the same.
         for like in std::mem::take(&mut create.like).iter().rev() {
-            let entry = self.cx().table(&like.table)?.clone();
+            let entry = self.cx().stored(&like.table)?.clone();
             let schema = split_name(entry.name()).0;
             let stored = |sql: &String| Ok::<_, DovetailError>(StoredExpr { expr: parse_expr_sql(sql)?, sql: sql.clone() });
             let names = |columns: &[usize]| columns.iter().map(|c| entry.schema.columns[*c].name.clone()).collect::<Vec<_>>();
@@ -1027,6 +1109,9 @@ impl<'d> Ddl<'d> {
                     self.missing(ref_table, "table", false)?;
                     return no_relation(ref_table);
                 };
+                if parent.materialized.is_some() {
+                    return error("42809", format!("referenced relation \"{}\" is not a table", short(ref_table)));
+                }
                 let what = "constraints on permanent tables may reference only permanent tables";
                 if parent.temporary && !entry.temporary {
                     return error("42P16", what);
@@ -1206,6 +1291,14 @@ impl<'d> Ddl<'d> {
 
     fn alter_table(&mut self, entry: Arc<TableEntry>, op: &AlterTableOp) -> Result<()> {
         let table = short(entry.name()).to_owned();
+        let is_free = match op {
+            AlterTableOp::RenameTable(_) | AlterTableOp::RenameColumn { .. } | AlterTableOp::SetSchema(_) => true,
+            AlterTableOp::OwnerTo(_) | AlterTableOp::Nothing { .. } => true,
+            _ => entry.materialized.is_none(),
+        };
+        if !is_free {
+            return error("42809", format!("this ALTER action cannot be performed on relation \"{table}\""));
+        }
         match op {
             AlterTableOp::AddColumn { column, constraints, if_not_exists } => {
                 if entry.schema.column_index(&column.name).is_some() {
@@ -1793,7 +1886,8 @@ impl<'d> Ddl<'d> {
         for entry in &entries {
             self.tx.lock_table(self.db, entry)?;
             self.check_unused(entry, "DROP TABLE")?;
-            let depends = || error("2BP01", format!("cannot drop table {} because other objects depend on it", short(entry.name())));
+            let kind = if entry.materialized.is_some() { "materialized view" } else { "table" };
+            let depends = || error("2BP01", format!("cannot drop {kind} {} because other objects depend on it", short(entry.name())));
             for (child, _) in self.catalog.references_to(entry.id) {
                 if ids.contains(&child.id) {
                     continue;
@@ -1805,6 +1899,9 @@ impl<'d> Ddl<'d> {
                 self.change(&child, |t| t.constraints.retain(|c| !matches!(&c.kind, ConstraintKind::ForeignKey(k) if k.table == entry.id)))?;
             }
             for used in self.views_using(entry.name()) {
+                if ids.contains(&used.view.id) {
+                    continue;
+                }
                 if !cascade {
                     return depends();
                 }
@@ -1812,7 +1909,8 @@ impl<'d> Ddl<'d> {
             }
         }
         for id in ids {
-            let entry = self.table_with_id(id)?;
+            // What depends on it can have been a materialized view that is in the list too.
+            let Some(entry) = self.catalog.table_with_id(id).cloned() else { continue };
             let owned: Vec<_> = self.catalog.sequences.values().filter(|s| s.owner.is_some_and(|o| o.0 == id)).map(|s| s.name.clone()).collect();
             self.catalog.remove_table(&entry);
             for sequence in owned {
@@ -1826,7 +1924,7 @@ impl<'d> Ddl<'d> {
         let mut entries: Vec<Arc<TableEntry>> = vec![];
         for name in names {
             let entry = match self.cx().table(name) {
-                Err(e) if e.sqlstate() == "55000" => return error("42809", format!("\"{}\" is not a table", split_name(name).1)),
+                Err(e) if matches!(e.sqlstate(), "55000" | "42809") => return error("42809", format!("\"{}\" is not a table", split_name(name).1)),
                 found => found?.clone(),
             };
             if !entries.iter().any(|e| e.id == entry.id) {
@@ -1870,7 +1968,7 @@ impl<'d> Ddl<'d> {
             if let Some(view) = cx.resolve(&create.table_name, &|n| self.catalog.views.contains_key(n)) {
                 return error("42809", format!("cannot create index on relation \"{}\"", short(&view)));
             }
-            return cx.table(&create.table_name).map(|_| ());
+            return cx.stored(&create.table_name).map(|_| ());
         };
         self.check_unused(&entry, "CREATE INDEX")?;
         let schema = split_name(entry.name()).0.to_owned();
@@ -2012,7 +2110,7 @@ impl<'d> Ddl<'d> {
     }
 
     fn views_using(&self, name: &str) -> Vec<Use> {
-        let all = self.catalog.views.values().filter_map(|v| self.use_of(v));
+        let all = self.catalog.all_views().filter_map(|v| self.use_of(&v));
         all.filter(|u| u.relations.values().any(|r| r == name)).collect()
     }
 
@@ -2076,6 +2174,13 @@ impl<'d> Ddl<'d> {
 
     fn set_view_sql(&mut self, view: &View, sql: String) -> Result<()> {
         let query = Arc::new(parse_view(&sql)?);
+        if let Some(entry) = self.catalog.tables.get(&view.name).cloned() {
+            return self.change(&entry, |t| {
+                if let Some(own) = &mut t.materialized {
+                    (own.query, own.sql) = (query, sql);
+                }
+            }).map(|_| ());
+        }
         let new = View { name: view.name.clone(), id: view.id, columns: view.columns.clone(), query, sql, check: view.check };
         self.catalog.views.insert(view.name.clone(), Arc::new(new));
         Ok(())
@@ -2088,7 +2193,7 @@ impl<'d> Ddl<'d> {
         }
         let sql = apply(&view.sql, edits)?;
         self.set_view_sql(view, sql)?;
-        let works = self.catalog.views.get(&view.name).and_then(|v| Analyzer::new(&self.cx(), vec![]).select(&v.query).ok());
+        let works = self.catalog.view(&view.name).and_then(|v| Analyzer::new(&self.cx(), vec![]).select(&v.query).ok());
         if works.is_none_or(|q| q.columns.len() < view.columns.len()) {
             return Err(DovetailError::unsupported(format!("renaming something that view \"{}\" uses in this way", short(&view.name))));
         }
@@ -2185,7 +2290,7 @@ impl<'d> Ddl<'d> {
                     return Ok(true);
                 }
                 if seen.insert(used.clone()) {
-                    open.extend(self.catalog.views.get(&used).cloned());
+                    open.extend(self.catalog.view(&used));
                 }
             }
         }
@@ -2193,7 +2298,11 @@ impl<'d> Ddl<'d> {
     }
 
     fn drop_view_if_there(&mut self, name: &str) -> Result<()> {
-        if self.catalog.views.contains_key(name) { self.drop_view(name, true) } else { Ok(()) }
+        match self.catalog.tables.get(name) {
+            Some(entry) if entry.materialized.is_some() => self.drop_tables(&[written_plain(name)], true, true),
+            _ if self.catalog.views.contains_key(name) => self.drop_view(name, true),
+            _ => Ok(()),
+        }
     }
 
     fn drop_view(&mut self, name: &str, cascade: bool) -> Result<()> {
@@ -2559,6 +2668,8 @@ impl<'d> Ddl<'d> {
         for view in views {
             self.drop_view_if_there(&view)?;
         }
+        // Materialized views can be gone with a view.
+        let tables: Vec<String> = tables.into_iter().filter(|t| self.catalog.tables.contains_key(t)).collect();
         self.drop_tables(&tables, false, true)?;
         for sequence in sequences {
             self.drop_sequence(&sequence, true, None)?;
@@ -2803,7 +2914,7 @@ impl<'d> Ddl<'d> {
             }
         }
         let mut views = vec![];
-        for view in self.catalog.views.values().filter(|v| uses(&v.sql)) {
+        for view in self.catalog.all_views().filter(|v| uses(&v.sql)) {
             let sql = change(&view.sql, &|sql| analyzer().select(&parse_view(sql)?).map(|_| ()))?;
             views.push((view.clone(), sql));
         }
@@ -2833,11 +2944,15 @@ impl<'d> Ddl<'d> {
         let mark = format!("\"{PINNED_TYPE}{}\"", ty.oid);
         let is_own = |t: &SqlType| t.enumeration().is_some_and(|own| own.oid == ty.oid);
         let depends = || error("2BP01", format!("cannot drop type {} because other objects depend on it", ty.shown));
-        let views: Vec<_> = self.catalog.views.values().filter(|v| v.sql.contains(&mark)).map(|v| v.name.clone()).collect();
+        let views: Vec<_> = self.catalog.all_views().filter(|v| v.sql.contains(&mark)).map(|v| v.name.clone()).collect();
         let uses = |sql: &String| sql.contains(&mark);
         let has_type = |i: &JsonIndex| i.predicate.as_ref().is_some_and(|p| uses(&p.sql)) || i.expressions.iter().any(|e| uses(&e.sql) || is_own(&e.ty));
         let is_check = |c: &Constraint| matches!(&c.kind, ConstraintKind::Check(sql) if uses(sql));
         let is_used = |t: &TableEntry| {
+            // These have the type from a table or from their own text.
+            if t.materialized.is_some() {
+                return false;
+            }
             let columns = t.columns.iter().any(|c| is_own(&c.ty) || c.default.as_ref().is_some_and(uses) || c.generated.as_ref().is_some_and(uses));
             columns || t.constraints.iter().any(is_check) || t.indexes.iter().any(|i| has_type(i))
         };

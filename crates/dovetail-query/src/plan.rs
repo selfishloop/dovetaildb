@@ -61,6 +61,7 @@ pub struct Table {
     pub key: Option<usize>,
     pub primary_key: Vec<usize>,
     pub indexes: Vec<Index>,
+    pub is_materialized: bool,
     /// About how many rows there are.
     pub rows: u64,
     /// What the database needs to find the rows.

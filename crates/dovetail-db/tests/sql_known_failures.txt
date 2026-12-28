@@ -358,12 +358,11 @@ ddl_final result CREATE TABLE w(id CHAR(36) NOT NULL PRIMARY KEY, y DOUBLE NOT N
 ddl_index_view_tx code CREATE INDEX i7c ON i1 USING gist (a)
 ddl_index_view_tx code INSERT INTO r14 VALUES(3,repeat('x',5000)||'y')
 ddl_index_view_tx result CREATE INDEX i7b ON i1 USING hash (a)
-ddl_index_view_tx result CREATE MATERIALIZED VIEW mv AS SELECT 1 AS a
-ddl_index_view_tx result CREATE RECURSIVE VIEW rv(n) AS SELECT 1
 ddl_index_view_tx result CREATE TABLE r14(id INT PRIMARY KEY, a TEXT UNIQUE) ;; INSERT INTO r14 VALUES(1,repeat('x',5000)) ;; INSERT INTO r14 VALUES(2,repeat('x',5000)||'y') ;; SELECT count(*) FROM r14
 ddl_index_view_tx result CREATE TABLE r6(id INT PRIMARY KEY, a INT[]) ;; CREATE INDEX rg6 ON r6 USING gin (a) ;; INSERT INTO r6 VALUES(1,'{1,2}') ;; SELECT id FROM r6 WHERE a @> '{1}'
-ddl_index_view_tx result REFRESH MATERIALIZED VIEW mv
 ddl_index_view_tx result REINDEX TABLE i1
+ddl_matviews code COPY m FROM STDIN
+ddl_matviews result VACUUM m ;; ANALYZE m
 ddl_more result -- a comment only
 ddl_more result BEGIN ;; TRUNCATE o9 ;; ROLLBACK ;; SELECT count(*) FROM o9
 ddl_more result CREATE TABLE o8(id INT PRIMARY KEY); CREATE TABLE o9(id INT PRIMARY KEY); INSERT INTO o9 VALUES(1); SELECT count(*) FROM o9

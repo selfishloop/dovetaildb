@@ -68,6 +68,13 @@ Different from PostgreSQL:
 
 * A condition with a subquery on the table that is written to, for each row, is refused with `0A000`.
 
+## Materialized views
+
+A materialized view is a table whose entry in the catalog also has the text of its query (`Materialized`). So
+indexes, `VACUUM` and backups treat it as any table; `Context::table` refuses it for everything that writes.
+`REFRESH` writes a new tree and builds the indexes again, as `TRUNCATE` does. Others read the old rows until it is
+committed, with and without `CONCURRENTLY`. Versions before 0.2.0-beta.4 see a table in such a file.
+
 ## Memory
 
 Every step of a query may keep about `work_mem` (16 MB unless `SET`) in memory, all its threads together.

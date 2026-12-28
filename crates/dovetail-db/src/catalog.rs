@@ -115,6 +115,8 @@ pub(crate) struct TableEntry {
     /// The column that is the key of the rows in storage.
     pub key: Option<usize>,
     pub temporary: bool,
+    /// If it is a materialized view, where its rows come from.
+    pub materialized: Option<Materialized>,
     pub state: Arc<TableState>,
     /// The table as queries see it.
     pub plan: RwLock<Option<Arc<Table>>>,
@@ -133,6 +135,13 @@ impl TableEntry {
 
     pub fn table_id(&self) -> TableId {
         self.schema.table_id
+    }
+
+    /// What it would be if it were not materialized.
+    pub fn as_view(&self) -> Option<View> {
+        let own = self.materialized.as_ref()?;
+        let columns = self.schema.columns.iter().map(|c| c.name.clone()).collect();
+        Some(View { name: self.name().to_owned(), id: self.id, columns, query: own.query.clone(), sql: own.sql.clone(), check: None })
     }
 
     pub fn has_unique_index(&self) -> bool {
@@ -169,6 +178,7 @@ impl TableEntry {
             indexes: self.indexes.clone(),
             key: self.key,
             temporary: self.temporary,
+            materialized: self.materialized.clone(),
             state: self.state.clone(),
             plan: RwLock::default(),
             rules: OnceLock::new(),
@@ -180,6 +190,15 @@ impl TableEntry {
         entry.schema = Arc::new(TableSchema::new(table_id, name, columns, self.key.unwrap_or(0))?);
         Ok(entry)
     }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct Materialized {
+    pub query: Arc<SelectStmt>,
+    /// The text of the query.
+    pub sql: String,
+    /// If it has been filled. Until then it cannot be read.
+    pub populated: bool,
 }
 
 #[derive(Debug)]
@@ -426,6 +445,16 @@ impl Catalog {
         // PostgreSQL follows them in the order in which they were made.
         found.sort_by_key(|(table, constraint)| (table.id, *constraint));
         found
+    }
+
+    /// All views, with the materialized ones.
+    pub fn all_views(&self) -> impl Iterator<Item = Arc<View>> + '_ {
+        self.views.values().cloned().chain(self.tables.values().filter_map(|t| t.as_view()).map(Arc::new))
+    }
+
+    /// A view, materialized or not.
+    pub fn view(&self, name: &str) -> Option<Arc<View>> {
+        self.views.get(name).cloned().or_else(|| self.tables.get(name)?.as_view().map(Arc::new))
     }
 
     /// Whether something has this name: tables, views, sequences and indexes share names.
@@ -685,6 +714,7 @@ fn comment_key((oid, column): &(i64, i64)) -> Vec<u8> {
 /// Follows the columns of a table in the format of this version.
 const TABLE_MARK: u8 = 0xD0;
 const VIEW_MARK: u8 = 0xD1;
+const MATERIALIZED_MARK: u8 = 0xD3;
 const TRIGGER_MARK: u8 = 0xD2;
 
 #[derive(Default)]
@@ -876,6 +906,12 @@ fn encode_table(table: &TableEntry) -> Vec<u8> {
             }
         }
     }
+    // Other tables end here, so that older versions can read them. For those, this is a table.
+    if let Some(own) = &table.materialized {
+        out.u8(MATERIALIZED_MARK);
+        out.u8(own.populated as u8);
+        out.text(&own.sql);
+    }
     out.0
 }
 
@@ -953,6 +989,7 @@ struct TableEntryParts {
     constraints: Vec<Constraint>,
     key: Option<usize>,
     rows: i64,
+    materialized: Option<Materialized>,
 }
 
 fn decode_table(bytes: &[u8], types: &Types) -> Result<StoredTable> {
@@ -1009,7 +1046,17 @@ fn decode_table(bytes: &[u8], types: &Types) -> Result<StoredTable> {
         };
         constraints.push(Constraint { name, kind, flags });
     }
-    let entry = TableEntryParts { id, schema, columns, constraints, key, rows };
+    let materialized = match input.0.first() {
+        None => None,
+        Some(&MATERIALIZED_MARK) => {
+            input.u8()?;
+            let (populated, sql) = (input.u8()? != 0, input.text()?);
+            let Statement::Select(query) = dovetail_sql::parse_sql(&sql)? else { return Err(corrupt("materialized view")) };
+            Some(Materialized { query: Arc::new(query), sql, populated })
+        }
+        Some(_) => return Err(corrupt("table")),
+    };
+    let entry = TableEntryParts { id, schema, columns, constraints, key, rows, materialized };
     Ok(StoredTable { is_old: false, root, entry, old_keys: vec![], old_indexes: vec![], old_counter: None })
 }
 
@@ -1122,7 +1169,7 @@ fn decode_old_table(schema: TableSchema, root: PageId, mut input: In) -> Result<
         let name = add(&mut constraints, name, kind);
         old_indexes.push((index, name));
     }
-    let entry = TableEntryParts { id: schema.table_id, schema, columns, constraints, key, rows };
+    let entry = TableEntryParts { id: schema.table_id, schema, columns, constraints, key, rows, materialized: None };
     Ok(StoredTable { is_old: true, root, entry, old_keys, old_indexes, old_counter })
 }
 
@@ -1310,7 +1357,7 @@ pub(crate) fn load(
     }
     let mut old_keys = vec![];
     for (table, indexes, tree) in tables {
-        let TableEntryParts { id, schema, mut columns, constraints, key, rows } = table.entry;
+        let TableEntryParts { id, schema, mut columns, constraints, key, rows, materialized } = table.entry;
         for column in &mut columns {
             if let Some(hex) = column.default.as_ref().and_then(|d| d.strip_prefix(OLD_BINARY)) {
                 let digits = (0..hex.len()).step_by(2).filter_map(|i| u8::from_str_radix(&hex[i..i + 2], 16).ok()).collect();
@@ -1339,6 +1386,7 @@ pub(crate) fn load(
             indexes,
             key,
             temporary: false,
+            materialized,
             state: Arc::new(state),
             plan: RwLock::default(),
             rules: OnceLock::new(),

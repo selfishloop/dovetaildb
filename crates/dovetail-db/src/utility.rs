@@ -71,7 +71,7 @@ impl Client {
         if self.tx.is_some() {
             return Err(DovetailError::sql("25001", "VACUUM cannot run inside a transaction block"));
         }
-        self.reading(db, |cx| tables.iter().try_for_each(|name| cx.table(name).map(|_| ())))?;
+        self.reading(db, |cx| tables.iter().try_for_each(|name| cx.stored(name).map(|_| ())))?;
         let pages = db.vacuum()?;
         let _op = db.ops.enter();
         self.give(db, sink, &self.utility_columns(&Statement::Vacuum(vec![])), vec![vec![Value::Int64(pages as i64)]])
@@ -246,7 +246,7 @@ impl Client {
     fn analyze(&mut self, db: &Database, name: Option<&str>) -> Result<Vec<(String, u64)>> {
         self.reading(db, |cx| {
             let tables = match name {
-                Some(name) => vec![cx.table(name)?.clone()],
+                Some(name) => vec![cx.stored(name)?.clone()],
                 None => cx.catalog.tables.values().filter(|t| !t.temporary || cx.find_table(t.name()).is_some()).cloned().collect(),
             };
             let mut counts = vec![];
@@ -381,7 +381,7 @@ fn show(cx: &Context, kind: &ShowKind) -> Result<Vec<Vec<Value>>> {
         }
         ShowKind::Indexes(name) => {
             let tables: Vec<&std::sync::Arc<TableEntry>> = match name {
-                Some(name) => vec![cx.table(name)?],
+                Some(name) => vec![cx.stored(name)?],
                 None => catalog.tables.values().collect(),
             };
             let mut rows = vec![];

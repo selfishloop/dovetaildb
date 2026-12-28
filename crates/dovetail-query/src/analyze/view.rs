@@ -128,6 +128,9 @@ impl Analyzer<'_> {
     pub(super) fn written(&self, name: &str, what: &str) -> Result<(TargetTable, Option<View>)> {
         let refused = match self.db.target(name) {
             Err(e) if e.sqlstate() == "55000" => e,
+            Err(e) if e.sqlstate() == "42809" && what == "merge into" => {
+                return error("0A000", format!("cannot execute MERGE on relation \"{}\"", short_name(name)));
+            }
             found => return found.map(|found| (found, None)),
         };
         let Some(Relation::View { columns, query, check }) = self.db.relation(name)? else { return Err(refused) };
@@ -141,7 +144,11 @@ impl Analyzer<'_> {
         };
         // The places of names are those in the text of the view.
         self.views.borrow_mut().push(name.to_owned());
-        let (found, inner) = self.written(below, what)?;
+        let (found, inner) = self.written(below, what).map_err(|e| match e.sqlstate() {
+            // A materialized view
+            "42809" => refuse("views that do not select from a single table or view are not automatically updatable"),
+            _ => e,
+        })?;
         let target = found.with(inner.as_ref());
         let mut rel = target.rel(alias.name.as_deref().unwrap_or(short_name(below)), 0);
         rel.columns = self.renamed(&rel.name, rel.columns, alias)?;

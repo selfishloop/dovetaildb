@@ -18,6 +18,9 @@ impl Parser {
         let temporary = self.consume_kw("TEMP") || self.consume_kw("TEMPORARY");
         // Such a table is written to the log too, which is only slower.
         if self.consume_kw("UNLOGGED") && !self.peek_kw("TABLE") {
+            if self.peek_kw("MATERIALIZED") {
+                return Err(DovetailError::sql("0A000", "materialized views cannot be unlogged"));
+            }
             return Err(self.unexpected());
         }
         if self.consume_kw("TABLE") {
@@ -26,22 +29,42 @@ impl Parser {
         if !or_replace && !temporary && self.consume_kw("DATABASE") {
             return self.parse_create_database();
         }
-        if self.consume_kw("VIEW") {
+        if self.peek_kw("MATERIALIZED") && (or_replace || temporary) {
+            return Err(self.unexpected());
+        }
+        if self.consume_kws(&["MATERIALIZED", "VIEW"]) {
+            return self.parse_create_materialized();
+        }
+        let recursive = self.consume_kws(&["RECURSIVE", "VIEW"]);
+        if recursive || self.consume_kw("VIEW") {
             if temporary {
                 return Err(DovetailError::unsupported("a temporary view"));
             }
             let name = self.parse_qualified_name()?;
             let columns = match self.peek() {
                 Token::LParen => self.parse_ident_list()?,
+                _ if recursive => return Err(self.unexpected()),
                 _ => vec![],
             };
             self.expect_kw("AS")?;
             let start = self.position();
-            let query = Box::new(self.parse_select()?);
+            let mut query = Box::new(self.parse_select()?);
             if self.into.is_some() {
                 return Err(DovetailError::sql("0A000", "views must not contain SELECT INTO"));
             }
-            let sql = self.text_since(start);
+            let mut sql = self.text_since(start);
+            if recursive {
+                if self.peek_kw("WITH") {
+                    return Err(DovetailError::sql("0A000", "WITH CHECK OPTION not supported on recursive views"));
+                }
+                // As the standard says, it is only another way to write this.
+                let quoted = |name: &str| format!("\"{}\"", name.replace('"', "\"\""));
+                let own = quoted(name.rsplit('.').next().unwrap_or(&name));
+                let list = columns.iter().map(|c| quoted(c)).collect::<Vec<_>>().join(", ");
+                sql = format!("WITH RECURSIVE {own}({list}) AS ({sql}) SELECT {list} FROM {own}");
+                let Statement::Select(whole) = crate::parse_sql(&sql)? else { return Err(self.unexpected()) };
+                *query = whole;
+            }
             let mut check = None;
             if self.consume_kw("WITH") {
                 check = Some(if self.consume_kw("LOCAL") { CheckOption::Local } else { CheckOption::Cascaded });
@@ -193,11 +216,15 @@ impl Parser {
             }
             return Ok(Statement::DropDatabase { name, if_exists });
         }
-        if !matches!(what.as_str(), "TABLE" | "VIEW" | "INDEX" | "TRIGGER" | "SEQUENCE" | "SCHEMA" | "EXTENSION" | "TYPE") {
+        if !matches!(what.as_str(), "TABLE" | "VIEW" | "MATERIALIZED" | "INDEX" | "TRIGGER" | "SEQUENCE" | "SCHEMA" | "EXTENSION" | "TYPE") {
             return Err(DovetailError::unsupported(format!("DROP {what}")));
         }
         if what == "INDEX" {
             self.consume_kw("CONCURRENTLY");
+        }
+        let materialized = what == "MATERIALIZED";
+        if materialized {
+            self.expect_kw("VIEW")?;
         }
         let if_exists = self.parse_if_exists();
         if what == "TRIGGER" {
@@ -214,6 +241,7 @@ impl Parser {
         Ok(match what.as_str() {
             "TABLE" => Statement::DropTable { names, if_exists, cascade },
             "VIEW" => Statement::DropView { names, if_exists, cascade },
+            "MATERIALIZED" => Statement::DropMaterialized { names, if_exists, cascade },
             "SEQUENCE" => Statement::DropSequence { names, if_exists, cascade },
             "EXTENSION" => Statement::DropExtension { names, if_exists },
             "TYPE" => Statement::DropType { names, if_exists, cascade },
@@ -284,8 +312,11 @@ impl Parser {
     pub(super) fn parse_comment(&mut self) -> Result<Statement> {
         self.expect_kw("ON")?;
         let what = self.parse_label()?.to_ascii_uppercase();
+        if what == "MATERIALIZED" {
+            self.expect_kw("VIEW")?;
+        }
         let target = match what.as_str() {
-            "TABLE" | "VIEW" | "INDEX" | "SEQUENCE" => CommentTarget::Relation(self.parse_qualified_name()?),
+            "MATERIALIZED" | "TABLE" | "VIEW" | "INDEX" | "SEQUENCE" => CommentTarget::Relation(self.parse_qualified_name()?),
             "SCHEMA" => CommentTarget::Schema(self.expect_ident()?),
             "TYPE" => CommentTarget::Type(self.parse_qualified_name()?),
             "COLUMN" => {
@@ -328,6 +359,48 @@ impl Parser {
         Ok(Some(StoredExpr { expr, sql: self.text_since(start) }))
     }
 
+    /// `[IF NOT EXISTS] name [(column, ..)] AS query [WITH [NO] DATA]`
+    fn parse_create_materialized(&mut self) -> Result<Statement> {
+        let if_not_exists = self.parse_if_not_exists();
+        let name = self.parse_qualified_name()?;
+        let mut stmt = CreateTableStmt { name, if_not_exists, ..CreateTableStmt::new() };
+        if self.peek() == &Token::LParen {
+            stmt.as_columns = self.parse_ident_list()?;
+        }
+        self.parse_table_options(&mut stmt)?;
+        self.expect_kw("AS")?;
+        let start = self.position();
+        stmt.as_query = Some(Box::new(self.parse_select()?));
+        if self.into.is_some() {
+            return Err(DovetailError::sql("0A000", "materialized views must not contain SELECT INTO"));
+        }
+        stmt.materialized = Some(self.text_since(start));
+        stmt.with_data = self.parse_with_data()?;
+        Ok(Statement::CreateTable(stmt))
+    }
+
+    /// `[WITH [NO] DATA]`
+    fn parse_with_data(&mut self) -> Result<bool> {
+        let mut with_data = true;
+        if self.consume_kw("WITH") {
+            with_data = !self.consume_kw("NO");
+            self.expect_kw("DATA")?;
+        }
+        Ok(with_data)
+    }
+
+    pub(super) fn parse_refresh(&mut self) -> Result<Statement> {
+        self.expect_kw("MATERIALIZED")?;
+        self.expect_kw("VIEW")?;
+        let concurrently = self.consume_kw("CONCURRENTLY");
+        let name = self.parse_qualified_name()?;
+        let with_data = self.parse_with_data()?;
+        if concurrently && !with_data {
+            return Err(DovetailError::sql("42601", "CONCURRENTLY and WITH NO DATA options cannot be used together"));
+        }
+        Ok(Statement::Refresh { name, concurrently, with_data })
+    }
+
     fn parse_create_table(&mut self, temporary: bool) -> Result<Statement> {
         let if_not_exists = self.parse_if_not_exists();
         let name = self.parse_qualified_name()?;
@@ -346,10 +419,7 @@ impl Parser {
         }
         if self.consume_kw("AS") {
             stmt.as_query = Some(Box::new(self.parse_select()?));
-            if self.consume_kw("WITH") {
-                stmt.with_data = !self.consume_kw("NO");
-                self.expect_kw("DATA")?;
-            }
+            stmt.with_data = self.parse_with_data()?;
             return Ok(Statement::CreateTable(stmt));
         }
         self.expect_token(Token::LParen)?;
@@ -777,16 +847,22 @@ impl Parser {
         if self.consume_kw("TYPE") {
             return self.parse_alter_type();
         }
-        if !self.consume_kw("TABLE") {
+        let materialized = self.consume_kws(&["MATERIALIZED", "VIEW"]);
+        if !materialized && !self.consume_kw("TABLE") {
             return match self.peek().clone() {
                 Token::Ident(what) => Err(DovetailError::unsupported(format!("ALTER {}", what.to_uppercase()))),
                 _ => Err(self.unexpected()),
             };
         }
         let if_exists = self.parse_if_exists();
-        self.consume_kw("ONLY");
+        if !materialized {
+            self.consume_kw("ONLY");
+        }
         let name = self.parse_qualified_name()?;
         let ops = self.comma_list(|p| p.parse_alter_table_op())?;
+        if materialized {
+            return Ok(Statement::AlterMaterialized { name, if_exists, ops });
+        }
         Ok(Statement::AlterTable { name, if_exists, ops })
     }
 

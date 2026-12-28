@@ -131,6 +131,9 @@ impl Analyzer<'_> {
             let (Some((table, offset)), None) = (same.next().and_then(|r| r.table.clone()), same.next()) else {
                 return Err(DovetailError::unsupported(format!("{} for the table \"{name}\" in this place", lock.sql())));
             };
+            if table.is_materialized {
+                return error("42809", format!("cannot lock rows in materialized view \"{}\"", super::write::short_name(&table.name)));
+            }
             give_key(source, offset, *width);
             tables.push(LockedTable { table, slot: *width, lock, wait });
             *width += 1;

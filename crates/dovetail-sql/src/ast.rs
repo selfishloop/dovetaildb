@@ -102,6 +102,11 @@ pub enum Statement {
     CreateTable(CreateTableStmt),
     DropTable { names: Vec<String>, if_exists: bool, cascade: bool },
     AlterTable { name: String, if_exists: bool, ops: Vec<AlterTableOp> },
+    /// `ALTER MATERIALIZED VIEW`
+    AlterMaterialized { name: String, if_exists: bool, ops: Vec<AlterTableOp> },
+    DropMaterialized { names: Vec<String>, if_exists: bool, cascade: bool },
+    /// `REFRESH MATERIALIZED VIEW`
+    Refresh { name: String, concurrently: bool, with_data: bool },
     TruncateTable { names: Vec<String>, restart_identity: bool, cascade: bool },
     CreateIndex(CreateIndexStmt),
     DropIndex { names: Vec<String>, if_exists: bool },
@@ -255,6 +260,8 @@ pub struct CreateTableStmt {
     pub as_query: Option<Box<SelectStmt>>,
     pub as_columns: Vec<String>,
     pub with_data: bool,
+    /// The text of the query, if it is `CREATE MATERIALIZED VIEW`.
+    pub materialized: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -298,6 +305,7 @@ impl CreateTableStmt {
             drop_on_commit: false,
             as_query: None,
             as_columns: vec![],
+            materialized: None,
             with_data: true,
         }
     }
@@ -1057,6 +1065,7 @@ impl Statement {
             Select(_) => return format!("SELECT {count}"),
             Copy(_) => return format!("COPY {count}"),
             CreateTable(stmt) if stmt.as_query.is_some() && stmt.with_data => return format!("SELECT {count}"),
+            CreateTable(stmt) if stmt.materialized.is_some() => "CREATE MATERIALIZED VIEW",
             CreateTable(stmt) if stmt.as_query.is_some() => "CREATE TABLE AS",
             CreateTable(_) => "CREATE TABLE",
             CreateSchema { .. } => "CREATE SCHEMA",
@@ -1074,6 +1083,9 @@ impl Statement {
             Comment { .. } => "COMMENT",
             DropTable { .. } => "DROP TABLE",
             AlterTable { .. } => "ALTER TABLE",
+            AlterMaterialized { .. } => "ALTER MATERIALIZED VIEW",
+            DropMaterialized { .. } => "DROP MATERIALIZED VIEW",
+            Refresh { .. } => "REFRESH MATERIALIZED VIEW",
             TruncateTable { .. } => "TRUNCATE TABLE",
             CreateIndex(_) => "CREATE INDEX",
             DropIndex { .. } => "DROP INDEX",

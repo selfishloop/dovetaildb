@@ -526,6 +526,15 @@ impl<'a> Context<'a> {
 
     /// A table that rows can be written to.
     pub fn table(&self, name: &str) -> Result<&Arc<TableEntry>> {
+        let entry = self.stored(name)?;
+        match entry.materialized {
+            Some(_) => Err(DovetailError::sql("42809", format!("cannot change materialized view \"{}\"", split_name(name).1))),
+            None => Ok(entry),
+        }
+    }
+
+    /// A table or materialized view.
+    pub fn stored(&self, name: &str) -> Result<&Arc<TableEntry>> {
         match self.find_table(name) {
             Some(entry) => Ok(entry),
             None if self.resolve(name, &|n| self.catalog.views.contains_key(n)).is_some() => {
@@ -572,7 +581,12 @@ impl<'a> Context<'a> {
     pub fn entry_of(&self, table: &Table) -> Result<&Arc<TableEntry>> {
         let entry = self.catalog.by_id.get(&storage_of(table));
         // Another transaction has rewritten or dropped it since.
-        entry.ok_or(DovetailError::StalePlan)
+        let entry = entry.ok_or(DovetailError::StalePlan)?;
+        if entry.materialized.as_ref().is_some_and(|m| !m.populated) {
+            let name = split_name(entry.name()).1;
+            return Err(DovetailError::sql("55000", format!("materialized view \"{name}\" has not been populated")));
+        }
+        Ok(entry)
     }
 
     /// How a name must be written so that this session finds it.

@@ -165,6 +165,7 @@ fn tables() -> &'static Vec<SystemTable> {
                 primary_key: vec![],
                 expressions: vec![],
                 indexes: vec![],
+                is_materialized: false,
                 rows: 100,
                 handle: Arc::new(name),
             };
@@ -233,6 +234,7 @@ fn updatable_columns(cx: &Context, view: &View) -> Option<Vec<bool>> {
 fn updatable_in(cx: &Context, oid: i64) -> Option<Vec<bool>> {
     let object = objects(cx).into_iter().find(|item| item.oid == oid)?.object;
     match object {
+        Object::Table(t) if t.materialized.is_some() => None,
         Object::Table(t) => Some(vec![true; t.columns.len()]),
         Object::View(v) => updatable_columns(cx, v),
         Object::System(s) if s.kind == "r" => Some(vec![true; s.table.columns.len()]),
@@ -622,6 +624,9 @@ fn pg_catalog(cx: &Context, name: &str, out: &mut Rows) -> Result<()> {
                             ("relhastriggers", Value::Bool(has_triggers(cx, t))),
                             ("relreplident", text("d")),
                         ]);
+                        if let Some(own) = &t.materialized {
+                            row.extend([("relkind", text("m")), ("relispopulated", Value::Bool(own.populated)), ("relhasrules", yes.clone())]);
+                        }
                     }
                     Object::Index(t, index) => {
                         let gin = index.is_some_and(|i| matches!(i.kind, JsonIndexKind::Gin));
@@ -1034,7 +1039,7 @@ fn pg_catalog(cx: &Context, name: &str, out: &mut Rows) -> Result<()> {
             }
         }
         "pg_rewrite" => {
-            for v in cx.catalog.views.values() {
+            for v in cx.catalog.all_views() {
                 let oid = FIRST_OID + v.id as i64;
                 out.add(&[
                     ("oid", int(PARTS * 2 + v.id as i64)),
@@ -1115,6 +1120,7 @@ fn pg_catalog(cx: &Context, name: &str, out: &mut Rows) -> Result<()> {
             for item in objects(cx) {
                 let (_, schema, short) = schema_of(cx, &item.name);
                 let (indexes, triggers) = match item.object {
+                    Object::Table(t) if t.materialized.is_some() => continue,
                     Object::Table(t) => (t.key.is_some() || !t.indexes.is_empty(), has_triggers(cx, t)),
                     Object::System(s) if s.kind == "r" => (false, false),
                     _ => continue,
@@ -1134,6 +1140,20 @@ fn pg_catalog(cx: &Context, name: &str, out: &mut Rows) -> Result<()> {
             for v in cx.catalog.views.values().filter(|v| is_shown(cx, &v.name)) {
                 let (_, schema, short) = schema_of(cx, &v.name);
                 out.add(&[("schemaname", schema), ("viewname", short), ("viewowner", owner()), ("definition", text(view_text(v)))]);
+            }
+        }
+        "pg_matviews" => {
+            for t in user_tables(cx) {
+                let (Some(view), Some(own)) = (t.as_view(), &t.materialized) else { continue };
+                let (_, schema, short) = schema_of(cx, t.name());
+                out.add(&[
+                    ("schemaname", schema),
+                    ("matviewname", short),
+                    ("matviewowner", owner()),
+                    ("hasindexes", Value::Bool(!t.indexes.is_empty())),
+                    ("ispopulated", Value::Bool(own.populated)),
+                    ("definition", text(view_text(&view))),
+                ]);
             }
         }
         "pg_indexes" => {
@@ -1311,6 +1331,8 @@ fn information_schema(cx: &Context, name: &str, out: &mut Rows) {
         "tables" => {
             for item in objects(cx) {
                 let (kind, writable) = match item.object {
+                    // The standard does not know them.
+                    Object::Table(t) if t.materialized.is_some() => continue,
                     Object::Table(t) if t.temporary => ("LOCAL TEMPORARY", true),
                     Object::Table(_) => ("BASE TABLE", true),
                     Object::View(v) => ("VIEW", updatable_columns(cx, v).is_some_and(|c| c.contains(&true))),
@@ -1373,6 +1395,7 @@ fn information_schema(cx: &Context, name: &str, out: &mut Rows) {
                     add(out, &[place("table", &item.name)], row);
                 };
                 match item.object {
+                    Object::Table(t) if t.materialized.is_some() => {}
                     Object::Table(t) => {
                         for (i, (c, own)) in t.schema.columns.iter().zip(&t.columns).enumerate() {
                             let mut more = vec![];
@@ -1726,8 +1749,8 @@ fn answer(cx: &Context, name: &str, args: &[Value]) -> Result<Value> {
                 Some(Value::Text(name)) => cx.oid_of(&SqlType::RegClass, name)?,
                 _ => int(0),
             };
-            let view = cx.catalog.views.values().find(|v| FIRST_OID + v.id as i64 == oid);
-            or_null(view.map(|v| view_text(v)))
+            let view = cx.catalog.all_views().find(|v| FIRST_OID + v.id as i64 == oid);
+            or_null(view.map(|v| view_text(&v)))
         }
         "pg_relation_is_updatable" => {
             // The bits are those of UPDATE, INSERT and DELETE.

@@ -101,6 +101,7 @@ fn bare_table(schema: &TableSchema, columns: &[Column]) -> Arc<Table> {
         key: None,
         primary_key: vec![],
         indexes: vec![],
+        is_materialized: false,
         rows: 0,
         handle: Arc::new(()),
     })
@@ -339,6 +340,7 @@ pub(crate) fn plan_table(entry: &TableEntry) -> Arc<Table> {
         key: entry.key,
         primary_key: entry.primary_key().map_or(vec![], |(_, columns)| columns.to_vec()),
         indexes,
+        is_materialized: entry.materialized.is_some(),
         expressions,
         rows,
         handle: Arc::new(entry.table_id()),

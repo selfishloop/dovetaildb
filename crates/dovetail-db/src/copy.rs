@@ -294,7 +294,7 @@ impl Client {
             if cx.resolve(name, &|n| cx.catalog.views.contains_key(n)).is_some() {
                 return Err(DovetailError::sql("42809", format!("cannot copy from view \"{}\"", split_name(name).1)));
             }
-            let entry = cx.table(name)?;
+            let entry = cx.stored(name)?;
             let columns = copied(cx, name, columns)?;
             let list: Vec<_> = columns.iter().map(|c| quote_name(&entry.schema.columns[*c].name)).collect();
             Ok(format!("SELECT {} FROM {}", list.join(", "), written(entry.name())))
@@ -371,7 +371,7 @@ impl Client {
 
 /// The numbers of the columns that COPY uses.
 fn copied(cx: &Context, name: &str, columns: &Option<Vec<String>>) -> Result<Vec<usize>> {
-    let entry = cx.table(name)?;
+    let entry = cx.stored(name)?;
     let Some(names) = columns else {
         return Ok((0..entry.columns.len()).filter(|c| entry.columns[*c].generated.is_none()).collect());
     };
