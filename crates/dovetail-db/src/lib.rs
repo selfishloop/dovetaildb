@@ -11,6 +11,7 @@ mod definitions;
 mod direct;
 pub mod fts;
 mod fx;
+mod key_list;
 pub mod json_index;
 mod lookup;
 mod maintenance;

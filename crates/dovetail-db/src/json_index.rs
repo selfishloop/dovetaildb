@@ -16,6 +16,7 @@ use crate::catalog::Column;
 use crate::fts::FtsNode;
 use dovetail_query::fulltext::{TsQuery, TsVector};
 use crate::fx::FxHashMap;
+use crate::key_list::KeyList;
 use crate::rules::{KeyExpression, Predicate};
 use dovetail_storage::{decode_i64_key, encode_i64_key, BTree, RowView};
 use dovetail_txn::{Snapshot, TxnManager, VersionPositions, VersionStore};
@@ -1539,17 +1540,17 @@ impl JsonIndex {
             }
             return self.flush_gin_token_map(by_token, lsn, is_fresh_empty);
         }
-        let mut keys_to_insert: Vec<(Vec<u8>, bool)> = Vec::new();
+        let mut keys = KeyList::default();
         let mut row_keys: Vec<Vec<u8>> = Vec::new();
         for (pk_be, row_bytes) in rows {
             row_keys.clear();
             let has_null = self.extract_keys_for_row(schema, pk_be, row_bytes, &mut row_keys)?;
             for k in row_keys.drain(..) {
-                keys_to_insert.push((k, has_null));
+                keys.push(&k, has_null);
             }
         }
         // The rows are in the table already, and writers have checked them.
-        self.insert_sorted_keys(keys_to_insert, true, lsn)
+        self.insert_sorted_keys(keys, true, lsn)
     }
 
     pub(crate) fn flush_gin_token_map(
@@ -1632,20 +1633,18 @@ impl JsonIndex {
 
     pub(crate) fn insert_sorted_keys(
         &self,
-        mut keys_to_insert: Vec<(Vec<u8>, bool)>,
+        mut keys: KeyList,
         allow_duplicates: bool,
         lsn: u64,
     ) -> Result<()> {
         self.keys_change();
-        keys_to_insert.sort_unstable_by(|a, b| a.0.cmp(&b.0));
-        keys_to_insert.dedup_by(|a, b| a.0 == b.0);
+        keys.sort();
         if self.unique && !allow_duplicates {
             // Every B+Tree key ends with 8-byte pk_be; identical prefix across distinct PKs = DuplicateKey
             // (SQL standard: tuples containing NULL never violate UNIQUE).
-            for win in keys_to_insert.windows(2) {
-                let ((a, a_null), (b, b_null)) = (&win[0], &win[1]);
-                if !*a_null
-                    && !*b_null
+            for ((a, a_null), (b, b_null)) in keys.iter().zip(keys.iter().skip(1)) {
+                if !a_null
+                    && !b_null
                     && a.len() > 8
                     && a.len() == b.len()
                     && a[..a.len() - 8] == b[..b.len() - 8]
@@ -1655,7 +1654,7 @@ impl JsonIndex {
             }
         }
         self.tree.insert_batch(
-            keys_to_insert.iter().map(|(k, _)| (k.as_slice(), &[][..])),
+            keys.iter().map(|(k, _)| (k, &[][..])),
             lsn,
             true,
         )?;
@@ -1719,6 +1718,7 @@ impl JsonIndex {
                     }
                     true
                 })?;
+                dovetail_common::memory::taken(std::mem::size_of_val(&flat_keys[..]));
                 flat_keys.sort_unstable();
                 flat_keys.dedup();
                 self.tree
@@ -1778,7 +1778,7 @@ impl JsonIndex {
                 builder.finish_fresh(&self.tree, lsn)
             }
             _ => {
-                let mut keys_to_insert: Vec<(Vec<u8>, bool)> = Vec::new();
+                let mut keys = KeyList::default();
                 let mut row_keys: Vec<Vec<u8>> = Vec::new();
                 let mut err_opt: Option<DovetailError> = None;
                 table_tree.scan_range(None, None, |k, bytes| {
@@ -1791,7 +1791,7 @@ impl JsonIndex {
                                 match self.extract_keys_for_row(schema, &pk_be, bytes, &mut row_keys) {
                                     Ok(has_null) => {
                                         for rk in row_keys.drain(..) {
-                                            keys_to_insert.push((rk, has_null));
+                                            keys.push(&rk, has_null);
                                         }
                                     }
                                     Err(e) => {
@@ -1807,7 +1807,7 @@ impl JsonIndex {
                 if let Some(e) = err_opt {
                     return Err(e);
                 }
-                self.insert_sorted_keys(keys_to_insert, allow_duplicates, lsn)
+                self.insert_sorted_keys(keys, allow_duplicates, lsn)
             }
         }
     }
