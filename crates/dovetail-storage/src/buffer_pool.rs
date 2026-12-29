@@ -1358,7 +1358,11 @@ impl BufferPool {
         }
         let mut copy = Page::new();
         copy.data.copy_from_slice(&page.data);
-        let saved = self.pager.prepare_disk_frame(pid, &mut copy).and_then(|prepared| self.save_pages(vec![prepared]));
+        let saved = self.pager.prepare_disk_frame(pid, &mut copy).and_then(|prepared| {
+            // Not to its place, even if the page is new: that may lie far behind the end of the file, and
+            // Windows fills everything before it with zeros at once.
+            snapshot.stream.lock().unwrap().as_mut().expect("until all pages are saved").push_chunk(&[prepared])
+        });
         if let Err(e) = saved {
             *snapshot.error.lock().unwrap() = Some(e);
         }
@@ -1781,6 +1785,35 @@ mod tests {
         }
         drop(pool);
         let _ = std::fs::remove_file(&dir);
+    }
+
+    #[test]
+    fn a_change_during_a_flush_does_not_write_far_behind_the_end_of_the_file() {
+        let path = std::env::temp_dir().join(format!("dovetail_test_flush_end_{}.dtdb", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let pager = Arc::new(Pager::open(&path).unwrap());
+        let pool = Arc::new(BufferPool::new(pager.clone(), 512));
+        pool.flush_all().unwrap();
+        let pids: Vec<PageId> = (0..300).map(|_| pool.new_page(PageType::BTreeLeaf).unwrap().0).collect();
+        let set = |pid: PageId, to: u8| pool.fetch_page_write(pid).unwrap().data[PAGE_SIZE - 1] = to;
+        pids.iter().for_each(|&pid| set(pid, 1));
+        let size = || std::fs::metadata(&path).unwrap().len();
+        let before = size();
+        let flush = pool.begin_flush(|_| ()).unwrap();
+        let changed = [pids[299], pids[150], pids[0]];
+        changed.iter().for_each(|&pid| set(pid, 2));
+        assert_eq!(size(), before);
+        flush.finish().unwrap();
+        let on_disk = |pid: PageId| {
+            let mut page = Page::new();
+            pager.read_page(pid, &mut page).unwrap();
+            page.data[PAGE_SIZE - 1]
+        };
+        assert!(pids.iter().all(|&pid| on_disk(pid) == 1));
+        pool.flush_all().unwrap();
+        assert!(changed.iter().all(|&pid| on_disk(pid) == 2));
+        drop((pool, pager));
+        let _ = std::fs::remove_file(&path);
     }
 
     /// Otherwise the system writes it to the disk every now and then, all at once.
