@@ -143,7 +143,13 @@ Different from PostgreSQL:
 ## Order of index columns
 
 `DESC` and `NULLS FIRST` in `CREATE INDEX` are kept and shown in the definition, but the entries of an index are
-always ascending with NULL last. It can be read in both directions.
+always ascending. It can be read in both directions, and rows with NULL are given out first or last, as `ORDER BY` wants.
+
+An index on a single column does not hold the rows with NULL. It only has one mark for up to 256 neighbouring rows if
+one of them is NULL, which costs next to nothing, and `ORDER BY c DESC LIMIT 20` looks for NULL there. Marks stay when
+such rows get a value, until `REINDEX`; if too many are old, the query reads the table as it would without the index. It
+also does if there is a second sort key and NULL is in more than about an eighth of the table. Indexes from files of
+earlier versions have no marks until `REINDEX TABLE t`; their answers are right, but such a query reads the table.
 
 ## Long values and REINDEX
 

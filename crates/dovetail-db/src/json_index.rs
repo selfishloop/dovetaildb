@@ -64,6 +64,9 @@ pub struct JsonIndex {
     trimmed: Vec<usize>,
     /// Encoded values that are longer are kept as their start and a hash. `None` if there is no limit.
     longest: Option<usize>,
+    /// An index on a single column that has marks for NULL, see [`null_mark`]. The composite kind has a key for
+    /// every row instead.
+    with_nulls: bool,
     /// Of a `DEFERRABLE` constraint: other rows may have the same key until it is checked.
     pub(crate) is_deferrable: bool,
     /// Shared by all definitions of an index with the same tree.
@@ -86,6 +89,8 @@ pub(crate) struct KeyChanges {
     settled_ts: AtomicU64,
     /// A number of `changes`, and a transaction id that is higher than those of who made them.
     seen: Mutex<(u64, u64)>,
+    /// The end of a mark for NULL that is in the tree, see [`null_mark`].
+    last_mark: AtomicU64,
 }
 
 impl Default for KeyChanges {
@@ -96,6 +101,8 @@ impl Default for KeyChanges {
             settled: AtomicU64::new(0),
             settled_ts: AtomicU64::new(0),
             seen: Mutex::new((0, 0)),
+            // Marks end with a zero.
+            last_mark: AtomicU64::new(u64::MAX),
         }
     }
 }
@@ -196,6 +203,19 @@ pub fn encode_expr_i64_key(val: i64, pk_be: &[u8; 8]) -> [u8; 17] {
     k[1..9].copy_from_slice(&encode_i64_key(val));
     k[9..17].copy_from_slice(pk_be);
     k
+}
+
+/// Rows whose own keys are the same but for the last byte share a mark if one of them has NULL in an index on a
+/// single column. A key for every such row would make the index larger and writing slower.
+pub(crate) const MARKED_ROWS: i64 = 256;
+
+/// The mark for a row with NULL. It stays when the row changes or goes, until the index is built again, so
+/// there may be none with NULL. It is as long as the key of a number, because pages with nothing but such keys
+/// hold twice as many.
+fn null_mark(pk_be: &[u8; 8]) -> [u8; 17] {
+    let mut key = [0; 17];
+    key[9..16].copy_from_slice(&pk_be[..7]);
+    key
 }
 
 pub fn encode_bool_key(val: bool, pk_be: &[u8; 8]) -> [u8; 10] {
@@ -403,6 +423,7 @@ const INDEX_UNIQUE_MAGIC: u8 = 0xD1;
 const INDEX_EXPRESSIONS_MAGIC: u8 = 0xD2;
 const INDEX_ORDERS_MAGIC: u8 = 0xD3;
 const INDEX_SHORTENED_MAGIC: u8 = 0xD4;
+const INDEX_NULLS_MAGIC: u8 = 0xD5;
 /// The longest key that a tree takes.
 const MAX_KEY: usize = 2048;
 const HASH_LEN: usize = 32;
@@ -432,6 +453,7 @@ pub struct PersistedIndexMeta {
     pub include: Vec<usize>,
     pub orders: Vec<u8>,
     pub is_shortened: bool,
+    pub with_nulls: bool,
     pub is_deferrable: bool,
 }
 
@@ -510,6 +532,9 @@ pub fn encode_index_catalog_entry(table_id: TableId, idx: &JsonIndex) -> Vec<u8>
     if idx.longest.is_some() {
         out.push(INDEX_SHORTENED_MAGIC);
     }
+    if idx.with_nulls {
+        out.push(INDEX_NULLS_MAGIC);
+    }
     out
 }
 
@@ -583,6 +608,8 @@ pub fn decode_index_catalog_entry(buf: &[u8]) -> Result<PersistedIndexMeta> {
         tail += 2 + len;
     }
     let is_shortened = buf.get(tail) == Some(&INDEX_SHORTENED_MAGIC);
+    tail += is_shortened as usize;
+    let with_nulls = buf.get(tail) == Some(&INDEX_NULLS_MAGIC);
 
     Ok(PersistedIndexMeta {
         kind_tag,
@@ -598,6 +625,7 @@ pub fn decode_index_catalog_entry(buf: &[u8]) -> Result<PersistedIndexMeta> {
         include,
         orders,
         is_shortened,
+        with_nulls,
         is_deferrable,
     })
 }
@@ -618,6 +646,7 @@ impl JsonIndex {
             is_deferrable: false,
             trimmed: Vec::new(),
             longest: None,
+            with_nulls: false,
             old_keys: Arc::default(),
             key_changes: Arc::default(),
         }
@@ -639,6 +668,7 @@ impl JsonIndex {
             is_deferrable: self.is_deferrable,
             trimmed: self.trimmed.clone(),
             longest: self.longest,
+            with_nulls: self.with_nulls,
             old_keys: self.old_keys.clone(),
             key_changes: self.key_changes.clone(),
         }
@@ -667,6 +697,37 @@ impl JsonIndex {
         // The first byte of the key, and the key of the row.
         let room = (MAX_KEY - 1 - 8) / self.columns().len();
         self.longest = Some((room - HASH_LEN).min(1000));
+    }
+
+    /// An index on a single column also marks where NULL is from now on. Indexes of older files do not have
+    /// that until they are built again. Must be called before the index has any keys.
+    pub(crate) fn add_null_marks(&mut self) {
+        self.with_nulls = matches!(self.kind, JsonIndexKind::ScalarBTree);
+    }
+
+    /// If this index has marks where NULL is, and no keys for these rows.
+    pub(crate) fn has_null_marks(&self) -> bool {
+        self.with_nulls
+    }
+
+    /// The mark that a row needs.
+    fn null_mark_for(&self, schema: &TableSchema, pk_be: &[u8; 8], row_bytes: &[u8]) -> Result<Option<[u8; 17]>> {
+        let is_needed = self.with_nulls && RowView::new(row_bytes, schema)?.is_null(self.json_col_idx) && self.row_matches_predicate(schema, row_bytes)?;
+        Ok(is_needed.then(|| null_mark(pk_be)))
+    }
+
+    /// Nearly always the mark is there already.
+    fn add_null_mark(&self, mark: Option<[u8; 17]>, lsn: u64) -> Result<()> {
+        let Some(mark) = mark else { return Ok(()) };
+        let end = mark[9..].iter().fold(0, |n, b| n << 8 | *b as u64);
+        // Marks never go, and an index that is built again has its own `key_changes`.
+        if self.key_changes.last_mark.load(Ordering::Acquire) != end {
+            if self.tree.get(&mark)?.is_none() {
+                self.tree.insert(&mark, &[], lsn, true)?;
+            }
+            self.key_changes.last_mark.store(end, Ordering::Release);
+        }
+        Ok(())
     }
 
     /// Adds the value that is at this place in the key. If it is too long for that, returns how much of the
@@ -814,7 +875,7 @@ impl JsonIndex {
                 (key, _) => after(key).unwrap_or_else(|| vec![0xFF; 9]),
             },
             // Behind NULL.
-            None if high.is_some() => [&prefix[..], &[0x01]].concat(),
+            None if high.is_some() || self.with_nulls => [&prefix[..], &[0x01]].concat(),
             None => prefix.clone(),
         };
         let end = match high {
@@ -974,6 +1035,12 @@ impl JsonIndex {
             let mut keys = Vec::new();
             self.extract_keys_for_row(schema, pk_be, row_bytes, &mut keys)?;
             keys.iter().for_each(|key| entries.add(key));
+            // Marks may be there without need, but none may be missing.
+            if let Some(mark) = self.null_mark_for(schema, pk_be, row_bytes)? {
+                if self.tree.get(&mark)?.is_none() {
+                    entries.add(&mark[..]);
+                }
+            }
             return Ok(());
         }
         if matches!(self.kind, JsonIndexKind::Gin) {
@@ -1002,6 +1069,7 @@ impl JsonIndex {
                     decode_gin_bucket_pks(decode_bucket_hi_7(&bucket[1..]), value, &mut pks);
                     pks.iter().for_each(|pk| entries.add(&(token, *pk)));
                 }
+                _ if self.with_nulls && key[0] == 0 => {}
                 _ => entries.add(key),
             }
             true
@@ -1064,7 +1132,9 @@ impl JsonIndex {
         let mut pairs: Vec<(i64, i64)> = Vec::new();
         let mut previous: Vec<u8> = Vec::new();
         self.tree.scan_range(None, None, |k, _| {
+            // Marks for NULL begin with 0.
             let same = k.len() > 8
+                && k[0] != 0
                 && k.len() == previous.len()
                 && k[..k.len() - 8] == previous[..k.len() - 8];
             if same {
@@ -1141,7 +1211,9 @@ impl JsonIndex {
         let (mut old, mut new) = (Vec::new(), Vec::new());
         self.extract_keys_for_row(schema, pk_be, old_row_bytes, &mut old)?;
         self.extract_keys_for_row(schema, pk_be, new_row_bytes, &mut new)?;
-        Ok(old != new)
+        // A row with NULL has no key, but it may need a mark once it fulfills the condition.
+        let needs_mark = |row| Ok::<_, DovetailError>(self.null_mark_for(schema, pk_be, row)?.is_some());
+        Ok(old != new || self.predicate.is_some() && new.is_empty() && needs_mark(new_row_bytes)? && !needs_mark(old_row_bytes)?)
     }
 
     /// Replaces the entries of the old version of a row by those of the new one. Entries that both have
@@ -1169,6 +1241,9 @@ impl JsonIndex {
                 for k in &new {
                     self.tree.insert(k, &[], lsn, true)?;
                 }
+            }
+            if new.is_empty() && (old != new || self.predicate.is_some()) {
+                self.add_null_mark(self.null_mark_for(schema, pk_be, new_row_bytes)?, lsn)?;
             }
             return Ok(());
         }
@@ -1237,12 +1312,17 @@ impl JsonIndex {
                 if let Some(v) = view.get_i64(self.json_col_idx) {
                     let k = encode_expr_i64_key(v, pk_be);
                     self.tree.insert(&k, &[], lsn, true)?;
+                } else if self.with_nulls {
+                    self.add_null_mark(Some(null_mark(pk_be)), lsn)?;
                 }
                 return Ok(());
             }
         }
         let mut keys = Vec::new();
         self.extract_keys_for_row(schema, pk_be, row_bytes, &mut keys)?;
+        if keys.is_empty() {
+            return self.add_null_mark(self.null_mark_for(schema, pk_be, row_bytes)?, lsn);
+        }
         for k in keys {
             self.tree.insert(&k, &[], lsn, true)?;
         }
@@ -1542,9 +1622,17 @@ impl JsonIndex {
         }
         let mut keys = KeyList::default();
         let mut row_keys: Vec<Vec<u8>> = Vec::new();
+        let mut last_mark = None;
         for (pk_be, row_bytes) in rows {
             row_keys.clear();
             let has_null = self.extract_keys_for_row(schema, pk_be, row_bytes, &mut row_keys)?;
+            if row_keys.is_empty() {
+                let mark = self.null_mark_for(schema, pk_be, row_bytes)?;
+                if mark.is_some() && mark != last_mark {
+                    self.add_null_mark(mark, lsn)?;
+                    last_mark = mark;
+                }
+            }
             for k in row_keys.drain(..) {
                 keys.push(&k, has_null);
             }
@@ -1687,14 +1775,23 @@ impl JsonIndex {
             {
                 // Ultra-low-RAM flat 17-byte array backfill (ZERO per-row heap allocation!)
                 let mut flat_keys: Vec<[u8; 17]> = Vec::new();
+                let mut last_mark = None;
                 let dtype = schema.columns[self.json_col_idx].data_type;
                 let col_idx = self.json_col_idx;
                 table_tree.scan_range(None, None, |k, bytes| {
                     if k.len() == 8 {
                         if let Ok(view) = RowView::new(bytes, schema) {
-                            if is_visible(view.xmin(), view.xmax()) && !view.is_null(col_idx) {
+                            if is_visible(view.xmin(), view.xmax()) {
                                 let mut pk_be = [0u8; 8];
                                 pk_be.copy_from_slice(k);
+                                if view.is_null(col_idx) {
+                                    let mark = self.with_nulls.then(|| null_mark(&pk_be));
+                                    if mark != last_mark {
+                                        flat_keys.extend(mark);
+                                        last_mark = mark;
+                                    }
+                                    return true;
+                                }
                                 match dtype {
                                     DataType::Int64 | DataType::Timestamp | DataType::TimestampTz | DataType::Time => {
                                         if let Some(v) = view.get_i64(col_idx) {
@@ -1780,6 +1877,7 @@ impl JsonIndex {
             _ => {
                 let mut keys = KeyList::default();
                 let mut row_keys: Vec<Vec<u8>> = Vec::new();
+                let mut last_mark = None;
                 let mut err_opt: Option<DovetailError> = None;
                 table_tree.scan_range(None, None, |k, bytes| {
                     if k.len() == 8 {
@@ -1788,8 +1886,16 @@ impl JsonIndex {
                                 let mut pk_be = [0u8; 8];
                                 pk_be.copy_from_slice(k);
                                 row_keys.clear();
-                                match self.extract_keys_for_row(schema, &pk_be, bytes, &mut row_keys) {
-                                    Ok(has_null) => {
+                                let found = self.extract_keys_for_row(schema, &pk_be, bytes, &mut row_keys).and_then(|has_null| {
+                                    let mark = if row_keys.is_empty() { self.null_mark_for(schema, &pk_be, bytes)? } else { None };
+                                    Ok((mark, has_null))
+                                });
+                                match found {
+                                    Ok((mark, has_null)) => {
+                                        if let Some(key) = mark.filter(|_| mark != last_mark) {
+                                            keys.push(&key, true);
+                                            last_mark = mark;
+                                        }
                                         for rk in row_keys.drain(..) {
                                             keys.push(&rk, has_null);
                                         }
@@ -1878,6 +1984,7 @@ impl JsonIndex {
                 let mut keys = Vec::new();
                 self.extract_keys_for_row(schema, pk_be, row_bytes, &mut keys)?;
                 out.extend(keys);
+                out.extend(self.null_mark_for(schema, pk_be, row_bytes)?.map(|mark| mark.to_vec()));
             }
         }
         Ok(())

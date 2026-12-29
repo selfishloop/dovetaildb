@@ -6,6 +6,7 @@
 //! meanwhile, makes no difference, because every group is found as any other range in an index.
 
 use std::cmp::Ordering;
+use std::collections::HashSet;
 
 use dovetail_common::{Result, SqlType, Value};
 
@@ -25,6 +26,17 @@ pub enum IndexStep {
     /// All that are left, fewer than asked for.
     Rest(usize),
     TooMany,
+}
+
+/// Some of the rows with NULL in an index.
+#[derive(Default)]
+pub struct NullRows {
+    /// The keys of the rows. Some may have another value by now, and some may have been given before.
+    pub keys: Vec<i64>,
+    /// Where the others end, if there are any.
+    pub next: Option<Vec<u8>>,
+    /// If more than 1, each of `keys` is the first of so many rows, and there may be some with NULL among them.
+    pub together: i64,
 }
 
 /// Which rows of an index the next group is taken from: those whose first columns are `equal` to values
@@ -94,8 +106,8 @@ pub fn is_in(value: &Value, low: &Limit<Value>, high: &Limit<Value>) -> bool {
 impl ByIndex<'_> {
     /// Calls `sink` for the rows until `count` are there and no other can come before them. The result is
     /// false if reading the whole table is better; then `sink` may have got some rows already.
-    pub fn feed(&self, key: &SortKey, count: usize, parent: Option<&Scope>, env: &Env, sink: Emit) -> Result<bool> {
-        let scan = self.scan;
+    pub fn feed(&self, keys: &[SortKey], count: usize, parent: Option<&Scope>, env: &Env, sink: Emit) -> Result<bool> {
+        let (scan, key) = (self.scan, &keys[0]);
         let mut left = (scan.table.rows / ROWS_PER_LOOKUP) as usize;
         if count.saturating_mul(2) > left || env.frozen.borrow().contains_key(&scan.table.oid) {
             return Ok(false);
@@ -130,12 +142,53 @@ impl ByIndex<'_> {
             })
         };
         type Read<'r> = &'r mut dyn FnMut(Access<Value>, &dyn Fn(&Value) -> bool, &mut usize) -> Result<bool>;
+        // A filter leaves out some.
+        let first_size = if scan.filter.is_some() { count.saturating_mul(2).max(32) } else { count.max(16) };
+        // If there are other sort keys, every row with NULL may be the first one.
+        let are_equal = keys.len() == 1;
         let nulls = |left: usize, given: &mut usize, read: Read| -> Result<bool> {
-            let Some(rows) = env.db.nulls_in_index(&scan.table, self.index, &equal, left)? else { return Ok(false) };
-            if !rows.is_empty() {
-                read(Access::Keys(rows.into_iter().map(Value::Int64).collect()), &|value| *value == Value::Null, given)?;
+            let mut size = if are_equal { first_size } else { left };
+            let mut left = left;
+            let (mut seen, mut end) = (HashSet::new(), None);
+            loop {
+                let found = env.db.nulls_in_index(&scan.table, self.index, &equal, end.as_deref(), size.min(left))?;
+                let Some(NullRows { keys: mut rows, next, together }) = found else { return Ok(false) };
+                if !are_equal && next.is_some() {
+                    return Ok(false);
+                }
+                rows.retain(|key| seen.insert(*key));
+                // These rows are next to each other, but the marks may be old. So the search for NULL ends after
+                // an eighth of the table.
+                let cost = 8 * (together as u64).div_ceil(ROWS_PER_LOOKUP) as usize;
+                if together > 1 && !are_equal && rows.len().saturating_mul(cost) > left {
+                    return Ok(false);
+                }
+                let value = |key: i64| Some((Value::Int64(key), true));
+                if together > 1 {
+                    for key in rows {
+                        let access = Access::KeyRange { low: value(key), high: value(key + (together - 1)) };
+                        read(access, &|value| *value == Value::Null, given)?;
+                        left = left.saturating_sub(cost);
+                        if are_equal && *given >= count {
+                            return Ok(true);
+                        }
+                        if left == 0 {
+                            return Ok(false);
+                        }
+                    }
+                } else if !rows.is_empty() {
+                    left = left.saturating_sub(rows.len());
+                    read(Access::Keys(rows.into_iter().map(Value::Int64).collect()), &|value| *value == Value::Null, given)?;
+                }
+                if next.is_none() || are_equal && *given >= count {
+                    return Ok(true);
+                }
+                if left == 0 {
+                    return Ok(false);
+                }
+                end = next;
+                size = size.saturating_mul(2);
             }
-            Ok(true)
         };
         if has_nulls && key.nulls_first {
             if !nulls(left, &mut given, &mut read)? {
@@ -146,15 +199,17 @@ impl ByIndex<'_> {
             }
         }
         let mut group = IndexGroup { index: self.index, column: self.column, equal: &equal, low, high, descending: key.descending };
-        // A filter leaves out some.
-        let mut size = if scan.filter.is_some() { count.saturating_mul(2).max(32) } else { count.max(16) };
+        let mut size = first_size;
         loop {
             let (low, high, is_last) = match env.db.next_in_index(&scan.table, &group, size.min(left), left)? {
                 IndexStep::TooMany => return Ok(false),
                 IndexStep::Rest(_) => {
                     // A range without ends finds the NULLs too.
-                    if group.low.is_none() && group.high.is_none() && env.db.nulls_in_index(&scan.table, self.index, &equal, left)?.is_none() {
-                        return Ok(false);
+                    if group.low.is_none() && group.high.is_none() {
+                        let nulls = env.db.nulls_in_index(&scan.table, self.index, &equal, None, left)?;
+                        if nulls.is_none_or(|n| n.next.is_some() && n.together == 1) {
+                            return Ok(false);
+                        }
                     }
                     (group.low.clone(), group.high.clone(), true)
                 }

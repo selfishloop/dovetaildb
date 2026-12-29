@@ -592,6 +592,7 @@ impl<'d> Ddl<'d> {
         index.orders = plan.orders;
         index.set_types(&entry.columns);
         index.shorten_values();
+        index.add_null_marks();
         let lsn = self.db.wal.current_lsn();
         // Nobody else has open changes; rows that are deleted have an `xmax`.
         match index.backfill_streaming(&entry.tree, &entry.schema, |_, xmax| xmax == 0, false, lsn) {

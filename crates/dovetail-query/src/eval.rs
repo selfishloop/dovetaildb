@@ -20,7 +20,7 @@ use dovetail_json::JsonKeyDict;
 use crate::analyze::write::TargetTable;
 use crate::array::Array;
 use crate::cast::{cast, value_text, Names};
-use crate::by_index::{IndexGroup, IndexStep};
+use crate::by_index::{IndexGroup, IndexStep, NullRows};
 use crate::checks::{Check, Partners};
 use crate::exec;
 use crate::join::HashTable;
@@ -78,9 +78,9 @@ pub trait Database: Names {
     fn next_in_index(&self, _table: &Table, _group: &IndexGroup, _count: usize, _most: usize) -> Result<IndexStep> {
         Ok(IndexStep::TooMany)
     }
-    /// The keys of the rows whose first columns in an index are `equal` to values and whose next one is
-    /// NULL, unless there are more than `most` or the index does not have them. Some may have another value there by now.
-    fn nulls_in_index(&self, _table: &Table, _index: usize, _equal: &[Value], _most: usize) -> Result<Option<Vec<i64>>> {
+    /// About `count` entries of an index whose first columns are `equal` to values and whose next one is NULL,
+    /// from the last one down or from [`NullRows::next`]. `None` if the index does not have them.
+    fn nulls_in_index(&self, _table: &Table, _index: usize, _equal: &[Value], _end: Option<&[u8]>, _count: usize) -> Result<Option<NullRows>> {
         Ok(None)
     }
     /// Adds the values of all rows that fit to `totals` and returns how many rows that are. Nothing is

@@ -1366,6 +1366,9 @@ pub(crate) fn load(
         if meta.is_shortened {
             index.shorten_values();
         }
+        if meta.with_nulls {
+            index.add_null_marks();
+        }
         let index = Arc::new(index);
         if is_old {
             loaded.rebuild.push((meta.table_id, index.name.clone()));

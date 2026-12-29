@@ -335,7 +335,7 @@ fn costly_scan(plan: &Plan) -> Option<(&Scan, usize)> {
 pub(crate) fn sorted(input: &Plan, keys: &[SortKey], room: usize, keep: Option<usize>, parent: Option<&Scope>, env: &Env) -> Result<(Sorted, usize)> {
     if let (Some(count), Some(by_index)) = (keep, crate::by_index::index_for(input, keys)) {
         let (mut order, mut sorter) = (Order::new(keys, 0), Sorter::new(keep));
-        let is_enough = by_index.feed(&keys[0], count, parent, env, &mut |row| {
+        let is_enough = by_index.feed(keys, count, parent, env, &mut |row| {
             row.resize(row.len() + room, Value::Null);
             if order.width != row.len() {
                 order = Order::new(keys, row.len());

@@ -9,7 +9,7 @@ use dovetail_common::{check_query_canceled, DataType, DovetailError, Result, Sql
 use dovetail_common::timezone::Zone;
 use dovetail_json::{DjbRef, JsonKeyDict};
 use dovetail_query::array::Array;
-use dovetail_query::by_index::{is_in, IndexGroup, IndexStep};
+use dovetail_query::by_index::{is_in, IndexGroup, IndexStep, NullRows};
 use dovetail_query::cast::Names;
 use dovetail_query::eval::{Database as QueryDatabase, Emit, ScanRequest};
 use dovetail_query::fulltext::TsQuery;
@@ -19,7 +19,7 @@ use dovetail_storage::{BTreeScanCursor, decode_i64_key, encode_i64_key, row_xmin
 use dovetail_txn::Snapshot;
 
 use crate::catalog::TableEntry;
-use crate::json_index::{may_be_json_container, IndexKeys, JsonIndex, JsonIndexKind};
+use crate::json_index::{may_be_json_container, IndexKeys, JsonIndex, JsonIndexKind, MARKED_ROWS};
 use crate::Database;
 
 /// Pages that a scan reads at once, after it has started with a single one.
@@ -689,7 +689,7 @@ impl Database {
         let range = |low: &Limit<Value>, high: &Limit<Value>| {
             let (mut start, end) = index.key_range(group.equal, limit(low), limit(high));
             if low.is_none() && high.is_none() {
-                start.push(BEHIND_NULL);
+                start = [index.key_prefix(group.equal), vec![BEHIND_NULL]].concat();
             }
             (start, end)
         };
@@ -746,24 +746,41 @@ impl Database {
         snapshot: &Snapshot,
         index: usize,
         equal: &[Value],
-        most: usize,
-    ) -> Result<Option<Vec<i64>>> {
+        end: Option<&[u8]>,
+        count: usize,
+    ) -> Result<Option<NullRows>> {
         let index = &entry.indexes[index];
-        if !matches!(index.kind, JsonIndexKind::CompositeBTree { .. }) {
-            // An index on a single column does not have the rows with NULL.
-            return Ok((!table.columns[index.json_col_idx].nullable).then(Vec::new));
+        let has_marks = index.has_null_marks();
+        if !has_marks && !matches!(index.kind, JsonIndexKind::CompositeBTree { .. }) {
+            // One of an older file, on a single column.
+            return Ok((!table.columns[index.json_col_idx].nullable).then(NullRows::default));
         }
-        let start = index.key_prefix(equal);
-        let end = [&start[..], &[BEHIND_NULL]].concat();
-        let mut rows = 0;
-        index.current_keys().scan_range(Some(&start), Some(&end), |_, _| {
-            rows += 1;
-            rows <= most
-        })?;
-        if rows > most {
-            return Ok(None);
+        let mut start = index.key_prefix(equal);
+        let end = end.map_or_else(|| [&start[..], &[BEHIND_NULL]].concat(), <[u8]>::to_vec);
+        // From the last row down, because new ones are more likely to have NULL still.
+        let (mut rows, mut next, mut below) = (0, None, Some(end.clone()));
+        while let (Some(end), None) = (&below, &next) {
+            check_query_canceled()?;
+            let mut is_done = false;
+            let last = index.tree.scan_chunk_back(Some(end), 1, |key, _| {
+                is_done = key < &start[..];
+                rows += !is_done as usize;
+                if rows == count {
+                    next = Some(key.to_vec());
+                }
+                !is_done && next.is_none()
+            })?;
+            below = last.filter(|_| !is_done);
         }
-        self.unchecked_candidates(entry, index, snapshot, |keys| keys.rows_between(&start, Some(&end))).map(Some)
+        if let Some(next) = &next {
+            start.clone_from(next);
+        }
+        // An entry that others add or remove meanwhile is in one of the ranges, wherever they end.
+        let mut keys = self.unchecked_candidates(entry, index, snapshot, |keys| keys.rows_between(&start, Some(&end)))?;
+        if has_marks {
+            keys.iter_mut().for_each(|key| *key &= !(MARKED_ROWS - 1));
+        }
+        Ok(Some(NullRows { keys, next, together: if has_marks { MARKED_ROWS } else { 1 } }))
     }
 
     /// See [`dovetail_query::eval::Database::scan`].

@@ -80,6 +80,108 @@ fn the_same_rows_as_without_an_index() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// Where NULLs come first, the index on a nullable column has them too, so the table is not read.
+#[test]
+fn nulls_first_do_not_read_the_table() {
+    let (dir, db) = open("nulls");
+    let mut c = Connection::new(db.clone());
+    c.execute_sql(
+        "CREATE TABLE big (id INT PRIMARY KEY, n INT, m INT, s TEXT, u BIGINT UNIQUE);
+         INSERT INTO big SELECT g, CASE WHEN g % 40000 <> 0 THEN g % 1000 END, NULL, CASE WHEN g % 50000 <> 0 THEN 's' || g END, CASE WHEN g % 60000 <> 0 THEN g END
+         FROM generate_series(1, 120000) g;
+         CREATE INDEX big_n ON big (n); CREATE INDEX big_s ON big (s); CREATE INDEX big_m ON big (m);
+         INSERT INTO big VALUES (200000, NULL, NULL, NULL, NULL), (200001, NULL, 5, NULL, NULL); DELETE FROM big WHERE id = 40000;
+         UPDATE big SET n = NULL, s = NULL, u = NULL WHERE id = 7; UPDATE big SET n = 1, s = 'x', u = 40000 WHERE id = 200000",
+    )
+    .unwrap();
+    let check = |c: &mut Connection, when: &str| {
+        for column in ["n", "s", "u"] {
+            let mut run = |key: &str| {
+                let sql = format!("SELECT id FROM big ORDER BY {key} DESC LIMIT 9");
+                let mut best = std::time::Duration::MAX;
+                let mut rows = vec![];
+                for _ in 0..7 {
+                    let start = std::time::Instant::now();
+                    rows = c.execute_sql(&sql).unwrap().rows;
+                    best = best.min(start.elapsed());
+                }
+                (rows, best)
+            };
+            let ((mut found, by_index), (mut expected, by_sorting)) = (run(column), run(&format!("(CASE WHEN id > 0 THEN {column} END)")));
+            // NULL is in four rows, in any order.
+            for rows in [&mut found, &mut expected] {
+                rows[..4].sort_by_key(|row| format!("{row:?}"));
+            }
+            assert!(found.len() == 9 && found[..4] == expected[..4], "{when}, {column}: {found:?} {expected:?}");
+            assert!(by_index * 5 < by_sorting, "{when}, {column}: {by_index:?} against {by_sorting:?}");
+        }
+        // Nearly all rows have NULL there.
+        let mut best = std::time::Duration::MAX;
+        for _ in 0..7 {
+            let start = std::time::Instant::now();
+            let rows = c.execute_sql("SELECT id, m FROM big WHERE id % 7 > 0 ORDER BY m DESC LIMIT 30 OFFSET 20").unwrap().rows;
+            best = best.min(start.elapsed());
+            let keys: std::collections::BTreeSet<_> = rows.iter().map(|row| format!("{:?}", row[0])).collect();
+            assert!(keys.len() == 30 && rows.iter().all(|row| row[1] == Value::Null), "{when}: {rows:?}");
+        }
+        let start = std::time::Instant::now();
+        c.execute_sql("SELECT id FROM big ORDER BY (CASE WHEN id > 0 THEN m END) DESC LIMIT 30").unwrap();
+        assert!(best * 5 < start.elapsed(), "{when}: {best:?}");
+        assert_eq!(c.execute_sql("SELECT id FROM big ORDER BY m LIMIT 1").unwrap().rows, [[Value::Int64(200001)]]);
+        assert_eq!(c.execute_sql("PRAGMA integrity_check").unwrap().rows, [[Value::Text("ok".into())]]);
+    };
+    check(&mut c, "built");
+    // Rows that got a value are still NULL for an older snapshot, each once.
+    let mut old = Connection::new(db.clone());
+    old.execute_sql("BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT count(*) FROM big").unwrap();
+    c.execute_sql("UPDATE big SET m = id WHERE id % 3 > 0; DELETE FROM big WHERE id % 30 = 0").unwrap();
+    for (c, when) in [(&mut old, "before"), (&mut c, "after")] {
+        let rows = c.execute_sql("SELECT id, m FROM big ORDER BY m DESC LIMIT 1700").unwrap().rows;
+        let mut keys: Vec<i64> = rows.iter().map(|row| if let Value::Int64(key) = row[0] { key } else { 0 }).collect();
+        keys.sort_unstable();
+        keys.dedup();
+        assert!(keys.len() == 1700 && rows.iter().all(|row| row[1] == Value::Null), "{when}: {}", keys.len());
+        assert!(when == "before" || keys.iter().all(|key| key % 3 == 0 && key % 30 != 0));
+    }
+    old.execute_sql("ROLLBACK; BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT count(*) FROM big WHERE id < 5").unwrap();
+    // An index that is built again has no marks for the rows as they were, but an older snapshot finds them.
+    c.execute_sql("UPDATE big SET m = 1 WHERE m IS NULL").unwrap();
+    c.execute_sql("REINDEX INDEX big_m").unwrap();
+    let rows = old.execute_sql("SELECT id, m FROM big ORDER BY m DESC LIMIT 1700").unwrap().rows;
+    assert!(rows.len() == 1700 && rows.iter().all(|row| row[1] == Value::Null));
+    // Marks come back with rows that are NULL again after a rollback.
+    c.execute_sql("BEGIN; UPDATE big SET m = NULL WHERE id = 77; ROLLBACK; UPDATE big SET m = NULL WHERE id = 78").unwrap();
+    assert_eq!(c.execute_sql("SELECT id FROM big ORDER BY m DESC LIMIT 1").unwrap().rows, [[Value::Int64(78)]]);
+    old.execute_sql("ROLLBACK").unwrap();
+    c.execute_sql("UPDATE big SET m = NULL WHERE id <> 200001").unwrap();
+    drop(old);
+    drop((c, db));
+    let db = Arc::new(Database::open(dir.join("db"), DatabaseOptions::default()).unwrap());
+    let mut c = Connection::new(db.clone());
+    check(&mut c, "opened again");
+    assert!(c.execute_sql("INSERT INTO big (id, u) VALUES (300000, 5)").is_err());
+    c.execute_sql("INSERT INTO big (id) VALUES (300000), (300001); DELETE FROM big WHERE id = 300000").unwrap();
+    assert_eq!(c.execute_sql("PRAGMA integrity_check").unwrap().rows, [[Value::Text("ok".into())]]);
+    drop((c, db));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Neither the old nor the new row has a key, but only the new one belongs to the index.
+#[test]
+fn a_row_with_null_that_comes_into_a_partial_index_is_marked() {
+    let (dir, db) = open("partial");
+    let mut c = Connection::new(db.clone());
+    c.execute_sql("CREATE TABLE p (id INT PRIMARY KEY, open BOOL, n INT, s TEXT)").unwrap();
+    c.execute_sql("INSERT INTO p SELECT g, false, NULL, NULL FROM generate_series(1, 2000) g").unwrap();
+    c.execute_sql("CREATE INDEX p_n ON p (n) WHERE open; CREATE UNIQUE INDEX p_s ON p (s) WHERE open").unwrap();
+    for sql in ["UPDATE p SET open = true WHERE id = 700", "BEGIN; UPDATE p SET open = true WHERE id > 1900; COMMIT", "BEGIN; UPDATE p SET open = true WHERE id = 5; ROLLBACK"] {
+        c.execute_sql(sql).unwrap();
+        assert_eq!(c.execute_sql("PRAGMA integrity_check").unwrap().rows, [[Value::Text("ok".into())]], "{sql}");
+    }
+    drop((c, db));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[test]
 fn a_moving_row_is_never_missing_or_there_twice() {
     let (dir, db) = open("moving");
