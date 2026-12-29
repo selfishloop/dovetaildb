@@ -256,3 +256,45 @@ fn rows_of_all_sizes_come_out_whole() {
     drop((c, other, db));
     let _ = std::fs::remove_dir_all(&path);
 }
+
+#[test]
+fn a_time_limit_also_ends_queries_read_through_a_cursor() {
+    let mut f = fixture("time_limit");
+    let c = &mut f.c;
+    let is_late = |e: dovetail_common::DovetailError| e.sqlstate() == "57014" && e.to_string().contains("statement timeout");
+    let many = "generate_series(1, 2000000000) g";
+    c.execute_sql("SET statement_timeout = '150ms'").unwrap();
+    for transaction in [false, true] {
+        if transaction {
+            c.execute_sql("BEGIN").unwrap();
+        }
+        // Before the first row
+        let query = c.prepare(&format!("SELECT count(*) FROM {many}")).unwrap();
+        assert!(c.open_prepared_cursor(&query, &[]).err().is_some_and(is_late));
+        if transaction {
+            c.execute_sql("ROLLBACK").unwrap();
+        }
+    }
+    // Between rows: the last ones of these wait for the end.
+    let query = c.prepare(&format!("SELECT g FROM {many} WHERE g <= 5000")).unwrap();
+    let mut cursor = c.open_prepared_cursor(&query, &[]).unwrap();
+    assert!(cursor.is_streaming());
+    let mut count = 0;
+    let end = loop {
+        match cursor.next_row() {
+            Ok(Some(_)) => count += 1,
+            end => break end,
+        }
+    };
+    assert!(end.is_err_and(is_late) && (4000..5000).contains(&count));
+    // The time that the program takes does not count.
+    let query = c.prepare("SELECT id FROM a").unwrap();
+    let mut cursor = c.open_prepared_cursor(&query, &[]).unwrap();
+    assert!(cursor.is_streaming() && cursor.next_row().unwrap().is_some());
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    let mut count = 1;
+    while cursor.next_row().unwrap().is_some() {
+        count += 1;
+    }
+    assert_eq!(count, ROWS);
+}

@@ -71,6 +71,10 @@ impl Drop for Timer {
     }
 }
 
+pub(crate) fn late() -> DovetailError {
+    DovetailError::sql("57014", "canceling statement due to statement timeout")
+}
+
 /// Runs a statement that is canceled when it takes longer than `limit`.
 pub(crate) fn run<R>(limit: Duration, f: impl FnOnce() -> Result<R>) -> Result<R> {
     let flag = QueryCancelGuard::current().unwrap_or_default();
@@ -84,7 +88,7 @@ pub(crate) fn run<R>(limit: Duration, f: impl FnOnce() -> Result<R>) -> Result<R
     }
     flag.store(false, Ordering::Relaxed);
     result.map_err(|e| match e {
-        DovetailError::QueryCanceled => DovetailError::sql("57014", "canceling statement due to statement timeout"),
+        DovetailError::QueryCanceled => late(),
         e => e,
     })
 }

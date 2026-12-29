@@ -766,9 +766,14 @@ impl Client {
     // -----------------------------------------------------------------------------------------
 
     /// Runs one statement and returns how many rows it has changed.
-    pub fn statement(&mut self, db: &Database, prepared: &PreparedStatement, args: Args, sink: &mut dyn Sink) -> Result<u64> {
+    /// How long a statement may take.
+    pub fn time_limit(&self) -> Option<Duration> {
         let has_limit = self.session.flags().has_statement_timeout;
-        let result = match has_limit.then(|| self.session.duration("statement_timeout")).flatten() {
+        has_limit.then(|| self.session.duration("statement_timeout")).flatten()
+    }
+
+    pub fn statement(&mut self, db: &Database, prepared: &PreparedStatement, args: Args, sink: &mut dyn Sink) -> Result<u64> {
+        let result = match self.time_limit() {
             Some(limit) => crate::timeout::run(limit, || self.run(db, prepared, args, sink)),
             None => self.run(db, prepared, args, sink),
         };

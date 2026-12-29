@@ -1,9 +1,10 @@
 //! Cursors: rows of a statement that a program takes one after another.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TrySendError};
+use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError, SyncSender, TrySendError};
 use std::sync::Arc;
 use std::thread::JoinHandle;
+use std::time::Duration;
 
 use dovetail_common::datetime::now_micros;
 use dovetail_common::error::QueryCancelGuard;
@@ -38,6 +39,8 @@ pub struct SqlRowCursor {
     /// Where the next rows come from if there is no worker.
     kept: Option<(RowStore, Place)>,
     worker: Option<Worker>,
+    /// How long the next rows may take.
+    limit: Option<Duration>,
 }
 
 struct Worker {
@@ -143,12 +146,13 @@ impl SqlRowCursor {
             rows: result.rows.into_iter(),
             kept: None,
             worker: None,
+            limit: None,
         }
     }
 
     fn of_kept(kept: Kept, rows_affected: u64) -> Self {
         let (columns, types) = kept.columns.into_iter().unzip();
-        SqlRowCursor { columns, types, rows_affected, rows: vec![].into_iter(), kept: Some((kept.rows, Place::default())), worker: None }
+        SqlRowCursor { columns, types, rows_affected, rows: vec![].into_iter(), kept: Some((kept.rows, Place::default())), worker: None, limit: None }
     }
 
     /// Runs the statement to its end.
@@ -166,6 +170,13 @@ impl SqlRowCursor {
         if client.tx.is_some() || !prepared.is_single() || !is_query {
             return Self::all(db, client, prepared, args);
         }
+        match client.time_limit() {
+            Some(limit) => crate::timeout::run(limit, || Self::query(db, client, prepared, args)),
+            None => Self::query(db, client, prepared, args),
+        }
+    }
+
+    fn query(db: &Arc<Database>, client: &mut Client, prepared: &PreparedStatement, args: Args) -> Result<Self> {
         let op = db.ops.enter();
         let mut found = QueryResult::default();
         if client.read_direct(db, prepared, args, &mut found)? {
@@ -205,6 +216,7 @@ impl SqlRowCursor {
         }
 
         cursor.kept = None;
+        cursor.limit = client.time_limit();
         let job = Job { view, session: client.session.copy(), catalog, ready: ready.clone(), params, now };
         let (sender, batches) = sync_channel(WAITING);
         let canceled = Arc::new(AtomicBool::new(false));
@@ -252,13 +264,22 @@ impl SqlRowCursor {
                 return Ok(true);
             }
             let Some(batches) = self.worker.as_ref().and_then(|w| w.batches.as_ref()) else { return Ok(false) };
-            match batches.recv() {
+            // Only the time that the query needs counts, not that of the program between the rows.
+            let next = match self.limit {
+                Some(limit) => batches.recv_timeout(limit),
+                None => batches.recv().map_err(RecvTimeoutError::from),
+            };
+            match next {
                 Ok(Ok(rows)) => self.rows = rows.into_iter(),
                 Ok(Err(e)) => {
                     self.close();
                     return Err(e);
                 }
-                Err(_) => {
+                Err(RecvTimeoutError::Timeout) => {
+                    self.worker = None;
+                    return Err(crate::timeout::late());
+                }
+                Err(RecvTimeoutError::Disconnected) => {
                     self.close();
                     return Ok(false);
                 }

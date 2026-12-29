@@ -593,6 +593,10 @@ impl SetCall {
         let nulls = args.contains(&Value::Null);
         let values: Vec<_> = args.iter().map(std::borrow::Cow::Borrowed).collect();
         let args = Args { values: &values, types: &self.types, ret: &self.ret, columns: &self.columns, env };
+        let emit = &mut |row| {
+            check_query_canceled()?;
+            emit(row)
+        };
         match &self.function.0.kind {
             Kind::Set { strict: true, .. } if nulls => Ok(()),
             Kind::Set { call, .. } => call(&args, emit),
