@@ -4,8 +4,9 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
+use dovetail_common::sync::Turn;
 use dovetail_common::{DovetailError, Lsn, PageId, Result};
 use dovetail_storage::{rewrite_row_mvcc, row_xmin_xmax, BTree, FileLock, Pager, PendingFlush, RowView};
 use dovetail_txn::Snapshot;
@@ -35,14 +36,69 @@ struct PendingCheckpoint {
 
 impl PendingCheckpoint {
     fn finish(self) -> Result<()> {
+        self.finish_with(&mut |_| ())
+    }
+
+    fn finish_with(self, pace: &mut dyn FnMut(f64)) -> Result<()> {
         if let Some((flush, cut)) = self.work {
-            flush.finish()?;
+            flush.finish_with(pace)?;
             dovetail_common::failpoint::check("ckpt_after_data_before_wal_reset");
             self.wal.finish_checkpoint(cut)?;
         }
         self.stats.last_us.store(self.started.elapsed().as_micros() as u64, Ordering::Release);
         self.stats.completed.fetch_add(1, Ordering::AcqRel);
         Ok(())
+    }
+}
+
+/// Spreads a checkpoint over the time in which others commit, because they wait for the same disk.
+struct Pace {
+    wal: Arc<WalManager>,
+    turn: Arc<Turn>,
+    /// Size of the log at the start, and how much it may grow until the end.
+    start: u64,
+    room: u64,
+    /// Size of the log at the last look.
+    seen: u64,
+    /// Whether it had grown lately.
+    is_busy: bool,
+    /// When the last part of the work began.
+    last: Instant,
+}
+
+impl Pace {
+    /// So many times as long as the work before it is the longest pause.
+    const REST: u32 = 4;
+    const MAX_REST: Duration = Duration::from_millis(250);
+    const SLICE: Duration = Duration::from_millis(5);
+    /// A commit that waits behind our own work gets so much time before nobody seems to be there.
+    const PATIENCE: Duration = Duration::from_millis(20);
+
+    fn new(db: &Database) -> Self {
+        let start = db.wal.wal_bytes();
+        let room = db.auto_checkpoint_threshold.max(1);
+        Self { wal: db.wal.clone(), turn: db.checkpoint_turn.clone(), start, room, seen: start, is_busy: true, last: Instant::now() }
+    }
+
+    /// `done` is the share of the work that is finished.
+    fn rest(&mut self, done: f64) {
+        let begun = Instant::now();
+        let limit = (Self::REST * (begun - self.last)).min(Self::MAX_REST);
+        let mut changed = begun;
+        loop {
+            let size = self.wal.wal_bytes();
+            if size != self.seen {
+                (self.seen, self.is_busy, changed) = (size, true, Instant::now());
+            } else if changed.elapsed() >= Self::PATIENCE {
+                self.is_busy = false;
+            }
+            let grown = size.saturating_sub(self.start) as f64 / self.room as f64;
+            if !self.is_busy || grown >= done || begun.elapsed() >= limit || self.turn.is_awaited() {
+                break;
+            }
+            std::thread::sleep(Self::SLICE);
+        }
+        self.last = Instant::now();
     }
 }
 
@@ -152,9 +208,14 @@ impl Database {
         match self.begin_between_writers() {
             Ok(Some(pending)) => {
                 *next = None;
+                let mut pace = (self.wal.sync_mode() == SyncMode::Full).then(|| Pace::new(self));
                 let finish = move || {
                     // If it fails, the log has everything, and the next commit tries again.
-                    let _ = pending.finish();
+                    let _ = pending.finish_with(&mut |done| {
+                        if let Some(pace) = &mut pace {
+                            pace.rest(done)
+                        }
+                    });
                     drop(turn);
                 };
                 let thread = std::thread::Builder::new().name("dovetail-checkpoint".into()).spawn(finish).ok();
@@ -709,5 +770,59 @@ impl Database {
         } else {
             errors
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_checkpoint_rests_only_while_others_commit_and_nobody_waits_for_it() {
+        let dir = std::env::temp_dir().join(format!("dovetail_pace_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Database::open(&dir.join("t.dtdb"), DatabaseOptions::default()).unwrap();
+        db.execute_sql("CREATE TABLE t (id BIGINT PRIMARY KEY)").unwrap();
+        let work = Duration::from_millis(50);
+        let rest = |pace: &mut Pace, done| {
+            pace.last = Instant::now();
+            std::thread::sleep(work);
+            let begun = Instant::now();
+            pace.rest(done);
+            begun.elapsed()
+        };
+        let mut pace = Pace::new(&db);
+        assert!(rest(&mut pace, 0.5) < work, "nobody commits");
+        let stop = AtomicBool::new(false);
+        struct Stop<'a>(&'a AtomicBool);
+        impl Drop for Stop<'_> {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::Relaxed);
+            }
+        }
+        std::thread::scope(|scope| {
+            // Also if an assertion fails.
+            let _stop = Stop(&stop);
+            scope.spawn(|| {
+                let mut id = 0;
+                while !stop.load(Ordering::Relaxed) {
+                    id += 1;
+                    db.execute_sql(&format!("INSERT INTO t VALUES ({id})")).unwrap();
+                }
+            });
+            let mut longest = |done| (0..5).map(|_| rest(&mut pace, done)).max().unwrap();
+            assert!(longest(0.9) >= work, "commits have to wait for the disk");
+            assert!(longest(0.0) < work, "the log grows faster than the work gets done");
+            let turn = db.checkpoint_turn.take();
+            scope.spawn(|| drop(db.checkpoint_turn.take()));
+            while !db.checkpoint_turn.is_awaited() {
+                std::thread::yield_now();
+            }
+            assert!(longest(0.9) < work, "somebody waits for the end");
+            drop(turn);
+        });
+        drop(db);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

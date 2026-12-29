@@ -2,12 +2,14 @@
 
 use std::fs::File;
 use std::io;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
 /// Like a mutex without a value, but another thread may give the turn back.
 #[derive(Default)]
 pub struct Turn {
     is_taken: Mutex<bool>,
+    waiting: AtomicUsize,
     ended: Condvar,
 }
 
@@ -16,14 +18,21 @@ pub struct TurnGuard(Arc<Turn>);
 
 impl Turn {
     pub fn take(self: &Arc<Self>) -> TurnGuard {
+        self.waiting.fetch_add(1, Ordering::SeqCst);
         let is_taken = self.is_taken.lock().unwrap();
         *self.ended.wait_while(is_taken, |taken| *taken).unwrap() = true;
+        self.waiting.fetch_sub(1, Ordering::SeqCst);
         TurnGuard(self.clone())
     }
 
     pub fn try_take(self: &Arc<Self>) -> Option<TurnGuard> {
         let was_taken = std::mem::replace(&mut *self.is_taken.lock().unwrap(), true);
         (!was_taken).then(|| TurnGuard(self.clone()))
+    }
+
+    /// Whether somebody waits for the turn.
+    pub fn is_awaited(&self) -> bool {
+        self.waiting.load(Ordering::SeqCst) > 0
     }
 }
 

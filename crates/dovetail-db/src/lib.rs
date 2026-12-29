@@ -452,6 +452,8 @@ impl Drop for Database {
         if self.ensure_writable().is_err() {
             return;
         }
+        // Who waits for the turn makes a running checkpoint hurry.
+        drop(self.checkpoint_turn.take());
         if let Some(thread) = self.checkpoint_thread.lock().unwrap_or_else(|e| e.into_inner()).take() {
             let _ = thread.join();
         }

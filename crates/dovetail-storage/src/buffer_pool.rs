@@ -621,23 +621,36 @@ impl PendingFlush {
         self
     }
 
-    pub fn finish(mut self) -> Result<()> {
+    pub fn finish(self) -> Result<()> {
+        self.finish_with(&mut |_| ())
+    }
+
+    /// Calls `pace` after each part, which may wait there for the sake of others who use the disk. It is
+    /// told how much of the work is done, from 0 to 1.
+    pub fn finish_with(mut self, pace: &mut dyn FnMut(f64)) -> Result<()> {
         let pool = self.pool.clone();
         let snapshot = &pool.snapshot;
         let mut flushed = Vec::with_capacity(self.pids.len());
         let direct_from = snapshot.direct_from.load(Ordering::Acquire);
         let (rest, fresh) = self.pids.split_at(self.pids.partition_point(|&pid| pid < direct_from));
+        // Those in the doublewrite buffer are written twice, and unused pages get a link to the next one.
+        let all = (fresh.len() + 2 * rest.len() + self.frees.len()).max(1) as f64;
+        let mut done = 0;
         // Syncing small parts keeps the queue of the disk short, in which commits wait as well.
         for part in fresh.chunks(CHUNK_PAGES) {
             pool.save_pages(pool.copy_pages(part, &mut flushed)?)?;
             pool.pager.sync()?;
+            done += part.len();
+            pace(done as f64 / all);
         }
         for (i, part) in rest.chunks(CHUNK_PAGES).enumerate() {
             if i > 0 {
                 let file = snapshot.stream.lock().unwrap().as_ref().expect("until the end").file();
                 file.sync_data()?;
+                pace(done as f64 / all);
             }
             pool.save_pages(pool.copy_pages(part, &mut flushed)?)?;
+            done += part.len();
         }
         while snapshot.saving.load(Ordering::Acquire) > 0 {
             std::thread::yield_now();
@@ -652,10 +665,11 @@ impl PendingFlush {
             dovetail_common::failpoint::check("flush_after_fresh_pages");
         }
         let stream = snapshot.stream.lock().unwrap().take().expect("only taken here");
-        stream.commit(&self.meta)?;
+        stream.commit(&self.meta, &mut |pages| pace((done + pages) as f64 / all))?;
         pool.fresh_from.store(self.meta.page_count, Ordering::Release);
         flushed.iter().for_each(|(pid, source)| pool.mark_clean_if_unchanged(*pid, source));
-        pool.free_pages(&std::mem::take(&mut self.frees))
+        let done = done + rest.len();
+        pool.free_pages(&std::mem::take(&mut self.frees), &mut |pages| pace((done + pages) as f64 / all))
     }
 }
 
@@ -1192,13 +1206,13 @@ impl BufferPool {
     /// Must only be called AFTER `flush_all()` has durably persisted all referencing B+Tree leaves!
     pub fn reclaim_deferred_frees(&self) -> Result<usize> {
         let pages = std::mem::take(&mut *self.pending_frees.lock().unwrap());
-        self.free_pages(&pages)?;
+        self.free_pages(&pages, &mut |_| ())?;
         Ok(pages.len())
     }
 
-    fn free_pages(&self, pages: &[PageId]) -> Result<()> {
+    fn free_pages(&self, pages: &[PageId], pace: &mut dyn FnMut(usize)) -> Result<()> {
         pages.iter().for_each(|&page| self.forget_page(page));
-        self.pager.free_pages(pages)
+        self.pager.free_pages(pages, pace)
     }
 
     /// Removes a page from the buffer pool (if resident) without flushing it and returns it to

@@ -954,8 +954,9 @@ impl Pager {
 
     /// Returns pages to the free list of the file. Nothing in the file may refer to them anymore.
     ///
-    /// Others can take pages from the list meanwhile, so only the last step holds the lock.
-    pub fn free_pages(&self, ids: &[PageId]) -> Result<()> {
+    /// Others can take pages from the list meanwhile, so only the last step holds the lock. `pace` is called
+    /// now and then with the number of pages that are written.
+    pub fn free_pages(&self, ids: &[PageId], pace: &mut dyn FnMut(usize)) -> Result<()> {
         let Some((&last, rest)) = ids.split_last() else { return Ok(()) };
         let free_page = |id: PageId, next: PageId| {
             let mut page = Page::new();
@@ -969,6 +970,7 @@ impl Pager {
             pages.push(&payload, offset);
             if i % PAGES_PER_SYNC == PAGES_PER_SYNC - 1 {
                 self.write_and_sync(&pages.take())?;
+                pace(i + 1);
             }
         }
         self.write_and_sync(&pages.take())?;
@@ -1162,8 +1164,9 @@ impl DoublewriteStream {
         Ok(())
     }
 
-    /// Writes the pages to `.dtdb`, and `meta` as part of the batch.
-    pub fn commit(mut self, meta: &MetaHeader) -> Result<()> {
+    /// Writes the pages to `.dtdb`, and `meta` as part of the batch. `pace` is called now and then with the
+    /// number of pages that are there.
+    pub fn commit(mut self, meta: &MetaHeader, pace: &mut dyn FnMut(usize)) -> Result<()> {
         self.committed = true;
         let meta = self.pager.next_generation(meta);
         if self.total_count == 0 {
@@ -1204,6 +1207,7 @@ impl DoublewriteStream {
             for i in 0..self.total_count as usize {
                 if i > 0 && i % PAGES_PER_SYNC == 0 {
                     self.pager.write_and_sync(&pages.take())?;
+                    pace(i);
                 }
                 reader.read_exact(&mut rec_hdr)?;
                 let offset = u64::from_le_bytes(rec_hdr[4..12].try_into().unwrap());
