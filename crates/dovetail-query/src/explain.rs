@@ -307,10 +307,14 @@ impl Explain<'_> {
             Plan::Sort { input, keys, limit } => {
                 let (below, slots) = self.plan(input);
                 let mut own = node("Sort", 0);
+                let sort_keys = keys;
                 let keys = self.sort_keys(keys, &slots);
                 own.list("Sort Key", keys);
                 if !limit.is_empty() {
                     own.text("Sort Method", "top-N heapsort".into());
+                    if let Some(found) = crate::by_index::index_for(input, sort_keys) {
+                        own.text("Index for Few Rows", found.scan.table.indexes[found.index].name.clone());
+                    }
                 }
                 (own.with("Outer", below), slots)
             }

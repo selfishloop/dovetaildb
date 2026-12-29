@@ -167,7 +167,7 @@ fn can_move(condition: &Expr) -> bool {
 }
 
 /// A value for an index, with the type that the column has in storage.
-fn may_be_range(ty: &SqlType) -> bool {
+pub(crate) fn may_be_range(ty: &SqlType) -> bool {
     use SqlType::*;
     matches!(ty, Int2 | Int4 | Int8 | Oid | Date | Time(_) | Timestamp(_) | TimestampTz(_) | Text | Varchar(_) | Char(_) | Name | Float4 | Float8)
 }

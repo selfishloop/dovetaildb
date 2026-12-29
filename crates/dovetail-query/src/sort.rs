@@ -317,7 +317,7 @@ pub(crate) fn run_sort(input: &Plan, keys: &[SortKey], keep: Option<usize>, pare
 }
 
 /// What a plan reads if it only picks columns, and these columns.
-fn chosen_columns(plan: &Plan) -> Option<(&Plan, Vec<usize>)> {
+pub(crate) fn chosen_columns(plan: &Plan) -> Option<(&Plan, Vec<usize>)> {
     let Plan::Project { input, exprs } = plan else { return None };
     let column = |e: &Expr| if let Expr::Column(at) = e { Some(*at) } else { None };
     Some((input, exprs.iter().map(column).collect::<Option<Vec<usize>>>()?))
@@ -333,6 +333,21 @@ fn costly_scan(plan: &Plan) -> Option<(&Scan, usize)> {
 /// The rows of `input` in order, each with `room` NULLs behind its columns, and the number of columns
 /// with these.
 pub(crate) fn sorted(input: &Plan, keys: &[SortKey], room: usize, keep: Option<usize>, parent: Option<&Scope>, env: &Env) -> Result<(Sorted, usize)> {
+    if let (Some(count), Some(by_index)) = (keep, crate::by_index::index_for(input, keys)) {
+        let (mut order, mut sorter) = (Order::new(keys, 0), Sorter::new(keep));
+        let is_enough = by_index.feed(&keys[0], count, parent, env, &mut |row| {
+            row.resize(row.len() + room, Value::Null);
+            if order.width != row.len() {
+                order = Order::new(keys, row.len());
+            }
+            sorter.push(&order, row, parent, env)?;
+            Ok(true)
+        })?;
+        if is_enough {
+            check_query_canceled()?;
+            return Ok((sorter.finish(&order), order.width));
+        }
+    }
     // The width of the rows is known with the first of them.
     let sort_part = |env: &Env| -> Result<(Sorted, usize)> {
         let (mut order, mut sorter) = (Order::new(keys, 0), Sorter::new(keep));

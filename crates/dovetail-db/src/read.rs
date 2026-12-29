@@ -9,6 +9,7 @@ use dovetail_common::{check_query_canceled, DataType, DovetailError, Result, Sql
 use dovetail_common::timezone::Zone;
 use dovetail_json::{DjbRef, JsonKeyDict};
 use dovetail_query::array::Array;
+use dovetail_query::by_index::{is_in, IndexGroup, IndexStep};
 use dovetail_query::cast::Names;
 use dovetail_query::eval::{Database as QueryDatabase, Emit, ScanRequest};
 use dovetail_query::fulltext::TsQuery;
@@ -30,6 +31,8 @@ const FIRST_ROWS: usize = 16;
 const MAX_BYTES: usize = 1 << 20;
 /// Memory for the first rows.
 const FIRST_BYTES: usize = 8 << 10;
+/// All values in an index but NULL begin with this byte or a higher one.
+const BEHIND_NULL: u8 = 0x01;
 /// Rows that are looked up at once.
 const LOOKUP_ROWS: usize = 256;
 
@@ -618,6 +621,92 @@ impl Database {
             leaves = (leaves * 2).min(MAX_LEAVES);
         }
         Ok(Some(rows))
+    }
+
+    /// See [`QueryDatabase::next_in_index`]. This looks at the entries as they are now. Which value it chooses
+    /// only decides how large the group is, so it need not be one that the snapshot sees.
+    pub(crate) fn next_in_index(&self, entry: &TableEntry, group: &IndexGroup, count: usize, most: usize) -> Result<IndexStep> {
+        /// Rows that others have just deleted or changed are passed over.
+        const TRIES: usize = 16;
+        let index = &entry.indexes[group.index];
+        let range = |low: &Limit<Value>, high: &Limit<Value>| {
+            let (mut start, end) = index.key_range(group.equal, limit(low), limit(high));
+            if low.is_none() && high.is_none() {
+                start.push(BEHIND_NULL);
+            }
+            (start, end)
+        };
+        let (start, end) = range(&group.low, &group.high);
+        let mut keys = vec![];
+        if group.descending {
+            let mut end = end;
+            let mut is_done = false;
+            while !is_done && keys.len() < count {
+                end = index.tree.scan_chunk_back(end.as_deref(), 1, |key, _| {
+                    is_done = key < &start[..];
+                    if !is_done {
+                        keys.push(decode_i64_key(&key[key.len() - 8..]));
+                    }
+                    !is_done && keys.len() < count
+                })?;
+                is_done |= end.is_none();
+            }
+        } else {
+            index.current_keys().scan_range(Some(&start), end.as_deref(), |key, _| {
+                keys.push(decode_i64_key(&key[key.len() - 8..]));
+                keys.len() < count
+            })?;
+        }
+        if keys.len() < count {
+            return Ok(IndexStep::Rest(keys.len()));
+        }
+        for key in keys.iter().rev().take(TRIES) {
+            let value = entry.tree.get_with(&encode_i64_key(*key), |bytes| {
+                RowView::new(bytes, &entry.schema).map(|view| view.get_value(group.column).to_owned())
+            })?;
+            let Some(value) = value.transpose()? else { continue };
+            // The next group must be smaller than this one.
+            if !is_in(&value, &group.low, &group.high) {
+                continue;
+            }
+            let end = Some((value.clone(), true));
+            let (start, end) = if group.descending { range(&end, &group.high) } else { range(&group.low, &end) };
+            let mut rows = 0;
+            index.current_keys().scan_range(Some(&start), end.as_deref(), |_, _| {
+                rows += 1;
+                rows <= most
+            })?;
+            return Ok(if rows > most { IndexStep::TooMany } else { IndexStep::UpTo(value, rows) });
+        }
+        Ok(IndexStep::TooMany)
+    }
+
+    /// See [`QueryDatabase::nulls_in_index`].
+    pub(crate) fn nulls_in_index(
+        &self,
+        table: &Table,
+        entry: &TableEntry,
+        snapshot: &Snapshot,
+        index: usize,
+        equal: &[Value],
+        most: usize,
+    ) -> Result<Option<Vec<i64>>> {
+        let index = &entry.indexes[index];
+        if !matches!(index.kind, JsonIndexKind::CompositeBTree { .. }) {
+            // An index on a single column does not have the rows with NULL.
+            return Ok((!table.columns[index.json_col_idx].nullable).then(Vec::new));
+        }
+        let start = index.key_prefix(equal);
+        let end = [&start[..], &[BEHIND_NULL]].concat();
+        let mut rows = 0;
+        index.current_keys().scan_range(Some(&start), Some(&end), |_, _| {
+            rows += 1;
+            rows <= most
+        })?;
+        if rows > most {
+            return Ok(None);
+        }
+        self.unchecked_candidates(entry, index, snapshot, |keys| keys.rows_between(&start, Some(&end))).map(Some)
     }
 
     /// See [`dovetail_query::eval::Database::scan`].

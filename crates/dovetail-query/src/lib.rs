@@ -2,6 +2,7 @@
 
 pub mod analyze;
 pub mod array;
+pub mod by_index;
 pub mod cast;
 pub mod checks;
 pub mod eval;

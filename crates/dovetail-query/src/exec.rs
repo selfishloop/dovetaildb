@@ -358,15 +358,34 @@ pub(crate) fn accepts(filter: &Option<Expr>, row: &Row, parent: Option<&Scope>, 
 /// Writes the rows of a table into their slots of `row`. The filter only runs for those that `is_wanted`
 /// accepts, which may look at all columns if the filter is not pure, else only at those of the filter.
 pub(crate) fn run_scan(scan: &Scan, row: &mut Row, parent: Option<&Scope>, env: &Env, is_wanted: &dyn Fn(&Row) -> bool, sink: Emit) -> Result<bool> {
-    let Some(profile) = &env.profile else { return read_scan(scan, row, parent, env, is_wanted, &mut 0, sink) };
+    measured_scan(scan, None, row, parent, env, is_wanted, sink)
+}
+
+/// Reads the rows of a scan in another way, which must find all that are wanted. The filter checks them.
+pub(crate) fn run_scan_with(scan: &Scan, access: Access<Value>, row: &mut Row, parent: Option<&Scope>, env: &Env, sink: Emit) -> Result<bool> {
+    measured_scan(scan, Some(access), row, parent, env, &|_| true, sink)
+}
+
+fn measured_scan(
+    scan: &Scan,
+    access: Option<Access<Value>>,
+    row: &mut Row,
+    parent: Option<&Scope>,
+    env: &Env,
+    is_wanted: &dyn Fn(&Row) -> bool,
+    sink: Emit,
+) -> Result<bool> {
+    let Some(profile) = &env.profile else { return read_scan(scan, access, row, parent, env, is_wanted, &mut 0, sink) };
     let mut removed = 0;
-    let result = profile.measured(key(scan), sink, |sink| read_scan(scan, row, parent, env, is_wanted, &mut removed, sink));
+    let result = profile.measured(key(scan), sink, |sink| read_scan(scan, access, row, parent, env, is_wanted, &mut removed, sink));
     profile.removed(key(scan), removed);
     result
 }
 
+#[allow(clippy::too_many_arguments)]
 fn read_scan(
     scan: &Scan,
+    access: Option<Access<Value>>,
     row: &mut Row,
     parent: Option<&Scope>,
     env: &Env,
@@ -375,7 +394,10 @@ fn read_scan(
     sink: Emit,
 ) -> Result<bool> {
     let wanted = env.wanted.take().filter(|_| scan.filter.is_none());
-    let access = scan.access.map(&mut |e| eval_owned(e, &Scope::new(row, parent), env))?;
+    let access = match access {
+        Some(access) => access,
+        None => scan.access.map(&mut |e| eval_owned(e, &Scope::new(row, parent), env))?,
+    };
     let (is_sure, removed_early) = (Cell::new(false), Cell::new(0));
     let (checks, unchecked) = checks_of(scan, env);
     let request = ScanRequest {

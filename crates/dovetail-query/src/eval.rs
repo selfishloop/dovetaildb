@@ -20,6 +20,7 @@ use dovetail_json::JsonKeyDict;
 use crate::analyze::write::TargetTable;
 use crate::array::Array;
 use crate::cast::{cast, value_text, Names};
+use crate::by_index::{IndexGroup, IndexStep};
 use crate::checks::{Check, Partners};
 use crate::exec;
 use crate::join::HashTable;
@@ -72,6 +73,15 @@ pub trait Database: Names {
     /// Each knows nothing but its rows, so that other threads can read them. Empty if there is too little to read.
     fn split<'s>(&'s self, _table: &Table, _access: &Access<Value>, _count: usize) -> Result<Vec<Box<dyn Database + Send + 's>>> {
         Ok(vec![])
+    }
+    /// The next group of about `count` rows of an index, but not more than `most`.
+    fn next_in_index(&self, _table: &Table, _group: &IndexGroup, _count: usize, _most: usize) -> Result<IndexStep> {
+        Ok(IndexStep::TooMany)
+    }
+    /// The keys of the rows whose first columns in an index are `equal` to values and whose next one is
+    /// NULL, unless there are more than `most` or the index does not have them. Some may have another value there by now.
+    fn nulls_in_index(&self, _table: &Table, _index: usize, _equal: &[Value], _most: usize) -> Result<Option<Vec<i64>>> {
+        Ok(None)
     }
     /// Adds the values of all rows that fit to `totals` and returns how many rows that are. Nothing is
     /// done if the database cannot do this, or only by building rows.

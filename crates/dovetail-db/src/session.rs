@@ -11,6 +11,7 @@ use dovetail_common::unicode::Encoding;
 use dovetail_common::{DovetailError, Result, SqlType, TableId, TxnId, Value};
 use dovetail_json::JsonKeyDict;
 use dovetail_query::analyze::write::TargetTable;
+use dovetail_query::by_index::{IndexGroup, IndexStep};
 use dovetail_query::cast::Names;
 use dovetail_query::fulltext::Config;
 use dovetail_query::eval::{Database as QueryDatabase, Emit, ScanRequest};
@@ -787,6 +788,14 @@ impl QueryDatabase for Context<'_> {
             }
         }
         Ok(())
+    }
+
+    fn next_in_index(&self, table: &Table, group: &IndexGroup, count: usize, most: usize) -> Result<IndexStep> {
+        self.db.next_in_index(self.entry_of(table)?, group, count, most)
+    }
+
+    fn nulls_in_index(&self, table: &Table, index: usize, equal: &[Value], most: usize) -> Result<Option<Vec<i64>>> {
+        self.db.nulls_in_index(table, self.entry_of(table)?, &self.snapshot, index, equal, most)
     }
 
     fn add_up(&self, request: &TotalsRequest, totals: &mut [Totals]) -> Result<Option<i64>> {
