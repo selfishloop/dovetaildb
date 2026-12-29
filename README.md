@@ -31,12 +31,12 @@
 
 Medians on cloud machines with 4 vCPUs and 1M rows. Linux and Windows ran on different machines, so compare only within a system. The better figure is bold.
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/benchmark-dark.svg">
-  <img alt="Bars: DovetailDB against PostgreSQL 18 on Linux, the figures of the next table" src="docs/assets/readme/benchmark-light.svg" width="920">
-</picture>
-
 **Server, against PostgreSQL 18**
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/server-dark.svg">
+  <img alt="Bars: DovetailDB against PostgreSQL 18 on Linux, the figures of the next table" src="docs/assets/readme/server-light.svg" width="920">
+</picture>
 
 | Work | Linux: DovetailDB | PostgreSQL | Windows: DovetailDB | PostgreSQL |
 | :--- | ---: | ---: | ---: | ---: |
@@ -49,6 +49,11 @@ Medians on cloud machines with 4 vCPUs and 1M rows. Linux and Windows ran on dif
 | Disk | **36 MiB** | 106 MiB | **36 MiB** | 106 MiB |
 
 **Embedded, against SQLite (WAL)**
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/embedded-dark.svg">
+  <img alt="Bars: DovetailDB against SQLite on Linux, the figures of the next table" src="docs/assets/readme/embedded-light.svg" width="920">
+</picture>
 
 | Work | Linux: DovetailDB | SQLite | Windows: DovetailDB | SQLite |
 | :--- | ---: | ---: | ---: | ---: |

@@ -12,7 +12,7 @@ MONO = "ui-monospace, 'Cascadia Code', SFMono-Regular, Consolas, Menlo, monospac
 FACTS = [("2.8×", "reads per second", "of PostgreSQL 18"), ("7×", "durable writes per", "second of SQLite"), ("46%", "of the peak RAM", "of PostgreSQL 18")]
 FACTS_TEXT = "On Linux it reads 2.8 times as many rows by key per second as PostgreSQL 18, writes 7 times as many durable transactions per second as SQLite, and needs 46 % of the peak RAM of PostgreSQL 18."
 # name, unit, ours, theirs, whether more is better
-BARS = [
+SERVER = [
     ("Reads by key", "per second", 159847, 56858, True),
     ("Updates", "per second", 42987, 27548, True),
     ("Transactions", "per second", 26299, 12616, True),
@@ -20,6 +20,15 @@ BARS = [
     ("EXISTS", "ms", 16.9, 7.3, False),
     ("Peak RAM", "MiB", 91, 197, False),
     ("Disk", "MiB", 36, 106, False),
+]
+EMBEDDED = [
+    ("Reads by key", "per second", 1534076, 479803, True),
+    ("Durable writes", "per second", 21057, 2872, True),
+    ("Join of 3 tables", "ms", 187, 810, False),
+    ("Load", "ms", 941, 912, False),
+    ("Triggers", "ms", 191, 75, False),
+    ("Peak RAM", "MB", 98, 84, False),
+    ("Disk", "MB", 38, 32, False),
 ]
 COMMITS = ("21,057", "2,872")  # durable writes per second with 8 connections: ours, SQLite
 
@@ -112,13 +121,13 @@ def number(n):
     return f"{n:,}"
 
 
-def bars(theme, c):
+def bars(file, theme, c, data, rival, where):
     w, step = 920, 58
     style = "@keyframes grow{from{transform:scaleX(0)}}@keyframes show{from{opacity:0}}rect{transform-box:fill-box;transform-origin:left}"
     body = f'<rect x="0" y="6" width="14" height="14" rx="3" fill="{c["ours"]}"/>' + text(22, 18, "DovetailDB", 15, c["ink"], 600)
-    body += f'<rect x="124" y="6" width="14" height="14" rx="3" fill="{c["theirs"]}"/>' + text(146, 18, "PostgreSQL 18", 15, c["ink"], 600)
-    body += text(w, 18, "server on Linux, 4 vCPUs, 1M rows", 14, c["soft"], extra='text-anchor="end"') + "\n"
-    for i, (name, unit, ours, theirs, more) in enumerate(BARS):
+    body += f'<rect x="124" y="6" width="14" height="14" rx="3" fill="{c["theirs"]}"/>' + text(146, 18, rival, 15, c["ink"], 600)
+    body += text(w, 18, f"{where} on Linux, 4 vCPUs, 1M rows", 14, c["soft"], extra='text-anchor="end"') + "\n"
+    for i, (name, unit, ours, theirs, more) in enumerate(data):
         y = 48 + i * step
         body += text(0, y + 17, name, 16, c["ink"], 600) + text(0, y + 36, unit + (", more is better" if more else ", less is better"), 13, c["soft"])
         for j, (value, other, colour) in enumerate([(ours, theirs, c["ours"]), (theirs, ours, c["theirs"])]):
@@ -129,8 +138,8 @@ def bars(theme, c):
             body += f'<rect x="200" y="{top}" width="{length:.0f}" height="18" rx="3" fill="{colour}" style="animation:grow 1.1s {delay:.2f}s cubic-bezier(.2,.8,.2,1) backwards"/>'
             body += text(f"{208 + length:.0f}", top + 14, number(value), 14, c["ink"] if better else c["soft"], 700 if better else 400, extra=f'style="animation:show .4s {delay + 0.8:.2f}s backwards"')
         body += "\n"
-    told = "; ".join(f"{n} ({u}): {number(a)} against {number(b)}" for n, u, a, b, _ in BARS)
-    svg(f"benchmark-{theme}.svg", w, 48 + len(BARS) * step, "DovetailDB against PostgreSQL 18, server on Linux. " + told, style, body)
+    told = "; ".join(f"{n} ({u}): {number(a)} against {number(b)}" for n, u, a, b, _ in data)
+    svg(f"{file}-{theme}.svg", w, 48 + len(data) * step, f"DovetailDB against {rival}, {where} on Linux. " + told, style, body)
 
 
 def commits(theme, c):
@@ -156,5 +165,6 @@ def commits(theme, c):
 
 hero()
 for name, colours in THEMES.items():
-    bars(name, colours)
+    bars("server", name, colours, SERVER, "PostgreSQL 18", "server")
+    bars("embedded", name, colours, EMBEDDED, "SQLite", "embedded")
     commits(name, colours)
