@@ -19,7 +19,16 @@ const require = createRequire(import.meta.url);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const native = require(path.join(__dirname, "dovetail_node.node"));
 
-const DT_TYPE_JSONB = 6;
+/** What is made of a value of the library, by PostgreSQL's number for the type of its column. */
+const parseJson = (text) => JSON.parse(text);
+// The library gives seconds, whose fraction is not exact as a double. A Date has only milliseconds.
+const toDate = (seconds) => (Number.isFinite(seconds) ? new Date(Math.floor(seconds * 1000 + 0.0005)) : seconds);
+const READERS = new Map([
+  [114, parseJson], // json
+  [3802, parseJson], // jsonb
+  [1114, toDate], // timestamp
+  [1184, toDate], // timestamptz
+]);
 
 export class QueryResult {
   constructor(columns, rows, rowsAffected) {
@@ -41,9 +50,20 @@ export class QueryResult {
 }
 
 export class Database {
+  /** Errors have the SQLSTATE of PostgreSQL in `code`, such as "23505" for a duplicate key. */
   constructor(dbPath, options = {}) {
     const keyHex = options.encryptionKeyHex ?? null;
     this._handle = native.open(String(dbPath), keyHex);
+  }
+
+  /**
+   * Another connection to the same file, with transactions of its own. A file can be opened only once.
+   * Every connection is closed by itself; the last one closes the file.
+   */
+  connect() {
+    const other = Object.create(Database.prototype);
+    other._handle = native.connect(this._handle);
+    return other;
   }
 
   version() {
@@ -55,8 +75,9 @@ export class Database {
   }
 
   /**
-   * Integers beyond Number.MAX_SAFE_INTEGER are given as BigInt, NUMERIC as text, and TIMESTAMP and
-   * TIMESTAMPTZ as seconds since 1970 with their fraction.
+   * Integers beyond Number.MAX_SAFE_INTEGER are given as BigInt and NUMERIC as text. TIMESTAMPTZ and
+   * TIMESTAMP, which is read as UTC, are a Date in milliseconds (`ts::text` has the microseconds), and
+   * Infinity or -Infinity if they are that. DATE, TIME and INTERVAL are text.
    */
   query(sql, params = []) {
     const encodedParams = params.map((p) => {
@@ -75,19 +96,10 @@ export class Database {
       return p;
     });
     const raw = native.query(this._handle, sql, encodedParams);
-    // Auto-parse JSONB columns directly into JS objects/arrays!
-    const rows = raw.rows.map((row) =>
-      row.map((val, idx) => {
-        if (val !== null && raw.types[idx] === DT_TYPE_JSONB && typeof val === "string") {
-          try {
-            return JSON.parse(val);
-          } catch {
-            return val;
-          }
-        }
-        return val;
-      })
-    );
+    const readers = raw.types.map((oid) => READERS.get(oid));
+    const rows = readers.some(Boolean)
+      ? raw.rows.map((row) => row.map((val, i) => (val !== null && readers[i] ? readers[i](val) : val)))
+      : raw.rows;
     return new QueryResult(raw.columns, rows, raw.rowsAffected);
   }
 

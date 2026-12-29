@@ -159,15 +159,34 @@ static char* js_to_utf8(napi_env env, napi_value val, size_t* out_len) {
 static DbBox* unwrap_db(napi_env env, napi_value val) {
     void* ptr = NULL;
     if (p_get_value_external(env, val, &ptr) != napi_ok || !ptr) {
-        p_throw_error(env, NULL, "Invalid DovetailDB handle");
+        p_throw_error(env, NULL, "The database is closed");
         return NULL;
     }
     DbBox* box = (DbBox*)ptr;
     if (!box->db) {
-        p_throw_error(env, NULL, "Database is already closed");
+        p_throw_error(env, NULL, "The database is closed");
         return NULL;
     }
     return box;
+}
+
+/* Throws the last error of a connection, or of opening one if `db` is NULL. `code` is its SQLSTATE. */
+static void throw_last(napi_env env, dt_db* db) {
+    p_throw_error(env, dt_last_sqlstate(db), dt_last_error(db));
+}
+
+/* A handle for JavaScript, which closes the connection if the program does not. */
+static napi_value wrap_db(napi_env env, dt_db* db) {
+    DbBox* box = (DbBox*)malloc(sizeof(DbBox));
+    if (!box) {
+        dt_close(db);
+        p_throw_error(env, NULL, "Out of memory");
+        return NULL;
+    }
+    box->db = db;
+    napi_value ext = NULL;
+    p_create_external(env, box, db_box_finalizer, NULL, &ext);
+    return ext;
 }
 
 static napi_value fn_version(napi_env env, napi_callback_info info) {
@@ -207,15 +226,24 @@ static napi_value fn_open(napi_env env, napi_callback_info info) {
     if (key_hex) free(key_hex);
 
     if (rc != DT_OK || !db) {
-        p_throw_error(env, NULL, "Failed to open DovetailDB (locked, wrong key, or IO error)");
+        throw_last(env, NULL);
         return NULL;
     }
+    return wrap_db(env, db);
+}
 
-    DbBox* box = (DbBox*)malloc(sizeof(DbBox));
-    box->db = db;
-    napi_value ext = NULL;
-    p_create_external(env, box, db_box_finalizer, NULL, &ext);
-    return ext;
+static napi_value fn_connect(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value argv[1];
+    p_get_cb_info(env, info, &argc, argv, NULL, NULL);
+    DbBox* box = argc < 1 ? NULL : unwrap_db(env, argv[0]);
+    if (!box) return NULL;
+    dt_db* db = NULL;
+    if (dt_connect(box->db, &db) != DT_OK) {
+        p_throw_error(env, NULL, "There is no further connection");
+        return NULL;
+    }
+    return wrap_db(env, db);
 }
 
 static napi_value fn_close(napi_env env, napi_callback_info info) {
@@ -237,7 +265,7 @@ static napi_value fn_close(napi_env env, napi_callback_info info) {
     return undef;
 }
 
-static napi_value fn_simple_db_op(napi_env env, napi_callback_info info, int (*op)(dt_db*), const char* op_name) {
+static napi_value fn_simple_db_op(napi_env env, napi_callback_info info, int (*op)(dt_db*)) {
     size_t argc = 1;
     napi_value argv[1];
     p_get_cb_info(env, info, &argc, argv, NULL, NULL);
@@ -248,8 +276,7 @@ static napi_value fn_simple_db_op(napi_env env, napi_callback_info info, int (*o
     DbBox* box = unwrap_db(env, argv[0]);
     if (!box) return NULL;
     if (op(box->db) != DT_OK) {
-        const char* err = dt_last_error(box->db);
-        p_throw_error(env, NULL, (err && err[0]) ? err : op_name);
+        throw_last(env, box->db);
         return NULL;
     }
     napi_value undef = NULL;
@@ -257,10 +284,10 @@ static napi_value fn_simple_db_op(napi_env env, napi_callback_info info, int (*o
     return undef;
 }
 
-static napi_value fn_begin(napi_env env, napi_callback_info info) { return fn_simple_db_op(env, info, dt_begin, "dt_begin failed"); }
-static napi_value fn_commit(napi_env env, napi_callback_info info) { return fn_simple_db_op(env, info, dt_commit, "dt_commit failed"); }
-static napi_value fn_rollback(napi_env env, napi_callback_info info) { return fn_simple_db_op(env, info, dt_rollback, "dt_rollback failed"); }
-static napi_value fn_checkpoint(napi_env env, napi_callback_info info) { return fn_simple_db_op(env, info, dt_checkpoint, "dt_checkpoint failed"); }
+static napi_value fn_begin(napi_env env, napi_callback_info info) { return fn_simple_db_op(env, info, dt_begin); }
+static napi_value fn_commit(napi_env env, napi_callback_info info) { return fn_simple_db_op(env, info, dt_commit); }
+static napi_value fn_rollback(napi_env env, napi_callback_info info) { return fn_simple_db_op(env, info, dt_rollback); }
+static napi_value fn_checkpoint(napi_env env, napi_callback_info info) { return fn_simple_db_op(env, info, dt_checkpoint); }
 
 static napi_value fn_exec(napi_env env, napi_callback_info info) {
     size_t argc = 2;
@@ -281,8 +308,7 @@ static napi_value fn_exec(napi_env env, napi_callback_info info) {
     int rc = dt_exec(box->db, sql, &affected);
     free(sql);
     if (rc != DT_OK) {
-        const char* err = dt_last_error(box->db);
-        p_throw_error(env, NULL, (err && err[0]) ? err : "dt_exec failed");
+        throw_last(env, box->db);
         return NULL;
     }
     napi_value out = NULL;
@@ -311,8 +337,7 @@ static napi_value fn_query(napi_env env, napi_callback_info info) {
     int rc = dt_prepare(box->db, sql, &stmt);
     free(sql);
     if (rc != DT_OK || !stmt) {
-        const char* err = dt_last_error(box->db);
-        p_throw_error(env, NULL, (err && err[0]) ? err : "dt_prepare failed");
+        throw_last(env, box->db);
         return NULL;
     }
 
@@ -371,9 +396,8 @@ static napi_value fn_query(napi_env env, napi_callback_info info) {
                     return NULL;
                 }
                 if (brc != DT_OK) {
-                    const char* err = dt_last_error(box->db);
+                    throw_last(env, box->db);
                     dt_finalize(stmt);
-                    p_throw_error(env, NULL, (err && err[0]) ? err : "Parameter bind failed");
                     return NULL;
                 }
             }
@@ -391,7 +415,8 @@ static napi_value fn_query(napi_env env, napi_callback_info info) {
     uint32_t row_count = 0;
     while (1) {
         int step_rc = dt_step(stmt);
-        if (step_rc == DT_ROW) {
+        /* The columns are known also without a row. */
+        if (step_rc == DT_ROW || step_rc == DT_DONE) {
             if (ncols == 0) {
                 ncols = dt_column_count(stmt);
                 p_create_array_with_length(env, (size_t)ncols, &cols_arr);
@@ -403,10 +428,12 @@ static napi_value fn_query(napi_env env, napi_callback_info info) {
                     p_set_element(env, cols_arr, (uint32_t)c, jname);
 
                     napi_value jtype = NULL;
-                    p_create_int64(env, (int64_t)dt_column_type(stmt, c), &jtype);
+                    p_create_int64(env, (int64_t)dt_column_type_oid(stmt, c), &jtype);
                     p_set_element(env, types_arr, (uint32_t)c, jtype);
                 }
             }
+        }
+        if (step_rc == DT_ROW) {
             napi_value row_arr = NULL;
             p_create_array_with_length(env, (size_t)ncols, &row_arr);
             for (int c = 0; c < ncols; c++) {
@@ -449,9 +476,8 @@ static napi_value fn_query(napi_env env, napi_callback_info info) {
         } else if (step_rc == DT_DONE) {
             break;
         } else {
-            const char* err = dt_last_error(box->db);
+            throw_last(env, box->db);
             dt_finalize(stmt);
-            p_throw_error(env, NULL, (err && err[0]) ? err : "dt_step failed");
             return NULL;
         }
     }
@@ -482,6 +508,7 @@ DT_NAPI_EXPORT napi_value napi_register_module_v1(napi_env env, napi_value expor
     }
     export_fn(env, exports, "version", fn_version);
     export_fn(env, exports, "open", fn_open);
+    export_fn(env, exports, "connect", fn_connect);
     export_fn(env, exports, "close", fn_close);
     export_fn(env, exports, "begin", fn_begin);
     export_fn(env, exports, "commit", fn_commit);

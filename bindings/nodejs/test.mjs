@@ -114,10 +114,44 @@ assert.deepEqual(one("SELECT $1::bigint, $2::numeric, $3::bigint", [900719925474
 assert.deepEqual(one("SELECT $1::float8, $2::float8", [2 ** 63, -(2 ** 63)]), [2 ** 63, -(2 ** 63)]);
 const now = new Date("2024-02-29T13:14:15.123Z");
 assert.deepEqual(one("SELECT $1::timestamptz, TIMESTAMP '1969-12-31 23:59:59.75', 'infinity'::timestamp", [now]), [
-  now.getTime() / 1000, -0.25, Infinity,
+  now, new Date("1969-12-31T23:59:59.750Z"), Infinity,
 ]);
+for (const ms of [-62135596800000, 253402300799999]) assert.deepEqual(one("SELECT $1::timestamptz", [new Date(ms)]), [new Date(ms)]);
+// Microseconds are cut off. For years far away they are too fine for a double.
+for (const ms of [0, 1, 999, 1767225599999, -1, -2208988800000]) {
+  assert.deepEqual(one("SELECT $1::timestamptz, $1::timestamptz + interval '999 microseconds'", [new Date(ms)]), [new Date(ms), new Date(ms)]);
+}
+assert.deepEqual(one("SELECT DATE '2026-12-29', TIME '10:20', NULL::timestamptz"), ["2026-12-29", "10:20:00", null]);
+// The first value says nothing about the others.
+assert.deepEqual(db.query("SELECT * FROM (VALUES (NULL::jsonb), ('{\"a\":1}'), ('null'), ('\"x\"')) v(j)").rows, [[null], [{ a: 1 }], [null], ["x"]]);
+assert.deepEqual(db.query("SELECT 1 AS a, 2 AS b WHERE false").columns, ["a", "b"]);
 assert.deepEqual(one("SELECT $1::bytea", [new Uint8Array([1, 0, 255])]), [Buffer.from([1, 0, 255])]);
 console.log("  [Node.js] BigInt, Date and typed array values verified!");
+
+// Errors have a code, and every connection has a transaction of its own.
+const codeOf = (action) => {
+  try {
+    action();
+  } catch (e) {
+    return e.code;
+  }
+  assert.fail("no error");
+};
+assert.equal(codeOf(() => db.query("INSERT INTO events (code) VALUES ($1)", ["ev_01"])), "23505");
+assert.equal(codeOf(() => db.query("SELECT * FROM missing")), "42P01");
+assert.equal(codeOf(() => db.exec("SELEC 1")), "42601");
+assert.throws(() => open(dbPath), (e) => e.code !== undefined && e.message.length > 0);
+const second = db.connect();
+db.begin();
+db.exec("DELETE FROM events");
+assert.equal(count(), 0);
+assert.equal(second.query("SELECT count(*) FROM events").rows[0][0], 2);
+db.rollback();
+second.query("INSERT INTO events (code) VALUES ('second')");
+second.close();
+assert.throws(() => second.exec("SELECT 1"), /closed/);
+assert.equal(count(), 3);
+console.log("  [Node.js] Error codes and several connections verified!");
 
 db.close();
 

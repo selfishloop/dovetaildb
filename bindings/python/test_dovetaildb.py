@@ -1,10 +1,12 @@
 """End-to-end verification of the DovetailDB Python C-ABI binding (including multi-process locking & encryption)."""
 
+import datetime as dt
 import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import threading
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import dovetaildb
@@ -30,7 +32,28 @@ def main() -> None:
         large = db.query("SELECT $1::bigint, $2::numeric, $3::bigint", [2**63 - 1, 2**70, -(2**63)])
         assert large.rows == [(2**63 - 1, str(2**70), -(2**63))], large.rows
         times = db.query("SELECT TIMESTAMP '2026-06-15 12:34:56.123456', TIMESTAMP '1969-12-31 23:59:59.75'")
-        assert times.rows == [(1781526896.123456, -0.25)], times.rows
+        assert times.rows == [(dt.datetime(2026, 6, 15, 12, 34, 56, 123456), dt.datetime(1969, 12, 31, 23, 59, 59, 750000))], times.rows
+
+        # Dates and times go in and come out as what they are in Python.
+        east = dt.timezone(dt.timedelta(hours=3))
+        values = [
+            (dt.date(2026, 12, 29), "date"), (dt.time(23, 59, 58, 7), "time"), (dt.datetime(2026, 12, 29, 1, 2, 3), "timestamp"),
+            (dt.datetime(9999, 12, 31, 23, 59, 59, 999999), "timestamp"), (dt.datetime(1, 1, 1), "timestamp"),
+            (dt.datetime(2026, 12, 29, 1, 2, 3, 400000, east), "timestamptz"), (dt.timedelta(0), "interval"),
+            (dt.timedelta(days=-3, seconds=5, microseconds=6), "interval"), (-dt.timedelta(hours=30, microseconds=1), "interval"), (None, "date"),
+        ]
+        for value, name in values:
+            found = db.query(f"SELECT $1::{name}", [value])[0][0]
+            assert found == value and type(found) is type(value), (value, found)
+        assert db.query("SELECT now()")[0][0].tzinfo == dt.timezone.utc
+        db.exec("SET timezone = 'Asia/Kolkata'")
+        found = db.query("SELECT '2026-01-01 00:00:00.5+00'::timestamptz")[0][0]
+        assert found == dt.datetime(2026, 1, 1, 0, 0, 0, 500000, dt.timezone.utc) and found.hour == 5, found
+        db.exec("RESET timezone")
+        texts = ["infinity", "12026-01-01 00:00:00", "0044-03-15 00:00:00 BC"]
+        assert [db.query("SELECT $1::timestamp", [t])[0][0] for t in texts] == texts
+        assert db.query("SELECT interval '1 month 2 days', time '24:00'").rows == [("1 mon 2 days", "24:00:00")]
+        assert db.query("SELECT 1 AS a, 2 AS b WHERE false").columns == ["a", "b"]
         db.exec(
             """
             CREATE TABLE projects (
@@ -85,6 +108,41 @@ def main() -> None:
 
         fails(overlooks, "rolled back")
         assert db.query("SELECT count(*) FROM projects")[0][0] == 1
+
+        # Errors have a code.
+        def code_of(action):
+            try:
+                action()
+            except dovetaildb.DovetailError as e:
+                return e.sqlstate
+            raise AssertionError("no error")
+
+        assert code_of(lambda: db.query(insert, ["dovetail"])) == "23505"
+        assert code_of(lambda: db.query("SELECT * FROM missing")) == "42P01"
+        assert code_of(lambda: db.exec("SELEC 1")) == "42601"
+        assert code_of(lambda: db.query("SELECT 1/0")) == "22012"
+        assert code_of(lambda: dovetaildb.open(db_path)) not in (None, "", "00000")
+
+        # Several connections, each with a transaction of its own
+        db.exec("CREATE TABLE par (id SERIAL PRIMARY KEY, n INT)")
+        with db.connect() as second:
+            db.begin()
+            db.exec("INSERT INTO par (n) VALUES (-1)")
+            assert [c.query("SELECT count(*) FROM par")[0][0] for c in (db, second)] == [1, 0]
+            db.rollback()
+        fails(lambda: second.exec("SELECT 1"), "closed")
+
+        def work(n):
+            with db_of_thread[n] as own:
+                for _ in range(50):
+                    own.query("INSERT INTO par (n) VALUES ($1)", [n])
+
+        db_of_thread = [db.connect() for _ in range(4)]
+        threads = [threading.Thread(target=work, args=(n,)) for n in range(4)]
+        [t.start() for t in threads]
+        [t.join() for t in threads]
+        assert db.query("SELECT count(*), sum(n) FROM par").rows == [(200, "300")] or db.query("SELECT count(*), sum(n) FROM par").rows == [(200, 300)]
+        print("  [Python] Dates, error codes and several connections verified!")
 
         # Transaction commit persists
         with db.transaction():

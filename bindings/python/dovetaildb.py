@@ -15,11 +15,13 @@ Usage:
 from __future__ import annotations
 
 import ctypes
-from ctypes import c_char_p, c_double, c_int, c_int64, c_size_t, c_uint8, c_uint64, c_void_p, POINTER, byref
+from ctypes import c_char_p, c_double, c_int, c_int64, c_size_t, c_uint8, c_uint32, c_uint64, c_void_p, POINTER, byref
+import datetime as dt
 import json
 import os
 from pathlib import Path
 import platform
+import re
 from typing import Any, Iterable, Iterator, Optional, Sequence
 
 
@@ -38,7 +40,62 @@ DT_TYPE_JSONB = 6
 
 
 class DovetailError(RuntimeError):
-    """Raised when a DovetailDB C-ABI call returns an error."""
+    """Raised when a DovetailDB C-ABI call returns an error.
+
+    `sqlstate` has the code of PostgreSQL, such as "23505" for a duplicate key, or None if the error
+    does not come from the database.
+    """
+
+    def __init__(self, message: str, sqlstate: Optional[str] = None):
+        super().__init__(message)
+        self.sqlstate = sqlstate
+
+
+_DATE = re.compile(r"(\d{4})-(\d\d)-(\d\d)")
+_TIME = re.compile(r"([01]\d|2[0-3]):(\d\d):(\d\d)(?:\.(\d{1,6}))?")
+_ZONE = re.compile(r"([+-])(\d\d)(?::(\d\d))?(?::(\d\d))?")
+_INTERVAL = re.compile(r"(?:(-?\d+) days?)? ?(?:([+-]?)(\d+):(\d\d):(\d\d)(?:\.(\d{1,6}))?)?")
+
+
+def _micros(fraction: Optional[str]) -> int:
+    return int((fraction or "").ljust(6, "0"))
+
+
+def _read_date(text: str) -> Any:
+    m = _DATE.fullmatch(text)
+    return dt.date(*map(int, m.groups())) if m else text
+
+
+def _read_time(text: str) -> Any:
+    m = _TIME.fullmatch(text)
+    return dt.time(int(m[1]), int(m[2]), int(m[3]), _micros(m[4])) if m else text
+
+
+def _read_timestamp(text: str) -> Any:
+    day, time = _DATE.match(text), _TIME.match(text, 11)
+    if not day or not time or text[10] != " ":
+        return text
+    zone = None
+    if time.end() < len(text):
+        m = _ZONE.fullmatch(text, time.end())
+        if not m:
+            return text
+        offset = dt.timedelta(hours=int(m[2]), minutes=int(m[3] or 0), seconds=int(m[4] or 0))
+        zone = dt.timezone(-offset if m[1] == "-" else offset) if offset else dt.timezone.utc
+    return dt.datetime(*map(int, day.groups()), int(time[1]), int(time[2]), int(time[3]), _micros(time[4]), zone)
+
+
+def _read_interval(text: str) -> Any:
+    m = _INTERVAL.fullmatch(text)
+    if not m:
+        return text
+    time = dt.timedelta(hours=int(m[3] or 0), minutes=int(m[4] or 0), seconds=int(m[5] or 0), microseconds=_micros(m[6]))
+    return dt.timedelta(days=int(m[1] or 0)) + (-time if m[2] == "-" else time)
+
+
+# By PostgreSQL's number for the type of the column. What Python cannot hold stays text: infinity, years
+# after 9999 or before Christ, and intervals with months, which have no fixed length.
+_READERS = {1082: _read_date, 1083: _read_time, 1114: _read_timestamp, 1184: _read_timestamp, 1186: _read_interval}
 
 
 def _default_lib_candidates() -> list[Path]:
@@ -93,6 +150,9 @@ def _configure_signatures(lib: ctypes.CDLL) -> None:
     lib.dt_open_with_options.argtypes = [c_char_p, c_size_t, c_int, POINTER(c_void_p)]
     lib.dt_open_with_options.restype = c_int
 
+    lib.dt_connect.argtypes = [c_void_p, POINTER(c_void_p)]
+    lib.dt_connect.restype = c_int
+
     lib.dt_close.argtypes = [c_void_p]
     lib.dt_close.restype = c_int
 
@@ -101,6 +161,9 @@ def _configure_signatures(lib: ctypes.CDLL) -> None:
 
     lib.dt_last_error.argtypes = [c_void_p]
     lib.dt_last_error.restype = c_char_p
+
+    lib.dt_last_sqlstate.argtypes = [c_void_p]
+    lib.dt_last_sqlstate.restype = c_char_p
 
     lib.dt_begin.argtypes = [c_void_p]
     lib.dt_begin.restype = c_int
@@ -152,6 +215,9 @@ def _configure_signatures(lib: ctypes.CDLL) -> None:
 
     lib.dt_column_type.argtypes = [c_void_p, c_int]
     lib.dt_column_type.restype = c_int
+
+    lib.dt_column_type_oid.argtypes = [c_void_p, c_int]
+    lib.dt_column_type_oid.restype = c_uint32
 
     lib.dt_column_is_null.argtypes = [c_void_p, c_int]
     lib.dt_column_is_null.restype = c_int
@@ -234,24 +300,26 @@ class Statement:
             elif isinstance(val, (dict, list)):
                 encoded = json.dumps(val, separators=(",", ":")).encode("utf-8")
                 rc = self._lib.dt_bind_text(self._handle, idx, encoded, len(encoded))
+            elif isinstance(val, dt.timedelta):
+                encoded = f"{val.days} days {val.seconds} seconds {val.microseconds} microseconds".encode("utf-8")
+                rc = self._lib.dt_bind_text(self._handle, idx, encoded, len(encoded))
             else:
                 encoded = str(val).encode("utf-8")
                 rc = self._lib.dt_bind_text(self._handle, idx, encoded, len(encoded))
             if rc != DT_OK:
-                raise DovetailError(f"Failed to bind parameter {idx}: {self._db._last_error()}")
+                raise DovetailError(f"Failed to bind parameter {idx}")
 
-    def _read_column(self, col_idx: int) -> Any:
+    def _read_column(self, col_idx: int, reader: Any) -> Any:
         assert self._handle is not None
         if self._lib.dt_column_is_null(self._handle, col_idx):
             return None
+        if reader is not None:
+            return reader(self._read_text(col_idx))
         ctype = self._lib.dt_column_type(self._handle, col_idx)
         if ctype == DT_TYPE_BOOL:
             return self._lib.dt_column_int64(self._handle, col_idx) != 0
         if ctype == DT_TYPE_INT64:
-            number = int(self._lib.dt_column_int64(self._handle, col_idx))
-            # Times are seconds; only as a double do they have their fraction.
-            exact = float(self._lib.dt_column_double(self._handle, col_idx))
-            return number if exact == float(number) else exact
+            return int(self._lib.dt_column_int64(self._handle, col_idx))
         if ctype == DT_TYPE_DOUBLE:
             return float(self._lib.dt_column_double(self._handle, col_idx))
         if ctype == DT_TYPE_BLOB:
@@ -261,9 +329,7 @@ class Statement:
                 return b""
             return ctypes.string_at(ptr, out_len.value)
         if ctype in (DT_TYPE_TEXT, DT_TYPE_JSONB):
-            out_len = c_size_t(0)
-            ptr = self._lib.dt_column_text(self._handle, col_idx, byref(out_len))
-            text = ctypes.string_at(ptr, out_len.value).decode("utf-8") if ptr else ""
+            text = self._read_text(col_idx)
             if ctype == DT_TYPE_JSONB:
                 try:
                     return json.loads(text)
@@ -271,6 +337,11 @@ class Statement:
                     return text
             return text
         return None
+
+    def _read_text(self, col_idx: int) -> str:
+        out_len = c_size_t(0)
+        ptr = self._lib.dt_column_text(self._handle, col_idx, byref(out_len))
+        return ctypes.string_at(ptr, out_len.value).decode("utf-8") if ptr else ""
 
     def execute(self, params: Sequence[Any] = ()) -> QueryResult:
         if self._handle is None:
@@ -281,21 +352,23 @@ class Statement:
 
         columns: list[str] = []
         rows: list[tuple[Any, ...]] = []
+        readers: list[Any] = []
 
         while True:
             rc = self._lib.dt_step(self._handle)
-            if rc == DT_ROW:
-                if not columns:
-                    ncols = self._lib.dt_column_count(self._handle)
-                    columns = [
-                        (self._lib.dt_column_name(self._handle, i) or b"").decode("utf-8")
-                        for i in range(ncols)
-                    ]
-                rows.append(tuple(self._read_column(i) for i in range(len(columns))))
-            elif rc == DT_DONE:
+            if rc not in (DT_ROW, DT_DONE):
+                raise self._db._error()
+            # The columns are known also without a row.
+            if not columns:
+                ncols = self._lib.dt_column_count(self._handle)
+                columns = [
+                    (self._lib.dt_column_name(self._handle, i) or b"").decode("utf-8")
+                    for i in range(ncols)
+                ]
+                readers = [_READERS.get(self._lib.dt_column_type_oid(self._handle, i)) for i in range(ncols)]
+            if rc == DT_DONE:
                 break
-            else:
-                raise DovetailError(self._db._last_error() or "dt_step failed")
+            rows.append(tuple(self._read_column(i, reader) for i, reader in enumerate(readers)))
 
         affected = int(self._lib.dt_rows_affected(self._handle))
         return QueryResult(columns, rows, affected)
@@ -345,14 +418,30 @@ class Database:
             )
 
         if rc != DT_OK or not handle.value:
-            raise DovetailError(f"Failed to open DovetailDB at '{path}' (locked, wrong key, or IO error)")
+            error = self._error()
+            raise DovetailError(f"Failed to open DovetailDB at '{path}': {error}", error.sqlstate)
         self._handle = handle
 
-    def _last_error(self) -> str:
+    def connect(self) -> Database:
+        """Another connection to the same file, with transactions of its own.
+
+        A file can be opened only once. One connection serves one thread at a time, so give every thread
+        its own. Each is closed by itself, and the last one closes the file.
+        """
         if not self._handle:
-            return "Database is closed"
-        raw = self._lib.dt_last_error(self._handle)
-        return raw.decode("utf-8", errors="replace") if raw else ""
+            raise DovetailError("Database is closed")
+        other = Database.__new__(Database)
+        other._lib, other._handle = self._lib, None
+        handle = c_void_p()
+        if self._lib.dt_connect(self._handle, byref(handle)) != DT_OK:
+            raise DovetailError("There is no further connection")
+        other._handle = handle
+        return other
+
+    def _error(self) -> DovetailError:
+        """The last error of the connection, or of opening it."""
+        message = (self._lib.dt_last_error(self._handle) or b"").decode("utf-8", errors="replace")
+        return DovetailError(message, (self._lib.dt_last_sqlstate(self._handle) or b"").decode("ascii"))
 
     def version(self) -> str:
         return (self._lib.dt_version() or b"").decode("utf-8")
@@ -363,7 +452,7 @@ class Database:
         affected = c_uint64(0)
         rc = self._lib.dt_exec(self._handle, sql.encode("utf-8"), byref(affected))
         if rc != DT_OK:
-            raise DovetailError(self._last_error() or f"dt_exec failed on: {sql}")
+            raise self._error()
         return int(affected.value)
 
     def prepare(self, sql: str) -> Statement:
@@ -372,7 +461,7 @@ class Database:
         stmt_ptr = c_void_p()
         rc = self._lib.dt_prepare(self._handle, sql.encode("utf-8"), byref(stmt_ptr))
         if rc != DT_OK or not stmt_ptr.value:
-            raise DovetailError(self._last_error() or f"dt_prepare failed on: {sql}")
+            raise self._error()
         return Statement(self, stmt_ptr)
 
     def query(self, sql: str, params: Sequence[Any] = ()) -> QueryResult:
@@ -383,19 +472,19 @@ class Database:
         if not self._handle:
             raise DovetailError("Database is closed")
         if self._lib.dt_begin(self._handle) != DT_OK:
-            raise DovetailError(self._last_error() or "dt_begin failed")
+            raise self._error()
 
     def commit(self) -> None:
         if not self._handle:
             raise DovetailError("Database is closed")
         if self._lib.dt_commit(self._handle) != DT_OK:
-            raise DovetailError(self._last_error() or "dt_commit failed")
+            raise self._error()
 
     def rollback(self) -> None:
         if not self._handle:
             raise DovetailError("Database is closed")
         if self._lib.dt_rollback(self._handle) != DT_OK:
-            raise DovetailError(self._last_error() or "dt_rollback failed")
+            raise self._error()
 
     def transaction(self) -> _TransactionCtx:
         return _TransactionCtx(self)
@@ -404,7 +493,7 @@ class Database:
         if not self._handle:
             raise DovetailError("Database is closed")
         if self._lib.dt_checkpoint(self._handle) != DT_OK:
-            raise DovetailError(self._last_error() or "dt_checkpoint failed")
+            raise self._error()
 
     def close(self) -> None:
         if self._handle is not None:
