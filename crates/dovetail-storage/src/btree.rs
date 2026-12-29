@@ -1246,7 +1246,15 @@ fn internal_split_and_insert(
         .unwrap_or_else(|p| p);
     entries.insert(pos, (sep_key.to_vec(), right_child));
 
-    let mid = entries.len() / 2;
+    // In the middle of the bytes. With keys of very different lengths, half of the keys may not fit on a page.
+    let weight = |key: &[u8]| SLOT_SIZE + 4 + key.len();
+    let total: usize = entries.iter().map(|(k, _)| weight(k)).sum();
+    let mut before = 0;
+    let mid = entries.iter().position(|(k, _)| {
+        before += weight(k);
+        before * 2 > total
+    });
+    let mid = mid.unwrap_or(entries.len() / 2);
     let (promoted_key, right_leftmost) = entries[mid].clone();
 
     let left_id = left.page_id();
@@ -3437,6 +3445,46 @@ mod tests {
     use super::*;
     use crate::pager::Pager;
     use crate::row::{decode_i64_key, encode_i64_key};
+
+    #[test]
+    fn pages_with_short_and_long_keys_can_be_split() {
+        let path = std::env::temp_dir().join(format!("dovetail_btree_mixed_{}.dtdb", std::process::id()));
+        let mut state = 0x2545_F491_4F6C_DD1Du64;
+        for (round, share) in [2u64, 5, 9, 40].into_iter().cycle().take(12).enumerate() {
+            let _ = std::fs::remove_file(&path);
+            let pool = Arc::new(BufferPool::new(Arc::new(Pager::open(&path).unwrap()), 4096));
+            let tree = BTree::create(pool).unwrap();
+            let mut keys = std::collections::BTreeSet::new();
+            let mut list = vec![];
+            for n in 0..30_000u64 {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                // The long ones are neighbours, or anywhere.
+                let mut key = if round % 2 == 0 { vec![] } else { state.to_be_bytes().to_vec() };
+                key.resize(key.len() + if state % share == 0 { 1000 + round % 3 * 450 } else { 1 + state as usize % 5 }, b'x');
+                key.extend_from_slice(&(state >> 40).to_be_bytes());
+                key.extend_from_slice(&n.to_be_bytes());
+                keys.insert(key.clone());
+                list.push(key);
+            }
+            if round % 4 != 3 {
+                list.sort();
+            }
+            for key in &list {
+                tree.insert(key, b"", 1, true).unwrap();
+            }
+            let mut found = vec![];
+            tree.scan_range(None, None, |k, _| {
+                found.push(k.to_vec());
+                true
+            })
+            .unwrap();
+            assert!(found.iter().eq(keys.iter()), "round {round}");
+            assert!(list.iter().all(|key| tree.get(key).unwrap().is_some()), "round {round}");
+        }
+        let _ = std::fs::remove_file(&path);
+    }
 
     #[test]
     fn scan_chunk_back_returns_all_keys_in_descending_order() {
