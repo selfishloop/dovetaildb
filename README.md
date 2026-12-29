@@ -241,7 +241,24 @@ console.log(db.query("SELECT * FROM notes").objects());
 db.close();
 ```
 
-### 5. Native C-ABI (`include/dovetail.h`)
+### 5. C# (`bindings/csharp/DovetailDB` — ADO.NET, .NET 8 or newer, no packages)
+
+```csharp
+using DovetailDB;
+
+using var db = new DovetailConnection("Data Source=app.dtdb");
+db.Open();
+using var command = db.CreateCommand();
+command.CommandText = "SELECT id, total FROM orders WHERE customer = @name AND created >= @day";
+command.Parameters.AddWithValue("name", "Istanbul");
+command.Parameters.AddWithValue("day", new DateOnly(2026, 12, 1));
+using var reader = command.ExecuteReader();
+while (reader.Read()) Console.WriteLine($"{reader.GetInt64(0)} {reader.GetDecimal(1)}");
+```
+
+Put `dovetail_ffi.dll` or `libdovetail_ffi.so` next to the program, or its path into `DOVETAIL_LIB_PATH`. Give every thread a connection of its own; those to the same file share it. The file stays open for the next connection until the program ends or calls `DovetailConnection.ClearAllPools()`; with `Pooling=False` in the connection string the last connection closes it. `DovetailException.SqlState` has PostgreSQL's codes. `Cancel()` has no effect; `CommandTimeout` ends a slow statement (no limit unless it is set).
+
+### 6. Native C-ABI (`include/dovetail.h`)
 
 ```c
 #include "dovetail.h"
@@ -275,6 +292,7 @@ dt_close(db);
 | [`cli/dovetail-cli`](cli/dovetail-cli) | Interactive SQL REPL CLI |
 | [`bindings/python`](bindings/python) | Zero-dependency `ctypes` Python binding + test suite |
 | [`bindings/nodejs`](bindings/nodejs) | Zero-dependency native Node-API v8 addon + ESM wrapper + test suite |
+| [`bindings/csharp`](bindings/csharp) | ADO.NET library for .NET 8 and newer, without packages, + test suite |
 
 ---
 
@@ -290,6 +308,7 @@ cargo build --release --workspace
 # Run Python & Node.js binding test suites
 python bindings/python/test_dovetaildb.py
 node bindings/nodejs/test.mjs
+dotnet run -c Release --project bindings/csharp/Test
 
 # Run the complete 32-scenario standardized benchmark harness (Linux x64 & Windows x64)
 cargo run --release -p dovetail-db --example bench_harness -- --suite all --rounds 3

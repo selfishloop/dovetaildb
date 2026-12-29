@@ -81,6 +81,14 @@ jobs:
           set PATH=%CD%\target\release;%PATH%
           node bindings\nodejs\test.mjs
 
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0"
+
+      - name: Build & test C# library
+        run: dotnet run -c Release --project bindings/csharp/Test
+
       - name: Smoke test CLI & PG Wire binaries
         shell: bash
         run: |

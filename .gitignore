@@ -28,6 +28,10 @@ __pycache__/
 *.pyc
 node_modules/
 
+# .NET
+bindings/csharp/*/bin/
+bindings/csharp/*/obj/
+
 # OS / Editor noise
 .DS_Store
 Thumbs.db

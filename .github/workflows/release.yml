@@ -58,7 +58,7 @@ jobs:
         run: |
           $tag = if ("${{ github.event.inputs.tag }}") { "${{ github.event.inputs.tag }}" } else { "${{ github.ref_name }}" }
           $dir = "dist/dovetaildb-$tag-${{ matrix.target_name }}"
-          New-Item -ItemType Directory -Force -Path "$dir/include", "$dir/bindings/python", "$dir/bindings/nodejs" | Out-Null
+          New-Item -ItemType Directory -Force -Path "$dir/include", "$dir/bindings/python", "$dir/bindings/nodejs", "$dir/bindings/csharp/DovetailDB" | Out-Null
           Copy-Item target/release/dovetail-cli.exe "$dir/"
           Copy-Item target/release/dovetail-pgwire.exe "$dir/"
           Copy-Item target/release/dovetail_ffi.dll "$dir/"
@@ -66,6 +66,7 @@ jobs:
           Copy-Item include/dovetail.h "$dir/include/"
           Copy-Item bindings/python/dovetaildb.py "$dir/bindings/python/"
           Copy-Item bindings/nodejs/dovetail_napi.c, bindings/nodejs/index.mjs "$dir/bindings/nodejs/"
+          Copy-Item bindings/csharp/DovetailDB/*.cs, bindings/csharp/DovetailDB/*.csproj "$dir/bindings/csharp/DovetailDB/"
           Copy-Item README.md "$dir/"
           Compress-Archive -Path "$dir" -DestinationPath "dist/dovetaildb-$tag-${{ matrix.target_name }}.zip"
 
@@ -76,7 +77,7 @@ jobs:
           TAG="${{ github.event.inputs.tag }}"
           if [ -z "$TAG" ]; then TAG="${{ github.ref_name }}"; fi
           DIR="dist/dovetaildb-${TAG}-${{ matrix.target_name }}"
-          mkdir -p "$DIR/include" "$DIR/bindings/python" "$DIR/bindings/nodejs"
+          mkdir -p "$DIR/include" "$DIR/bindings/python" "$DIR/bindings/nodejs" "$DIR/bindings/csharp/DovetailDB"
           cp target/release/dovetail-cli "$DIR/"
           cp target/release/dovetail-pgwire "$DIR/"
           if [ "${{ runner.os }}" = "macOS" ]; then
@@ -87,6 +88,7 @@ jobs:
           cp include/dovetail.h "$DIR/include/"
           cp bindings/python/dovetaildb.py "$DIR/bindings/python/"
           cp bindings/nodejs/dovetail_napi.c bindings/nodejs/index.mjs "$DIR/bindings/nodejs/"
+          cp bindings/csharp/DovetailDB/*.cs bindings/csharp/DovetailDB/*.csproj "$DIR/bindings/csharp/DovetailDB/"
           cp README.md "$DIR/"
           tar -czf "dist/dovetaildb-${TAG}-${{ matrix.target_name }}.tar.gz" -C dist "dovetaildb-${TAG}-${{ matrix.target_name }}"
 
