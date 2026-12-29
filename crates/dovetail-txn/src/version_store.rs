@@ -3,11 +3,14 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{BuildHasherDefault, Hash, Hasher};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
+use std::time::{Duration, Instant};
+use std::{io, path::PathBuf};
 
 use dovetail_common::{TableId, TxnId};
 
+use crate::cold_versions::{hash_of, ColdFile, Segment, Source, Version};
 use crate::lock_manager::FxHasher;
-use crate::snapshot::{Snapshot, Timestamp, TxnManager, TxnStatus};
+use crate::snapshot::{Snapshot, Timestamp, TxnManager};
 
 const VERSION_SHARDS: usize = 64;
 
@@ -43,6 +46,13 @@ impl Hash for VersionKey {
 }
 
 impl VersionKey {
+    fn parts(&self) -> (TableId, &[u8]) {
+        match self {
+            VersionKey::Key8(table_id, key) => (*table_id, key),
+            VersionKey::Var(table_id, key) => (*table_id, key),
+        }
+    }
+
     #[inline]
     fn from_slice(table_id: TableId, key: &[u8]) -> Self {
         if key.len() == 8 {
@@ -68,6 +78,13 @@ pub struct OldVersion {
     seq: u64,
 }
 
+impl OldVersion {
+    /// About the memory it takes, with its place in the hash table and in the list.
+    fn bytes(&self) -> usize {
+        160 + self.row_bytes.len()
+    }
+}
+
 /// The versions of a row, oldest first. Most rows have only one, which needs no memory of its own.
 enum Chain {
     One(OldVersion),
@@ -78,13 +95,6 @@ impl Chain {
     fn as_slice(&self) -> &[OldVersion] {
         match self {
             Chain::One(version) => std::slice::from_ref(version),
-            Chain::Many(versions) => versions,
-        }
-    }
-
-    fn as_mut_slice(&mut self) -> &mut [OldVersion] {
-        match self {
-            Chain::One(version) => std::slice::from_mut(version),
             Chain::Many(versions) => versions,
         }
     }
@@ -182,6 +192,10 @@ impl Run {
     const MAX_VERSIONS: usize = 16 * 1024;
     const MAX_BYTES: usize = 2 * 1024 * 1024;
 
+    fn bytes(&self) -> usize {
+        self.rows.len() + self.keys.len() * 20
+    }
+
     fn row(&self, i: usize) -> &[u8] {
         let start = i.checked_sub(1).map_or(0, |previous| self.ends[previous] as usize);
         &self.rows[start..self.ends[i] as usize]
@@ -211,15 +225,35 @@ pub struct VersionPositions {
     shards: [u64; VERSION_SHARDS],
     /// Number of versions by run.
     runs: HashMap<u64, usize>,
+    /// Segments on disk.
+    cold: HashSet<u64>,
 }
 
 impl Default for VersionPositions {
     fn default() -> Self {
-        Self { shards: [0; VERSION_SHARDS], runs: HashMap::new() }
+        Self { shards: [0; VERSION_SHARDS], runs: HashMap::new(), cold: HashSet::new() }
     }
 }
 
-/// Sharded in-memory MVCC version chain store with watermark-based garbage collection.
+/// How many shards are moved to disk at once, into a segment of their own.
+const SHARDS_AT_ONCE: usize = 4;
+/// A new file is begun when one has so many bytes. Its space is free again when all of it is unneeded.
+const FILE_BYTES: u64 = 256 << 20;
+/// After an attempt that did not free enough memory, the next one waits for so long.
+const MOVE_PAUSE: Duration = Duration::from_secs(1);
+
+/// Where the next versions go that are moved to disk.
+#[derive(Default)]
+struct Mover {
+    file: Option<Arc<ColdFile>>,
+    end: u64,
+    next_shard: usize,
+    next_id: u64,
+    paused_until: Option<Instant>,
+}
+
+/// Sharded MVCC version chain store with watermark-based garbage collection. When the versions take more
+/// memory than they may, those of committed transactions are moved to temporary files.
 pub struct VersionStore {
     shards: Vec<RwLock<Shard>>,
     /// Next `seq` of each shard. Changed only while the shard is locked for writing.
@@ -229,7 +263,18 @@ pub struct VersionStore {
     /// Length of `runs`, changed while it is locked.
     run_count: AtomicUsize,
     next_run_id: AtomicU64,
+    /// Number of versions in memory.
     total_versions: AtomicUsize,
+    /// About the memory that they take.
+    hot_bytes: AtomicUsize,
+    max_bytes: usize,
+    /// Versions on disk, oldest first. One that is being moved is first here and then no longer in memory,
+    /// so readers look into memory first.
+    cold: RwLock<Vec<Arc<Segment>>>,
+    cold_versions: AtomicUsize,
+    mover: Mutex<Mover>,
+    /// Where the temporary files are.
+    dir: PathBuf,
     /// Number of versions ever added, incremented after each of them.
     additions: AtomicU64,
     last_gc_watermark: AtomicU64,
@@ -264,7 +309,13 @@ impl Default for VersionStore {
 }
 
 impl VersionStore {
+    /// A store that keeps everything in memory.
     pub fn new() -> Self {
+        Self::with_limit(usize::MAX, PathBuf::new())
+    }
+
+    /// A store that keeps about `max_bytes` in memory and the rest in temporary files in `dir`.
+    pub fn with_limit(max_bytes: usize, dir: PathBuf) -> Self {
         let mut shards = Vec::with_capacity(VERSION_SHARDS);
         for _ in 0..VERSION_SHARDS {
             shards.push(RwLock::new(Shard::default()));
@@ -276,6 +327,12 @@ impl VersionStore {
             run_count: AtomicUsize::new(0),
             next_run_id: AtomicU64::new(0),
             total_versions: AtomicUsize::new(0),
+            hot_bytes: AtomicUsize::new(0),
+            max_bytes,
+            cold: RwLock::default(),
+            cold_versions: AtomicUsize::new(0),
+            mover: Mutex::default(),
+            dir,
             additions: AtomicU64::new(0),
             last_gc_watermark: AtomicU64::new(0),
             left_by_gc: AtomicUsize::new(0),
@@ -289,7 +346,15 @@ impl VersionStore {
 
     #[inline]
     pub fn len(&self) -> usize {
-        self.total_versions.load(Ordering::Relaxed)
+        // In this order, a version that is being moved is counted at least once.
+        let hot = self.total_versions.load(Ordering::Acquire);
+        hot + self.cold_versions.load(Ordering::Acquire)
+    }
+
+    /// Number of versions on disk and the bytes that they take there.
+    pub fn on_disk(&self) -> (usize, u64) {
+        let cold = self.cold.read().unwrap();
+        cold.iter().fold((0, 0), |sum, segment| (sum.0 + segment.count, sum.1 + segment.bytes))
     }
 
     #[inline]
@@ -299,10 +364,10 @@ impl VersionStore {
 
     /// Approximate heap bytes currently held by historical MVCC versions across all shards.
     pub fn approx_bytes(&self) -> usize {
-        if self.total_versions.load(Ordering::Relaxed) == 0 {
+        if self.is_empty() {
             return 0;
         }
-        let mut total = 0usize;
+        let mut total: usize = self.cold.read().unwrap().iter().map(|segment| segment.memory()).sum();
         for run in self.runs.read().unwrap().iter() {
             total += run.rows.capacity()
                 + run.keys.capacity() * std::mem::size_of::<[u8; 8]>()
@@ -351,6 +416,7 @@ impl VersionStore {
         }
         shard.versions += 1;
         let version = OldVersion { xmin, xmax, row_bytes, seq };
+        self.hot_bytes.fetch_add(version.bytes(), Ordering::Relaxed);
         match shard.chains.entry(lk) {
             Entry::Vacant(chain) => {
                 chain.insert(Chain::One(version));
@@ -408,6 +474,7 @@ impl VersionStore {
         run.ends.push(run.rows.len() as u32);
         run.left += 1;
         run.end = run.keys.len();
+        self.hot_bytes.fetch_add(20 + row.len(), Ordering::Relaxed);
         self.total_versions.fetch_add(1, Ordering::Relaxed);
         self.additions.fetch_add(1, Ordering::Release);
         true
@@ -434,10 +501,18 @@ impl VersionStore {
             run.end -= 1;
         }
         if run.left == 0 {
-            runs.remove(r);
+            self.hot_bytes.fetch_sub(runs.remove(r).bytes(), Ordering::Relaxed);
             self.run_count.store(runs.len(), Ordering::Release);
         }
         self.total_versions.fetch_sub(1, Ordering::Relaxed);
+    }
+
+    /// Counts the memory of a version that is not kept.
+    fn keep_or_free(&self, version: &OldVersion, keep: bool) -> bool {
+        if !keep {
+            self.hot_bytes.fetch_sub(version.bytes(), Ordering::Relaxed);
+        }
+        keep
     }
 
     fn has_runs(&self) -> bool {
@@ -452,7 +527,7 @@ impl VersionStore {
         let Some(chain) = chains.get_mut(&lk) else {
             return;
         };
-        let dropped = chain.retain(|v| v.xmax != xmax);
+        let dropped = chain.retain(|v| self.keep_or_free(v, v.xmax != xmax));
         if chain.is_empty() {
             chains.remove(&lk);
         }
@@ -475,7 +550,7 @@ impl VersionStore {
         let popped = if let Some(chain) = map.get_mut(&lk) {
             let newest = chain.as_slice().iter().rfind(|v| v.xmax == aborted_txn_id).cloned();
             if let Some(newest) = &newest {
-                chain.retain(|v| v.seq != newest.seq);
+                chain.retain(|v| self.keep_or_free(v, v.seq != newest.seq));
             }
             newest
         } else {
@@ -500,9 +575,9 @@ impl VersionStore {
         key: &[u8],
         snapshot: &Snapshot,
         txn_mgr: &TxnManager,
-    ) -> Option<Vec<u8>> {
-        if self.total_versions.load(Ordering::Relaxed) == 0 {
-            return None;
+    ) -> io::Result<Option<Vec<u8>>> {
+        if self.is_empty() {
+            return Ok(None);
         }
         let vis = txn_mgr.visibility_guard();
         let lk = VersionKey::from_slice(table_id, key);
@@ -511,7 +586,7 @@ impl VersionStore {
             let chain = shard.chains.get(&lk).map_or(&[][..], Chain::as_slice);
             for v in chain.iter().rev() {
                 if vis.is_visible(v.xmin, v.xmax, snapshot) {
-                    return Some(v.row_bytes.to_vec());
+                    return Ok(Some(v.row_bytes.to_vec()));
                 }
             }
         }
@@ -520,99 +595,190 @@ impl VersionStore {
             for run in self.runs.read().unwrap().iter() {
                 if let Some(i) = run.position(table_id, key) {
                     if vis.is_visible(run.xmins[i], run.xmax, snapshot) {
-                        return Some(run.row(i).to_vec());
+                        return Ok(Some(run.row(i).to_vec()));
                     }
                 }
             }
         }
-        None
+        drop(vis);
+        if self.cold_versions.load(Ordering::Acquire) == 0 {
+            return Ok(None);
+        }
+        let mut found = None;
+        for segment in self.cold_with(table_id, key, snapshot.read_ts) {
+            segment.find(table_id, key, |v| {
+                if txn_mgr.visibility_guard().is_visible(v.xmin, v.xmax, snapshot) {
+                    found = Some(v.row.to_vec());
+                }
+                found.is_some()
+            })?;
+            if found.is_some() {
+                break;
+            }
+        }
+        Ok(found)
+    }
+
+    /// The segments that may have a version of the row for a snapshot, the newest first.
+    fn cold_with(&self, table_id: TableId, key: &[u8], read_ts: Timestamp) -> Vec<Arc<Segment>> {
+        let (shard, hash) = (version_shard(table_id, key), hash_of(table_id, key));
+        let may_have = |segment: &&Arc<Segment>| {
+            let has_shard = match &segment.source {
+                Source::Shards(first, ends) => (*first..first + ends.len()).contains(&shard),
+                Source::Run(..) => true,
+            };
+            // Those superseded up to `read_ts` are not seen.
+            has_shard && segment.superseded > read_ts && segment.may_have(hash)
+        };
+        self.cold.read().unwrap().iter().rev().filter(may_have).cloned().collect()
+    }
+
+    /// Moves versions of committed transactions to disk if all of them take more memory than they may. If
+    /// the disk does not take them, they stay in memory.
+    pub fn move_to_disk(&self, txn_mgr: &TxnManager) {
+        if self.hot_bytes.load(Ordering::Relaxed) <= self.max_bytes {
+            return;
+        }
+        let Ok(mut mover) = self.mover.try_lock() else { return };
+        if mover.paused_until.is_some_and(|until| Instant::now() < until) {
+            return;
+        }
+        mover.paused_until = None;
+        // Not what nobody needs.
+        self.left_by_gc.store(0, Ordering::Relaxed);
+        self.gc(txn_mgr.oldest_needed_ts(), txn_mgr);
+        let target = self.max_bytes - self.max_bytes / 16;
+        let is_enough = || self.hot_bytes.load(Ordering::Relaxed) <= target;
+        while !is_enough() && matches!(self.move_run(&mut mover, txn_mgr), Ok(true)) {}
+        for _ in 0..VERSION_SHARDS / SHARDS_AT_ONCE {
+            if is_enough() {
+                return;
+            }
+            if self.move_shards(&mut mover, txn_mgr).is_err() {
+                break;
+            }
+        }
+        // With a limit of 0, what is open always takes too much.
+        if !is_enough() && self.max_bytes > 0 {
+            mover.paused_until = Some(Instant::now() + MOVE_PAUSE);
+        }
+    }
+
+    /// Writes a segment behind the others.
+    fn write_segment<'a>(
+        &self,
+        mover: &mut Mover,
+        source: Source,
+        versions: impl Iterator<Item = Version<'a>>,
+        committed: impl Fn(TxnId) -> Timestamp,
+    ) -> io::Result<Segment> {
+        // Nobody needs the segments in it anymore, or it is large enough.
+        mover.file.take_if(|file| Arc::strong_count(file) == 1 || mover.end >= FILE_BYTES);
+        let file = match &mover.file {
+            Some(file) => file.clone(),
+            None => {
+                mover.end = 0;
+                mover.file.insert(Arc::new(ColdFile::new(&self.dir)?)).clone()
+            }
+        };
+        mover.next_id += 1;
+        let segment = Segment::write(mover.next_id, source, &file, mover.end, versions, committed);
+        match &segment {
+            Ok(segment) => mover.end += segment.bytes,
+            Err(_) => mover.file = None,
+        }
+        segment
+    }
+
+    fn publish(&self, segment: Segment) {
+        self.cold_versions.fetch_add(segment.count, Ordering::Release);
+        self.cold.write().unwrap().push(Arc::new(segment));
+    }
+
+    /// Moves the oldest run of a committed transaction. Returns `false` if there is none.
+    fn move_run(&self, mover: &mut Mover, txn_mgr: &TxnManager) -> io::Result<bool> {
+        if !self.has_runs() {
+            return Ok(false);
+        }
+        let committed = |txn: TxnId| txn_mgr.commit_ts_of(txn).unwrap_or(0);
+        let segment = {
+            let runs = self.runs.read().unwrap();
+            let Some(run) = runs.iter().find(|run| txn_mgr.commit_ts_of(run.xmax).is_some()) else { return Ok(false) };
+            let version = |i: usize| Version {
+                table_id: run.table_id,
+                key: &run.keys[i],
+                xmin: run.xmins[i],
+                xmax: run.xmax,
+                seq: 0,
+                row: run.row(i),
+            };
+            self.write_segment(mover, Source::Run(run.id, run.keys.len()), run.present().map(version), committed)?
+        };
+        let Source::Run(id, _) = segment.source else { return Ok(false) };
+        self.publish(segment);
+        let mut runs = self.runs.write().unwrap();
+        if let Some(at) = runs.iter().position(|run| run.id == id) {
+            let run = runs.remove(at);
+            self.run_count.store(runs.len(), Ordering::Release);
+            self.hot_bytes.fetch_sub(run.bytes(), Ordering::Relaxed);
+            self.total_versions.fetch_sub(run.left, Ordering::Release);
+        }
+        Ok(true)
+    }
+
+    /// Moves the versions of committed transactions in the next few shards.
+    fn move_shards(&self, mover: &mut Mover, txn_mgr: &TxnManager) -> io::Result<()> {
+        let first = mover.next_shard;
+        mover.next_shard = (first + SHARDS_AT_ONCE) % VERSION_SHARDS;
+        let committed = |txn: TxnId| txn_mgr.commit_ts_of(txn).unwrap_or(0);
+        let mut found: Vec<(VersionKey, OldVersion)> = vec![];
+        let mut ends = vec![];
+        for (shard, next_seq) in self.shards[first..].iter().zip(&self.next_seqs[first..]).take(SHARDS_AT_ONCE) {
+            let shard = shard.read().unwrap();
+            ends.push(next_seq.load(Ordering::Relaxed));
+            for (key, chain) in &shard.chains {
+                let done = chain.as_slice().iter().filter(|v| txn_mgr.commit_ts_of(v.xmax).is_some());
+                found.extend(done.map(|v| (key.clone(), v.clone())));
+            }
+        }
+        if found.is_empty() {
+            return Ok(());
+        }
+        found.sort_unstable_by(|(a, v), (b, w)| (a.parts(), v.seq).cmp(&(b.parts(), w.seq)));
+        let versions = found.iter().map(|(key, v)| {
+            let (table_id, key) = key.parts();
+            Version { table_id, key, xmin: v.xmin, xmax: v.xmax, seq: v.seq, row: &v.row_bytes }
+        });
+        let segment = self.write_segment(mover, Source::Shards(first, ends), versions, committed)?;
+        self.publish(segment);
+        let mut moved: [HashMap<VersionKey, Vec<u64>, BuildHasherDefault<FxHasher>>; SHARDS_AT_ONCE] = Default::default();
+        for (key, version) in found {
+            let (table_id, bytes) = key.parts();
+            let shard = version_shard(table_id, bytes) - first;
+            moved[shard].entry(key).or_default().push(version.seq);
+        }
+        for (shard, moved) in self.shards[first..].iter().zip(moved) {
+            let mut shard = shard.write().unwrap();
+            let shard = &mut *shard;
+            for (key, seqs) in moved {
+                let Entry::Occupied(mut chain) = shard.chains.entry(key) else { continue };
+                let count = chain.get_mut().retain(|v| self.keep_or_free(v, !seqs.contains(&v.seq)));
+                if chain.get().is_empty() {
+                    chain.remove();
+                }
+                shard.versions -= count;
+                self.total_versions.fetch_sub(count, Ordering::Release);
+            }
+            shard.forget_removed();
+            shard.release_unused();
+        }
+        Ok(())
     }
 
     /// Number of versions removed by rollbacks so far. If it is the same before and after a reader has
     /// looked at an index and at this store, no version moved back into the index unnoticed.
     pub fn rollbacks(&self) -> u64 {
         self.rollbacks.load(Ordering::Acquire)
-    }
-
-    /// Replaces the row bytes of every version of `table_id`, for `ALTER TABLE`. Changes nothing if
-    /// `convert` fails. Nothing else may use the table meanwhile.
-    pub fn convert_rows<E>(
-        &self,
-        table_id: TableId,
-        convert: impl Fn(&[u8]) -> Result<Vec<u8>, E>,
-    ) -> Result<(), E> {
-        let of_table = |key: &VersionKey| match key {
-            VersionKey::Key8(tid, _) | VersionKey::Var(tid, _) => *tid == table_id,
-        };
-        let mut converted: HashMap<(usize, u64), Vec<u8>> = HashMap::new();
-        for (i, shard) in self.shards.iter().enumerate() {
-            let shard = shard.read().unwrap();
-            for (_, chain) in shard.chains.iter().filter(|(key, _)| of_table(key)) {
-                for v in chain.as_slice() {
-                    converted.insert((i, v.seq), convert(&v.row_bytes)?);
-                }
-            }
-        }
-        let mut converted_runs: HashMap<u64, (Vec<u8>, Vec<u32>)> = HashMap::new();
-        for run in self.runs.read().unwrap().iter().filter(|run| run.table_id == table_id) {
-            let (mut rows, mut ends) = (Vec::new(), Vec::new());
-            for i in 0..run.keys.len() {
-                if run.xmins[i] != REMOVED {
-                    rows.extend_from_slice(&convert(run.row(i))?);
-                }
-                ends.push(rows.len() as u32);
-            }
-            converted_runs.insert(run.id, (rows, ends));
-        }
-        for run in self.runs.write().unwrap().iter_mut() {
-            if let Some((rows, ends)) = converted_runs.remove(&run.id) {
-                (run.rows, run.ends) = (rows, ends);
-            }
-        }
-        for (i, shard) in self.shards.iter().enumerate() {
-            for chain in shard.write().unwrap().chains.values_mut() {
-                for v in chain.as_mut_slice() {
-                    if let Some(row) = converted.remove(&(i, v.seq)) {
-                        v.row_bytes = row.into();
-                    }
-                }
-            }
-        }
-        Ok(())
-    }
-
-    /// Key, superseding transaction and row of every version of `table_id` that a rollback may restore.
-    pub fn uncommitted_changes(
-        &self,
-        table_id: TableId,
-        txn_mgr: &TxnManager,
-    ) -> Vec<([u8; 8], TxnId, Vec<u8>)> {
-        let mut found = Vec::new();
-        if self.is_empty() {
-            return found;
-        }
-        let vis = txn_mgr.visibility_guard();
-        for run in self.runs.read().unwrap().iter() {
-            if run.table_id == table_id && matches!(vis.status_of(run.xmax), TxnStatus::Active) {
-                found.extend(run.present().map(|i| (run.keys[i], run.xmax, run.row(i).to_vec())));
-            }
-        }
-        for shard in &self.shards {
-            for (key, chain) in &shard.read().unwrap().chains {
-                let VersionKey::Key8(tid, key) = key else {
-                    continue;
-                };
-                if *tid != table_id {
-                    continue;
-                }
-                for v in chain.as_slice() {
-                    if matches!(vis.status_of(v.xmax), TxnStatus::Active) {
-                        found.push((*key, v.xmax, v.row_bytes.to_vec()));
-                    }
-                }
-            }
-        }
-        found
     }
 
     /// Number of versions ever added. If it is unchanged, `for_each_added` has nothing new.
@@ -622,13 +788,14 @@ impl VersionStore {
 
     /// Calls `f` with the versions of `table_id` (8-byte keys) added since the last call with the same
     /// `positions`, except those removed again. No locks are held during the calls. After an error the
-    /// next call may repeat some versions.
-    pub fn for_each_added<E>(
+    /// next call may repeat some versions, and so may this one if they are being moved to disk.
+    pub fn for_each_added<E: From<io::Error>>(
         &self,
         table_id: TableId,
         positions: &mut VersionPositions,
         mut f: impl FnMut(&[u8; 8], &[u8]) -> Result<(), E>,
     ) -> Result<(), E> {
+        let (seen_shards, seen_runs) = (positions.shards, positions.runs.clone());
         let mut found: Vec<([u8; 8], Arc<[u8]>)> = Vec::new();
         for ((shard, next_seq), position) in
             self.shards.iter().zip(&self.next_seqs).zip(&mut positions.shards)
@@ -656,10 +823,6 @@ impl VersionStore {
             }
             *position = next;
         }
-        if !self.has_runs() {
-            positions.runs.clear();
-            return Ok(());
-        }
         let lens: HashMap<u64, usize> = {
             let runs = self.runs.read().unwrap();
             runs.iter().filter(|run| run.table_id == table_id).map(|run| (run.id, run.keys.len())).collect()
@@ -685,10 +848,37 @@ impl VersionStore {
             }
             *seen = len;
         }
+        // Those that were moved before they were seen. After the others, so that none is missed.
+        if self.cold_versions.load(Ordering::Acquire) == 0 {
+            positions.cold.clear();
+            return Ok(());
+        }
+        let segments = self.cold.read().unwrap().clone();
+        positions.cold.retain(|id| segments.iter().any(|segment| segment.id == *id));
+        for segment in segments {
+            if positions.cold.contains(&segment.id) {
+                continue;
+            }
+            let is_new = match &segment.source {
+                Source::Shards(first, ends) => ends.iter().zip(&seen_shards[*first..]).any(|(end, seen)| end > seen),
+                // A run is moved after its last version was added.
+                Source::Run(id, len) => seen_runs.get(id).is_none_or(|seen| seen < len),
+            };
+            if is_new && segment.has_table(table_id) {
+                segment.for_each(table_id, |v| {
+                    let Ok(key) = <&[u8; 8]>::try_from(v.key) else { return Ok(()) };
+                    match segment.source {
+                        Source::Shards(..) if v.seq < seen_shards[version_shard(table_id, key)] => Ok(()),
+                        _ => f(key, v.row),
+                    }
+                })?;
+            }
+            positions.cold.insert(segment.id);
+        }
         Ok(())
     }
 
-    /// Calls `f` with those of `keys` that have older versions in `table_id`.
+    /// Calls `f` with those of `keys` that have older versions in `table_id`, and maybe with some others.
     pub fn for_each_with_versions(
         &self,
         table_id: TableId,
@@ -698,6 +888,9 @@ impl VersionStore {
         if self.is_empty() || keys.len() == 0 {
             return;
         }
+        let in_cold = |key: &[u8; 8]| {
+            self.cold_versions.load(Ordering::Acquire) != 0 && !self.cold_with(table_id, key, 0).is_empty()
+        };
         if keys.len() <= self.len() {
             for key in keys {
                 let in_chains = {
@@ -708,7 +901,7 @@ impl VersionStore {
                     let runs = self.runs.read().unwrap();
                     runs.iter().any(|run| run.position(table_id, &key).is_some())
                 };
-                if in_chains || (self.has_runs() && in_runs()) {
+                if in_chains || (self.has_runs() && in_runs()) || in_cold(&key) {
                     f(key);
                 }
             }
@@ -724,7 +917,7 @@ impl VersionStore {
                 _ => None,
             }));
         }
-        keys.filter(|key| changed.contains(key)).for_each(f);
+        keys.filter(|key| changed.contains(key) || in_cold(key)).for_each(f);
     }
 
     /// Announces index changes for `keys`. Autocommit writes commit first and update the indexes
@@ -757,7 +950,7 @@ impl VersionStore {
     /// Does nothing if there is probably little to drop, which `oldest_needed_ts` helps to tell.
     /// Returns the number of reclaimed versions.
     pub fn gc(&self, oldest_needed_ts: Timestamp, txn_mgr: &TxnManager) -> usize {
-        if self.total_versions.load(Ordering::Relaxed) == 0 {
+        if self.is_empty() {
             return 0;
         }
         let prev_wm = self.last_gc_watermark.load(Ordering::Acquire);
@@ -766,7 +959,7 @@ impl VersionStore {
         // there are so many new versions that looking at all takes no longer than adding those did.
         const ALWAYS_COLLECT: usize = 64;
         const MIN_GROWTH: usize = 1024;
-        let len = self.len();
+        let len = self.total_versions.load(Ordering::Relaxed);
         let grown = len >= MIN_GROWTH.max(2 * self.left_by_gc.load(Ordering::Relaxed));
         if oldest_needed_ts <= prev_wm && len > ALWAYS_COLLECT && !grown {
             return 0;
@@ -807,6 +1000,7 @@ impl VersionStore {
                 });
                 if !keep {
                     reclaimed += run.left;
+                    self.hot_bytes.fetch_sub(run.bytes(), Ordering::Relaxed);
                 }
                 keep
             });
@@ -821,7 +1015,7 @@ impl VersionStore {
                 continue;
             }
             chains.retain(|_, chain| {
-                let dropped = chain.retain(|v| needed(v.xmin, v.xmax));
+                let dropped = chain.retain(|v| self.keep_or_free(v, needed(v.xmin, v.xmax)));
                 reclaimed += dropped;
                 *versions -= dropped;
                 !chain.is_empty()
@@ -835,7 +1029,18 @@ impl VersionStore {
         if reclaimed > 0 {
             self.total_versions.fetch_sub(reclaimed, Ordering::Relaxed);
         }
-        self.left_by_gc.store(self.len(), Ordering::Relaxed);
+        self.left_by_gc.store(self.total_versions.load(Ordering::Relaxed), Ordering::Relaxed);
+        if self.cold_versions.load(Ordering::Acquire) != 0 {
+            let is_unneeded = |segment: &mut Arc<Segment>| !snapshots.see(segment.created, segment.superseded);
+            let unneeded: Vec<_> = self.cold.write().unwrap().extract_if(.., is_unneeded).collect();
+            let count: usize = unneeded.iter().map(|segment| segment.count).sum();
+            self.cold_versions.fetch_sub(count, Ordering::Release);
+            reclaimed += count;
+            drop(unneeded);
+            if let (true, Ok(mut mover)) = (self.cold.read().unwrap().is_empty(), self.mover.try_lock()) {
+                mover.file = None;
+            }
+        }
         self.last_gc_watermark
             .fetch_max(oldest_needed_ts, Ordering::Release);
         reclaimed
@@ -862,7 +1067,7 @@ mod tests {
             previous = writer.txn_id;
         }
         for (value, reader) in &readers {
-            assert_eq!(store.find_visible(1, &key(5), reader, &txns), Some(vec![*value]));
+            assert_eq!(store.find_visible(1, &key(5), reader, &txns).unwrap(), Some(vec![*value]));
         }
         let aborted = txns.begin();
         store.push_old_version(1, &key(5), previous, aborted.txn_id, vec![9]);
@@ -939,8 +1144,8 @@ mod tests {
                 for snapshot in open.iter().copied().chain(reads.iter().map(|read| **read)) {
                     for i in 0..ROWS {
                         assert_eq!(
-                            collected.find_visible(1, &key(i), &snapshot, &txns),
-                            complete.find_visible(1, &key(i), &snapshot, &txns),
+                            collected.find_visible(1, &key(i), &snapshot, &txns).unwrap(),
+                            complete.find_visible(1, &key(i), &snapshot, &txns).unwrap(),
                             "step {step}, row {i}"
                         );
                     }
@@ -969,7 +1174,7 @@ mod tests {
         }
         assert!(most <= 2000, "{most} versions");
         for i in 0..1000u64 {
-            assert_eq!(store.find_visible(1, &i.to_be_bytes(), &old, &txns), Some(vec![0]));
+            assert_eq!(store.find_visible(1, &i.to_be_bytes(), &old, &txns).unwrap(), Some(vec![0]));
         }
         txns.end_read_only(old.txn_id);
         store.gc(txns.oldest_needed_ts(), &txns);
@@ -990,7 +1195,7 @@ mod tests {
             store
                 .for_each_added(1, positions, |key, row| {
                     rows.push((*key, row.to_vec()));
-                    Ok::<_, ()>(())
+                    Ok::<_, io::Error>(())
                 })
                 .unwrap();
             rows.sort();
@@ -1027,19 +1232,13 @@ mod tests {
                 for i in (0..ROWS + 5).step_by(37) {
                     for table in [1, 2] {
                         assert_eq!(
-                            runs.find_visible(table, &key(i), reader, &txns),
-                            single.find_visible(table, &key(i), reader, &txns),
+                            runs.find_visible(table, &key(i), reader, &txns).unwrap(),
+                            single.find_visible(table, &key(i), reader, &txns).unwrap(),
                             "{what}: row {i}"
                         );
                     }
                 }
             }
-            let uncommitted = |store: &VersionStore| {
-                let mut rows = store.uncommitted_changes(1, &txns);
-                rows.sort();
-                rows
-            };
-            assert_eq!(uncommitted(&runs), uncommitted(&single), "{what}");
             for count in [50, 3 * ROWS] {
                 let found = |store: &VersionStore| {
                     let mut found = Vec::new();
@@ -1067,11 +1266,6 @@ mod tests {
         (ROWS - 700..ROWS).rev().for_each(undo);
         (ROWS - 1300..ROWS - 1000).rev().for_each(undo);
         same("and a part of the rest", &readers);
-        for store in [&runs, &single] {
-            store.convert_rows(1, |row| Ok::<_, ()>([row, b"new"].concat())).unwrap();
-            assert!(store.convert_rows(1, |_| Err::<Vec<u8>, _>(())).is_err());
-        }
-        same("converted", &readers);
         txns.end_read_only(readers.remove(0).txn_id);
         for store in [&runs, &single] {
             store.gc(txns.oldest_needed_ts(), &txns);
@@ -1091,5 +1285,146 @@ mod tests {
         let writer = txns.begin();
         let placed = (0..1000u64).rev().filter(|&i| runs.push_to_run(1, key(i), 0, writer.txn_id, b"x")).count();
         assert_eq!((placed, runs.len()), (256, 256));
+    }
+
+    #[test]
+    fn versions_on_disk_answer_like_those_in_memory() {
+        const ROWS: u64 = 3000;
+        let txns = TxnManager::new(1);
+        // The first one moves everything that is committed as soon as anything is.
+        let (small, large) = (VersionStore::with_limit(0, std::env::temp_dir()), VersionStore::new());
+        let mut state = 0x2545_F491_4F6C_DD1Du64;
+        let mut random = move |n: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state % n
+        };
+        let mut current: HashMap<(TableId, Vec<u8>), (TxnId, Vec<u8>)> = HashMap::new();
+        let mut open: Vec<Snapshot> = vec![];
+        let (mut seen_small, mut seen_large) = (VersionPositions::default(), VersionPositions::default());
+        let (mut added_small, mut added_large) = (HashSet::new(), HashSet::new());
+        let (mut moved, mut dropped) = (0, 0);
+        for step in 0..400u64 {
+            if open.len() < 4 && random(3) == 0 {
+                open.push(txns.begin());
+            }
+            let writer = txns.begin();
+            let table = 1 + random(2) as TableId;
+            let in_run = random(4) == 0;
+            let undone = random(5) == 0;
+            let first = random(ROWS);
+            let mut changed = vec![];
+            for i in 0..random(400) {
+                // Text keys too, and long rows.
+                let n = if in_run { first + i } else { random(ROWS) };
+                let key = if !in_run && n % 7 == 0 { format!("key {n}").into_bytes() } else { n.to_be_bytes().to_vec() };
+                let (xmin, row) = current.get(&(table, key.clone())).cloned().unwrap_or_default();
+                if xmin == writer.txn_id || changed.contains(&key) {
+                    continue;
+                }
+                for store in [&small, &large] {
+                    let is_in_run = in_run && store.push_to_run(table, key[..].try_into().unwrap(), xmin, writer.txn_id, &row);
+                    assert_eq!(is_in_run, in_run);
+                    if !in_run {
+                        store.push_old_version(table, &key, xmin, writer.txn_id, &row[..]);
+                    }
+                }
+                changed.push(key);
+            }
+            // While the transaction is open, others may move theirs.
+            small.move_to_disk(&txns);
+            if undone {
+                for key in changed.iter().rev() {
+                    for store in [&small, &large] {
+                        if in_run {
+                            assert_eq!(store.last_in_run(table, writer.txn_id).map(|v| v.0.to_vec()), Some(key.clone()));
+                            store.remove_last_from_run(table, writer.txn_id);
+                        } else {
+                            assert!(store.pop_version_by_xmax(table, key, writer.txn_id).is_some());
+                        }
+                    }
+                }
+                txns.abort(writer.txn_id);
+            } else {
+                for key in changed {
+                    let len = if random(50) == 0 { 20_000 } else { random(60) as usize };
+                    current.insert((table, key), (writer.txn_id, vec![step as u8; len]));
+                }
+                txns.commit(writer.txn_id);
+            }
+            if random(4) != 0 {
+                small.move_to_disk(&txns);
+                small.mover.lock().unwrap().paused_until = None;
+                moved = moved.max(small.on_disk().0);
+            }
+            if random(3) == 0 {
+                for (store, positions, added) in [(&small, &mut seen_small, &mut added_small), (&large, &mut seen_large, &mut added_large)] {
+                    store.for_each_added(1, positions, |key, row| {
+                        added.insert((*key, row.to_vec()));
+                        Ok::<_, io::Error>(())
+                    }).unwrap();
+                }
+            }
+            if random(6) == 0 && !open.is_empty() {
+                let ended = open.remove(random(open.len() as u64) as usize);
+                txns.end_read_only(ended.txn_id);
+                dropped += small.gc(txns.oldest_needed_ts(), &txns);
+            }
+            if step % 10 == 0 {
+                for snapshot in &open {
+                    for n in (random(5)..ROWS).step_by(5) {
+                        for key in [n.to_be_bytes().to_vec(), format!("key {n}").into_bytes()] {
+                            for table in [1, 2] {
+                                let find = |store: &VersionStore| store.find_visible(table, &key, snapshot, &txns).unwrap();
+                                assert_eq!(find(&small), find(&large), "step {step}, row {n}");
+                            }
+                        }
+                    }
+                }
+                for count in [30, 20 * ROWS] {
+                    let with = |store: &VersionStore| {
+                        let mut found = HashSet::new();
+                        let keys: Vec<_> = (0..count).map(|n| n.to_be_bytes()).collect();
+                        store.for_each_with_versions(1, keys.into_iter(), |key| { found.insert(key); });
+                        found
+                    };
+                    let of_small = with(&small);
+                    // Those that no snapshot sees may be gone from the first one.
+                    let needed = with(&large).into_iter().filter(|key| {
+                        open.iter().any(|s| large.find_visible(1, key, s, &txns).unwrap().is_some())
+                    });
+                    needed.for_each(|key| assert!(of_small.contains(&key)));
+                }
+            }
+        }
+        assert!(moved > 2000 && dropped > 2000, "{moved} moved, {dropped} dropped");
+        // A version that was never seen may have been dropped first, but nothing else may be missing.
+        assert!(added_small.is_subset(&added_large) && added_small.len() > 2000);
+        open.iter().for_each(|snapshot| txns.end_read_only(snapshot.txn_id));
+        small.gc(txns.oldest_needed_ts(), &txns);
+        assert!(small.is_empty() && small.on_disk() == (0, 0) && small.approx_bytes() == 0);
+        assert_eq!(small.hot_bytes.load(Ordering::Relaxed), 0);
+        assert!(small.mover.lock().unwrap().file.is_none());
+    }
+
+    #[test]
+    fn versions_stay_in_memory_if_the_disk_does_not_take_them() {
+        let store = VersionStore::with_limit(0, "/no/such/directory".into());
+        let txns = TxnManager::new(1);
+        let reader = txns.begin();
+        let writer = txns.begin();
+        for i in 0..1000u64 {
+            store.push_old_version(1, &i.to_be_bytes(), 0, writer.txn_id, vec![i as u8]);
+            assert!(store.push_to_run(2, i.to_be_bytes(), 0, writer.txn_id, &[i as u8]));
+        }
+        txns.commit(writer.txn_id);
+        store.move_to_disk(&txns);
+        assert_eq!((store.len(), store.on_disk().0), (2000, 0));
+        for i in 0..1000u64 {
+            for table in [1, 2] {
+                assert_eq!(store.find_visible(table, &i.to_be_bytes(), &reader, &txns).unwrap(), Some(vec![i as u8]));
+            }
+        }
     }
 }

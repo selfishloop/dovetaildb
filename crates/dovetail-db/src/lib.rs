@@ -71,6 +71,9 @@ pub struct DatabaseOptions {
     /// How long a statement waits for the locks of other transactions, unless its session has set
     /// `lock_timeout` (default: 5 seconds). Deadlocks end after this time too.
     pub lock_wait: std::time::Duration,
+    /// Memory for old versions of rows, which others have changed while a transaction that still sees them is
+    /// open (default: 64 MiB). More of them go to temporary files next to the database.
+    pub old_versions_bytes: usize,
 }
 
 /// How long a checkpoint keeps new write transactions waiting for the running ones.
@@ -89,6 +92,7 @@ impl Default for DatabaseOptions {
             read_only: false,
             encryption_key: None,
             lock_wait: std::time::Duration::from_secs(5),
+            old_versions_bytes: 64 << 20,
         }
     }
 }
@@ -351,7 +355,7 @@ impl Database {
             activities: Default::default(),
             idle_clients: Mutex::default(),
             opened_at: dovetail_common::datetime::now_micros(),
-            version_store: VersionStore::new(),
+            version_store: VersionStore::with_limit(opts.old_versions_bytes, db_path.parent().map(Path::to_owned).unwrap_or_default()),
             logged_keys: AtomicUsize::new(dict.len()),
             json_dict: dict,
             logging_keys: Mutex::new(()),

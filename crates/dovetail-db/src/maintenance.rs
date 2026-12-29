@@ -117,6 +117,7 @@ impl Database {
         if versions >= MIN_VERSIONS || (versions > 0 && !self.txn_mgr.has_active_txns()) {
             let oldest = self.txn_mgr.oldest_needed_ts();
             let _ = self.version_store.gc(oldest, &self.txn_mgr);
+            self.version_store.move_to_disk(&self.txn_mgr);
             if self.version_store.is_empty() {
                 self.clear_old_index_keys();
             }
@@ -316,6 +317,7 @@ impl Database {
             read_only: false,
             encryption_key: self.encryption_key,
             lock_wait: self.lock_wait,
+            old_versions_bytes: DatabaseOptions::default().old_versions_bytes,
         };
         let backup = Database::open(target, backup_opts)?;
         let backup_res: Result<(u64, std::fs::File)> = (|| {

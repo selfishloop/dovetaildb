@@ -703,7 +703,7 @@ impl Database {
                 return Ok(Some(bytes));
             }
             let tid = entry.schema.table_id;
-            let old = self.version_store.find_visible(tid, key, snapshot, &self.txn_mgr);
+            let old = self.version_store.find_visible(tid, key, snapshot, &self.txn_mgr)?;
             // A rollback puts the old version back into the tree and then removes it from the store.
             // If one did so between the two lookups, both missed it.
             if old.is_some() || self.version_store.rollbacks() == rollbacks {
@@ -721,7 +721,7 @@ impl Database {
         snapshot: &Snapshot,
     ) -> Result<Option<Vec<u8>>> {
         let tid = entry.schema.table_id;
-        match self.version_store.find_visible(tid, key, snapshot, &self.txn_mgr) {
+        match self.version_store.find_visible(tid, key, snapshot, &self.txn_mgr)? {
             Some(old) => Ok(Some(old)),
             None => self.row_bytes_at_snapshot(entry, key, snapshot),
         }

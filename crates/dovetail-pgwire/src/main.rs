@@ -21,6 +21,8 @@ fn print_usage() {
     println!("  --cache-size <SIZE>       Memory for pages of each database, e.g. 256MB or 1GB (default: 128MB)");
     println!("  --checkpoint-size <SIZE>  Size of the log at which changes are brought to the database file (default: 64MB).");
     println!("                            More means fewer writes, but a larger log and a longer start after a crash");
+    println!("  --old-rows-size <SIZE>    Memory for old versions of rows that open transactions still see (default: 64MB).");
+    println!("                            More of them go to temporary files next to the database");
     println!("  --read-only               Open database in shared read-only mode");
     println!("  --log-queries             Log incoming SQL queries and errors to stderr");
     println!("  --no-allocator-tuning     Disable automatic Linux/glibc M_ARENA_MAX tuning and memory trimming (or set DOVETAIL_DISABLE_ALLOCATOR_TUNING=1)");
@@ -228,6 +230,7 @@ fn spawn_memory_trimmer() {
 const PAGE_BYTES: u64 = 16 << 10;
 const MIN_CACHE_BYTES: u64 = 4 << 20;
 const MIN_CHECKPOINT_BYTES: u64 = 1 << 20;
+const MIN_OLD_ROWS_BYTES: u64 = 1 << 20;
 /// More than a program that has the database inside gets: a server has many clients, and more memory.
 const DEFAULT_CACHE_BYTES: u64 = 128 << 20;
 const DEFAULT_CHECKPOINT_BYTES: u64 = 64 << 20;
@@ -376,6 +379,10 @@ fn main() {
             "--checkpoint-size" => {
                 i += 1;
                 db_opts.wal_checkpoint_threshold_bytes = size_option("--checkpoint-size", args.get(i), MIN_CHECKPOINT_BYTES);
+            }
+            "--old-rows-size" => {
+                i += 1;
+                db_opts.old_versions_bytes = size_option("--old-rows-size", args.get(i), MIN_OLD_ROWS_BYTES) as usize;
             }
             "--read-only" => {
                 db_opts.read_only = true;

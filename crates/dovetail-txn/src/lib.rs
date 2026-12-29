@@ -1,3 +1,4 @@
+mod cold_versions;
 pub mod lock_manager;
 pub mod snapshot;
 mod status_table;
@@ -37,22 +38,22 @@ mod tests {
         // While T2 is uncommitted:
         // - R1 cannot see T2's new version, and MUST see v1 from VersionStore!
         assert!(!tm.is_visible(s2.txn_id, 0, &r1));
-        assert_eq!(vs.find_visible(1, b"k1", &r1, &tm).unwrap()[16..24], 100i64.to_le_bytes());
+        assert_eq!(vs.find_visible(1, b"k1", &r1, &tm).unwrap().unwrap()[16..24], 100i64.to_le_bytes());
         // - T2 sees its own new version, NOT v1!
         assert!(tm.is_visible(s2.txn_id, 0, &s2));
-        assert!(vs.find_visible(1, b"k1", &s2, &tm).is_none());
+        assert!(vs.find_visible(1, b"k1", &s2, &tm).unwrap().is_none());
 
         // T2 commits!
         tm.commit(s2.txn_id);
 
         // R1 (started before T2 committed) STILL sees v1 (Repeatable Read / Snapshot Isolation!)
         assert!(!tm.is_visible(s2.txn_id, 0, &r1));
-        assert!(vs.find_visible(1, b"k1", &r1, &tm).is_some());
+        assert!(vs.find_visible(1, b"k1", &r1, &tm).unwrap().is_some());
 
         // New reader R2 sees T2's committed v2!
         let r2 = tm.begin();
         assert!(tm.is_visible(s2.txn_id, 0, &r2));
-        assert!(vs.find_visible(1, b"k1", &r2, &tm).is_none());
+        assert!(vs.find_visible(1, b"k1", &r2, &tm).unwrap().is_none());
 
         // GC cannot reclaim v1 while R1 is still active
         assert_eq!(vs.gc(tm.oldest_needed_ts(), &tm), 0);

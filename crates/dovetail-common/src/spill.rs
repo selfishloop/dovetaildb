@@ -6,6 +6,7 @@
 use std::fs::File;
 use std::hash::{BuildHasher, Hasher, RandomState};
 use std::io;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::SystemTime;
@@ -99,8 +100,12 @@ pub struct TemporaryFile {
 
 impl TemporaryFile {
     pub fn new() -> io::Result<TemporaryFile> {
+        Self::new_in(&std::env::temp_dir())
+    }
+
+    pub fn new_in(dir: &Path) -> io::Result<TemporaryFile> {
         let cipher = IS_ENCRYPTED.load(Ordering::Acquire).then(Cipher::new);
-        Ok(TemporaryFile { file: temporary_file()?, cipher, parts: vec![(0, 0)], versions: 1, end: 0 })
+        Ok(TemporaryFile { file: temporary_file(dir)?, cipher, parts: vec![(0, 0)], versions: 1, end: 0 })
     }
 
     /// Writes behind the first `at` bytes. What stood there before is gone.
@@ -163,9 +168,9 @@ impl io::Read for FileReader<'_> {
 /// Creates a file that has no name that could be left behind: the system removes it when the handle
 /// is closed, also after a crash. It is opened only once, because opening a file is slow on Windows,
 /// above all one that was just written.
-fn temporary_file() -> io::Result<File> {
+fn temporary_file(dir: &Path) -> io::Result<File> {
     let name = format!("dovetail_{}_{}.tmp", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
-    let path = std::env::temp_dir().join(name);
+    let path = dir.join(name);
     let mut options = std::fs::OpenOptions::new();
     options.create(true).truncate(true).read(true).write(true);
     #[cfg(windows)]
