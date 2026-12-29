@@ -160,7 +160,7 @@ fn run_step(plan: &Plan, parent: Option<&Scope>, env: &Env, takes: bool, sink: E
             if left == Some(0) {
                 return Ok(true);
             }
-            if let (Some(left), true) = (left, begins_with_join(input)) {
+            if let (Some(left), true) = (left, uses_wanted(input)) {
                 env.wanted.set(Some(left.saturating_add(skip)));
             }
             let mut last_key = vec![];
@@ -374,6 +374,7 @@ fn read_scan(
     removed: &mut u64,
     sink: Emit,
 ) -> Result<bool> {
+    let wanted = env.wanted.take().filter(|_| scan.filter.is_none());
     let access = scan.access.map(&mut |e| eval_owned(e, &Scope::new(row, parent), env))?;
     let (is_sure, removed_early) = (Cell::new(false), Cell::new(0));
     let (checks, unchecked) = checks_of(scan, env);
@@ -391,6 +392,7 @@ fn read_scan(
         checks: &checks,
         removed: &removed_early,
         is_sure: &is_sure,
+        wanted,
     };
     let frozen = env.frozen.borrow().get(&scan.table.oid).cloned();
     if let Some(rows) = frozen {
@@ -673,12 +675,13 @@ fn run_set_operation(
 }
 
 /// If the first thing that the plan does is to run a join, whose rows it gives one by one.
-fn begins_with_join(plan: &Plan) -> bool {
+/// If the plan begins with a join or a scan that can make use of the number of rows that are wanted.
+fn uses_wanted(plan: &Plan) -> bool {
     let mut plan = plan;
     loop {
         plan = match plan {
             Plan::Project { input, .. } | Plan::Filter { input, .. } | Plan::Truncate { input, .. } => input,
-            Plan::Source { source, .. } => return is_join(source),
+            Plan::Source { source, .. } => return is_join(source) || matches!(**source, Source::Scan(_)),
             _ => return false,
         }
     }

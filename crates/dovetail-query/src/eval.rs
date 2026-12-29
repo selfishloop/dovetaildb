@@ -52,6 +52,8 @@ pub struct ScanRequest<'a> {
     /// and count them in `removed`.
     pub checks: &'a [Check],
     pub removed: &'a Cell<u64>,
+    /// How many rows are wanted, if that is known.
+    pub wanted: Option<usize>,
     /// To be set before the filter is called: if `access` alone tells that the row matches its condition,
     /// or all `checks` hold. The filter then only looks at the other conditions.
     pub is_sure: &'a Cell<bool>,
@@ -137,7 +139,7 @@ pub struct Env<'a> {
     pub(crate) partners: RefCell<IdMap<usize, Partners>>,
     /// How often an index was used in place of the hash table with this number.
     lookups: RefCell<IdMap<usize, u64>>,
-    /// For the join that begins next: how many of its rows are perhaps enough.
+    /// For the join or scan that begins next: how many of its rows are perhaps enough.
     pub(crate) wanted: Cell<Option<usize>>,
     /// Rows of tables, with their keys, as they were before the statement changed them; by OID.
     pub(crate) frozen: RefCell<IdMap<i64, Rc<Vec<Row>>>>,
@@ -257,6 +259,7 @@ impl<'a> Env<'a> {
             checks: &[],
             removed: &Cell::new(0),
             is_sure: &Cell::new(false),
+            wanted: None,
         };
         let (mut rows, mut row) = (vec![], vec![Value::Null; count + 1]);
         self.db.scan(&request, &mut row, &mut |_| Ok(true), &mut |row| {

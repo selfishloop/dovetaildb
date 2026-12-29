@@ -28,6 +28,8 @@ const MAX_ROWS: usize = 4096;
 const FIRST_ROWS: usize = 16;
 /// About as many bytes as these rows may have together.
 const MAX_BYTES: usize = 1 << 20;
+/// Memory for the first rows.
+const FIRST_BYTES: usize = 8 << 10;
 /// Rows that are looked up at once.
 const LOOKUP_ROWS: usize = 256;
 
@@ -114,6 +116,11 @@ impl Reader<'_> {
             if self.request.has_filter && !filter(row)? {
                 return Ok(());
             }
+        }
+        if self.bytes.capacity() == 0 {
+            // Room for the first rows at once, instead of growing with each of them.
+            self.bytes.reserve((self.room * (bytes.len() + 8)).min(FIRST_BYTES).max(bytes.len()));
+            self.found.reserve(self.room);
         }
         self.bytes.extend_from_slice(bytes);
         self.found.push(Found::Row(key, self.bytes.len()));
@@ -490,7 +497,7 @@ impl QueryDatabase for Part<'_> {
     }
 
     fn scan(&self, request: &ScanRequest, row: &mut Row, filter: Filter, emit: Emit) -> Result<()> {
-        let mut reader = Reader { db: self.db, entry: self.entry, snapshot: self.snapshot, request, found: vec![], bytes: vec![], room: FIRST_ROWS, is_done: false, unsure: None };
+        let mut reader = Reader { db: self.db, entry: self.entry, snapshot: self.snapshot, request, found: vec![], bytes: vec![], room: request.wanted.map_or(FIRST_ROWS, |n| n.clamp(1, FIRST_ROWS)), is_done: false, unsure: None };
         reader.scan(self.start.as_deref(), self.end.as_deref(), row, filter, emit)
     }
 
@@ -623,7 +630,7 @@ impl Database {
         filter: Filter,
         emit: Emit,
     ) -> Result<()> {
-        let mut reader = Reader { db: self, entry, snapshot, request, found: vec![], bytes: vec![], room: FIRST_ROWS, is_done: false, unsure: None };
+        let mut reader = Reader { db: self, entry, snapshot, request, found: vec![], bytes: vec![], room: request.wanted.map_or(FIRST_ROWS, |n| n.clamp(1, FIRST_ROWS)), is_done: false, unsure: None };
         let type_of = |column: usize| request.table.type_of(column);
         let padded = with_blanks(request.table, request.access)?;
         let keys = match padded.as_ref().unwrap_or(request.access) {

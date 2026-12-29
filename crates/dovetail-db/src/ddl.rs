@@ -462,6 +462,7 @@ impl<'d> Ddl<'d> {
             checks: &[],
             removed: &Cell::new(0),
             is_sure: &Cell::new(false),
+            wanted: None,
         };
         let snapshot = self.cx().snapshot;
         let mut row = vec![Value::Null; width + 1];
@@ -540,6 +541,7 @@ impl<'d> Ddl<'d> {
             checks: &[],
             removed: &Cell::new(0),
             is_sure: &Cell::new(false),
+            wanted: None,
         };
         let snapshot = self.cx().snapshot;
         let mut row = vec![Value::Null; width + 1];

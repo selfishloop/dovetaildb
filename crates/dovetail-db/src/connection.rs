@@ -140,6 +140,10 @@ impl Sink for QueryResult {
     }
 
     fn row(&mut self, row: &mut Vec<Value>, _: &dyn Names) -> Result<bool> {
+        if self.rows.len() == 1 {
+            // More than one row: probably some more.
+            self.rows.reserve(15);
+        }
         self.rows.push(std::mem::take(row));
         Ok(true)
     }
