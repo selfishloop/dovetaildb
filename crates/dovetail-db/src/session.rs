@@ -27,7 +27,7 @@ use crate::catalog::{quote_name, Catalog, Change, Position, Sequence, TableEntry
 use crate::read::Part;
 use crate::rules::{plan_table, storage_of, Rules};
 use crate::tx::{Held, Tx};
-use crate::write::CompiledTriggers;
+use crate::write::{CompiledTriggers, KeptLookups};
 use crate::{system, Database};
 
 /// Settings that every session starts with.
@@ -190,6 +190,8 @@ pub(crate) struct Session {
     /// If the transaction may have advisory locks.
     pub has_locked: Cell<bool>,
     pub triggers: RefCell<CompiledTriggers>,
+    /// How foreign keys find rows.
+    pub lookups: RefCell<KeptLookups>,
     /// Where the running statement notes what it does, for `EXPLAIN ANALYZE`.
     pub profile: RefCell<Option<Arc<Profile>>>,
     /// What the transaction wants of channels when it commits.
@@ -284,6 +286,7 @@ impl Session {
             last_sequence: Cell::new(None),
             has_locked: Cell::new(false),
             triggers: RefCell::default(),
+            lookups: RefCell::default(),
             profile: RefCell::default(),
             requests: RefCell::default(),
             is_listening: Cell::new(false),
@@ -308,6 +311,7 @@ impl Session {
             last_sequence: self.last_sequence.clone(),
             has_locked: Cell::new(false),
             triggers: RefCell::default(),
+            lookups: RefCell::default(),
             profile: RefCell::default(),
             requests: RefCell::default(),
             is_listening: Cell::new(false),

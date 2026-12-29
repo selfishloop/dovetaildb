@@ -164,6 +164,19 @@ pub(crate) struct Compiled {
 /// catalog and the definition of the table.
 pub(crate) type CompiledTriggers = HashMap<u32, (u64, u64, Arc<Compiled>)>;
 
+/// How a session finds rows by the values of some columns, by the definition of the table, the columns and the
+/// types of the values.
+pub(crate) type KeptLookups = HashMap<(u64, Vec<usize>, Vec<SqlType>), Arc<Lookup>>;
+
+/// More than so many are not kept.
+const MOST_LOOKUPS: usize = 256;
+
+pub(crate) struct Lookup {
+    plan: Plan,
+    used: Vec<(u64, Arc<TableEntry>)>,
+    settings: Arc<PlanSettings>,
+}
+
 fn compile(entry: &TableEntry, trigger: &Trigger) -> Result<Compiled> {
     for column in &trigger.columns {
         if entry.schema.column_index(column).is_none() {
@@ -358,6 +371,11 @@ fn pick(row: &[Value], columns: &[usize]) -> Vec<Value> {
     columns.iter().map(|c| row[*c].clone()).collect()
 }
 
+/// The same from the bytes of a row, without the other values.
+fn pick_from(row: &RowView, columns: &[usize]) -> Vec<Value> {
+    columns.iter().map(|c| row.get_value(*c).to_owned()).collect()
+}
+
 fn has_null(values: &[Value]) -> bool {
     values.iter().any(|v| *v == Value::Null)
 }
@@ -458,8 +476,8 @@ pub(crate) fn rewrite(db: &Database, tx: &mut Tx, entry: &Arc<TableEntry>, plan:
 #[derive(Default)]
 struct Known {
     compiled: RefCell<HashMap<u32, Arc<Compiled>>>,
-    /// How to find rows by the values of some columns, by the definition of the table.
-    lookups: RefCell<HashMap<(u64, Vec<usize>, Vec<SqlType>), Rc<Plan>>>,
+    /// The foreign keys that refer to a table, by its number.
+    references: RefCell<HashMap<u32, Rc<Vec<(Arc<TableEntry>, usize)>>>>,
 }
 
 pub(crate) struct Writer<'w> {
@@ -802,7 +820,14 @@ impl<'w> Writer<'w> {
 
     /// [`rewrite`] for a plan that gives rows in the order of their keys. They are changed a few
     /// pages at a time, and their new form is made while the old one is on its page.
-    fn rewrite_all(&mut self, entry: &Arc<TableEntry>, plan: &Plan, update: Option<(&[usize], &Rules)>, env: &Env) -> Result<Option<u64>> {
+    fn rewrite_all(
+        &mut self,
+        entry: &Arc<TableEntry>,
+        plan: &Plan,
+        update: Option<(&[usize], &Rules)>,
+        checks: &[ViewCheck],
+        env: &Env,
+    ) -> Result<Option<u64>> {
         let start = env.profile.as_ref().map(|_| Instant::now());
         /// Bytes of new rows that are kept before they are written.
         const MAX_BYTES: usize = 1 << 20;
@@ -811,7 +836,7 @@ impl<'w> Writer<'w> {
         let exprs = &exprs[1..][..update.map_or(0, |(columns, _)| columns.len())];
         if update.is_some_and(|(columns, rules)| !rules.are_pure || entry.key.is_some_and(|k| columns.contains(&k)))
             || (scan.offset, scan.key_slot) != (0, Some(count))
-            || !scan.filter.iter().chain(exprs).all(Expr::is_pure)
+            || !scan.filter.iter().chain(exprs).chain(conditions(checks)).all(Expr::is_pure)
         {
             return Ok(None);
         }
@@ -821,7 +846,7 @@ impl<'w> Writer<'w> {
         let all: Vec<usize> = (0..count).filter(|c| !first.contains(c)).collect();
         // The other columns are only needed if the row must be made anew.
         let mut is_used = vec![false; count + 1];
-        exprs.iter().for_each(|e| e.columns(&mut |c| is_used[c] = true));
+        exprs.iter().chain(conditions(checks)).for_each(|e| e.columns(&mut |c| is_used[c] = true));
         let (used, unused): (Vec<usize>, Vec<usize>) = all.into_iter().partition(|c| is_used[*c]);
         let (id, snapshot) = (self.tx.id(), self.tx.snapshot);
         let mut row = vec![Value::Null; count + 1];
@@ -852,6 +877,11 @@ impl<'w> Writer<'w> {
                     values.push(eval_owned(e, &Scope::new(&row, None), env)?);
                 }
                 if rules.allow_numbers() && view.push_changed(id, columns.iter().copied().zip(&values), &mut rows.bytes) {
+                    if !checks.is_empty() {
+                        // The next row brings its own values again for all columns that are used.
+                        columns.iter().zip(values.drain(..)).for_each(|(c, v)| row[*c] = v);
+                        check_views(checks, &row, env)?;
+                    }
                     values.clear();
                     rows.ends.push(rows.bytes.len());
                     rows.keys.push(encode_i64_key(key));
@@ -861,6 +891,7 @@ impl<'w> Writer<'w> {
                 columns.iter().zip(values.drain(..)).for_each(|(c, v)| row[*c] = v);
                 rules.generate(&mut row, env)?;
                 rules.check(entry, &row, env)?;
+                check_views(checks, &row, env)?;
                 encode_row(&entry.schema, id, 0, &row[..count], &mut rows.last)?;
             }
             rows.push(encode_i64_key(key));
@@ -917,8 +948,9 @@ impl<'w> Writer<'w> {
         run_subqueries_first(exprs_of(&update.returning).chain(conditions(&update.checks)), &update.table, env)?;
         self.tx.write_to(self.cx.db, &entry)?;
         let mut written = Written { affected: 0, rows: vec![] };
-        // Rows that views check are written one by one.
-        let is_plain = update.returning.is_none() && update.checks.is_empty() && self.is_plain(&entry);
+        let may_rewrite = update.returning.is_none() && self.is_plain(&entry);
+        // Rows that views check are written one by one, unless they can be checked before.
+        let is_plain = may_rewrite && update.checks.is_empty();
         let (plan_of, start) = (&update.plan, env.profile.as_ref().map(|_| Instant::now()));
         if let Some(plan) = update.plan.by_key().filter(|_| self.changed.is_none()) {
             if is_plain {
@@ -944,8 +976,8 @@ impl<'w> Writer<'w> {
         let keeps_key = !entry.key.is_some_and(|k| update.columns.contains(&k));
         if update.has_old && keeps_key && self.changed.is_none() && self.is_alone(&entry) {
             // Rows are written while others are still being read.
-            if is_plain {
-                if let Some(affected) = self.rewrite_all(&entry, &update.plan, Some((&update.columns, &rules)), env)? {
+            if may_rewrite {
+                if let Some(affected) = self.rewrite_all(&entry, &update.plan, Some((&update.columns, &rules)), &update.checks, env)? {
                     written.affected = affected;
                     return Ok(written);
                 }
@@ -1049,7 +1081,7 @@ impl<'w> Writer<'w> {
         if delete.returning.is_none() && delete.plan.is_in_key_order() && self.changed.is_none() && self.is_alone(&entry) {
             let is_plain = self.is_plain(&entry);
             if is_plain {
-                if let Some(affected) = self.rewrite_all(&entry, &delete.plan, None, env)? {
+                if let Some(affected) = self.rewrite_all(&entry, &delete.plan, None, &[], env)? {
                     written.affected = affected;
                     return Ok(written);
                 }
@@ -1437,7 +1469,14 @@ impl<'w> Writer<'w> {
 
     /// Others may refer to the old values of the row, which has been changed already.
     fn lose(&mut self, entry: &Arc<TableEntry>, key: Key, old: &Row, new: Option<&Row>) -> Result<()> {
-        for (child, constraint) in self.cx.catalog.references_to(entry.id) {
+        let known = self.known.references.borrow().get(&entry.id).cloned();
+        let references = known.unwrap_or_else(|| {
+            let found = Rc::new(self.cx.catalog.references_to(entry.id));
+            self.known.references.borrow_mut().insert(entry.id, found.clone());
+            found
+        });
+        for (child, constraint) in references.iter() {
+            let (child, constraint) = (child.clone(), *constraint);
             let foreign = foreign_key(&child, constraint)?;
             let values = pick(old, &foreign.ref_columns);
             let new = new.map(|new| pick(new, &foreign.ref_columns));
@@ -1514,11 +1553,17 @@ impl<'w> Writer<'w> {
         // Only GIN and full-text indexes may be behind, and those do not find equal values.
         // Older versions of rows are kept for the snapshot of the transaction, which is older than this one.
         let snapshot = Snapshot { txn_id: self.tx.id(), read_ts: db.txn_mgr.current_commit_ts() };
+        if let ([column], [Value::Int64(n)], true) = (columns, values, types.iter().all(SqlType::is_integer)) {
+            if entry.key == Some(*column) {
+                let key = encode_i64_key(*n);
+                return Ok(db.read_row(entry, &key, &snapshot, |_| ())?.map(|_| key).into_iter().collect());
+            }
+        }
         let latest = Context::new(db, self.cx.session, self.cx.catalog.clone(), snapshot, self.cx.now);
         let id = (entry.definition, columns.to_vec(), types);
-        let known = self.known.lookups.borrow().get(&id).cloned();
-        let plan = match known {
-            Some(plan) => plan,
+        let known = self.cx.session.lookups.borrow().get(&id).cloned();
+        let lookup = match known.filter(|known| self.cx.session.has_plan_settings(&known.settings) && are_current(&known.used)) {
+            Some(known) => known,
             None => {
                 let equal = columns.iter().enumerate().map(|(i, c)| Ast::BinaryOp {
                     left: Box::new(Ast::Column { table: None, name: entry.schema.columns[*c].name.clone(), at: At::NOWHERE }),
@@ -1538,12 +1583,19 @@ impl<'w> Writer<'w> {
                 let Main::Change(Change::Delete(delete)) = plan(&latest, &Statement::Delete(stmt), id.2.clone())?.0.main else {
                     return Err(DovetailError::sql("XX000", "the plan of a foreign key is not a DELETE"));
                 };
-                let plan = Rc::new(delete.plan);
-                self.known.lookups.borrow_mut().insert(id, plan.clone());
-                plan
+                let lookup = Arc::new(Lookup { plan: delete.plan, used: latest.used.take(), settings: self.cx.session.plan_settings() });
+                let mut lookups = self.cx.session.lookups.borrow_mut();
+                // Those of tables that are gone or have another definition now are of no use.
+                let is_same = |entry: &TableEntry| self.cx.catalog.by_id.get(&entry.table_id()).is_some_and(|e| e.definition == entry.definition);
+                lookups.retain(|_, l| l.used.iter().all(|(_, entry)| is_same(entry)));
+                if lookups.len() >= MOST_LOOKUPS {
+                    lookups.clear();
+                }
+                lookups.insert(id, lookup.clone());
+                lookup
             }
         };
-        collect(&plan, None, &Env::new(&latest, values))?.iter().map(|row| key_in(row)).collect()
+        collect(&lookup.plan, None, &Env::new(&latest, values))?.iter().map(|row| key_in(row)).collect()
     }
 
     fn check_parent(&mut self, child: &Arc<TableEntry>, constraint: usize, keys: &[Key], values: &[Value]) -> Result<()> {
@@ -1564,7 +1616,7 @@ impl<'w> Writer<'w> {
             let expected = self.latest_values(&parent, *row, &foreign.ref_columns)?;
             let current = parent.tree.get_with(row, |bytes| {
                 let view = RowView::new(bytes, &parent.schema).ok()?;
-                (view.xmax() == 0).then(|| pick(&view.decode_all(), &foreign.ref_columns))
+                (view.xmax() == 0).then(|| pick_from(&view, &foreign.ref_columns))
             })?;
             return if current.flatten() == expected { Ok(()) } else { Err(conflict()) };
         }
@@ -1585,7 +1637,7 @@ impl<'w> Writer<'w> {
     fn latest_values(&self, entry: &TableEntry, key: Key, columns: &[usize]) -> Result<Option<Vec<Value>>> {
         let db = self.cx.db;
         let snapshot = Snapshot { txn_id: self.tx.id(), read_ts: db.txn_mgr.current_commit_ts() };
-        db.read_row(entry, &key, &snapshot, |row| pick(&row.decode_all(), columns))
+        db.read_row(entry, &key, &snapshot, |row| pick_from(row, columns))
     }
 
     /// Does what a foreign key wants after the row that it refers to has changed or gone.
