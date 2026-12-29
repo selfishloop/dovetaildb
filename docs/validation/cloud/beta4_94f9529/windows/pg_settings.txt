@@ -1,0 +1,8 @@
+PostgreSQL 18.7 on x86_64-windows, compiled by msvc-19.44.35230, 64-bit
+jit=on
+max_parallel_workers_per_gather=2
+max_wal_size=1024MB
+shared_buffers=163848kB
+shared_memory_size=162MB
+synchronous_commit=on
+work_mem=4096kB

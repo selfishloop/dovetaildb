@@ -14,7 +14,7 @@
 
 **A modern, zero-external-dependency embedded RDBMS written in Rust** — engineered from scratch with a 16 KB Hinted B+Tree (`KEY8`/`KEY17` prefix-compressed leaves & compact rows), Group-Commit Physiological WAL, MVCC with PostgreSQL's isolation levels, Scan-Resistant S3-FIFO Buffer Pool, K-Way External Merge-Sort Spill, Native Binary JSONB (`DJB`) + Bucketed GIN, Okapi BM25 Full-Text Search, Persistent Doublewrite Buffer (`.dtdwb`), ChaCha20-Poly1305 AEAD encryption, native C-ABI, and a server for the PostgreSQL Wire Protocol v3.0.
 
-[Benchmarks](#-v020-beta3-at-a-glance) · [Architecture](#-architecture) · [Power-Loss Durability](#-data-integrity--power-loss-durability) · [Quickstart](#-quickstart) · [All measurements (Linux & Windows)](docs/validation/BETA3_COMPARISON.md)
+[Benchmarks](#-v020-beta4-at-a-glance) · [Architecture](#-architecture) · [Power-Loss Durability](#-data-integrity--power-loss-durability) · [Quickstart](#-quickstart) · [All measurements (Linux & Windows)](docs/validation/BETA4_COMPARISON.md)
 
 </div>
 
@@ -27,7 +27,7 @@
 
 ---
 
-## ⚡ `v0.2.0-beta.3` at a glance
+## ⚡ `v0.2.0-beta.4` at a glance
 
 Medians on cloud machines with 4 vCPUs and 1M rows. Linux and Windows ran on different machines, so compare only within a system. The better figure is bold.
 
@@ -40,12 +40,12 @@ Medians on cloud machines with 4 vCPUs and 1M rows. Linux and Windows ran on dif
 
 | Work | Linux: DovetailDB | PostgreSQL | Windows: DovetailDB | PostgreSQL |
 | :--- | ---: | ---: | ---: | ---: |
-| Reads by key, 32 connections, per second | **159,847** | 56,858 | **113,109** | 72,259 |
-| Updates, 32 connections, per second | **42,987** | 27,548 | **12,176** | 9,608 |
-| Transactions, 32 connections, per second | **26,299** | 12,616 | 9,040 | **9,306** |
-| Join of 3 tables | **180 ms** | 230 ms | **198 ms** | 300 ms |
-| `EXISTS` | 16.9 ms | **7.3 ms** | 19.4 ms | **11.6 ms** |
-| Peak RAM | **91 MiB** | 197 MiB | **78 MiB** | 249 MiB |
+| Reads by key, 32 connections, per second | **164,039** | 58,345 | **113,874** | 75,075 |
+| Updates, 32 connections, per second | **40,882** | 27,554 | **12,546** | 9,233 |
+| Transactions, 32 connections, per second | **26,649** | 13,018 | 9,142 | **9,167** |
+| Join of 3 tables | **168 ms** | 211 ms | **206 ms** | 289 ms |
+| `EXISTS` | 7.2 ms | **6.6 ms** | **10.6 ms** | 11.3 ms |
+| Peak RAM | **90 MiB** | 144 MiB | **78 MiB** | 258 MiB |
 | Disk | **36 MiB** | 106 MiB | **36 MiB** | 106 MiB |
 
 **Embedded, against SQLite (WAL)**
@@ -57,17 +57,17 @@ Medians on cloud machines with 4 vCPUs and 1M rows. Linux and Windows ran on dif
 
 | Work | Linux: DovetailDB | SQLite | Windows: DovetailDB | SQLite |
 | :--- | ---: | ---: | ---: | ---: |
-| Reads by key, per second | **1,534,076** | 479,803 | **1,475,140** | 334,716 |
-| Durable writes, 8 connections, per second | **21,057** | 2,872 | **4,029** | 303 |
-| Join of 3 tables | **187 ms** | 810 ms | **182 ms** | 658 ms |
-| Load | 941 ms | **912 ms** | **1,330 ms** | 1,460 ms |
-| Triggers with foreign keys | 191 ms | **75 ms** | 258 ms | **103 ms** |
-| Peak RAM | 98 MB | **84 MB** | 89 MB | **85 MB** |
+| Reads by key, per second | **1,695,314** | 483,312 | **1,427,935** | 339,291 |
+| Durable writes, 8 connections, per second | **21,265** | 2,889 | **4,709** | 315 |
+| Join of 3 tables | **173 ms** | 583 ms | **192 ms** | 673 ms |
+| Load | 931 ms | **909 ms** | 1,358 ms | **1,147 ms** |
+| Triggers with foreign keys | 85 ms | **72 ms** | 114 ms | **94 ms** |
+| Peak RAM | 97 MB | **84 MB** | 90 MB | **85 MB** |
 | Disk | 38 MB | **32 MB** | 38 MB | **32 MB** |
 
 In our 32 embedded scenarios, DovetailDB is at least as fast as SQLite (within 2 %) in 25 on Linux and 26 on Windows.
 
-All scenarios, the slower ones too, with settings and raw data: [BETA3_COMPARISON.md](docs/validation/BETA3_COMPARISON.md). [BENCHMARKS.md](docs/BENCHMARKS.md) is the report of `v0.2.0-beta.1`.
+All scenarios, the slower ones too, with settings and raw data: [BETA4_COMPARISON.md](docs/validation/BETA4_COMPARISON.md). [BENCHMARKS.md](docs/BENCHMARKS.md) is the report of `v0.2.0-beta.1`.
 
 ---
 

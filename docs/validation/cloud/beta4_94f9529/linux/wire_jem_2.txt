@@ -1,0 +1,30 @@
+jem load_ms 1254
+jem count_sum 16.363 2e8093e5
+jem filter 20.632 a1943e76
+jem group 63.005 1ab085ab
+jem group_many 139.358 63a98316
+jem topk 37.756 5e1b7a4e
+jem order_pk_limit 0.101 f42d2d61
+jem order_pk_desc 0.098 f37aa714
+jem join2 45.765 d859dc16
+jem join3 169.962 c6f64d30
+jem distinct 94.030 63a98316
+jem window 43.593 31d30eea
+jem like 33.069 e9f3adb3
+jem exists 8.020 1b28e946
+jem read_all 31.083 8ca9536c
+jem one_c1 53601 
+jem one_c32 186407 
+jem pk_c1 52249 
+jem pk_c32 169949 
+jem range_c1 26387 
+jem range_c32 68044 
+jem upd_c1 2809 
+jem upd_c32 39949 
+jem tx_c1 2290 
+jem tx_c32 27297 
+jem sum_w 100000|t
+jem rss_mb 63 peak_mb 113
+jem ram_old_kinds_mb 94
+jem disk_mb 36 log_mb 0
+jem idle_after_mb 189

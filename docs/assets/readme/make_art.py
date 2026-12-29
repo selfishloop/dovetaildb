@@ -8,29 +8,29 @@ HERE = Path(__file__).parent
 SANS = "'Segoe UI', -apple-system, 'Helvetica Neue', Helvetica, Arial, sans-serif"
 MONO = "ui-monospace, 'Cascadia Code', SFMono-Regular, Consolas, Menlo, monospace"
 
-# docs/validation/BETA3_COMPARISON.md: Linux, 4 vCPUs, 1M rows, medians
-FACTS = [("2.8×", "reads per second", "of PostgreSQL 18"), ("7×", "durable writes per", "second of SQLite"), ("46%", "of the peak RAM", "of PostgreSQL 18")]
-FACTS_TEXT = "On Linux it reads 2.8 times as many rows by key per second as PostgreSQL 18, writes 7 times as many durable transactions per second as SQLite, and needs 46 % of the peak RAM of PostgreSQL 18."
+# docs/validation/BETA4_COMPARISON.md: Linux, 4 vCPUs, 1M rows, medians
+FACTS = [("2.8×", "reads per second", "of PostgreSQL 18"), ("7×", "durable writes per", "second of SQLite"), ("⅓", "of the disk space", "of PostgreSQL 18")]
+FACTS_TEXT = "On Linux it reads 2.8 times as many rows by key per second as PostgreSQL 18, writes 7 times as many durable transactions per second as SQLite, and needs a third of the disk space of PostgreSQL 18."
 # name, unit, ours, theirs, whether more is better
 SERVER = [
-    ("Reads by key", "per second", 159847, 56858, True),
-    ("Updates", "per second", 42987, 27548, True),
-    ("Transactions", "per second", 26299, 12616, True),
-    ("Join of 3 tables", "ms", 180, 230, False),
-    ("EXISTS", "ms", 16.9, 7.3, False),
-    ("Peak RAM", "MiB", 91, 197, False),
+    ("Reads by key", "per second", 164039, 58345, True),
+    ("Updates", "per second", 40882, 27554, True),
+    ("Transactions", "per second", 26649, 13018, True),
+    ("Join of 3 tables", "ms", 168, 211, False),
+    ("EXISTS", "ms", 7.2, 6.6, False),
+    ("Peak RAM", "MiB", 90, 144, False),
     ("Disk", "MiB", 36, 106, False),
 ]
 EMBEDDED = [
-    ("Reads by key", "per second", 1534076, 479803, True),
-    ("Durable writes", "per second", 21057, 2872, True),
-    ("Join of 3 tables", "ms", 187, 810, False),
-    ("Load", "ms", 941, 912, False),
-    ("Triggers", "ms", 191, 75, False),
-    ("Peak RAM", "MB", 98, 84, False),
+    ("Reads by key", "per second", 1695314, 483312, True),
+    ("Durable writes", "per second", 21265, 2889, True),
+    ("Join of 3 tables", "ms", 173, 583, False),
+    ("Load", "ms", 931, 909, False),
+    ("Triggers", "ms", 85, 72, False),
+    ("Peak RAM", "MB", 97, 84, False),
     ("Disk", "MB", 38, 32, False),
 ]
-COMMITS = ("21,057", "2,872")  # durable writes per second with 8 connections: ours, SQLite
+COMMITS = ("21,265", "2,889")  # durable writes per second with 8 connections: ours, SQLite
 
 NAVY, BLUE, SKY, ORANGE, ICE = "#041b3c", "#0050cd", "#00a2e8", "#ff9400", "#eaf2ff"
 # The seven parts of the logo, in the coordinates of logo.png: outline, colour, where it comes from

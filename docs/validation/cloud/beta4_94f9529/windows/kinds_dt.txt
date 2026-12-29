@@ -1,0 +1,186 @@
+dt table_update_c1 564 
+dt view_update_c1 641 
+dt table_update_c32 13659 
+dt view_update_c32 13275 
+dt table_insert_100k 66.957 d41d8cd9
+dt view_insert_100k 74.059 d41d8cd9
+dt table_update_100k 38.953 d41d8cd9
+dt view_update_100k 41.806 d41d8cd9
+dt table_delete_100k 25.328 d41d8cd9
+dt view_delete_100k 23.327 d41d8cd9
+dt matview_create 30.939 d41d8cd9
+dt matview_create_200k 173.463 d41d8cd9
+dt matview_refresh 26.249 d41d8cd9
+dt matview_refresh_200k 216.696 d41d8cd9
+dt matview_refresh_conc_200k 233.739 d41d8cd9
+dt matview_read 14.678 e874a514
+dt json_arrow 17.068 f95f8943
+dt json_value 19.061 f95f8943
+dt json_value_int 15.115 f2488792
+dt json_query 61.992 0bd85cd8
+dt json_exists 47.525 f8aca46d
+dt json_table 288.073 a8c5c341
+dt jsonb_array_elements 106.042 a8c5c341
+dt is_json 16.878 63a98316
+dt notify_c1 26626 
+dt notify_c32 134959 
+dt notify_listener_c1 29870 
+dt update_notify_listener_c1 538 
+dt notify_listener_c32 122535 
+dt update_notify_listener_c32 544 
+dt notify_received 776793
+dt long_text_load 540.901 d41d8cd9
+dt long_text_index 94.541 d41d8cd9
+dt long_text_insert_10k 199.316 d41d8cd9
+dt long_text_lookup_c1 22475 
+dt long_text_lookup_c32 91261 
+dt longer_text_index 635.896 d41d8cd9
+dt create_index_200k 99.244 d41d8cd9
+dt reindex_index_200k 98.334 d41d8cd9
+dt reindex_table_200k 265.711 d41d8cd9
+dt kn_insert_100k 177.773 d41d8cd9
+dt kn_update_100k 370.531 d41d8cd9
+dt ki_insert_100k 268.187 d41d8cd9
+dt ki_update_100k 446.277 d41d8cd9
+dt kd_insert_100k 253.644 d41d8cd9
+dt kd_update_100k 446.090 d41d8cd9
+dt ki_shift_100k 504.753 d41d8cd9
+dt kd_shift_100k 527.874 d41d8cd9
+dt kn_insert_c1 569 
+dt kn_insert_c32 10109 
+dt ki_insert_c1 503 
+dt ki_insert_c32 10525 
+dt kd_insert_c1 510 
+dt kd_insert_c32 10036 
+dt index_newest_20 1.044 833bdd1f
+dt index_state_newest_20 0.390 2f12aaaa
+dt index_offset_2000 0.902 dcc0e9eb
+dt index_only_count 29.393 5f33e50e
+dt index_only_month 2.270 9eecb0e5
+dt foreign_key_insert_100k 176.102 d41d8cd9
+dt foreign_key_cascade_50k 372.314 d41d8cd9
+dt check 93.105 aaa03f5e
+dt table_update_c1 584 
+dt view_update_c1 580 
+dt table_update_c32 13079 
+dt view_update_c32 13062 
+dt table_insert_100k 66.625 d41d8cd9
+dt view_insert_100k 137.730 d41d8cd9
+dt table_update_100k 30.188 d41d8cd9
+dt view_update_100k 33.485 d41d8cd9
+dt table_delete_100k 20.347 d41d8cd9
+dt view_delete_100k 32.088 d41d8cd9
+dt matview_create 24.582 d41d8cd9
+dt matview_create_200k 166.991 d41d8cd9
+dt matview_refresh 23.148 d41d8cd9
+dt matview_refresh_200k 225.004 d41d8cd9
+dt matview_refresh_conc_200k 233.822 d41d8cd9
+dt matview_read 15.064 e874a514
+dt json_arrow 17.329 f95f8943
+dt json_value 18.323 f95f8943
+dt json_value_int 14.042 f2488792
+dt json_query 57.414 0bd85cd8
+dt json_exists 45.468 f8aca46d
+dt json_table 247.740 a8c5c341
+dt jsonb_array_elements 103.039 a8c5c341
+dt is_json 16.476 63a98316
+dt notify_c1 28837 
+dt notify_c32 133508 
+dt notify_listener_c1 29376 
+dt update_notify_listener_c1 537 
+dt notify_listener_c32 104501 
+dt update_notify_listener_c32 511 
+dt notify_received 696969
+dt long_text_load 537.848 d41d8cd9
+dt long_text_index 92.035 d41d8cd9
+dt long_text_insert_10k 196.897 d41d8cd9
+dt long_text_lookup_c1 21950 
+dt long_text_lookup_c32 88726 
+dt longer_text_index 643.503 d41d8cd9
+dt create_index_200k 102.613 d41d8cd9
+dt reindex_index_200k 102.564 d41d8cd9
+dt reindex_table_200k 257.800 d41d8cd9
+dt kn_insert_100k 163.769 d41d8cd9
+dt kn_update_100k 388.146 d41d8cd9
+dt ki_insert_100k 269.380 d41d8cd9
+dt ki_update_100k 429.086 d41d8cd9
+dt kd_insert_100k 276.563 d41d8cd9
+dt kd_update_100k 513.876 d41d8cd9
+dt ki_shift_100k 501.584 d41d8cd9
+dt kd_shift_100k 539.642 d41d8cd9
+dt kn_insert_c1 581 
+dt kn_insert_c32 10253 
+dt ki_insert_c1 511 
+dt ki_insert_c32 11117 
+dt kd_insert_c1 514 
+dt kd_insert_c32 9112 
+dt index_newest_20 1.373 833bdd1f
+dt index_state_newest_20 0.290 2f12aaaa
+dt index_offset_2000 0.927 dcc0e9eb
+dt index_only_count 30.017 5f33e50e
+dt index_only_month 2.054 9eecb0e5
+dt foreign_key_insert_100k 160.167 d41d8cd9
+dt foreign_key_cascade_50k 369.379 d41d8cd9
+dt check 93.912 aaa03f5e
+dt table_update_c1 551 
+dt view_update_c1 595 
+dt table_update_c32 11734 
+dt view_update_c32 12648 
+dt table_insert_100k 116.699 d41d8cd9
+dt view_insert_100k 87.385 d41d8cd9
+dt table_update_100k 30.722 d41d8cd9
+dt view_update_100k 46.991 d41d8cd9
+dt table_delete_100k 24.376 d41d8cd9
+dt view_delete_100k 29.891 d41d8cd9
+dt matview_create 30.913 d41d8cd9
+dt matview_create_200k 185.496 d41d8cd9
+dt matview_refresh 23.597 d41d8cd9
+dt matview_refresh_200k 221.181 d41d8cd9
+dt matview_refresh_conc_200k 275.427 d41d8cd9
+dt matview_read 14.468 e874a514
+dt json_arrow 14.582 f95f8943
+dt json_value 17.617 f95f8943
+dt json_value_int 13.250 f2488792
+dt json_query 58.462 0bd85cd8
+dt json_exists 48.526 f8aca46d
+dt json_table 264.258 a8c5c341
+dt jsonb_array_elements 101.671 a8c5c341
+dt is_json 15.712 63a98316
+dt notify_c1 28094 
+dt notify_c32 132581 
+dt notify_listener_c1 29528 
+dt update_notify_listener_c1 528 
+dt notify_listener_c32 104225 
+dt update_notify_listener_c32 508 
+dt notify_received 683945
+dt long_text_load 518.119 d41d8cd9
+dt long_text_index 109.669 d41d8cd9
+dt long_text_insert_10k 214.013 d41d8cd9
+dt long_text_lookup_c1 22550 
+dt long_text_lookup_c32 91192 
+dt longer_text_index 641.313 d41d8cd9
+dt create_index_200k 101.225 d41d8cd9
+dt reindex_index_200k 103.173 d41d8cd9
+dt reindex_table_200k 262.765 d41d8cd9
+dt kn_insert_100k 281.099 d41d8cd9
+dt kn_update_100k 384.445 d41d8cd9
+dt ki_insert_100k 280.467 d41d8cd9
+dt ki_update_100k 512.762 d41d8cd9
+dt kd_insert_100k 269.744 d41d8cd9
+dt kd_update_100k 431.926 d41d8cd9
+dt ki_shift_100k 589.721 d41d8cd9
+dt kd_shift_100k 530.959 d41d8cd9
+dt kn_insert_c1 565 
+dt kn_insert_c32 9672 
+dt ki_insert_c1 487 
+dt ki_insert_c32 10944 
+dt kd_insert_c1 479 
+dt kd_insert_c32 8489 
+dt index_newest_20 1.124 833bdd1f
+dt index_state_newest_20 0.284 2f12aaaa
+dt index_offset_2000 1.010 dcc0e9eb
+dt index_only_count 30.072 5f33e50e
+dt index_only_month 2.080 9eecb0e5
+dt foreign_key_insert_100k 156.895 d41d8cd9
+dt foreign_key_cascade_50k 366.076 d41d8cd9
+dt check 91.031 aaa03f5e

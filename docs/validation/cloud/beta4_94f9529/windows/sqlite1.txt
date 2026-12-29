@@ -1,0 +1,64 @@
+| job | unit | DovetailDB | SQLite | answers |
+|---|---|---:|---:|---|
+| load | ms | 1444.0 | 1183.1 |  |
+| create_index | ms | 37.3 | 52.8 |  |
+| count_sum | ms | 12.2 | 38.7 | same |
+| filter | ms | 15.7 | 32.6 | same |
+| group | ms | 55.4 | 627.1 | same |
+| group_many | ms | 173.7 | 290.3 | same |
+| topk | ms | 26.1 | 65.3 | same |
+| order_pk_limit | ms | 0.0 | 0.0 | same |
+| order_pk_desc | ms | 0.0 | 0.0 | same |
+| join2 | ms | 37.7 | 48.6 | same |
+| join3 | ms | 191.5 | 721.7 | same |
+| distinct | ms | 108.9 | 147.1 | same |
+| window | ms | 45.9 | 99.9 | same |
+| like | ms | 24.3 | 61.9 | same |
+| exists | ms | 9.1 | 24.4 | same |
+| read_all | ms | 49.3 | 98.1 | same |
+| read_by_id | /s | 1340900.5 | 335824.6 | same |
+| read_by_index | /s | 149558.7 | 138212.5 | same |
+| read_range | /s | 65701.0 | 52831.1 | same |
+| insert | /s | 628.0 | 310.4 | same |
+| update | /s | 646.1 | 290.3 | same |
+| delete | /s | 636.1 | 273.9 | same |
+| insert_in_txn | /s | 1832381.1 | 1565065.2 | same |
+| update_in_txn | /s | 1034326.2 | 1080596.3 | same |
+| delete_in_txn | /s | 1608575.6 | 1728106.6 | same |
+| update_all | ms | 53.4 | 77.9 |  |
+| delete_half | ms | 21.5 | 36.1 |  |
+| table_after_writes | - | 0.0 | 0.0 | same |
+| 4_read_by_id | /s | 2791006.0 | 1423838.3 |  |
+| 4_scan | /s | 946.7 | 605.3 |  |
+| 8_write | /s | 4773.0 | 314.7 |  |
+| 2_read_by_id_next_to_2_write | /s | 1873940.0 | 490810.7 |  |
+| 2_write_next_to_2_read_by_id | /s | 1199.0 | 228.0 |  |
+| 2_scan_next_to_2_write | /s | 781.0 | 287.3 |  |
+| 2_write_next_to_2_scan | /s | 984.0 | 295.7 |  |
+| ram_end | MB | 9.9 | 12.0 |  |
+| ram_peak | MB | 89.6 | 91.0 |  |
+| disk | MB | 38.2 | 32.0 |  |
+| json_load | ms | 304.4 | 348.7 |  |
+| json_arrow | ms | 10.0 | 14.4 | same |
+| json_value | ms | 11.9 | 12.8 | same |
+| json_value_int | ms | 8.3 | 19.4 | same |
+| json_table | ms | 284.5 | 179.5 | same |
+| json_index | ms | 57.6 | 76.3 |  |
+| json_by_index | ms | 0.8 | 0.1 | same |
+| table_insert_select | ms | 100.4 | 80.6 |  |
+| view_insert_select | ms | 106.4 | 190.3 |  |
+| view_update_half | ms | 53.0 | 132.2 |  |
+| view_delete_half | ms | 22.1 | 79.0 |  |
+| table_after_view | - | 0.0 | 0.0 | same |
+| index_two_columns | ms | 48.5 | 85.7 |  |
+| count_by_index | ms | 6.4 | 4.2 | same |
+| newest_of_one | ms | 0.0 | 0.0 | same |
+| reindex | ms | 46.5 | 61.7 |  |
+| long_text_index | ms | 54.6 | 477.2 |  |
+| long_text_lookup | /s | 240860.5 | 277741.1 | same |
+| foreign_key_insert | ms | 188.5 | 106.5 |  |
+| foreign_key_cascade | ms | 416.6 | 255.2 |  |
+| tables_after_cascade | - | 0.0 | 0.0 | same |
+| ram_peak_with_more | MB | 137.8 | 104.0 |  |
+| disk_with_more | MB | 119.3 | 94.9 |  |
+SQLite 3.49.1

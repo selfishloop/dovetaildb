@@ -1,0 +1,62 @@
+jem table_update_c1 2744 
+jem view_update_c1 2624 
+jem table_update_c32 41340 
+jem view_update_c32 40893 
+jem table_insert_100k 46.073 d41d8cd9
+jem view_insert_100k 52.706 d41d8cd9
+jem table_update_100k 21.175 d41d8cd9
+jem view_update_100k 25.862 d41d8cd9
+jem table_delete_100k 16.497 d41d8cd9
+jem view_delete_100k 19.562 d41d8cd9
+jem matview_create 21.054 d41d8cd9
+jem matview_create_200k 117.503 d41d8cd9
+jem matview_refresh 18.647 d41d8cd9
+jem matview_refresh_200k 140.699 d41d8cd9
+jem matview_refresh_conc_200k 141.100 d41d8cd9
+jem matview_read 12.790 e874a514
+jem json_arrow 9.959 f95f8943
+jem json_value 12.071 f95f8943
+jem json_value_int 11.184 f2488792
+jem json_query 32.221 0bd85cd8
+jem json_exists 25.436 f8aca46d
+jem json_table 187.737 a8c5c341
+jem jsonb_array_elements 65.538 a8c5c341
+jem is_json 13.081 63a98316
+jem notify_c1 55703 
+jem notify_c32 208205 
+jem notify_listener_c1 39658 
+jem update_notify_listener_c1 2213 
+jem notify_listener_c32 159625 
+jem update_notify_listener_c32 2929 
+jem notify_received 1021603
+jem long_text_load 224.962 d41d8cd9
+jem long_text_index 69.883 d41d8cd9
+jem long_text_insert_10k 74.669 d41d8cd9
+jem long_text_lookup_c1 40368 
+jem long_text_lookup_c32 121407 
+jem longer_text_index 680.508 d41d8cd9
+jem create_index_200k 60.162 d41d8cd9
+jem reindex_index_200k 51.275 d41d8cd9
+jem reindex_table_200k 141.775 d41d8cd9
+jem kn_insert_100k 128.392 d41d8cd9
+jem kn_update_100k 276.397 d41d8cd9
+jem ki_insert_100k 195.727 d41d8cd9
+jem ki_update_100k 303.781 d41d8cd9
+jem kd_insert_100k 203.120 d41d8cd9
+jem kd_update_100k 300.434 d41d8cd9
+jem ki_shift_100k 370.381 d41d8cd9
+jem kd_shift_100k 381.576 d41d8cd9
+jem kn_insert_c1 2760 
+jem kn_insert_c32 41156 
+jem ki_insert_c1 2717 
+jem ki_insert_c32 38606 
+jem kd_insert_c1 2500 
+jem kd_insert_c32 30705 
+jem index_newest_20 0.703 833bdd1f
+jem index_state_newest_20 0.143 2f12aaaa
+jem index_offset_2000 0.796 dcc0e9eb
+jem index_only_count 23.597 5f33e50e
+jem index_only_month 2.563 9eecb0e5
+jem foreign_key_insert_100k 123.623 d41d8cd9
+jem foreign_key_cascade_50k 260.523 d41d8cd9
+jem check 18.291 aaa03f5e
