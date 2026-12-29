@@ -102,3 +102,64 @@ fn views_check_many_rows_at_once() {
     drop((c, db));
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn no_child_is_left_without_its_parent_by_several_writers() {
+    let (dir, db) = open("race");
+    db.execute_sql(
+        "CREATE TABLE p (id INT PRIMARY KEY, v INT);
+         CREATE TABLE k (id SERIAL PRIMARY KEY, pid INT NOT NULL REFERENCES p);
+         CREATE INDEX k_pid ON k (pid);
+         INSERT INTO p SELECT g, 0 FROM generate_series(1, 20) g",
+    )
+    .unwrap();
+    // Each parent is deleted, inserted, changed and referred to by all of them, also in transactions that end
+    // with ROLLBACK.
+    let done: Vec<[u32; 4]> = std::thread::scope(|scope| {
+        let threads: Vec<_> = (0..4u64)
+            .map(|t| {
+                let db = db.clone();
+                scope.spawn(move || {
+                    let mut c = Connection::new(db);
+                    let (mut random, mut done) = (t * 7919 + 1, [0u32; 4]);
+                    let mut next = |n: u64| {
+                        random = random.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+                        (random >> 33) % n
+                    };
+                    for _ in 0..1500 {
+                        let (id, what, in_txn, keep) = (next(20) + 1, next(4) as usize, next(3) == 0, next(4) != 0);
+                        if in_txn {
+                            c.execute_sql("BEGIN").unwrap();
+                        }
+                        let result = match what {
+                            0 => code(&mut c, &format!("INSERT INTO k (pid) VALUES ({id})")),
+                            1 => code(&mut c, &format!("DELETE FROM p WHERE id = {id}")),
+                            2 => code(&mut c, &format!("INSERT INTO p VALUES ({id}, 1)")),
+                            _ => match code(&mut c, &format!("DELETE FROM k WHERE pid = {id}")).as_str() {
+                                "ok" => code(&mut c, &format!("UPDATE p SET v = v + 1 WHERE id = {id}")),
+                                other => other.to_owned(),
+                            },
+                        };
+                        assert!(["ok", "23503", "23505", "40001", "40P01", "55P03"].contains(&&result[..]), "{what}: {result}");
+                        done[what] += (result == "ok") as u32;
+                        if in_txn {
+                            c.execute_sql(if keep && result == "ok" { "COMMIT" } else { "ROLLBACK" }).unwrap();
+                        }
+                    }
+                    done
+                })
+            })
+            .collect();
+        threads.into_iter().map(|t| t.join().unwrap()).collect()
+    });
+    for what in 0..4 {
+        assert!(done.iter().map(|d| d[what]).sum::<u32>() > 100, "{done:?}");
+    }
+    let mut c = Connection::new(db.clone());
+    let lost = c.execute_sql("SELECT count(*) FROM k WHERE pid NOT IN (SELECT id FROM p)").unwrap().rows;
+    assert_eq!(lost, [[Value::Int64(0)]]);
+    // Nothing is held any more.
+    assert_eq!(code(&mut c, "DELETE FROM k; DELETE FROM p"), "ok");
+    drop((c, db));
+    let _ = std::fs::remove_dir_all(dir);
+}

@@ -1603,15 +1603,18 @@ impl<'w> Writer<'w> {
         let Some(parent) = self.cx.catalog.table_with_id(foreign.table).cloned() else {
             return Err(DovetailError::sql("XX000", "the table of a foreign key is missing"));
         };
+        if let ([column], [Value::Int64(n)]) = (&foreign.ref_columns[..], values) {
+            if parent.key == Some(*column) && child.columns[foreign.columns[0]].ty.is_integer() {
+                let row = encode_i64_key(*n);
+                if self.tx.share_live_row(self.cx.db, &parent, row)? {
+                    return self.fail_if_held(&parent, row);
+                }
+            }
+        }
         let types = foreign.columns.iter().map(|c| child.columns[*c].ty.clone()).collect::<Vec<_>>();
         if let Some(row) = self.find(&parent, &foreign.ref_columns, values, types)?.first() {
             self.tx.share_row(self.cx.db, &parent, *row);
-            let owners = self.cx.db.exclusive.owners(parent.table_id(), *row);
-            if let Some(holder) = owners.into_iter().find(|id| *id != self.tx.id()) {
-                let (block, keys) = lock_block(*row);
-                note_blocker(Blocker { table: parent.table_id(), block, keys, holder, is_share: false });
-                return Err(conflict());
-            }
+            self.fail_if_held(&parent, *row)?;
             // Whoever changes the row from now on finds the share. Somebody may have done it just before.
             let expected = self.latest_values(&parent, *row, &foreign.ref_columns)?;
             let current = parent.tree.get_with(row, |bytes| {
@@ -1632,6 +1635,14 @@ impl<'w> Writer<'w> {
         let message = format!("insert or update on table \"{table}\" violates foreign key constraint \"{name}\"");
         let detail = format!("{} is not present in table \"{}\".", key_text(child, &foreign.columns, values, self.cx), split_name(parent.name()).1);
         Err(DovetailError::Violation(Box::new(violation("23503", message, detail, child, name))))
+    }
+
+    /// Fails if another transaction has locked the row with `FOR UPDATE`.
+    fn fail_if_held(&self, entry: &TableEntry, key: Key) -> Result<()> {
+        let Some(holder) = self.cx.db.exclusive.find(entry.table_id(), key, |id| id != self.tx.id()) else { return Ok(()) };
+        let (block, keys) = lock_block(key);
+        note_blocker(Blocker { table: entry.table_id(), block, keys, holder, is_share: false });
+        Err(conflict())
     }
 
     fn latest_values(&self, entry: &TableEntry, key: Key, columns: &[usize]) -> Result<Option<Vec<Value>>> {

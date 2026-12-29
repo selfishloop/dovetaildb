@@ -210,7 +210,7 @@ impl Held {
             if db.shares.add(row, id) {
                 self.shares.push(row);
             }
-            if let Some(holder) = db.exclusive.owners(row.0, key).into_iter().find(|other| *other != id) {
+            if let Some(holder) = db.exclusive.find(row.0, key, |other| other != id) {
                 let (block, keys) = lock_block(key);
                 note_blocker(Blocker { table: row.0, block, keys, holder, is_share: false });
                 return Err(conflict());
@@ -229,7 +229,7 @@ impl Held {
         let new = db.lock_mgr.try_lock_8(row.0, key, id)?;
         if lock == RowLock::Update {
             let is_new = db.exclusive.add(row, id);
-            if let Some(holder) = db.shares.owners(row.0, key).into_iter().find(|other| *other != id) {
+            if let Some(holder) = db.shares.find(row.0, key, |other| other != id) {
                 if is_new {
                     db.exclusive.remove(&row, id);
                 }
@@ -257,36 +257,58 @@ impl Held {
     }
 }
 
+/// The transactions that rely on a row. Mostly there is only one.
+struct Owners {
+    first: TxnId,
+    others: Vec<TxnId>,
+}
+
+impl Owners {
+    fn iter(&self) -> impl Iterator<Item = TxnId> + '_ {
+        std::iter::once(self.first).chain(self.others.iter().copied())
+    }
+}
+
 /// Which open transactions rely on which rows.
 #[derive(Default)]
-pub(crate) struct Shares([Mutex<FxHashMap<(TableId, Key), Vec<TxnId>>>; 32]);
+pub(crate) struct Shares([Mutex<FxHashMap<(TableId, Key), Owners>>; 32]);
 
 impl Shares {
-    fn shard(&self, row: &(TableId, Key)) -> &Mutex<FxHashMap<(TableId, Key), Vec<TxnId>>> {
+    fn shard(&self, row: &(TableId, Key)) -> &Mutex<FxHashMap<(TableId, Key), Owners>> {
         &self.0[(row.1[7] ^ row.1[6] ^ row.0 as u8) as usize % self.0.len()]
     }
 
-    pub fn owners(&self, table: TableId, key: Key) -> Vec<TxnId> {
-        self.shard(&(table, key)).lock().unwrap().get(&(table, key)).cloned().unwrap_or_default()
+    /// The first owner of a row that `is_wanted`.
+    pub fn find(&self, table: TableId, key: Key, is_wanted: impl Fn(TxnId) -> bool) -> Option<TxnId> {
+        self.shard(&(table, key)).lock().unwrap().get(&(table, key))?.iter().find(|id| is_wanted(*id))
     }
 
     /// Returns whether `owner` did not have it before.
     pub fn add(&self, row: (TableId, Key), owner: TxnId) -> bool {
         let mut shard = self.shard(&row).lock().unwrap();
-        let owners = shard.entry(row).or_default();
-        let is_new = !owners.contains(&owner);
-        if is_new {
-            owners.push(owner);
+        match shard.entry(row) {
+            Entry::Vacant(e) => {
+                e.insert(Owners { first: owner, others: vec![] });
+                true
+            }
+            Entry::Occupied(e) if e.get().iter().any(|id| id == owner) => false,
+            Entry::Occupied(mut e) => {
+                e.get_mut().others.push(owner);
+                true
+            }
         }
-        is_new
     }
 
     fn remove(&self, row: &(TableId, Key), owner: TxnId) {
         let mut shard = self.shard(row).lock().unwrap();
-        if let Some(owners) = shard.get_mut(row) {
-            owners.retain(|id| *id != owner);
-            if owners.is_empty() {
-                shard.remove(row);
+        if let Entry::Occupied(mut e) = shard.entry(*row) {
+            let owners = e.get_mut();
+            if owners.first != owner {
+                owners.others.retain(|id| *id != owner);
+            } else if let Some(next) = owners.others.pop() {
+                owners.first = next;
+            } else {
+                e.remove();
             }
         }
     }
@@ -488,10 +510,27 @@ impl Tx {
         }
     }
 
+    /// Like `share_row`, but only if the row is committed or of this transaction, and nobody has deleted or
+    /// changed it since. Whoever does so from now on finds the share. Returns whether that is so.
+    pub fn share_live_row(&mut self, db: &Database, entry: &TableEntry, key: Key) -> Result<bool> {
+        let row = (entry.table_id(), key);
+        let is_new = db.shares.add(row, self.id());
+        let latest = Snapshot { txn_id: self.id(), read_ts: db.txn_mgr.current_commit_ts() };
+        let is_live = entry.tree.get_with(&key, row_xmin_xmax).map(|found| {
+            found.flatten().is_some_and(|(xmin, xmax)| xmax == 0 && db.txn_mgr.visibility_guard().is_visible(xmin, 0, &latest))
+        });
+        match (&is_live, is_new) {
+            (Ok(true), true) => self.shares.push(row),
+            (_, true) => db.shares.remove(&row, self.id()),
+            _ => {}
+        }
+        is_live
+    }
+
     /// If another transaction relies on a row. To be called after the row was changed.
     pub fn is_shared(&self, db: &Database, entry: &TableEntry, key: Key) -> bool {
         let table = entry.table_id();
-        let Some(holder) = db.shares.owners(table, key).into_iter().find(|id| *id != self.id()) else { return false };
+        let Some(holder) = db.shares.find(table, key, |id| id != self.id()) else { return false };
         note_blocker(Blocker { table, block: u64::from_be_bytes(key), keys: 0, holder, is_share: true });
         true
     }

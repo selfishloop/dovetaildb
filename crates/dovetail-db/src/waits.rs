@@ -16,7 +16,7 @@ impl Database {
     /// If the transaction still has what `waiter` wants.
     fn is_blocked(&self, waiter: TxnId, by: &Blocker) -> bool {
         match by.is_share {
-            true => self.shares.owners(by.table, by.block.to_be_bytes()).contains(&by.holder),
+            true => self.shares.find(by.table, by.block.to_be_bytes(), |id| id == by.holder).is_some(),
             false => self.lock_mgr.holder(by.table, by.block, by.keys, waiter) == Some(by.holder),
         }
     }
