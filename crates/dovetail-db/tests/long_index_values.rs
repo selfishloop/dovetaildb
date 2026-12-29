@@ -162,3 +162,24 @@ fn an_open_transaction_reads_its_rows_after_reindex() {
     drop((a, b, db));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Entries for texts of seven letters are packed closely in an index. Others found no room next to many of them.
+#[test]
+fn a_new_state_next_to_many_equal_ones() {
+    let dir = folder("states");
+    let db = Arc::new(Database::open(dir.join("db"), DatabaseOptions::default()).unwrap());
+    let mut c = Connection::new(db.clone());
+    run(&mut c, "CREATE TABLE orders (id INT PRIMARY KEY, state TEXT, code TEXT)");
+    run(&mut c, "INSERT INTO orders SELECT g, CASE WHEN g % 3 = 0 THEN 'SHIPPED' ELSE 'PENDING' END, 'SIP0' || chr(65 + g / 676) || chr(65 + g / 26 % 26) || chr(65 + g % 26) FROM generate_series(1, 9000) g");
+    run(&mut c, "CREATE INDEX ON orders (state); CREATE UNIQUE INDEX ON orders (code)");
+    for (id, state, code) in [(10000, "OPEN", "SIP0BMM-A"), (10001, "PAID", "SIP0D"), (10002, "RETURNED", "SIP0JJ/2026"), (10003, "ZZ", "A"), (10004, "", "Z-100")] {
+        run(&mut c, &format!("INSERT INTO orders VALUES ({id}, '{state}', '{code}')"));
+        assert_eq!(run(&mut c, &format!("SELECT id FROM orders WHERE code = '{code}'")), [[Value::Int64(id)]]);
+        assert_eq!(run(&mut c, &format!("SELECT id FROM orders WHERE state = '{state}'")), [[Value::Int64(id)]]);
+    }
+    run(&mut c, "UPDATE orders SET state = 'DELIVERED' WHERE id % 500 = 0");
+    assert_eq!(run(&mut c, "SELECT count(*) FROM orders WHERE state = 'DELIVERED'"), [[Value::Int64(19)]]);
+    is_sound(&mut c);
+    drop((c, db));
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -872,7 +872,7 @@ fn leaf_split_and_insert(
     }
     if is_key17_leaf(left) && key.len() == 17 && stored_value.is_empty() && kind == LeafValKind::Inline && key[..5] == leaf_key17_prefix(left) {
         if let Err(position) = leaf_search(left, key) {
-            return Ok((leaf_split_key17(left, right, key, position), None));
+            return Ok((leaf_split_key17(left, right, Some((key, position))), None));
         }
     }
     leaf_split_general(left, right, key, stored_value, kind, upsert)
@@ -926,6 +926,13 @@ fn leaf_split_general(
     // (guaranteeing zero downgrade bloat and zero PageFull even when count > 605)!
     let mut split_idx = entries.len() / 2;
     let mut split_at_prefix_boundary = false;
+    // The entries of a full KEY17 leaf only fit in that format, so another key gets a page of its own. See
+    // `is_within_key17`.
+    let position = entries.partition_point(|(k, _, _)| k.as_slice() < key);
+    if is_key17_leaf(left) && !all_key17 && (position == 0 || position == count) {
+        split_idx = position.max(1);
+        split_at_prefix_boundary = true;
+    }
     if all_key17 && entries.len() >= 2 && entries[0].0[0..5] != entries[entries.len() - 1].0[0..5] {
         let first_pref = &entries[0].0[0..5];
         if let Some(boundary) = entries.iter().position(|(k, _, _)| &k[0..5] != first_pref) {
@@ -1071,17 +1078,31 @@ fn leaf_split_key8(
     Ok((leaf_entry_key(right, 0).as_slice().to_vec(), replaced_ovf_pid))
 }
 
-/// Splits a `LEAF_FLAG_KEY17_PREFIX` leaf and adds a new key with the same prefix at `position`. Same
+/// If a key of another length belongs between the entries of a `LEAF_FLAG_KEY17_PREFIX` leaf. The entries on
+/// its side of a split take more than twice the space then, so they may not fit even if they are only half
+/// of a full leaf.
+fn is_within_key17(page: &Page, key: &[u8]) -> bool {
+    is_key17_leaf(page) && key.len() != 17 && matches!(leaf_search(page, key), Err(i) if i > 0 && i < page.slot_count() as usize)
+}
+
+/// Splits a `LEAF_FLAG_KEY17_PREFIX` leaf and adds a new key with the same prefix at a position, if any. Same
 /// result as the general split. An index that was just built has only full leaves, so many of the first
 /// inserts split one while all others wait for the tree. Returns the first key of `right`.
-fn leaf_split_key17(left: &mut Page, right: &mut Page, key: &[u8], position: usize) -> Vec<u8> {
-    let total = left.slot_count() as usize + 1;
+fn leaf_split_key17(left: &mut Page, right: &mut Page, added: Option<(&[u8], usize)>) -> Vec<u8> {
+    let count = left.slot_count() as usize;
+    let total = count + added.is_some() as usize;
+    let prefix = leaf_key17_prefix(left);
     let place = |i: usize| i * LEAF_KEY17_ENTRY_SIZE;
     let mut all = [0u8; PAGE_SIZE + LEAF_KEY17_ENTRY_SIZE];
-    let old = &left.data[LEAF_KEY17_DATA_START..][..place(total - 1)];
-    all[..place(position)].copy_from_slice(&old[..place(position)]);
-    all[place(position)..place(position + 1)].copy_from_slice(&key[5..]);
-    all[place(position + 1)..place(total)].copy_from_slice(&old[place(position)..]);
+    let old = &left.data[LEAF_KEY17_DATA_START..][..place(count)];
+    match added {
+        Some((key, position)) => {
+            all[..place(position)].copy_from_slice(&old[..place(position)]);
+            all[place(position)..place(position + 1)].copy_from_slice(&key[5..]);
+            all[place(position + 1)..place(total)].copy_from_slice(&old[place(position)..]);
+        }
+        None => all[..place(count)].copy_from_slice(old),
+    }
 
     let split = (total.div_ceil(2) - 1).clamp(1, total - 1);
     let (left_id, right_id, lsn) = (left.page_id(), right.page_id(), left.lsn());
@@ -1092,7 +1113,7 @@ fn leaf_split_key17(left: &mut Page, right: &mut Page, key: &[u8], position: usi
         page.set_prev_page_id(prev);
         page.set_next_page_id(next);
         page.set_flags(LEAF_FLAG_KEY17_PREFIX);
-        page.data[LEAF_KEY17_PREFIX_OFFSET..LEAF_KEY17_DATA_START].copy_from_slice(&key[..5]);
+        page.data[LEAF_KEY17_PREFIX_OFFSET..LEAF_KEY17_DATA_START].copy_from_slice(&prefix);
         let end = LEAF_KEY17_DATA_START + place(range.len());
         page.data[LEAF_KEY17_DATA_START..end].copy_from_slice(&all[place(range.start)..place(range.end)]);
         page.set_slot_count(range.len() as u16);
@@ -2280,8 +2301,13 @@ impl BTree {
 
         let old_next = leaf.next_page_id();
         let (right_id, mut right_leaf) = self.pool.new_page(PageType::BTreeLeaf)?;
-        let (mut promoted_key, split_replaced_ovf) =
-            leaf_split_and_insert(&mut leaf, &mut right_leaf, key, stored_value, val_kind, upsert)?;
+        // Then the leaf is only split, and there is room at the next try.
+        let is_only_split = is_within_key17(&leaf, key);
+        let (promoted_key, split_replaced_ovf) = if is_only_split {
+            (leaf_split_key17(&mut leaf, &mut right_leaf, None), None)
+        } else {
+            leaf_split_and_insert(&mut leaf, &mut right_leaf, key, stored_value, val_kind, upsert)?
+        };
         if lsn > leaf.lsn() {
             leaf.set_lsn(lsn);
         }
@@ -2304,14 +2330,22 @@ impl BTree {
             next_page.set_prev_page_id(right_id);
         }
 
-        let mut new_right_child = right_id;
+        self.add_to_parents(path, promoted_key, right_id, lsn)?;
+        if is_only_split {
+            return self.insert_stored_under_write_lock(key, stored_value, val_kind, lsn, upsert);
+        }
+        Ok(if key_in_rightmost { Some(right_id) } else { None })
+    }
+
+    /// Adds a new page to the inner pages on `path`, which are split if they are full.
+    fn add_to_parents(&self, mut path: Vec<PageId>, mut promoted_key: Vec<u8>, mut new_right_child: PageId, lsn: Lsn) -> Result<()> {
         while let Some(parent_id) = path.pop() {
             let mut parent = self.pool.fetch_page_write(parent_id)?;
             if internal_try_insert(&mut parent, &promoted_key, new_right_child) {
                 if lsn > parent.lsn() {
                     parent.set_lsn(lsn);
                 }
-                return Ok(if key_in_rightmost { Some(right_id) } else { None });
+                return Ok(());
             }
 
             let (new_internal_id, mut right_internal) =
@@ -2340,7 +2374,7 @@ impl BTree {
         drop(new_root);
 
         self.root_page_id.store(new_root_id, AtomicOrdering::Release);
-        Ok(if key_in_rightmost { Some(right_id) } else { None })
+        Ok(())
     }
 
     /// Deletes a key from the B+Tree and frees any associated Overflow page chain.
@@ -3487,6 +3521,46 @@ mod tests {
     }
 
     #[test]
+    fn a_full_page_of_17_byte_keys_takes_keys_of_other_lengths() {
+        let path = std::env::temp_dir().join(format!("dovetail_btree_other_{}.dtdb", std::process::id()));
+        let key = |n: u64, len: usize| {
+            let mut key = [&[1u8, 0, 0, 0, 0, 0][..], &n.to_be_bytes()[5..], &[7; 20]].concat();
+            key.truncate(len);
+            key
+        };
+        for (round, len) in [9, 16, 18, 26].into_iter().cycle().take(12).enumerate() {
+            let _ = std::fs::remove_file(&path);
+            let pool = Arc::new(BufferPool::new(Arc::new(Pager::open(&path).unwrap()), 4096));
+            let tree = BTree::create(pool).unwrap();
+            let mut keys: std::collections::BTreeSet<Vec<u8>> = (1..=20_000).map(|n| key(n, 17)).collect();
+            // Every leaf is full.
+            tree.insert_batch(keys.iter().map(|k| (&k[..], &[][..])), 1, true).unwrap();
+            // Before all others, behind them, at the ends of leaves and between them.
+            let mut others = vec![vec![0; len], vec![9; len]];
+            others.extend((0..20_000).step_by([1, 97, 700][round / 4]).map(|n| key(n, len)));
+            for (n, other) in others.into_iter().enumerate() {
+                if n % 2 == 0 {
+                    tree.insert(&other, &[], 2, true).unwrap();
+                } else {
+                    tree.insert_batch([(&other[..], &[][..])], 2, true).unwrap();
+                }
+                keys.insert(other);
+            }
+            let mut found = vec![];
+            tree.scan_range(None, None, |k, _| {
+                found.push(k.to_vec());
+                true
+            })
+            .unwrap();
+            assert!(found.iter().eq(keys.iter()), "round {round}");
+            assert!(keys.iter().all(|key| tree.get(key).unwrap().is_some()), "round {round}");
+            let issues = tree.verify_integrity("t", true);
+            assert!(issues.is_empty(), "{issues:?}");
+        }
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
     fn scan_chunk_back_returns_all_keys_in_descending_order() {
         let path = std::env::temp_dir().join(format!("dovetail_btree_back_{}.dtdb", std::process::id()));
         let _ = std::fs::remove_file(&path);
@@ -3685,7 +3759,7 @@ mod tests {
             right.init(9, PageType::BTreeLeaf);
             general_right.init(9, PageType::BTreeLeaf);
             let position = leaf_search(&left, &key).unwrap_err();
-            let same = leaf_split_key17(&mut left, &mut right, &key, position);
+            let same = leaf_split_key17(&mut left, &mut right, Some((&key, position)));
             let expected = leaf_split_general(&mut general, &mut general_right, &key, &[], LeafValKind::Inline, true).unwrap();
             assert_eq!((same, None), expected);
             for (page, expected) in [(&left, &general), (&right, &general_right)] {
