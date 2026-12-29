@@ -9,10 +9,10 @@
 [![Language: Rust](https://img.shields.io/badge/Rust-Zero_Dependencies-0A2240?style=for-the-badge&logo=rust&logoColor=white)](Cargo.toml)
 [![Tests: 340 Passing](https://img.shields.io/badge/Tests-340_Passing-10B981?style=for-the-badge)](#-build-test--benchmarks)
 [![C-ABI](https://img.shields.io/badge/C--ABI-dovetail.h%20%7C%20Python%20%7C%20Node.js-0066CC?style=for-the-badge)](include/dovetail.h)
-[![PG Wire v3](https://img.shields.io/badge/PostgreSQL_Wire-v3.0_Experimental-0099E5?style=for-the-badge&logo=postgresql&logoColor=white)](crates/dovetail-pgwire)
+[![PG Wire v3](https://img.shields.io/badge/PostgreSQL_Wire-v3.0-0099E5?style=for-the-badge&logo=postgresql&logoColor=white)](crates/dovetail-pgwire)
 [![Encryption](https://img.shields.io/badge/AEAD-ChaCha20--Poly1305-F7941D?style=for-the-badge)](#-data-integrity--power-loss-durability)
 
-**A modern, zero-external-dependency embedded RDBMS written in Rust** — engineered from scratch with a 16 KB Hinted B+Tree (`KEY8`/`KEY17` prefix-compressed leaves & compact rows), Group-Commit Physiological WAL, MVCC with PostgreSQL's isolation levels, Scan-Resistant S3-FIFO Buffer Pool, K-Way External Merge-Sort Spill, Native Binary JSONB (`DJB`) + Bucketed GIN, Okapi BM25 Full-Text Search, Persistent Doublewrite Buffer (`.dtdwb`), ChaCha20-Poly1305 AEAD encryption, native C-ABI, and an experimental PostgreSQL Wire Protocol v3.0 adapter.
+**A modern, zero-external-dependency embedded RDBMS written in Rust** — engineered from scratch with a 16 KB Hinted B+Tree (`KEY8`/`KEY17` prefix-compressed leaves & compact rows), Group-Commit Physiological WAL, MVCC with PostgreSQL's isolation levels, Scan-Resistant S3-FIFO Buffer Pool, K-Way External Merge-Sort Spill, Native Binary JSONB (`DJB`) + Bucketed GIN, Okapi BM25 Full-Text Search, Persistent Doublewrite Buffer (`.dtdwb`), ChaCha20-Poly1305 AEAD encryption, native C-ABI, and a server for the PostgreSQL Wire Protocol v3.0.
 
 [Benchmarks](#-v020-beta3-at-a-glance) · [Architecture](#-architecture) · [Power-Loss Durability](#-data-integrity--power-loss-durability) · [Quickstart](#-quickstart) · [All measurements (Linux & Windows)](docs/validation/BETA3_COMPARISON.md)
 
@@ -89,7 +89,7 @@ All scenarios, the slower ones too, with settings and raw data: [BETA3_COMPARISO
 | Built-in **ChaCha20-Poly1305 AEAD** encryption at rest (pages + WAL) | ✅ *(free, built-in)* | 💰 *(paid SEE)* | ⚠️ *(ext/FS)* |
 | `PRAGMA integrity_check` / `VACUUM INTO` online hot backup | ✅ | ✅ | ⚠️ *(pg_basebackup)* |
 | Native C-ABI + Python + Node.js bindings | ✅ | ✅ | ✅ *(libpq)* |
-| **PostgreSQL Wire Protocol v3.0** (`psql`, DBeaver, DataGrip, `psycopg`, `pg`) | ⚠️ *(experimental)* | ❌ | ✅ |
+| **PostgreSQL Wire Protocol v3.0** (`psql`, Npgsql, JDBC, pgx, `psycopg`, `pg`, Prisma) | ✅ *(no TLS yet)* | ❌ | ✅ |
 
 ---
 
@@ -102,7 +102,7 @@ flowchart TB
     subgraph Clients["Client Interfaces & Protocols"]
         RUST["Rust Embedded API<br/>(Database / Connection / Transaction)"]
         FFI["Native C-ABI (dovetail_ffi.dll/.so)<br/>Python · Node.js N-API · C/C++"]
-        PGW["PostgreSQL Wire v3.0<br/>(dovetail-pgwire · DBeaver · psql)"]
+        PGW["PostgreSQL Wire v3.0<br/>(dovetail-pgwire · psql · drivers)"]
         CLI["Interactive SQL REPL<br/>(dovetail-cli)"]
     end
 
@@ -211,7 +211,7 @@ fn main() -> dovetail_common::Result<()> {
 }
 ```
 
-### 2. PostgreSQL Wire Protocol v3.0 — Experimental (DBeaver, DataGrip, `psql`, `psycopg`, `pg`)
+### 2. PostgreSQL Wire Protocol v3.0 (`psql`, Npgsql, JDBC, pgx, `psycopg`, `pg`)
 
 Launch the built-in zero-dependency PostgreSQL wire adapter against any `.dtdb` file:
 
@@ -325,7 +325,7 @@ dotnet run -c Release --project bindings/csharp/Test
 # Run the complete 32-scenario standardized benchmark harness (Linux x64 & Windows x64)
 cargo run --release -p dovetail-db --example bench_harness -- --suite all --rounds 3
 
-# Start interactive CLI or experimental PostgreSQL Wire server
+# Start interactive CLI or PostgreSQL Wire server
 cargo run --release -p dovetail-cli -- mydata.dtdb
 cargo run --release -p dovetail-pgwire -- mydata.dtdb --port 5432
 ```
