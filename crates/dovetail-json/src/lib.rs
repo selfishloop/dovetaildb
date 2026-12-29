@@ -6,7 +6,7 @@ pub mod ops;
 pub use dict::{JsonKeyDict, KeyId};
 pub use djb::{
     build_array, build_bool, build_null, build_number, build_object, build_string, compile_json_path,
-    compile_path_segments, parse_json_to_djb, push_json_string, CompiledPathStep, DjbRef, DjbTag,
+    compile_path_segments, json_text_kind, parse_json_to_djb, push_json_string, CompiledPathStep, DjbRef, DjbTag,
 };
 pub use gin::{extract_gin_contains_query_tokens, extract_gin_doc_tokens, gin_key_exists_token};
 pub use ops::{
@@ -172,5 +172,24 @@ mod tests {
         let loaded = JsonKeyDict::decode(&dict.encode()).unwrap();
         assert_eq!(loaded.lookup("city"), dict.lookup("city"));
         assert_eq!(loaded.resolve(dict.lookup("city").unwrap()).as_deref(), Some("city"));
+    }
+
+    /// Checking a text says the same about it as reading it.
+    #[test]
+    fn checked_like_read() {
+        let dict = JsonKeyDict::new();
+        let deep = |n| format!("{}1{}", "[".repeat(n), "]".repeat(n));
+        let digits = |n| "9".repeat(n);
+        let texts = [
+            "", " ", "1", " -0 ", "01", "-", "1.", ".5", "1.5e3", "1e", "1e-20000", "1e20000", "1a", "true", "tru", "truex", "null",
+            "\"a\"", "\"a", "\"\\u00e9\"", "\"\\u0000\"", "\"\\ud800\"", "\"\\ud83d\\ude00\"", "\"\\x\"", "\"\t\"", "[]", "[ ]", "[1,]",
+            "[1 2]", "[1, [2, {}]]", "{}", "{ }", "{\"a\":1}", "{\"a\" 1}", "{\"a\":1,}", "{a:1}", "{\"a\":1,\"a\":[1,{\"b\":null}]}",
+            "{\"a\":{\"b\":{\"c\":\"d\"}}} ", "{\"a\":1} x", "[1", "]", "1 1", "123456789012345678", "1234567890123456789012", "0.1234567890123456789",
+        ];
+        let long = [deep(100), deep(501), digits(16383), digits(16384), format!("0.{}", digits(16383)), format!("0.{}", digits(16384))];
+        for text in texts.into_iter().chain(long.iter().map(String::as_str)) {
+            let read = parse_json_to_djb(text, &dict).map(|v| DjbRef::new(&v).unwrap().type_name()).map_err(|e| e.to_string());
+            assert_eq!(json_text_kind(text).map_err(|e| e.to_string()), read, "{}", &text[..text.len().min(60)]);
+        }
     }
 }

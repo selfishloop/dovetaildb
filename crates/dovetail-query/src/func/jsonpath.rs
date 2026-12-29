@@ -2,10 +2,11 @@
 
 use std::borrow::Cow;
 use std::cell::RefCell;
+use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use dovetail_common::{stack, Decimal, DovetailError, Result, SqlType, Value};
+use dovetail_common::{hash::FastState, stack, Decimal, DovetailError, Result, SqlType, Value};
 use dovetail_json::{
     build_bool, build_null, build_number, build_object, build_string, parse_json_to_djb, DjbRef, DjbTag, JsonKeyDict,
 };
@@ -14,7 +15,7 @@ use super::moment::{Kind, Moment};
 pub use super::moment::SessionClock;
 use crate::cast::{apply_modifier, parse_plain};
 use crate::regex;
-use crate::value::{compare, json_number};
+use crate::value::{compare_json, json_number};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Op {
@@ -32,6 +33,17 @@ enum Op {
 }
 
 impl Op {
+    fn holds(self, order: Ordering) -> bool {
+        match self {
+            Op::Eq => order.is_eq(),
+            Op::Ne => order.is_ne(),
+            Op::Lt => order.is_lt(),
+            Op::Le => order.is_le(),
+            Op::Gt => order.is_gt(),
+            _ => order.is_ge(),
+        }
+    }
+
     fn sign(self) -> &'static str {
         match self {
             Op::Eq => "==",
@@ -810,6 +822,70 @@ pub fn can_be_silenced(e: &DovetailError) -> bool {
     matches!(e, DovetailError::Sql { code, .. } if code.starts_with("22"))
 }
 
+/// What can be found without making lists.
+pub enum Quick<'a> {
+    Found(DjbRef<'a>),
+    Nothing,
+    /// It takes the whole evaluation.
+    Unknown,
+}
+
+/// How many steps of a path [`quick`] follows.
+const QUICK_STEPS: usize = 16;
+
+/// Follows a path of plain keys and numbers like `$.a[0].b`.
+fn quick<'a>(
+    strict: bool, root: DjbRef<'a>, dict: &JsonKeyDict, node: &Node, current: Option<&Item<'a>>, steps: usize,
+) -> Quick<'a> {
+    let (inner, step) = match node {
+        Node::Root => return Quick::Found(root),
+        Node::Current => {
+            return match current {
+                Some(Item { json: Cow::Borrowed(json), moment: None }) => DjbRef::new(json).map_or(Quick::Unknown, Quick::Found),
+                _ => Quick::Unknown,
+            };
+        }
+        Node::Step(inner, step) if steps > 0 => (inner, step),
+        _ => return Quick::Unknown,
+    };
+    let found = match step {
+        Step::Key(_) | Step::Items(_) => quick(strict, root, dict, inner, current, steps - 1),
+        _ => return Quick::Unknown,
+    };
+    let Quick::Found(value) = found else { return found };
+    let part = match (step, value.tag()) {
+        (Step::Key(key), DjbTag::Object) => value.object_get(key, dict),
+        (Step::Key(_), tag) if tag != DjbTag::Array => None,
+        (Step::Items(ranges), DjbTag::Array) => match &ranges[..] {
+            [(Node::Literal(index), None)] => match DjbRef::new(index).ok().and_then(|i| i.as_i64()) {
+                Some(index) if (0..i32::MAX as i64).contains(&index) => value.array_get(index as isize),
+                _ => return Quick::Unknown,
+            },
+            _ => return Quick::Unknown,
+        },
+        _ => return Quick::Unknown,
+    };
+    match part {
+        Some(part) => Quick::Found(part),
+        // That is an error in strict mode.
+        None if strict => Quick::Unknown,
+        None => Quick::Nothing,
+    }
+}
+
+/// If a comparison of two values that are no moments is true. `None` if they cannot be compared.
+fn compared(op: Op, x: DjbRef<'_>, y: DjbRef<'_>) -> Option<bool> {
+    if x.type_name() != y.type_name() {
+        // Null is comparable with everything but equal only to itself.
+        let null = x.tag() == DjbTag::Null || y.tag() == DjbTag::Null;
+        return null.then_some(op == Op::Ne);
+    }
+    if matches!(x.tag(), DjbTag::Array | DjbTag::Object) {
+        return None;
+    }
+    Some(op.holds(compare_json(x, y)))
+}
+
 struct Run<'a> {
     strict: bool,
     root: DjbRef<'a>,
@@ -820,8 +896,8 @@ struct Run<'a> {
 
 /// What `@` and `last` mean.
 #[derive(Clone, Copy)]
-struct Place<'c> {
-    current: Option<&'c Item<'c>>,
+struct Place<'c, 'a> {
+    current: Option<&'c Item<'a>>,
     last: Option<i64>,
 }
 
@@ -848,6 +924,9 @@ fn range(outer: DjbRef<'_>, inner: DjbRef<'_>) -> (usize, usize) {
 }
 
 fn items<'a>(item: &Item<'a>) -> Result<Vec<Item<'a>>> {
+    if let Cow::Borrowed(all) = item.json {
+        return Ok(DjbRef::new(all)?.array_iter().into_iter().flatten().map(|i| Item::borrowed(i.as_bytes())).collect());
+    }
     parts(item, |d| d.array_iter().into_iter().flatten().map(|i| range(d, i)).collect())
 }
 
@@ -868,14 +947,14 @@ fn from_number<'a>(d: Decimal) -> Result<Item<'a>> {
 }
 
 impl<'a> Run<'a> {
-    fn eval(&self, node: &Node, place: Place<'_>) -> Result<Vec<Item<'a>>> {
+    fn eval(&self, node: &Node, place: Place<'_, 'a>) -> Result<Vec<Item<'a>>> {
         if stack::is_low() {
             return stack::grow(|| self.eval(node, place));
         }
         Ok(match node {
             Node::Root => vec![Item::borrowed(&self.root.as_bytes()[..self.root.encoded_len()])],
             Node::Current => match place.current {
-                Some(item) => vec![Item { json: Cow::Owned(item.json.to_vec()), moment: item.moment }],
+                Some(item) => vec![item.clone()],
                 None => return Err(error("42601", "@ is not allowed in root expressions")),
             },
             Node::Last => match place.last {
@@ -918,6 +997,11 @@ impl<'a> Run<'a> {
                 })?]
             }
             Node::Step(inner, step) => {
+                match quick(self.strict, self.root, self.dict, node, place.current, QUICK_STEPS) {
+                    Quick::Found(one) => return Ok(vec![Item::borrowed(one.as_bytes())]),
+                    Quick::Nothing => return Ok(vec![]),
+                    Quick::Unknown => {}
+                }
                 let mut out = vec![];
                 for item in self.eval(inner, place)? {
                     self.step(item, step, place, &mut out)?;
@@ -929,7 +1013,7 @@ impl<'a> Run<'a> {
     }
 
     /// The results of a node, in lax mode with the items of arrays in place of the arrays.
-    fn unwrapped(&self, node: &Node, place: Place<'_>) -> Result<Vec<Item<'a>>> {
+    fn unwrapped(&self, node: &Node, place: Place<'_, 'a>) -> Result<Vec<Item<'a>>> {
         let found = self.eval(node, place)?;
         if self.strict {
             return Ok(found);
@@ -945,7 +1029,7 @@ impl<'a> Run<'a> {
         Ok(out)
     }
 
-    fn step(&self, item: Item<'a>, step: &Step, place: Place<'_>, out: &mut Vec<Item<'a>>) -> Result<()> {
+    fn step(&self, item: Item<'a>, step: &Step, place: Place<'_, 'a>, out: &mut Vec<Item<'a>>) -> Result<()> {
         let tag = read(&item)?.tag();
         let unwraps = match step {
             Step::Key(_) | Step::AnyKey | Step::Filter(_) => true,
@@ -961,10 +1045,16 @@ impl<'a> Run<'a> {
         self.apply(item, step, place, out)
     }
 
-    fn apply(&self, item: Item<'a>, step: &Step, place: Place<'_>, out: &mut Vec<Item<'a>>) -> Result<()> {
+    fn apply(&self, item: Item<'a>, step: &Step, place: Place<'_, 'a>, out: &mut Vec<Item<'a>>) -> Result<()> {
         let tag = read(&item)?.tag();
         match step {
             Step::Key(key) => {
+                if let (Cow::Borrowed(object), DjbTag::Object) = (&item.json, tag) {
+                    if let Some(value) = DjbRef::new(object)?.object_get(key, self.dict) {
+                        out.push(Item::borrowed(value.as_bytes()));
+                        return Ok(());
+                    }
+                }
                 let found = parts(&item, |d| d.object_get(key, self.dict).map(|v| range(d, v)).into_iter().collect())?;
                 if found.is_empty() && self.strict {
                     return Err(error("2203A", match tag {
@@ -1195,7 +1285,7 @@ impl<'a> Run<'a> {
     }
 
     /// The truth of a condition, `None` if it is unknown. Errors inside make it unknown.
-    fn test(&self, node: &Node, place: Place<'_>) -> Result<Option<bool>> {
+    fn test(&self, node: &Node, place: Place<'_, 'a>) -> Result<Option<bool>> {
         if stack::is_low() {
             return stack::grow(|| self.test(node, place));
         }
@@ -1225,6 +1315,9 @@ impl<'a> Run<'a> {
             Node::IsUnknown(a) => Some(self.test(a, place)?.is_none()),
             Node::Exists(a) => hidden(self.eval(a, place))?.map(|found| !found.is_empty()),
             Node::Compare(op, a, b) => {
+                if let (Some(x), Some(y)) = (self.quick_operand(a, place), self.quick_operand(b, place)) {
+                    return Ok(compared(*op, x, y));
+                }
                 let (left, right) = (hidden(self.unwrapped(a, place))?, hidden(self.unwrapped(b, place))?);
                 let (Some(left), Some(right)) = (left, right) else { return Ok(None) };
                 self.any(left.iter().flat_map(|x| right.iter().map(move |y| self.compare(*op, x, y))))?
@@ -1249,31 +1342,26 @@ impl<'a> Run<'a> {
 
     fn compare(&self, op: Op, a: &Item<'_>, b: &Item<'_>) -> Result<Option<bool>> {
         let (x, y) = (read(a)?, read(b)?);
-        let kind = |d: DjbRef<'_>| d.type_name();
-        if kind(x) != kind(y) {
-            // Null is comparable with everything but equal only to itself.
-            let null = x.tag() == DjbTag::Null || y.tag() == DjbTag::Null;
-            return Ok(if null { Some(op == Op::Ne) } else { None });
-        }
-        if matches!(x.tag(), DjbTag::Array | DjbTag::Object) {
-            return Ok(None);
-        }
-        let order = match (a.moment, b.moment) {
-            (Some(a), Some(b)) => match a.compare(b, self.clock)? {
-                Some(order) => order,
-                None => return Ok(None),
+        Ok(match (a.moment, b.moment) {
+            (Some(a), Some(b)) => a.compare(b, self.clock)?.map(|order| op.holds(order)),
+            (None, None) => compared(op, x, y),
+            // Another kind than that of a moment, which is a string here.
+            _ if x.tag() != DjbTag::String || y.tag() != DjbTag::String => compared(op, x, y),
+            _ => None,
+        })
+    }
+
+    /// The operand of a comparison if it is one value that is quick to find.
+    fn quick_operand<'x>(&'x self, node: &'x Node, place: Place<'x, 'a>) -> Option<DjbRef<'x>> {
+        let found = match node {
+            Node::Literal(value) => DjbRef::new(value).ok()?,
+            _ => match quick(self.strict, self.root, self.dict, node, place.current, QUICK_STEPS) {
+                Quick::Found(one) => one,
+                _ => return None,
             },
-            (None, None) => compare(&Value::Jsonb(a.json.to_vec()), &Value::Jsonb(b.json.to_vec())),
-            _ => return Ok(None),
         };
-        Ok(Some(match op {
-            Op::Eq => order.is_eq(),
-            Op::Ne => order.is_ne(),
-            Op::Lt => order.is_lt(),
-            Op::Le => order.is_le(),
-            Op::Gt => order.is_gt(),
-            _ => order.is_ge(),
-        }))
+        // In lax mode the items of an array are compared.
+        (found.tag() != DjbTag::Array).then_some(found)
     }
 
     /// If one of the tests is true. In strict mode one that is unknown makes all unknown.
@@ -1310,22 +1398,27 @@ impl Path {
         Ok(Path { strict, node })
     }
 
-    pub fn query(
+    /// What the path finds if that is easy to tell.
+    pub fn quick<'a>(&self, root: DjbRef<'a>, dict: &JsonKeyDict) -> Quick<'a> {
+        quick(self.strict, root, dict, &self.node, None, QUICK_STEPS)
+    }
+
+    pub fn query<'a>(
         &self,
-        root: DjbRef<'_>,
-        variables: Option<DjbRef<'_>>,
-        dict: &JsonKeyDict,
-        clock: SessionClock<'_>,
-    ) -> Result<Vec<Vec<u8>>> {
+        root: DjbRef<'a>,
+        variables: Option<DjbRef<'a>>,
+        dict: &'a JsonKeyDict,
+        clock: SessionClock<'a>,
+    ) -> Result<Vec<Cow<'a, [u8]>>> {
         let run = Run { strict: self.strict, root, variables, dict, clock };
         let found = run.eval(&self.node, Place { current: None, last: None })?;
-        Ok(found.into_iter().map(|item| item.json.into_owned()).collect())
+        Ok(found.into_iter().map(|item| item.json).collect())
     }
 }
 
 pub fn cached(path: &str) -> Result<Rc<Path>> {
     thread_local! {
-        static CACHE: RefCell<HashMap<String, Rc<Path>>> = RefCell::default();
+        static CACHE: RefCell<HashMap<String, Rc<Path>, FastState>> = RefCell::default();
     }
     CACHE.with_borrow_mut(|cache| {
         if let Some(found) = cache.get(path) {
@@ -1375,12 +1468,27 @@ mod tests {
             ("1", "$.a[", Err("42601")),
             ("1", "$y", Err("42704")),
             (r#""a""#, "$ + 1", Err("22038")),
+            (r#"{"a":[{"b":[5,6]}]}"#, "$.a[0].b[1]", Ok("[6]")),
+            (r#"{"a":[{"b":[5,6]}]}"#, "$.a[1].b", Ok("[]")),
+            (r#"{"a":[{"b":[5,6]}]}"#, "$.a[-1]", Ok("[]")),
+            (r#"{"a":[{"b":[5,6]}]}"#, "$.a.b[0]", Ok("[5]")),
+            (r#"{"a":[{"b":[5,6]}]}"#, "$.a[0].b", Ok("[[5, 6]]")),
+            (r#"{"a":[{"b":[5,6]}]}"#, "strict $.a[0].b", Ok("[[5, 6]]")),
+            (r#"{"a":[{"b":[5,6]}]}"#, "strict $.a[1]", Err("22033")),
+            (r#"{"a":[{"b":[5,6]}]}"#, "strict $.a[0].c", Err("2203A")),
+            (r#"{"a":7}"#, "$.a[0]", Ok("[7]")),
+            (r#"{"a":7}"#, "$.a.b", Ok("[]")),
+            (r#"{"a":7}"#, "strict $.a[0]", Err("22039")),
+            (r#"[{"a":1,"b":1.0},{"a":2,"b":"2"},{"a":[3,4],"b":4},{"b":5}]"#, "$[*] ? (@.a == @.b).a", Ok("[1, [3, 4]]")),
+            (r#"[{"a":1},{"a":null},{"a":"x"},{}]"#, "$[*] ? (@.a != null)", Ok(r#"[{"a": 1}, {"a": "x"}]"#)),
+            (r#"[{"a":1},{"a":"x"},{}]"#, "$[*] ? ((@.a > 0) is unknown)", Ok(r#"[{"a": "x"}]"#)),
+            (r#"["2020-01-01","x"]"#, r#"$[0].date() ? (@ == "2020-01-01")"#, Ok("[]")),
             ("1", "$ / 0", Err("22012")),
         ] {
             let json = parse_json_to_djb(doc, &dict).unwrap();
             let run = |p: Path| p.query(DjbRef::new(&json)?, Some(DjbRef::new(&variables)?), &dict, clock);
             let found = Path::parse(path).and_then(run).map(|found| {
-                let array = dovetail_json::build_array(found.iter().map(Vec::as_slice));
+                let array = dovetail_json::build_array(found.iter().map(|v| &**v));
                 DjbRef::new(&array).unwrap().to_json_string(&dict)
             });
             let found = found.map_err(|e| if let DovetailError::Sql { code, .. } = e { code } else { "" });

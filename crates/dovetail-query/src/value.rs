@@ -136,7 +136,7 @@ fn compare_arrays(a: &[u8], b: &[u8]) -> Ordering {
 }
 
 /// PostgreSQL's order: null, string, number, boolean, array, object.
-fn compare_json(a: DjbRef<'_>, b: DjbRef<'_>) -> Ordering {
+pub(crate) fn compare_json(a: DjbRef<'_>, b: DjbRef<'_>) -> Ordering {
     let rank = |tag| match tag {
         DjbTag::Null => 0,
         DjbTag::String => 1,

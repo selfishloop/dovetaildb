@@ -3,7 +3,7 @@
 use dovetail_common::datetime::{check_date, now_micros, round_micros, Local, INFINITY, MICROS_PER_DAY, NEG_INFINITY};
 use dovetail_common::timezone::Zone;
 use dovetail_common::{parse_uuid_str, Decimal, DovetailError, Interval, Result, SqlType, Value};
-use dovetail_json::{parse_json_to_djb, DjbRef, DjbTag, JsonKeyDict};
+use dovetail_json::{json_text_kind, parse_json_to_djb, DjbRef, DjbTag, JsonKeyDict};
 
 use crate::array::Array;
 use crate::text::to_text;
@@ -333,7 +333,7 @@ pub fn parse(text: &str, ty: &SqlType, explicit: bool, names: &dyn Names) -> Res
         SqlType::Jsonb => Value::Jsonb(parse_json_to_djb(text, names.dict())?),
         // `json` keeps its text, so this only checks it.
         SqlType::Json => {
-            parse_json_to_djb(text, &JsonKeyDict::new())?;
+            json_text_kind(text)?;
             Value::Text(text.to_owned())
         }
         SqlType::JsonPath => Value::Text(crate::func::jsonpath::canonical(text)?),

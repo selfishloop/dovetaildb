@@ -6,6 +6,7 @@ pub mod decimal;
 pub mod error;
 pub mod failpoint;
 pub mod german_string;
+pub mod hash;
 pub mod memory;
 pub mod schema;
 pub mod sql_type;

@@ -495,6 +495,23 @@ impl Expr {
                 [a, b, c] => call.call(&[a.eval(scope, env)?, b.eval(scope, env)?, c.eval(scope, env)?], env)?,
                 args => call.call(&args.iter().map(|a| a.eval(scope, env)).collect::<Result<Vec<_>>>()?, env)?,
             },
+            Expr::Cast { expr, to: to @ (SqlType::Int2 | SqlType::Int4 | SqlType::Int8), from, explicit } if from.is_string() => {
+                // Without making a text of a number in a document first.
+                if let Expr::Call(call) = &**expr {
+                    if let ("->>", [document, key], SqlType::Jsonb) = (call.function.0.name, &call.args[..], &call.types[0]) {
+                        let (document, key) = (document.eval(scope, env)?, key.eval(scope, env)?);
+                        if let Some(n) = crate::func::json::whole_field(&document, &key, to, env) {
+                            return Ok(Cow::Owned(n));
+                        }
+                        let text = call.call(&[document, key], env)?.into_owned();
+                        return Ok(Cow::Owned(if matches!(text, Value::Null) { text } else { cast(text, from, to, *explicit, env)? }));
+                    }
+                }
+                match expr.eval(scope, env)? {
+                    value if matches!(*value, Value::Null) => value,
+                    value => Cow::Owned(cast(value.into_owned(), from, to, *explicit, env)?),
+                }
+            }
             Expr::Cast { expr, from, to, explicit } => match expr.eval(scope, env)? {
                 value if matches!(*value, Value::Null) => value,
                 value => Cow::Owned(cast(value.into_owned(), from, to, *explicit, env)?),

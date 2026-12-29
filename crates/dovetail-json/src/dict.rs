@@ -1,12 +1,14 @@
 use std::collections::HashMap;
+use std::cell::RefCell;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::RwLock;
 
-use dovetail_common::{DovetailError, Result};
+use dovetail_common::{hash::FastState, DovetailError, Result};
 
 pub type KeyId = u32;
 
 struct DictInner {
-    str_to_id: HashMap<String, KeyId>,
+    str_to_id: HashMap<String, KeyId, FastState>,
     id_to_str: Vec<String>,
 }
 
@@ -16,6 +18,24 @@ struct DictInner {
 /// size by 40-70% and lets `DJB` objects perform O(log k) integer binary search with zero string compares.
 pub struct JsonKeyDict {
     inner: RwLock<DictInner>,
+    /// No other dictionary of this process has the same number.
+    number: u64,
+}
+
+static DICTIONARIES: AtomicU64 = AtomicU64::new(0);
+
+fn next_number() -> u64 {
+    DICTIONARIES.fetch_add(1, Ordering::Relaxed)
+}
+
+const KNOWN: usize = 32;
+
+/// A key that a thread has looked up, and the number of the dictionary. The id of a key never changes.
+type Known = Option<(u64, String, KeyId)>;
+
+thread_local! {
+    // The threads of a scan would wait for each other at the lock.
+    static LOOKED_UP: RefCell<[Known; KNOWN]> = const { RefCell::new([const { None }; KNOWN]) };
 }
 
 impl Default for JsonKeyDict {
@@ -28,9 +48,10 @@ impl JsonKeyDict {
     pub fn new() -> Self {
         Self {
             inner: RwLock::new(DictInner {
-                str_to_id: HashMap::with_capacity(256),
+                str_to_id: HashMap::with_capacity_and_hasher(256, FastState::default()),
                 id_to_str: Vec::with_capacity(256),
             }),
+            number: next_number(),
         }
     }
 
@@ -67,10 +88,31 @@ impl JsonKeyDict {
     }
 
     /// Looks up an existing `KeyId` without mutating the dictionary (returns `None` if never seen).
-    #[inline]
     pub fn lookup(&self, key: &str) -> Option<KeyId> {
-        let r = self.inner.read().unwrap();
-        r.str_to_id.get(key).copied()
+        let bytes = key.as_bytes();
+        let (Some(first), Some(last)) = (bytes.first(), bytes.last()) else { return self.search(key) };
+        let place = (*first as usize * 7 + *last as usize * 3 + bytes.len()) % KNOWN;
+        LOOKED_UP.with_borrow_mut(|known| {
+            if let Some((number, name, id)) = &known[place] {
+                if *number == self.number && name == key {
+                    return Some(*id);
+                }
+            }
+            let id = self.search(key)?;
+            if key.len() <= 64 {
+                known[place] = Some((self.number, key.to_owned(), id));
+            }
+            Some(id)
+        })
+    }
+
+    fn search(&self, key: &str) -> Option<KeyId> {
+        self.inner.read().unwrap().str_to_id.get(key).copied()
+    }
+
+    /// Calls `f` with all keys, the one with id 0 first.
+    pub fn with_keys<T>(&self, f: impl FnOnce(&[String]) -> T) -> T {
+        f(&self.inner.read().unwrap().id_to_str)
     }
 
     /// Resolves a `KeyId` back to its key string.
@@ -112,7 +154,7 @@ impl JsonKeyDict {
         }
         let count = u32::from_le_bytes(buf[0..4].try_into().unwrap()) as usize;
         let mut pos = 4usize;
-        let mut str_to_id = HashMap::with_capacity(count);
+        let mut str_to_id = HashMap::with_capacity_and_hasher(count, FastState::default());
         let mut id_to_str = Vec::with_capacity(count);
         for id in 0..count {
             if pos + 4 > buf.len() {
@@ -139,6 +181,7 @@ impl JsonKeyDict {
                 str_to_id,
                 id_to_str,
             }),
+            number: next_number(),
         })
     }
 }

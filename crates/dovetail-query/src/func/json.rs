@@ -1,14 +1,16 @@
 //! Functions of `json`, which keeps its text as it was written, and of `jsonb`.
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 
 use dovetail_common::datetime::{format_date, format_timestamp_json};
 use dovetail_common::{DovetailError, Result, SqlType, Value};
 use dovetail_json::{
-    self as json, build_array, build_bool, build_null, build_number, build_object, build_string, parse_json_to_djb,
-    push_json_string, DjbRef, DjbTag, JsonKeyDict,
+    self as json, build_array, build_bool, build_null, build_number, build_object, build_string, json_text_kind,
+    parse_json_to_djb, push_json_string, DjbRef, DjbTag, JsonKeyDict,
 };
 
+use super::jsonpath::Quick;
 use super::{jsonpath, Args, Def, SetDef};
 use crate::array::Array;
 use crate::cast::{parse, value_text, Names};
@@ -186,8 +188,24 @@ impl<'a> Doc<'a> {
         Ok(Some(doc))
     }
 
+    /// A whole number of a binary document if the type can hold it.
+    fn whole_number(&self, ty: &SqlType) -> Option<Value> {
+        let Doc::Binary(d, _) = self else { return None };
+        let n = d.as_i64()?;
+        let fits = match ty {
+            SqlType::Int2 => i16::try_from(n).is_ok(),
+            SqlType::Int4 => i32::try_from(n).is_ok(),
+            SqlType::Int8 => true,
+            _ => false,
+        };
+        fits.then_some(Value::Int64(n))
+    }
+
     /// Converts to a type as `jsonb_to_record` does.
     pub fn convert(&self, ty: &SqlType, names: &dyn Names) -> Result<Value> {
+        if let Some(n) = self.whole_number(ty) {
+            return Ok(n);
+        }
         if self.kind() == "null" {
             return Ok(Value::Null);
         }
@@ -507,12 +525,12 @@ fn is_silent(a: &Args) -> Result<bool> {
 }
 
 /// All values that a path finds. With `silent` an error ends the search.
-fn query(a: &Args, silent: bool) -> Result<Option<Vec<Vec<u8>>>> {
+fn query<'a>(a: &'a Args<'_>, silent: bool) -> Result<Option<Vec<Cow<'a, [u8]>>>> {
     query_in(a, silent, false)
 }
 
 /// With `use_zone` times with and without a time zone can be compared and converted.
-fn query_in(a: &Args, silent: bool, use_zone: bool) -> Result<Option<Vec<Vec<u8>>>> {
+fn query_in<'a>(a: &'a Args<'_>, silent: bool, use_zone: bool) -> Result<Option<Vec<Cow<'a, [u8]>>>> {
     let path = jsonpath::cached(a.text(1)?)?;
     let clock = jsonpath::SessionClock { zone: a.env.zone(), now: a.env.now(), use_zone };
     let variables = variables(a)?;
@@ -549,17 +567,17 @@ fn path_match(a: &Args, silent: bool, use_zone: bool) -> Result<Value> {
 
 fn path_array(a: &Args, use_zone: bool) -> Result<Value> {
     let found = query_in(a, is_silent(a)?, use_zone)?.unwrap_or_default();
-    Ok(Value::Jsonb(build_array(found.iter().map(Vec::as_slice))))
+    Ok(Value::Jsonb(build_array(found.iter().map(|v| &**v))))
 }
 
 fn path_first(a: &Args, use_zone: bool) -> Result<Value> {
     let found = query_in(a, is_silent(a)?, use_zone)?.unwrap_or_default();
-    Ok(found.into_iter().next().map_or(Value::Null, Value::Jsonb))
+    Ok(found.into_iter().next().map_or(Value::Null, |v| Value::Jsonb(v.into_owned())))
 }
 
 fn path_rows(a: &Args, use_zone: bool, emit: &mut dyn FnMut(Vec<Value>) -> Result<bool>) -> Result<()> {
     for value in query_in(a, is_silent(a)?, use_zone)?.unwrap_or_default() {
-        if !emit(vec![Value::Jsonb(value)])? {
+        if !emit(vec![Value::Jsonb(value.into_owned())])? {
             break;
         }
     }
@@ -658,7 +676,19 @@ pub fn search(
     kind: SearchKind, document: &[u8], path: &jsonpath::Path, variables: Option<&[u8]>, ty: &SqlType, env: &Env,
 ) -> Result<Option<Value>> {
     let clock = jsonpath::SessionClock { zone: env.zone(), now: env.now(), use_zone: true };
-    let found = path.query(DjbRef::new(document)?, variables.map(DjbRef::new).transpose()?, env.dict(), clock)?;
+    let root = DjbRef::new(document)?;
+    let (single, all);
+    let found = match path.quick(root, env.dict()) {
+        Quick::Nothing => &[][..],
+        Quick::Found(one) => {
+            single = [Cow::Borrowed(one.as_bytes())];
+            &single[..]
+        }
+        Quick::Unknown => {
+            all = path.query(root, variables.map(DjbRef::new).transpose()?, env.dict(), clock)?;
+            &all[..]
+        }
+    };
     let (wraps_many, wraps_one, omit_quotes) = match kind {
         SearchKind::Exists => {
             return Ok(Some(match ty {
@@ -670,16 +700,19 @@ pub fn search(
         SearchKind::Query { wraps_many, wraps_one, omit_quotes } => (wraps_many, wraps_one, omit_quotes),
     };
     let array;
-    let one = match &found[..] {
+    let one: &[u8] = match found {
         [] => return Ok(None),
         [one] if !wraps_one => one,
         all if wraps_many => {
-            array = build_array(all.iter().map(Vec::as_slice));
+            array = build_array(all.iter().map(|v| &**v));
             &array
         }
         _ => return Err(DovetailError::sql("22034", "JSON path expression must return single item")),
     };
     let doc = Doc::Binary(DjbRef::new(one)?, env.dict());
+    if let Some(n) = doc.whole_number(ty) {
+        return Ok(Some(n));
+    }
     if kind != SearchKind::Value {
         return returned(doc, omit_quotes, ty, env).map(Some);
     }
@@ -689,10 +722,22 @@ pub fn search(
         (_, SqlType::Json | SqlType::Jsonb) => doc.convert(ty, env)?,
         ("boolean", _) => parse(&doc.json_text()[..1], ty, false, env)?,
         _ => match doc.text()? {
-            Value::Text(s) => parse(&s, ty, false, env)?,
+            Value::Text(s) if *ty != SqlType::Text => parse(&s, ty, false, env)?,
             other => other,
         },
     }))
+}
+
+/// `document ->> key` as an integer if it is a number that the type can hold.
+pub fn whole_field(document: &Value, key: &Value, ty: &SqlType, names: &dyn Names) -> Option<Value> {
+    let Value::Jsonb(document) = document else { return None };
+    let document = DjbRef::new(document).ok()?;
+    let found = match key {
+        Value::Text(key) => document.object_get(key, names.dict())?,
+        Value::Int64(index) => document.array_get(*index as isize)?,
+        _ => return None,
+    };
+    Doc::Binary(found, names.dict()).whole_number(ty)
 }
 
 const BOTH: &str = "json;jsonb";
@@ -731,21 +776,16 @@ pub const FUNCTIONS: &[Def] = &[
         Ok(Value::Jsonb(json::jsonb_insert(a.json(0)?, &strs(&path), a.json(2)?, after, a.env.dict())?))
     }),
     ("__is_json", "text,text,bool;json,text,bool;jsonb,text,bool", "bool", |a| {
-        let parsed;
-        let bytes = match a.value(0) {
-            Value::Jsonb(bytes) => bytes,
-            _ => match parse_json_to_djb(a.text(0)?, &JsonKeyDict::new()) {
-                Ok(bytes) => {
-                    parsed = bytes;
-                    &parsed
-                }
+        let kind = match a.value(0) {
+            Value::Jsonb(bytes) => DjbRef::new(bytes)?.type_name(),
+            _ => match json_text_kind(a.text(0)?) {
+                Ok(kind) => kind,
                 Err(_) => return Ok(Value::Bool(false)),
             },
         };
         if a.bool(2)? && a.types[0] != SqlType::Jsonb && repeated_key(a.text(0)?)?.is_some() {
             return Ok(Value::Bool(false));
         }
-        let kind = DjbRef::new(bytes)?.type_name();
         Ok(Value::Bool(match a.text(1)? {
             "value" => true,
             "scalar" => kind != "object" && kind != "array",
@@ -880,8 +920,17 @@ fn elements(a: &Args, as_text: bool, emit: Emit) -> Result<()> {
         "object" => return Err(invalid("cannot extract elements from an object")),
         _ => return Err(invalid("cannot extract elements from a scalar")),
     }
+    let mut give = |item: Doc| emit(vec![if as_text { item.text()? } else { item.value() }]);
+    if let Doc::Binary(all, dict) = doc {
+        for item in all.array_iter().into_iter().flatten() {
+            if !give(Doc::Binary(item, dict))? {
+                break;
+            }
+        }
+        return Ok(());
+    }
     for item in doc.items() {
-        if !emit(vec![if as_text { item.text()? } else { item.value() }])? {
+        if !give(item)? {
             break;
         }
     }
@@ -954,7 +1003,7 @@ pub const SETS: &[SetDef] = &[
             found => found?,
         };
         for item in found {
-            if !emit(vec![Value::Jsonb(item)])? {
+            if !emit(vec![Value::Jsonb(item.into_owned())])? {
                 break;
             }
         }

@@ -321,13 +321,21 @@ fn plain_number(text: &str) -> Result<String> {
 /// Reads JSON text. Of equal keys in an object the last one is kept.
 pub fn parse_json_to_djb(json_text: &str, dict: &JsonKeyDict) -> Result<Vec<u8>> {
     let mut out = Vec::with_capacity(json_text.len());
-    let mut parser = Parser { text: json_text, pos: 0, dict, open: Vec::with_capacity(16) };
-    parser.value(&mut out, 0)?;
-    parser.skip_space();
-    if parser.pos < json_text.len() {
-        return Err(invalid("unexpected characters at the end"));
-    }
+    Parser { text: json_text, pos: 0, dict: Some(dict), open: Vec::with_capacity(16) }.whole(&mut out)?;
     Ok(out)
+}
+
+/// What kind of value a text has. An error like that of [`parse_json_to_djb`] if it is not JSON.
+pub fn json_text_kind(json_text: &str) -> Result<&'static str> {
+    Parser { text: json_text, pos: 0, dict: None, open: vec![] }.whole(&mut vec![])?;
+    Ok(match json_text.trim_start_matches([' ', '\t', '\n', '\r']).as_bytes().first() {
+        Some(b'{') => "object",
+        Some(b'[') => "array",
+        Some(b'"') => "string",
+        Some(b't' | b'f') => "boolean",
+        Some(b'n') => "null",
+        _ => "number",
+    })
 }
 
 const MAX_NESTING: usize = if cfg!(debug_assertions) { 200 } else { 500 };
@@ -335,12 +343,22 @@ const MAX_NESTING: usize = if cfg!(debug_assertions) { 200 } else { 500 };
 struct Parser<'a> {
     text: &'a str,
     pos: usize,
-    dict: &'a JsonKeyDict,
+    /// Without it the text is only checked and nothing is written.
+    dict: Option<&'a JsonKeyDict>,
     /// Entries of the objects and arrays being parsed, the innermost last. Arrays have no keys.
     open: Vec<(KeyId, usize)>,
 }
 
 impl<'a> Parser<'a> {
+    fn whole(&mut self, out: &mut Vec<u8>) -> Result<()> {
+        self.value(out, 0)?;
+        self.skip_space();
+        if self.pos < self.text.len() {
+            return Err(invalid("unexpected characters at the end"));
+        }
+        Ok(())
+    }
+
     fn peek(&self) -> Option<u8> {
         self.text.as_bytes().get(self.pos).copied()
     }
@@ -365,7 +383,9 @@ impl<'a> Parser<'a> {
         match self.peek().ok_or_else(|| invalid("unexpected end"))? {
             b'"' => {
                 let s = self.string()?;
-                encode_str_compact(s.as_bytes(), out);
+                if self.dict.is_some() {
+                    encode_str_compact(s.as_bytes(), out);
+                }
                 Ok(())
             }
             b'-' | b'0'..=b'9' => self.number(out),
@@ -375,7 +395,9 @@ impl<'a> Parser<'a> {
                 for (word, tag) in [("null", WIRE_NULL), ("true", WIRE_TRUE), ("false", WIRE_FALSE)] {
                     if self.text.as_bytes()[self.pos..].starts_with(word.as_bytes()) {
                         self.pos += word.len();
-                        out.push(tag);
+                        if self.dict.is_some() {
+                            out.push(tag);
+                        }
                         return Ok(());
                     }
                 }
@@ -488,7 +510,12 @@ impl<'a> Parser<'a> {
         if self.peek().is_some_and(|b| b.is_ascii_alphanumeric()) {
             return Err(invalid("invalid number"));
         }
-        encode_number(&self.text[start..self.pos], out)
+        // Any number of 18 characters without an exponent can be stored.
+        let text = &self.text[start..self.pos];
+        if self.dict.is_none() && text.len() <= 18 && !text.contains(['e', 'E']) {
+            return Ok(());
+        }
+        encode_number(text, out)
     }
 
     fn array(&mut self, out: &mut Vec<u8>, depth: usize) -> Result<()> {
@@ -497,7 +524,9 @@ impl<'a> Parser<'a> {
         self.skip_space();
         if !self.eat(b']') {
             loop {
-                self.open.push((0, out.len() - start));
+                if self.dict.is_some() {
+                    self.open.push((0, out.len() - start));
+                }
                 self.value(out, depth)?;
                 self.skip_space();
                 if self.eat(b']') {
@@ -507,6 +536,9 @@ impl<'a> Parser<'a> {
                     return Err(invalid("expected \",\" or \"]\""));
                 }
             }
+        }
+        if self.dict.is_none() {
+            return Ok(());
         }
         close_array(out, start, self.open[first..].iter().map(|&(_, offset)| offset));
         self.open.truncate(first);
@@ -524,13 +556,17 @@ impl<'a> Parser<'a> {
                     return Err(invalid("expected a string as key"));
                 }
                 let key = self.string()?;
-                let previous = self.open[first..].last().map(|(k, _)| *k);
-                let key = self.dict.intern_after(previous, &key);
+                if let Some(dict) = self.dict {
+                    let previous = self.open[first..].last().map(|(k, _)| *k);
+                    self.open.push((dict.intern_after(previous, &key), 0));
+                }
                 self.skip_space();
                 if !self.eat(b':') {
                     return Err(invalid("expected \":\""));
                 }
-                self.open.push((key, out.len() - start));
+                if self.dict.is_some() {
+                    self.open.last_mut().expect("the key").1 = out.len() - start;
+                }
                 self.value(out, depth)?;
                 self.skip_space();
                 if self.eat(b'}') {
@@ -540,6 +576,9 @@ impl<'a> Parser<'a> {
                     return Err(invalid("expected \",\" or \"}\""));
                 }
             }
+        }
+        if self.dict.is_none() {
+            return Ok(());
         }
         let entries = &mut self.open[first..];
         // Entries with the same key stay in their order, so the last one can be found.
@@ -862,26 +901,30 @@ impl<'a> DjbRef<'a> {
 
     pub fn to_json_string(&self, dict: &JsonKeyDict) -> String {
         let mut out = String::new();
-        self.write_json(dict, None, &mut out);
+        dict.with_keys(|keys| self.write_json(keys, None, &mut out));
         out
     }
 
     pub fn to_json_pretty(&self, dict: &JsonKeyDict) -> String {
         let mut out = String::new();
-        self.write_json(dict, Some(0), &mut out);
+        dict.with_keys(|keys| self.write_json(keys, Some(0), &mut out));
         out
     }
 
     /// The members of an object in PostgreSQL's order: short keys first.
     pub fn sorted_entries(&self, dict: &JsonKeyDict) -> Vec<(String, DjbRef<'a>)> {
-        let entries = self.object_entries().into_iter().flatten();
-        let mut entries: Vec<_> = entries.map(|(k, v)| (dict.resolve(k).unwrap_or_default(), v)).collect();
+        dict.with_keys(|keys| self.entries_with(keys).into_iter().map(|(k, v)| (k.to_owned(), v)).collect())
+    }
+
+    fn entries_with<'k>(&self, keys: &'k [String]) -> Vec<(&'k str, DjbRef<'a>)> {
+        let mut entries = Vec::with_capacity(self.object_len().unwrap_or(0));
+        entries.extend(self.object_entries().into_iter().flatten().map(|(k, v)| (keys.get(k as usize).map_or("", String::as_str), v)));
         entries.sort_by(|(a, _), (b, _)| a.len().cmp(&b.len()).then_with(|| a.cmp(b)));
         entries
     }
 
     /// `indent` is the depth if every member gets its own line.
-    fn write_json(&self, dict: &JsonKeyDict, indent: Option<usize>, out: &mut String) {
+    fn write_json(&self, keys: &[String], indent: Option<usize>, out: &mut String) {
         let separate = |out: &mut String, first: bool, depth: usize| {
             if !first {
                 out.push_str(if indent.is_some() { "," } else { ", " });
@@ -903,18 +946,18 @@ impl<'a> DjbRef<'a> {
                 out.push('[');
                 for (i, item) in self.array_iter().into_iter().flatten().enumerate() {
                     separate(out, i == 0, depth + 1);
-                    item.write_json(dict, inner, out);
+                    item.write_json(keys, inner, out);
                 }
                 separate(out, true, depth);
                 out.push(']');
             }
             DjbTag::Object => {
                 out.push('{');
-                for (i, (key, value)) in self.sorted_entries(dict).into_iter().enumerate() {
+                for (i, (key, value)) in self.entries_with(keys).into_iter().enumerate() {
                     separate(out, i == 0, depth + 1);
-                    push_json_string(&key, out);
+                    push_json_string(key, out);
                     out.push_str(": ");
-                    value.write_json(dict, inner, out);
+                    value.write_json(keys, inner, out);
                 }
                 separate(out, true, depth);
                 out.push('}');
@@ -926,6 +969,11 @@ impl<'a> DjbRef<'a> {
 /// Appends a text as a JSON string.
 pub fn push_json_string(s: &str, out: &mut String) {
     out.push('"');
+    if !s.bytes().any(|b| b < 0x20 || b == b'"' || b == b'\\') {
+        out.push_str(s);
+        out.push('"');
+        return;
+    }
     for c in s.chars() {
         match c {
             '"' => out.push_str("\\\""),
