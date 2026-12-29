@@ -294,6 +294,63 @@ impl Reader<'_> {
         self.db.unchecked_candidates(self.entry, index, self.snapshot, |keys| lookup(keys, index))
     }
 
+    /// Gives out the rows of a range in an index from its keys alone, without reading the table. Returns
+    /// false, and has done nothing, if that is not possible.
+    #[allow(clippy::too_many_arguments)]
+    fn from_keys(&self, index: usize, equal: &[Value], low: &Limit<Value>, high: &Limit<Value>, row: &mut Row, filter: Filter, emit: Emit) -> Result<bool> {
+        /// More keys than this are not kept in memory.
+        const MOST_BYTES: usize = 8 << 20;
+        let (request, schema, index) = (self.request, &self.entry.schema, &self.entry.indexes[index]);
+        let is_key = |c: usize| request.table.key == Some(c);
+        if request.order.is_some() || !request.columns.iter().all(|c| is_key(*c) || index.has_value_of(schema, *c)) {
+            return Ok(false);
+        }
+        let Some(settled) = index.settled_keys(self.snapshot, &self.db.txn_mgr) else { return Ok(false) };
+        let columns = index.columns();
+        // Numbers and times are always whole.
+        let is_plain = |c: &usize| index.has_value_of(schema, *c) && schema.layouts[*c].data_type != DataType::Text;
+        let is_plain = columns.iter().all(is_plain);
+        let (start, end) = index.key_range(equal, limit(low), limit(high));
+        let (mut bytes, mut ends, mut is_whole) = (vec![], vec![], true);
+        index.current_keys().scan_range(Some(&start), end.as_deref(), |key, _| {
+            is_whole = bytes.len() < MOST_BYTES && (is_plain || index.values_of_key(schema, &columns, key, |_, _| {}).is_some());
+            bytes.extend_from_slice(key);
+            ends.push(bytes.len());
+            is_whole
+        })?;
+        // Others may have changed keys meanwhile.
+        if !is_whole || !index.keys_unchanged(settled) {
+            return Ok(false);
+        }
+        let is_wanted: Vec<bool> = (0..schema.columns.len()).map(|c| request.columns.contains(&c)).collect();
+        let id_column = request.table.key.filter(|c| is_wanted[*c]);
+        let mut start = 0;
+        for (i, end) in ends.into_iter().enumerate() {
+            if i % MAX_ROWS == 0 {
+                check_query_canceled()?;
+            }
+            let key = &bytes[start..end];
+            start = end;
+            let id = decode_i64_key(&key[key.len() - 8..]);
+            index.values_of_key(schema, &columns, key, |c, value| {
+                if is_wanted.get(c) == Some(&true) {
+                    set(&mut row[request.offset + c], value);
+                }
+            });
+            if let Some(c) = id_column {
+                row[request.offset + c] = Value::Int64(id);
+            }
+            if let Some(slot) = request.key_slot {
+                row[slot] = Value::Int64(id);
+            }
+            request.is_sure.set(false);
+            if (!request.has_filter || filter(row)?) && !emit(row)? {
+                break;
+            }
+        }
+        Ok(true)
+    }
+
     /// Rows whose value in an index is one of several.
     fn with_values(&self, index: usize, values: &[Value]) -> Result<Vec<i64>> {
         self.candidates(index, |keys, index| {
@@ -742,6 +799,7 @@ impl Database {
             Access::Index { index, equal, .. } if is_missing_in(&entry.indexes[*index], equal) => {
                 return reader.scan(None, None, row, filter, emit);
             }
+            Access::Index { index, equal, low, high } if reader.from_keys(*index, equal, low, high, row, filter, emit)? => return Ok(()),
             Access::Index { index, equal, low, high } => reader.candidates(*index, |keys, index| {
                 let (start, end) = index.key_range(equal, limit(low), limit(high));
                 keys.rows_between(&start, end.as_deref())

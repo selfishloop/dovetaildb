@@ -684,6 +684,65 @@ impl JsonIndex {
         Some(end)
     }
 
+    /// If [`Self::values_of_key`] gives this column of the table, at least as long as its values are short.
+    pub(crate) fn has_value_of(&self, schema: &TableSchema, column: usize) -> bool {
+        use DataType::*;
+        // Expressions have no place in the table.
+        let Some(layout) = schema.layouts.get(column) else { return false };
+        let is_exact = |at: usize| match layout.data_type {
+            Int64 | Date | Time | Timestamp | TimestampTz => true,
+            Text => !self.trimmed.contains(&at),
+            _ => false,
+        };
+        self.columns().iter().position(|c| *c == column).is_some_and(is_exact)
+    }
+
+    /// Reads the values of the columns back from a key, for those that [`Self::has_value_of`] accepts.
+    /// `None` if one of them is not whole.
+    pub(crate) fn values_of_key<'k>(&self, schema: &TableSchema, columns: &[usize], key: &'k [u8], mut visit: impl FnMut(usize, ValueRef<'k>)) -> Option<()> {
+        let mut key = &key[..key.len() - 8];
+        if matches!(self.kind, JsonIndexKind::CompositeBTree { .. }) {
+            key = &key[1..];
+        }
+        for column in columns {
+            let (tag, rest) = key.split_first()?;
+            let ty = schema.layouts.get(*column).map(|l| l.data_type);
+            key = match tag {
+                0x00 => {
+                    visit(*column, ValueRef::Null);
+                    rest
+                }
+                0x01 => {
+                    let n = decode_i64_key(rest.get(..8)?);
+                    visit(*column, match ty? {
+                        DataType::Date => ValueRef::Date(n as i32),
+                        DataType::Time => ValueRef::Time(n),
+                        DataType::Timestamp => ValueRef::Timestamp(n),
+                        DataType::TimestampTz => ValueRef::TimestampTz(n),
+                        DataType::Int64 => ValueRef::Int64(n),
+                        _ => return None,
+                    });
+                    &rest[8..]
+                }
+                0x02 => {
+                    // A value that was shortened has no end within the part that is left of it.
+                    let end = rest.iter().position(|b| *b == 0)?;
+                    if self.longest.is_some_and(|longest| end + 2 > longest) {
+                        return None;
+                    }
+                    if ty == Some(DataType::Text) {
+                        visit(*column, ValueRef::Text(std::str::from_utf8(&rest[..end]).ok()?));
+                    }
+                    &rest[end + 1..]
+                }
+                0x03 => rest.get(1..)?,
+                0x04 => rest.get(8..)?,
+                _ => return None,
+            };
+        }
+        Some(())
+    }
+
     /// What `c`, one of the columns, stands for if it is not a column of the table.
     pub(crate) fn expression(&self, c: usize) -> Option<&KeyExpression> {
         self.expressions.get(c.checked_sub(EXPRESSION)?)
