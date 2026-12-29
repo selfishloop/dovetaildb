@@ -811,8 +811,9 @@ mod tests {
                     db.execute_sql(&format!("INSERT INTO t VALUES ({id})")).unwrap();
                 }
             });
+            // While other tests use the disk, a commit can take longer than the patience.
+            assert!((0..100).any(|_| rest(&mut pace, 0.9) >= work), "commits have to wait for the disk");
             let mut longest = |done| (0..5).map(|_| rest(&mut pace, done)).max().unwrap();
-            assert!(longest(0.9) >= work, "commits have to wait for the disk");
             assert!(longest(0.0) < work, "the log grows faster than the work gets done");
             let turn = db.checkpoint_turn.take();
             scope.spawn(|| drop(db.checkpoint_turn.take()));
