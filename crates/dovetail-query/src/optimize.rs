@@ -760,6 +760,55 @@ pub fn finish(plan: &mut Plan) {
         false
     });
     prune(plan, None, &uses, true);
+    read_whole(plan, true);
+}
+
+/// Finds tables of which all rows are read, each with a look at another table. If they are many, that
+/// one is put into memory at once, not only after many uses of its index.
+fn read_whole(plan: &mut Plan, is_whole: bool) {
+    if stack::is_low() {
+        return stack::grow(|| read_whole(plan, is_whole));
+    }
+    let is_whole = match plan {
+        Plan::Aggregate(_) | Plan::Window { .. } | Plan::Sort { .. } => true,
+        Plan::Limit { .. } | Plan::Recursive { .. } => false,
+        _ => is_whole,
+    };
+    if let (Plan::Source { source, .. }, true) = (&mut *plan, is_whole) {
+        let scan = if let Source::Scan(scan) = &mut **source { Some(&mut **scan) } else { None };
+        if let Some(Scan { table, access: Access::All, filter: Some(filter), offset, .. }) = scan {
+            // Other conditions could leave few rows.
+            let first = if let Expr::And(parts) = filter { parts.first_mut() } else { Some(filter) };
+            let is_unique = |slot: usize| {
+                let column = slot.wrapping_sub(*offset);
+                table.key == Some(column) || table.indexes.iter().any(|i| i.unique && i.predicate.is_none() && i.columns == [column])
+            };
+            let subquery = match first {
+                Some(Expr::Subquery(q)) => Some(q),
+                Some(Expr::Not(e)) => if let Expr::Subquery(q) = &mut **e { Some(q) } else { None },
+                _ => None,
+            };
+            if let Some(q) = subquery.filter(|q| q.kind == SubqueryKind::Exists) {
+                // The same value is looked up only once.
+                let is_new = matches!(q.outer[..], [(0, slot)] if is_unique(slot));
+                if let (Some(Source::Lookup { direct: Some((_, limit)), .. }), true) = (only_source(&mut q.plan), is_new) {
+                    if table.rows >= *limit {
+                        *limit = 1;
+                    }
+                }
+            }
+        }
+    }
+    plan.children_mut(&mut |child| read_whole(child, is_whole));
+}
+
+/// The source of a plan that does nothing else with the rows than to choose columns.
+fn only_source(plan: &mut Plan) -> Option<&mut Source> {
+    match plan {
+        Plan::Source { source, .. } => Some(source),
+        Plan::Project { input, .. } | Plan::Limit { input, .. } | Plan::Truncate { input, .. } => only_source(input),
+        _ => None,
+    }
 }
 
 /// `wanted` are the columns of the result that somebody uses, or `None` for all. `once` if the plan
@@ -948,12 +997,16 @@ fn prune_source(source: &mut Source, slots: &Slots, uses: &HashMap<usize, usize>
                 read_source_in_place(&mut join.right);
             }
         }
-        Source::Lookup { source, direct, slots: own, .. } => {
+        Source::Lookup { source, direct, slots: own, keys, .. } => {
             own.retain(|s| slots.contains(s));
             if let Some((scan, _)) = direct {
                 prune_source(scan, slots, uses, once);
             }
             prune_source(source, slots, uses, once);
+            // It is read into memory before anything else happens.
+            if keys.iter().all(Expr::is_pure) {
+                read_source_in_place(source);
+            }
         }
     }
 }

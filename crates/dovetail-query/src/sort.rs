@@ -3,12 +3,12 @@
 use std::cell::RefCell;
 use std::cmp::Ordering;
 
-use dovetail_common::{check_query_canceled, memory, Result, Value};
+use dovetail_common::{check_query_canceled, memory, DovetailError, Result, Value};
 
 use crate::eval::{eval_owned, Emit, Env, Scope};
 use crate::exec::compare_by;
 use crate::plan::*;
-use crate::store::{size_of_row, Place, RowStore};
+use crate::store::{size_of_values, Place, RowStore};
 use crate::value::{sort_hints, sorted_positions};
 
 /// More files than this are merged into one.
@@ -47,37 +47,77 @@ impl<'p> Order<'p> {
     }
 
     /// The values of the keys of a row.
-    pub fn values<'r>(&'r self, row: &'r Row) -> impl Iterator<Item = &'r Value> + 'r {
+    pub fn values<'r>(&'r self, row: &'r [Value]) -> impl Iterator<Item = &'r Value> + 'r {
         self.places.iter().map(|&at| &row[at])
     }
 
     /// Compares two rows by some of the keys.
-    pub fn compare_part(&self, part: std::ops::Range<usize>, a: &Row, b: &Row) -> Ordering {
+    pub fn compare_part(&self, part: std::ops::Range<usize>, a: &[Value], b: &[Value]) -> Ordering {
         let mut orders = self.keys[part.clone()].iter().zip(&self.places[part]).map(|(key, &at)| compare_by(key, &a[at], &b[at]));
         orders.find(|o| o.is_ne()).unwrap_or(Ordering::Equal)
     }
 
-    fn compare(&self, a: &Row, b: &Row) -> Ordering {
+    fn compare(&self, a: &[Value], b: &[Value]) -> Ordering {
         let mut orders = self.keys.iter().zip(&self.places).map(|(key, &at)| compare_by(key, &a[at], &b[at]));
         orders.find(|o| o.is_ne()).unwrap_or(Ordering::Equal)
     }
 
-    /// Equal rows stay in their order.
-    fn sort(&self, rows: &mut Vec<Row>) {
-        if rows.len() <= 100 || self.keys.is_empty() {
-            return rows.sort_by(|a, b| self.compare(a, b));
+    /// The numbers of the rows in order. Equal rows stay in theirs.
+    fn sort(&self, rows: &Rows) -> Vec<usize> {
+        if rows.count <= 100 || self.keys.is_empty() {
+            let mut sorted: Vec<usize> = (0..rows.count).collect();
+            sorted.sort_by(|a, b| self.compare(rows.get(*a), rows.get(*b)));
+            return sorted;
         }
         let (key, at) = (&self.keys[0], self.places[0]);
-        let hints = sort_hints(rows.iter().map(|r| &r[at]), key.descending, key.nulls_first);
-        let sorted = sorted_positions(hints, |a, b| self.compare(&rows[a], &rows[b]));
-        *rows = sorted.into_iter().map(|i| std::mem::take(&mut rows[i])).collect();
+        let hints = sort_hints((0..rows.count).map(|i| &rows.get(i)[at]), key.descending, key.nulls_first);
+        sorted_positions(hints, |a, b| self.compare(rows.get(a), rows.get(b)))
+    }
+}
+
+/// Rows with the same number of values, all in one piece of memory.
+#[derive(Default)]
+struct Rows {
+    values: Vec<Value>,
+    width: usize,
+    count: usize,
+}
+
+impl Rows {
+    #[inline]
+    fn get(&self, number: usize) -> &[Value] {
+        &self.values[number * self.width..(number + 1) * self.width]
+    }
+
+    /// Moves the values of a row here. Returns about the memory that they take elsewhere.
+    fn push(&mut self, row: &mut Row) -> Result<usize> {
+        if self.count == 0 {
+            self.width = row.len();
+        } else if self.width != row.len() {
+            return Err(DovetailError::sql("XX000", "internal error: rows of different widths"));
+        }
+        if self.values.capacity() - self.values.len() < row.len() {
+            // Not twice as much each time, as all of it counts.
+            self.values.reserve_exact(row.len().max(self.values.len() / 4).max(64));
+        }
+        self.count += 1;
+        let elsewhere = size_of_values(row) - std::mem::size_of_val(&row[..]);
+        self.values.append(row);
+        Ok(elsewhere)
+    }
+
+    /// Moves the values of a row out, over those that `row` has had.
+    fn take(&mut self, number: usize, row: &mut Row) {
+        row.clear();
+        let values = &mut self.values[number * self.width..(number + 1) * self.width];
+        row.extend(values.iter_mut().map(|value| std::mem::replace(value, Value::Null)));
     }
 }
 
 /// Collects rows and sorts them, all or the first `keep` of them.
 pub(crate) struct Sorter {
-    rows: Vec<Row>,
-    /// About the memory that they take.
+    rows: Rows,
+    /// About the memory that their texts and the like take.
     size: usize,
     /// Rows that came earlier, each file sorted.
     files: Vec<RowStore>,
@@ -89,48 +129,55 @@ pub(crate) struct Sorter {
 
 impl Sorter {
     pub fn new(keep: Option<usize>) -> Sorter {
-        Sorter { rows: vec![], size: 0, files: vec![], keep: keep.unwrap_or(usize::MAX), is_cut: false }
+        Sorter { rows: Rows::default(), size: 0, files: vec![], keep: keep.unwrap_or(usize::MAX), is_cut: false }
     }
 
     /// If a row with this value of the first key cannot be among the first rows.
     #[inline]
     fn is_late(&self, order: &Order, first: &Value) -> bool {
-        self.is_cut && compare_by(&order.keys[0], first, &self.rows[self.keep - 1][order.places[0]]).is_gt()
+        self.is_cut && compare_by(&order.keys[0], first, &self.rows.get(self.keep - 1)[order.places[0]]).is_gt()
     }
 
     pub fn push(&mut self, order: &Order, row: &mut Row, parent: Option<&Scope>, env: &Env) -> Result<()> {
         order.extend(row, parent, env)?;
         if self.keep != usize::MAX {
-            if self.is_cut && order.compare(row, &self.rows[self.keep - 1]).is_ge() {
+            if self.is_cut && order.compare(row, self.rows.get(self.keep - 1)).is_ge() {
                 return Ok(());
             }
-            if self.rows.len() >= self.keep.saturating_mul(2).max(64) {
-                order.sort(&mut self.rows);
-                self.rows.truncate(self.keep);
-                self.size = self.rows.iter().map(size_of_row).sum();
-                self.is_cut = self.rows.len() == self.keep;
+            if self.rows.count >= self.keep.saturating_mul(2).max(64) {
+                let sorted = order.sort(&self.rows);
+                let (mut kept, mut row) = (Rows::default(), Row::new());
+                self.size = 0;
+                for number in sorted.into_iter().take(self.keep) {
+                    self.rows.take(number, &mut row);
+                    self.size += kept.push(&mut row)?;
+                }
+                self.is_cut = kept.count == self.keep;
+                self.rows = kept;
             }
         }
-        self.size += size_of_row(row);
-        self.rows.push(std::mem::take(row));
-        if self.size > env.memory {
+        self.size += self.rows.push(row)?;
+        if self.memory() > env.memory {
             self.write(order)?;
         }
         Ok(())
+    }
+
+    fn memory(&self) -> usize {
+        self.size + self.rows.values.capacity() * std::mem::size_of::<Value>()
     }
 
     /// Moves the rows to a file.
     #[cold]
     fn write(&mut self, order: &Order) -> Result<()> {
         check_query_canceled()?;
-        order.sort(&mut self.rows);
-        self.rows.truncate(self.keep);
         let mut file = RowStore::new(0);
-        for row in self.rows.drain(..) {
-            file.push(row.iter())?;
+        for number in order.sort(&self.rows).into_iter().take(self.keep) {
+            file.push(self.rows.get(number).iter())?;
         }
         file.rest()?;
-        memory::taken(self.size);
+        memory::taken(self.memory());
+        self.rows = Rows::default();
         (self.size, self.is_cut) = (0, false);
         self.files.push(file);
         if self.files.len() >= MOST_FILES {
@@ -147,17 +194,18 @@ impl Sorter {
     }
 
     pub fn finish(mut self, order: &Order) -> Sorted {
-        order.sort(&mut self.rows);
-        self.rows.truncate(self.keep);
-        memory::taken(self.size);
-        let rows = (!self.rows.is_empty()).then(|| Part::Rows(self.rows));
+        let mut sorted = order.sort(&self.rows);
+        sorted.truncate(self.keep);
+        memory::taken(self.memory());
+        let rows = (!sorted.is_empty()).then(|| Part::Rows(std::mem::take(&mut self.rows), sorted));
         Sorted { parts: self.files.into_iter().map(Part::File).chain(rows).collect(), left: self.keep }
     }
 }
 
 enum Part {
     File(RowStore),
-    Rows(Vec<Row>),
+    /// With the numbers of the rows in order.
+    Rows(Rows, Vec<usize>),
 }
 
 /// Parts that are sorted, in the order in which their rows came.
@@ -167,16 +215,32 @@ pub(crate) struct Sorted {
     left: usize,
 }
 
+/// A part and its first row that has not been taken.
 enum Reader {
-    File(RowStore, Place),
-    Rows(std::vec::IntoIter<Row>),
+    File(RowStore, Place, Row),
+    Rows(Rows, Vec<usize>, usize),
 }
 
 impl Reader {
-    fn next(&mut self) -> Result<Option<Row>> {
+    fn first(&self) -> &[Value] {
         match self {
-            Reader::File(store, place) => store.next(place),
-            Reader::Rows(rows) => Ok(rows.next()),
+            Reader::File(_, _, row) => row,
+            Reader::Rows(rows, sorted, at) => rows.get(sorted[*at]),
+        }
+    }
+
+    /// Moves the first row to `out`. The result is false if it was the last one.
+    fn take(&mut self, out: &mut Row) -> Result<bool> {
+        match self {
+            Reader::File(store, place, row) => {
+                std::mem::swap(out, row);
+                store.next_into(place, row)
+            }
+            Reader::Rows(rows, sorted, at) => {
+                rows.take(sorted[*at], out);
+                *at += 1;
+                Ok(*at < sorted.len())
+            }
         }
     }
 }
@@ -194,42 +258,40 @@ impl Sorted {
             return Ok(true);
         }
         let mut readers = vec![];
-        let mut heads: Vec<Row> = vec![];
         for part in self.parts {
-            let mut reader = match part {
-                Part::File(store) => Reader::File(store, Place::default()),
-                Part::Rows(rows) => Reader::Rows(rows.into_iter()),
-            };
-            if let Some(row) = reader.next()? {
-                readers.push(reader);
-                heads.push(row);
+            match part {
+                Part::File(store) => {
+                    let (mut place, mut row) = (Place::default(), Row::new());
+                    if store.next_into(&mut place, &mut row)? {
+                        readers.push(Reader::File(store, place, row));
+                    }
+                }
+                Part::Rows(rows, sorted) => readers.push(Reader::Rows(rows, sorted, 0)),
             }
         }
         // A heap of the parts by their first rows.
         let mut heap: Vec<usize> = (0..readers.len()).collect();
-        let is_before = |heads: &[Row], a: usize, b: usize| order.compare(&heads[a], &heads[b]).then(a.cmp(&b)).is_lt();
-        let sink = |heap: &mut [usize], heads: &[Row], mut at: usize| loop {
+        let is_before = |readers: &[Reader], a: usize, b: usize| order.compare(readers[a].first(), readers[b].first()).then(a.cmp(&b)).is_lt();
+        let sink = |heap: &mut [usize], readers: &[Reader], mut at: usize| loop {
             let mut child = 2 * at + 1;
-            if child + 1 < heap.len() && is_before(heads, heap[child + 1], heap[child]) {
+            if child + 1 < heap.len() && is_before(readers, heap[child + 1], heap[child]) {
                 child += 1;
             }
-            if child >= heap.len() || !is_before(heads, heap[child], heap[at]) {
+            if child >= heap.len() || !is_before(readers, heap[child], heap[at]) {
                 return;
             }
             heap.swap(at, child);
             at = child;
         };
         for at in (0..heap.len() / 2).rev() {
-            sink(&mut heap, &heads, at);
+            sink(&mut heap, &readers, at);
         }
+        let mut row = Row::new();
         while let Some(&first) = heap.first() {
-            let next = readers[first].next()?;
-            let is_end = next.is_none();
-            let mut row = std::mem::replace(&mut heads[first], next.unwrap_or_default());
-            if is_end {
+            if !readers[first].take(&mut row)? {
                 heap.swap_remove(0);
             }
-            sink(&mut heap, &heads, 0);
+            sink(&mut heap, &readers, 0);
             if !emit(&mut row)? {
                 return Ok(false);
             }

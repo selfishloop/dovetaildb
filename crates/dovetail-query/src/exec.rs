@@ -8,6 +8,7 @@ use std::rc::Rc;
 use dovetail_common::stack;
 use dovetail_common::{memory, check_query_canceled, DovetailError, Result, Value};
 
+use crate::checks::checks_of;
 use crate::eval::{eval_owned, Emit, Env, ScanRequest, Scope};
 use crate::func::{Args, Kind};
 use crate::group::run_aggregate;
@@ -374,7 +375,8 @@ fn read_scan(
     sink: Emit,
 ) -> Result<bool> {
     let access = scan.access.map(&mut |e| eval_owned(e, &Scope::new(row, parent), env))?;
-    let is_sure = Cell::new(false);
+    let (is_sure, removed_early) = (Cell::new(false), Cell::new(0));
+    let (checks, unchecked) = checks_of(scan, env);
     let request = ScanRequest {
         table: &scan.table,
         access: &access,
@@ -386,6 +388,8 @@ fn read_scan(
         has_filter: scan.filter.is_some(),
         filter_is_pure: scan.filter.as_ref().is_none_or(Expr::is_pure),
         in_place: scan.in_place,
+        checks: &checks,
+        removed: &removed_early,
         is_sure: &is_sure,
     };
     let frozen = env.frozen.borrow().get(&scan.table.oid).cloned();
@@ -429,9 +433,12 @@ fn read_scan(
         return Ok(true);
     }
     let mut more = true;
-    let others = scan.besides_search();
+    let others = if checks.is_empty() { scan.besides_search() } else { Some(unchecked.iter().collect()) };
     let mut filter = |row: &Row| match &others {
         Some(others) if is_sure.get() => {
+            if !is_wanted(row) {
+                return Ok(false);
+            }
             for e in others {
                 if e.test(&Scope::new(row, parent), env)? != Some(true) {
                     *removed += 1;
@@ -451,6 +458,7 @@ fn read_scan(
         more = hand_on(sink, row)?;
         Ok(more)
     })?;
+    *removed += removed_early.get();
     Ok(more)
 }
 

@@ -3,6 +3,7 @@
 pub mod analyze;
 pub mod array;
 pub mod cast;
+pub mod checks;
 pub mod eval;
 mod exact;
 pub mod exec;

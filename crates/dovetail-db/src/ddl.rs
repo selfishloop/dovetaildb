@@ -459,6 +459,8 @@ impl<'d> Ddl<'d> {
             has_filter: true,
             filter_is_pure: true,
             in_place: false,
+            checks: &[],
+            removed: &Cell::new(0),
             is_sure: &Cell::new(false),
         };
         let snapshot = self.cx().snapshot;
@@ -535,6 +537,8 @@ impl<'d> Ddl<'d> {
             has_filter: true,
             filter_is_pure: true,
             in_place: false,
+            checks: &[],
+            removed: &Cell::new(0),
             is_sure: &Cell::new(false),
         };
         let snapshot = self.cx().snapshot;

@@ -7,6 +7,7 @@ use dovetail_common::{check_query_canceled, memory, DovetailError, Result, Value
 
 use crate::eval::{Env, Emit, Scope};
 use crate::exec::{accepts, hand_on, is_join, join_key, run_source};
+use crate::parallel::scan_in_parts;
 use crate::plan::*;
 use crate::store::{push_row, Place, RowStore, Values};
 use crate::value::{hash_key, KeyTable};
@@ -120,32 +121,94 @@ pub(crate) struct Side<'e> {
     pub may_divide: bool,
 }
 
+/// The rows that one of several threads has read, and their keys.
+#[derive(Default)]
+struct Found {
+    /// For each row its values.
+    bytes: Vec<u8>,
+    keys: Vec<u8>,
+    /// Where the values and the key of each row end, and if it has a key.
+    ends: Vec<(usize, usize, bool)>,
+}
+
+impl Found {
+    fn add<'v>(&mut self, key: Option<&[u8]>, values: impl Iterator<Item = &'v Value>) {
+        push_row(values, &mut self.bytes);
+        self.keys.extend_from_slice(key.unwrap_or_default());
+        self.ends.push((self.bytes.len(), self.keys.len(), key.is_some()));
+    }
+
+    fn move_to(self, table: &mut HashTable) -> Result<()> {
+        let mut start = (0, 0);
+        for (bytes, key, has_key) in self.ends {
+            table.bytes.extend_from_slice(&self.bytes[start.0..bytes]);
+            table.added(has_key.then_some(&self.keys[start.1..key]))?;
+            start = (bytes, key);
+        }
+        Ok(())
+    }
+}
+
 /// Reads one side of a join, or takes the rows that are already known.
 pub(crate) fn build(side: &Side, width: usize, parent: Option<&Scope>, env: &Env) -> Result<Arc<HashTable>> {
     if let Some(table) = side.id.and_then(|id| env.tables.borrow().get(&id).cloned()) {
         return Ok(table);
     }
     let mut table = HashTable::default();
-    let mut key = vec![];
     // Hash tables may be larger than other things, because dividing takes both sides twice.
     let most = if side.may_divide && !side.keys.is_empty() { env.memory * 2 } else { usize::MAX };
-    run_source(side.source, &mut vec![Value::Null; width], parent, env, &mut |row| {
-        let has_key = !side.keys.is_empty() && join_key(side.keys.iter().copied(), &Scope::new(row, parent), env, &mut key)?;
-        if !has_key && !side.keys.is_empty() && !side.keeps_all {
-            return Ok(true);
+    // Every row that is needed, with its key if it has one.
+    let read = |env: &Env, take: &mut dyn FnMut(Option<&[u8]>, &Row) -> Result<bool>| {
+        let mut key = vec![];
+        run_source(side.source, &mut vec![Value::Null; width], parent, env, &mut |row| {
+            let has_key = !side.keys.is_empty() && join_key(side.keys.iter().copied(), &Scope::new(row, parent), env, &mut key)?;
+            if !has_key && !side.keys.is_empty() && !side.keeps_all {
+                return Ok(true);
+            }
+            take(has_key.then_some(&key[..]), row)
+        })
+    };
+    let parts = match side.source {
+        Source::Scan(scan) if scan.in_place => scan_in_parts(scan, vec![], parent, env, |env| {
+            let mut found = Found::default();
+            // More than this does not stay in memory, and the files are written by one thread.
+            let is_whole = read(env, &mut |key, row| {
+                found.add(key, side.slots.iter().map(|s| &row[*s]));
+                Ok(found.bytes.len() <= most / 4)
+            })?;
+            Ok(is_whole.then_some(found))
+        })?,
+        _ => None,
+    };
+    let parts = parts.and_then(|parts| parts.into_iter().collect::<Option<Vec<Found>>>());
+    if let Some(parts) = parts.filter(|parts| parts.iter().map(|p| p.bytes.len()).sum::<usize>() <= most / 2) {
+        for part in parts {
+            check_query_canceled()?;
+            part.move_to(&mut table)?;
         }
-        let part = if has_key && !table.rest.is_empty() { part_of(&key) } else { 0 };
+        if table.size() > most {
+            table = divide(&table)?;
+        }
+        return finished(table, side, env);
+    }
+    read(env, &mut |key, row| {
+        let part = if table.rest.is_empty() { 0 } else { key.map_or(0, part_of) };
         let values = side.slots.iter().map(|s| &row[*s]);
         if part > 0 {
             table.rest[part - 1].push(values)?;
             return Ok(true);
         }
-        table.add(has_key.then_some(&key[..]), values)?;
+        table.add(key, values)?;
         if table.rest.is_empty() && table.size() > most {
             table = divide(&table)?;
         }
         Ok(true)
     })?;
+    finished(table, side, env)
+}
+
+/// Keeps the table for the next time.
+fn finished(mut table: HashTable, side: &Side, env: &Env) -> Result<Arc<HashTable>> {
     table.rest.iter_mut().try_for_each(RowStore::rest)?;
     let table = Arc::new(table);
     if let Some(id) = side.id {

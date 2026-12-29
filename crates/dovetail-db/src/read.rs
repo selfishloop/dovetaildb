@@ -79,7 +79,24 @@ impl Reader<'_> {
     fn keep(&mut self, key: i64, view: &RowView, bytes: &[u8], row: &mut Row, filter: Filter, emit: Emit) -> Result<()> {
         let (first, rest) = self.request.columns.split_at(self.request.filter_columns);
         // A version that is not in the tree is always checked.
-        self.request.is_sure.set(self.unsure.as_ref().is_some_and(|unsure| !unsure.contains(&key)));
+        let mut is_sure = self.unsure.as_ref().is_some_and(|unsure| !unsure.contains(&key));
+        if !self.request.checks.is_empty() {
+            is_sure = true;
+            for check in self.request.checks {
+                match check.holds(&view.get_value(check.column))? {
+                    Some(true) => {}
+                    Some(false) => {
+                        self.request.removed.set(self.request.removed.get() + 1);
+                        return Ok(());
+                    }
+                    None => {
+                        is_sure = false;
+                        break;
+                    }
+                }
+            }
+        }
+        self.request.is_sure.set(is_sure);
         // Rows behind an older version, which must be looked up first, have to wait for it.
         if self.request.in_place && self.found.is_empty() {
             self.load(view, first, row);

@@ -76,6 +76,17 @@ fn driving<'p>(plan: &'p Plan, joins: &mut Vec<(&'p Join, usize)>) -> Option<&'p
 pub fn in_parts<T: Send>(input: &Plan, parent: Option<&Scope>, env: &Env, work: impl Fn(&Env) -> Result<T> + Sync) -> Result<Option<Vec<T>>> {
     let mut joins = vec![];
     let Some(scan) = driving(input, &mut joins) else { return Ok(None) };
+    scan_in_parts(scan, joins, parent, env, work)
+}
+
+/// The same for a table whose rows go through these joins, each with the width of the rows.
+pub(crate) fn scan_in_parts<T: Send>(
+    scan: &Scan,
+    joins: Vec<(&Join, usize)>,
+    parent: Option<&Scope>,
+    env: &Env,
+    work: impl Fn(&Env) -> Result<T> + Sync,
+) -> Result<Option<Vec<T>>> {
     if scan.table.rows < MIN_ROWS || !env.frozen.borrow().is_empty() {
         return Ok(None);
     }

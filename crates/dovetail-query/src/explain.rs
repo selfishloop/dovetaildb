@@ -507,7 +507,10 @@ impl Explain<'_> {
                 let mut below = self.source(source, slots);
                 if let Some((scan, limit)) = direct {
                     let scan = self.source(scan, slots);
-                    own.text("Index Alternative", format!("for the first {limit} rows instead: {}", scan.heading()));
+                    own.text("Index Alternative", match limit {
+                        1 => format!("if the other rows lead to an error: {}", scan.heading()),
+                        _ => format!("for the first {limit} rows instead: {}", scan.heading()),
+                    });
                     below.is_other_way = true;
                     own = own.with("Outer", scan);
                 }

@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
+use dovetail_common::hash::{FastState, IdMap};
 use dovetail_common::stack;
 use dovetail_common::datetime::now_micros;
 use dovetail_common::timezone::Zone;
@@ -19,6 +20,7 @@ use dovetail_json::JsonKeyDict;
 use crate::analyze::write::TargetTable;
 use crate::array::Array;
 use crate::cast::{cast, value_text, Names};
+use crate::checks::Check;
 use crate::exec;
 use crate::join::HashTable;
 use crate::func::{array as arrays, Args, Kind};
@@ -46,8 +48,12 @@ pub struct ScanRequest<'a> {
     pub filter_is_pure: bool,
     /// If rows may be given out while pages are locked.
     pub in_place: bool,
+    /// The first conditions of the filter. The database may leave out rows for which they do not hold,
+    /// and count them in `removed`.
+    pub checks: &'a [Check],
+    pub removed: &'a Cell<u64>,
     /// To be set before the filter is called: if `access` alone tells that the row matches its condition,
-    /// which the filter then need not check.
+    /// or all `checks` hold. The filter then only looks at the other conditions.
     pub is_sure: &'a Cell<bool>,
 }
 
@@ -122,23 +128,23 @@ pub struct Env<'a> {
     now: i64,
     /// When the statement has begun, if anybody has asked.
     started: OnceCell<i64>,
-    subqueries: RefCell<HashMap<usize, Memo>>,
-    sets: RefCell<HashMap<usize, Rc<ValueSet>>>,
+    subqueries: RefCell<IdMap<usize, Memo>>,
+    sets: RefCell<IdMap<usize, Rc<ValueSet>>>,
     /// Rows of CTEs, recursions and joins.
-    pub(crate) rows: RefCell<HashMap<usize, Rc<Vec<Row>>>>,
-    pub(crate) tables: RefCell<HashMap<usize, Arc<HashTable>>>,
+    pub(crate) rows: RefCell<IdMap<usize, Rc<Vec<Row>>>>,
+    pub(crate) tables: RefCell<IdMap<usize, Arc<HashTable>>>,
     /// How often an index was used in place of the hash table with this number.
-    lookups: RefCell<HashMap<usize, u64>>,
+    lookups: RefCell<IdMap<usize, u64>>,
     /// For the join that begins next: how many of its rows are perhaps enough.
     pub(crate) wanted: Cell<Option<usize>>,
     /// Rows of tables, with their keys, as they were before the statement changed them; by OID.
-    pub(crate) frozen: RefCell<HashMap<i64, Rc<Vec<Row>>>>,
+    pub(crate) frozen: RefCell<IdMap<i64, Rc<Vec<Row>>>>,
 }
 
 /// Results of a subquery by the values of the columns around it.
 #[derive(Default)]
 struct Memo {
-    answers: HashMap<Vec<u8>, Rc<Answer>>,
+    answers: HashMap<Vec<u8>, Rc<Answer>, FastState>,
     lookups: usize,
     hits: usize,
 }
@@ -217,7 +223,7 @@ impl<'a> Env<'a> {
         params: &'p [Value],
         memory: usize,
         times: (i64, i64),
-        tables: HashMap<usize, Arc<HashTable>>,
+        tables: IdMap<usize, Arc<HashTable>>,
         profile: Option<Arc<Profile>>,
     ) -> Env<'p> {
         Env { memory, profile, now: times.0, started: times.1.into(), tables: RefCell::new(tables), ..Env::without_clock(db, params) }
@@ -245,6 +251,8 @@ impl<'a> Env<'a> {
             has_filter: true,
             filter_is_pure: true,
             in_place: false,
+            checks: &[],
+            removed: &Cell::new(0),
             is_sure: &Cell::new(false),
         };
         let (mut rows, mut row) = (vec![], vec![Value::Null; count + 1]);

@@ -137,7 +137,8 @@ impl<'a> Part<'a> {
         // Only functions that need all equal rows have to wait for them.
         let waits = !by_rows && calls.iter().any(|(_, _, r)| matches!(r, Running::Aggregate(..)));
         let mut rank = 1;
-        let mut last: Option<Row> = None;
+        // A row of the last group of equal ones, in memory that is used again.
+        let (mut last, mut has_last) = (Row::new(), false);
         let finish = |peers: &mut Vec<Row>, calls: &mut Vec<(usize, &WindowCall, Running)>| -> Result<()> {
             for (slot, _, running) in calls.iter() {
                 let Running::Aggregate(state, definition) = running else { continue };
@@ -149,7 +150,7 @@ impl<'a> Part<'a> {
         let mut is_open = true;
         rows.each(self.order, &mut |row| {
             check_query_canceled()?;
-            let before = if waits { peers.last() } else { last.as_ref() };
+            let before = if waits { peers.last() } else { has_last.then_some(&last) };
             let (is_new, is_first) = match before {
                 None => (true, true),
                 Some(before) => {
@@ -199,7 +200,8 @@ impl<'a> Part<'a> {
                 return Ok(true);
             }
             if is_new {
-                last = Some(row.clone());
+                last.clone_from(row);
+                has_last = true;
             }
             row.truncate(self.columns + self.calls.len());
             is_open = hand_on(sink, row)?;

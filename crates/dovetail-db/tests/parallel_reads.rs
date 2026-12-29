@@ -9,7 +9,7 @@ use std::sync::Arc;
 const ROWS: i64 = 120_000;
 
 /// `random() < 2` is always true, but keeps the rows of a table in one thread.
-const QUERIES: [&str; 20] = [
+const QUERIES: [&str; 25] = [
     "SELECT count(*), sum(v), min(v), max(s), avg(v), bool_and(v >= 0), bit_or(v) FROM t WHERE {}",
     "SELECT g, count(*), sum(v), min(s), any_value(s) FROM t WHERE {} GROUP BY g",
     "SELECT s, count(*) FROM t WHERE {} GROUP BY s",
@@ -29,6 +29,12 @@ const QUERIES: [&str; 20] = [
     "SELECT g, v % 3, count(DISTINCT s) FROM t WHERE {} GROUP BY CUBE (g, v % 3)",
     "SELECT string_agg(DISTINCT s, ',' ORDER BY s) FROM t WHERE {}",
     "SELECT id, count(*) FROM t WHERE {} GROUP BY id",
+    // The table of a hash join.
+    "SELECT a.id, b.id, b.s FROM p a JOIN (SELECT id, s, v FROM t WHERE {}) b ON b.v = a.id",
+    "SELECT count(*), sum(a.v), sum(b.id), max(b.s) FROM t a LEFT JOIN (SELECT id, s, nullif(v, 5) AS v FROM t WHERE v < 40 AND {}) b ON b.v = a.id",
+    "SELECT count(*), count(a.id), sum(b.id), max(b.s) FROM p a FULL JOIN (SELECT id, s, nullif(v, 5) AS v FROM t WHERE {}) b ON b.v = a.id",
+    "SELECT count(*), sum(id) FROM t a WHERE EXISTS (SELECT 1 FROM t b WHERE b.v = a.id AND b.g < 9 AND {})",
+    "SELECT id, row_number() OVER (PARTITION BY g ORDER BY v DESC, id), rank() OVER (ORDER BY s) FROM t WHERE {} ORDER BY id",
     "SELECT count(DISTINCT nullif(v, 5)), count(DISTINCT v) FILTER (WHERE id > 100000) FROM t WHERE {}",
 ];
 
