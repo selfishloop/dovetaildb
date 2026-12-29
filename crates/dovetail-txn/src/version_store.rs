@@ -252,6 +252,37 @@ struct Mover {
     paused_until: Option<Instant>,
 }
 
+/// A number that also grows for every row of a large statement, where changing what other threads change
+/// too would take more time than the rest.
+#[derive(Default)]
+struct Count {
+    shared: AtomicUsize,
+    /// What `runs` have added. Changed only while they are locked for writing.
+    in_runs: AtomicUsize,
+}
+
+impl Count {
+    fn add(&self, n: usize) {
+        self.shared.fetch_add(n, Ordering::Release);
+    }
+
+    fn sub(&self, n: usize) {
+        self.shared.fetch_sub(n, Ordering::Release);
+    }
+
+    /// The caller has locked `runs` for writing.
+    #[inline]
+    fn add_in_run(&self, n: usize) {
+        self.in_runs.store(self.in_runs.load(Ordering::Relaxed).wrapping_add(n), Ordering::Release);
+    }
+
+    /// What was added must not be missing if it has been subtracted, so that part is read last.
+    fn get(&self) -> usize {
+        let shared = self.shared.load(Ordering::Acquire);
+        (shared.wrapping_add(self.in_runs.load(Ordering::Acquire)) as isize).max(0) as usize
+    }
+}
+
 /// Sharded MVCC version chain store with watermark-based garbage collection. When the versions take more
 /// memory than they may, those of committed transactions are moved to temporary files.
 pub struct VersionStore {
@@ -264,9 +295,9 @@ pub struct VersionStore {
     run_count: AtomicUsize,
     next_run_id: AtomicU64,
     /// Number of versions in memory.
-    total_versions: AtomicUsize,
+    total_versions: Count,
     /// About the memory that they take.
-    hot_bytes: AtomicUsize,
+    hot_bytes: Count,
     max_bytes: usize,
     /// Versions on disk, oldest first. One that is being moved is first here and then no longer in memory,
     /// so readers look into memory first.
@@ -276,7 +307,7 @@ pub struct VersionStore {
     /// Where the temporary files are.
     dir: PathBuf,
     /// Number of versions ever added, incremented after each of them.
-    additions: AtomicU64,
+    additions: Count,
     last_gc_watermark: AtomicU64,
     /// Number of versions that the last garbage collection left.
     left_by_gc: AtomicUsize,
@@ -326,14 +357,14 @@ impl VersionStore {
             runs: RwLock::new(Vec::new()),
             run_count: AtomicUsize::new(0),
             next_run_id: AtomicU64::new(0),
-            total_versions: AtomicUsize::new(0),
-            hot_bytes: AtomicUsize::new(0),
+            total_versions: Count::default(),
+            hot_bytes: Count::default(),
             max_bytes,
             cold: RwLock::default(),
             cold_versions: AtomicUsize::new(0),
             mover: Mutex::default(),
             dir,
-            additions: AtomicU64::new(0),
+            additions: Count::default(),
             last_gc_watermark: AtomicU64::new(0),
             left_by_gc: AtomicUsize::new(0),
             gc_in_progress: AtomicBool::new(false),
@@ -347,7 +378,7 @@ impl VersionStore {
     #[inline]
     pub fn len(&self) -> usize {
         // In this order, a version that is being moved is counted at least once.
-        let hot = self.total_versions.load(Ordering::Acquire);
+        let hot = self.total_versions.get();
         hot + self.cold_versions.load(Ordering::Acquire)
     }
 
@@ -416,15 +447,15 @@ impl VersionStore {
         }
         shard.versions += 1;
         let version = OldVersion { xmin, xmax, row_bytes, seq };
-        self.hot_bytes.fetch_add(version.bytes(), Ordering::Relaxed);
+        self.hot_bytes.add(version.bytes());
         match shard.chains.entry(lk) {
             Entry::Vacant(chain) => {
                 chain.insert(Chain::One(version));
             }
             Entry::Occupied(mut chain) => chain.get_mut().push(version),
         }
-        self.total_versions.fetch_add(1, Ordering::Relaxed);
-        self.additions.fetch_add(1, Ordering::Release);
+        self.total_versions.add(1);
+        self.additions.add(1);
     }
 
     /// `push_old_version` for a transaction that changes many rows in key order. Returns `false` without
@@ -474,9 +505,9 @@ impl VersionStore {
         run.ends.push(run.rows.len() as u32);
         run.left += 1;
         run.end = run.keys.len();
-        self.hot_bytes.fetch_add(20 + row.len(), Ordering::Relaxed);
-        self.total_versions.fetch_add(1, Ordering::Relaxed);
-        self.additions.fetch_add(1, Ordering::Release);
+        self.hot_bytes.add_in_run(20 + row.len());
+        self.total_versions.add_in_run(1);
+        self.additions.add_in_run(1);
         true
     }
 
@@ -501,16 +532,16 @@ impl VersionStore {
             run.end -= 1;
         }
         if run.left == 0 {
-            self.hot_bytes.fetch_sub(runs.remove(r).bytes(), Ordering::Relaxed);
+            self.hot_bytes.sub(runs.remove(r).bytes());
             self.run_count.store(runs.len(), Ordering::Release);
         }
-        self.total_versions.fetch_sub(1, Ordering::Relaxed);
+        self.total_versions.sub(1);
     }
 
     /// Counts the memory of a version that is not kept.
     fn keep_or_free(&self, version: &OldVersion, keep: bool) -> bool {
         if !keep {
-            self.hot_bytes.fetch_sub(version.bytes(), Ordering::Relaxed);
+            self.hot_bytes.sub(version.bytes());
         }
         keep
     }
@@ -532,7 +563,7 @@ impl VersionStore {
             chains.remove(&lk);
         }
         *versions -= dropped;
-        self.total_versions.fetch_sub(dropped, Ordering::Relaxed);
+        self.total_versions.sub(dropped);
     }
 
     /// Removes the most recent version pushed by `aborted_txn_id` (used during `ROLLBACK`).
@@ -563,7 +594,7 @@ impl VersionStore {
         }
         if popped.is_some() {
             *versions -= 1;
-            self.total_versions.fetch_sub(1, Ordering::Relaxed);
+            self.total_versions.sub(1);
         }
         popped
     }
@@ -636,7 +667,7 @@ impl VersionStore {
     /// Moves versions of committed transactions to disk if all of them take more memory than they may. If
     /// the disk does not take them, they stay in memory.
     pub fn move_to_disk(&self, txn_mgr: &TxnManager) {
-        if self.hot_bytes.load(Ordering::Relaxed) <= self.max_bytes {
+        if self.hot_bytes.get() <= self.max_bytes {
             return;
         }
         let Ok(mut mover) = self.mover.try_lock() else { return };
@@ -648,7 +679,7 @@ impl VersionStore {
         self.left_by_gc.store(0, Ordering::Relaxed);
         self.gc(txn_mgr.oldest_needed_ts(), txn_mgr);
         let target = self.max_bytes - self.max_bytes / 16;
-        let is_enough = || self.hot_bytes.load(Ordering::Relaxed) <= target;
+        let is_enough = || self.hot_bytes.get() <= target;
         while !is_enough() && matches!(self.move_run(&mut mover, txn_mgr), Ok(true)) {}
         for _ in 0..VERSION_SHARDS / SHARDS_AT_ONCE {
             if is_enough() {
@@ -720,8 +751,8 @@ impl VersionStore {
         if let Some(at) = runs.iter().position(|run| run.id == id) {
             let run = runs.remove(at);
             self.run_count.store(runs.len(), Ordering::Release);
-            self.hot_bytes.fetch_sub(run.bytes(), Ordering::Relaxed);
-            self.total_versions.fetch_sub(run.left, Ordering::Release);
+            self.hot_bytes.sub(run.bytes());
+            self.total_versions.sub(run.left);
         }
         Ok(true)
     }
@@ -767,7 +798,7 @@ impl VersionStore {
                     chain.remove();
                 }
                 shard.versions -= count;
-                self.total_versions.fetch_sub(count, Ordering::Release);
+                self.total_versions.sub(count);
             }
             shard.forget_removed();
             shard.release_unused();
@@ -783,7 +814,7 @@ impl VersionStore {
 
     /// Number of versions ever added. If it is unchanged, `for_each_added` has nothing new.
     pub fn additions(&self) -> u64 {
-        self.additions.load(Ordering::Acquire)
+        self.additions.get() as u64
     }
 
     /// Calls `f` with the versions of `table_id` (8-byte keys) added since the last call with the same
@@ -959,7 +990,7 @@ impl VersionStore {
         // there are so many new versions that looking at all takes no longer than adding those did.
         const ALWAYS_COLLECT: usize = 64;
         const MIN_GROWTH: usize = 1024;
-        let len = self.total_versions.load(Ordering::Relaxed);
+        let len = self.total_versions.get();
         let grown = len >= MIN_GROWTH.max(2 * self.left_by_gc.load(Ordering::Relaxed));
         if oldest_needed_ts <= prev_wm && len > ALWAYS_COLLECT && !grown {
             return 0;
@@ -1000,7 +1031,7 @@ impl VersionStore {
                 });
                 if !keep {
                     reclaimed += run.left;
-                    self.hot_bytes.fetch_sub(run.bytes(), Ordering::Relaxed);
+                    self.hot_bytes.sub(run.bytes());
                 }
                 keep
             });
@@ -1027,9 +1058,9 @@ impl VersionStore {
         }
         drop(vis);
         if reclaimed > 0 {
-            self.total_versions.fetch_sub(reclaimed, Ordering::Relaxed);
+            self.total_versions.sub(reclaimed);
         }
-        self.left_by_gc.store(self.total_versions.load(Ordering::Relaxed), Ordering::Relaxed);
+        self.left_by_gc.store(self.total_versions.get(), Ordering::Relaxed);
         if self.cold_versions.load(Ordering::Acquire) != 0 {
             let is_unneeded = |segment: &mut Arc<Segment>| !snapshots.see(segment.created, segment.superseded);
             let unneeded: Vec<_> = self.cold.write().unwrap().extract_if(.., is_unneeded).collect();
@@ -1404,7 +1435,7 @@ mod tests {
         open.iter().for_each(|snapshot| txns.end_read_only(snapshot.txn_id));
         small.gc(txns.oldest_needed_ts(), &txns);
         assert!(small.is_empty() && small.on_disk() == (0, 0) && small.approx_bytes() == 0);
-        assert_eq!(small.hot_bytes.load(Ordering::Relaxed), 0);
+        assert_eq!(small.hot_bytes.get(), 0);
         assert!(small.mover.lock().unwrap().file.is_none());
     }
 
