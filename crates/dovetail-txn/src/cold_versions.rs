@@ -6,8 +6,9 @@
 
 use std::collections::BTreeSet;
 use std::io;
+use std::ops::Range;
 use std::path::Path;
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 
 use dovetail_common::spill::TemporaryFile;
 use dovetail_common::{TableId, TxnId};
@@ -16,6 +17,10 @@ use crate::snapshot::Timestamp;
 
 /// A block is complete when it has so many bytes.
 const BLOCK_BYTES: usize = 8 << 10;
+/// So many blocks are read at once when a scan needs one after the other.
+const MOST_BLOCKS: usize = 8;
+/// For so many readers at different places a segment keeps what they have read last.
+const MOST_RECENT: usize = 8;
 /// So much is written at once.
 const WRITE_BYTES: usize = 256 << 10;
 const FILTER_BITS: usize = 10;
@@ -109,8 +114,17 @@ pub(crate) struct Segment {
     file: Arc<ColdFile>,
     blocks: Vec<Block>,
     filter: Vec<u64>,
-    /// The block that was read last: a scan of the table asks for one key after the other.
-    recent: Mutex<Option<(usize, Arc<Vec<u8>>)>>,
+    /// What was read last, the latest first: a scan of the table asks for one key after the other, and
+    /// several threads do so at different places.
+    recent: Mutex<Vec<Recent>>,
+}
+
+/// Some neighbouring blocks.
+struct Recent {
+    blocks: Range<usize>,
+    bytes: Arc<Vec<u8>>,
+    /// Where the first version of the last key that was asked for is, or would be: in this block at this byte.
+    place: (usize, usize),
 }
 
 pub(crate) fn hash_of(table_id: TableId, key: &[u8]) -> u64 {
@@ -186,7 +200,7 @@ impl Segment {
             file: file.clone(),
             blocks,
             filter,
-            recent: Mutex::new(None),
+            recent: Mutex::default(),
         })
     }
 
@@ -204,17 +218,37 @@ impl Segment {
         keys + self.filter.len() * 8
     }
 
-    fn block(&self, i: usize) -> io::Result<Arc<Vec<u8>>> {
-        let recent = || self.recent.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((_, bytes)) = recent().as_ref().filter(|(at, _)| *at == i) {
-            return Ok(bytes.clone());
+    fn recent(&self) -> MutexGuard<'_, Vec<Recent>> {
+        self.recent.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Memory with this block, where it is there, and where the last search ended if that was in this block.
+    fn block(&self, i: usize) -> io::Result<(Arc<Vec<u8>>, Range<usize>, usize)> {
+        let part = |blocks: &Range<usize>| {
+            let start = (self.blocks[i].at - self.blocks[blocks.start].at) as usize;
+            start..start + self.blocks[i].len
+        };
+        let mut count = 1;
+        {
+            let mut all = self.recent();
+            if let Some(recent) = all.iter().find(|recent| recent.blocks.contains(&i)) {
+                let place = if recent.place.0 == i { recent.place.1 } else { 0 };
+                return Ok((recent.bytes.clone(), part(&recent.blocks), place));
+            }
+            if let Some(at) = all.iter().position(|recent| recent.blocks.end == i) {
+                // Somebody reads one after the other, and does not need these any more.
+                count = (all.remove(at).blocks.len() * 2).min(MOST_BLOCKS);
+            }
         }
-        let block = &self.blocks[i];
-        let mut bytes = vec![0; block.len];
-        self.file.read(&mut bytes, block.at)?;
-        let bytes = Arc::new(bytes);
-        *recent() = Some((i, bytes.clone()));
-        Ok(bytes)
+        let blocks = i..(i + count).min(self.blocks.len());
+        let last = &self.blocks[blocks.end - 1];
+        let mut bytes = vec![0; (last.at - self.blocks[i].at) as usize + last.len];
+        self.file.read(&mut bytes, self.blocks[i].at)?;
+        let (bytes, part) = (Arc::new(bytes), part(&blocks));
+        let mut all = self.recent();
+        all.truncate(MOST_RECENT - 1);
+        all.insert(0, Recent { blocks, bytes: bytes.clone(), place: (i, 0) });
+        Ok((bytes, part, 0))
     }
 
     /// Calls `f` with the versions of a row until it returns `true`.
@@ -226,11 +260,30 @@ impl Segment {
             if (block.table_id, &block.key[..]) > (table_id, key) {
                 break;
             }
-            let bytes = self.block(i)?;
-            let mut rest = &bytes[..];
-            while !rest.is_empty() {
+            let (bytes, part, place) = self.block(i)?;
+            let bytes = &bytes[part];
+            let mut rest = &bytes[place..];
+            if place > 0 {
+                // That key may be behind this one.
                 let version = Version::read(&mut rest)?;
-                if (version.table_id, version.key) == (table_id, key) && f(&version) {
+                let is_before = (version.table_id, version.key) <= (table_id, key);
+                rest = if is_before { &bytes[place..] } else { bytes };
+            }
+            let mut is_found = false;
+            while !rest.is_empty() {
+                let at = bytes.len() - rest.len();
+                let version = Version::read(&mut rest)?;
+                let order = (version.table_id, version.key).cmp(&(table_id, key));
+                if order.is_lt() {
+                    continue;
+                }
+                if !is_found {
+                    is_found = true;
+                    if let Some(recent) = self.recent().iter_mut().find(|recent| recent.blocks.contains(&i)) {
+                        recent.place = (i, at);
+                    }
+                }
+                if order.is_gt() || f(&version) {
                     return Ok(());
                 }
             }
@@ -258,5 +311,49 @@ impl Segment {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn several_readers_find_all_versions_of_every_row() {
+        const ROWS: u64 = 20_000;
+        // Up to 40 versions of a row, which then fill more than one block; every seventh row has none.
+        let versions_of = |n: u64| if n % 7 == 0 { 0 } else if n % 500 == 1 { 40 } else { n % 3 + 1 };
+        let row = |n: u64, v: u64| vec![(n + v) as u8; (n * 31 % 900) as usize];
+        let all: Vec<([u8; 8], u64, Vec<u8>)> =
+            (0..ROWS).flat_map(|n| (0..versions_of(n)).map(move |v| (n.to_be_bytes(), v, row(n, v)))).collect();
+        let file = Arc::new(ColdFile::new(&std::env::temp_dir()).unwrap());
+        let versions = all.iter().map(|(key, v, row)| Version { table_id: 5, key, xmin: *v, xmax: *v + 1, seq: *v, row });
+        let segment = Segment::write(1, Source::Run(1, all.len()), &file, 0, versions, |id| id).unwrap();
+        let check = |n: u64| {
+            let mut found = vec![];
+            segment
+                .find(5, &n.to_be_bytes(), |v| {
+                    assert_eq!(v.row, row(n, v.seq));
+                    found.push(v.seq);
+                    false
+                })
+                .unwrap();
+            assert_eq!(found, (0..versions_of(n)).collect::<Vec<_>>(), "row {n}");
+        };
+        // More readers than there are places, at the same and at different rows, up, down and anywhere.
+        std::thread::scope(|scope| {
+            for reader in 0..12u64 {
+                let check = &check;
+                scope.spawn(move || match reader % 4 {
+                    0 => (0..ROWS).for_each(check),
+                    1 => (reader * 1500..ROWS).step_by(3).for_each(check),
+                    2 => (0..ROWS).rev().step_by(5).for_each(check),
+                    _ => (0..ROWS / 4).map(|i| i * 7919 % ROWS).for_each(check),
+                });
+            }
+        });
+        for (table, n) in [(4, 1u64), (6, 1), (5, ROWS + 5)] {
+            segment.find(table, &n.to_be_bytes(), |_| panic!("not there")).unwrap();
+        }
     }
 }
