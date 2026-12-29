@@ -58,6 +58,7 @@ trait Session {
     /// The number of a statement for `run`.
     fn prepare(&mut self, sql: &str) -> usize;
     fn run(&mut self, statement: usize, params: &[Param], answer: &mut Answer);
+    fn is_sqlite(&self) -> bool;
 
     fn ask(&mut self, sql: &str) -> Answer {
         let statement = self.prepare(sql);
@@ -111,6 +112,10 @@ impl Engine for Dovetail {
 }
 
 impl Session for DovetailSession {
+    fn is_sqlite(&self) -> bool {
+        false
+    }
+
     fn batch(&mut self, sql: &str) {
         self.0.execute_sql_batch(sql).unwrap_or_else(|e| panic!("{sql}: {e}"));
     }
@@ -151,6 +156,10 @@ impl Engine for Sqlite<'_> {
 }
 
 impl Session for SqliteSession<'_> {
+    fn is_sqlite(&self) -> bool {
+        true
+    }
+
     fn batch(&mut self, sql: &str) {
         // SAFETY: The connection is open.
         unsafe { self.api.exec_sql(self.db, sql) }
@@ -158,8 +167,9 @@ impl Session for SqliteSession<'_> {
 
     fn prepare(&mut self, sql: &str) -> usize {
         // SQLite gives `$1` a number by where it stands, but takes the number of `?1`.
+        let sql = (1..10).fold(sql.to_owned(), |sql, i| sql.replace(&format!("${i}"), &format!("?{i}")));
         // SAFETY: The connection is open.
-        self.statements.push(unsafe { self.api.prepare(self.db, &sql.replace('$', "?")) });
+        self.statements.push(unsafe { self.api.prepare(self.db, &sql) });
         self.statements.len() - 1
     }
 
@@ -381,20 +391,144 @@ fn run_all(engine: &dyn Engine, rows: i64) {
     report("2_write_next_to_2_scan", both[1], "/s", None);
 }
 
+/// JSON, views that are written to, long texts in an index, foreign keys and queries an index answers.
+fn run_more(engine: &dyn Engine, rows: i64) {
+    let mut session = engine.session();
+    let s = &mut *session;
+    let n = rows / 10;
+    // The same statement in the words of each engine.
+    let is_sqlite = s.is_sqlite();
+    fn choose<'a>(is_sqlite: bool, dovetail: &'a str, sqlite: &'a str) -> &'a str {
+        if is_sqlite { sqlite } else { dovetail }
+    }
+    macro_rules! either {
+        ($dovetail:expr, $sqlite:expr $(,)?) => {
+            choose(is_sqlite, $dovetail, $sqlite)
+        };
+    }
+    let once = |s: &mut dyn Session, name: &str, sql: &str| {
+        let time = Instant::now();
+        s.batch(sql);
+        report(name, time.elapsed().as_secs_f64() * 1e3, "ms", None);
+    };
+    let five = |s: &mut dyn Session, name: &str, sql: &str| {
+        let statement = s.prepare(sql);
+        let (mut times, mut last) = (vec![], Answer::new());
+        for _ in 0..5 {
+            let time = Instant::now();
+            last = Answer::new();
+            s.run(statement, &[], &mut last);
+            times.push(time.elapsed().as_secs_f64() * 1e3);
+        }
+        report(name, platform::median_f64(times), "ms", Some(&last));
+    };
+    let numbers = |from: i64, to: i64| {
+        let sqlite = format!("(WITH RECURSIVE c(g) AS (SELECT {from} UNION ALL SELECT g + 1 FROM c WHERE g < {to}) SELECT g FROM c)");
+        either!(&format!("generate_series({from}, {to}) g"), &sqlite).to_owned()
+    };
+
+    // JSON. SQLite keeps its own binary form too.
+    s.batch(either!("CREATE TABLE d(id INTEGER PRIMARY KEY, j jsonb)", "CREATE TABLE d(id INTEGER PRIMARY KEY, j blob)"));
+    let statement = s.prepare(either!("INSERT INTO d VALUES ($1, CAST($2 AS jsonb))", "INSERT INTO d VALUES ($1, jsonb($2))"));
+    let time = Instant::now();
+    s.batch("BEGIN");
+    for i in 1..=n {
+        let doc = format!(
+            r#"{{"id": {i}, "city": "c{}", "items": [{{"sku": {}, "qty": {}}}, {{"sku": {}, "qty": {}}}, {{"sku": {}, "qty": 1}}]}}"#,
+            i % 50, i % 97, i % 7, i % 89, i % 5, i % 83
+        );
+        s.run(statement, &[Param::Int(i), Param::Text(&doc)], &mut Answer::new());
+    }
+    s.batch("COMMIT");
+    report("json_load", time.elapsed().as_secs_f64() * 1e3, "ms", None);
+    five(s, "json_arrow", "SELECT count(*) FROM d WHERE j->>'city' = 'c7'");
+    five(s, "json_value", either!("SELECT count(*) FROM d WHERE json_value(j, '$.city') = 'c7'", "SELECT count(*) FROM d WHERE json_extract(j, '$.city') = 'c7'"));
+    five(s, "json_value_int", either!("SELECT sum(json_value(j, '$.items[0].qty' RETURNING int)) FROM d", "SELECT sum(json_extract(j, '$.items[0].qty')) FROM d"));
+    five(
+        s,
+        "json_table",
+        either!(
+            "SELECT count(*), sum(x.qty) FROM d, json_table(j, '$.items[*]' COLUMNS (sku int PATH '$.sku', qty int PATH '$.qty')) x WHERE x.sku < 50",
+            "SELECT count(*), sum(json_extract(x.value, '$.qty')) FROM d, json_each(d.j, '$.items') x WHERE json_extract(x.value, '$.sku') < 50",
+        ),
+    );
+    once(s, "json_index", either!("CREATE INDEX d_city ON d((j->>'city'))", "CREATE INDEX d_city ON d(j->>'city')"));
+    five(s, "json_by_index", "SELECT count(*), sum(id) FROM d WHERE j->>'city' = 'c7'");
+
+    // SQLite writes through a view with triggers.
+    s.batch("CREATE TABLE b(id INTEGER PRIMARY KEY, v bigint, t text)");
+    s.batch(either!(
+        "CREATE VIEW bv AS SELECT id, v, t FROM b",
+        "CREATE VIEW bv AS SELECT id, v, t FROM b;
+         CREATE TRIGGER bi INSTEAD OF INSERT ON bv BEGIN INSERT INTO b VALUES (new.id, new.v, new.t); END;
+         CREATE TRIGGER bu INSTEAD OF UPDATE ON bv BEGIN UPDATE b SET v = new.v, t = new.t WHERE id = old.id; END;
+         CREATE TRIGGER bd INSTEAD OF DELETE ON bv BEGIN DELETE FROM b WHERE id = old.id; END",
+    ));
+    once(s, "table_insert_select", &format!("INSERT INTO b SELECT g, g % 1000, 'some text ' || g FROM {}", numbers(1, n)));
+    once(s, "view_insert_select", &format!("INSERT INTO bv SELECT g, g % 1000, 'some text ' || g FROM {}", numbers(n + 1, 2 * n)));
+    once(s, "view_update_half", &format!("UPDATE bv SET v = v + 1 WHERE id > {n}"));
+    once(s, "view_delete_half", &format!("DELETE FROM bv WHERE id > {n}"));
+    report("table_after_view", 0.0, "-", Some(&s.ask("SELECT id, v, t FROM b ORDER BY id")));
+
+    // What an index knows.
+    once(s, "index_two_columns", "CREATE INDEX b_v ON b(v, id)");
+    five(s, "count_by_index", "SELECT v, count(*) FROM b GROUP BY v ORDER BY v");
+    five(s, "newest_of_one", "SELECT id, t FROM b WHERE v = 7 ORDER BY id DESC LIMIT 20");
+    once(s, "reindex", either!("REINDEX TABLE b", "REINDEX b"));
+
+    // Long texts, 960 characters.
+    s.batch("CREATE TABLE lt(id INTEGER PRIMARY KEY, t text)");
+    let text = |i: i64| -> String {
+        let mut random = Random(i as u64 * 7919 + 1);
+        (0..30).map(|_| format!("{:032x}", (random.below(i64::MAX) as u128) << 64 | random.below(i64::MAX) as u128)).collect()
+    };
+    let many = (n / 4).max(1);
+    let statement = s.prepare("INSERT INTO lt VALUES ($1, $2)");
+    s.batch("BEGIN");
+    (1..=many).for_each(|i| s.run(statement, &[Param::Int(i), Param::Text(&text(i))], &mut Answer::new()));
+    s.batch("COMMIT");
+    once(s, "long_text_index", "CREATE UNIQUE INDEX lt_t ON lt(t)");
+    let texts: Vec<String> = (0..20_000).map(|i| text(i * 7919 % many + 1)).collect();
+    let (statement, mut answer) = (s.prepare("SELECT id FROM lt WHERE t = $1"), Answer::new());
+    let time = Instant::now();
+    texts.iter().for_each(|t| s.run(statement, &[Param::Text(t)], &mut answer));
+    report("long_text_lookup", texts.len() as f64 / time.elapsed().as_secs_f64(), "/s", Some(&answer));
+
+    // Foreign keys.
+    s.batch(either!("SELECT 1", "PRAGMA foreign_keys=ON"));
+    s.batch("CREATE TABLE kid(id INTEGER PRIMARY KEY, b bigint REFERENCES b(id) ON DELETE CASCADE); CREATE INDEX kid_b ON kid(b)");
+    once(s, "foreign_key_insert", &format!("INSERT INTO kid SELECT g, g % {n} + 1 FROM {}", numbers(1, n)));
+    once(s, "foreign_key_cascade", "DELETE FROM b WHERE id % 2 = 0");
+    report("tables_after_cascade", 0.0, "-", Some(&s.ask("SELECT (SELECT count(*) FROM b), (SELECT count(*) FROM kid), (SELECT sum(b) FROM kid)")));
+}
+
 fn child(engine: &str, dir: &Path, rows: i64) {
     let path = dir.join(engine).join("db");
     if engine == "sqlite" {
         let api = SqliteApi::load_default().expect("no SQLite library, set SQLITE3_LIB");
         println!("RESULT version 0 {} -", api.version());
-        run_all(&Sqlite { api: &api, path: path.clone() }, rows);
+        let engine = Sqlite { api: &api, path: path.clone() };
+        run_all(&engine, rows);
+        report_size(&path);
+        run_more(&engine, rows);
     } else {
         let options = DatabaseOptions { buffer_pool_pages: CACHE_MB * 64, ..DatabaseOptions::default() };
-        run_all(&Dovetail(Arc::new(Database::open(&path, options).unwrap())), rows);
+        let open = || Dovetail(Arc::new(Database::open(&path, options.clone()).unwrap()));
+        // SQLite empties its log when the last connection ends, so this closes the database too.
+        run_all(&open(), rows);
+        report_size(&path);
+        run_more(&open(), rows);
     }
+    let (_, peak, _) = platform::current_process_memory();
+    report("ram_peak_with_more", peak as f64 / 1048576.0, "MB", None);
+    report("disk_with_more", platform::total_db_disk_bytes(&path) as f64 / 1048576.0, "MB", None);
+}
+
+fn report_size(path: &Path) {
     let (now, peak, _) = platform::current_process_memory();
     report("ram_end", now as f64 / 1048576.0, "MB", None);
     report("ram_peak", peak as f64 / 1048576.0, "MB", None);
-    report("disk", platform::total_db_disk_bytes(&path) as f64 / 1048576.0, "MB", None);
+    report("disk", platform::total_db_disk_bytes(path) as f64 / 1048576.0, "MB", None);
 }
 
 fn main() {
