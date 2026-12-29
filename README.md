@@ -1,10 +1,6 @@
 <div align="center">
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/banner-dark.png">
-  <source media="(prefers-color-scheme: light)" srcset="docs/assets/banner-light.png">
-  <img alt="DovetailDB — Zero-Dependency Embedded RDBMS in Rust" src="docs/assets/banner-light.png" width="100%">
-</picture>
+<img alt="DovetailDB: an embedded SQL database written in Rust, with PostgreSQL's dialect, one file and no dependencies" src="docs/assets/readme/hero.svg" width="100%">
 
 <br/>
 
@@ -34,6 +30,11 @@
 ## ⚡ `v0.2.0-beta.3` at a glance
 
 Medians on cloud machines with 4 vCPUs and 1M rows. Linux and Windows ran on different machines, so compare only within a system. The better figure is bold.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/benchmark-dark.svg">
+  <img alt="Bars: DovetailDB against PostgreSQL 18 on Linux, the figures of the next table" src="docs/assets/readme/benchmark-light.svg" width="920">
+</picture>
 
 **Server, against PostgreSQL 18**
 
@@ -125,6 +126,12 @@ flowchart TB
 ```
 
 ### Why It's Fast
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/commits-dark.svg">
+  <img alt="Commits of eight connections that arrive together share one write to the log and one sync of the disk" src="docs/assets/readme/commits-light.svg" width="920">
+</picture>
+
 - **4-Byte Big-Endian Key Prefix Hints:** Slotted 16 KB B+Tree pages store key hints inside the directory, so a binary search rarely has to look at the rows.
 - **Narrow Rows:** Every number takes only as many bytes as it needs, which saves 28 % of the disk space of the earlier format in our 1M row test.
 - **Leader-Follower Group Commit WAL:** Commits that arrive at the same time share one write and one sync. With 8 connections this gives about 7 times as many durable writes as SQLite on Linux.
