@@ -1,13 +1,17 @@
 //! Conditions that the database can check with the stored bytes of a row, before anything of it is copied.
 
+use std::cell::{Cell, RefCell};
 use std::cmp::Ordering;
+use std::sync::Arc;
 
 use dovetail_common::{Result, Value, ValueRef};
 
 use crate::eval::Env;
 use crate::func::pattern::Like;
+use crate::join::HashTable;
 use crate::plan::*;
-use crate::value::compare_floats;
+use crate::profile::key;
+use crate::value::{compare_floats, push_key};
 
 /// A condition for one column of a table.
 #[derive(Debug)]
@@ -20,6 +24,47 @@ pub struct Check {
 enum Test {
     Compare(CompareOp, Value),
     Like { like: Like, negated: bool },
+    Partner(Partners),
+}
+
+/// The rows of the other side of a join, for a column that is its key.
+pub(crate) struct Partners {
+    pub column: usize,
+    pub table: Arc<HashTable>,
+    key: RefCell<Vec<u8>>,
+    /// How many rows were looked up, and how many of them have a partner.
+    seen: Cell<(u32, u32)>,
+}
+
+impl std::fmt::Debug for Partners {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "a partner for column {}", self.column)
+    }
+}
+
+impl Partners {
+    pub fn new(column: usize, table: Arc<HashTable>) -> Partners {
+        Partners { column, table, key: RefCell::default(), seen: Cell::default() }
+    }
+
+    /// False if the join would find nothing for this row. If most rows have a partner, looking for it
+    /// twice is not worth it.
+    #[inline]
+    fn may_have(&self, value: &ValueRef) -> bool {
+        const FIRST: u32 = 1024;
+        let ((seen, found), ValueRef::Int64(n)) = (self.seen.get(), value) else { return true };
+        if seen == FIRST && found > FIRST / 2 {
+            return true;
+        }
+        let mut key = self.key.borrow_mut();
+        key.clear();
+        push_key(&Value::Int64(*n), &mut key);
+        let has_partner = self.table.has_key(&key);
+        if seen < FIRST {
+            self.seen.set((seen + 1, found + has_partner as u32));
+        }
+        has_partner
+    }
 }
 
 /// The same as [`crate::value::compare`], for the kinds that are worth it.
@@ -44,6 +89,7 @@ impl Check {
             return Ok(Some(false));
         }
         match (&self.test, value) {
+            (Test::Partner(partners), value) => Ok(Some(partners.may_have(value))),
             (Test::Compare(op, right), left) => Ok(compare(left, right).map(|order| op.holds(order))),
             (Test::Like { like, negated }, ValueRef::Text(text)) => Ok(Some(like.matches(text)? != *negated)),
             _ => Ok(None),
@@ -90,14 +136,21 @@ impl Check {
 /// The checks for the first conditions of a filter, up to one that needs more, and the other conditions.
 /// Those that come later stay where they are, as an earlier one may protect from an error or cause it.
 pub(crate) fn checks_of<'s>(scan: &'s Scan, env: &Env) -> (Vec<Check>, &'s [Expr]) {
+    // Few rows are not worth it.
+    if !matches!(scan.access, Access::All | Access::KeyRange { .. }) {
+        return (vec![], &[]);
+    }
     let parts = match &scan.filter {
-        // Few rows are not worth it.
-        _ if !matches!(scan.access, Access::All | Access::KeyRange { .. }) => &[][..],
         None => &[][..],
         Some(Expr::And(parts)) => parts,
         Some(one) => std::slice::from_ref(one),
     };
-    let checks: Vec<Check> = parts.iter().map_while(|e| Check::new(scan, e, env)).collect();
+    let mut checks: Vec<Check> = parts.iter().map_while(|e| Check::new(scan, e, env)).collect();
     let rest = &parts[checks.len()..];
+    // The other conditions come first, as they can lead to an error.
+    let mut partners = env.partners.borrow_mut();
+    if let Some(partners) = partners.remove(&key(scan)).filter(|_| rest.is_empty() && checks.len() == parts.len()) {
+        checks.push(Check { column: partners.column, test: Test::Partner(partners) });
+    }
     (checks, rest)
 }

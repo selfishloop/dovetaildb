@@ -9,7 +9,7 @@ use std::sync::Arc;
 const ROWS: i64 = 120_000;
 
 /// `random() < 2` is always true, but keeps the rows of a table in one thread.
-const QUERIES: [&str; 25] = [
+const QUERIES: [&str; 28] = [
     "SELECT count(*), sum(v), min(v), max(s), avg(v), bool_and(v >= 0), bit_or(v) FROM t WHERE {}",
     "SELECT g, count(*), sum(v), min(s), any_value(s) FROM t WHERE {} GROUP BY g",
     "SELECT s, count(*) FROM t WHERE {} GROUP BY s",
@@ -33,6 +33,10 @@ const QUERIES: [&str; 25] = [
     "SELECT a.id, b.id, b.s FROM p a JOIN (SELECT id, s, v FROM t WHERE {}) b ON b.v = a.id",
     "SELECT count(*), sum(a.v), sum(b.id), max(b.s) FROM t a LEFT JOIN (SELECT id, s, nullif(v, 5) AS v FROM t WHERE v < 40 AND {}) b ON b.v = a.id",
     "SELECT count(*), count(a.id), sum(b.id), max(b.s) FROM p a FULL JOIN (SELECT id, s, nullif(v, 5) AS v FROM t WHERE {}) b ON b.v = a.id",
+    // Most rows have no partner, and are left out early.
+    "SELECT count(*), sum(a.v), sum(b.v), max(c.name) FROM t a JOIN (SELECT id, v FROM t WHERE g = 3 AND {}) b ON b.id = a.v JOIN p c ON c.id = a.g",
+    "SELECT a.id, b.id FROM (SELECT nullif(v, 5) AS v, id FROM t WHERE id % 2 = 0) a RIGHT JOIN (SELECT id FROM t WHERE id > 119990 AND {}) b ON b.id = a.v",
+    "SELECT p.id, (SELECT sum(a.id) FROM t a JOIN t b ON b.id = a.v WHERE b.id = p.id AND b.g < 20 AND {}) FROM p",
     "SELECT count(*), sum(id) FROM t a WHERE EXISTS (SELECT 1 FROM t b WHERE b.v = a.id AND b.g < 9 AND {})",
     "SELECT id, row_number() OVER (PARTITION BY g ORDER BY v DESC, id), rank() OVER (ORDER BY s) FROM t WHERE {} ORDER BY id",
     "SELECT count(DISTINCT nullif(v, 5)), count(DISTINCT v) FILTER (WHERE id > 100000) FROM t WHERE {}",

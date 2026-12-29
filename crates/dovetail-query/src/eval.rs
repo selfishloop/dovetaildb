@@ -20,7 +20,7 @@ use dovetail_json::JsonKeyDict;
 use crate::analyze::write::TargetTable;
 use crate::array::Array;
 use crate::cast::{cast, value_text, Names};
-use crate::checks::Check;
+use crate::checks::{Check, Partners};
 use crate::exec;
 use crate::join::HashTable;
 use crate::func::{array as arrays, Args, Kind};
@@ -133,6 +133,8 @@ pub struct Env<'a> {
     /// Rows of CTEs, recursions and joins.
     pub(crate) rows: RefCell<IdMap<usize, Rc<Vec<Row>>>>,
     pub(crate) tables: RefCell<IdMap<usize, Arc<HashTable>>>,
+    /// For a table that is read next, by [`crate::profile::key`]: the join that its rows go to.
+    pub(crate) partners: RefCell<IdMap<usize, Partners>>,
     /// How often an index was used in place of the hash table with this number.
     lookups: RefCell<IdMap<usize, u64>>,
     /// For the join that begins next: how many of its rows are perhaps enough.
@@ -207,6 +209,7 @@ impl<'a> Env<'a> {
             sets: RefCell::default(),
             rows: RefCell::default(),
             tables: RefCell::default(),
+            partners: RefCell::default(),
             lookups: RefCell::default(),
             wanted: Cell::new(None),
             frozen: RefCell::default(),

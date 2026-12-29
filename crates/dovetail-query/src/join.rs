@@ -5,10 +5,12 @@ use std::sync::Arc;
 
 use dovetail_common::{check_query_canceled, memory, DovetailError, Result, Value};
 
+use crate::checks::Partners;
 use crate::eval::{Env, Emit, Scope};
 use crate::exec::{accepts, hand_on, is_join, join_key, run_source};
 use crate::parallel::scan_in_parts;
 use crate::plan::*;
+use crate::profile::key as key_of_step;
 use crate::store::{push_row, Place, RowStore, Values};
 use crate::value::{hash_key, KeyTable};
 
@@ -63,6 +65,11 @@ impl HashTable {
             at = self.next[found];
             Some(found)
         })
+    }
+
+    #[inline]
+    pub(crate) fn has_key(&self, key: &[u8]) -> bool {
+        self.keys.get(key).is_some()
     }
 
     pub(crate) fn len(&self) -> usize {
@@ -351,6 +358,31 @@ pub(crate) fn right_side(join: &Join) -> Side<'_> {
     }
 }
 
+/// The table on the left side that gives the only key of a join, and the column.
+fn only_key(join: &Join) -> Option<(&Scan, usize)> {
+    let [(Expr::Column(slot), _)] = &join.keys[..] else { return None };
+    let mut source = &join.left;
+    loop {
+        match source {
+            Source::Scan(scan) => {
+                let column = slot.checked_sub(scan.offset).filter(|c| *c < scan.table.columns.len())?;
+                return Some((scan, column));
+            }
+            // Nothing there may lead to an error for a row that is left out.
+            Source::Join(join)
+                if !join.dependent
+                    && join.kind == JoinKind::Inner
+                    && join.few.is_none()
+                    && join.on.is_none()
+                    && join.keys.iter().all(|k| matches!(k.0, Expr::Column(_))) =>
+            {
+                source = &join.left
+            }
+            _ => return None,
+        }
+    }
+}
+
 pub(crate) fn run_join(join: &Join, row: &mut Row, parent: Option<&Scope>, env: &Env, sink: Emit) -> Result<bool> {
     let keeps_left = matches!(join.kind, JoinKind::Left | JoinKind::Full);
     let keeps_right = matches!(join.kind, JoinKind::Right | JoinKind::Full);
@@ -420,6 +452,10 @@ pub(crate) fn run_join(join: &Join, row: &mut Row, parent: Option<&Scope>, env: 
         }
         return Ok(true);
     }
+    let only_key = only_key(join).filter(|_| !keeps_left && done == 0 && table.is_whole() && env.profile.is_none());
+    if let Some((scan, column)) = only_key {
+        env.partners.borrow_mut().insert(key_of_step(scan), Partners::new(column, table.clone()));
+    }
     let used_of = |table: &HashTable| vec![false; if keeps_right { table.len() } else { 0 }];
     let mut used = used_of(&table);
     let mut key = vec![];
@@ -444,6 +480,10 @@ pub(crate) fn run_join(join: &Join, row: &mut Row, parent: Option<&Scope>, env: 
         }
         joiner.probe(row, has_key.then_some(&key[..]), &table, &mut used, sink)
     })?;
+    // A join in between may have found that it needs no rows.
+    if let Some((scan, _)) = only_key {
+        env.partners.borrow_mut().remove(&key_of_step(scan));
+    }
     if !more || !joiner.unmatched(row, &table, &used, sink)? {
         return Ok(false);
     }
