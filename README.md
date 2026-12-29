@@ -246,9 +246,13 @@ db.close();
 ```c
 #include "dovetail.h"
 
-dt_db* db = dt_open("app.dtdb");
-dt_exec(db, "CREATE TABLE kv (k BIGINT PRIMARY KEY, v TEXT)");
-dt_exec(db, "INSERT INTO kv VALUES (1, 'hello from C')");
+dt_db *db, *second;
+if (dt_open("app.dtdb", &db) != DT_OK) { puts(dt_last_error(NULL)); return 1; }
+dt_exec(db, "CREATE TABLE kv (k BIGINT PRIMARY KEY, v TEXT)", NULL);
+dt_connect(db, &second); /* another connection, for example for another thread */
+if (dt_exec(second, "INSERT INTO kv VALUES (1, 'hello from C')", NULL) != DT_OK)
+    printf("%s: %s\n", dt_last_sqlstate(second), dt_last_error(second));
+dt_close(second);
 dt_close(db);
 ```
 

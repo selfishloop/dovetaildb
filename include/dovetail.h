@@ -39,11 +39,21 @@ int dt_open_with_options(
     int sync_full,
     dt_db** out_db
 );
+/* Another connection to the database that `db` has open. Each connection has transactions, settings and
+ * errors of its own. One connection serves one thread at a time; for work at the same time give every
+ * thread its own. A file can be opened only once, so further connections come from here.
+ *
+ * Every connection is closed with dt_close(), in any order, after its statements are finalized. An open
+ * transaction is rolled back, and the last connection closes the file. */
+int dt_connect(dt_db* db, dt_db** out_db);
 int dt_close(dt_db* db);
 int dt_checkpoint(dt_db* db);
 
-/* Last error message (UTF-8 NUL-terminated, valid until next call on `db`) */
+/* Last error message (UTF-8 NUL-terminated, valid until next call on `db`), and its SQLSTATE as PostgreSQL
+ * has it, such as "23505" for a duplicate key; "00000" without an error.
+ * With NULL for `db`: why the last dt_open...() on this thread has failed. */
 const char* dt_last_error(dt_db* db);
+const char* dt_last_sqlstate(dt_db* db);
 
 /* Transactions on the `db` session. They are READ COMMITTED like in PostgreSQL; for one snapshot run
  * "BEGIN ISOLATION LEVEL REPEATABLE READ" with dt_exec().
@@ -82,6 +92,11 @@ int dt_finalize(dt_stmt* stmt);
 int dt_column_count(dt_stmt* stmt);
 const char* dt_column_name(dt_stmt* stmt, int col_idx);
 int dt_column_type(dt_stmt* stmt, int col_idx);
+/* The SQL type of the column as PostgreSQL writes it ("numeric(10,2)", "timestamp with time zone",
+ * "integer[]") and PostgreSQL's number for it (1700, 1184, 1007). Known after the first dt_step(), also
+ * without a row. The text is valid until the next dt_step(). */
+const char* dt_column_sql_type(dt_stmt* stmt, int col_idx);
+uint32_t dt_column_type_oid(dt_stmt* stmt, int col_idx);
 int dt_column_is_null(dt_stmt* stmt, int col_idx);
 int64_t dt_column_int64(dt_stmt* stmt, int col_idx);
 double dt_column_double(dt_stmt* stmt, int col_idx);

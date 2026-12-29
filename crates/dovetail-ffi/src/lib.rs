@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::ffi::{c_char, c_int, CStr, CString};
 use std::ptr;
 use std::sync::{Arc, Mutex};
@@ -73,24 +74,83 @@ impl Conn {
     }
 }
 
-/// Opaque C handle representing an open DovetailDB session (`Connection` + `Database`).
+fn c_text(text: impl Into<String>) -> CString {
+    CString::new(text.into().replace('\0', " ")).unwrap()
+}
+
+struct LastError {
+    message: CString,
+    code: CString,
+}
+
+impl LastError {
+    fn none() -> LastError {
+        LastError { message: c_text(""), code: c_text("00000") }
+    }
+
+    fn of(e: &DovetailError) -> LastError {
+        LastError { message: c_text(e.to_string()), code: c_text(e.sqlstate()) }
+    }
+}
+
+thread_local! {
+    /// Why this thread could not open a database: there is no handle then that could keep it.
+    static OPEN_ERROR: RefCell<LastError> = RefCell::new(LastError::none());
+}
+
+/// Opaque C handle representing one connection to an open database.
 pub struct DtDb {
     db: Arc<Database>,
+    /// All connections to the database have this in common. The last one to go does the checkpoint.
+    opened: Arc<()>,
     conn: Mutex<Conn>,
-    last_error: Mutex<CString>,
+    last_error: Mutex<LastError>,
 }
 
 impl DtDb {
-    fn set_error(&self, msg: impl Into<String>) {
-        let cleaned = msg.into().replace('\0', " ");
-        if let Ok(cs) = CString::new(cleaned) {
-            *self.last_error.lock().unwrap() = cs;
-        }
+    fn into_handle(db: Arc<Database>, opened: Arc<()>) -> *mut DtDb {
+        let conn = Mutex::new(Conn { conn: Connection::new(db.clone()), is_aborted: false });
+        Box::into_raw(Box::new(DtDb { db, opened, conn, last_error: Mutex::new(LastError::none()) }))
+    }
+
+    fn set_error(&self, e: &DovetailError) {
+        *self.last_error.lock().unwrap() = LastError::of(e);
     }
 
     fn clear_error(&self) {
-        *self.last_error.lock().unwrap() = CString::new("").unwrap();
+        *self.last_error.lock().unwrap() = LastError::none();
     }
+}
+
+fn not_utf8(what: &str) -> DovetailError {
+    DovetailError::sql("22021", format!("{what} is not valid UTF-8"))
+}
+
+/// # Safety
+/// `text` is null or a C string.
+unsafe fn argument<'a>(text: *const c_char, what: &str) -> Result<&'a str> {
+    if text.is_null() {
+        return Err(DovetailError::sql("22004", format!("{what} is missing")));
+    }
+    CStr::from_ptr(text).to_str().map_err(|_| not_utf8(what))
+}
+
+/// Opens a database for its first connection.
+unsafe fn open(path: *const c_char, options: Result<DatabaseOptions>, out_db: *mut *mut DtDb) -> c_int {
+    if out_db.is_null() {
+        return DT_ERR;
+    }
+    *out_db = ptr::null_mut();
+    let result = argument(path, "the path").and_then(|path| Database::open(path, options?));
+    let (code, error) = match result {
+        Ok(db) => {
+            *out_db = DtDb::into_handle(Arc::new(db), Arc::new(()));
+            (DT_OK, LastError::none())
+        }
+        Err(e) => (DT_ERR, LastError::of(&e)),
+    };
+    OPEN_ERROR.with(|last| *last.borrow_mut() = error);
+    code
 }
 
 /// Opaque C handle representing a prepared SQL statement and its active streaming result cursor.
@@ -102,6 +162,8 @@ pub struct DtStmt {
     cursor: Option<SqlRowCursor>,
     current_row: Option<Vec<Value>>,
     col_names_c: Vec<CString>,
+    /// Filled when they are asked for.
+    col_types_c: Vec<CString>,
     row_text_cache: Vec<Option<CString>>,
 }
 
@@ -149,37 +211,8 @@ pub unsafe extern "C" fn dt_open_encrypted(
     key_hex: *const c_char,
     out_db: *mut *mut DtDb,
 ) -> c_int {
-    if path.is_null() || key_hex.is_null() || out_db.is_null() {
-        return DT_ERR;
-    }
-    *out_db = ptr::null_mut();
-    let Ok(path_str) = CStr::from_ptr(path).to_str() else {
-        return DT_ERR;
-    };
-    let Ok(hex_str) = CStr::from_ptr(key_hex).to_str() else {
-        return DT_ERR;
-    };
-    let Ok(key) = parse_hex_key_32(hex_str) else {
-        return DT_ERR;
-    };
-    let opts = DatabaseOptions {
-        encryption_key: Some(key),
-        ..DatabaseOptions::default()
-    };
-    match Database::open(path_str, opts) {
-        Ok(db) => {
-            let db_arc = Arc::new(db);
-            let conn = Connection::new(db_arc.clone());
-            let handle = Box::new(DtDb {
-                db: db_arc,
-                conn: Mutex::new(Conn { conn, is_aborted: false }),
-                last_error: Mutex::new(CString::new("").unwrap()),
-            });
-            *out_db = Box::into_raw(handle);
-            DT_OK
-        }
-        Err(_) => DT_ERR,
-    }
+    let options = argument(key_hex, "the key").and_then(parse_hex_key_32);
+    open(path, options.map(|key| DatabaseOptions { encryption_key: Some(key), ..DatabaseOptions::default() }), out_db)
 }
 
 #[no_mangle]
@@ -189,38 +222,27 @@ pub unsafe extern "C" fn dt_open_with_options(
     sync_full: c_int,
     out_db: *mut *mut DtDb,
 ) -> c_int {
-    if path.is_null() || out_db.is_null() {
+    let options = DatabaseOptions {
+        buffer_pool_pages: buffer_pool_pages.max(64),
+        sync_mode: if sync_full != 0 { SyncMode::Full } else { SyncMode::Normal },
+        ..DatabaseOptions::default()
+    };
+    open(path, Ok(options), out_db)
+}
+
+/// Another connection to the database of `db`, with transactions, settings and errors of its own.
+#[no_mangle]
+pub unsafe extern "C" fn dt_connect(db: *mut DtDb, out_db: *mut *mut DtDb) -> c_int {
+    if out_db.is_null() {
         return DT_ERR;
     }
     *out_db = ptr::null_mut();
-    let Ok(path_str) = CStr::from_ptr(path).to_str() else {
+    if db.is_null() {
         return DT_ERR;
-    };
-
-    let opts = DatabaseOptions {
-        buffer_pool_pages: buffer_pool_pages.max(64),
-        sync_mode: if sync_full != 0 {
-            SyncMode::Full
-        } else {
-            SyncMode::Normal
-        },
-        ..DatabaseOptions::default()
-    };
-
-    match Database::open(path_str, opts) {
-        Ok(db) => {
-            let db_arc = Arc::new(db);
-            let conn = Connection::new(db_arc.clone());
-            let handle = Box::new(DtDb {
-                db: db_arc,
-                conn: Mutex::new(Conn { conn, is_aborted: false }),
-                last_error: Mutex::new(CString::new("").unwrap()),
-            });
-            *out_db = Box::into_raw(handle);
-            DT_OK
-        }
-        Err(_) => DT_ERR,
     }
+    let handle = &*db;
+    *out_db = DtDb::into_handle(handle.db.clone(), handle.opened.clone());
+    DT_OK
 }
 
 #[no_mangle]
@@ -228,9 +250,12 @@ pub unsafe extern "C" fn dt_close(db: *mut DtDb) -> c_int {
     if db.is_null() {
         return DT_OK;
     }
-    let handle = Box::from_raw(db);
-    let _ = handle.db.checkpoint();
-    drop(handle);
+    let DtDb { db, opened, conn, .. } = *Box::from_raw(db);
+    // Rolls back what is open.
+    drop(conn);
+    if Arc::into_inner(opened).is_some() {
+        let _ = db.checkpoint();
+    }
     DT_OK
 }
 
@@ -246,7 +271,7 @@ pub unsafe extern "C" fn dt_checkpoint(db: *mut DtDb) -> c_int {
             DT_OK
         }
         Err(e) => {
-            handle.set_error(e.to_string());
+            handle.set_error(&e);
             DT_ERR
         }
     }
@@ -264,7 +289,7 @@ pub unsafe extern "C" fn dt_begin(db: *mut DtDb) -> c_int {
             DT_OK
         }
         Err(e) => {
-            handle.set_error(e.to_string());
+            handle.set_error(&e);
             DT_ERR
         }
     }
@@ -282,7 +307,7 @@ pub unsafe extern "C" fn dt_commit(db: *mut DtDb) -> c_int {
             DT_OK
         }
         Err(e) => {
-            handle.set_error(e.to_string());
+            handle.set_error(&e);
             DT_ERR
         }
     }
@@ -300,20 +325,29 @@ pub unsafe extern "C" fn dt_rollback(db: *mut DtDb) -> c_int {
             DT_OK
         }
         Err(e) => {
-            handle.set_error(e.to_string());
+            handle.set_error(&e);
             DT_ERR
         }
     }
 }
 
+/// Without a database: why the last one could not be opened on this thread.
 #[no_mangle]
 pub unsafe extern "C" fn dt_last_error(db: *mut DtDb) -> *const c_char {
+    last_error(db, |e| e.message.as_ptr())
+}
+
+/// The SQLSTATE of `dt_last_error`, "00000" if there is none.
+#[no_mangle]
+pub unsafe extern "C" fn dt_last_sqlstate(db: *mut DtDb) -> *const c_char {
+    last_error(db, |e| e.code.as_ptr())
+}
+
+unsafe fn last_error(db: *mut DtDb, part: impl Fn(&LastError) -> *const c_char) -> *const c_char {
     if db.is_null() {
-        return EMPTY_CSTR.as_ptr() as *const c_char;
+        return OPEN_ERROR.with(|e| part(&e.borrow()));
     }
-    let handle = &*db;
-    let guard = handle.last_error.lock().unwrap();
-    guard.as_ptr()
+    part(&(*db).last_error.lock().unwrap())
 }
 
 #[no_mangle]
@@ -327,7 +361,7 @@ pub unsafe extern "C" fn dt_exec(
     }
     let handle = &*db;
     let Ok(sql_str) = CStr::from_ptr(sql).to_str() else {
-        handle.set_error("Invalid UTF-8 SQL string");
+        handle.set_error(&not_utf8("the statement"));
         return DT_ERR;
     };
     let mut conn = handle.conn.lock().unwrap();
@@ -348,7 +382,7 @@ pub unsafe extern "C" fn dt_exec(
             DT_OK
         }
         Err(e) => {
-            handle.set_error(e.to_string());
+            handle.set_error(&e);
             DT_ERR
         }
     }
@@ -366,7 +400,7 @@ pub unsafe extern "C" fn dt_prepare(
     *out_stmt = ptr::null_mut();
     let handle = &*db;
     let Ok(sql_str) = CStr::from_ptr(sql).to_str() else {
-        handle.set_error("Invalid UTF-8 SQL string");
+        handle.set_error(&not_utf8("the statement"));
         return DT_ERR;
     };
     match handle.db.prepare(sql_str) {
@@ -379,6 +413,7 @@ pub unsafe extern "C" fn dt_prepare(
                 cursor: None,
                 current_row: None,
                 col_names_c: Vec::new(),
+                col_types_c: Vec::new(),
                 row_text_cache: Vec::new(),
             });
             *out_stmt = Box::into_raw(stmt);
@@ -386,7 +421,7 @@ pub unsafe extern "C" fn dt_prepare(
         }
         Err(e) => {
             handle.conn.lock().unwrap().fail();
-            handle.set_error(e.to_string());
+            handle.set_error(&e);
             DT_ERR
         }
     }
@@ -475,6 +510,7 @@ pub unsafe extern "C" fn dt_bind_text(
     }
     let slice = std::slice::from_raw_parts(utf8 as *const u8, len);
     let Ok(text) = std::str::from_utf8(slice) else {
+        (*(*stmt).owner).set_error(&not_utf8("the parameter"));
         return DT_ERR;
     };
     match ensure_param_slot(&mut *stmt, index_1based) {
@@ -524,18 +560,15 @@ pub unsafe extern "C" fn dt_step(stmt: *mut DtStmt) -> c_int {
             .run(&s.prepared.stmt, |conn| conn.open_prepared_cursor(&s.prepared, &s.params));
         match cur_res {
             Ok(cur) => {
-                if s.col_names_c.len() != cur.columns().len() {
-                    s.col_names_c = cur
-                        .columns()
-                        .iter()
-                        .map(|c| CString::new(c.replace('\0', " ")).unwrap())
-                        .collect();
+                if !s.col_names_c.iter().map(|c| c.as_bytes()).eq(cur.columns().iter().map(|c| c.as_bytes())) {
+                    s.col_names_c = cur.columns().iter().map(|c| c_text(c.as_str())).collect();
                 }
+                s.col_types_c.clear();
                 s.cursor = Some(cur);
                 s.current_row = None;
             }
             Err(e) => {
-                (*s.owner).set_error(e.to_string());
+                (*s.owner).set_error(&e);
                 return DT_ERR;
             }
         }
@@ -561,7 +594,7 @@ pub unsafe extern "C" fn dt_step(stmt: *mut DtStmt) -> c_int {
             s.current_row = None;
             s.row_text_cache.clear();
             (*s.owner).conn.lock().unwrap().fail();
-            (*s.owner).set_error(e.to_string());
+            (*s.owner).set_error(&e);
             DT_ERR
         }
     }
@@ -610,6 +643,31 @@ pub unsafe extern "C" fn dt_column_name(stmt: *mut DtStmt, col_idx: c_int) -> *c
         .get(col_idx as usize)
         .map(|c| c.as_ptr())
         .unwrap_or(EMPTY_CSTR.as_ptr() as *const c_char)
+}
+
+/// The SQL type of a column as PostgreSQL's `format_type` writes it, such as `numeric(10,2)`.
+#[no_mangle]
+pub unsafe extern "C" fn dt_column_sql_type(stmt: *mut DtStmt, col_idx: c_int) -> *const c_char {
+    let empty = EMPTY_CSTR.as_ptr() as *const c_char;
+    if stmt.is_null() || col_idx < 0 {
+        return empty;
+    }
+    let s = &mut *stmt;
+    let Some(cursor) = &s.cursor else { return empty };
+    if s.col_types_c.is_empty() {
+        s.col_types_c = cursor.types().iter().map(|ty| c_text(ty.to_string())).collect();
+    }
+    s.col_types_c.get(col_idx as usize).map_or(empty, |name| name.as_ptr())
+}
+
+/// The number that PostgreSQL has for the type of a column, 0 if there is no such column.
+#[no_mangle]
+pub unsafe extern "C" fn dt_column_type_oid(stmt: *mut DtStmt, col_idx: c_int) -> u32 {
+    if stmt.is_null() || col_idx < 0 {
+        return 0;
+    }
+    let types = (*stmt).cursor.as_ref().map(|c| c.types()).unwrap_or_default();
+    types.get(col_idx as usize).map_or(0, |ty| ty.oid() as u32)
 }
 
 fn current_value(stmt: &DtStmt, col_idx: c_int) -> Option<&Value> {
@@ -907,6 +965,172 @@ mod tests {
                 ok("INSERT INTO t VALUES (5)");
                 has("1,2,4,5");
             }
+            assert_eq!(dt_close(db), DT_OK);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn new_dir(name: &str) -> (std::path::PathBuf, CString) {
+        let dir = std::env::temp_dir().join(format!("dovetail_ffi_{name}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = CString::new(dir.join("a.dtdb").to_str().unwrap()).unwrap();
+        (dir, path)
+    }
+
+    unsafe fn text(p: *const c_char) -> String {
+        CStr::from_ptr(p).to_str().unwrap().to_owned()
+    }
+
+    /// The first value of a query, as text.
+    unsafe fn value(db: *mut DtDb, sql: &str) -> String {
+        let sql = CString::new(sql).unwrap();
+        let mut stmt: *mut DtStmt = ptr::null_mut();
+        assert_eq!(dt_prepare(db, sql.as_ptr(), &mut stmt), DT_OK);
+        assert_eq!(dt_step(stmt), DT_ROW, "{}", text(dt_last_error(db)));
+        let value = text(dt_column_text(stmt, 0, ptr::null_mut()));
+        dt_finalize(stmt);
+        value
+    }
+
+    #[test]
+    fn several_connections_to_one_database() {
+        let (dir, path) = new_dir("connections");
+        unsafe {
+            let (mut a, mut b): (*mut DtDb, *mut DtDb) = (ptr::null_mut(), ptr::null_mut());
+            assert_eq!(dt_open(path.as_ptr(), &mut a), DT_OK);
+            assert_eq!(dt_connect(a, &mut b), DT_OK);
+            let run = |db, sql: &str| assert_eq!(both(db, sql, false), (DT_OK, String::new()), "{sql}");
+            run(a, "CREATE TABLE t (id INT PRIMARY KEY)");
+            // Transactions, settings and errors are not shared.
+            assert_eq!(dt_begin(a), DT_OK);
+            run(a, "INSERT INTO t VALUES (1)");
+            run(a, "SET application_name = 'first'");
+            assert_eq!((value(a, "SELECT count(*) FROM t"), value(b, "SELECT count(*) FROM t")), ("1".into(), "0".into()));
+            assert_ne!(value(b, "SHOW application_name"), "first");
+            assert_eq!(both(a, "SELECT 1/0", false).0, DT_ERR);
+            assert_eq!(text(dt_last_sqlstate(a)), "22012");
+            assert_eq!((text(dt_last_error(b)), text(dt_last_sqlstate(b))), (String::new(), "00000".into()));
+            run(b, "INSERT INTO t VALUES (2)");
+            assert_eq!(dt_rollback(a), DT_OK);
+            assert_eq!(value(a, "SELECT string_agg(id::text, ',') FROM t"), "2");
+            // The first one can go first, and what is open in it is undone.
+            assert_eq!(dt_begin(a), DT_OK);
+            run(a, "INSERT INTO t VALUES (3)");
+            assert_eq!(dt_close(a), DT_OK);
+            run(b, "INSERT INTO t VALUES (3)");
+            // At the same time from several threads
+            let threads: Vec<_> = (0..4)
+                .map(|n| {
+                    let mut c: *mut DtDb = ptr::null_mut();
+                    assert_eq!(dt_connect(b, &mut c), DT_OK);
+                    let c = c as usize;
+                    std::thread::spawn(move || {
+                        let c = c as *mut DtDb;
+                        for i in 0..50 {
+                            assert_eq!(both(c, &format!("INSERT INTO t VALUES ({})", 100 + n * 50 + i), true), (DT_OK, String::new()));
+                        }
+                        assert_eq!(dt_close(c), DT_OK);
+                    })
+                })
+                .collect();
+            threads.into_iter().for_each(|t| t.join().unwrap());
+            assert_eq!(value(b, "SELECT count(*) FROM t"), "202");
+            assert_eq!(dt_close(b), DT_OK);
+            // Nobody holds the file anymore.
+            assert_eq!(dt_open(path.as_ptr(), &mut a), DT_OK);
+            assert_eq!(value(a, "SELECT count(*) FROM t"), "202");
+            assert_eq!(dt_close(a), DT_OK);
+            assert_eq!(dt_connect(ptr::null_mut(), &mut b), DT_ERR);
+            assert!(b.is_null());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn errors_have_an_sqlstate() {
+        let (dir, path) = new_dir("sqlstate");
+        unsafe {
+            let mut db: *mut DtDb = ptr::null_mut();
+            assert_eq!(dt_open(path.as_ptr(), &mut db), DT_OK);
+            assert_eq!((text(dt_last_error(ptr::null_mut())), text(dt_last_sqlstate(ptr::null_mut()))), (String::new(), "00000".into()));
+            both(db, "CREATE TABLE t (id INT PRIMARY KEY, n INT NOT NULL CHECK (n > 0), p INT REFERENCES t)", false);
+            both(db, "INSERT INTO t VALUES (1, 1)", false);
+            for is_prepared in [false, true] {
+                for (sql, code) in [
+                    ("INSERT INTO t VALUES (1, 1)", "23505"),
+                    ("INSERT INTO t VALUES (2, NULL)", "23502"),
+                    ("INSERT INTO t VALUES (2, -1)", "23514"),
+                    ("INSERT INTO t VALUES (2, 1, 9)", "23503"),
+                    ("SELEC 1", "42601"),
+                    ("SELECT * FROM missing", "42P01"),
+                    ("SELECT missing FROM t", "42703"),
+                    ("SELECT 1/0", "22012"),
+                ] {
+                    let (result, message) = both(db, sql, is_prepared);
+                    assert!(result == DT_ERR && !message.is_empty());
+                    assert_eq!(text(dt_last_sqlstate(db)), code, "{sql}");
+                }
+                assert_eq!(both(db, "SELECT 1", is_prepared).0, DT_OK);
+                assert_eq!(text(dt_last_sqlstate(db)), "00000");
+            }
+            assert_eq!(dt_exec(db, c"SELECT '\xff'".as_ptr(), ptr::null_mut()), DT_ERR);
+            assert_eq!(text(dt_last_sqlstate(db)), "22021");
+            // Without a handle: a second one for the same file, and a wrong key
+            let mut other: *mut DtDb = ptr::null_mut();
+            assert_eq!(dt_open(path.as_ptr(), &mut other), DT_ERR);
+            assert!(other.is_null() && !text(dt_last_error(ptr::null_mut())).is_empty());
+            assert_ne!(text(dt_last_sqlstate(ptr::null_mut())), "00000");
+            assert_eq!(dt_open_encrypted(path.as_ptr(), c"12".as_ptr(), &mut other), DT_ERR);
+            assert!(!text(dt_last_error(ptr::null_mut())).is_empty());
+            assert_eq!(dt_close(db), DT_OK);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn columns_have_an_sql_type() {
+        let (dir, path) = new_dir("types");
+        unsafe {
+            let mut db: *mut DtDb = ptr::null_mut();
+            assert_eq!(dt_open(path.as_ptr(), &mut db), DT_OK);
+            both(db, "CREATE TYPE mood AS ENUM ('ok', 'bad')", false);
+            both(db, "CREATE TABLE t (a SMALLINT, b INT, c BIGINT, d NUMERIC(10,2), e VARCHAR(20), f DATE, g TIMESTAMP(3), h TIMESTAMPTZ, i UUID, j JSONB, k INT[], l BYTEA, m BOOL, n REAL, o mood)", false);
+            let expected = [
+                ("smallint", 21), ("integer", 23), ("bigint", 20), ("numeric(10,2)", 1700), ("character varying(20)", 1043), ("date", 1082),
+                ("timestamp(3) without time zone", 1114), ("timestamp with time zone", 1184), ("uuid", 2950), ("jsonb", 3802),
+                ("integer[]", 1007), ("bytea", 17), ("boolean", 16), ("real", 700),
+            ];
+            let mut stmt: *mut DtStmt = ptr::null_mut();
+            assert_eq!(dt_prepare(db, c"SELECT * FROM t".as_ptr(), &mut stmt), DT_OK);
+            assert_eq!((text(dt_column_sql_type(stmt, 0)), dt_column_type_oid(stmt, 0)), (String::new(), 0));
+            // Also without a row
+            assert_eq!(dt_step(stmt), DT_DONE);
+            assert_eq!(dt_column_count(stmt), 15);
+            for (i, (name, oid)) in expected.iter().enumerate() {
+                assert_eq!((text(dt_column_sql_type(stmt, i as c_int)), dt_column_type_oid(stmt, i as c_int)), (name.to_string(), *oid));
+            }
+            assert_eq!(text(dt_column_sql_type(stmt, 14)), "mood");
+            assert!(dt_column_type_oid(stmt, 14) >= 16384);
+            for missing in [-1, 15] {
+                assert_eq!((text(dt_column_sql_type(stmt, missing)), dt_column_type_oid(stmt, missing)), (String::new(), 0));
+            }
+            // A table that has changed meanwhile, with as many columns
+            both(db, "ALTER TABLE t RENAME COLUMN a TO z", false);
+            both(db, "ALTER TABLE t ALTER COLUMN z TYPE BIGINT", false);
+            assert_eq!(dt_reset(stmt), DT_OK);
+            assert_eq!(dt_step(stmt), DT_DONE);
+            assert_eq!((text(dt_column_name(stmt, 0)), text(dt_column_sql_type(stmt, 0))), ("z".into(), "bigint".into()));
+            assert_eq!(dt_finalize(stmt), DT_OK);
+            // Dates go in as text and are compared as what the column is.
+            both(db, "INSERT INTO t (f, g) VALUES ('2026-12-29', '2026-12-29 10:00:00.5')", false);
+            assert_eq!(dt_prepare(db, c"SELECT count(*) FROM t WHERE f = $1 AND g > $2".as_ptr(), &mut stmt), DT_OK);
+            for (i, s) in ["2026-12-29", "2026-12-29 09:59:59"].iter().enumerate() {
+                assert_eq!(dt_bind_text(stmt, i as c_int + 1, s.as_ptr() as *const c_char, s.len()), DT_OK);
+            }
+            assert_eq!(dt_step(stmt), DT_ROW, "{}", text(dt_last_error(db)));
+            assert_eq!(dt_column_int64(stmt, 0), 1);
+            assert_eq!(dt_finalize(stmt), DT_OK);
             assert_eq!(dt_close(db), DT_OK);
         }
         let _ = std::fs::remove_dir_all(&dir);
