@@ -11,6 +11,7 @@ Measured on 2026-12-30 with commit `ceb6c1c`. All figures are medians of 3 round
 
 ## Where we are behind
 
+- **Writes on Windows get slow during hours of heavy mixed load.** The slowest 1 % took about a second in the last two hours, and the 8 hour test failed with 2 lock timeouts, as with beta 3.
 - **`JSON_TABLE`** takes 26 % longer than on PostgreSQL on Windows, and adding a `CHECK` 34 %. Deleting with `CASCADE`, loading long texts, single inserts and notifications with one listener are 3 to 8 % behind there. On Linux, an index-only count of one month takes 24 % longer.
 - **Foreign keys:** inserting 100K rows takes 1.6 to 1.7 times as long as SQLite, and deleting with `CASCADE` 1.6 to 2.2 times. The scenario with triggers and foreign keys takes 1.2 times as long, after 2.6 times in beta 3.
 - **JSON, embedded:** loading takes 20 % longer than SQLite on Linux, `json_table` 17 % on Linux and 33 % on Windows, and one lookup through a JSON index 0.8 ms against 0.1.
@@ -31,9 +32,30 @@ Measured on 2026-12-30 with commit `ceb6c1c`. All figures are medians of 3 round
 | Nine PostgreSQL drivers, 23 checks each | same as PostgreSQL 18 | seven are the same as PostgreSQL 18; psycopg and libpq NOT RUN (not installed there) |
 | SQLancer, 6 checks of 10 minutes | 2.24 million queries, no wrong answer, no crash | NOT RUN |
 | Queries of the PG Wire tables | same rows as PostgreSQL | same rows as PostgreSQL |
-| 8 hours of mixed load | NOT RUN with beta 4 | NOT RUN with beta 4 |
+| [8 hours of mixed load](#mixed-load-8-hours-pg-wire) | PASS, 893.6 million operations | **FAIL**, 2 lock timeouts, no row wrong or lost |
 
 The drivers are Npgsql 9.0.5 (C#), pgx 5.7.4 (Go), node-postgres 8.23.1, JDBC 42.7, sqlx 0.8, tokio-postgres 0.7, PDO (PHP 8.3), psycopg 3.3.10 and libpq 18. sqlx and PDO cannot cancel a query, so they have 22 checks. Results: [Linux](cloud/beta4_ceb6c1c/linux/drivers.md), [Windows](cloud/beta4_ceb6c1c/windows/drivers.txt).
+
+## Mixed load, 8 hours, PG Wire
+
+Release version `0.2.0-beta.4` on 2026-12-30, 32 connections, the same work as in the run with [beta 3](BETA3_COMPARISON.md#mixed-load): 2 hours of short reads and updates (part 1), 4 hours of all kinds of work (part 2), 2 hours of the same next to long transactions (part 3). Speeds and the slowest 1 % are medians of short samples taken every 5 minutes. Raw data: [Linux](cloud/beta4_ceb6c1c/linux/soak8h.txt), [Windows](cloud/beta4_ceb6c1c/windows/soak8h.txt).
+
+| | Linux: beta 4 | beta 3 | Windows: beta 4 | beta 3 |
+|---|---:|---:|---:|---:|
+| Result | PASS | PASS | **FAIL** | **FAIL** |
+| Problems | 0 | 0 | 2 lock timeouts | 2 lock timeouts |
+| Operations | 893.6 million | 879.7 million | 338.8 million | 328.5 million |
+| Part 1, per second | 59,396 | 58,925 | 31,088 | 29,158 |
+| Part 2, first two hours, per second | 23,169 | 22,664 | 4,536 | 5,331 |
+| Part 2, last two hours, per second | 20,912 | 20,892 | 3,130 | 3,164 |
+| Part 3, per second | 18,180 | 17,306 | 2,292 | 2,579 |
+| Part 2, first two hours, slowest 1 % of writes | 11 ms | 12 ms | 570 ms | 283 ms |
+| Part 3, slowest 1 % of writes | 14 ms | 16 ms | 1,018 ms | 963 ms |
+| Longest single write | 1.7 s | 2.4 s | 6.5 s | 4.3 s |
+| Peak RAM | 469 MB | 956 MB | 292 MB | 330 MB |
+| Rows compared after the server was killed | all the same | all the same | all the same | all the same |
+
+On Windows two transfers ended with SQLSTATE 55P03 after 22,882 and 25,813 seconds, because they had waited 5 seconds for a row lock. The slow writes there are **not solved**: the changes to checkpoints in beta 4 help in tests of minutes, but not over hours of this load. Old row versions on disk halve the peak RAM on Linux.
 
 ## PG Wire
 

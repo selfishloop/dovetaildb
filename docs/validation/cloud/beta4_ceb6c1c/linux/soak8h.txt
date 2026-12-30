@@ -1,0 +1,26 @@
+=== DovetailDB PG Wire Harness | OS=linux-x86_64 | profile=soak | server=./s77/dovetail-pgwire ===
+seeded in 3.6 s
+     account read:  459262054,      337 us on average,    157.0 ms at most
+        item read:  166234310,      583 us on average,    118.7 ms at most
+   account update:  164159688,     2203 us on average,   1684.6 ms at most
+           insert:   20782191,     3684 us on average,    969.1 ms at most
+           update:   20771728,     3661 us on average,   1278.3 ms at most
+           delete:   10395064,     3707 us on average,   1536.6 ms at most
+           upsert:   10390866,     3811 us on average,   1499.1 ms at most
+      transaction:    8310392,     5646 us on average,    991.8 ms at most
+   document write:    8312703,     5839 us on average,   1042.0 ms at most
+ large text write:    2080743,     6247 us on average,    665.6 ms at most
+  large text read:    4156340,     1252 us on average,    100.2 ms at most
+  document search:    6235219,     2899 us on average,    725.1 ms at most
+       index read:    6234130,    14102 us on average,    778.2 ms at most
+            range:    4988342,     3707 us on average,    120.8 ms at most
+             join:    1247082,     1567 us on average,    111.4 ms at most
+server killed, comparing all rows
+[#60 Endurance, three phases, 28800 s] PASS    | 28804172.3 ms | 31022 ops/s                      | p50=    0.0us p99=     0.0us | srvRSS=343.5/469.2MiB thr=35  hnd=75   | 893560852 ops, 0 problems, 50477 conflicts repeated, 4300505 transfers, 2768785 rollbacks, 3372 cancelled, 22 long snapshots, 14401 reconnects | reopen 46 ms, 100000 accounts, 7744003 items, 43676 documents, 1920 large texts compared, integrity_check 3.8 s | RSS start 6, end 428, after checkpoint 344 MiB, versions left 0, FDs 7 -> 75 | first problems: []
+=== DONE: 1/1 PASS (0 FAIL) ===
+Wrote Markdown report: ./soak77_8h/soak.md
+Wrote JSON report: ./soak77_8h/soak.json
+beta 65
+rss max 955.9 mean 299.726 disk 4714.4
+beta 77
+rss max 462.5 mean 247.426 disk 5023.6

@@ -1,0 +1,25 @@
+=== DovetailDB PG Wire Harness | OS=windows-x86_64 | profile=soak | server=.\s77\server.exe ===
+seeded in 6.2 s
+PROBLEM [22882s] transfer 1: 55P03 canceling statement due to lock timeout: UPDATE hot SET val = val - 68 WHERE id = 7
+PROBLEM [25813s] transfer 2: 55P03 canceling statement due to lock timeout: UPDATE hot SET val = val - 64 WHERE id = 9
+     account read:  203739742,      225 us on average,   1065.8 ms at most
+        item read:   33433858,      345 us on average,   2518.6 ms at most
+   account update:   80755354,     6046 us on average,   6502.5 ms at most
+           insert:    4182998,    32873 us on average,   6499.7 ms at most
+           update:    4180566,    32554 us on average,   5725.8 ms at most
+           delete:    2088616,    32828 us on average,   6501.9 ms at most
+           upsert:    2090600,    32671 us on average,   5724.5 ms at most
+      transaction:    1670248,    24127 us on average,   5437.4 ms at most
+   document write:    1673902,    34109 us on average,   5724.9 ms at most
+ large text write:     417977,    37743 us on average,   5153.5 ms at most
+  large text read:     836090,     1325 us on average,    985.5 ms at most
+  document search:    1252493,     1002 us on average,   1117.3 ms at most
+       index read:    1251867,     8393 us on average,   3250.4 ms at most
+            range:    1001822,     1895 us on average,   3250.5 ms at most
+             join:     250815,     1005 us on average,    527.4 ms at most
+server killed, comparing all rows
+[#60 Endurance, three phases, 28800 s] FAIL    | 28806000.8 ms | 11762 ops/s                      | p50=    0.0us p99=     0.0us | srvRSS=215.9/292.2MiB thr=34  hnd=221  | 338826948 ops, 2 problems, 5796 conflicts repeated, 409641 transfers, 556803 rollbacks, 2927 cancelled, 22 long snapshots, 14206 reconnects | reopen 107 ms, 100000 accounts, 10622941 items, 43631 documents, 1920 large texts compared, integrity_check 5.4 s | RSS start 5, end 258, after checkpoint 216 MiB, versions left 0, FDs 77 -> 221 | first problems: ["[22882s] transfer 1: 55P03 canceling statement due to lock timeout: UPDATE hot SET val = val - 68 WHERE id = 7", "[25813s] transfer 2: 55P03 canceling statement due to lock timeout: UPDATE hot SET val = val - 64 WHERE id = 9"]
+=== DONE: 0/1 PASS (1 FAIL) ===
+Wrote Markdown report: .\soak77_8h\soak.md
+Wrote JSON report: .\soak77_8h\soak.json
+
