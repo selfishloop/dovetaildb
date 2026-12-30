@@ -1,14 +1,15 @@
 # DovetailDB — Known Limitations
 
-- **Version:** `v0.2.0-beta.3`, engine code of `b09d560`
-- **Last updated:** 2026-12-27
+- **Version:** `v0.2.0-beta.4`, engine code of `ceb6c1c`
+- **Last updated:** 2026-12-30
 
-Machines: Linux on Google `n2-standard-4`, Windows on Azure `Standard_D4s_v5`, 4 vCPUs each. All measurements are in [BETA3_COMPARISON.md](BETA3_COMPARISON.md).
+Machines: Linux on Google `n2-standard-4`, Windows on Azure `Standard_D4s_v5`, 4 vCPUs each. All measurements are in [BETA4_COMPARISON.md](BETA4_COMPARISON.md).
 
 ## 1. SQL
 
-- **Not supported:** stored functions and PL/pgSQL, roles and `GRANT`, row-level security, range types, writing through views, materialized views, `LISTEN`/`NOTIFY`, `DEFERRABLE` primary keys and unique constraints. They give an error.
-- **Differences from PostgreSQL 18:** 466 statements of our suite give another answer, about 300 of them because of range types and the `to_reg...` functions. The list is [known_failures.txt](../../crates/dovetail-pgwire/tests/sql/known_failures.txt). [SQL_CORE.md](../SQL_CORE.md) explains the intended differences.
+- **Not supported:** stored functions and PL/pgSQL, roles and `GRANT`, row-level security, range types, `CREATE DOMAIN`, composite types, `CITEXT`, GIN indexes on arrays and `PARTITION BY` for tables. They give an error. `pg_dump` does not work.
+- **Differences from PostgreSQL 18:** 422 statements of our suite give another answer, about 300 of them because of range types and the `to_reg...` functions. The list is [known_failures.txt](../../crates/dovetail-pgwire/tests/sql/known_failures.txt). [SQL_CORE.md](../SQL_CORE.md) explains the intended differences.
+- **Indexes on one column and `NULL`:** `ORDER BY ... LIMIT` finds rows with `NULL` by the index, but reads the table if there is a second sort key and `NULL` is frequent, and for indexes of older files until `REINDEX`.
 - **Full-text search** knows English, Turkish and `simple`. `@@` does not use an index `USING FTS`.
 
 ## 2. Transactions
@@ -16,7 +17,7 @@ Machines: Linux on Google `n2-standard-4`, Windows on Azure `Standard_D4s_v5`, 4
 - `SERIALIZABLE` looks at whole tables, so it gives up with `40001` more often than PostgreSQL.
 - `FOR SHARE` locks a row for one transaction only.
 - A statement waits at most 5 seconds for a lock unless `lock_timeout` or the option `lock_wait` says otherwise.
-- The Rust `Connection` API lets a transaction go on after an error. The server and the bindings for C, Python and Node.js refuse that.
+- The Rust `Connection` API lets a transaction go on after an error. The server and the bindings for C, C#, Python and Node.js refuse that.
 
 ## 3. Memory
 
@@ -26,13 +27,15 @@ Large sorts, joins and groups go to temporary files. These must still fit in mem
 - CTEs that are read twice, and tables that one part of a `WITH` statement changes and a later part reads
 - one large partition of window functions other than `row_number`, `rank`, `dense_rank` and running sums
 - results that `execute_sql` returns as a whole; cursors do not have this limit
+- the keys while an index is built
+- the old rows of a statement that has not committed yet, for example of one large `UPDATE`
 
-**Old row versions stay in memory while a transaction that may still need them is open.** There is no limit. In the 8 hour test, transactions that stayed open for 5 minutes next to about 17,000 operations per second kept up to 1.27 million old versions, and the server used up to 956 MB instead of about 200. The memory is given back after such a transaction ends.
+**Old versions of committed rows** take about 64 MB while a transaction that may need them is open. What is more goes to temporary files next to the database. `--old-rows-size` and the option `old_versions_bytes` change the limit. The old keys of indexes stay in memory.
 
 ## 4. Checkpoints and pauses
 
 - **The log grows while a write transaction stays open.** A checkpoint needs a moment without uncommitted changes. New write transactions wait up to 100 ms for one, and then it is tried again 5 seconds later at the earliest. If there is no such moment, `checkpoint()` still returns `Ok`.
-- **Writes on Windows get slower during hours of heavy mixed load.** In a test of 8 hours the slowest 1 % took 283 ms in the third and fourth hour and 963 ms in the last two. The longest single write took 4.3 s, and 2 statements ended with a lock timeout (SQLSTATE 55P03, after 5 s). On Linux, on a faster disk, the longest write took 2.4 s and no statement failed. The disk slows down under this load: right after the load was stopped it did about 600 writes of 16 KB per second, and after 5 minutes of rest 3,500. Commits then wait behind the writes of a checkpoint. A slow disk has a similar effect on Linux, see [BETA3_COMPARISON.md](BETA3_COMPARISON.md#mixed-load).
+- **Writes on Windows get slower during hours of heavy mixed load.** In a test of 8 hours with `beta.3` the slowest 1 % took 283 ms in the third and fourth hour and 963 ms in the last two. The longest single write took 4.3 s, and 2 statements ended with a lock timeout (SQLSTATE 55P03, after 5 s). On Linux, on a faster disk, the longest write took 2.4 s and no statement failed. The disk slows down under this load: right after the load was stopped it did about 600 writes of 16 KB per second, and after 5 minutes of rest 3,500. Commits then wait behind the writes of a checkpoint. `beta.4` leaves the disk to commits in between; 8 hours were not measured again yet. A slow disk has a similar effect on Linux, see [BETA3_COMPARISON.md](BETA3_COMPARISON.md#mixed-load).
 
 ## 5. Processes and network
 
@@ -43,40 +46,45 @@ Large sorts, joins and groups go to temporary files. These must still fit in mem
 ## 6. Values in the bindings
 
 - In C, `dt_column_int64()` gives whole seconds for a timestamp. `dt_column_double()` includes the fraction, down to microseconds.
-- Node.js gives integers beyond 2^53 as `BigInt`, and `NUMERIC` as text.
+- Node.js gives integers beyond 2^53 as `BigInt`, `NUMERIC` as text and timestamps as `Date`, which has milliseconds only.
+- `Cancel()` of a C# command does nothing; use `CommandTimeout`.
 
 ## 7. Where others are faster or smaller
 
 | Work | System | DovetailDB | Other |
 |---|---|---:|---:|
-| Triggers with foreign keys, embedded | Linux | 190.8 ms | SQLite 74.6 ms |
-| Triggers with foreign keys, embedded | Windows | 258.1 ms | SQLite 103.0 ms |
-| Reopening with 100K rows in the log | Linux | 8.2 ms | SQLite 4.7 ms |
-| Reopening with 100K rows in the log | Windows | 22.3 ms | SQLite 14.2 ms |
-| `LIMIT 10`, 20,000 times, embedded | Linux | 90.4 ms | SQLite 68.4 ms |
-| `LIMIT 10`, 20,000 times, embedded | Windows | 112.2 ms | SQLite 90.4 ms |
+| Deleting 50K rows with `CASCADE`, embedded | Linux | 329.6 ms | SQLite 147.5 ms |
+| Deleting 50K rows with `CASCADE`, embedded | Windows | 405.1 ms | SQLite 251.3 ms |
+| Inserting 100K rows with a foreign key, embedded | Linux | 137.9 ms | SQLite 79.3 ms |
+| Inserting 100K rows with a foreign key, embedded | Windows | 184.8 ms | SQLite 117.4 ms |
+| Triggers with foreign keys, embedded | Linux | 85.9 ms | SQLite 74.3 ms |
+| Triggers with foreign keys, embedded | Windows | 115.5 ms | SQLite 94.1 ms |
+| One lookup through a JSON index, embedded | both | 0.8 ms | SQLite 0.1 ms |
+| Counting through an index, embedded | Linux | 7.3 ms | SQLite 3.9 ms |
+| Reopening with 100K rows in the log | Linux | 8.3 ms | SQLite 4.7 ms |
+| Reopening with 100K rows in the log | Windows | 22.4 ms | SQLite 14.1 ms |
 | Size of the file, 1M rows | both | 38.2 MB | SQLite 32.0 MB |
-| `EXISTS`, server | Linux | 16.9 ms | PostgreSQL 7.3 ms |
-| `EXISTS`, server | Windows | 19.4 ms | PostgreSQL 11.6 ms |
-| `LIKE`, server | Linux | 67.1 ms | PostgreSQL 47.9 ms |
-| Window function, server | Linux | 65.8 ms | PostgreSQL 54.6 ms |
-| Transactions, 32 connections, server | Windows | 9,040/s | PostgreSQL 9,306/s with its default sync |
+| `JSON_TABLE`, server | Windows | 258.1 ms | PostgreSQL 205.1 ms |
+| Adding a `CHECK`, server | Windows | 96.3 ms | PostgreSQL 72.1 ms |
+| Transactions, 32 connections, server | Windows | 8,952/s | PostgreSQL 9,091/s with its default sync |
 
-Under one hour of mixed load on Linux, reads through an index took 9.4 ms on average against 4.4 ms on PostgreSQL, writes of documents 5.5 against 4.6 ms, and the disk use rose to 2,645 against 1,822 MB.
+In one hour of mixed load on Linux with `beta.3`, reads through an index took 9.4 ms on average against 4.4 ms on PostgreSQL, writes of documents 5.5 against 4.6 ms, and the disk use rose to 2,645 against 1,822 MB. This was not measured again with `beta.4`.
 
-RAM is higher than that of SQLite in most small scenarios. Reading 1M whole rows takes 1.9 to 2.1 times as long as with `beta.2`. The complete list is in [BETA3_COMPARISON.md](BETA3_COMPARISON.md).
+RAM is higher than that of SQLite in most small scenarios. The complete list is in [BETA4_COMPARISON.md](BETA4_COMPARISON.md#where-we-are-behind).
 
 ## 8. What was not tested or failed
 
 | Test | State |
 |---|---|
-| 8 hours of mixed load without a failed statement on Windows | FAIL: 2 lock timeouts, see [BETA3_COMPARISON.md](BETA3_COMPARISON.md#mixed-load). Linux: PASS |
+| 8 hours of mixed load | NOT RUN with `beta.4`. With `beta.3`: PASS on Linux, FAIL on Windows with 2 lock timeouts, see [BETA3_COMPARISON.md](BETA3_COMPARISON.md#mixed-load) |
 | 24 and 48 hours of mixed load | NOT RUN |
+| SQLancer on Windows | NOT RUN |
 | Machines with 16 or 32 vCPUs | NOT RUN |
 | Speed on macOS | NOT RUN |
-| psycopg and libpq on Windows | NOT RUN |
+| psycopg, libpq and Dapper on Windows | NOT RUN |
+| The programs DBeaver and pgAdmin themselves (their queries were tested) | NOT RUN |
 | Full disk on Windows | NOT RUN |
-| Full disk on Linux, and hard resets of a virtual machine | PASS with `10c5937`, NOT RUN with the engine of `beta.3` |
+| Full disk on Linux, and hard resets of a virtual machine | PASS with `10c5937`, NOT RUN with the engine since `beta.3` |
 | Disks that lose data although they have confirmed a sync | NOT RUN |
 
 ## History: bugs found between 2026-12-22 and 2026-12-23

@@ -13,24 +13,24 @@ FACTS = [("2.8×", "reads per second", "of PostgreSQL 18"), ("7×", "durable wri
 FACTS_TEXT = "On Linux it reads 2.8 times as many rows by key per second as PostgreSQL 18, writes 7 times as many durable transactions per second as SQLite, and needs a third of the disk space of PostgreSQL 18."
 # name, unit, ours, theirs, whether more is better
 SERVER = [
-    ("Reads by key", "per second", 164039, 58345, True),
-    ("Updates", "per second", 40882, 27554, True),
-    ("Transactions", "per second", 26649, 13018, True),
-    ("Join of 3 tables", "ms", 168, 211, False),
-    ("EXISTS", "ms", 7.2, 6.6, False),
-    ("Peak RAM", "MiB", 90, 144, False),
+    ("Reads by key", "per second", 163634, 58775, True),
+    ("Updates", "per second", 45772, 28570, True),
+    ("Transactions", "per second", 27652, 13098, True),
+    ("Join of 3 tables", "ms", 178, 214, False),
+    ("EXISTS", "ms", 7.0, 7.0, False),
+    ("Peak RAM", "MiB", 90, 145, False),
     ("Disk", "MiB", 36, 106, False),
 ]
 EMBEDDED = [
-    ("Reads by key", "per second", 1695314, 483312, True),
-    ("Durable writes", "per second", 21265, 2889, True),
-    ("Join of 3 tables", "ms", 173, 583, False),
-    ("Load", "ms", 931, 909, False),
-    ("Triggers", "ms", 85, 72, False),
-    ("Peak RAM", "MB", 97, 84, False),
+    ("Reads by key", "per second", 1610350, 478409, True),
+    ("Durable writes", "per second", 23394, 3184, True),
+    ("Join of 3 tables", "ms", 189, 817, False),
+    ("Load", "ms", 954, 922, False),
+    ("Triggers", "ms", 86, 74, False),
+    ("Peak RAM", "MB", 97, 85, False),
     ("Disk", "MB", 38, 32, False),
 ]
-COMMITS = ("21,265", "2,889")  # durable writes per second with 8 connections: ours, SQLite
+COMMITS = ("23,394", "3,184")  # durable writes per second with 8 connections: ours, SQLite
 
 NAVY, BLUE, SKY, ORANGE, ICE = "#041b3c", "#0050cd", "#00a2e8", "#ff9400", "#eaf2ff"
 # The seven parts of the logo, in the coordinates of logo.png: outline, colour, where it comes from

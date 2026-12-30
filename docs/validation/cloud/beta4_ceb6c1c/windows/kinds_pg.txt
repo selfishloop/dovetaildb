@@ -1,0 +1,192 @@
+pg table_update_c1 543 
+pg view_update_c1 558 
+pg table_update_c32 8391 
+pg view_update_c32 8393 
+pg table_insert_100k 195.304 d41d8cd9
+pg view_insert_100k 203.625 d41d8cd9
+pg table_update_100k 418.636 d41d8cd9
+pg view_update_100k 436.643 d41d8cd9
+pg table_delete_100k 135.204 d41d8cd9
+pg view_delete_100k 130.093 d41d8cd9
+pg matview_create 117.134 d41d8cd9
+pg matview_create_200k 208.566 d41d8cd9
+pg matview_refresh 77.703 d41d8cd9
+pg matview_refresh_200k 304.919 d41d8cd9
+pg matview_refresh_conc_200k 2080.572 d41d8cd9
+pg matview_read 36.635 e874a514
+pg json_arrow 29.168 f95f8943
+pg json_value 37.298 f95f8943
+pg json_value_int 52.620 f2488792
+pg json_query 68.627 0bd85cd8
+pg json_exists 75.711 f8aca46d
+pg json_table 205.457 a8c5c341
+pg jsonb_array_elements 120.103 a8c5c341
+pg is_json 52.086 63a98316
+pg notify_c1 23984 
+pg notify_c32 71822 
+pg notify_listener_c1 12002 
+pg update_notify_listener_c1 480 
+pg notify_listener_c32 5287 
+pg update_notify_listener_c32 554 
+pg notify_received 87943
+pg long_text_load 478.952 d41d8cd9
+pg long_text_index 1713.107 d41d8cd9
+pg long_text_insert_10k 574.370 d41d8cd9
+pg long_text_lookup_c1 8660 
+pg long_text_lookup_c32 35053 
+pg longer_text_index ERROR ERROR:  index row size 3856 exceeds btree version 4 maximum 2704 for index "l3_t"
+ DETAIL:  Index row references tuple (1386,3) in relation "l3".
+ HINT:  Values larger than 1/3 of a buffer page cannot
+pg create_index_200k 742.655 d41d8cd9
+pg reindex_index_200k 756.324 d41d8cd9
+pg reindex_table_200k 1734.517 d41d8cd9
+pg kn_insert_100k 453.615 d41d8cd9
+pg kn_update_100k 746.592 d41d8cd9
+pg ki_insert_100k 448.140 d41d8cd9
+pg ki_update_100k 735.769 d41d8cd9
+pg kd_insert_100k 436.682 d41d8cd9
+pg kd_update_100k 772.215 d41d8cd9
+pg ki_shift_100k 1138.738 d41d8cd9
+pg kd_shift_100k 1182.395 d41d8cd9
+pg kn_insert_c1 557 
+pg kn_insert_c32 8196 
+pg ki_insert_c1 522 
+pg ki_insert_c32 7920 
+pg kd_insert_c1 543 
+pg kd_insert_c32 7860 
+pg index_newest_20 5.728 833bdd1f
+pg index_state_newest_20 3.574 2f12aaaa
+pg index_offset_2000 3.630 dcc0e9eb
+pg index_only_count 69.004 5f33e50e
+pg index_only_month 5.767 9eecb0e5
+pg foreign_key_insert_100k 850.915 d41d8cd9
+pg foreign_key_cascade_50k 348.755 d41d8cd9
+pg check 106.895 aaa03f5e
+pg table_update_c1 562 
+pg view_update_c1 584 
+pg table_update_c32 8541 
+pg view_update_c32 8695 
+pg table_insert_100k 194.162 d41d8cd9
+pg view_insert_100k 200.534 d41d8cd9
+pg table_update_100k 428.961 d41d8cd9
+pg view_update_100k 427.429 d41d8cd9
+pg table_delete_100k 135.335 d41d8cd9
+pg view_delete_100k 138.454 d41d8cd9
+pg matview_create 106.610 d41d8cd9
+pg matview_create_200k 219.686 d41d8cd9
+pg matview_refresh 78.119 d41d8cd9
+pg matview_refresh_200k 311.418 d41d8cd9
+pg matview_refresh_conc_200k 2098.357 d41d8cd9
+pg matview_read 36.845 e874a514
+pg json_arrow 24.602 f95f8943
+pg json_value 35.208 f95f8943
+pg json_value_int 51.388 f2488792
+pg json_query 71.489 0bd85cd8
+pg json_exists 79.172 f8aca46d
+pg json_table 205.061 a8c5c341
+pg jsonb_array_elements 124.133 a8c5c341
+pg is_json 44.507 63a98316
+pg notify_c1 24203 
+pg notify_c32 71317 
+pg notify_listener_c1 12082 
+pg update_notify_listener_c1 465 
+pg notify_listener_c32 4480 
+pg update_notify_listener_c32 535 
+pg notify_received 84504
+pg long_text_load 509.884 d41d8cd9
+pg long_text_index 1325.642 d41d8cd9
+pg long_text_insert_10k 610.622 d41d8cd9
+pg long_text_lookup_c1 9356 
+pg long_text_lookup_c32 35223 
+pg longer_text_index ERROR ERROR:  index row size 3856 exceeds btree version 4 maximum 2704 for index "l3_t"
+ DETAIL:  Index row references tuple (1386,3) in relation "l3".
+ HINT:  Values larger than 1/3 of a buffer page cannot
+pg create_index_200k 708.035 d41d8cd9
+pg reindex_index_200k 694.171 d41d8cd9
+pg reindex_table_200k 1658.226 d41d8cd9
+pg kn_insert_100k 389.777 d41d8cd9
+pg kn_update_100k 539.733 d41d8cd9
+pg ki_insert_100k 359.785 d41d8cd9
+pg ki_update_100k 569.146 d41d8cd9
+pg kd_insert_100k 360.468 d41d8cd9
+pg kd_update_100k 580.138 d41d8cd9
+pg ki_shift_100k 895.644 d41d8cd9
+pg kd_shift_100k 926.060 d41d8cd9
+pg kn_insert_c1 486 
+pg kn_insert_c32 7668 
+pg ki_insert_c1 557 
+pg ki_insert_c32 7252 
+pg kd_insert_c1 538 
+pg kd_insert_c32 7793 
+pg index_newest_20 5.963 833bdd1f
+pg index_state_newest_20 3.534 2f12aaaa
+pg index_offset_2000 3.751 dcc0e9eb
+pg index_only_count 69.482 5f33e50e
+pg index_only_month 4.822 9eecb0e5
+pg foreign_key_insert_100k 808.903 d41d8cd9
+pg foreign_key_cascade_50k 366.471 d41d8cd9
+pg check 65.728 aaa03f5e
+pg table_update_c1 575 
+pg view_update_c1 598 
+pg table_update_c32 8892 
+pg view_update_c32 8875 
+pg table_insert_100k 208.486 d41d8cd9
+pg view_insert_100k 210.121 d41d8cd9
+pg table_update_100k 437.564 d41d8cd9
+pg view_update_100k 440.136 d41d8cd9
+pg table_delete_100k 132.699 d41d8cd9
+pg view_delete_100k 163.712 d41d8cd9
+pg matview_create 113.714 d41d8cd9
+pg matview_create_200k 213.701 d41d8cd9
+pg matview_refresh 77.739 d41d8cd9
+pg matview_refresh_200k 301.294 d41d8cd9
+pg matview_refresh_conc_200k 2101.932 d41d8cd9
+pg matview_read 36.931 e874a514
+pg json_arrow 20.446 f95f8943
+pg json_value 29.526 f95f8943
+pg json_value_int 46.635 f2488792
+pg json_query 69.585 0bd85cd8
+pg json_exists 78.116 f8aca46d
+pg json_table 205.114 a8c5c341
+pg jsonb_array_elements 123.398 a8c5c341
+pg is_json 44.820 63a98316
+pg notify_c1 24105 
+pg notify_c32 71689 
+pg notify_listener_c1 12033 
+pg update_notify_listener_c1 298 
+pg notify_listener_c32 5184 
+pg update_notify_listener_c32 603 
+pg notify_received 86090
+pg long_text_load 469.266 d41d8cd9
+pg long_text_index 1110.223 d41d8cd9
+pg long_text_insert_10k 560.259 d41d8cd9
+pg long_text_lookup_c1 9633 
+pg long_text_lookup_c32 34984 
+pg longer_text_index ERROR ERROR:  index row size 3856 exceeds btree version 4 maximum 2704 for index "l3_t"
+ DETAIL:  Index row references tuple (1386,3) in relation "l3".
+ HINT:  Values larger than 1/3 of a buffer page cannot
+pg create_index_200k 692.441 d41d8cd9
+pg reindex_index_200k 721.093 d41d8cd9
+pg reindex_table_200k 1598.225 d41d8cd9
+pg kn_insert_100k 331.874 d41d8cd9
+pg kn_update_100k 540.593 d41d8cd9
+pg ki_insert_100k 345.118 d41d8cd9
+pg ki_update_100k 749.587 d41d8cd9
+pg kd_insert_100k 452.302 d41d8cd9
+pg kd_update_100k 747.266 d41d8cd9
+pg ki_shift_100k 1225.359 d41d8cd9
+pg kd_shift_100k 1133.476 d41d8cd9
+pg kn_insert_c1 518 
+pg kn_insert_c32 7424 
+pg ki_insert_c1 532 
+pg ki_insert_c32 8253 
+pg kd_insert_c1 586 
+pg kd_insert_c32 8074 
+pg index_newest_20 5.922 833bdd1f
+pg index_state_newest_20 3.658 2f12aaaa
+pg index_offset_2000 3.712 dcc0e9eb
+pg index_only_count 66.917 5f33e50e
+pg index_only_month 4.726 9eecb0e5
+pg foreign_key_insert_100k 829.812 d41d8cd9
+pg foreign_key_cascade_50k 357.574 d41d8cd9
+pg check 72.110 aaa03f5e

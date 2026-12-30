@@ -1,0 +1,24 @@
+loaded: RSS 0 MB
+   80000 updates: 20732/s, worst 5.9 ms, reads 0.06 ms, RSS 0 MB
+  160000 updates: 18342/s, worst 81.2 ms, reads 0.06 ms, RSS 0 MB
+  240000 updates: 18790/s, worst 81.2 ms, reads 0.06 ms, RSS 0 MB
+  320000 updates: 19039/s, worst 81.2 ms, reads 0.06 ms, RSS 0 MB
+  400000 updates: 19243/s, worst 81.2 ms, reads 0.06 ms, RSS 0 MB
+full scan of the old state: 229 ms [[Int64(1000000), Decimal(Decimal(0)), Decimal(Decimal(2499500000))]], RSS 0 MB
+first commit after the end: 37.8 ms, RSS 0 MB, peak 0 MB
+loaded: RSS 0 MB
+   80000 updates: 19982/s, worst 4.1 ms, reads 0.06 ms, RSS 0 MB
+  160000 updates: 17073/s, worst 208.2 ms, reads 0.06 ms, RSS 0 MB
+  240000 updates: 17863/s, worst 208.2 ms, reads 0.06 ms, RSS 0 MB
+  320000 updates: 18249/s, worst 208.2 ms, reads 0.06 ms, RSS 0 MB
+  400000 updates: 18549/s, worst 208.2 ms, reads 0.06 ms, RSS 0 MB
+full scan of the old state: 235 ms [[Int64(1000000), Decimal(Decimal(0)), Decimal(Decimal(2499500000))]], RSS 0 MB
+first commit after the end: 38.3 ms, RSS 0 MB, peak 0 MB
+loaded: RSS 0 MB
+   80000 updates: 19429/s, worst 33.4 ms, reads 0.06 ms, RSS 0 MB
+  160000 updates: 17107/s, worst 222.8 ms, reads 0.06 ms, RSS 0 MB
+  240000 updates: 18080/s, worst 222.8 ms, reads 0.06 ms, RSS 0 MB
+  320000 updates: 18543/s, worst 222.8 ms, reads 0.06 ms, RSS 0 MB
+  400000 updates: 18859/s, worst 222.8 ms, reads 0.06 ms, RSS 0 MB
+full scan of the old state: 213 ms [[Int64(1000000), Decimal(Decimal(0)), Decimal(Decimal(2499500000))]], RSS 0 MB
+first commit after the end: 38.9 ms, RSS 0 MB, peak 0 MB

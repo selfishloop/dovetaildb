@@ -1,0 +1,41 @@
+==============================================================================================================
+  DovetailDB v0.2.0-beta.3 vs SQLite 3.49.1 — Standard Benchmark Harness
+  Platform: windows-x86_64 | CPUs: 4 | Suite: all | Rounds: 3 | p99-scale: 1x
+  SQLite: page_size=4096B | cache=equal-total | writer=busy-timeout | OS page cache: warm/unflushed (isolated proc/run)
+==============================================================================================================
+
+[core  ] 10K Prepared SQL PK Reads       | DT      8.2ms  SQ     21.4ms ( 2.62x) | Peak    6.3 vs    4.2 MiB | Disk   1.0 vs   0.2 MiB | DT:sum=50231778 tb=60000
+[core  ] 10K PK Reads (C-ABI vs C-ABI)   | DT     11.4ms  SQ     21.5ms ( 1.89x) | Peak   13.2 vs   10.9 MiB | Disk   1.0 vs   0.2 MiB | DT:C-ABI sum=50231778 tb=60000
+[core  ] 10K SQL INSERT (1 Txn, FULL)    | DT     10.3ms  SQ     12.9ms ( 1.25x) | Peak   12.8 vs   11.8 MiB | Disk   1.0 vs   0.4 MiB | DT:reopen=10000
+[core  ] Durable Commit 1W x 400 (FULL)  | DT    619.3ms  SQ   1226.7ms ( 1.98x) | Peak   10.4 vs   10.7 MiB | Disk   0.1 vs   0.0 MiB | DT:syncs=401 (1.0tx/s) p99=3.15ms ckpt=13.9ms ok=400
+[core  ] Durable Commit 8W x 50 (FULL)   | DT     97.4ms  SQ   1683.3ms (17.27x) | Peak   10.8 vs   12.0 MiB | Disk   0.1 vs   0.0 MiB | DT:syncs=61 (6.6tx/s) p99=4.84ms ckpt=17.3ms ok=400
+[core  ] Durable Commit 8W (SQ AppMutex) | DT    102.7ms  SQ   1243.4ms (12.10x) | Peak   10.8 vs   12.0 MiB | Disk   0.1 vs   0.0 MiB | DT:syncs=62 (6.5tx/s) p99=5.16ms ckpt=17.2ms ok=400
+[core  ] 3-Table Star JOIN + GROUP BY    | DT     10.5ms  SQ     24.0ms ( 2.28x) | Peak   14.7 vs   12.6 MiB | Disk   2.0 vs   0.9 MiB | DT:groups=50 qty=120000
+[core  ] 50K JSONB Load + @> Filter      | DT     46.6ms  SQ     47.3ms ( 1.02x) | Peak   22.8 vs   20.6 MiB | Disk   4.0 vs   3.0 MiB | DT:query=5.7ms hits=10000
+[core  ] 50K FTS Index Build + Top-20    | DT    128.3ms  SQ    185.8ms ( 1.45x) | Peak   45.9 vs   37.3 MiB | Disk  13.6 vs  10.4 MiB | DT:top20=49.71ms
+[scale ] 1M SQL INSERT (4096/txn)+ckpt   | DT   1323.3ms  SQ   1724.5ms ( 1.30x) | Peak   85.5 vs   81.7 MiB | Disk  77.8 vs  72.2 MiB | DT:WA=2.01x SA=1.00x syncs=46
+[scale ] 1M SQL SELECT * (5 col, 64M)    | DT    263.1ms  SQ    277.2ms ( 1.05x) | Peak   75.2 vs   81.4 MiB | Disk  77.6 vs  72.1 MiB | DT:RA=0.99x hit=6.2% OS:warm-unflushed
+[scale ] 1M SQL SELECT * (5 col, 16M)    | DT    237.7ms  SQ    255.4ms ( 1.07x) | Peak   26.3 vs   28.4 MiB | Disk  77.6 vs  72.1 MiB | DT:RA=0.99x hit=6.2% OS:warm-unflushed
+[scale ] 1M SQL COUNT+SUM & GROUP BY     | DT    133.0ms  SQ    609.3ms ( 4.58x) | Peak   75.9 vs  127.4 MiB | Disk  77.6 vs  72.1 MiB | DT:agg=64.6ms gb=64.7ms
+[scale ] 1M SQL ORDER BY DESC LIMIT 20   | DT     69.5ms  SQ    147.5ms ( 2.12x) | Peak   75.3 vs   81.4 MiB | Disk  77.6 vs  72.1 MiB | DT:ORDER BY score DESC LIMIT 20
+[scale ] 1M SQL SELECT * LIMIT 10        | DT     96.4ms  SQ     90.0ms ( 0.93x) | Peak   10.3 vs   10.5 MiB | Disk  77.6 vs  72.1 MiB | DT:20000x prepared LIMIT 10 (all 5 cols)
+[stress] 250K Shuffled PK (16M) + Zipf   | DT    585.8ms  SQ   3576.4ms ( 6.11x) | Peak   34.7 vs   30.7 MiB | Disk  22.2 vs  15.6 MiB | DT:zipf20k=30.8ms sum=99346558
+[stress] Churn 100K->Upd/Del->VACUUM     | DT    340.1ms  SQ    312.5ms ( 0.92x) | Peak   27.7 vs   22.6 MiB | Disk   5.3 vs   5.1 MiB | DT:vac=144.7ms disk:8.4M->5.3M
+[stress] YCSB Mixed 8R+4W (WAL+FULL)     | DT     99.2ms  SQ    706.3ms ( 7.12x) | Peak   12.4 vs   14.3 MiB | Disk   0.7 vs   1.1 MiB | DT:r_p99=0.00ms w_p99=8.81ms syncs=62
+[stress] Long Snapshot + 20K Hot Upd     | DT     32.1ms  SQ     30.6ms ( 0.95x) | Peak   12.2 vs   10.9 MiB | Disk   0.5 vs   0.1 MiB | DT:held=12.0M after=11.9M
+[stress] 2x Secondary Idx 100K + Range   | DT    160.3ms  SQ    215.9ms ( 1.35x) | Peak   21.7 vs   15.6 MiB | Disk   6.4 vs   4.2 MiB | DT:range500=6.1ms hits=50500
+[stress] 100K Uncheckpointed WAL Replay  | DT     22.4ms  SQ     14.1ms ( 0.63x) | Peak   18.3 vs   17.2 MiB | Disk   6.0 vs   5.2 MiB | DT:wal=6.0M recovered=100000
+[stress] 500x64KiB Overflow + VACUUM     | DT    464.0ms  SQ    758.1ms ( 1.63x) | Peak   43.8 vs   65.3 MiB | Disk   0.3 vs  15.9 MiB | DT:vac=94.9ms disk:0.7M->0.3M
+[p0    ] OS Kill + Torn WAL/DWB Recovery | DT      8.7ms  SQ     16.5ms ( 1.89x) | Peak   11.4 vs   11.6 MiB | Disk   0.1 vs   0.5 MiB | DT:kill_ack=120 rec=1.4ms lost=0 torn=0 wal_tail=OK dwb=OK integrity=OK
+[p0    ] 8W Hotspot Transfer (Conflicts) | DT    591.6ms  SQ   1543.7ms ( 2.61x) | Peak   11.0 vs   11.9 MiB | Disk   0.3 vs   0.0 MiB | DT:ok=480 retries=445 p99=73.09ms syncs=336 sum=320000
+[p0    ] 50MiB Single Txn RB+CMT (16M)   | DT    348.5ms  SQ   1177.8ms ( 3.38x) | Peak   23.2 vs   28.8 MiB | Disk   8.3 vs  59.1 MiB | DT:rb=115.1ms cmt=233.3ms 50MiB/16MiB ok
+[p0    ] FK CASCADE + UNIQUE+CHECK+TRIG  | DT    115.5ms  SQ     94.1ms ( 0.81x) | Peak   16.4 vs   11.7 MiB | Disk   1.5 vs   0.8 MiB | DT:ins=62.6ms cascade=53.1ms rej=4/4 p=1k c=10k aud=20k
+[p1    ] 300Kx50K JOIN+GB+Sort (16M)     | DT    182.3ms  SQ    540.4ms ( 2.96x) | Peak   50.9 vs   42.1 MiB | Disk  17.9 vs  15.8 MiB | DT:join+gb=73.9ms sort300k=104.1ms tot=152850000 sid=1251350
+[p1    ] S3-FIFO 128M Scan vs 8M Hot     | DT    142.2ms  SQ    299.3ms ( 2.10x) | Peak   81.8 vs   82.0 MiB | Disk 140.4 vs 172.3 MiB | DT:hotA=13.0ms(100%) scan=94.1ms postScanA=18.2ms(99%) hotB=12.2ms(100%)
+[p1    ] Multi-Proc Lock + Kill Release  | DT      9.1ms  SQ      7.4ms ( 0.82x) | Peak   10.6 vs   10.9 MiB | Disk   0.3 vs   0.1 MiB | DT:excl_lock_block=0.15ms kill_reopen+100ins=8.7ms rows=200 integrity=OK
+[p1    ] ChaCha20-Poly1305 AEAD vs Plain | DT    319.4ms  SQ    311.0ms ( 0.97x) | Peak   17.2 vs   17.6 MiB | Disk   3.0 vs   3.0 MiB | DT:load=84.3ms rd10k=14.1ms p99=2.97ms disk=3.0M / AEAD:leak=0 wrong_key=REJ tamper=REJ swap=REJ
+[p1    ] GIN+FTS 15K->5K Upd->5K Del+VAC | DT    321.6ms  SQ    536.4ms ( 1.67x) | Peak   23.6 vs   16.8 MiB | Disk   2.1 vs   2.0 MiB | DT:q=4.88ms gin=666 fts=20 vac=101.3ms disk:5.1M->2.1M
+[p1    ] Steady-State AutoCkpt Open-Loop | DT    952.8ms  SQ   2243.6ms ( 2.35x) | Peak   26.2 vs   21.9 MiB | Disk  10.9 vs  10.8 MiB | DT:ol_p50=116.76ms ol_p99=245.52ms max=247.3ms w=604 syncs=604 w1/w4=230/243ms
+
+Wrote Markdown report: C:\DovetailBench\w75\res\harness.md
+Wrote JSON report: C:\DovetailBench\w75\res\harness.json

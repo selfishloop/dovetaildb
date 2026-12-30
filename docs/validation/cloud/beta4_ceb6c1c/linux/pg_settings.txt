@@ -1,0 +1,9 @@
+PostgreSQL 18.7 (Ubuntu 18.7-1.pgdg24.04+5) on x86_64-pc-linux-gnu, compiled by gcc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0, 64-bit
+fsync=on
+jit=on
+max_parallel_workers_per_gather=2
+max_wal_size=1024MB
+shared_buffers=163848kB
+synchronous_commit=on
+wal_sync_method=fdatasync
+work_mem=4096kB
