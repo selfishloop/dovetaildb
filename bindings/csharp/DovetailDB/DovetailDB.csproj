@@ -7,7 +7,7 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <InvariantGlobalization>false</InvariantGlobalization>
-    <Version>0.2.0-beta.3</Version>
+    <Version>0.2.0-beta.4</Version>
     <Description>ADO.NET provider for the embedded database DovetailDB</Description>
   </PropertyGroup>
 </Project>
