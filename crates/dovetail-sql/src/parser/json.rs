@@ -1,6 +1,6 @@
 //! `JSON_OBJECT`, `JSON_VALUE`, `JSON_TABLE` and the other parts of SQL that have words of their own for JSON.
 
-use dovetail_common::{DovetailError, Result, SqlType};
+use dovetail_common::{stack, DovetailError, Result, SqlType};
 
 use super::expr::{cast, text};
 use super::Parser;
@@ -386,7 +386,9 @@ impl Parser {
             if self.consume_kw("AS") {
                 add(&self.expect_ident()?)?;
             }
-            return Ok(TableColumn::Nested { path, columns: self.parse_json_columns(names)? });
+            // It becomes a query and a join with it, see `level`, which take about as long as two queries.
+            let columns = self.inside_queries(2, |p| p.parse_json_columns(names))?;
+            return Ok(TableColumn::Nested { path, columns });
         }
         let name = self.expect_ident()?;
         add(&name)?;
@@ -427,6 +429,9 @@ fn join(join_type: JoinType, right: TableFactor, on: Option<Expr>) -> JoinClause
 
 /// The query for what `path` finds in `document`, and the names and types of its columns.
 fn level(columns: Vec<TableColumn>, path: &str, document: Expr, raises: bool, count: &mut usize) -> (SelectStmt, Vec<(String, SqlType)>) {
+    if stack::is_low() {
+        return stack::grow(|| level(columns, path, document, raises, count));
+    }
     *count += 1;
     let table = format!("{ITEMS}_{count}");
     let args = vec![document, text(path), column(DOCUMENT, "variables"), Expr::Literal(Literal::Bool(raises))];

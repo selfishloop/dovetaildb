@@ -76,6 +76,27 @@ fn deep_statements_end() {
             assert!(["ok", "42883", "42804", "54001", "0A000"].contains(&&found[..]), "{depth} {}: {found}", &sql[..40]);
         }
     }
+    // Up to the limit of the parser, on the smallest stack that a program is likely to have.
+    let most = dovetail_common::stack::MAX_LEVELS;
+    std::thread::scope(|scope| {
+        let small = std::thread::Builder::new().stack_size(1 << 20);
+        let work = || {
+            for depth in [1, 2, 4, 6, 8, 11, 14, 17, 19].map(|part| most * part / 20) {
+                let nested = |open: &str, middle: &str, close: &str| format!("SELECT 1 FROM {}{middle}{}", open.repeat(depth), close.repeat(depth));
+                for sql in [
+                    format!("SELECT 1 FROM json_table('1', '$' COLUMNS ({}x int PATH '$'{}))", "NESTED '$' COLUMNS (".repeat(depth), ")".repeat(depth)),
+                    nested("(", "(SELECT 1)", " CROSS JOIN (SELECT 1))"),
+                    nested("((SELECT 1) CROSS JOIN ", "(SELECT 1)", ")"),
+                    nested("(SELECT 1 FROM ", "(SELECT 1)", ")"),
+                    nested("(SELECT 1) JOIN ", "(SELECT 1)", " ON true"),
+                ] {
+                    let found = code(&db, &sql);
+                    assert!(["ok", "54001"].contains(&&found[..]), "{depth} {}: {found}", &sql[..60]);
+                }
+            }
+        };
+        small.spawn_scoped(scope, work).unwrap().join().unwrap();
+    });
     let deep = format!("SELECT '{}{}' IS JSON WITH UNIQUE KEYS", "[".repeat(5000), "]".repeat(5000));
     assert_eq!(code(&db, &deep), "ok");
     drop(db);

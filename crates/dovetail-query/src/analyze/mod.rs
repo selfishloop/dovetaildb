@@ -597,6 +597,9 @@ impl<'a> Analyzer<'a> {
 
     /// `around` has the tables to the left, which LATERAL can use.
     fn joined<'f>(&self, from: &TableFactor, joins: &[JoinClause], around: Frame<'f>, ctes: &Ctes, width: &mut usize) -> Result<(Source, Frame<'f>)> {
+        if stack::is_low() {
+            return stack::grow(|| self.joined(from, joins, around, ctes, width));
+        }
         let (mut source, mut frame) = self.factor(from, &around, ctes, width)?;
         for join in joins {
             let mut left = around.clone();

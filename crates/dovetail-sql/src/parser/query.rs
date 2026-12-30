@@ -96,12 +96,17 @@ impl Parser {
     }
 
     pub(super) fn parse_select(&mut self) -> Result<SelectStmt> {
-        if self.queries >= MAX_QUERIES {
+        self.inside_queries(1, Self::parse_whole_select)
+    }
+
+    /// `f` reads something that becomes `n` queries inside each other.
+    pub(super) fn inside_queries<T>(&mut self, n: usize, f: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        if self.queries + n > MAX_QUERIES {
             return Err(DovetailError::sql("54001", "stack depth limit exceeded"));
         }
-        self.queries += 1;
-        let result = self.parse_whole_select();
-        self.queries -= 1;
+        self.queries += n;
+        let result = f(self);
+        self.queries -= n;
         result
     }
 
@@ -365,7 +370,7 @@ impl Parser {
                 } else {
                     // `a JOIN b JOIN c ON .. ON ..` joins b with c first.
                     if !self.peek_kw("ON") {
-                        let inner = self.nested(|p| p.parse_joins(false))?;
+                        let inner = self.nested_joins(|p| p.parse_joins(false))?;
                         if inner.is_empty() {
                             return Err(self.unexpected());
                         }
@@ -379,6 +384,12 @@ impl Parser {
             self.link()?;
             joins.push(join);
         }
+    }
+
+    /// For joins inside of a join, which are as much work as queries inside of each other. They are kept in
+    /// larger parts than expressions, so fewer of them fit on a stack.
+    fn nested_joins<T>(&mut self, f: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        self.inside_queries(2, |p| p.nested(f))
     }
 
     /// `[AS] name [(column, ..)]`, and types for the columns of a function.
@@ -425,8 +436,7 @@ impl Parser {
                 return Ok(TableFactor::Subquery { query, alias: self.parse_table_alias(None)?, lateral });
             }
             self.advance();
-            let from = Box::new(self.nested(|p| p.parse_table_factor())?);
-            let joins = self.parse_joins(false)?;
+            let (from, joins) = self.nested_joins(|p| Ok((Box::new(p.parse_table_factor()?), p.parse_joins(false)?)))?;
             self.expect_token(Token::RParen)?;
             return Ok(TableFactor::Nested { from, joins, alias: self.parse_table_alias(None)? });
         }
