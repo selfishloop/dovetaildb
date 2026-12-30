@@ -17,7 +17,7 @@ Machines: Linux on Google `n2-standard-4`, Windows on Azure `Standard_D4s_v5`, 4
 
 - `SERIALIZABLE` looks at whole tables, so it gives up with `40001` more often than PostgreSQL.
 - `FOR SHARE` locks a row for one transaction only.
-- A statement waits at most 5 seconds for a lock unless `lock_timeout` or the option `lock_wait` says otherwise.
+- In a program with the database inside, a statement waits at most 5 seconds for a lock unless `lock_timeout` or the option `lock_wait` says otherwise. The server waits without a limit, as PostgreSQL does.
 - The Rust `Connection` API lets a transaction go on after an error. The server and the bindings for C, C#, Python and Node.js refuse that.
 
 ## 3. Memory

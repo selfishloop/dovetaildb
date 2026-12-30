@@ -77,12 +77,20 @@ fn is_live(row: &[u8]) -> bool {
 
 impl Database {
     fn table_to_write(&self, table: TableId) -> Result<(Arc<TableEntry>, Writing)> {
+        let end = std::time::Instant::now().checked_add(self.lock_wait);
         loop {
             let entry = self.get_table(table)?;
-            match self.enter_table(&entry, 0, self.lock_wait) {
-                Ok(()) => {
+            match self.enter_table(&entry, 0) {
+                Ok(None) => {
                     let writing = Writing(entry.state.clone());
                     return Ok((entry, writing));
+                }
+                Ok(Some(_)) => {
+                    dovetail_common::error::check_query_canceled()?;
+                    if end.is_some_and(|end| std::time::Instant::now() >= end) {
+                        return Err(crate::waits::lock_timeout());
+                    }
+                    std::thread::sleep(std::time::Duration::from_micros(200));
                 }
                 Err(DovetailError::StalePlan) => {}
                 Err(e) => return Err(e),

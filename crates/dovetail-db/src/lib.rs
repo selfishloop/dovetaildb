@@ -70,7 +70,8 @@ pub struct DatabaseOptions {
     /// Optional 32-byte RFC 8439 ChaCha20-Poly1305 AEAD encryption key for pages & WAL at rest.
     pub encryption_key: Option<[u8; 32]>,
     /// How long a statement waits for the locks of other transactions, unless its session has set
-    /// `lock_timeout` (default: 5 seconds). Deadlocks end after this time too.
+    /// `lock_timeout` (default: 5 seconds). `Duration::MAX` waits without an end, as the server does. Only
+    /// use it if no thread has two connections, because it could wait for itself then.
     pub lock_wait: std::time::Duration,
     /// Memory for old versions of rows, which others have changed while a transaction that still sees them is
     /// open (default: 64 MiB). More of them go to temporary files next to the database.
@@ -223,9 +224,8 @@ pub struct Database {
     catalog: RwLock<Arc<Catalog>>,
     /// The number of the next table, index and so on. Numbers are never used again.
     next_id: AtomicU32,
-    /// Whether a transaction is changing the schema.
-    schema_lock: Mutex<bool>,
-    schema_unlocked: Condvar,
+    /// The transaction that is changing the schema, or 0.
+    schema_lock: AtomicU64,
     /// Trees that are in no table anymore, whose pages a checkpoint can give back.
     dropped: Mutex<Vec<Arc<BTree>>>,
     pub(crate) txn_mgr: TxnManager,
@@ -341,8 +341,7 @@ impl Database {
             catalog_tree: Arc::new(catalog_tree),
             catalog: RwLock::new(Arc::new(catalog)),
             next_id: AtomicU32::new(next_id),
-            schema_lock: Mutex::new(false),
-            schema_unlocked: Condvar::new(),
+            schema_lock: AtomicU64::new(0),
             dropped: Mutex::new(dropped),
             txn_mgr: TxnManager::new(next_txn.max(1)),
             lock_mgr: RowLockManager::new(),

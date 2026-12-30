@@ -198,6 +198,95 @@ fn one_transaction_in_a_circle_gives_up() {
     }
 }
 
+/// Runs what is after `;` in threads of their own at the same time, and returns their sorted results.
+fn at_once(db: &Arc<Database>, both: [(&str, &str); 2]) -> Vec<String> {
+    let barrier = Arc::new(Barrier::new(2));
+    let start = Instant::now();
+    let workers = both.map(|(before, then)| {
+        let (mut conn, barrier) = (Connection::new(db.clone()), barrier.clone());
+        let (before, then) = (before.to_owned(), then.to_owned());
+        thread::spawn(move || {
+            before.split("; ").for_each(|sql| run(&mut conn, &[sql]));
+            barrier.wait();
+            let result = code(&mut conn, &then);
+            if before.starts_with("BEGIN") {
+                run(&mut conn, &[if result == "ok" { "COMMIT" } else { "ROLLBACK" }]);
+            }
+            result
+        })
+    });
+    let mut results: Vec<String> = workers.into_iter().map(|w| w.join().unwrap()).collect();
+    results.sort();
+    assert!(start.elapsed() < Duration::from_secs(5), "{both:?}: {:?}", start.elapsed());
+    results
+}
+
+#[test]
+fn circles_with_tables_and_the_schema_end_too() {
+    let dir = tempdir::Dir::new();
+    let db = open(&dir, "CREATE TABLE t(id INT PRIMARY KEY, n INT); CREATE TABLE u(id INT PRIMARY KEY, n INT);
+        INSERT INTO t VALUES (1, 0); INSERT INTO u VALUES (1, 0)");
+    let (t, u) = ("BEGIN; UPDATE t SET n = n + 1", "BEGIN; UPDATE u SET n = n + 1");
+    // Each waits until the other one is done with its rows. Only one can change the schema.
+    assert_eq!(at_once(&db, [(t, "LOCK TABLE u IN EXCLUSIVE MODE"), (u, "LOCK TABLE t IN EXCLUSIVE MODE")]), ["40P01", "ok"]);
+    assert_eq!(at_once(&db, [(t, "ALTER TABLE u ADD COLUMN a INT"), (u, "ALTER TABLE t ADD COLUMN a INT")]), ["40P01", "ok"]);
+    // One has the table, the other one a row.
+    let locked = "BEGIN; LOCK TABLE t IN EXCLUSIVE MODE";
+    assert_eq!(at_once(&db, [(locked, "UPDATE u SET n = n + 1"), (u, "UPDATE t SET n = n + 1")]), ["40P01", "ok"]);
+    assert_eq!(at_once(&db, [(locked, "UPDATE u SET n = n + 1"), (u, "CREATE TABLE v(id INT)")]), ["40P01", "ok"]);
+}
+
+#[test]
+fn changes_wait_for_changes_of_the_table_and_the_schema() {
+    let dir = tempdir::Dir::new();
+    let db = open(&dir, COUNTER);
+    let mut a = Connection::new(db.clone());
+    for before in [&["BEGIN"][..], &[]] {
+        run(&mut a, &["BEGIN", "LOCK TABLE t IN EXCLUSIVE MODE"]);
+        assert_eq!(waits(&db, before, "UPDATE t SET n = n + 1", || run(&mut a, &["COMMIT"])).0, "ok");
+        run(&mut a, &["DROP TABLE IF EXISTS v", "BEGIN", "CREATE TABLE v(id INT)"]);
+        assert_eq!(waits(&db, before, "ALTER TABLE t ALTER COLUMN n SET DEFAULT 1", || run(&mut a, &["COMMIT"])).0, "ok");
+        run(&mut a, &["BEGIN", "UPDATE t SET n = n + 1"]);
+        assert_eq!(waits(&db, before, "ALTER TABLE t ALTER COLUMN n SET DEFAULT 2", || run(&mut a, &["COMMIT"])).0, "ok");
+    }
+    // Who waits does not keep out others that need the database for themselves, or the one it waits for.
+    run(&mut a, &["BEGIN", "LOCK TABLE t IN EXCLUSIVE MODE"]);
+    let mut c = Connection::new(db.clone());
+    let free = || {
+        let vacuum = thread::spawn(move || code(&mut c, "VACUUM"));
+        thread::sleep(Duration::from_millis(150));
+        run(&mut a, &["COMMIT"]);
+        assert_eq!(vacuum.join().unwrap(), "ok");
+    };
+    let start = Instant::now();
+    assert_eq!(waits(&db, &["BEGIN"], "UPDATE t SET n = n + 1", free).0, "ok");
+    assert!(start.elapsed() < Duration::from_secs(5), "{:?}", start.elapsed());
+}
+
+#[test]
+fn waiting_ends_when_the_session_or_the_option_says_so() {
+    let dir = tempdir::Dir::new();
+    let options = DatabaseOptions { lock_wait: Duration::MAX, ..Default::default() };
+    let db = Arc::new(Database::open(dir.path("locks.dtdb"), options).unwrap());
+    let (mut a, mut b) = (Connection::new(db.clone()), Connection::new(db.clone()));
+    a.execute_sql_batch(COUNTER).unwrap();
+    let change = "UPDATE t SET n = n + 1 WHERE id = 1";
+    run(&mut a, &["BEGIN", change, "CREATE TABLE v(id INT)"]);
+    // Without an end
+    assert_eq!(waits(&db, &["BEGIN"], change, || run(&mut a, &["COMMIT"])).0, "ok");
+    run(&mut a, &["BEGIN", change, "CREATE TABLE w(id INT)"]);
+    run(&mut b, &["SET lock_timeout = '100ms'"]);
+    for sql in [change, "CREATE TABLE x(id INT)", "LOCK TABLE t IN EXCLUSIVE MODE"] {
+        run(&mut b, &["BEGIN"]);
+        assert_eq!(code(&mut b, sql), "55P03", "{sql}");
+        run(&mut b, &["ROLLBACK", "SET lock_timeout = 0", "BEGIN"]);
+        assert_eq!(code(&mut b, "LOCK TABLE t IN EXCLUSIVE MODE NOWAIT"), "55P03");
+        run(&mut b, &["ROLLBACK", "SET lock_timeout = '100ms'"]);
+    }
+    run(&mut a, &["COMMIT"]);
+    assert_eq!(code(&mut b, change), "ok");
+}
+
 #[test]
 fn a_queue_gives_every_job_to_one_worker() {
     const JOBS: usize = 300;

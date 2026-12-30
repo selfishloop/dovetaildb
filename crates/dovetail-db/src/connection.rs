@@ -30,12 +30,16 @@ use crate::notify::{Notification, Wake};
 use crate::session::{are_current, split_name, Context, PlanSettings, Session, SessionMark};
 use crate::sql_cursor::NamedCursor;
 use crate::tx::{conflict, Tx};
+use crate::waits::{lock_timeout, Wanted};
 use crate::write::{columns, only_query, plan, plans, Writer};
 use dovetail_query::analyze::write::{Main, Work};
 use crate::{ddl, Database};
 
 /// How often a statement is planned again because others change the schema.
 const MAX_PLANS: usize = 50;
+
+/// How long a statement is tried again if nobody has what it needs, but it fails each time.
+const MOST_ALONE: Duration = Duration::from_secs(5);
 
 /// The rows of a statement and how many it has changed.
 #[derive(Debug, Clone, Default)]
@@ -706,6 +710,7 @@ impl Client {
         let wait = timeout.unwrap_or(db.lock_wait);
         // From the first time that others are in the way.
         let mut end = None;
+        let mut alone = None;
         let mut tries = 0;
         let is_renewed = is_own || self.is_read_committed();
         loop {
@@ -742,17 +747,24 @@ impl Client {
                 DovetailError::StalePlan if tries < MAX_PLANS => {}
                 DovetailError::StalePlan => return Err(conflict()),
                 e if e.sqlstate() == "40001" && (is_renewed || blocker.is_some()) => {
-                    let end = *end.get_or_insert_with(|| Instant::now() + wait);
+                    let end = *end.get_or_insert_with(|| Instant::now().checked_add(wait));
                     let is_free = match blocker {
-                        Some(blocker) => db.wait_for(id, blocker, end)?,
+                        Some(blocker) => {
+                            alone = None;
+                            let written = || self.tx.as_ref().map_or(vec![], Tx::written);
+                            db.wait_for(id, &Wanted::Lock(blocker), written, end, || !db.is_blocked(id, &blocker))?
+                        }
+                        // Somebody was faster, and is done. That does not go on for long.
                         None => {
                             std::thread::sleep(Duration::from_micros(50 << tries.min(6)));
-                            Instant::now() < end
+                            let now = Instant::now();
+                            let since = *alone.get_or_insert(now);
+                            now - since < MOST_ALONE && end.is_none_or(|end| now < end)
                         }
                     };
                     if !is_free {
                         let is_told = !is_own || timeout.is_some();
-                        return Err(if is_told { DovetailError::sql("55P03", "canceling statement due to lock timeout") } else { e });
+                        return Err(if is_told { lock_timeout() } else { e });
                     }
                 }
                 e => return Err(e),

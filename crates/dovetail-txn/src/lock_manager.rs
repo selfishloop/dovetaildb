@@ -97,8 +97,19 @@ pub struct Blocker {
     pub block: u64,
     pub keys: u64,
     pub holder: TxnId,
-    /// If it is not a lock of this manager, but a share of the row.
-    pub is_share: bool,
+    pub kind: LockKind,
+}
+
+/// What a [`Blocker`] has. Only the locks of rows are in this manager.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LockKind {
+    Row,
+    /// A share of the row, whose key is `block`.
+    Share,
+    /// The definition of the table.
+    Table,
+    /// The right to change the schema. `table` is not used.
+    Schema,
 }
 
 thread_local! {
@@ -248,7 +259,7 @@ impl RowLockManager {
             Entry::Occupied(mut e) => {
                 let locks = e.get_mut();
                 if let Some(holder) = locks.conflict(keys, txn_id) {
-                    note_blocker(Blocker { table: table_id, block, keys, holder, is_share: false });
+                    note_blocker(Blocker { table: table_id, block, keys, holder, kind: LockKind::Row });
                     return Err(DovetailError::sql("40001", "could not serialize access due to concurrent update"));
                 }
                 let held = locks.keys_of(txn_id);

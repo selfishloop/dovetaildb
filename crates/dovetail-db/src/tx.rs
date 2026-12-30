@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use dovetail_common::{DovetailError, Lsn, Result, TableId, TxnId, Value};
 use dovetail_storage::{decode_i64_key, encode_i64_key, encode_row, rewrite_row_mvcc, row_xmin_xmax, BTree, LeafHint};
-use dovetail_txn::lock_manager::{lock_block, note_blocker, take_blocker, Blocker, LockedBlock};
+use dovetail_txn::lock_manager::{lock_block, note_blocker, take_blocker, Blocker, LockKind, LockedBlock};
 use dovetail_txn::{Snapshot, Timestamp, VisibilityGuard};
 use dovetail_sql::RowLock;
 use dovetail_wal::WalRecord;
@@ -19,6 +19,7 @@ use crate::catalog::{self, Catalog, TableEntry, TableState, CATALOG_TABLE, GONE}
 use crate::deferred::{Deferred, DeferredMark};
 use crate::fx::FxHashMap;
 use crate::json_index::{JsonIndex, JsonIndexKind};
+use crate::waits::{lock_timeout, Wanted};
 use crate::Database;
 
 pub(crate) type Key = [u8; 8];
@@ -212,7 +213,7 @@ impl Held {
             }
             if let Some(holder) = db.exclusive.find(row.0, key, |other| other != id) {
                 let (block, keys) = lock_block(key);
-                note_blocker(Blocker { table: row.0, block, keys, holder, is_share: false });
+                note_blocker(Blocker { table: row.0, block, keys, holder, kind: LockKind::Row });
                 return Err(conflict());
             }
             // Others may change the row, but not delete it.
@@ -222,7 +223,7 @@ impl Held {
             }
             if let Some(holder) = db.lock_mgr.holder(row.0, lock_block(key).0, lock_block(key).1, id) {
                 let (block, keys) = lock_block(key);
-                note_blocker(Blocker { table: row.0, block, keys, holder, is_share: false });
+                note_blocker(Blocker { table: row.0, block, keys, holder, kind: LockKind::Row });
             }
             return Err(conflict());
         }
@@ -236,7 +237,7 @@ impl Held {
                 if new.is_some() {
                     db.lock_mgr.unlock_one_8(row.0, key, id);
                 }
-                note_blocker(Blocker { table: row.0, block: u64::from_be_bytes(key), keys: 0, holder, is_share: true });
+                note_blocker(Blocker { table: row.0, block: u64::from_be_bytes(key), keys: 0, holder, kind: LockKind::Share });
                 return Err(conflict());
             }
             if is_new {
@@ -394,7 +395,9 @@ impl Tx {
             return Ok(());
         }
         db.ensure_writable()?;
-        db.enter_table(entry, self.id(), self.lock_wait)?;
+        if let Some(holder) = db.enter_table(entry, self.id())? {
+            return Err(self.refused(entry.table_id(), LockKind::Table, holder));
+        }
         match self.tables.entry(entry.table_id()) {
             // Counted already.
             Entry::Occupied(_) => {
@@ -406,11 +409,28 @@ impl Tx {
         self.start_writing(db)
     }
 
+    /// The error for something that `holder` has. Whoever runs the statement undoes it and waits, see
+    /// [`crate::connection::Client::writing`]. Here others could wait for what the statement has already.
+    fn refused(&self, table: TableId, kind: LockKind, holder: TxnId) -> DovetailError {
+        if self.lock_wait.is_zero() {
+            return lock_timeout();
+        }
+        note_blocker(Blocker { table, block: 0, keys: 0, holder, kind });
+        conflict()
+    }
+
+    /// The tables whose rows it has changed.
+    pub fn written(&self) -> Vec<TableId> {
+        self.tables.keys().copied().collect()
+    }
+
     /// The catalog of the transaction, to be changed. Only one transaction at a time can have one.
     pub fn change_schema(&mut self, db: &Database) -> Result<Catalog> {
         db.ensure_writable()?;
         if !self.has_schema_lock {
-            db.lock_schema(self.lock_wait)?;
+            if let Err(holder) = db.schema_lock.compare_exchange(0, self.id(), Ordering::SeqCst, Ordering::SeqCst) {
+                return Err(self.refused(0, LockKind::Schema, holder));
+            }
             self.has_schema_lock = true;
             // Rows that others have moved to new storage are not visible here.
             if crate::ddl::is_outdated(db, &self.begun_with) {
@@ -434,16 +454,15 @@ impl Tx {
         state.changing.store(self.id(), Ordering::SeqCst);
         self.changing.push(state.clone());
         let own = self.tables.contains_key(&entry.table_id()) as usize;
-        let end = Instant::now() + self.lock_wait;
-        while state.writers.load(Ordering::SeqCst) > own {
-            dovetail_common::error::check_query_canceled()?;
-            if Instant::now() >= end {
-                return Err(DovetailError::sql("55P03", "canceling statement due to lock timeout"));
-            }
-            // They may be behind somebody who wants to run exclusively.
-            db.ops.pause(|| std::thread::sleep(Duration::from_micros(200)));
+        let is_free = || state.writers.load(Ordering::SeqCst) <= own;
+        if is_free() {
+            return Ok(());
         }
-        Ok(())
+        let end = Instant::now().checked_add(self.lock_wait);
+        match db.wait_for(self.id(), &Wanted::Writers(entry.table_id()), || self.written(), end, is_free)? {
+            true => Ok(()),
+            false => Err(lock_timeout()),
+        }
     }
 
     /// Makes `new` the catalog of the transaction. Lists of pending changes belong to the old indexes, so
@@ -531,7 +550,7 @@ impl Tx {
     pub fn is_shared(&self, db: &Database, entry: &TableEntry, key: Key) -> bool {
         let table = entry.table_id();
         let Some(holder) = db.shares.find(table, key, |id| id != self.id()) else { return false };
-        note_blocker(Blocker { table, block: u64::from_be_bytes(key), keys: 0, holder, is_share: true });
+        note_blocker(Blocker { table, block: u64::from_be_bytes(key), keys: 0, holder, kind: LockKind::Share });
         true
     }
 
@@ -1173,7 +1192,7 @@ impl Tx {
             state.changing.store(0, Ordering::SeqCst);
         }
         if std::mem::take(&mut self.has_schema_lock) {
-            db.unlock_schema();
+            db.schema_lock.store(0, Ordering::SeqCst);
         }
         db.lock_mgr.release_blocks(self.id(), &self.locks.blocks, self.lock_shards);
         self.locks.blocks.clear();
@@ -1329,47 +1348,21 @@ impl Database {
         self.catalog.read().unwrap().clone()
     }
 
-    /// Counts a transaction, or 0 for a write outside of one, among the writers of a table. Waits for another one that changes its
-    /// definition.
-    pub(crate) fn enter_table(&self, entry: &TableEntry, id: TxnId, wait: Duration) -> Result<()> {
+    /// Counts a transaction, or 0 for a write outside of one, among the writers of a table. Does nothing and
+    /// returns the other one if somebody changes the definition of the table.
+    pub(crate) fn enter_table(&self, entry: &TableEntry, id: TxnId) -> Result<Option<TxnId>> {
         let state = &entry.state;
-        let end = Instant::now() + wait;
-        loop {
-            // `SeqCst` here and in `Tx::lock_table`: one of the two sees the other.
-            state.writers.fetch_add(1, Ordering::SeqCst);
-            let changing = state.changing.load(Ordering::SeqCst);
-            if changing == id && id != 0 {
-                return Ok(());
-            }
-            if changing == 0 {
-                if state.current.load(Ordering::SeqCst) == entry.definition {
-                    return Ok(());
-                }
-                state.writers.fetch_sub(1, Ordering::SeqCst);
-                return Err(DovetailError::StalePlan);
-            }
-            state.writers.fetch_sub(1, Ordering::SeqCst);
-            dovetail_common::error::check_query_canceled()?;
-            if Instant::now() >= end {
-                return Err(DovetailError::sql("55P03", "canceling statement due to lock timeout"));
-            }
-            std::thread::sleep(Duration::from_micros(200));
+        // `SeqCst` here and in `Tx::lock_table`: one of the two sees the other.
+        state.writers.fetch_add(1, Ordering::SeqCst);
+        let changing = state.changing.load(Ordering::SeqCst);
+        if changing == id && id != 0 {
+            return Ok(None);
         }
-    }
-
-    fn lock_schema(&self, wait: Duration) -> Result<()> {
-        let locked = self.schema_lock.lock().unwrap();
-        let (mut locked, waited) = self.schema_unlocked.wait_timeout_while(locked, wait, |locked| *locked).unwrap();
-        if waited.timed_out() {
-            return Err(DovetailError::sql("55P03", "canceling statement due to lock timeout"));
+        if changing == 0 && state.current.load(Ordering::SeqCst) == entry.definition {
+            return Ok(None);
         }
-        *locked = true;
-        Ok(())
-    }
-
-    fn unlock_schema(&self) {
-        *self.schema_lock.lock().unwrap() = false;
-        self.schema_unlocked.notify_one();
+        state.writers.fetch_sub(1, Ordering::SeqCst);
+        if changing == 0 { Err(DovetailError::StalePlan) } else { Ok(Some(changing)) }
     }
 
     /// The committed catalog and a new transaction that sees exactly what belongs to it.

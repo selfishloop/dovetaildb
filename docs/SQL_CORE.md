@@ -38,14 +38,17 @@ API keeps one snapshot (`REPEATABLE READ`).
 | `REPEATABLE READ` | from the first statement | waits, then `40001` unless the other one has rolled back |
 | `SERIALIZABLE` | from the first statement | as above, and `40001` at COMMIT if a table that it has read was changed |
 
-* Waiting ends with `55P03` after `lock_timeout` (or the option `lock_wait`), and with `40P01` in a circle.
+* Waiting ends with `55P03` after `lock_timeout` (or the option `lock_wait`), and with `40P01` in a circle, also
+  one with tables or the schema. What waits undoes its statement first, except where it waits until others are
+  done with the rows of a table.
 * `Plan::Lock` stands between sorting and `LIMIT`, so `ORDER BY .. LIMIT 1 FOR UPDATE SKIP LOCKED` locks one row.
 
 Different from PostgreSQL:
 
 * `SERIALIZABLE` looks at whole tables, so it gives up more often.
 * `FOR SHARE` lets nobody else have the row; two of them wait for each other.
-* The wait has an end even without `lock_timeout`, and a statement outside of a transaction then gets `40001`.
+* The server waits without an end, but the library for 5 seconds at most (`lock_wait`), because a thread with
+  two connections could wait for itself. A statement outside of a transaction then gets `40001`.
 * `COPY FROM` in a transaction does not wait, because its input can be read only once.
 * `FOR UPDATE` for a view next to a `WITH` clause is refused.
 

@@ -22,7 +22,7 @@ use dovetail_query::profile::key as key_of;
 use dovetail_sql::lexer::{tokenize, tokens_to_sql, Token};
 use dovetail_sql::{parse_sql, At, BinaryOp, DeleteStmt, Expr as Ast, ForeignKeyAction, MergeWhen, Statement, TriggerEvent, TriggerFiring, TriggerTiming};
 use dovetail_storage::{decode_i64_key, encode_i64_key, encode_row, row_xmin_xmax, RowView};
-use dovetail_txn::lock_manager::{lock_block, note_blocker, Blocker};
+use dovetail_txn::lock_manager::{lock_block, note_blocker, Blocker, LockKind};
 use dovetail_txn::Snapshot;
 
 use crate::catalog::{Constraint, ConstraintKind, ForeignKey, TableEntry, Trigger};
@@ -1641,7 +1641,7 @@ impl<'w> Writer<'w> {
     fn fail_if_held(&self, entry: &TableEntry, key: Key) -> Result<()> {
         let Some(holder) = self.cx.db.exclusive.find(entry.table_id(), key, |id| id != self.tx.id()) else { return Ok(()) };
         let (block, keys) = lock_block(key);
-        note_blocker(Blocker { table: entry.table_id(), block, keys, holder, is_share: false });
+        note_blocker(Blocker { table: entry.table_id(), block, keys, holder, kind: LockKind::Row });
         Err(conflict())
     }
 

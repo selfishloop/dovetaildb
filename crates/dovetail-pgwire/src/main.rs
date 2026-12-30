@@ -239,6 +239,8 @@ fn default_options() -> DatabaseOptions {
     DatabaseOptions {
         buffer_pool_pages: (DEFAULT_CACHE_BYTES / PAGE_BYTES) as usize,
         wal_checkpoint_threshold_bytes: DEFAULT_CHECKPOINT_BYTES,
+        // As in PostgreSQL, where `lock_timeout` is 0.
+        lock_wait: std::time::Duration::MAX,
         ..DatabaseOptions::default()
     }
 }
@@ -472,6 +474,7 @@ mod tests {
     fn the_server_has_larger_defaults_than_the_library() {
         let (server, library) = (super::default_options(), dovetail_db::DatabaseOptions::default());
         assert_eq!((server.buffer_pool_pages, server.wal_checkpoint_threshold_bytes), (8192, 64 << 20));
+        assert_eq!((server.lock_wait, library.lock_wait), (std::time::Duration::MAX, std::time::Duration::from_secs(5)));
         assert_eq!((library.buffer_pool_pages, library.wal_checkpoint_threshold_bytes), (4096, 32 << 20));
     }
 
