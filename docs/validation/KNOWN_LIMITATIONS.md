@@ -1,6 +1,6 @@
 # DovetailDB — Known Limitations
 
-- **Version:** `v0.2.0-beta.4`, engine code of `ceb6c1c`
+- **Version:** `v0.2.0-beta.4`, engine code of `ceb6c1c` with the fix `19d0194`
 - **Last updated:** 2026-12-30
 
 Machines: Linux on Google `n2-standard-4`, Windows on Azure `Standard_D4s_v5`, 4 vCPUs each. All measurements are in [BETA4_COMPARISON.md](BETA4_COMPARISON.md).
@@ -10,6 +10,7 @@ Machines: Linux on Google `n2-standard-4`, Windows on Azure `Standard_D4s_v5`, 4
 - **Not supported:** stored functions and PL/pgSQL, roles and `GRANT`, row-level security, range types, `CREATE DOMAIN`, composite types, `CITEXT`, GIN indexes on arrays and `PARTITION BY` for tables. They give an error. `pg_dump` does not work.
 - **Differences from PostgreSQL 18:** 422 statements of our suite give another answer, about 300 of them because of range types and the `to_reg...` functions. The list is [known_failures.txt](../../crates/dovetail-pgwire/tests/sql/known_failures.txt). [SQL_CORE.md](../SQL_CORE.md) explains the intended differences.
 - **Indexes on one column and `NULL`:** `ORDER BY ... LIMIT` finds rows with `NULL` by the index, but reads the table if there is a second sort key and `NULL` is frequent, and for indexes of older files until `REINDEX`.
+- **Queries inside each other:** at most 1,500, and joins or `NESTED` paths inside each other at most about 750. `WITH` inside of `WITH` takes twice as long with every level: 25 levels took 19 seconds.
 - **Full-text search** knows English, Turkish and `simple`. `@@` does not use an index `USING FTS`.
 
 ## 2. Transactions

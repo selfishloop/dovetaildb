@@ -24,6 +24,8 @@ Measured on 2026-12-30 with commit `ceb6c1c`. All figures are medians of 3 round
 
 ## Correctness
 
+After these checks, `19d0194` changed how deeply nested joins and `NESTED` paths are read. With it, the workspace tests, those with injected failures and SQLancer (6 checks of 1 minute) ran again on Linux: 399 and 240 passed, 0 failed.
+
 | Check, `ceb6c1c` | Linux | Windows |
 |---|---|---|
 | Workspace tests | 399 passed, 0 failed | 399 passed, 0 failed |
