@@ -18,7 +18,7 @@
 
 </div>
 
-> **Note (`v0.2.0-beta.4` pre-release):** Read this before you upgrade:
+> **Note (`v0.2.0-beta.4`):** Read this before you upgrade:
 >
 > - Back up the database. Files of `beta.1` to `beta.3` are upgraded when they are opened, and older versions cannot open them afterwards. Files of `v0.1.x` cannot be used.
 > - From `beta.3`: run `REINDEX TABLE` to get the faster indexes. Python and Node.js now give dates as `datetime` and `Date`, not as seconds.
