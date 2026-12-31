@@ -97,6 +97,12 @@ pub trait Database: Names {
     fn add_up(&self, _request: &TotalsRequest, _totals: &mut [Totals]) -> Result<Option<i64>> {
         Ok(None)
     }
+    /// Calls `give` with the different values that the first `count` columns of an index have together and how
+    /// many rows have them. Returns false, and has done nothing, if the index cannot tell, or not faster than
+    /// the table.
+    fn groups_in_index(&self, _table: &Table, _index: usize, _count: usize, _give: &mut dyn FnMut(&[Value], i64) -> Result<()>) -> Result<bool> {
+        Ok(false)
+    }
     /// Calls a function that depends on the database or the session, such as `nextval`.
     fn system(&self, name: &str, args: &[Value]) -> Result<Value>;
     /// The type of a name that only the catalog knows, which may be that of an array.

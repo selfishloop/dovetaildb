@@ -48,6 +48,26 @@ fn queries() -> Vec<[String; 2]> {
             all.push([sql("t"), sql("(SELECT * FROM t OFFSET 0)")]);
         }
     }
+    // Groups of the whole table, counted in an index.
+    for (keys, more) in [
+        ("d", ""),
+        ("s", ", count(s), max(s)"),
+        ("c", ""),
+        ("g, n", ", count(n), min(n)"),
+        ("n, g", ", max(g), any_value(n)"),
+        ("g", ", sum(g), count(DISTINCT g)"),
+        ("g", ", count(at)"),
+        ("g", ", count(*) FILTER (WHERE g > 3)"),
+        ("a", ""),
+        ("u", ""),
+        ("m", ""),
+        ("e", ""),
+        ("f, b", ""),
+        ("lower(s)", ""),
+    ] {
+        let sql = |table: &str| format!("SELECT {keys}, count(*){more} FROM {table} t GROUP BY {keys} ORDER BY {keys}");
+        all.push([sql("t"), sql("(SELECT * FROM t OFFSET 0)")]);
+    }
     all
 }
 

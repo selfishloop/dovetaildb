@@ -769,9 +769,10 @@ impl JsonIndex {
     }
 
     /// Reads the values of the columns back from a key, for those that [`Self::has_value_of`] accepts.
-    /// `None` if one of them is not whole.
-    pub(crate) fn values_of_key<'k>(&self, schema: &TableSchema, columns: &[usize], key: &'k [u8], mut visit: impl FnMut(usize, ValueRef<'k>)) -> Option<()> {
-        let mut key = &key[..key.len() - 8];
+    /// Returns how many bytes of the key they take, or `None` if one of them is not whole.
+    pub(crate) fn values_of_key<'k>(&self, schema: &TableSchema, columns: &[usize], key: &'k [u8], mut visit: impl FnMut(usize, ValueRef<'k>)) -> Option<usize> {
+        let whole = key.len() - 8;
+        let mut key = &key[..whole];
         if matches!(self.kind, JsonIndexKind::CompositeBTree { .. }) {
             key = &key[1..];
         }
@@ -813,7 +814,7 @@ impl JsonIndex {
                 _ => return None,
             };
         }
-        Some(())
+        Some(whole - key.len())
     }
 
     /// What `c`, one of the columns, stands for if it is not a column of the table.
@@ -1338,6 +1339,33 @@ impl JsonIndex {
             self.tree.insert(&k, &[], lsn, true)?;
         }
         Ok(())
+    }
+
+    /// [`Self::index_row`] for many rows. Not for indexes of lists.
+    pub(crate) fn index_rows<'r>(&self, schema: &TableSchema, rows: impl Iterator<Item = (&'r [u8; 8], &'r [u8])>, lsn: u64) -> Result<()> {
+        self.keys_change();
+        let is_number = matches!(schema.columns[self.json_col_idx].data_type, DataType::Int64 | DataType::Timestamp | DataType::TimestampTz);
+        if matches!(self.kind, JsonIndexKind::ScalarBTree) && self.predicate.is_none() && is_number {
+            let mut keys = Vec::with_capacity(rows.size_hint().0);
+            for (pk_be, row_bytes) in rows {
+                match RowView::new(row_bytes, schema)?.get_i64(self.json_col_idx) {
+                    Some(n) => keys.push(encode_expr_i64_key(n, pk_be)),
+                    None => self.add_null_mark(self.with_nulls.then(|| null_mark(pk_be)), lsn)?,
+                }
+            }
+            keys.sort_unstable();
+            return self.tree.insert_keys(&keys, lsn);
+        }
+        let mut keys = vec![];
+        for (pk_be, row_bytes) in rows {
+            let before = keys.len();
+            self.extract_keys_for_row(schema, pk_be, row_bytes, &mut keys)?;
+            if keys.len() == before {
+                self.add_null_mark(self.null_mark_for(schema, pk_be, row_bytes)?, lsn)?;
+            }
+        }
+        keys.sort_unstable();
+        self.tree.insert_keys(&keys, lsn)
     }
 
     /// Adds the keys of a row that is deleted, for [`Self::remove_keys`]. Not for indexes of lists.

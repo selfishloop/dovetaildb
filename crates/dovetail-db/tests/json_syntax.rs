@@ -123,7 +123,9 @@ fn work_does_not_double_with_each_level() {
     let db = open(&dir.join("db"));
     assert_eq!(code(&db, "CREATE TABLE t(id INT PRIMARY KEY, x INT)"), "ok");
     assert_eq!(code(&db, "INSERT INTO t VALUES(1, 1)"), "ok");
-    for depth in [2, 50, 300] {
+    // Each has two levels, and without optimization a statement may only have 500 of them.
+    let deepest = if cfg!(debug_assertions) { 200 } else { 300 };
+    for depth in [2, 50, deepest] {
         let nested = |open: &str, middle: &str, close: &str| format!("{}{middle}{}", open.repeat(depth), close.repeat(depth));
         let chain = |step: &dyn Fn(usize) -> String| {
             let steps: String = (1..=depth).map(|i| format!(", c{i} AS ({})", step(i - 1))).collect();

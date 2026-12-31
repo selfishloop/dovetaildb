@@ -798,6 +798,13 @@ impl QueryDatabase for Context<'_> {
         self.db.nulls_in_index(table, self.entry_of(table)?, &self.snapshot, index, equal, end, count)
     }
 
+    fn groups_in_index(&self, table: &Table, index: usize, count: usize, give: &mut dyn FnMut(&[Value], i64) -> Result<()>) -> Result<bool> {
+        if !table.handle.is::<TableId>() {
+            return Ok(false);
+        }
+        self.db.groups_in_index(table, self.entry_of(table)?, &self.snapshot, index, count, give)
+    }
+
     fn add_up(&self, request: &TotalsRequest, totals: &mut [Totals]) -> Result<Option<i64>> {
         if !request.table.handle.is::<TableId>() {
             return Ok(None);

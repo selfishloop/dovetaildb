@@ -98,6 +98,8 @@ pub(crate) struct Written {
 enum Event {
     /// Rows refer to another one, which must exist.
     Needs { child: Arc<TableEntry>, constraint: usize, keys: Vec<Key>, values: Vec<Value> },
+    /// The same for many rows and constraints on a single integer column, which together are much faster.
+    NeedsIds { child: Arc<TableEntry>, rows: Vec<Reference> },
     /// The row that others may refer to has other values.
     Lost { child: Arc<TableEntry>, constraint: usize, parent: Arc<TableEntry>, old: Vec<Value>, new: Vec<Value> },
     /// Rows that others may refer to are gone. `old` has the values of all of them, one row after the other.
@@ -105,6 +107,28 @@ enum Event {
     /// Another row had the same unique key as this one.
     Same { table: Arc<TableEntry>, index: usize, key: Key },
     After { table: Arc<TableEntry>, triggers: Vec<Arc<Trigger>>, old: Option<Rc<Row>>, new: Option<Rc<Row>> },
+}
+
+/// Rows of an INSERT that are written together.
+#[derive(Default)]
+struct NewRows {
+    keys: Vec<Key>,
+    /// One row after the other, and where they end.
+    bytes: Vec<u8>,
+    ends: Vec<usize>,
+    row: Vec<u8>,
+}
+
+impl NewRows {
+    const MOST: usize = 256;
+    const MOST_BYTES: usize = 64 << 10;
+}
+
+/// The row `key` refers to the row whose integer column has the value `id`.
+struct Reference {
+    constraint: u32,
+    key: Key,
+    id: i64,
 }
 
 /// A statement in a trigger, with the columns of NEW (`true`) and OLD that are its parameters.
@@ -707,12 +731,63 @@ impl<'w> Writer<'w> {
                 self.insert_one(insert, &entry, &rules, row, env, &mut touched, &mut written)?;
             }
         } else {
-            run(&insert.plan, None, env, true, &mut |row| {
-                self.insert_one(insert, &entry, &rules, std::mem::take(row), env, &mut touched, &mut written)?;
+            // Without a key column each row needs its own key at once if others are to be checked for it.
+            let has_references = entry.constraints.iter().any(|c| matches!(c.kind, ConstraintKind::ForeignKey(_)));
+            let is_simple = insert.on_conflict.is_none() && insert.returning.is_none() && insert.checks.is_empty() && self.changed.is_none();
+            let may_wait = is_simple && Tx::can_insert_many(&entry) && (entry.key.is_some() || !has_references);
+            let mut rows = NewRows::default();
+            let result = run(&insert.plan, None, env, true, &mut |row| {
+                // Most statements have only one row.
+                if !may_wait || written.affected == 0 {
+                    self.insert_one(insert, &entry, &rules, std::mem::take(row), env, &mut touched, &mut written)?;
+                    return Ok(true);
+                }
+                rules.generate(row, env)?;
+                rules.check(&entry, row, env)?;
+                let key = self.new_key(&entry, row)?;
+                encode_row(&entry.schema, self.tx.id(), 0, row, &mut rows.row)?;
+                rows.bytes.extend_from_slice(&rows.row);
+                rows.ends.push(rows.bytes.len());
+                rows.keys.push(key);
+                self.refers(&entry, key, None, row);
+                written.affected += 1;
+                if rows.keys.len() >= NewRows::MOST || rows.bytes.len() >= NewRows::MOST_BYTES {
+                    self.insert_waiting(&entry, &mut rows)?;
+                }
                 Ok(true)
-            })?;
+            });
+            // Those before a wrong row may have an error too, which comes first.
+            self.insert_waiting(&entry, &mut rows)?;
+            result?;
         }
         Ok(written)
+    }
+
+    fn insert_waiting(&mut self, entry: &Arc<TableEntry>, rows: &mut NewRows) -> Result<()> {
+        let result = self.insert_together(entry, rows);
+        // Also after an error, or they would come once more.
+        (rows.keys.clear(), rows.bytes.clear(), rows.ends.clear());
+        result
+    }
+
+    fn insert_together(&mut self, entry: &Arc<TableEntry>, rows: &mut NewRows) -> Result<()> {
+        let mut first = 0;
+        while first < rows.keys.len() {
+            let start = first.checked_sub(1).map_or(0, |last| rows.ends[last]);
+            let ends: Vec<usize> = rows.ends[first..].iter().map(|end| end - start).collect();
+            let Some(place) = self.tx.insert_many(self.cx.db, entry, &rows.keys[first..], &rows.bytes[start..], &ends)? else { break };
+            first += place;
+            if entry.key.is_some() {
+                let start = first.checked_sub(1).map_or(0, |last| rows.ends[last]);
+                let row = RowView::new(&rows.bytes[start..rows.ends[first]], &entry.schema)?.decode_all();
+                return Err(self.duplicate(entry, None, &row));
+            }
+            // The counter of a table without a key column was behind.
+            for key in &mut rows.keys[first..] {
+                *key = self.new_key(entry, &[])?;
+            }
+        }
+        Ok(())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1493,6 +1568,19 @@ impl<'w> Writer<'w> {
     fn refers(&mut self, entry: &Arc<TableEntry>, key: Key, old: Option<&Row>, new: &Row) {
         for (i, constraint) in entry.constraints.iter().enumerate() {
             let ConstraintKind::ForeignKey(foreign) = &constraint.kind else { continue };
+            if let ([column], false) = (&foreign.columns[..], constraint.flags.child_off) {
+                if let (Value::Int64(id), true) = (&new[*column], entry.columns[*column].ty.is_integer()) {
+                    if old.is_some_and(|old| old[*column] == new[*column]) {
+                        continue;
+                    }
+                    let row = Reference { constraint: i as u32, key, id: *id };
+                    match self.queue.back_mut() {
+                        Some(Event::NeedsIds { child, rows }) if Arc::ptr_eq(child, entry) => rows.push(row),
+                        _ => self.queue.push_back(Event::NeedsIds { child: entry.clone(), rows: vec![row] }),
+                    }
+                    continue;
+                }
+            }
             let values = pick(new, &foreign.columns);
             if constraint.flags.child_off || has_null(&values) || old.is_some_and(|old| pick(old, &foreign.columns) == values) {
                 continue;
@@ -1582,6 +1670,7 @@ impl<'w> Writer<'w> {
                     }
                     _ => self.check_parent(&child, constraint, &keys, &values)?,
                 },
+                Event::NeedsIds { child, rows } => self.check_ids(&child, &rows)?,
                 Event::Lost { child, constraint, parent, old, new } => {
                     let own = &child.constraints[constraint];
                     let foreign = foreign_key(&child, constraint)?;
@@ -1680,6 +1769,54 @@ impl<'w> Writer<'w> {
             }
         };
         collect(&lookup.plan, None, &Env::new(&latest, values))?.iter().map(|row| key_in(row)).collect()
+    }
+
+    /// [`Self::check_parent`] for many rows. Those they refer to are looked up in the order of their keys.
+    fn check_ids(&mut self, child: &Arc<TableEntry>, rows: &[Reference]) -> Result<()> {
+        let mut unsure = vec![];
+        for (i, own) in child.constraints.iter().enumerate().filter(|(_, c)| matches!(c.kind, ConstraintKind::ForeignKey(_))) {
+            let of = |row: &&Reference| row.constraint as usize == i;
+            if self.waits(child, own) {
+                let rows: Vec<&Reference> = rows.iter().filter(of).collect();
+                for same in rows.chunk_by(|a, b| a.id == b.id) {
+                    let check = Check::Needs { keys: same.iter().map(|r| r.key).collect(), values: vec![Value::Int64(same[0].id)] };
+                    self.tx.deferred.push((child.id, own.name.clone()), child.id, check);
+                }
+                continue;
+            }
+            let foreign = foreign_key(child, i)?;
+            let parent = self.cx.catalog.table_with_id(foreign.table).filter(|p| p.key == Some(foreign.ref_columns[0])).cloned();
+            let mut wanted: Vec<(Key, usize)> = rows.iter().enumerate().filter(|(_, r)| of(r)).map(|(at, r)| (encode_i64_key(r.id), at)).collect();
+            let Some(parent) = parent.filter(|_| wanted.len() > 1) else {
+                unsure.extend(wanted.iter().map(|(_, at)| *at));
+                continue;
+            };
+            wanted.sort_unstable();
+            for some in wanted.chunks(CHUNK) {
+                check_query_canceled()?;
+                let mut ids: Vec<Key> = some.iter().map(|(id, _)| *id).collect();
+                ids.dedup();
+                let mut missing = vec![];
+                self.tx.share_live_rows(self.cx.db, &parent, &ids, |i| missing.push(ids[i]))?;
+                // Whoever locks a row from now on finds the share.
+                if !self.cx.db.exclusive.is_empty() {
+                    let holder = |id: &Key| self.cx.db.exclusive.find(parent.table_id(), *id, |id| id != self.tx.id());
+                    missing.extend(ids.iter().filter(|id| holder(id).is_some()));
+                    missing.sort_unstable();
+                }
+                if !missing.is_empty() {
+                    unsure.extend(some.iter().filter(|(id, _)| missing.binary_search(id).is_ok()).map(|(_, at)| *at));
+                }
+            }
+        }
+        // In their own order, so that the first one that fails is reported.
+        unsure.sort_unstable();
+        let unsure: Vec<&Reference> = unsure.into_iter().map(|at| &rows[at]).collect();
+        for same in unsure.chunk_by(|a, b| (a.constraint, a.id) == (b.constraint, b.id)) {
+            let keys: Vec<Key> = same.iter().map(|r| r.key).collect();
+            self.check_parent(child, same[0].constraint as usize, &keys, &[Value::Int64(same[0].id)])?;
+        }
+        Ok(())
     }
 
     fn check_parent(&mut self, child: &Arc<TableEntry>, constraint: usize, keys: &[Key], values: &[Value]) -> Result<()> {

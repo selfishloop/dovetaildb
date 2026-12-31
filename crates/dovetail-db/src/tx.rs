@@ -4,7 +4,7 @@ use std::collections::hash_map::Entry;
 use std::collections::HashMap;
 use std::io::{BufReader, Read};
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use dovetail_common::{DovetailError, Lsn, Result, TableId, TxnId, Value};
@@ -79,6 +79,15 @@ impl Locks {
         match self.blocks.last_mut() {
             Some(last) if last.table == table && last.block == block => last.keys |= bit,
             _ => self.blocks.push(LockedBlock { table, block, keys: bit }),
+        }
+    }
+
+    /// [`Self::push`] for some keys of a block.
+    fn push_block(&mut self, new: LockedBlock) {
+        match self.blocks.last_mut() {
+            _ if new.keys == 0 => {}
+            Some(last) if last.table == new.table && last.block == new.block => last.keys |= new.keys,
+            _ => self.blocks.push(new),
         }
     }
 
@@ -183,9 +192,9 @@ pub(crate) struct Tx {
     seen_by_all: Timestamp,
     row: Vec<u8>,
     /// Rows that must stay because rows of this transaction refer to them.
-    shares: Vec<(TableId, Key)>,
+    shares: Vec<RowBlock>,
     /// Rows that it has locked with `FOR UPDATE`.
-    exclusive: Vec<(TableId, Key)>,
+    exclusive: Vec<RowBlock>,
     /// The tables that a serializable transaction has read.
     pub reads: FxHashMap<TableId, Arc<TableState>>,
     pub is_serializable: bool,
@@ -198,8 +207,8 @@ pub(crate) struct Held {
     pub tables: Vec<TableId>,
     pub locks: Vec<(TableId, Key)>,
     pub shards: u64,
-    pub shares: Vec<(TableId, Key)>,
-    pub exclusive: Vec<(TableId, Key)>,
+    pub shares: Vec<RowBlock>,
+    pub exclusive: Vec<RowBlock>,
 }
 
 impl Held {
@@ -208,8 +217,8 @@ impl Held {
     pub fn lock(&mut self, db: &Database, entry: &TableEntry, key: Key, snapshot: Snapshot, lock: RowLock) -> Result<()> {
         let (row, id) = ((entry.table_id(), key), snapshot.txn_id);
         if lock == RowLock::KeyShare {
-            if db.shares.add(row, id) {
-                self.shares.push(row);
+            if db.shares.add(block_of(row), id) != 0 {
+                self.shares.push(block_of(row));
             }
             if let Some(holder) = db.exclusive.find(row.0, key, |other| other != id) {
                 let (block, keys) = lock_block(key);
@@ -229,10 +238,10 @@ impl Held {
         }
         let new = db.lock_mgr.try_lock_8(row.0, key, id)?;
         if lock == RowLock::Update {
-            let is_new = db.exclusive.add(row, id);
+            let is_new = db.exclusive.add(block_of(row), id) != 0;
             if let Some(holder) = db.shares.find(row.0, key, |other| other != id) {
                 if is_new {
-                    db.exclusive.remove(&row, id);
+                    db.exclusive.remove(block_of(row), id);
                 }
                 if new.is_some() {
                     db.lock_mgr.unlock_one_8(row.0, key, id);
@@ -241,7 +250,7 @@ impl Held {
                 return Err(conflict());
             }
             if is_new {
-                self.exclusive.push(row);
+                self.exclusive.push(block_of(row));
             }
         }
         if let Some(shard) = new {
@@ -258,58 +267,76 @@ impl Held {
     }
 }
 
-/// The transactions that rely on a row. Mostly there is only one.
-struct Owners {
-    first: TxnId,
-    others: Vec<TxnId>,
+/// Some rows of a table: the block of their keys and their bits in it, see [`lock_block`].
+pub(crate) type RowBlock = (TableId, u64, u64);
+
+fn block_of((table, key): (TableId, Key)) -> RowBlock {
+    let (block, bit) = lock_block(key);
+    (table, block, bit)
 }
 
-impl Owners {
-    fn iter(&self) -> impl Iterator<Item = TxnId> + '_ {
-        std::iter::once(self.first).chain(self.others.iter().copied())
-    }
+/// The transactions that rely on rows of a block, with these rows. Mostly there is only one.
+struct Owners {
+    first: (TxnId, u64),
+    others: Vec<(TxnId, u64)>,
 }
 
 /// Which open transactions rely on which rows.
 #[derive(Default)]
-pub(crate) struct Shares([Mutex<FxHashMap<(TableId, Key), Owners>>; 32]);
+pub(crate) struct Shares([Mutex<FxHashMap<(TableId, u64), Owners>>; 32]);
 
 impl Shares {
-    fn shard(&self, row: &(TableId, Key)) -> &Mutex<FxHashMap<(TableId, Key), Owners>> {
-        &self.0[(row.1[7] ^ row.1[6] ^ row.0 as u8) as usize % self.0.len()]
+    fn shard(&self, table: TableId, block: u64) -> MutexGuard<'_, FxHashMap<(TableId, u64), Owners>> {
+        self.0[(block ^ table as u64) as usize % self.0.len()].lock().unwrap()
     }
 
     /// The first owner of a row that `is_wanted`.
     pub fn find(&self, table: TableId, key: Key, is_wanted: impl Fn(TxnId) -> bool) -> Option<TxnId> {
-        self.shard(&(table, key)).lock().unwrap().get(&(table, key))?.iter().find(|id| is_wanted(*id))
+        let (block, bit) = lock_block(key);
+        let shard = self.shard(table, block);
+        let owners = shard.get(&(table, block))?;
+        std::iter::once(&owners.first).chain(&owners.others).find(|(id, keys)| keys & bit != 0 && is_wanted(*id)).map(|(id, _)| *id)
     }
 
-    /// Returns whether `owner` did not have it before.
-    pub fn add(&self, row: (TableId, Key), owner: TxnId) -> bool {
-        let mut shard = self.shard(&row).lock().unwrap();
-        match shard.entry(row) {
+    /// If no transaction relies on any row.
+    pub fn is_empty(&self) -> bool {
+        self.0.iter().all(|shard| shard.lock().unwrap().is_empty())
+    }
+
+    /// Returns those of `keys` that `owner` did not have before.
+    pub fn add(&self, (table, block, keys): RowBlock, owner: TxnId) -> u64 {
+        match self.shard(table, block).entry((table, block)) {
             Entry::Vacant(e) => {
-                e.insert(Owners { first: owner, others: vec![] });
-                true
+                e.insert(Owners { first: (owner, keys), others: vec![] });
+                keys
             }
-            Entry::Occupied(e) if e.get().iter().any(|id| id == owner) => false,
             Entry::Occupied(mut e) => {
-                e.get_mut().others.push(owner);
-                true
+                let Owners { first, others } = e.get_mut();
+                match std::iter::once(first).chain(others.iter_mut()).find(|(id, _)| *id == owner) {
+                    Some((_, held)) => {
+                        let new = keys & !*held;
+                        *held |= keys;
+                        new
+                    }
+                    None => {
+                        others.push((owner, keys));
+                        keys
+                    }
+                }
             }
         }
     }
 
-    fn remove(&self, row: &(TableId, Key), owner: TxnId) {
-        let mut shard = self.shard(row).lock().unwrap();
-        if let Entry::Occupied(mut e) = shard.entry(*row) {
-            let owners = e.get_mut();
-            if owners.first != owner {
-                owners.others.retain(|id| *id != owner);
-            } else if let Some(next) = owners.others.pop() {
-                owners.first = next;
-            } else {
-                e.remove();
+    fn remove(&self, (table, block, keys): RowBlock, owner: TxnId) {
+        if let Entry::Occupied(mut e) = self.shard(table, block).entry((table, block)) {
+            let Owners { first, others } = e.get_mut();
+            std::iter::once(&mut *first).chain(others.iter_mut()).filter(|(id, _)| *id == owner).for_each(|(_, held)| *held &= !keys);
+            others.retain(|(_, held)| *held != 0);
+            if first.1 == 0 {
+                match others.pop() {
+                    Some(next) => *first = next,
+                    None => drop(e.remove()),
+                }
             }
         }
     }
@@ -523,8 +550,8 @@ impl Tx {
     /// Keeps others from deleting a row until the end of the transaction. The caller must then check that
     /// the row still exists.
     pub fn share_row(&mut self, db: &Database, entry: &TableEntry, key: Key) {
-        let row = (entry.table_id(), key);
-        if db.shares.add(row, self.id()) {
+        let row = block_of((entry.table_id(), key));
+        if db.shares.add(row, self.id()) != 0 {
             self.shares.push(row);
         }
     }
@@ -532,18 +559,54 @@ impl Tx {
     /// Like `share_row`, but only if the row is committed or of this transaction, and nobody has deleted or
     /// changed it since. Whoever does so from now on finds the share. Returns whether that is so.
     pub fn share_live_row(&mut self, db: &Database, entry: &TableEntry, key: Key) -> Result<bool> {
-        let row = (entry.table_id(), key);
-        let is_new = db.shares.add(row, self.id());
+        let row = block_of((entry.table_id(), key));
+        let is_new = db.shares.add(row, self.id()) != 0;
         let latest = Snapshot { txn_id: self.id(), read_ts: db.txn_mgr.current_commit_ts() };
         let is_live = entry.tree.get_with(&key, row_xmin_xmax).map(|found| {
             found.flatten().is_some_and(|(xmin, xmax)| xmax == 0 && db.txn_mgr.visibility_guard().is_visible(xmin, 0, &latest))
         });
         match (&is_live, is_new) {
             (Ok(true), true) => self.shares.push(row),
-            (_, true) => db.shares.remove(&row, self.id()),
+            (_, true) => db.shares.remove(row, self.id()),
             _ => {}
         }
         is_live
+    }
+
+    /// [`Self::share_live_row`] for many rows, whose keys are ascending. Calls `refused` with the places of
+    /// those for which it is not so.
+    pub fn share_live_rows(&mut self, db: &Database, entry: &TableEntry, keys: &[Key], mut refused: impl FnMut(usize)) -> Result<()> {
+        let (table, id) = (entry.table_id(), self.id());
+        let is_same_block = |a: &Key, b: &Key| lock_block(*a).0 == lock_block(*b).0;
+        let first = self.shares.len();
+        for keys in keys.chunk_by(is_same_block) {
+            let bits = keys.iter().fold(0, |bits, key| bits | lock_block(*key).1);
+            let block = lock_block(keys[0]).0;
+            self.shares.push((table, block, db.shares.add((table, block, bits), id)));
+        }
+        let latest = Snapshot { txn_id: id, read_ts: db.txn_mgr.current_commit_ts() };
+        let mut at = first;
+        let vis = db.txn_mgr.visibility_guard();
+        // Mostly one transaction has written many rows.
+        let mut last = None;
+        entry.tree.get_many(keys, |i, row| {
+            let is_live = row.and_then(row_xmin_xmax).is_some_and(|(xmin, xmax)| {
+                xmax == 0 && (last == Some(xmin) || vis.is_visible(xmin, 0, &latest) && last.replace(xmin) != Some(xmin))
+            });
+            if !is_live {
+                let (block, bit) = lock_block(keys[i]);
+                while self.shares[at].1 != block {
+                    at += 1;
+                }
+                let own = &mut self.shares[at];
+                if own.2 & bit != 0 {
+                    own.2 &= !bit;
+                    db.shares.remove((table, block, bit), id);
+                }
+                refused(i);
+            }
+            true
+        })
     }
 
     /// If another transaction relies on a row. To be called after the row was changed.
@@ -566,6 +629,55 @@ impl Tx {
             self.unlock_since(db, locks);
         }
         result
+    }
+
+    /// If [`Self::insert_many`] knows all that must be done for a row of the table.
+    pub fn can_insert_many(entry: &TableEntry) -> bool {
+        !entry.indexes.iter().any(|index| index.unique || index.is_deferrable || is_list(index))
+    }
+
+    /// Inserts new rows that lie one after the other in `rows`, up to `ends`. Returns the place of the first
+    /// one whose key another row has. Those before it are inserted then.
+    pub fn insert_many(&mut self, db: &Database, entry: &Arc<TableEntry>, keys: &[Key], rows: &[u8], ends: &[usize]) -> Result<Option<usize>> {
+        self.write_to(db, entry)?;
+        let table = entry.table_id();
+        let row = |i: usize| &rows[i.checked_sub(1).map_or(0, |last| ends[last])..ends[i]];
+        let mut is_ascending = keys.is_sorted_by(|a, b| a < b);
+        if is_ascending {
+            for keys in keys.chunk_by(|a, b| lock_block(*a).0 == lock_block(*b).0) {
+                let bits = keys.iter().fold(0, |bits, key| bits | lock_block(*key).1);
+                let block = lock_block(keys[0]).0;
+                let (new, shard) = db.lock_mgr.try_lock_block(table, block, bits, self.id())?;
+                self.locks.push_block(LockedBlock { table, block, keys: new });
+                self.lock_shards |= 1 << shard;
+            }
+        }
+        let mut done = 0;
+        while done < keys.len() {
+            if is_ascending {
+                let lsn = db.wal.current_lsn();
+                let first = done;
+                done += entry.tree.append_many(&keys[done..], |i| row(first + i), lsn)?;
+                // Before the indexes, so that an error there undoes it.
+                keys[first..done].iter().for_each(|key| self.undo_insert(table, *key, entry.indexes.is_empty()));
+                for index in &entry.indexes {
+                    index.index_rows(&entry.schema, (first..done).map(|i| (&keys[i], row(i))), lsn)?;
+                }
+                self.add(table, (done - first) as i64);
+                for i in first..done {
+                    self.log(entry, keys[i], Some(row(i)))?;
+                }
+                // The next one needs another page, or it does not belong to the end of the table.
+                is_ascending = first == 0 || done > first;
+            }
+            if done < keys.len() {
+                if let Put::Conflict { .. } = self.put_encoded(db, entry, keys[done], row(done), false)? {
+                    return Ok(Some(done));
+                }
+                done += 1;
+            }
+        }
+        Ok(None)
     }
 
     fn put_encoded(&mut self, db: &Database, entry: &TableEntry, key: Key, row: &[u8], overwrite: bool) -> Result<Put> {
@@ -1250,8 +1362,8 @@ impl Tx {
             written.entry.state.writers.fetch_sub(1, Ordering::SeqCst);
         }
         self.tables.clear();
-        self.shares.drain(..).for_each(|row| db.shares.remove(&row, self.snapshot.txn_id));
-        self.exclusive.drain(..).for_each(|row| db.exclusive.remove(&row, self.snapshot.txn_id));
+        self.shares.drain(..).for_each(|row| db.shares.remove(row, self.snapshot.txn_id));
+        self.exclusive.drain(..).for_each(|row| db.exclusive.remove(row, self.snapshot.txn_id));
         for state in self.changing.drain(..) {
             state.changing.store(0, Ordering::SeqCst);
         }

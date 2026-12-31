@@ -755,6 +755,79 @@ impl Database {
         Ok(IndexStep::TooMany)
     }
 
+    /// See [`QueryDatabase::groups_in_index`].
+    pub(crate) fn groups_in_index(
+        &self,
+        table: &Table,
+        entry: &TableEntry,
+        snapshot: &Snapshot,
+        index: usize,
+        count: usize,
+        give: &mut dyn FnMut(&[Value], i64) -> Result<()>,
+    ) -> Result<bool> {
+        /// The keys of more groups than this are not kept in memory.
+        const MOST_BYTES: usize = 8 << 20;
+        /// Reading the table is faster for groups with fewer rows, which is looked at after so many groups.
+        const FEW_ROWS: usize = 4;
+        const FIRST_GROUPS: usize = 1024;
+        const ROWS_PER_CHECK: usize = 1 << 16;
+        let (schema, index) = (&entry.schema, &entry.indexes[index]);
+        let columns = &index.columns()[..count];
+        // One of an older file, on a single column, has no rows with NULL.
+        let has_nulls = index.has_null_marks() || matches!(index.kind, JsonIndexKind::CompositeBTree { .. });
+        if !columns.iter().all(|c| index.has_value_of(schema, *c) && (has_nulls || !table.columns[*c].nullable)) {
+            return Ok(false);
+        }
+        let Some(settled) = index.settled_keys(snapshot, &self.txn_mgr) else { return Ok(false) };
+        let (start, end) = index.key_range(&[], None, None);
+        // The part of the keys that each group has in common, one after the other, with their ends.
+        let (mut bytes, mut groups, mut last) = (Vec::<u8>::new(), Vec::<(usize, i64)>::new(), 0);
+        let (mut is_whole, mut rows, mut canceled) = (true, 0, Ok(()));
+        index.current_keys().scan_range(Some(&start), end.as_deref(), |key, _| {
+            rows += 1;
+            if rows % ROWS_PER_CHECK == 0 {
+                canceled = check_query_canceled();
+            }
+            // Everything that belongs to a value tells where it ends.
+            if last < bytes.len() && key.starts_with(&bytes[last..]) {
+                if let Some(group) = groups.last_mut() {
+                    group.1 += 1;
+                }
+                return canceled.is_ok();
+            }
+            let Some(own) = index.values_of_key(schema, columns, key, |_, _| {}) else {
+                is_whole = false;
+                return false;
+            };
+            last = bytes.len();
+            bytes.extend_from_slice(&key[..own]);
+            groups.push((bytes.len(), 1));
+            is_whole = bytes.len() < MOST_BYTES && (groups.len() != FIRST_GROUPS || rows >= FIRST_GROUPS * FEW_ROWS);
+            is_whole && canceled.is_ok()
+        })?;
+        canceled?;
+        // Others may have changed keys meanwhile.
+        if !is_whole || !index.keys_unchanged(settled) {
+            return Ok(false);
+        }
+        let (mut start, mut values, mut key) = (0, vec![Value::Null; count], vec![]);
+        for (end, rows) in groups {
+            key.clear();
+            key.extend_from_slice(&bytes[start..end]);
+            // In place of the key of a row.
+            key.extend_from_slice(&[0; 8]);
+            start = end;
+            let mut values_of = values.iter_mut();
+            index.values_of_key(schema, columns, &key, |_, value| {
+                if let Some(slot) = values_of.next() {
+                    set(slot, value);
+                }
+            });
+            give(&values, rows)?;
+        }
+        Ok(true)
+    }
+
     /// See [`QueryDatabase::nulls_in_index`].
     pub(crate) fn nulls_in_index(
         &self,

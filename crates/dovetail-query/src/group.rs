@@ -4,14 +4,16 @@
 use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::sync::{Mutex, MutexGuard};
+use std::time::Instant;
 
 use dovetail_common::{check_query_canceled, memory, DovetailError, Result, SqlType, Value};
 
 use crate::eval::{eval_owned, row_key, Emit, Env, Scope};
 use crate::exec::{compare_by, hand_on, key_without, run};
-use crate::func::aggregate::{Call, State};
+use crate::func::aggregate::{Aggregate, Call, State};
 use crate::parallel::{in_parts, in_threads};
 use crate::plan::*;
+use crate::profile::key;
 use crate::store::{size_of_values, Place, RowStore};
 use crate::totals::add_up;
 use crate::value::{hash_key, push_key, KeyTable};
@@ -102,6 +104,9 @@ impl Groups {
 }
 
 pub(crate) fn run_aggregate(plan: &AggregatePlan, parent: Option<&Scope>, env: &Env, sink: Emit) -> Result<bool> {
+    if let Some(groups) = count_in_index(plan, parent, env)? {
+        return emit_groups(plan, groups, env, sink);
+    }
     let can_merge = plan.calls.iter().all(|c| c.distinct || !c.order.is_empty() || c.kind.can_merge());
     let read = |env: &Env, is_part: bool| {
         let mut grouper = Grouper::new(plan, parent, env, is_part, 0);
@@ -159,6 +164,70 @@ pub(crate) fn run_aggregate(plan: &AggregatePlan, parent: Option<&Scope>, env: &
         Ok(give(groups)? && run_files(plan, more, 2, parent, env, give)?)
     };
     in_threads(&plan.input, parent, env, pieces.len(), &work, &mut |groups| emit_groups(plan, groups, env, sink))
+}
+
+/// The groups of a whole table whose keys are the first columns of an index, and nothing else is needed but
+/// how many rows each has. An index has equal keys next to each other, so no row must look for its group.
+fn count_in_index(plan: &AggregatePlan, parent: Option<&Scope>, env: &Env) -> Result<Option<Groups>> {
+    let Plan::Source { source, .. } = &plan.input else { return Ok(None) };
+    let Source::Scan(scan) = &**source else { return Ok(None) };
+    let is_whole = matches!(scan.access, Access::All) && scan.filter.is_none() && scan.order.is_none() && scan.key_slot.is_none();
+    if !is_whole || plan.keys.is_empty() || env.frozen.borrow().contains_key(&scan.table.oid) {
+        return Ok(None);
+    }
+    let column = |e: &Expr| match e {
+        Expr::Column(slot) => slot.checked_sub(scan.offset).filter(|c| scan.columns.contains(c)),
+        _ => None,
+    };
+    let Some(keys) = plan.keys.iter().map(column).collect::<Option<Vec<usize>>>() else { return Ok(None) };
+    // The blanks at the end of `char(n)` are not always there in the table.
+    let is_known = |c: &usize| scan.table.columns.get(*c).is_some_and(|c| !matches!(c.ty, SqlType::Char(_)));
+    let is_same = |e: &Expr| column(e).is_some_and(|c| keys.contains(&c));
+    let is_counted = |c: &AggregateCall| {
+        // These have the same result for one row as for many equal ones, or count them.
+        let kinds = [Aggregate::CountAll, Aggregate::Count, Aggregate::Min, Aggregate::Max, Aggregate::AnyValue];
+        kinds.contains(&c.kind) && !c.distinct && c.order.is_empty() && c.filter.is_none() && c.args.len() <= 1 && c.args.iter().all(is_same)
+    };
+    let mut grouper = Grouper::new(plan, parent, env, false, 0);
+    if !grouper.is_simple || !keys.iter().all(is_known) || !plan.calls.iter().all(is_counted) {
+        return Ok(None);
+    }
+    let has_keys = |index: &&(usize, &Index)| {
+        let index = index.1;
+        matches!(index.kind, IndexKind::BTree) && index.predicate.is_none() && index.columns.len() >= keys.len() && {
+            let first = &index.columns[..keys.len()];
+            first.iter().all(|c| keys.contains(c)) && keys.iter().all(|c| first.contains(c))
+        }
+    };
+    let indexes: Vec<(usize, &Index)> = scan.table.indexes.iter().enumerate().collect();
+    // The smallest one has the fewest pages.
+    let Some((number, index)) = indexes.iter().filter(has_keys).min_by_key(|(_, index)| index.columns.len()) else { return Ok(None) };
+    // Their number is limited, so they need no files.
+    grouper.most = usize::MAX;
+    let start = env.profile.as_ref().map(|_| Instant::now());
+    let mut row = vec![Value::Null; scan.offset + scan.table.columns.len()];
+    let mut all = 0;
+    let is_done = env.db.groups_in_index(&scan.table, *number, keys.len(), &mut |values, rows| {
+        for (c, value) in index.columns.iter().zip(values) {
+            row[scan.offset + c].clone_from(value);
+        }
+        all += rows;
+        grouper.add(&row, None)?;
+        let first = (grouper.groups.sets.len() - 1) * plan.calls.len();
+        for state in &mut grouper.groups.calls[first..] {
+            if let State::Count(n) = state {
+                *n *= rows;
+            }
+        }
+        Ok(())
+    })?;
+    if !is_done {
+        return Ok(None);
+    }
+    if let (Some(profile), Some(start)) = (&env.profile, start) {
+        profile.ran_jointly(key(&**scan), all as u64, Some(0), start);
+    }
+    Ok(Some(grouper.groups))
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {

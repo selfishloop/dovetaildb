@@ -1390,6 +1390,61 @@ fn key_too_long(key: &[u8]) -> DovetailError {
     DovetailError::sql("54000", format!("index row size {} exceeds maximum 2048", key.len()))
 }
 
+/// Adds an entry behind all others of the last leaf, if its key is larger, it is stored as it is, and there is
+/// room for it.
+fn leaf_append(leaf: &mut PageWriteGuard, key: &[u8], value: &[u8]) -> bool {
+    let count = leaf.slot_count() as usize;
+    if value.len() >= INLINE_COMPRESS_THRESHOLD || key.len() > 2048 || count == 0 {
+        return false;
+    }
+    if is_key17_leaf(leaf) {
+        let is_next = key.len() == 17
+            && value.is_empty()
+            && key[0..5] == leaf_key17_prefix(leaf)
+            && &key[5..17] > leaf_key17_suffix(leaf, count - 1)
+            && leaf.free_bytes() >= LEAF_KEY17_ENTRY_SIZE;
+        if is_next {
+            let start = LEAF_KEY17_DATA_START + count * LEAF_KEY17_ENTRY_SIZE;
+            leaf.data[start..start + LEAF_KEY17_ENTRY_SIZE].copy_from_slice(&key[5..17]);
+            leaf.set_slot_count((count + 1) as u16);
+            leaf.set_free_space_start((start + LEAF_KEY17_ENTRY_SIZE) as u16);
+        }
+        return is_next;
+    }
+    let is_key8 = is_key8_leaf(leaf);
+    let (slots, hint, size) = if is_key8 {
+        if key.len() != 8 || key[0..4] != leaf_key8_prefix(leaf) {
+            return false;
+        }
+        let low = key_low_bytes(key);
+        if low <= Slot::read(leaf, LEAF_KEY8_SLOTS_START, count - 1).hint {
+            return false;
+        }
+        (LEAF_KEY8_SLOTS_START, low, value.len())
+    } else {
+        if key <= leaf_key(leaf, Slot::read(leaf, LEAF_SLOTS_START, count - 1)) {
+            return false;
+        }
+        (LEAF_SLOTS_START, key_hint(key), 2 + key.len() + value.len())
+    };
+    if leaf.free_bytes() < SLOT_SIZE + size {
+        return false;
+    }
+    let end = leaf.free_space_end() as usize;
+    let start = end - size;
+    if !is_key8 {
+        leaf.data[start..start + 2].copy_from_slice(&(value.len() as u16).to_le_bytes());
+        leaf.data[start + 2..start + 2 + key.len()].copy_from_slice(key);
+    }
+    leaf.data[end - value.len()..end].copy_from_slice(value);
+    let key_len = if is_key8 { value.len() } else { key.len() } as u16;
+    Slot { offset: start as u16, key_len, hint }.write(leaf, slots, count);
+    leaf.set_slot_count((count + 1) as u16);
+    leaf.set_free_space_start((slots + (count + 1) * SLOT_SIZE) as u16);
+    leaf.set_free_space_end(start as u16);
+    true
+}
+
 impl BTree {
     pub fn create(pool: Arc<BufferPool>) -> Result<Self> {
         let root_id = {
@@ -1823,119 +1878,64 @@ impl BTree {
         }
     }
 
-    /// O(1) Rightmost-Leaf Append Fast Path for monotonically increasing inline keys.
-    /// Returns `Ok(true)` if `key` was proven strictly greater than every key in the B+Tree and
-    /// appended directly to the rightmost leaf (ZERO root/internal traversal, ZERO binary search,
-    /// ZERO MVCC conflict possible since the key did not previously exist!).
+    /// The last leaf, if it is known which one that is. `tree_latch` must be held.
+    fn rightmost_leaf(&self) -> Result<Option<PageWriteGuard<'_>>> {
+        let packed = self.rightmost_leaf_hint.load(AtomicOrdering::Relaxed);
+        let (page_id, frame) = ((packed >> 32) as PageId, packed as u32);
+        if page_id == INVALID_PAGE_ID {
+            return Ok(None);
+        }
+        let known = if frame == u32::MAX { None } else { self.pool.try_fetch_frame_write(frame as usize, page_id) };
+        let leaf = match known {
+            Some(leaf) => leaf,
+            None => {
+                let (frame, leaf) = self.pool.fetch_page_write_with_fid(page_id)?;
+                self.rightmost_leaf_hint.store(pack_hint(page_id, frame as u32), AtomicOrdering::Relaxed);
+                leaf
+            }
+        };
+        let is_last = leaf.page_type() == Some(PageType::BTreeLeaf) && leaf.next_page_id() == INVALID_PAGE_ID;
+        Ok(Some(leaf).filter(|_| is_last))
+    }
+
+    /// Adds a row whose key is larger than all others, without a way down from the root. Returns false, and
+    /// does nothing, if the key is not or if there is no room for it in the last leaf.
     #[inline]
     pub fn try_append_rightmost(&self, key: &[u8], value: &[u8], lsn: Lsn) -> Result<bool> {
-        if value.len() >= INLINE_COMPRESS_THRESHOLD || key.len() > 2048 {
-            return Ok(false);
-        }
-        let packed = self.rightmost_leaf_hint.load(AtomicOrdering::Relaxed);
-        let hint_pid = (packed >> 32) as PageId;
-        if hint_pid == INVALID_PAGE_ID {
-            return Ok(false);
-        }
-        let hint_fid = packed as u32;
+        Ok(self.append_many(&[key], |_| value, lsn)? == 1)
+    }
+
+    /// [`Self::try_append_rightmost`] for many ascending keys. Returns how many of them have been added.
+    pub fn append_many<'v, K: AsRef<[u8]>>(&self, keys: &[K], value: impl Fn(usize) -> &'v [u8], lsn: Lsn) -> Result<usize> {
         let _tree_guard = self.tree_latch.read().unwrap();
-        let mut leaf = if hint_fid != u32::MAX {
-            if let Some(g) = self.pool.try_fetch_frame_write(hint_fid as usize, hint_pid) {
-                g
-            } else {
-                let (fid, g) = self.pool.fetch_page_write_with_fid(hint_pid)?;
-                self.rightmost_leaf_hint
-                    .store(pack_hint(hint_pid, fid as u32), AtomicOrdering::Relaxed);
-                g
-            }
-        } else {
-            let (fid, g) = self.pool.fetch_page_write_with_fid(hint_pid)?;
-            self.rightmost_leaf_hint
-                .store(pack_hint(hint_pid, fid as u32), AtomicOrdering::Relaxed);
-            g
-        };
-        if leaf.page_type() == Some(PageType::BTreeLeaf) && leaf.next_page_id() == INVALID_PAGE_ID {
-            let count = leaf.slot_count() as usize;
-            if count > 0 {
-                if is_key17_leaf(&leaf) {
-                    if key.len() == 17
-                        && value.is_empty()
-                        && key[0..5] == leaf_key17_prefix(&leaf)
-                    {
-                        let last_suf = leaf_key17_suffix(&leaf, count - 1);
-                        if &key[5..17] > last_suf && leaf.free_bytes() >= LEAF_KEY17_ENTRY_SIZE {
-                            let dst = LEAF_KEY17_DATA_START + count * LEAF_KEY17_ENTRY_SIZE;
-                            leaf.data[dst..dst + LEAF_KEY17_ENTRY_SIZE]
-                                .copy_from_slice(&key[5..17]);
-                            leaf.set_slot_count((count + 1) as u16);
-                            leaf.set_free_space_start(
-                                (LEAF_KEY17_DATA_START + (count + 1) * LEAF_KEY17_ENTRY_SIZE)
-                                    as u16,
-                            );
-                            if lsn > leaf.lsn() {
-                                leaf.set_lsn(lsn);
-                            }
-                            return Ok(true);
-                        }
-                    }
-                } else if is_key8_leaf(&leaf) {
-                    if key.len() == 8 && key[0..4] == leaf_key8_prefix(&leaf) {
-                        let key_lo = key_low_bytes(key);
-                        let last_slot = Slot::read(&leaf, LEAF_KEY8_SLOTS_START, count - 1);
-                        if key_lo > last_slot.hint {
-                            let tuple_size = value.len();
-                            let needed = SLOT_SIZE + tuple_size;
-                            if leaf.free_bytes() >= needed {
-                                let new_end = leaf.free_space_end() as usize - tuple_size;
-                                leaf.data[new_end..new_end + tuple_size].copy_from_slice(value);
-                                let new_slot = Slot {
-                                    offset: new_end as u16,
-                                    key_len: value.len() as u16,
-                                    hint: key_lo,
-                                };
-                                new_slot.write(&mut leaf, LEAF_KEY8_SLOTS_START, count);
-                                leaf.set_slot_count((count + 1) as u16);
-                                leaf.set_free_space_start(
-                                    (LEAF_KEY8_SLOTS_START + (count + 1) * SLOT_SIZE) as u16,
-                                );
-                                leaf.set_free_space_end(new_end as u16);
-                                if lsn > leaf.lsn() {
-                                    leaf.set_lsn(lsn);
-                                }
-                                return Ok(true);
-                            }
-                        }
-                    }
-                } else if key > leaf_key(&leaf, Slot::read(&leaf, LEAF_SLOTS_START, count - 1)) {
-                    let tuple_size = 2 + key.len() + value.len();
-                    let needed = SLOT_SIZE + tuple_size;
-                    if leaf.free_bytes() >= needed {
-                        let new_end = leaf.free_space_end() as usize - tuple_size;
-                        let raw_len = value.len() as u16;
-                        leaf.data[new_end..new_end + 2].copy_from_slice(&raw_len.to_le_bytes());
-                        leaf.data[new_end + 2..new_end + 2 + key.len()].copy_from_slice(key);
-                        leaf.data[new_end + 2 + key.len()..new_end + tuple_size]
-                            .copy_from_slice(value);
-                        let new_slot = Slot {
-                            offset: new_end as u16,
-                            key_len: key.len() as u16,
-                            hint: key_hint(key),
-                        };
-                        new_slot.write(&mut leaf, LEAF_SLOTS_START, count);
-                        leaf.set_slot_count((count + 1) as u16);
-                        leaf.set_free_space_start(
-                            (LEAF_SLOTS_START + (count + 1) * SLOT_SIZE) as u16,
-                        );
-                        leaf.set_free_space_end(new_end as u16);
-                        if lsn > leaf.lsn() {
-                            leaf.set_lsn(lsn);
-                        }
-                        return Ok(true);
-                    }
-                }
+        let Some(mut leaf) = self.rightmost_leaf()? else { return Ok(0) };
+        let mut added = 0;
+        while added < keys.len() && leaf_append(&mut leaf, keys[added].as_ref(), value(added)) {
+            added += 1;
+        }
+        if added > 0 && lsn > leaf.lsn() {
+            leaf.set_lsn(lsn);
+        }
+        Ok(added)
+    }
+
+    /// Inserts ascending keys without values. Some may be there already.
+    pub fn insert_keys<K: AsRef<[u8]>>(&self, keys: &[K], lsn: Lsn) -> Result<()> {
+        let mut rest = keys;
+        while !rest.is_empty() {
+            let added = self.append_many(rest, |_| &[], lsn)?;
+            rest = &rest[added..];
+            let Some((next, others)) = rest.split_first() else { break };
+            self.insert(next.as_ref(), &[], lsn, true)?;
+            rest = others;
+            if added == 0 {
+                break;
             }
         }
-        Ok(false)
+        if let Some(long) = rest.iter().find(|key| key.as_ref().len() > 2048) {
+            return Err(key_too_long(long.as_ref()));
+        }
+        self.update_many(rest, lsn, |_, _, _| Ok(true))
     }
 
     /// Single-traversal in-place fixed-size update for inline (uncompressed, non-overflow) rows.
