@@ -505,8 +505,15 @@ impl Expr {
         match self {
             Expr::Const(value) => Ok(Cow::Borrowed(value)),
             Expr::Column(i) if *i < scope.row.len() => Ok(Cow::Borrowed(&scope.row[*i])),
+            Expr::Param(i) if *i < env.params.len() => Ok(Cow::Borrowed(&env.params[*i])),
             _ => self.eval_more(scope, env),
         }
+    }
+
+    /// If this is one number times another.
+    #[inline]
+    fn is_product(&self) -> bool {
+        matches!(self, Expr::Call(call) if call.args.len() == 2 && call.function.0.name == "*")
     }
 
     /// The value if it is an integer that is quick to get. Otherwise [`Expr::eval`] tells what it is.
@@ -564,6 +571,20 @@ impl Expr {
                     }
                 }
                 match expr.eval(scope, env)? {
+                    value if matches!(*value, Value::Null) => value,
+                    value => Cow::Owned(cast(value.into_owned(), from, to, *explicit, env)?),
+                }
+            }
+            Expr::Cast { expr, from: from @ SqlType::Numeric(_), to: to @ SqlType::Float8, explicit } if expr.is_product() => {
+                let Expr::Call(call) = &**expr else { return Err(internal("a product is a call")) };
+                let [a, b] = &call.args[..] else { return Err(internal("a product has two factors")) };
+                let (a, b) = (a.eval(scope, env)?, b.eval(scope, env)?);
+                if let (Value::Decimal(x), Value::Decimal(y)) = (&*a, &*b) {
+                    if let Some(n) = x.mul_to_f64(y) {
+                        return Ok(Cow::Owned(Value::Float64(n)));
+                    }
+                }
+                match call.call(&[a, b], env)? {
                     value if matches!(*value, Value::Null) => value,
                     value => Cow::Owned(cast(value.into_owned(), from, to, *explicit, env)?),
                 }

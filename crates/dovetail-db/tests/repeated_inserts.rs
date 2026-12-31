@@ -195,3 +195,27 @@ fn rows_of_others_between_those_of_one_creator() {
     drop((other, db));
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// Products that become a float have a way of their own. Their values are those of the usual one.
+#[test]
+fn products_that_become_floats() {
+    let (db, dir) = database("products");
+    let mut c = Connection::new(db.clone());
+    c.execute_sql("CREATE TABLE a(id INT PRIMARY KEY, x NUMERIC, y NUMERIC)").unwrap();
+    c.execute_sql(
+        "INSERT INTO a SELECT row_number() OVER (), x, y FROM (VALUES (0::numeric), (0.5), (-3), (1.005), (0.1), (99999999.99), (9007199254740993), (1e40), ('NaN'), ('Infinity'), (NULL)) p(x),
+             (VALUES (0::numeric), (0.5), (-3), (1.005), (0.1), (99999999.99), (9007199254740993), (1e40), ('NaN'), ('-Infinity'), (NULL)) q(y)",
+    )
+    .unwrap();
+    // The text of the number is what a float is read from otherwise.
+    let rows = c.execute_sql("SELECT id, x, y, (x * y)::float8::text, (x * y)::text::float8::text FROM a").unwrap().rows;
+    assert_eq!(rows.len(), 121);
+    for row in rows {
+        assert_eq!(row[3], row[4], "{row:?}");
+        assert_eq!(row[3] == Value::Null, row[1] == Value::Null || row[2] == Value::Null, "{row:?}");
+    }
+    let too_large = c.execute_sql("SELECT (1e200::numeric * 1e200)::float8").unwrap_err();
+    assert_eq!(too_large.sqlstate(), "22003");
+    drop((c, db));
+    let _ = std::fs::remove_dir_all(dir);
+}

@@ -445,11 +445,26 @@ impl Decimal {
 
     pub fn to_f64(&self) -> f64 {
         match &self.0 {
-            Repr::Small(scale, n) if n.unsigned_abs() < 1 << 53 && *scale <= 22 => *n as f64 / 10f64.powi(*scale as i32),
+            Repr::Small(scale, n) if Self::is_exact(*n, *scale) => *n as f64 / 10f64.powi(*scale as i32),
             Repr::NaN => f64::NAN,
             Repr::Infinity(negative) => if *negative { f64::NEG_INFINITY } else { f64::INFINITY },
             _ => self.to_string().parse().expect("a decimal is a valid float"),
         }
+    }
+
+    /// If a float holds the digits and the power of ten exactly, so that their quotient is the nearest float.
+    #[inline]
+    fn is_exact(digits: i128, scale: u8) -> bool {
+        digits.unsigned_abs() < 1 << 53 && scale <= 22
+    }
+
+    /// The product as a float, without the number in between. `None` if that needs more care.
+    #[inline]
+    pub fn mul_to_f64(&self, rhs: &Self) -> Option<f64> {
+        let (Repr::Small(scale1, a), Repr::Small(scale2, b)) = (&self.0, &rhs.0) else { return None };
+        let (a, b) = (i64::try_from(*a).ok()?, i64::try_from(*b).ok()?);
+        let (product, scale) = (a.checked_mul(b)? as i128, scale1.checked_add(*scale2)?);
+        Self::is_exact(product, scale).then(|| product as i64 as f64 / 10f64.powi(scale as i32))
     }
 
     /// The nearest integer, a half is rounded away from zero. `None` if it is out of range.
@@ -652,6 +667,27 @@ mod tests {
 
     fn d(s: &str) -> Decimal {
         Decimal::parse_str(s).unwrap()
+    }
+
+    #[test]
+    fn products_as_floats_are_the_nearest_ones() {
+        let numbers = [
+            "0", "0.0", "-0.5", "0.5", "1", "-1", "3", "0.1", "0.3", "-0.07", "1.005", "99.99", "1e-15", "0.000000000001", "123456789.123", "94906265.62",
+            "9007199254740991", "9007199254740992", "9007199254740993", "-9007199254740993", "9223372036854775807", "99999999999999999999999999999999999",
+            "123456789012345678901234567890123456789012.5", "NaN", "Infinity", "-Infinity",
+        ];
+        let mut quick = 0;
+        for a in numbers {
+            for b in numbers {
+                let (x, y) = (Decimal::parse_str(a).unwrap(), Decimal::parse_str(b).unwrap());
+                let Some(n) = x.mul_to_f64(&y) else { continue };
+                let product = x.checked_mul(&y).unwrap();
+                assert_eq!(n.to_bits(), product.to_string().parse::<f64>().unwrap().to_bits(), "{a} * {b}");
+                assert_eq!(n.to_bits(), product.to_f64().to_bits(), "{a} * {b}");
+                quick += 1;
+            }
+        }
+        assert!(quick > 150, "{quick}");
     }
 
     #[test]
