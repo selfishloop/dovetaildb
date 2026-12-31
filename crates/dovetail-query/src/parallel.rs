@@ -61,6 +61,7 @@ fn driving<'p>(plan: &'p Plan, joins: &mut Vec<(&'p Join, usize)>) -> Option<&'p
                 Source::Scan(scan) => return scan.in_place.then_some(scan),
                 Source::Filter { source: inner, .. } => source = inner,
                 Source::Query { plan, lateral: false, .. } => break plan,
+                Source::Join(join) if join.takes_apart() => source = &join.left,
                 Source::Join(join) if !join.dependent && join.id.is_some() && matches!(join.kind, JoinKind::Inner | JoinKind::Left) => {
                     joins.push((join, width));
                     source = &join.left;

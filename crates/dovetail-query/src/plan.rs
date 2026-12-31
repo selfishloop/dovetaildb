@@ -792,6 +792,18 @@ pub struct SetCall {
     pub columns: Vec<(String, SqlType)>,
 }
 
+impl SetCall {
+    /// If it only takes a value of the row apart, and needs nothing from the database for that. A row does not
+    /// become as many as with `generate_series(1, x)`, so its page can stay locked meanwhile.
+    fn takes_apart(&self) -> bool {
+        const NAMES: [&str; 12] = [
+            "__json_items", "unnest", "json_array_elements", "jsonb_array_elements", "json_array_elements_text", "jsonb_array_elements_text",
+            "json_each", "jsonb_each", "json_each_text", "jsonb_each_text", "json_object_keys", "jsonb_object_keys",
+        ];
+        NAMES.contains(&self.function.0.name) && self.args.iter().all(Expr::is_pure)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JoinKind {
     Inner,
@@ -866,6 +878,38 @@ impl Clone for Source {
             Source::Filter { source, condition } => Source::Filter { source: source.clone(), condition: condition.clone() },
             Source::Lookup { source, direct, keys, probes, slots, filter, id } => Source::Lookup { source: source.clone(), direct: direct.clone(), keys: keys.clone(), probes: probes.clone(), slots: slots.clone(), filter: filter.clone(), id: id.clone() },
         }
+    }
+}
+
+impl Join {
+    /// If the right side only takes values of the left row apart, see [`SetCall::takes_apart`].
+    pub fn takes_apart(&self) -> bool {
+        fn of_plan(plan: &Plan) -> bool {
+            match plan {
+                Plan::Source { source, .. } => of_source(source),
+                Plan::Filter { input, condition } => condition.is_pure() && of_plan(input),
+                Plan::Project { input, exprs } => exprs.iter().all(Expr::is_pure) && of_plan(input),
+                Plan::Truncate { input, .. } => of_plan(input),
+                _ => false,
+            }
+        }
+        fn of_source(source: &Source) -> bool {
+            let is_pure = |e: &Option<Expr>| e.as_ref().is_none_or(Expr::is_pure);
+            match source {
+                Source::Functions { calls, filter, .. } => is_pure(filter) && calls.iter().all(SetCall::takes_apart),
+                Source::Filter { source, condition } => condition.is_pure() && of_source(source),
+                Source::Query { plan, filter, .. } => is_pure(filter) && of_plan(plan),
+                // `JSON_TABLE` has its document in a query of one row. Two sides with many rows would be too much work.
+                Source::Join(join) => join.dependent && join.kind == JoinKind::Inner && is_pure(&join.on) && is_one(&join.left) && of_source(&join.right),
+                _ => false,
+            }
+        }
+        fn is_one(source: &Source) -> bool {
+            let Source::Query { plan, filter: None, .. } = source else { return false };
+            let Plan::Project { input, exprs } = &**plan else { return false };
+            matches!(&**input, Plan::Source { source, .. } if matches!(**source, Source::Nothing)) && exprs.iter().all(Expr::is_pure)
+        }
+        self.dependent && matches!(self.kind, JoinKind::Inner | JoinKind::Left) && self.on.as_ref().is_none_or(Expr::is_pure) && of_source(&self.right)
     }
 }
 

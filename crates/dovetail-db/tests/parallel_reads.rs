@@ -9,7 +9,7 @@ use std::sync::Arc;
 const ROWS: i64 = 120_000;
 
 /// `random() < 2` is always true, but keeps the rows of a table in one thread.
-const QUERIES: [&str; 28] = [
+const QUERIES: [&str; 34] = [
     "SELECT count(*), sum(v), min(v), max(s), avg(v), bool_and(v >= 0), bit_or(v) FROM t WHERE {}",
     "SELECT g, count(*), sum(v), min(s), any_value(s) FROM t WHERE {} GROUP BY g",
     "SELECT s, count(*) FROM t WHERE {} GROUP BY s",
@@ -40,6 +40,13 @@ const QUERIES: [&str; 28] = [
     "SELECT count(*), sum(id) FROM t a WHERE EXISTS (SELECT 1 FROM t b WHERE b.v = a.id AND b.g < 9 AND {})",
     "SELECT id, row_number() OVER (PARTITION BY g ORDER BY v DESC, id), rank() OVER (ORDER BY s) FROM t WHERE {} ORDER BY id",
     "SELECT count(DISTINCT nullif(v, 5)), count(DISTINCT v) FILTER (WHERE id > 100000) FROM t WHERE {}",
+    // Rows whose values are taken apart.
+    "SELECT count(*), sum(x.a), min(t.id) FROM t, json_table(j, '$.items[*]' COLUMNS (n FOR ORDINALITY, a int PATH '$.a', b text PATH '$.b')) x WHERE x.a > 3 AND {}",
+    "SELECT x.b, count(*), sum(p.id) FROM t LEFT JOIN json_table(j, '$.items[*]' COLUMNS (a int PATH '$.a', b text PATH '$.b')) x ON x.a > 5 JOIN p ON p.id = t.g WHERE {} GROUP BY x.b",
+    "SELECT t.id, e.key, e.value FROM t, jsonb_each(j) e WHERE t.v < 50 AND {} ORDER BY t.id, e.key",
+    "SELECT u, count(*) FROM t, unnest(ARRAY[g, v % 4, NULL]) u WHERE {} GROUP BY u",
+    "SELECT count(*), sum(i) FROM t, jsonb_array_elements(j->'items') WITH ORDINALITY e(e, i), jsonb_object_keys(e) k WHERE k = 'a' AND {}",
+    "SELECT g, sum(y) FROM t, generate_series(1, g % 3) y WHERE {} GROUP BY g",
 ];
 
 fn check(c: &mut Connection, when: &str) {
@@ -63,11 +70,13 @@ fn several_threads_give_the_same_answers_as_one() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let db = Arc::new(Database::open(dir.join("db"), DatabaseOptions::default()).unwrap());
-    db.execute_sql("CREATE TABLE t (id BIGINT PRIMARY KEY, g BIGINT, v BIGINT, s TEXT, n NUMERIC)").unwrap();
+    db.execute_sql("CREATE TABLE t (id BIGINT PRIMARY KEY, g BIGINT, v BIGINT, s TEXT, n NUMERIC, j JSONB)").unwrap();
     db.execute_sql(&format!(
         "INSERT INTO t SELECT i, i * 7 % 30, i * 13 % 1000, 's' || i % 5000, i / 7.0 FROM generate_series(1, {ROWS}) i"
     ))
     .unwrap();
+    let j = "jsonb_build_object('items', CASE WHEN id % 9 > 0 THEN jsonb_build_array(jsonb_build_object('a', v % 11, 'b', 'b' || g), jsonb_build_object('a', id % 7)) ELSE '[]' END)";
+    db.execute_sql(&format!("UPDATE t SET j = {j}")).unwrap();
     db.execute_sql("CREATE TABLE p (id BIGINT PRIMARY KEY, name TEXT); INSERT INTO p SELECT i, 'p' || i % 11 FROM generate_series(0, 24) i").unwrap();
     db.execute_sql("ANALYZE").unwrap();
 

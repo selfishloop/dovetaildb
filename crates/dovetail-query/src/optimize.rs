@@ -1125,7 +1125,9 @@ fn read_source_in_place(source: &mut Source) {
         Source::Filter { source, condition } if condition.is_pure() => read_source_in_place(source),
         Source::Query { plan, filter, .. } if is_pure(filter) => read_in_place(plan),
         Source::Join(join) if is_pure(&join.on) => {
-            if join.dependent {
+            if join.takes_apart() {
+                read_source_in_place(&mut join.left);
+            } else if join.dependent {
                 // The right side is read for every row of the left one.
                 read_source_in_place(&mut join.right);
             } else if join.keys.iter().all(|k| k.0.is_pure()) {

@@ -332,7 +332,7 @@ impl Parser {
         }
         let mut variables = vec![];
         let given = self.parse_json_passing(&mut variables)?;
-        let variables = given.into_iter().zip(variables).flat_map(|(name, value)| [text(name), value]).collect();
+        let variables: Vec<Expr> = given.into_iter().zip(variables).flat_map(|(name, value)| [text(name), value]).collect();
         let columns = self.parse_json_columns(&mut names)?;
         let raises = self.consume_kw("ERROR");
         if raises || self.consume_kw("EMPTY") {
@@ -344,7 +344,10 @@ impl Parser {
         }
         self.expect_token(Token::RParen)?;
 
-        let variables = json(JsonKind::Object { strict: false, unique: false }, variables, Some(SqlType::Jsonb));
+        let variables = match variables.is_empty() {
+            true => cast(text("{}"), SqlType::Jsonb),
+            false => json(JsonKind::Object { strict: false, unique: false }, variables, Some(SqlType::Jsonb)),
+        };
         let item = |expr, name: &str| SelectItem::Expr { expr, alias: Some(name.into()) };
         let query = SelectStmt { projection: vec![item(document, "document"), item(variables, "variables")], ..SelectStmt::default() };
         let alias = TableAlias { name: Some(DOCUMENT.into()), columns: vec![] };
