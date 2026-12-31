@@ -56,6 +56,65 @@ fn views_checks_and_indexes_keep_it_after_a_new_start() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// The rows come from the keys of the index alone if these hold the whole value. The table without indexes
+/// must give the same, also while others change rows and for a snapshot from before that.
+#[test]
+fn indexes_on_expressions_give_what_the_table_gives() {
+    let dir = folder("expressions");
+    let db = std::sync::Arc::new(open(&dir.join("db")));
+    for table in ["with_index", "without"] {
+        for sql in [
+            "CREATE TABLE {table}(id INT PRIMARY KEY, c TEXT, n INT, f FLOAT8, x NUMERIC, j JSONB)",
+            "INSERT INTO {table} SELECT i, CASE i % 9 WHEN 0 THEN NULL WHEN 1 THEN '' ELSE 'c' || i % 9 END, i % 7, i % 5 / 2.0, i % 5 * 1.10,
+             CASE i % 11 WHEN 0 THEN NULL WHEN 1 THEN '{}' WHEN 2 THEN '{\"a\": null}' WHEN 3 THEN '{\"a\": 7}' WHEN 4 THEN '{\"a\": \"7\"}'
+             WHEN 5 THEN '{\"a\": [1]}' WHEN 6 THEN '{\"a\": \"[1]\"}' WHEN 7 THEN jsonb_build_object('a', repeat('long', 2000))
+             WHEN 8 THEN '{\"a\": \"\"}' WHEN 9 THEN '{\"a\": {\"b\": \"x\"}}' ELSE '{\"a\": true}' END
+             FROM generate_series(1, 3000) AS i",
+        ] {
+            assert_eq!(code(&db, &sql.replace("{table}", table)), "ok", "{sql}");
+        }
+    }
+    for index in ["(j->>'a')", "(j->'a'->>'b')", "upper(c)", "(n + 1)", "(f + 1)", "(x + 1)", "(n * 2), c", "c, (n * 2)", "(left(c, 1)::char(3))"] {
+        assert_eq!(code(&db, &format!("CREATE INDEX ON with_index({index})")), "ok", "{index}");
+    }
+    let conditions = [
+        "j->>'a' = '7'", "j->>'a' = '[1]'", "j->>'a' = ''", "j->>'a' = 'true'", "j->>'a' = NULL", "j->>'a' = repeat('long', 2000)",
+        "j->'a'->>'b' = 'x'", "upper(c) = 'C5'", "upper(c) = ''", "upper(c) = 'C5' AND n = 3", "upper(c) = 'C5' AND id > 1500", "n + 1 = 4",
+        "f + 1 = 1.5", "x + 1 = 2.1", "n * 2 = 6",
+        "upper(c) = 'C5' AND id IN (SELECT id * 2 FROM without WHERE c = 'c7')",
+        "upper(c) = 'C5' AND EXISTS (SELECT FROM without o WHERE o.id = n * 100 AND o.c > 'c3')",
+        "n * 2 = 6 AND c = 'c4'", "c = 'c4' AND n * 2 = 6", "c = 'c4' AND n * 2 > 6", "left(c, 1)::char(3) = 'c'",
+    ];
+    let same = |of: &mut dovetail_db::Connection| {
+        for condition in conditions {
+            for what in ["count(*), sum(id)", "count(c), min(n)", "count(j), max(id)"] {
+                let mut ask = |table: &str| of.execute_sql(&format!("SELECT {what} FROM {table} WHERE {condition}")).unwrap_or_else(|e| panic!("{condition}: {e}")).rows;
+                assert_eq!(ask("with_index"), ask("without"), "{what} {condition}");
+            }
+        }
+    };
+    let (mut one, mut two) = (dovetail_db::Connection::new(db.clone()), dovetail_db::Connection::new(db.clone()));
+    same(&mut one);
+    let run = |of: &mut dovetail_db::Connection, sql: &str| _ = of.execute_sql(sql).unwrap_or_else(|e| panic!("{sql}: {e}"));
+    run(&mut one, "BEGIN ISOLATION LEVEL REPEATABLE READ");
+    same(&mut one);
+    run(&mut two, "BEGIN");
+    for table in ["with_index", "without"] {
+        run(&mut two, &format!("UPDATE {table} SET c = 'c5', n = n + 1, j = '{{\"a\": 7}}' WHERE id % 10 = 0"));
+        run(&mut two, &format!("DELETE FROM {table} WHERE id % 10 = 1"));
+    }
+    same(&mut one);
+    same(&mut two);
+    run(&mut two, "COMMIT");
+    same(&mut one);
+    same(&mut two);
+    run(&mut one, "COMMIT");
+    same(&mut one);
+    drop((one, two));
+    drop(db);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// Each level of these once took as long as all levels inside it together, or twice that. So with a mistake
 /// here, this test does not end.
 #[test]

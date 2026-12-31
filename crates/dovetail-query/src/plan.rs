@@ -741,13 +741,22 @@ pub struct Scan {
     pub access: Access<Expr>,
     pub order: Option<Order>,
     pub filter: Option<Expr>,
+    /// What is left to do if the keys of an index on expressions show that their conditions hold.
+    pub by_keys: Option<Box<ByKeys>>,
     /// If nothing that is done with a row needs the database, so that rows can be used where they are.
     pub in_place: bool,
 }
 
+/// How to read a table from the keys of an index alone, see [`Scan::by_keys`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct ByKeys {
+    pub columns: Vec<usize>,
+    pub filter: Option<Expr>,
+}
+
 impl Scan {
     pub fn new(table: Arc<Table>, offset: usize) -> Scan {
-        Scan { table, offset, columns: vec![], filter_columns: 0, key_slot: None, access: Access::All, order: None, filter: None, in_place: false }
+        Scan { table, offset, columns: vec![], filter_columns: 0, key_slot: None, access: Access::All, order: None, filter: None, by_keys: None, in_place: false }
     }
 
     /// The parts of the filter without the search for words that `access` stands for. `None` if there is none.

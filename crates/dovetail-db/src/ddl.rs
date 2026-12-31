@@ -462,6 +462,7 @@ impl<'d> Ddl<'d> {
             checks: &[],
             removed: &Cell::new(0),
             is_sure: &Cell::new(false),
+            by_keys: None,
             wanted: None,
         };
         let snapshot = self.cx().snapshot;
@@ -541,6 +542,7 @@ impl<'d> Ddl<'d> {
             checks: &[],
             removed: &Cell::new(0),
             is_sure: &Cell::new(false),
+            by_keys: None,
             wanted: None,
         };
         let snapshot = self.cx().snapshot;

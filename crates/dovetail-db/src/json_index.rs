@@ -776,14 +776,16 @@ impl JsonIndex {
                 }
                 0x01 => {
                     let n = decode_i64_key(rest.get(..8)?);
-                    visit(*column, match ty? {
-                        DataType::Date => ValueRef::Date(n as i32),
-                        DataType::Time => ValueRef::Time(n),
-                        DataType::Timestamp => ValueRef::Timestamp(n),
-                        DataType::TimestampTz => ValueRef::TimestampTz(n),
-                        DataType::Int64 => ValueRef::Int64(n),
-                        _ => return None,
-                    });
+                    match ty {
+                        Some(DataType::Date) => visit(*column, ValueRef::Date(n as i32)),
+                        Some(DataType::Time) => visit(*column, ValueRef::Time(n)),
+                        Some(DataType::Timestamp) => visit(*column, ValueRef::Timestamp(n)),
+                        Some(DataType::TimestampTz) => visit(*column, ValueRef::TimestampTz(n)),
+                        Some(DataType::Int64) => visit(*column, ValueRef::Int64(n)),
+                        Some(_) => return None,
+                        // Expressions have no column that could get it.
+                        None => {}
+                    }
                     &rest[8..]
                 }
                 0x02 => {

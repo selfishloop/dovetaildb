@@ -837,6 +837,9 @@ fn prune(plan: &mut Plan, wanted: Option<&Slots>, uses: &Uses, once: bool) {
             let mut slots = wanted.cloned().unwrap_or_else(|| (0..*width).collect());
             slots.extend(source_slots(source));
             prune_source(source, &slots, uses, once);
+            if let (Source::Scan(scan), Some(wanted)) = (&mut **source, wanted) {
+                scan.by_keys = by_keys(scan, wanted).map(Box::new);
+            }
         }
         Plan::Values(_) | Plan::Working { .. } | Plan::Changed { .. } => {}
         Plan::Filter { input, condition } => {
@@ -925,6 +928,43 @@ fn prune(plan: &mut Plan, wanted: Option<&Slots>, uses: &Uses, once: bool) {
         }
     }
     own_subqueries(plan, uses);
+}
+
+/// What is left to read and to check if an index on expressions has the values that they must have. Only for
+/// types whose keys hold the whole value.
+fn by_keys(scan: &Scan, wanted: &Slots) -> Option<ByKeys> {
+    let Access::Index { index, equal, .. } = &scan.access else { return None };
+    let index = &scan.table.indexes[*index];
+    let is_exact = |ty: &SqlType| {
+        use SqlType::*;
+        matches!(ty, Text | Varchar(_) | Int2 | Int4 | Int8 | Date | Time(_) | Timestamp(_) | TimestampTz(_))
+    };
+    let is_known = |e: &Expr, value: &Expr| {
+        equal.iter().zip(&index.columns).any(|(known, column)| {
+            known == value
+                && match (&index.kind, column.checked_sub(EXPRESSION)) {
+                    (IndexKind::JsonPath(path), _) => json_path(e, scan.offset + column).as_ref() == Some(path),
+                    (IndexKind::BTree, Some(i)) => {
+                        let (own, ty) = &scan.table.expressions[i];
+                        is_exact(ty) && own.clone().moved(scan.offset) == *e
+                    }
+                    _ => false,
+                }
+        })
+    };
+    let (mut conditions, count) = (vec![], scan.table.columns.len());
+    scan.filter.clone()?.split(&mut conditions);
+    let before = conditions.len();
+    conditions.retain(|c| !matches!(c, Expr::Compare { op: CompareOp::Eq, left, right } if is_known(left, right) || is_known(right, left)));
+    // The plans of subqueries are only made ready in the filter itself.
+    if conditions.len() == before || conditions.iter().any(Expr::has_subquery) {
+        return None;
+    }
+    let filter = Expr::all(conditions);
+    let mut slots = wanted.clone();
+    slots.extend(filter.iter().flat_map(slots_of));
+    let columns = (0..count).filter(|c| slots.contains(&(scan.offset + c))).collect();
+    Some(ByKeys { columns, filter })
 }
 
 /// The slots that the expressions of a source use.

@@ -302,7 +302,8 @@ impl Reader<'_> {
         const MOST_BYTES: usize = 8 << 20;
         let (request, schema, index) = (self.request, &self.entry.schema, &self.entry.indexes[index]);
         let is_key = |c: usize| request.table.key == Some(c);
-        if request.order.is_some() || !request.columns.iter().all(|c| is_key(*c) || index.has_value_of(schema, *c)) {
+        let (wanted, has_filter) = request.by_keys.as_ref().map_or((request.columns, request.has_filter), |k| (k.columns, k.has_filter));
+        if request.order.is_some() || !wanted.iter().all(|c| is_key(*c) || index.has_value_of(schema, *c)) {
             return Ok(false);
         }
         let Some(settled) = index.settled_keys(self.snapshot, &self.db.txn_mgr) else { return Ok(false) };
@@ -322,8 +323,11 @@ impl Reader<'_> {
         if !is_whole || !index.keys_unchanged(settled) {
             return Ok(false);
         }
-        let is_wanted: Vec<bool> = (0..schema.columns.len()).map(|c| request.columns.contains(&c)).collect();
+        let is_wanted: Vec<bool> = (0..schema.columns.len()).map(|c| wanted.contains(&c)).collect();
         let id_column = request.table.key.filter(|c| is_wanted[*c]);
+        if let Some(by_keys) = &request.by_keys {
+            by_keys.is_used.set(true);
+        }
         let mut start = 0;
         for (i, end) in ends.into_iter().enumerate() {
             if i % MAX_ROWS == 0 {
@@ -344,7 +348,7 @@ impl Reader<'_> {
                 row[slot] = Value::Int64(id);
             }
             request.is_sure.set(false);
-            if (!request.has_filter || filter(row)?) && !emit(row)? {
+            if (!has_filter || filter(row)?) && !emit(row)? {
                 break;
             }
         }

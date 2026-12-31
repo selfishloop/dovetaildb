@@ -58,6 +58,15 @@ pub struct ScanRequest<'a> {
     /// To be set before the filter is called: if `access` alone tells that the row matches its condition,
     /// or all `checks` hold. The filter then only looks at the other conditions.
     pub is_sure: &'a Cell<bool>,
+    pub by_keys: Option<ByKeysRequest<'a>>,
+}
+
+/// What a query needs if the rows come from the keys of an index alone.
+pub struct ByKeysRequest<'a> {
+    pub columns: &'a [usize],
+    pub has_filter: bool,
+    /// To be set before the filter is called.
+    pub is_used: &'a Cell<bool>,
 }
 
 /// Gets a row and returns false if it wants no more.
@@ -269,6 +278,7 @@ impl<'a> Env<'a> {
             checks: &[],
             removed: &Cell::new(0),
             is_sure: &Cell::new(false),
+            by_keys: None,
             wanted: None,
         };
         let (mut rows, mut row) = (vec![], vec![Value::Null; count + 1]);

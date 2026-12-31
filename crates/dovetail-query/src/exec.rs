@@ -9,7 +9,7 @@ use dovetail_common::stack;
 use dovetail_common::{memory, check_query_canceled, DovetailError, Result, Value};
 
 use crate::checks::checks_of;
-use crate::eval::{eval_owned, Emit, Env, ScanRequest, Scope};
+use crate::eval::{eval_owned, ByKeysRequest, Emit, Env, ScanRequest, Scope};
 use crate::func::{Args, Kind};
 use crate::group::run_aggregate;
 use crate::join::{build, run_join, Side};
@@ -398,7 +398,7 @@ fn read_scan(
         Some(access) => access,
         None => scan.access.map(&mut |e| eval_owned(e, &Scope::new(row, parent), env))?,
     };
-    let (is_sure, removed_early) = (Cell::new(false), Cell::new(0));
+    let (is_sure, by_keys, removed_early) = (Cell::new(false), Cell::new(false), Cell::new(0));
     let (checks, unchecked) = checks_of(scan, env);
     let request = ScanRequest {
         table: &scan.table,
@@ -414,6 +414,7 @@ fn read_scan(
         checks: &checks,
         removed: &removed_early,
         is_sure: &is_sure,
+        by_keys: scan.by_keys.as_ref().map(|k| ByKeysRequest { columns: &k.columns, has_filter: k.filter.is_some(), is_used: &by_keys }),
         wanted,
     };
     let frozen = env.frozen.borrow().get(&scan.table.oid).cloned();
@@ -473,7 +474,11 @@ fn read_scan(
         }
         _ if !is_wanted(row) => Ok(false),
         _ => {
-            let is_accepted = accepts(&scan.filter, row, parent, env)?;
+            let filter = match &scan.by_keys {
+                Some(left) if by_keys.get() => &left.filter,
+                _ => &scan.filter,
+            };
+            let is_accepted = accepts(filter, row, parent, env)?;
             *removed += !is_accepted as u64;
             Ok(is_accepted)
         }
