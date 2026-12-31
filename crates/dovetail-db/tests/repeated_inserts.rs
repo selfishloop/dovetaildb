@@ -70,3 +70,28 @@ fn numbers_that_do_not_fit_are_still_errors() {
     drop(db);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// Rows with few and with many columns have their values in different places.
+#[test]
+fn updates_of_narrow_and_wide_rows() {
+    let (db, dir) = database("updates");
+    let mut c = Connection::new(db.clone());
+    for columns in [1, 6, 7, 8, 12] {
+        let names: Vec<String> = (0..columns).map(|i| format!("c{i}")).collect();
+        c.execute_sql(&format!("CREATE TABLE t{columns}(id INT PRIMARY KEY, {} BIGINT, t TEXT)", names.join(" BIGINT, "))).unwrap();
+        c.execute_sql(&format!("INSERT INTO t{columns} SELECT g{}, 'text ' || g FROM generate_series(1, 100) AS g", ", g".repeat(columns))).unwrap();
+        let set: Vec<String> = names.iter().map(|n| format!("{n} = {n} + $2")).collect();
+        let update = db.prepare(&format!("UPDATE t{columns} SET {} WHERE id = $1 AND t <> 'text 50'", set.join(", "))).unwrap();
+        c.execute_sql("BEGIN").unwrap();
+        for i in 1..=100i64 {
+            let result = c.execute_prepared(&update, &[Value::Int64(i), Value::Int64(1000)]).unwrap();
+            assert_eq!(result.rows_affected, (i != 50) as u64);
+        }
+        c.execute_sql("COMMIT").unwrap();
+        let is_right: Vec<String> = names.iter().map(|n| format!("{n} = id + CASE id WHEN 50 THEN 0 ELSE 1000 END")).collect();
+        let sql = format!("SELECT count(*) FROM t{columns} WHERE t = 'text ' || id AND {}", is_right.join(" AND "));
+        assert_eq!(db.execute_sql(&sql).unwrap().rows[0][0], Value::Int64(100), "{columns}");
+    }
+    drop((c, db));
+    let _ = std::fs::remove_dir_all(dir);
+}

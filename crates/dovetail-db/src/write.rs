@@ -447,6 +447,29 @@ impl Encoded {
     }
 }
 
+/// Room for some values, which needs no allocation if they are few.
+struct Slots {
+    few: [Value; Slots::FEW],
+    many: Vec<Value>,
+}
+
+impl Slots {
+    const FEW: usize = 8;
+
+    fn new() -> Slots {
+        Slots { few: [const { Value::Null }; Slots::FEW], many: vec![] }
+    }
+
+    /// `count` values that are NULL. Only to be called once.
+    fn take(&mut self, count: usize) -> &mut [Value] {
+        if count <= Slots::FEW {
+            return &mut self.few[..count];
+        }
+        self.many.resize(count, Value::Null);
+        &mut self.many
+    }
+}
+
 /// Changes or deletes the row that a plan finds by its key, in a single visit. Only for a table where
 /// nothing else has to be changed. Returns the number of rows, or nothing if it must be done step by
 /// step, which also finds out why.
@@ -464,19 +487,23 @@ pub(crate) fn rewrite(db: &Database, tx: &mut Tx, entry: &Arc<TableEntry>, plan:
         let view = RowView::new(old, &entry.schema)?;
         if let Some((columns, _)) = update.filter(|(_, rules)| rules.allow_numbers()) {
             // Only the values that are used, and only the bytes that change.
-            let mut row = vec![Value::Null; entry.schema.columns.len() + 1];
+            let (mut row, mut values) = (Slots::new(), Slots::new());
+            let row = row.take(entry.schema.columns.len() + 1);
             plan.filter.iter().chain(&plan.exprs[1..]).for_each(|e| {
                 e.columns(&mut |c| row[c] = if c < entry.schema.columns.len() { view.get_value(c).to_owned() } else { Value::Int64(number) })
             });
-            let scope = Scope::new(&row, None);
+            let scope = Scope::new(row, None);
             if let Some(filter) = plan.filter {
                 if filter.test(&scope, env)? != Some(true) {
                     return Ok(Rewrite::Nothing);
                 }
             }
-            let values = plan.exprs[1..].iter().map(|e| eval_owned(e, &scope, env)).collect::<Result<Vec<_>>>()?;
+            let values = values.take(plan.exprs.len() - 1);
+            for (value, e) in values.iter_mut().zip(&plan.exprs[1..]) {
+                *value = eval_owned(e, &scope, env)?;
+            }
             out.clear();
-            if view.push_changed(id, columns.iter().copied().zip(&values), out) {
+            if view.push_changed(id, columns.iter().copied().zip(&*values), out) {
                 return Ok(Rewrite::Update);
             }
         }
