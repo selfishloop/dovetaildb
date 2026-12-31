@@ -16,7 +16,7 @@ use crate::catalog::Column;
 use crate::fts::FtsNode;
 use dovetail_query::fulltext::{TsQuery, TsVector};
 use crate::fx::FxHashMap;
-use crate::key_list::KeyList;
+use crate::key_list::{KeyList, MOST_BYTES};
 use crate::rules::{KeyExpression, Predicate};
 use dovetail_storage::{decode_i64_key, encode_i64_key, BTree, RowView};
 use dovetail_txn::{Snapshot, TxnManager, VersionPositions, VersionStore};
@@ -232,6 +232,15 @@ pub fn encode_f64_idx_key(val: f64, pk_be: &[u8; 8]) -> [u8; 17] {
     k[1..9].copy_from_slice(&encode_f64_key(val));
     k[9..17].copy_from_slice(pk_be);
     k
+}
+
+/// Sorts keys and moves them to a file.
+fn spill_flat(keys: &mut Vec<[u8; 17]>, parts: &mut KeyList) -> Result<()> {
+    keys.sort_unstable();
+    let mut part = parts.new_part()?;
+    keys.iter().try_for_each(|key| part.push(&[key], false))?;
+    keys.clear();
+    part.finish()
 }
 
 /// Adds a value to an index key. No encoding is the start of another one, and integers, times, floats and
@@ -1654,6 +1663,13 @@ impl JsonIndex {
         self.insert_sorted_keys(keys, true, lsn)
     }
 
+    /// Writes the entries of a new index to a file: key, value and the length of the key.
+    fn spill_gin(&self, by_token: std::collections::HashMap<Vec<u8>, Vec<u64>>, parts: &mut KeyList) -> Result<()> {
+        let mut part = parts.new_part()?;
+        self.gin_buckets(by_token, true, &mut |key, value| part.push(&[key, value, &(key.len() as u16).to_le_bytes()], false))?;
+        part.finish()
+    }
+
     pub(crate) fn flush_gin_token_map(
         &self,
         by_token: std::collections::HashMap<Vec<u8>, Vec<u64>>,
@@ -1663,16 +1679,48 @@ impl JsonIndex {
         if by_token.is_empty() {
             return Ok(());
         }
-        let mut sorted_tokens: Vec<(Vec<u8>, Vec<u64>)> = by_token.into_iter().collect();
-        sorted_tokens.sort_unstable_by(|a, b| a.0.cmp(&b.0));
-
         // Pack into flat key/value arenas in strict ascending B+Tree key order -> 100% rightmost-append!
         let mut key_arena: Vec<u8> = Vec::with_capacity(64 * 1024);
         let mut val_arena: Vec<u8> = Vec::with_capacity(64 * 1024);
         let mut spans: Vec<(usize, usize, usize, usize)> = Vec::with_capacity(4096);
+        self.gin_buckets(by_token, is_fresh_empty, &mut |bkey, value| {
+            let (ks, vs) = (key_arena.len(), val_arena.len());
+            key_arena.extend_from_slice(bkey);
+            val_arena.extend_from_slice(value);
+            spans.push((ks, key_arena.len(), vs, val_arena.len()));
+            // Flush in bounded chunks (~8K buckets) to keep peak RAM flat!
+            if spans.len() >= 8192 {
+                self.tree
+                    .insert_batch(spans.iter().map(|&(ks, ke, vs, ve)| (&key_arena[ks..ke], &val_arena[vs..ve])), lsn, true)?;
+                spans.clear();
+                key_arena.clear();
+                val_arena.clear();
+            }
+            Ok(())
+        })?;
+        if !spans.is_empty() {
+            self.tree.insert_batch(
+                spans
+                    .iter()
+                    .map(|&(ks, ke, vs, ve)| (&key_arena[ks..ke], &val_arena[vs..ve])),
+                lsn,
+                true,
+            )?;
+        }
+        Ok(())
+    }
+
+    /// The entries for these rows in the order of their keys, with what the index has for them already.
+    fn gin_buckets(
+        &self,
+        by_token: std::collections::HashMap<Vec<u8>, Vec<u64>>,
+        is_fresh_empty: bool,
+        visit: &mut dyn FnMut(&[u8], &[u8]) -> Result<()>,
+    ) -> Result<()> {
+        let mut sorted_tokens: Vec<(Vec<u8>, Vec<u64>)> = by_token.into_iter().collect();
+        sorted_tokens.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         let mut offsets: Vec<u16> = Vec::with_capacity(512);
         let mut enc_buf: Vec<u8> = Vec::with_capacity(512);
-
         for (tok, mut ords) in sorted_tokens {
             ords.sort_unstable();
             ords.dedup();
@@ -1697,37 +1745,8 @@ impl JsonIndex {
                     }
                 }
                 encode_gin_bucket_offsets(&offsets, &mut enc_buf);
-                let ks = key_arena.len();
-                key_arena.extend_from_slice(&bkey);
-                let ke = key_arena.len();
-                let vs = val_arena.len();
-                val_arena.extend_from_slice(&enc_buf);
-                let ve = val_arena.len();
-                spans.push((ks, ke, vs, ve));
-
-                // Flush in bounded chunks (~8K buckets) to keep peak RAM flat!
-                if spans.len() >= 8192 {
-                    self.tree.insert_batch(
-                        spans
-                            .iter()
-                            .map(|&(ks, ke, vs, ve)| (&key_arena[ks..ke], &val_arena[vs..ve])),
-                        lsn,
-                        true,
-                    )?;
-                    spans.clear();
-                    key_arena.clear();
-                    val_arena.clear();
-                }
+                visit(&bkey, &enc_buf)?;
             }
-        }
-        if !spans.is_empty() {
-            self.tree.insert_batch(
-                spans
-                    .iter()
-                    .map(|&(ks, ke, vs, ve)| (&key_arena[ks..ke], &val_arena[vs..ve])),
-                lsn,
-                true,
-            )?;
         }
         Ok(())
     }
@@ -1739,27 +1758,26 @@ impl JsonIndex {
         lsn: u64,
     ) -> Result<()> {
         self.keys_change();
-        keys.sort();
         if self.unique && !allow_duplicates {
             // Every B+Tree key ends with 8-byte pk_be; identical prefix across distinct PKs = DuplicateKey
             // (SQL standard: tuples containing NULL never violate UNIQUE).
-            for ((a, a_null), (b, b_null)) in keys.iter().zip(keys.iter().skip(1)) {
-                if !a_null
-                    && !b_null
-                    && a.len() > 8
-                    && a.len() == b.len()
-                    && a[..a.len() - 8] == b[..b.len() - 8]
-                {
-                    return Err(DovetailError::DuplicateKey);
+            let is_duplicate = |a: &[u8], b: &[u8]| a.len() > 8 && a.len() == b.len() && a[..a.len() - 8] == b[..b.len() - 8];
+            // The last key of the list before.
+            let mut last: Option<(Vec<u8>, bool)> = None;
+            // Before the first one is inserted, so that a failure leaves nothing.
+            keys.in_order(&mut |list| {
+                let mut before = last.as_ref().map(|(k, has_null)| (&k[..], *has_null));
+                for (b, b_null) in list.iter() {
+                    if before.is_some_and(|(a, a_null)| !a_null && !b_null && is_duplicate(a, b)) {
+                        return Err(DovetailError::DuplicateKey);
+                    }
+                    before = Some((b, b_null));
                 }
-            }
+                last = before.map(|(k, has_null)| (k.to_vec(), has_null));
+                Ok(())
+            })?;
         }
-        self.tree.insert_batch(
-            keys.iter().map(|(k, _)| (k, &[][..])),
-            lsn,
-            true,
-        )?;
-        Ok(())
+        keys.in_order(&mut |list| self.tree.insert_batch(list.iter().map(|(k, _)| (k, &[][..])), lsn, true))
     }
 
     /// Fills a new index from its table. An existing index that is built again must allow duplicates:
@@ -1788,6 +1806,7 @@ impl JsonIndex {
             {
                 // Ultra-low-RAM flat 17-byte array backfill (ZERO per-row heap allocation!)
                 let mut flat_keys: Vec<[u8; 17]> = Vec::new();
+                let (mut parts, mut failed) = (KeyList::default(), None);
                 let mut last_mark = None;
                 let dtype = schema.columns[self.json_col_idx].data_type;
                 let col_idx = self.json_col_idx;
@@ -1823,11 +1842,23 @@ impl JsonIndex {
                                     }
                                     _ => {}
                                 }
+                                if std::mem::size_of_val(&flat_keys[..]) >= MOST_BYTES {
+                                    failed = spill_flat(&mut flat_keys, &mut parts).err();
+                                    return failed.is_none();
+                                }
                             }
                         }
                     }
                     true
                 })?;
+                if let Some(e) = failed {
+                    return Err(e);
+                }
+                if parts.is_spilled() {
+                    spill_flat(&mut flat_keys, &mut parts)?;
+                    drop(flat_keys);
+                    return self.insert_sorted_keys(parts, allow_duplicates, lsn);
+                }
                 dovetail_common::memory::taken(std::mem::size_of_val(&flat_keys[..]));
                 flat_keys.sort_unstable();
                 flat_keys.dedup();
@@ -1839,6 +1870,8 @@ impl JsonIndex {
                 let mut by_token: std::collections::HashMap<Vec<u8>, Vec<u64>> =
                     std::collections::HashMap::new();
                 let mut err_opt: Option<DovetailError> = None;
+                // About the memory of `by_token`, and what has been moved to a file.
+                let (mut taken, mut parts, mut last_bucket) = (0, KeyList::default(), 0);
                 table_tree.scan_range(None, None, |k, bytes| {
                     if k.len() == 8 {
                         if let Ok(view) = RowView::new(bytes, schema) {
@@ -1846,8 +1879,23 @@ impl JsonIndex {
                                 match self.gin_tokens(schema, bytes) {
                                     Ok(tokens) => {
                                         let ord = pk_to_ordered_u64(decode_i64_key(k));
+                                        // Then no two parts have an entry in common.
+                                        if taken >= MOST_BYTES && ord >> 9 != last_bucket {
+                                            if let Err(e) = self.spill_gin(std::mem::take(&mut by_token), &mut parts) {
+                                                err_opt = Some(e);
+                                                return false;
+                                            }
+                                            taken = 0;
+                                        }
+                                        last_bucket = ord >> 9;
                                         for tok in tokens {
-                                            by_token.entry(tok).or_default().push(ord);
+                                            // A list has room for four at first.
+                                            taken += 12;
+                                            let len = tok.len();
+                                            by_token.entry(tok).or_insert_with(|| {
+                                                taken += len + 100;
+                                                vec![]
+                                            }).push(ord);
                                         }
                                     }
                                     Err(e) => {
@@ -1863,7 +1911,18 @@ impl JsonIndex {
                 if let Some(e) = err_opt {
                     return Err(e);
                 }
-                self.flush_gin_token_map(by_token, lsn, true)
+                if !parts.is_spilled() {
+                    return self.flush_gin_token_map(by_token, lsn, true);
+                }
+                self.spill_gin(by_token, &mut parts)?;
+                self.keys_change();
+                parts.in_order(&mut |list| {
+                    let entries = list.iter().map(|(entry, _)| {
+                        let (entry, len) = entry.split_at(entry.len() - 2);
+                        entry.split_at(u16::from_le_bytes([len[0], len[1]]) as usize)
+                    });
+                    self.tree.insert_batch(entries, lsn, true)
+                })
             }
             JsonIndexKind::Fts => {
                 // Zero-copy on-the-fly streaming varint FTS builder (no String cloning!)
@@ -1911,6 +1970,10 @@ impl JsonIndex {
                                         }
                                         for rk in row_keys.drain(..) {
                                             keys.push(&rk, has_null);
+                                        }
+                                        if let Err(e) = keys.limit() {
+                                            err_opt = Some(e);
+                                            return false;
                                         }
                                     }
                                     Err(e) => {
