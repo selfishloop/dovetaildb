@@ -226,6 +226,37 @@ pub fn push_key(value: &Value, out: &mut Vec<u8>) {
     }
 }
 
+/// If [`read_key`] gives exactly this value back. Of others, equal ones can look different, such as 1.0 and 1.00.
+pub(crate) fn is_in_key(value: &Value) -> bool {
+    use Value::*;
+    matches!(value, Null | Bool(_) | Int64(_) | Date(_) | Time(_) | Uuid(_) | Text(_))
+}
+
+/// Takes the first value out of a key that [`push_key`] has made of values for which [`is_in_key`] holds.
+pub(crate) fn read_key(key: &mut &[u8]) -> Option<Value> {
+    fn take<const N: usize>(key: &mut &[u8]) -> Option<[u8; N]> {
+        let (first, rest) = key.split_first_chunk::<N>()?;
+        *key = rest;
+        Some(*first)
+    }
+    let [tag] = take(key)?;
+    Some(match tag {
+        0 => Value::Null,
+        1 => Value::Bool(take(key)? == [1]),
+        2 => Value::Int64(i64::from_le_bytes(take(key)?)),
+        6 => Value::Date(i32::from_le_bytes(take(key)?)),
+        7 => Value::Time(i64::from_le_bytes(take(key)?)),
+        9 => Value::Uuid(take(key)?),
+        10 => {
+            let len = u32::from_le_bytes(take(key)?) as usize;
+            let (text, rest) = key.split_at_checked(len)?;
+            *key = rest;
+            Value::Text(std::str::from_utf8(text).ok()?.to_owned())
+        }
+        _ => return None,
+    })
+}
+
 fn push_bytes(tag: u8, bytes: &[u8], out: &mut Vec<u8>) {
     out.push(tag);
     out.extend((bytes.len() as u32).to_le_bytes());
@@ -329,7 +360,10 @@ pub struct KeyTable {
     /// The upper half is a part of the hash, the lower half the number + 1. 0 is a free place.
     slots: Vec<u64>,
     bytes: Vec<u8>,
-    /// Where each key ends.
+    len: usize,
+    /// How long the first key is. Most tables have only keys of one length.
+    width: usize,
+    /// Where each key ends, from the first one with another length on.
     ends: Vec<usize>,
 }
 
@@ -341,11 +375,11 @@ impl Drop for KeyTable {
 
 impl KeyTable {
     pub fn len(&self) -> usize {
-        self.ends.len()
+        self.len
     }
 
     pub fn is_empty(&self) -> bool {
-        self.ends.is_empty()
+        self.len == 0
     }
 
     /// About the memory that it takes.
@@ -355,6 +389,9 @@ impl KeyTable {
 
     #[inline]
     pub fn key(&self, number: usize) -> &[u8] {
+        if self.ends.is_empty() {
+            return &self.bytes[number * self.width..][..self.width];
+        }
         let start = if number == 0 { 0 } else { self.ends[number - 1] };
         &self.bytes[start..self.ends[number]]
     }
@@ -392,16 +429,24 @@ impl KeyTable {
     /// The number of a key, and if it is new.
     #[inline]
     pub fn add(&mut self, key: &[u8]) -> (usize, bool) {
-        if (self.ends.len() + 1) * 3 > self.slots.len() * 2 {
+        if (self.len + 1) * 3 > self.slots.len() * 2 {
             self.grow();
         }
         let hash = hash_key(key);
         match self.find(hash, key) {
             Ok(number) => (number, false),
             Err(at) => {
-                let number = self.ends.len();
+                let number = self.len;
+                if number == 0 {
+                    self.width = key.len();
+                } else if key.len() != self.width && self.ends.is_empty() {
+                    self.ends = (1..=number).map(|n| n * self.width).collect();
+                }
                 self.bytes.extend_from_slice(key);
-                self.ends.push(self.bytes.len());
+                if !self.ends.is_empty() {
+                    self.ends.push(self.bytes.len());
+                }
+                self.len += 1;
                 self.slots[at] = (hash as u64) << 32 | (number as u64 + 1);
                 (number, true)
             }
@@ -417,7 +462,7 @@ impl KeyTable {
     #[cold]
     fn grow(&mut self) {
         // The numbers in the slots have 32 bits, and so has the hash that gives the places.
-        assert!(self.ends.len() < 1 << 31, "too many keys in a hash table");
+        assert!(self.len < 1 << 31, "too many keys in a hash table");
         let size = (self.slots.len() * 2).max(4);
         let old = std::mem::replace(&mut self.slots, vec![0; size]);
         for slot in old.into_iter().filter(|s| *s != 0) {

@@ -6,7 +6,7 @@ use std::time::Instant;
 use dovetail_common::{Result, SqlType, Value};
 
 use crate::eval::{eval_owned, Env, Scope};
-use crate::func::aggregate::{Aggregate, State};
+use crate::func::aggregate::{Aggregate, State, Wide};
 use crate::plan::*;
 use crate::profile::key;
 
@@ -133,7 +133,7 @@ pub(crate) fn add_up(plan: &AggregatePlan, parent: Option<&Scope>, env: &Env) ->
             _ if total.count == 0 => State::Empty,
             Aggregate::Min => State::One(Value::Int64(total.min)),
             Aggregate::Max => State::One(Value::Int64(total.max)),
-            _ => State::Int { sum: total.sum, count: total.count },
+            _ => State::Int { sum: Wide(total.sum), count: total.count },
         }
     };
     Ok(Some(plan.calls.iter().zip(places).map(state).collect()))

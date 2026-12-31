@@ -114,6 +114,67 @@ fn groups() {
 }
 
 #[test]
+fn groups_have_the_keys_of_their_rows() {
+    let mut f = fixture("group_keys");
+    // The values of some types can be read from the key of a group, others must be kept beside it. The first NULL
+    // of a column comes before a value that must be kept.
+    let sql = "ALTER TABLE a ADD COLUMN u uuid, ADD COLUMN b boolean, ADD COLUMN day date, ADD COLUMN hour time, ADD COLUMN late numeric;
+        UPDATE a SET u = ('00000000-0000-0000-0000-' || lpad((id % 20011)::text, 12, '0'))::uuid, b = id % 3 = 0,
+            day = date '2026-01-01' + id % 900, hour = time '00:00' + id % 1400 * interval '1 minute',
+            late = CASE WHEN id > 50 THEN (id % 30011)::numeric / 4 END";
+    f.c.execute_sql_batch(sql).unwrap();
+    let columns = ["k", "few", "t", "n", "f", "d", "u", "b", "day", "hour", "late"];
+    let all = rows(&mut f.c, "2GB", &format!("SELECT {}, id FROM a ORDER BY id", columns.join(", ")));
+    for keys in [&[0][..], &[1], &[2], &[3], &[4], &[5], &[6], &[7], &[8], &[9], &[10], &[0, 7], &[2, 10], &[10, 8], &[1, 7, 9]] {
+        let mut groups = std::collections::HashMap::<String, (i64, i64, std::collections::HashSet<String>)>::new();
+        for row in &all {
+            let Value::Int64(id) = row[columns.len()] else { panic!() };
+            let key: Vec<&Value> = keys.iter().map(|k| &row[*k]).collect();
+            let group = groups.entry(format!("{key:?}")).or_default();
+            (group.0, group.1) = (group.0 + 1, group.1 + id);
+            if row[1] != Value::Null && row[3] != Value::Null {
+                group.2.insert(format!("{:?}", row[3]));
+            }
+        }
+        let names: Vec<&str> = keys.iter().map(|k| columns[*k]).collect();
+        let names = names.join(", ");
+        for memory in ["64kB", "700kB", "2GB"] {
+            let found = rows(&mut f.c, memory, &format!("SELECT {names}, count(*), sum(id)::bigint, count(DISTINCT n) FROM a GROUP BY {names}"));
+            assert_eq!(found.len(), groups.len(), "{memory}: {names}");
+            for row in found {
+                let (key, results) = row.split_at(keys.len());
+                let (count, sum, different) = &groups[&format!("{:?}", key.iter().collect::<Vec<_>>())];
+                assert_eq!(results, [Value::Int64(*count), Value::Int64(*sum), Value::Int64(different.len() as i64)], "{memory}: {names}: {key:?}");
+            }
+        }
+    }
+    // Of equal values that look different, the first one is shown.
+    let sql = "SELECT x::text, count(*) FROM (VALUES (NULL), (1.50), (1.5), (2), (1.500), (2.0), (NULL)) v(x) GROUP BY x ORDER BY x";
+    let text = |s: &str| Value::Text(s.into());
+    let expected = [vec![text("1.50"), Value::Int64(3)], vec![text("2"), Value::Int64(2)], vec![Value::Null, Value::Int64(2)]];
+    assert_eq!(rows(&mut f.c, "2GB", sql), expected);
+}
+
+#[test]
+fn different_values_are_counted() {
+    let mut f = fixture("different");
+    for memory in ["64kB", "2GB"] {
+        for column in ["k", "t", "n", "f", "d", "few"] {
+            let expected = rows(&mut f.c, "2GB", &format!("SELECT count(*) FROM (SELECT DISTINCT {column} FROM a WHERE {column} IS NOT NULL) s"));
+            let sql = format!("SELECT count(DISTINCT {column}) FROM a");
+            assert_eq!(rows(&mut f.c, memory, &sql), expected, "{memory}: {sql}");
+        }
+    }
+    let sql = "SELECT few, count(DISTINCT x), count(DISTINCT x) FILTER (WHERE x > 1), sum(DISTINCT x), count(*) FROM
+        (VALUES (1, 1.0), (1, 1.00), (1, NULL), (1, 2), (2, NULL), (2, NULL), (3, 5)) v(few, x) GROUP BY GROUPING SETS ((few), ()) ORDER BY few";
+    let found = rows(&mut f.c, "2GB", sql);
+    let numbers = |r: &Vec<Value>| [&r[0], &r[1], &r[2], &r[4]].map(|v| if let Value::Int64(n) = v { *n } else { -1 });
+    assert_eq!(found.iter().map(numbers).collect::<Vec<_>>(), [[1, 2, 1, 4], [2, 0, 0, 2], [3, 1, 1, 1], [-1, 3, 2, 7]]);
+    let sql = "SELECT count(DISTINCT c), count(DISTINCT c || 'x') FROM (SELECT x::char(5) c FROM (VALUES ('a'), ('a  '), ('b'), (NULL)) v(x)) s";
+    assert_eq!(rows(&mut f.c, "2GB", sql), [[Value::Int64(2), Value::Int64(2)]]);
+}
+
+#[test]
 fn windows() {
     let mut f = fixture("window");
     let over = [

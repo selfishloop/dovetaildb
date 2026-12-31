@@ -16,7 +16,7 @@ use crate::plan::*;
 use crate::profile::key;
 use crate::store::{size_of_values, Place, RowStore};
 use crate::totals::add_up;
-use crate::value::{hash_key, push_key, KeyTable};
+use crate::value::{hash_key, is_in_key, push_key, read_key, KeyTable};
 
 /// What one aggregate of one group keeps for DISTINCT and ORDER BY.
 #[derive(Default)]
@@ -27,38 +27,74 @@ struct Kept {
     values: Vec<Value>,
 }
 
+/// If all that is needed in the end is how many different values there were.
+fn only_counts(call: &AggregateCall) -> bool {
+    call.distinct && call.kind == Aggregate::Count && call.args.len() == 1 && call.order.is_empty()
+}
+
 /// The groups in the order of their first rows. What belongs to them lies one after the other.
 #[derive(Default)]
 struct Groups {
     numbers: KeyTable,
+    /// Empty as long as the values can be read from `numbers`, see [`is_in_key`].
     keys: Vec<Value>,
-    sets: Vec<usize>,
+    has_keys: bool,
+    /// Empty if the query has only one.
+    sets: Vec<u16>,
     calls: Vec<State>,
     /// The same places as in `calls`, but empty if no aggregate of the query needs it.
     kept: Vec<Option<Box<Kept>>>,
 }
 
 impl Groups {
-    fn add(&mut self, plan: &AggregatePlan, keys: impl Iterator<Item = Value>, set: usize) {
-        self.keys.extend(keys);
-        self.sets.push(set);
+    /// The key of the group has been added to `numbers` already.
+    fn add(&mut self, plan: &AggregatePlan, keys: Row, set: usize) -> Result<()> {
+        if !self.has_keys && !keys.iter().all(is_in_key) {
+            self.write_keys(plan, self.numbers.len() - 1)?;
+        }
+        if self.has_keys {
+            self.keys.extend(keys);
+        }
+        if plan.sets.len() > 1 {
+            self.sets.push(set as u16);
+        }
         self.calls.extend(plan.calls.iter().map(|c| State::new(c.kind)));
         let keeps = |c: &AggregateCall| c.distinct || !c.order.is_empty();
         if plan.calls.iter().any(keeps) {
             self.kept.extend(plan.calls.iter().map(|c| keeps(c).then(Box::default)));
         }
+        Ok(())
+    }
+
+    /// The values of the key of a group.
+    fn read(&self, plan: &AggregatePlan, number: usize, out: &mut Vec<Value>) -> Result<()> {
+        let mut key = self.numbers.key(number);
+        for _ in &plan.keys {
+            out.push(read_key(&mut key).ok_or_else(|| DovetailError::sql("XX000", "internal error: the key of a group is damaged"))?);
+        }
+        Ok(())
+    }
+
+    /// Writes the values of the first `count` groups to `keys`.
+    fn write_keys(&mut self, plan: &AggregatePlan, count: usize) -> Result<()> {
+        if !self.has_keys {
+            let mut keys = Vec::with_capacity(count * plan.keys.len());
+            (0..count).try_for_each(|number| self.read(plan, number, &mut keys))?;
+            (self.keys, self.has_keys) = (keys, true);
+        }
+        Ok(())
     }
 
     /// The groups by the places of their keys in files.
     fn divide(self, plan: &AggregatePlan) -> Vec<Groups> {
-        let mut parts: Vec<Groups> = (0..PARTS).map(|_| Groups::default()).collect();
+        let mut parts: Vec<Groups> = (0..PARTS).map(|_| Groups { has_keys: self.has_keys, ..Groups::default() }).collect();
         let (mut keys, mut calls, mut kept) = (self.keys.into_iter(), self.calls.into_iter(), self.kept.into_iter());
-        for (i, set) in self.sets.into_iter().enumerate() {
+        for i in 0..self.numbers.len() {
             let key = self.numbers.key(i);
             let part = &mut parts[part_of(hash_key(key), 0)];
             part.numbers.add(key);
             part.keys.extend(keys.by_ref().take(plan.keys.len()));
-            part.sets.push(set);
+            part.sets.extend(self.sets.get(i));
             part.calls.extend(calls.by_ref().take(plan.calls.len()));
             part.kept.extend(kept.by_ref().take(plan.calls.len()));
         }
@@ -66,16 +102,20 @@ impl Groups {
     }
 
     /// Adds the groups of later rows, so that the result is the same as if all had come here.
-    fn merge(&mut self, plan: &AggregatePlan, definitions: &[Call], later: Groups) -> Result<()> {
+    fn merge(&mut self, plan: &AggregatePlan, definitions: &[Call], mut later: Groups) -> Result<()> {
+        if self.has_keys != later.has_keys {
+            self.write_keys(plan, self.numbers.len())?;
+            later.write_keys(plan, later.numbers.len())?;
+        }
         let mut keys = later.keys.into_iter();
         let mut states = later.calls.into_iter();
         let mut later_kept = later.kept.into_iter();
         let count = plan.calls.len();
-        for (i, set) in later.sets.into_iter().enumerate() {
+        for i in 0..later.numbers.len() {
             let (number, is_new) = self.numbers.add(later.numbers.key(i));
             if is_new {
                 self.keys.extend(keys.by_ref().take(plan.keys.len()));
-                self.sets.push(set);
+                self.sets.extend(later.sets.get(i));
                 self.calls.extend(states.by_ref().take(count));
                 self.kept.extend(later_kept.by_ref().take(count));
                 continue;
@@ -87,6 +127,10 @@ impl Groups {
                     self.calls[at].merge(definition, state.unwrap_or(State::Empty))?;
                     continue;
                 };
+                if only_counts(call) {
+                    (0..more.seen.len()).for_each(|i| _ = kept.seen.insert(more.seen.key(i)));
+                    continue;
+                }
                 if !call.distinct {
                     kept.values.extend(more.values);
                     continue;
@@ -213,7 +257,7 @@ fn count_in_index(plan: &AggregatePlan, parent: Option<&Scope>, env: &Env) -> Re
         }
         all += rows;
         grouper.add(&row, None)?;
-        let first = (grouper.groups.sets.len() - 1) * plan.calls.len();
+        let first = (grouper.groups.numbers.len() - 1) * plan.calls.len();
         for state in &mut grouper.groups.calls[first..] {
             if let State::Count(n) = state {
                 *n *= rows;
@@ -260,16 +304,28 @@ fn definitions<'a>(plan: &'a AggregatePlan, env: &'a Env) -> Vec<Call<'a>> {
 }
 
 fn emit_groups(plan: &AggregatePlan, mut groups: Groups, env: &Env, sink: Emit) -> Result<bool> {
-    groups.numbers = KeyTable::default();
+    let count = groups.numbers.len();
+    if groups.has_keys {
+        groups.numbers = KeyTable::default();
+    }
     let definitions = definitions(plan, env);
     memory::taken(std::mem::size_of_val(&groups.keys[..]) + std::mem::size_of_val(&groups.calls[..]));
-    let (mut keys, mut states, mut kept) = (groups.keys.into_iter(), groups.calls.into_iter(), groups.kept.into_iter());
-    for set in groups.sets {
+    let mut keys = std::mem::take(&mut groups.keys).into_iter();
+    let (mut states, mut kept) = (std::mem::take(&mut groups.calls).into_iter(), std::mem::take(&mut groups.kept).into_iter());
+    for number in 0..count {
         let mut row = Row::with_capacity(plan.keys.len() + plan.calls.len() + 1);
-        row.extend(keys.by_ref().take(plan.keys.len()));
+        if groups.has_keys {
+            row.extend(keys.by_ref().take(plan.keys.len()));
+        } else {
+            groups.read(plan, number, &mut row)?;
+        }
         for ((call, definition), mut state) in plan.calls.iter().zip(&definitions).zip(states.by_ref().take(plan.calls.len())) {
             let count = call.args.len();
-            let values = kept.next().flatten().map_or(vec![], |kept| kept.values);
+            let kept = kept.next().flatten();
+            if let Some(kept) = kept.as_ref().filter(|_| only_counts(call)) {
+                state = State::Count(kept.seen.len() as i64);
+            }
+            let values = kept.map_or(vec![], |kept| kept.values);
             if !values.is_empty() {
                 let mut rows: Vec<&[Value]> = values.chunks_exact(count + call.order.len()).collect();
                 if !call.order.is_empty() {
@@ -284,7 +340,7 @@ fn emit_groups(plan: &AggregatePlan, mut groups: Groups, env: &Env, sink: Emit) 
             }
             row.push(state.result(definition)?);
         }
-        row.push(Value::Int64(set as i64));
+        row.push(Value::Int64(groups.sets.get(number).map_or(0, |set| *set as i64)));
         if !hand_on(sink, &mut row)? {
             return Ok(false);
         }
@@ -331,7 +387,8 @@ impl<'a> Grouper<'a> {
         for (set, _) in plan.sets.iter().enumerate().filter(|(_, keys)| level == 0 && !keys.contains(&true)) {
             let keys = vec![Value::Null; plan.keys.len()];
             groups.numbers.add(&group_key(&keys, set));
-            groups.add(plan, keys.into_iter(), set);
+            // NULL is always in the key.
+            let _ = groups.add(plan, keys, set);
         }
         // The keys of rows in files are found once more.
         let may_divide = level < MOST_LEVELS && !plan.keys.iter().any(Expr::is_volatile);
@@ -371,8 +428,9 @@ impl<'a> Grouper<'a> {
         let (number, is_new) = self.groups.numbers.add(&self.key);
         if is_new {
             let keys = keys();
-            self.size += self.size_of_group(size_of_values(&keys) + self.key.len());
-            self.groups.add(self.plan, keys.into_iter(), set);
+            let values = size_of_values(&keys);
+            self.groups.add(self.plan, keys, set)?;
+            self.size += self.size_of_group(if self.groups.has_keys { values } else { 0 } + self.key.len());
         }
         Ok(Some(number))
     }
@@ -440,6 +498,15 @@ impl<'a> Grouper<'a> {
                     }
                 }
                 if let Some(Some(kept)) = groups.kept.get_mut(first + i) {
+                    if only_counts(call) {
+                        let value = call.args[0].eval(&scope, env)?;
+                        if *value != Value::Null {
+                            key.clear();
+                            push_key(&value, key);
+                            kept.seen.insert(key);
+                        }
+                        continue;
+                    }
                     let values = call.args.iter().map(|e| e.eval(&scope, env)).collect::<Result<Vec<Cow<Value>>>>()?;
                     key.clear();
                     values.iter().for_each(|v| push_key(v, key));
@@ -490,12 +557,19 @@ impl<'a> Grouper<'a> {
             for (at, ((call, definition), args)) in (number * plan.calls.len()..).zip(plan.calls.iter().zip(&self.definitions).zip(&args)) {
                 let Some(args) = args else { continue };
                 if let Some(Some(kept)) = groups.kept.get_mut(at) {
+                    let only_counts = only_counts(call);
+                    if only_counts && args[0] == Value::Null {
+                        continue;
+                    }
                     if call.distinct {
                         let is_char = |i: &usize| matches!(call.types.get(*i), Some(SqlType::Char(_)));
                         let blanks: Vec<usize> = (0..call.args.len()).filter(is_char).collect();
                         if !kept.seen.insert(key_without(&args[..call.args.len()], &blanks, key)) {
                             continue;
                         }
+                    }
+                    if only_counts {
+                        continue;
                     }
                     if is_part || !call.order.is_empty() {
                         kept.values.extend(args.iter().cloned());

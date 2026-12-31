@@ -65,6 +65,12 @@ impl Decimal {
         Self(Repr::Big(Arc::new(Big { negative: mantissa < 0, scale: scale as u16, digits })))
     }
 
+    /// What [`Decimal::new`] makes this number from, if it is kept in place.
+    #[inline]
+    pub fn small(&self) -> Option<(i128, u8)> {
+        if let Repr::Small(scale, n) = self.0 { Some((n, scale)) } else { None }
+    }
+
     pub const fn from_i64(n: i64) -> Self {
         Self(Repr::Small(0, n as i128))
     }

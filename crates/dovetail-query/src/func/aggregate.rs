@@ -218,14 +218,22 @@ impl Moments {
     }
 }
 
+/// An `i128` that can stand at every eighth byte. With one that needs 16 the states would be larger by a half.
+#[derive(Debug, Clone, Copy)]
+#[repr(C, packed(8))]
+pub struct Wide(pub i128);
+
 /// What an aggregate keeps for one group.
 #[derive(Debug, Clone)]
 pub enum State {
     /// No row has counted yet.
     Empty,
     Count(i64),
-    Int { sum: i128, count: i64 },
-    Decimal { sum: Decimal, count: i64 },
+    Int { sum: Wide, count: i64 },
+    /// The sum has the scale `rows % 256`, and `rows / 256` is the number of rows.
+    Decimal { sum: Wide, rows: u64 },
+    /// Sums that need more digits, NaN and infinities.
+    Large(Box<(Decimal, i64)>),
     Float { sum: f64, count: i64 },
     Interval { sum: Interval, count: i64 },
     /// The one value of `min` and others.
@@ -251,7 +259,7 @@ pub struct Exact {
 }
 
 // A query can have millions of groups, so large and rare states lie elsewhere.
-const _: () = assert!(std::mem::size_of::<State>() <= 64);
+const _: () = assert!(std::mem::size_of::<State>() == 32);
 
 /// The definition of one aggregate in a query.
 pub struct Call<'a> {
@@ -282,6 +290,35 @@ fn to_decimal(value: &Value) -> Option<Decimal> {
 }
 
 impl State {
+    fn decimal(sum: Decimal, count: i64) -> State {
+        match sum.small() {
+            Some((sum, scale)) => State::Decimal { sum: Wide(sum), rows: (count as u64) << 8 | scale as u64 },
+            None => State::Large(Box::new((sum, count))),
+        }
+    }
+
+    /// Adds a sum of `count` rows to a state with decimal numbers.
+    #[inline]
+    fn add_decimal(&mut self, more: &Decimal, count: i64) -> Result<()> {
+        if let (State::Decimal { sum, rows }, Some((n, scale))) = (&mut *self, more.small()) {
+            if *rows as u8 == scale {
+                // The result is in place too, or too large for it.
+                let next = { sum.0 }.checked_add(n).and_then(|next| Decimal::new(next, scale).small());
+                if let Some((next, _)) = next {
+                    (*sum, *rows) = (Wide(next), *rows + ((count as u64) << 8));
+                    return Ok(());
+                }
+            }
+        }
+        let (sum, rows) = match self {
+            State::Decimal { sum, rows } => (Decimal::new(sum.0, *rows as u8), (*rows >> 8) as i64),
+            State::Large(all) => (std::mem::replace(&mut all.0, Decimal::NAN), all.1),
+            _ => return Err(DovetailError::sql("XX000", "internal error: not a sum of decimal numbers")),
+        };
+        *self = State::decimal(sum.checked_add(more)?, rows + count);
+        Ok(())
+    }
+
     pub fn new(kind: Aggregate) -> State {
         match kind {
             Aggregate::CountAll | Aggregate::Count => State::Count(0),
@@ -304,8 +341,8 @@ impl State {
     #[inline]
     pub fn add_value(&mut self, call: &Call, value: &Value) -> Result<()> {
         if let (State::Int { sum, count }, Value::Int64(n)) = (&mut *self, value) {
-            if let Some(next) = sum.checked_add(*n as i128) {
-                (*sum, *count) = (next, *count + 1);
+            if let Some(next) = { sum.0 }.checked_add(*n as i128) {
+                (*sum, *count) = (Wide(next), *count + 1);
                 return Ok(());
             }
         }
@@ -509,13 +546,13 @@ impl State {
             (State::Empty, later) => *self = later,
             (State::Count(a), State::Count(b)) => *a += b,
             (State::Int { sum, count }, State::Int { sum: more, count: n }) => {
-                *sum = sum.checked_add(more).ok_or_else(|| DovetailError::sql("22003", "bigint out of range"))?;
+                *sum = Wide({ sum.0 }.checked_add(more.0).ok_or_else(|| DovetailError::sql("22003", "bigint out of range"))?);
                 *count += n;
             }
-            (State::Decimal { sum, count }, State::Decimal { sum: more, count: n }) => {
-                *sum = sum.checked_add(&more)?;
-                *count += n;
+            (State::Decimal { .. } | State::Large(_), State::Decimal { sum, rows }) => {
+                self.add_decimal(&Decimal::new(sum.0, rows as u8), (rows >> 8) as i64)?;
             }
+            (State::Decimal { .. } | State::Large(_), State::Large(more)) => self.add_decimal(&more.0, more.1)?,
             (State::Float { sum, count }, State::Float { sum: more, count: n }) => {
                 *sum = sum_float(*sum, more, call.ret)?;
                 *count += n;
@@ -534,13 +571,10 @@ impl State {
         let bigint = || DovetailError::sql("22003", "bigint out of range");
         match (&mut *self, value) {
             (State::Int { sum, count }, Value::Int64(n)) => {
-                *sum = sum.checked_add(*n as i128).ok_or_else(bigint)?;
+                *sum = Wide({ sum.0 }.checked_add(*n as i128).ok_or_else(bigint)?);
                 *count += 1;
             }
-            (State::Decimal { sum, count }, Value::Decimal(d)) => {
-                *sum = sum.checked_add(d)?;
-                *count += 1;
-            }
+            (State::Decimal { .. } | State::Large(_), Value::Decimal(d)) => self.add_decimal(d, 1)?,
             (State::Float { sum, count }, Value::Float64(x)) => {
                 *sum = sum_float(*sum, *x, call.ret)?;
                 *count += 1;
@@ -549,8 +583,8 @@ impl State {
                 *sum = sum.checked_add(*i)?;
                 *count += 1;
             }
-            (_, Value::Int64(n)) => *self = State::Int { sum: *n as i128, count: 1 },
-            (_, Value::Decimal(d)) => *self = State::Decimal { sum: d.clone(), count: 1 },
+            (_, Value::Int64(n)) => *self = State::Int { sum: Wide(*n as i128), count: 1 },
+            (_, Value::Decimal(d)) => *self = State::decimal(d.clone(), 1),
             (_, Value::Float64(x)) => *self = State::Float { sum: *x, count: 1 },
             (_, Value::Interval(i)) => *self = State::Interval { sum: *i, count: 1 },
             _ => {}
@@ -564,14 +598,18 @@ impl State {
             (State::Empty, _) => Value::Null,
             (State::Count(n), _) => Value::Int64(*n),
             (State::Int { sum, .. }, Aggregate::Sum) => match call.ret {
-                SqlType::Int8 => check_int(*sum, call.ret)?,
-                _ => Value::Decimal(Decimal::new(*sum, 0)),
+                SqlType::Int8 => check_int(sum.0, call.ret)?,
+                _ => Value::Decimal(Decimal::new(sum.0, 0)),
             },
             (State::Int { sum, count }, _) => {
-                Value::Decimal(Decimal::new(*sum, 0).checked_div(&Decimal::from_i64(*count))?)
+                Value::Decimal(Decimal::new(sum.0, 0).checked_div(&Decimal::from_i64(*count))?)
             }
-            (State::Decimal { sum, .. }, Aggregate::Sum) => Value::Decimal(sum.clone()),
-            (State::Decimal { sum, count }, _) => Value::Decimal(sum.checked_div(&Decimal::from_i64(*count))?),
+            (State::Decimal { sum, rows }, Aggregate::Sum) => Value::Decimal(Decimal::new(sum.0, *rows as u8)),
+            (State::Decimal { sum, rows }, _) => {
+                Value::Decimal(Decimal::new(sum.0, *rows as u8).checked_div(&Decimal::from_i64((*rows >> 8) as i64))?)
+            }
+            (State::Large(all), Aggregate::Sum) => Value::Decimal(all.0.clone()),
+            (State::Large(all), _) => Value::Decimal(all.0.checked_div(&Decimal::from_i64(all.1))?),
             (State::Float { sum, .. }, Aggregate::Sum) => Value::Float64(*sum),
             (State::Float { sum, count }, _) => Value::Float64(sum / *count as f64),
             (State::Interval { sum, .. }, Aggregate::Sum) => Value::Interval(*sum),
