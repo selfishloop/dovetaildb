@@ -80,6 +80,7 @@ use dovetail_common::spill::Cipher;
 use dovetail_common::sync::{Turn, TurnGuard};
 use dovetail_common::{DovetailError, PageId, Result, INVALID_PAGE_ID};
 
+use crate::frame_memory::{FrameMemory, PageBuffer};
 use crate::page::{Page, PageType, PAGE_SIZE};
 use crate::pager::{independent_handle, DoublewriteStream, MetaHeader, Pager};
 
@@ -145,9 +146,9 @@ struct BufferFrame {
     uncommitted_epoch: AtomicU64,
     /// Requests for a page in this frame that were served from memory.
     hits: AtomicU64,
-    /// Lazily heap-allocated 16KB page buffer (avoids reserving 64 MiB upfront for small databases).
+    /// The 16 KB of the page, from the first time that the frame is used.
     /// Latched for writing while the page is read from the file. `None` afterwards if that failed.
-    page: RwLock<Option<Box<Page>>>,
+    page: RwLock<Option<PageBuffer>>,
 }
 
 impl BufferFrame {
@@ -705,6 +706,8 @@ impl Deref for PageTableShard {
 pub struct BufferPool {
     pager: Arc<Pager>,
     frames: Vec<BufferFrame>,
+    /// Must come after `frames`, whose pages are there.
+    memory: FrameMemory,
     page_table: Vec<PageTableShard>,
     /// The frame each page was last found in, by hash of the page id. Entries may be wrong, so the frame
     /// must be checked. Spares readers the locks of the page table.
@@ -736,7 +739,7 @@ pub struct BufferPoolStats {
 pub struct PageReadGuard<'a> {
     frame: &'a BufferFrame,
     pinned: bool,
-    guard: RwLockReadGuard<'a, Option<Box<Page>>>,
+    guard: RwLockReadGuard<'a, Option<PageBuffer>>,
 }
 
 impl<'a> PageReadGuard<'a> {
@@ -766,7 +769,7 @@ impl<'a> Drop for PageReadGuard<'a> {
 
 pub struct PageWriteGuard<'a> {
     frame: &'a BufferFrame,
-    guard: RwLockWriteGuard<'a, Option<Box<Page>>>,
+    guard: RwLockWriteGuard<'a, Option<PageBuffer>>,
 }
 
 impl<'a> PageWriteGuard<'a> {
@@ -822,6 +825,7 @@ impl BufferPool {
         Self {
             pager,
             frames,
+            memory: FrameMemory::new(capacity),
             page_table,
             frame_hints: (0..2 * capacity.next_power_of_two()).map(|_| AtomicU32::new(0)).collect(),
             evictors: (0..evictors).map(|i| Mutex::new(S3FifoState::new(evictor_frames(capacity, evictors, i)))).collect(),
@@ -1047,7 +1051,7 @@ impl BufferPool {
         let fid = self.claim_victim_frame(&mut evictor)?;
         let frame = &self.frames[fid];
         let mut page_guard = frame.page.write().unwrap();
-        let page = page_guard.get_or_insert_with(|| Box::new(Page::new()));
+        let page = self.buffer_of(fid, &mut page_guard);
         let restored_spill_epoch = match self.spill.peek_page(page_id, page) {
             Ok(at) => at.map(|at| at.epoch),
             Err(e) => {
@@ -1086,8 +1090,14 @@ impl BufferPool {
         Ok(fid)
     }
 
+    /// The memory for the page of a frame, which `page` belongs to.
+    fn buffer_of<'p>(&self, fid: usize, page: &'p mut Option<PageBuffer>) -> &'p mut PageBuffer {
+        // SAFETY: The frame has none, and `frames` is dropped before `memory`.
+        page.get_or_insert_with(|| unsafe { self.memory.buffer(fid) })
+    }
+
     /// Lets go of a frame if its page could not be read. The next attempt gets the error itself.
-    fn is_loaded(frame: &BufferFrame, page: &Option<Box<Page>>) -> bool {
+    fn is_loaded(frame: &BufferFrame, page: &Option<PageBuffer>) -> bool {
         if page.is_none() {
             frame.pin_count.fetch_sub(1, Ordering::Release);
         }
@@ -1176,7 +1186,7 @@ impl BufferPool {
 
             {
                 let mut page_guard = frame.page.write().unwrap();
-                let page = page_guard.get_or_insert_with(|| Box::new(Page::new()));
+                let page = self.buffer_of(fid, &mut page_guard);
                 page.init(page_id, page_type);
             }
             frame.page_id.store(page_id, Ordering::Release);
@@ -1341,7 +1351,7 @@ impl BufferPool {
 
     /// Has to be called with the latch of a page before it is changed.
     #[inline]
-    fn before_change(&self, frame: &BufferFrame, page: &Option<Box<Page>>) {
+    fn before_change(&self, frame: &BufferFrame, page: &Option<PageBuffer>) {
         if self.snapshot.is_active.load(Ordering::Acquire) {
             self.save_for_flush(frame.page_id.load(Ordering::Acquire), page);
         }
@@ -1360,7 +1370,7 @@ impl BufferPool {
     }
 
     #[cold]
-    fn save_for_flush(&self, pid: PageId, page: &Option<Box<Page>>) {
+    fn save_for_flush(&self, pid: PageId, page: &Option<PageBuffer>) {
         let snapshot = &self.snapshot;
         let Some(page) = page else { return };
         {

@@ -1,5 +1,6 @@
 pub mod btree;
 pub mod buffer_pool;
+mod frame_memory;
 pub mod lockfile;
 pub mod overflow;
 pub mod page;
