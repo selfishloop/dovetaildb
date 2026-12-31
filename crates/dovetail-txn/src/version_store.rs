@@ -4,7 +4,10 @@ use std::hash::{BuildHasherDefault, Hash, Hasher};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
-use std::{io, path::PathBuf};
+use std::borrow::Cow;
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+use std::io;
 
 use dovetail_common::{TableId, TxnId};
 
@@ -167,6 +170,13 @@ impl Shard {
     }
 }
 
+/// The rows of a run.
+enum RunRows {
+    Here(Vec<u8>),
+    /// Behind each other in a temporary file, from a place on. The transaction may still be open.
+    File(Arc<ColdFile>, u64),
+}
+
 /// Rows of one table that one transaction changed in key order. Takes the row and 20 bytes for each
 /// version, and is dropped as a whole.
 struct Run {
@@ -179,7 +189,7 @@ struct Run {
     xmins: Vec<TxnId>,
     /// Where each row ends in `rows`.
     ends: Vec<u32>,
-    rows: Vec<u8>,
+    rows: RunRows,
     /// Versions that are not removed.
     left: usize,
     /// How many entries there are up to the last one that is not removed.
@@ -189,21 +199,45 @@ struct Run {
 const REMOVED: TxnId = TxnId::MAX;
 
 impl Run {
-    const MAX_VERSIONS: usize = 16 * 1024;
+    const MAX_VERSIONS: usize = if cfg!(test) { 100 } else { 16 * 1024 };
     const MAX_BYTES: usize = 2 * 1024 * 1024;
 
+    /// In memory
     fn bytes(&self) -> usize {
-        self.rows.len() + self.keys.len() * 20
+        let rows = if let RunRows::Here(rows) = &self.rows { rows.len() } else { 0 };
+        rows + self.keys.len() * 20
     }
 
-    fn row(&self, i: usize) -> &[u8] {
-        let start = i.checked_sub(1).map_or(0, |previous| self.ends[previous] as usize);
-        &self.rows[start..self.ends[i] as usize]
+    fn row_bytes(&self) -> usize {
+        self.ends.last().map_or(0, |end| *end as usize)
+    }
+
+    fn place(&self, i: usize) -> Range<usize> {
+        i.checked_sub(1).map_or(0, |previous| self.ends[previous] as usize)..self.ends[i] as usize
+    }
+
+    fn row(&self, i: usize) -> io::Result<Cow<'_, [u8]>> {
+        self.part(self.place(i))
+    }
+
+    fn part(&self, place: Range<usize>) -> io::Result<Cow<'_, [u8]>> {
+        match &self.rows {
+            RunRows::Here(rows) => Ok(Cow::Borrowed(&rows[place])),
+            RunRows::File(file, at) => {
+                let mut out = vec![0; place.len()];
+                file.read(&mut out, at + place.start as u64)?;
+                Ok(Cow::Owned(out))
+            }
+        }
+    }
+
+    fn is_full(&self, len: usize) -> bool {
+        self.keys.len() >= Self::MAX_VERSIONS || self.row_bytes() + len > Self::MAX_BYTES
     }
 
     fn takes(&self, key: &[u8; 8], len: usize) -> bool {
-        self.keys.len() < Self::MAX_VERSIONS
-            && self.rows.len() + len <= Self::MAX_BYTES
+        matches!(self.rows, RunRows::Here(_))
+            && !self.is_full(len)
             && self.keys.last().is_none_or(|last| u64::from_be_bytes(*last) < u64::from_be_bytes(*key))
     }
 
@@ -250,6 +284,19 @@ struct Mover {
     next_shard: usize,
     next_id: u64,
     paused_until: Option<Instant>,
+}
+
+impl Mover {
+    /// Where to write next.
+    fn place(&mut self, dir: &Path) -> io::Result<(Arc<ColdFile>, u64)> {
+        // Nobody needs what is in it anymore, or it is large enough.
+        self.file.take_if(|file| Arc::strong_count(file) == 1 || self.end >= FILE_BYTES);
+        if let Some(file) = &self.file {
+            return Ok((file.clone(), self.end));
+        }
+        self.end = 0;
+        Ok((self.file.insert(Arc::new(ColdFile::new(dir)?)).clone(), 0))
+    }
 }
 
 /// A number that also grows for every row of a large statement, where changing what other threads change
@@ -384,8 +431,11 @@ impl VersionStore {
 
     /// Number of versions on disk and the bytes that they take there.
     pub fn on_disk(&self) -> (usize, u64) {
+        // Runs of open transactions, of which only the rows are there.
+        let in_file = |run: &Run| if let RunRows::File(..) = run.rows { run.row_bytes() as u64 } else { 0 };
+        let of_runs = self.runs.read().unwrap().iter().map(in_file).sum();
         let cold = self.cold.read().unwrap();
-        cold.iter().fold((0, 0), |sum, segment| (sum.0 + segment.count, sum.1 + segment.bytes))
+        cold.iter().fold((0, of_runs), |sum, segment| (sum.0 + segment.count, sum.1 + segment.bytes))
     }
 
     #[inline]
@@ -400,7 +450,7 @@ impl VersionStore {
         }
         let mut total: usize = self.cold.read().unwrap().iter().map(|segment| segment.memory()).sum();
         for run in self.runs.read().unwrap().iter() {
-            total += run.rows.capacity()
+            total += if let RunRows::Here(rows) = &run.rows { rows.capacity() } else { 0 }
                 + run.keys.capacity() * std::mem::size_of::<[u8; 8]>()
                 + run.xmins.capacity() * std::mem::size_of::<TxnId>()
                 + run.ends.capacity() * std::mem::size_of::<u32>();
@@ -468,7 +518,10 @@ impl VersionStore {
         xmax: TxnId,
         row: &[u8],
     ) -> bool {
-        const MAX_RUNS: usize = 256;
+        /// Readers look at all of them.
+        const MAX_RUNS: usize = 4096;
+        /// Those with room left.
+        const MAX_SMALL_RUNS: usize = 256;
         let mut runs = self.runs.write().unwrap();
         let current = runs
             .iter()
@@ -477,12 +530,13 @@ impl VersionStore {
         let i = match current {
             Some(i) => i,
             None => {
-                if runs.len() >= MAX_RUNS || row.len() > Run::MAX_BYTES {
+                let has_too_many = || runs.iter().filter(|run| !run.is_full(row.len())).count() >= MAX_SMALL_RUNS;
+                if runs.len() >= MAX_RUNS || row.len() > Run::MAX_BYTES || runs.len() >= MAX_SMALL_RUNS && has_too_many() {
                     return false;
                 }
                 // If one is full, the next one will probably get as many versions.
                 let full = runs.last().filter(|run| run.xmax == xmax && run.table_id == table_id);
-                let (count, bytes) = full.map_or((0, 0), |run| (run.keys.len(), run.rows.len()));
+                let (count, bytes) = full.map_or((0, 0), |run| (run.keys.len(), run.row_bytes()));
                 runs.push(Run {
                     id: self.next_run_id.fetch_add(1, Ordering::Relaxed),
                     table_id,
@@ -490,7 +544,7 @@ impl VersionStore {
                     keys: Vec::with_capacity(count),
                     xmins: Vec::with_capacity(count),
                     ends: Vec::with_capacity(count),
-                    rows: Vec::with_capacity(bytes),
+                    rows: RunRows::Here(Vec::with_capacity(bytes)),
                     left: 0,
                     end: 0,
                 });
@@ -501,8 +555,10 @@ impl VersionStore {
         let run = &mut runs[i];
         run.keys.push(key);
         run.xmins.push(xmin);
-        run.rows.extend_from_slice(row);
-        run.ends.push(run.rows.len() as u32);
+        if let RunRows::Here(rows) = &mut run.rows {
+            rows.extend_from_slice(row);
+        }
+        run.ends.push((run.row_bytes() + row.len()) as u32);
         run.left += 1;
         run.end = run.keys.len();
         self.hot_bytes.add_in_run(20 + row.len());
@@ -512,11 +568,64 @@ impl VersionStore {
     }
 
     /// Key and row of the last version that `push_to_run` added for `xmax` and that is still there.
-    pub fn last_in_run(&self, table_id: TableId, xmax: TxnId) -> Option<([u8; 8], Vec<u8>)> {
-        let runs = self.runs.read().unwrap();
-        let run = runs.iter().rfind(|run| run.xmax == xmax && run.table_id == table_id)?;
-        let last = run.end.checked_sub(1)?;
-        Some((run.keys[last], run.row(last).to_vec()))
+    pub fn last_in_run(&self, table_id: TableId, xmax: TxnId) -> io::Result<Option<([u8; 8], Vec<u8>)>> {
+        let is_own = |run: &Run| run.xmax == xmax && run.table_id == table_id;
+        let give = |run: &Run| {
+            let Some(last) = run.end.checked_sub(1) else { return Ok(None) };
+            Ok(Some((run.keys[last], run.row(last)?.into_owned())))
+        };
+        {
+            let runs = self.runs.read().unwrap();
+            let Some(run) = runs.iter().rfind(|run| is_own(run)) else { return Ok(None) };
+            if let RunRows::Here(_) = run.rows {
+                return give(run);
+            }
+        }
+        // All of its rows will be wanted.
+        let mut runs = self.runs.write().unwrap();
+        let Some(run) = runs.iter_mut().rfind(|run| is_own(run)) else { return Ok(None) };
+        let rows = run.part(0..run.row_bytes())?.into_owned();
+        self.hot_bytes.add(rows.len());
+        run.rows = RunRows::Here(rows);
+        give(run)
+    }
+
+    /// To be called now and then by a transaction that changes many rows, while it has no page locked: moves
+    /// rows of its complete runs to disk if the versions take too much memory. The rest of a run stays, so that
+    /// nothing changes for others or for a rollback. What the disk does not take stays in memory.
+    pub fn limit_runs(&self, xmax: TxnId) {
+        if self.hot_bytes.get() <= self.max_bytes || !self.has_runs() {
+            return;
+        }
+        let Ok(mut mover) = self.mover.try_lock() else { return };
+        let mut failed = false;
+        while !failed && self.hot_bytes.get() > self.max_bytes {
+            let written = {
+                let runs = self.runs.read().unwrap();
+                // The last one of a table still grows.
+                let is_complete = |i: usize, run: &Run| runs[i + 1..].iter().any(|r| r.xmax == xmax && r.table_id == run.table_id);
+                let found = runs.iter().enumerate().find(|(i, run)| {
+                    run.xmax == xmax && matches!(&run.rows, RunRows::Here(rows) if !rows.is_empty()) && is_complete(*i, run)
+                });
+                let Some((_, run)) = found else { return };
+                let RunRows::Here(rows) = &run.rows else { return };
+                let place = mover.place(&self.dir).and_then(|(file, at)| file.write(rows, at).map(|_| (file, at)));
+                place.map(|(file, at)| (run.id, file, at, rows.len()))
+            };
+            match written {
+                Ok((id, file, at, len)) => {
+                    mover.end = at + len as u64;
+                    if let Some(run) = self.runs.write().unwrap().iter_mut().find(|run| run.id == id) {
+                        run.rows = RunRows::File(file, at);
+                        self.hot_bytes.sub(len);
+                    }
+                }
+                Err(_) => {
+                    mover.file = None;
+                    failed = true;
+                }
+            }
+        }
     }
 
     /// Removes the version that `last_in_run` gives, for `ROLLBACK`.
@@ -626,7 +735,7 @@ impl VersionStore {
             for run in self.runs.read().unwrap().iter() {
                 if let Some(i) = run.position(table_id, key) {
                     if vis.is_visible(run.xmins[i], run.xmax, snapshot) {
-                        return Ok(Some(run.row(i).to_vec()));
+                        return Ok(Some(run.row(i)?.into_owned()));
                     }
                 }
             }
@@ -703,17 +812,9 @@ impl VersionStore {
         versions: impl Iterator<Item = Version<'a>>,
         committed: impl Fn(TxnId) -> Timestamp,
     ) -> io::Result<Segment> {
-        // Nobody needs the segments in it anymore, or it is large enough.
-        mover.file.take_if(|file| Arc::strong_count(file) == 1 || mover.end >= FILE_BYTES);
-        let file = match &mover.file {
-            Some(file) => file.clone(),
-            None => {
-                mover.end = 0;
-                mover.file.insert(Arc::new(ColdFile::new(&self.dir)?)).clone()
-            }
-        };
+        let (file, at) = mover.place(&self.dir)?;
         mover.next_id += 1;
-        let segment = Segment::write(mover.next_id, source, &file, mover.end, versions, committed);
+        let segment = Segment::write(mover.next_id, source, &file, at, versions, committed);
         match &segment {
             Ok(segment) => mover.end += segment.bytes,
             Err(_) => mover.file = None,
@@ -735,13 +836,14 @@ impl VersionStore {
         let segment = {
             let runs = self.runs.read().unwrap();
             let Some(run) = runs.iter().find(|run| txn_mgr.commit_ts_of(run.xmax).is_some()) else { return Ok(false) };
+            let rows = run.part(0..run.row_bytes())?;
             let version = |i: usize| Version {
                 table_id: run.table_id,
                 key: &run.keys[i],
                 xmin: run.xmins[i],
                 xmax: run.xmax,
                 seq: 0,
-                row: run.row(i),
+                row: &rows[run.place(i)],
             };
             self.write_segment(mover, Source::Run(run.id, run.keys.len()), run.present().map(version), committed)?
         };
@@ -867,8 +969,11 @@ impl VersionStore {
             let mut added: Vec<([u8; 8], usize)> = Vec::new();
             let mut rows: Vec<u8> = Vec::new();
             if let Some(run) = self.runs.read().unwrap().iter().find(|run| run.id == id) {
+                let start = seen.checked_sub(1).map_or(0, |last| run.ends[last] as usize);
+                let part = run.part(start..run.ends[len - 1] as usize)?;
                 for i in (*seen..len).filter(|&i| run.xmins[i] != REMOVED) {
-                    rows.extend_from_slice(run.row(i));
+                    let place = run.place(i);
+                    rows.extend_from_slice(&part[place.start - start..place.end - start]);
                     added.push((run.keys[i], rows.len()));
                 }
             }
@@ -1283,7 +1388,7 @@ mod tests {
         same("all versions", &readers);
         let undo = |i: u64| {
             let popped = single.pop_version_by_xmax(1, &key(i), last).unwrap();
-            assert_eq!(runs.last_in_run(1, last), Some((key(i), popped.row_bytes.to_vec())));
+            assert_eq!(runs.last_in_run(1, last).unwrap(), Some((key(i), popped.row_bytes.to_vec())));
             runs.remove_last_from_run(1, last);
         };
         (ROWS - 1000..ROWS).rev().for_each(undo);
@@ -1302,7 +1407,8 @@ mod tests {
             store.gc(txns.oldest_needed_ts(), &txns);
         }
         same("after collecting some", &readers);
-        assert_eq!(runs.runs.read().unwrap().iter().filter(|run| run.table_id == 1).count(), 6);
+        // Those of the first transaction are gone as a whole.
+        assert_eq!(runs.runs.read().unwrap().iter().filter(|run| run.table_id == 1).map(|run| run.xmax).collect::<HashSet<_>>().len(), 2);
         for id in readers.drain(..).map(|reader| reader.txn_id) {
             txns.end_read_only(id);
         }
@@ -1335,7 +1441,7 @@ mod tests {
         let mut open: Vec<Snapshot> = vec![];
         let (mut seen_small, mut seen_large) = (VersionPositions::default(), VersionPositions::default());
         let (mut added_small, mut added_large) = (HashSet::new(), HashSet::new());
-        let (mut moved, mut dropped) = (0, 0);
+        let (mut moved, mut dropped, mut in_file) = (0, 0, 0);
         for step in 0..400u64 {
             if open.len() < 4 && random(3) == 0 {
                 open.push(txns.begin());
@@ -1363,13 +1469,15 @@ mod tests {
                 }
                 changed.push(key);
             }
-            // While the transaction is open, others may move theirs.
+            // While the transaction is open, it and others may move theirs.
+            small.limit_runs(writer.txn_id);
+            in_file = in_file.max(small.runs.read().unwrap().iter().filter(|run| matches!(run.rows, RunRows::File(..))).count());
             small.move_to_disk(&txns);
             if undone {
                 for key in changed.iter().rev() {
                     for store in [&small, &large] {
                         if in_run {
-                            assert_eq!(store.last_in_run(table, writer.txn_id).map(|v| v.0.to_vec()), Some(key.clone()));
+                            assert_eq!(store.last_in_run(table, writer.txn_id).unwrap().map(|v| v.0.to_vec()), Some(key.clone()));
                             store.remove_last_from_run(table, writer.txn_id);
                         } else {
                             assert!(store.pop_version_by_xmax(table, key, writer.txn_id).is_some());
@@ -1429,7 +1537,7 @@ mod tests {
                 }
             }
         }
-        assert!(moved > 2000 && dropped > 2000, "{moved} moved, {dropped} dropped");
+        assert!(moved > 2000 && dropped > 2000 && in_file > 0, "{moved} moved, {dropped} dropped, {in_file} runs in the file");
         // A version that was never seen may have been dropped first, but nothing else may be missing.
         assert!(added_small.is_subset(&added_large) && added_small.len() > 2000);
         open.iter().for_each(|snapshot| txns.end_read_only(snapshot.txn_id));

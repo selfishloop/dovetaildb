@@ -145,3 +145,51 @@ fn transactions_see_one_state_while_versions_move_to_disk() {
     assert_eq!(number(&mut c, "SELECT sum(v) FROM a"), ROWS * 100);
     assert_eq!(c.execute_sql("PRAGMA integrity_check").unwrap().rows[0][0], Value::Text("ok".into()));
 }
+
+/// A single statement that changes many rows does not keep the old ones in memory either, while it can still
+/// be undone, and others see what was there before.
+#[test]
+fn one_large_statement_moves_old_rows_to_disk() {
+    const LIMIT: usize = 2 << 20;
+    const ROWS: i64 = 100_000;
+    for index in ["", "CREATE INDEX t_g ON t(g)", "CREATE UNIQUE INDEX t_u ON t(s); CREATE INDEX t_j ON t USING gin (j)"] {
+        let (dir, db) = open("old_disk_one", DatabaseOptions { old_versions_bytes: LIMIT, ..Default::default() });
+        let (mut w, mut r) = (Connection::new(db.clone()), Connection::new(db.clone()));
+        w.execute_sql("CREATE TABLE t(id INT PRIMARY KEY, g INT, v INT, s TEXT, j JSONB)").unwrap();
+        w.execute_sql(&format!("INSERT INTO t SELECT i, i % 100, 0, repeat('x', 100) || i, '{{\"a\": 1}}' FROM generate_series(1, {ROWS}) i")).unwrap();
+        w.execute_sql_batch(index).unwrap();
+        r.execute_sql("BEGIN ISOLATION LEVEL REPEATABLE READ").unwrap();
+        let before = |c: &mut Connection| {
+            assert_eq!(number(c, "SELECT count(*) FROM t WHERE v = 0 AND s = repeat('x', 100) || id AND g = id % 100"), ROWS, "{index}");
+            assert_eq!(number(c, "SELECT sum(id) FROM t WHERE g = 7"), (0..ROWS / 100).map(|i| i * 100 + 7).sum::<i64>(), "{index}");
+            assert_eq!(number(c, "SELECT g FROM t WHERE id = 77777"), 77);
+        };
+        before(&mut r);
+        w.execute_sql("BEGIN").unwrap();
+        w.execute_sql("UPDATE t SET v = 5 WHERE id <= 10").unwrap();
+        w.execute_sql("SAVEPOINT a").unwrap();
+        for change in ["UPDATE t SET v = v + 1", "UPDATE t SET g = g + 1, v = 2", "DELETE FROM t WHERE id % 5 <> 0"] {
+            w.execute_sql(change).unwrap();
+            // GIN indexes want each row on its own.
+            if !index.contains("gin") {
+                let (memory, disk) = (status(&mut w, "version_store_bytes"), status(&mut w, "version_store_disk_bytes"));
+                assert!(memory < 4 * LIMIT as i64, "{change}, {index}: {memory} bytes in memory, {disk} on disk");
+            }
+            before(&mut r);
+            w.execute_sql("ROLLBACK TO a").unwrap();
+            assert_eq!(number(&mut w, "SELECT sum(v) FROM t"), 50, "{change}, {index}");
+            assert_eq!(number(&mut w, "SELECT count(*) FROM t WHERE s = repeat('x', 100) || id AND g = id % 100"), ROWS, "{change}, {index}");
+        }
+        w.execute_sql("UPDATE t SET v = v + 1").unwrap();
+        w.execute_sql("ROLLBACK").unwrap();
+        before(&mut w);
+        w.execute_sql("UPDATE t SET g = g + 1").unwrap();
+        before(&mut r);
+        assert_eq!(number(&mut w, "SELECT count(*) FROM t WHERE g = 100"), ROWS / 100);
+        r.execute_sql("COMMIT").unwrap();
+        assert_eq!(number(&mut r, "SELECT count(*) FROM t WHERE g = 100"), ROWS / 100);
+        let check = w.execute_sql("PRAGMA integrity_check").unwrap().rows;
+        assert_eq!(check, [[Value::Text("ok".into())]], "{index}");
+        drop((r, w, db, dir));
+    }
+}

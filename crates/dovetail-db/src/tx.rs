@@ -595,6 +595,12 @@ impl Tx {
         let lsn = db.wal.current_lsn();
         let mut kept: Option<Arc<[u8]>> = None;
         let mut is_taken = false;
+        // Deltas for lists find their rows by the place in the undo log, so there each row needs its own.
+        let in_order = overwrite && self.is_in_order(table, key) && !entry.indexes.iter().any(|i| is_list(i));
+        if in_order {
+            db.version_store.limit_runs(snapshot.txn_id);
+        }
+        let mut in_run = false;
         let before = if !overwrite && entry.tree.try_append_rightmost(&key, row, lsn)? {
             None
         } else {
@@ -611,9 +617,12 @@ impl Tx {
                 // Readers must find the old version before it leaves the tree.
                 if kept.is_none() && xmin != snapshot.txn_id {
                     if xmax == 0 {
-                        let old: Arc<[u8]> = old.into();
-                        db.version_store.push_old_version(table, &key, xmin, snapshot.txn_id, old.clone());
-                        kept = Some(old);
+                        let row: Arc<[u8]> = old.into();
+                        in_run = in_order && db.version_store.push_to_run(table, key, xmin, snapshot.txn_id, old);
+                        if !in_run {
+                            db.version_store.push_old_version(table, &key, xmin, snapshot.txn_id, row.clone());
+                        }
+                        kept = Some(row);
                     } else if xmax != snapshot.txn_id && db.txn_mgr.active_txn_count() > 1 {
                         db.version_store.push_old_version(table, &key, xmin, xmax, old);
                     }
@@ -628,6 +637,7 @@ impl Tx {
         let in_version_store = kept.is_some();
         // Before the indexes, so that an error there undoes it.
         match &before {
+            Some(_) if in_run => self.undo_from_run(table),
             Some(old) => self.undo.push(Undo::Restore { table, key, row: old.clone(), in_version_store }),
             None => self.undo_insert(table, key, entry.indexes.is_empty()),
         }
@@ -655,6 +665,14 @@ impl Tx {
             }
             _ => self.undo.push(Undo::Delete { table, key, count: 1 }),
         }
+    }
+
+    /// To be called for each row that is replaced: if many in a row have come in the order of their keys.
+    fn is_in_order(&mut self, table: TableId, key: Key) -> bool {
+        let Some(written) = self.tables.get_mut(&table) else { return false };
+        written.ascending = if written.last < key { written.ascending + 1 } else { 0 };
+        written.last = key;
+        written.ascending >= MIN_RUN
     }
 
     /// Adds a row whose old version was put into a run to the undo log.
@@ -809,6 +827,7 @@ impl Tx {
         if keys.is_empty() {
             return Ok(0);
         }
+        db.version_store.limit_runs(self.id());
         let has_unique_index = entry.has_unique_index();
         self.write_to(db, entry)?;
         if new.is_none() {
@@ -958,10 +977,11 @@ impl Tx {
             }
             result => result?,
         }
+        let in_order = self.is_in_order(table, key);
+        if in_order {
+            db.version_store.limit_runs(snap.txn_id);
+        }
         let Some(written) = self.tables.get_mut(&table) else { return Ok(None) };
-        written.ascending = if written.last < key { written.ascending + 1 } else { 0 };
-        written.last = key;
-        let in_order = written.ascending >= MIN_RUN;
         let mut hint = std::mem::take(&mut written.hint);
         let mut done = None;
         let mut is_recorded = false;
@@ -1161,8 +1181,8 @@ impl Tx {
                 Undo::Restore { table, key, row, in_version_store } => (table, key, Some(row), in_version_store, false),
                 Undo::RestoreFromRun { table, .. } => {
                     let last = db.version_store.last_in_run(table, id);
-                    debug_assert!(last.is_some(), "the version of an open transaction is missing");
-                    let Some((key, row)) = last else { continue };
+                    debug_assert!(matches!(last, Ok(Some(_))), "the version of an open transaction is missing");
+                    let Ok(Some((key, row))) = last else { continue };
                     (table, key, Some(row.into()), true, true)
                 }
             };

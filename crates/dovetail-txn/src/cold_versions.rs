@@ -75,11 +75,11 @@ impl ColdFile {
         Ok(ColdFile(RwLock::new(TemporaryFile::new_in(dir)?)))
     }
 
-    fn write(&self, bytes: &[u8], at: u64) -> io::Result<()> {
+    pub fn write(&self, bytes: &[u8], at: u64) -> io::Result<()> {
         self.0.write().unwrap_or_else(|e| e.into_inner()).write_at(bytes, at)
     }
 
-    fn read(&self, out: &mut [u8], at: u64) -> io::Result<()> {
+    pub fn read(&self, out: &mut [u8], at: u64) -> io::Result<()> {
         match self.0.read().unwrap_or_else(|e| e.into_inner()).read_at(out, at)? {
             count if count == out.len() => Ok(()),
             _ => Err(io::ErrorKind::UnexpectedEof.into()),
