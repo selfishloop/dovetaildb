@@ -19,7 +19,7 @@ use crate::read::set;
 use crate::rules::{storage_of, Nothing, Rules};
 use crate::session::Session;
 use crate::tx::{Put, Tx};
-use crate::write::rewrite;
+use crate::write::{rewrite, Room};
 use crate::Database;
 
 /// How many statements a transaction keeps.
@@ -52,6 +52,8 @@ struct Known {
     rules: Arc<Rules>,
     nothing: Nothing,
     row: Row,
+    /// For a row that is found by its key.
+    room: Option<Room>,
 }
 
 enum Simple<'p> {
@@ -87,10 +89,12 @@ impl Known {
         let entry = catalog.by_id.get(&storage_of(table))?.clone();
         let rules = entry.rules.get()?.clone();
         let is_alone = catalog.triggers.keys().all(|(table, _)| *table != entry.id) && entry.foreign_keys().next().is_none();
+        let mut room = None;
         let is_simple = match change {
             Simple::Insert(rows) => rows.iter().flatten().all(Expr::is_immutable),
             Simple::Update(Update { plan, .. }) | Simple::Delete(Delete { plan, .. }) => {
                 let plan = plan.by_key()?;
+                room = Some(Room::new(&plan));
                 entry.indexes.is_empty()
                     && catalog.references_to(entry.id).is_empty()
                     && std::iter::once(plan.key).chain(plan.filter).chain(plan.exprs).all(Expr::is_immutable)
@@ -100,25 +104,25 @@ impl Known {
             return None;
         }
         let nothing = Nothing::new(&db.json_dict, &catalog.types);
-        Some(Known { catalog, entry, rules, nothing, row: vec![], ready })
+        Some(Known { catalog, entry, rules, nothing, row: vec![], room, ready })
     }
 
     /// Returns the number of rows, or nothing if the long way is needed.
     fn run(&mut self, db: &Database, tx: &mut Tx, params: &[Value]) -> Result<Option<u64>> {
-        let Known { ready, entry, rules, nothing, row, .. } = self;
+        let Known { ready, entry, rules, nothing, row, room, .. } = self;
         let Some((change, _)) = simple(ready) else { return Ok(None) };
         // These statements look for nothing in an index.
         tx.flush_many_deltas(db)?;
         let env = Env::without_clock(&*nothing, params);
         let rows = match change {
             Simple::Update(update) => {
-                let Some(plan) = update.plan.by_key() else { return Ok(None) };
-                return rewrite(db, tx, entry, &plan, Some((&update.columns, rules)), &env);
+                let (Some(plan), Some(room)) = (update.plan.by_key(), room) else { return Ok(None) };
+                return rewrite(db, tx, entry, &plan, Some((&update.columns, rules)), &env, room);
             }
             Simple::Delete(delete) => {
-                let Some(plan) = delete.plan.by_key() else { return Ok(None) };
+                let (Some(plan), Some(room)) = (delete.plan.by_key(), room) else { return Ok(None) };
                 tx.prepare_deletes(db);
-                return rewrite(db, tx, entry, &plan, None, &env);
+                return rewrite(db, tx, entry, &plan, None, &env, room);
             }
             Simple::Insert(rows) => rows,
         };

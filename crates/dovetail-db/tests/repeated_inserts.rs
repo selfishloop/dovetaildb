@@ -95,3 +95,39 @@ fn updates_of_narrow_and_wide_rows() {
     drop((c, db));
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// A repeated statement keeps the memory of the last row. Nothing of that row may be seen in the next one.
+#[test]
+fn updates_and_deletes_see_only_their_own_row() {
+    let (db, dir) = database("own_row");
+    let mut c = Connection::new(db.clone());
+    // The same statements, repeated and as one.
+    let statements = [
+        "UPDATE $t SET n = n + length(t) + $2 WHERE id = $1",
+        "UPDATE $t SET n = coalesce(m, -7) * 2 WHERE id = $1 AND (t IS NULL OR t LIKE '%' || $2 || '%')",
+        "UPDATE $t SET n = id, m = n WHERE id = $1 AND $2 > 0",
+        "UPDATE $t SET t = t || $2 || coalesce(m, 0) WHERE id = $1",
+        "UPDATE $t SET f = f / 2, m = m + 1 WHERE id = $1 AND f > $2",
+        "DELETE FROM $t WHERE id = $1 AND (m IS NULL OR t IS NULL OR length(t) > 1000) AND $2 = 3",
+    ];
+    for t in ["a", "b"] {
+        c.execute_sql(&format!("CREATE TABLE {t}(id INT PRIMARY KEY, n BIGINT, m BIGINT, t TEXT, f DOUBLE PRECISION)")).unwrap();
+        c.execute_sql(&format!(
+            "INSERT INTO {t} SELECT g, CASE WHEN g % 5 = 0 THEN NULL ELSE g END, CASE WHEN g % 3 = 0 THEN NULL ELSE -g END,
+                 CASE g % 4 WHEN 0 THEN NULL WHEN 1 THEN repeat('3 long ', 400) ELSE 'text ' || g END, g / 4.0 FROM generate_series(1, 200) g"
+        ))
+        .unwrap();
+    }
+    for sql in statements {
+        let one = db.prepare(&sql.replace("$t", "a")).unwrap();
+        c.execute_sql("BEGIN").unwrap();
+        let count: u64 = (1..=201).map(|i| c.execute_prepared(&one, &[Value::Int64(i), Value::Int64(3)]).unwrap().rows_affected).sum();
+        let all = sql.replace("$t", "b").replace("id = $1", "id > 0").replace("$2", "3");
+        assert_eq!(count, c.execute_sql(&all).unwrap().rows_affected, "{sql}");
+        c.execute_sql("COMMIT").unwrap();
+        let rows = |t: &str| db.execute_sql(&format!("SELECT * FROM {t} ORDER BY id")).unwrap().rows;
+        assert!(count > 0 && rows("a") == rows("b"), "{sql}");
+    }
+    drop((c, db));
+    let _ = std::fs::remove_dir_all(dir);
+}

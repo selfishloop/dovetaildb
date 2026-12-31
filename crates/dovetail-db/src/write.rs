@@ -447,35 +447,31 @@ impl Encoded {
     }
 }
 
-/// Room for some values, which needs no allocation if they are few.
-struct Slots {
-    few: [Value; Slots::FEW],
-    many: Vec<Value>,
+/// What is known of a plan for a row by its key, and memory for the values of the row.
+pub(crate) struct Room {
+    is_pure: bool,
+    /// The slots of the row that the filter and the results use.
+    used: Vec<usize>,
+    row: Row,
+    values: Vec<Value>,
 }
 
-impl Slots {
-    const FEW: usize = 8;
-
-    fn new() -> Slots {
-        Slots { few: [const { Value::Null }; Slots::FEW], many: vec![] }
-    }
-
-    /// `count` values that are NULL. Only to be called once.
-    fn take(&mut self, count: usize) -> &mut [Value] {
-        if count <= Slots::FEW {
-            return &mut self.few[..count];
+impl Room {
+    pub fn new(plan: &ByKey) -> Room {
+        let (mut is_pure, mut used) = (true, vec![]);
+        for e in plan.filter.iter().chain(&plan.exprs[1..]) {
+            is_pure &= e.is_pure();
+            e.columns(&mut |c| if !used.contains(&c) { used.push(c) });
         }
-        self.many.resize(count, Value::Null);
-        &mut self.many
+        Room { is_pure, used, row: vec![], values: vec![] }
     }
 }
 
 /// Changes or deletes the row that a plan finds by its key, in a single visit. Only for a table where
 /// nothing else has to be changed. Returns the number of rows, or nothing if it must be done step by
 /// step, which also finds out why.
-pub(crate) fn rewrite(db: &Database, tx: &mut Tx, entry: &Arc<TableEntry>, plan: &ByKey, update: Option<(&[usize], &Rules)>, env: &Env) -> Result<Option<u64>> {
-    let is_pure = || plan.filter.iter().chain(&plan.exprs[1..]).all(Expr::is_pure);
-    if update.is_some_and(|(columns, rules)| !rules.are_pure || entry.key.is_some_and(|k| columns.contains(&k))) || !is_pure() {
+pub(crate) fn rewrite(db: &Database, tx: &mut Tx, entry: &Arc<TableEntry>, plan: &ByKey, update: Option<(&[usize], &Rules)>, env: &Env, room: &mut Room) -> Result<Option<u64>> {
+    if update.is_some_and(|(columns, rules)| !rules.are_pure || entry.key.is_some_and(|k| columns.contains(&k))) || !room.is_pure {
         return Ok(None);
     }
     let Some(number) = int(&eval_owned(plan.key, &Scope::new(&[], None), env)?) else { return Ok(Some(0)) };
@@ -487,20 +483,18 @@ pub(crate) fn rewrite(db: &Database, tx: &mut Tx, entry: &Arc<TableEntry>, plan:
         let view = RowView::new(old, &entry.schema)?;
         if let Some((columns, _)) = update.filter(|(_, rules)| rules.allow_numbers()) {
             // Only the values that are used, and only the bytes that change.
-            let (mut row, mut values) = (Slots::new(), Slots::new());
-            let row = row.take(entry.schema.columns.len() + 1);
-            plan.filter.iter().chain(&plan.exprs[1..]).for_each(|e| {
-                e.columns(&mut |c| row[c] = if c < entry.schema.columns.len() { view.get_value(c).to_owned() } else { Value::Int64(number) })
-            });
+            let (count, Room { used, row, values, .. }) = (entry.schema.columns.len(), &mut *room);
+            row.resize(count + 1, Value::Null);
+            used.iter().for_each(|c| set(&mut row[*c], if *c < count { view.get_value(*c) } else { ValueRef::Int64(number) }));
             let scope = Scope::new(row, None);
             if let Some(filter) = plan.filter {
                 if filter.test(&scope, env)? != Some(true) {
                     return Ok(Rewrite::Nothing);
                 }
             }
-            let values = values.take(plan.exprs.len() - 1);
-            for (value, e) in values.iter_mut().zip(&plan.exprs[1..]) {
-                *value = eval_owned(e, &scope, env)?;
+            values.clear();
+            for e in &plan.exprs[1..] {
+                values.push(eval_owned(e, &scope, env)?);
             }
             out.clear();
             if view.push_changed(id, columns.iter().copied().zip(&*values), out) {
@@ -1063,7 +1057,7 @@ impl<'w> Writer<'w> {
         let (plan_of, start) = (&update.plan, env.profile.as_ref().map(|_| Instant::now()));
         if let Some(plan) = update.plan.by_key().filter(|_| self.changed.is_none()) {
             if is_plain {
-                if let Some(affected) = rewrite(self.cx.db, self.tx, &entry, &plan, Some((&update.columns, &rules)), env)? {
+                if let Some(affected) = rewrite(self.cx.db, self.tx, &entry, &plan, Some((&update.columns, &rules)), env, &mut Room::new(&plan))? {
                     written.affected = affected;
                     note_joint(plan_of, affected, None, start, env);
                     return Ok(written);
@@ -1164,7 +1158,7 @@ impl<'w> Writer<'w> {
         let (plan_of, start) = (&delete.plan, env.profile.as_ref().map(|_| Instant::now()));
         if let Some(plan) = delete.plan.by_key().filter(|_| self.changed.is_none()) {
             if delete.returning.is_none() && self.is_plain(&entry) {
-                if let Some(affected) = rewrite(self.cx.db, self.tx, &entry, &plan, None, env)? {
+                if let Some(affected) = rewrite(self.cx.db, self.tx, &entry, &plan, None, env, &mut Room::new(&plan))? {
                     written.affected = affected;
                     note_joint(plan_of, affected, None, start, env);
                     return Ok(written);
