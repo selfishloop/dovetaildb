@@ -40,9 +40,17 @@ const LOOKUP_ROWS: usize = 256;
 type Filter<'a> = &'a mut dyn FnMut(&Row) -> Result<bool>;
 
 /// Writes a value into a slot, whose memory is used again.
+#[inline(always)]
 pub(crate) fn set(slot: &mut Value, value: ValueRef) {
     match (slot, value) {
         (Value::Int64(old), ValueRef::Int64(new)) => *old = new,
+        (slot, value) => set_other(slot, value),
+    }
+}
+
+#[inline(never)]
+fn set_other(slot: &mut Value, value: ValueRef) {
+    match (slot, value) {
         (Value::Text(old), ValueRef::Text(new)) => new.clone_into(old),
         (Value::Blob(old), ValueRef::Blob(new))
         | (Value::Jsonb(old), ValueRef::Jsonb(new))

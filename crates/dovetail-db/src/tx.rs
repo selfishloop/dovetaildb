@@ -69,6 +69,22 @@ struct Logged {
 
 const IS_DELETE: u32 = u32::MAX;
 
+/// The creator of the last rows that were changed by key. The transaction saw it as committed, and later
+/// snapshots do so too, so that nobody has to be asked again.
+#[derive(Clone, Copy)]
+struct Settled {
+    xmin: TxnId,
+    commit_ts: Timestamp,
+    read_ts: Timestamp,
+    /// How many rows in a row it has created.
+    times: u32,
+}
+
+impl Settled {
+    /// Asking after all means finding the row twice, so that this is only for rows that have one creator.
+    const MIN_TIMES: u32 = 4;
+}
+
 /// The locks of a transaction. Neighbours that are locked after each other share an entry.
 #[derive(Default)]
 struct Locks {
@@ -198,6 +214,7 @@ pub(crate) struct Tx {
     has_written: bool,
     /// Every snapshot, also of the future, sees what was committed before this time. 0 if not asked yet.
     seen_by_all: Timestamp,
+    settled: Option<Settled>,
     row: Vec<u8>,
     /// Rows that must stay because rows of this transaction refer to them.
     shares: Vec<RowBlock>,
@@ -385,6 +402,7 @@ impl Tx {
             has_schema_lock: false,
             has_written: false,
             seen_by_all: 0,
+            settled: None,
             row: vec![],
             shares: vec![],
             exclusive: vec![],
@@ -1136,21 +1154,43 @@ impl Tx {
         let mut hint = std::mem::take(&mut written.hint);
         let mut done = None;
         let mut is_recorded = false;
-        let vis = db.txn_mgr.visibility_guard();
         let tx = &mut *self;
-        let result = entry.tree.update_near(&mut hint, &[key], db.wal.current_lsn(), |_, old, out| {
+        let mut settled = tx.settled.filter(|s| s.times >= Settled::MIN_TIMES && s.read_ts <= snap.read_ts);
+        // The states of transactions must not be locked while the page is.
+        let mut vis = settled.is_none().then(|| db.txn_mgr.visibility_guard());
+        let mut change_row = |settled: Option<Settled>, vis: Option<&VisibilityGuard>, is_other: &mut bool, old: Option<&[u8]>, out: &mut Vec<u8>| {
             let Some(old) = old else { return Ok(false) };
             let Some((xmin, xmax)) = row_xmin_xmax(old) else { return Ok(false) };
-            if xmax != 0 || vis.has_write_conflict(xmin, &snap) || !vis.is_visible(xmin, xmax, &snap) {
+            if xmax != 0 {
                 return Ok(false);
             }
+            let commit_ts = match (settled, vis) {
+                (Some(settled), _) if settled.xmin == xmin => settled.commit_ts,
+                (_, None) => {
+                    *is_other = true;
+                    return Ok(false);
+                }
+                (_, Some(vis)) => {
+                    if vis.has_write_conflict(xmin, &snap) || !vis.is_visible(xmin, xmax, &snap) {
+                        return Ok(false);
+                    }
+                    // None for rows of the transaction itself.
+                    let commit_ts = vis.commit_ts_of(xmin);
+                    if let (Some(commit_ts), false) = (commit_ts, is_recorded) {
+                        let times = tx.settled.filter(|s| s.xmin == xmin).map_or(0, |s| s.times);
+                        tx.settled = Some(Settled { xmin, commit_ts, read_ts: snap.read_ts, times: times.saturating_add(1) });
+                    }
+                    commit_ts.unwrap_or(Timestamp::MAX)
+                }
+            };
             let is_delete = match change(old, out)? {
                 Rewrite::Nothing => {
                     done = Some(false);
                     return Ok(false);
                 }
                 Rewrite::Delete => {
-                    rewrite_row_mvcc(old, tx.creator_of_deleted(&vis, xmin), snap.txn_id, out);
+                    let creator = if commit_ts < tx.seen_by_all { 0 } else { xmin };
+                    rewrite_row_mvcc(old, creator, snap.txn_id, out);
                     true
                 }
                 Rewrite::Update => false,
@@ -1175,7 +1215,18 @@ impl Tx {
                 tx.add(table, -1);
             }
             Ok(true)
-        });
+        };
+        let result = loop {
+            let mut is_other = false;
+            let result = entry.tree.update_near(&mut hint, &[key], db.wal.current_lsn(), |_, old, out| {
+                change_row(settled, vis.as_ref(), &mut is_other, old, out)
+            });
+            if !is_other {
+                break result;
+            }
+            settled = None;
+            vis = Some(db.txn_mgr.visibility_guard());
+        };
         drop(vis);
         if let Some(written) = self.tables.get_mut(&table) {
             written.hint = hint;

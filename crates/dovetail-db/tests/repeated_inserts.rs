@@ -131,3 +131,67 @@ fn updates_and_deletes_see_only_their_own_row() {
     drop((c, db));
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// A transaction remembers who has created the rows that it changes. Rows of others come in between.
+#[test]
+fn rows_of_others_between_those_of_one_creator() {
+    let (db, dir) = database("creators");
+    let mut other = Connection::new(db.clone());
+    let numbers = |c: &mut Connection| c.execute_sql("SELECT id, n FROM a ORDER BY id").unwrap().rows;
+    for (level, sql) in [
+        ("READ COMMITTED", "UPDATE a SET n = n + 100 WHERE id = $1"),
+        ("READ COMMITTED", "DELETE FROM a WHERE id = $1"),
+        ("REPEATABLE READ", "UPDATE a SET n = n + 100 WHERE id = $1"),
+        ("REPEATABLE READ", "DELETE FROM a WHERE id = $1"),
+    ] {
+        let mut c = Connection::new(db.clone());
+        c.execute_sql_batch("DROP TABLE IF EXISTS a; CREATE TABLE a(id INT PRIMARY KEY, n BIGINT)").unwrap();
+        c.execute_sql_batch("INSERT INTO a SELECT g, 0 FROM generate_series(1, 60) g").unwrap();
+        // Every seventh row has a creator of its own, 40 is gone.
+        (1..=8).for_each(|i| drop(other.execute_sql(&format!("UPDATE a SET n = {i} WHERE id = {}", i * 7)).unwrap()));
+        other.execute_sql("DELETE FROM a WHERE id = 40").unwrap();
+        // It sees the rows as they are now until the end.
+        let mut old = Connection::new(db.clone());
+        old.execute_sql("BEGIN ISOLATION LEVEL REPEATABLE READ").unwrap();
+        let before = numbers(&mut old);
+        assert_eq!(before.len(), 59);
+
+        let change = db.prepare(sql).unwrap();
+        c.execute_sql(&format!("BEGIN ISOLATION LEVEL {level}")).unwrap();
+        let mut run = |c: &mut Connection, id: i64| c.execute_prepared(&change, &[Value::Int64(id)]).map(|r| r.rows_affected);
+        for id in 1..=45 {
+            assert_eq!(run(&mut c, id).unwrap(), (id != 40) as u64, "{level}: {sql}, {id}");
+        }
+        // Its own rows once more.
+        assert_eq!(run(&mut c, 20).unwrap(), sql.starts_with("UPDATE") as u64);
+        // This one is newer than the snapshot of the transaction, or of its last statement.
+        other.execute_sql("UPDATE a SET n = 1000 WHERE id = 50").unwrap();
+        assert_eq!(run(&mut c, 48).unwrap(), 1);
+        match (level, run(&mut c, 50)) {
+            ("READ COMMITTED", result) => assert_eq!(result.unwrap(), 1),
+            (_, result) => assert_eq!(result.unwrap_err().sqlstate(), "40001"),
+        }
+        assert_eq!(numbers(&mut old), before, "{level}: {sql}");
+        c.execute_sql(if level == "READ COMMITTED" { "COMMIT" } else { "ROLLBACK" }).unwrap();
+        assert_eq!(numbers(&mut old), before, "{level}: {sql}");
+        old.execute_sql("COMMIT").unwrap();
+
+        let now = numbers(&mut other);
+        let mut expected = before;
+        expected.iter_mut().for_each(|row| row[1] = if row[0] == Value::Int64(50) { Value::Int64(1000) } else { row[1].clone() });
+        if level == "READ COMMITTED" {
+            let is_changed = |row: &Vec<Value>| matches!(row[0], Value::Int64(id) if id <= 45 || id == 48 || id == 50);
+            if sql.starts_with("DELETE") {
+                expected.retain(|row| !is_changed(row));
+            }
+            for row in expected.iter_mut().filter(|row| is_changed(row)) {
+                let more = if row[0] == Value::Int64(20) { 200 } else { 100 };
+                let Value::Int64(n) = row[1] else { panic!("{row:?}") };
+                row[1] = Value::Int64(n + more);
+            }
+        }
+        assert_eq!(now, expected, "{level}: {sql}");
+    }
+    drop((other, db));
+    let _ = std::fs::remove_dir_all(dir);
+}
