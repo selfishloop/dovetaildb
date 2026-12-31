@@ -12,10 +12,13 @@ use crate::error::{DovetailError, Result};
 #[derive(Clone)]
 pub struct Decimal(Repr);
 
+/// The tag has 8 bytes, and [`Value`](crate::Value) uses it for its own too. With one byte, the 7 behind it are
+/// copied in two parts that overlap, and the processor has to wait each time a value is moved twice.
 #[derive(Clone)]
+#[repr(u64)]
 enum Repr {
-    /// Every number that fits is kept like this.
-    Small(i128, u8),
+    /// Every number that fits is kept like this. The scale comes first, so that there is no gap.
+    Small(u8, i128),
     Big(Arc<Big>),
     /// The sign is negative.
     Infinity(bool),
@@ -56,14 +59,14 @@ impl Decimal {
     /// `mantissa / 10^scale`
     pub fn new(mantissa: i128, scale: u8) -> Self {
         if mantissa.unsigned_abs() <= SMALL_MAX && scale <= SMALL_SCALE {
-            return Self(Repr::Small(mantissa, scale));
+            return Self(Repr::Small(scale, mantissa));
         }
         let digits = big::from_u128(mantissa.unsigned_abs());
         Self(Repr::Big(Arc::new(Big { negative: mantissa < 0, scale: scale as u16, digits })))
     }
 
     pub const fn from_i64(n: i64) -> Self {
-        Self(Repr::Small(n as i128, 0))
+        Self(Repr::Small(0, n as i128))
     }
 
     /// `digits / 10^scale`, rounded if there are too many digits after the point.
@@ -75,7 +78,7 @@ impl Decimal {
         };
         if scale <= SMALL_SCALE as i32 {
             if let Some(n) = big::to_u128(&digits).filter(|n| *n <= SMALL_MAX) {
-                return Ok(Self(Repr::Small(if negative { -(n as i128) } else { n as i128 }, scale as u8)));
+                return Ok(Self(Repr::Small(scale as u8, if negative { -(n as i128) } else { n as i128 })));
             }
         }
         if big::len(&digits) > MAX_WHOLE + scale as usize {
@@ -88,7 +91,7 @@ impl Decimal {
     /// The sign, the digits and how many of them are after the point. Not for NaN and infinities.
     pub fn parts(&self) -> (bool, big::Digits, i32) {
         match &self.0 {
-            Repr::Small(n, scale) => (*n < 0, big::from_u128(n.unsigned_abs()), *scale as i32),
+            Repr::Small(scale, n) => (*n < 0, big::from_u128(n.unsigned_abs()), *scale as i32),
             Repr::Big(b) => (b.negative, b.digits.clone(), b.scale as i32),
             Repr::Infinity(_) | Repr::NaN => (false, vec![], 0),
         }
@@ -113,7 +116,7 @@ impl Decimal {
     /// -1, 0 or 1; 0 for NaN.
     pub fn signum(&self) -> i32 {
         match &self.0 {
-            Repr::Small(n, _) => n.signum() as i32,
+            Repr::Small(_, n) => n.signum() as i32,
             Repr::Big(b) if b.digits.is_empty() => 0,
             Repr::Big(b) => if b.negative { -1 } else { 1 },
             Repr::Infinity(negative) => if *negative { -1 } else { 1 },
@@ -128,7 +131,7 @@ impl Decimal {
     /// How many digits are shown after the decimal point.
     pub fn scale(&self) -> i32 {
         match &self.0 {
-            Repr::Small(_, scale) => *scale as i32,
+            Repr::Small(scale, _) => *scale as i32,
             Repr::Big(b) => b.scale as i32,
             _ => 0,
         }
@@ -137,7 +140,7 @@ impl Decimal {
     /// The digits without sign and point.
     pub fn digits(&self) -> String {
         match &self.0 {
-            Repr::Small(n, _) => n.unsigned_abs().to_string(),
+            Repr::Small(_, n) => n.unsigned_abs().to_string(),
             _ => big::to_text(&self.parts().1),
         }
     }
@@ -203,7 +206,7 @@ impl Decimal {
         if digits.len() <= 35 && (0..=SMALL_SCALE as i64).contains(&scale) {
             let n = digits.iter().fold(0i128, |n, d| n * 10 + (d - b'0') as i128);
             if n as u128 <= SMALL_MAX {
-                return Ok(Self(Repr::Small(if negative { -n } else { n }, scale as u8)));
+                return Ok(Self(Repr::Small(scale as u8, if negative { -n } else { n })));
             }
         }
         let digits = big::from_text(&digits);
@@ -226,11 +229,11 @@ impl Decimal {
         if self.scale() == scale || !self.is_finite() {
             return Ok(self.clone());
         }
-        if let (Repr::Small(n, old), true) = (&self.0, (0..=SMALL_SCALE as i32).contains(&scale)) {
+        if let (Repr::Small(old, n), true) = (&self.0, (0..=SMALL_SCALE as i32).contains(&scale)) {
             if scale > *old as i32 {
                 let power = 10i128.pow((scale - *old as i32) as u32);
                 if let Some(n) = n.checked_mul(power).filter(|n| n.unsigned_abs() <= SMALL_MAX) {
-                    return Ok(Self(Repr::Small(n, scale as u8)));
+                    return Ok(Self(Repr::Small(scale as u8, n)));
                 }
             }
         }
@@ -254,14 +257,14 @@ impl Decimal {
     /// Without zeros at the end of the digits after the point.
     pub fn normalize(&self) -> Self {
         match &self.0 {
-            Repr::Small(0, _) => Self::from_i64(0),
-            Repr::Small(n, scale) => {
+            Repr::Small(_, 0) => Self::from_i64(0),
+            Repr::Small(scale, n) => {
                 let (mut n, mut scale) = (*n, *scale);
                 while scale > 0 && n % 10 == 0 {
                     n /= 10;
                     scale -= 1;
                 }
-                Self(Repr::Small(n, scale))
+                Self(Repr::Small(scale, n))
             }
             Repr::Big(b) => {
                 let text = big::to_text(&b.digits);
@@ -275,7 +278,7 @@ impl Decimal {
     }
 
     pub fn checked_add(&self, rhs: &Self) -> Result<Self> {
-        if let (Repr::Small(a, scale1), Repr::Small(b, scale2)) = (&self.0, &rhs.0) {
+        if let (Repr::Small(scale1, a), Repr::Small(scale2, b)) = (&self.0, &rhs.0) {
             let scale = *scale1.max(scale2);
             let same = |n: &i128, old: u8| if old == scale { Some(*n) } else { n.checked_mul(10i128.pow((scale - old) as u32)) };
             if let Some(sum) = same(a, *scale1).zip(same(b, *scale2)).and_then(|(a, b)| a.checked_add(b)) {
@@ -304,7 +307,7 @@ impl Decimal {
     }
 
     pub fn checked_mul(&self, rhs: &Self) -> Result<Self> {
-        if let (Repr::Small(a, scale1), Repr::Small(b, scale2)) = (&self.0, &rhs.0) {
+        if let (Repr::Small(scale1, a), Repr::Small(scale2, b)) = (&self.0, &rhs.0) {
             if let Some(product) = a.checked_mul(*b) {
                 return Ok(Self::new(product, scale1 + scale2));
             }
@@ -362,14 +365,14 @@ impl Decimal {
         if rhs.is_zero() {
             return Err(division_by_zero());
         }
-        if let (Repr::Small(a, scale1), Repr::Small(b, scale2)) = (&self.0, &rhs.0) {
+        if let (Repr::Small(scale1, a), Repr::Small(scale2, b)) = (&self.0, &rhs.0) {
             let power = 10u128.checked_pow((scale + *scale2 as i32 - *scale1 as i32).max(-1) as u32);
             if let Some(a10) = power.and_then(|p| a.unsigned_abs().checked_mul(p)) {
                 let b10 = b.unsigned_abs();
                 let quotient = a10 / b10 + (a10 % b10 * 2 >= b10) as u128;
                 if quotient <= SMALL_MAX && scale <= SMALL_SCALE as i32 {
                     let quotient = quotient as i128;
-                    return Ok(Self(Repr::Small(if (*a < 0) != (*b < 0) { -quotient } else { quotient }, scale as u8)));
+                    return Ok(Self(Repr::Small(scale as u8, if (*a < 0) != (*b < 0) { -quotient } else { quotient })));
                 }
             }
         }
@@ -407,9 +410,9 @@ impl Decimal {
         if rhs.is_infinite() {
             return Ok(self.clone());
         }
-        if let (Repr::Small(a, scale1), Repr::Small(b, scale2)) = (&self.0, &rhs.0) {
+        if let (Repr::Small(scale1, a), Repr::Small(scale2, b)) = (&self.0, &rhs.0) {
             if scale1 == scale2 {
-                return Ok(Self(Repr::Small(a % b, *scale1)));
+                return Ok(Self(Repr::Small(*scale1, a % b)));
             }
         }
         let ((negative, a, scale1), (_, b, scale2)) = (self.parts(), rhs.parts());
@@ -420,7 +423,7 @@ impl Decimal {
 
     pub fn neg(&self) -> Self {
         Self(match &self.0 {
-            Repr::Small(n, scale) => Repr::Small(-n, *scale),
+            Repr::Small(scale, n) => Repr::Small(*scale, -n),
             Repr::Big(b) => {
                 let negative = !b.negative && !b.digits.is_empty();
                 Repr::Big(Arc::new(Big { negative, scale: b.scale, digits: b.digits.clone() }))
@@ -436,7 +439,7 @@ impl Decimal {
 
     pub fn to_f64(&self) -> f64 {
         match &self.0 {
-            Repr::Small(n, scale) if n.unsigned_abs() < 1 << 53 && *scale <= 22 => *n as f64 / 10f64.powi(*scale as i32),
+            Repr::Small(scale, n) if n.unsigned_abs() < 1 << 53 && *scale <= 22 => *n as f64 / 10f64.powi(*scale as i32),
             Repr::NaN => f64::NAN,
             Repr::Infinity(negative) => if *negative { f64::NEG_INFINITY } else { f64::INFINITY },
             _ => self.to_string().parse().expect("a decimal is a valid float"),
@@ -446,7 +449,7 @@ impl Decimal {
     /// The nearest integer, a half is rounded away from zero. `None` if it is out of range.
     pub fn to_i64(&self) -> Option<i64> {
         match self.rescale(0).ok()?.0 {
-            Repr::Small(n, _) => i64::try_from(n).ok(),
+            Repr::Small(_, n) => i64::try_from(n).ok(),
             _ => None,
         }
     }
@@ -455,7 +458,7 @@ impl Decimal {
     pub fn to_bytes_16(&self) -> Option<[u8; 16]> {
         let mut out = [0u8; 16];
         match &self.0 {
-            Repr::Small(n, scale) => {
+            Repr::Small(scale, n) => {
                 out[0] = *scale;
                 out[1..16].copy_from_slice(&n.to_le_bytes()[..15]);
             }
@@ -500,7 +503,7 @@ impl Decimal {
     }
 
     fn cmp_exact(&self, other: &Self) -> Ordering {
-        if let (Repr::Small(a, scale1), Repr::Small(b, scale2)) = (&self.0, &other.0) {
+        if let (Repr::Small(scale1, a), Repr::Small(scale2, b)) = (&self.0, &other.0) {
             if scale1 == scale2 {
                 return a.cmp(b);
             }
@@ -584,7 +587,7 @@ impl fmt::Display for Decimal {
         match self.0 {
             Repr::NaN => return write!(f, "NaN"),
             Repr::Infinity(negative) => return write!(f, "{}Infinity", if negative { "-" } else { "" }),
-            Repr::Small(n, 0) => return write!(f, "{n}"),
+            Repr::Small(0, n) => return write!(f, "{n}"),
             _ => {}
         }
         if self.is_negative() {

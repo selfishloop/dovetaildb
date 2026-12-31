@@ -135,6 +135,9 @@ pub enum Value {
     Array(Vec<u8>),
 }
 
+// Rows are kept as values, so that a larger one costs memory everywhere.
+const _: () = assert!(size_of::<Value>() == 32 && size_of::<Option<Value>>() == 32);
+
 impl Value {
     pub fn data_type(&self) -> Option<DataType> {
         match self {

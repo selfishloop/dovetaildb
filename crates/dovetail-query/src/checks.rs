@@ -47,20 +47,27 @@ impl Partners {
         Partners { column, table, key: RefCell::default(), seen: Cell::default() }
     }
 
-    /// False if the join would find nothing for this row. If most rows have a partner, looking for it
-    /// twice is not worth it.
+    /// So many rows are looked up to see if it is worth it.
+    const FIRST: u32 = 1024;
+
+    /// If most rows have a partner. Then looking for it twice is not worth it.
+    fn is_useless(&self) -> bool {
+        let (seen, found) = self.seen.get();
+        seen == Self::FIRST && found > Self::FIRST / 2
+    }
+
+    /// False if the join would find nothing for this row.
     #[inline]
     fn may_have(&self, value: &ValueRef) -> bool {
-        const FIRST: u32 = 1024;
         let ((seen, found), ValueRef::Int64(n)) = (self.seen.get(), value) else { return true };
-        if seen == FIRST && found > FIRST / 2 {
+        if self.is_useless() {
             return true;
         }
         let mut key = self.key.borrow_mut();
         key.clear();
         push_key(&Value::Int64(*n), &mut key);
         let has_partner = self.table.has_key(&key);
-        if seen < FIRST {
+        if seen < Self::FIRST {
             self.seen.set((seen + 1, found + has_partner as u32));
         }
         has_partner
@@ -94,6 +101,11 @@ impl Check {
             (Test::Like { like, negated }, ValueRef::Text(text)) => Ok(Some(like.matches(text)? != *negated)),
             _ => Ok(None),
         }
+    }
+
+    /// If it turned out to be only a shortcut that does not pay. The rows are right without it.
+    pub fn is_useless(&self) -> bool {
+        matches!(&self.test, Test::Partner(partners) if partners.is_useless())
     }
 
     fn new(scan: &Scan, condition: &Expr, env: &Env) -> Option<Check> {

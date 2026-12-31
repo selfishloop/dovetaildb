@@ -11,6 +11,7 @@ use dovetail_json::{DjbRef, JsonKeyDict};
 use dovetail_query::array::Array;
 use dovetail_query::by_index::{is_in, IndexGroup, IndexStep, NullRows};
 use dovetail_query::cast::Names;
+use dovetail_query::checks::Check;
 use dovetail_query::eval::{Database as QueryDatabase, Emit, ScanRequest};
 use dovetail_query::fulltext::TsQuery;
 use dovetail_query::plan::{Access, Limit, Relation, Row, Table};
@@ -62,6 +63,8 @@ struct Reader<'r> {
     entry: &'r TableEntry,
     snapshot: &'r Snapshot,
     request: &'r ScanRequest<'r>,
+    /// Those of the request that are still worth it.
+    checks: &'r [Check],
     found: Vec<Found>,
     bytes: Vec<u8>,
     /// How many rows are kept at once.
@@ -79,26 +82,33 @@ impl Reader<'_> {
         }
     }
 
+    /// If the conditions that need only the stored bytes hold, or `None` if the filter must tell.
+    /// Not a part of [`Reader::keep`], which is faster without it for the many scans that have none.
+    #[inline(never)]
+    fn check(&self, view: &RowView) -> Result<Option<bool>> {
+        for check in self.checks {
+            match check.holds(&view.get_value(check.column))? {
+                Some(true) => {}
+                Some(false) => {
+                    self.request.removed.set(self.request.removed.get() + 1);
+                    return Ok(Some(false));
+                }
+                None => return Ok(None),
+            }
+        }
+        Ok(Some(true))
+    }
+
     /// Keeps a row, if the filter accepts it or cannot run yet, or gives it out at once.
     #[inline]
     fn keep(&mut self, key: i64, view: &RowView, bytes: &[u8], row: &mut Row, filter: Filter, emit: Emit) -> Result<()> {
         let (first, rest) = self.request.columns.split_at(self.request.filter_columns);
         // A version that is not in the tree is always checked.
         let mut is_sure = self.unsure.as_ref().is_some_and(|unsure| !unsure.contains(&key));
-        if !self.request.checks.is_empty() {
-            is_sure = true;
-            for check in self.request.checks {
-                match check.holds(&view.get_value(check.column))? {
-                    Some(true) => {}
-                    Some(false) => {
-                        self.request.removed.set(self.request.removed.get() + 1);
-                        return Ok(());
-                    }
-                    None => {
-                        is_sure = false;
-                        break;
-                    }
-                }
+        if !self.checks.is_empty() {
+            match self.check(view)? {
+                Some(false) => return Ok(()),
+                holds => is_sure = holds.is_some(),
             }
         }
         self.request.is_sure.set(is_sure);
@@ -181,6 +191,9 @@ impl Reader<'_> {
         let mut visible = None;
         while !cursor.done {
             check_query_canceled()?;
+            if let Some((_, others)) = self.checks.split_last().filter(|(last, _)| last.is_useless()) {
+                self.checks = others;
+            }
             let mut result = Ok(());
             {
                 let vis = db.txn_mgr.visibility_guard();
@@ -561,7 +574,7 @@ impl QueryDatabase for Part<'_> {
     }
 
     fn scan(&self, request: &ScanRequest, row: &mut Row, filter: Filter, emit: Emit) -> Result<()> {
-        let mut reader = Reader { db: self.db, entry: self.entry, snapshot: self.snapshot, request, found: vec![], bytes: vec![], room: request.wanted.map_or(FIRST_ROWS, |n| n.clamp(1, FIRST_ROWS)), is_done: false, unsure: None };
+        let mut reader = Reader { db: self.db, entry: self.entry, snapshot: self.snapshot, request, checks: request.checks, found: vec![], bytes: vec![], room: request.wanted.map_or(FIRST_ROWS, |n| n.clamp(1, FIRST_ROWS)), is_done: false, unsure: None };
         reader.scan(self.start.as_deref(), self.end.as_deref(), row, filter, emit)
     }
 
@@ -797,7 +810,7 @@ impl Database {
         filter: Filter,
         emit: Emit,
     ) -> Result<()> {
-        let mut reader = Reader { db: self, entry, snapshot, request, found: vec![], bytes: vec![], room: request.wanted.map_or(FIRST_ROWS, |n| n.clamp(1, FIRST_ROWS)), is_done: false, unsure: None };
+        let mut reader = Reader { db: self, entry, snapshot, request, checks: request.checks, found: vec![], bytes: vec![], room: request.wanted.map_or(FIRST_ROWS, |n| n.clamp(1, FIRST_ROWS)), is_done: false, unsure: None };
         let type_of = |column: usize| request.table.type_of(column);
         let padded = with_blanks(request.table, request.access)?;
         let keys = match padded.as_ref().unwrap_or(request.access) {
