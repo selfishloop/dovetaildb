@@ -327,7 +327,9 @@ impl Reader<'_> {
             // In the place of the id.
             start.extend_from_slice(&[0; 8]);
             // A value that is too long for a key may stand for others, too.
-            if index.has_whole_values(schema, &columns[..equal.len()], &start) {
+            let is_text = |c: usize| schema.layouts.get(c).is_some_and(|layout| layout.data_type == DataType::Text);
+            let is_whole = |(value, c): (&Value, &usize)| matches!(value, Value::Text(text) if is_text(*c) && index.has_room_for(text));
+            if equal.iter().zip(&columns).all(is_whole) || index.has_whole_values(schema, &columns[..equal.len()], &start) {
                 // All keys have the values that they are looked for with.
                 columns.truncate(columns.iter().rposition(|c| wanted.contains(c) && !is_key(*c)).map_or(0, |last| last + 1));
             }

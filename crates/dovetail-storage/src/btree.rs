@@ -1163,6 +1163,22 @@ fn leaf_split_key17(left: &mut Page, right: &mut Page, added: Option<(&[u8], usi
 
 // ---------- Internal Page Helpers ----------
 // Header extra: bytes 32..36 = leftmost_child (PageId)
+/// Shortens the first key of a page as far as it still lies behind the last one of the page before. An inner
+/// page then has room for many more long keys, so that the tree has fewer levels.
+#[cold]
+#[inline(never)]
+fn shorten_separator(separator: &mut Vec<u8>, before: &Page) {
+    /// Shorter keys are not worth it.
+    const LONG: usize = 24;
+    let count = before.slot_count() as usize;
+    if separator.len() <= LONG || count == 0 {
+        return;
+    }
+    let last = leaf_entry_key(before, count - 1);
+    let same = last.as_slice().iter().zip(&*separator).take_while(|(a, b)| a == b).count();
+    separator.truncate(same + 1);
+}
+
 // Internal tuple at `slot.offset`: [ child_page_id: u32 | sep_key_bytes (key_len) ]
 
 #[inline]
@@ -2392,11 +2408,12 @@ impl BTree {
         let (right_id, mut right_leaf) = self.pool.new_page(PageType::BTreeLeaf)?;
         // Then the leaf is only split, and there is room at the next try.
         let is_only_split = is_within_key17(&leaf, key);
-        let (promoted_key, split_replaced_ovf) = if is_only_split {
+        let (mut promoted_key, split_replaced_ovf) = if is_only_split {
             (leaf_split_key17(&mut leaf, &mut right_leaf, None), None)
         } else {
             leaf_split_and_insert(&mut leaf, &mut right_leaf, key, stored_value, val_kind, upsert)?
         };
+        shorten_separator(&mut promoted_key, &leaf);
         if lsn > leaf.lsn() {
             leaf.set_lsn(lsn);
         }
@@ -3569,6 +3586,75 @@ mod tests {
     use super::*;
     use crate::pager::Pager;
     use crate::row::{decode_i64_key, encode_i64_key};
+
+    /// Long keys that differ early, late, or only in their length, added and deleted in any order.
+    #[test]
+    fn long_keys_have_short_separators() {
+        let path = std::env::temp_dir().join(format!("dovetail_btree_separators_{}.dtdb", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let pool = Arc::new(BufferPool::new(Arc::new(Pager::open(&path).unwrap()), 4096));
+        let mut random = 7u64;
+        let mut next = || {
+            random ^= random << 13;
+            random ^= random >> 7;
+            random ^= random << 17;
+            random
+        };
+        for shape in 0..4 {
+            for in_order in [true, false] {
+                let make = |n: u64| -> Vec<u8> {
+                    let digits = format!("{:016x}", n.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+                    match shape {
+                        0 => digits.repeat(50).into_bytes(),
+                        1 => ["the same ".repeat(80), digits].concat().into_bytes(),
+                        2 => vec![b'x'; n as usize % 2000 + 1],
+                        _ => [&digits.as_bytes()[..n as usize % 16 + 1], &[0xFF; 900][..n as usize % 900]].concat(),
+                    }
+                };
+                let mut keys: Vec<Vec<u8>> = (0..3000).map(|_| make(next() % 100_000)).collect();
+                if in_order {
+                    keys.sort();
+                }
+                let tree = BTree::create(pool.clone()).unwrap();
+                let mut expected = std::collections::BTreeMap::new();
+                for (i, key) in keys.iter().enumerate() {
+                    let value = format!("value {i}").into_bytes();
+                    tree.insert(key, &value, 1, true).unwrap();
+                    expected.insert(key.clone(), value);
+                    if i % 5 == 4 {
+                        let gone = &keys[next() as usize % i];
+                        assert_eq!(tree.delete(gone, 1).unwrap(), expected.remove(gone).is_some());
+                    }
+                }
+                assert_eq!(tree.verify_integrity("separators", true), Vec::<String>::new(), "{shape} {in_order}");
+                for key in &keys {
+                    assert_eq!(tree.get(key).unwrap(), expected.get(key).cloned(), "{shape} {in_order}");
+                    for near in [&key[..key.len() - 1], &[&key[..], b"0"].concat()] {
+                        assert_eq!(tree.get(near).unwrap(), expected.get(near).cloned(), "{shape} {in_order}");
+                    }
+                }
+                for _ in 0..100 {
+                    let (a, b) = (make(next() % 100_000), make(next() % 100_000));
+                    let mut found = vec![];
+                    tree.scan_range(Some(&a), Some(&b), |k, v| {
+                        found.push((k.to_vec(), v.to_vec()));
+                        true
+                    })
+                    .unwrap();
+                    let wanted: Vec<_> = expected.iter().filter(|(k, _)| **k >= a && **k < b).map(|(k, v)| (k.clone(), v.clone())).collect();
+                    assert!(found == wanted, "{shape} {in_order}");
+                }
+                if shape == 0 {
+                    // Not one inner page for about every 16 leaves.
+                    let is_inner = |id: &PageId| pool.fetch_page_read(*id).unwrap().page_type() == Some(PageType::BTreeInternal);
+                    let (pages, inner) = (tree.all_pages().unwrap(), tree.all_pages().unwrap().iter().filter(|id| is_inner(id)).count());
+                    assert!(pages.len() > 100 && inner == 1, "{inner} of {}", pages.len());
+                }
+            }
+        }
+        drop(pool);
+        let _ = std::fs::remove_file(&path);
+    }
 
     #[test]
     fn keys_are_found_with_gaps_and_without() {

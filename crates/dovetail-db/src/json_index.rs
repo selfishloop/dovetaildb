@@ -774,6 +774,11 @@ impl JsonIndex {
         self.walk_key::<true>(schema, columns, key, visit)
     }
 
+    /// If a text of a column that is a text is whole in a key.
+    pub(crate) fn has_room_for(&self, text: &str) -> bool {
+        self.longest.is_none_or(|longest| text.len() + 2 <= longest)
+    }
+
     /// If the values of the columns are whole in a key. Does not look at the characters of texts.
     pub(crate) fn has_whole_values(&self, schema: &TableSchema, columns: &[usize], key: &[u8]) -> bool {
         self.walk_key::<false>(schema, columns, key, |_, _| {}).is_some()
