@@ -123,6 +123,35 @@ fn the_same_answers_as_from_the_table() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// An index on a single column has no keys for rows with NULL, but they are a group too.
+#[test]
+fn null_is_a_group_of_an_index() {
+    let (dir, db) = open("null_group");
+    let mut c = Connection::new(db.clone());
+    for (ty, value) in [("TEXT", "'k' || g % 5"), ("NAME", "'k' || g % 5"), ("INT", "g % 5"), ("DATE", "date '2026-01-01' + g % 5"), ("NUMERIC", "g % 5 * 0.5")] {
+        for index in ["CREATE UNIQUE INDEX ON t (k, id)", "CREATE INDEX ON t (k)", "CREATE INDEX ON t (k) INCLUDE (id)", "CREATE INDEX ON t (k DESC)"] {
+            c.execute_sql(&format!("DROP TABLE IF EXISTS t; CREATE TABLE t (id INT PRIMARY KEY, k {ty}); {index}")).unwrap();
+            let mut check = |change: &str| {
+                c.execute_sql(change).unwrap();
+                for more in ["", ", count(k), min(k), max(k)"] {
+                    let sql = |table: &str| format!("SELECT k, count(*){more} FROM {table} t GROUP BY k ORDER BY k");
+                    let (found, expected) = (c.execute_sql(&sql("t")).unwrap().rows, c.execute_sql(&sql("(SELECT * FROM t OFFSET 0)")).unwrap().rows);
+                    assert_eq!(found, expected, "{ty}, {index}, {change}: {more}");
+                }
+            };
+            check(&format!("INSERT INTO t SELECT g, {value} FROM generate_series(1, 3000) g"));
+            check("INSERT INTO t VALUES (5000, NULL)");
+            check("INSERT INTO t SELECT g, NULL FROM generate_series(6001, 7000) g");
+            check("UPDATE t SET k = NULL WHERE id < 10");
+            check("DELETE FROM t WHERE k IS NULL");
+            check("REINDEX TABLE t");
+            check("UPDATE t SET k = NULL");
+        }
+    }
+    drop((c, db));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[test]
 fn totals_stay_the_same_while_others_move_values() {
     let (dir, db) = open("totals");

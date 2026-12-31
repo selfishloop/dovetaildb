@@ -794,12 +794,17 @@ impl Database {
         const ROWS_PER_CHECK: usize = 1 << 16;
         let (schema, index) = (&entry.schema, &entry.indexes[index]);
         let columns = &index.columns()[..count];
-        // One of an older file, on a single column, has no rows with NULL.
-        let has_nulls = index.has_null_marks() || matches!(index.kind, JsonIndexKind::CompositeBTree { .. });
-        if !columns.iter().all(|c| index.has_value_of(schema, *c) && (has_nulls || !table.columns[*c].nullable)) {
+        // One on a single column has no keys for rows with NULL. It can only tell that there are none.
+        let has_nulls = matches!(index.kind, JsonIndexKind::CompositeBTree { .. });
+        let may_be_null = !has_nulls && columns.iter().any(|c| table.columns[*c].nullable);
+        if !columns.iter().all(|c| index.has_value_of(schema, *c)) || (may_be_null && !index.has_null_marks()) {
             return Ok(false);
         }
         let Some(settled) = index.settled_keys(snapshot, &self.txn_mgr) else { return Ok(false) };
+        // Every row that the snapshot sees with NULL has got its mark before.
+        if may_be_null && index.has_any_null_mark()? {
+            return Ok(false);
+        }
         let (start, end) = index.key_range(&[], None, None);
         // The part of the keys that each group has in common, one after the other, with their ends.
         let (mut bytes, mut groups, mut last) = (Vec::<u8>::new(), Vec::<(usize, i64)>::new(), 0);

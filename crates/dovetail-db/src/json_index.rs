@@ -719,6 +719,16 @@ impl JsonIndex {
         self.with_nulls
     }
 
+    /// If a row has had NULL since the index was built. It need not have it still.
+    pub(crate) fn has_any_null_mark(&self) -> Result<bool> {
+        let mut has_any = false;
+        self.tree.scan_range(Some(&[0x00]), Some(&[0x01]), |_, _| {
+            has_any = true;
+            false
+        })?;
+        Ok(has_any)
+    }
+
     /// The mark that a row needs.
     fn null_mark_for(&self, schema: &TableSchema, pk_be: &[u8; 8], row_bytes: &[u8]) -> Result<Option<[u8; 17]>> {
         let is_needed = self.with_nulls && RowView::new(row_bytes, schema)?.is_null(self.json_col_idx) && self.row_matches_predicate(schema, row_bytes)?;
