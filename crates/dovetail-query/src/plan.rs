@@ -741,7 +741,7 @@ pub struct Scan {
     pub access: Access<Expr>,
     pub order: Option<Order>,
     pub filter: Option<Expr>,
-    /// What is left to do if the keys of an index on expressions show that their conditions hold.
+    /// What is left to do if the keys of an index show that conditions hold.
     pub by_keys: Option<Box<ByKeys>>,
     /// If nothing that is done with a row needs the database, so that rows can be used where they are.
     pub in_place: bool,

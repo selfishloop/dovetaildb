@@ -35,6 +35,18 @@ fn queries() -> Vec<[String; 2]> {
         ("b", "f = 2.5"),
         ("s", "lower(s) = 'k7'"),
         ("a", "a = 78 AND n + 1 > 5"),
+        ("d", "'2026-03-20' <= d"),
+        ("d", "'2026-01-07' > d AND d <> '2026-01-03'"),
+        ("a", "a > 100 AND a <= 140 AND a > 120 AND a < 139"),
+        ("a", "a BETWEEN 180 AND 100"),
+        ("a", "a > 4990 AND a < NULL::int"),
+        ("a", "a >= 100 AND a < 180 AND s < 'k3'"),
+        ("a", "a < 40 OR a = 45"),
+        ("n", "g = 4 AND n <= 10"),
+        ("n", "g = 4 AND n < 10 AND n >= 4 AND s > 'k5'"),
+        ("n", "g > 4 AND n = 10"),
+        ("at", "g = 2 AND at >= '2026-01-02' AND at < '2026-01-03'"),
+        ("at", "g = 2 AND at::date = '2026-01-02'"),
     ];
     let mut all = vec![];
     for (column, condition) in conditions {

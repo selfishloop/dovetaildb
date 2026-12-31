@@ -930,10 +930,10 @@ fn prune(plan: &mut Plan, wanted: Option<&Slots>, uses: &Uses, once: bool) {
     own_subqueries(plan, uses);
 }
 
-/// What is left to read and to check if an index on expressions has the values that they must have. Only for
-/// types whose keys hold the whole value.
+/// What is left to read and to check if the keys of an index show that conditions hold. Only for types whose
+/// keys hold the whole value.
 fn by_keys(scan: &Scan, wanted: &Slots) -> Option<ByKeys> {
-    let Access::Index { index, equal, .. } = &scan.access else { return None };
+    let Access::Index { index, equal, low, high } = &scan.access else { return None };
     let index = &scan.table.indexes[*index];
     let is_exact = |ty: &SqlType| {
         use SqlType::*;
@@ -952,10 +952,33 @@ fn by_keys(scan: &Scan, wanted: &Slots) -> Option<ByKeys> {
                 }
         })
     };
+    // Numbers and times in columns. All rows between the ends of a range have the values that it asks for.
+    let is_number = |ty: &SqlType| {
+        use SqlType::*;
+        matches!(ty, Int2 | Int4 | Int8 | Date | Time(_) | Timestamp(_) | TimestampTz(_))
+    };
+    let holds = |c: &Expr| {
+        let Expr::Compare { op, left, right } = c else { return false };
+        if *op == CompareOp::Eq && (is_known(left, right) || is_known(right, left)) {
+            return true;
+        }
+        [(left, *op, right), (right, op.flipped(), left)].into_iter().any(|(own, op, value)| {
+            let at = index.columns.iter().position(|c| **own == Expr::Column(scan.offset + c));
+            let Some(at) = at.filter(|at| index.kind == IndexKind::BTree && is_number(scan.table.type_of(index.columns[*at]))) else {
+                return false;
+            };
+            let is_end = |end: &Limit<Expr>, with: CompareOp, without: CompareOp| {
+                at == equal.len() && end.as_ref().is_some_and(|(end, inclusive)| *end == **value && op == if *inclusive { with } else { without })
+            };
+            op == CompareOp::Eq && equal.get(at) == Some(&**value)
+                || is_end(low, CompareOp::Ge, CompareOp::Gt)
+                || is_end(high, CompareOp::Le, CompareOp::Lt)
+        })
+    };
     let (mut conditions, count) = (vec![], scan.table.columns.len());
     scan.filter.clone()?.split(&mut conditions);
     let before = conditions.len();
-    conditions.retain(|c| !matches!(c, Expr::Compare { op: CompareOp::Eq, left, right } if is_known(left, right) || is_known(right, left)));
+    conditions.retain(|c| !holds(c));
     // The plans of subqueries are only made ready in the filter itself.
     if conditions.len() == before || conditions.iter().any(Expr::has_subquery) {
         return None;

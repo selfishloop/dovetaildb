@@ -346,6 +346,9 @@ impl Reader<'_> {
         // Numbers and times are always whole.
         let is_plain = |c: &usize| index.has_value_of(schema, *c) && schema.layouts[*c].data_type != DataType::Text;
         let is_plain = columns.iter().all(is_plain);
+        if is_plain && !columns.iter().any(|c| wanted.contains(c) && !is_key(*c)) {
+            columns.clear();
+        }
         let (mut bytes, mut ends, mut is_whole) = (vec![], vec![], true);
         index.current_keys().scan_range(Some(&start), end.as_deref(), |key, _| {
             is_whole = bytes.len() < MOST_BYTES && (is_plain || index.has_whole_values(schema, &columns, key));
