@@ -463,8 +463,8 @@ pub(crate) struct Client {
     /// When the transaction began.
     now: i64,
     repeats: Repeats,
-    /// The last row of [`Client::read_direct`], whose memory is used again.
-    row: Vec<Value>,
+    /// The last rows of [`Client::read_direct`], whose memory is used again.
+    rows: Vec<Vec<Value>>,
     /// If the transaction has run a query or changed something, which fixes its isolation.
     has_run: bool,
     /// Savepoints with the settings that had been changed before.
@@ -530,7 +530,7 @@ impl Client {
             tx: None,
             now: 0,
             repeats: Repeats::default(),
-            row: vec![],
+            rows: vec![],
             has_run: false,
             savepoints: vec![],
             is_implicit: false,
@@ -940,7 +940,7 @@ impl Client {
         })
     }
 
-    /// Reads a row by its key if the statement does nothing else. Returns false if it must run as usual.
+    /// Reads a row by its key, or the first rows of a table, if the statement does nothing else. Returns false if it must run as usual.
     pub fn read_direct(&mut self, db: &Database, prepared: &PreparedStatement, args: Args, sink: &mut dyn Sink) -> Result<bool> {
         let ready = match &*prepared.ready.lock().unwrap() {
             Some(ready) if ready.direct.is_some() && self.session.profile.borrow().is_none() => ready.clone(),
@@ -955,6 +955,7 @@ impl Client {
         }
         check_query_canceled()?;
         self.renew(db);
+        let registered;
         let snapshot = {
             let catalog = db.catalog.read().unwrap();
             if catalog.version != ready.version || !direct.is_current() {
@@ -963,16 +964,24 @@ impl Client {
             match &self.tx {
                 Some(tx) if tx.catalog.is_some() || !Arc::ptr_eq(&tx.begun_with, &catalog) => return Ok(false),
                 Some(tx) => tx.snapshot,
+                None if direct.needs_registered_snapshot() => {
+                    registered = db.txn_mgr.read_snapshot();
+                    *registered
+                }
                 None => db.txn_mgr.read_only_snapshot(),
             }
         };
-        if !direct.read(db, &snapshot, params, &mut self.row)? {
-            return Ok(false);
-        }
+        let Some(count) = direct.read(db, &snapshot, params, &mut self.rows)? else { return Ok(false) };
         let columns = columns(&ready.work);
         sink.start(columns)?;
-        Giver::new(db, sink, columns).give(&mut self.row, &Plain(db.json_dict()))?;
-        forget_large(&mut self.row);
+        let mut giver = Giver::new(db, sink, columns);
+        for row in &mut self.rows[..count] {
+            if !giver.give(row, &Plain(db.json_dict()))? {
+                break;
+            }
+        }
+        drop(giver);
+        self.rows[..count].iter_mut().for_each(forget_large);
         if self.tx.is_none() {
             self.end_statement(db, true);
         }

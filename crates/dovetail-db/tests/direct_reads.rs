@@ -201,3 +201,113 @@ fn next_to_writers_no_row_is_missing() {
     });
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// `LIMIT` on a whole table has a short way too. The other query has the same meaning and cannot take it.
+fn first(c: &mut Connection, limit: i64) -> Vec<Vec<Value>> {
+    let fixed = c.prepare(&format!("SELECT t, id, n, d FROM a LIMIT {limit}")).unwrap();
+    let given = c.prepare("SELECT t, id, n, d FROM a LIMIT $1").unwrap();
+    let other = c.execute_sql(&format!("SELECT t, id, n, d FROM a WHERE id IS NOT NULL AND (n IS NULL OR n = n) ORDER BY id LIMIT {limit}")).unwrap();
+    for _ in 0..3 {
+        let a = c.execute_prepared(&fixed, &[]).unwrap();
+        let b = c.execute_prepared(&given, &[int(limit)]).unwrap();
+        assert_eq!((&a.columns, &a.types, &a.rows), (&other.columns, &other.types, &other.rows), "{limit}");
+        assert_eq!(b.rows, other.rows, "{limit}");
+        let (mut cursor, mut rows) = (c.open_prepared_cursor(&fixed, &[]).unwrap(), vec![]);
+        loop {
+            let chunk = cursor.next_chunk(0).unwrap();
+            if chunk.is_empty() {
+                break;
+            }
+            rows.extend(chunk);
+        }
+        assert_eq!(rows, other.rows, "{limit}");
+    }
+    other.rows
+}
+
+#[test]
+fn the_first_rows_are_those_of_the_ordinary_way() {
+    let (dir, db) = open("first");
+    let mut c = Connection::new(db.clone());
+    let mut other = Connection::new(db.clone());
+    c.execute_sql("CREATE TABLE a (id BIGINT PRIMARY KEY, n INT, f DOUBLE PRECISION, t TEXT, d NUMERIC(12, 2), b BOOLEAN, day DATE)").unwrap();
+    assert!(first(&mut c, 10).is_empty());
+    c.execute_sql("DROP TABLE a").unwrap();
+    fill(&mut c);
+    for limit in [1, 2, 10, 99, 100, 101, 1999, 2000, 5000, 0] {
+        assert_eq!(first(&mut c, limit).len() as i64, limit.min(2000));
+    }
+    assert_eq!(c.execute_sql("SELECT id FROM a LIMIT -1").unwrap_err().sqlstate(), "2201W");
+    let q = c.prepare("SELECT id FROM a LIMIT $1").unwrap();
+    assert_eq!(c.execute_prepared(&q, &[int(5)]).unwrap().rows.len(), 5);
+    assert_eq!(c.execute_prepared(&q, &[int(-1)]).unwrap_err().sqlstate(), "2201W");
+    assert_eq!(c.execute_prepared(&q, &[Value::Null]).unwrap().rows.len(), 2000);
+
+    for level in ["READ COMMITTED", "REPEATABLE READ", "SERIALIZABLE"] {
+        c.execute_sql(&format!("BEGIN ISOLATION LEVEL {level}")).unwrap();
+        let before = first(&mut c, 20);
+        other.execute_sql("UPDATE a SET n = n + 1000 WHERE id < 6").unwrap();
+        other.execute_sql("DELETE FROM a WHERE id = 7").unwrap();
+        other.execute_sql("INSERT INTO a (id, t) VALUES (-5, 'before all')").unwrap();
+        assert_eq!(first(&mut c, 20) != before, level == "READ COMMITTED", "{level}");
+        // Its own changes, and their end.
+        c.execute_sql("SAVEPOINT s").unwrap();
+        let before = first(&mut c, 20);
+        c.execute_sql("UPDATE a SET t = 'mine' WHERE id = 9").unwrap();
+        c.execute_sql("DELETE FROM a WHERE id = 10").unwrap();
+        c.execute_sql("INSERT INTO a (id, t) VALUES (-9, 'new')").unwrap();
+        assert_eq!(first(&mut c, 20)[0][1], int(-9));
+        assert_ne!(first(&mut other, 20)[0][1], int(-9));
+        c.execute_sql("ROLLBACK TO s").unwrap();
+        assert_eq!(first(&mut c, 20), before);
+        c.execute_sql("COMMIT").unwrap();
+        other.execute_sql("DELETE FROM a WHERE id = -5").unwrap();
+        other.execute_sql("INSERT INTO a (id, n) VALUES (7, 7)").unwrap();
+    }
+
+    // Many deleted rows at the beginning.
+    other.execute_sql("DELETE FROM a WHERE id < 1900").unwrap();
+    assert_eq!(first(&mut c, 10)[0][1], int(1900));
+    other.execute_sql("TRUNCATE a").unwrap();
+    assert!(first(&mut c, 10).is_empty());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Transfers between the first rows: no row is missing or twice, and the sum of all is always the same.
+#[test]
+fn the_first_rows_next_to_writers_are_one_state() {
+    let (dir, db) = open("first_writers");
+    let mut c = Connection::new(db.clone());
+    // Several pages, so that rows change between them.
+    c.execute_sql("CREATE TABLE a (id BIGINT PRIMARY KEY, n BIGINT, t TEXT)").unwrap();
+    c.execute_sql("INSERT INTO a SELECT g, 100, repeat(md5(g::text), 20) FROM generate_series(1, 100) g").unwrap();
+    let stop = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        for _ in 0..3 {
+            let (db, stop) = (db.clone(), &stop);
+            scope.spawn(move || {
+                let mut c = Connection::new(db);
+                let q = c.prepare("SELECT id, n, t FROM a LIMIT 100").unwrap();
+                while !stop.load(Ordering::Relaxed) {
+                    let rows = c.execute_prepared(&q, &[]).unwrap().rows;
+                    let ids: Vec<Value> = rows.iter().map(|r| r[0].clone()).collect();
+                    assert_eq!(ids, (1..=100).map(int).collect::<Vec<_>>());
+                    let sum: i64 = rows.iter().map(|r| if let Value::Int64(n) = r[1] { n } else { panic!() }).sum();
+                    assert_eq!(sum, 10_000);
+                }
+            });
+        }
+        let start = std::time::Instant::now();
+        let mut i = 0;
+        while start.elapsed().as_secs() < 4 {
+            i += 1;
+            let (from, to) = (i * 37 % 100 + 1, i * 61 % 100 + 1);
+            c.execute_sql_batch(&format!("BEGIN; UPDATE a SET n = n - 1 WHERE id = {from}; UPDATE a SET n = n + 1 WHERE id = {to}; COMMIT")).unwrap();
+            if i % 20 == 0 {
+                c.execute_sql_batch(&format!("BEGIN; DELETE FROM a WHERE id = {from}; INSERT INTO a SELECT {from}, 10000 - sum(n), 'again' FROM a; COMMIT")).unwrap();
+            }
+        }
+        stop.store(true, Ordering::Relaxed);
+    });
+    let _ = std::fs::remove_dir_all(dir);
+}
