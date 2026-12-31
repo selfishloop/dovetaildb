@@ -15,6 +15,9 @@ const WAL_MAGIC: &[u8; 8] = b"DTWAL001";
 /// while keeping small databases compact (high-throughput workloads can raise via `DatabaseOptions`).
 pub const DEFAULT_PREALLOC_BYTES: u64 = 256 * 1024;
 
+/// A large transaction starts to bring its records to the disk each time that it has written so many.
+const EARLY_SYNC_BYTES: u64 = 4 * 1024 * 1024;
+
 /// The longest time that a flush leader waits for more commits.
 const MAX_GATHER_TIME: Duration = Duration::from_millis(1);
 
@@ -581,6 +584,7 @@ impl WalManager {
             let mut prev_lsn = 0u64;
             let mut cur_lsn = first_lsn;
 
+            let start = disk.write_pos;
             let write_segment = |file: &mut File,
                                  disk_pos: &mut u64,
                                  prealloc: &mut u64,
@@ -597,8 +601,10 @@ impl WalManager {
                 };
                 let needed_end = *disk_pos + to_write.len() as u64 + 8;
                 if needed_end > *prealloc {
+                    // The longer it gets, the larger the steps: on Windows each of them makes the sync slower.
                     const GROW_STEP: u64 = 1024 * 1024;
-                    let rounded = ((needed_end + GROW_STEP - 1) / GROW_STEP) * GROW_STEP;
+                    let step = (needed_end - start).clamp(GROW_STEP, 16 * GROW_STEP) / GROW_STEP * GROW_STEP;
+                    let rounded = needed_end.div_ceil(step) * step;
                     file.set_len(rounded)?;
                     *prealloc = rounded;
                 }
@@ -609,22 +615,40 @@ impl WalManager {
                 Ok(())
             };
 
-            for chunk_idx in 0..record_count {
-                chunk_buf.clear();
-                feed_chunk(chunk_idx, cur_lsn, prev_lsn, &mut chunk_buf)?;
-                if !chunk_buf.is_empty() {
-                    write_segment(
-                        file,
-                        &mut disk.write_pos,
-                        &mut disk.prealloc_size,
-                        self.encryption_key.as_ref(),
-                        &chunk_buf,
-                        &self.total_wal_bytes_written,
-                    )?;
+            std::thread::scope(|scope| -> Result<()> {
+                let mut early = None;
+                let mut synced_to = disk.write_pos;
+                for chunk_idx in 0..record_count {
+                    chunk_buf.clear();
+                    feed_chunk(chunk_idx, cur_lsn, prev_lsn, &mut chunk_buf)?;
+                    if !chunk_buf.is_empty() {
+                        write_segment(
+                            file,
+                            &mut disk.write_pos,
+                            &mut disk.prealloc_size,
+                            self.encryption_key.as_ref(),
+                            &chunk_buf,
+                            &self.total_wal_bytes_written,
+                        )?;
+                    }
+                    prev_lsn = cur_lsn;
+                    cur_lsn += 1;
+                    // On Windows this made commits slower.
+                    if cfg!(not(windows)) && self.sync_mode == SyncMode::Full && disk.write_pos - synced_to >= EARLY_SYNC_BYTES {
+                        synced_to = disk.write_pos;
+                        // If it still syncs what came before, the next one takes this along.
+                        let (tell, _) = early.get_or_insert_with(|| self.sync_early(scope));
+                        let _ = tell.try_send(());
+                    }
                 }
-                prev_lsn = cur_lsn;
-                cur_lsn += 1;
-            }
+                if let Some((tell, thread)) = early {
+                    drop(tell);
+                    if let Some(thread) = thread {
+                        thread.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic))?;
+                    }
+                }
+                Ok(())
+            })?;
 
             // Encode final CommitTxn record + 8-byte zero sentinel and sync once.
             chunk_buf.clear();
@@ -663,6 +687,26 @@ impl WalManager {
         drop(g_post);
         io_res?;
         Ok(commit_lsn)
+    }
+
+    /// Starts a thread that brings to the disk what is in the log, each time that it is told to. The
+    /// sync at the end still covers everything and only gets shorter, so it does not matter if there
+    /// is no thread. But an error of the thread has to fail the commit: the sync at the end may not
+    /// report it again. The thread has a file handle of its own, so that it holds up no writes.
+    #[allow(clippy::type_complexity)]
+    fn sync_early<'s>(
+        &'s self,
+        scope: &'s std::thread::Scope<'s, '_>,
+    ) -> (std::sync::mpsc::SyncSender<()>, Option<std::thread::ScopedJoinHandle<'s, std::io::Result<()>>>) {
+        let (tell, told) = std::sync::mpsc::sync_channel(1);
+        let thread = std::thread::Builder::new().name("dovetail-log-sync".into()).spawn_scoped(scope, move || {
+            let Ok(file) = OpenOptions::new().write(true).open(&self.path) else { return Ok(()) };
+            while told.recv().is_ok() {
+                sync_file_data(&file)?;
+            }
+            Ok(())
+        });
+        (tell, thread.ok())
     }
 
     /// Appends a batch of payloads belonging to one transaction atomically into the WAL staging buffer
@@ -1125,6 +1169,39 @@ mod tests {
                 }
                 wal = open(tail);
             }
+        }
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// A commit that is so large that it goes to the disk while it is still written.
+    #[test]
+    fn large_commits_are_complete() {
+        let path = std::env::temp_dir().join(format!("dovetail_wal_large_{}.dtwal", std::process::id()));
+        const CHUNKS: usize = 3 * EARLY_SYNC_BYTES as usize / 100_000;
+        for key in [None, Some([7; 32])] {
+            let _ = std::fs::remove_file(&path);
+            let wal = WalManager::open_with_key_and_tail(&path, SyncMode::Full, 1, 64 * 1024, key, None).unwrap();
+            let put = |i: usize| WalPayload::PutRow { table_id: 1, key: (i as u64).to_be_bytes().to_vec(), value: vec![i as u8; 100_000] };
+            wal.append_batch_and_commit(1, &[put(0)]).unwrap();
+            let commit = |txn, fails_at| {
+                wal.commit_chunked_batch(txn, CHUNKS, |i, lsn, previous, out| {
+                    if i == fails_at {
+                        return Err(DovetailError::WalError("no more rows".into()));
+                    }
+                    WalRecord::encode_ref_into(lsn, txn, previous, &put(i), out);
+                    Ok(())
+                })
+            };
+            commit(2, usize::MAX).unwrap();
+            assert!(commit(3, CHUNKS - 1).is_err());
+            drop(wal);
+            let mut found = vec![];
+            crate::recovery::replay_wal_batches_with_key(&path, 0, key.as_ref(), |_, txn, rows| {
+                found.extend(rows.iter().map(|_| txn));
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(found, [vec![1], vec![2; CHUNKS]].concat());
         }
         let _ = std::fs::remove_file(&path);
     }
