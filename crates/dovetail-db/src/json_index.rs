@@ -770,7 +770,16 @@ impl JsonIndex {
 
     /// Reads the values of the columns back from a key, for those that [`Self::has_value_of`] accepts.
     /// Returns how many bytes of the key they take, or `None` if one of them is not whole.
-    pub(crate) fn values_of_key<'k>(&self, schema: &TableSchema, columns: &[usize], key: &'k [u8], mut visit: impl FnMut(usize, ValueRef<'k>)) -> Option<usize> {
+    pub(crate) fn values_of_key<'k>(&self, schema: &TableSchema, columns: &[usize], key: &'k [u8], visit: impl FnMut(usize, ValueRef<'k>)) -> Option<usize> {
+        self.walk_key::<true>(schema, columns, key, visit)
+    }
+
+    /// If the values of the columns are whole in a key. Does not look at the characters of texts.
+    pub(crate) fn has_whole_values(&self, schema: &TableSchema, columns: &[usize], key: &[u8]) -> bool {
+        self.walk_key::<false>(schema, columns, key, |_, _| {}).is_some()
+    }
+
+    fn walk_key<'k, const WITH_TEXTS: bool>(&self, schema: &TableSchema, columns: &[usize], key: &'k [u8], mut visit: impl FnMut(usize, ValueRef<'k>)) -> Option<usize> {
         let whole = key.len() - 8;
         let mut key = &key[..whole];
         if matches!(self.kind, JsonIndexKind::CompositeBTree { .. }) {
@@ -806,7 +815,7 @@ impl JsonIndex {
                     if self.longest.is_some_and(|longest| end + 2 > longest) {
                         return None;
                     }
-                    if ty == Some(DataType::Text) {
+                    if WITH_TEXTS && ty == Some(DataType::Text) {
                         visit(*column, ValueRef::Text(std::str::from_utf8(&rest[..end]).ok()?));
                     }
                     &rest[end + 1..]
@@ -862,7 +871,8 @@ impl JsonIndex {
 
     /// What the keys of all rows start with whose first columns have these values.
     pub(crate) fn key_prefix(&self, values: &[Value]) -> Vec<u8> {
-        let mut key = Vec::with_capacity(32);
+        let long = |v: &Value| if let Value::Text(s) = v { s.len() } else { 0 };
+        let mut key = Vec::with_capacity(32 + values.iter().map(long).sum::<usize>());
         if matches!(self.kind, JsonIndexKind::CompositeBTree { .. }) {
             key.push(0x05);
         }

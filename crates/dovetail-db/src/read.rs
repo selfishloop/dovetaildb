@@ -321,20 +321,26 @@ impl Reader<'_> {
         }
         let Some(settled) = index.settled_keys(self.snapshot, &self.db.txn_mgr) else { return Ok(false) };
         let mut columns = index.columns();
-        let (start, end) = index.key_range(equal, limit(low), limit(high));
-        // A value that is too long for a key may stand for others, too.
-        let is_exact = || index.values_of_key(schema, &columns[..equal.len()], &[&start[..], &[0; 8]].concat(), |_, _| {}).is_some();
-        if low.is_none() && high.is_none() && is_exact() {
-            // All keys have the values that they are looked for with.
-            columns.truncate(columns.iter().rposition(|c| wanted.contains(c) && !is_key(*c)).map_or(0, |last| last + 1));
+        let (mut start, end) = index.key_range(equal, limit(low), limit(high));
+        if low.is_none() && high.is_none() {
+            let len = start.len();
+            // In the place of the id.
+            start.extend_from_slice(&[0; 8]);
+            // A value that is too long for a key may stand for others, too.
+            if index.has_whole_values(schema, &columns[..equal.len()], &start) {
+                // All keys have the values that they are looked for with.
+                columns.truncate(columns.iter().rposition(|c| wanted.contains(c) && !is_key(*c)).map_or(0, |last| last + 1));
+            }
+            start.truncate(len);
         }
         // Numbers and times are always whole.
         let is_plain = |c: &usize| index.has_value_of(schema, *c) && schema.layouts[*c].data_type != DataType::Text;
         let is_plain = columns.iter().all(is_plain);
         let (mut bytes, mut ends, mut is_whole) = (vec![], vec![], true);
         index.current_keys().scan_range(Some(&start), end.as_deref(), |key, _| {
-            is_whole = bytes.len() < MOST_BYTES && (is_plain || index.values_of_key(schema, &columns, key, |_, _| {}).is_some());
-            bytes.extend_from_slice(key);
+            is_whole = bytes.len() < MOST_BYTES && (is_plain || index.has_whole_values(schema, &columns, key));
+            // Often only the id is needed.
+            bytes.extend_from_slice(if columns.is_empty() { &key[key.len() - 8..] } else { key });
             ends.push(bytes.len());
             is_whole
         })?;
@@ -355,11 +361,13 @@ impl Reader<'_> {
             let key = &bytes[start..end];
             start = end;
             let id = decode_i64_key(&key[key.len() - 8..]);
-            index.values_of_key(schema, &columns, key, |c, value| {
-                if is_wanted.get(c) == Some(&true) {
-                    set(&mut row[request.offset + c], value);
-                }
-            });
+            if !columns.is_empty() {
+                index.values_of_key(schema, &columns, key, |c, value| {
+                    if is_wanted.get(c) == Some(&true) {
+                        set(&mut row[request.offset + c], value);
+                    }
+                });
+            }
             if let Some(c) = id_column {
                 row[request.offset + c] = Value::Int64(id);
             }
