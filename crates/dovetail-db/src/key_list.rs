@@ -40,6 +40,8 @@ const FIRST_BLOCK: usize = 1 << 10;
 const MAX_BLOCK: usize = 1 << 20;
 /// Keys that take more memory are written to a file, as with `maintenance_work_mem` in PostgreSQL.
 pub(crate) const MOST_BYTES: usize = if cfg!(debug_assertions) { 1 << 20 } else { 64 << 20 };
+/// Keys with more bytes on average are long.
+const LONG_KEY: usize = 128;
 /// So much of a part is read or written at once.
 const PIECE: usize = 128 << 10;
 /// So many keys are given at once.
@@ -143,7 +145,9 @@ impl KeyList {
     /// Moves everything to the file if it takes too much memory.
     #[inline]
     pub fn limit(&mut self) -> Result<()> {
-        if self.memory() <= MOST_BYTES { Ok(()) } else { self.spill() }
+        // Long keys are sorted and written quickly, so there is no need for much memory.
+        let most = if self.capacity / LONG_KEY > self.keys.len() { MOST_BYTES / 8 } else { MOST_BYTES };
+        if self.memory() <= most { Ok(()) } else { self.spill() }
     }
 
     #[cold]
