@@ -773,9 +773,43 @@ impl Tx {
     /// caller must undo the statement.
     pub fn write_many(&mut self, db: &Database, entry: &Arc<TableEntry>, keys: &[Key], new: Option<(&[u8], &[usize])>) -> Result<u64> {
         debug_assert!(keys.is_empty() || entry.indexes.is_empty());
+        self.change_many(db, entry, keys, new, &mut |_, _| Ok(()))
+    }
+
+    /// Deletes rows like [`Self::write_many`], but the table may have any indexes that [`Self::can_delete_many`]
+    /// accepts. `deleted` gets every row that was there; it must not use the database.
+    pub fn delete_many(&mut self, db: &Database, entry: &Arc<TableEntry>, keys: &[Key], deleted: &mut dyn FnMut(Key, &[u8]) -> Result<()>) -> Result<u64> {
+        debug_assert!(Self::can_delete_many(entry));
+        let mut gone: Vec<Vec<Vec<u8>>> = vec![vec![]; entry.indexes.len()];
+        let count = self.change_many(db, entry, keys, None, &mut |key, row| {
+            for (index, gone) in entry.indexes.iter().zip(&mut gone) {
+                index.push_keys(&entry.schema, &key, row, gone)?;
+            }
+            deleted(key, row)
+        })?;
+        let lsn = db.wal.current_lsn();
+        for (index, gone) in entry.indexes.iter().zip(gone) {
+            index.remove_keys(gone, lsn)?;
+        }
+        Ok(count)
+    }
+
+    pub fn can_delete_many(entry: &TableEntry) -> bool {
+        !entry.indexes.iter().any(|index| is_list(index))
+    }
+
+    fn change_many(
+        &mut self,
+        db: &Database,
+        entry: &Arc<TableEntry>,
+        keys: &[Key],
+        new: Option<(&[u8], &[usize])>,
+        deleted: &mut dyn FnMut(Key, &[u8]) -> Result<()>,
+    ) -> Result<u64> {
         if keys.is_empty() {
             return Ok(0);
         }
+        let has_unique_index = entry.has_unique_index();
         self.write_to(db, entry)?;
         if new.is_none() {
             self.prepare_deletes(db);
@@ -856,6 +890,16 @@ impl Tx {
             }
             if recorded == Some(i) {
                 return Ok(true);
+            }
+            if let (Some(old), None) = (old, new) {
+                if has_unique_index {
+                    let (locks, shards) = (&mut tx.locks, &mut tx.lock_shards);
+                    db.lock_unique_keys(entry, &key, Some(old), None, snap.txn_id, None, |(table, key), shard| {
+                        locks.push(table, key);
+                        *shards |= 1 << shard;
+                    })?;
+                }
+                deleted(key, old)?;
             }
             tx.log(entry, key, new.map(|_| &out[..]))?;
             // Snapshot readers must find the old version before it leaves the tree.
@@ -1132,7 +1176,7 @@ impl Tx {
                     _ => false,
                 };
                 if !has_more || inserted.len() >= MAX_KEYS {
-                    let _ = entry.tree.delete_batch_8(&inserted, lsn);
+                    let _ = entry.tree.delete_batch(&inserted, lsn);
                     inserted.clear();
                 }
                 continue;

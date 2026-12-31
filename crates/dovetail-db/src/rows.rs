@@ -598,7 +598,7 @@ impl Database {
         Ok(deleted)
     }
 
-    /// High-throughput atomic batch delete by primary key: 1 streaming WAL commit + 1 `BTree::delete_batch_8`.
+    /// High-throughput atomic batch delete by primary key: 1 streaming WAL commit + 1 `BTree::delete_batch`.
     pub fn delete_batch_i64(&self, table_id: TableId, pks: &[i64]) -> Result<usize> {
         let _op = self.ops.enter();
         self.ensure_writable()?;
@@ -681,7 +681,7 @@ impl Database {
             }
             drop(applying);
             if !self.txn_mgr.has_snapshots() {
-                entry.tree.delete_batch_8(&keys, lsn)?;
+                entry.tree.delete_batch(&keys, lsn)?;
             }
             count
         };

@@ -2410,10 +2410,10 @@ impl BTree {
         }
     }
 
-    /// Deletes a batch of 8-byte keys with leaf-latch locality caching (e.g. transaction `ROLLBACK`!).
+    /// Deletes a batch of keys, fastest in their order, with leaf-latch locality caching (e.g. transaction `ROLLBACK`!).
     /// Consecutive keys on the same leaf page are deleted under a SINGLE leaf latch without re-traversing
     /// the B+Tree root/internal pages.
-    pub fn delete_batch_8(&self, keys: &[[u8; 8]], lsn: Lsn) -> Result<usize> {
+    pub fn delete_batch<K: AsRef<[u8]>>(&self, keys: &[K], lsn: Lsn) -> Result<usize> {
         if keys.is_empty() {
             return Ok(0);
         }
@@ -2423,6 +2423,7 @@ impl BTree {
         let mut cached_leaf: Option<(PageId, crate::buffer_pool::PageWriteGuard<'_>)> = None;
 
         for k in keys {
+            let k = k.as_ref();
             // Fast path: check if key is already on our currently latched leaf page!
             if let Some((_, ref mut leaf)) = cached_leaf {
                 let (del, ovf) = leaf_delete(leaf, k);
@@ -2439,8 +2440,8 @@ impl BTree {
                 // Check if key could still belong to this leaf (if not, drop latch and locate target leaf)
                 let cnt = leaf.slot_count() as usize;
                 let in_leaf_bounds = cnt > 0
-                    && k.as_slice() >= leaf_entry_key(leaf, 0).as_slice()
-                    && k.as_slice() <= leaf_entry_key(leaf, cnt - 1).as_slice();
+                    && k >= leaf_entry_key(leaf, 0).as_slice()
+                    && k <= leaf_entry_key(leaf, cnt - 1).as_slice();
                 if in_leaf_bounds {
                     continue; // Key genuinely doesn't exist in tree
                 }

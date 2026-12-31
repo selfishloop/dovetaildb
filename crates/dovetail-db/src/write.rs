@@ -11,10 +11,11 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use dovetail_common::stack;
-use dovetail_common::{DovetailError, Result, SqlType, TableId, Value};
+use dovetail_common::{check_query_canceled, DovetailError, Result, SqlType, TableId, Value};
 use dovetail_query::analyze::write::{Arbiter, Change, Delete, Insert, Main, Merge, MergeStep, OnConflict, Returning, Update, Work};
 use dovetail_query::analyze::view::ViewCheck;
 use dovetail_query::analyze::{Analyzer, Query};
+use dovetail_query::array::Array;
 use dovetail_query::eval::{eval_owned, Env, Scope};
 use dovetail_query::exec::{collect, run};
 use dovetail_query::plan::{ByKey, Expr, Plan, Row, SubqueryKind, Table};
@@ -37,6 +38,8 @@ use crate::tx::{conflict, Key, Put, Rewrite, Tx};
 const MAX_DEPTH: usize = 16;
 /// Rows that are written at once if nothing else has to be done for them.
 const CHUNK: usize = 4096;
+/// Rows that refer to one of so many others are looked for at once.
+const LOST_ROWS: usize = 65536;
 
 /// Names and types of the rows that a statement returns.
 pub(crate) fn columns(work: &Work) -> &[(String, SqlType)] {
@@ -95,8 +98,10 @@ pub(crate) struct Written {
 enum Event {
     /// Rows refer to another one, which must exist.
     Needs { child: Arc<TableEntry>, constraint: usize, keys: Vec<Key>, values: Vec<Value> },
-    /// The row that others may refer to is gone or has other values.
-    Lost { child: Arc<TableEntry>, constraint: usize, parent: Arc<TableEntry>, old: Vec<Value>, new: Option<Vec<Value>> },
+    /// The row that others may refer to has other values.
+    Lost { child: Arc<TableEntry>, constraint: usize, parent: Arc<TableEntry>, old: Vec<Value>, new: Vec<Value> },
+    /// Rows that others may refer to are gone. `old` has the values of all of them, one row after the other.
+    Gone { child: Arc<TableEntry>, constraint: usize, parent: Arc<TableEntry>, old: Vec<Value> },
     /// Another row had the same unique key as this one.
     Same { table: Arc<TableEntry>, index: usize, key: Key },
     After { table: Arc<TableEntry>, triggers: Vec<Arc<Trigger>>, old: Option<Rc<Row>>, new: Option<Rc<Row>> },
@@ -477,8 +482,10 @@ pub(crate) fn rewrite(db: &Database, tx: &mut Tx, entry: &Arc<TableEntry>, plan:
 struct Known {
     compiled: RefCell<HashMap<u32, Arc<Compiled>>>,
     /// The foreign keys that refer to a table, by its number.
-    references: RefCell<HashMap<u32, Rc<Vec<(Arc<TableEntry>, usize)>>>>,
+    references: RefCell<HashMap<u32, Rc<References>>>,
 }
+
+type References = (Vec<(Arc<TableEntry>, usize)>, bool);
 
 pub(crate) struct Writer<'w> {
     cx: &'w Context<'w>,
@@ -1089,24 +1096,20 @@ impl<'w> Writer<'w> {
             let mut keys = vec![];
             run(&delete.plan, None, env, false, &mut |row| {
                 let key = key_in(row)?;
-                if !is_plain {
-                    written.affected += self.delete_row(&entry, key, false)?.is_some() as u64;
-                    return Ok(true);
-                }
                 keys.push(key);
                 if keys.len() == CHUNK {
-                    written.affected += self.tx.write_many(self.cx.db, &entry, &keys, None)?;
+                    written.affected += self.delete_rows(&entry, &keys)?;
                     keys.clear();
                 }
                 Ok(true)
             })?;
-            written.affected += self.tx.write_many(self.cx.db, &entry, &keys, None)?;
+            written.affected += self.delete_rows(&entry, &keys)?;
             return Ok(written);
         }
         let rows = self.target_rows(&delete.plan, env)?;
-        if rows.len() > 1 && delete.returning.is_none() && self.changed.is_none() && self.is_plain(&entry) {
+        if rows.len() > 1 && delete.returning.is_none() && self.changed.is_none() {
             let keys: Vec<Key> = rows.into_iter().map(|(key, _)| key).collect();
-            written.affected = self.tx.write_many(self.cx.db, &entry, &keys, None)?;
+            written.affected = self.delete_rows(&entry, &keys)?;
             return Ok(written);
         }
         let needs_old = delete.returning.is_some();
@@ -1328,9 +1331,47 @@ impl<'w> Writer<'w> {
 
     /// Deletes a row and returns it, or an empty one unless `needs_old`. The result is `None` if there is
     /// no such row anymore.
+    /// Deletes rows and does what has to be done for each. Returns how many there were.
+    fn delete_rows(&mut self, entry: &Arc<TableEntry>, keys: &[Key]) -> Result<u64> {
+        let mut count = 0;
+        if keys.len() == 1 || self.has_triggers(entry) || !Tx::can_delete_many(entry) {
+            for key in keys {
+                count += self.delete_row(entry, *key, false)?.is_some() as u64;
+            }
+            return Ok(count);
+        }
+        // Only the columns that others refer to.
+        let references = self.references_to(entry);
+        let mut columns = vec![];
+        for (child, constraint) in &references.0 {
+            columns.extend(&foreign_key(child, *constraint)?.ref_columns);
+        }
+        columns.sort_unstable();
+        columns.dedup();
+        let mut gone: Vec<(Key, Row)> = vec![];
+        for keys in keys.chunks(CHUNK) {
+            count += self.tx.delete_many(self.cx.db, entry, keys, &mut |key, row| {
+                if !columns.is_empty() {
+                    let view = RowView::new(row, &entry.schema)?;
+                    let mut old = vec![Value::Null; entry.schema.columns.len()];
+                    columns.iter().for_each(|c| old[*c] = view.get_value(*c).to_owned());
+                    gone.push((key, old));
+                }
+                Ok(())
+            })?;
+            for (key, old) in gone.drain(..) {
+                self.lose(entry, key, &old, None)?;
+            }
+        }
+        Ok(count)
+    }
+
+    fn has_triggers(&self, entry: &TableEntry) -> bool {
+        self.cx.catalog.triggers.keys().any(|(table, _)| *table == entry.id)
+    }
+
     fn delete_row(&mut self, entry: &Arc<TableEntry>, key: Key, needs_old: bool) -> Result<Option<Row>> {
-        let has_triggers = self.cx.catalog.triggers.keys().any(|(table, _)| *table == entry.id);
-        if !needs_old && !has_triggers && self.cx.catalog.references_to(entry.id).is_empty() {
+        if !needs_old && !self.has_triggers(entry) && self.cx.catalog.references_to(entry.id).is_empty() {
             return Ok(self.tx.delete(self.cx.db, entry, key)?.then(Row::new));
         }
         let Some(old) = self.read(entry, key)? else { return Ok(None) };
@@ -1467,15 +1508,26 @@ impl<'w> Writer<'w> {
         }
     }
 
-    /// Others may refer to the old values of the row, which has been changed already.
-    fn lose(&mut self, entry: &Arc<TableEntry>, key: Key, old: &Row, new: Option<&Row>) -> Result<()> {
+    /// The foreign keys that refer to a table. `true` if rows that go with it take nothing else with them, so
+    /// that it does not matter which of several tables comes first.
+    fn references_to(&self, entry: &TableEntry) -> Rc<References> {
         let known = self.known.references.borrow().get(&entry.id).cloned();
-        let references = known.unwrap_or_else(|| {
-            let found = Rc::new(self.cx.catalog.references_to(entry.id));
+        known.unwrap_or_else(|| {
+            let all = self.cx.catalog.references_to(entry.id);
+            let is_simple = all.iter().all(|(child, constraint)| {
+                let action = foreign_key(child, *constraint).map(|f| f.on_delete);
+                matches!(action, Ok(ForeignKeyAction::Cascade)) && !self.has_triggers(child) && self.cx.catalog.references_to(child.id).is_empty()
+            });
+            let found = Rc::new((all, is_simple));
             self.known.references.borrow_mut().insert(entry.id, found.clone());
             found
-        });
-        for (child, constraint) in references.iter() {
+        })
+    }
+
+    /// Others may refer to the old values of the row, which has been changed already.
+    fn lose(&mut self, entry: &Arc<TableEntry>, key: Key, old: &Row, new: Option<&Row>) -> Result<()> {
+        let references = self.references_to(entry);
+        for (child, constraint) in references.0.iter() {
             let (child, constraint) = (child.clone(), *constraint);
             let foreign = foreign_key(&child, constraint)?;
             let values = pick(old, &foreign.ref_columns);
@@ -1486,6 +1538,18 @@ impl<'w> Writer<'w> {
             if self.tx.is_shared(self.cx.db, entry, key) {
                 return Err(conflict());
             }
+            let Some(new) = new else {
+                let before = if references.1 { references.0.len() } else { 1 };
+                let mut last = self.queue.iter_mut().rev().take(before).map_while(|event| match event {
+                    Event::Gone { child, constraint, parent, old } if Arc::ptr_eq(parent, entry) => Some((child, *constraint, old)),
+                    _ => None,
+                });
+                match last.find(|(c, i, _)| *i == constraint && Arc::ptr_eq(c, &child)) {
+                    Some((_, _, old)) => old.extend(values),
+                    None => self.queue.push_back(Event::Gone { child, constraint, parent: entry.clone(), old: values }),
+                }
+                continue;
+            };
             self.queue.push_back(Event::Lost { child, constraint, parent: entry.clone(), old: values, new });
         }
         Ok(())
@@ -1521,12 +1585,25 @@ impl<'w> Writer<'w> {
                 Event::Lost { child, constraint, parent, old, new } => {
                     let own = &child.constraints[constraint];
                     let foreign = foreign_key(&child, constraint)?;
-                    let action = if new.is_some() { foreign.on_update } else { foreign.on_delete };
                     // Only the check waits, never what follows from the change.
-                    if action == ForeignKeyAction::NoAction && self.waits(&child, own) {
-                        self.tx.deferred.push((child.id, own.name.clone()), parent.id, Check::Lost { old, new });
+                    if foreign.on_update == ForeignKeyAction::NoAction && self.waits(&child, own) {
+                        self.tx.deferred.push((child.id, own.name.clone()), parent.id, Check::Lost { old, new: Some(new) });
                     } else {
-                        self.follow(&child, constraint, &parent, &old, new)?;
+                        self.follow(&child, constraint, &parent, &old, Some(new))?;
+                    }
+                }
+                Event::Gone { child, constraint, parent, old } => {
+                    let own = &child.constraints[constraint];
+                    let foreign = foreign_key(&child, constraint)?;
+                    let rows = old.chunks(foreign.columns.len());
+                    if foreign.on_delete == ForeignKeyAction::NoAction && self.waits(&child, own) {
+                        for old in rows {
+                            self.tx.deferred.push((child.id, own.name.clone()), parent.id, Check::Lost { old: old.to_vec(), new: None });
+                        }
+                    } else if rows.len() == 1 || !self.follow_all(&child, constraint, &parent, &old)? {
+                        for old in rows {
+                            self.follow(&child, constraint, &parent, old, None)?;
+                        }
                     }
                 }
                 Event::Same { table, index, key } => {
@@ -1547,7 +1624,8 @@ impl<'w> Writer<'w> {
     }
 
     /// The keys of rows with these values in the columns, as they are committed now or in this
-    /// transaction. `types` are those of the values.
+    /// transaction. `types` are those of the values. A single array stands for any of its items if the column is
+    /// none itself.
     fn find(&mut self, entry: &Arc<TableEntry>, columns: &[usize], values: &[Value], types: Vec<SqlType>) -> Result<Vec<Key>> {
         let db = self.cx.db;
         // Only GIN and full-text indexes may be behind, and those do not find equal values.
@@ -1569,6 +1647,12 @@ impl<'w> Writer<'w> {
                     left: Box::new(Ast::Column { table: None, name: entry.schema.columns[*c].name.clone(), at: At::NOWHERE }),
                     op: BinaryOp::Eq,
                     right: Box::new(Ast::Param(i + 1)),
+                });
+                let equal = equal.map(|e| match (e, &id.2[0]) {
+                    (Ast::BinaryOp { left, op, right }, SqlType::Array(_)) if !matches!(entry.columns[columns[0]].ty, SqlType::Array(_)) => {
+                        Ast::Quantified { expr: left, op, array: right, all: false }
+                    }
+                    (e, _) => e,
                 });
                 let all = equal.reduce(|a, b| Ast::BinaryOp { left: Box::new(a), op: BinaryOp::And, right: Box::new(b) });
                 let stmt = DeleteStmt {
@@ -1649,6 +1733,34 @@ impl<'w> Writer<'w> {
         let db = self.cx.db;
         let snapshot = Snapshot { txn_id: self.tx.id(), read_ts: db.txn_mgr.current_commit_ts() };
         db.read_row(entry, &key, &snapshot, |row| pick_from(row, columns))
+    }
+
+    /// [`Self::follow`] for many rows that are gone, if it is possible to do it for all of them together, else it
+    /// does nothing and returns false.
+    fn follow_all(&mut self, child: &Arc<TableEntry>, constraint: usize, parent: &Arc<TableEntry>, old: &[Value]) -> Result<bool> {
+        use SqlType::{Date, Int2, Int4, Int8, Text, Timestamp, TimestampTz, Uuid, Varchar};
+        let foreign = foreign_key(child, constraint)?;
+        let ([column], [of]) = (&foreign.columns[..], &foreign.ref_columns[..]) else { return Ok(false) };
+        let (own, ty) = (&child.columns[*column].ty, &parent.columns[*of].ty);
+        if ![own, ty].iter().all(|ty| matches!(ty, Int2 | Int4 | Int8 | Text | Varchar(_) | Uuid | Date | Timestamp(_) | TimestampTz(_))) {
+            return Ok(false);
+        }
+        // Before the first one is deleted, since looking for them is fastest while nobody has changed the table.
+        let mut keys = vec![];
+        for some in old.chunks(LOST_ROWS) {
+            check_query_canceled()?;
+            let any = Array::from_items(some.to_vec()).into_value();
+            keys.extend(self.find(child, &[*column], &[any], vec![SqlType::Array(Box::new(ty.clone()))])?);
+        }
+        if keys.is_empty() {
+            return Ok(true);
+        }
+        if foreign.on_delete != ForeignKeyAction::Cascade || self.has_triggers(child) {
+            return Ok(false);
+        }
+        keys.sort_unstable();
+        self.delete_rows(child, &keys)?;
+        Ok(true)
     }
 
     /// Does what a foreign key wants after the row that it refers to has changed or gone.

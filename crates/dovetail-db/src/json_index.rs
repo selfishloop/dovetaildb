@@ -1331,6 +1331,17 @@ impl JsonIndex {
         Ok(())
     }
 
+    /// Adds the keys of a row that is deleted, for [`Self::remove_keys`]. Not for indexes of lists.
+    pub(crate) fn push_keys(&self, schema: &TableSchema, pk_be: &[u8; 8], row_bytes: &[u8], keys: &mut Vec<Vec<u8>>) -> Result<()> {
+        self.extract_keys_for_row(schema, pk_be, row_bytes, keys).map(|_| ())
+    }
+
+    pub(crate) fn remove_keys(&self, mut keys: Vec<Vec<u8>>, lsn: u64) -> Result<()> {
+        self.keys_change();
+        keys.sort_unstable();
+        self.tree.delete_batch(&keys, lsn).map(|_| ())
+    }
+
     /// Removes stale index entries for a deleted or overwritten row!
     pub fn unindex_row(
         &self,

@@ -54,6 +54,88 @@ fn kept_lookups_follow_the_tables() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// Many rows are deleted and followed together. The same must be left as if they went one by one.
+#[test]
+fn many_rows_go_like_single_ones() {
+    let (dir, db) = open("many");
+    let (mut c, mut old) = (Connection::new(db.clone()), Connection::new(db.clone()));
+    let setup = "CREATE SCHEMA S; SET search_path = S;
+         CREATE TABLE p (id INT PRIMARY KEY, code TEXT UNIQUE, a INT, b INT, up INT REFERENCES p ON DELETE CASCADE, UNIQUE (a, b));
+         CREATE INDEX ON p (up); CREATE INDEX ON p (a) WHERE a > 3;
+         CREATE TABLE k (id INT PRIMARY KEY, pid BIGINT REFERENCES p ON DELETE CASCADE, code TEXT REFERENCES p (code) ON DELETE CASCADE, u TEXT UNIQUE);
+         CREATE INDEX ON k (pid); CREATE INDEX ON k (upper(u), pid);
+         CREATE TABLE deep (id INT PRIMARY KEY, k INT REFERENCES k ON DELETE CASCADE, doc JSONB); CREATE INDEX ON deep USING gin (doc);
+         CREATE TABLE n (id INT PRIMARY KEY, pid INT REFERENCES p ON DELETE SET NULL, d INT DEFAULT 1 REFERENCES p ON DELETE SET DEFAULT);
+         CREATE TABLE two (id INT PRIMARY KEY, a INT, b INT, FOREIGN KEY (a, b) REFERENCES p (a, b) ON DELETE CASCADE);
+         CREATE TABLE log (t INT); CREATE TABLE seen (id INT PRIMARY KEY, pid INT REFERENCES p ON DELETE CASCADE);
+         CREATE TRIGGER gone AFTER DELETE ON seen FOR EACH ROW BEGIN INSERT INTO S.log VALUES (OLD.id); END;
+         INSERT INTO p SELECT g, 'c' || g, g % 10, g, CASE WHEN g > 4000 THEN g / 2 END FROM generate_series(1, 6000) g;
+         INSERT INTO k SELECT g, g % 6000 + 1, CASE WHEN g % 3 = 0 THEN 'c' || (g % 6000 + 1) END, 'u' || g FROM generate_series(1, 9000) g;
+         INSERT INTO deep SELECT g, g, jsonb_build_object('g', g % 7) FROM generate_series(1, 9000) g;
+         INSERT INTO n SELECT g, g, 1 FROM generate_series(1, 6000, 5) g;
+         INSERT INTO two SELECT g, g % 10, g FROM generate_series(1, 6000, 3) g;
+         INSERT INTO seen SELECT g, g FROM generate_series(1, 6000, 4) g;";
+    for schema in ["many", "single"] {
+        for sql in setup.replace("SCHEMA S", &format!("SCHEMA {schema}")).replace("= S;", &format!("= {schema};")).replace("S.log", &format!("{schema}.log")).split_inclusive(";\n") {
+            c.execute_sql_batch(sql).unwrap_or_else(|e| panic!("{sql}: {e}"));
+        }
+    }
+    let everything = |c: &mut Connection, schema: &str| -> Vec<Vec<Vec<Value>>> {
+        let tables = ["p", "k", "deep", "n", "two", "seen", "log"].map(|t| format!("SELECT * FROM {schema}.{t} ORDER BY 1"));
+        let lookups = [
+            format!("SELECT id FROM {schema}.k WHERE upper(u) = 'U17' OR pid IN (18, 33, 5000) ORDER BY 1"),
+            format!("SELECT id FROM {schema}.k WHERE upper(u) = 'U17'"),
+            format!("SELECT id FROM {schema}.p WHERE a = 7 AND a > 3 ORDER BY 1"),
+            format!("SELECT id FROM {schema}.deep WHERE doc @> '{{\"g\": 3}}' ORDER BY 1"),
+        ];
+        tables.iter().chain(&lookups).map(|sql| c.execute_sql(sql).unwrap().rows).collect()
+    };
+    let before = everything(&mut c, "many");
+    assert_eq!(before, everything(&mut c, "single"));
+    old.execute_sql("BEGIN ISOLATION LEVEL REPEATABLE READ").unwrap();
+    assert_eq!(everything(&mut old, "many"), before);
+    // Undone, as a whole and up to a savepoint.
+    c.execute_sql_batch("BEGIN; DELETE FROM many.k WHERE id < 100; SAVEPOINT a; DELETE FROM many.p WHERE id % 3 = 2; ROLLBACK TO a").unwrap();
+    assert_eq!(number(&mut c, "SELECT count(*) FROM many.k"), 8901);
+    c.execute_sql("ROLLBACK").unwrap();
+    assert_eq!(everything(&mut c, "many"), before);
+    c.execute_sql("DELETE FROM many.p WHERE id % 3 = 2").unwrap();
+    for id in (1..=6000).filter(|id| id % 3 == 2) {
+        c.execute_sql(&format!("DELETE FROM single.p WHERE id = {id}")).unwrap();
+    }
+    let after = everything(&mut c, "many");
+    assert_ne!(after, before);
+    for (i, (many, single)) in after.iter().zip(everything(&mut c, "single")).enumerate() {
+        let differs = many.iter().find(|row| !single.contains(row)).or_else(|| single.iter().find(|row| !many.contains(row)));
+        assert!(differs.is_none() && many.len() == single.len(), "part {i}: {} and {} rows, {differs:?}", many.len(), single.len());
+    }
+    assert_eq!(everything(&mut old, "many"), before);
+    old.execute_sql("COMMIT").unwrap();
+    // Unique values are free again, and the parents of new rows are gone.
+    assert_eq!(code(&mut c, "INSERT INTO many.p VALUES (2, 'c2', 2, 2, NULL)"), "ok");
+    assert_eq!(code(&mut c, "INSERT INTO many.k VALUES (90001, 5, NULL, 'x')"), "23503");
+    // Those that refuse name the first row, and leave everything.
+    c.execute_sql_batch("CREATE TABLE q (id INT PRIMARY KEY); INSERT INTO q SELECT generate_series(1, 5000);
+         CREATE TABLE r (id INT PRIMARY KEY, q INT REFERENCES q, s INT REFERENCES q DEFERRABLE INITIALLY DEFERRED); INSERT INTO r VALUES (1, 4000, NULL), (2, 3000, NULL), (3, NULL, 10)").unwrap();
+    let error = c.execute_sql("DELETE FROM q WHERE id > 100").unwrap_err().to_string();
+    assert!(error.contains("violates foreign key constraint \"r_q_fkey\" on table \"r\""), "{error}");
+    assert_eq!(number(&mut c, "SELECT count(*) FROM q"), 5000);
+    assert_eq!(code(&mut c, "DELETE FROM q WHERE id BETWEEN 100 AND 2000"), "ok");
+    assert_eq!(code(&mut c, "DELETE FROM q WHERE id < 50"), "23503");
+    c.execute_sql_batch("BEGIN; DELETE FROM q WHERE id < 50; DELETE FROM r WHERE id = 3; COMMIT").unwrap();
+    assert_eq!(number(&mut c, "SELECT count(*) FROM q"), 3050);
+    assert_eq!(c.execute_sql("PRAGMA integrity_check").unwrap().rows, [[Value::Text("ok".into())]]);
+    drop((c, old, db));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+fn number(c: &mut Connection, sql: &str) -> i64 {
+    match c.execute_sql(sql).unwrap().rows[0][0] {
+        Value::Int64(n) => n,
+        ref other => panic!("{sql}: {other:?}"),
+    }
+}
+
 #[test]
 fn others_do_not_see_a_parent_too_early_or_too_late() {
     let (dir, db) = open("others");
