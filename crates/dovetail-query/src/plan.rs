@@ -4,6 +4,7 @@
 //! run in any order. Every subquery has rows of its own and sees those around it as `Outer`.
 
 use std::any::Any;
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use dovetail_common::stack;
@@ -542,9 +543,21 @@ impl Expr {
     }
 
     pub fn is_volatile(&self) -> bool {
-        self.any(&mut |e, _| match e {
-            Expr::Call(call) => call.function.0.volatility == Volatility::Volatile,
-            _ => false,
+        let mut found = self.any(&mut |e, _| e.is_volatile_call());
+        self.each_subquery(&mut |q| found = found || q.plan.has_volatile_step());
+        found
+    }
+
+    fn is_volatile_call(&self) -> bool {
+        matches!(self, Expr::Call(call) if call.function.0.volatility == Volatility::Volatile)
+    }
+
+    /// If a second copy costs next to nothing. Copies inside copies would double with each level.
+    pub fn is_small(&self) -> bool {
+        let mut left = 20;
+        !self.any(&mut |_, _| {
+            left -= 1;
+            left == 0
         })
     }
 
@@ -1097,8 +1110,10 @@ pub enum Plan {
     Truncate { input: Box<Plan>, width: usize },
     /// `blanks` as in `Distinct`
     SetOperation { kind: SetKind, all: bool, blanks: Vec<usize>, left: Box<Plan>, right: Box<Plan> },
-    /// A query of a WITH clause, which runs once if `cached`.
-    Cte { id: usize, plan: Arc<Plan>, cached: bool },
+    /// A query of a WITH clause, which runs once if `cached`. Then it uses nothing around it, and walks
+    /// through the plan leave it out, or enter it only once: with queries that use the one before them
+    /// twice, there would be twice as much to do for each. `rows` are the expected ones.
+    Cte { id: usize, plan: Arc<Plan>, cached: bool, rows: f64 },
     Recursive { id: usize, base: Box<Plan>, step: Box<Plan>, distinct: bool, blanks: Vec<usize> },
     /// The rows that the last step of a recursion has found.
     Working { id: usize },
@@ -1177,7 +1192,7 @@ impl Clone for Plan {
             Plan::Truncate { input, width } => Plan::Truncate { input: input.clone(), width: width.clone() },
             Plan::Lock { input, tables } => Plan::Lock { input: input.clone(), tables: tables.clone() },
             Plan::SetOperation { kind, all, blanks, left, right } => Plan::SetOperation { blanks: blanks.clone(), kind: kind.clone(), all: all.clone(), left: left.clone(), right: right.clone() },
-            Plan::Cte { id, plan, cached } => Plan::Cte { id: id.clone(), plan: plan.clone(), cached: cached.clone() },
+            Plan::Cte { id, plan, cached, rows } => Plan::Cte { id: id.clone(), plan: plan.clone(), cached: cached.clone(), rows: rows.clone() },
             Plan::Recursive { id, base, step, distinct, blanks } => Plan::Recursive { blanks: blanks.clone(), id: id.clone(), base: base.clone(), step: step.clone(), distinct: distinct.clone() },
             Plan::Working { id } => Plan::Working { id: *id },
             Plan::Changed { id } => Plan::Changed { id: *id },
@@ -1243,8 +1258,8 @@ impl Plan {
                 left.exprs(f);
                 right.exprs(f);
             }
-            Plan::Cte { plan, .. } => plan.exprs(f),
-            Plan::Working { .. } | Plan::Changed { .. } => {}
+            Plan::Cte { plan, cached: false, .. } => plan.exprs(f),
+            Plan::Cte { .. } | Plan::Working { .. } | Plan::Changed { .. } => {}
         }
     }
 
@@ -1307,8 +1322,8 @@ impl Plan {
                 left.exprs_mut(f);
                 right.exprs_mut(f);
             }
-            Plan::Cte { plan, .. } => Arc::make_mut(plan).exprs_mut(f),
-            Plan::Working { .. } | Plan::Changed { .. } => {}
+            Plan::Cte { plan, cached: false, .. } => Arc::make_mut(plan).exprs_mut(f),
+            Plan::Cte { .. } | Plan::Working { .. } | Plan::Changed { .. } => {}
         }
     }
 
@@ -1346,7 +1361,8 @@ impl Plan {
                 f(left);
                 f(right);
             }
-            Plan::Cte { plan, .. } => f(Arc::make_mut(plan)),
+            Plan::Cte { plan, cached: false, .. } => f(Arc::make_mut(plan)),
+            Plan::Cte { .. } => {}
         }
     }
 
@@ -1408,30 +1424,36 @@ impl Plan {
     }
 
     /// Calls `f` for this plan and all inside it, also those of subqueries, until it returns true.
+    ///
+    /// It is called for each use of a query of a WITH clause that is kept, but only once for what is inside.
     pub fn any(&self, f: &mut dyn FnMut(&Plan) -> bool) -> bool {
+        self.any_but(&mut HashSet::new(), f)
+    }
+
+    fn any_but(&self, seen: &mut HashSet<usize>, f: &mut dyn FnMut(&Plan) -> bool) -> bool {
         // The expressions of all plans inside this one are visited here, so every subquery is entered once.
         // Entering them at every level would double the work with every level.
-        let mut found = self.any_outside_subqueries(f);
+        let mut found = self.any_outside_subqueries(seen, f);
         self.exprs(&mut |e, _| {
             if !found {
-                e.each_subquery(&mut |q| found = found || q.plan.any(f));
+                e.each_subquery(&mut |q| found = found || q.plan.any_but(seen, f));
             }
         });
         found
     }
 
-    fn any_outside_subqueries(&self, f: &mut dyn FnMut(&Plan) -> bool) -> bool {
+    fn any_outside_subqueries(&self, seen: &mut HashSet<usize>, f: &mut dyn FnMut(&Plan) -> bool) -> bool {
         if stack::is_low() {
-            return stack::grow(|| self.any_outside_subqueries(f));
+            return stack::grow(|| self.any_outside_subqueries(seen, f));
         }
-        fn in_source(source: &Source, f: &mut dyn FnMut(&Plan) -> bool) -> bool {
+        fn in_source(source: &Source, seen: &mut HashSet<usize>, f: &mut dyn FnMut(&Plan) -> bool) -> bool {
             if stack::is_low() {
-                return stack::grow(|| in_source(source, f));
+                return stack::grow(|| in_source(source, seen, f));
             }
             match source {
-                Source::Query { plan, .. } => plan.any_outside_subqueries(f),
-                Source::Join(join) => in_source(&join.left, f) || in_source(&join.right, f),
-                Source::Lookup { source, .. } | Source::Filter { source, .. } => in_source(source, f),
+                Source::Query { plan, .. } => plan.any_outside_subqueries(seen, f),
+                Source::Join(join) => in_source(&join.left, seen, f) || in_source(&join.right, seen, f),
+                Source::Lookup { source, .. } | Source::Filter { source, .. } => in_source(source, seen, f),
                 _ => false,
             }
         }
@@ -1439,7 +1461,7 @@ impl Plan {
             return true;
         }
         match self {
-            Plan::Source { source, .. } => in_source(source, f),
+            Plan::Source { source, .. } => in_source(source, seen, f),
             Plan::Values(_) | Plan::Working { .. } | Plan::Changed { .. } => false,
             Plan::Filter { input, .. }
             | Plan::Project { input, .. }
@@ -1450,12 +1472,13 @@ impl Plan {
             | Plan::Limit { input, .. }
             | Plan::Truncate { input, .. }
             | Plan::Lock { input, .. }
-            | Plan::Distinct(input, _) => input.any_outside_subqueries(f),
-            Plan::Aggregate(a) => a.input.any_outside_subqueries(f),
+            | Plan::Distinct(input, _) => input.any_outside_subqueries(seen, f),
+            Plan::Aggregate(a) => a.input.any_outside_subqueries(seen, f),
             Plan::SetOperation { left, right, .. } | Plan::Recursive { base: left, step: right, .. } => {
-                left.any_outside_subqueries(f) || right.any_outside_subqueries(f)
+                left.any_outside_subqueries(seen, f) || right.any_outside_subqueries(seen, f)
             }
-            Plan::Cte { plan, .. } => plan.any_outside_subqueries(f),
+            Plan::Cte { plan, cached: false, .. } => plan.any_outside_subqueries(seen, f),
+            Plan::Cte { id, plan, .. } => seen.insert(*id) && plan.any_but(seen, f),
         }
     }
 
@@ -1475,8 +1498,18 @@ impl Plan {
     pub fn is_volatile(&self) -> bool {
         let mut found = false;
         self.exprs(&mut |e, _| found = found || e.is_volatile());
-        found || self.any(&mut |p| match p {
+        found || self.has_volatile_step()
+    }
+
+    /// If something is volatile that is in no expression of [`Self::exprs`].
+    fn has_volatile_step(&self) -> bool {
+        self.any(&mut |p| match p {
             Plan::ProjectSet { calls, .. } => calls.iter().any(|c| c.function.0.volatility == Volatility::Volatile),
+            Plan::Cte { plan, cached: true, .. } => {
+                let mut found = false;
+                plan.exprs(&mut |e, _| found = found || e.any(&mut |e, _| e.is_volatile_call()));
+                found
+            }
             _ => false,
         })
     }

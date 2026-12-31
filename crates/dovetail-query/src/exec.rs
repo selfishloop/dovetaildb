@@ -213,7 +213,7 @@ fn run_step(plan: &Plan, parent: Option<&Scope>, env: &Env, takes: bool, sink: E
             })
         }
         Plan::SetOperation { kind, all, blanks, left, right } => run_set_operation(*kind, *all, blanks, left, right, parent, env, takes, sink),
-        Plan::Cte { id, plan, cached } => {
+        Plan::Cte { id, plan, cached, .. } => {
             if !cached {
                 return run(plan, parent, env, takes, sink);
             }
@@ -620,7 +620,7 @@ fn side_by_side(calls: &[SetCall], scope: &Scope, env: &Env, single: bool) -> Re
                         out.push(',');
                     }
                     if *value != Value::Null {
-                        push_record_field(&value_text(value, ty, env), &mut out);
+                        push_record_field(&value_text(value, ty, env), &mut out)?;
                     }
                 }
                 row = vec![Value::Text(out + ")")];

@@ -287,6 +287,11 @@ impl<'a> Analyzer<'a> {
             let right = self.query(&op.right, parent, &ctes)?;
             query = self.combine(op.op, op.all, query, right)?;
         }
+        self.combined(query, stmt, &bare, &ctes)
+    }
+
+    /// What follows the last part of a UNION: `ORDER BY` and `LIMIT`
+    fn combined(&self, query: Query, stmt: &SelectStmt, bare: &Frame, ctes: &Ctes) -> Result<Query> {
         let mut keys = vec![];
         for item in &stmt.order_by {
             let found = match &item.expr {
@@ -301,7 +306,7 @@ impl<'a> Analyzer<'a> {
             check_sortable(&query.columns[at].1)?;
             keys.push(sort_key(self.sortable(Typed::new(Expr::Column(at), query.columns[at].1.clone()))?, item));
         }
-        self.limited(query, keys, vec![], stmt, &bare, &ctes)
+        self.limited(query, keys, vec![], stmt, bare, ctes)
     }
 
     fn position(&self, n: i64, count: usize, what: &str) -> Result<usize> {
@@ -406,6 +411,9 @@ impl<'a> Analyzer<'a> {
 
     /// Adds the queries of a WITH clause.
     fn with(&self, defs: &[dovetail_sql::CteDef], parent: Option<&Frame>, ctes: &Ctes) -> Result<Ctes> {
+        if stack::is_low() {
+            return stack::grow(|| self.with(defs, parent, ctes));
+        }
         let may_change = self.may_change.replace(false);
         let mut ctes = ctes.clone();
         for def in defs {
@@ -522,21 +530,24 @@ impl<'a> Analyzer<'a> {
         }
         let mut query = None;
         if def.recursive {
+            let own = ctes.len();
             let mut ctes = ctes.clone();
             ctes.push(known(None, &[]));
-            // The part behind the last UNION is repeated.
+            // The part behind the last UNION is repeated. Both parts are looked at once, whatever comes out:
+            // with recursions inside each other, there would be several times as much to do for each.
             if let Some(last) = def.query.set_ops.last().filter(|op| op.op == SetOpKind::Union) {
+                let mut ctes = self.with(&def.query.ctes, parent, &ctes)?;
                 let mut base = def.query.clone();
                 base.set_ops.pop();
-                (base.order_by, base.limit, base.offset) = (vec![], None, None);
+                (base.ctes, base.order_by, base.limit, base.offset) = (vec![], vec![], None, None);
                 let mut base = self.query(&base, parent, &ctes)?;
+                let plain = base.clone();
                 self.settle(&mut base)?;
                 rename(&mut base)?;
                 let id = self.id();
                 let this = known(Some(Plan::Working { id }), &base.columns);
-                *ctes.last_mut().unwrap() = this.clone();
-                let inner = SelectStmt { ctes: [def.query.ctes.clone(), last.right.ctes.clone()].concat(), ..(*last.right).clone() };
-                let mut step = self.query(&inner, parent, &ctes)?;
+                ctes[own] = this.clone();
+                let mut step = self.query(&last.right, parent, &ctes)?;
                 if this.used.get() {
                     if !def.query.order_by.is_empty() || def.query.limit.is_some() || def.query.offset.is_some() {
                         return error("0A000", "ORDER BY, OFFSET and LIMIT in a recursive query are not implemented");
@@ -560,10 +571,12 @@ impl<'a> Analyzer<'a> {
                     let blanks = blanks_in(&base.columns);
                     let plan = Plan::Recursive { blanks, id, base: Box::new(base.plan), step: Box::new(step.plan), distinct: !last.all };
                     query = Some(Query { plan, columns: base.columns });
+                } else {
+                    ctes[own] = known(None, &[]);
+                    let all = self.combine(last.op, last.all, plain, step)?;
+                    query = Some(self.combined(all, &def.query, &Frame::below(parent), &ctes)?);
                 }
-            }
-            if query.is_none() {
-                *ctes.last_mut().unwrap() = known(None, &[]);
+            } else {
                 query = Some(self.query(&def.query, parent, &ctes)?);
             }
         }
@@ -574,7 +587,7 @@ impl<'a> Analyzer<'a> {
         self.settle(&mut query)?;
         rename(&mut query)?;
         let cached = query.plan.outer_columns().is_empty() && !query.plan.uses_working_rows();
-        let plan = Plan::Cte { id: self.id(), plan: Arc::new(query.plan), cached };
+        let plan = Plan::Cte { id: self.id(), rows: crate::optimize::estimate_plan(&query.plan), plan: Arc::new(query.plan), cached };
         Ok(Cte { name: def.name.clone(), columns: query.columns, plan: Some(plan), depth, used: Cell::new(false), is_silent: false })
     }
 

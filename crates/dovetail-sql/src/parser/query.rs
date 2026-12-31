@@ -56,19 +56,17 @@ impl Parser {
                 p.consume_kw("MATERIALIZED");
             }
             p.expect_token(Token::LParen)?;
-            let start = p.position();
             let mut change = None;
-            if p.at_change() {
-                change = Some(p.nested(|p| p.parse_change(vec![]))?);
-            } else if p.consume_kw("WITH") {
-                let ctes = p.nested(|p| p.parse_ctes())?;
-                if p.at_change() {
-                    change = Some(p.nested(|p| p.parse_change(ctes))?);
-                } else {
-                    p.rewind(start);
-                }
-            }
-            let query = if change.is_some() { SelectStmt::default() } else { p.parse_select()? };
+            let query = p.inside_queries(1, |p| {
+                p.nested(|p| {
+                    let ctes = if p.consume_kw("WITH") { p.parse_ctes()? } else { vec![] };
+                    if p.at_change() {
+                        change = Some(p.parse_change(ctes)?);
+                        return Ok(SelectStmt::default());
+                    }
+                    p.parse_select_after(ctes)
+                })
+            })?;
             p.expect_token(Token::RParen)?;
             if p.peek_kw("SEARCH") || p.peek_kw("CYCLE") {
                 return Err(DovetailError::unsupported("SEARCH and CYCLE"));
@@ -116,16 +114,21 @@ impl Parser {
                 true => p.parse_ctes()?,
                 false => vec![],
             };
-            let mut stmt = p.parse_set_operations(false)?;
-            // `(SELECT .. LIMIT 5) LIMIT 2` has two limits, so the inner query becomes a table.
-            let more = ["ORDER", "LIMIT", "OFFSET", "FETCH", "FOR"].iter().any(|kw| p.peek_kw(kw));
-            if more && stmt.is_finished() {
-                stmt = as_table(stmt);
-            }
-            stmt.ctes.splice(0..0, ctes);
-            p.parse_query_tail(&mut stmt)?;
-            Ok(stmt)
+            p.parse_select_after(ctes)
         })
+    }
+
+    /// The query behind its `WITH` clause.
+    fn parse_select_after(&mut self, ctes: Vec<CteDef>) -> Result<SelectStmt> {
+        let mut stmt = self.parse_set_operations(false)?;
+        // `(SELECT .. LIMIT 5) LIMIT 2` has two limits, so the inner query becomes a table.
+        let more = ["ORDER", "LIMIT", "OFFSET", "FETCH", "FOR"].iter().any(|kw| self.peek_kw(kw));
+        if more && stmt.is_finished() {
+            stmt = as_table(stmt);
+        }
+        stmt.ctes.splice(0..0, ctes);
+        self.parse_query_tail(&mut stmt)?;
+        Ok(stmt)
     }
 
     /// `ORDER BY`, `LIMIT`, `OFFSET`, `FETCH` and `FOR UPDATE`

@@ -750,7 +750,7 @@ impl Analyzer<'_> {
 
     /// Uses a value several times, but evaluates it only once if that matters.
     fn once(&self, value: Typed, body: impl FnOnce(&Self, Typed, usize) -> Result<Typed>) -> Result<Typed> {
-        if !value.expr.is_volatile() && !value.expr.has_subquery() {
+        if value.expr.is_small() && !value.expr.is_volatile() && !value.expr.has_subquery() {
             return body(self, value, 0);
         }
         let inner = body(self, Typed::new(Expr::Column(0), value.ty.clone()), 1)?;

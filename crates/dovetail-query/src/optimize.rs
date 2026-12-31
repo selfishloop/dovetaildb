@@ -1,7 +1,9 @@
 //! Chooses how to find the rows of a FROM clause: indexes, the order of joins and where conditions
 //! are checked. None of this changes the result.
 
+use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
+use std::sync::Arc;
 
 use dovetail_common::stack;
 use dovetail_common::{SqlType, Value};
@@ -133,7 +135,7 @@ pub(crate) fn estimate_plan(plan: &Plan) -> f64 {
         | Plan::Lock { input, .. }
         | Plan::Truncate { input, .. } => estimate_plan(input),
         Plan::SetOperation { left, right, .. } => estimate_plan(left) + estimate_plan(right),
-        Plan::Cte { plan, .. } => estimate_plan(plan),
+        Plan::Cte { rows, .. } => *rows,
         Plan::Recursive { base, .. } => estimate_plan(base) * 10.0,
         Plan::Working { .. } | Plan::Changed { .. } => 10.0,
     }
@@ -759,8 +761,15 @@ pub fn finish(plan: &mut Plan) {
         }
         false
     });
-    prune(plan, None, &uses, true);
+    prune(plan, None, &Uses { count: uses, finished: RefCell::default() }, true);
     read_whole(plan, true);
+}
+
+/// The queries of WITH clauses by their numbers.
+struct Uses {
+    count: HashMap<usize, usize>,
+    /// Those that are kept, for the next place that uses them.
+    finished: RefCell<HashMap<usize, Arc<Plan>>>,
 }
 
 /// Finds tables of which all rows are read, each with a look at another table. If they are many, that
@@ -813,7 +822,7 @@ fn only_source(plan: &mut Plan) -> Option<&mut Source> {
 
 /// `wanted` are the columns of the result that somebody uses, or `None` for all. `once` if the plan
 /// runs only once.
-fn prune(plan: &mut Plan, wanted: Option<&Slots>, uses: &HashMap<usize, usize>, once: bool) {
+fn prune(plan: &mut Plan, wanted: Option<&Slots>, uses: &Uses, once: bool) {
     if stack::is_low() {
         return stack::grow(|| prune(plan, wanted, uses, once));
     }
@@ -896,11 +905,23 @@ fn prune(plan: &mut Plan, wanted: Option<&Slots>, uses: &HashMap<usize, usize>, 
             prune(base, None, uses, once);
             prune(step, None, uses, false);
         }
-        Plan::Cte { id, plan, cached } => {
-            if once && uses.get(id) == Some(&1) && !plan.is_volatile() {
+        Plan::Cte { id, plan, cached, .. } => {
+            if once && uses.count.get(id) == Some(&1) && !plan.is_volatile() {
                 *cached = false;
             }
-            prune(std::sync::Arc::make_mut(plan), None, uses, once || *cached);
+            if !*cached {
+                prune(Arc::make_mut(plan), None, uses, once);
+            } else {
+                let known = uses.finished.borrow().get(id).cloned();
+                *plan = known.unwrap_or_else(|| {
+                    let mut own = (**plan).clone();
+                    prune(&mut own, None, uses, true);
+                    read_whole(&mut own, true);
+                    let own = Arc::new(own);
+                    uses.finished.borrow_mut().insert(*id, own.clone());
+                    own
+                });
+            }
         }
     }
     own_subqueries(plan, uses);
@@ -926,7 +947,7 @@ fn source_slots(source: &Source) -> Slots {
     used
 }
 
-fn prune_source(source: &mut Source, slots: &Slots, uses: &HashMap<usize, usize>, once: bool) {
+fn prune_source(source: &mut Source, slots: &Slots, uses: &Uses, once: bool) {
     if stack::is_low() {
         return stack::grow(|| prune_source(source, slots, uses, once));
     }
@@ -1027,7 +1048,7 @@ fn walk(source: &Source, f: &mut dyn FnMut(&Plan)) {
 }
 
 /// Finishes the subqueries in the expressions of a plan, but not those of the plans inside it.
-fn own_subqueries(plan: &mut Plan, uses: &HashMap<usize, usize>) {
+fn own_subqueries(plan: &mut Plan, uses: &Uses) {
     plan.own_exprs_mut(&mut |e| {
         e.each_subquery_mut(&mut |q| {
             // EXISTS uses no columns at all.

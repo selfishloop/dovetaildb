@@ -24,6 +24,7 @@ mod moment;
 mod number;
 pub mod pattern;
 mod string;
+pub(crate) use string::check_size;
 mod system;
 mod to_char;
 

@@ -99,6 +99,8 @@ struct Explain<'a> {
     subplans: usize,
     /// How many columns the recursions around have, by their numbers.
     recursions: Vec<(usize, usize)>,
+    /// The columns of the queries of a WITH clause that are shown already, by their numbers.
+    kept: HashMap<usize, Slots>,
     /// The steps of queries inside FROM whose names were needed before their place.
     made: HashMap<usize, Node>,
     /// The subqueries in the expressions of the step that is being built.
@@ -108,7 +110,7 @@ struct Explain<'a> {
 /// The steps of a statement. The first is that of the main part.
 pub fn tree(work: &Work, names: &dyn Names, key_name: &dyn Fn(&Table) -> Option<String>, options: &Options) -> Node {
     let build = |is_qualified| {
-        let mut explain = Explain { names, key_name, options, is_qualified, scans: 0, is_own: false, outer: vec![], subplans: 0, recursions: vec![], made: HashMap::new(), found: vec![] };
+        let mut explain = Explain { names, key_name, options, is_qualified, scans: 0, is_own: false, outer: vec![], subplans: 0, recursions: vec![], kept: HashMap::new(), made: HashMap::new(), found: vec![] };
         let mut root = match &work.main {
             Main::Select(query) => explain.plan(&query.plan).0,
             Main::Change(change) => explain.change(change),
@@ -355,8 +357,13 @@ impl Explain<'_> {
                 (own.with("Outer", left).with("Inner", right), slots)
             }
             Plan::Cte { plan, cached: false, .. } => self.plan(plan),
-            Plan::Cte { plan, .. } => {
+            Plan::Cte { id, plan, .. } => {
+                // The steps stand where the rows are used first.
+                if let Some(slots) = self.kept.get(id) {
+                    return (node("CTE Scan", 0), slots.clone());
+                }
                 let (below, slots) = self.plan(plan);
+                self.kept.insert(*id, slots.clone());
                 (node("CTE Scan", 0).with("Subquery", below), slots)
             }
             Plan::Recursive { id, base, step, .. } => {
@@ -761,7 +768,11 @@ impl Explain<'_> {
                 self.within(slots, |this| this.show(test, &[left, array]))
             }
             Expr::Let { value, body } => {
-                let value = self.show(value, slots);
+                let mut value = self.show(value, slots);
+                // It is shown at each place that uses it, which doubles the text with each level.
+                if value.len() > 1000 {
+                    value = "(...)".into();
+                }
                 self.within(slots, |this| this.show(body, &[value]))
             }
             Expr::Case { whens, otherwise } => {

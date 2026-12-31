@@ -1,11 +1,12 @@
 //! Values as text, the way PostgreSQL prints them.
 
 use dovetail_common::datetime::{format_date, format_time, format_timestamp, format_timestamptz};
-use dovetail_common::{format_uuid, SqlType, Value};
+use dovetail_common::{format_uuid, Result, SqlType, Value};
 use dovetail_json::{DjbRef, JsonKeyDict};
 
 use crate::array::Array;
 use crate::cast::{Names, Plain};
+use crate::func::check_size;
 
 pub fn float8(n: f64) -> String {
     float(n, format!("{n:e}"), 15)
@@ -157,7 +158,10 @@ fn push_array_item(text: &str, out: &mut String) {
 }
 
 /// A field of a row such as `(1,"a b",)`, where NULL is empty.
-pub fn push_record_field(text: &str, out: &mut String) {
+///
+/// The quotes of a row in a row double with each level, so there is an end as in PostgreSQL.
+pub fn push_record_field(text: &str, out: &mut String) -> Result<()> {
+    check_size(out.len() + text.len())?;
     let special = |c: char| matches!(c, '(' | ')' | ',' | '"' | '\\') || c.is_ascii_whitespace();
     if text.is_empty() || text.contains(special) {
         out.push('"');
@@ -171,6 +175,7 @@ pub fn push_record_field(text: &str, out: &mut String) {
     } else {
         out.push_str(text);
     }
+    Ok(())
 }
 
 fn push_quoted(text: &str, out: &mut String) {

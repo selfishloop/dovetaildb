@@ -439,8 +439,20 @@ impl Call {
         if *strict && values.iter().any(|v| matches!(**v, Value::Null)) {
             return Ok(Cow::Owned(Value::Null));
         }
-        call(&Args { values, types: &self.types, ret: &self.ret, columns: &[], env }).map(Cow::Owned)
+        call(&Args { values, types: &self.types, ret: &self.ret, columns: &[], env }).and_then(sized).map(Cow::Owned)
     }
+}
+
+/// Refuses values that are too large. Some functions double a text, and with enough of them inside each
+/// other there is no memory for the result.
+#[inline]
+fn sized(value: Value) -> Result<Value> {
+    match &value {
+        Value::Text(s) => crate::func::check_size(s.len())?,
+        Value::Blob(bytes) | Value::Jsonb(bytes) | Value::Array(bytes) => crate::func::check_size(bytes.len())?,
+        _ => {}
+    }
+    Ok(value)
 }
 
 impl crate::plan::JsonSearch {
@@ -538,7 +550,7 @@ impl Expr {
             }
             Expr::Cast { expr, from, to, explicit } => match expr.eval(scope, env)? {
                 value if matches!(*value, Value::Null) => value,
-                value => Cow::Owned(cast(value.into_owned(), from, to, *explicit, env)?),
+                value => Cow::Owned(sized(cast(value.into_owned(), from, to, *explicit, env)?)?),
             },
             Expr::Compare { .. }
             | Expr::And(_)
@@ -611,7 +623,7 @@ impl Expr {
                     }
                     let value = item.eval(scope, env)?;
                     if !matches!(*value, Value::Null) {
-                        push_record_field(&value_text(&value, ty, env), &mut out);
+                        push_record_field(&value_text(&value, ty, env), &mut out)?;
                     }
                 }
                 out.push(')');
