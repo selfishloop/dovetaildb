@@ -921,6 +921,20 @@ impl<'w> Writer<'w> {
         Ok(rows)
     }
 
+    /// The keys of [`Self::target_rows`] alone, which take much less memory.
+    fn target_keys(&self, plan: &Plan, env: &Env) -> Result<Vec<Key>> {
+        let mut keys = vec![];
+        run(plan, None, env, false, &mut |row| {
+            keys.push(key_in(row)?);
+            Ok(true)
+        })?;
+        if !keys.windows(2).all(|w| w[0] < w[1]) {
+            let mut seen = HashSet::new();
+            keys.retain(|key| seen.insert(*key));
+        }
+        Ok(keys)
+    }
+
     /// [`rewrite`] for a plan that gives rows in the order of their keys. They are changed a few
     /// pages at a time, and their new form is made while the old one is on its page.
     fn rewrite_all(
@@ -1202,12 +1216,12 @@ impl<'w> Writer<'w> {
             written.affected += self.delete_rows(&entry, &keys)?;
             return Ok(written);
         }
-        let rows = self.target_rows(&delete.plan, env)?;
-        if rows.len() > 1 && delete.returning.is_none() && self.changed.is_none() {
-            let keys: Vec<Key> = rows.into_iter().map(|(key, _)| key).collect();
+        if delete.returning.is_none() && self.changed.is_none() {
+            let keys = self.target_keys(&delete.plan, env)?;
             written.affected = self.delete_rows(&entry, &keys)?;
             return Ok(written);
         }
+        let rows = self.target_rows(&delete.plan, env)?;
         let needs_old = delete.returning.is_some();
         for (key, row) in rows {
             if self.is_changed(&entry, key) {
@@ -1789,7 +1803,12 @@ impl<'w> Writer<'w> {
                 lookup
             }
         };
-        collect(&lookup.plan, None, &Env::new(&latest, values))?.iter().map(|row| key_in(row)).collect()
+        let mut keys = vec![];
+        run(&lookup.plan, None, &Env::new(&latest, values), false, &mut |row| {
+            keys.push(key_in(row)?);
+            Ok(true)
+        })?;
+        Ok(keys)
     }
 
     /// [`Self::check_parent`] for many rows. Those they refer to are looked up in the order of their keys.
