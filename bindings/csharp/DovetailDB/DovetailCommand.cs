@@ -12,7 +12,8 @@ public sealed class DovetailCommand : DbCommand
 {
     private string text = "";
     private DovetailConnection? connection;
-    private DovetailDataReader? reader;
+    private volatile DovetailDataReader? reader;
+    private volatile bool isCanceled;
     private List<PreparedText>? prepared;
     /// <summary>The names and types of the parameters that `prepared` was made for.</summary>
     private string preparedFor = "";
@@ -68,8 +69,18 @@ public sealed class DovetailCommand : DbCommand
     protected override DbConnection? DbConnection { get => Connection; set => Connection = (DovetailConnection?)value; }
     protected override DbTransaction? DbTransaction { get => Transaction; set => Transaction = (DovetailTransaction?)value; }
 
-    /// <summary>Has no effect. <see cref="CommandTimeout"/> ends a statement that takes too long.</summary>
-    public override void Cancel() { }
+    /// <summary>
+    /// Ends the command while it runs or its rows are being read: that fails with the code 57014. Has no effect
+    /// otherwise. Can be called from another thread.
+    /// </summary>
+    public override void Cancel()
+    {
+        if (reader == null) return;
+        isCanceled = true;
+        connection?.CancelStatement();
+    }
+
+    internal bool IsCanceled => isCanceled;
 
     public new DovetailParameter CreateParameter() => new();
     protected override DbParameter CreateDbParameter() => new DovetailParameter();
@@ -128,6 +139,7 @@ public sealed class DovetailCommand : DbCommand
     {
         if ((behavior & CommandBehavior.SchemaOnly) != 0) throw new NotSupportedException("Columns are known only when a statement runs.");
         var statements = Statements();
+        isCanceled = false;
         reader = new DovetailDataReader(this, connection!, statements, behavior);
         try
         {

@@ -268,7 +268,7 @@ using var reader = command.ExecuteReader();
 while (reader.Read()) Console.WriteLine($"{reader.GetInt64(0)} {reader.GetDecimal(1)}");
 ```
 
-Put `dovetail_ffi.dll` or `libdovetail_ffi.so` next to the program, or its path into `DOVETAIL_LIB_PATH`. Give every thread a connection of its own; those to the same file share it. The file stays open for the next connection until the program ends or calls `DovetailConnection.ClearAllPools()`; with `Pooling=False` in the connection string the last connection closes it. `DovetailException.SqlState` has PostgreSQL's codes. `Cancel()` has no effect; `CommandTimeout` ends a slow statement (no limit unless it is set).
+Put `dovetail_ffi.dll` or `libdovetail_ffi.so` next to the program, or its path into `DOVETAIL_LIB_PATH`. Give every thread a connection of its own; those to the same file share it. The file stays open for the next connection until the program ends or calls `DovetailConnection.ClearAllPools()`; with `Pooling=False` in the connection string the last connection closes it. `DovetailException.SqlState` has PostgreSQL's codes. `Cancel()` from another thread, a `CancellationToken` or `CommandTimeout` (no limit unless it is set) end a slow statement.
 
 ### 6. Native C-ABI (`include/dovetail.h`)
 

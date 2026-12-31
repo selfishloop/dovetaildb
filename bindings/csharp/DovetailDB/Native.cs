@@ -38,6 +38,7 @@ internal static unsafe class Native
     [DllImport(Library)] public static extern int dt_begin(ConnectionHandle db);
     [DllImport(Library)] public static extern int dt_commit(ConnectionHandle db);
     [DllImport(Library)] public static extern int dt_rollback(ConnectionHandle db);
+    [DllImport(Library)] public static extern int dt_cancel(ConnectionHandle db);
     [DllImport(Library)] public static extern int dt_exec(ConnectionHandle db, byte* sql, ulong* rows);
     [DllImport(Library)] public static extern int dt_prepare(ConnectionHandle db, byte* sql, out nint statement);
     [DllImport(Library)] public static extern int dt_bind_null(StatementHandle statement, int index);

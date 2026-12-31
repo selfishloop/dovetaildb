@@ -4,11 +4,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError, SyncSender, TrySendError};
 use std::sync::Arc;
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use dovetail_common::datetime::now_micros;
 use dovetail_common::error::QueryCancelGuard;
-use dovetail_common::{DovetailError, Result, SqlType, Value, ValueRef};
+use dovetail_common::{check_query_canceled, DovetailError, Result, SqlType, Value, ValueRef};
 use dovetail_query::eval::Env;
 use dovetail_query::exec::run;
 use dovetail_query::plan::{Plan, Row, Source};
@@ -28,6 +28,8 @@ const MAX_KEPT: usize = 1024;
 const BATCH: usize = 256;
 /// Batches that wait to be taken.
 const WAITING: usize = 4;
+/// While it waits for rows, a program sees after this time that its statement is canceled.
+const LOOK_AFTER: Duration = Duration::from_millis(20);
 
 type Batch = Result<Vec<Row>>;
 
@@ -243,6 +245,11 @@ impl SqlRowCursor {
         self.rows_affected
     }
 
+    /// Whether the next row is there already, so that nothing has to run for it.
+    pub fn has_next(&self) -> bool {
+        !self.rows.as_slice().is_empty()
+    }
+
     /// Whether the rows are read while they are taken.
     pub fn is_streaming(&self) -> bool {
         self.worker.is_some()
@@ -265,9 +272,18 @@ impl SqlRowCursor {
             }
             let Some(batches) = self.worker.as_ref().and_then(|w| w.batches.as_ref()) else { return Ok(false) };
             // Only the time that the query needs counts, not that of the program between the rows.
-            let next = match self.limit {
-                Some(limit) => batches.recv_timeout(limit),
-                None => batches.recv().map_err(RecvTimeoutError::from),
+            let start = Instant::now();
+            let next = loop {
+                // The other thread does not know if the statement of this one is canceled.
+                let left = self.limit.map_or(LOOK_AFTER, |limit| limit.saturating_sub(start.elapsed()).min(LOOK_AFTER));
+                let next = batches.recv_timeout(left);
+                if let Err(e) = check_query_canceled() {
+                    self.worker = None;
+                    return Err(e);
+                }
+                if !matches!(next, Err(RecvTimeoutError::Timeout)) || self.limit.is_some_and(|limit| start.elapsed() >= limit) {
+                    break next;
+                }
             };
             match next {
                 Ok(Ok(rows)) => self.rows = rows.into_iter(),

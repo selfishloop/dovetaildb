@@ -1,9 +1,10 @@
 use std::cell::RefCell;
 use std::ffi::{c_char, c_int, CStr, CString};
 use std::ptr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use dovetail_common::{parse_hex_key_32, DovetailError, Result, Value};
+use dovetail_common::{parse_hex_key_32, DovetailError, QueryCancelGuard, Result, Value};
 use dovetail_db::{Connection, Database, DatabaseOptions, PreparedStatement, QueryResult, SqlRowCursor};
 use dovetail_query::cast::value_text;
 use dovetail_sql::Statement;
@@ -104,13 +105,25 @@ pub struct DtDb {
     /// All connections to the database have this in common. The last one to go does the checkpoint.
     opened: Arc<()>,
     conn: Mutex<Conn>,
+    /// Ends the current statement, see [`dt_cancel`].
+    canceled: Arc<AtomicBool>,
     last_error: Mutex<LastError>,
 }
 
 impl DtDb {
     fn into_handle(db: Arc<Database>, opened: Arc<()>) -> *mut DtDb {
         let conn = Mutex::new(Conn { conn: Connection::new(db.clone()), is_aborted: false });
-        Box::into_raw(Box::new(DtDb { db, opened, conn, last_error: Mutex::new(LastError::none()) }))
+        Box::into_raw(Box::new(DtDb { db, opened, conn, canceled: Arc::default(), last_error: Mutex::new(LastError::none()) }))
+    }
+
+    /// To be kept while a new statement runs. What was canceled before does not count for it.
+    fn start(&self) -> QueryCancelGuard {
+        self.canceled.store(false, Ordering::Relaxed);
+        self.go_on()
+    }
+
+    fn go_on(&self) -> QueryCancelGuard {
+        QueryCancelGuard::enter(self.canceled.clone())
     }
 
     fn set_error(&self, e: &DovetailError) {
@@ -331,6 +344,17 @@ pub unsafe extern "C" fn dt_rollback(db: *mut DtDb) -> c_int {
     }
 }
 
+/// Ends the current statement of the connection with the SQLSTATE 57014: one that runs, or whose rows are
+/// being read. Has no effect if there is none. The only function that another thread may call meanwhile.
+#[no_mangle]
+pub unsafe extern "C" fn dt_cancel(db: *mut DtDb) -> c_int {
+    if db.is_null() {
+        return DT_ERR;
+    }
+    (*db).canceled.store(true, Ordering::Relaxed);
+    DT_OK
+}
+
 /// Without a database: why the last one could not be opened on this thread.
 #[no_mangle]
 pub unsafe extern "C" fn dt_last_error(db: *mut DtDb) -> *const c_char {
@@ -365,6 +389,7 @@ pub unsafe extern "C" fn dt_exec(
         return DT_ERR;
     };
     let mut conn = handle.conn.lock().unwrap();
+    let _canceled = handle.start();
     let result = match PreparedStatement::parse(sql_str) {
         Ok(Some(prepared)) => conn.run(&prepared.stmt, |conn| conn.execute_prepared(&prepared, &[])),
         Ok(None) => Ok(QueryResult::empty(0)),
@@ -552,8 +577,12 @@ pub unsafe extern "C" fn dt_step(stmt: *mut DtStmt) -> c_int {
         return DT_ERR;
     }
     let s = &mut *stmt;
+    let owner = &*s.owner;
+    // Entered only where something runs, not for each row.
+    let mut canceled = None;
     if s.cursor.is_none() {
-        let cur_res = (*s.owner)
+        canceled = Some(owner.start());
+        let cur_res = owner
             .conn
             .lock()
             .unwrap()
@@ -577,7 +606,15 @@ pub unsafe extern "C" fn dt_step(stmt: *mut DtStmt) -> c_int {
     let Some(ref mut cur) = s.cursor else {
         return DT_DONE;
     };
-    match cur.next_row() {
+    if canceled.is_none() && !cur.has_next() {
+        canceled = Some(owner.go_on());
+    }
+    let next = match owner.canceled.load(Ordering::Relaxed) {
+        true => Err(DovetailError::QueryCanceled),
+        false => cur.next_row(),
+    };
+    drop(canceled);
+    match next {
         Ok(Some(row)) => {
             s.current_row = Some(row);
             for slot in &mut s.row_text_cache {
@@ -878,6 +915,66 @@ mod tests {
             assert_eq!((dt_column_int64(stmt, 1), dt_column_double(stmt, 1)), (-1, -0.25));
             assert_eq!(dt_column_double(stmt, 2), f64::NEG_INFINITY);
             assert_eq!(dt_finalize(stmt), DT_OK);
+            assert_eq!(dt_close(db), DT_OK);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_statement_can_be_canceled_from_another_thread() {
+        let dir = std::env::temp_dir().join(format!("dovetail_ffi_cancel_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = CString::new(dir.join("c.dtdb").to_str().unwrap()).unwrap();
+        // Would take minutes. The second one has some rows first, and then none for a long time.
+        const LONG: &str = "SELECT count(*) FROM generate_series(1, 30000000000) g";
+        const ROWS_FIRST: &str = "SELECT g FROM generate_series(1, 30000000000) g WHERE g <= 3000";
+        unsafe {
+            let mut db: *mut DtDb = ptr::null_mut();
+            assert_eq!(dt_open(path.as_ptr(), &mut db), DT_OK);
+            let state = || CStr::from_ptr(dt_last_sqlstate(db)).to_str().unwrap();
+            let later = || {
+                let db = db as usize;
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(150));
+                    dt_cancel(db as *mut DtDb)
+                })
+            };
+            assert_eq!(both(db, "CREATE TABLE t (a INT)", false).0, DT_OK);
+            for (sql, is_prepared) in [(LONG, false), (LONG, true), (ROWS_FIRST, true), ("INSERT INTO t SELECT g % 7 FROM generate_series(1, 30000000000) g", false)] {
+                let other = later();
+                assert_eq!(both(db, sql, is_prepared).0, DT_ERR, "{sql}");
+                assert_eq!(state(), "57014", "{sql}");
+                assert_eq!(other.join().unwrap(), DT_OK);
+                // The next statement does not know of it.
+                assert_eq!(both(db, "SELECT count(*) FROM t", is_prepared).0, DT_OK);
+            }
+            // Between two rows, also if the next ones are there already.
+            let mut stmt: *mut DtStmt = ptr::null_mut();
+            let sql = CString::new("SELECT g FROM generate_series(1, 100) g").unwrap();
+            assert_eq!(dt_prepare(db, sql.as_ptr(), &mut stmt), DT_OK);
+            assert_eq!((dt_step(stmt), dt_step(stmt)), (DT_ROW, DT_ROW));
+            assert_eq!(dt_cancel(db), DT_OK);
+            assert_eq!((dt_step(stmt), state()), (DT_ERR, "57014"));
+            assert_eq!((dt_reset(stmt), dt_step(stmt), dt_column_int64(stmt, 0)), (DT_OK, DT_ROW, 1));
+            assert_eq!(dt_finalize(stmt), DT_OK);
+            // Nothing runs.
+            assert_eq!(dt_cancel(db), DT_OK);
+            assert_eq!(both(db, "INSERT INTO t VALUES (1)", false).0, DT_OK);
+            // In a transaction it is an error like any other.
+            assert_eq!(dt_begin(db), DT_OK);
+            assert_eq!(both(db, "INSERT INTO t VALUES (2)", false).0, DT_OK);
+            let other = later();
+            assert_eq!(both(db, LONG, true).0, DT_ERR);
+            other.join().unwrap();
+            assert_eq!(both(db, "INSERT INTO t VALUES (3)", false).0, DT_ERR);
+            assert_eq!(state(), "25P02");
+            assert_eq!(dt_rollback(db), DT_OK);
+            let sql = CString::new("SELECT count(*) FROM t").unwrap();
+            assert_eq!(dt_prepare(db, sql.as_ptr(), &mut stmt), DT_OK);
+            assert_eq!((dt_step(stmt), dt_column_int64(stmt, 0)), (DT_ROW, 1));
+            assert_eq!(dt_finalize(stmt), DT_OK);
+            assert_eq!(dt_cancel(ptr::null_mut()), DT_ERR);
             assert_eq!(dt_close(db), DT_OK);
         }
         let _ = std::fs::remove_dir_all(&dir);

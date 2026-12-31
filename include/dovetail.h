@@ -64,6 +64,11 @@ int dt_begin(dt_db* db);
 int dt_commit(dt_db* db);
 int dt_rollback(dt_db* db);
 
+/* Ends the current statement of `db`: one that runs, or whose rows are being read with dt_step(). It then
+ * fails with DT_ERR and the SQLSTATE "57014". Has no effect if there is none. This is the only function
+ * that another thread may call while the connection is in use; it must not be closed meanwhile. */
+int dt_cancel(dt_db* db);
+
 /* Execute a single DDL/DML SQL statement directly */
 int dt_exec(dt_db* db, const char* sql, uint64_t* out_rows_affected);
 

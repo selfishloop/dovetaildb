@@ -73,6 +73,12 @@ public sealed class DovetailDataReader : DbDataReader
 
     private bool Step(StatementHandle handle)
     {
+        // Also if it was canceled before the statement has started, or between two of them.
+        if (command.IsCanceled)
+        {
+            isFailed = true;
+            throw new DovetailException("canceling statement due to user request", "57014");
+        }
         switch (Native.dt_step(handle))
         {
             case Native.Row: return true;
@@ -97,7 +103,7 @@ public sealed class DovetailDataReader : DbDataReader
         if (isClosed) return;
         try
         {
-            while (!isFailed && next < statements.Count) NextResult();
+            while (!isFailed && !command.IsCanceled && next < statements.Count) NextResult();
         }
         finally
         {

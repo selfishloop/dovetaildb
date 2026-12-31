@@ -387,6 +387,50 @@ Test("a time limit", () =>
     SqlError("57014", () => One(limited, "SELECT pg_sleep(5)"));
 });
 
+Test("cancel", () =>
+{
+    using var c = Open();
+    const string Long = "SELECT count(*) FROM generate_series(1, 30000000000)";
+    void Later(DovetailCommand command, Action run)
+    {
+        var other = Task.Run(() => { Thread.Sleep(200); command.Cancel(); });
+        SqlError("57014", run);
+        other.Wait();
+    }
+    var slow = Command(c, Long);
+    // Nothing runs yet.
+    slow.Cancel();
+    Later(slow, () => slow.ExecuteScalar());
+    slow.CommandTimeout = 100;
+    Later(slow, () => slow.ExecuteNonQuery());
+    Same("0", One(c, "SHOW statement_timeout"));
+    // The first rows come at once, and then none for a long time.
+    var rows = Command(c, "SELECT g FROM generate_series(1, 30000000000) g WHERE g <= 3000");
+    Later(rows, () => { using var reader = rows.ExecuteReader(); while (reader.Read()) { } });
+    // Closing the reader does not run the statements behind.
+    var two = Command(c, "SELECT 1; " + Long);
+    using (var reader = two.ExecuteReader())
+    {
+        Same(true, reader.Read());
+        two.Cancel();
+    }
+    using (var stop = new CancellationTokenSource(200))
+    {
+        var canceled = false;
+        try { slow.ExecuteScalarAsync(stop.Token).GetAwaiter().GetResult(); }
+        catch (Exception e) when (e is DovetailException { SqlState: "57014" } or OperationCanceledException) { canceled = true; }
+        Same(true, canceled);
+    }
+    using (var t = c.BeginTransaction())
+    {
+        Later(slow, () => slow.ExecuteScalar());
+        SqlError("25P02", () => One(c, "SELECT 1"));
+    }
+    Same(1, One(c, "SELECT 1"));
+    c.Close();
+    slow.Cancel();
+});
+
 Test("DataTable, async and the general interface", () =>
 {
     using DbConnection c = DovetailFactory.Instance.CreateConnection()!;

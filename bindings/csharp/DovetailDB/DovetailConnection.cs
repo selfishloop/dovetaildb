@@ -99,6 +99,14 @@ public sealed class DovetailConnection : DbConnection
 
     protected override DbTransaction BeginDbTransaction(IsolationLevel level) => BeginTransaction(level);
 
+    /// <summary>Can come from another thread, also while the connection is being closed.</summary>
+    internal void CancelStatement()
+    {
+        if (handle is not { } open) return;
+        try { Native.dt_cancel(open); }
+        catch (ObjectDisposedException) { }
+    }
+
     internal DovetailException Error() => Native.Error(Handle);
 
     internal unsafe void Run(string sql)
