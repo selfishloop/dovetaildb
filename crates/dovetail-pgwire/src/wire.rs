@@ -194,6 +194,7 @@ pub fn put_row_description(out: &mut Vec<u8>, columns: &[(String, SqlType)], for
 pub fn put_problem(out: &mut Vec<u8>, tag: u8, severity: &str, error: &DovetailError) {
     let message = error.to_string();
     let mut fields = vec![(b'S', severity), (b'V', severity), (b'C', error.sqlstate()), (b'M', &message)];
+    fields.extend(error.hint().map(|hint| (b'H', hint)));
     if let DovetailError::Violation(v) = error {
         let (schema, table) = v.table.split_once('.').unwrap_or(("public", &v.table));
         fields.extend([(b'D', &v.detail[..]), (b's', schema), (b't', table), (b'c', &v.column), (b'n', &v.constraint)]);

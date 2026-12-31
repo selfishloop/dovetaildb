@@ -15,6 +15,7 @@ use dovetail_query::analyze::{Analyzer, Notes, Query};
 use dovetail_query::cast::{cast_kind, CastKind};
 use dovetail_query::eval::{eval_owned, Database as _, Env, ScanRequest, Scope};
 use dovetail_query::exec::{collect, run};
+use dovetail_query::func::quote_ident;
 use dovetail_query::plan::{Access, Expr, Row, EXPRESSION};
 use dovetail_sql::lexer::{tokenize, tokens_to_sql, Token};
 use dovetail_sql::{
@@ -1790,7 +1791,13 @@ impl<'d> Ddl<'d> {
         let kind = cast_kind(&typed.ty, ty).filter(|k| *k <= CastKind::Assignment);
         let Some(kind) = kind else {
             let what = if using.is_some() { "result of USING clause for column" } else { "column" };
-            return error("42804", format!("{what} \"{name}\" cannot be cast automatically to type {ty}"));
+            let message = format!("{what} \"{name}\" cannot be cast automatically to type {ty}");
+            let hint = match using {
+                Some(_) => "You might need to add an explicit cast.".into(),
+                None if generated.is_some() => return error("42804", message),
+                None => format!("You might need to specify \"USING {}::{ty}\".", quote_ident(&name)),
+            };
+            return Err(DovetailError::Hinted { code: "42804", message, hint });
         };
         let value: Expr = analyzer.cast(typed, ty, kind)?;
         if let Some(sql) = &own.default {

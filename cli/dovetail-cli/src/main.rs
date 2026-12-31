@@ -215,7 +215,11 @@ fn main() {
                     println!("[{} statement(s), {:.2} ms]\n", results.len(), elapsed_ms);
                 }
             }
-            Err(e) => eprintln!("Error: {}\n", e),
+            Err(e) => {
+                eprintln!("Error: {}", e);
+                e.hint().into_iter().for_each(|hint| eprintln!("Hint: {}", hint));
+                eprintln!();
+            }
         }
         let _ = stdout.flush();
     }

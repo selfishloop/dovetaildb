@@ -24,6 +24,8 @@ pub enum DovetailError {
     StalePlan,
     /// An error in a statement or its data, with the SQLSTATE that PostgreSQL uses for it.
     Sql { code: &'static str, message: String },
+    /// Like `Sql`, with an advice what to do instead.
+    Hinted { code: &'static str, message: String, hint: String },
     /// A row does not follow a constraint.
     Violation(Box<Violation>),
 }
@@ -54,10 +56,18 @@ impl DovetailError {
         Self::sql("0A000", format!("{what} is not supported"))
     }
 
+    /// What to do instead, if something is known.
+    pub fn hint(&self) -> Option<&str> {
+        match self {
+            DovetailError::Hinted { hint, .. } => Some(hint),
+            _ => None,
+        }
+    }
+
     /// The SQLSTATE for clients.
     pub fn sqlstate(&self) -> &'static str {
         match self {
-            DovetailError::Sql { code, .. } => code,
+            DovetailError::Sql { code, .. } | DovetailError::Hinted { code, .. } => code,
             DovetailError::Violation(v) => v.code,
             DovetailError::QueryCanceled => "57014",
             DovetailError::DuplicateKey => "23505",
@@ -86,7 +96,7 @@ impl fmt::Display for DovetailError {
             DovetailError::WalError(msg) => write!(f, "WAL error: {}", msg),
             DovetailError::TxnAborted(msg) => write!(f, "Transaction aborted: {}", msg),
             DovetailError::InvalidArgument(msg) => write!(f, "Invalid argument: {}", msg),
-            DovetailError::Sql { message, .. } => f.write_str(message),
+            DovetailError::Sql { message, .. } | DovetailError::Hinted { message, .. } => f.write_str(message),
             DovetailError::Violation(v) => f.write_str(&v.message),
             DovetailError::StalePlan => {
                 write!(f, "could not serialize access due to a concurrent schema change")

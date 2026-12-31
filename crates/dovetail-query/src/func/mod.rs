@@ -25,6 +25,7 @@ mod number;
 pub mod pattern;
 mod string;
 pub(crate) use string::check_size;
+pub use string::quote_ident;
 mod system;
 mod to_char;
 
