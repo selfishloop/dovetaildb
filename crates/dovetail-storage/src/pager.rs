@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
-use std::io::{BufReader, Read, Seek, SeekFrom, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -337,6 +337,8 @@ pub struct Pager {
     nonce_gen: AtomicU64,
     bytes_read: AtomicU64,
     bytes_written: AtomicU64,
+    #[cfg(test)]
+    places_written: AtomicU64,
     dwb_bytes_written: AtomicU64,
     sync_calls: AtomicU64,
 }
@@ -456,6 +458,8 @@ impl Pager {
             nonce_gen: AtomicU64::new(initial_nonce),
             bytes_read: AtomicU64::new(0),
             bytes_written: AtomicU64::new(0),
+            #[cfg(test)]
+            places_written: AtomicU64::new(0),
             dwb_bytes_written: AtomicU64::new(0),
             sync_calls: AtomicU64::new(0),
         })
@@ -818,6 +822,7 @@ impl Pager {
             state: std::mem::take(&mut *guard),
             total_count: 0,
             written_len: DWB_HEADER_LEN as u64,
+            places: Vec::new(),
             stage_buf: Vec::new(),
             committed: false,
         })
@@ -850,6 +855,8 @@ impl Pager {
     /// the time for the pages of a checkpoint.
     fn write_and_sync(&self, places: &[(u64, Vec<u8>)]) -> Result<()> {
         let written = |bytes: &[u8]| _ = self.bytes_written.fetch_add(bytes.len() as u64, Ordering::Relaxed);
+        #[cfg(test)]
+        self.places_written.fetch_add(places.len() as u64, Ordering::Relaxed);
         let writers = if cfg!(windows) && places.len() > 1 { self.writers() } else { &[] };
         if writers.is_empty() {
             for (offset, bytes) in places {
@@ -957,6 +964,9 @@ impl Pager {
     /// Others can take pages from the list meanwhile, so only the last step holds the lock. `pace` is called
     /// now and then with the number of pages that are written.
     pub fn free_pages(&self, ids: &[PageId], pace: &mut dyn FnMut(usize)) -> Result<()> {
+        // Pages next to each other are one write, now and when they are used again.
+        let mut ids = ids.to_vec();
+        ids.sort_unstable();
         let Some((&last, rest)) = ids.split_last() else { return Ok(()) };
         let free_page = |id: PageId, next: PageId| {
             let mut page = Page::new();
@@ -1122,6 +1132,8 @@ pub struct DoublewriteStream {
     state: DwbState,
     total_count: u32,
     written_len: u64,
+    /// Where each page belongs in `.dtdb`, and where its copy is in `.dtdwb`.
+    places: Vec<(u64, u64)>,
     stage_buf: Vec<u8>,
     committed: bool,
 }
@@ -1151,6 +1163,7 @@ impl DoublewriteStream {
             self.stage_buf.extend_from_slice(&offset.to_le_bytes());
             self.stage_buf.extend_from_slice(&(payload.len() as u32).to_le_bytes());
             self.stage_buf.extend_from_slice(&crc32c(payload).to_le_bytes());
+            self.places.push((*offset, self.written_len + self.stage_buf.len() as u64));
             self.stage_buf.extend_from_slice(payload);
         }
         let f = self.state.file.as_mut().unwrap();
@@ -1196,24 +1209,21 @@ impl DoublewriteStream {
         }
         self.state.active_flush = true;
 
-        // Stream verified records from persistent `.dtdwb` into `.dtdb` with bounded RAM!
+        // Copies of writers that changed a page meanwhile lie anywhere between the others. In the order of
+        // `.dtdb`, neighbours are one write, and the number of writes is what most disks limit.
+        let mut places = std::mem::take(&mut self.places);
+        places.sort_unstable();
         {
-            let dwb_file = self.state.file.as_mut().unwrap();
-            dwb_file.seek(SeekFrom::Start(DWB_HEADER_LEN as u64))?;
-            let mut reader = BufReader::with_capacity(256 * 1024, dwb_file);
-            let mut rec_hdr = [0u8; DWB_RECORD_HDR_LEN];
-            let mut payload = Vec::with_capacity(ENCRYPTED_PAGE_DISK_SIZE);
+            let dwb_file = self.state.file.as_ref().unwrap();
+            let plen = if self.pager.encryption_key.is_some() { ENCRYPTED_PAGE_DISK_SIZE } else { PAGE_SIZE };
+            let mut payload = vec![0; plen];
             let mut pages = PageRuns::default();
-            for i in 0..self.total_count as usize {
+            for (i, &(offset, copy)) in places.iter().enumerate() {
                 if i > 0 && i % PAGES_PER_SYNC == 0 {
                     self.pager.write_and_sync(&pages.take())?;
                     pace(i);
                 }
-                reader.read_exact(&mut rec_hdr)?;
-                let offset = u64::from_le_bytes(rec_hdr[4..12].try_into().unwrap());
-                let plen = u32::from_le_bytes(rec_hdr[12..16].try_into().unwrap()) as usize;
-                payload.resize(plen, 0);
-                reader.read_exact(&mut payload)?;
+                read_exact_at(dwb_file, &mut payload, copy)?;
                 #[cfg(feature = "failpoints")]
                 if dovetail_common::failpoint::is_armed("dwb_after_sync_mid_data_flush") && plen >= 4096 {
                     // Simulate a torn half-written data page in `.dtdb` while `.dtdwb` is synced!
@@ -1273,6 +1283,43 @@ mod tests {
                 pager.read_page(id, &mut page).unwrap();
                 assert_eq!(page.data[PAGE_SIZE - 4..], id.to_le_bytes());
             }
+        }
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// Writers save pages in any order, and they are given back in any order.
+    #[test]
+    fn neighbours_are_one_write_in_whatever_order_they_come() {
+        let path = std::env::temp_dir().join(format!("dovetail_order_{}.dtdb", std::process::id()));
+        for key in [None, Some([7; 32])] {
+            let _ = std::fs::remove_file(&path);
+            let pager = Arc::new(Pager::open_with_key(&path, key).unwrap());
+            let count = 4 * PAGES_PER_SYNC as u32;
+            let ids: Vec<PageId> = (0..count).map(|_| pager.allocate_page().unwrap()).collect();
+            // Every place once, as 7 is no divisor of the count.
+            let mixed: Vec<PageId> = (0..count).map(|i| ids[(i * 7 % count) as usize]).collect();
+            let mut stream = pager.begin_doublewrite_stream().unwrap();
+            for part in mixed.chunks(50) {
+                let frames: Vec<_> = part.iter().map(|&id| {
+                    let mut page = Page::new();
+                    page.init(id, PageType::BTreeLeaf);
+                    page.data[PAGE_SIZE - 4..].copy_from_slice(&id.to_le_bytes());
+                    pager.prepare_disk_frame(id, &mut page).unwrap()
+                }).collect();
+                stream.push_chunk(&frames).unwrap();
+            }
+            stream.commit(&pager.meta_snapshot(), &mut |_| ()).unwrap();
+            // A run has an end after so many bytes as well.
+            assert!(pager.places_written.swap(0, Ordering::Relaxed) <= 5 * 4);
+            for &id in &ids {
+                let mut page = Page::new();
+                pager.read_page(id, &mut page).unwrap();
+                assert_eq!(page.data[PAGE_SIZE - 4..], id.to_le_bytes());
+            }
+            pager.free_pages(&mixed, &mut |_| ()).unwrap();
+            assert!(pager.places_written.load(Ordering::Relaxed) <= 5 * 4);
+            let again: Vec<PageId> = (0..count).map(|_| pager.allocate_page().unwrap()).collect();
+            assert_eq!(again, ids);
         }
         let _ = std::fs::remove_file(&path);
     }
