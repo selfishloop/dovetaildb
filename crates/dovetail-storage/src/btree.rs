@@ -2292,6 +2292,16 @@ impl BTree {
         let mut previous_key: &[u8] = &[];
 
         for (key, value) in items {
+            // Most keys come behind all others.
+            if let Some(leaf) = &mut rightmost {
+                if leaf_append(leaf, key, value) {
+                    if lsn > leaf.lsn() {
+                        leaf.set_lsn(lsn);
+                    }
+                    previous_key = key;
+                    continue;
+                }
+            }
             if key.len() > 2048 {
                 return Err(key_too_long(key));
             }
