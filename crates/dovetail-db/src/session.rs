@@ -812,6 +812,10 @@ impl QueryDatabase for Context<'_> {
         self.db.add_up(self.entry_of(request.table)?, &self.snapshot, request, totals)
     }
 
+    fn running_statements(&self) -> usize {
+        crate::op_gate::running_statements()
+    }
+
     fn split<'s>(&'s self, table: &Table, access: &Access<Value>, count: usize) -> Result<Vec<Box<dyn QueryDatabase + Send + 's>>> {
         if !table.handle.is::<TableId>() {
             return Ok(vec![]);

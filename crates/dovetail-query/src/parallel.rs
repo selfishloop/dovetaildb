@@ -24,10 +24,12 @@ static HELPERS: AtomicUsize = AtomicUsize::new(0);
 struct Helpers(usize);
 
 impl Helpers {
-    /// As many as there are idle processors, as far as this can be known.
-    fn get() -> Helpers {
+    /// As many as there are idle processors, as far as this can be known. With more threads than processors
+    /// a scan is not faster, but statements that only need a moment wait for their turn.
+    fn get(env: &Env) -> Helpers {
         static PROCESSORS: OnceLock<usize> = OnceLock::new();
-        let most = PROCESSORS.get_or_init(|| std::thread::available_parallelism().map_or(1, |n| n.get())) - 1;
+        let processors = PROCESSORS.get_or_init(|| std::thread::available_parallelism().map_or(1, |n| n.get()));
+        let most = processors.saturating_sub(env.db.running_statements().max(1));
         let mut count = 0;
         let _ = HELPERS.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
             count = most.saturating_sub(used);
@@ -91,7 +93,7 @@ pub(crate) fn scan_in_parts<T: Send>(
     if scan.table.rows < MIN_ROWS || !env.frozen.borrow().is_empty() {
         return Ok(None);
     }
-    let helpers = Helpers::get();
+    let helpers = Helpers::get(env);
     if helpers.0 == 0 {
         return Ok(None);
     }
@@ -155,7 +157,7 @@ pub fn in_threads<T: Send>(
     work: &(impl Fn(&Env, usize, &mut dyn FnMut(T) -> Result<bool>) -> Result<bool> + Sync),
     take: &mut dyn FnMut(T) -> Result<bool>,
 ) -> Result<bool> {
-    let helpers = Helpers::get();
+    let helpers = Helpers::get(env);
     let mut parts = vec![];
     if let (Some(scan), true) = (driving(input, &mut vec![]), helpers.0 > 0) {
         // Nothing is read from the table, but every thread needs a view of the database.

@@ -78,6 +78,10 @@ pub trait Database: Names {
     fn relation(&self, name: &str) -> Result<Option<Relation>>;
     /// Writes the rows into the slots of `row` and calls `emit` for those that `filter` accepts.
     fn scan(&self, request: &ScanRequest, row: &mut Row, filter: &mut dyn FnMut(&Row) -> Result<bool>, emit: Emit) -> Result<()>;
+    /// How many statements run at the moment, this one included. Each may need a processor.
+    fn running_statements(&self) -> usize {
+        1
+    }
     /// Up to `count` parts of a table that together give the rows of `access`, one after the other.
     /// Each knows nothing but its rows, so that other threads can read them. Empty if there is too little to read.
     fn split<'s>(&'s self, _table: &Table, _access: &Access<Value>, _count: usize) -> Result<Vec<Box<dyn Database + Send + 's>>> {
