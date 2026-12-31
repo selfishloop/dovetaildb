@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::RwLock;
+use std::sync::{RwLock, RwLockReadGuard};
 
 use dovetail_common::{hash::FastState, DovetailError, Result};
 
@@ -38,6 +38,31 @@ thread_local! {
     static LOOKED_UP: RefCell<[Known; KNOWN]> = const { RefCell::new([const { None }; KNOWN]) };
 }
 
+/// Interns the keys of one document. The dictionary stays locked for reading meanwhile, so nothing else may
+/// use it on this thread.
+pub(crate) struct Interner<'a> {
+    dict: &'a JsonKeyDict,
+    inner: Option<RwLockReadGuard<'a, DictInner>>,
+}
+
+impl<'a> Interner<'a> {
+    pub fn new(dict: &'a JsonKeyDict) -> Interner<'a> {
+        Interner { dict, inner: None }
+    }
+
+    /// `guesses` are ids that the key may have. A right one is found without hashing.
+    pub fn intern(&mut self, guesses: [Option<KeyId>; 2], key: &str) -> KeyId {
+        let dict = self.dict;
+        let inner = self.inner.get_or_insert_with(|| dict.inner.read().unwrap());
+        let is_it = |id: &KeyId| inner.id_to_str.get(*id as usize).is_some_and(|k| k == key);
+        if let Some(id) = guesses.into_iter().flatten().find(is_it).or_else(|| inner.str_to_id.get(key).copied()) {
+            return id;
+        }
+        self.inner = None;
+        dict.intern(key)
+    }
+}
+
 impl Default for JsonKeyDict {
     fn default() -> Self {
         Self::new()
@@ -72,19 +97,6 @@ impl JsonKeyDict {
         w.id_to_str.push(owned.clone());
         w.str_to_id.insert(owned, id);
         id
-    }
-
-    /// `intern` for a key that follows `previous` in its object. Ids are given in order of appearance, so
-    /// documents of one kind mostly have consecutive ones, which are found without hashing.
-    pub fn intern_after(&self, previous: Option<KeyId>, key: &str) -> KeyId {
-        if let Some(previous) = previous {
-            let next = previous.wrapping_add(1);
-            let r = self.inner.read().unwrap();
-            if r.id_to_str.get(next as usize).is_some_and(|k| k == key) {
-                return next;
-            }
-        }
-        self.intern(key)
     }
 
     /// Looks up an existing `KeyId` without mutating the dictionary (returns `None` if never seen).

@@ -134,6 +134,53 @@ fn rows_and_errors_are_those_of_the_long_way() {
 }
 
 #[test]
+fn texts_for_other_types_are_those_of_the_long_way() {
+    let (dir, db) = open("texts");
+    let mut p = Pair::new(&db);
+    p.both("CREATE TABLE TT (id BIGINT PRIMARY KEY, j JSONB, n NUMERIC(8, 2), i INT, b BOOL, u UUID, d DATE, s TIMESTAMPTZ, a INT[], c CHAR(5))");
+    p.both("BEGIN");
+    let text = |s: &str| Value::Text(s.into());
+    let values = [
+        ("j", vec![r#"{"a": 1, "b": [true, {"c": null}]}"#, r#"{"z": "new", "a": 1.50}"#, "[]", "{", "1e999999999"]),
+        ("n", vec!["1.005", " 7 ", "NaN", "1234567.8", "x"]),
+        ("i", vec!["12", " -3 ", "99999999999", "1.5", ""]),
+        ("b", vec!["yes", "off", "maybe"]),
+        ("u", vec!["a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11", "A0EEBC999C0B4EF8BB6D6BB9BD380A11", "0"]),
+        ("d", vec!["2024-02-29", "2023-02-29", "today", "infinity"]),
+        ("s", vec!["2024-02-29 12:00", "2024-02-29 12:00+03", "today", "no"]),
+        ("a", vec!["{1,2,NULL}", "{", "{x}"]),
+        ("c", vec!["ab", "abcdefg", "abcde  "]),
+    ];
+    let mut id = 0;
+    for zone in ["UTC", "Asia/Tokyo"] {
+        p.both(&format!("SET TIME ZONE '{zone}'"));
+        for (column, texts) in &values {
+            let insert = format!("INSERT INTO TT (id, {column}) VALUES ($1, $2)");
+            // Each one after the statement is known, too.
+            for value in std::iter::repeat_n(texts[0], 3).chain(texts.iter().copied()).chain([texts[0]]) {
+                id += 1;
+                p.both("SAVEPOINT s");
+                if p.run(&insert, &[int(id), text(value)]).len() > 1 {
+                    p.both("ROLLBACK TO s");
+                }
+            }
+            p.run(&insert, &[int(-id), Value::Null]);
+        }
+    }
+    p.same();
+    p.both("COMMIT");
+    drop(p);
+    drop(db);
+    let db = Arc::new(Database::open(dir.join("db"), DatabaseOptions::default()).unwrap());
+    let mut p = Pair::new(&db);
+    p.same();
+    assert_eq!(p.short.execute_sql("SELECT count(*) FROM a WHERE j->>'z' = 'new'").unwrap().rows, [[int(2)]]);
+    drop(p);
+    drop(db);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn what_changes_in_between_counts() {
     let (dir, db) = open("between");
     let mut p = Pair::new(&db);

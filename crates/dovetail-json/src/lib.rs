@@ -95,6 +95,26 @@ mod tests {
     }
 
     #[test]
+    fn keys_in_any_order_get_their_own_ids() {
+        let dict = JsonKeyDict::new();
+        let read = |doc: &str| DjbRef::new(&parse_json_to_djb(doc, &dict).unwrap()).unwrap().to_json_string(&dict);
+        // Again and again, so that the ids are known from the second time on.
+        for _ in 0..3 {
+            for doc in [
+                r#"{"a": 1, "b": {"c": [{"d": 1, "e": 2}, {"d": 3, "e": 4}]}, "f": 5}"#,
+                r#"[{"d": 1}, {"e": 2}, {"a": {"d": 3}}, {"b": 4}]"#,
+                r#"{"": {"": 1}}"#,
+            ] {
+                assert_eq!(read(doc), doc);
+            }
+            assert_eq!(read(r#"{"e": 1, "a": 2, "e": 3, "\u0061": 4}"#), r#"{"a": 4, "e": 3}"#);
+        }
+        for bad in [r#"{"a": "x"#, "[\"a\u{1}b\"]", r#"{"new1": 1, "new2" 2}"#, r#"["\"#] {
+            assert!(parse_json_to_djb(bad, &dict).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
     fn operators_agree_with_postgresql() {
         let dict = JsonKeyDict::new();
         let json = |s: &str| parse_json_to_djb(s, &dict).unwrap();

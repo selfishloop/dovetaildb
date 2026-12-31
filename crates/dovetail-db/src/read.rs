@@ -320,11 +320,17 @@ impl Reader<'_> {
             return Ok(false);
         }
         let Some(settled) = index.settled_keys(self.snapshot, &self.db.txn_mgr) else { return Ok(false) };
-        let columns = index.columns();
+        let mut columns = index.columns();
+        let (start, end) = index.key_range(equal, limit(low), limit(high));
+        // A value that is too long for a key may stand for others, too.
+        let is_exact = || index.values_of_key(schema, &columns[..equal.len()], &[&start[..], &[0; 8]].concat(), |_, _| {}).is_some();
+        if low.is_none() && high.is_none() && is_exact() {
+            // All keys have the values that they are looked for with.
+            columns.truncate(columns.iter().rposition(|c| wanted.contains(c) && !is_key(*c)).map_or(0, |last| last + 1));
+        }
         // Numbers and times are always whole.
         let is_plain = |c: &usize| index.has_value_of(schema, *c) && schema.layouts[*c].data_type != DataType::Text;
         let is_plain = columns.iter().all(is_plain);
-        let (start, end) = index.key_range(equal, limit(low), limit(high));
         let (mut bytes, mut ends, mut is_whole) = (vec![], vec![], true);
         index.current_keys().scan_range(Some(&start), end.as_deref(), |key, _| {
             is_whole = bytes.len() < MOST_BYTES && (is_plain || index.values_of_key(schema, &columns, key, |_, _| {}).is_some());

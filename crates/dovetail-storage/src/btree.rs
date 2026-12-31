@@ -63,6 +63,29 @@ fn leaf_key17_prefix(page: &Page) -> [u8; 5] {
         .unwrap()
 }
 
+/// The order of two keys, whose first bytes are mostly compared as numbers.
+#[inline]
+fn compare_keys(a: &[u8], b: &[u8]) -> Ordering {
+    let (mut a, mut b) = (a, b);
+    // Most keys are not longer than two or three numbers.
+    for _ in 0..3 {
+        let (Some((first_a, rest_a)), Some((first_b, rest_b))) = (a.split_first_chunk::<8>(), b.split_first_chunk::<8>()) else { break };
+        match u64::from_be_bytes(*first_a).cmp(&u64::from_be_bytes(*first_b)) {
+            Ordering::Equal => (a, b) = (rest_a, rest_b),
+            order => return order,
+        }
+    }
+    a.cmp(b)
+}
+
+/// The bytes of a [`leaf_key17_suffix`] as a number.
+#[inline]
+fn suffix_number(suffix: &[u8]) -> u128 {
+    let mut bytes = [0; 16];
+    bytes[4..].copy_from_slice(suffix);
+    u128::from_be_bytes(bytes)
+}
+
 #[inline]
 fn leaf_key17_suffix(page: &Page, idx: usize) -> &[u8] {
     let pos = LEAF_KEY17_DATA_START + idx * LEAF_KEY17_ENTRY_SIZE;
@@ -260,12 +283,12 @@ fn leaf_search(page: &Page, key: &[u8]) -> std::result::Result<usize, usize> {
                 Ordering::Less => return Err(0),
                 Ordering::Greater => return Err(count),
                 Ordering::Equal => {
-                    let target_lo = &key[5..17];
+                    let target_lo = suffix_number(&key[5..17]);
                     let mut lo = 0usize;
                     let mut hi = count;
                     while lo < hi {
                         let mid = lo + ((hi - lo) >> 1);
-                        match leaf_key17_suffix(page, mid).cmp(target_lo) {
+                        match suffix_number(leaf_key17_suffix(page, mid)).cmp(&target_lo) {
                             Ordering::Less => lo = mid + 1,
                             Ordering::Greater => hi = mid,
                             Ordering::Equal => return Ok(mid),
@@ -300,8 +323,21 @@ fn leaf_search(page: &Page, key: &[u8]) -> std::result::Result<usize, usize> {
                 Ordering::Greater => return Err(count),
                 Ordering::Equal => {
                     let target_lo = u32::from_be_bytes(key[4..8].try_into().unwrap());
-                    let mut lo = 0usize;
-                    let mut hi = count;
+                    let hint = |i| Slot::read(page, LEAF_KEY8_SLOTS_START, i).hint;
+                    let (first, last) = (hint(0), hint(count - 1));
+                    if target_lo < first {
+                        return Err(0);
+                    }
+                    if target_lo > last {
+                        return Err(count);
+                    }
+                    // Without gaps between the keys the first look finds it.
+                    let guess = ((target_lo - first) as u64 * (count - 1) as u64 / (last - first).max(1) as u64) as usize;
+                    let (mut lo, mut hi) = match hint(guess).cmp(&target_lo) {
+                        Ordering::Less => (guess + 1, count),
+                        Ordering::Greater => (0, guess),
+                        Ordering::Equal => return Ok(guess),
+                    };
                     while lo < hi {
                         let mid = lo + ((hi - lo) >> 1);
                         let slot = Slot::read(page, LEAF_KEY8_SLOTS_START, mid);
@@ -337,7 +373,7 @@ fn leaf_search(page: &Page, key: &[u8]) -> std::result::Result<usize, usize> {
         let mid = lo + ((hi - lo) >> 1);
         let slot = Slot::read(page, LEAF_SLOTS_START, mid);
         let ord = match slot.hint.cmp(&target_hint) {
-            Ordering::Equal => leaf_key(page, slot).cmp(key),
+            Ordering::Equal => compare_keys(leaf_key(page, slot), key),
             non_eq => non_eq,
         };
         match ord {
@@ -1178,7 +1214,7 @@ fn internal_find_child(page: &Page, key: &[u8]) -> PageId {
         let mid = lo + ((hi - lo) >> 1);
         let slot = Slot::read(page, INTERNAL_SLOTS_START, mid);
         let ord = match slot.hint.cmp(&target_hint) {
-            Ordering::Equal => internal_key(page, slot).cmp(key),
+            Ordering::Equal => compare_keys(internal_key(page, slot), key),
             non_eq => non_eq,
         };
         if ord == Ordering::Greater {
@@ -3480,6 +3516,66 @@ mod tests {
     use super::*;
     use crate::pager::Pager;
     use crate::row::{decode_i64_key, encode_i64_key};
+
+    #[test]
+    fn keys_are_found_with_gaps_and_without() {
+        let path = std::env::temp_dir().join(format!("dovetail_btree_gaps_{}.dtdb", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let pool = Arc::new(BufferPool::new(Arc::new(Pager::open(&path).unwrap()), 4096));
+        // Numbers without gaps, with even and uneven ones, over the ends of 32 bits, and a single one.
+        let lists: [Vec<i64>; 5] = [
+            (0..5000).collect(),
+            (0..5000).map(|i| i * 1000).collect(),
+            (0..1500).map(|i| i * i * i).collect(),
+            (-3000..3000).map(|i| (1i64 << 32) + i).collect(),
+            vec![7],
+        ];
+        for (i, numbers) in lists.iter().enumerate() {
+            // Keys of 8 bytes, of 17, and others that differ only behind the first bytes.
+            for shape in 0..3 {
+                let make = |n: i64| match shape {
+                    0 => encode_i64_key(n).to_vec(),
+                    1 => [&[1][..], &encode_i64_key(n), &encode_i64_key(n / 3)].concat(),
+                    _ => [&b"the same start of all "[..], &encode_i64_key(n), &b"end"[..(n % 4).unsigned_abs() as usize]].concat(),
+                };
+                let tree = BTree::create(pool.clone()).unwrap();
+                for n in numbers {
+                    tree.insert(&make(*n), b"", 1, true).unwrap();
+                }
+                let known: std::collections::HashSet<i64> = numbers.iter().copied().collect();
+                for n in numbers {
+                    for near in [n - 1, *n, n + 1] {
+                        assert_eq!(tree.get(&make(near)).unwrap().is_some(), known.contains(&near), "list {i}, shape {shape}, {near}");
+                    }
+                }
+                let mut count = 0;
+                tree.scan_range(Some(&make(numbers[numbers.len() / 2])), None, |_, _| {
+                    count += 1;
+                    true
+                })
+                .unwrap();
+                assert_eq!(count, numbers.len() - numbers.len() / 2, "list {i}, shape {shape}");
+            }
+        }
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn keys_are_compared_byte_by_byte() {
+        for a in 0..40usize {
+            for b in 0..40usize {
+                for place in [0, 7, 8, 15, 23, 24, 31, 39] {
+                    let (mut x, y) = (vec![5u8; a], vec![5u8; b]);
+                    for byte in [0, 5, 200] {
+                        if let Some(at) = x.get_mut(place) {
+                            *at = byte;
+                        }
+                        assert_eq!(compare_keys(&x, &y), x.cmp(&y));
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn pages_with_short_and_long_keys_can_be_split() {

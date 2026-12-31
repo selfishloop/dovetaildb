@@ -161,9 +161,9 @@ impl Repeats {
             return Ok(None);
         }
         let ready = known.ready.clone();
-        let Some(params) = args.ready_values(&ready) else { return Ok(None) };
+        let Some(params) = args.bind_alone(&ready, &known.nothing) else { return Ok(None) };
         let mark = tx.mark();
-        let result = known.run(db, tx, params);
+        let result = known.run(db, tx, &params);
         if let Ok(Some(count)) = result {
             return Ok(Some(count));
         }

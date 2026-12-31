@@ -333,30 +333,59 @@ impl<'a> Args<'a> {
             }
             return Ok(Cow::Borrowed(values));
         }
-        let mut bound = Cow::Borrowed(values);
-        for (i, ty) in ready.params.iter().enumerate() {
-            match &values[i] {
-                Value::Text(text) if !matches!(ty, SqlType::Text | SqlType::Varchar(_) | SqlType::Name) => {
-                    bound.to_mut()[i] = parse(text, ty, false, names)?;
-                }
-                Value::Array(_) if !matches!(ty, SqlType::Array(_)) => {
-                    return Err(DovetailError::sql("42804", format!("parameter ${} is an array, but {ty} is expected", i + 1)));
-                }
-                Value::Array(bytes) if ty.enumeration().is_some() => {
-                    let item = ty.item().unwrap_or(ty);
-                    let mut array = Array::read(bytes, &SqlType::Text)?;
-                    for value in array.items.iter_mut().filter(|v| **v != Value::Null) {
-                        let Value::Text(label) = &*value else {
-                            return Err(DovetailError::sql("42804", format!("parameter ${} must have texts for {ty}", i + 1)));
-                        };
-                        *value = parse(label, item, false, names)?;
-                    }
-                    bound.to_mut()[i] = array.into_value();
-                }
-                _ => {}
-            }
+        if values.iter().zip(&ready.params).all(|(value, ty)| is_like(value, ty)) {
+            return Ok(Cow::Borrowed(values));
         }
-        Ok(bound)
+        let bind = |(i, value): (usize, &Value)| match (value, ready.params.get(i)) {
+            (value, Some(ty)) if !is_like(value, ty) => bind_value(i, value, ty, names),
+            _ => Ok(value.clone()),
+        };
+        Ok(Cow::Owned(values.iter().enumerate().map(bind).collect::<Result<_>>()?))
+    }
+
+    /// [`Self::bind`] for a plan that knows nothing of the session. `None` if a value depends on that, or if it
+    /// is wrong.
+    pub(crate) fn bind_alone(self, ready: &Ready, names: &dyn Names) -> Option<Cow<'a, [Value]>> {
+        use SqlType::{Bool, Bytea, Float4, Float8, Int2, Int4, Int8, Jsonb, Numeric, Uuid};
+        if let Some(values) = self.ready_values(ready) {
+            return Some(Cow::Borrowed(values));
+        }
+        let Args::Values(values) = self else { return None };
+        // Others depend on settings or on the time, or can be words such as "now".
+        let is_alone = |(value, ty): (&Value, &SqlType)| match value {
+            Value::Text(_) => is_like(value, ty) || matches!(ty, Bool | Bytea | Float4 | Float8 | Int2 | Int4 | Int8 | Jsonb | Numeric(_) | Uuid),
+            Value::Array(_) => false,
+            _ => true,
+        };
+        let fits = values.len() >= ready.params.len() && self.fit(&ready.declared) && values.iter().zip(&ready.params).all(is_alone);
+        if fits { self.bind(ready, names).ok() } else { None }
+    }
+}
+
+/// If a plan can use a value for a parameter as it is.
+fn is_like(value: &Value, ty: &SqlType) -> bool {
+    match value {
+        Value::Text(_) => matches!(ty, SqlType::Text | SqlType::Varchar(_) | SqlType::Name),
+        Value::Array(_) => matches!(ty, SqlType::Array(_)) && ty.enumeration().is_none(),
+        _ => true,
+    }
+}
+
+fn bind_value(i: usize, value: &Value, ty: &SqlType, names: &dyn Names) -> Result<Value> {
+    match value {
+        Value::Text(text) => parse(text, ty, false, names),
+        Value::Array(bytes) if matches!(ty, SqlType::Array(_)) => {
+            let item = ty.item().unwrap_or(ty);
+            let mut array = Array::read(bytes, &SqlType::Text)?;
+            for value in array.items.iter_mut().filter(|v| **v != Value::Null) {
+                let Value::Text(label) = &*value else {
+                    return Err(DovetailError::sql("42804", format!("parameter ${} must have texts for {ty}", i + 1)));
+                };
+                *value = parse(label, item, false, names)?;
+            }
+            Ok(array.into_value())
+        }
+        _ => Err(DovetailError::sql("42804", format!("parameter ${} is an array, but {ty} is expected", i + 1))),
     }
 }
 

@@ -800,7 +800,9 @@ impl JsonIndex {
                 }
                 0x02 => {
                     // A value that was shortened has no end within the part that is left of it.
-                    let end = rest.iter().position(|b| *b == 0)?;
+                    // In blocks, as texts can be long.
+                    let block = rest.chunks(32).position(|block| block.iter().fold(false, |found, b| found | (*b == 0)))? * 32;
+                    let end = block + rest[block..].iter().position(|b| *b == 0)?;
                     if self.longest.is_some_and(|longest| end + 2 > longest) {
                         return None;
                     }

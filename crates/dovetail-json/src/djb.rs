@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 
 use dovetail_common::{DovetailError, Result};
 
-use crate::dict::{JsonKeyDict, KeyId};
+use crate::dict::{Interner, JsonKeyDict, KeyId};
 
 /// Logical DJB value type exposed to operators, GIN tokenizer, and SQL execution.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -321,13 +321,13 @@ fn plain_number(text: &str) -> Result<String> {
 /// Reads JSON text. Of equal keys in an object the last one is kept.
 pub fn parse_json_to_djb(json_text: &str, dict: &JsonKeyDict) -> Result<Vec<u8>> {
     let mut out = Vec::with_capacity(json_text.len());
-    Parser { text: json_text, pos: 0, dict: Some(dict), open: Vec::with_capacity(16) }.whole(&mut out)?;
+    Parser { text: json_text, pos: 0, dict: Some(Interner::new(dict)), open: Vec::with_capacity(16), last_key: None, last_first: None }.whole(&mut out)?;
     Ok(out)
 }
 
 /// What kind of value a text has. An error like that of [`parse_json_to_djb`] if it is not JSON.
 pub fn json_text_kind(json_text: &str) -> Result<&'static str> {
-    Parser { text: json_text, pos: 0, dict: None, open: vec![] }.whole(&mut vec![])?;
+    Parser { text: json_text, pos: 0, dict: None, open: vec![], last_key: None, last_first: None }.whole(&mut vec![])?;
     Ok(match json_text.trim_start_matches([' ', '\t', '\n', '\r']).as_bytes().first() {
         Some(b'{') => "object",
         Some(b'[') => "array",
@@ -344,9 +344,14 @@ struct Parser<'a> {
     text: &'a str,
     pos: usize,
     /// Without it the text is only checked and nothing is written.
-    dict: Option<&'a JsonKeyDict>,
+    dict: Option<Interner<'a>>,
     /// Entries of the objects and arrays being parsed, the innermost last. Arrays have no keys.
     open: Vec<(KeyId, usize)>,
+    /// The last key, and the first one of the last object that has ended. Ids are given in order of
+    /// appearance, so in documents of one kind the next key mostly has the next id, or it is that of the next
+    /// object in an array.
+    last_key: Option<KeyId>,
+    last_first: Option<KeyId>,
 }
 
 impl<'a> Parser<'a> {
@@ -412,7 +417,11 @@ impl<'a> Parser<'a> {
         let mut unescaped: Option<String> = None;
         let mut copied = start;
         loop {
-            match self.peek().ok_or_else(|| invalid("unterminated string"))? {
+            let rest = &self.text.as_bytes()[self.pos..];
+            let is_special = |b: &u8| matches!(b, b'"' | b'\\' | 0..0x20);
+            let plain = rest.iter().position(is_special).ok_or_else(|| invalid("unterminated string"))?;
+            self.pos += plain;
+            match rest[plain] {
                 b'"' => {
                     let rest = &self.text[copied..self.pos];
                     self.pos += 1;
@@ -432,8 +441,7 @@ impl<'a> Parser<'a> {
                     unescaped.get_or_insert_default().push(c);
                     copied = self.pos;
                 }
-                0..0x20 => return Err(invalid("control characters in a string must be escaped")),
-                _ => self.pos += 1,
+                _ => return Err(invalid("control characters in a string must be escaped")),
             }
         }
     }
@@ -556,9 +564,10 @@ impl<'a> Parser<'a> {
                     return Err(invalid("expected a string as key"));
                 }
                 let key = self.string()?;
-                if let Some(dict) = self.dict {
-                    let previous = self.open[first..].last().map(|(k, _)| *k);
-                    self.open.push((dict.intern_after(previous, &key), 0));
+                if let Some(dict) = &mut self.dict {
+                    let key = dict.intern([self.last_key.map(|k| k.wrapping_add(1)), self.last_first], &key);
+                    self.last_key = Some(key);
+                    self.open.push((key, 0));
                 }
                 self.skip_space();
                 if !self.eat(b':') {
@@ -581,6 +590,7 @@ impl<'a> Parser<'a> {
             return Ok(());
         }
         let entries = &mut self.open[first..];
+        self.last_first = entries.first().map(|(k, _)| *k);
         // Entries with the same key stay in their order, so the last one can be found.
         entries.sort_by_key(|(k, _)| *k);
         if entries.windows(2).any(|w| w[0].0 == w[1].0) {
