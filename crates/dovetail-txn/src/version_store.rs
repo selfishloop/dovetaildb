@@ -198,6 +198,15 @@ struct Run {
 
 const REMOVED: TxnId = TxnId::MAX;
 
+/// Versions for [`VersionStore::push_many_to_run`].
+pub struct OldRows<'a> {
+    pub keys: &'a [[u8; 8]],
+    pub xmins: &'a [TxnId],
+    /// Where each row ends in `rows`.
+    pub ends: &'a [usize],
+    pub rows: &'a [u8],
+}
+
 impl Run {
     const MAX_VERSIONS: usize = if cfg!(test) { 100 } else { 16 * 1024 };
     const MAX_BYTES: usize = 2 * 1024 * 1024;
@@ -522,49 +531,74 @@ impl VersionStore {
         const MAX_RUNS: usize = 4096;
         /// Those with room left.
         const MAX_SMALL_RUNS: usize = 256;
-        let mut runs = self.runs.write().unwrap();
-        let current = runs
-            .iter()
-            .rposition(|run| run.xmax == xmax && run.table_id == table_id)
-            .filter(|&i| runs[i].takes(&key, row.len()));
-        let i = match current {
-            Some(i) => i,
-            None => {
-                let has_too_many = || runs.iter().filter(|run| !run.is_full(row.len())).count() >= MAX_SMALL_RUNS;
-                if runs.len() >= MAX_RUNS || row.len() > Run::MAX_BYTES || runs.len() >= MAX_SMALL_RUNS && has_too_many() {
-                    return false;
-                }
-                // If one is full, the next one will probably get as many versions.
-                let full = runs.last().filter(|run| run.xmax == xmax && run.table_id == table_id);
-                let (count, bytes) = full.map_or((0, 0), |run| (run.keys.len(), run.row_bytes()));
-                runs.push(Run {
-                    id: self.next_run_id.fetch_add(1, Ordering::Relaxed),
-                    table_id,
-                    xmax,
-                    keys: Vec::with_capacity(count),
-                    xmins: Vec::with_capacity(count),
-                    ends: Vec::with_capacity(count),
-                    rows: RunRows::Here(Vec::with_capacity(bytes)),
-                    left: 0,
-                    end: 0,
-                });
-                self.run_count.store(runs.len(), Ordering::Release);
-                runs.len() - 1
-            }
-        };
-        let run = &mut runs[i];
-        run.keys.push(key);
-        run.xmins.push(xmin);
-        if let RunRows::Here(rows) = &mut run.rows {
-            rows.extend_from_slice(row);
+        let ends = &[row.len()];
+        self.push_many_to_run(table_id, xmax, &OldRows { keys: &[key], xmins: &[xmin], ends, rows: row }) == 1
+    }
+
+    /// [`Self::push_to_run`] for some versions whose keys ascend. Returns how many of them it has added; the
+    /// others are to be added in another way.
+    pub fn push_many_to_run(&self, table_id: TableId, xmax: TxnId, old: &OldRows) -> usize {
+        let count = old.keys.len();
+        if count == 0 {
+            return 0;
         }
-        run.ends.push((run.row_bytes() + row.len()) as u32);
-        run.left += 1;
-        run.end = run.keys.len();
-        self.hot_bytes.add_in_run(20 + row.len());
-        self.total_versions.add_in_run(1);
-        self.additions.add_in_run(1);
-        true
+        let start = |i: usize| i.checked_sub(1).map_or(0, |previous| old.ends[previous]);
+        let mut runs = self.runs.write().unwrap();
+        let mut done = 0;
+        while done < count {
+            let Some(i) = self.run_for(&mut runs, table_id, xmax, &old.keys[done], old.ends[done] - start(done)) else { break };
+            let run = &mut runs[i];
+            let (from, before) = (start(done), run.row_bytes());
+            let room = Run::MAX_BYTES - before;
+            let most = count.min(done + Run::MAX_VERSIONS - run.keys.len());
+            let next = done + old.ends[done..most].partition_point(|end| end - from <= room);
+            run.keys.extend_from_slice(&old.keys[done..next]);
+            run.xmins.extend_from_slice(&old.xmins[done..next]);
+            run.ends.extend(old.ends[done..next].iter().map(|end| (before + end - from) as u32));
+            let rows = &old.rows[from..old.ends[next - 1]];
+            if let RunRows::Here(all) = &mut run.rows {
+                all.extend_from_slice(rows);
+            }
+            run.left += next - done;
+            run.end = run.keys.len();
+            self.hot_bytes.add_in_run(20 * (next - done) + rows.len());
+            done = next;
+        }
+        self.total_versions.add_in_run(done);
+        self.additions.add_in_run(done);
+        done
+    }
+
+    /// The run that takes the next version, a new one if necessary. `None` if there are too many.
+    fn run_for(&self, runs: &mut Vec<Run>, table_id: TableId, xmax: TxnId, key: &[u8; 8], len: usize) -> Option<usize> {
+        /// Readers look at all of them.
+        const MAX_RUNS: usize = 4096;
+        /// Those with room left.
+        const MAX_SMALL_RUNS: usize = 256;
+        let last = runs.iter().rposition(|run| run.xmax == xmax && run.table_id == table_id);
+        if let Some(i) = last.filter(|&i| runs[i].takes(key, len)) {
+            return Some(i);
+        }
+        let has_too_many = || runs.iter().filter(|run| !run.is_full(len)).count() >= MAX_SMALL_RUNS;
+        if runs.len() >= MAX_RUNS || len > Run::MAX_BYTES || runs.len() >= MAX_SMALL_RUNS && has_too_many() {
+            return None;
+        }
+        // If one is full, the next one will probably get as many versions.
+        let full = runs.last().filter(|run| run.xmax == xmax && run.table_id == table_id);
+        let (count, bytes) = full.map_or((0, 0), |run| (run.keys.len(), run.row_bytes()));
+        runs.push(Run {
+            id: self.next_run_id.fetch_add(1, Ordering::Relaxed),
+            table_id,
+            xmax,
+            keys: Vec::with_capacity(count),
+            xmins: Vec::with_capacity(count),
+            ends: Vec::with_capacity(count),
+            rows: RunRows::Here(Vec::with_capacity(bytes)),
+            left: 0,
+            end: 0,
+        });
+        self.run_count.store(runs.len(), Ordering::Release);
+        Some(runs.len() - 1)
     }
 
     /// Key and row of the last version that `push_to_run` added for `xmax` and that is still there.
@@ -1315,6 +1349,40 @@ mod tests {
         txns.end_read_only(old.txn_id);
         store.gc(txns.oldest_needed_ts(), &txns);
         assert!(store.is_empty());
+    }
+
+    #[test]
+    fn versions_added_together_are_those_added_one_by_one() {
+        let (one, many) = (VersionStore::new(), VersionStore::new());
+        // Longer than a run, with empty rows, some that fill a run, and one that no run takes.
+        for (table, count, len) in [(1, 350, 9usize), (2, 100, 0), (3, 1, 5), (4, 5, Run::MAX_BYTES / 2), (5, 3, Run::MAX_BYTES + 1), (1, 250, 30)] {
+            let row = |i: usize| vec![i as u8; if len > 100 { len } else { i % (len + 1) }];
+            let start = if len == 30 { 1000u64 } else { 0 };
+            let (mut keys, mut xmins, mut ends, mut rows) = (vec![], vec![], vec![], vec![]);
+            let mut taken = 0;
+            for i in 0..count {
+                keys.push((start + i as u64 * 2).to_be_bytes());
+                xmins.push(i as u64 % 7);
+                rows.extend(row(i));
+                ends.push(rows.len());
+                taken += one.push_to_run(table, keys[i], xmins[i], 99, &row(i)) as usize;
+            }
+            assert_eq!(many.push_many_to_run(table, 99, &OldRows { keys: &keys, xmins: &xmins, ends: &ends, rows: &rows }), taken);
+            assert_eq!(taken, if table == 5 { 0 } else { count });
+        }
+        assert_eq!((one.len(), one.hot_bytes.get()), (many.len(), many.hot_bytes.get()));
+        for table in 1..=5 {
+            loop {
+                let last = one.last_in_run(table, 99).unwrap();
+                assert!(last == many.last_in_run(table, 99).unwrap());
+                if last.is_none() {
+                    break;
+                }
+                one.remove_last_from_run(table, 99);
+                many.remove_last_from_run(table, 99);
+            }
+        }
+        assert!(many.is_empty() && many.hot_bytes.get() == 0);
     }
 
     #[test]

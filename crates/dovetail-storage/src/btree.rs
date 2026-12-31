@@ -1679,6 +1679,18 @@ impl BTree {
         self.update_near(&mut LeafHint::default(), keys, lsn, f)
     }
 
+    /// [`Self::update_many`] that calls `leave` each time before others can see the changes made so far. It
+    /// may be called without any change since the last time, and must not use this tree.
+    pub fn update_many_by_leaf<K: AsRef<[u8]>>(
+        &self,
+        keys: &[K],
+        lsn: Lsn,
+        f: impl FnMut(usize, Option<&[u8]>, &mut Vec<u8>) -> Result<bool>,
+        leave: impl FnMut(),
+    ) -> Result<()> {
+        self.update_near_by_leaf(&mut LeafHint::default(), keys, lsn, f, leave)
+    }
+
     /// [`Self::update_many`] for a caller that comes back with keys near the last ones. The hint must be
     /// used for this tree only.
     pub fn update_near<K: AsRef<[u8]>>(
@@ -1686,16 +1698,34 @@ impl BTree {
         hint: &mut LeafHint,
         keys: &[K],
         lsn: Lsn,
+        f: impl FnMut(usize, Option<&[u8]>, &mut Vec<u8>) -> Result<bool>,
+    ) -> Result<()> {
+        self.update_near_by_leaf(hint, keys, lsn, f, || {})
+    }
+
+    fn update_near_by_leaf<K: AsRef<[u8]>>(
+        &self,
+        hint: &mut LeafHint,
+        keys: &[K],
+        lsn: Lsn,
         mut f: impl FnMut(usize, Option<&[u8]>, &mut Vec<u8>) -> Result<bool>,
+        mut leave: impl FnMut(),
     ) -> Result<()> {
         let mut replaced = Vec::new();
         let mut done = 0;
         let result = loop {
-            match self.update_many_in_leaves(hint, keys, &mut done, lsn, &mut f, &mut replaced) {
+            let changed = {
+                let _tree_guard = self.tree_latch.read().unwrap();
+                let mut leaf = None;
+                let changed = self.update_many_in_leaves(hint, &mut leaf, keys, &mut done, lsn, &mut f, &mut leave, &mut replaced);
+                leave();
+                changed
+            };
+            match changed {
                 Ok(()) if done < keys.len() => {}
                 result => break result,
             }
-            if let Err(e) = self.update_with_split(keys[done].as_ref(), done, lsn, &mut f) {
+            if let Err(e) = self.update_with_split(keys[done].as_ref(), done, lsn, &mut f, &mut leave) {
                 break Err(e);
             }
             done += 1;
@@ -1706,21 +1736,23 @@ impl BTree {
         result
     }
 
-    /// `update_near` from position `done` on, until a value does not fit in its leaf.
-    fn update_many_in_leaves<K: AsRef<[u8]>>(
-        &self,
+    /// `update_near` from position `done` on, until a value does not fit in its leaf. The caller has locked
+    /// the tree for reading, and calls `leave` before it gives up `leaf`.
+    #[allow(clippy::too_many_arguments)]
+    fn update_many_in_leaves<'t, K: AsRef<[u8]>>(
+        &'t self,
         hint: &mut LeafHint,
+        leaf: &mut Option<(PageId, crate::buffer_pool::PageWriteGuard<'t>)>,
         keys: &[K],
         done: &mut usize,
         lsn: Lsn,
         f: &mut impl FnMut(usize, Option<&[u8]>, &mut Vec<u8>) -> Result<bool>,
+        leave: &mut impl FnMut(),
         replaced: &mut Vec<PageId>,
     ) -> Result<()> {
-        let _tree_guard = self.tree_latch.read().unwrap();
         let root = self.root_page_id.load(AtomicOrdering::Acquire);
         // As in `get_many`.
         let mut path: Vec<(PageId, PageReadGuard<'_>)> = Vec::new();
-        let mut leaf: Option<(PageId, crate::buffer_pool::PageWriteGuard<'_>)> = None;
         let mut value = Vec::new();
         // The entry after the last one, often that of the next key.
         let mut next = 0;
@@ -1730,7 +1762,7 @@ impl BTree {
         if let Some(key) = keys.get(*done).filter(|_| last.page != INVALID_PAGE_ID && last.structure == structure) {
             let page = self.pool.fetch_page_write(last.page)?;
             if leaf_covers(&page, key.as_ref()) {
-                leaf = Some((last.page, page));
+                *leaf = Some((last.page, page));
                 next = last.next;
             }
         }
@@ -1752,13 +1784,16 @@ impl BTree {
                     break;
                 }
                 // Never wait for a page while holding a leaf.
-                leaf = None;
+                if leaf.is_some() {
+                    leave();
+                    *leaf = None;
+                }
                 path.truncate(depth);
                 let page = self.pool.fetch_page_read(page_id)?;
                 match page.page_type() {
                     Some(PageType::BTreeLeaf) => {
                         drop(page);
-                        leaf = Some((page_id, self.pool.fetch_page_write(page_id)?));
+                        *leaf = Some((page_id, self.pool.fetch_page_write(page_id)?));
                         break;
                     }
                     Some(PageType::BTreeInternal) => path.push((page_id, page)),
@@ -1770,7 +1805,7 @@ impl BTree {
                     }
                 }
             }
-            let Some((_, page)) = &mut leaf else { unreachable!() };
+            let Some((_, page)) = leaf else { unreachable!() };
             value.clear();
             let position = near.map_or_else(|| leaf_search(page, key), Ok);
             next = position.map_or(0, |idx| idx + 1);
@@ -1790,8 +1825,13 @@ impl BTree {
                     // May need pages of its own.
                     return Ok(());
                 }
-                let prepared = self.prepare_leaf_value(&value, lsn)?;
-                let (stored_value, kind) = prepared.as_parts();
+                let prepared;
+                let (stored_value, kind) = if value.len() < INLINE_COMPRESS_THRESHOLD {
+                    (&value[..], LeafValKind::Inline)
+                } else {
+                    prepared = self.prepare_leaf_value(&value, lsn)?;
+                    prepared.as_parts()
+                };
                 let (fits, overflow) = match position {
                     Ok(idx) if is_key8_leaf(page) => leaf_key8_replace(page, idx, stored_value, kind),
                     _ => leaf_try_insert(page, key, stored_value, kind, true)?,
@@ -1807,7 +1847,7 @@ impl BTree {
             *done += 1;
         }
         if let Some((page, _)) = leaf {
-            *hint = LeafHint { page, structure, next };
+            *hint = LeafHint { page: *page, structure, next };
         }
         Ok(())
     }
@@ -1819,11 +1859,14 @@ impl BTree {
         position: usize,
         lsn: Lsn,
         f: &mut impl FnMut(usize, Option<&[u8]>, &mut Vec<u8>) -> Result<bool>,
+        leave: &mut impl FnMut(),
     ) -> Result<()> {
         let _tree_guard = self.lock_structure();
         let old = self.get_under_lock(key)?;
         let mut value = Vec::new();
-        if !f(position, old.as_deref(), &mut value)? {
+        let is_changed = f(position, old.as_deref(), &mut value);
+        leave();
+        if !is_changed? {
             return Ok(());
         }
         let prepared = self.prepare_leaf_value(&value, lsn)?;

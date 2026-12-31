@@ -171,6 +171,76 @@ fn numbers_are_replaced_in_place() {
 }
 
 #[test]
+fn rows_of_the_transaction_itself_between_others_are_undone_in_order() {
+    let dir = new_dir("mixed");
+    let mut c = Connection::new(open(&dir));
+    fill(&mut c);
+    let before = rows(&mut c, "plain");
+    c.execute_sql("BEGIN").unwrap();
+    both(&mut c, "UPDATE {t} SET v = v + 1 WHERE id % 5 = 0").unwrap();
+    both(&mut c, "DELETE FROM {t} WHERE id % 7 = 0").unwrap();
+    let within = rows(&mut c, "plain");
+    c.execute_sql("SAVEPOINT s").unwrap();
+    for sql in [
+        "UPDATE {t} SET v = v * 2",
+        "UPDATE {t} SET body = body || ' and more that needs another place' WHERE id % 4 = 1",
+        "DELETE FROM {t} WHERE id % 3 = 0 AND id % 2 = 0",
+        "UPDATE {t} SET v = v + 3",
+        "DELETE FROM {t}",
+    ] {
+        both(&mut c, sql).unwrap();
+    }
+    c.execute_sql("ROLLBACK TO s").unwrap();
+    for table in TABLES {
+        assert!(rows(&mut c, table) == within, "{table}");
+    }
+    // Fails at a row in the middle.
+    both(&mut c, "UPDATE {t} SET v = CASE WHEN id = 6000 THEN 5000000 ELSE v + 1 END").unwrap_err();
+    c.execute_sql("ROLLBACK").unwrap();
+    for table in TABLES {
+        assert!(rows(&mut c, table) == before, "{table}");
+    }
+    assert_eq!(c.execute_sql("PRAGMA integrity_check").unwrap().rows, [[Value::Text("ok".into())]]);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn readers_find_every_old_row_while_all_are_changed() {
+    let dir = new_dir("readers");
+    let db = open(&dir);
+    let mut c = Connection::new(db.clone());
+    c.execute_sql("CREATE TABLE t (id BIGINT PRIMARY KEY, v BIGINT, s TEXT)").unwrap();
+    c.execute_sql("INSERT INTO t SELECT g, 7, 'row ' || g FROM generate_series(1, 20000) g").unwrap();
+    let is_over = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        for reader in 0..3 {
+            let (db, is_over) = (db.clone(), &is_over);
+            scope.spawn(move || {
+                let mut c = Connection::new(db);
+                let (mut i, mut done) = (reader, 0);
+                while !is_over.load(std::sync::atomic::Ordering::Relaxed) || done < 20 {
+                    let sums = c.execute_sql("SELECT count(*), min(v) = max(v), count(s) FROM t WHERE id > 0").unwrap().rows;
+                    assert_eq!(sums, [[Value::Int64(20000), Value::Bool(true), Value::Int64(20000)]]);
+                    i = (i * 7919 + 13) % 20000;
+                    assert_eq!(c.execute_sql(&format!("SELECT id FROM t WHERE id = {}", i + 1)).unwrap().rows, [[Value::Int64(i + 1)]]);
+                    done += 1;
+                }
+            });
+        }
+        for round in 0..60 {
+            c.execute_sql("BEGIN").unwrap();
+            c.execute_sql("UPDATE t SET v = v + 1").unwrap();
+            if round % 3 == 0 {
+                c.execute_sql("DELETE FROM t WHERE id % 2 = 0").unwrap();
+            }
+            c.execute_sql(if round % 3 == 0 { "ROLLBACK" } else { "COMMIT" }).unwrap();
+        }
+        is_over.store(true, std::sync::atomic::Ordering::Relaxed);
+    });
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn conflicts_undo_the_whole_statement() {
     let dir = new_dir("conflict");
     let db = open(&dir);

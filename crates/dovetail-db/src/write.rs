@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use dovetail_common::stack;
-use dovetail_common::{check_query_canceled, DovetailError, Result, SqlType, TableId, Value};
+use dovetail_common::{ValueRef, check_query_canceled, DovetailError, Result, SqlType, TableId, Value};
 use dovetail_query::analyze::write::{Arbiter, Change, Delete, Insert, Main, Merge, MergeStep, OnConflict, Returning, Update, Work};
 use dovetail_query::analyze::view::ViewCheck;
 use dovetail_query::analyze::{Analyzer, Query};
@@ -943,9 +943,9 @@ impl<'w> Writer<'w> {
                 let view = RowView::new(bytes, &entry.schema)?;
                 first.iter().for_each(|c| set(&mut row[*c], view.get_value(*c)));
             } else {
-                first.iter().for_each(|c| row[*c] = Value::Int64(key));
+                first.iter().for_each(|c| set(&mut row[*c], ValueRef::Int64(key)));
             }
-            row[count] = Value::Int64(key);
+            set(&mut row[count], ValueRef::Int64(key));
             if let Some(filter) = &scan.filter {
                 if filter.test(&Scope::new(&row, None), env)? != Some(true) {
                     removed += 1;

@@ -16,9 +16,10 @@ fn limits_nulls_and_zero() {
     for (ty, min, max) in limits {
         let table = ty.to_lowercase();
         c.execute_sql(&format!("CREATE TABLE t_{table} (a {ty}, b {ty})")).unwrap();
-        let values = [min, min + 1, -7, -1, 0, 1, 2, 7, max - 1, max];
-        for a in values {
-            for b in values {
+        let mut values = vec![min, min + 1, -7, -1, 0, 1, 2, 7, max - 1, max];
+        values.extend([u32::MAX as i64, u32::MAX as i64 + 1].into_iter().filter(|n| *n < max));
+        for a in values.iter().copied() {
+            for b in values.iter().copied() {
                 c.execute_sql(&format!("DELETE FROM t_{table}")).unwrap();
                 c.execute_sql_params(&format!("INSERT INTO t_{table} VALUES ($1, $2)"), &[Value::Int64(a), Value::Int64(b)]).unwrap();
                 let (x, y) = (a as i128, b as i128);

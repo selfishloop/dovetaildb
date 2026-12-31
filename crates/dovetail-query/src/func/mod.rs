@@ -218,12 +218,20 @@ impl Arithmetic {
     /// Nothing if the result would be an error, which only the function itself can describe.
     #[inline]
     pub fn apply(self, x: i64, y: i64, ret: &SqlType) -> Option<i64> {
+        // Processors divide small numbers much faster.
+        let small = || Some((u32::try_from(x).ok()?, u32::try_from(y).ok().filter(|y| *y != 0)?));
         let result = match self {
             Arithmetic::Add => x.checked_add(y)?,
             Arithmetic::Subtract => x.checked_sub(y)?,
             Arithmetic::Multiply => x.checked_mul(y)?,
-            Arithmetic::Divide => x.checked_div(y)?,
-            Arithmetic::Remainder => x.checked_rem(y)?,
+            Arithmetic::Divide => match small() {
+                Some((x, y)) => (x / y) as i64,
+                None => x.checked_div(y)?,
+            },
+            Arithmetic::Remainder => match small() {
+                Some((x, y)) => (x % y) as i64,
+                None => x.checked_rem(y)?,
+            },
         };
         let fits = match ret {
             SqlType::Int8 => true,

@@ -503,13 +503,13 @@ impl Walk {
         }
         check_query_canceled()?;
         let mut older = vec![];
-        let mut result = Ok(true);
+        let mut error = None;
         {
             let vis = db.txn_mgr.visibility_guard();
             let mut visible = None;
             entry.tree.scan_next_chunk(&mut self.cursor, self.leaves, |key, bytes| {
                 let key = decode_i64_key(key);
-                result = match row_xmin_xmax(bytes) {
+                let result = match row_xmin_xmax(bytes) {
                     Some((xmin, 0)) if visible == Some(xmin) => visit(key, bytes),
                     Some((xmin, xmax)) if vis.is_visible(xmin, xmax, snapshot) => {
                         visible = Some(xmin);
@@ -524,10 +524,15 @@ impl Walk {
                     // Tells what is wrong.
                     None => RowView::new(bytes, &entry.schema).map(|_| true),
                 };
-                matches!(result, Ok(true))
+                result.unwrap_or_else(|e| {
+                    error = Some(e);
+                    false
+                })
             })?;
         }
-        result?;
+        if let Some(e) = error {
+            return Err(e);
+        }
         for key in older {
             if let Some(old) = db.find_older_version(entry, &encode_i64_key(key), snapshot)? {
                 visit(key, &old)?;

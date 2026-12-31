@@ -1,5 +1,6 @@
 //! A transaction: its rows, locks and schema changes, and how they are committed or undone.
 
+use std::cell::RefCell;
 use std::collections::hash_map::Entry;
 use std::collections::HashMap;
 use std::io::{BufReader, Read};
@@ -10,7 +11,7 @@ use std::time::{Duration, Instant};
 use dovetail_common::{DovetailError, Lsn, Result, TableId, TxnId, Value};
 use dovetail_storage::{decode_i64_key, encode_i64_key, encode_row, rewrite_row_mvcc, row_xmin_xmax, BTree, LeafHint};
 use dovetail_txn::lock_manager::{lock_block, note_blocker, take_blocker, Blocker, LockKind, LockedBlock};
-use dovetail_txn::{Snapshot, Timestamp, VisibilityGuard};
+use dovetail_txn::{OldRows, Snapshot, Timestamp, VisibilityGuard};
 use dovetail_sql::RowLock;
 use dovetail_wal::WalRecord;
 
@@ -37,6 +38,15 @@ pub(crate) enum Put {
     /// Another row has the same key: the number of the unique index, `None` for the key of the table,
     /// and the key of that row.
     Conflict { index: Option<usize>, row: Key },
+}
+
+/// Old versions of rows on a page that no one else can read yet.
+#[derive(Default)]
+struct Pending {
+    keys: Vec<Key>,
+    xmins: Vec<TxnId>,
+    ends: Vec<usize>,
+    rows: Vec<u8>,
 }
 
 enum Undo {
@@ -91,13 +101,11 @@ impl Locks {
         }
     }
 
-    /// Forgets the lock that was added last.
-    fn pop(&mut self, key: Key) {
-        if let Some(last) = self.blocks.last_mut() {
-            last.keys &= !lock_block(key).1;
-            if last.keys == 0 {
-                self.blocks.pop();
-            }
+    /// Forgets a lock that was added a short time ago.
+    fn forget(&mut self, table: TableId, key: Key) {
+        let (block, bit) = lock_block(key);
+        if let Some(found) = self.blocks.iter_mut().rfind(|b| b.table == table && b.block == block) {
+            found.keys &= !bit;
         }
     }
 
@@ -749,7 +757,7 @@ impl Tx {
         let in_version_store = kept.is_some();
         // Before the indexes, so that an error there undoes it.
         match &before {
-            Some(_) if in_run => self.undo_from_run(table),
+            Some(_) if in_run => self.undo_from_run(table, 1),
             Some(old) => self.undo.push(Undo::Restore { table, key, row: old.clone(), in_version_store }),
             None => self.undo_insert(table, key, entry.indexes.is_empty()),
         }
@@ -788,11 +796,35 @@ impl Tx {
     }
 
     /// Adds a row whose old version was put into a run to the undo log.
-    fn undo_from_run(&mut self, table: TableId) {
+    fn undo_from_run(&mut self, table: TableId, more: u32) {
         match self.undo.last_mut() {
-            Some(Undo::RestoreFromRun { table: last, count }) if *last == table && *count < u32::MAX => *count += 1,
-            _ => self.undo.push(Undo::RestoreFromRun { table, count: 1 }),
+            Some(Undo::RestoreFromRun { table: last, count }) if *last == table && *count <= u32::MAX - more => *count += more,
+            _ => self.undo.push(Undo::RestoreFromRun { table, count: more }),
         }
+    }
+
+    /// Hands the old versions of rows to the version store. Returns false if there is no room in runs for
+    /// all of them.
+    fn keep_old(&mut self, db: &Database, table: TableId, old: &mut Pending) -> bool {
+        if old.keys.is_empty() {
+            return true;
+        }
+        let xmax = self.snapshot.txn_id;
+        let done = db.version_store.push_many_to_run(table, xmax, &OldRows { keys: &old.keys, xmins: &old.xmins, ends: &old.ends, rows: &old.rows });
+        if done > 0 {
+            self.undo_from_run(table, done as u32);
+        }
+        for i in done..old.keys.len() {
+            let row: Arc<[u8]> = old.rows[i.checked_sub(1).map_or(0, |previous| old.ends[previous])..old.ends[i]].into();
+            db.version_store.push_old_version(table, &old.keys[i], old.xmins[i], xmax, row.clone());
+            self.undo.push(Undo::Restore { table, key: old.keys[i], row, in_version_store: true });
+        }
+        let is_done = done == old.keys.len();
+        old.keys.clear();
+        old.xmins.clear();
+        old.ends.clear();
+        old.rows.clear();
+        is_done
     }
 
     fn add(&mut self, table: TableId, rows: i64) {
@@ -950,7 +982,7 @@ impl Tx {
         let vis = db.txn_mgr.visibility_guard();
         let conflicts =
             |xmin, xmax| vis.has_write_conflict(xmin, &snap) || (xmax != 0 && vis.has_write_conflict(xmax, &snap));
-        let mut in_run = keys.len() >= MIN_RUN && keys.is_sorted_by_key(|key| u64::from_be_bytes(*key));
+        let in_run = keys.len() >= MIN_RUN && keys.is_sorted_by_key(|key| u64::from_be_bytes(*key));
         let mut changed = 0;
         let mut recorded = None;
         // Locks are taken for all following keys of a block. `ahead` are the new ones of keys not reached yet.
@@ -959,8 +991,11 @@ impl Tx {
         let mut checked = None;
         // The last creator, and what it is replaced by in deleted rows.
         let mut named = None;
-        let tx = &mut *self;
-        let result = entry.tree.update_many(keys, db.wal.current_lsn(), |i, old, out| {
+        // Snapshot readers must find the old version before it leaves the tree. They do not see a page until it
+        // is done, so that its old versions can wait until then.
+        let shared = RefCell::new((&mut *self, Pending::default(), in_run));
+        let result = entry.tree.update_many_by_leaf(keys, db.wal.current_lsn(), |i, old, out| {
+            let (tx, pending, in_run) = &mut *shared.borrow_mut();
             let key = keys[i];
             if i >= locked_to {
                 let mut wanted = 0;
@@ -976,12 +1011,7 @@ impl Tx {
                 let (new, shard) = db.lock_mgr.try_lock_block(table, block, wanted, snap.txn_id)?;
                 ahead = new;
                 tx.lock_shards |= 1 << shard;
-            }
-            let bit = lock_block(key).1;
-            let newly_locked = ahead & bit != 0;
-            if newly_locked {
-                ahead &= !bit;
-                tx.locks.push(table, key);
+                tx.locks.push_block(LockedBlock { table, block, keys: new });
             }
             let versions = old.and_then(row_xmin_xmax);
             let visible = match (versions, checked) {
@@ -1011,9 +1041,11 @@ impl Tx {
                         rewrite_row_mvcc(old, creator, snap.txn_id, out)
                     }
                     _ => {
-                        if newly_locked {
+                        let bit = lock_block(key).1;
+                        if ahead & bit != 0 {
+                            ahead &= !bit;
                             db.lock_mgr.unlock_one_8(table, key, snap.txn_id);
-                            tx.locks.pop(key);
+                            tx.locks.forget(table, key);
                         }
                         return Ok(false);
                     }
@@ -1033,15 +1065,18 @@ impl Tx {
                 deleted(key, old)?;
             }
             tx.log(entry, key, new.map(|_| &out[..]))?;
-            // Snapshot readers must find the old version before it leaves the tree.
             match old {
                 Some(old) => {
                     let (xmin, _) = versions.unwrap_or((snap.txn_id, 0));
                     let keep = xmin != snap.txn_id;
-                    in_run = in_run && (!keep || db.version_store.push_to_run(table, key, xmin, snap.txn_id, old));
-                    if keep && in_run {
-                        tx.undo_from_run(table);
+                    if keep && *in_run {
+                        pending.keys.push(key);
+                        pending.xmins.push(xmin);
+                        pending.rows.extend_from_slice(old);
+                        pending.ends.push(pending.rows.len());
                     } else {
+                        // What is undone must be in order.
+                        *in_run &= tx.keep_old(db, table, pending);
                         let row: Arc<[u8]> = old.into();
                         if keep {
                             db.version_store.push_old_version(table, &key, xmin, snap.txn_id, row.clone());
@@ -1049,16 +1084,20 @@ impl Tx {
                         tx.undo.push(Undo::Restore { table, key, row, in_version_store: keep });
                     }
                 }
-                None => tx.undo_insert(table, key, true),
+                None => {
+                    *in_run &= tx.keep_old(db, table, pending);
+                    tx.undo_insert(table, key, true)
+                }
             }
             changed += 1;
             recorded = Some(i);
             Ok(true)
+        }, || {
+            let (tx, pending, in_run) = &mut *shared.borrow_mut();
+            *in_run &= tx.keep_old(db, table, pending);
         });
+        drop(shared);
         drop(vis);
-        if ahead != 0 {
-            db.lock_mgr.unlock_block(table, block, ahead, snap.txn_id);
-        }
         result?;
         if new.is_none() {
             self.add(table, -(changed as i64));
@@ -1124,7 +1163,7 @@ impl Tx {
             // Snapshot readers must find the old version before it leaves the tree.
             let keep = xmin != snap.txn_id;
             if keep && in_order && db.version_store.push_to_run(table, key, xmin, snap.txn_id, old) {
-                tx.undo_from_run(table);
+                tx.undo_from_run(table, 1);
             } else {
                 let row: Arc<[u8]> = old.into();
                 if keep {
