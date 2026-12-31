@@ -15,6 +15,7 @@ use dovetail_txn::lock_manager::take_blocker;
 
 use crate::catalog::{Catalog, TableEntry};
 use crate::connection::{Args, Ready};
+use crate::read::set;
 use crate::rules::{storage_of, Nothing, Rules};
 use crate::session::Session;
 use crate::tx::{Put, Tx};
@@ -122,12 +123,14 @@ impl Known {
             Simple::Insert(rows) => rows,
         };
         for exprs in rows {
-            row.clear();
-            for e in exprs {
-                row.push(match e {
-                    Expr::Const(value) => value.clone(),
-                    e => eval_owned(e, &Scope::new(&[], None), &env)?,
-                });
+            // The memory of the last row's texts is used again.
+            row.resize(exprs.len(), Value::Null);
+            for (slot, e) in row.iter_mut().zip(exprs) {
+                match e {
+                    Expr::Const(value) => set(slot, value.as_ref()),
+                    Expr::Param(i) if *i < params.len() => set(slot, params[*i].as_ref()),
+                    e => *slot = eval_owned(e, &Scope::new(&[], None), &env)?,
+                }
             }
             rules.generate(row, &env)?;
             rules.check(entry, row, &env)?;

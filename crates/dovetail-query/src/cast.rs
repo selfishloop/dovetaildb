@@ -191,6 +191,14 @@ pub fn cast(value: Value, from: &SqlType, to: &SqlType, explicit: bool, names: &
         (Value::Null, ..) | (Value::Int64(_), Int2 | Int4 | Int8, Int8) | (Value::Text(_), Text, Text) => return Ok(value),
         (Value::Int64(n), Int2 | Int4 | Int8, Int4) if i32::try_from(*n).is_ok() => return Ok(value),
         (Value::Int64(n), Int2 | Int4 | Int8, Float8) => return Ok(Value::Float64(*n as f64)),
+        (Value::Int64(n), Int2 | Int4 | Int8, Numeric(None)) => return Ok(Value::Decimal(Decimal::from_i64(*n))),
+        (Value::Decimal(d), Numeric(_), Float8) => {
+            let n = d.to_f64();
+            // Else it may be out of range.
+            if n.is_finite() && n != 0.0 {
+                return Ok(Value::Float64(n));
+            }
+        }
         _ => {}
     }
     if let (Array(from_item) | Vector(from_item), Array(to_item)) = (from, to) {

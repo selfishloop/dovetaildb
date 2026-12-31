@@ -230,18 +230,18 @@ impl Rules {
 
     /// NOT NULL and CHECK.
     pub fn check(&self, entry: &TableEntry, row: &Row, env: &Env) -> Result<()> {
-        let table = split_name(entry.name()).1;
+        let table = || split_name(entry.name()).1;
         let failing = || format!("Failing row contains {}.", row_text(entry, row, env));
         for (column, value) in entry.schema.columns.iter().zip(row) {
             if !column.nullable && *value == Value::Null {
-                let message = format!("null value in column \"{}\" of relation \"{table}\" violates not-null constraint", column.name);
+                let message = format!("null value in column \"{}\" of relation \"{}\" violates not-null constraint", column.name, table());
                 let column = column.name.clone();
                 return Err(DovetailError::Violation(Box::new(Violation { column, ..violation("23502", message, failing(), entry, "") })));
             }
         }
         for (name, condition) in &self.checks {
             if condition.test(&Scope::new(row, None), env)? == Some(false) {
-                let message = format!("new row for relation \"{table}\" violates check constraint \"{name}\"");
+                let message = format!("new row for relation \"{}\" violates check constraint \"{name}\"", table());
                 return Err(DovetailError::Violation(Box::new(violation("23514", message, failing(), entry, name))));
             }
         }
