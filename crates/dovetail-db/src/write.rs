@@ -39,7 +39,7 @@ const MAX_DEPTH: usize = 16;
 /// Rows that are written at once if nothing else has to be done for them.
 const CHUNK: usize = 4096;
 /// Rows that refer to one of so many others are looked for at once.
-const LOST_ROWS: usize = 65536;
+const LOST_ROWS: usize = 16384;
 
 /// Names and types of the rows that a statement returns.
 pub(crate) fn columns(work: &Work) -> &[(String, SqlType)] {
