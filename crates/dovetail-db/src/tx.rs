@@ -15,7 +15,7 @@ use dovetail_txn::{OldRows, Snapshot, Timestamp, VisibilityGuard};
 use dovetail_sql::RowLock;
 use dovetail_wal::WalRecord;
 
-use crate::arena::Arena;
+use crate::arena::{Arena, HEAD};
 use crate::catalog::{self, Catalog, TableEntry, TableState, CATALOG_TABLE, GONE};
 use crate::deferred::{Deferred, DeferredMark};
 use crate::fx::FxHashMap;
@@ -50,7 +50,7 @@ struct Pending {
 }
 
 enum Undo {
-    /// Rows were inserted: `count` neighbours up to `key`, more than one only in a table without indexes.
+    /// Rows were inserted: `count` neighbours up to `key`, more than one only in a table without lists.
     Delete { table: TableId, key: Key, count: u32 },
     Restore { table: TableId, key: Key, row: Arc<[u8]>, in_version_store: bool },
     /// The rows before are the last `count` ones that the runs of the version store have for the table.
@@ -59,15 +59,37 @@ enum Undo {
     Schema { catalog: Option<Arc<Catalog>>, tables: Vec<(TableId, Arc<TableEntry>)> },
 }
 
+/// What stands before each row in the arena.
 #[derive(Clone, Copy)]
 struct Logged {
     table: TableId,
     key: Key,
-    /// The length of the row, or [`IS_DELETE`]. The rows follow each other in the arena.
+    /// The length of the row, or [`IS_DELETE`].
     len: u32,
 }
 
 const IS_DELETE: u32 = u32::MAX;
+
+impl Logged {
+    #[inline]
+    fn head(self) -> [u8; HEAD] {
+        let mut head = [0; HEAD];
+        head[..4].copy_from_slice(&self.table.to_le_bytes());
+        head[4..8].copy_from_slice(&self.len.to_le_bytes());
+        head[8..].copy_from_slice(&self.key);
+        head
+    }
+
+    #[inline]
+    fn read(head: &[u8; HEAD]) -> Logged {
+        let [t0, t1, t2, t3, l0, l1, l2, l3, key @ ..] = *head;
+        Logged { table: u32::from_le_bytes([t0, t1, t2, t3]), key, len: u32::from_le_bytes([l0, l1, l2, l3]) }
+    }
+
+    fn size(self) -> usize {
+        if self.len == IS_DELETE { 0 } else { self.len as usize }
+    }
+}
 
 /// The creator of the last rows that were changed by key. The transaction saw it as committed, and later
 /// snapshots do so too, so that nobody has to be asked again.
@@ -201,7 +223,8 @@ pub(crate) struct Tx {
     locks: Locks,
     lock_shards: u64,
     undo: Vec<Undo>,
-    logged: Vec<Logged>,
+    /// How many changes are in the arena.
+    logged: usize,
     arena: Arena,
     savepoints: Vec<(String, Mark)>,
     deltas: Vec<Delta>,
@@ -392,7 +415,7 @@ impl Tx {
             locks: Locks::default(),
             lock_shards: 0,
             undo: vec![],
-            logged: vec![],
+            logged: 0,
             arena: Arena::default(),
             savepoints: vec![],
             deltas: vec![],
@@ -678,6 +701,8 @@ impl Tx {
                 self.lock_shards |= 1 << shard;
             }
         }
+        // Changes of lists find their rows by the place in the undo log, so there each row needs its own.
+        let has_lists = entry.indexes.iter().any(|i| is_list(i));
         let mut done = 0;
         while done < keys.len() {
             if is_ascending {
@@ -685,7 +710,7 @@ impl Tx {
                 let first = done;
                 done += entry.tree.append_many(&keys[done..], |i| row(first + i), lsn)?;
                 // Before the indexes, so that an error there undoes it.
-                keys[first..done].iter().for_each(|key| self.undo_insert(table, *key, entry.indexes.is_empty()));
+                keys[first..done].iter().for_each(|key| self.undo_insert(table, *key, !has_lists));
                 for index in &entry.indexes {
                     index.index_rows(&entry.schema, (first..done).map(|i| (&keys[i], row(i))), lsn)?;
                 }
@@ -777,7 +802,7 @@ impl Tx {
         match &before {
             Some(_) if in_run => self.undo_from_run(table, 1),
             Some(old) => self.undo.push(Undo::Restore { table, key, row: old.clone(), in_version_store }),
-            None => self.undo_insert(table, key, entry.indexes.is_empty()),
+            None => self.undo_insert(table, key, !entry.indexes.iter().any(|i| is_list(i))),
         }
         // Deleted rows are in no index.
         let old = before.as_deref().filter(|row| is_live(row));
@@ -853,11 +878,9 @@ impl Tx {
 
     fn log(&mut self, entry: &TableEntry, key: Key, row: Option<&[u8]>) -> Result<()> {
         if !entry.temporary {
-            let len = match row {
-                Some(row) => self.arena.push(row)?,
-                None => IS_DELETE,
-            };
-            self.logged.push(Logged { table: entry.table_id(), key, len });
+            let len = row.map_or(IS_DELETE, |row| row.len() as u32);
+            self.arena.push(&Logged { table: entry.table_id(), key, len }.head(), row.unwrap_or_default())?;
+            self.logged += 1;
         }
         Ok(())
     }
@@ -1297,7 +1320,7 @@ impl Tx {
             Some(Undo::Delete { count, .. } | Undo::RestoreFromRun { count, .. }) => *count,
             _ => 0,
         };
-        let (undo, logged) = (self.undo.len(), self.logged.len());
+        let (undo, logged) = (self.undo.len(), self.logged);
         Mark { undo, rows_in_last, logged, arena: self.arena.len(), locks: self.locks.mark(), deferred: self.deferred.mark() }
     }
 
@@ -1328,7 +1351,7 @@ impl Tx {
         self.deltas.retain(|d| d.undo < mark.undo);
         self.undo_rows(db, mark.undo, mark.rows_in_last);
         self.indexed_to = self.indexed_to.min(mark.undo);
-        self.logged.truncate(mark.logged);
+        self.logged = mark.logged;
         self.arena.truncate(mark.arena);
         // Only now, when the rows are as they were.
         self.unlock_since(db, mark.locks);
@@ -1495,7 +1518,7 @@ impl Tx {
             return Ok(());
         }
         self.flush_deltas(db)?;
-        if !self.logged.is_empty() || self.catalog.is_some() {
+        if self.logged > 0 || self.catalog.is_some() {
             db.log_json_keys()?;
         }
         let serializable = self.is_serializable.then(|| db.serializable.lock().unwrap());
@@ -1509,7 +1532,7 @@ impl Tx {
             Some(own) => catalog::difference(&db.catalog(), own),
             None => vec![],
         };
-        if !self.logged.is_empty() || !changes.is_empty() {
+        if self.logged > 0 || !changes.is_empty() {
             self.write_log(db, &changes)?;
         }
         let id = self.id();
@@ -1534,30 +1557,30 @@ impl Tx {
     /// Writes `changes` of the catalog to the log and then the rows, which may be in new tables.
     fn write_log(&mut self, db: &Database, changes: &[Vec<u8>]) -> Result<()> {
         let id = self.snapshot.txn_id;
-        let rows = &self.logged;
-        let count = changes.len() + rows.len();
+        let count = changes.len() + self.logged;
         if let Some(file) = self.arena.spilled()? {
             let mut file = BufReader::with_capacity(64 * 1024, file);
-            let mut row = Vec::with_capacity(2048);
+            let (mut head, mut row) = ([0; HEAD], Vec::with_capacity(2048));
             db.wal.commit_chunked_batch(id, count.div_ceil(FILE_CHUNK), |chunk, lsn, previous, out| {
                 let mut result = Ok(());
                 WalRecord::encode_batch_ops_into(lsn, id, previous, out, |w| {
                     let first = chunk * FILE_CHUNK;
                     for i in first..(first + FILE_CHUNK).min(count) {
-                        let Some(r) = i.checked_sub(changes.len()).map(|i| &rows[i]) else {
-                            w.put_row(CATALOG_TABLE, &[0; 8], &changes[i]);
-                            continue;
-                        };
-                        if r.len == IS_DELETE {
-                            w.delete_row(r.table, &r.key);
+                        if let Some(change) = changes.get(i) {
+                            w.put_row(CATALOG_TABLE, &[0; 8], change);
                             continue;
                         }
-                        row.resize(r.len as usize, 0);
-                        result = file.read_exact(&mut row);
-                        if result.is_err() {
-                            return;
+                        result = file.read_exact(&mut head);
+                        let r = Logged::read(&head);
+                        if result.is_ok() {
+                            row.resize(r.size(), 0);
+                            result = file.read_exact(&mut row);
                         }
-                        w.put_row(r.table, &r.key, &row);
+                        match (&result, r.len) {
+                            (Err(_), _) => return,
+                            (Ok(()), IS_DELETE) => w.delete_row(r.table, &r.key),
+                            (Ok(()), _) => w.put_row(r.table, &r.key, &row),
+                        }
                     }
                 });
                 Ok(result?)
@@ -1567,33 +1590,36 @@ impl Tx {
         let arena = &self.arena.ram;
         let records = count.div_ceil(LOG_CHUNK);
         db.wal.commit_streaming_batch(id, records, |first, out| {
-            if let ([r], []) = (&rows[..], changes) {
+            let mut rest = &arena[..];
+            if let (1, Some((head, row))) = (count, rest.split_first_chunk()) {
+                let r = Logged::read(head);
                 if r.len == IS_DELETE {
                     WalRecord::encode_delete_row_into(first, id, 0, r.table, &r.key, out);
                 } else {
-                    WalRecord::encode_put_row_into(first, id, 0, r.table, &r.key, arena, out);
+                    WalRecord::encode_put_row_into(first, id, 0, r.table, &r.key, row, out);
                 }
                 return Ok(());
             }
-            out.reserve(arena.len() + count * 14 + records * 64 + 64);
-            let mut position = 0;
+            out.reserve(arena.len() + records * 64 + 64);
             for record in 0..records {
                 let lsn = first + record as u64;
                 let previous = if record == 0 { 0 } else { lsn - 1 };
                 WalRecord::encode_batch_ops_into(lsn, id, previous, out, |w| {
                     let from = record * LOG_CHUNK;
                     for i in from..(from + LOG_CHUNK).min(count) {
-                        let Some(r) = i.checked_sub(changes.len()).map(|i| &rows[i]) else {
-                            w.put_row(CATALOG_TABLE, &[0; 8], &changes[i]);
-                            continue;
-                        };
-                        if r.len == IS_DELETE {
-                            w.delete_row(r.table, &r.key);
+                        if let Some(change) = changes.get(i) {
+                            w.put_row(CATALOG_TABLE, &[0; 8], change);
                             continue;
                         }
-                        let end = position + r.len as usize;
-                        w.put_row(r.table, &r.key, &arena[position..end]);
-                        position = end;
+                        let Some((head, after)) = rest.split_first_chunk() else { return };
+                        let r = Logged::read(head);
+                        let (row, after) = after.split_at(r.size());
+                        rest = after;
+                        if r.len == IS_DELETE {
+                            w.delete_row(r.table, &r.key);
+                        } else {
+                            w.put_row(r.table, &r.key, row);
+                        }
                     }
                 });
             }

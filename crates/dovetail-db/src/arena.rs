@@ -1,13 +1,16 @@
-//! Memory for the rows of a transaction, which moves to a file when there are many.
+//! What a transaction has written, which moves from memory to a file when it is much.
 
 use dovetail_common::spill::TemporaryFile;
 use dovetail_common::Result;
 
-/// The rows that a transaction has written, kept until they go to the WAL at commit. Up to this
+/// The changes of a transaction, kept until they go to the WAL at commit. Up to this
 /// size they stay in memory, larger transactions move them to a temporary file.
-const WAL_ARENA_SPILL_THRESHOLD: usize = 2 * 1024 * 1024;
+const WAL_ARENA_SPILL_THRESHOLD: usize = 3 * 1024 * 1024;
 /// How much is collected before it is appended to the temporary file.
 const WAL_ARENA_SPILL_CHUNK: usize = 256 * 1024;
+
+/// The length of what stands before each row.
+pub(crate) const HEAD: usize = 16;
 
 #[derive(Default)]
 pub(crate) struct Arena {
@@ -23,18 +26,19 @@ impl Arena {
         self.in_file + self.ram.len() as u64
     }
 
-    /// Adds a row behind the others and returns its length.
+    /// Adds a change behind the others.
     #[inline]
-    pub fn push(&mut self, bytes: &[u8]) -> Result<u32> {
+    pub fn push(&mut self, head: &[u8; HEAD], row: &[u8]) -> Result<()> {
         let limit = match self.file {
             Some(_) => WAL_ARENA_SPILL_CHUNK,
             None => WAL_ARENA_SPILL_THRESHOLD,
         };
-        if self.ram.len() + bytes.len() > limit {
+        if self.ram.len() + HEAD + row.len() > limit {
             self.spill()?;
         }
-        self.ram.extend_from_slice(bytes);
-        Ok(bytes.len() as u32)
+        self.ram.extend_from_slice(head);
+        self.ram.extend_from_slice(row);
+        Ok(())
     }
 
     /// Moves everything to the file. After an error nothing has changed.
@@ -58,7 +62,7 @@ impl Arena {
         self.in_file = self.in_file.min(new_len);
     }
 
-    /// The rows from the first one, if they do not fit in memory.
+    /// The changes from the first one, if they do not fit in memory.
     pub fn spilled(&mut self) -> Result<Option<impl std::io::Read + '_>> {
         if self.file.is_some() {
             self.spill()?;

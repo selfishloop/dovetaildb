@@ -1,0 +1,111 @@
+//! Statements and transactions with more rows than are kept in memory.
+
+use std::sync::Arc;
+
+use dovetail_common::{DovetailError, Value};
+use dovetail_db::{Connection, Database, DatabaseOptions};
+
+fn open(path: &std::path::Path) -> Connection {
+    Connection::new(Arc::new(Database::open(path, DatabaseOptions::default()).unwrap()))
+}
+
+fn with_database(name: &str, test: impl FnOnce(&std::path::Path)) {
+    let dir = std::env::temp_dir().join(format!("dovetail_large_{name}_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    test(&dir.join("t.dtdb"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn ask(conn: &mut Connection, sql: &str) -> String {
+    let rows = conn.execute_sql(sql).unwrap().rows;
+    let text = |row: Vec<Value>| match &row[..] {
+        [Value::Text(text)] => text.to_string(),
+        other => panic!("{sql}: {other:?}"),
+    };
+    rows.into_iter().map(text).collect::<Vec<_>>().join(" ")
+}
+
+const SUMS: &str = "SELECT concat_ws('|', count(*), sum(id), sum(v), count(t)) FROM a";
+/// The same from the index alone.
+const BY_INDEX: &str = "SELECT concat_ws('|', count(*), sum(v)) FROM a WHERE v >= -1000000000";
+
+/// Rows, deleted rows and updated rows come back from the log, also after a part was undone.
+#[test]
+fn large_transactions_survive_and_go_back() {
+    with_database("log", |path| {
+        let (sums, by_index);
+        {
+            let mut conn = open(path);
+            for sql in [
+                "CREATE TABLE a(id bigint PRIMARY KEY, v bigint, t text)",
+                "CREATE INDEX a_v ON a(v)",
+                "BEGIN",
+                "INSERT INTO a SELECT g, g % 1000, 'row ' || g FROM generate_series(1, 90000) g",
+                "SAVEPOINT s",
+                // These join the rows before them in the undo log.
+                "INSERT INTO a SELECT g, -g, repeat('x', 50) FROM generate_series(90001, 200000) g",
+                "DELETE FROM a WHERE id % 3 = 0",
+                "UPDATE a SET v = v + 1 WHERE id % 3 = 1",
+                "ROLLBACK TO s",
+            ] {
+                conn.execute_sql(sql).unwrap();
+            }
+            assert_eq!(ask(&mut conn, SUMS), "90000|4050045000|44955000|90000");
+            assert_eq!(ask(&mut conn, BY_INDEX), "90000|44955000");
+            for sql in ["DELETE FROM a WHERE id % 10 = 0", "UPDATE a SET v = 5000000, t = NULL WHERE id <= 20", "COMMIT"] {
+                conn.execute_sql(sql).unwrap();
+            }
+            sums = ask(&mut conn, SUMS);
+            by_index = ask(&mut conn, BY_INDEX);
+            assert!(sums.starts_with("81000|"), "{sums}");
+            for sql in ["BEGIN", "INSERT INTO a SELECT g, g, 'gone' FROM generate_series(100001, 300000) g", "ROLLBACK"] {
+                conn.execute_sql(sql).unwrap();
+            }
+            assert_eq!(ask(&mut conn, SUMS), sums);
+            assert_eq!(ask(&mut conn, BY_INDEX), by_index);
+            // Without a clean end, so that everything comes from the log.
+            std::mem::forget(conn);
+        }
+        let copy = path.with_file_name("copy.dtdb");
+        for suffix in ["", ".dtwal", ".dtdwb"] {
+            let _ = std::fs::copy(format!("{}{suffix}", path.display()), format!("{}{suffix}", copy.display()));
+        }
+        let mut conn = open(&copy);
+        assert_eq!(ask(&mut conn, SUMS), sums);
+        assert_eq!(ask(&mut conn, BY_INDEX), by_index);
+        assert_eq!(ask(&mut conn, "SELECT concat_ws('|', id, v, t) FROM a WHERE id IN (1, 20, 21, 90000, 89999) ORDER BY id"), "1|5000000 21|21|row 21 89999|999|row 89999");
+    });
+}
+
+/// Foreign keys of a large statement are checked before its end, but a row that comes later in it counts.
+#[test]
+fn foreign_keys_of_large_statements() {
+    with_database("keys", |path| {
+        let mut conn = open(path);
+        for sql in [
+            "CREATE TABLE p(id bigint PRIMARY KEY)",
+            "INSERT INTO p SELECT g FROM generate_series(1, 1000) g",
+            "CREATE TABLE c(id bigint PRIMARY KEY, p bigint REFERENCES p(id))",
+            "CREATE TABLE tree(id bigint PRIMARY KEY, above bigint REFERENCES tree(id))",
+            "INSERT INTO c SELECT g, g % 1000 + 1 FROM generate_series(1, 200000) g",
+            // Every row refers to one that comes only later.
+            "INSERT INTO tree SELECT g, 200001 - g FROM generate_series(1, 200000) g",
+        ] {
+            conn.execute_sql(sql).unwrap();
+        }
+        for (sql, detail) in [
+            ("INSERT INTO c SELECT g, CASE WHEN g = 210000 THEN 7777 ELSE 1 END FROM generate_series(200001, 400000) g", "(p)=(7777)"),
+            ("INSERT INTO c SELECT g, CASE WHEN g >= 399999 THEN g ELSE 1 END FROM generate_series(200001, 400000) g", "(p)=(399999)"),
+            ("INSERT INTO tree SELECT g, 600002 - g FROM generate_series(200001, 400000) g", "(above)=(400001)"),
+        ] {
+            let error = conn.execute_sql(sql).unwrap_err();
+            assert_eq!(error.sqlstate(), "23503");
+            let DovetailError::Violation(violation) = &error else { panic!("{error}") };
+            assert!(violation.detail.contains(detail), "{}", violation.detail);
+        }
+        assert_eq!(ask(&mut conn, "SELECT concat_ws('|', (SELECT count(*) FROM c), (SELECT count(*) FROM tree))"), "200000|200000");
+        // The share of the parents is there although they were checked early.
+        assert_eq!(conn.execute_sql("DELETE FROM p WHERE id = 5").unwrap_err().sqlstate(), "23503");
+    });
+}

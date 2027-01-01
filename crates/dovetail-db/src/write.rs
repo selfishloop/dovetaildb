@@ -131,6 +131,9 @@ struct Reference {
     id: i64,
 }
 
+/// From so many references on, a statement checks them before its end.
+const MOST_REFERENCES: usize = 1 << 16;
+
 /// A statement in a trigger, with the columns of NEW (`true`) and OLD that are its parameters.
 struct Body {
     statement: Statement,
@@ -757,6 +760,7 @@ impl<'w> Writer<'w> {
             let is_simple = insert.on_conflict.is_none() && insert.returning.is_none() && insert.checks.is_empty() && self.changed.is_none();
             let may_wait = is_simple && Tx::can_insert_many(&entry) && (entry.key.is_some() || !has_references);
             let mut rows = NewRows::default();
+            let mut most = MOST_REFERENCES;
             let result = run(&insert.plan, None, env, true, &mut |row| {
                 // Most statements have only one row.
                 if !may_wait || written.affected == 0 {
@@ -774,6 +778,7 @@ impl<'w> Writer<'w> {
                 written.affected += 1;
                 if rows.keys.len() >= NewRows::MOST || rows.bytes.len() >= NewRows::MOST_BYTES {
                     self.insert_waiting(&entry, &mut rows)?;
+                    most = self.settle_references(&entry, most)?;
                 }
                 Ok(true)
             });
@@ -1811,8 +1816,42 @@ impl<'w> Writer<'w> {
         Ok(keys)
     }
 
+    /// Forgets references of the running statement to rows that are there, if it has more than `most`. The others
+    /// are checked at its end, when these rows may have come. Returns how many it may have the next time.
+    fn settle_references(&mut self, entry: &Arc<TableEntry>, most: usize) -> Result<usize> {
+        let mut rows = match self.queue.back_mut() {
+            Some(Event::NeedsIds { child, rows }) if rows.len() >= most && Arc::ptr_eq(child, entry) => std::mem::take(rows),
+            _ => return Ok(most),
+        };
+        if !entry.constraints.iter().any(|own| self.waits(entry, own)) {
+            let mut at = 0;
+            let mut unsure = self.unsure_ids(entry, &rows)?.into_iter().peekable();
+            rows.retain(|_| {
+                at += 1;
+                unsure.next_if_eq(&(at - 1)).is_some()
+            });
+            rows.shrink_to(MOST_REFERENCES);
+        }
+        let left = rows.len();
+        if let Some(Event::NeedsIds { rows: kept, .. }) = self.queue.back_mut() {
+            *kept = rows;
+        }
+        Ok(MOST_REFERENCES + 2 * left)
+    }
+
     /// [`Self::check_parent`] for many rows. Those they refer to are looked up in the order of their keys.
     fn check_ids(&mut self, child: &Arc<TableEntry>, rows: &[Reference]) -> Result<()> {
+        let unsure: Vec<&Reference> = self.unsure_ids(child, rows)?.into_iter().map(|at| &rows[at]).collect();
+        for same in unsure.chunk_by(|a, b| (a.constraint, a.id) == (b.constraint, b.id)) {
+            let keys: Vec<Key> = same.iter().map(|r| r.key).collect();
+            self.check_parent(child, same[0].constraint as usize, &keys, &[Value::Int64(same[0].id)])?;
+        }
+        Ok(())
+    }
+
+    /// The places of those rows for which it is not certain that the row they refer to is there. The others
+    /// stay, since the transaction has a share of them from now on.
+    fn unsure_ids(&mut self, child: &Arc<TableEntry>, rows: &[Reference]) -> Result<Vec<usize>> {
         let mut unsure = vec![];
         for (i, own) in child.constraints.iter().enumerate().filter(|(_, c)| matches!(c.kind, ConstraintKind::ForeignKey(_))) {
             let of = |row: &&Reference| row.constraint as usize == i;
@@ -1851,12 +1890,7 @@ impl<'w> Writer<'w> {
         }
         // In their own order, so that the first one that fails is reported.
         unsure.sort_unstable();
-        let unsure: Vec<&Reference> = unsure.into_iter().map(|at| &rows[at]).collect();
-        for same in unsure.chunk_by(|a, b| (a.constraint, a.id) == (b.constraint, b.id)) {
-            let keys: Vec<Key> = same.iter().map(|r| r.key).collect();
-            self.check_parent(child, same[0].constraint as usize, &keys, &[Value::Int64(same[0].id)])?;
-        }
-        Ok(())
+        Ok(unsure)
     }
 
     fn check_parent(&mut self, child: &Arc<TableEntry>, constraint: usize, keys: &[Key], values: &[Value]) -> Result<()> {
