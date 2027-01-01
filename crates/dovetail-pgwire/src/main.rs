@@ -4,6 +4,9 @@ use dovetail_common::parse_hex_key_32;
 use dovetail_db::{Database, DatabaseOptions};
 use dovetail_pgwire::{PgServerConfig, PgWireServer};
 
+#[global_allocator]
+static MEMORY: dovetail_common::memory::Memory = dovetail_common::memory::Memory;
+
 fn print_usage() {
     println!("DovetailDB PostgreSQL Wire Protocol v3.0 Adapter (dovetail-pgwire)");
     println!();

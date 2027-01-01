@@ -21,6 +21,10 @@ use dovetail_db::{Args, Connection, Database, DatabaseOptions, PreparedStatement
 use dovetail_query::cast::Names;
 use sqlite_ffi::{SqliteApi, SQLITE_DONE, SQLITE_ROW, SQLITE_TRANSIENT};
 
+/// The one that the C library and the server have too. SQLite does not use it.
+#[global_allocator]
+static MEMORY: dovetail_common::memory::Memory = dovetail_common::memory::Memory;
+
 /// Page cache of both.
 const CACHE_MB: usize = 64;
 

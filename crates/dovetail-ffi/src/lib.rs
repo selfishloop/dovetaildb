@@ -10,6 +10,9 @@ use dovetail_query::cast::value_text;
 use dovetail_sql::Statement;
 use dovetail_wal::SyncMode;
 
+#[global_allocator]
+static MEMORY: dovetail_common::memory::Memory = dovetail_common::memory::Memory;
+
 pub const DT_OK: c_int = 0;
 pub const DT_ERR: c_int = 1;
 pub const DT_ROW: c_int = 100;
