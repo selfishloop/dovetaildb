@@ -2,7 +2,8 @@ use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Condvar, Mutex};
+use std::sync::mpsc::{Receiver, SyncSender};
+use std::sync::{Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use dovetail_common::{crc32c, sync_file_data, DovetailError, Lsn, Result, TxnId};
@@ -14,6 +15,9 @@ const WAL_MAGIC: &[u8; 8] = b"DTWAL001";
 /// Default pre-allocated WAL segment size (256 KiB): avoids tiny 4KB-by-4KB OS growth stalls
 /// while keeping small databases compact (high-throughput workloads can raise via `DatabaseOptions`).
 pub const DEFAULT_PREALLOC_BYTES: u64 = 256 * 1024;
+
+/// So many bytes of a large commit are written at once.
+const AT_ONCE: usize = 128 * 1024;
 
 /// So much of the file is not given back before the database is closed.
 const MOST_KEPT: u64 = 32 * 1024 * 1024;
@@ -205,6 +209,32 @@ fn copy_down(file: &mut File, from: &mut u64, to: &mut u64, end: u64) -> Result<
         *to += part.len() as u64;
     }
     Ok(())
+}
+
+/// The thread of [`write_beside`], and the buffers that it has written.
+type Writer<'s> = (std::thread::ScopedJoinHandle<'s, Result<()>>, Receiver<Vec<u8>>);
+
+/// Starts a thread that writes what it is handed over, so that the next records are made meanwhile. Without
+/// one, for which the caller must be prepared, there is only one processor or the system refuses.
+fn write_beside<'s, W>(scope: &'s std::thread::Scope<'s, '_>, write: &'s Mutex<W>) -> (SyncSender<Vec<u8>>, Option<Writer<'s>>)
+where
+    W: FnMut(&[u8]) -> Result<()> + Send,
+{
+    static PROCESSORS: OnceLock<usize> = OnceLock::new();
+    let (hand_over, buffers) = std::sync::mpsc::sync_channel::<Vec<u8>>(1);
+    let (give_back, free) = std::sync::mpsc::channel();
+    if *PROCESSORS.get_or_init(|| std::thread::available_parallelism().map_or(1, |n| n.get())) < 2 {
+        return (hand_over, None);
+    }
+    let thread = std::thread::Builder::new().name("dovetail-log-write".into()).spawn_scoped(scope, move || {
+        let mut write = write.lock().unwrap();
+        for buf in buffers {
+            write(&buf)?;
+            let _ = give_back.send(buf);
+        }
+        Ok(())
+    });
+    (hand_over, thread.ok().map(|thread| (thread, free)))
 }
 
 impl WalDiskState {
@@ -589,7 +619,7 @@ impl WalManager {
                 ));
             };
 
-            let mut chunk_buf: Vec<u8> = Vec::with_capacity(256 * 1024);
+            let mut chunk_buf: Vec<u8> = vec![];
             let mut prev_lsn = 0u64;
             let mut cur_lsn = first_lsn;
 
@@ -624,31 +654,53 @@ impl WalManager {
                 Ok(())
             };
 
+            let written = AtomicU64::new(start);
+            let write = Mutex::new(|bytes: &[u8]| {
+                let (pos, size) = (&mut disk.write_pos, &mut disk.prealloc_size);
+                write_segment(file, pos, size, self.encryption_key.as_ref(), bytes, &self.total_wal_bytes_written)?;
+                written.store(*pos, Ordering::Relaxed);
+                Ok(())
+            });
             std::thread::scope(|scope| -> Result<()> {
                 let mut early = None;
-                let mut synced_to = disk.write_pos;
+                let mut synced_to = start;
+                let (hand_over, writer) = write_beside(scope, &write);
+                let (mut buf, mut spare) = (Vec::with_capacity(AT_ONCE + AT_ONCE / 2), 2);
                 for chunk_idx in 0..record_count {
-                    chunk_buf.clear();
-                    feed_chunk(chunk_idx, cur_lsn, prev_lsn, &mut chunk_buf)?;
-                    if !chunk_buf.is_empty() {
-                        write_segment(
-                            file,
-                            &mut disk.write_pos,
-                            &mut disk.prealloc_size,
-                            self.encryption_key.as_ref(),
-                            &chunk_buf,
-                            &self.total_wal_bytes_written,
-                        )?;
-                    }
+                    feed_chunk(chunk_idx, cur_lsn, prev_lsn, &mut buf)?;
                     prev_lsn = cur_lsn;
                     cur_lsn += 1;
+                    if buf.len() < AT_ONCE && chunk_idx + 1 < record_count {
+                        continue;
+                    }
+                    match &writer {
+                        Some((_, free)) => {
+                            if hand_over.send(buf).is_err() {
+                                // It tells why below.
+                                break;
+                            }
+                            buf = if spare > 0 {
+                                spare -= 1;
+                                Vec::with_capacity(AT_ONCE + AT_ONCE / 2)
+                            } else {
+                                free.recv().unwrap_or_default()
+                            };
+                        }
+                        None => (write.lock().unwrap())(&buf)?,
+                    }
+                    buf.clear();
                     // On Windows this made commits slower.
-                    if cfg!(not(windows)) && self.sync_mode == SyncMode::Full && disk.write_pos - synced_to >= EARLY_SYNC_BYTES {
-                        synced_to = disk.write_pos;
+                    let written = written.load(Ordering::Relaxed);
+                    if cfg!(not(windows)) && self.sync_mode == SyncMode::Full && written - synced_to >= EARLY_SYNC_BYTES {
+                        synced_to = written;
                         // If it still syncs what came before, the next one takes this along.
                         let (tell, _) = early.get_or_insert_with(|| self.sync_early(scope));
                         let _ = tell.try_send(());
                     }
+                }
+                drop(hand_over);
+                if let Some((thread, _)) = writer {
+                    thread.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic))?;
                 }
                 if let Some((tell, thread)) = early {
                     drop(tell);
