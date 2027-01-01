@@ -1,4 +1,5 @@
 use dovetail_common::stack;
+use dovetail_common::unicode::Encoding;
 use dovetail_common::SqlType;
 
 /// Where in its statement something is, counted in tokens. It does not matter for equality.
@@ -188,6 +189,8 @@ pub struct CopyStmt {
     pub header: bool,
     /// The text that stands for NULL.
     pub null: String,
+    /// `None` for that of the client.
+    pub encoding: Option<Encoding>,
 }
 
 /// An expression that is kept in the catalog as SQL text.

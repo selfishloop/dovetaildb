@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use dovetail_common::datetime::now_micros;
+use dovetail_common::unicode::Charset;
 use dovetail_common::{check_query_canceled, DovetailError, Result, SqlType, Value, ValueRef};
 use dovetail_query::analyze::Analyzer;
 use dovetail_query::array::Array;
@@ -1222,6 +1223,11 @@ impl Connection {
     /// Changes whenever tables or other things in the catalog have changed.
     pub fn catalog_version(&self) -> u64 {
         self.client.view(&self.db).map_or_else(|| self.db.catalog().version, |(catalog, _)| catalog.version)
+    }
+
+    /// What the texts of the client are in, or `None` for UTF8. Only a server has to convert them.
+    pub fn charset(&self) -> Option<Charset> {
+        self.client.session.charset()
     }
 
     /// Changes whenever a setting may have changed.

@@ -938,13 +938,13 @@ mod tests {
         ] {
             let ty = SqlType::from_oid(array_oid, -1).unwrap();
             conn.with_names(|names| {
-                let value = read(&raw, &ty, true, Some(names))?;
+                let value = read(&raw, &ty, true, Some(names), None)?;
                 let (mut text, mut back) = (vec![], vec![]);
                 write_text(&mut text, &value, &ty, names);
-                write_binary(&mut back, &value, &ty, names)?;
+                write_binary(&mut back, &value, &ty, names, None)?;
                 assert_eq!(String::from_utf8(text).unwrap(), want);
                 assert_eq!(back, raw, "{want}");
-                assert_eq!(read(want.as_bytes(), &ty, false, Some(names))?, value);
+                assert_eq!(read(want.as_bytes(), &ty, false, Some(names), None)?, value);
                 Ok(())
             })
             .unwrap();

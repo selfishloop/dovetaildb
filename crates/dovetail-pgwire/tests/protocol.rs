@@ -13,6 +13,8 @@
 //! S, H (Flush), d data, c, f reason
 //! ```
 //!
+//! The text of a `Q` and `d` may be given as bytes too.
+//!
 //! A parameter is `NULL`, bytes in hexadecimal digits after `0x`, or text. `wait` sends the messages and
 //! reads until ReadyForQuery, `copy` until the server waits for data. Every line of an answer begins with
 //! `= `. Each case has a connection of its own; `start name=value` lines give settings for its login.
@@ -189,7 +191,7 @@ impl Client {
                 let fields = fields.map(|f| if f.starts_with("spg_temp_") { "spg_temp".into() } else { f });
                 fields.collect::<Vec<_>>().join(" ")
             }
-            b'd' => String::from_utf8_lossy(body).replace('\n', "\\n"),
+            b'd' => std::str::from_utf8(body).map_or_else(|_| format!("0x{}", hex(body)), |text| text.replace('\n', "\\n")),
             _ => hex(body),
         };
         format!("{letter} {text}").trim_end().to_owned()
@@ -210,6 +212,7 @@ impl Client {
             formats.iter().for_each(|f| body.extend((*f as i16).to_be_bytes()));
         };
         match tag {
+            b'Q' if rest.starts_with("0x") => body = [bytes_of(rest), vec![0]].concat(),
             b'Q' | b'f' => name(&mut body, rest),
             b'P' => {
                 // The text may have a `|`.

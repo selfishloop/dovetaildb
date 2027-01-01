@@ -259,28 +259,15 @@ fn read_encoded(bytes: &[u8], encoding: Encoding) -> Result<String> {
     let Encoding::OneByte(set) = encoding else {
         return Ok(std::str::from_utf8(bytes).map_err(|_| invalid())?.to_owned());
     };
-    let char = |b: &u8| {
-        set.to_char(*b).ok_or_else(|| {
-            let message = format!("byte 0x{b:02x} in encoding \"{}\" has no equivalent in encoding \"UTF8\"", encoding.name());
-            DovetailError::sql("22P05", message)
-        })
-    };
-    bytes.iter().map(char).collect()
+    set.decode(bytes)
 }
 
 fn write_encoded(s: &str, encoding: Encoding) -> Result<Vec<u8>> {
-    let set = match encoding {
-        Encoding::Utf8 => return Ok(s.as_bytes().to_vec()),
-        Encoding::OneByte(set) => set,
-        Encoding::Other(_) => return Err(encoding_unsupported(encoding)),
-    };
-    let byte = |c: char| {
-        set.to_byte(c).ok_or_else(|| {
-            let message = format!("character \"{c}\" has no equivalent in encoding \"{}\"", encoding.name());
-            DovetailError::sql("22P05", message)
-        })
-    };
-    s.chars().map(byte).collect()
+    match encoding {
+        Encoding::Utf8 => Ok(s.as_bytes().to_vec()),
+        Encoding::OneByte(set) => set.encode(s),
+        Encoding::Other(_) => Err(encoding_unsupported(encoding)),
+    }
 }
 
 fn convert(a: &Args) -> Result<Value> {

@@ -3672,3 +3672,306 @@ wait
 = C DROP TYPE
 = Z I
 
+# a client with a Turkish Windows
+start client_encoding=WIN1254
+Q SHOW client_encoding
+wait
+= T client_encoding:25:-1:-1
+= D WIN1254
+= C SHOW
+= Z I
+Q SELECT pg_client_encoding()
+wait
+= T pg_client_encoding:19:64:-1
+= D WIN1254
+= C SELECT 1
+= Z I
+Q 0x53454c4543542027fefdf0dd80272c206c656e6774682827fefdf0dd802729
+wait
+= T ?column?:25:-1:-1 length:23:4:-1
+= D 0xfefdf0dd80 | 5
+= C SELECT 1
+= Z I
+Q 0x53454c45435420636f6e766572745f746f2827fefdf0272c2027555446382729
+wait
+= T convert_to:17:-1:-1
+= D \xc59fc4b1c49f
+= C SELECT 1
+= Z I
+Q 0x53454c454354205526275c3031354627207c7c20277827203d2027fe7827
+wait
+= T ?column?:16:1:-1
+= D t
+= C SELECT 1
+= Z I
+Q SELECT chr(26085)
+wait
+= T chr:25:-1:-1
+= E VERROR C22P05
+= Z I
+Q SELECT 1
+wait
+= T ?column?:23:4:-1
+= D 1
+= C SELECT 1
+= Z I
+Q 0x53454c454354202781270a
+wait
+= E VERROR C22P05
+= Z I
+Q 0x435245415445205441424c45202269fe6c657222282261f061e72220746578742c2064206a736f6e622c206120746578745b5d29
+wait
+= C CREATE TABLE
+= Z I
+P | INSERT INTO enc_v VALUES ($1, $2, $3) | 25 3802 1009
+S
+wait
+= E VERROR C42P01
+= Z I
+Q 0x435245415445205649455720656e635f762041532053454c454354202261f061e72220415320612c20642c2061204153206c6973742046524f4d202269fe6c657222
+wait
+= C CREATE VIEW
+= Z I
+P | INSERT INTO enc_v VALUES ($1, $2, $3) | 25 3802 1009
+B | | 0 0 0 | 0xfe, 0x7b22fe223a2022f0227d, 0x7bf07d |
+E |
+S
+wait
+= 1
+= 2
+= C INSERT 0 1
+= Z I
+P | INSERT INTO enc_v VALUES ($1, $2, $3) | 25 3802 1009
+B | | 1 1 1 | 0xf0, 0x017b22fe223a2022f0227d, 0x000000010000000000000019000000010000000100000002fefd |
+E |
+S
+wait
+= 1
+= 2
+= C INSERT 0 1
+= Z I
+Q SELECT a, d, list FROM enc_v ORDER BY a COLLATE "C"
+wait
+= T a:25:-1:-1 d:3802:-1:-1 list:1009:-1:-1
+= D 0xf0 | 0x7b22fe223a2022f0227d | 0x7bfefd7d
+= D 0xfe | 0x7b22fe223a2022f0227d | 0x7bf07d
+= C SELECT 2
+= Z I
+P | SELECT a, d, list FROM enc_v ORDER BY a COLLATE "C" |
+B | | | | 1
+D P
+E |
+S
+wait
+= 1
+= 2
+= T a:25:-1:-1:binary d:3802:-1:-1:binary list:1009:-1:-1:binary
+= D 0xf0 | 0x017b22fe223a2022f0227d | 0x000000010000000000000019000000010000000100000002fefd
+= D 0xfe | 0x017b22fe223a2022f0227d | 0x000000010000000000000019000000010000000100000001f0
+= C SELECT 2
+= Z I
+P | SELECT a, chr(26085) FROM enc_v |
+B | | | | 1
+E |
+S
+wait
+= 1
+= 2
+= E VERROR C22P05
+= Z I
+B | nosuch | 0 | 0x81 |
+S
+wait
+= E VERROR C26000
+= Z I
+P | SELECT $1 | 25
+B | | 0 | 0x81 |
+S
+wait
+= 1
+= E VERROR C22P05
+= Z I
+P | SELECT $1 | 25
+B | | 1 | 0x81 |
+S
+wait
+= 1
+= E VERROR C22P05
+= Z I
+Q COPY (SELECT a, d, list FROM enc_v ORDER BY a COLLATE "C") TO STDOUT
+wait
+= H 000003000000000000
+= d 0xf0097b22fe223a2022f0227d097bfefd7d0a
+= d 0xfe097b22fe223a2022f0227d097bf07d0a
+= c
+= C COPY 2
+= Z I
+Q COPY (SELECT a, d, list FROM enc_v ORDER BY a COLLATE "C") TO STDOUT (FORMAT csv, ENCODING 'UTF8')
+wait
+= H 000003000000000000
+= d ğ,"{""ş"": ""ğ""}",{şı}\n
+= d ş,"{""ş"": ""ğ""}",{ğ}\n
+= c
+= C COPY 2
+= Z I
+Q COPY (SELECT chr(26085)) TO STDOUT
+wait
+= H 0000010000
+= E VERROR C22P05
+= Z I
+Q COPY (SELECT chr(351)) TO STDOUT (ENCODING 'nosuch')
+wait
+= E VERROR C22023
+= Z I
+Q CREATE TABLE enc_c(t text)
+wait
+= C CREATE TABLE
+= Z I
+Q COPY enc_c FROM STDIN
+copy
+= G 0000010000
+d 0xfefd0af00a
+c
+wait
+= C COPY 2
+= Z I
+Q COPY enc_c FROM STDIN (ENCODING 'UTF8')
+copy
+= G 0000010000
+d 0xc59f0a
+c
+wait
+= C COPY 1
+= Z I
+Q COPY enc_c FROM STDIN (FORMAT csv, ENCODING 'LATIN1')
+copy
+= G 0000010000
+d 0x22fe220a
+c
+wait
+= C COPY 1
+= Z I
+Q COPY enc_c FROM STDIN
+copy
+= G 0000010000
+d 0x810a
+c
+wait
+= E VERROR C22P05
+= Z I
+Q SELECT convert_to(t, 'UTF8') FROM enc_c ORDER BY t COLLATE "C"
+wait
+= T convert_to:17:-1:-1
+= D \xc3be
+= D \xc49f
+= D \xc59f
+= D \xc59fc4b1
+= C SELECT 4
+= Z I
+Q 0x53454c454354202a2046524f4d2022796f6bfe22
+wait
+= E VERROR C42P01
+= Z I
+Q BEGIN
+wait
+= C BEGIN
+= Z T
+Q SET LOCAL client_encoding = 'LATIN1'
+wait
+= C SET
+= S client_encoding=LATIN1
+= Z T
+Q SELECT chr(233)
+wait
+= T chr:25:-1:-1
+= D 0xe9
+= C SELECT 1
+= Z T
+Q SELECT chr(351)
+wait
+= T chr:25:-1:-1
+= E VERROR C22P05
+= S client_encoding=WIN1254
+= Z E
+Q ROLLBACK
+wait
+= C ROLLBACK
+= Z I
+Q SELECT chr(351)
+wait
+= T chr:25:-1:-1
+= D 0xfe
+= C SELECT 1
+= Z I
+Q SET client_encoding = 'utf-8'
+wait
+= C SET
+= S client_encoding=UTF8
+= Z I
+Q SELECT 'ş'
+wait
+= T ?column?:25:-1:-1
+= D ş
+= C SELECT 1
+= Z I
+Q SET client_encoding TO latin5
+wait
+= C SET
+= S client_encoding=LATIN5
+= Z I
+Q SELECT chr(351)
+wait
+= T chr:25:-1:-1
+= D 0xfe
+= C SELECT 1
+= Z I
+Q RESET client_encoding
+wait
+= C RESET
+= S client_encoding=WIN1254
+= Z I
+Q SHOW client_encoding
+wait
+= T client_encoding:25:-1:-1
+= D WIN1254
+= C SHOW
+= Z I
+Q DROP VIEW enc_v
+wait
+= C DROP VIEW
+= Z I
+Q DROP TABLE enc_c
+wait
+= C DROP TABLE
+= Z I
+Q 0x44524f50205441424c45202269fe6c657222
+wait
+= C DROP TABLE
+= Z I
+
+# a client without an encoding
+start client_encoding=SQL_ASCII
+Q SHOW client_encoding
+wait
+= T client_encoding:25:-1:-1
+= D SQL_ASCII
+= C SHOW
+= Z I
+Q SELECT 'ş', chr(351)
+wait
+= T ?column?:25:-1:-1 chr:25:-1:-1
+= D ş | ş
+= C SELECT 1
+= Z I
+Q SELECT pg_client_encoding()
+wait
+= T pg_client_encoding:19:64:-1
+= D SQL_ASCII
+= C SELECT 1
+= Z I
+
+# a client with an unknown encoding
+start client_encoding=nosuch
+Q SELECT 1
+wait
+= E VFATAL C22023

@@ -3,13 +3,14 @@
 use std::fs::File;
 use std::io::{BufRead, BufReader, BufWriter, Write};
 
+use dovetail_common::unicode::{Charset, Encoding};
 use dovetail_common::{check_query_canceled, DovetailError, Result, SqlType, Value};
 use dovetail_query::cast::{value_text, Names};
 use dovetail_sql::{parse_sql, CopyDirection, CopySource, CopyStmt, Statement};
 
 use crate::catalog::{quote_name, written};
 use crate::connection::{make_plan, Args, Client, Connection, PreparedStatement, Sink};
-use crate::session::{split_name, Context};
+use crate::session::{split_name, Context, Session};
 use crate::write::Writer;
 use crate::Database;
 
@@ -22,6 +23,7 @@ fn bad<T>(message: impl Into<String>) -> Result<T> {
 
 struct Output<'w> {
     copy: &'w CopyStmt,
+    charset: Option<Charset>,
     to: &'w mut dyn Write,
     types: Vec<SqlType>,
     line: String,
@@ -71,7 +73,10 @@ impl Output<'_> {
 
     fn end_line(&mut self) -> Result<()> {
         self.line.push('\n');
-        self.to.write_all(self.line.as_bytes())?;
+        match self.charset {
+            Some(charset) if !self.line.is_ascii() => self.to.write_all(&charset.encode(&self.line)?)?,
+            _ => self.to.write_all(self.line.as_bytes())?,
+        }
         self.written += self.line.len();
         self.line.clear();
         Ok(())
@@ -114,6 +119,7 @@ impl Sink for Output<'_> {
 struct Input<'r> {
     db: &'r Database,
     copy: &'r CopyStmt,
+    charset: Option<Charset>,
     from: &'r mut dyn BufRead,
     line: Vec<u8>,
     number: u64,
@@ -138,8 +144,12 @@ impl Input<'_> {
         Ok(true)
     }
 
-    fn text(bytes: Vec<u8>) -> Result<String> {
-        String::from_utf8(bytes).map_err(|_| DovetailError::sql("22021", "invalid byte sequence for encoding \"UTF8\""))
+    /// The text that bytes of the input are.
+    fn text(&self, bytes: Vec<u8>) -> Result<String> {
+        match self.charset {
+            Some(charset) if !bytes.is_ascii() => charset.decode(&bytes),
+            _ => utf8(bytes),
+        }
     }
 
     fn next(&mut self) -> Result<Option<Vec<Option<String>>>> {
@@ -195,12 +205,13 @@ impl Input<'_> {
     }
 
     fn value(&self, field: Vec<u8>, was_quoted: bool) -> Result<Option<String>> {
-        let text = Self::text(field)?;
+        let text = self.text(field)?;
         Ok(if !was_quoted && text == self.copy.null { None } else { Some(text) })
     }
 
     fn plain(&mut self) -> Result<Vec<Option<String>>> {
-        let line = Self::text(std::mem::take(&mut self.line))?;
+        let line = std::mem::take(&mut self.line);
+        let line = self.text(line)?;
         let mut fields = vec![];
         let mut start = 0;
         let mut chars = line.char_indices();
@@ -224,6 +235,10 @@ impl Input<'_> {
             start = end + self.copy.delimiter.len_utf8();
         }
     }
+}
+
+fn utf8(bytes: Vec<u8>) -> Result<String> {
+    String::from_utf8(bytes).map_err(|_| DovetailError::sql("22021", "invalid byte sequence for encoding \"UTF8\""))
 }
 
 fn unescaped(raw: &str) -> Result<String> {
@@ -262,7 +277,13 @@ fn unescaped(raw: &str) -> Result<String> {
         }
         i += 1;
     }
-    Input::text(out)
+    // As in PostgreSQL, a byte that is written as a number is one of UTF8.
+    utf8(out)
+}
+
+/// What the texts outside are in, or `None` for UTF8.
+fn charset(session: &Session, copy: &CopyStmt) -> Option<Charset> {
+    copy.encoding.map_or_else(|| session.charset(), Encoding::charset)
 }
 
 impl Client {
@@ -310,7 +331,7 @@ impl Client {
 
     pub(crate) fn copy_to(&mut self, db: &Database, copy: &CopyStmt, to: &mut dyn Write) -> Result<u64> {
         let query = self.copy_query(db, copy)?;
-        let mut output = Output { copy, to, types: vec![], line: String::new(), count: 0, written: 0 };
+        let mut output = Output { copy, charset: charset(&self.session, copy), to, types: vec![], line: String::new(), count: 0, written: 0 };
         self.statement(db, &query, Args::Values(&[]), &mut output)?;
         Ok(output.count)
     }
@@ -340,7 +361,7 @@ impl Client {
             // From here on nobody changes the table, so that the statement does not have to start again.
             tx.write_to(db, &entry)?;
             let Some(from) = input.take() else { return Err(crate::tx::conflict()) };
-            let mut input = Input { db, copy, from, line: vec![], number: 0 };
+            let mut input = Input { db, copy, charset: charset(session, copy), from, line: vec![], number: 0 };
             if copy.header {
                 input.next()?;
             }

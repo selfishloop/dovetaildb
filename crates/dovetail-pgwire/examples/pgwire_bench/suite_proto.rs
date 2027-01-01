@@ -638,7 +638,7 @@ pub fn run_37_text_vs_binary(cfg: &BenchConfig) -> ScenarioReport {
             for (row, &(_, d_lit, a_lit)) in er.rows.iter().zip(edge_cases.iter()) {
                 let got_d = row[1]
                     .as_deref()
-                    .and_then(|b| value::read(b, &SqlType::Numeric(None), true, None).ok())
+                    .and_then(|b| value::read(b, &SqlType::Numeric(None), true, None, None).ok())
                     .map(|v| if let Value::Decimal(d) = v { d.to_string() } else { String::new() })
                     .unwrap_or_default();
                 let exp_d = dovetail_common::Decimal::parse_str(d_lit).unwrap().to_string();

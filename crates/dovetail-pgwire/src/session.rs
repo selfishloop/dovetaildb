@@ -11,6 +11,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+use dovetail_common::unicode::Charset;
 use dovetail_common::{DovetailError, QueryCancelGuard, Result, SqlType, Value};
 use dovetail_db::{Activity, Args, Connection, Notice, Notification, PreparedStatement, Sink, SqlRowCursor};
 use dovetail_query::cast::Names;
@@ -54,6 +55,8 @@ struct Line<W> {
     to: W,
     /// The client has its turn outside of a transaction. Only then may a [`Messenger`] write.
     is_idle: bool,
+    /// For the messages of a [`Messenger`].
+    charset: Option<Charset>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -108,7 +111,8 @@ impl Messenger {
                 // Else the connection itself sends them before the next turn of the client.
                 if line.is_idle {
                     // If the client is gone, the other thread notices it.
-                    let _ = line.write(&messages(inbox.take()));
+                    let messages = messages(inbox.take(), line.charset);
+                    let _ = line.write(&messages);
                 }
             }
         };
@@ -126,9 +130,9 @@ impl Drop for Messenger {
     }
 }
 
-fn messages(all: Vec<Notification>) -> Vec<u8> {
+fn messages(all: Vec<Notification>, charset: Option<Charset>) -> Vec<u8> {
     let mut out = vec![];
-    all.iter().for_each(|message| wire::put_notification(&mut out, message));
+    all.iter().for_each(|message| wire::put_notification(&mut out, message, charset));
     out
 }
 
@@ -174,6 +178,7 @@ struct Rows<'a, W> {
     /// The columns that the client knows, or `None` if it has to be told.
     known: Option<&'a [(String, SqlType)]>,
     formats: &'a [bool],
+    charset: Option<Charset>,
     types: Vec<SqlType>,
     count: u64,
     /// The statement gives rows only to programs that embed the database.
@@ -188,15 +193,16 @@ fn check_columns(known: &[(String, SqlType)], columns: &[(String, SqlType)]) -> 
     Ok(())
 }
 
-fn put_row(out: &mut Vec<u8>, row: &[Value], types: &[SqlType], formats: &[bool], names: &dyn Names) -> Result<()> {
+fn put_row(out: &mut Vec<u8>, row: &[Value], types: &[SqlType], formats: &[bool], names: &dyn Names, charset: Option<Charset>) -> Result<()> {
     wire::message(out, b'D', |out| {
         out.extend((row.len() as i16).to_be_bytes());
         for (i, (value, ty)) in row.iter().zip(types).enumerate() {
             value::write_sized(out, value, |out| match formats.get(i) {
-                Some(true) => value::write_binary(out, value, ty, names),
+                Some(true) => value::write_binary(out, value, ty, names, charset),
                 _ => {
+                    let start = out.len();
                     value::write_text(out, value, ty, names);
-                    Ok(())
+                    wire::recode(out, start, charset)
                 }
             })?;
         }
@@ -211,7 +217,7 @@ impl<W: Write> Sink for Rows<'_, W> {
         }
         match self.known {
             Some(known) => check_columns(known, columns)?,
-            None => wire::put_row_description(&mut self.out.buf, columns, self.formats),
+            None => wire::put_row_description(&mut self.out.buf, columns, self.formats, self.charset)?,
         }
         self.types = columns.iter().map(|c| c.1.clone()).collect();
         Ok(())
@@ -219,7 +225,7 @@ impl<W: Write> Sink for Rows<'_, W> {
 
     fn row(&mut self, row: &mut Vec<Value>, names: &dyn Names) -> Result<bool> {
         if !self.is_silent {
-            put_row(&mut self.out.buf, row, &self.types, self.formats, names)?;
+            put_row(&mut self.out.buf, row, &self.types, self.formats, names, self.charset)?;
             self.count += 1;
         }
         Ok(true)
@@ -251,6 +257,7 @@ impl<W: Write> Write for CopyOut<'_, W> {
 /// Reads what the client sends for COPY.
 struct CopyIn<'a, R> {
     from: &'a mut BufReader<R>,
+    charset: Option<Charset>,
     data: Vec<u8>,
     at: usize,
     is_done: bool,
@@ -285,7 +292,7 @@ impl<R: Read> BufRead for CopyIn<'_, R> {
                     self.is_done = true;
                 }
                 Some(b'f') => {
-                    let reason = wire::read_cstr(&self.data, &mut 0).unwrap_or_default();
+                    let reason = read_text(&self.data, &mut 0, self.charset).unwrap_or_default();
                     return self.fail("57014", format!("COPY from stdin failed: {reason}"));
                 }
                 Some(b'H' | b'S') => self.data.clear(),
@@ -298,6 +305,14 @@ impl<R: Read> BufRead for CopyIn<'_, R> {
 
     fn consume(&mut self, count: usize) {
         self.at += count;
+    }
+}
+
+/// A text of the client that ends with a zero byte.
+fn read_text(body: &[u8], pos: &mut usize, charset: Option<Charset>) -> Result<String> {
+    match charset {
+        Some(charset) => charset.decode(wire::read_until_zero(body, pos).map_err(violation)?),
+        None => wire::read_cstr(body, pos).map_err(violation),
     }
 }
 
@@ -367,7 +382,7 @@ pub fn handle_client_io<R: Read, W: Write + Send + 'static>(
     active: Arc<AtomicUsize>,
     cancels: CancelRegistry,
 ) {
-    let line = Arc::new(Mutex::new(Line { to, is_idle: false }));
+    let line = Arc::new(Mutex::new(Line { to, is_idle: false, charset: None }));
     let mut out = Output { buf: vec![], line, is_broken: false };
     let (minor, params) = loop {
         match wire::read_startup_packet(&mut input) {
@@ -398,7 +413,7 @@ pub fn handle_client_io<R: Read, W: Write + Send + 'static>(
     let (conn, user) = match login {
         Ok(login) => login,
         Err(e) => {
-            wire::put_problem(&mut out.buf, b'E', "FATAL", &e);
+            wire::put_problem(&mut out.buf, b'E', "FATAL", &e, None);
             let _ = out.send();
             return;
         }
@@ -414,8 +429,8 @@ pub fn handle_client_io<R: Read, W: Write + Send + 'static>(
     let activity = conn.show(cancel.clone());
 
     put(&mut out.buf, b'R', &[0; 4]);
-    wire::put_parameter_status(&mut out.buf, "session_authorization", &user);
-    wire::put_parameter_status(&mut out.buf, "in_hot_standby", "off");
+    wire::put_parameter_status(&mut out.buf, "session_authorization", &user, conn.charset());
+    wire::put_parameter_status(&mut out.buf, "in_hot_standby", "off", None);
     let mut session = Session {
         messenger: None,
         is_ready: false,
@@ -434,6 +449,8 @@ pub fn handle_client_io<R: Read, W: Write + Send + 'static>(
         active,
         reported: vec![String::new(); REPORTED.len()],
         reported_version: u64::MAX,
+        charset: None,
+        charset_version: u64::MAX,
         log_queries: config.log_queries,
     };
     session.report_settings();
@@ -571,10 +588,27 @@ struct Session<R, W> {
     /// The values of `REPORTED` that the client knows, and when they were compared.
     reported: Vec<String>,
     reported_version: u64,
+    /// What the client's texts are in, and when that was looked up.
+    charset: Option<Charset>,
+    charset_version: u64,
     log_queries: bool,
 }
 
 impl<R: Read, W: Write + Send + 'static> Session<R, W> {
+    /// What the client's texts are in now, or `None` for UTF8.
+    fn charset(&mut self) -> Option<Charset> {
+        let version = self.conn.settings_version();
+        if version != self.charset_version {
+            self.charset_version = version;
+            self.charset = self.conn.charset();
+        }
+        self.charset
+    }
+
+    fn text(&mut self, body: &[u8], pos: &mut usize) -> Result<String> {
+        read_text(body, pos, self.charset())
+    }
+
     fn serve(&mut self, set_limit: &dyn Fn(Option<Duration>)) {
         let mut body = vec![];
         while !self.out.is_broken {
@@ -585,10 +619,12 @@ impl<R: Read, W: Write + Send + 'static> Session<R, W> {
             }
             let may_get_messages = self.messenger.is_some() && self.is_ready && !is_open;
             if may_get_messages {
+                let charset = self.charset();
                 let mut line = lock(&self.out.line);
                 line.is_idle = true;
+                line.charset = charset;
                 // Some may have come since the last look, when the other thread was not allowed to send them.
-                let waiting = messages(self.conn.take_notifications());
+                let waiting = messages(self.conn.take_notifications(), charset);
                 if !waiting.is_empty() && line.write(&waiting).is_err() {
                     return;
                 }
@@ -663,7 +699,8 @@ impl<R: Read, W: Write + Send + 'static> Session<R, W> {
 
     /// Tells the client why its connection ends.
     fn end(&mut self, reason: &DovetailError) {
-        wire::put_problem(&mut self.out.buf, b'E', "FATAL", reason);
+        let charset = self.charset();
+        wire::put_problem(&mut self.out.buf, b'E', "FATAL", reason, charset);
         let _ = self.out.send();
     }
 
@@ -673,7 +710,8 @@ impl<R: Read, W: Write + Send + 'static> Session<R, W> {
             eprintln!("[pgwire #{}] ERROR {}: {e}", self.conn.id(), e.sqlstate());
         }
         self.put_notices();
-        wire::put_problem(&mut self.out.buf, b'E', "ERROR", e);
+        let charset = self.charset();
+        wire::put_problem(&mut self.out.buf, b'E', "ERROR", e, charset);
         if self.is_lost {
             self.end(&DovetailError::sql("08P01", "terminating connection because protocol synchronization was lost"));
             self.out.is_broken = true;
@@ -695,7 +733,7 @@ impl<R: Read, W: Write + Send + 'static> Session<R, W> {
                 let _ = self.conn.rollback();
             }
         } else if let Err(e) = self.conn.end_implicit(false) {
-            wire::put_problem(&mut self.out.buf, b'N', "WARNING", &e);
+            wire::put_problem(&mut self.out.buf, b'N', "WARNING", &e, charset);
         }
     }
 
@@ -704,10 +742,11 @@ impl<R: Read, W: Write + Send + 'static> Session<R, W> {
         if notices.is_empty() || self.conn.setting("client_min_messages").as_deref() == Some("error") {
             return;
         }
+        let charset = self.charset();
         for (code, message) in notices as Vec<Notice> {
             let severity = if code.starts_with("25") { "WARNING" } else { "NOTICE" };
             if severity == "WARNING" || self.conn.setting("client_min_messages").as_deref() != Some("warning") {
-                wire::put_problem(&mut self.out.buf, b'N', severity, &DovetailError::sql(code, message));
+                wire::put_problem(&mut self.out.buf, b'N', severity, &DovetailError::sql(code, message), charset);
             }
         }
     }
@@ -718,10 +757,11 @@ impl<R: Read, W: Write + Send + 'static> Session<R, W> {
             return;
         }
         self.reported_version = version;
+        let charset = self.charset();
         for (name, told) in REPORTED.iter().zip(&mut self.reported) {
             let value = self.conn.setting(&name.to_ascii_lowercase()).unwrap_or_default();
             if *told != value || version == 0 {
-                wire::put_parameter_status(&mut self.out.buf, name, &value);
+                wire::put_parameter_status(&mut self.out.buf, name, &value, charset);
                 *told = value;
             }
         }
@@ -748,7 +788,8 @@ impl<R: Read, W: Write + Send + 'static> Session<R, W> {
                 // Without the thread, messages come with the next answer.
                 self.messenger = Messenger::start(&mut self.conn, self.out.line.clone()).ok();
             }
-            self.out.buf.extend(messages(self.conn.take_notifications()));
+            let charset = self.charset();
+            self.out.buf.extend(messages(self.conn.take_notifications(), charset));
         }
         put(&mut self.out.buf, b'Z', &[state]);
         let _ = self.out.send();
@@ -776,6 +817,7 @@ impl<R: Read, W: Write + Send + 'static> Session<R, W> {
         self.activity.begin(&prepared.sql);
         self.cancel.store(false, Ordering::Relaxed);
         let _cancel = QueryCancelGuard::enter(self.cancel.clone());
+        let charset = self.charset();
         let tag = match stmt {
             Statement::Copy(copy) if copy.path.is_none() => stmt.command_tag(self.copy(copy)?),
             Statement::Prepare { name, types, statement } => {
@@ -806,7 +848,7 @@ impl<R: Read, W: Write + Send + 'static> Session<R, W> {
                 let sessions = Value::Int64(self.active.load(Ordering::Relaxed) as i64);
                 let cancels = Value::Int64(self.cancels.lock().unwrap().len() as i64);
                 let columns = [("metric".to_owned(), SqlType::Text), ("value".to_owned(), SqlType::Int8)];
-                let mut rows = Rows { out: &mut self.out, known, formats, types: vec![], count: 0, is_silent: false };
+                let mut rows = Rows { out: &mut self.out, known, formats, charset, types: vec![], count: 0, is_silent: false };
                 self.conn.with_names(|names| {
                     rows.start(&columns)?;
                     rows.row(&mut vec![Value::Text("active_sessions".into()), sessions], names)?;
@@ -816,7 +858,7 @@ impl<R: Read, W: Write + Send + 'static> Session<R, W> {
             }
             stmt => {
                 let is_silent = is_silent(stmt);
-                let mut rows = Rows { out: &mut self.out, known, formats, types: vec![], count: 0, is_silent };
+                let mut rows = Rows { out: &mut self.out, known, formats, charset, types: vec![], count: 0, is_silent };
                 let changed = self.conn.run(prepared, args, &mut rows)?;
                 stmt.command_tag(if matches!(stmt, Statement::Select(_)) { rows.count } else { changed })
             }
@@ -871,7 +913,8 @@ impl<R: Read, W: Write + Send + 'static> Session<R, W> {
         }
         put(&mut self.out.buf, b'G', &head);
         self.out.send()?;
-        let mut from = CopyIn { from: &mut self.input, data: vec![], at: 0, is_done: false, failure: None };
+        let charset = self.charset();
+        let mut from = CopyIn { from: &mut self.input, charset, data: vec![], at: 0, is_done: false, failure: None };
         let mut result = self.conn.copy_from(copy, &mut from);
         // The data may have ended with a line `\.`.
         while result.is_ok() && !from.is_done {
@@ -906,7 +949,7 @@ impl<R: Read, W: Write + Send + 'static> Session<R, W> {
     }
 
     fn simple_text(&mut self, body: &[u8]) -> Result<()> {
-        let sql = wire::read_cstr(body, &mut 0).map_err(violation)?;
+        let sql = self.text(body, &mut 0)?;
         if self.log_queries {
             eprintln!("[pgwire #{}] {}", self.conn.id(), sql.trim());
         }
@@ -930,8 +973,8 @@ impl<R: Read, W: Write + Send + 'static> Session<R, W> {
 
     fn parse(&mut self, body: &[u8]) -> Result<()> {
         let mut pos = 0;
-        let name = wire::read_cstr(body, &mut pos).map_err(violation)?;
-        let sql = wire::read_cstr(body, &mut pos).map_err(violation)?;
+        let name = self.text(body, &mut pos)?;
+        let sql = self.text(body, &mut pos)?;
         let count = wire::read_i16(body, &mut pos).map_err(violation)? as u16;
         let mut declared = vec![];
         for _ in 0..count {
@@ -1031,8 +1074,8 @@ impl<R: Read, W: Write + Send + 'static> Session<R, W> {
 
     fn bind(&mut self, body: &[u8]) -> Result<()> {
         let mut pos = 0;
-        let name = wire::read_cstr(body, &mut pos).map_err(violation)?;
-        let statement = wire::read_cstr(body, &mut pos).map_err(violation)?;
+        let name = self.text(body, &mut pos)?;
+        let statement = self.text(body, &mut pos)?;
         let formats = read_formats(body, &mut pos)?;
         let count = wire::read_i16(body, &mut pos).map_err(violation)? as u16 as usize;
         let mut raw = Vec::with_capacity(count);
@@ -1061,13 +1104,14 @@ impl<R: Read, W: Write + Send + 'static> Session<R, W> {
         if results.len() > 1 && results.len() != columns {
             return error("08P01", format!("bind message has {} result formats but query has {columns} columns", results.len()));
         }
+        let charset = self.charset();
         let mut values = Vec::with_capacity(count);
         for (i, (raw, ty)) in raw.into_iter().zip(&*parsed.params.borrow()).enumerate() {
             let is_binary = *formats.get(i).or(formats.first()).unwrap_or(&false);
             values.push(match raw {
                 None => Value::Null,
-                Some(raw) if value::needs_names(ty, is_binary) => self.conn.with_names(|names| value::read(raw, ty, is_binary, Some(names)))?,
-                Some(raw) => value::read(raw, ty, is_binary, None)?,
+                Some(raw) if value::needs_names(ty, is_binary) => self.conn.with_names(|names| value::read(raw, ty, is_binary, Some(names), charset))?,
+                Some(raw) => value::read(raw, ty, is_binary, None, charset)?,
             });
         }
         if !name.is_empty() && self.portals.contains_key(&name) {
@@ -1080,8 +1124,9 @@ impl<R: Read, W: Write + Send + 'static> Session<R, W> {
     }
 
     fn describe(&mut self, body: &[u8]) -> Result<()> {
+        let charset = self.charset();
         let mut pos = 1;
-        let name = wire::read_cstr(body, &mut pos).map_err(violation)?;
+        let name = self.text(body, &mut pos)?;
         let (parsed, formats) = match body[0] {
             b'S' => {
                 let parsed = self.find(&name)?;
@@ -1099,14 +1144,14 @@ impl<R: Read, W: Write + Send + 'static> Session<R, W> {
         } else if self.aborted.is_some() {
             return error("25P02", ABORTED);
         } else {
-            wire::put_row_description(&mut self.out.buf, &parsed.columns, formats);
+            wire::put_row_description(&mut self.out.buf, &parsed.columns, formats, charset)?;
         }
         Ok(())
     }
 
     fn execute(&mut self, body: &[u8]) -> Result<()> {
         let mut pos = 0;
-        let name = wire::read_cstr(body, &mut pos).map_err(violation)?;
+        let name = self.text(body, &mut pos)?;
         let limit = wire::read_i32(body, &mut pos).map_err(violation)?.max(0) as usize;
         let Some(mut portal) = self.portals.remove(&name) else {
             return error("34000", format!("portal \"{name}\" does not exist"));
@@ -1169,6 +1214,7 @@ impl<R: Read, W: Write + Send + 'static> Session<R, W> {
         if self.aborted.is_some() {
             return error("25P02", ABORTED);
         }
+        let charset = self.charset();
         let State::Open(cursor) = &mut portal.state else { return Ok(()) };
         let limit = if limit == 0 { usize::MAX } else { limit };
         let mut count = 0;
@@ -1179,7 +1225,7 @@ impl<R: Read, W: Write + Send + 'static> Session<R, W> {
             }
             count += rows.len();
             let (out, types) = (&mut self.out.buf, cursor.types());
-            self.conn.with_names(|names| rows.iter().try_for_each(|row| put_row(out, row, types, &portal.formats, names)))?;
+            self.conn.with_names(|names| rows.iter().try_for_each(|row| put_row(out, row, types, &portal.formats, names, charset)))?;
             if self.out.buf.len() >= FULL {
                 self.out.send()?;
             }
@@ -1197,7 +1243,7 @@ impl<R: Read, W: Write + Send + 'static> Session<R, W> {
 
     fn close(&mut self, body: &[u8]) -> Result<()> {
         let mut pos = 1;
-        let name = wire::read_cstr(body, &mut pos).map_err(violation)?;
+        let name = self.text(body, &mut pos)?;
         match body[0] {
             b'S' => drop(self.parsed.remove(&name)),
             b'P' => drop(self.portals.remove(&name)),

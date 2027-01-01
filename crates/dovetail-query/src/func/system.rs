@@ -330,7 +330,7 @@ pub const FUNCTIONS: &[Def] = &[
     ("~col_description", "oid,int4", "text", ask!("col_description")),
     ("~pg_encoding_to_char", "int4", "name", |a| text(if a.int(0)? == 6 { "UTF8" } else { "" })),
     ("~pg_char_to_encoding", "name", "int4", |a| Ok(Value::Int64(if a.text(0)?.starts_with("UTF") { 6 } else { -1 }))),
-    ("~pg_client_encoding", "", "name", |_| text("UTF8")),
+    ("~pg_client_encoding", "", "name", |a| a.env.system("current_setting", &[Value::Text("client_encoding".into())])),
     ("~pg_relation_filenode", "regclass", "oid", |a| Ok(a.value(0).clone())),
     ("~pg_relation_is_publishable", "regclass", "bool", |_| Ok(Value::Bool(true))),
     ("~pg_relation_is_updatable", "regclass,bool", "int4", ask!("pg_relation_is_updatable")),

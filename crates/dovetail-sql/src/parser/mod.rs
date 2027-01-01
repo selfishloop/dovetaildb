@@ -7,6 +7,7 @@ mod query;
 
 use dovetail_common::stack::{self, MAX_LEVELS};
 use dovetail_common::sql_type::PINNED_TYPE;
+use dovetail_common::unicode::Encoding;
 use dovetail_common::{DovetailError, Result, SqlType};
 
 use crate::ast::*;
@@ -901,7 +902,7 @@ impl Parser {
         };
         // Files have always been CSV here unless they say otherwise.
         let mut csv = path.is_some();
-        let (mut delimiter, mut header, mut null) = (None, false, None);
+        let (mut delimiter, mut header, mut null, mut encoding) = (None, false, None, None);
         self.consume_kw("WITH");
         let parenthesis = self.consume_token(&Token::LParen);
         while !matches!(self.peek(), Token::RParen | Token::Eof | Token::Semicolon) {
@@ -927,13 +928,25 @@ impl Parser {
                 }
                 "DELIMITER" => {
                     let s = value()?;
-                    if s.chars().count() != 1 {
+                    if s.len() != 1 {
                         return Err(DovetailError::sql("0A000", "COPY delimiter must be a single one-byte character"));
                     }
                     delimiter = s.chars().next();
                 }
                 "NULL" => null = Some(value()?),
-                "ENCODING" if value()?.to_ascii_lowercase().starts_with("utf") => {}
+                "ENCODING" => {
+                    let name = value()?;
+                    encoding = match Encoding::named(&name) {
+                        Some(Encoding::Other(other)) if other != "SQL_ASCII" => {
+                            return Err(DovetailError::unsupported(format!("COPY with the encoding {other}")));
+                        }
+                        Some(known) => Some(known),
+                        None => {
+                            let message = "argument to option \"encoding\" must be a valid encoding name";
+                            return Err(DovetailError::sql("22023", message));
+                        }
+                    };
+                }
                 other => return Err(DovetailError::unsupported(format!("COPY option {other}"))),
             }
             if parenthesis && !self.consume_token(&Token::Comma) {
@@ -951,6 +964,7 @@ impl Parser {
             delimiter: delimiter.unwrap_or(if csv { ',' } else { '\t' }),
             header,
             null: null.unwrap_or_else(|| if csv { "" } else { "\\N" }.into()),
+            encoding,
         }))
     }
 }

@@ -6,6 +6,8 @@ use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
+use crate::{DovetailError, Result};
+
 static DATA: &[u8] = include_bytes!("unicode.bin");
 
 /// The version of the tables.
@@ -261,6 +263,14 @@ impl Encoding {
             Encoding::Other(name) => name,
         }
     }
+
+    /// The character set that texts must be converted to and from, or `None` if they stay as they are.
+    pub fn charset(self) -> Option<Charset> {
+        match self {
+            Encoding::OneByte(set) => Some(set),
+            _ => None,
+        }
+    }
 }
 
 impl Charset {
@@ -283,6 +293,31 @@ impl Charset {
         }
         let code = u16::try_from(c as u32).ok()?.to_le_bytes();
         self.table().chunks(2).position(|pair| pair == code).map(|i| i as u8 + 0x80)
+    }
+
+    /// The text that `bytes` are. A zero byte is never valid.
+    pub fn decode(self, bytes: &[u8]) -> Result<String> {
+        let name = CHARSETS[self.0];
+        if bytes.contains(&0) {
+            return Err(DovetailError::sql("22021", format!("invalid byte sequence for encoding \"{name}\"")));
+        }
+        let char = |b: &u8| {
+            self.to_char(*b).ok_or_else(|| {
+                let message = format!("byte 0x{b:02x} in encoding \"{name}\" has no equivalent in encoding \"UTF8\"");
+                DovetailError::sql("22P05", message)
+            })
+        };
+        bytes.iter().map(char).collect()
+    }
+
+    pub fn encode(self, text: &str) -> Result<Vec<u8>> {
+        let byte = |c: char| {
+            self.to_byte(c).ok_or_else(|| {
+                let message = format!("character \"{c}\" has no equivalent in encoding \"{}\"", CHARSETS[self.0]);
+                DovetailError::sql("22P05", message)
+            })
+        };
+        text.chars().map(byte).collect()
     }
 }
 

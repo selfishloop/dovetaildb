@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use dovetail_common::timezone::Zone;
-use dovetail_common::unicode::Encoding;
+use dovetail_common::unicode::{Charset, Encoding};
 use dovetail_common::{DovetailError, Result, SqlType, TableId, TxnId, Value};
 use dovetail_json::JsonKeyDict;
 use dovetail_query::analyze::write::TargetTable;
@@ -74,11 +74,11 @@ fn checked_setting(name: &str, value: &str) -> Result<String> {
         "default_text_search_config" => Ok(format!("pg_catalog.{}", Config::named(&value.to_ascii_lowercase()).map_err(|e| if e.sqlstate() == "42704" { invalid() } else { e })?.name())),
         "timezone" if is_one_of(&["default", "local"]) => Ok("UTC".into()),
         "timezone" => Ok(Zone::setting(value)?.name().to_owned()),
-        "client_encoding" if is_one_of(&["utf8", "utf-8", "unicode"]) => Ok("UTF8".into()),
-        "client_encoding" if Encoding::named(value).is_none() => {
-            Err(DovetailError::sql("22023", format!("invalid value for parameter \"client_encoding\": \"{value}\"")))
-        }
-        "client_encoding" => refused(),
+        "client_encoding" => match Encoding::named(value).ok_or_else(invalid)? {
+            // With SQL_ASCII the client wants the bytes as they are.
+            Encoding::Other(other) if other != "SQL_ASCII" => refused(),
+            encoding => Ok(encoding.name().into()),
+        },
         "datestyle" if value.to_ascii_lowercase().contains("iso") || is_one_of(&["mdy"]) => {
             if value.to_ascii_lowercase().contains("dmy") || value.to_ascii_lowercase().contains("ymd") { refused() } else { Ok("ISO, MDY".into()) }
         }
@@ -321,6 +321,11 @@ impl Session {
 
     pub fn setting(&self, name: &str) -> Option<String> {
         self.settings.borrow().get(&name.to_ascii_lowercase()).cloned()
+    }
+
+    /// What the texts of the client are in, or `None` for UTF8.
+    pub fn charset(&self) -> Option<Charset> {
+        Encoding::named(self.settings.borrow().get("client_encoding")?)?.charset()
     }
 
     /// `name` in small letters.

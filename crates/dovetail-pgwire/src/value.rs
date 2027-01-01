@@ -1,10 +1,15 @@
 //! Values in the text and binary formats of PostgreSQL. The type of a column or parameter, not the
 //! value, decides about the binary format.
 
+use std::borrow::Cow;
+
 use dovetail_common::datetime::{INFINITY, NEG_INFINITY};
+use dovetail_common::unicode::Charset;
 use dovetail_common::{Decimal, DovetailError, Interval, Result, SqlType, Value};
 use dovetail_query::array::Array;
 use dovetail_query::cast::{byte_text, parse, parse_plain, text_byte, value_text, Names};
+
+use crate::wire::recode;
 
 /// PostgreSQL counts from 2000-01-01, not from 1970-01-01.
 const EPOCH_DAYS: i32 = 10_957;
@@ -50,7 +55,7 @@ pub fn write_text(out: &mut Vec<u8>, value: &Value, ty: &SqlType, names: &dyn Na
 }
 
 /// `value` must not be NULL.
-pub fn write_binary(out: &mut Vec<u8>, value: &Value, ty: &SqlType, names: &dyn Names) -> Result<()> {
+pub fn write_binary(out: &mut Vec<u8>, value: &Value, ty: &SqlType, names: &dyn Names, charset: Option<Charset>) -> Result<()> {
     match value {
         Value::Null => {}
         Value::Bool(b) => out.push(*b as u8),
@@ -84,12 +89,16 @@ pub fn write_binary(out: &mut Vec<u8>, value: &Value, ty: &SqlType, names: &dyn 
             if *ty == SqlType::JsonPath {
                 out.push(1);
             }
+            let start = out.len();
             out.extend(s.as_bytes());
+            recode(out, start, charset)?;
         }
         Value::Jsonb(_) => {
             // The version of the format
             out.push(1);
+            let start = out.len();
             out.extend(value_text(value, ty, names).as_bytes());
+            recode(out, start, charset)?;
         }
         Value::Array(bytes) => {
             let item = ty.item().unwrap_or(&SqlType::Text);
@@ -102,7 +111,7 @@ pub fn write_binary(out: &mut Vec<u8>, value: &Value, ty: &SqlType, names: &dyn 
                 out.extend(lower.to_be_bytes());
             }
             for value in &array.items {
-                write_sized(out, value, |out| write_binary(out, value, item, names))?;
+                write_sized(out, value, |out| write_binary(out, value, item, names, charset))?;
             }
         }
     }
@@ -181,9 +190,13 @@ fn read_numeric(raw: &[u8]) -> Result<Decimal> {
     Decimal::parse_str(&text)
 }
 
-fn utf8(raw: &[u8]) -> Result<&str> {
+/// The text that a client has sent.
+fn text(raw: &[u8], charset: Option<Charset>) -> Result<Cow<'_, str>> {
+    if let Some(charset) = charset.filter(|_| !raw.is_ascii()) {
+        return charset.decode(raw).map(Cow::Owned);
+    }
     match std::str::from_utf8(raw) {
-        Ok(text) if !text.contains('\0') => Ok(text),
+        Ok(text) if !text.contains('\0') => Ok(Cow::Borrowed(text)),
         _ => Err(DovetailError::sql("22021", "invalid byte sequence for encoding \"UTF8\"")),
     }
 }
@@ -197,23 +210,23 @@ pub fn needs_names(ty: &SqlType, is_binary: bool) -> bool {
 }
 
 /// Reads a parameter. `names` must be there if [`needs_names`] says so.
-pub fn read(raw: &[u8], ty: &SqlType, is_binary: bool, names: Option<&dyn Names>) -> Result<Value> {
+pub fn read(raw: &[u8], ty: &SqlType, is_binary: bool, names: Option<&dyn Names>, charset: Option<Charset>) -> Result<Value> {
     match (is_binary, names) {
-        (true, names) => read_binary(raw, ty, names),
-        (false, Some(names)) => parse(utf8(raw)?, ty, false, names),
-        (false, None) => parse_plain(utf8(raw)?, ty),
+        (true, names) => read_binary(raw, ty, names, charset),
+        (false, Some(names)) => parse(&text(raw, charset)?, ty, false, names),
+        (false, None) => parse_plain(&text(raw, charset)?, ty),
     }
 }
 
-fn read_binary(raw: &[u8], ty: &SqlType, names: Option<&dyn Names>) -> Result<Value> {
+fn read_binary(raw: &[u8], ty: &SqlType, names: Option<&dyn Names>, charset: Option<Charset>) -> Result<Value> {
     fn fixed<const N: usize>(raw: &[u8], ty: &SqlType) -> Result<[u8; N]> {
         match raw.len() < N {
             true => Err(short()),
             false => raw.try_into().or_else(|_| bad(ty)),
         }
     }
-    let named = |text: &[u8]| match names {
-        Some(names) => parse(utf8(text)?, ty, false, names),
+    let named = |raw: &[u8]| match names {
+        Some(names) => parse(&text(raw, charset)?, ty, false, names),
         None => bad(ty),
     };
     let moment = |raw: &[u8]| match i64::from_be_bytes(fixed(raw, ty)?) {
@@ -246,21 +259,21 @@ fn read_binary(raw: &[u8], ty: &SqlType, names: Option<&dyn Names>) -> Result<Va
         }
         SqlType::Uuid => Value::Uuid(fixed(raw, ty)?),
         SqlType::Bytea => Value::Blob(raw.to_vec()),
-        SqlType::Enum(_) => parse_plain(utf8(raw)?, ty)?,
+        SqlType::Enum(_) => parse_plain(&text(raw, charset)?, ty)?,
         SqlType::Json => named(raw)?,
         SqlType::Jsonb | SqlType::JsonPath => match raw {
-            [1, text @ ..] => named(text)?,
+            [1, raw @ ..] => named(raw)?,
             _ => return bad(ty),
         },
-        SqlType::Array(item) | SqlType::Vector(item) => read_array(raw, ty, item, names)?,
+        SqlType::Array(item) | SqlType::Vector(item) => read_array(raw, ty, item, names, charset)?,
         SqlType::InternalChar => Value::Text(byte_text(fixed::<1>(raw, ty)?[0])),
         SqlType::TsVector | SqlType::TsQuery => return Err(DovetailError::unsupported(format!("the binary format of {ty}"))),
         SqlType::Record | SqlType::Row(_) | SqlType::Void => return bad(ty),
-        _ => Value::Text(utf8(raw)?.to_owned()),
+        _ => Value::Text(text(raw, charset)?.into_owned()),
     })
 }
 
-fn read_array(raw: &[u8], ty: &SqlType, item: &SqlType, names: Option<&dyn Names>) -> Result<Value> {
+fn read_array(raw: &[u8], ty: &SqlType, item: &SqlType, names: Option<&dyn Names>, charset: Option<Charset>) -> Result<Value> {
     let mut rest = raw;
     let mut take = |len: usize| match rest.split_at_checked(len) {
         Some((taken, after)) => {
@@ -292,7 +305,7 @@ fn read_array(raw: &[u8], ty: &SqlType, item: &SqlType, names: Option<&dyn Names
     for _ in 0..count {
         items.push(match int(take(4)?) {
             -1 => Value::Null,
-            len => read_binary(take(usize::try_from(len).or_else(|_| bad(ty))?)?, item, names)?,
+            len => read_binary(take(usize::try_from(len).or_else(|_| bad(ty))?)?, item, names, charset)?,
         });
     }
     match take(1) {
@@ -332,9 +345,9 @@ mod tests {
             (array.clone(), &huge, "22P03"),
             (array, &[0; 5], "08P01"),
         ] {
-            assert_eq!(read(raw, &ty, true, None).unwrap_err().sqlstate(), code, "{ty} {raw:?}");
+            assert_eq!(read(raw, &ty, true, None, None).unwrap_err().sqlstate(), code, "{ty} {raw:?}");
         }
-        assert_eq!(read(b"a\0b", &SqlType::Text, false, None).unwrap_err().sqlstate(), "22021");
-        assert_eq!(read(&[0xFF], &SqlType::Text, true, None).unwrap_err().sqlstate(), "22021");
+        assert_eq!(read(b"a\0b", &SqlType::Text, false, None, None).unwrap_err().sqlstate(), "22021");
+        assert_eq!(read(&[0xFF], &SqlType::Text, true, None, None).unwrap_err().sqlstate(), "22021");
     }
 }

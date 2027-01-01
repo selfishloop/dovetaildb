@@ -2,6 +2,7 @@
 
 use std::io::{self, Read};
 
+use dovetail_common::unicode::Charset;
 use dovetail_common::{DovetailError, SqlType};
 use dovetail_db::Notification;
 
@@ -109,12 +110,17 @@ pub fn read_bytes<'b>(buf: &'b [u8], pos: &mut usize, len: usize) -> io::Result<
     }
 }
 
-/// A text that ends with a zero byte.
-pub fn read_cstr(buf: &[u8], pos: &mut usize) -> io::Result<String> {
+/// The bytes before the next zero byte.
+pub fn read_until_zero<'b>(buf: &'b [u8], pos: &mut usize) -> io::Result<&'b [u8]> {
     let rest = buf.get(*pos..).unwrap_or_default();
     let Some(len) = rest.iter().position(|b| *b == 0) else { return broken("invalid string in message") };
     *pos += len + 1;
-    match std::str::from_utf8(&rest[..len]) {
+    Ok(&rest[..len])
+}
+
+/// A text in UTF8 that ends with a zero byte.
+pub fn read_cstr(buf: &[u8], pos: &mut usize) -> io::Result<String> {
+    match std::str::from_utf8(read_until_zero(buf, pos)?) {
         Ok(text) => Ok(text.to_owned()),
         Err(_) => broken("invalid byte sequence for encoding \"UTF8\""),
     }
@@ -152,21 +158,38 @@ pub fn put(out: &mut Vec<u8>, tag: u8, body: &[u8]) {
     out.extend(body);
 }
 
-fn put_texts(out: &mut Vec<u8>, tag: u8, texts: &[&str]) {
-    let mut body = vec![];
-    for text in texts {
-        body.extend(text.bytes().filter(|b| *b != 0));
-        body.push(0);
+/// Converts what is in `out` from `start` on, which is UTF8, to what the client wants.
+pub fn recode(out: &mut Vec<u8>, start: usize, charset: Option<Charset>) -> Result<(), DovetailError> {
+    let Some(charset) = charset else { return Ok(()) };
+    if !out[start..].is_ascii() {
+        let text = std::str::from_utf8(&out[start..]).map_err(|_| DovetailError::sql("22021", "invalid byte sequence for encoding \"UTF8\""))?;
+        let bytes = charset.encode(text)?;
+        out.truncate(start);
+        out.extend(bytes);
     }
-    put(out, tag, &body);
+    Ok(())
 }
 
-pub fn put_parameter_status(out: &mut Vec<u8>, name: &str, value: &str) {
-    put_texts(out, b'S', &[name, value]);
+/// Appends a text and a zero byte. This cannot fail: a character that the client does not have becomes `?`.
+fn push_text(body: &mut Vec<u8>, text: &str, charset: Option<Charset>) {
+    match charset {
+        Some(charset) => body.extend(text.chars().filter(|c| *c != '\0').map(|c| charset.to_byte(c).unwrap_or(b'?'))),
+        None => body.extend(text.bytes().filter(|b| *b != 0)),
+    }
+    body.push(0);
+}
+
+pub fn put_parameter_status(out: &mut Vec<u8>, name: &str, value: &str, charset: Option<Charset>) {
+    let mut body = vec![];
+    push_text(&mut body, name, charset);
+    push_text(&mut body, value, charset);
+    put(out, b'S', &body);
 }
 
 pub fn put_command_complete(out: &mut Vec<u8>, tag: &str) {
-    put_texts(out, b'C', &[tag]);
+    let mut body = vec![];
+    push_text(&mut body, tag, None);
+    put(out, b'C', &body);
 }
 
 pub fn put_parameter_description(out: &mut Vec<u8>, types: &[SqlType]) {
@@ -176,10 +199,17 @@ pub fn put_parameter_description(out: &mut Vec<u8>, types: &[SqlType]) {
 }
 
 /// `formats` says for every column if it is binary. It may be empty.
-pub fn put_row_description(out: &mut Vec<u8>, columns: &[(String, SqlType)], formats: &[bool]) {
+pub fn put_row_description(
+    out: &mut Vec<u8>,
+    columns: &[(String, SqlType)],
+    formats: &[bool],
+    charset: Option<Charset>,
+) -> Result<(), DovetailError> {
     let mut body = (columns.len() as i16).to_be_bytes().to_vec();
     for (i, (name, ty)) in columns.iter().enumerate() {
+        let start = body.len();
         body.extend(name.as_bytes());
+        recode(&mut body, start, charset)?;
         // The table and the column that the values come from are not known.
         body.extend([0; 7]);
         body.extend(ty.oid().to_be_bytes());
@@ -188,10 +218,11 @@ pub fn put_row_description(out: &mut Vec<u8>, columns: &[(String, SqlType)], for
         body.extend((formats.get(i) == Some(&true)).then_some(1i16).unwrap_or(0).to_be_bytes());
     }
     put(out, b'T', &body);
+    Ok(())
 }
 
 /// An error, or for the tag `N` a notice.
-pub fn put_problem(out: &mut Vec<u8>, tag: u8, severity: &str, error: &DovetailError) {
+pub fn put_problem(out: &mut Vec<u8>, tag: u8, severity: &str, error: &DovetailError, charset: Option<Charset>) {
     let message = error.to_string();
     let mut fields = vec![(b'S', severity), (b'V', severity), (b'C', error.sqlstate()), (b'M', &message)];
     fields.extend(error.hint().map(|hint| (b'H', hint)));
@@ -202,20 +233,17 @@ pub fn put_problem(out: &mut Vec<u8>, tag: u8, severity: &str, error: &DovetailE
     let mut body = vec![];
     for (field, text) in fields.into_iter().filter(|f| !f.1.is_empty()) {
         body.push(field);
-        body.extend(text.bytes().filter(|b| *b != 0));
-        body.push(0);
+        push_text(&mut body, text, charset);
     }
     body.push(0);
     put(out, tag, &body);
 }
 
 /// A message of `NOTIFY`.
-pub fn put_notification(out: &mut Vec<u8>, message: &Notification) {
+pub fn put_notification(out: &mut Vec<u8>, message: &Notification, charset: Option<Charset>) {
     let mut body = (message.sender as i32).to_be_bytes().to_vec();
-    for text in [&message.channel, &message.payload] {
-        body.extend(text.bytes().filter(|b| *b != 0));
-        body.push(0);
-    }
+    push_text(&mut body, &message.channel, charset);
+    push_text(&mut body, &message.payload, charset);
     put(out, b'A', &body);
 }
 
@@ -223,4 +251,26 @@ pub fn put_notification(out: &mut Vec<u8>, message: &Notification) {
 pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     let differs = |i: usize| a.get(i).unwrap_or(&0) ^ b.get(i).unwrap_or(&0);
     (0..a.len().max(b.len())).fold(a.len() ^ b.len(), |all, i| all | differs(i) as usize) == 0
+}
+
+#[cfg(test)]
+mod tests {
+    use dovetail_common::unicode::Encoding;
+
+    use super::*;
+
+    /// Messages that cannot be refused have `?` for what the client does not know.
+    #[test]
+    fn notifications_are_in_the_encoding_of_the_client() {
+        let message = Notification { sender: 7, channel: "ş".into(), payload: "ığ€日".into() };
+        let sent = |encoding: &str| {
+            let mut out = vec![];
+            put_notification(&mut out, &message, Encoding::named(encoding).unwrap().charset());
+            out[9..].to_vec()
+        };
+        assert_eq!(sent("WIN1254"), b"\xFE\0\xFD\xF0\x80?\0");
+        assert_eq!(sent("LATIN5"), b"\xFE\0\xFD\xF0??\0");
+        assert_eq!(sent("SQL_ASCII"), "ş\0ığ€日\0".as_bytes());
+        assert_eq!(sent("UTF8"), "ş\0ığ€日\0".as_bytes());
+    }
 }
