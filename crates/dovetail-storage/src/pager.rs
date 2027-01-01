@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use dovetail_common::{
@@ -320,6 +320,13 @@ pub struct PagerIoStats {
     pub sync_calls: u64,
 }
 
+/// Threads that start one after the other have numbers that follow each other.
+fn thread_number() -> usize {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    thread_local!(static NUMBER: usize = NEXT.fetch_add(1, Ordering::Relaxed));
+    NUMBER.try_with(|n| *n).unwrap_or(0)
+}
+
 /// 16KB File-backed Pager supporting concurrent lock-free positional page reads and writes,
 /// double-buffered A/B meta page slots, InnoDB-style Doublewrite Buffer (`.dtdwb`) torn-page
 /// protection, and optional transparent ChaCha20-Poly1305 AEAD encryption at rest.
@@ -327,8 +334,9 @@ pub struct Pager {
     path: PathBuf,
     read_only: bool,
     file: File,
-    /// For reading pages, so that they do not wait for a sync of `file`. Only needed on Windows.
-    page_reads: Option<File>,
+    /// For reading pages. Windows does one thing after the other with a file that is opened once, so here
+    /// threads wait neither for each other nor for a sync of `file`. Empty on other systems.
+    page_reads: Vec<File>,
     /// For writing at several places at the same time, see `write_and_sync`. Opened when first needed.
     writers: OnceLock<Vec<File>>,
     meta: Mutex<MetaHeader>,
@@ -436,7 +444,8 @@ impl Pager {
             decoded
         };
 
-        let page_reads = if cfg!(windows) && !read_only { Some(independent_handle(&file, &path)?) } else { None };
+        let readers = if cfg!(windows) { std::thread::available_parallelism().map_or(1, |n| n.get()).min(16) } else { 0 };
+        let page_reads = (0..readers).map(|_| File::open(&path)).collect::<std::io::Result<_>>()?;
 
         // Jump nonce counter forward across restarts to guarantee strict uniqueness even after uncheckpointed crashes.
         let initial_nonce = meta.nonce_counter.saturating_add(1_000_000);
@@ -739,7 +748,10 @@ impl Pager {
             ));
         }
         let offset = self.page_disk_offset(page_id);
-        let file = self.page_reads.as_ref().unwrap_or(&self.file);
+        let file = match self.page_reads.len() {
+            0 => &self.file,
+            n => &self.page_reads[thread_number() % n],
+        };
         if let Some(ref key) = self.encryption_key {
             let mut disk = vec![0u8; ENCRYPTED_PAGE_DISK_SIZE];
             read_exact_at(file, &mut disk, offset)?;
