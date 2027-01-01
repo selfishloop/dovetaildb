@@ -15,7 +15,7 @@ use dovetail_txn::{OldRows, Snapshot, Timestamp, VisibilityGuard};
 use dovetail_sql::RowLock;
 use dovetail_wal::WalRecord;
 
-use crate::arena::{Arena, HEAD};
+use crate::arena::Arena;
 use crate::catalog::{self, Catalog, TableEntry, TableState, CATALOG_TABLE, GONE};
 use crate::deferred::{Deferred, DeferredMark};
 use crate::fx::FxHashMap;
@@ -59,7 +59,7 @@ enum Undo {
     Schema { catalog: Option<Arc<Catalog>>, tables: Vec<(TableId, Arc<TableEntry>)> },
 }
 
-/// What stands before each row in the arena.
+/// A change as it stands in the arena before the row.
 #[derive(Clone, Copy)]
 struct Logged {
     table: TableId,
@@ -71,19 +71,48 @@ struct Logged {
 const IS_DELETE: u32 = u32::MAX;
 
 impl Logged {
+    /// The most bytes of a head.
+    const HEAD: usize = 17;
+    /// The length of a short one.
+    const SHORT: usize = 4;
+
+    /// Writes the head and returns its length. Most rows follow the one before closely, `previous`, if this is
+    /// known: then it is 0, the distance, and the length. Else it is 1, the table, the length and the key.
     #[inline]
-    fn head(self) -> [u8; HEAD] {
-        let mut head = [0; HEAD];
-        head[..4].copy_from_slice(&self.table.to_le_bytes());
-        head[4..8].copy_from_slice(&self.len.to_le_bytes());
-        head[8..].copy_from_slice(&self.key);
-        head
+    fn write(self, previous: Option<(TableId, Key)>, head: &mut [u8; Logged::HEAD]) -> usize {
+        let short_len = if self.len == IS_DELETE { Some(u16::MAX) } else { u16::try_from(self.len).ok().filter(|len| *len != u16::MAX) };
+        if let (Some((table, key)), Some(len)) = (previous, short_len) {
+            let distance = u64::from_be_bytes(self.key).wrapping_sub(u64::from_be_bytes(key));
+            if table == self.table && distance < 256 {
+                let [low, high] = len.to_le_bytes();
+                head[..Logged::SHORT].copy_from_slice(&[0, distance as u8, low, high]);
+                return Logged::SHORT;
+            }
+        }
+        head[0] = 1;
+        head[1..5].copy_from_slice(&self.table.to_le_bytes());
+        head[5..9].copy_from_slice(&self.len.to_le_bytes());
+        head[9..].copy_from_slice(&self.key);
+        Logged::HEAD
     }
 
+    /// Reads what [`Logged::write`] has written. `self` is the change before, or anything if this is the first.
     #[inline]
-    fn read(head: &[u8; HEAD]) -> Logged {
-        let [t0, t1, t2, t3, l0, l1, l2, l3, key @ ..] = *head;
-        Logged { table: u32::from_le_bytes([t0, t1, t2, t3]), key, len: u32::from_le_bytes([l0, l1, l2, l3]) }
+    fn read_next(&mut self, input: &mut impl Read) -> std::io::Result<()> {
+        let mut short = [0; Logged::SHORT];
+        input.read_exact(&mut short)?;
+        let [kind, distance, low, high] = short;
+        if kind == 0 {
+            self.key = u64::from_be_bytes(self.key).wrapping_add(distance as u64).to_be_bytes();
+            let len = u16::from_le_bytes([low, high]);
+            self.len = if len == u16::MAX { IS_DELETE } else { len as u32 };
+            return Ok(());
+        }
+        let mut rest = [0; Logged::HEAD - Logged::SHORT];
+        input.read_exact(&mut rest)?;
+        let [t3, l0, l1, l2, l3, key @ ..] = rest;
+        *self = Logged { table: u32::from_le_bytes([distance, low, high, t3]), key, len: u32::from_le_bytes([l0, l1, l2, l3]) };
+        Ok(())
     }
 
     fn size(self) -> usize {
@@ -225,6 +254,8 @@ pub(crate) struct Tx {
     undo: Vec<Undo>,
     /// How many changes are in the arena.
     logged: usize,
+    /// The last of them, if nothing was undone since.
+    last_logged: Option<(TableId, Key)>,
     arena: Arena,
     savepoints: Vec<(String, Mark)>,
     deltas: Vec<Delta>,
@@ -416,6 +447,7 @@ impl Tx {
             lock_shards: 0,
             undo: vec![],
             logged: 0,
+            last_logged: None,
             arena: Arena::default(),
             savepoints: vec![],
             deltas: vec![],
@@ -879,7 +911,10 @@ impl Tx {
     fn log(&mut self, entry: &TableEntry, key: Key, row: Option<&[u8]>) -> Result<()> {
         if !entry.temporary {
             let len = row.map_or(IS_DELETE, |row| row.len() as u32);
-            self.arena.push(&Logged { table: entry.table_id(), key, len }.head(), row.unwrap_or_default())?;
+            let (change, mut head) = (Logged { table: entry.table_id(), key, len }, [0; Logged::HEAD]);
+            let head_len = change.write(self.last_logged, &mut head);
+            self.arena.push(&head[..head_len], row.unwrap_or_default())?;
+            self.last_logged = Some((change.table, key));
             self.logged += 1;
         }
         Ok(())
@@ -1352,6 +1387,7 @@ impl Tx {
         self.undo_rows(db, mark.undo, mark.rows_in_last);
         self.indexed_to = self.indexed_to.min(mark.undo);
         self.logged = mark.logged;
+        self.last_logged = None;
         self.arena.truncate(mark.arena);
         // Only now, when the rows are as they were.
         self.unlock_since(db, mark.locks);
@@ -1560,7 +1596,7 @@ impl Tx {
         let count = changes.len() + self.logged;
         if let Some(file) = self.arena.spilled()? {
             let mut file = BufReader::with_capacity(64 * 1024, file);
-            let (mut head, mut row) = ([0; HEAD], Vec::with_capacity(2048));
+            let (mut r, mut row) = (Logged { table: 0, key: [0; 8], len: 0 }, Vec::with_capacity(2048));
             db.wal.commit_chunked_batch(id, count.div_ceil(FILE_CHUNK), |chunk, lsn, previous, out| {
                 let mut result = Ok(());
                 WalRecord::encode_batch_ops_into(lsn, id, previous, out, |w| {
@@ -1570,8 +1606,7 @@ impl Tx {
                             w.put_row(CATALOG_TABLE, &[0; 8], change);
                             continue;
                         }
-                        result = file.read_exact(&mut head);
-                        let r = Logged::read(&head);
+                        result = r.read_next(&mut file);
                         if result.is_ok() {
                             row.resize(r.size(), 0);
                             result = file.read_exact(&mut row);
@@ -1590,13 +1625,13 @@ impl Tx {
         let arena = &self.arena.ram;
         let records = count.div_ceil(LOG_CHUNK);
         db.wal.commit_streaming_batch(id, records, |first, out| {
-            let mut rest = &arena[..];
-            if let (1, Some((head, row))) = (count, rest.split_first_chunk()) {
-                let r = Logged::read(head);
+            let (mut rest, mut r) = (&arena[..], Logged { table: 0, key: [0; 8], len: 0 });
+            if count == 1 && !rest.is_empty() {
+                r.read_next(&mut rest)?;
                 if r.len == IS_DELETE {
                     WalRecord::encode_delete_row_into(first, id, 0, r.table, &r.key, out);
                 } else {
-                    WalRecord::encode_put_row_into(first, id, 0, r.table, &r.key, row, out);
+                    WalRecord::encode_put_row_into(first, id, 0, r.table, &r.key, rest, out);
                 }
                 return Ok(());
             }
@@ -1604,6 +1639,7 @@ impl Tx {
             for record in 0..records {
                 let lsn = first + record as u64;
                 let previous = if record == 0 { 0 } else { lsn - 1 };
+                let mut result = Ok(());
                 WalRecord::encode_batch_ops_into(lsn, id, previous, out, |w| {
                     let from = record * LOG_CHUNK;
                     for i in from..(from + LOG_CHUNK).min(count) {
@@ -1611,9 +1647,11 @@ impl Tx {
                             w.put_row(CATALOG_TABLE, &[0; 8], change);
                             continue;
                         }
-                        let Some((head, after)) = rest.split_first_chunk() else { return };
-                        let r = Logged::read(head);
-                        let (row, after) = after.split_at(r.size());
+                        result = r.read_next(&mut rest);
+                        if result.is_err() {
+                            return;
+                        }
+                        let (row, after) = rest.split_at(r.size());
                         rest = after;
                         if r.len == IS_DELETE {
                             w.delete_row(r.table, &r.key);
@@ -1622,6 +1660,7 @@ impl Tx {
                         }
                     }
                 });
+                result?;
             }
             Ok(())
         })?;

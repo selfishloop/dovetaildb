@@ -5,12 +5,9 @@ use dovetail_common::Result;
 
 /// The changes of a transaction, kept until they go to the WAL at commit. Up to this
 /// size they stay in memory, larger transactions move them to a temporary file.
-const WAL_ARENA_SPILL_THRESHOLD: usize = 3 * 1024 * 1024;
+const WAL_ARENA_SPILL_THRESHOLD: usize = 2 * 1024 * 1024;
 /// How much is collected before it is appended to the temporary file.
 const WAL_ARENA_SPILL_CHUNK: usize = 256 * 1024;
-
-/// The length of what stands before each row.
-pub(crate) const HEAD: usize = 16;
 
 #[derive(Default)]
 pub(crate) struct Arena {
@@ -28,12 +25,12 @@ impl Arena {
 
     /// Adds a change behind the others.
     #[inline]
-    pub fn push(&mut self, head: &[u8; HEAD], row: &[u8]) -> Result<()> {
+    pub fn push(&mut self, head: &[u8], row: &[u8]) -> Result<()> {
         let limit = match self.file {
             Some(_) => WAL_ARENA_SPILL_CHUNK,
             None => WAL_ARENA_SPILL_THRESHOLD,
         };
-        if self.ram.len() + HEAD + row.len() > limit {
+        if self.ram.len() + head.len() + row.len() > limit {
             self.spill()?;
         }
         self.ram.extend_from_slice(head);

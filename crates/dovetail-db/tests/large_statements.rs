@@ -78,6 +78,43 @@ fn large_transactions_survive_and_go_back() {
     });
 }
 
+/// Keys and lengths of all distances and sizes, small in memory and large in a file, come back from the log.
+#[test]
+fn rows_of_all_kinds_in_the_log() {
+    with_database("kinds", |path| {
+        for (round, rows) in [1i64, 300, 30_000].into_iter().enumerate() {
+            let path = path.with_file_name(format!("k{round}.dtdb"));
+            let mut conn = open(&path);
+            for sql in [
+                "CREATE TABLE a(id bigint PRIMARY KEY, t text)",
+                "CREATE TABLE b(id bigint PRIMARY KEY, t text)",
+                "INSERT INTO b SELECT g, 'old' FROM generate_series(1, 50000) g",
+                "BEGIN",
+                &format!("INSERT INTO a SELECT g * 100 - 5000, repeat('x', (g % 50)::int) FROM generate_series(1, {rows}) g"),
+                &format!("INSERT INTO a SELECT -g * g * 1000 - 5000, repeat(md5(g::text), 2047 + g::int) FROM generate_series(1, {}) g", rows.min(4)),
+                "SAVEPOINT s",
+                "INSERT INTO a SELECT 90000000 + g, 'gone' FROM generate_series(1, 10) g",
+                "ROLLBACK TO s",
+                "INSERT INTO a VALUES (90000011, 'after'), (90000012, ''), (90000267, NULL), (90000523, 'far'), (-9223372036854775808, 'least'), (9223372036854775807, 'most')",
+                "DELETE FROM b WHERE id % 3 = 0 OR id > 40000",
+                "UPDATE b SET t = 'new' WHERE id % 1000 = 1",
+                "COMMIT",
+            ] {
+                conn.execute_sql(sql).unwrap();
+            }
+            let sums = ["a", "b"].map(|t| format!("SELECT concat_ws('|', count(*), count(t), md5(string_agg(id || coalesce(t, 'NULL'), ',' ORDER BY id))) FROM {t}"));
+            let expected = sums.each_ref().map(|sql| ask(&mut conn, sql));
+            std::mem::forget(conn);
+            let copy = path.with_file_name(format!("c{round}.dtdb"));
+            for suffix in ["", ".dtwal", ".dtdwb"] {
+                let _ = std::fs::copy(format!("{}{suffix}", path.display()), format!("{}{suffix}", copy.display()));
+            }
+            let mut conn = open(&copy);
+            assert_eq!(sums.each_ref().map(|sql| ask(&mut conn, sql)), expected, "{rows} rows");
+        }
+    });
+}
+
 /// Foreign keys of a large statement are checked before its end, but a row that comes later in it counts.
 #[test]
 fn foreign_keys_of_large_statements() {
