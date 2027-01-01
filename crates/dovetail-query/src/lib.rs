@@ -14,7 +14,7 @@ pub mod func;
 pub mod optimize;
 mod group;
 mod join;
-mod parallel;
+pub mod parallel;
 pub mod plan;
 pub mod profile;
 pub mod regex;

@@ -6,7 +6,7 @@
 //! so many groups that they go to files.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::sync_channel;
+use std::sync::mpsc::{channel, sync_channel};
 use std::sync::OnceLock;
 
 use dovetail_common::{QueryCancelGuard, Result, Value};
@@ -24,15 +24,15 @@ static HELPERS: AtomicUsize = AtomicUsize::new(0);
 struct Helpers(usize);
 
 impl Helpers {
-    /// As many as there are idle processors, as far as this can be known. With more threads than processors
-    /// a scan is not faster, but statements that only need a moment wait for their turn.
-    fn get(env: &Env) -> Helpers {
+    /// As many as there are idle processors, as far as this can be known, but not more than `limit`. With more
+    /// threads than processors a scan is not faster, but statements that only need a moment wait for their turn.
+    fn get(env: &Env, limit: usize) -> Helpers {
         static PROCESSORS: OnceLock<usize> = OnceLock::new();
         let processors = PROCESSORS.get_or_init(|| std::thread::available_parallelism().map_or(1, |n| n.get()));
         let most = processors.saturating_sub(env.db.running_statements().max(1));
         let mut count = 0;
         let _ = HELPERS.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
-            count = most.saturating_sub(used);
+            count = most.saturating_sub(used).min(limit);
             Some(used + count)
         });
         Helpers(count)
@@ -93,7 +93,7 @@ pub(crate) fn scan_in_parts<T: Send>(
     if scan.table.rows < MIN_ROWS || !env.frozen.borrow().is_empty() {
         return Ok(None);
     }
-    let helpers = Helpers::get(env);
+    let helpers = Helpers::get(env, usize::MAX);
     if helpers.0 == 0 {
         return Ok(None);
     }
@@ -157,7 +157,7 @@ pub fn in_threads<T: Send>(
     work: &(impl Fn(&Env, usize, &mut dyn FnMut(T) -> Result<bool>) -> Result<bool> + Sync),
     take: &mut dyn FnMut(T) -> Result<bool>,
 ) -> Result<bool> {
-    let helpers = Helpers::get(env);
+    let helpers = Helpers::get(env, usize::MAX);
     let mut parts = vec![];
     if let (Some(scan), true) = (driving(input, &mut vec![]), helpers.0 > 0) {
         // Nothing is read from the table, but every thread needs a view of the database.
@@ -204,6 +204,59 @@ pub fn in_threads<T: Send>(
                 return Ok(false);
             }
         }
+        Ok(true)
+    })
+}
+
+/// Another thread calls `make` until it returns false, and this one calls `take` with each result, in the same
+/// order. `take` gives back what it got, to be filled again. So the rows of a statement that changes many of
+/// them are read while the ones before are written. Returns false, and has done nothing, if `scan` is too
+/// small for that or all processors are busy.
+pub fn one_ahead<T: Send + Default>(
+    scan: &Scan,
+    env: &Env,
+    make: &mut (impl FnMut(&Env, &mut T) -> Result<bool> + Send),
+    take: &mut dyn FnMut(&mut T) -> Result<()>,
+) -> Result<bool> {
+    if scan.table.rows < MIN_ROWS || !env.frozen.borrow().is_empty() {
+        return Ok(false);
+    }
+    let helpers = Helpers::get(env, 1);
+    if helpers.0 == 0 {
+        return Ok(false);
+    }
+    // As in `in_threads`, only for the view of the database.
+    let access = scan.access.map(&mut |e| eval_owned(e, &Scope::new(&[], None), env))?;
+    let Some(part) = env.db.split(&scan.table, &access, 2)?.pop() else { return Ok(false) };
+    let (params, memory, times, profile) = (env.params, env.memory, env.times(), env.profile.clone());
+    let canceled = QueryCancelGuard::current();
+    std::thread::scope(|scope| {
+        let (sender, results) = sync_channel::<Result<T>>(1);
+        let (give_back, used) = channel::<T>();
+        let run = move || {
+            let _canceled = canceled.map(QueryCancelGuard::enter);
+            let env = Env::for_part(&*part, params, memory, times, Default::default(), profile);
+            loop {
+                let mut result = used.try_recv().unwrap_or_default();
+                let result = match make(&env, &mut result) {
+                    Ok(true) => Ok(result),
+                    Ok(false) => return,
+                    Err(e) => Err(e),
+                };
+                // Nobody listens any more after an error.
+                let is_last = result.is_err();
+                if sender.send(result).is_err() || is_last {
+                    return;
+                }
+            }
+        };
+        let Ok(thread) = std::thread::Builder::new().name("dovetail-ahead".into()).spawn_scoped(scope, run) else { return Ok(false) };
+        for result in results {
+            let mut result = result?;
+            take(&mut result)?;
+            let _ = give_back.send(result);
+        }
+        thread.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic));
         Ok(true)
     })
 }

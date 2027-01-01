@@ -18,6 +18,7 @@ use dovetail_query::analyze::{Analyzer, Query};
 use dovetail_query::array::Array;
 use dovetail_query::eval::{eval_owned, Env, Scope};
 use dovetail_query::exec::{collect, run};
+use dovetail_query::parallel::one_ahead;
 use dovetail_query::plan::{ByKey, Expr, Plan, Row, SubqueryKind, Table};
 use dovetail_query::profile::key as key_of;
 use dovetail_sql::lexer::{tokenize, tokens_to_sql, Token};
@@ -953,6 +954,8 @@ impl<'w> Writer<'w> {
         let start = env.profile.as_ref().map(|_| Instant::now());
         /// Bytes of new rows that are kept before they are written.
         const MAX_BYTES: usize = 1 << 20;
+        /// So many steps, each of them with twice as many pages as the one before, are made by one thread.
+        const ALONE: usize = 4;
         let Some((scan, exprs)) = plan.in_key_order() else { return Ok(None) };
         let count = entry.schema.columns.len();
         let exprs = &exprs[1..][..update.map_or(0, |(columns, _)| columns.len())];
@@ -973,12 +976,13 @@ impl<'w> Writer<'w> {
         let (id, snapshot) = (self.tx.id(), self.tx.snapshot);
         let mut row = vec![Value::Null; count + 1];
         let mut values = vec![];
-        let mut rows = Encoded::default();
         let (mut affected, mut removed) = (0, 0);
         // A condition for the key alone needs nothing from inside of the row.
         let is_key = |c: &usize| Some(*c) == entry.key;
         let needs_view = !first.iter().all(is_key);
-        while walk.next(self.cx.db, entry, &snapshot, |key, bytes| {
+        let db = self.cx.db;
+        // Reads some rows and makes their new form. Returns false if there are no more.
+        let mut make = |env: &Env, rows: &mut Encoded| walk.next(db, entry, &snapshot, |key, bytes| {
             if needs_view {
                 let view = RowView::new(bytes, &entry.schema)?;
                 first.iter().for_each(|c| set(&mut row[*c], view.get_value(*c)));
@@ -1018,12 +1022,24 @@ impl<'w> Writer<'w> {
             }
             rows.push(encode_i64_key(key));
             Ok(rows.bytes.len() < MAX_BYTES)
-        })? {
+        });
+        let mut take = |rows: &mut Encoded| {
             affected += match update {
-                Some(_) => rows.write(self.tx, self.cx.db, entry)?,
-                None => self.tx.write_many(self.cx.db, entry, &rows.keys, None)?,
+                Some(_) => rows.write(self.tx, db, entry)?,
+                None => self.tx.write_many(db, entry, &rows.keys, None)?,
             };
             rows.clear();
+            Ok(())
+        };
+        let mut rows = Encoded::default();
+        let mut steps = 0;
+        while make(env, &mut rows)? {
+            take(&mut rows)?;
+            steps += 1;
+            // Few rows are not worth a thread.
+            if steps == ALONE && one_ahead(scan, env, &mut make, &mut take)? {
+                break;
+            }
         }
         note_joint(plan, affected, Some(removed), start, env);
         Ok(Some(affected))

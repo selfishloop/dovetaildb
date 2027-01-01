@@ -146,3 +146,100 @@ fn foreign_keys_of_large_statements() {
         assert_eq!(conn.execute_sql("DELETE FROM p WHERE id = 5").unwrap_err().sqlstate(), "23503");
     });
 }
+
+/// Rows of large changes are read by a second thread while the ones before are written.
+#[test]
+fn rows_are_read_one_step_ahead() {
+    const SUMS: &str = "SELECT concat_ws('|', count(*), sum(id), sum(v), sum(length(t)), min(t), max(t)) FROM b";
+    with_database("ahead", |path| {
+        let mut conn = open(path);
+        for sql in [
+            "CREATE TABLE b(id bigint PRIMARY KEY, v bigint CHECK (v < 1000000000), t text)",
+            "INSERT INTO b SELECT g, g % 1000, 'row ' || g FROM generate_series(1, 200000) g",
+        ] {
+            conn.execute_sql(sql).unwrap();
+        }
+        // Every page is split, some of them more than once.
+        let longer = ask(&mut conn, "SELECT concat_ws('|', sum(v + id), sum(length(t || repeat('y', (id % 300)::int)))) FROM b");
+        conn.execute_sql("UPDATE b SET v = v + id, t = t || repeat('y', (id % 300)::int)").unwrap();
+        assert_eq!(ask(&mut conn, "SELECT concat_ws('|', sum(v), sum(length(t))) FROM b"), longer);
+        assert_eq!(ask(&mut conn, "SELECT concat_ws('|', v, t) FROM b WHERE id = 199802"), "200604|row 199802yy");
+
+        // An error long after the first rows were written, with and without a transaction around it.
+        let sums = ask(&mut conn, SUMS);
+        let code = |e: DovetailError| e.sqlstate().to_string();
+        for (sql, state) in [
+            ("UPDATE b SET v = 100 / (id - 190000)", "22012"),
+            ("UPDATE b SET v = CASE WHEN id = 190000 THEN 1000000000 ELSE 0 END", "23514"),
+            ("DELETE FROM b WHERE 100 / (id - 190000) < 1000", "22012"),
+        ] {
+            assert_eq!(code(conn.execute_sql(sql).unwrap_err()), state, "{sql}");
+            assert_eq!(ask(&mut conn, SUMS), sums, "{sql}");
+            conn.execute_sql_batch("BEGIN; UPDATE b SET v = v + 1; SAVEPOINT s").unwrap();
+            let in_transaction = ask(&mut conn, SUMS);
+            assert_ne!(in_transaction, sums);
+            conn.execute_sql(sql).unwrap_err();
+            conn.execute_sql("ROLLBACK TO s").unwrap();
+            assert_eq!(ask(&mut conn, SUMS), in_transaction, "{sql}");
+            conn.execute_sql("ROLLBACK").unwrap();
+            assert_eq!(ask(&mut conn, SUMS), sums, "{sql}");
+        }
+
+        conn.execute_sql("SET statement_timeout = 5").unwrap();
+        assert_eq!(code(conn.execute_sql("UPDATE b SET v = v + 1").unwrap_err()), "57014");
+        conn.execute_sql("SET statement_timeout = 0").unwrap();
+        assert_eq!(ask(&mut conn, SUMS), sums);
+
+        // A change of somebody else near the end: whoever comes later waits for it and changes the new row.
+        conn.execute_sql("UPDATE b SET v = 0").unwrap();
+        let db = conn.database().clone();
+        let mut other = Connection::new(db.clone());
+        other.execute_sql_batch("BEGIN; UPDATE b SET v = 1000 WHERE id = 190000").unwrap();
+        let mut reader = Connection::new(db.clone());
+        reader.execute_sql_batch("BEGIN ISOLATION LEVEL REPEATABLE READ").unwrap();
+        let before = ask(&mut reader, SUMS);
+        std::thread::scope(|scope| {
+            let waits = scope.spawn(|| conn.execute_sql("UPDATE b SET v = v + 1").unwrap().rows_affected);
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            assert!(!waits.is_finished());
+            other.execute_sql("COMMIT").unwrap();
+            assert_eq!(waits.join().unwrap(), 200_000);
+        });
+        assert_eq!(ask(&mut reader, SUMS), before);
+        reader.execute_sql("COMMIT").unwrap();
+        assert_eq!(ask(&mut reader, "SELECT concat_ws('|', sum(v), max(v)) FROM b"), "201000|1001");
+
+        // Several at once in different parts of the table, while others read all of it.
+        conn.execute_sql("UPDATE b SET v = 0").unwrap();
+        std::thread::scope(|scope| {
+            for part in 0..3 {
+                let mut conn = Connection::new(db.clone());
+                scope.spawn(move || {
+                    let (from, to) = (part * 60_000 + 1, (part + 1) * 60_000);
+                    for _ in 0..6 {
+                        conn.execute_sql(&format!("UPDATE b SET v = v + 1 WHERE id BETWEEN {from} AND {to}")).unwrap();
+                    }
+                });
+            }
+            for _ in 0..2 {
+                let mut conn = Connection::new(db.clone());
+                scope.spawn(move || {
+                    for _ in 0..20 {
+                        // Whole statements only.
+                        let sum: i64 = ask(&mut conn, "SELECT sum(v)::text FROM b").parse().unwrap();
+                        assert_eq!(sum % 60_000, 0);
+                    }
+                });
+            }
+        });
+        assert_eq!(ask(&mut conn, "SELECT concat_ws('|', sum(v), count(*) FILTER (WHERE v = 6)) FROM b"), "1080000|180000");
+
+        // Rows are deleted in the same way.
+        assert_eq!(conn.execute_sql("DELETE FROM b WHERE id % 2 = 0").unwrap().rows_affected, 100_000);
+        assert_eq!(ask(&mut conn, "SELECT concat_ws('|', count(*), sum(id)) FROM b"), "100000|10000000000");
+        drop((conn, other, reader, db));
+        let mut conn = open(path);
+        assert_eq!(ask(&mut conn, "SELECT concat_ws('|', count(*), sum(id), sum(v)) FROM b"), "100000|10000000000|540000");
+        assert_eq!(ask(&mut conn, "PRAGMA integrity_check"), "ok");
+    });
+}
