@@ -10,7 +10,7 @@ Machines: Linux on Google `n2-standard-4`, Windows on Azure `Standard_D4s_v5`, 4
 - **Not supported:** stored functions and PL/pgSQL, roles and `GRANT`, row-level security, range types, `CREATE DOMAIN`, composite types, `CITEXT`, GIN indexes on arrays and `PARTITION BY` for tables. They give an error. `pg_dump` does not work.
 - **Differences from PostgreSQL 18:** 422 statements of our suite give another answer, about 300 of them because of range types and the `to_reg...` functions. The list is [known_failures.txt](../../crates/dovetail-pgwire/tests/sql/known_failures.txt). [SQL_CORE.md](../SQL_CORE.md) explains the intended differences.
 - **Indexes on one column and `NULL`:** `ORDER BY ... LIMIT` finds rows with `NULL` by the index, but reads the table if there is a second sort key and `NULL` is frequent, and for indexes of older files until `REINDEX`.
-- **Queries inside each other:** at most 1,500, and joins or `NESTED` paths inside each other at most about 750. `WITH` inside of `WITH` takes twice as long with every level: 25 levels took 19 seconds.
+- **Queries inside each other:** at most 1,500, and joins or `NESTED` paths inside each other at most about 750. Very deep statements are slow to plan: 1,400 subqueries inside each other take about 10 seconds. A query of a `WITH` clause that refers to the outer query and is used twice still doubles the work with every level.
 - **Full-text search** knows English, Turkish and `simple`. `@@` does not use an index `USING FTS`.
 
 ## 2. Transactions
@@ -28,8 +28,8 @@ Large sorts, joins and groups go to temporary files. These must still fit in mem
 - CTEs that are read twice, and tables that one part of a `WITH` statement changes and a later part reads
 - one large partition of window functions other than `row_number`, `rank`, `dense_rank` and running sums
 - results that `execute_sql` returns as a whole; cursors do not have this limit
-- the keys while an index is built
-- the old rows of a statement that has not committed yet, for example of one large `UPDATE`
+- the keys while an index `USING FTS` is built; other indexes sort more than about 64 MB in temporary files
+- the changes of a large `UPDATE` to a GIN index, until the statement ends
 
 **Old versions of committed rows** take about 64 MB while a transaction that may need them is open. What is more goes to temporary files next to the database. `--old-rows-size` and the option `old_versions_bytes` change the limit. The old keys of indexes stay in memory.
 
@@ -48,7 +48,7 @@ Large sorts, joins and groups go to temporary files. These must still fit in mem
 
 - In C, `dt_column_int64()` gives whole seconds for a timestamp. `dt_column_double()` includes the fraction, down to microseconds.
 - Node.js gives integers beyond 2^53 as `BigInt`, `NUMERIC` as text and timestamps as `Date`, which has milliseconds only.
-- `Cancel()` of a C# command does nothing; use `CommandTimeout`.
+- Python and Node.js cannot cancel a running statement; use `statement_timeout`.
 
 ## 7. Where others are faster or smaller
 
