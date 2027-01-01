@@ -15,6 +15,9 @@ const WAL_MAGIC: &[u8; 8] = b"DTWAL001";
 /// while keeping small databases compact (high-throughput workloads can raise via `DatabaseOptions`).
 pub const DEFAULT_PREALLOC_BYTES: u64 = 256 * 1024;
 
+/// So much of the file is not given back before the database is closed.
+const MOST_KEPT: u64 = 32 * 1024 * 1024;
+
 /// A large transaction starts to bring its records to the disk each time that it has written so many.
 const EARLY_SYNC_BYTES: u64 = 4 * 1024 * 1024;
 
@@ -183,6 +186,9 @@ struct WalDiskState {
     filled_to: u64,
     /// Nothing has been written since the log was opened.
     just_opened: bool,
+    /// What stands behind the log is from before the last checkpoint. After a crash there may be parts of a
+    /// transaction that was not finished, whose numbers could follow those of new records.
+    is_rest_old: bool,
     header: WalHeader,
 }
 
@@ -331,6 +337,7 @@ impl WalManager {
                 initial_prealloc_size: 0,
                 filled_to: 0,
                 just_opened: true,
+                is_rest_old: false,
                 header: WalHeader {
                     epoch: 1,
                     base_lsn: start_lsn,
@@ -375,6 +382,7 @@ impl WalManager {
             .open(&path)?;
 
         let mut file_len = file.metadata()?.len();
+        let is_new = file_len < WAL_HEADER_SIZE as u64;
         let (header, write_pos, start_lsn) = if file_len < WAL_HEADER_SIZE as u64 {
             let hdr = WalHeader {
                 epoch: 1,
@@ -444,6 +452,7 @@ impl WalManager {
                 initial_prealloc_size: prealloc_size,
                 filled_to: write_pos,
                 just_opened: true,
+                is_rest_old: is_new,
                 header,
             }),
             staged_commits: AtomicUsize::new(0),
@@ -1023,7 +1032,10 @@ impl WalManager {
         if end == WAL_HEADER_SIZE as u64 {
             file.write_all(&[0u8; 8])?;
         }
-        let size = disk.initial_prealloc_size.max(end + 8);
+        // Syncing is faster where the file has its blocks already, so it keeps them while it is open.
+        let kept = if std::mem::replace(&mut disk.is_rest_old, true) { disk.prealloc_size.min(MOST_KEPT) } else { 0 };
+        disk.filled_to = disk.filled_to.max(disk.write_pos);
+        let size = disk.initial_prealloc_size.max(end + 8).max(kept);
         if disk.prealloc_size > size && disk.initial_prealloc_size >= 64 * 1024 {
             file.set_len(size)?;
             disk.prealloc_size = size;
@@ -1169,6 +1181,70 @@ mod tests {
                 }
                 wal = open(tail);
             }
+        }
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// The file keeps its blocks for the next records, and what stood in them never comes back.
+    #[test]
+    fn the_space_of_old_records_is_used_again() {
+        let path = std::env::temp_dir().join(format!("dovetail_wal_again_{}.dtwal", std::process::id()));
+        for key in [None, Some([7; 32])] {
+            let _ = std::fs::remove_file(&path);
+            let size = || std::fs::metadata(&path).unwrap().len();
+            let found = || {
+                let mut found = vec![];
+                let summary = crate::recovery::replay_wal_batches_with_key(&path, 0, key.as_ref(), |_, txn, _| {
+                    found.push(txn);
+                    Ok(())
+                });
+                let summary = summary.unwrap();
+                (found, (summary.valid_end_offset, summary.max_lsn))
+            };
+            let open = |tail| WalManager::open_with_key_and_tail(&path, SyncMode::Full, 1, 64 * 1024, key, tail).unwrap();
+            // All have the same length, so that an old record begins where a new one ends.
+            let put = |wal: &WalManager, txn: TxnId| {
+                let payload = WalPayload::PutRow { table_id: 1, key: vec![1; 8], value: vec![txn as u8; 50_000] };
+                wal.append_batch_and_commit(txn, &[payload]).unwrap();
+            };
+            // Without the last 8 bytes that end the log, as if the system had stopped in the middle of a large commit.
+            let begin_large = |wal: &WalManager, txn: TxnId| {
+                let result = wal.commit_chunked_batch(txn, 3, |i, lsn, previous, out| {
+                    if i == 2 {
+                        return Err(DovetailError::WalError("stopped".into()));
+                    }
+                    let payload = WalPayload::PutRow { table_id: 1, key: vec![1; 8], value: vec![txn as u8; 50_000] };
+                    WalRecord::encode_ref_into(lsn, txn, previous, &payload, out);
+                    Ok(())
+                });
+                result.unwrap_err();
+            };
+            let wal = open(None);
+            (1..=40).for_each(|txn| put(&wal, txn));
+            let full = size();
+            assert!(full > 2_000_000);
+            for first in [100, 110, 120] {
+                wal.finish_checkpoint(wal.cut().unwrap()).unwrap();
+                assert_eq!(size(), full);
+                put(&wal, first);
+                assert_eq!(found().0, [first]);
+                begin_large(&wal, first + 1);
+                assert_eq!(found().0, [first]);
+                put(&wal, first + 2);
+                assert_eq!(found().0, [first, first + 2]);
+            }
+            // A crash: nothing is cut off. Afterwards the first checkpoint gives the rest back.
+            std::mem::forget(wal);
+            assert_eq!(size(), full);
+            let wal = open(Some(found().1));
+            put(&wal, 130);
+            assert_eq!(found().0, [120, 122, 130]);
+            wal.finish_checkpoint(wal.cut().unwrap()).unwrap();
+            assert_eq!(size(), 64 * 1024);
+            put(&wal, 131);
+            assert_eq!(found().0, [131]);
+            drop(wal);
+            assert!(size() < 200_000);
         }
         let _ = std::fs::remove_file(&path);
     }
