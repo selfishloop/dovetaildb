@@ -7,7 +7,7 @@
 [![CI](https://img.shields.io/github/actions/workflow/status/selfishloop/dovetaildb/ci.yml?branch=main&style=for-the-badge&logo=githubactions&logoColor=white&label=CI)](https://github.com/selfishloop/dovetaildb/actions/workflows/ci.yml)
 [![Release: v0.2.0](https://img.shields.io/badge/Release-v0.2.0-F7941D?style=for-the-badge)](https://github.com/selfishloop/dovetaildb/releases)
 [![Language: Rust](https://img.shields.io/badge/Rust-Zero_Dependencies-0A2240?style=for-the-badge&logo=rust&logoColor=white)](Cargo.toml)
-[![Tests: 444 Passing](https://img.shields.io/badge/Tests-444_Passing-10B981?style=for-the-badge)](#-build-test--benchmarks)
+[![Tests: 443 Passing](https://img.shields.io/badge/Tests-443_Passing-10B981?style=for-the-badge)](#-build-test--benchmarks)
 [![C-ABI](https://img.shields.io/badge/C--ABI-dovetail.h%20%7C%20Python%20%7C%20Node.js%20%7C%20C%23-0066CC?style=for-the-badge)](include/dovetail.h)
 [![PG Wire v3](https://img.shields.io/badge/PostgreSQL_Wire-v3.0-0099E5?style=for-the-badge&logo=postgresql&logoColor=white)](crates/dovetail-pgwire)
 [![Encryption](https://img.shields.io/badge/AEAD-ChaCha20--Poly1305-F7941D?style=for-the-badge)](#-data-integrity--power-loss-durability)

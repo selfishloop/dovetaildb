@@ -38,9 +38,9 @@ The engine code of these checks is `58bb510`. Later commits change only the vers
 
 | Check | Linux | Windows |
 |---|---|---|
-| Workspace tests | 444 passed, 0 failed | all passed |
-| Tests with injected failures | 270 passed, 0 failed | all passed |
-| Workspace tests without optimization | 444 passed, 0 failed | NOT RUN |
+| Workspace tests | 443 passed, 0 failed | 444 passed, 0 failed (one test is for Windows only) |
+| Tests with injected failures | 269 passed, 0 failed | all passed |
+| Workspace tests without optimization, on GitHub | 443 passed, 0 failed (macOS too) | 444 passed, 0 failed |
 | C, C#, Python and Node.js libraries | pass | pass |
 | Dapper with the C# library | pass | NOT RUN |
 | Nine PostgreSQL drivers, 23 checks each | same as PostgreSQL 18 | seven are the same as PostgreSQL 18; psycopg and libpq NOT RUN (not installed there) |
