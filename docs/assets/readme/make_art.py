@@ -26,9 +26,10 @@ EMBEDDED = [
     ("Durable writes", "per second", 15215, 2088, True),
     ("Join of 3 tables", "ms", 205, 1064, False),
     ("Load", "ms", 951, 1111, False),
-    ("Triggers", "ms", 106, 93, False),
-    ("Peak RAM", "MB", 81, 85, False),
-    ("Disk", "MB", 38, 32, False),
+    ("Update of all rows", "ms", 27, 33, False),
+    ("Foreign key insert", "ms", 60, 101, False),
+    ("CASCADE delete", "ms", 128, 181, False),
+    ("Peak RAM, main part", "MB", 81, 85, False),
 ]
 COMMITS = ("15,215", "2,088")  # durable writes per second with 8 connections: ours, SQLite
 

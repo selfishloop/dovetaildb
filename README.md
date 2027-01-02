@@ -29,9 +29,9 @@
 
 ## ⚡ `v0.2.0` at a glance
 
-Medians on cloud machines with 4 vCPUs and 1M rows. Linux and Windows ran on different machines, so compare only within a system. The Linux machine is slower than the one used for `beta.4`, so do not compare with its figures. The better figure is bold.
+Medians on cloud machines with 4 vCPUs and 1M rows. Linux and Windows ran on different machines, so compare only within a system. The Linux machine is slower than the one used for `beta.4`, so do not compare with its figures. This is a selection, [all measurements](docs/validation/V0_2_0_COMPARISON.md) are on their own page.
 
-**Server, against PostgreSQL 18**
+**Server, against PostgreSQL 18** (on Windows with `fdatasync`, which makes a commit as durable as ours)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/server-dark.svg">
@@ -41,8 +41,8 @@ Medians on cloud machines with 4 vCPUs and 1M rows. Linux and Windows ran on dif
 | Work | Linux: DovetailDB | PostgreSQL | Windows: DovetailDB | PostgreSQL |
 | :--- | ---: | ---: | ---: | ---: |
 | Reads by key, 32 connections, per second | **106,131** | 42,693 | **112,445** | 73,127 |
-| Updates, 32 connections, per second | **32,417** | 19,064 | **12,762** | 9,711 |
-| Transactions, 32 connections, per second | **17,273** | 8,109 | 8,973 | **9,271** |
+| Updates, 32 connections, per second | **32,417** | 19,064 | **12,762** | 8,988 |
+| Transactions, 32 connections, per second | **17,273** | 8,109 | **8,973** | 8,379 |
 | Join of 3 tables | **206 ms** | 295 ms | **171 ms** | 304 ms |
 | `EXISTS` | **8.8 ms** | 9.7 ms | **10.6 ms** | 11.8 ms |
 | Peak RAM | **72 MiB** | 200 MiB | **64 MiB** | 259 MiB |
@@ -52,7 +52,7 @@ Medians on cloud machines with 4 vCPUs and 1M rows. Linux and Windows ran on dif
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/embedded-dark.svg">
-  <img alt="Bars: DovetailDB against SQLite on Linux, figures of the next table" src="docs/assets/readme/embedded-light.svg" width="920">
+  <img alt="Bars: DovetailDB against SQLite on Linux, the figures of the next table" src="docs/assets/readme/embedded-light.svg" width="920">
 </picture>
 
 | Work | Linux: DovetailDB | SQLite | Windows: DovetailDB | SQLite |
@@ -62,14 +62,13 @@ Medians on cloud machines with 4 vCPUs and 1M rows. Linux and Windows ran on dif
 | Join of 3 tables | **205 ms** | 1,064 ms | **168 ms** | 708 ms |
 | Load | **951 ms** | 1,111 ms | **1,054 ms** | 1,770 ms |
 | Update of all rows | **27 ms** | 33 ms | **37 ms** | 128 ms |
-| Triggers with foreign keys | 106 ms | **93 ms** | 118 ms | **108 ms** |
-| Peak RAM | **81 MB** | 85 MB | **78 MB** | 91 MB |
-| Peak RAM, with the second part of the work | 115 MB | **96 MB** | 112 MB | **105 MB** |
-| Disk | 38 MB | **32 MB** | 38 MB | **32 MB** |
+| Insert 100K rows with a foreign key | **60 ms** | 101 ms | **57 ms** | 114 ms |
+| Delete 50K rows with `CASCADE` | **128 ms** | 181 ms | **123 ms** | 287 ms |
+| Peak RAM, main part of the work | **81 MB** | 85 MB | **78 MB** | 91 MB |
 
 In our 32 embedded scenarios, DovetailDB is at least as fast as SQLite (within 2 %) in 28 on Linux and 27 on Windows.
 
-All scenarios, the slower ones too, with settings and raw data: [V0_2_0_COMPARISON.md](docs/validation/V0_2_0_COMPARISON.md). [BENCHMARKS.md](docs/BENCHMARKS.md) is the report of `v0.2.0-beta.1`.
+All scenarios with settings and raw data: [V0_2_0_COMPARISON.md](docs/validation/V0_2_0_COMPARISON.md). [BENCHMARKS.md](docs/BENCHMARKS.md) is the report of `v0.2.0-beta.1`.
 
 ---
 
