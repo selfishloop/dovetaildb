@@ -1,0 +1,36 @@
+08:14:31 start
+08:20:07 build rc 0
+08:24:48 build beta 4 rc 0
+08:25:56 embedded new 1 rc 0
+08:27:08 embedded b4 1 rc 0
+08:28:16 embedded new 2 rc 0
+08:29:27 embedded b4 2 rc 0
+08:30:35 embedded new 3 rc 0
+08:31:46 embedded b4 3 rc 0
+08:33:05 harness new rc 0
+08:34:23 harness b4 rc 0
+08:37:16 kinds new 1
+08:37:32 wire new 1
+08:40:29 kinds b4 1
+08:40:45 wire b4 1
+08:44:12 kinds pg 1
+08:44:13 wire pg 1
+08:47:39 kinds pg 2
+08:47:41 wire pg 2
+08:50:38 kinds b4 2
+08:50:54 wire b4 2
+08:53:48 kinds new 2
+08:54:03 wire new 2
+08:56:57 kinds new 3
+08:57:14 wire new 3
+09:00:41 kinds pg 3
+09:00:42 wire pg 3
+09:03:39 kinds b4 3
+09:03:55 wire b4 3
+09:05:52 scenarios new 1 rc 0
+09:07:44 scenarios b4 1 rc 0
+09:09:36 scenarios b4 2 rc 0
+09:11:28 scenarios new 2 rc 0
+09:13:19 scenarios new 3 rc 0
+09:15:11 scenarios b4 3 rc 0
+09:15:12 DONE

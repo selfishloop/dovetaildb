@@ -1,0 +1,183 @@
+# round 1
+dt load 1188 rc 0
+dt count_sum 14.778 1D0C4516
+dt filter 21.32 74AA30B0
+dt group 73.54 A399C620
+dt group_many 197.896 14EE22EA
+dt topk 28.359 22D32305
+dt order_pk_limit 0.212 E9877A97
+dt order_pk_desc 0.198 996E9F02
+dt join2 41.823 E1AE9C15
+dt join3 166.895 5FC29CB1
+dt distinct 65.66 14EE22EA
+dt window 42.941 D3D94468
+dt like 29.224 2E07B8C9
+dt exists 10.526 8613985E
+dt read_all 28.509 F05417EF
+dt one_c1 26954.294857
+dt one_c32 125811.844276
+dt pk_c1 26613.047396
+dt pk_c32 115392.108591
+dt range_c1 17876.659048
+dt range_c32 61469.893340
+dt upd_c1 616.131729
+dt upd_c32 13010.070688
+dt tx_c1 593.644402
+dt tx_c32 9145.197749
+dt sum_w 100000|t
+dt disk 36.1 log 32 peak 86
+# sync fdatasync
+pg load 3316 rc 0
+pg count_sum 95.035 1D0C4516
+pg filter 72.346 74AA30B0
+pg group 153.138 A399C620
+pg group_many 177.106 14EE22EA
+pg topk 96.232 22D32305
+pg order_pk_limit 2.291 E9877A97
+pg order_pk_desc 2.276 996E9F02
+pg join2 98.038 E1AE9C15
+pg join3 301.791 5FC29CB1
+pg distinct 257.565 14EE22EA
+pg window 60.7 D3D94468
+pg like 86.158 2E07B8C9
+pg exists 12.082 8613985E
+pg read_all 68.585 F05417EF
+pg one_c1 25705.442718
+pg one_c32 98851.799328
+pg pk_c1 21495.258135
+pg pk_c32 74056.395149
+pg range_c1 9912.973316
+pg range_c32 26192.398215
+pg upd_c1 579.944628
+pg upd_c32 8987.936707
+pg tx_c1 551.285924
+pg tx_c32 8839.852307
+pg sum_w 100000|t
+pg disk 105.5 log 800.0
+# sync open_datasync
+pgdefault upd_c1 635.771693
+pgdefault upd_c32 10112.203155
+pgdefault tx_c1 601.858336
+pgdefault tx_c32 9849.534403
+# round 2
+# sync fdatasync
+pg load 3331 rc 0
+pg count_sum 93.194 1D0C4516
+pg filter 70.639 74AA30B0
+pg group 151.99 A399C620
+pg group_many 176.365 14EE22EA
+pg topk 93.917 22D32305
+pg order_pk_limit 2.266 E9877A97
+pg order_pk_desc 2.235 996E9F02
+pg join2 96.077 E1AE9C15
+pg join3 304.286 5FC29CB1
+pg distinct 256.73 14EE22EA
+pg window 60.889 D3D94468
+pg like 85.247 2E07B8C9
+pg exists 11.587 8613985E
+pg read_all 68.636 F05417EF
+pg one_c1 25452.023452
+pg one_c32 98038.062938
+pg pk_c1 21323.019462
+pg pk_c32 73127.063054
+pg range_c1 9855.935584
+pg range_c32 25837.938445
+pg upd_c1 587.147091
+pg upd_c32 9015.269375
+pg tx_c1 294.715557
+pg tx_c32 8369.071992
+pg sum_w 100000|t
+pg disk 105.5 log 1008.0
+# sync open_datasync
+pgdefault upd_c1 612.172704
+pgdefault upd_c32 9505.086803
+pgdefault tx_c1 553.705400
+pgdefault tx_c32 8823.575025
+dt load 1252 rc 0
+dt count_sum 15.502 1D0C4516
+dt filter 20.67 74AA30B0
+dt group 50.098 A399C620
+dt group_many 148.66 14EE22EA
+dt topk 28.329 22D32305
+dt order_pk_limit 0.241 E9877A97
+dt order_pk_desc 0.205 996E9F02
+dt join2 39.457 E1AE9C15
+dt join3 181.905 5FC29CB1
+dt distinct 68.295 14EE22EA
+dt window 45.48 D3D94468
+dt like 30.221 2E07B8C9
+dt exists 10.666 8613985E
+dt read_all 30.148 F05417EF
+dt one_c1 27405.262200
+dt one_c32 122704.476889
+dt pk_c1 26588.194800
+dt pk_c32 112132.204153
+dt range_c1 17548.464479
+dt range_c32 58381.872619
+dt upd_c1 580.222064
+dt upd_c32 12284.306413
+dt tx_c1 552.838920
+dt tx_c32 8921.854693
+dt sum_w 100000|t
+dt disk 36.1 log 32 peak 81
+# round 3
+dt load 1117 rc 0
+dt count_sum 15.374 1D0C4516
+dt filter 20.064 74AA30B0
+dt group 50.782 A399C620
+dt group_many 147.422 14EE22EA
+dt topk 29.441 22D32305
+dt order_pk_limit 0.222 E9877A97
+dt order_pk_desc 0.216 996E9F02
+dt join2 40.962 E1AE9C15
+dt join3 170.804 5FC29CB1
+dt distinct 70.424 14EE22EA
+dt window 43.353 D3D94468
+dt like 30.101 2E07B8C9
+dt exists 10.603 8613985E
+dt read_all 29.25 F05417EF
+dt one_c1 27655.793203
+dt one_c32 123640.331828
+dt pk_c1 26819.279882
+dt pk_c32 112445.458422
+dt range_c1 17595.009662
+dt range_c32 59762.177226
+dt upd_c1 595.409288
+dt upd_c32 12761.588642
+dt tx_c1 564.798161
+dt tx_c32 8972.570073
+dt sum_w 100000|t
+dt disk 36.1 log 32 peak 79
+# sync fdatasync
+pg load 3455 rc 0
+pg count_sum 95.54 1D0C4516
+pg filter 73.136 74AA30B0
+pg group 155.585 A399C620
+pg group_many 182.824 14EE22EA
+pg topk 97.57 22D32305
+pg order_pk_limit 2.292 E9877A97
+pg order_pk_desc 2.245 996E9F02
+pg join2 98.993 E1AE9C15
+pg join3 305.55 5FC29CB1
+pg distinct 259.976 14EE22EA
+pg window 61.593 D3D94468
+pg like 86.867 2E07B8C9
+pg exists 11.759 8613985E
+pg read_all 69.362 F05417EF
+pg one_c1 25227.586182
+pg one_c32 96935.560552
+pg pk_c1 21512.525889
+pg pk_c32 72885.157807
+pg range_c1 9864.512103
+pg range_c32 25754.772076
+pg upd_c1 567.358295
+pg upd_c32 8523.433791
+pg tx_c1 538.206517
+pg tx_c32 8379.317715
+pg sum_w 100000|t
+pg disk 105.6 log 800.0
+# sync open_datasync
+pgdefault upd_c1 603.221908
+pgdefault upd_c32 9711.008604
+pgdefault tx_c1 592.712973
+pgdefault tx_c32 9271.147631

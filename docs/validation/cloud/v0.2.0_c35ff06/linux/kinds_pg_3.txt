@@ -1,0 +1,62 @@
+pg table_update_c1 1549 
+pg view_update_c1 1601 
+pg table_update_c32 18809 
+pg view_update_c32 18837 
+pg table_insert_100k 214.206 d41d8cd9
+pg view_insert_100k 226.291 d41d8cd9
+pg table_update_100k 495.544 d41d8cd9
+pg view_update_100k 487.830 d41d8cd9
+pg table_delete_100k 150.611 d41d8cd9
+pg view_delete_100k 149.339 d41d8cd9
+pg matview_create 50.051 d41d8cd9
+pg matview_create_200k 222.595 d41d8cd9
+pg matview_refresh 36.087 d41d8cd9
+pg matview_refresh_200k 246.982 d41d8cd9
+pg matview_refresh_conc_200k 2494.944 d41d8cd9
+pg matview_read 18.469 e874a514
+pg json_arrow 18.555 f95f8943
+pg json_value 27.535 f95f8943
+pg json_value_int 47.246 f2488792
+pg json_query 45.902 0bd85cd8
+pg json_exists 81.633 f8aca46d
+pg json_table 233.636 a8c5c341
+pg jsonb_array_elements 145.117 a8c5c341
+pg is_json 48.670 63a98316
+pg notify_c1 20885 
+pg notify_c32 21308 
+pg notify_listener_c1 13667 
+pg update_notify_listener_c1 1214 
+pg notify_listener_c32 17914 
+pg update_notify_listener_c32 2061 
+pg notify_received 170588
+pg long_text_load 459.807 d41d8cd9
+pg long_text_index 799.856 d41d8cd9
+pg long_text_insert_10k 399.083 d41d8cd9
+pg long_text_lookup_c1 10709 
+pg long_text_lookup_c32 28839 
+pg longer_text_index ERROR ERROR:  index row size 3856 exceeds btree version 4 maximum 2704 for index "l3_t" DETAIL:  Index row references tuple (1386,3) in relation "l3". HINT:  Values larger than 1/3 of a buffer page cannot b
+pg create_index_200k 186.333 d41d8cd9
+pg reindex_index_200k 176.892 d41d8cd9
+pg reindex_table_200k 477.478 d41d8cd9
+pg kn_insert_100k 354.405 d41d8cd9
+pg kn_update_100k 569.474 d41d8cd9
+pg ki_insert_100k 396.392 d41d8cd9
+pg ki_update_100k 663.919 d41d8cd9
+pg kd_insert_100k 422.073 d41d8cd9
+pg kd_update_100k 738.843 d41d8cd9
+pg ki_shift_100k 1125.310 d41d8cd9
+pg kd_shift_100k 1155.222 d41d8cd9
+pg kn_insert_c1 1584 
+pg kn_insert_c32 19900 
+pg ki_insert_c1 1490 
+pg ki_insert_c32 13775 
+pg kd_insert_c1 1528 
+pg kd_insert_c32 19722 
+pg index_newest_20 4.225 833bdd1f
+pg index_state_newest_20 1.563 2f12aaaa
+pg index_offset_2000 1.700 dcc0e9eb
+pg index_only_count 49.061 5f33e50e
+pg index_only_month 2.608 9eecb0e5
+pg foreign_key_insert_100k 955.098 d41d8cd9
+pg foreign_key_cascade_50k 387.210 d41d8cd9
+pg check 88.421 aaa03f5e

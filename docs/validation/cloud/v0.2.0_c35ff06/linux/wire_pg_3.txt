@@ -1,0 +1,28 @@
+pg load_ms 3513
+pg count_sum 50.938 2e8093e5
+pg filter 47.329 a1943e76
+pg group 110.671 1ab085ab
+pg group_many 257.721 63a98316
+pg topk 93.704 5e1b7a4e
+pg order_pk_limit 1.221 f42d2d61
+pg order_pk_desc 1.391 f37aa714
+pg join2 83.207 d859dc16
+pg join3 293.782 c6f64d30
+pg distinct 275.213 63a98316
+pg window 69.145 31d30eea
+pg like 67.939 e9f3adb3
+pg exists 9.733 1b28e946
+pg read_all 78.147 8ca9536c
+pg one_c1 19972 
+pg one_c32 55268 
+pg pk_c1 14327 
+pg pk_c32 42693 
+pg range_c1 6443 
+pg range_c32 14285 
+pg upd_c1 1580 
+pg upd_c32 18193 
+pg tx_c1 1173 
+pg tx_c32 8215 
+pg sum_w 100000|t
+pg ram_old_kinds_mb 200
+pg disk_mb 105.6

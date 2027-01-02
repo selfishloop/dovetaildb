@@ -1,0 +1,33 @@
+dapper
+microsoft.extensions.dependencyinjection.abstractions
+microsoft.extensions.logging.abstractions
+npgsql
+csharp exit 0
+ok      encryption and errors of opening
+ok      a time limit
+ok      cancel
+ok      DataTable, async and the general interface
+C# library test PASSED
+Include="Dapper" Version="2.1.35" 
+Include="/opt/dovetail-bench/agents/main/src/bindings/csharp/DovetailDB/DovetailDB.csproj" 
+dapper exit 0
+ok      Execute with an object
+ok      Execute with a list
+ok      Query into a class
+ok      Query into dynamic
+ok      Query of one column
+ok      no row
+ok      ExecuteScalar
+ok      a list in IN
+ok      an array as its own parameter
+ok      null as a parameter
+ok      DynamicParameters
+ok      QueryMultiple
+ok      two classes from a join
+ok      a transaction, rolled back
+ok      unbuffered
+ok      async
+ok      a closed connection is opened
+ok      an error has its SQLSTATE
+ok      DateOnly
+Dapper PASSED

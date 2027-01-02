@@ -1,0 +1,19 @@
+inactive
+1 s77 rc 0
+2 s88 rc 0
+3 s88 rc 0
+4 s77 rc 0
+5 s77 rc 0
+6 s88 rc 0
+7 s88 rc 0
+8 s77 rc 0
+Fri Jan  1 15:36:29 UTC 2027
+/dev/root       145G  138G  6.4G  96% /
+r1_s77 | p1 41184 ops/s r99 1313 w99 6243 cpu 290 | p2 23459 ops/s r99 4499 w99 15413 cpu 305 | p3 20379 ops/s r99 5770 w99 17383 cpu 309 | ram 195.8 disk 637.9 problems 0
+r2_s88 | p1 41585 ops/s r99 1312 w99 5808 cpu 296 | p2 25344 ops/s r99 3898 w99 13102 cpu 299 | p3 21026 ops/s r99 5472 w99 16121 cpu 308 | ram 200.2 disk 573.8 problems 0
+r3_s88 | p1 41494 ops/s r99 1277 w99 6104 cpu 292 | p2 25406 ops/s r99 3858 w99 12866 cpu 297 | p3 21448 ops/s r99 5422 w99 15518 cpu 309 | ram 199.9 disk 582.2 problems 0
+r4_s77 | p1 42517 ops/s r99 1264 w99 5725 cpu 294 | p2 23661 ops/s r99 4500 w99 15165 cpu 303 | p3 20807 ops/s r99 5638 w99 16746 cpu 308 | ram 198.4 disk 643.2 problems 0
+r5_s77 | p1 41926 ops/s r99 1273 w99 5858 cpu 291 | p2 23848 ops/s r99 4463 w99 14941 cpu 305 | p3 20525 ops/s r99 5545 w99 16994 cpu 304 | ram 197.9 disk 613.2 problems 0
+r6_s88 | p1 41211 ops/s r99 1287 w99 6271 cpu 292 | p2 25669 ops/s r99 3788 w99 12859 cpu 297 | p3 21342 ops/s r99 5428 w99 15868 cpu 307 | ram 198.8 disk 625.4 problems 0
+r7_s88 | p1 41768 ops/s r99 1286 w99 5932 cpu 294 | p2 25890 ops/s r99 3762 w99 12470 cpu 299 | p3 21745 ops/s r99 5190 w99 15441 cpu 308 | ram 197.2 disk 650.8 problems 0
+r8_s77 | p1 42950 ops/s r99 1250 w99 5628 cpu 294 | p2 23931 ops/s r99 4445 w99 14603 cpu 302 | p3 21047 ops/s r99 5391 w99 16332 cpu 306 | ram 197.8 disk 625.5 problems 0

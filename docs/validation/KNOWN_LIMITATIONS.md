@@ -1,9 +1,9 @@
 # DovetailDB — Known Limitations
 
-- **Version:** `v0.2.0-beta.4`, engine code of `ceb6c1c` with the fix `19d0194`
-- **Last updated:** 2026-12-30
+- **Version:** `v0.2.0`, engine code of `58bb510`
+- **Last updated:** 2027-01-02
 
-Machines: Linux on Google `n2-standard-4`, Windows on Azure `Standard_D4s_v5`, 4 vCPUs each. All measurements are in [BETA4_COMPARISON.md](BETA4_COMPARISON.md).
+Machines: Linux on Google `n2-standard-4`, Windows on Azure `Standard_D4s_v5`, 4 vCPUs each. All measurements are in [V0_2_0_COMPARISON.md](V0_2_0_COMPARISON.md).
 
 ## 1. SQL
 
@@ -36,7 +36,8 @@ Large sorts, joins and groups go to temporary files. These must still fit in mem
 ## 4. Checkpoints and pauses
 
 - **The log grows while a write transaction stays open.** A checkpoint needs a moment without uncommitted changes. New write transactions wait up to 100 ms for one, and then it is tried again 5 seconds later at the earliest. If there is no such moment, `checkpoint()` still returns `Ok`.
-- **Writes on Windows get slower during hours of heavy mixed load.** In a test of 8 hours the slowest 1 % took 570 ms in the third and fourth hour and about 1 s in the last two. The longest single write took 6.5 s, and 2 statements ended with a lock timeout (SQLSTATE 55P03, after 5 s). It was the same with `beta.3`. On Linux, on a faster disk, the longest write took 1.7 s and no statement failed. The disk slows down under this load, and commits then wait for it, see [BETA4_COMPARISON.md](BETA4_COMPARISON.md#mixed-load-8-hours-pg-wire). A slow disk has a similar effect on Linux, see [BETA3_COMPARISON.md](BETA3_COMPARISON.md#mixed-load).
+- **Writes on Windows get slower during hours of heavy mixed load.** In a test of 8 hours the slowest 1 % took 509 ms in the third and fourth hour and 925 ms in the last two. The longest single write took 7.5 s. No statement failed. On Linux, on a faster disk, the longest write took 2.0 s. The disk slows down under this load, and commits then wait for it, see [V0_2_0_COMPARISON.md](V0_2_0_COMPARISON.md#mixed-load-8-hours-pg-wire). PostgreSQL waited longer on the same machine in a test of one hour: 16.3 s against 2.1 s. A slow disk has a similar effect on Linux, see [BETA3_COMPARISON.md](BETA3_COMPARISON.md#mixed-load).
+- **The log keeps up to 32 MB** while the database is open, and shrinks when it is closed.
 
 ## 5. Processes and network
 
@@ -54,30 +55,28 @@ Large sorts, joins and groups go to temporary files. These must still fit in mem
 
 | Work | System | DovetailDB | Other |
 |---|---|---:|---:|
-| Deleting 50K rows with `CASCADE`, embedded | Linux | 329.6 ms | SQLite 147.5 ms |
-| Deleting 50K rows with `CASCADE`, embedded | Windows | 405.1 ms | SQLite 251.3 ms |
-| Inserting 100K rows with a foreign key, embedded | Linux | 137.9 ms | SQLite 79.3 ms |
-| Inserting 100K rows with a foreign key, embedded | Windows | 184.8 ms | SQLite 117.4 ms |
-| Triggers with foreign keys, embedded | Linux | 85.9 ms | SQLite 74.3 ms |
-| Triggers with foreign keys, embedded | Windows | 115.5 ms | SQLite 94.1 ms |
-| One lookup through a JSON index, embedded | both | 0.8 ms | SQLite 0.1 ms |
-| Counting through an index, embedded | Linux | 7.3 ms | SQLite 3.9 ms |
-| Reopening with 100K rows in the log | Linux | 8.3 ms | SQLite 4.7 ms |
-| Reopening with 100K rows in the log | Windows | 22.4 ms | SQLite 14.1 ms |
 | Size of the file, 1M rows | both | 38.2 MB | SQLite 32.0 MB |
-| `JSON_TABLE`, server | Windows | 258.1 ms | PostgreSQL 205.1 ms |
-| Adding a `CHECK`, server | Windows | 96.3 ms | PostgreSQL 72.1 ms |
-| Transactions, 32 connections, server | Windows | 8,952/s | PostgreSQL 9,091/s with its default sync |
+| Peak RAM with the second part of the work, embedded | Linux | 114.5 MB | SQLite 96.3 MB |
+| Peak RAM with the second part of the work, embedded | Windows | 112.4 MB | SQLite 104.8 MB |
+| Triggers with foreign keys, embedded | Linux | 105.7 ms | SQLite 93.4 ms |
+| Triggers with foreign keys, embedded | Windows | 118.3 ms | SQLite 108.0 ms |
+| Reopening with 100K rows in the log | Linux | 11.5 ms | SQLite 6.6 ms |
+| Reopening with 100K rows in the log | Windows | 22.0 ms | SQLite 15.4 ms |
+| Loading 50K long texts, server | Linux | 587.1 ms | PostgreSQL 459.8 ms |
+| Streaming 100K rows, server, rows per second | Linux | 1,561,158 | PostgreSQL 1,730,327 |
+| Single inserts, `DEFERRABLE` key, server | Windows | 519/s | PostgreSQL 587/s |
+| Single inserts, `INITIALLY DEFERRED` key, server | Windows | 496/s | PostgreSQL 558/s |
+| Updates with `NOTIFY`, 32 connections, server | Windows | 510/s | PostgreSQL 555/s |
+| Transactions, 32 connections, server | Windows | 8,973/s | PostgreSQL 9,271/s with its default sync |
 
-In one hour of mixed load on Linux with `beta.3`, reads through an index took 9.4 ms on average against 4.4 ms on PostgreSQL, writes of documents 5.5 against 4.6 ms, and the disk use rose to 2,645 against 1,822 MB. This was not measured again with `beta.4`.
+In one hour of mixed load on Linux with `beta.3`, reads through an index took 9.4 ms on average against 4.4 ms on PostgreSQL, writes of documents 5.5 against 4.6 ms, and the disk use rose to 2,645 against 1,822 MB. This was not measured again on Linux. On Windows with `0.2.0` both took less time than on PostgreSQL.
 
-RAM is higher than that of SQLite in most small scenarios. The complete list is in [BETA4_COMPARISON.md](BETA4_COMPARISON.md#where-we-are-behind).
+RAM is higher than that of SQLite in most small scenarios. The complete list is in [V0_2_0_COMPARISON.md](V0_2_0_COMPARISON.md#where-we-are-behind).
 
 ## 8. What was not tested or failed
 
 | Test | State |
 |---|---|
-| 8 hours of mixed load without a failed statement on Windows | FAIL: 2 lock timeouts, see [BETA4_COMPARISON.md](BETA4_COMPARISON.md#mixed-load-8-hours-pg-wire). Linux: PASS |
 | 24 and 48 hours of mixed load | NOT RUN |
 | SQLancer on Windows | NOT RUN |
 | Machines with 16 or 32 vCPUs | NOT RUN |

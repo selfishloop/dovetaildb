@@ -1,0 +1,22 @@
+=== DovetailDB PG Wire Harness | OS=linux-x86_64 | profile=soak | server=/opt/dovetail-bench/s88/dovetail-pgwire ===
+seeded in 3.5 s
+     account read:  410323374,      382 us on average,    174.3 ms at most
+        item read:  153109110,      660 us on average,    214.3 ms at most
+   account update:  145769171,     2450 us on average,   1997.2 ms at most
+           insert:   19146984,     3823 us on average,   1232.2 ms at most
+           update:   19129581,     3783 us on average,   1282.4 ms at most
+           delete:    9572177,     3883 us on average,    926.2 ms at most
+           upsert:    9565332,     3950 us on average,    900.4 ms at most
+      transaction:    7654336,     6154 us on average,   1109.0 ms at most
+   document write:    7655278,     5777 us on average,   1333.2 ms at most
+ large text write:    1914258,     6779 us on average,    768.7 ms at most
+  large text read:    3827845,     1476 us on average,    103.7 ms at most
+  document search:    5742075,     3100 us on average,    801.6 ms at most
+       index read:    5738569,    17400 us on average,    953.9 ms at most
+            range:    4592857,     4181 us on average,    172.6 ms at most
+             join:    1148442,     1667 us on average,    118.5 ms at most
+server killed, comparing all rows
+[#60 Endurance, three phases, 28800 s] PASS    | 28805445.6 ms | 27942 ops/s                      | p50=    0.0us p99=     0.0us | srvRSS=328.6/452.7MiB thr=35  hnd=75   | 804889389 ops, 0 problems, 47565 conflicts repeated, 4032114 transfers, 2551395 rollbacks, 3369 cancelled, 22 long snapshots, 14400 reconnects | reopen 63 ms, 100000 accounts, 8517298 items, 43596 documents, 1920 large texts compared, integrity_check 4.0 s | RSS start 7, end 411, after checkpoint 329 MiB, versions left 0, FDs 7 -> 75 | first problems: []
+=== DONE: 1/1 PASS (0 FAIL) ===
+Wrote Markdown report: /opt/dovetail-bench/soak88_8h/soak.md
+Wrote JSON report: /opt/dovetail-bench/soak88_8h/soak.json

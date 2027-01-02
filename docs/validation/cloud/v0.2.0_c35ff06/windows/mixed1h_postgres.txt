@@ -1,0 +1,63 @@
+16:59:01 build rc 0
+17:09:02 start dovetail
+18:10:44 dovetail rc 0
+18:10:52 initdb rc 0
+18:10:52 pg start rc 0
+18:25:52 start pg
+19:26:41 pg rc 0
+19:26:41 ALL DONE
+== dt
+=== DovetailDB PG Wire Harness | OS=windows-x86_64 | profile=soak | server=.\s88\server.exe ===
+seeded in 5.8 s
+     account read:   29427867,      232 us on average,    478.0 ms at most
+        item read:   10574914,      264 us on average,    567.7 ms at most
+   account update:   10535049,     5756 us on average,   2121.1 ms at most
+           insert:    1322743,    12549 us on average,   2116.8 ms at most
+           update:    1322041,    12372 us on average,   2118.7 ms at most
+           delete:     661138,    12558 us on average,   2121.1 ms at most
+           upsert:     660606,    12459 us on average,   2120.2 ms at most
+      transaction:     528783,     9700 us on average,   2114.7 ms at most
+   document write:     529390,    13021 us on average,   2118.0 ms at most
+ large text write:     132273,    14412 us on average,   2120.0 ms at most
+  large text read:     264882,      822 us on average,    783.8 ms at most
+  document search:     397096,      897 us on average,    688.5 ms at most
+       index read:     396483,     2678 us on average,    878.5 ms at most
+            range:     317182,     1115 us on average,    586.5 ms at most
+             join:      78539,      703 us on average,    355.3 ms at most
+comparing the rows
+[#60 Endurance, three phases, 3600 s] PASS    | 3606997.6 ms | 15844 ops/s                      | p50=    0.0us p99=     0.0us | srvRSS=178.3/244.8MiB thr=34  hnd=218  | 57148986 ops, 0 problems, 1520 conflicts repeated, 107064 transfers, 175684 rollbacks, 417
+=== DONE: 1/1 PASS (0 FAIL) ===
+Wrote Markdown report: .\pgsoak\dt.md
+Wrote JSON report: .\pgsoak\dt.json
+  3341 s phase 3: 7473 ops/s, read p99 8501 us, write p99 112224 us, RSS 201 MiB, disk 1276 MiB, versions 15666, problems 0
+== pg
+=== DovetailDB PG Wire Harness | OS=windows-x86_64 | profile=soak | server=.\s88\server.exe ===
+seeded in 9.8 s
+     account read:   23594771,      362 us on average,  14756.5 ms at most
+        item read:    5638119,     3207 us on average,  16253.7 ms at most
+   account update:    9003450,     5641 us on average,  16112.1 ms at most
+           insert:     704438,    16877 us on average,  15602.5 ms at most
+           update:     705710,    19082 us on average,  16279.3 ms at most
+           delete:     352169,    18773 us on average,  16241.5 ms at most
+           upsert:     352743,    17514 us on average,  16270.4 ms at most
+      transaction:     281537,    17041 us on average,  16277.7 ms at most
+   document write:     282933,    16922 us on average,  15611.0 ms at most
+ large text write:      70792,    21846 us on average,  16240.1 ms at most
+  large text read:     141234,     2650 us on average,   8343.9 ms at most
+  document search:     211838,     4419 us on average,   2905.8 ms at most
+       index read:     211985,     9983 us on average,  16259.5 ms at most
+            range:     168766,     7226 us on average,  15632.0 ms at most
+             join:      42128,     6937 us on average,  15267.3 ms at most
+comparing the rows
+[#60 Endurance, three phases, 3600 s] PASS    | 3608614.7 ms | 11573 ops/s                      | p50=    0.0us p99=     0.0us | srvRSS= 11.7/ 11.7MiB thr=2   hnd=79   | 41762613 ops, 0 problems, 498 conflicts repeated, 50241 transfers, 93903 rollbacks, 343 ca
+=== DONE: 1/1 PASS (0 FAIL) ===
+Wrote Markdown report: .\pgsoak\pg.md
+Wrote JSON report: .\pgsoak\pg.json
+  3327 s phase 3: 3514 ops/s, read p99 7986 us, write p99 73594 us, RSS 12 MiB, disk 0 MiB, versions 0, problems 0
+pg ram/disk
+19:26:15,47,246,3563,1786
+
+waiting for server to start.... done
+server started
+CREATE DATABASE
+free 22

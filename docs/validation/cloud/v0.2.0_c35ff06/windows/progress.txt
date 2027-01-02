@@ -1,0 +1,14 @@
+07:18:31 start
+07:21:41 build rc 0
+07:23:24 ffi rc 0
+07:23:24 sqlite C:\Python312\DLLs\sqlite3.dll
+07:24:53 compare rc 0
+07:26:26 compare rc 0
+07:27:52 compare rc 0
+07:36:21 round 1
+07:44:44 round 2
+07:53:09 round 3
+07:53:09 DONE
+08:16:53 harness build rc 0
+08:16:54 ffi rc 0
+08:21:00 harness rc 0

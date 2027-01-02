@@ -1,0 +1,76 @@
+src: CREATE TABLE src(id bigint PRIMARY KEY, t text);
+INSERT INTO src SELECT g, (SELECT string_agg(md5((g * 100 + x)::text), '' ORDER BY x) FROM generate_series(1, 30) x) FROM generate_series(1, 50000) g;
+old 1 Time: 399.035 ms 
+old 1 Time: 295.567 ms 
+old 1 Time: 261.304 ms 
+old 1 Time: 417.889 ms 
+old 1 Time: 245.589 ms 
+dd 1 after old: 134217728 bytes (134 MB, 128 MiB) copied, 0.687684 s, 195 MB/s
+new 1 Time: 245.435 ms 
+new 1 Time: 243.624 ms 
+new 1 Time: 239.500 ms 
+new 1 Time: 352.129 ms 
+new 1 Time: 234.207 ms 
+dd 1 after new: 134217728 bytes (134 MB, 128 MiB) copied, 0.522006 s, 257 MB/s
+pg 1 Time: 460.034 ms 
+pg 1 Time: 388.909 ms 
+pg 1 Time: 393.658 ms 
+pg 1 Time: 354.028 ms 
+pg 1 Time: 424.914 ms 
+dd 1 after pg: 134217728 bytes (134 MB, 128 MiB) copied, 0.560951 s, 239 MB/s
+pg 2 Time: 686.339 ms 
+pg 2 Time: 411.295 ms 
+pg 2 Time: 439.765 ms 
+pg 2 Time: 408.855 ms 
+pg 2 Time: 453.046 ms 
+dd 2 after pg: 134217728 bytes (134 MB, 128 MiB) copied, 0.55051 s, 244 MB/s
+new 2 Time: 218.524 ms 
+new 2 Time: 208.008 ms 
+new 2 Time: 228.512 ms 
+new 2 Time: 358.231 ms 
+new 2 Time: 226.736 ms 
+dd 2 after new: 134217728 bytes (134 MB, 128 MiB) copied, 0.547975 s, 245 MB/s
+old 2 Time: 217.238 ms 
+old 2 Time: 223.190 ms 
+old 2 Time: 227.207 ms 
+old 2 Time: 395.036 ms 
+old 2 Time: 226.642 ms 
+dd 2 after old: 134217728 bytes (134 MB, 128 MiB) copied, 0.547902 s, 245 MB/s
+new 3 Time: 213.609 ms 
+new 3 Time: 216.315 ms 
+new 3 Time: 223.913 ms 
+new 3 Time: 479.222 ms 
+new 3 Time: 231.941 ms 
+dd 3 after new: 134217728 bytes (134 MB, 128 MiB) copied, 0.562811 s, 238 MB/s
+pg 3 Time: 648.199 ms 
+pg 3 Time: 375.945 ms 
+pg 3 Time: 377.223 ms 
+pg 3 Time: 362.468 ms 
+pg 3 Time: 374.887 ms 
+dd 3 after pg: 134217728 bytes (134 MB, 128 MiB) copied, 0.605336 s, 222 MB/s
+old 3 Time: 221.503 ms 
+old 3 Time: 218.048 ms 
+old 3 Time: 222.381 ms 
+old 3 Time: 431.923 ms 
+old 3 Time: 242.198 ms 
+dd 3 after old: 134217728 bytes (134 MB, 128 MiB) copied, 0.552108 s, 243 MB/s
+old 4 Time: 218.948 ms 
+old 4 Time: 238.105 ms 
+old 4 Time: 228.886 ms 
+old 4 Time: 495.310 ms 
+old 4 Time: 233.539 ms 
+dd 4 after old: 134217728 bytes (134 MB, 128 MiB) copied, 0.613265 s, 219 MB/s
+pg 4 Time: 608.447 ms 
+pg 4 Time: 339.727 ms 
+pg 4 Time: 371.360 ms 
+pg 4 Time: 387.851 ms 
+pg 4 Time: 330.891 ms 
+dd 4 after pg: 134217728 bytes (134 MB, 128 MiB) copied, 0.591876 s, 227 MB/s
+new 4 Time: 215.340 ms 
+new 4 Time: 233.159 ms 
+new 4 Time: 232.564 ms 
+new 4 Time: 456.007 ms 
+new 4 Time: 231.539 ms 
+dd 4 after new: 134217728 bytes (134 MB, 128 MiB) copied, 0.558083 s, 240 MB/s
+END
+inactive

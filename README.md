@@ -5,31 +5,31 @@
 <br/>
 
 [![CI](https://img.shields.io/github/actions/workflow/status/selfishloop/dovetaildb/ci.yml?branch=main&style=for-the-badge&logo=githubactions&logoColor=white&label=CI)](https://github.com/selfishloop/dovetaildb/actions/workflows/ci.yml)
-[![Release: v0.2.0-beta.4](https://img.shields.io/badge/Release-v0.2.0--beta.4-F7941D?style=for-the-badge)](https://github.com/selfishloop/dovetaildb/releases)
+[![Release: v0.2.0](https://img.shields.io/badge/Release-v0.2.0-F7941D?style=for-the-badge)](https://github.com/selfishloop/dovetaildb/releases)
 [![Language: Rust](https://img.shields.io/badge/Rust-Zero_Dependencies-0A2240?style=for-the-badge&logo=rust&logoColor=white)](Cargo.toml)
-[![Tests: 399 Passing](https://img.shields.io/badge/Tests-399_Passing-10B981?style=for-the-badge)](#-build-test--benchmarks)
+[![Tests: 444 Passing](https://img.shields.io/badge/Tests-444_Passing-10B981?style=for-the-badge)](#-build-test--benchmarks)
 [![C-ABI](https://img.shields.io/badge/C--ABI-dovetail.h%20%7C%20Python%20%7C%20Node.js%20%7C%20C%23-0066CC?style=for-the-badge)](include/dovetail.h)
 [![PG Wire v3](https://img.shields.io/badge/PostgreSQL_Wire-v3.0-0099E5?style=for-the-badge&logo=postgresql&logoColor=white)](crates/dovetail-pgwire)
 [![Encryption](https://img.shields.io/badge/AEAD-ChaCha20--Poly1305-F7941D?style=for-the-badge)](#-data-integrity--power-loss-durability)
 
 **A modern, zero-external-dependency embedded RDBMS written in Rust** — engineered from scratch with a 16 KB Hinted B+Tree (`KEY8`/`KEY17` prefix-compressed leaves & compact rows), Group-Commit Physiological WAL, MVCC with PostgreSQL's isolation levels, Scan-Resistant S3-FIFO Buffer Pool, K-Way External Merge-Sort Spill, Native Binary JSONB (`DJB`) + Bucketed GIN, Okapi BM25 Full-Text Search, Persistent Doublewrite Buffer (`.dtdwb`), ChaCha20-Poly1305 AEAD encryption, native C-ABI, and a server for the PostgreSQL Wire Protocol v3.0.
 
-[Benchmarks](#-v020-beta4-at-a-glance) · [Architecture](#-architecture) · [Power-Loss Durability](#-data-integrity--power-loss-durability) · [Quickstart](#-quickstart) · [All measurements (Linux & Windows)](docs/validation/BETA4_COMPARISON.md)
+[Benchmarks](#-v020-at-a-glance) · [Architecture](#-architecture) · [Power-Loss Durability](#-data-integrity--power-loss-durability) · [Quickstart](#-quickstart) · [All measurements (Linux & Windows)](docs/validation/V0_2_0_COMPARISON.md)
 
 </div>
 
-> **Note (`v0.2.0-beta.4`):** Read this before you upgrade:
+> **Note (`v0.2.0`):** Read this before you upgrade:
 >
-> - Back up the database. Files of `beta.1` to `beta.3` are upgraded when they are opened, and older versions cannot open them afterwards. Files of `v0.1.x` cannot be used.
-> - From `beta.3`: run `REINDEX TABLE` to get the faster indexes. Python and Node.js now give dates as `datetime` and `Date`, not as seconds.
-> - From `beta.1` or `beta.2`: read the [notes of beta 3](docs/releases/v0.2.0-beta.3.md) too, and run `PRAGMA integrity_check`. Older versions could store duplicates in unique indexes.
-> - All changes: [release notes](docs/releases/v0.2.0-beta.4.md). Open limits: [KNOWN_LIMITATIONS.md](docs/validation/KNOWN_LIMITATIONS.md).
+> - Back up the database. Files of `beta.4` need no conversion. Files of `beta.1` to `beta.3` are upgraded when they are opened, and older versions cannot open them afterwards. Files of `v0.1.x` cannot be used.
+> - From `beta.1` to `beta.3`: run `REINDEX TABLE` to get the faster indexes, and read the notes of [beta 3](docs/releases/v0.2.0-beta.3.md) and [beta 4](docs/releases/v0.2.0-beta.4.md) too.
+> - The server now waits for locks without a limit, as PostgreSQL does. `lock_timeout` sets one.
+> - All changes: [release notes](docs/releases/v0.2.0.md). Open limits: [KNOWN_LIMITATIONS.md](docs/validation/KNOWN_LIMITATIONS.md).
 
 ---
 
-## ⚡ `v0.2.0-beta.4` at a glance
+## ⚡ `v0.2.0` at a glance
 
-Medians on cloud machines with 4 vCPUs and 1M rows. Linux and Windows ran on different machines, so compare only within a system. The better figure is bold.
+Medians on cloud machines with 4 vCPUs and 1M rows. Linux and Windows ran on different machines, so compare only within a system. The Linux machine is slower than the one used for `beta.4`, so do not compare with its figures. The better figure is bold.
 
 **Server, against PostgreSQL 18**
 
@@ -40,34 +40,36 @@ Medians on cloud machines with 4 vCPUs and 1M rows. Linux and Windows ran on dif
 
 | Work | Linux: DovetailDB | PostgreSQL | Windows: DovetailDB | PostgreSQL |
 | :--- | ---: | ---: | ---: | ---: |
-| Reads by key, 32 connections, per second | **163,634** | 58,775 | **114,654** | 74,521 |
-| Updates, 32 connections, per second | **45,772** | 28,570 | **12,956** | 9,470 |
-| Transactions, 32 connections, per second | **27,652** | 13,098 | 8,952 | **9,091** |
-| Join of 3 tables | **178 ms** | 214 ms | **188 ms** | 292 ms |
-| `EXISTS` | 7.0 ms | 7.0 ms | **10.7 ms** | 11.4 ms |
-| Peak RAM | **90 MiB** | 145 MiB | **69 MiB** | 257 MiB |
+| Reads by key, 32 connections, per second | **106,131** | 42,693 | **112,445** | 73,127 |
+| Updates, 32 connections, per second | **32,417** | 19,064 | **12,762** | 9,711 |
+| Transactions, 32 connections, per second | **17,273** | 8,109 | 8,973 | **9,271** |
+| Join of 3 tables | **206 ms** | 295 ms | **171 ms** | 304 ms |
+| `EXISTS` | **8.8 ms** | 9.7 ms | **10.6 ms** | 11.8 ms |
+| Peak RAM | **72 MiB** | 200 MiB | **64 MiB** | 259 MiB |
 | Disk | **36 MiB** | 106 MiB | **36 MiB** | 106 MiB |
 
 **Embedded, against SQLite (WAL)**
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/embedded-dark.svg">
-  <img alt="Bars: DovetailDB against SQLite on Linux, the figures of the next table" src="docs/assets/readme/embedded-light.svg" width="920">
+  <img alt="Bars: DovetailDB against SQLite on Linux, figures of the next table" src="docs/assets/readme/embedded-light.svg" width="920">
 </picture>
 
 | Work | Linux: DovetailDB | SQLite | Windows: DovetailDB | SQLite |
 | :--- | ---: | ---: | ---: | ---: |
-| Reads by key, per second | **1,610,350** | 478,409 | **1,465,122** | 334,474 |
-| Durable writes, 8 connections, per second | **23,394** | 3,184 | **4,147** | 307 |
-| Join of 3 tables | **189 ms** | 817 ms | **192 ms** | 713 ms |
-| Load | 954 ms | **922 ms** | 1,269 ms | **1,200 ms** |
-| Triggers with foreign keys | 86 ms | **74 ms** | 116 ms | **94 ms** |
-| Peak RAM | 97 MB | **85 MB** | 91 MB | **85 MB** |
+| Reads by key, per second | **1,431,402** | 338,344 | **1,695,740** | 333,142 |
+| Durable writes, 8 connections, per second | **15,215** | 2,088 | **4,643** | 324 |
+| Join of 3 tables | **205 ms** | 1,064 ms | **168 ms** | 708 ms |
+| Load | **951 ms** | 1,111 ms | **1,054 ms** | 1,770 ms |
+| Update of all rows | **27 ms** | 33 ms | **37 ms** | 128 ms |
+| Triggers with foreign keys | 106 ms | **93 ms** | 118 ms | **108 ms** |
+| Peak RAM | **81 MB** | 85 MB | **78 MB** | 91 MB |
+| Peak RAM, with the second part of the work | 115 MB | **96 MB** | 112 MB | **105 MB** |
 | Disk | 38 MB | **32 MB** | 38 MB | **32 MB** |
 
-In our 32 embedded scenarios, DovetailDB is at least as fast as SQLite (within 2 %) in 25 on Linux and 25 on Windows.
+In our 32 embedded scenarios, DovetailDB is at least as fast as SQLite (within 2 %) in 28 on Linux and 27 on Windows.
 
-All scenarios, the slower ones too, with settings and raw data: [BETA4_COMPARISON.md](docs/validation/BETA4_COMPARISON.md). [BENCHMARKS.md](docs/BENCHMARKS.md) is the report of `v0.2.0-beta.1`.
+All scenarios, the slower ones too, with settings and raw data: [V0_2_0_COMPARISON.md](docs/validation/V0_2_0_COMPARISON.md). [BENCHMARKS.md](docs/BENCHMARKS.md) is the report of `v0.2.0-beta.1`.
 
 ---
 
@@ -225,7 +227,7 @@ Then connect with standard PostgreSQL tools & drivers:
 psql "host=127.0.0.1 port=5432 dbname=dovetail user=postgres"
 ```
 
-Nine drivers were compared with PostgreSQL 18, among them Npgsql (C#), pgx (Go), JDBC, `pg` and psycopg: [results](docs/validation/BETA4_COMPARISON.md#correctness). There is no TLS, and a password is sent as plain text, so keep the server on the local machine or behind a tunnel.
+Nine drivers were compared with PostgreSQL 18, among them Npgsql (C#), pgx (Go), JDBC, `pg` and psycopg: [results](docs/validation/V0_2_0_COMPARISON.md#correctness). There is no TLS, and a password is sent as plain text, so keep the server on the local machine or behind a tunnel.
 
 `--cache-size 256MB` gives the server more memory for pages of each database (default 128MB). With `--checkpoint-size 256MB` it writes changes to the database file less often (default 64MB), but the log becomes larger and a start after a crash takes longer. While a transaction stays open, the server keeps the old versions of rows that others change: up to 64MB of them in memory (`--old-rows-size`) and the rest in temporary files next to the database.
 

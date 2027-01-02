@@ -1,0 +1,62 @@
+new table_update_c1 1893 
+new view_update_c1 1856 
+new table_update_c32 29910 
+new view_update_c32 30880 
+new table_insert_100k 39.224 d41d8cd9
+new view_insert_100k 64.282 d41d8cd9
+new table_update_100k 20.353 d41d8cd9
+new view_update_100k 22.853 d41d8cd9
+new table_delete_100k 17.106 d41d8cd9
+new view_delete_100k 19.081 d41d8cd9
+new matview_create 24.078 d41d8cd9
+new matview_create_200k 139.136 d41d8cd9
+new matview_refresh 21.626 d41d8cd9
+new matview_refresh_200k 181.530 d41d8cd9
+new matview_refresh_conc_200k 169.398 d41d8cd9
+new matview_read 14.304 e874a514
+new json_arrow 10.894 f95f8943
+new json_value 12.848 f95f8943
+new json_value_int 12.006 f2488792
+new json_query 36.398 0bd85cd8
+new json_exists 29.409 f8aca46d
+new json_table 101.912 a8c5c341
+new jsonb_array_elements 44.878 a8c5c341
+new is_json 15.968 63a98316
+new notify_c1 35436 
+new notify_c32 127544 
+new notify_listener_c1 25005 
+new update_notify_listener_c1 1514 
+new notify_listener_c32 96669 
+new update_notify_listener_c32 2154 
+new notify_received 626458
+new long_text_load 683.821 d41d8cd9
+new long_text_index 223.559 d41d8cd9
+new long_text_insert_10k 121.451 d41d8cd9
+new long_text_lookup_c1 22794 
+new long_text_lookup_c32 78701 
+new longer_text_index 887.475 d41d8cd9
+new create_index_200k 78.854 d41d8cd9
+new reindex_index_200k 70.570 d41d8cd9
+new reindex_table_200k 186.371 d41d8cd9
+new kn_insert_100k 162.184 d41d8cd9
+new kn_update_100k 334.306 d41d8cd9
+new ki_insert_100k 264.272 d41d8cd9
+new ki_update_100k 357.661 d41d8cd9
+new kd_insert_100k 291.159 d41d8cd9
+new kd_update_100k 365.743 d41d8cd9
+new ki_shift_100k 415.013 d41d8cd9
+new kd_shift_100k 463.509 d41d8cd9
+new kn_insert_c1 1678 
+new kn_insert_c32 27818 
+new ki_insert_c1 1847 
+new ki_insert_c32 30795 
+new kd_insert_c1 1850 
+new kd_insert_c32 32258 
+new index_newest_20 1.144 833bdd1f
+new index_state_newest_20 0.325 2f12aaaa
+new index_offset_2000 1.032 dcc0e9eb
+new index_only_count 10.983 5f33e50e
+new index_only_month 1.402 9eecb0e5
+new foreign_key_insert_100k 57.432 d41d8cd9
+new foreign_key_cascade_50k 102.970 d41d8cd9
+new check 28.601 aaa03f5e

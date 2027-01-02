@@ -1,0 +1,22 @@
+=== DovetailDB PG Wire Harness | OS=windows-x86_64 | profile=soak | server=.\s88\server.exe ===
+seeded in 5.7 s
+     account read:  207463151,      229 us on average,    899.7 ms at most
+        item read:   41651079,      370 us on average,   3615.8 ms at most
+   account update:   80726602,     5995 us on average,   7491.5 ms at most
+           insert:    5209278,    26046 us on average,   7493.1 ms at most
+           update:    5208851,    25727 us on average,   7492.4 ms at most
+           delete:    2604567,    26052 us on average,   7492.1 ms at most
+           upsert:    2604892,    25828 us on average,   7492.1 ms at most
+      transaction:    2080963,    19804 us on average,   7492.4 ms at most
+   document write:    2084837,    26955 us on average,   7489.8 ms at most
+ large text write:     520463,    29973 us on average,   5856.6 ms at most
+  large text read:    1042141,     1260 us on average,   2596.7 ms at most
+  document search:    1560110,     1012 us on average,   1609.4 ms at most
+       index read:    1560128,     9478 us on average,   3615.5 ms at most
+            range:    1248364,     1880 us on average,   2467.0 ms at most
+             join:     312180,      876 us on average,    629.1 ms at most
+server killed, comparing all rows
+[#60 Endurance, three phases, 28800 s] PASS    | 28804428.2 ms | 12355 ops/s                      | p50=    0.0us p99=     0.0us | srvRSS=226.2/305.0MiB thr=34  hnd=224  | 355877606 ops, 0 problems, 6980 conflicts repeated, 489186 transfers, 693756 rollbacks, 3341 cancelled, 22 long snapshots, 14128 reconnects | reopen 105 ms, 100000 accounts, 13030841 items, 43561 documents, 1920 large texts compared, integrity_check 6.7 s | RSS start 5, end 225, after checkpoint 226 MiB, versions left 0, FDs 80 -> 224 | first problems: []
+=== DONE: 1/1 PASS (0 FAIL) ===
+Wrote Markdown report: .\soak88_8h\soak.md
+Wrote JSON report: .\soak88_8h\soak.json

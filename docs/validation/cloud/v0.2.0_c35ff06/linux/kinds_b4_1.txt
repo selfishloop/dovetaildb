@@ -1,0 +1,62 @@
+b4 table_update_c1 1984 
+b4 view_update_c1 1912 
+b4 table_update_c32 31250 
+b4 view_update_c32 31995 
+b4 table_insert_100k 60.859 d41d8cd9
+b4 view_insert_100k 61.659 d41d8cd9
+b4 table_update_100k 28.175 d41d8cd9
+b4 view_update_100k 35.548 d41d8cd9
+b4 table_delete_100k 20.689 d41d8cd9
+b4 view_delete_100k 24.646 d41d8cd9
+b4 matview_create 26.600 d41d8cd9
+b4 matview_create_200k 148.983 d41d8cd9
+b4 matview_refresh 25.434 d41d8cd9
+b4 matview_refresh_200k 206.416 d41d8cd9
+b4 matview_refresh_conc_200k 185.307 d41d8cd9
+b4 matview_read 14.792 e874a514
+b4 json_arrow 12.718 f95f8943
+b4 json_value 13.509 f95f8943
+b4 json_value_int 12.543 f2488792
+b4 json_query 39.149 0bd85cd8
+b4 json_exists 31.097 f8aca46d
+b4 json_table 232.923 a8c5c341
+b4 jsonb_array_elements 90.097 a8c5c341
+b4 is_json 16.042 63a98316
+b4 notify_c1 38839 
+b4 notify_c32 131586 
+b4 notify_listener_c1 25143 
+b4 update_notify_listener_c1 1508 
+b4 notify_listener_c32 98959 
+b4 update_notify_listener_c32 2184 
+b4 notify_received 638262
+b4 long_text_load 543.036 d41d8cd9
+b4 long_text_index 176.129 d41d8cd9
+b4 long_text_insert_10k 174.248 d41d8cd9
+b4 long_text_lookup_c1 21302 
+b4 long_text_lookup_c32 73665 
+b4 longer_text_index 872.476 d41d8cd9
+b4 create_index_200k 86.959 d41d8cd9
+b4 reindex_index_200k 95.794 d41d8cd9
+b4 reindex_table_200k 218.209 d41d8cd9
+b4 kn_insert_100k 178.689 d41d8cd9
+b4 kn_update_100k 393.587 d41d8cd9
+b4 ki_insert_100k 287.462 d41d8cd9
+b4 ki_update_100k 433.086 d41d8cd9
+b4 kd_insert_100k 284.197 d41d8cd9
+b4 kd_update_100k 473.886 d41d8cd9
+b4 ki_shift_100k 500.919 d41d8cd9
+b4 kd_shift_100k 546.743 d41d8cd9
+b4 kn_insert_c1 1817 
+b4 kn_insert_c32 28803 
+b4 ki_insert_c1 1622 
+b4 ki_insert_c32 31907 
+b4 kd_insert_c1 1827 
+b4 kd_insert_c32 30792 
+b4 index_newest_20 1.431 833bdd1f
+b4 index_state_newest_20 0.411 2f12aaaa
+b4 index_offset_2000 1.290 dcc0e9eb
+b4 index_only_count 29.352 5f33e50e
+b4 index_only_month 3.146 9eecb0e5
+b4 foreign_key_insert_100k 159.184 d41d8cd9
+b4 foreign_key_cascade_50k 363.344 d41d8cd9
+b4 check 27.907 aaa03f5e
